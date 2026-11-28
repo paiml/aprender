@@ -1,0 +1,8 @@
+commit=efa749e19be4420651745aee95e1bdc97a4939c2
+sha9=efa749e19
+version=0.75.4
+entry=scripts/release/models_t1.sh@17d2925be5a0a93ecda8e73cbdc27c7196a297ae
+measure=crux
+t1_rc=0
+state=green
+reason=models_t1 GO (CRUX smoke) on lambda and gx10, both receipts bound to apr 0.75.4 (efa749e19)
