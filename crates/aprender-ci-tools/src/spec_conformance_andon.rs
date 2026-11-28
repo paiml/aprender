@@ -431,6 +431,95 @@ mod tests {
         vec![("D6", row.to_owned())]
     }
 
+    /// A LAB expiry cell that cites changelog entry 3.2 and its ticket.
+    const LAB_CELL: &str =
+        "**LAB** (operator ruling, see Appendix D 3.2 #7534; was **OPEN**). Expires **2026-11-27**";
+
+    /// One Appendix D row: version, date, change, reason, audit ref.
+    fn entry(version: &str, change: &str, reason: &str) -> String {
+        format!("| {version} | 2026-11-28 | {change} | {reason} | #7534 |\n")
+    }
+
+    /// The entry that backs `LAB_CELL` for row r1.
+    fn good_entry() -> String {
+        entry(
+            "3.2",
+            "LAB rows: r1.",
+            "operator ruling 2026-11-28T08:39Z, #7534",
+        )
+    }
+
+    fn with_appendix(cell: &str, entries: &str) -> String {
+        format!(
+            "{}\n## Appendix D — Changelog\n\n| version | date | change | reason | audit ref |\n\
+             |---|---|---|---|---|\n{entries}",
+            one_row(cell)
+        )
+    }
+
+    fn assert_not_exempt(text: &str, why: &str) {
+        let recs = check(text, TODAY);
+        assert_eq!(violations(&recs), d6("r1"), "{why}: {recs:?}");
+        assert!(lab_rows(&recs).is_empty(), "{why}: {recs:?}");
+    }
+
+    #[test]
+    fn a_lab_cell_whose_appendix_d_entry_does_not_exist_is_d6() {
+        assert_not_exempt(&one_row(LAB_CELL), "no Appendix D at all");
+        let other = entry("3.1", "LAB rows: r1.", "operator ruling, #7534");
+        assert_not_exempt(&with_appendix(LAB_CELL, &other), "only another version");
+    }
+
+    #[test]
+    fn a_lab_cell_that_cites_no_version_is_d6() {
+        let cell = "**LAB** (see Appendix D #7534). Expires **2026-11-27**";
+        assert_not_exempt(&with_appendix(cell, &good_entry()), "no version cited");
+    }
+
+    #[test]
+    fn a_lab_cell_citing_a_version_that_two_entries_share_is_d6() {
+        let twice = format!("{}{}", good_entry(), good_entry());
+        assert_not_exempt(&with_appendix(LAB_CELL, &twice), "ambiguous version");
+    }
+
+    #[test]
+    fn a_lab_entry_must_name_the_ticket_the_row_the_list_and_an_operator_ruling() {
+        for (why, bad) in [
+            (
+                "another ticket whose number starts the same",
+                "| 3.2 | d | LAB rows: r1. | operator ruling, #75340 | #75340 |\n".to_owned(),
+            ),
+            (
+                "the row is not in the list",
+                entry("3.2", "LAB rows: r10, r2.", "operator ruling, #7534"),
+            ),
+            (
+                "no row list; the id appears only in prose",
+                entry("3.2", "moves r1.", "operator ruling, #7534"),
+            ),
+            (
+                "the id comes after the list has ended",
+                entry("3.2", "LAB rows: r2. Not r1.", "operator ruling, #7534"),
+            ),
+            (
+                "no operator ruling",
+                entry("3.2", "LAB rows: r1.", "arbiter ticket, #7534"),
+            ),
+        ] {
+            assert_not_exempt(&with_appendix(LAB_CELL, &bad), why);
+        }
+    }
+
+    #[test]
+    fn a_lab_entry_outside_appendix_d_does_not_count() {
+        let text = format!(
+            "{}\n## Appendix E — Other\n\n{}",
+            with_appendix(LAB_CELL, ""),
+            good_entry()
+        );
+        assert_not_exempt(&text, "entry sits under Appendix E");
+    }
+
     #[test]
     fn d6_fires_on_an_expired_open_row() {
         let recs = check(&one_row("**OPEN**. Expires **2026-11-01**"), TODAY);
@@ -461,9 +550,7 @@ mod tests {
 
     #[test]
     fn an_expired_lab_row_is_exempt_and_emits_one_lab_record() {
-        let cell =
-            "**LAB** (operator ruling, see Appendix D #7534; was **OPEN**). Expires **2026-11-27**";
-        let recs = check(&one_row(cell), TODAY);
+        let recs = check(&with_appendix(LAB_CELL, &good_entry()), TODAY);
         assert!(violations(&recs).is_empty(), "{recs:?}");
         assert_eq!(lab_rows(&recs), vec!["r1".to_owned()]);
         let lab = recs
