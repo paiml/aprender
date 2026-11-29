@@ -247,14 +247,20 @@ impl GGPlot {
         // a palette. Only `color_value` counts as fixed: a colour column is never left uncoloured,
         // so under a palette theme it cannot draw black. A text column then recolours its points
         // by category in the renderer (`BuiltGGPlot::category_colours`). The fill is recorded in
-        // `palette_default` before it happens, so a user's `color_value` always wins.
+        // `palette_default` before it happens, so a user's `color_value` always wins. A plot-level
+        // colour is copied onto the layers it would reach anyway, so the map renderer sees it too.
         let mut layers = self.layers;
         if let Some(palette) = self.theme.palette.filter(|p| !p.is_empty()) {
             for (i, layer) in layers.iter_mut().enumerate() {
-                let explicit = self.aes.color_value.is_some() || layer.aes.color_value.is_some();
-                if !explicit {
-                    layer.palette_default = true;
-                    layer.aes.color_value = Some(palette[i % palette.len()]);
+                if layer.aes.color_value.is_some() {
+                    continue;
+                }
+                match self.aes.color_value {
+                    Some(plot_colour) => layer.aes.color_value = Some(plot_colour),
+                    None => {
+                        layer.palette_default = true;
+                        layer.aes.color_value = Some(palette[i % palette.len()]);
+                    }
                 }
             }
         }
@@ -471,14 +477,8 @@ impl BuiltGGPlot {
         }
         svg = self.svg_strokes(svg)?;
         let size = (self.width, self.height);
-        svg = geo_plot::svg_polygons(
-            &self.layers,
-            &self.coord,
-            &self.facet,
-            size,
-            self.theme.margin,
-            svg,
-        )?;
+        svg =
+            geo_plot::svg_polygons(&self.layers, &self.coord, &self.facet, size, &self.theme, svg)?;
         svg = self.svg_facet_strips(svg)?;
         if self.theme.show_axis && !geo_plot::is_map(&self.layers, &self.coord) {
             svg = self.svg_axis_text(svg)?;

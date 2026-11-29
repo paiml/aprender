@@ -121,6 +121,32 @@ fn plot_area(size: (u32, u32), margin: u32) -> (f64, f64, f64, f64) {
     (f64::from(margin), f64::from(margin), f64::from(inner_w), f64::from(inner_h))
 }
 
+/// The colour of each polygon feature, across the layers in order.
+///
+/// Without a palette every feature takes [`crate::geo::plot::POLYGON_FILL`], as before. With one,
+/// a layer whose colour the user gave fills all its features with it; any other feature `k` takes
+/// `palette[k % len]` (PMAT-7507).
+#[cfg(feature = "geo")]
+fn polygon_colours(layers: &[Layer], palette: Option<&[Rgba]>) -> Vec<Rgba> {
+    let palette = palette.filter(|p| !p.is_empty());
+    let mut colours = Vec::new();
+    for layer in layers {
+        let GeomType::Polygon { features } = &layer.geom.geom_type else {
+            continue;
+        };
+        for _ in features {
+            let k = colours.len();
+            let colour = match (palette, layer.aes.color_value) {
+                (None, _) => crate::geo::plot::POLYGON_FILL,
+                (Some(_), Some(own)) if !layer.palette_default => own,
+                (Some(p), _) => p[k % p.len()],
+            };
+            colours.push(colour);
+        }
+    }
+    colours
+}
+
 /// Every filled shape of a map plot, or `None` when the plot is not a map.
 ///
 /// # Errors
@@ -132,15 +158,16 @@ pub(super) fn map_shapes(
     coord: &Coord,
     facet: &Facet,
     size: (u32, u32),
-    margin: u32,
+    theme: &Theme,
 ) -> Result<Option<Vec<Shape>>> {
     if layers.iter().any(|l| matches!(l.geom.geom_type, GeomType::Hex { .. })) {
-        return hex_shapes(layers, coord, facet, size, margin).map(Some);
+        return hex_shapes(layers, coord, facet, size, theme.margin).map(Some);
     }
-    let Some(pixels) = map_pixels(layers, coord, facet, size, margin)? else {
+    let Some(pixels) = map_pixels(layers, coord, facet, size, theme.margin)? else {
         return Ok(None);
     };
-    Ok(Some(pixels.into_iter().map(|rings| (rings, crate::geo::plot::POLYGON_FILL)).collect()))
+    let colours = polygon_colours(layers, theme.palette);
+    Ok(Some(pixels.into_iter().zip(colours).collect()))
 }
 
 /// The shapes of a `geom_hex` plot: every cell's hexagon, fitted to the plot area with the same
@@ -176,7 +203,9 @@ fn hex_shapes(
     let GeomType::Hex { layout, cells } = &layer.geom.geom_type else {
         return Err(alone());
     };
-    let colours = hex_colours(cells)?;
+    // A layer the theme palette coloured (no colour of its own) takes the midnight ramp; a layer
+    // with its own colour keeps the viridis scale (PMAT-7507).
+    let colours = hex_colours(cells, layer.palette_default)?;
     let plane: Features =
         cells.iter().map(|&(cell, _)| vec![hex_plane_ring(layout, cell)]).collect();
     let fitted = fit_to_area(&plane, plot_area(size, margin));
@@ -192,7 +221,8 @@ fn hex_plane_ring(
     layout.corners(cell).to_vec()
 }
 
-/// The colour of each hexagon: its value on the viridis scale over the range of all values.
+/// The colour of each hexagon: its value on a sequential scale over the range of all values. The
+/// scale is viridis, or the midnight ramp when `midnight` is set (PMAT-7507).
 ///
 /// All values equal leaves no range, so every hexagon takes the scale's midpoint colour.
 ///
@@ -201,9 +231,16 @@ fn hex_plane_ring(
 /// [`Error::ScaleDomain`] for an empty cell list, a non-finite value, or values the scale cannot
 /// hold (outside the `f32` range, or too close together to tell apart).
 #[cfg(feature = "geo")]
-fn hex_colours(cells: &[(crate::geo::hex::Cell, f64)]) -> Result<Vec<Rgba>> {
+fn hex_colours(cells: &[(crate::geo::hex::Cell, f64)], midnight: bool) -> Result<Vec<Rgba>> {
     use crate::scale::{ColorScale, Scale};
 
+    let scale_for = |domain: (f32, f32)| {
+        if midnight {
+            ColorScale::midnight_sequential(domain)
+        } else {
+            ColorScale::viridis(domain)
+        }
+    };
     if cells.is_empty() {
         return Err(Error::ScaleDomain("geom_hex has no cells".into()));
     }
@@ -216,15 +253,15 @@ fn hex_colours(cells: &[(crate::geo::hex::Cell, f64)]) -> Result<Vec<Rgba>> {
         hi = hi.max(value);
     }
     if hi <= lo {
-        let mid = ColorScale::viridis((0.0, 1.0)).map(|s| s.scale(0.5));
-        let mid = mid.ok_or_else(|| Error::ScaleDomain("viridis scale unavailable".into()))?;
+        let mid = scale_for((0.0, 1.0)).map(|s| s.scale(0.5));
+        let mid = mid.ok_or_else(|| Error::ScaleDomain("colour scale unavailable".into()))?;
         return Ok(vec![mid; cells.len()]);
     }
     let (lo32, hi32) = (lo as f32, hi as f32);
     if !(lo32.is_finite() && hi32.is_finite()) {
         return Err(Error::ScaleDomain("geom_hex values exceed the f32 range".into()));
     }
-    let scale = ColorScale::viridis((lo32, hi32)).ok_or_else(|| {
+    let scale = scale_for((lo32, hi32)).ok_or_else(|| {
         Error::ScaleDomain("geom_hex values are too close together to colour apart".into())
     })?;
     Ok(cells.iter().map(|&(_, value)| scale.scale(value as f32)).collect())
@@ -247,7 +284,7 @@ pub(super) fn draw(
 ) -> Result<Option<Framebuffer>> {
     use crate::geo::fill::fill_polygon_even_odd;
 
-    let Some(shapes) = map_shapes(layers, coord, facet, size, theme.margin)? else {
+    let Some(shapes) = map_shapes(layers, coord, facet, size, theme)? else {
         return Ok(None);
     };
     let mut fb = Framebuffer::new(size.0, size.1)?;
@@ -289,12 +326,12 @@ pub(super) fn svg_polygons(
     coord: &Coord,
     facet: &Facet,
     size: (u32, u32),
-    margin: u32,
+    theme: &Theme,
     mut svg: SvgEncoder,
 ) -> Result<SvgEncoder> {
     use crate::geo::fill::svg_path_d;
 
-    let Some(shapes) = map_shapes(layers, coord, facet, size, margin)? else {
+    let Some(shapes) = map_shapes(layers, coord, facet, size, theme)? else {
         return Ok(svg);
     };
     for (rings, colour) in &shapes {
@@ -311,7 +348,7 @@ pub(super) fn svg_polygons(
     _coord: &Coord,
     _facet: &Facet,
     _size: (u32, u32),
-    _margin: u32,
+    _theme: &Theme,
     svg: SvgEncoder,
 ) -> Result<SvgEncoder> {
     Ok(svg)
