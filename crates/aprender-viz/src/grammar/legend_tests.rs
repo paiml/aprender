@@ -207,6 +207,35 @@ fn key_stays_within_a_short_canvas_for_one_row() {
     assert!(y_of_text(&svg, "+2 more") <= 100.0, "svg: the count runs off the canvas");
 }
 
+/// The `x` coordinate of every `<text>` element in `svg`, in document order.
+fn text_xs(svg: &str) -> Vec<f32> {
+    svg.match_indices("<text ")
+        .map(|(at, _)| {
+            let element = &svg[at..];
+            let tag = &element[..element.find('>').expect("svg: unclosed text tag")];
+            let start = tag.find(" x=\"").expect("svg: text without x") + 4;
+            let len = tag[start..].find('"').expect("svg: unclosed x");
+            tag[start..start + len].parse().expect("svg: x is not a number")
+        })
+        .collect()
+}
+
+#[test]
+fn key_labels_start_inside_the_canvas_width() {
+    // Twelve long names on a 300 px canvas: every label, the key's and the axes', starts before
+    // the right edge, so the band never writes text past the canvas.
+    let names: Vec<String> = (0..12).map(|i| format!("category-{i:02}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let svg = sized_category_plot(Theme::midnight(), &refs, 300, 280)
+        .build()
+        .expect("builds")
+        .to_svg()
+        .expect("renders");
+    let xs = text_xs(&svg);
+    assert!(xs.len() > 12, "svg: the key labels are missing");
+    assert!(xs.iter().all(|&x| x < 300.0), "svg: a label starts past the canvas width: {xs:?}");
+}
+
 /// Exact-colour pixel count of a rendered framebuffer.
 fn count(fb: &Framebuffer, c: Rgba) -> usize {
     count_from(fb, c, 0)
