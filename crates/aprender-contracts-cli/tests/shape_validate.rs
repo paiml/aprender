@@ -62,13 +62,13 @@ fn a_warning_is_printed_and_still_conforms() {
 
 #[test]
 fn an_input_that_cannot_be_judged_exits_2() {
-    let unsupported = format!("{SHAPES}        hasValue: Home\n");
+    let unsupported = format!("{SHAPES}        languageIn: [en]\n");
     for (data, shapes, want) in [
         (None, Some(SHAPES), "data.nt"),
         (Some(DATA), None, "shapes.yaml"),
         (Some("<a> <b> .\n"), Some(SHAPES), "line 1"),
         (Some(DATA), Some(": ["), "shapes.yaml"),
-        (Some(DATA), Some(unsupported.as_str()), "hasValue"),
+        (Some(DATA), Some(unsupported.as_str()), "languageIn"),
         (Some(DATA), Some("{}\n"), "no shape"),
     ] {
         let (code, text) = run(data, shapes);
