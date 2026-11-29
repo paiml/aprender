@@ -26,8 +26,11 @@ pub const MAX_SPREAD_VALUE: f64 = 1e12;
 /// `sqrt(3)`, as a literal so that it is a constant.
 const SQRT3: f64 = 1.732_050_807_568_877_2;
 
-/// Coordinates at or above `2^52` cannot be cube-rounded exactly; picks beyond it are errors.
-const MAX_COORD: f64 = 4_503_599_627_370_496.0;
+/// Bound on `|coordinate|` for exact picks. [`HexLayout::pick`] returns `OutOfRange` for any axial
+/// value at or beyond `2^48`, and [`AxialWindow::new`] refuses any bound at or beyond it. The
+/// rounding error of a cell centre grows with the magnitude (about 2^-52 relative), so at this
+/// bound it is roughly a sixteenth of a cell, inside the cube-rounding tolerance of one half.
+const MAX_COORD: f64 = 281_474_976_710_656.0;
 
 /// Overlap below this fraction of the polygon area is treated as no overlap.
 const NEGLIGIBLE_REL: f64 = 1e-12;
@@ -162,7 +165,8 @@ impl HexLayout {
         (self.origin.0 + self.radius * SQRT3 * (q + r / 2.0), self.origin.1 + self.radius * 1.5 * r)
     }
 
-    /// The cell containing a pixel point, by cube rounding. Constant time.
+    /// The cell containing a pixel point, by cube rounding. Constant time. An axial value at or
+    /// beyond `2^48` in magnitude is [`HexError::OutOfRange`], never a possibly neighbouring cell.
     pub fn pick(&self, p: (f64, f64)) -> Result<Cell, HexError> {
         if !(p.0.is_finite() && p.1.is_finite()) {
             return Err(HexError::NonFinite { what: "point" });
@@ -216,12 +220,13 @@ pub struct AxialWindow {
 }
 
 impl AxialWindow {
-    /// A validated window. Bounds must be ordered, and the cell count must not exceed
-    /// [`MAX_WINDOW_CELLS`].
+    /// A validated window. Bounds must be ordered, every bound must lie strictly inside the exact
+    /// pick range (`|value| < 2^48`), and the cell count must not exceed [`MAX_WINDOW_CELLS`].
     pub fn new(q_min: i64, q_max: i64, r_min: i64, r_max: i64) -> Result<Self, HexError> {
         let window = Self { q_min, q_max, r_min, r_max };
         let invalid = HexError::InvalidWindow { q_min, q_max, r_min, r_max };
-        if q_min > q_max || r_min > r_max {
+        let in_range = [q_min, q_max, r_min, r_max].iter().all(|&v| (v as f64).abs() < MAX_COORD);
+        if q_min > q_max || r_min > r_max || !in_range {
             return Err(invalid);
         }
         match window.width().checked_mul(window.height()) {

@@ -405,3 +405,55 @@ fn window_cell_count_is_bounded() {
     ));
     assert!(AxialWindow::new(0, 0, 0, 0).is_ok());
 }
+
+/// The exact-pick bound is 2^48. A centre at or beyond it is refused with `OutOfRange`; it is
+/// never a neighbouring cell. The brief's cell (3152519739159350, 1576259869579673) used to
+/// pick `q - 1` at the old 2^52 bound (PMAT-7511 review round 2).
+#[test]
+fn pick_refuses_centres_beyond_the_coordinate_bound() {
+    let layout = HexLayout::new((0.0, 0.0), 1.0).expect("valid layout");
+    let beyond = 1i64 << 48;
+    for c in [
+        Cell { q: beyond + 1024, r: 0 },
+        Cell { q: 0, r: -(beyond + 1024) },
+        Cell { q: -(beyond + 1024), r: beyond + 1024 },
+        Cell { q: 3_152_519_739_159_350, r: 1_576_259_869_579_673 },
+    ] {
+        assert!(
+            matches!(layout.pick(layout.center(c)), Err(HexError::OutOfRange { .. })),
+            "centre of {c:?} is beyond the exact-pick bound"
+        );
+    }
+}
+
+/// Centres just inside the 2^48 bound round-trip, in several directions.
+#[test]
+fn pick_round_trips_centres_just_inside_the_coordinate_bound() {
+    let layout = HexLayout::new((0.0, 0.0), 1.0).expect("valid layout");
+    let m = (1i64 << 48) - 1;
+    for c in [
+        Cell { q: m, r: 0 },
+        Cell { q: 0, r: m },
+        Cell { q: -m, r: m },
+        Cell { q: m, r: -m },
+        Cell { q: -m, r: 0 },
+        Cell { q: m - 2, r: 1 },
+        Cell { q: m - 3, r: m / 2 - 1 },
+    ] {
+        assert_eq!(layout.pick(layout.center(c)), Ok(c), "centre of {c:?} must pick {c:?}");
+    }
+}
+
+/// An axial window cannot hold a coordinate at or beyond the exact-pick bound.
+#[test]
+fn window_refuses_coordinates_beyond_the_coordinate_bound() {
+    let far = 1i64 << 50;
+    let beyond = 1i64 << 48;
+    assert!(matches!(AxialWindow::new(-far, -far + 1, 0, 0), Err(HexError::InvalidWindow { .. })));
+    assert!(matches!(
+        AxialWindow::new(0, 0, beyond, beyond + 1),
+        Err(HexError::InvalidWindow { .. })
+    ));
+    assert!(matches!(AxialWindow::new(0, beyond, 0, 0), Err(HexError::InvalidWindow { .. })));
+    assert!(AxialWindow::new(beyond - 2, beyond - 1, 0, 0).is_ok());
+}
