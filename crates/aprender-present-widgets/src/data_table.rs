@@ -7,6 +7,7 @@ use presentar_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::any::Any;
+use std::cmp::Ordering;
 use std::time::Duration;
 
 /// Column definition for a data table.
@@ -180,8 +181,12 @@ impl TableRow {
 pub struct DataTable {
     /// Column definitions
     columns: Vec<TableColumn>,
-    /// Row data
+    /// Row data, in current (possibly sorted) order
     rows: Vec<TableRow>,
+    /// Original insertion position of each row in `rows` (same length as `rows`);
+    /// restores the original order when the sort is cleared
+    #[serde(default)]
+    row_seq: Vec<usize>,
     /// Row height
     row_height: f32,
     /// Header height
@@ -226,6 +231,7 @@ impl Default for DataTable {
         Self {
             columns: Vec::new(),
             rows: Vec::new(),
+            row_seq: Vec::new(),
             row_height: 40.0,
             header_height: 44.0,
             sort_column: None,
@@ -269,17 +275,21 @@ impl DataTable {
         self
     }
 
-    /// Add a row.
+    /// Add a row. If a sort is set, the row is placed in sorted order.
     #[must_use]
     pub fn row(mut self, row: TableRow) -> Self {
-        self.rows.push(row);
+        self.push_row(row);
+        self.resort_if_sorted();
         self
     }
 
-    /// Add multiple rows.
+    /// Add multiple rows. If a sort is set, the rows are placed in sorted order.
     #[must_use]
     pub fn rows(mut self, rows: impl IntoIterator<Item = TableRow>) -> Self {
-        self.rows.extend(rows);
+        for row in rows {
+            self.push_row(row);
+        }
+        self.resort_if_sorted();
         self
     }
 
@@ -426,19 +436,64 @@ impl DataTable {
         }
     }
 
-    /// Set sort column and direction.
+    /// Set sort column and direction, reordering the rows.
+    ///
+    /// Numbers sort numerically; NaN and empty values sort last in both
+    /// directions; ties keep their original order. The selected row, if any,
+    /// stays selected after it moves.
     pub fn set_sort(&mut self, column: impl Into<String>, direction: SortDirection) {
         self.sort_column = Some(column.into());
         self.sort_direction = direction;
+        self.apply_sort();
     }
 
     /// Clear the sort and restore the original row order.
-    pub fn clear_sort(&mut self) {}
+    pub fn clear_sort(&mut self) {
+        self.sort_column = None;
+        self.apply_sort();
+    }
 
     /// Clear data.
     pub fn clear(&mut self) {
         self.rows.clear();
+        self.row_seq.clear();
         self.selected_row = None;
+    }
+
+    /// Make `row_seq` one entry per row (a deserialized table may lack it).
+    fn ensure_seq(&mut self) {
+        if self.row_seq.len() != self.rows.len() {
+            self.row_seq = (0..self.rows.len()).collect();
+        }
+    }
+
+    /// Append a row, recording its original position.
+    fn push_row(&mut self, row: TableRow) {
+        self.ensure_seq();
+        self.row_seq.push(self.rows.len());
+        self.rows.push(row);
+    }
+
+    /// Re-sort after a row was added, when a sort is set.
+    fn resort_if_sorted(&mut self) {
+        if self.sort_column.is_some() {
+            self.apply_sort();
+        }
+    }
+
+    /// Reorder `rows` by the current sort, keeping the selection on its row.
+    fn apply_sort(&mut self) {
+        self.ensure_seq();
+        let sort = self
+            .sort_column
+            .as_deref()
+            .map(|column| (column, self.sort_direction));
+        let order = display_order(&self.rows, &self.row_seq, sort);
+        let selected_seq = self.selected_row.and_then(|i| self.row_seq.get(i).copied());
+        self.rows = order.iter().map(|&i| self.rows[i].clone()).collect();
+        self.row_seq = order.iter().map(|&i| self.row_seq[i]).collect();
+        self.selected_row =
+            selected_seq.and_then(|seq| self.row_seq.iter().position(|&s| s == seq));
     }
 
     /// Calculate total width.
@@ -459,6 +514,76 @@ impl DataTable {
     fn row_y(&self, index: usize) -> f32 {
         (index as f32).mul_add(self.row_height, self.bounds.y + self.header_height)
     }
+}
+
+/// Comparable form of a present (non-missing) cell value.
+#[derive(Debug, Clone, Copy)]
+enum SortKey<'a> {
+    Bool(bool),
+    Number(f64),
+    Text(&'a str),
+}
+
+/// Sort key of a cell; `None` marks a missing value (absent, empty, or NaN).
+fn sort_key(cell: Option<&CellValue>) -> Option<SortKey<'_>> {
+    match cell? {
+        CellValue::Text(s) => Some(SortKey::Text(s)),
+        CellValue::Number(n) if !n.is_nan() => Some(SortKey::Number(*n)),
+        CellValue::Bool(b) => Some(SortKey::Bool(*b)),
+        CellValue::Number(_) | CellValue::Empty => None,
+    }
+}
+
+/// Position of each kind in the total order across kinds: bool, number, text.
+const fn kind_rank(key: SortKey<'_>) -> u8 {
+    match key {
+        SortKey::Bool(_) => 0,
+        SortKey::Number(_) => 1,
+        SortKey::Text(_) => 2,
+    }
+}
+
+/// Ascending order of two present keys; numbers compare numerically.
+fn compare_present(a: SortKey<'_>, b: SortKey<'_>) -> Ordering {
+    match (a, b) {
+        (SortKey::Bool(x), SortKey::Bool(y)) => x.cmp(&y),
+        (SortKey::Number(x), SortKey::Number(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+        (SortKey::Text(x), SortKey::Text(y)) => x.cmp(y),
+        _ => kind_rank(a).cmp(&kind_rank(b)),
+    }
+}
+
+/// Compare two cells for a sort. Missing values are last in both directions.
+fn compare_keys(
+    a: Option<SortKey<'_>>,
+    b: Option<SortKey<'_>>,
+    direction: SortDirection,
+) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(x), Some(y)) => match direction {
+            SortDirection::Ascending => compare_present(x, y),
+            SortDirection::Descending => compare_present(x, y).reverse(),
+        },
+    }
+}
+
+/// Row indices in display order: original order first, then a stable sort by `sort`.
+fn display_order(
+    rows: &[TableRow],
+    seq: &[usize],
+    sort: Option<(&str, SortDirection)>,
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by_key(|&i| seq[i]);
+    if let Some((column, direction)) = sort {
+        let keys: Vec<Option<SortKey<'_>>> =
+            rows.iter().map(|row| sort_key(row.get(column))).collect();
+        order.sort_by(|&a, &b| compare_keys(keys[a], keys[b], direction));
+    }
+    order
 }
 
 impl Widget for DataTable {

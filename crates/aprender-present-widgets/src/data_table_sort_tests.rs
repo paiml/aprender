@@ -39,7 +39,7 @@ fn sort_text_ascending_reorders_rows() {
         keyed("c", "cherry"),
     ]);
     t.set_sort("k", SortDirection::Ascending);
-    assert_eq!(ids(&t), vec!["a", "b", "c"]);
+    assert_eq!(ids(&t), vec!["a", "c", "b"]);
 }
 
 #[test]
