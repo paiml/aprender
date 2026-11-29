@@ -45,7 +45,7 @@ if [ "$rc" -eq 2 ] && [ -z "$out" ]; then pass; else fail "no-ancestor: want exi
 
 # 3. negative control: the sort-only pick (v0.2.0, not an ancestor) is refused, never reconciled
 rc=0; err="$(bash "$check" v0.3.0 --prev-tag v0.2.0 2>&1 >/dev/null)" || rc=$?
-if [ "$rc" -ne 0 ] && printf '%s' "$err" | grep -q "is not an ancestor"; then pass
+if [ "$rc" -ne 0 ] && grep -q "is not an ancestor" <<<"$err"; then pass
 else fail "negative: want non-zero refusal naming the ancestor, got rc=${rc} err='${err}'"; fi
 
 printf 'release_prev_tag_test: %s case(s), %s failure(s)\n' "$cases" "$fails"
