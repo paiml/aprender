@@ -177,3 +177,92 @@ fn default_theme_keeps_the_polygon_fill() {
     assert_eq!(count(&fb, gold()), 0, "the default theme takes no palette colour");
     assert_eq!(count(&fb, blue()), 0, "the default theme takes no palette colour");
 }
+
+/// The midnight grid colour, which is the map outline colour (PMAT-7507).
+fn outline() -> Rgba {
+    Rgba::rgb(0x2A, 0x35, 0x52)
+}
+
+/// The SVG attribute an outline of `c` is written as.
+fn stroke_of(c: Rgba) -> String {
+    format!("stroke=\"rgb({},{},{})\"", c.r, c.g, c.b)
+}
+
+/// Two squares sharing the edge at x = 1.
+fn adjacent_features() -> Vec<Vec<Vec<(f64, f64)>>> {
+    vec![vec![square(0.0)], vec![square(1.0)]]
+}
+
+/// One feature: a 3 by 3 square with a 1 by 1 square hole in its middle.
+fn holed_feature() -> Vec<Vec<Vec<(f64, f64)>>> {
+    let outer = vec![(0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (0.0, 3.0)];
+    let hole = vec![(1.0, 1.0), (2.0, 1.0), (2.0, 2.0), (1.0, 2.0)];
+    vec![vec![outer, hole]]
+}
+
+fn feature_plot(features: Vec<Vec<Vec<(f64, f64)>>>, theme: Theme) -> GGPlot {
+    GGPlot::new()
+        .geom(Geom::polygon(features))
+        .coord(Coord::geo(Identity))
+        .theme(theme)
+        .dimensions(180, 180)
+}
+
+#[test]
+fn midnight_theme_carries_the_grid_colour_as_map_border() {
+    assert_eq!(Theme::midnight().map_border, Some(outline()));
+    assert_eq!(Theme::grey().map_border, None);
+}
+
+#[test]
+fn midnight_adjacent_polygons_have_a_border_between_them() {
+    let plot = feature_plot(adjacent_features(), Theme::midnight()).build().expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    assert!(count(&fb, outline()) > 0, "no border drawn between the two regions");
+    let svg = plot.to_svg().expect("renders");
+    assert!(svg.contains(&stroke_of(outline())), "svg: no outline on the regions");
+}
+
+#[test]
+fn midnight_hex_map_has_borders_round_every_hexagon() {
+    let plot = hex_plot(Theme::midnight()).build().expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    assert!(count(&fb, outline()) > 0, "no border drawn round the hexagons");
+    let svg = plot.to_svg().expect("renders");
+    assert!(svg.contains(&stroke_of(outline())), "svg: no outline on the hexagons");
+}
+
+#[test]
+fn midnight_polygon_holes_get_a_border_too() {
+    let outer_only = vec![vec![vec![(0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (0.0, 3.0)]]];
+    let without_hole = feature_plot(outer_only, Theme::midnight())
+        .build()
+        .expect("builds")
+        .to_framebuffer()
+        .expect("renders");
+    let with_hole = feature_plot(holed_feature(), Theme::midnight())
+        .build()
+        .expect("builds")
+        .to_framebuffer()
+        .expect("renders");
+    assert!(
+        count(&with_hole, outline()) > count(&without_hole, outline()),
+        "the hole's edge has no border"
+    );
+}
+
+#[test]
+fn default_theme_draws_no_map_border() {
+    let poly = feature_plot(adjacent_features(), Theme::grey());
+    let fb = poly.build().expect("builds").to_framebuffer().expect("renders");
+    assert_eq!(count(&fb, outline()), 0, "the default theme drew an outline");
+    let svg = feature_plot(adjacent_features(), Theme::grey())
+        .build()
+        .expect("builds")
+        .to_svg()
+        .expect("renders");
+    assert!(!svg.contains("stroke="), "svg: the default theme drew a stroke");
+    let hex = hex_plot(Theme::grey()).build().expect("builds");
+    let hex_svg = hex.to_svg().expect("renders");
+    assert!(!hex_svg.contains("stroke="), "svg: the default theme drew a hex stroke");
+}
