@@ -337,15 +337,19 @@ fn plain_colour(
 }
 
 fn category_cells<'a>(layer: &Layer, data: &'a DataFrame, aes: &Aes) -> Option<&'a [DataValue]> {
-    if !matches!(layer.geom.geom_type, GeomType::Point { .. }) {
-        return None;
+    match layer.geom.geom_type {
+        GeomType::Point { .. } => text_column(data, aes.color.as_deref()),
+        GeomType::Bar { .. } | GeomType::Area { .. } => text_column(data, aes.fill.as_deref())
+            .or_else(|| text_column(data, aes.color.as_deref())),
+        _ => None,
     }
-    let cells = data.get(aes.color.as_deref()?)?;
+}
+
+/// The column `name` when it is a text column: at least one text cell and no number cell.
+fn text_column<'a>(data: &'a DataFrame, name: Option<&str>) -> Option<&'a [DataValue]> {
+    let cells = data.get(name?)?;
     let text = cells.iter().any(|c| c.as_str().is_some());
-    if !text || cells.iter().any(|c| c.as_f32().is_some()) {
-        return None;
-    }
-    Some(cells)
+    (text && !cells.iter().any(|c| c.as_f32().is_some())).then_some(cells)
 }
 
 /// A built GGPlot ready for rendering.
@@ -1059,7 +1063,8 @@ impl BuiltGGPlot {
             y.push(y_axis.position(ys.get(i).unwrap_or(&MISSING))?);
         }
         let rows: Vec<usize> = (0..x.len()).collect();
-        let colours = self.point_row_colours(layer, data, &aes, &rows);
+        let fallback = aes.color_value.unwrap_or(point_defaults::COLOUR);
+        let colours = self.row_colours(layer, data, &aes, &rows, fallback);
         let points = Self::point_aes(layer, &aes, &colours);
         Ok(BuiltLayer {
             x,
@@ -1099,7 +1104,8 @@ impl BuiltGGPlot {
                 }
             }
         }
-        let colours = self.point_row_colours(layer, data, &aes, &rows);
+        let fallback = aes.color_value.unwrap_or(point_defaults::COLOUR);
+        let colours = self.row_colours(layer, data, &aes, &rows, fallback);
         let points = Self::point_aes(layer, &aes, &colours);
         Ok(BuiltLayer {
             x,
@@ -1137,18 +1143,17 @@ impl BuiltGGPlot {
         }
     }
 
-    /// PMAT-7507: the colour of each row in `rows` for a point layer. A text colour column under a
-    /// palette theme colours each point by its category; every other row takes the layer colour
-    /// (`color_value`, which `build` fills from the palette). With no palette this is the layer
-    /// colour for every row, as before.
-    fn point_row_colours(
+    /// PMAT-7507: the colour of each row in `rows` for a point, bar or area layer. A category layer
+    /// (see `category_colours`) colours each row by its category; every other row takes `fallback`,
+    /// the layer colour. With no palette this is `fallback` for every row, as before.
+    fn row_colours(
         &self,
         layer: &Layer,
         data: &DataFrame,
         aes: &Aes,
         rows: &[usize],
+        fallback: Rgba,
     ) -> Vec<Rgba> {
-        let fallback = aes.color_value.unwrap_or(point_defaults::COLOUR);
         let categories = self.category_colours(layer, data, aes);
         rows.iter()
             .map(|&i| categories.as_ref().and_then(|c| c.get(i).copied()).unwrap_or(fallback))
@@ -1168,6 +1173,43 @@ impl BuiltGGPlot {
         let numbering = self.category_numbering()?;
         let grey = self.theme.axis_color;
         Some(cells.iter().map(|cell| numbering.colour(cell, palette, grey)).collect())
+    }
+
+    /// PMAT-7507: the series of a category area layer, one per category in numbering order, then one
+    /// for the blank cells in grey. Each is its colour at `alpha` and the positions into `kept` of its
+    /// rows, in row order; a series with no rows is left out. `None` unless `category_colours` would
+    /// colour the layer.
+    fn area_series(
+        &self,
+        layer: &Layer,
+        data: &DataFrame,
+        aes: &Aes,
+        kept: &[usize],
+        alpha: u8,
+    ) -> Option<Vec<(Rgba, Vec<usize>)>> {
+        let palette = self.theme.palette.filter(|p| !p.is_empty())?;
+        if !layer.palette_default {
+            return None;
+        }
+        let grey = self.theme.axis_color;
+        let cells = category_cells(layer, data, aes)?;
+        let numbering = self.category_numbering()?;
+        let ncat = numbering.len();
+        let mut groups: Vec<Vec<usize>> = vec![Vec::new(); ncat + 1];
+        for (position, &row) in kept.iter().enumerate() {
+            let slot = cells.get(row).and_then(|cell| numbering.slot(cell)).unwrap_or(ncat);
+            groups[slot].push(position);
+        }
+        let series = groups
+            .into_iter()
+            .enumerate()
+            .filter(|(_, rows)| !rows.is_empty())
+            .map(|(slot, rows)| {
+                let c = if slot < ncat { palette[slot % palette.len()] } else { grey };
+                (Rgba::new(c.r, c.g, c.b, alpha), rows)
+            })
+            .collect();
+        Some(series)
     }
 
     /// The one category numbering of the plot: the text colour columns of all its palette-default
@@ -1277,7 +1319,8 @@ impl BuiltGGPlot {
         match &layer.geom.geom_type {
             GeomType::Point { shape } => {
                 // ggplot2's GeomPoint defaults: black, size 1.5 mm, stroke 0.5 mm.
-                let colours = self.point_row_colours(layer, data, &aes, &kept);
+                let fallback = aes.color_value.unwrap_or(point_defaults::COLOUR);
+                let colours = self.row_colours(layer, data, &aes, &kept, fallback);
                 let size_mm = aes.size_value.map_or(point_defaults::SIZE_MM, f64::from);
                 let diameter = point_diameter_px(size_mm, point_defaults::STROKE_MM) as f32;
                 Self::render_points(
@@ -1285,11 +1328,27 @@ impl BuiltGGPlot {
                 );
             }
             GeomType::Bar { width: bar_width } => {
-                Self::render_bars(fb, &x_data, &y_data, x_scale, y_scale, color, *bar_width);
+                let colours = self.row_colours(layer, data, &aes, &kept, color);
+                Self::render_bars(fb, &x_data, &y_data, x_scale, y_scale, &colours, *bar_width);
             }
             GeomType::Area { alpha } => {
-                let area_color = Rgba::new(color.r, color.g, color.b, (255.0 * alpha) as u8);
-                Self::render_area(fb, &x_data, &y_data, x_scale, y_scale, area_color);
+                let area_alpha = (255.0 * alpha) as u8;
+                match self.area_series(layer, data, &aes, &kept, area_alpha) {
+                    // PMAT-7507: one series per category, each drawn on its own, in category order.
+                    Some(series) => {
+                        let points: Vec<(f32, f32)> =
+                            x_data.iter().copied().zip(y_data.iter().copied()).collect();
+                        for (colour, rows) in series {
+                            let (xs, ys): (Vec<f32>, Vec<f32>) =
+                                rows.iter().map(|&j| points[j]).unzip();
+                            Self::render_area(fb, &xs, &ys, x_scale, y_scale, colour);
+                        }
+                    }
+                    None => {
+                        let area_color = Rgba::new(color.r, color.g, color.b, area_alpha);
+                        Self::render_area(fb, &x_data, &y_data, x_scale, y_scale, area_color);
+                    }
+                }
             }
             _ => {} // Other geoms not fully implemented yet
         }
@@ -1388,10 +1447,10 @@ impl BuiltGGPlot {
         y_data: &[f32],
         x_scale: &LinearScale,
         y_scale: &LinearScale,
-        color: Rgba,
+        colours: &[Rgba],
         bar_width: f32,
     ) {
-        let n = x_data.len().min(y_data.len());
+        let n = x_data.len().min(y_data.len()).min(colours.len());
         if n == 0 {
             return;
         }
@@ -1403,10 +1462,10 @@ impl BuiltGGPlot {
             return;
         };
 
-        for i in 0..n {
-            let (Some(x), Some(y)) =
-                (Self::pixel(x_scale, x_data[i]), Self::pixel(y_scale, y_data[i]))
-            else {
+        // PMAT-7507: one colour per row, in row order; a later bar paints over an earlier one where
+        // they overlap (bars are not stacked or dodged).
+        for ((&xv, &yv), &color) in x_data.iter().zip(y_data).zip(colours).take(n) {
+            let (Some(x), Some(y)) = (Self::pixel(x_scale, xv), Self::pixel(y_scale, yv)) else {
                 continue;
             };
 
@@ -2041,7 +2100,7 @@ mod tests {
         let mut fb = Framebuffer::new(400, 300).expect("fb");
         fb.clear(Rgba::WHITE);
         let ink = Rgba::new(10, 20, 30, 255);
-        BuiltGGPlot::render_bars(&mut fb, &xs, ys, &x_scale, &y_scale, ink, width);
+        BuiltGGPlot::render_bars(&mut fb, &xs, ys, &x_scale, &y_scale, &vec![ink; n], width);
 
         let slot = 331.0_f64 / n as f64;
         let bar_w = (slot * f64::from(width)).max(1.0).floor() as i64;
