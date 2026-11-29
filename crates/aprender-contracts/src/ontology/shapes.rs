@@ -267,6 +267,20 @@ pub fn parse_shapes(stem: &str, doc: &serde_yaml::Value) -> Result<Vec<NodeShape
     parse_shapes_with(stem, doc, &TargetMap::new())
 }
 
+/// [`parse_shapes`] over the YAML text of a standalone shapes file (#7561). Here every top-level key must be one
+/// that is read: a misspelled `shapes:` would otherwise drop its constraints and still report "conforms".
+pub fn parse_shapes_str(stem: &str, text: &str) -> Result<Vec<NodeShape>, String> {
+    let doc: serde_yaml::Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+    let map = doc.as_mapping().ok_or("the shapes file is not a mapping")?;
+    for key in map.keys() {
+        let key = key.as_str().unwrap_or("?");
+        if !["shape", "shapes", "allow_empty"].contains(&key) {
+            return Err(format!("unknown top-level key `{key}`"));
+        }
+    }
+    parse_shapes(stem, &doc).map_err(|e| e.to_string())
+}
+
 /// Every shape a contract declares: its `shape:` block (id = the stem) and each entry of its `shapes:` list
 /// (id = the entry's own `id`, required, so a contract may hold several shapes that are armed one by one —
 /// ONT-4c1's `ladder-measured` and `ladder-green`). An entry without `id`, or an `id` that repeats within the
@@ -532,10 +546,14 @@ fn parse_property(
         max_inclusive: numeric_bound(shape, pm, "maxInclusive")?,
         min_exclusive: numeric_bound(shape, pm, "minExclusive")?,
         max_exclusive: numeric_bound(shape, pm, "maxExclusive")?,
-        resolves: pm
-            .get("resolves")
-            .and_then(serde_yaml::Value::as_str)
-            .map(String::from),
+        resolves: match pm.get("resolves") {
+            None => None,
+            Some(v) => Some(
+                v.as_str()
+                    .ok_or_else(|| malformed("`resolves` is not a string".into()))?
+                    .to_string(),
+            ),
+        },
         severity,
     })
 }

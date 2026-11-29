@@ -36,6 +36,7 @@ pub mod query;
 pub mod roofline;
 pub mod scaffold;
 pub mod score;
+pub mod shape_validate;
 pub mod status;
 pub mod tla;
 pub mod unlock;
