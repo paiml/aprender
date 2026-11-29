@@ -1,0 +1,281 @@
+//! Tests for `DataTable` sorting: rows are reordered, selection follows its row,
+//! numeric order is total with missing values last, and clearing restores order.
+
+use super::*;
+use presentar_core::{BoxStyle, DrawCommand, RecordingCanvas};
+
+/// Row with an id and a keyed value (column `k`).
+fn keyed(id: &str, value: impl Into<CellValue>) -> TableRow {
+    TableRow::new().cell("id", id).cell("k", value)
+}
+
+/// Row with an id and no value in column `k`.
+fn unkeyed(id: &str) -> TableRow {
+    TableRow::new().cell("id", id)
+}
+
+/// Table with an id column and a sortable value column `k`.
+fn table_with(rows: Vec<TableRow>) -> DataTable {
+    DataTable::new()
+        .column(TableColumn::new("id", "ID").sortable())
+        .column(TableColumn::new("k", "K").sortable())
+        .rows(rows)
+}
+
+/// Row ids in current row order.
+fn ids(table: &DataTable) -> Vec<String> {
+    table
+        .get_rows()
+        .iter()
+        .map(|r| r.get("id").map(CellValue::display).unwrap_or_default())
+        .collect()
+}
+
+#[test]
+fn sort_text_ascending_reorders_rows() {
+    let mut t = table_with(vec![
+        keyed("b", "pear"),
+        keyed("a", "apple"),
+        keyed("c", "cherry"),
+    ]);
+    t.set_sort("k", SortDirection::Ascending);
+    assert_eq!(ids(&t), vec!["a", "b", "c"]);
+}
+
+#[test]
+fn sort_text_descending_reorders_rows() {
+    let mut t = table_with(vec![
+        keyed("b", "pear"),
+        keyed("a", "apple"),
+        keyed("c", "cherry"),
+    ]);
+    t.set_sort("k", SortDirection::Descending);
+    assert_eq!(ids(&t), vec!["b", "c", "a"]);
+}
+
+#[test]
+fn sort_numbers_numerically_not_lexically() {
+    let mut t = table_with(vec![keyed("a", 10), keyed("b", 9), keyed("c", 100)]);
+    t.set_sort("k", SortDirection::Ascending);
+    assert_eq!(ids(&t), vec!["b", "a", "c"]);
+}
+
+#[test]
+fn sort_numbers_descending() {
+    let mut t = table_with(vec![keyed("a", 10), keyed("b", 9), keyed("c", 100)]);
+    t.set_sort("k", SortDirection::Descending);
+    assert_eq!(ids(&t), vec!["c", "a", "b"]);
+}
+
+#[test]
+fn nan_and_missing_are_last_ascending() {
+    let mut t = table_with(vec![
+        keyed("a", f64::NAN),
+        keyed("b", CellValue::Empty),
+        keyed("c", 2.0),
+        unkeyed("d"),
+        keyed("e", -1.0),
+    ]);
+    t.set_sort("k", SortDirection::Ascending);
+    assert_eq!(ids(&t), vec!["e", "c", "a", "b", "d"]);
+}
+
+#[test]
+fn nan_and_missing_are_last_descending() {
+    let mut t = table_with(vec![
+        keyed("a", f64::NAN),
+        keyed("b", CellValue::Empty),
+        keyed("c", 2.0),
+        unkeyed("d"),
+        keyed("e", -1.0),
+    ]);
+    t.set_sort("k", SortDirection::Descending);
+    assert_eq!(ids(&t), vec!["c", "e", "a", "b", "d"]);
+}
+
+#[test]
+fn ties_keep_original_order_ascending() {
+    let mut t = table_with(vec![
+        keyed("a", 1),
+        keyed("b", 0),
+        keyed("c", 1),
+        keyed("d", 0),
+    ]);
+    t.set_sort("k", SortDirection::Ascending);
+    assert_eq!(ids(&t), vec!["b", "d", "a", "c"]);
+}
+
+#[test]
+fn ties_keep_original_order_descending() {
+    let mut t = table_with(vec![
+        keyed("a", 1),
+        keyed("b", 0),
+        keyed("c", 1),
+        keyed("d", 0),
+    ]);
+    t.set_sort("k", SortDirection::Descending);
+    assert_eq!(ids(&t), vec!["a", "c", "b", "d"]);
+}
+
+#[test]
+fn signed_zero_is_a_tie() {
+    let mut t = table_with(vec![keyed("a", 0.0), keyed("b", -0.0), keyed("c", -1.0)]);
+    t.set_sort("k", SortDirection::Ascending);
+    assert_eq!(ids(&t), vec!["c", "a", "b"]);
+}
+
+#[test]
+fn mixed_kinds_order_bool_then_number_then_text() {
+    let mut t = table_with(vec![
+        keyed("t", "x"),
+        keyed("n", 1),
+        keyed("f", false),
+        keyed("tr", true),
+        keyed("n0", 0),
+        keyed("t2", "a"),
+    ]);
+    t.set_sort("k", SortDirection::Ascending);
+    assert_eq!(ids(&t), vec!["f", "tr", "n0", "n", "t2", "t"]);
+    t.set_sort("k", SortDirection::Descending);
+    assert_eq!(ids(&t), vec!["t", "t2", "n", "n0", "tr", "f"]);
+}
+
+#[test]
+fn unknown_sort_column_keeps_original_order() {
+    let mut t = table_with(vec![keyed("b", 2), keyed("a", 1)]);
+    t.set_sort("nope", SortDirection::Ascending);
+    assert_eq!(ids(&t), vec!["b", "a"]);
+}
+
+#[test]
+fn clear_sort_restores_original_order() {
+    let mut t = table_with(vec![keyed("b", 2), keyed("a", 3), keyed("c", 1)]);
+    t.set_sort("k", SortDirection::Descending);
+    assert_eq!(ids(&t), vec!["a", "b", "c"]);
+    t.clear_sort();
+    assert_eq!(ids(&t), vec!["b", "a", "c"]);
+    assert!(t.get_sort_column().is_none());
+}
+
+#[test]
+fn selection_follows_the_selected_row() {
+    let mut t = table_with(vec![keyed("a", 3), keyed("b", 1), keyed("c", 2)]);
+    t.select_row(Some(0));
+    t.set_sort("k", SortDirection::Ascending);
+    let selected = t.get_selected_row().expect("selection kept");
+    assert_eq!(selected, 2);
+    assert_eq!(ids(&t)[selected], "a");
+}
+
+#[test]
+fn selection_follows_the_row_back_when_sort_cleared() {
+    let mut t = table_with(vec![keyed("a", 3), keyed("b", 1), keyed("c", 2)]);
+    t.select_row(Some(0));
+    t.set_sort("k", SortDirection::Ascending);
+    t.clear_sort();
+    assert_eq!(t.get_selected_row(), Some(0));
+    assert_eq!(ids(&t)[0], "a");
+}
+
+#[test]
+fn no_selection_stays_none_after_sort() {
+    let mut t = table_with(vec![keyed("a", 3), keyed("b", 1)]);
+    t.set_sort("k", SortDirection::Ascending);
+    assert!(t.get_selected_row().is_none());
+}
+
+#[test]
+fn rows_added_after_sort_are_placed_in_sorted_order() {
+    let mut t = table_with(vec![keyed("a", 2), keyed("b", 1)]);
+    t.set_sort("k", SortDirection::Ascending);
+    let t = t.row(keyed("c", 0));
+    assert_eq!(ids(&t), vec!["c", "b", "a"]);
+}
+
+#[test]
+fn rows_extended_after_sort_are_sorted() {
+    let mut t = table_with(vec![keyed("a", 2)]);
+    t.set_sort("k", SortDirection::Ascending);
+    let t = t.rows(vec![keyed("b", 5), keyed("c", 1)]);
+    assert_eq!(ids(&t), vec!["c", "a", "b"]);
+}
+
+#[test]
+fn rows_after_clear_sort_by_the_active_sort() {
+    let mut t = table_with(vec![keyed("a", 2), keyed("b", 1)]);
+    t.set_sort("k", SortDirection::Ascending);
+    t.clear();
+    let t = t.rows(vec![keyed("x", 9), keyed("y", 4)]);
+    assert_eq!(ids(&t), vec!["y", "x"]);
+}
+
+#[test]
+fn paint_draws_rows_in_sorted_order() {
+    let mut t = table_with(vec![keyed("a", 3), keyed("b", 1), keyed("c", 2)]);
+    t.set_sort("k", SortDirection::Ascending);
+    t.bounds = Rect::new(0.0, 0.0, 300.0, 300.0);
+    let mut canvas = RecordingCanvas::new();
+    t.paint(&mut canvas);
+    let texts: Vec<String> = canvas
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            DrawCommand::Text { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .collect();
+    // Two header texts ("ID", "K") come first, then the body.
+    let body: Vec<&str> = texts.iter().skip(2).map(String::as_str).collect();
+    assert_eq!(body, vec!["b", "1", "c", "2", "a", "3"]);
+}
+
+#[test]
+fn paint_highlights_the_selected_row_at_its_sorted_position() {
+    let mut t = table_with(vec![keyed("a", 3), keyed("b", 1), keyed("c", 2)]).selectable(true);
+    t.select_row(Some(0));
+    t.set_sort("k", SortDirection::Ascending);
+    t.bounds = Rect::new(0.0, 0.0, 300.0, 300.0);
+    let mut canvas = RecordingCanvas::new();
+    t.paint(&mut canvas);
+    let highlighted: Vec<f32> = canvas
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            DrawCommand::Rect { bounds, style, .. } if *style == BoxStyle::fill(t.selected_bg) => {
+                Some(bounds.y)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(highlighted, vec![t.row_y(2)]);
+}
+
+#[test]
+fn sort_on_empty_table_is_a_no_op() {
+    let mut t = table_with(vec![]);
+    t.set_sort("k", SortDirection::Ascending);
+    assert!(t.get_rows().is_empty());
+}
+
+#[test]
+fn deserialized_table_without_sequence_still_sorts() {
+    let t = table_with(vec![keyed("a", 2), keyed("b", 1)]);
+    let mut value = serde_json::to_value(&t).expect("serialize");
+    value.as_object_mut().expect("object").remove("row_seq");
+    let mut back: DataTable = serde_json::from_value(value).expect("deserialize");
+    back.set_sort("k", SortDirection::Ascending);
+    assert_eq!(ids(&back), vec!["b", "a"]);
+    back.clear_sort();
+    assert_eq!(ids(&back), vec!["a", "b"]);
+}
+
+#[test]
+fn round_trip_keeps_original_order_for_clear_sort() {
+    let mut t = table_with(vec![keyed("a", 2), keyed("b", 1)]);
+    t.set_sort("k", SortDirection::Ascending);
+    let json = serde_json::to_string(&t).expect("serialize");
+    let mut back: DataTable = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(ids(&back), vec!["b", "a"]);
+    back.clear_sort();
+    assert_eq!(ids(&back), vec!["a", "b"]);
+}

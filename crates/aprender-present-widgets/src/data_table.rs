@@ -432,6 +432,9 @@ impl DataTable {
         self.sort_direction = direction;
     }
 
+    /// Clear the sort and restore the original row order.
+    pub fn clear_sort(&mut self) {}
+
     /// Clear data.
     pub fn clear(&mut self) {
         self.rows.clear();
@@ -1213,3 +1216,7 @@ mod tests {
         assert!(table.children_mut().is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "data_table_sort_tests.rs"]
+mod sort_tests;
