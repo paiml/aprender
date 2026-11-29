@@ -304,6 +304,7 @@ mod tests {
         NodeShape {
             id: id.into(),
             target_class: target.into(),
+            target_subjects_of: None,
             closed: false,
             ignored_properties: vec![],
             properties: vec![],

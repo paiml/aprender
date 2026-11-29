@@ -5,7 +5,7 @@
 //!
 //! | implemented | refused at parse (`error: shape uses unsupported <x>`, exit 3) |
 //! |---|---|
-//! | `targetClass` | `targetNode`, `targetSubjectsOf`, `targetObjectsOf` |
+//! | `targetClass`, or `targetSubjectsOf` (one of the two) | `targetNode`, `targetObjectsOf`, both targets on one shape |
 //! | `minCount`, `maxCount` | the `qualifiedValueShape` family |
 //! | `datatype`, `class`, `nodeKind` | — |
 //! | `in`, `pattern`, `minLength`, `maxLength` | `languageIn`, `uniqueLang` |
@@ -138,7 +138,10 @@ pub struct PropertyShape {
 pub struct NodeShape {
     /// The contract that declares it (its stem); nested `node` shapes are `<stem>/node/<path local>`.
     pub id: String,
+    /// Empty for a nested `node` shape and for a `targetSubjectsOf` shape.
     pub target_class: String,
+    /// `sh:targetSubjectsOf`: the focus nodes are the subjects of this predicate (SHACL §2.1.3.4).
+    pub target_subjects_of: Option<String>,
     pub closed: bool,
     pub ignored_properties: Vec<String>,
     pub properties: Vec<PropertyShape>,
@@ -206,6 +209,7 @@ pub fn expand(name: &str) -> String {
 
 const NODE_KEYS: &[&str] = &[
     "targetClass",
+    "targetSubjectsOf",
     "closed",
     "ignoredProperties",
     "properties",
@@ -408,6 +412,12 @@ fn parse_node_shape(
             });
         }
     }
+    let target_subjects_of = subjects_of_target(id, map, depth)?;
+    // an explicit subjects-of target replaces the entity type's default class
+    let default_target = match target_subjects_of {
+        Some(_) => Some(String::new()),
+        None => default_target,
+    };
     let target_class = match map.get("targetClass").and_then(serde_yaml::Value::as_str) {
         Some(t) => expand(t),
         None => match (depth, default_target) {
@@ -460,11 +470,37 @@ fn parse_node_shape(
     Ok(NodeShape {
         id: id.to_string(),
         target_class,
+        target_subjects_of,
         closed,
         ignored_properties,
         properties,
         allow_empty: allow_empty_of(id, map, depth)?,
     })
+}
+
+/// `targetSubjectsOf` is one predicate, on a top-level shape, instead of `targetClass`.
+fn subjects_of_target(
+    id: &str,
+    map: &serde_yaml::Mapping,
+    depth: usize,
+) -> Result<Option<String>, ShapeError> {
+    let Some(v) = map.get("targetSubjectsOf") else {
+        return Ok(None);
+    };
+    let malformed = |what: &str| ShapeError::Malformed {
+        shape: id.to_string(),
+        what: what.into(),
+    };
+    if depth > 0 {
+        return Err(malformed("`targetSubjectsOf` on a nested node shape"));
+    }
+    if map.contains_key("targetClass") {
+        return Err(malformed("both `targetClass` and `targetSubjectsOf`"));
+    }
+    match v.as_str() {
+        Some(p) => Ok(Some(expand(p))),
+        None => Err(malformed("`targetSubjectsOf` is not a predicate name")),
+    }
 }
 
 /// `allowEmpty` is a reason string on a TOP-LEVEL shape; a nested `node` shape has no focus set of its own.
@@ -822,13 +858,27 @@ pub fn instances_closed(graph: &Graph, class: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
-/// Validate `graph` against `shapes`. Focus nodes of a shape are the instances of its target class.
+/// A shape's focus nodes: the subjects of its `targetSubjectsOf` predicate, else its target class's instances.
+#[must_use]
+pub fn focus_nodes(graph: &Graph, shape: &NodeShape) -> Vec<String> {
+    let Some(predicate) = &shape.target_subjects_of else {
+        return instances_closed(graph, &shape.target_class);
+    };
+    let subjects: BTreeSet<&str> = graph
+        .iter()
+        .filter(|t| t.predicate == *predicate)
+        .map(|t| t.subject.as_str())
+        .collect();
+    subjects.into_iter().map(str::to_string).collect()
+}
+
+/// Validate `graph` against `shapes`, each over its own [`focus_nodes`].
 #[must_use]
 pub fn validate(graph: &Graph, shapes: &[NodeShape]) -> Report {
     let mut report = Report::default();
     let mut focus_seen: BTreeSet<String> = BTreeSet::new();
     for shape in shapes {
-        for focus in instances_closed(graph, &shape.target_class) {
+        for focus in focus_nodes(graph, shape) {
             let focus = focus.as_str();
             focus_seen.insert(focus.to_string());
             validate_focus(graph, shape, focus, &mut report.results);
@@ -1468,6 +1518,9 @@ pub fn to_turtle(shapes: &[NodeShape]) -> String {
 
 fn turtle_node(s: &NodeShape, subject: &str) -> String {
     let mut o = format!("{subject} a sh:NodeShape ;\n");
+    if let Some(p) = &s.target_subjects_of {
+        o.push_str(&format!("    sh:targetSubjectsOf <{p}> ;\n"));
+    }
     if !s.target_class.is_empty() {
         o.push_str(&format!("    sh:targetClass <{}> ;\n", s.target_class));
     }
@@ -1730,6 +1783,45 @@ mod tests {
         g.insert(iri("contract", "x"), RDF_TYPE, Term::iri(ont("Contract"))); // no ont:id at all
         let r = validate(&g, &[shape(BASE)]);
         assert_eq!(r.results[0].component, "minCount");
+    }
+
+    #[test]
+    fn target_subjects_of_focuses_every_subject_of_the_predicate() {
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "shape:\n  targetSubjectsOf: ont:kind\n  properties:\n    - {path: ont:id, minCount: 1}\n",
+        )
+        .unwrap();
+        let s = parse_shape_with("t", &doc, &pv_map()).unwrap().unwrap();
+        assert_eq!(s.target_class, "", "no class target beside it");
+        let mut g = graph_with("a", Some("kernel"));
+        g.insert(iri("contract", "b"), ont("kind"), Term::string("pattern")); // untyped, no ont:id
+        g.insert(iri("contract", "c"), RDF_TYPE, Term::iri(ont("Contract"))); // no ont:kind
+        let r = validate(&g, std::slice::from_ref(&s));
+        assert_eq!(r.focus_nodes_n, 2, "a and b, never c");
+        assert_eq!(r.results.len(), 1, "{:?}", r.results);
+        assert!(r.results[0].focus.ends_with("/contract/b"));
+        let ttl = to_turtle(&[s]);
+        let line = format!("sh:targetSubjectsOf <{}>", ont("kind"));
+        assert!(ttl.contains(&line), "{ttl}");
+        assert!(!ttl.contains("sh:targetClass"), "{ttl}");
+    }
+
+    #[test]
+    fn target_subjects_of_refuses_a_second_target_a_non_string_and_a_nested_use() {
+        for yaml in [
+            "shape: {targetClass: ont:A, targetSubjectsOf: ont:p, properties: []}\n",
+            "shape: {targetSubjectsOf: [ont:p], properties: []}\n",
+            "shape: {targetClass: ont:A, properties: [{path: ont:x, node: {targetSubjectsOf: ont:p, properties: []}}]}\n",
+        ] {
+            let doc: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+            assert!(
+                matches!(
+                    parse_shape_with("t", &doc, &pv_map()),
+                    Err(ShapeError::Malformed { what, .. }) if what.contains("targetSubjectsOf")
+                ),
+                "must be refused: {yaml}"
+            );
+        }
     }
 
     #[test]
