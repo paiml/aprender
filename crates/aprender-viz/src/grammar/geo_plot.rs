@@ -287,7 +287,7 @@ pub(super) fn map_shapes(
         refuse_without_plot_area(size, margin)?;
     }
     if hex {
-        return hex_shapes(layers, plot_aes, coord, facet, size, margin).map(Some);
+        return hex_shapes(layers, plot_aes, coord, facet, size, theme).map(Some);
     }
     map_pixels(layers, plot_aes, coord, facet, size, theme)
 }
@@ -328,7 +328,7 @@ fn hex_shapes(
     coord: &Coord,
     facet: &Facet,
     size: (u32, u32),
-    margin: u32,
+    theme: &Theme,
 ) -> Result<FilledLayers> {
     use crate::geo::plot::{fit_to_area, Features};
 
@@ -351,12 +351,13 @@ fn hex_shapes(
         return Err(alone());
     };
     refuse_undrawn_hex_aesthetics(&plot_aes.merge(aes), *palette_default)?;
-    // A layer the theme palette coloured (no colour of its own) takes the midnight ramp; a layer
-    // with its own colour keeps the viridis scale (PMAT-7507).
-    let colours = hex_colours(cells, *palette_default)?;
+    // Under a palette theme the hexagons take the midnight ramp whatever colour the layer has,
+    // since geom_hex fills from values and ignores a colour; viridis is for no palette (PMAT-7507).
+    let midnight = theme.palette.is_some_and(|p| !p.is_empty());
+    let colours = hex_colours(cells, midnight)?;
     let plane: Features =
         cells.iter().map(|&(cell, _)| vec![hex_plane_ring(layout, cell)]).collect();
-    let fitted = fit_to_area(&plane, plot_area(size, margin));
+    let fitted = fit_to_area(&plane, plot_area(size, theme.margin));
     // One layer entry per cell: each hexagon is its own feature, filled with its value's colour.
     Ok(fitted.into_iter().zip(colours).map(|(cell, colour)| (colour, vec![cell])).collect())
 }
