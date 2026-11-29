@@ -289,9 +289,12 @@ impl SubRegion {
 /// 37.5 N 96 W), placed unscaled at the plane origin. Alaska uses parallels 55 and 65 with
 /// origin 50 N 154 W, scaled by 0.35 and shifted by `(-0.90, -0.45) R`. Hawaii uses
 /// parallels 8 and 18 with origin 13 N 157 W, unscaled and shifted by `(-0.60, -0.62) R`.
-/// The plane images of the three boxes are disjoint (contiguous `y >= -0.236 R`, the measured
-/// minimum at 24 N near 96 W, pinned by `albers_usa_contiguous_minimum_y_matches_doc`; Alaska
-/// `x` in `[-0.96, -0.80] R`, Hawaii `x` in `[-0.67, -0.55] R` and `y` in `[-0.53, -0.45] R`).
+/// The plane images of the three boxes are disjoint (their `x` ranges do not overlap). Measured
+/// bounds in units of `R`, outward-rounded to 3 decimals and pinned by
+/// `albers_usa_inset_bounds_match_doc`: contiguous `x` in `[-0.463, 0.478]` and `y` in
+/// `[-0.236, 0.273]` (the minimum y at 24 N near 96 W, also pinned by
+/// `albers_usa_contiguous_minimum_y_matches_doc`); Alaska `x` in `[-0.962, -0.805]` and `y` in
+/// `[-0.444, -0.307]`; Hawaii `x` in `[-0.667, -0.550]` and `y` in `[-0.533, -0.445]`.
 /// A point in no box is an error, not a fallback to another projection.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlbersUsa {

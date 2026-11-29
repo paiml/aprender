@@ -33,6 +33,8 @@ pub use reader::{read_geojson, read_topojson, Feature, GeoReadError, Geometry, P
 pub mod simplify;
 
 #[cfg(test)]
+mod albers_usa_bounds_tests;
+#[cfg(test)]
 mod projection_tests;
 #[cfg(test)]
 mod projection_tests_review;

@@ -379,6 +379,15 @@ impl BuiltGGPlot {
         if self.layers.iter().any(dist::is_dist) {
             return Err(Error::UnsupportedLayer(dist::NOT_DRAWN));
         }
+        // Refused before the map is drawn: a map is drawn with no position scales, so a
+        // `scale_x`/`scale_y` must fail here rather than be dropped from an Ok render.
+        if geo_plot::is_geo(&self.coord) && self.uses_position_scales() {
+            return Err(Error::Rendering(
+                "scale_x/scale_y on a coord_geo map: maps are drawn without position scales; \
+                 remove them"
+                    .into(),
+            ));
+        }
         let size = (self.width, self.height);
         if let Some(fb) = geo_plot::draw(&self.layers, &self.coord, &self.facet, size, &self.theme)?
         {
