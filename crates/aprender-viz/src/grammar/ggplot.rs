@@ -1392,7 +1392,7 @@ impl BuiltGGPlot {
     /// point's own pixel again at full opacity. A point with no finite pixel, no baseline, or off the
     /// canvas in x draws nothing.
     #[allow(clippy::too_many_arguments)]
-    fn area_slice(
+    pub(super) fn area_slice(
         fb: &mut Framebuffer,
         xv: f32,
         yv: f32,
