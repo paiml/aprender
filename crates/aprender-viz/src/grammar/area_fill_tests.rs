@@ -167,3 +167,16 @@ fn the_svg_embeds_the_same_raster_as_the_framebuffer() {
         .expect("renders");
     assert!(svg.contains(&STANDARD.encode(png)), "the svg does not embed the raster");
 }
+
+#[test]
+fn a_last_point_off_the_canvas_on_either_side_draws_nothing() {
+    use super::area_fill::{fill, Point};
+    let point = |xp: f32| Point { xv: 0.0, yv: 0.0, xp, yp: 10.0 };
+    for xp in [-5.0_f32, 305.0] {
+        let mut fb = Framebuffer::new(300, 200).expect("a canvas");
+        fb.clear(Rgba::new(0, 0, 0, 255));
+        let before = fb.pixels().to_vec();
+        fill(&mut fb, &[point(xp)], 150.0, Rgba::RED);
+        assert!(fb.pixels() == before.as_slice(), "a point at x {xp} drew off the canvas");
+    }
+}
