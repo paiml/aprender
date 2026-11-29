@@ -1411,10 +1411,10 @@ impl BuiltGGPlot {
         }
     }
 
-    /// One point of an area, shared by `render_area` and `render_area_row` (PMAT-7507): its vertical
-    /// slice from the baseline to the point, on the canvas only, in `colour`; with `opaque_top`, the
-    /// point's own pixel again at full opacity. A point with no finite pixel, no baseline, or off the
-    /// canvas in x draws nothing.
+    /// One point of an area (PMAT-7507): its vertical slice from the baseline to the point, on the
+    /// canvas only, in `colour`. A point with no finite pixel, no baseline, or off the canvas in x
+    /// draws nothing. The one-row category series takes `area_fill::slice` instead, which adds the
+    /// opaque top pixel.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn area_slice(
         fb: &mut Framebuffer,
@@ -1424,7 +1424,6 @@ impl BuiltGGPlot {
         y_scale: &LinearScale,
         baseline: Option<f32>,
         colour: Rgba,
-        opaque_top: bool,
     ) {
         let (Some(baseline), Some(xp), Some(yp)) =
             (baseline, Self::pixel(x_scale, xv), Self::pixel(y_scale, yv))
@@ -1441,11 +1440,6 @@ impl BuiltGGPlot {
         let y_bot = (yp.max(baseline) as i32).min(last_row);
         for py in y_top..=y_bot {
             fb.blend_pixel(col as u32, py as u32, colour);
-        }
-        let top = yp as i32;
-        if opaque_top && (0..=last_row).contains(&top) {
-            let opaque = Rgba::new(colour.r, colour.g, colour.b, 255);
-            fb.blend_pixel(col as u32, top as u32, opaque);
         }
     }
 
@@ -1599,16 +1593,7 @@ impl BuiltGGPlot {
 
         // Draw vertical slices for area fill
         for i in 0..n {
-            Self::area_slice(
-                fb,
-                x_data[i],
-                y_data[i],
-                x_scale,
-                y_scale,
-                Some(baseline),
-                color,
-                false,
-            );
+            Self::area_slice(fb, x_data[i], y_data[i], x_scale, y_scale, Some(baseline), color);
         }
 
         // Draw line on top

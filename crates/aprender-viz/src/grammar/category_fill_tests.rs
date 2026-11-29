@@ -541,12 +541,7 @@ fn a_row_past_a_short_text_column_is_drawn_and_keyed_as_a_blank_one() {
 
 /// One `area_slice` call on a blank 300 by 200 canvas, with x 0..1 mapped onto `x_px` and y 0..1
 /// mapped onto 200..0 px. The canvas comes back for the caller to check.
-fn slice_on_blank(
-    x_px: (f32, f32),
-    (xv, yv): (f32, f32),
-    baseline: Option<f32>,
-    opaque_top: bool,
-) -> Framebuffer {
+fn slice_on_blank(x_px: (f32, f32), (xv, yv): (f32, f32), baseline: Option<f32>) -> Framebuffer {
     use crate::scale::LinearScale;
 
     use super::ggplot::BuiltGGPlot;
@@ -554,7 +549,7 @@ fn slice_on_blank(
     let x_scale = LinearScale::new((0.0, 1.0), x_px).expect("x scale");
     let y_scale = LinearScale::new((0.0, 1.0), (200.0, 0.0)).expect("y scale");
     let mut fb = Framebuffer::new(300, 200).expect("canvas");
-    BuiltGGPlot::area_slice(&mut fb, xv, yv, &x_scale, &y_scale, baseline, colour(1), opaque_top);
+    BuiltGGPlot::area_slice(&mut fb, xv, yv, &x_scale, &y_scale, baseline, colour(1));
     fb
 }
 
@@ -565,31 +560,48 @@ fn is_blank(fb: &Framebuffer) -> bool {
 #[test]
 fn an_area_point_off_the_canvas_to_the_left_draws_nothing() {
     // x = 0 maps to -50 px: the point is off the canvas, so its slice is skipped.
-    assert!(is_blank(&slice_on_blank((-50.0, 250.0), (0.0, 0.5), Some(200.0), true)));
+    assert!(is_blank(&slice_on_blank((-50.0, 250.0), (0.0, 0.5), Some(200.0))));
 }
 
 #[test]
 fn an_area_point_off_the_canvas_to_the_right_draws_nothing() {
     // x = 0.9 maps to 540 px, past the 300 px canvas.
-    assert!(is_blank(&slice_on_blank((0.0, 600.0), (0.9, 0.5), Some(200.0), true)));
+    assert!(is_blank(&slice_on_blank((0.0, 600.0), (0.9, 0.5), Some(200.0))));
 }
 
 #[test]
 fn an_area_point_with_no_finite_pixel_draws_nothing() {
     // An infinite y has no finite pixel, so the point is skipped and nothing is drawn.
-    assert!(is_blank(&slice_on_blank((0.0, 300.0), (0.5, f32::INFINITY), Some(200.0), true)));
+    assert!(is_blank(&slice_on_blank((0.0, 300.0), (0.5, f32::INFINITY), Some(200.0))));
 }
 
 #[test]
 fn an_area_with_no_baseline_draws_nothing() {
-    assert!(is_blank(&slice_on_blank((0.0, 300.0), (0.5, 0.5), None, true)));
+    assert!(is_blank(&slice_on_blank((0.0, 300.0), (0.5, 0.5), None)));
 }
 
 #[test]
 fn an_area_slice_above_the_canvas_is_clamped_to_row_zero() {
     // y = 2 maps to -200 px: the slice runs from the canvas top to the last row, and the opaque
     // top pixel is off the canvas, so it is not drawn. The 200 rows of column 150 are all the colour.
-    let fb = slice_on_blank((0.0, 300.0), (0.5, 2.0), Some(200.0), true);
+    let fb = slice_on_blank((0.0, 300.0), (0.5, 2.0), Some(200.0));
     let filled = (0..fb.height()).filter(|&y| fb.get_pixel(150, y) == Some(colour(1))).count();
     assert_eq!(filled, 200, "the slice above the canvas is not clamped to its 200 rows");
+}
+
+#[test]
+fn a_one_row_area_with_no_baseline_pixel_draws_nothing() {
+    // An open lower y limit makes every y map to NaN, the baseline (y = 0) included. render_area_row
+    // then has no baseline pixel and returns, so no pixel of the series colour lands in the panel.
+    let margin = Theme::midnight().margin;
+    let p =
+        plot(Geom::area().alpha(1.0), Theme::midnight(), frame(&[0.5], &["beta"]), xy().fill("g"))
+            .coord(Coord::cartesian().ylim(f64::NEG_INFINITY, 1.0))
+            .build()
+            .expect("builds");
+    let fb = p.to_framebuffer().expect("renders");
+    let panel = (margin..300 - legend::WIDTH - margin)
+        .flat_map(|x| (margin..200 - margin).map(move |y| (x, y)));
+    let drawn = panel.filter(|&(x, y)| fb.get_pixel(x, y) == Some(colour(0))).count();
+    assert_eq!(drawn, 0, "a series with no baseline pixel drew {drawn} panel pixels");
 }
