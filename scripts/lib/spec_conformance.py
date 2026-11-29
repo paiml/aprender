@@ -697,6 +697,9 @@ def parse_dag(root: str, spec: str):
 _SPEC_ROOT = None
 _RECEIPT_RE = re.compile(r"`?((?:docs|evidence)/[\w./-]+\.json)`?")
 _RETIRED_RE = re.compile(r"^[\s*_`]*RETIRED\b")
+# LANDED counts only as the leading status word. A prose "landed by the expiry"
+# in a reason (OPEN or RETIRED rows) must not discharge the row.
+_LANDED_RE = re.compile(r"^[\s*_`]*LANDED\b")
 
 
 def _load_receipt(cell: str):
@@ -734,11 +737,11 @@ def _receipt_ok(cell: str) -> bool:
 
 
 def _is_discharged(cell: str) -> bool:
-    """A §12 row is discharged when its status cell says LANDED (the work is
+    """A §12 row is discharged when its status cell LEADS with LANDED (the work is
     on main), or it is RETIRED exactly (the status starts with the word, not
     NOT RETIRED) and cites a real quorum receipt (_receipt_ok). Either way
     there is nothing left to wait for and nothing left to expire."""
-    if "LANDED" in cell.upper():
+    if _LANDED_RE.search(cell):
         return True
     return bool(_RETIRED_RE.search(cell)) and _receipt_ok(cell)
 

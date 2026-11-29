@@ -413,6 +413,11 @@ selftest() {
            "| r1 | a | o | — | NOT RETIRED: receipt evidence/parity/q.json. Expires **2026-09-10** |\\n" \
            "$LEDGER_ONE" "alpha beta")"
 
+    # PMAT-5305 (rev20): prose "landed" in a reason must not discharge an OPEN row.
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row prose_landed_is_not_discharged D6 \
+        "$(mk_root prose_landed "$ROW_ARMED" \
+           "| r1 | a | o | — | **OPEN** 2026-11-29: no receipt landed by the expiry. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
     if [ "$LIST_ONLY" = 1 ]; then
         rm -rf "${td:?refusing to rm an empty path}"
         return 0
