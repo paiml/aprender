@@ -267,6 +267,12 @@ pub fn parse_shapes(stem: &str, doc: &serde_yaml::Value) -> Result<Vec<NodeShape
     parse_shapes_with(stem, doc, &TargetMap::new())
 }
 
+/// [`parse_shapes`] over the YAML text, for a caller that holds a file rather than a parsed contract (#7561).
+pub fn parse_shapes_str(stem: &str, text: &str) -> Result<Vec<NodeShape>, String> {
+    let doc: serde_yaml::Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+    parse_shapes(stem, &doc).map_err(|e| e.to_string())
+}
+
 /// Every shape a contract declares: its `shape:` block (id = the stem) and each entry of its `shapes:` list
 /// (id = the entry's own `id`, required, so a contract may hold several shapes that are armed one by one —
 /// ONT-4c1's `ladder-measured` and `ladder-green`). An entry without `id`, or an `id` that repeats within the
