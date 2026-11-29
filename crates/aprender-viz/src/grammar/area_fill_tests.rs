@@ -212,6 +212,28 @@ fn a_last_point_off_the_canvas_on_either_side_draws_nothing() {
     }
 }
 
+#[test]
+fn a_slice_has_one_opaque_top_pixel_at_its_point() {
+    // A translucent red slice from the baseline row 150 up to the point at column 60, row 40. The
+    // point's own pixel is the colour at full opacity and is the only such pixel; the rest of the
+    // slice is a blend, and the rows above the point stay black.
+    use super::area_fill::{slice, Clip, Point};
+    let black = Rgba::new(0, 0, 0, 255);
+    let mut fb = Framebuffer::new(300, 200).expect("a canvas");
+    fb.clear(black);
+    let clip = Clip::new(&fb, (0, 0, 300, 200));
+    let pt = Point { xv: 0.0, yv: 0.0, xp: 60.0, yp: 40.0 };
+    slice(&mut fb, &pt, 150.0, Rgba::new(255, 0, 0, 128), clip);
+    let opaque = Rgba::new(255, 0, 0, 255);
+    let exact: Vec<u32> = (0..200).filter(|&y| fb.get_pixel(60, y) == Some(opaque)).collect();
+    assert_eq!(exact, vec![40], "the opaque top is not the point's own pixel: {exact:?}");
+    assert_eq!(fb.get_pixel(60, 39), Some(black), "a row above the point is drawn");
+    assert!(
+        fb.get_pixel(60, 150).is_some_and(|c| c.r > 0 && c.r < 255),
+        "the slice is not blended"
+    );
+}
+
 /// The pixels of `fb` in `rows` that are exactly `colour`.
 fn pixels_in_rows(fb: &Framebuffer, rows: std::ops::Range<u32>, colour: Rgba) -> usize {
     rows.flat_map(|r| (0..fb.width()).map(move |c| (c, r)))
