@@ -546,10 +546,14 @@ fn parse_property(
         max_inclusive: numeric_bound(shape, pm, "maxInclusive")?,
         min_exclusive: numeric_bound(shape, pm, "minExclusive")?,
         max_exclusive: numeric_bound(shape, pm, "maxExclusive")?,
-        resolves: pm
-            .get("resolves")
-            .and_then(serde_yaml::Value::as_str)
-            .map(String::from),
+        resolves: match pm.get("resolves") {
+            None => None,
+            Some(v) => Some(
+                v.as_str()
+                    .ok_or_else(|| malformed("`resolves` is not a string".into()))?
+                    .to_string(),
+            ),
+        },
         severity,
     })
 }

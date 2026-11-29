@@ -109,11 +109,13 @@ fn what_cannot_be_checked_is_refused_not_passed() {
     let resolves = format!("{SHAPES}        resolves: file\n");
     let nested = format!("{SHAPES}        node:\n          properties:\n            - path: https://x.test/a\n              resolves: file\n");
     let misspelled = format!("{SHAPES}shpaes: []\n");
+    let listed = format!("{SHAPES}        resolves: [file]\n");
     for (data, shapes, want) in [
         (urn_predicate.as_str(), SHAPES, "urn:x:secret"),
         (urn_class.as_str(), SHAPES, "urn:x:C"),
         (tagged.as_str(), SHAPES, "language-tagged"),
         (DATA, resolves.as_str(), "resolves"),
+        (DATA, listed.as_str(), "resolves` is not a string"),
         (DATA, nested.as_str(), "resolves"),
         (DATA, misspelled.as_str(), "shpaes"),
         (DATA, "- a\n", "not a mapping"),
