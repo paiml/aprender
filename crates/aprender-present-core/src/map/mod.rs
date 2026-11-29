@@ -14,6 +14,9 @@ pub mod lod;
 pub mod sprites;
 pub mod urlstate;
 
+#[cfg(test)]
+mod contract_tests;
+
 pub use camera::{Camera2D, FlyTo, ZoomAnim};
 pub use cull::{visible_indices, Bounds};
 pub use layers::{
