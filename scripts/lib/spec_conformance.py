@@ -665,6 +665,8 @@ def _blockers(key: str, text: str, ids) -> list:
 
 
 def parse_dag(root: str, spec: str):
+    global _SPEC_ROOT
+    _SPEC_ROOT = root
     lines = section_lines(spec, SECTION_12)
     header, rows = table_rows(lines)
     if not rows:
@@ -690,16 +692,55 @@ def parse_dag(root: str, spec: str):
     return table
 
 
+# The repo root parse_dag was given. _is_discharged reads a RETIRED row's
+# receipt from it; set by parse_dag before any row is judged.
+_SPEC_ROOT = None
+_RECEIPT_RE = re.compile(r"`?((?:docs|evidence)/[\w./-]+\.json)`?")
+_RETIRED_RE = re.compile(r"^[\s*_`]*RETIRED\b")
+
+
+def _load_receipt(cell: str):
+    """The JSON document the cell cites under the repo root, or None."""
+    found = _RECEIPT_RE.search(cell)
+    if not found or _SPEC_ROOT is None:
+        return None
+    try:
+        with open(os.path.join(_SPEC_ROOT, found.group(1))) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _planted_voters(doc: dict) -> list:
+    """Voters that name a model and a choice and rejected the planted option."""
+    voters = doc.get("voters")
+    if not isinstance(voters, list):
+        return []
+    return [v for v in voters if isinstance(v, dict) and v.get("model")
+            and v.get("choice") and v.get("plant_rejected") is True]
+
+
+def _receipt_ok(cell: str) -> bool:
+    """A RETIRED row is discharged only by a REAL quorum receipt: a committed
+    JSON file, cited in the cell, that parses, names a result at least two
+    voters chose, and carries three voters that each rejected the planted
+    option. An empty, fake or missing receipt is not a receipt."""
+    doc = _load_receipt(cell)
+    if not isinstance(doc, dict) or doc.get("result") not in ("A", "B", "C"):
+        return False
+    good = _planted_voters(doc)
+    chose = [v for v in good if v.get("choice") == doc["result"]]
+    return len(good) >= 3 and len(chose) >= 2
+
+
 def _is_discharged(cell: str) -> bool:
     """A §12 row is discharged when its status cell says LANDED (the work is
-    on main) or RETIRED (the obligation was withdrawn by a spec amendment,
-    whose reason and receipt the row itself carries; Appendix D records it).
-    Either way there is nothing left to wait for and nothing left to expire."""
-    upper = cell.upper()
-    if "LANDED" in upper:
+    on main), or it is RETIRED exactly (the status starts with the word, not
+    NOT RETIRED) and cites a real quorum receipt (_receipt_ok). Either way
+    there is nothing left to wait for and nothing left to expire."""
+    if "LANDED" in cell.upper():
         return True
-    # RETIRED needs its quorum receipt in the cell: a bare word is not a receipt.
-    return "RETIRED" in upper and re.search(r"[\w./-]+\.json", cell) is not None
+    return bool(_RETIRED_RE.search(cell)) and _receipt_ok(cell)
 
 
 class _Expiries:
