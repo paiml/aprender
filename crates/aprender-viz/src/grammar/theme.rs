@@ -3,6 +3,10 @@
 //! Controls the non-data visual appearance of plots.
 
 use crate::color::Rgba;
+use crate::palette::CategoricalPalette;
+
+/// The midnight categorical palette: the six colours, as a slice for [`Theme::palette`].
+const MIDNIGHT_PALETTE: &[Rgba] = &CategoricalPalette::COLOURS;
 
 /// Theme specification.
 #[derive(Debug, Clone)]
@@ -29,6 +33,11 @@ pub struct Theme {
     pub axis_width: f32,
     /// Margin around the plot.
     pub margin: u32,
+    /// Facet strip fill. `None` keeps the grey (217,217,217) strip.
+    pub strip_fill: Option<Rgba>,
+    /// Categorical palette for layers with no colour: layer `i` takes `palette[i % len]`.
+    /// `None` keeps the black fallback.
+    pub palette: Option<&'static [Rgba]>,
 }
 
 impl Default for Theme {
@@ -53,6 +62,8 @@ impl Theme {
             grid_width: 1.0,
             axis_width: 1.0,
             margin: 40,
+            strip_fill: None,
+            palette: None,
         }
     }
 
@@ -71,6 +82,8 @@ impl Theme {
             grid_width: 0.5,
             axis_width: 0.5,
             margin: 40,
+            strip_fill: None,
+            palette: None,
         }
     }
 
@@ -89,6 +102,8 @@ impl Theme {
             grid_width: 0.5,
             axis_width: 1.0,
             margin: 40,
+            strip_fill: None,
+            palette: None,
         }
     }
 
@@ -107,6 +122,8 @@ impl Theme {
             grid_width: 0.0,
             axis_width: 1.0,
             margin: 40,
+            strip_fill: None,
+            palette: None,
         }
     }
 
@@ -125,6 +142,8 @@ impl Theme {
             grid_width: 0.5,
             axis_width: 0.5,
             margin: 40,
+            strip_fill: None,
+            palette: None,
         }
     }
 
@@ -143,6 +162,8 @@ impl Theme {
             grid_width: 0.5,
             axis_width: 0.5,
             margin: 40,
+            strip_fill: Some(Rgba::rgb(0x2A, 0x35, 0x52)),
+            palette: Some(MIDNIGHT_PALETTE),
         }
     }
 
@@ -161,6 +182,8 @@ impl Theme {
             grid_width: 0.0,
             axis_width: 0.0,
             margin: 10,
+            strip_fill: None,
+            palette: None,
         }
     }
 
@@ -326,6 +349,11 @@ mod tests {
         assert_eq!(t.axis_color, Rgba::rgb(0x9A, 0xA3, 0xB8));
         assert_eq!(t.text_color, Rgba::rgb(0xE8, 0xEC, 0xF5));
         assert!(t.show_grid && t.show_axis && !t.show_panel_border);
+        use crate::palette::CategoricalPalette;
+        assert_eq!(t.strip_fill, Some(Rgba::rgb(0x2A, 0x35, 0x52)));
+        assert_eq!(t.palette, Some(&CategoricalPalette::COLOURS[..]));
+        assert_eq!(Theme::grey().strip_fill, None);
+        assert_eq!(Theme::grey().palette, None);
     }
 
     #[test]

@@ -237,10 +237,25 @@ impl GGPlot {
             return Err(Error::Rendering("No geometry layers specified".into()));
         }
 
+        // PMAT-7507: a layer with no colour of its own takes `palette[index % len]` when the theme
+        // has a categorical palette. A plot or layer colour, or a colour column, takes precedence.
+        let mut layers = self.layers;
+        if let Some(palette) = self.theme.palette.filter(|p| !p.is_empty()) {
+            for (i, layer) in layers.iter_mut().enumerate() {
+                let explicit = self.aes.color_value.is_some()
+                    || self.aes.color.is_some()
+                    || layer.aes.color_value.is_some()
+                    || layer.aes.color.is_some();
+                if !explicit {
+                    layer.aes.color_value = Some(palette[i % palette.len()]);
+                }
+            }
+        }
+
         Ok(BuiltGGPlot {
             data: self.data,
             aes: self.aes,
-            layers: self.layers,
+            layers,
             coord: self.coord,
             facet: self.facet,
             theme: self.theme,
@@ -482,13 +497,8 @@ impl BuiltGGPlot {
         if matches!(self.facet, Facet::None) {
             return Ok(svg);
         }
-        // PMAT-7507: the midnight theme fills the strip with its grid colour (the grey fill is
-        // about 1.8:1 under the midnight axis colour); every other theme keeps the grey.
-        let strip_fill = if self.theme.panel_background == Theme::midnight().panel_background {
-            self.theme.grid_color
-        } else {
-            Rgba::rgb(217, 217, 217)
-        };
+        // The strip fill is the theme's own field (PMAT-7507); `None` keeps the grey strip.
+        let strip_fill = self.theme.strip_fill.unwrap_or(Rgba::rgb(217, 217, 217));
         let ps = panels(&self.facet, &self.data)?;
         let grid = PanelGrid::new(&ps, self.width, self.height, self.theme.margin);
         for p in &ps {
@@ -1542,6 +1552,77 @@ mod tests {
         assert!(!svg.contains(r#"fill="rgb(217,217,217)""#), "{svg}");
         assert_eq!(svg.matches(r#"fill="rgb(42,53,82)""#).count(), 3, "{svg}");
         assert!(build(Theme::grey()).contains(r#"fill="rgb(217,217,217)""#));
+    }
+
+    /// Facet SVG for the strip tests: two panels, one level each, under `theme`.
+    fn facet_strip_svg(theme: Theme) -> String {
+        let mut df = DataFrame::new();
+        df.add_column_f32("x", &[1.0, 2.0, 3.0, 4.0]);
+        df.add_column_f32("y", &[1.0, 2.0, 3.0, 4.0]);
+        df.add_column_str("category", &["b", "a", "b", "c"]);
+        GGPlot::new()
+            .data(df)
+            .aes(Aes::new().x("x").y("y"))
+            .geom(Geom::point())
+            .theme(theme)
+            .facet(Facet::wrap("category", 2))
+            .build()
+            .expect("plot builds")
+            .to_svg()
+            .expect("svg renders")
+    }
+
+    /// PMAT-7507: the strip fill is the theme's `strip_fill` field, not a comparison of the panel
+    /// colour: a grey theme given the midnight panel keeps the grey strip, and a midnight theme
+    /// with another panel keeps its grid-coloured strip.
+    #[test]
+    fn test_ggplot_strip_fill_follows_the_theme_field() {
+        let grey_on_midnight_panel =
+            facet_strip_svg(Theme::grey().panel_background(Theme::midnight().panel_background));
+        assert!(
+            grey_on_midnight_panel.contains(r#"fill="rgb(217,217,217)""#),
+            "{grey_on_midnight_panel}"
+        );
+        assert!(!grey_on_midnight_panel.contains(r#"fill="rgb(42,53,82)""#));
+        let midnight_new_panel =
+            facet_strip_svg(Theme::midnight().panel_background(Rgba::rgb(0x20, 0x20, 0x20)));
+        assert_eq!(
+            midnight_new_panel.matches(r#"fill="rgb(42,53,82)""#).count(),
+            3,
+            "{midnight_new_panel}"
+        );
+        assert!(!midnight_new_panel.contains(r#"fill="rgb(217,217,217)""#));
+    }
+
+    /// PMAT-7507: a layer with no colour takes `palette[layer index]` under the midnight theme, so a
+    /// two-layer plot draws gold and blue and no black mark; the default theme still draws black.
+    #[test]
+    fn test_ggplot_midnight_layers_take_palette_colours() {
+        use crate::framebuffer::Framebuffer;
+        use crate::palette::CategoricalPalette;
+        let render = |theme: Theme| {
+            GGPlot::new()
+                .data_xy(&[1.0, 2.0, 3.0, 4.0], &[3.0, 1.0, 4.0, 2.0])
+                .geom(Geom::point())
+                .geom(Geom::line())
+                .theme(theme)
+                .dimensions(300, 200)
+                .build()
+                .expect("plot builds")
+                .to_framebuffer()
+                .expect("plot renders")
+        };
+        let count = |fb: &Framebuffer, c: Rgba| {
+            (0..fb.height())
+                .flat_map(|y| (0..fb.width()).map(move |x| (x, y)))
+                .filter(|&(x, y)| fb.get_pixel(x, y) == Some(c))
+                .count()
+        };
+        let midnight = render(Theme::midnight());
+        assert!(count(&midnight, CategoricalPalette::colour(0)) > 0, "no gold mark");
+        assert!(count(&midnight, CategoricalPalette::colour(1)) > 0, "no blue mark");
+        assert_eq!(count(&midnight, Rgba::BLACK), 0, "a black mark on midnight");
+        assert!(count(&render(Theme::grey()), Rgba::BLACK) > 0, "default theme lost its black");
     }
 
     /// `coord_flip()` puts y's breaks on the bottom axis.

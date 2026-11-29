@@ -252,7 +252,7 @@ impl ColorScale {
     pub fn midnight_sequential(domain: (f32, f32)) -> Option<Self> {
         Self::new(
             vec![
-                Rgba::rgb(0x19, 0x26, 0x46),
+                Rgba::rgb(0x34, 0x50, 0x8A),
                 Rgba::rgb(0x42, 0x81, 0xF5),
                 Rgba::rgb(0x27, 0xBD, 0x73),
                 Rgba::rgb(0xF4, 0xC6, 0x3F),
@@ -551,12 +551,14 @@ mod tests {
         assert_eq!(
             scale.colors,
             [
-                Rgba::rgb(0x19, 0x26, 0x46),
+                Rgba::rgb(0x34, 0x50, 0x8A),
                 Rgba::rgb(0x42, 0x81, 0xF5),
                 Rgba::rgb(0x27, 0xBD, 0x73),
                 Rgba::rgb(0xF4, 0xC6, 0x3F),
             ]
         );
+        let panel = crate::grammar::Theme::midnight().panel_background;
+        assert!(crate::palette::contrast_ratio(scale.colors[0], panel) >= 2.0);
         let lum: Vec<f64> = scale.colors.iter().map(|&c| relative_luminance(c)).collect();
         assert!(lum.windows(2).all(|w| w[0] < w[1]), "{lum:?}");
         assert_eq!(scale.scale(0.0), scale.colors[0]);
