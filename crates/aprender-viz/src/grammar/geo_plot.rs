@@ -82,6 +82,30 @@ pub(super) fn refuse_polygons_off_map(_layers: &[Layer], _coord: &Coord) -> Resu
     Ok(())
 }
 
+/// Refuses map plots in `layout()`, which resolves no polygon and applies no projection. Without
+/// this check it returned `Ok` with an empty layer: the polygons vanished and the projection was
+/// ignored, with no error. Maps are drawn by `to_svg()` and `to_framebuffer()` only.
+#[cfg(feature = "geo")]
+pub(super) fn refuse_layout(layers: &[Layer], coord: &Coord) -> Result<()> {
+    if layers.iter().any(|l| matches!(l.geom.geom_type, GeomType::Polygon { .. })) {
+        return Err(Error::UnsupportedLayer(
+            "geom_polygon: layout() does not resolve polygons; use to_svg() or to_framebuffer()",
+        ));
+    }
+    if matches!(coord, Coord::Geo { .. }) {
+        return Err(Error::UnsupportedCoord(
+            "coord_geo: layout() does not apply the projection; use to_svg() or to_framebuffer()",
+        ));
+    }
+    Ok(())
+}
+
+/// Without the `geo` feature there is no `geom_polygon` and no `coord_geo`, so nothing is refused.
+#[cfg(not(feature = "geo"))]
+pub(super) fn refuse_layout(_layers: &[Layer], _coord: &Coord) -> Result<()> {
+    Ok(())
+}
+
 /// The `(x, y, width, height)` of the plot area, in pixels, as `f64` for the fit.
 #[cfg(feature = "geo")]
 fn plot_area(size: (u32, u32), margin: u32) -> (f64, f64, f64, f64) {

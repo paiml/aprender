@@ -2,7 +2,8 @@
 //!
 //! The formulas are the spherical forms in Snyder, *Map Projections: A Working Manual*
 //! (USGS Professional Paper 1395). Each projection implements [`Projection`]: geographic
-//! degrees in, plane coordinates in units of `R` out (multiply by `R` for the plane).
+//! degrees in, plane coordinates out in the same length units as `R` (the outputs already
+//! include the factor `R`; they are not dimensionless).
 //!
 //! Invalid input is an error, never a number: a non-finite value, a point outside the
 //! projection's domain, or a non-finite result is a [`GeoError`].
