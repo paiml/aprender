@@ -323,17 +323,13 @@ fn axis(lo: f64, hi: f64, side: usize) -> (usize, f64, f64) {
     }
 }
 
-/// Clamped, monotone cell index of `v`. A NaN product (zero offset on a single-cell axis) is 0.
+/// Clamped, monotone cell index of `v`. A NaN product casts to 0, as the saturating `as` cast does.
 fn index_of(v: f64, origin: f64, inv: f64, n: usize) -> usize {
     if n <= 1 {
         return 0;
     }
     let t = (v - origin) * inv;
-    if t.is_nan() {
-        0
-    } else {
-        t.clamp(0.0, (n - 1) as f64) as usize
-    }
+    t.clamp(0.0, (n - 1) as f64) as usize
 }
 
 /// True when the search can stop before visiting ring `radius`: no cell outside the rings

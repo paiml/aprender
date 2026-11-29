@@ -343,6 +343,7 @@ fn hex_shapes(
         return Err(Error::UnsupportedLayer("geom_hex with facets"));
     }
     let alone = || Error::UnsupportedLayer("geom_hex draws alone: one geom_hex layer, no other");
+    // Exactly one layer, and it is a hex layer: any other shape is refused by the same error.
     let [Layer {
         geom: Geom { geom_type: GeomType::Hex { layout, cells }, .. },
         aes,

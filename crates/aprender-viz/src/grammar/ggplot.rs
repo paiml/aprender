@@ -326,9 +326,6 @@ fn plain_colour(
     layer_index: usize,
     plain: usize,
 ) -> Rgba {
-    if palette.is_empty() {
-        return text;
-    }
     if ncat == 0 {
         return palette[layer_index % palette.len()];
     }
