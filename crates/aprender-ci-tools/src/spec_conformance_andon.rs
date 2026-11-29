@@ -11,8 +11,10 @@ use crate::pystr::{py_path_str, py_read_text, py_splitlines};
 use crate::spec_conformance_dag::{
     analyze, from_markdown_table, section_12_lines, Analysis, Dag, Expiry, Row, Violation,
 };
+use regex::Regex;
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
 
 /// One line of the scan's output: a DAG line, a VIOLATION, or the LAB record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,17 +85,76 @@ pub fn is_lab(expires_cell: &str) -> bool {
     word == "LAB"
 }
 
-/// A LAB cell is exempt from D6 only if it cites the ruling that moved it to LAB: `Appendix D`,
-/// where the spec records rulings, and a ticket `#<digits>`, the one ticket C324 gives
-/// every LAB row. PMAT-7534 cites an arbiter ticket, not an operator ruling; operator sign-off is pending.
-/// A bare `LAB`, or one that cites only one of the two, is still
-/// an andon, so marking a row LAB cannot clear its D6 by itself.
+/// A LAB cell is exempt from D6 only if the ruling it cites is really recorded. The cell names
+/// `Appendix D <version>` and a ticket `#<digits>`. Exactly one Appendix D `LAB rows:` entry has that
+/// version; its change column lists the row (`LAB rows: a, b.`), its reason column starts with
+/// `operator ruling <YYYY-MM-DD>`, and the entry names the same ticket. A pending, negated or
+/// undated ruling is not a ruling. This binds the text; a reviewer checks that it is true.
 #[must_use]
-pub fn cites_lab_ruling(expires_cell: &str) -> bool {
-    let names_ticket = expires_cell
-        .match_indices('#')
-        .any(|(i, _)| expires_cell[i + 1..].starts_with(|c: char| c.is_ascii_digit()));
-    expires_cell.contains("Appendix D") && names_ticket
+pub fn cites_lab_ruling(expires_cell: &str, row: &str, spec: &str) -> bool {
+    let Some(cited) = cited_re().captures(expires_cell) else {
+        return false;
+    };
+    let tickets = ticket_numbers(expires_cell);
+    let entries: Vec<Vec<&str>> = appendix_d_rows(spec)
+        .filter(|cols| cols.first() == Some(&&cited[1]))
+        .filter(|cols| cols.get(2).is_some_and(|c| c.contains("LAB rows:")))
+        .collect();
+    let [entry] = entries.as_slice() else {
+        return false;
+    };
+    let [_, _, change, reason, audit] = entry.as_slice() else {
+        return false;
+    };
+    let listed = lab_rows_re()
+        .captures(change)
+        .is_some_and(|c| c[1].split(',').any(|id| id.trim() == row));
+    let entry_text = format!("{reason} {audit}");
+    let recorded = ticket_numbers(&entry_text);
+    listed && ruling_re().is_match(reason) && tickets.iter().any(|t| recorded.contains(t))
+}
+
+/// The cells of each table line under `## Appendix D`, trimmed.
+fn appendix_d_rows(spec: &str) -> impl Iterator<Item = Vec<&str>> {
+    spec.lines()
+        .skip_while(|l| !l.starts_with("## Appendix D"))
+        .skip(1)
+        .take_while(|l| !l.starts_with("## "))
+        .filter(|l| l.starts_with('|'))
+        .map(|l| {
+            l.trim()
+                .trim_matches('|')
+                .split('|')
+                .map(str::trim)
+                .collect()
+        })
+}
+
+fn ticket_numbers(text: &str) -> Vec<&str> {
+    ticket_re()
+        .captures_iter(text)
+        .filter_map(|c| c.get(1).map(|m| m.as_str()))
+        .collect()
+}
+
+fn cited_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"Appendix D (\d+(?:\.\d+)+)").expect("static pattern"))
+}
+
+fn ticket_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"#(\d+)").expect("static pattern"))
+}
+
+fn lab_rows_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"LAB rows: ([^.]*)\.").expect("static pattern"))
+}
+
+fn ruling_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^operator ruling \d{4}-\d{2}-\d{2}").expect("static pattern"))
 }
 
 /// `_dag_document` + `_compare_derived`: every record the §12 scan emits, in Python's order.
@@ -117,7 +178,7 @@ pub fn check_dag(
         .cloned()
         .map(Record::Violation)
         .collect();
-    out.extend(document_records(&dag, &analysis, today));
+    out.extend(document_records(&dag, &analysis, today, spec));
     if let Some(d) = derived {
         out.extend(compare_derived(&d, &render(source, &dag, &analysis)));
     }
@@ -138,7 +199,7 @@ fn sorted_indexes(rows: &[Row]) -> Vec<usize> {
 }
 
 /// Each row's DAG line, followed by its D6 (or LAB) record if it is past its expiry.
-fn document_records(dag: &Dag, analysis: &Analysis, today: &str) -> Vec<Record> {
+fn document_records(dag: &Dag, analysis: &Analysis, today: &str, spec: &str) -> Vec<Record> {
     let rows = dag.rows();
     let mut out = Vec::new();
     for idx in sorted_indexes(rows) {
@@ -149,7 +210,7 @@ fn document_records(dag: &Dag, analysis: &Analysis, today: &str) -> Vec<Record> 
             expires: exp.value.clone(),
             reason: dag_reason(row, exp),
         });
-        out.extend(andon(row, exp, today));
+        out.extend(andon(row, exp, today, spec));
     }
     out
 }
@@ -168,12 +229,12 @@ fn dag_reason(row: &Row, exp: &Expiry) -> String {
 }
 
 /// D6: a live row past its derived expiry. A LAB row past its expiry is a LAB record instead.
-fn andon(row: &Row, exp: &Expiry, today: &str) -> Option<Record> {
+fn andon(row: &Row, exp: &Expiry, today: &str, spec: &str) -> Option<Record> {
     let date = exp.value.as_deref().filter(|d| !d.is_empty())?;
     if exp.discharged || date >= today {
         return None;
     }
-    if is_lab(&row.expires_cell) && cites_lab_ruling(&row.expires_cell) {
+    if is_lab(&row.expires_cell) && cites_lab_ruling(&row.expires_cell, &row.key, spec) {
         return Some(Record::Lab {
             row: row.key.clone(),
             message: format!("expired {date} (today is {today}); LAB, cannot block (C324)"),
@@ -524,6 +585,13 @@ mod tests {
             let bad = entry("3.2", "LAB rows: r1.", reason);
             assert_not_exempt(&with_appendix(LAB_CELL, &bad), why);
         }
+    }
+
+    #[test]
+    fn an_unrelated_entry_sharing_the_version_does_not_revoke_the_ruling() {
+        let other = entry("3.2", "re-pins a model.", "drift, #1");
+        let text = with_appendix(LAB_CELL, &format!("{}{other}", good_entry()));
+        assert_eq!(lab_rows(&check(&text, TODAY)), vec!["r1".to_owned()]);
     }
 
     #[test]

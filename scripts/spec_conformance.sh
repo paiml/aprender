@@ -153,7 +153,7 @@ selftest() {
         _reg "$1" || return 0
         local name="$1" want="$2" root="$3" got rc
         MIN_ROWS=1 scan "$root" --no-out > "$td/out.tsv" 2>"$td/err.txt"; rc=$?
-        if [ "$rc" -gt 1 ]; then
+        if [ "$rc" -gt 1 ] || { [ "$rc" -eq 1 ] && ! LC_ALL=C grep -q "^VIOLATION" "$td/out.tsv"; }; then
             printf '  BROKE %-38s scanner errored: %s\n' "$name" "$(head -1 "$td/err.txt")"
             fail=$((fail + 1)); return 0
         fi
@@ -172,7 +172,7 @@ selftest() {
         _reg "$1" || return 0
         local name="$1" want="$2" root="$3" got rc
         MIN_ROWS=1 scan "$root" --out "$root/evidence/parity/derived_expiries.json" > "$td/out.tsv" 2>"$td/err.txt"; rc=$?
-        if [ "$rc" -gt 1 ]; then
+        if [ "$rc" -gt 1 ] || { [ "$rc" -eq 1 ] && ! LC_ALL=C grep -q "^VIOLATION" "$td/out.tsv"; }; then
             printf '  BROKE %-38s scanner errored: %s\n' "$name" "$(head -1 "$td/err.txt")"
             fail=$((fail + 1)); return 0
         fi
@@ -395,11 +395,17 @@ selftest() {
     SPEC_CONFORMANCE_TODAY=2027-06-01 row expired_open_row_is_red D6 \
         "$(mk_root expiredopen "$ROW_ARMED" \
            "| r1 | a | o | — | **OPEN** Expires **2026-09-10** |\\n" "$LEDGER_ONE" "alpha beta")"
+    # The ruling the LAB cell cites, recorded where the spec records rulings.
+    mk_ruled() { # mk_ruled <root> -> the root, with an Appendix D entry for r1
+        printf '\n## Appendix D\n\n| 9.1 | 2026-09-11 | LAB rows: r1. | operator ruling 2026-09-11 | #7534 |\n' \
+            >> "$1/docs/specifications/PP-LLAMA-001-MASTER.md"
+        printf '%s' "$1"
+    }
     # The one intended difference from the Python (C324): an expired LAB row is a LAB line, not
     # a D6, so it must NOT fire. The same expiry and override date as the row above.
     SPEC_CONFORMANCE_TODAY=2027-06-01 row expired_lab_row_is_clean CLEAN \
-        "$(mk_root expiredlab "$ROW_ARMED" \
-           "| r1 | a | o | — | **LAB** (see Appendix D #7534) Expires **2026-09-10** |\\n" "$LEDGER_ONE" "alpha beta")"
+        "$(mk_ruled "$(mk_root expiredlab "$ROW_ARMED" \
+           "| r1 | a | o | — | **LAB** (see Appendix D 9.1 #7534) Expires **2026-09-10** |\\n" "$LEDGER_ONE" "alpha beta")")"
     # ...but only with its ruling: a bare LAB (no Appendix D ruling, no ticket) is still D6.
     SPEC_CONFORMANCE_TODAY=2027-06-01 row expired_bare_lab_row_is_red D6 \
         "$(mk_root expiredbarelab "$ROW_ARMED" \

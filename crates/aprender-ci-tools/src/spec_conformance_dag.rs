@@ -257,7 +257,8 @@ impl Walk<'_> {
         if row.blocked_by.is_empty() {
             return self.root(idx, literal, &row.expires_cell);
         }
-        self.from_blockers(idx, stack, &live, literal)
+        let typed = literal.or_else(|| typed_date(&row.expires_cell));
+        self.from_blockers(idx, stack, &live, typed)
     }
 
     fn live(&self, row: &Row) -> Vec<String> {
@@ -399,12 +400,25 @@ fn date_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\d{4}-\d{2}-\d{2}").expect("static pattern"))
 }
 
-/// The expiry a cell states: the `Expires <date>` marker wins, else the first date.
+/// The live expiry a cell states: the `Expires <date>` marker wins, else the first date that
+/// is not history (`(was ...)` or `unblocked <date>`).
 fn literal_of(cell: &str) -> Option<String> {
     if let Some(caps) = marker_re().captures(cell) {
         return Some(caps[1].to_owned());
     }
+    typed_date(&history_re().replace_all(cell, ""))
+}
+
+/// The first date a cell types, history included: what D3 refuses on a blocked row.
+fn typed_date(cell: &str) -> Option<String> {
     date_re().find(cell).map(|m| m.as_str().to_owned())
+}
+
+fn history_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"\(was [^)]*\)|unblocked \d{4}-\d{2}-\d{2}").expect("static pattern")
+    })
 }
 
 fn violation(rule: &'static str, row: &str, message: String) -> Violation {

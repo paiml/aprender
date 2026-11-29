@@ -195,7 +195,6 @@ fn read(path: &PathBuf) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The output, or a refusal.
 /// The `spec-conformance` verb: the TSV on stdout, and the exit code the driver chose.
 fn spec_conformance_cmd(opts: spec_conformance_run::Options) -> Result<String, Refusal> {
     match spec_conformance_run::run(&opts) {
@@ -205,6 +204,7 @@ fn spec_conformance_cmd(opts: spec_conformance_run::Options) -> Result<String, R
     }
 }
 
+/// The output, or a refusal.
 fn run(cmd: Cmd) -> Result<String, Refusal> {
     match cmd {
         Cmd::GitPatchId { mode } => {

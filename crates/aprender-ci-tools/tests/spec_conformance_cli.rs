@@ -31,7 +31,9 @@ fn master(expires: &str) -> String {
 | row | what is owed | owner | blocked_by | expires |\n\
 |---|---|---|---|---|\n\
 | r1 | a | o | — | {expires} |\n\n\
-## §13 End\n"
+## §13 End\n\n\
+## Appendix D\n\n\
+| 9.1 | 2026-09-11 | LAB rows: r1. | operator ruling 2026-09-11 | #7534 |\n"
     )
 }
 
@@ -96,7 +98,7 @@ fn an_expired_open_dag_row_is_d6_and_exit_1() {
 fn an_expired_lab_dag_row_is_a_lab_line_and_exit_0() {
     let root = fixture(
         "expired_lab",
-        "**LAB** (operator ruling, see Appendix D #7534), Expires **2026-09-10**",
+        "**LAB** (operator ruling, see Appendix D 9.1 #7534), Expires **2026-09-10**",
     );
     let (code, stdout) = run(&root, &["--no-out"]);
     let _ = std::fs::remove_dir_all(&root);
