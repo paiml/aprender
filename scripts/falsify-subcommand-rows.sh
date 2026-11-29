@@ -46,7 +46,7 @@ check() { # NAME GOT WANT
   else FAIL=$((FAIL+1)); printf '  FAIL %s (got [%s] want [%s])\n' "$1" "$2" "$3"; fi
 }
 
-WANT_GROUPED="check-lint data-lint import serve "
+WANT_GROUPED="check-lint data-lint help import serve "
 check "grouped help: every verb under every heading is listed" \
   "$(rows "$T/grouped.txt")" "$WANT_GROUPED"
 check "flat help: verbs still listed" "$(rows "$T/flat.txt")" "import serve "

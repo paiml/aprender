@@ -66,6 +66,7 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SUBCMD_AWK="$REPO_ROOT/scripts/subcommand-rows.awk"
 RECEIPT="${DOGFOOD_RECEIPT:-${REPO_ROOT}/target/dogfood-receipt.txt}"
 MAX_SKIP_PCT="${MAX_SKIP_PCT:-40}"
 
@@ -116,11 +117,7 @@ enumerate_subcommands() {
     # whitespace" scraped prose out of descriptions -- `apr yet)`, `apr
     # clip.wav`, `apr existing` were all reported as subcommands, and the count
     # came out at 114 against a real 103.
-    printf '%s\n' "$out" | awk '
-        /^[Cc]ommands:/ { inb=1; next }
-        /^[A-Za-z]/     { inb=0 }
-        inb && /^  [a-z][a-z0-9._-]*([[:space:]]|$)/ { print $1 }
-    ' | grep -vE '^(help)$' | LC_ALL=C sort -u
+    printf '%s\n' "$out" | awk -f "$SUBCMD_AWK" | cut -f1 | grep -vE '^(help)$' | LC_ALL=C sort -u
 }
 
 # Routes the server ADVERTISES at runtime. The running server is the source of
@@ -602,11 +599,7 @@ emit_subtree() {
     [ "$depth" -gt "$EMIT_MAX_DEPTH" ] && return 0
     # shellcheck disable=SC2086
     out=$(timeout 20 "$path" $prefix --help 2>&1) || return 0
-    subs=$(printf '%s\n' "$out" | awk '
-        /^[Cc]ommands:/ { inb=1; next }
-        /^[A-Za-z]/     { inb=0 }
-        inb && /^  [a-z][a-z0-9._-]*([[:space:]]|$)/ { print $1 }
-    ' | grep -vE '^(help)$' | LC_ALL=C sort -u)
+    subs=$(printf '%s\n' "$out" | awk -f "$SUBCMD_AWK" | cut -f1 | grep -vE '^(help)$' | LC_ALL=C sort -u)
     [ -n "$subs" ] || return 0
     while IFS= read -r s; do
         [ -n "$s" ] || continue
@@ -734,11 +727,7 @@ SNAP_PROFILE="${DOGFOOD_SNAPSHOT_PROFILE:-release}"
 
 # One subcommand block of `$@ --help`: "name<TAB>description", clap indent 2.
 snap_subcommands() {
-    timeout 20 "$@" --help 2>/dev/null | awk '
-        /^[Cc]ommands:/ { inb=1; next }
-        /^[A-Za-z]/     { inb=0 }
-        inb && /^  [a-z][a-z0-9._-]*([[:space:]]|$)/ {
-            n=$1; sub(/^  [^ ]+[ ]*/, ""); print n "\t" $0 }'
+    timeout 20 "$@" --help 2>/dev/null | awk -f "$SUBCMD_AWK"
 }
 
 # $1 executable, $2 depth, $3.. command path. Prints command paths.
