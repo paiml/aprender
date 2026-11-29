@@ -33,6 +33,8 @@
 
 mod aes;
 mod build;
+#[cfg(test)]
+mod category_fill_tests;
 mod coord;
 mod data;
 mod dist;
