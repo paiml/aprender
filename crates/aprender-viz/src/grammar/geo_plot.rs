@@ -29,17 +29,17 @@ use crate::error::Result;
 use crate::framebuffer::Framebuffer;
 use crate::output::SvgEncoder;
 
-/// The pixel rings of each polygon layer, with the fill that layer draws them in.
+/// The pixel rings of each filled shape, with the fill it is drawn in. A polygon map has one shape
+/// per feature; a hex map has one per cell.
 #[cfg(feature = "geo")]
 type FilledLayers = Vec<(Rgba, crate::geo::plot::Features)>;
 
-/// The fitted pixel rings of every polygon layer, or `None` when the coord is not a map.
+/// The fitted pixel rings of every polygon feature, or `None` when the coord is not a map.
 ///
-/// The layers are projected and fitted together, so they share one scale and one offset. Each
-/// layer's fill is its effective fill (`plot_aes` merged with the layer's own aes, the same merge
-/// `build_layer` uses): a fixed fill, else a colour (explicit or from a theme palette). A layer
-/// with neither is filled with [`POLYGON_FILL`](crate::geo::plot::POLYGON_FILL). An aesthetic
-/// the polygon does not draw is refused, see [`refuse_undrawn_polygon_aesthetics`].
+/// The features are projected and fitted together, so they share one scale and one offset. Each
+/// feature's fill comes from [`polygon_colours`]: a fixed fill, else a fixed colour (explicit, or
+/// the plot's), else a theme palette colour, else [`POLYGON_FILL`](crate::geo::plot::POLYGON_FILL).
+/// An aesthetic the polygon does not draw is refused, see [`refuse_undrawn_polygon_aesthetics`].
 #[cfg(feature = "geo")]
 fn map_pixels(
     layers: &[Layer],
@@ -47,9 +47,9 @@ fn map_pixels(
     coord: &Coord,
     facet: &Facet,
     size: (u32, u32),
-    margin: u32,
+    theme: &Theme,
 ) -> Result<Option<FilledLayers>> {
-    use crate::geo::plot::{pixel_features, Features, POLYGON_FILL};
+    use crate::geo::plot::{pixel_features, Features};
 
     let Coord::Geo { projection } = coord else {
         refuse_polygons_off_map(layers, coord)?;
@@ -58,29 +58,23 @@ fn map_pixels(
     if !matches!(facet, Facet::None) {
         return Err(Error::UnsupportedLayer("coord_geo with facets"));
     }
-    let mut by_layer: FilledLayers = Vec::new();
+    let mut all: Features = Vec::new();
     for layer in layers {
         match &layer.geom.geom_type {
             GeomType::Polygon { features } => {
-                let aes = plot_aes.merge(&layer.aes);
-                refuse_undrawn_polygon_aesthetics(&aes)?;
-                let fill = aes.fill_value.or(aes.color_value).unwrap_or(POLYGON_FILL);
-                by_layer.push((fill, features.clone()));
+                refuse_undrawn_polygon_aesthetics(&plot_aes.merge(&layer.aes))?;
+                all.extend(features.iter().cloned());
             }
             _ => return Err(Error::UnsupportedLayer("coord_geo draws geom_polygon layers only")),
         }
     }
-    let area = plot_area(size, margin);
-    // One fit over every layer, so the scale is the same for all of them.
-    let all: Features = by_layer.iter().flat_map(|(_, rings)| rings.iter().cloned()).collect();
-    let mut fitted = pixel_features(projection.projection(), &all, area)
-        .map_err(|e| Error::ScaleDomain(e.to_string()))?
-        .into_iter();
-    let filled = by_layer
-        .into_iter()
-        .map(|(fill, rings)| (fill, fitted.by_ref().take(rings.len()).collect()))
-        .collect();
-    Ok(Some(filled))
+    let area = plot_area(size, theme.margin);
+    // One fit over every feature of every layer, so the scale is the same for all of them.
+    let fitted = pixel_features(projection.projection(), &all, area)
+        .map_err(|e| Error::ScaleDomain(e.to_string()))?;
+    let colours = polygon_colours(layers, plot_aes, theme.palette);
+    // One entry per feature: each polygon is its own shape, filled with its own colour.
+    Ok(Some(colours.into_iter().zip(fitted).map(|(fill, feature)| (fill, vec![feature])).collect()))
 }
 
 /// Refuses an aesthetic a polygon does not draw. A polygon is drawn as its fill only: a colour,
@@ -240,6 +234,39 @@ fn plot_area(size: (u32, u32), margin: u32) -> (f64, f64, f64, f64) {
     (f64::from(margin), f64::from(margin), f64::from(inner_w), f64::from(inner_h))
 }
 
+/// The colour of each polygon feature, across the layers in order.
+///
+/// A layer's fixed colour is its effective fill, merged with the plot's the same way
+/// [`map_pixels`] merges it: a fixed fill, else a fixed colour. A colour the theme palette gave the
+/// layer is not fixed. Without a palette every other feature takes
+/// [`crate::geo::plot::POLYGON_FILL`], as before. With one, feature `k` takes `palette[k % len]`,
+/// where `k` counts the polygon features across the layers (PMAT-7507).
+#[cfg(feature = "geo")]
+fn polygon_colours(layers: &[Layer], plot_aes: &Aes, palette: Option<&[Rgba]>) -> Vec<Rgba> {
+    use crate::geo::plot::POLYGON_FILL;
+
+    let palette = palette.filter(|p| !p.is_empty());
+    let mut colours = Vec::new();
+    for layer in layers {
+        let GeomType::Polygon { features } = &layer.geom.geom_type else {
+            continue;
+        };
+        let aes = plot_aes.merge(&layer.aes);
+        let fixed =
+            if layer.palette_default { aes.fill_value } else { aes.fill_value.or(aes.color_value) };
+        for _ in features {
+            let k = colours.len();
+            let colour = match (fixed, palette) {
+                (Some(own), _) => own,
+                (None, Some(p)) => p[k % p.len()],
+                (None, None) => POLYGON_FILL,
+            };
+            colours.push(colour);
+        }
+    }
+    colours
+}
+
 /// Every filled shape of a map plot, or `None` when the plot is not a map.
 ///
 /// # Errors
@@ -252,8 +279,9 @@ pub(super) fn map_shapes(
     coord: &Coord,
     facet: &Facet,
     size: (u32, u32),
-    margin: u32,
+    theme: &Theme,
 ) -> Result<Option<FilledLayers>> {
+    let margin = theme.margin;
     let hex = layers.iter().any(|l| matches!(l.geom.geom_type, GeomType::Hex { .. }));
     if hex || matches!(coord, Coord::Geo { .. }) {
         refuse_without_plot_area(size, margin)?;
@@ -261,7 +289,7 @@ pub(super) fn map_shapes(
     if hex {
         return hex_shapes(layers, plot_aes, coord, facet, size, margin).map(Some);
     }
-    map_pixels(layers, plot_aes, coord, facet, size, margin)
+    map_pixels(layers, plot_aes, coord, facet, size, theme)
 }
 
 /// Refuses a map plot whose margins leave no area to draw in. Both renderers would otherwise
@@ -323,7 +351,9 @@ fn hex_shapes(
         return Err(alone());
     };
     refuse_undrawn_hex_aesthetics(&plot_aes.merge(aes), *palette_default)?;
-    let colours = hex_colours(cells)?;
+    // A layer the theme palette coloured (no colour of its own) takes the midnight ramp; a layer
+    // with its own colour keeps the viridis scale (PMAT-7507).
+    let colours = hex_colours(cells, *palette_default)?;
     let plane: Features =
         cells.iter().map(|&(cell, _)| vec![hex_plane_ring(layout, cell)]).collect();
     let fitted = fit_to_area(&plane, plot_area(size, margin));
@@ -340,7 +370,8 @@ fn hex_plane_ring(
     layout.corners(cell).to_vec()
 }
 
-/// The colour of each hexagon: its value on the viridis scale over the range of all values.
+/// The colour of each hexagon: its value on a sequential scale over the range of all values. The
+/// scale is viridis, or the midnight ramp when `midnight` is set (PMAT-7507).
 ///
 /// All values equal leaves no range, so every hexagon takes the scale's midpoint colour.
 ///
@@ -349,9 +380,16 @@ fn hex_plane_ring(
 /// [`Error::ScaleDomain`] for an empty cell list, a non-finite value, or values the scale cannot
 /// hold (outside the `f32` range, or too close together to tell apart).
 #[cfg(feature = "geo")]
-fn hex_colours(cells: &[(crate::geo::hex::Cell, f64)]) -> Result<Vec<Rgba>> {
+fn hex_colours(cells: &[(crate::geo::hex::Cell, f64)], midnight: bool) -> Result<Vec<Rgba>> {
     use crate::scale::{ColorScale, Scale};
 
+    let scale_for = |domain: (f32, f32)| {
+        if midnight {
+            ColorScale::midnight_sequential(domain)
+        } else {
+            ColorScale::viridis(domain)
+        }
+    };
     if cells.is_empty() {
         return Err(Error::ScaleDomain("geom_hex has no cells".into()));
     }
@@ -364,15 +402,15 @@ fn hex_colours(cells: &[(crate::geo::hex::Cell, f64)]) -> Result<Vec<Rgba>> {
         hi = hi.max(value);
     }
     if hi <= lo {
-        let mid = ColorScale::viridis((0.0, 1.0)).map(|s| s.scale(0.5));
-        let mid = mid.ok_or_else(|| Error::ScaleDomain("viridis scale unavailable".into()))?;
+        let mid = scale_for((0.0, 1.0)).map(|s| s.scale(0.5));
+        let mid = mid.ok_or_else(|| Error::ScaleDomain("colour scale unavailable".into()))?;
         return Ok(vec![mid; cells.len()]);
     }
     let (lo32, hi32) = (lo as f32, hi as f32);
     if !(lo32.is_finite() && hi32.is_finite()) {
         return Err(Error::ScaleDomain("geom_hex values exceed the f32 range".into()));
     }
-    let scale = ColorScale::viridis((lo32, hi32)).ok_or_else(|| {
+    let scale = scale_for((lo32, hi32)).ok_or_else(|| {
         Error::ScaleDomain("geom_hex values are too close together to colour apart".into())
     })?;
     Ok(cells.iter().map(|&(_, value)| scale.scale(value as f32)).collect())
@@ -396,7 +434,7 @@ pub(super) fn draw(
 ) -> Result<Option<Framebuffer>> {
     use crate::geo::fill::fill_polygon_even_odd;
 
-    let Some(filled) = map_shapes(layers, plot_aes, coord, facet, size, theme.margin)? else {
+    let Some(filled) = map_shapes(layers, plot_aes, coord, facet, size, theme)? else {
         return Ok(None);
     };
     let mut fb = Framebuffer::new(size.0, size.1)?;
@@ -443,12 +481,12 @@ pub(super) fn svg_polygons(
     coord: &Coord,
     facet: &Facet,
     size: (u32, u32),
-    margin: u32,
+    theme: &Theme,
     mut svg: SvgEncoder,
 ) -> Result<SvgEncoder> {
     use crate::geo::fill::svg_path_d;
 
-    let Some(filled) = map_shapes(layers, plot_aes, coord, facet, size, margin)? else {
+    let Some(filled) = map_shapes(layers, plot_aes, coord, facet, size, theme)? else {
         return Ok(svg);
     };
     for (fill, rings) in &filled {
@@ -468,7 +506,7 @@ pub(super) fn svg_polygons(
     _coord: &Coord,
     _facet: &Facet,
     _size: (u32, u32),
-    _margin: u32,
+    _theme: &Theme,
     svg: SvgEncoder,
 ) -> Result<SvgEncoder> {
     Ok(svg)

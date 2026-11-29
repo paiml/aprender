@@ -41,6 +41,8 @@ mod facet;
 mod filled;
 #[cfg(all(test, feature = "geo"))]
 mod geo_hex_tests;
+#[cfg(all(test, feature = "geo"))]
+mod geo_midnight_tests;
 mod geo_plot;
 mod geom;
 mod ggplot;

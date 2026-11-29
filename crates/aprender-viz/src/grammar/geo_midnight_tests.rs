@@ -1,0 +1,143 @@
+//! PMAT-7507: map plots under the midnight theme (`geo` feature). Under a palette theme a
+//! value-mapped fill (`geom_hex`) takes the midnight sequential ramp, and an unvalued polygon takes
+//! the palette colour of its feature index. An explicit colour always wins. The default theme keeps
+//! its own colours.
+
+use crate::color::Rgba;
+use crate::framebuffer::Framebuffer;
+use crate::geo::hex::{Cell, HexLayout};
+use crate::geo::plot::POLYGON_FILL;
+use crate::geo::projection::{GeoError, Projection};
+use crate::grammar::{Aes, Coord, GGPlot, Geom, Theme};
+use crate::palette::CategoricalPalette;
+use crate::scale::{ColorScale, Scale};
+
+/// The identity projection, a test double: `(lon, lat)` in, `(lon, lat)` out.
+struct Identity;
+
+impl Projection for Identity {
+    fn forward(&self, lon_deg: f64, lat_deg: f64) -> Result<(f64, f64), GeoError> {
+        Ok((lon_deg, lat_deg))
+    }
+
+    fn inverse(&self, x: f64, y: f64) -> Result<(f64, f64), GeoError> {
+        Ok((x, y))
+    }
+}
+
+fn square(x0: f64) -> Vec<(f64, f64)> {
+    vec![(x0, 0.0), (x0 + 1.0, 0.0), (x0 + 1.0, 1.0), (x0, 1.0)]
+}
+
+/// Two disjoint squares, each its own feature.
+fn two_features() -> Vec<Vec<Vec<(f64, f64)>>> {
+    vec![vec![square(0.0)], vec![square(2.0)]]
+}
+
+fn polygon_plot(theme: Theme) -> GGPlot {
+    GGPlot::new()
+        .geom(Geom::polygon(two_features()))
+        .coord(Coord::geo(Identity))
+        .theme(theme)
+        .dimensions(180, 180)
+}
+
+fn hex_plot(theme: Theme) -> GGPlot {
+    let layout = HexLayout::new((0.0, 0.0), 10.0).expect("valid layout");
+    let cells =
+        vec![(Cell { q: 0, r: 0 }, 0.0), (Cell { q: 1, r: 0 }, 5.0), (Cell { q: 0, r: 1 }, 10.0)];
+    GGPlot::new().geom(Geom::hex(layout, cells)).theme(theme).dimensions(180, 180)
+}
+
+/// Exact-colour pixel count of a rendered framebuffer.
+fn count(fb: &Framebuffer, c: Rgba) -> usize {
+    (0..fb.height())
+        .flat_map(|y| (0..fb.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| fb.get_pixel(x, y) == Some(c))
+        .count()
+}
+
+/// The SVG attribute an fill of `c` is written as.
+fn fill_of(c: Rgba) -> String {
+    format!("fill=\"rgb({},{},{})\"", c.r, c.g, c.b)
+}
+
+fn gold() -> Rgba {
+    CategoricalPalette::colour(0)
+}
+
+fn blue() -> Rgba {
+    CategoricalPalette::colour(1)
+}
+
+#[test]
+fn midnight_hex_fills_run_the_midnight_ramp_with_no_black() {
+    let plot = hex_plot(Theme::midnight()).build().expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    let ramp = ColorScale::midnight_sequential((0.0, 10.0)).expect("valid domain");
+    let (low, high) = (ramp.scale(0.0), ramp.scale(10.0));
+    assert!(count(&fb, low) > 0, "the lowest value takes the ramp's start colour");
+    assert!(count(&fb, high) > 0, "the highest value takes the ramp's end colour");
+    assert_eq!(count(&fb, Rgba::BLACK), 0, "no black mark on midnight");
+    let svg = plot.to_svg().expect("renders");
+    assert!(svg.contains(&fill_of(low)), "svg: the lowest value takes the ramp's start colour");
+    assert!(svg.contains(&fill_of(high)), "svg: the highest value takes the ramp's end colour");
+}
+
+#[test]
+fn default_theme_keeps_the_viridis_hex_scale() {
+    let fb = hex_plot(Theme::grey()).build().expect("builds").to_framebuffer().expect("renders");
+    let ramp = ColorScale::midnight_sequential((0.0, 10.0)).expect("valid domain");
+    assert_eq!(count(&fb, ramp.scale(0.0)), 0, "the default theme never takes the midnight ramp");
+}
+
+#[test]
+fn midnight_unvalued_polygons_take_gold_and_blue() {
+    let plot = polygon_plot(Theme::midnight()).build().expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    assert!(count(&fb, gold()) > 0, "the first feature is gold");
+    assert!(count(&fb, blue()) > 0, "the second feature is blue");
+    assert_eq!(count(&fb, Rgba::BLACK), 0, "no black mark on midnight");
+    let svg = plot.to_svg().expect("renders");
+    assert!(svg.contains(&fill_of(gold())), "svg: the first feature is gold");
+    assert!(svg.contains(&fill_of(blue())), "svg: the second feature is blue");
+}
+
+#[test]
+fn explicit_layer_colour_wins_under_midnight() {
+    let plot = GGPlot::new()
+        .geom(Geom::polygon(two_features()).aes(Aes::new().color_value(Rgba::RED)))
+        .coord(Coord::geo(Identity))
+        .theme(Theme::midnight())
+        .dimensions(180, 180)
+        .build()
+        .expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    assert!(count(&fb, Rgba::RED) > 0, "the layer's own colour is drawn");
+    assert_eq!(count(&fb, gold()), 0, "the palette does not override an explicit colour");
+    assert_eq!(count(&fb, blue()), 0, "the palette does not override an explicit colour");
+}
+
+#[test]
+fn explicit_plot_colour_wins_under_midnight() {
+    let plot = GGPlot::new()
+        .geom(Geom::polygon(two_features()))
+        .aes(Aes::new().color_value(Rgba::RED))
+        .coord(Coord::geo(Identity))
+        .theme(Theme::midnight())
+        .dimensions(180, 180)
+        .build()
+        .expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    assert!(count(&fb, Rgba::RED) > 0, "the plot's own colour is drawn");
+    assert_eq!(count(&fb, gold()), 0, "the palette does not override a plot colour");
+}
+
+#[test]
+fn default_theme_keeps_the_polygon_fill() {
+    let fb =
+        polygon_plot(Theme::grey()).build().expect("builds").to_framebuffer().expect("renders");
+    assert!(count(&fb, POLYGON_FILL) > 0, "the default theme keeps the polygon fill");
+    assert_eq!(count(&fb, gold()), 0, "the default theme takes no palette colour");
+    assert_eq!(count(&fb, blue()), 0, "the default theme takes no palette colour");
+}
