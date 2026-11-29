@@ -278,6 +278,16 @@ fn topojson_non_integer_quantized_position() {
 }
 
 #[test]
+fn topojson_quantized_position_needs_an_x_and_a_y() {
+    // A position with one number, and a position that is not an array, both name the position.
+    for arcs in ["[[[1]]]", "[[5]]"] {
+        let text = quantized_doc(r#"{"scale":[1,1],"translate":[0,0]}"#, arcs);
+        let err = read_topojson(&text).expect_err("a quantized position has an x and a y");
+        assert_eq!(err, GeoReadError::Malformed("quantized position"), "arcs {arcs}");
+    }
+}
+
+#[test]
 fn topojson_quantized_position_overflow() {
     let arcs = "[[[9223372036854775807,0],[1,0]]]";
     let text = quantized_doc(r#"{"scale":[1,1],"translate":[0,0]}"#, arcs);

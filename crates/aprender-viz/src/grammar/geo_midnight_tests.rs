@@ -288,3 +288,32 @@ fn palette_none_keeps_outlines_on_tiny_hexagons() {
     let svg = plot.to_svg().expect("renders");
     assert!(svg.contains(&stroke_of(outline())), "svg: a palette-free map dropped its outlines");
 }
+
+/// A ramp key needs a range: no values, or values that are all equal, give no key at all.
+#[test]
+fn a_hex_fill_with_no_range_has_no_ramp_key() {
+    assert!(super::legend::Ramp::of_values(&[], 100).is_none(), "no values, no key");
+    assert!(super::legend::Ramp::of_values(&[5.0, 5.0], 100).is_none(), "flat values, no key");
+}
+
+/// The key belongs to a single `geom_hex` plot. A map with two polygon layers has none, so the
+/// midnight ramp's ends never appear, while its polygons still draw in the palette.
+#[test]
+fn two_polygon_layers_under_midnight_draw_no_ramp_key() {
+    let plot = GGPlot::new()
+        .geom(Geom::polygon(two_features()))
+        .geom(Geom::polygon(vec![vec![square(4.0)]]))
+        .coord(Coord::geo(Identity))
+        .theme(Theme::midnight())
+        .dimensions(180, 180)
+        .build()
+        .expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    let ramp = ColorScale::midnight_sequential((0.0, 10.0)).expect("valid domain");
+    assert!(count(&fb, gold()) > 0, "the first layer's first feature is drawn");
+    assert_eq!(count(&fb, ramp.scale(0.0)), 0, "no ramp key without a single geom_hex");
+    // The ramp's top colour is the palette's gold, so colour counts cannot tell a key apart. The
+    // right margin is outside the plot area and holds only the background when no key is drawn.
+    let edge = fb.get_pixel(fb.width() - 1, fb.height() / 2);
+    assert_eq!(edge, Some(Theme::midnight().background), "no ramp key in the right margin");
+}

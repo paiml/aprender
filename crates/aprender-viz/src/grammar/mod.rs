@@ -85,6 +85,8 @@ mod legend;
 mod legend_tests;
 mod marks;
 mod path;
+#[cfg(test)]
+mod points_missing_tests;
 mod position;
 mod r_format;
 mod rects;
