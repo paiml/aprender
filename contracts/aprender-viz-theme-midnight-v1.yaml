@@ -68,7 +68,7 @@ equations:
     - 'colours are looked up by data row, so a dropped row takes no colour and shifts no other row'
     - 'no stat is applied: bars and areas are drawn from their raw rows, with no count and no bin; nothing is stacked or dodged; a later bar or area series paints over an earlier one where they overlap'
     - 'an area series of one kept row is drawn as a slice and an opaque top pixel in its colour (render_area_row); a series with no kept rows draws nothing; render_area itself still draws nothing for fewer than two points, so an area with no category series is unchanged'
-    - 'no series fills the columns between its own rows: render_area draws slices only at its own rows, so a dropped row column is coloured by no series'
+    - 'a series fills the columns between its own consecutive rows on a palette theme (area_fill): a dropped row is skipped and the rows either side of it are joined, so the dropped row column takes the fill of its series. Each series fills only its own rows'
     - 'a row past the end of a short text column is keyed and drawn exactly as an explicitly blank row: the same pixels, and one (missing) key row'
     - 'a point and a bar layer of one plot share one numbering: a name the point layer numbers keeps its number in the bar layer, a name only the bar layer names takes the next number, and the key lists each name once'
     - 'a colour the layer sets itself (color_value) wins: the layer takes no category colour and no key row'
@@ -76,6 +76,18 @@ equations:
     - 'a text column shorter than the frame gives its missing rows the axis colour and the (missing) key row'
     - 'a fill column on a point layer changes no point: points read only their color column'
     - 'with no palette this rule is off and the output is byte-identical to the same plot without the fill column'
+  area_fill:
+    formula: 'a palette theme is one with theme.palette Some and non-empty (the test in render_layer). On it every area series is filled: categorised, plain and fixed-colour layers alike, since a fixed-colour or plain layer reaches render_area through the same path. The points of a series are the rows whose x and y both map to a finite pixel, sorted by pixel x with a stable sort. For consecutive points a and b, the columns c with trunc(a.x) <= c < trunc(b.x), clipped to the canvas width, are each blended once in the series colour at the layer alpha, from the top edge down to the baseline (the pixel of y = 0), on canvas rows only. The top edge at c is the straight line from a to b evaluated at x = c and clamped to the segment, in pixel space. The last point is blended once at its own column and its own top. The top line is then drawn through the same sorted points at alpha 255, as before. The slices of render_area and the one-row slice of render_area_row are not used for a series on a palette theme, except that a series left with one point draws its own column as the slice at that point.'
+    domain: 'area series of a palette theme plot, after panel_points; x and y are data values; the scale maps them to pixels'
+    codomain: 'one blended pixel per canvas row of each filled column; no pixel outside the canvas'
+    invariants:
+    - 'a column is blended once: the column ranges of consecutive points do not overlap, so a shared point gives no darker seam'
+    - 'the top edge of a column lies on its own segment: linear in pixel x and clamped, so it never rises above or falls below the two points it sits between'
+    - 'unsorted x renders exactly like sorted x: the points are sorted by pixel x, stable for ties, and the top line uses the same order'
+    - 'a point with no finite x or y pixel (pixel overflow only; a NaN row is already dropped by panel_points) is skipped before the sort, and the fill and the top line both join the points either side of it'
+    - 'nothing off the canvas is walked: columns are clipped to the canvas width and each column to the canvas height, so an extreme value costs at most the canvas size'
+    - 'the SVG embeds the same framebuffer raster, so the SVG shows the same fill as the raster'
+    - 'with no palette this rule is off: render_area draws the slices at the points only, byte-identical to the output before this rule, in pixels and in SVG bytes'
 proof_obligations:
 - id: MID-CON-001
   type: invariant
@@ -122,6 +134,11 @@ proof_obligations:
   property: Without a palette the fill column changes no output
   formal: '∀ theme with palette = None, ∀ bar or area plot p: render(p with a text fill column) = render(p without it), in pixels and in SVG'
   applies_to: all
+- id: MID-INV-010
+  type: invariant
+  property: On a palette theme each area column between two points is blended once, to the baseline, under the interpolated top edge; without a palette the output is unchanged
+  formal: '∀ palette theme, ∀ area series s with points p_i sorted by pixel x: each column c in [trunc(p_i.x), trunc(p_{i+1}.x)) is blended once with top(c) on segment i; ∀ theme with palette = None: render(p) = render_before(p) in pixels and in SVG bytes'
+  applies_to: all
 enforcement:
   midnight_contrast:
     description: Palette, text and axis colours meet the WCAG floors on background and panel
@@ -158,6 +175,10 @@ enforcement:
   category_fill_bars_and_areas:
     description: Bars and areas take their own category colour, the key lists them; no palette and point layers are unchanged
     check: cargo test -p aprender-viz --lib grammar::category_fill_tests
+    severity: ERROR
+  area_fill:
+    description: On a palette theme an area fills every column between its consecutive points once, to the baseline; without a palette the output is byte-identical
+    check: cargo test -p aprender-viz --lib grammar::area_fill_tests
     severity: ERROR
 falsification_tests:
 - id: FALSIFY-MID-001
@@ -214,6 +235,12 @@ falsification_tests:
   test: 'unit tests grammar::category_fill_tests::without_a_palette_a_text_fill_column_changes_no_pixel_and_no_svg_byte, grammar::category_fill_tests::without_a_palette_a_short_text_column_changes_no_pixel_and_no_svg_byte, grammar::category_fill_tests::a_one_row_area_without_a_palette_is_not_drawn and grammar::category_fill_tests::a_point_layer_filled_by_a_text_column_keeps_its_colours'
   planted_mutation: 'category_cells reads the fill column for points as well as bars; a_point_layer_filled_by_a_text_column_keeps_its_colours finds recoloured points and is red. The palette-less None arm of the area draws a one-row area through render_area_row, and a_one_row_area_without_a_palette_is_not_drawn finds a changed pixel and is red'
   if_fails: A fill mapping recolours points, or changes a plot that has no palette
+- id: FALSIFY-MID-010
+  rule: On a palette theme an area fills every column between two consecutive points once, under the interpolated top edge; with no palette the output is unchanged
+  prediction: 'the column midway between two points is filled to the baseline in the blended series colour; the top edge at a column is the straight line between its points; unsorted x renders as sorted x; a shared point is blended once; a crossing column sits on the baseline; extreme values terminate inside the canvas; a palette-less framebuffer and SVG keep their golden bytes'
+  test: 'unit tests grammar::area_fill_tests::every_column_between_two_points_is_filled, the_top_edge_is_interpolated_between_the_points, unsorted_x_renders_exactly_like_sorted_x, a_seam_column_is_blended_once_and_matches_its_neighbours, negative_and_crossing_values_fill_down_to_the_baseline, extreme_values_terminate_inside_the_canvas, a_dropped_row_is_bridged_by_its_series, a_theme_without_a_palette_keeps_its_pixels_and_svg_bytes and the_svg_embeds_the_same_raster_as_the_framebuffer'
+  planted_mutation: 'the palette gate in render_layer is replaced by true: a_theme_without_a_palette_keeps_its_pixels_and_svg_bytes finds a changed framebuffer and is red. The span end is made inclusive in area_fill::fill_span: a_seam_column_is_blended_once_and_matches_its_neighbours finds a column blended twice and is red'
+  if_fails: A palette-theme area reads as slices with gaps, or a plain theme changes its pixels
 qa_gate:
   id: F-MID-001
   name: Midnight Theme and Colour Key Contract
@@ -228,5 +255,6 @@ qa_gate:
   - key_inside_canvas
   - outline_floor
   - category_fill_bars_and_areas
-  pass_criteria: All nine falsification tests pass on the PMAT-7507 head; each planted mutation named in a test turns that test red
+  - area_fill
+  pass_criteria: All ten falsification tests pass on the PMAT-7507 head; each planted mutation named in a test turns that test red
   falsification: 'Set a text colour under the floor, make the numbering per layer, or drop the palette condition from outlined()'
