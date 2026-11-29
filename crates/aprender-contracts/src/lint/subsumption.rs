@@ -124,8 +124,14 @@ fn weakened_max_length(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'sta
 }
 
 /// The components of `sup` that `sub` drops or loosens, on the same path.
+fn weakened_equals(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'static str> {
+    (sup.equals.is_some() && sup.equals != sub.equals).then_some("equals")
+}
+fn weakened_has_value(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'static str> {
+    (sup.has_value.is_some() && sup.has_value != sub.has_value).then_some("hasValue")
+}
 fn weakened(sup: &PropertyShape, sub: &PropertyShape) -> Vec<&'static str> {
-    let checks: [fn(&PropertyShape, &PropertyShape) -> Option<&'static str>; 9] = [
+    let checks: [fn(&PropertyShape, &PropertyShape) -> Option<&'static str>; 11] = [
         weakened_min_count,
         weakened_max_count,
         weakened_datatype,
@@ -135,6 +141,8 @@ fn weakened(sup: &PropertyShape, sub: &PropertyShape) -> Vec<&'static str> {
         weakened_in,
         weakened_min_length,
         weakened_max_length,
+        weakened_equals,
+        weakened_has_value,
     ];
     checks.iter().filter_map(|f| f(sup, sub)).collect()
 }
@@ -198,6 +206,8 @@ mod tests {
             node: None,
             less_than: None,
             less_than_or_equals: None,
+            equals: None,
+            has_value: None,
             min_inclusive: None,
             max_inclusive: None,
             min_exclusive: None,
@@ -290,6 +300,18 @@ mod tests {
             mutate(&mut sub);
             assert_eq!(weakened(&sup, &sub), vec![want], "loosening {want}");
         }
+    }
+
+    #[test]
+    fn ont4d_a_dropped_equals_or_has_value_is_a_weakening() {
+        let mut sup = p("x");
+        sup.equals = Some("ont:y".into());
+        sup.has_value = Some(crate::ontology::shapes::InEntry {
+            lexical: "a".into(),
+            datatype: "xsd:string".into(),
+        });
+        assert!(weakened(&sup, &sup.clone()).is_empty());
+        assert_eq!(weakened(&sup, &p("x")), vec!["equals", "hasValue"]);
     }
 
     #[test]

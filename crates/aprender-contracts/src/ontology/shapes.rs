@@ -12,7 +12,8 @@
 //! | `minInclusive`, `maxInclusive`, `minExclusive`, `maxExclusive` (numeric bound) | a non-numeric bound (`Malformed`); a bare YAML number is exact only for `i64`/`u64`, beyond that `serde_yaml` yields a double (or a file parse error), so an exact bound past 64 bits must be written `{integer: "<digits>"}` / `{decimal: "<digits.digits>"}` |
 //! | `node` (one level) | recursive / cyclic shapes |
 //! | `closed`, `ignoredProperties` | — |
-//! | `lessThan`, `lessThanOrEquals` (property pairs) | `equals`, `disjoint` |
+//! | `lessThan`, `lessThanOrEquals`, `equals` (property pairs) | `disjoint` |
+//! | `hasValue` (one scalar; matched as an `in` entry is) | a non-scalar (`Malformed`) |
 //! | a single predicate `path` | sequence, alternative, inverse, `*`/`+` paths |
 //! | — | `and`/`or`/`not`/`xone`, `sparql`, and every component not in this table |
 //!
@@ -86,6 +87,14 @@ impl InEntry {
     pub fn matches_literal(&self, value: &str, datatype: &str) -> bool {
         self.lexical == value && self.datatype == datatype
     }
+    /// Does the term `v` equal this entry, as `sh:in` and `sh:hasValue` compare?
+    #[must_use]
+    pub fn matches(&self, v: &Term) -> bool {
+        match v {
+            Term::Iri(i) => self.matches_iri(i),
+            Term::Literal { value, datatype } => self.matches_literal(value, datatype),
+        }
+    }
     /// Does `iri` equal this entry, taken as an IRI (prefixed or written in full)?
     #[must_use]
     pub fn matches_iri(&self, iri: &str) -> bool {
@@ -121,6 +130,10 @@ pub struct PropertyShape {
     pub less_than: Option<String>,
     /// `sh:lessThanOrEquals`: every value must be `<=` every value of this predicate on the same focus node.
     pub less_than_or_equals: Option<String>,
+    /// `sh:equals`: this path and the named predicate must hold the same set of terms (SHACL §4.5.1).
+    pub equals: Option<String>,
+    /// `sh:hasValue`: this term must be among the values (SHACL §4.8.2).
+    pub has_value: Option<InEntry>,
     /// `sh:minInclusive`: every value must be a number `>=` this bound (SHACL §4.4.3).
     pub min_inclusive: Option<Term>,
     /// `sh:maxInclusive`: every value must be a number `<=` this bound (SHACL §4.4.4).
@@ -229,6 +242,8 @@ const PROPERTY_KEYS: &[&str] = &[
     "node",
     "lessThan",
     "lessThanOrEquals",
+    "equals",
+    "hasValue",
     "minInclusive",
     "maxInclusive",
     "minExclusive",
@@ -578,6 +593,8 @@ fn parse_property(
         node,
         less_than: iri_opt("lessThan"),
         less_than_or_equals: iri_opt("lessThanOrEquals"),
+        equals: parse_equals(shape, pm)?,
+        has_value: parse_has_value(shape, pm)?,
         min_inclusive: numeric_bound(shape, pm, "minInclusive")?,
         max_inclusive: numeric_bound(shape, pm, "maxInclusive")?,
         min_exclusive: numeric_bound(shape, pm, "minExclusive")?,
@@ -668,6 +685,28 @@ fn parse_path<'a>(shape: &str, pm: &'a serde_yaml::Mapping) -> Result<&'a str, S
         });
     }
     Ok(path)
+}
+
+fn parse_equals(shape: &str, pm: &serde_yaml::Mapping) -> Result<Option<String>, ShapeError> {
+    match pm.get("equals") {
+        None => Ok(None),
+        Some(v) => match v.as_str() {
+            Some(p) => Ok(Some(expand(p))),
+            None => Err(malformed_in(
+                shape,
+                "`equals` is not a predicate name".into(),
+            )),
+        },
+    }
+}
+
+fn parse_has_value(shape: &str, pm: &serde_yaml::Mapping) -> Result<Option<InEntry>, ShapeError> {
+    use serde_yaml::Value::{Bool, Number, String};
+    match pm.get("hasValue") {
+        None => Ok(None),
+        Some(v @ (String(_) | Number(_) | Bool(_))) => Ok(Some(in_entry(v))),
+        Some(_) => Err(malformed_in(shape, "`hasValue` is not a scalar".into())),
+    }
 }
 
 // `sh:in` is TERM equality (SHACL §4.5.1), and a term carries its datatype. The YAML scalar's own type is
@@ -909,6 +948,8 @@ fn validate_focus(graph: &Graph, shape: &NodeShape, focus: &str, out: &mut Vec<V
             check_value(graph, p, v, &mut push);
         }
         check_pairs(graph, focus, p, &values, &mut push);
+        check_equals(graph, focus, p, &values, &mut push);
+        check_has_value(p, &values, &mut push);
     }
     if shape.closed {
         check_closed(graph, shape, focus, &mut push);
@@ -996,6 +1037,55 @@ fn check_range(
 }
 
 /// `sh:lessThan` / `sh:lessThanOrEquals` (SHACL §4.5.3/§4.5.4) on one property of one focus node.
+/// SHACL §4.5.1: one result per term that one side holds and the other lacks.
+fn check_equals(
+    graph: &Graph,
+    focus: &str,
+    p: &PropertyShape,
+    values: &[&Term],
+    push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
+) {
+    let Some(other) = p.equals.as_deref() else {
+        return;
+    };
+    let others = graph.objects(focus, other);
+    let unmatched = values
+        .iter()
+        .filter(|v| !others.contains(v))
+        .chain(others.iter().filter(|w| !values.contains(w)));
+    for term in unmatched {
+        push(
+            p.severity,
+            Some(&p.path),
+            "equals",
+            format!(
+                "{}: {} is not shared with {}",
+                short(&p.path),
+                term_short(term),
+                short(other)
+            ),
+        );
+    }
+}
+
+fn check_has_value(
+    p: &PropertyShape,
+    values: &[&Term],
+    push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
+) {
+    let Some(wanted) = &p.has_value else {
+        return;
+    };
+    if !values.iter().any(|v| wanted.matches(v)) {
+        push(
+            p.severity,
+            Some(&p.path),
+            "hasValue",
+            format!("{}: no value is {}", short(&p.path), wanted),
+        );
+    }
+}
+
 fn check_pairs(
     graph: &Graph,
     focus: &str,
@@ -1586,6 +1676,14 @@ fn turtle_string_and_pair_lines(p: &PropertyShape) -> Vec<String> {
     lines
 }
 
+fn turtle_literal(v: &InEntry) -> String {
+    if v.datatype == XSD_STRING_IRI {
+        format!("\"{}\"", v.lexical)
+    } else {
+        format!("\"{}\"^^<{}>", v.lexical, v.datatype)
+    }
+}
+
 /// One `sh:property [ … ] ;` block. Every implemented component has a line; nothing else is emitted.
 fn turtle_property(p: &PropertyShape) -> String {
     let mut o = String::from("    sh:property [\n");
@@ -1615,17 +1713,19 @@ fn turtle_property(p: &PropertyShape) -> String {
     if let Some(list) = &p.r#in {
         // Typed, because `sh:in` is term equality: an untyped `"true"` is an xsd:string and would not match
         // the xsd:boolean the extractor writes — the difference `make oracle` measures.
-        let items: Vec<String> = list
-            .iter()
-            .map(|v| {
-                if v.datatype == XSD_STRING_IRI {
-                    format!("\"{}\"", v.lexical)
-                } else {
-                    format!("\"{}\"^^<{}>", v.lexical, v.datatype)
-                }
-            })
-            .collect();
+        let items: Vec<String> = list.iter().map(turtle_literal).collect();
         line(format!("sh:in ( {} )", items.join(" ")));
+    }
+    if let Some(o) = &p.equals {
+        line(format!("sh:equals <{o}>"));
+    }
+    if let Some(v) = &p.has_value {
+        let iri = v.datatype == XSD_STRING_IRI && v.lexical.starts_with("http");
+        line(if iri {
+            format!("sh:hasValue <{}>", v.lexical)
+        } else {
+            format!("sh:hasValue {}", turtle_literal(v))
+        });
     }
     for l in turtle_string_and_pair_lines(p) {
         line(l);
@@ -1818,6 +1918,67 @@ mod tests {
                 matches!(
                     parse_shape_with("t", &doc, &pv_map()),
                     Err(ShapeError::Malformed { what, .. }) if what.contains("targetSubjectsOf")
+                ),
+                "must be refused: {yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn has_value_needs_the_term_among_the_values_and_equals_needs_the_same_set() {
+        let s = shape(
+            "shape:\n  targetClass: ont:Contract\n  properties:\n    - {path: ont:tag, hasValue: core}\n    - {path: ont:dep, hasValue: 'https://x.test/a'}\n    - {path: ont:n, hasValue: 3}\n    - {path: ont:id, equals: ont:name}\n",
+        );
+        let build = |tag: &str, dep: &str, n: u64, name: &str| {
+            let mut g = graph_with("a", None);
+            let a = iri("contract", "a");
+            g.insert(a.clone(), ont("tag"), Term::string("other"));
+            g.insert(a.clone(), ont("tag"), Term::string(tag));
+            g.insert(a.clone(), ont("dep"), Term::iri(dep));
+            g.insert(a.clone(), ont("n"), Term::integer(n));
+            g.insert(a, ont("name"), Term::string(name));
+            g
+        };
+        let comps = |g: &Graph| -> Vec<&'static str> {
+            let r = validate(g, std::slice::from_ref(&s));
+            r.results.iter().map(|x| x.component).collect()
+        };
+        assert!(comps(&build("core", "https://x.test/a", 3, "a")).is_empty());
+        let mut bad = comps(&build("x", "https://x.test/b", 4, "b"));
+        bad.sort_unstable();
+        // `equals` reports each term that is on one side only: "a" and "b"
+        assert_eq!(
+            bad,
+            ["equals", "equals", "hasValue", "hasValue", "hasValue"]
+        );
+        // no value at all still lacks the term
+        let mut none = comps(&graph_with("a", None));
+        none.sort_unstable();
+        assert_eq!(none, ["equals", "hasValue", "hasValue", "hasValue"]);
+        let ttl = to_turtle(&[s]);
+        for line in [
+            "sh:hasValue \"core\" ;".to_string(),
+            "sh:hasValue <https://x.test/a> ;".to_string(),
+            format!("sh:hasValue \"3\"^^<{XSD_NS}integer> ;"),
+            format!("sh:equals <{}> ;", ont("name")),
+        ] {
+            assert!(ttl.contains(&line), "{line}\n{ttl}");
+        }
+    }
+
+    #[test]
+    fn has_value_and_equals_refuse_a_value_that_is_not_a_scalar_or_a_name() {
+        for (yaml, key) in [
+            ("{path: ont:x, hasValue: [a]}", "hasValue"),
+            ("{path: ont:x, hasValue: }", "hasValue"),
+            ("{path: ont:x, equals: [ont:y]}", "equals"),
+        ] {
+            let yaml = format!("shape: {{targetClass: ont:A, properties: [{yaml}]}}\n");
+            let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            assert!(
+                matches!(
+                    parse_shape_with("t", &doc, &pv_map()),
+                    Err(ShapeError::Malformed { what, .. }) if what.contains(key)
                 ),
                 "must be refused: {yaml}"
             );
