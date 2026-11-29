@@ -349,3 +349,43 @@ fn layout_refuses_hex_layers() {
     let r = with_polygon.layout();
     assert!(matches!(r, Err(Error::UnsupportedLayer(_))), "hex + polygon: {:?}", r.err());
 }
+
+// ---------------------------------------------------------------------------
+// Review (MAP-7511, PMAT-7511): a hex plot is a map, so a position scale is refused by both
+// renderers. The hex path returned its Ok before the position-scale refusal ran, so `scale_x` and
+// `scale_y` vanished from an Ok render.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn hex_position_scale_is_refused_by_to_framebuffer() {
+    let plot = hex_plot(fixture_cells());
+    let x = plot.clone().scale_x(crate::grammar::scale_log10()).build().expect("builds");
+    let err = x.to_framebuffer().expect_err("a hex map draws no scale_x");
+    assert!(
+        matches!(err, Error::Rendering(ref m) if m.contains("geom_hex")),
+        "scale_x: got {err:?}"
+    );
+    let y = plot.scale_y(crate::grammar::scale_log10()).build().expect("builds");
+    let err = y.to_framebuffer().expect_err("a hex map draws no scale_y");
+    assert!(
+        matches!(err, Error::Rendering(ref m) if m.contains("geom_hex")),
+        "scale_y: got {err:?}"
+    );
+}
+
+#[test]
+fn hex_position_scale_is_refused_by_to_svg() {
+    let plot = hex_plot(fixture_cells());
+    let x = plot.clone().scale_x(crate::grammar::scale_log10()).build().expect("builds");
+    let err = x.to_svg().expect_err("a hex map draws no scale_x");
+    assert!(
+        matches!(err, Error::Rendering(ref m) if m.contains("geom_hex")),
+        "scale_x: got {err:?}"
+    );
+    let y = plot.scale_y(crate::grammar::scale_log10()).build().expect("builds");
+    let err = y.to_svg().expect_err("a hex map draws no scale_y");
+    assert!(
+        matches!(err, Error::Rendering(ref m) if m.contains("geom_hex")),
+        "scale_y: got {err:?}"
+    );
+}
