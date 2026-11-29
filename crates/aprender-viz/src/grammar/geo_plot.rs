@@ -133,17 +133,16 @@ fn polygon_colours(layers: &[Layer], palette: Option<&[Rgba]>) -> Vec<Rgba> {
     let palette = palette.filter(|p| !p.is_empty());
     let mut colours = Vec::new();
     for layer in layers {
-        let GeomType::Polygon { features } = &layer.geom.geom_type else {
-            continue;
-        };
-        for _ in features {
-            let k = colours.len();
-            let colour = match (palette, layer.aes.color_value) {
-                (None, _) => crate::geo::plot::POLYGON_FILL,
-                (Some(_), Some(own)) if !layer.palette_default => own,
-                (Some(p), _) => p[k % p.len()],
-            };
-            colours.push(colour);
+        if let GeomType::Polygon { features } = &layer.geom.geom_type {
+            for _ in features {
+                let k = colours.len();
+                let colour = match (palette, layer.aes.color_value) {
+                    (None, _) => crate::geo::plot::POLYGON_FILL,
+                    (Some(_), Some(own)) if !layer.palette_default => own,
+                    (Some(p), _) => p[k % p.len()],
+                };
+                colours.push(colour);
+            }
         }
     }
     colours
