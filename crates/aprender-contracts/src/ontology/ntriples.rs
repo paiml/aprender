@@ -1,9 +1,8 @@
 //! aprender#7561 — read an N-Triples data graph, for `pv shape-validate`. Strict, because a line read wrongly
 //! can turn a refusal into a pass: absolute IRIs and literals only, and anything else names its line. Blank nodes
-//! are refused, as the writer never emits one ([`crate::ontology::rdf`]).
+//! and language tags are refused, as the writer emits neither ([`crate::ontology::rdf`]).
 
 use crate::ontology::rdf::{Graph, Term, XSD_STRING};
-use crate::ontology::shapes::RDF_NS;
 
 /// Parse an N-Triples document. The error is `line <n>: <what>`.
 pub fn parse(text: &str) -> Result<Graph, String> {
@@ -55,18 +54,13 @@ fn object(s: &str) -> Result<(Term, &str), String> {
         return iri(s).map(|(i, rest)| (Term::iri(i), rest));
     };
     let (value, rest) = quoted(body)?;
-    let (datatype, rest) = if let Some(typed) = rest.strip_prefix("^^") {
-        iri(typed)?
-    } else if let Some(tag) = rest.strip_prefix('@') {
-        let end = tag
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-            .unwrap_or(tag.len());
-        if end == 0 {
-            return Err("empty language tag".into());
-        }
-        (format!("{RDF_NS}langString"), &tag[end..])
-    } else {
-        (XSD_STRING.to_string(), rest)
+    if rest.starts_with('@') {
+        // `Term` has no language field, so `"a"@en` and `"a"@fr` would count as one value.
+        return Err("a language-tagged literal is not supported".into());
+    }
+    let (datatype, rest) = match rest.strip_prefix("^^") {
+        Some(typed) => iri(typed)?,
+        None => (XSD_STRING.to_string(), rest),
     };
     Ok((Term::Literal { value, datatype }, rest))
 }
@@ -131,14 +125,9 @@ mod tests {
     }
 
     #[test]
-    fn comments_blank_lines_tags_and_every_escape_are_read() {
+    fn comments_blank_lines_and_every_escape_are_read() {
         let graph = parse("# note\n\n<urn:s> <urn:p> <urn:o> . # trailing\n").expect("parsed");
         assert_eq!(graph.len(), 1);
-        let tagged = only(&format!("{S}\"chat\"@fr-CA ."));
-        assert_eq!(
-            tagged.as_literal(),
-            Some(("chat", format!("{RDF_NS}langString").as_str()))
-        );
         let escaped = only(&format!(
             "{S}\"\\t\\b\\n\\r\\f\\\"\\'\\\\\\u00e9\\U0001F600\"."
         ));
@@ -163,7 +152,7 @@ mod tests {
             ("\"\\u+0e9\" .", "bad escape"),
             ("\"\\uD800\" .", "bad escape"),
             ("\"\\u12", "bad escape"),
-            ("\"x\"@ .", "empty language tag"),
+            ("\"x\"@en .", "language-tagged"),
             ("\"x\"^^xsd:int .", "expected an <IRI>"),
         ] {
             let error = parse(&format!("# first\n{S}{object}\n")).expect_err(object);

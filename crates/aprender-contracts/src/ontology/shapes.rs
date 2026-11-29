@@ -267,9 +267,17 @@ pub fn parse_shapes(stem: &str, doc: &serde_yaml::Value) -> Result<Vec<NodeShape
     parse_shapes_with(stem, doc, &TargetMap::new())
 }
 
-/// [`parse_shapes`] over the YAML text, for a caller that holds a file rather than a parsed contract (#7561).
+/// [`parse_shapes`] over the YAML text of a standalone shapes file (#7561). Here every top-level key must be one
+/// that is read: a misspelled `shapes:` would otherwise drop its constraints and still report "conforms".
 pub fn parse_shapes_str(stem: &str, text: &str) -> Result<Vec<NodeShape>, String> {
     let doc: serde_yaml::Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+    let map = doc.as_mapping().ok_or("the shapes file is not a mapping")?;
+    for key in map.keys() {
+        let key = key.as_str().unwrap_or("?");
+        if !["shape", "shapes", "allow_empty"].contains(&key) {
+            return Err(format!("unknown top-level key `{key}`"));
+        }
+    }
     parse_shapes(stem, &doc).map_err(|e| e.to_string())
 }
 

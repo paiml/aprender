@@ -69,7 +69,7 @@ fn an_input_that_cannot_be_judged_exits_2() {
         (Some("<a> <b> .\n"), Some(SHAPES), "line 1"),
         (Some(DATA), Some(": ["), "shapes.yaml"),
         (Some(DATA), Some(unsupported.as_str()), "hasValue"),
-        (Some(DATA), Some("title: none\n"), "no shape"),
+        (Some(DATA), Some("{}\n"), "no shape"),
     ] {
         let (code, text) = run(data, shapes);
         assert_eq!(code, 2, "{want}: {text}");
@@ -96,4 +96,43 @@ fn a_run_that_judged_nothing_exits_3_unless_the_shape_allows_it() {
     );
     let (code, text) = run(Some(DATA), Some(&only));
     assert_eq!(code, 3, "{text}");
+}
+
+/// Each of these exited 0 at the first cut: a constraint that was never checked.
+#[test]
+fn what_cannot_be_checked_is_refused_not_passed() {
+    let urn_predicate = format!("{DATA}<https://x.test/p> <urn:x:secret> \"leak\" .\n");
+    let urn_class = format!(
+        "{DATA}<https://x.test/p> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:x:C> .\n"
+    );
+    let tagged = format!("{DATA}<https://x.test/p> <https://x.test/title> \"Home\"@fr .\n");
+    let resolves = format!("{SHAPES}        resolves: file\n");
+    let nested = format!("{SHAPES}        node:\n          properties:\n            - path: https://x.test/a\n              resolves: file\n");
+    let misspelled = format!("{SHAPES}shpaes: []\n");
+    for (data, shapes, want) in [
+        (urn_predicate.as_str(), SHAPES, "urn:x:secret"),
+        (urn_class.as_str(), SHAPES, "urn:x:C"),
+        (tagged.as_str(), SHAPES, "language-tagged"),
+        (DATA, resolves.as_str(), "resolves"),
+        (DATA, nested.as_str(), "resolves"),
+        (DATA, misspelled.as_str(), "shpaes"),
+        (DATA, "- a\n", "not a mapping"),
+    ] {
+        let (code, text) = run(Some(data), Some(shapes));
+        assert_eq!(code, 2, "{want}: {text}");
+        assert!(text.contains(want), "{want}: {text}");
+    }
+}
+
+#[test]
+fn one_empty_shape_among_judged_ones_is_3_and_a_violation_outranks_it() {
+    let two = format!("{SHAPES}  - id: other\n    targetClass: https://x.test/Other\n    properties:\n      - path: https://x.test/title\n        minCount: 1\n");
+    let (code, text) = run(Some(DATA), Some(&two));
+    assert_eq!(code, 3, "{text}");
+    assert!(text.contains("no focus node for: other"), "{text}");
+    let (code, text) = run(
+        Some(DATA),
+        Some(&two.replacen("x.test/title", "x.test/absent", 1)),
+    );
+    assert_eq!(code, 1, "{text}");
 }

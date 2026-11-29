@@ -8,8 +8,8 @@
 use std::path::Path;
 
 use provable_contracts::ontology::ntriples;
-use provable_contracts::ontology::rdf::Graph;
-use provable_contracts::ontology::shapes::{parse_shapes_str, validate, NodeShape};
+use provable_contracts::ontology::rdf::{Graph, RDF_TYPE};
+use provable_contracts::ontology::shapes::{expand, parse_shapes_str, validate, NodeShape};
 
 pub fn run(data: &Path, shapes: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let (graph, shapes) = match load(data, shapes) {
@@ -63,8 +63,38 @@ fn load(data: &Path, shapes: &Path) -> Result<(Graph, Vec<NodeShape>), String> {
         .file_stem()
         .map_or_else(|| "shapes".into(), |s| s.to_string_lossy());
     let parsed = parse_shapes_str(&stem, &read(shapes)?).map_err(|e| named(&e))?;
+    if let Some(shape) = parsed.iter().find(|s| uses_resolves(s)) {
+        // `resolves:` is checked by the extractor, never by the validator.
+        let id = &shape.id;
+        return Err(named(&format!(
+            "shape {id} uses `resolves`, which is not checked here"
+        )));
+    }
+    if let Some(iri) = unnameable(&graph) {
+        return Err(format!("{}: no shape can name <{iri}>", data.display()));
+    }
     if parsed.is_empty() {
         return Err(named(&"no shape declared"));
     }
     Ok((graph, parsed))
+}
+
+fn uses_resolves(shape: &NodeShape) -> bool {
+    shape
+        .properties
+        .iter()
+        .any(|p| p.resolves.is_some() || p.node.as_deref().is_some_and(uses_resolves))
+}
+
+/// A predicate or class the shapes dialect cannot write: it keeps only `http(s)` IRIs as written and reads any
+/// other `p:name` as a vocabulary prefix, so a constraint on such a term would see no values and pass.
+fn unnameable(graph: &Graph) -> Option<&str> {
+    graph
+        .iter()
+        .flat_map(|t| {
+            let class = t.object.as_iri().filter(|_| t.predicate == RDF_TYPE);
+            [Some(t.predicate.as_str()), class]
+        })
+        .flatten()
+        .find(|iri| expand(iri) != *iri)
 }
