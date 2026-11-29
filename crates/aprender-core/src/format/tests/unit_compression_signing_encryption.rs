@@ -103,7 +103,7 @@ fn test_signed_save_load_roundtrip() {
     };
 
     // Generate signing key
-    let signing_key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::random());
     let verifying_key = signing_key.verifying_key();
 
     let dir = tempdir().expect("create temp dir");
@@ -148,8 +148,8 @@ fn test_signature_verification_fails_with_wrong_key() {
     let model = TestModel { value: 42 };
 
     // Generate two different key pairs
-    let signing_key = SigningKey::generate(&mut rand::rngs::OsRng);
-    let wrong_key = SigningKey::generate(&mut rand::rngs::OsRng).verifying_key();
+    let signing_key = SigningKey::from_bytes(&rand::random());
+    let wrong_key = SigningKey::from_bytes(&rand::random()).verifying_key();
 
     let dir = tempdir().expect("create temp dir");
     let path = dir.path().join("signed_wrong.apr");
@@ -184,7 +184,7 @@ fn test_signed_model_detects_tampering() {
     }
 
     let model = TestModel { value: 42 };
-    let signing_key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::random());
 
     let dir = tempdir().expect("create temp dir");
     let path = dir.path().join("tampered.apr");

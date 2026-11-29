@@ -84,7 +84,7 @@ pub fn build_pygmy_apr_signed() -> (Vec<u8>, ed25519_dalek::VerifyingKey) {
     };
 
     // Generate signing key
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::random());
     let verifying_key = signing_key.verifying_key();
 
     let temp = NamedTempFile::with_suffix(".apr").expect("Create temp file");
@@ -107,7 +107,7 @@ pub fn build_pygmy_apr_signed() -> (Vec<u8>, ed25519_dalek::VerifyingKey) {
 pub fn generate_test_signing_key() -> ed25519_dalek::SigningKey {
     use ed25519_dalek::SigningKey;
     use rand::rngs::OsRng;
-    SigningKey::generate(&mut OsRng)
+    SigningKey::from_bytes(&rand::random())
 }
 
 // ============================================================================
