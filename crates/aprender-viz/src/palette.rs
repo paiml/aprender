@@ -10,13 +10,14 @@ use crate::color::Rgba;
 pub struct CategoricalPalette;
 
 impl CategoricalPalette {
-    /// The six colours: gold, blue, orange, green, purple, pink.
+    /// The six colours: gold, blue, orange, purple, green, pink. Green and pink come last, so
+    /// up to four groups never take either.
     pub const COLOURS: [Rgba; 6] = [
         Rgba::rgb(0xF4, 0xC6, 0x3F),
         Rgba::rgb(0x42, 0x81, 0xF5),
         Rgba::rgb(0xF2, 0x72, 0x29),
-        Rgba::rgb(0x27, 0xBD, 0x73),
         Rgba::rgb(0xAD, 0x57, 0xF0),
+        Rgba::rgb(0x27, 0xBD, 0x73),
         Rgba::rgb(0xDC, 0x51, 0x94),
     ];
 
@@ -59,7 +60,7 @@ mod tests {
             .iter()
             .map(|c| u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b))
             .collect();
-        assert_eq!(hex, [0xF4C63F, 0x4281F5, 0xF27229, 0x27BD73, 0xAD57F0, 0xDC5194]);
+        assert_eq!(hex, [0xF4C63F, 0x4281F5, 0xF27229, 0xAD57F0, 0x27BD73, 0xDC5194]);
     }
 
     #[test]
