@@ -259,6 +259,7 @@ impl GGPlot {
                 self.layers.iter().filter(|l| l.aes.color_value.is_none()).filter_map(|l| {
                     let data = l.data.as_ref().unwrap_or(&self.data);
                     category_cells(l, data, &self.aes.merge(&l.aes))
+                        .map(|cells| (cells, data.nrow()))
                 }),
             )
             .len(),
@@ -1217,13 +1218,13 @@ impl BuiltGGPlot {
     /// palette or no category layer.
     fn category_numbering(&self) -> Option<legend::Numbering> {
         self.theme.palette.filter(|p| !p.is_empty())?;
-        let columns: Vec<&[DataValue]> = self
+        let columns: Vec<(&[DataValue], usize)> = self
             .layers
             .iter()
             .filter(|l| l.palette_default)
             .filter_map(|l| {
                 let data = l.data.as_ref().unwrap_or(&self.data);
-                category_cells(l, data, &self.aes.merge(&l.aes))
+                category_cells(l, data, &self.aes.merge(&l.aes)).map(|cells| (cells, data.nrow()))
             })
             .collect();
         (!columns.is_empty()).then(|| legend::Numbering::of(columns))
@@ -1341,7 +1342,12 @@ impl BuiltGGPlot {
                         for (colour, rows) in series {
                             let (xs, ys): (Vec<f32>, Vec<f32>) =
                                 rows.iter().map(|&j| points[j]).unzip();
-                            Self::render_area(fb, &xs, &ys, x_scale, y_scale, colour);
+                            match (xs.as_slice(), ys.as_slice()) {
+                                ([x], [y]) => {
+                                    Self::render_area_row(fb, *x, *y, x_scale, y_scale, colour)
+                                }
+                                _ => Self::render_area(fb, &xs, &ys, x_scale, y_scale, colour),
+                            }
                         }
                     }
                     None => {
@@ -1354,6 +1360,39 @@ impl BuiltGGPlot {
         }
 
         Ok(())
+    }
+
+    /// PMAT-7507: a category series of one row, drawn as `render_area` draws a longer one: a vertical
+    /// slice from the baseline to the point, then the top pixel at full opacity. `render_area` itself
+    /// still draws nothing for fewer than two rows, so only the category path reaches this.
+    fn render_area_row(
+        fb: &mut Framebuffer,
+        x: f32,
+        y: f32,
+        x_scale: &LinearScale,
+        y_scale: &LinearScale,
+        colour: Rgba,
+    ) {
+        let (Some(xp), Some(yp), Some(baseline)) =
+            (Self::pixel(x_scale, x), Self::pixel(y_scale, y), Self::pixel(y_scale, 0.0))
+        else {
+            return;
+        };
+        let col = xp as i32;
+        if col < 0 || (col as u32) >= fb.width() {
+            return;
+        }
+        let last_row = i32_px(fb.height()) - 1;
+        let y_top = (yp.min(baseline) as i32).max(0);
+        let y_bot = (yp.max(baseline) as i32).min(last_row);
+        for py in y_top..=y_bot {
+            fb.blend_pixel(col as u32, py as u32, colour);
+        }
+        let top = yp as i32;
+        if (0..=last_row).contains(&top) {
+            let opaque = Rgba::new(colour.r, colour.g, colour.b, 255);
+            fb.blend_pixel(col as u32, top as u32, opaque);
+        }
     }
 
     /// The pixel `v` maps to, or `None` when the scale gives no finite pixel (the domain is
