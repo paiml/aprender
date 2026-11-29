@@ -256,19 +256,27 @@ fn hex_colours(cells: &[(crate::geo::hex::Cell, f64)], midnight: bool) -> Result
         lo = lo.min(value);
         hi = hi.max(value);
     }
-    if hi <= lo {
-        let mid = scale_for((0.0, 1.0)).map(|s| s.scale(0.5));
-        let mid = mid.ok_or_else(|| Error::ScaleDomain("colour scale unavailable".into()))?;
-        return Ok(vec![mid; cells.len()]);
-    }
-    let (lo32, hi32) = (lo as f32, hi as f32);
-    if !(lo32.is_finite() && hi32.is_finite()) {
+    // No range: the scale is built on (0, 1) and every hexagon takes its midpoint. That domain
+    // always builds, so the one construction below is the only scale error path.
+    let flat = hi <= lo;
+    let (lo32, hi32) = if flat { (0.0, 1.0) } else { (lo as f32, hi as f32) };
+    if !flat && !(lo32.is_finite() && hi32.is_finite()) {
         return Err(Error::ScaleDomain("geom_hex values exceed the f32 range".into()));
     }
     let scale = scale_for((lo32, hi32)).ok_or_else(|| {
         Error::ScaleDomain("geom_hex values are too close together to colour apart".into())
     })?;
+    if flat {
+        return Ok(vec![scale.scale(0.5); cells.len()]);
+    }
     Ok(cells.iter().map(|&(_, value)| scale.scale(value as f32)).collect())
+}
+
+/// The error a refused ring becomes on every map path. `draw` and `svg_polygons` both use it, so
+/// the framebuffer and the SVG refuse with the same message.
+#[cfg(feature = "geo")]
+fn fill_error(e: crate::geo::FillError) -> Error {
+    Error::Rendering(e.to_string())
 }
 
 /// Draws a map plot into a framebuffer of `size`, or returns `None` when the plot is not a map.
@@ -301,8 +309,7 @@ pub(super) fn draw(
         }
     }
     for (rings, colour) in &shapes {
-        fill_polygon_even_odd(&mut fb, rings, *colour)
-            .map_err(|e| Error::Rendering(e.to_string()))?;
+        fill_polygon_even_odd(&mut fb, rings, *colour).map_err(fill_error)?;
     }
     if let Some(border) = theme.map_border {
         draw_outlines(&mut fb, &shapes, border, theme);
@@ -391,7 +398,7 @@ pub(super) fn svg_polygons(
     };
     let mut paths = Vec::with_capacity(shapes.len());
     for (rings, colour) in &shapes {
-        let d = svg_path_d(rings).map_err(|e| Error::Rendering(e.to_string()))?;
+        let d = svg_path_d(rings).map_err(fill_error)?;
         paths.push((d, *colour));
     }
     for (d, colour) in &paths {
