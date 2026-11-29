@@ -5,7 +5,7 @@
 
 use crate::color::Rgba;
 use crate::framebuffer::Framebuffer;
-use crate::grammar::{Aes, DataFrame, GGPlot, Geom, Theme};
+use crate::grammar::{Aes, Coord, DataFrame, GGPlot, Geom, Layer, Theme};
 use crate::palette::CategoricalPalette;
 
 use super::legend;
@@ -26,6 +26,16 @@ fn frame(ys: &[f32], names: &[&str]) -> DataFrame {
     df.add_column_f32("x", &xs);
     df.add_column_f32("y", ys);
     df.add_column_str("g", names);
+    df
+}
+
+/// Rows at `(i, ys[i])` with `names` as the text column `column`, for a layer that names its own.
+fn named(column: &str, ys: &[f32], names: &[&str]) -> DataFrame {
+    let xs: Vec<f32> = (0..ys.len()).map(|i| i as f32).collect();
+    let mut df = DataFrame::new();
+    df.add_column_f32("x", &xs);
+    df.add_column_f32("y", ys);
+    df.add_column_str(column, names);
     df
 }
 
@@ -445,40 +455,61 @@ fn a_one_row_area_category_has_an_opaque_top_pixel_at_the_layer_alpha() {
 
 #[test]
 fn a_one_row_area_without_a_palette_is_not_drawn() {
-    // Without a palette the one-row area keeps the old behaviour: no series, nothing drawn.
-    let plain = plot(
-        Geom::area().alpha(1.0),
-        Theme::grey(),
-        frame(&[2.0, 2.0, 1.0], &["alpha", "alpha", "beta"]),
-        xy(),
-    )
-    .build()
-    .expect("builds");
-    let fb = plain.to_framebuffer().expect("renders");
-    let x = keyed(2, 3);
-    assert_ne!(bottom(&fb, x), Some(colour(1)), "a one-row area is coloured with no palette");
+    // Theme::grey() has no palette, so a one-row area with a fill column takes the palette-less
+    // path, where render_area draws nothing below two rows. The expected drawing is the same data
+    // and the same pinned axes with the area fully transparent (a plot with no layer does not
+    // build), so the pixels and the SVG of the two plots must match exactly.
+    let axes = || Coord::cartesian().xlim(0.0, 2.0).ylim(0.0, 3.0);
+    let one =
+        plot(Geom::area().alpha(1.0), Theme::grey(), frame(&[2.0], &["alpha"]), xy().fill("g"))
+            .coord(axes())
+            .build()
+            .expect("builds");
+    let empty =
+        plot(Geom::area().alpha(0.0), Theme::grey(), frame(&[2.0], &["alpha"]), xy().fill("g"))
+            .coord(axes())
+            .build()
+            .expect("builds");
+    let fb_one = one.to_framebuffer().expect("renders");
+    let fb_empty = empty.to_framebuffer().expect("renders");
+    assert!(
+        fb_one.pixels() == fb_empty.pixels(),
+        "a one-row area without a palette changes a pixel"
+    );
+    assert_eq!(
+        one.to_svg().expect("renders"),
+        empty.to_svg().expect("renders"),
+        "a one-row area without a palette changes the svg"
+    );
 }
 
 #[test]
 fn a_point_and_a_bar_layer_share_one_numbering() {
-    // beta is the first name, so it is category 0 for both layers: the point and the bar at row 0
-    // are colour 0, and the key lists each name once.
-    let df = frame(&[2.0, 1.0, 2.0], &["beta", "alpha", "alpha"]);
+    // The point layer names its categories in column g (beta first), the bar layer in column h
+    // (gamma first). Shared numbering is beta 0, alpha 1, gamma 2 in layer order, so the bar at
+    // row 0 (gamma) is colour 2. Separate numbering per layer would number gamma 0 and fail here.
+    let point_layer = Layer::new(Geom::point())
+        .data(named("g", &[2.0, 1.0, 2.0], &["beta", "alpha", "alpha"]))
+        .aes(xy().color("g"));
+    let bar_layer = Layer::new(Geom::bar())
+        .data(named("h", &[2.0, 1.0, 2.0], &["gamma", "alpha", "alpha"]))
+        .aes(xy().fill("h"));
     let p = GGPlot::new()
-        .data(df)
-        .aes(xy().color("g").fill("g"))
-        .geom(Geom::point())
-        .geom(Geom::bar())
+        .data(named("g", &[2.0, 1.0, 2.0], &["beta", "alpha", "alpha"]))
+        .aes(xy())
+        .layer(point_layer)
+        .layer(bar_layer)
         .theme(Theme::midnight())
         .dimensions(300, 200)
         .build()
         .expect("builds");
     let fb = p.to_framebuffer().expect("renders");
-    assert_eq!(bottom(&fb, keyed(0, 3)), Some(colour(0)), "the bar of beta is not category 0");
+    assert_eq!(bottom(&fb, keyed(0, 3)), Some(colour(2)), "the bar of gamma is not category 2");
     assert_eq!(bottom(&fb, keyed(1, 3)), Some(colour(1)), "the bar of alpha is not category 1");
     let svg = p.to_svg().expect("renders");
-    assert_eq!(svg.matches(">alpha<").count(), 1, "svg: alpha is not listed once");
-    assert_eq!(svg.matches(">beta<").count(), 1, "svg: beta is not listed once");
+    for name in ["alpha", "beta", "gamma"] {
+        assert_eq!(svg.matches(&format!(">{name}<")).count(), 1, "svg: {name} is not listed once");
+    }
 }
 
 #[test]
