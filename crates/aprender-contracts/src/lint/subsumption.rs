@@ -337,6 +337,8 @@ mod tests {
             closed: false,
             ignored_properties: vec![],
             properties: vec![],
+            or: vec![],
+            not: None,
             allow_empty: None,
         }
     }

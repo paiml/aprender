@@ -16,7 +16,8 @@
 //! | `lessThan`, `lessThanOrEquals`, `equals` (property pairs) | `disjoint` |
 //! | `hasValue` (one scalar; matched as an `in` entry is) | a non-scalar (`Malformed`) |
 //! | a single predicate `path` | sequence, alternative, inverse, `*`/`+` paths |
-//! | — | `and`/`or`/`not`/`xone`, `sparql`, and every component not in this table |
+//! | `or`, `not` on a node shape, over constraint-only branches | `or`/`not` on a property or nested, a branch with no constraint or with `resolves` |
+//! | — | `and`/`xone`, `sparql`, and every component not in this table |
 //!
 //! A key the table does not name is REFUSED, not ignored: an ignored constraint is a shape that reports "conforms"
 //! for something it never checked, which is the vacuity R-2 exists to end. `resolves:` is ours, not SHACL — it is
@@ -161,6 +162,10 @@ pub struct NodeShape {
     pub closed: bool,
     pub ignored_properties: Vec<String>,
     pub properties: Vec<PropertyShape>,
+    /// `sh:or`: the focus node conforms to at least one of these (empty: not declared).
+    pub or: Vec<NodeShape>,
+    /// `sh:not`: the focus node does not conform to this.
+    pub not: Option<Box<NodeShape>>,
     /// `allowEmpty: "<why>"` (#3610): this shape's target class is empty BY DESIGN in the good state — a
     /// `release:RefusalCell` exists only when a cell does not fit. Zero focus nodes then does not refuse the
     /// verdict, but the shape is still named in the gate's `declines[]`. Not SHACL; pv's own key, and it
@@ -226,6 +231,8 @@ pub fn expand(name: &str) -> String {
 const NODE_KEYS: &[&str] = &[
     "targetClass",
     "targetSubjectsOf",
+    "or",
+    "not",
     "closed",
     "ignoredProperties",
     "properties",
@@ -493,6 +500,11 @@ fn parse_node_shape(
         closed,
         ignored_properties,
         properties,
+        or: parse_or(id, map, depth)?,
+        not: map
+            .get("not")
+            .map(|v| parse_branch(format!("{id}/not"), v, depth).map(Box::new))
+            .transpose()?,
         allow_empty: allow_empty_of(id, map, depth)?,
     })
 }
@@ -519,6 +531,79 @@ fn subjects_of_target(
     match v.as_str() {
         Some(p) => Ok(Some(expand(p))),
         None => Err(malformed("`targetSubjectsOf` is not a predicate name")),
+    }
+}
+
+/// One `or` branch or the `not` shape: constraints on the focus node itself, with no target of its own.
+/// It must constrain something, and it holds no `resolves` (the extractor does not look inside a branch).
+fn parse_branch(id: String, v: &serde_yaml::Value, depth: usize) -> Result<NodeShape, ShapeError> {
+    let malformed = |what: &str| ShapeError::Malformed {
+        shape: id.clone(),
+        what: what.into(),
+    };
+    let map = v
+        .as_mapping()
+        .ok_or_else(|| malformed("a branch is not a mapping"))?;
+    if depth > 0 {
+        return Err(malformed("`or`/`not` inside a nested shape"));
+    }
+    if map.contains_key("targetClass") {
+        return Err(malformed("a branch has no target of its own"));
+    }
+    let branch = parse_node_shape(&id, map, None, depth + 1)?;
+    if branch.properties.is_empty() && !branch.closed {
+        return Err(malformed("a branch with no constraint"));
+    }
+    if branch.properties.iter().any(|p| p.resolves.is_some()) {
+        return Err(malformed("`resolves` inside a branch is never checked"));
+    }
+    Ok(branch)
+}
+
+fn parse_or(
+    id: &str,
+    map: &serde_yaml::Mapping,
+    depth: usize,
+) -> Result<Vec<NodeShape>, ShapeError> {
+    let Some(v) = map.get("or") else {
+        return Ok(Vec::new());
+    };
+    match v.as_sequence() {
+        Some(list) if !list.is_empty() => list
+            .iter()
+            .enumerate()
+            .map(|(i, b)| parse_branch(format!("{id}/or/{i}"), b, depth))
+            .collect(),
+        _ => Err(ShapeError::Malformed {
+            shape: id.to_string(),
+            what: "`or` is not a non-empty list".into(),
+        }),
+    }
+}
+
+/// SHACL §4.6: `sh:not` fails when its shape conforms; `sh:or` fails when no branch does. A branch conforms
+/// only with no result at all, warnings included.
+fn check_logic(graph: &Graph, shape: &NodeShape, focus: &str, out: &mut Vec<ValidationResult>) {
+    let conforms = |branch: &NodeShape| {
+        let mut results = Vec::new();
+        validate_focus(graph, branch, focus, &mut results);
+        results.is_empty()
+    };
+    let mut push = |component: &'static str, message: &str| {
+        out.push(ValidationResult {
+            severity: Severity::Violation,
+            focus: focus.to_string(),
+            shape: shape.id.clone(),
+            path: None,
+            component,
+            message: message.to_string(),
+        });
+    };
+    if !shape.or.is_empty() && !shape.or.iter().any(conforms) {
+        push("or", "no `or` branch conforms");
+    }
+    if shape.not.as_deref().is_some_and(conforms) {
+        push("not", "the `not` shape conforms");
     }
 }
 
@@ -980,6 +1065,7 @@ fn validate_focus(graph: &Graph, shape: &NodeShape, focus: &str, out: &mut Vec<V
     if shape.closed {
         check_closed(graph, shape, focus, &mut push);
     }
+    check_logic(graph, shape, focus, out);
 }
 
 /// `sh:minCount` / `sh:maxCount` on one property of one focus node.
@@ -1657,7 +1743,18 @@ fn turtle_node(s: &NodeShape, subject: &str) -> String {
     for p in &s.properties {
         o.push_str(&turtle_property(p));
     }
+    let named = |n: &NodeShape| format!("<{}shape/{}>", crate::ontology::rdf::ONT_BASE, n.id);
+    if !s.or.is_empty() {
+        let list: Vec<String> = s.or.iter().map(named).collect();
+        o.push_str(&format!("    sh:or ( {} ) ;\n", list.join(" ")));
+    }
+    if let Some(n) = &s.not {
+        o.push_str(&format!("    sh:not {} ;\n", named(n)));
+    }
     o.push_str(".\n\n");
+    for branch in s.or.iter().chain(s.not.as_deref()) {
+        o.push_str(&turtle_node(branch, &named(branch)));
+    }
     for inner in s.properties.iter().filter_map(|p| p.node.as_deref()) {
         o.push_str(&turtle_node(
             inner,
@@ -2046,6 +2143,54 @@ mod tests {
         }
     }
 
+    const LOGIC: &str = "shape:\n  targetClass: ont:Contract\n  or:\n    - {properties: [{path: ont:kind, minCount: 1, in: [pattern]}]}\n    - {properties: [{path: ont:name, minCount: 1}]}\n  not: {properties: [{path: ont:id, minCount: 1, in: [banned]}]}\n  properties: []\n";
+
+    #[test]
+    fn or_needs_one_branch_to_conform_and_not_needs_its_shape_to_fail() {
+        let s = shape(LOGIC);
+        let comps = |g: &Graph| -> Vec<&'static str> {
+            let r = validate(g, std::slice::from_ref(&s));
+            r.results.iter().map(|x| x.component).collect()
+        };
+        assert!(comps(&graph_with("a", Some("pattern"))).is_empty());
+        let mut named = graph_with("a", Some("kernel"));
+        named.insert(iri("contract", "a"), ont("name"), Term::string("n"));
+        assert!(comps(&named).is_empty(), "the second branch is enough");
+        assert_eq!(comps(&graph_with("a", Some("kernel"))), ["or"]);
+        assert_eq!(comps(&graph_with("banned", Some("kernel"))), ["not", "or"]);
+        let ttl = to_turtle(&[s]);
+        for needle in [
+            "sh:or ( <",
+            "/or/1> ) ;",
+            "sh:not <",
+            "/not> a sh:NodeShape ;",
+        ] {
+            assert!(ttl.contains(needle), "{needle}\n{ttl}");
+        }
+    }
+
+    #[test]
+    fn a_branch_that_cannot_be_judged_is_refused() {
+        for body in [
+            "or: []",
+            "or: {properties: []}",
+            "or: [{properties: []}]",
+            "not: {properties: []}",
+            "not: [a]",
+            "not: {targetClass: ont:A, properties: [{path: ont:x, minCount: 1}]}",
+            "not: {properties: [{path: ont:x, resolves: receipt}]}",
+            "not: {not: {properties: [{path: ont:x, minCount: 1}]}}",
+            "not: {properties: [{path: ont:x, node: {properties: []}}]}",
+        ] {
+            let yaml = format!("shape: {{targetClass: ont:A, {body}}}\n");
+            let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            assert!(
+                parse_shape_with("t", &doc, &pv_map()).is_err(),
+                "must be refused: {yaml}"
+            );
+        }
+    }
+
     #[test]
     fn closed_rejects_an_undeclared_predicate_and_ignores_rdf_type() {
         let mut g = graph_with("a", None);
@@ -2232,7 +2377,7 @@ mod tests {
             ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, qualifiedValueShape: {}}]\n", "qualifiedValueShape"),
             ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, languageIn: [en]}]\n", "languageIn"),
             ("entity: {type: pv-contract}\nshape:\n  properties: [{path: 'ont:a/ont:b'}]\n", "path `ont:a/ont:b`"),
-            ("entity: {type: pv-contract}\nshape:\n  or: []\n", "or"),
+            ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, or: []}]\n", "or"),
         ] {
             let doc: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
             match parse_shape_with("t", &doc, &pv_map()) {
@@ -2586,7 +2731,13 @@ mod tests {
             ("not", "{}"),
             ("xone", "[]"),
         ] {
-            let yaml = format!("entity: {{type: pv-contract}}\nshape:\n  {key}: {val}\n");
+            // `or` and `not` are node-shape components now; on a property they stay unsupported.
+            let body = if matches!(key, "or" | "not") {
+                format!("properties: [{{path: ont:x, {key}: {val}}}]")
+            } else {
+                format!("{key}: {val}")
+            };
+            let yaml = format!("entity: {{type: pv-contract}}\nshape:\n  {body}\n");
             let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
             match parse_shape_with("t", &doc, &pv_map()) {
                 Err(ShapeError::Unsupported { component, .. }) => {

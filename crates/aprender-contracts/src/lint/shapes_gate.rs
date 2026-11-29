@@ -1213,6 +1213,8 @@ mod tests {
             closed: false,
             ignored_properties: Vec::new(),
             properties: Vec::new(),
+            or: Vec::new(),
+            not: None,
             allow_empty: None,
         }
     }
