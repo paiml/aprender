@@ -278,3 +278,13 @@ fn midnight_coarse_hex_map_keeps_its_outlines() {
     let svg = plot.to_svg().expect("renders");
     assert!(svg.contains(&stroke_of(outline())), "svg: a coarse hex map lost its outlines");
 }
+
+#[test]
+fn palette_none_keeps_outlines_on_tiny_hexagons() {
+    // The 6 px floor is a palette-theme rule: with no palette every hexagon keeps its outline,
+    // even the tiny ones the midnight map drops (PMAT-7507).
+    let theme = Theme { palette: None, ..Theme::midnight() };
+    let plot = dense_hex_plot(theme, 32).build().expect("builds");
+    let svg = plot.to_svg().expect("renders");
+    assert!(svg.contains(&stroke_of(outline())), "svg: a palette-free map dropped its outlines");
+}
