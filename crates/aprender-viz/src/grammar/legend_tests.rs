@@ -96,6 +96,57 @@ fn plain_layer_takes_the_colour_after_the_categories() {
     assert_eq!(count(&fb, colour(2)), one_mark_px, "the plain layer is not palette[2]");
 }
 
+/// `n` category names, `k0` onwards, as one point each at `(i, i)`.
+fn category_names(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("k{i}")).collect()
+}
+
+#[test]
+fn plain_layers_past_five_categories_share_the_one_free_slot() {
+    // Five categories use palette[0..5]; the free slot is palette[5], which both plain layers take.
+    let names = category_names(5);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let plot = category_plot(Theme::midnight(), &refs)
+        .layer(plain_layer(&[9.5]))
+        .layer(plain_layer(&[10.5]))
+        .build()
+        .expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    let mark = count(&fb, colour(0)) - SWATCH_PX;
+    assert_eq!(count(&fb, colour(5)), 2 * mark, "the plain layers should both take palette[5]");
+}
+
+/// With `n >= 6` categories every palette slot is a category's, so a plain layer takes the text
+/// colour, and it adds exactly one mark's pixels to the text colour.
+fn plain_layer_takes_the_text_colour_past(n: usize) {
+    let names = category_names(n);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let base = category_plot(Theme::midnight(), &refs).build().expect("builds");
+    let with =
+        category_plot(Theme::midnight(), &refs).layer(plain_layer(&[9.5])).build().expect("builds");
+    let text = Theme::midnight().text_color;
+    let fb_base = base.to_framebuffer().expect("renders");
+    let fb_with = with.to_framebuffer().expect("renders");
+    // Category 1 is drawn by exactly one mark here; with 7 categories category 6 wraps onto
+    // palette[0], so colour(0) would count two marks.
+    let mark = count(&fb_base, colour(1)) - SWATCH_PX;
+    assert_eq!(
+        count(&fb_with, text),
+        count(&fb_base, text) + mark,
+        "the plain layer past {n} categories is not text_color"
+    );
+}
+
+#[test]
+fn plain_layer_past_six_categories_takes_the_text_colour() {
+    plain_layer_takes_the_text_colour_past(6);
+}
+
+#[test]
+fn plain_layer_past_seven_categories_takes_the_text_colour() {
+    plain_layer_takes_the_text_colour_past(7);
+}
+
 #[test]
 fn long_non_ascii_name_is_truncated_char_safely() {
     let name = "é".repeat(40);
