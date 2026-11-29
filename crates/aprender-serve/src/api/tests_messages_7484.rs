@@ -2,7 +2,7 @@
 //!
 //! Model-free checks: the request is refused with the Anthropic error envelope
 //! (`{"type":"error",...}`, status 400) before any model work. A 200 needs a loaded
-//! GGUF, and is checked against the real binary (`apr serve run`), not here.
+//! GGUF, so it is checked in `tests/messages_wire_7484.rs` (feature `gpu`) and not here.
 
 use super::*;
 use crate::api::create_router;

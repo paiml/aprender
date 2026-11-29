@@ -9,6 +9,9 @@
 //! `anthropic_message_schema.json` and checked by `tests/messages_wire_7484.rs`.
 //! Streaming events: `message_start`, `content_block_start`, `content_block_delta`,
 //! `content_block_stop`, `message_delta`, `message_stop`.
+//!
+//! Known limitation: `stream: true` is not incremental. The whole generation completes before
+//! the first event is written, so time to first token equals total latency.
 #![allow(unreachable_pub)] // re-exported as pub from api/mod.rs
 
 use axum::{
@@ -26,8 +29,11 @@ use super::{
     ChoiceCount, Usage,
 };
 
-/// `POST /v1/messages` request body (the fields G-01 exercises).
+/// `POST /v1/messages` request body (the fields G-01 exercises). Unknown top-level fields are
+/// refused by serde, not ignored: a 200 that dropped `metadata` or a misspelt `max_token`
+/// would answer a different request from the one sent.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AnthropicMessagesRequest {
     #[serde(default)]
     pub model: Option<String>,
@@ -69,6 +75,13 @@ impl AnthropicMessagesRequest {
         }
         if self.top_p.is_some_and(|p| !(p > 0.0 && p <= 1.0)) {
             return Err("top_p: must be greater than 0 and at most 1".to_string());
+        }
+        // The Messages API bounds temperature to 0..=1; the chat guard allows up to 2.
+        if self.temperature.is_some_and(|t| !(0.0..=1.0).contains(&t)) {
+            return Err("temperature: must be between 0 and 1".to_string());
+        }
+        if self.top_k == Some(0) {
+            return Err("top_k: must be at least 1".to_string());
         }
         if self.max_tokens.unwrap_or(0) == 0 {
             return Err("max_tokens: a positive integer is required".to_string());
@@ -116,8 +129,22 @@ struct ChatReply {
 fn error_kind_of(status: StatusCode) -> &'static str {
     match status {
         StatusCode::BAD_REQUEST => "invalid_request_error",
+        StatusCode::UNAUTHORIZED => "authentication_error",
+        StatusCode::FORBIDDEN => "permission_error",
         StatusCode::NOT_FOUND => "not_found_error",
+        StatusCode::TOO_MANY_REQUESTS => "rate_limit_error",
+        StatusCode::SERVICE_UNAVAILABLE => "overloaded_error",
         _ => "api_error",
+    }
+}
+
+/// The upstream error text. The chat path writes `{"error": "<text>"}`; an OpenAI-shaped
+/// `{"error": {"message": "<text>"}}` is read too, so its reason is not lost.
+fn upstream_message(bytes: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
+    match value.get("error")? {
+        serde_json::Value::String(text) => Some(text.clone()),
+        error => error.get("message")?.as_str().map(str::to_string),
     }
 }
 
@@ -132,6 +159,7 @@ pub async fn anthropic_embedding_kind_refusal(State(state): State<AppState>) -> 
 
 /// One conversation turn. `content` is a string, or an array of text blocks.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AnthropicMessage {
     pub role: String,
     pub content: serde_json::Value,
@@ -140,11 +168,21 @@ pub struct AnthropicMessage {
 /// Flatten string or text-block content into plain text. Any other block is refused by name,
 /// never dropped: a silently dropped image would answer a question about something not sent.
 fn text_of(content: &serde_json::Value, field: &str) -> Result<String, String> {
-    match content {
-        serde_json::Value::String(s) => Ok(s.clone()),
+    let text = match content {
+        serde_json::Value::String(s) => s.clone(),
         serde_json::Value::Array(blocks) => {
             let mut out = String::new();
             for block in blocks {
+                // A block key this route does not read (`cache_control`, `citations`) would be
+                // dropped with a 200: refuse it by name, as for an unknown block type.
+                if let Some(key) = block
+                    .as_object()
+                    .and_then(|o| o.keys().find(|k| !matches!(k.as_str(), "type" | "text")))
+                {
+                    return Err(format!(
+                        "{field}: content block field \"{key}\" is not supported"
+                    ));
+                }
                 match (
                     block.get("type").and_then(|t| t.as_str()),
                     block.get("text").and_then(|t| t.as_str()),
@@ -153,12 +191,18 @@ fn text_of(content: &serde_json::Value, field: &str) -> Result<String, String> {
                     _ => return Err(format!("{field}: only text content blocks are supported")),
                 }
             }
-            Ok(out)
+            out
         },
-        _ => Err(format!(
-            "{field}: content must be a string or an array of text blocks"
-        )),
+        _ => {
+            return Err(format!(
+                "{field}: content must be a string or an array of text blocks"
+            ))
+        },
+    };
+    if text.is_empty() {
+        return Err(format!("{field}: content must not be empty"));
     }
+    Ok(text)
 }
 
 /// Translate a validated Messages request into the internal chat request.
@@ -187,6 +231,15 @@ fn to_chat_request(
             ..Default::default()
         });
     }
+    // A final assistant turn is a prefill in the Messages API: the model continues that text.
+    // The chat template would instead open a new turn, so the 200 would answer something else.
+    if request
+        .messages
+        .last()
+        .is_some_and(|m| m.role == "assistant")
+    {
+        return Err("messages: a final assistant turn (prefill) is not supported".to_string());
+    }
     Ok(ChatCompletionRequest {
         model: model.to_string(),
         messages,
@@ -195,7 +248,8 @@ fn to_chat_request(
         top_p: request.top_p,
         top_k: request.top_k,
         n: ChoiceCount::ONE,
-        // The internal chat path is always driven non-streaming; `stream` is honoured on the wire.
+        // The internal chat path is always driven non-streaming. `stream` only changes the
+        // framing of the reply: the generation completes before the first event is sent.
         stream: false,
         ..Default::default()
     })
@@ -334,10 +388,8 @@ pub async fn anthropic_messages_handler(
         .await
         .unwrap_or_default();
     if !status.is_success() {
-        let message = serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()
-            .and_then(|v| v.get("error").and_then(|e| e.as_str().map(str::to_string)))
-            .unwrap_or_else(|| "generation unavailable".to_string());
+        let message =
+            upstream_message(&bytes).unwrap_or_else(|| "generation unavailable".to_string());
         return anthropic_error(status, error_kind_of(status), &message);
     }
     let Ok(generated) = serde_json::from_slice::<ChatReply>(&bytes) else {
