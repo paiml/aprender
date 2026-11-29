@@ -267,7 +267,7 @@ impl GGPlot {
         let mut layers = self.layers;
         if let Some(palette) = palette {
             let mut plain = 0;
-            for layer in &mut layers {
+            for (i, layer) in layers.iter_mut().enumerate() {
                 if layer.aes.color_value.is_some() {
                     continue;
                 }
@@ -281,9 +281,10 @@ impl GGPlot {
                         layer.aes.color_value = Some(if category {
                             self.theme.axis_color
                         } else {
-                            let index = ncat + plain;
+                            let colour =
+                                plain_colour(palette, self.theme.text_color, ncat, i, plain);
                             plain += 1;
-                            palette[index % palette.len()]
+                            colour
                         });
                     }
                 }
@@ -312,6 +313,32 @@ impl GGPlot {
 /// The text colour column that colours a layer's points by category (PMAT-7507): the layer is a
 /// point layer, and the merged `aes` names a column of `data` that holds text and no number. `None`
 /// otherwise. Whether the layer takes the palette is the caller's to say.
+/// PMAT-7507: the colour of a plain layer (no category column, no fixed colour).
+///
+/// With no category layers it keeps the palette order it always had: `palette[layer index]`.
+/// With a category key, the palette slots 0..ncat belong to categories, so a plain layer takes
+/// only the free slots `ncat..len`, cycling through them by its plain index. When every slot is
+/// a category's, it takes the text colour, which is never a category colour.
+fn plain_colour(
+    palette: &[Rgba],
+    text: Rgba,
+    ncat: usize,
+    layer_index: usize,
+    plain: usize,
+) -> Rgba {
+    if palette.is_empty() {
+        return text;
+    }
+    if ncat == 0 {
+        return palette[layer_index % palette.len()];
+    }
+    let free = palette.len().saturating_sub(ncat);
+    if free == 0 {
+        return text;
+    }
+    palette[ncat + plain % free]
+}
+
 fn category_cells<'a>(layer: &Layer, data: &'a DataFrame, aes: &Aes) -> Option<&'a [DataValue]> {
     if !matches!(layer.geom.geom_type, GeomType::Point { .. }) {
         return None;
