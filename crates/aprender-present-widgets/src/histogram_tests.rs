@@ -457,21 +457,24 @@ fn test_all_equal_large_linear_value_maps_to_pixels() {
 #[test]
 fn test_all_equal_f64_max_linear_gets_valid_domain() {
     let h = Histogram::from_values(&[f64::MAX; 2], 4, Scale::Linear).expect("valid");
-    assert_eq!(h.counts(), &[0, 0, 2, 0]);
+    // The value is the top end of its own domain, so it counts in the last bin.
+    assert_eq!(h.counts(), &[0, 0, 0, 2]);
     assert_valid_domain(&h);
 }
 
 #[test]
 fn test_all_equal_f64_min_linear_gets_valid_domain() {
     let h = Histogram::from_values(&[f64::MIN; 2], 4, Scale::Linear).expect("valid");
-    assert_eq!(h.counts(), &[0, 0, 2, 0]);
+    // The value is the low end of its own domain, so it counts in the first bin.
+    assert_eq!(h.counts(), &[2, 0, 0, 0]);
     assert_valid_domain(&h);
 }
 
 #[test]
 fn test_all_equal_f64_max_log_gets_valid_domain_and_maps() {
     let mut h = Histogram::from_values(&[f64::MAX], 4, Scale::Log).expect("valid");
-    assert_eq!(h.counts(), &[0, 0, 1, 0]);
+    // f64::MAX is the high end of its log domain, so it counts in the last bin.
+    assert_eq!(h.counts(), &[0, 0, 0, 1]);
     assert_valid_domain(&h);
     h.layout(Rect::new(0.0, 0.0, 80.0, 40.0));
     assert!(h.value_to_pixel(f64::MAX).is_some());
@@ -482,7 +485,8 @@ fn test_all_equal_f64_max_log_gets_valid_domain_and_maps() {
 fn test_all_equal_smallest_subnormal_log_gets_valid_domain() {
     let tiny = f64::from_bits(1);
     let h = Histogram::from_values(&[tiny], 4, Scale::Log).expect("valid");
-    assert_eq!(h.counts(), &[0, 0, 1, 0]);
+    // The subnormal is the low end of its log domain, so it counts in the first bin.
+    assert_eq!(h.counts(), &[1, 0, 0, 0]);
     assert_valid_domain(&h);
 }
 
@@ -500,4 +504,62 @@ fn test_brush_from_pixels_rejects_infinite_pixels() {
     let mut h = laid_out();
     assert_eq!(h.brush_from_pixels(f32::NEG_INFINITY, f32::INFINITY), None);
     assert_eq!(h.brush(), None);
+}
+
+// F4: all-equal data is counted in the bin that holds the value
+
+/// Assert that the one counted bin's range contains `value`, and that every
+/// value was counted exactly once.
+fn assert_counted_bin_holds(values: &[f64], scale: Scale) {
+    let h = Histogram::from_values(values, 4, scale).expect("valid");
+    assert_eq!(h.total(), values.len() as u64, "every value is counted");
+    let index = h
+        .counts()
+        .iter()
+        .position(|&c| c > 0)
+        .expect("one counted bin");
+    let value = values[0];
+    let (lo, hi) = h.bin_range(index).expect("counted bin has a range");
+    assert!(
+        lo <= value && value <= hi,
+        "bin {index} range [{lo}, {hi}] misses {value}"
+    );
+}
+
+#[test]
+fn test_all_equal_linear_1e308_counted_bin_holds_value() {
+    assert_counted_bin_holds(&[1e308], Scale::Linear);
+}
+
+#[test]
+fn test_all_equal_f64_max_log_counted_bin_holds_value() {
+    assert_counted_bin_holds(&[f64::MAX], Scale::Log);
+}
+
+#[test]
+fn test_all_equal_subnormal_log_counted_bin_holds_value() {
+    assert_counted_bin_holds(&[f64::from_bits(1)], Scale::Log);
+}
+
+#[test]
+fn test_all_equal_zero_linear_counted_bin_holds_value() {
+    assert_counted_bin_holds(&[0.0], Scale::Linear);
+}
+
+#[test]
+fn test_all_equal_f64_max_linear_counted_bin_holds_value() {
+    assert_counted_bin_holds(&[f64::MAX], Scale::Linear);
+}
+
+#[test]
+fn test_all_equal_f64_min_linear_counted_bin_holds_value() {
+    assert_counted_bin_holds(&[f64::MIN], Scale::Linear);
+}
+
+#[test]
+fn test_bin_range_endpoints_are_exact_domain_ends() {
+    let h = Histogram::from_values(&[f64::MAX], 4, Scale::Log).expect("valid");
+    let (lo, hi) = h.domain().expect("domain");
+    assert_eq!(h.bin_range(0).expect("first").0, lo);
+    assert_eq!(h.bin_range(3).expect("last").1, hi);
 }

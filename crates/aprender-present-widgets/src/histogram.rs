@@ -209,9 +209,9 @@ impl Histogram {
     /// Bin `values` into `bins` equal-width bins on `scale`.
     ///
     /// Empty input gives all-zero counts and no domain. Input where every
-    /// value is equal puts all of them in the centre bin (`bins / 2`), over a
-    /// finite, valid domain padded by half a unit (linear) or half a decade
-    /// (log), widened to a few ulps at magnitudes where half a unit rounds away.
+    /// value is equal puts all of them in the bin that holds that value (found
+    /// from its fraction of the domain), over a finite, valid domain padded by
+    /// a few ulps (linear) or half a decade (log).
     ///
     /// # Errors
     /// `ZeroBins` if `bins` is zero, `NonFiniteValue` for a NaN or infinite
@@ -237,7 +237,9 @@ impl Histogram {
         };
         if lo == hi {
             histogram.domain = Some(padded(lo, scale));
-            histogram.counts[bins / 2] = values.len() as u64;
+            if let Some(index) = histogram.bin_holding(lo) {
+                histogram.counts[index] = values.len() as u64;
+            }
             return Ok(histogram);
         }
         let domain = (lo, hi);
@@ -347,13 +349,42 @@ impl Histogram {
     #[must_use]
     pub fn bin_range(&self, index: usize) -> Option<(f64, f64)> {
         let domain = self.domain?;
-        if index >= self.counts.len() {
+        let count = self.counts.len();
+        if index >= count {
             return None;
         }
-        let n = self.counts.len() as f64;
-        let lo = self.scale.from_fraction(index as f64 / n, domain)?;
-        let hi = self.scale.from_fraction((index + 1) as f64 / n, domain)?;
+        // The outer ends are the domain itself, so a value at either end is
+        // contained exactly; interior edges are shared by neighbouring bins.
+        let lo = if index == 0 {
+            domain.0
+        } else {
+            self.scale
+                .from_fraction(index as f64 / count as f64, domain)?
+        };
+        let hi = if index + 1 == count {
+            domain.1
+        } else {
+            self.scale
+                .from_fraction((index + 1) as f64 / count as f64, domain)?
+        };
         Some((lo, hi))
+    }
+
+    /// The bin whose range holds `value`, found from the value's fraction of
+    /// the domain. Edges are rounded, so the fraction can land one bin off;
+    /// the index is then corrected until the bin's range holds the value.
+    fn bin_holding(&self, value: f64) -> Option<usize> {
+        let domain = self.domain?;
+        let count = self.counts.len();
+        let t = self.scale.to_fraction(value, domain)?;
+        let mut index = ((t * count as f64).floor() as usize).min(count - 1);
+        while index + 1 < count && self.bin_range(index)?.1 < value {
+            index += 1;
+        }
+        while index > 0 && self.bin_range(index)?.0 > value {
+            index -= 1;
+        }
+        Some(index)
     }
 
     /// Set the accessible name.
@@ -392,13 +423,14 @@ fn data_extent(values: &[f64], scale: Scale) -> Result<Option<(f64, f64)>, Histo
 
 /// Domain around a single value, always finite and strictly increasing.
 ///
-/// Linear: half a unit each side, or a margin of four ulps for magnitudes
-/// where half a unit is below one ulp. Log: half a decade each side. Ends
-/// are clamped to the finite range, so `f64::MAX` stays representable.
+/// Linear: four ulps of the value each side, floored at the smallest normal
+/// so zero and subnormals still get a non-empty domain. Log: half a decade
+/// each side. Ends are clamped to the finite range, so `f64::MAX` stays
+/// representable.
 fn padded(value: f64, scale: Scale) -> (f64, f64) {
     match scale {
         Scale::Linear => {
-            let pad = (value.abs() * 4.0 * f64::EPSILON).max(0.5);
+            let pad = (value.abs() * 4.0 * f64::EPSILON).max(f64::MIN_POSITIVE);
             ((value - pad).max(f64::MIN), (value + pad).min(f64::MAX))
         }
         Scale::Log => {
