@@ -193,6 +193,65 @@ mod cdp {
     use chromiumoxide::page::Page as CdpPage;
     use futures::StreamExt;
     use std::sync::Arc;
+
+    /// Build the chromiumoxide launch config from a [`BrowserConfig`].
+    ///
+    /// chromiumoxide defaults to headless mode, and `with_head()` turns headless
+    /// OFF. So `with_head()` is called only when the caller asks for a visible
+    /// window (`headless == false`).
+    /// Read a coverage report out of the JSON the in-page collector returns.
+    /// Missing or mistyped fields fall back to their defaults.
+    pub(super) fn coverage_report_from_json(result: &serde_json::Value) -> CoverageReport {
+        let mut report = CoverageReport::new();
+        report.timestamp_ms = result["timestamp_ms"].as_u64().unwrap_or(0);
+
+        for script in result["scripts"].as_array().into_iter().flatten() {
+            let mut script_cov = ScriptCoverage {
+                script_id: script["script_id"].as_str().unwrap_or("").to_string(),
+                url: script["url"].as_str().unwrap_or("").to_string(),
+                functions: vec![],
+            };
+            for func in script["functions"].as_array().into_iter().flatten() {
+                let mut func_cov = FunctionCoverage {
+                    function_name: func["function_name"].as_str().unwrap_or("").to_string(),
+                    ranges: vec![],
+                    is_block_coverage: func["is_block_coverage"].as_bool().unwrap_or(false),
+                };
+                for range in func["ranges"].as_array().into_iter().flatten() {
+                    func_cov.ranges.push(CoverageRange {
+                        start_offset: range["start_offset"].as_u64().unwrap_or(0) as u32,
+                        end_offset: range["end_offset"].as_u64().unwrap_or(0) as u32,
+                        count: range["count"].as_u64().unwrap_or(0) as u32,
+                    });
+                }
+                script_cov.functions.push(func_cov);
+            }
+            report.add_script(script_cov);
+        }
+        report
+    }
+
+    pub(super) fn build_cdp_config(config: &BrowserConfig) -> ProbarResult<CdpConfig> {
+        let mut builder = CdpConfig::builder();
+
+        if !config.headless {
+            builder = builder.with_head();
+        }
+
+        if !config.sandbox {
+            builder = builder.no_sandbox();
+        }
+
+        if let Some(ref path) = config.chromium_path {
+            builder = builder.chrome_executable(path);
+        }
+
+        builder
+            .build()
+            .map_err(|e| ProbarError::BrowserLaunchError {
+                message: e.to_string(),
+            })
+    }
     use tokio::sync::Mutex;
 
     /// Browser instance with real CDP connection
@@ -210,25 +269,7 @@ mod cdp {
         ///
         /// Returns error if browser cannot be launched
         pub async fn launch(config: BrowserConfig) -> ProbarResult<Self> {
-            let mut builder = CdpConfig::builder();
-
-            if config.headless {
-                builder = builder.with_head();
-            }
-
-            if !config.sandbox {
-                builder = builder.no_sandbox();
-            }
-
-            if let Some(ref path) = config.chromium_path {
-                builder = builder.chrome_executable(path);
-            }
-
-            let cdp_config = builder
-                .build()
-                .map_err(|e| ProbarError::BrowserLaunchError {
-                    message: e.to_string(),
-                })?;
+            let cdp_config = build_cdp_config(&config)?;
 
             let (browser, mut handler) = CdpBrowser::launch(cdp_config).await.map_err(|e| {
                 ProbarError::BrowserLaunchError {
@@ -1160,53 +1201,7 @@ mod cdp {
                         message: format!("Failed to parse coverage result: {e}"),
                     })?;
 
-                let mut report = CoverageReport::new();
-                report.timestamp_ms = result["timestamp_ms"].as_u64().unwrap_or(0);
-
-                if let Some(scripts) = result["scripts"].as_array() {
-                    for script in scripts {
-                        let mut script_cov = ScriptCoverage {
-                            script_id: script["script_id"].as_str().unwrap_or("").to_string(),
-                            url: script["url"].as_str().unwrap_or("").to_string(),
-                            functions: vec![],
-                        };
-
-                        if let Some(functions) = script["functions"].as_array() {
-                            for func in functions {
-                                let mut func_cov = FunctionCoverage {
-                                    function_name: func["function_name"]
-                                        .as_str()
-                                        .unwrap_or("")
-                                        .to_string(),
-                                    ranges: vec![],
-                                    is_block_coverage: func["is_block_coverage"]
-                                        .as_bool()
-                                        .unwrap_or(false),
-                                };
-
-                                if let Some(ranges) = func["ranges"].as_array() {
-                                    for range in ranges {
-                                        func_cov.ranges.push(CoverageRange {
-                                            start_offset: range["start_offset"]
-                                                .as_u64()
-                                                .unwrap_or(0)
-                                                as u32,
-                                            end_offset: range["end_offset"].as_u64().unwrap_or(0)
-                                                as u32,
-                                            count: range["count"].as_u64().unwrap_or(0) as u32,
-                                        });
-                                    }
-                                }
-
-                                script_cov.functions.push(func_cov);
-                            }
-                        }
-
-                        report.add_script(script_cov);
-                    }
-                }
-
-                return Ok(report);
+                return Ok(coverage_report_from_json(&result));
             }
 
             Ok(CoverageReport::new())
@@ -5095,5 +5090,67 @@ mod tests {
             assert!(report.timestamp_ms >= before);
             assert!(report.timestamp_ms <= after);
         }
+    }
+}
+
+#[cfg(all(test, feature = "browser"))]
+mod headless_mode_tests {
+    use super::*;
+
+    /// chromiumoxide's Debug output carries `headless: True|False`; the
+    /// config's headless field is private, so the Debug form is the probe.
+    fn headless_flag(config: &BrowserConfig) -> String {
+        let cdp = cdp::build_cdp_config(config).expect("cdp config builds");
+        format!("{cdp:?}")
+    }
+
+    #[test]
+    fn default_config_launches_headless() {
+        let dbg = headless_flag(&BrowserConfig::default());
+        assert!(
+            dbg.contains("headless: True"),
+            "default must be headless: {dbg}"
+        );
+    }
+
+    #[test]
+    fn coverage_json_maps_scripts_functions_and_ranges() {
+        let json = serde_json::json!({
+            "timestamp_ms": 42,
+            "scripts": [{
+                "script_id": "1",
+                "url": "http://x/app.js",
+                "functions": [{
+                    "function_name": "f",
+                    "is_block_coverage": true,
+                    "ranges": [{"start_offset": 0, "end_offset": 100, "count": 3}]
+                }]
+            }]
+        });
+        let report = cdp::coverage_report_from_json(&json);
+        assert_eq!(report.timestamp_ms, 42);
+        assert_eq!(report.scripts.len(), 1);
+        let script = &report.scripts[0];
+        assert_eq!(script.url, "http://x/app.js");
+        assert_eq!(script.functions[0].function_name, "f");
+        assert!(script.functions[0].is_block_coverage);
+        assert_eq!(script.functions[0].ranges[0].count, 3);
+        assert_eq!(script.functions[0].ranges[0].end_offset, 100);
+    }
+
+    #[test]
+    fn coverage_json_missing_fields_default_to_empty() {
+        let report = cdp::coverage_report_from_json(&serde_json::json!({}));
+        assert_eq!(report.timestamp_ms, 0);
+        assert!(report.scripts.is_empty());
+    }
+
+    #[test]
+    fn with_headless_false_launches_headed() {
+        let dbg = headless_flag(&BrowserConfig::default().with_headless(false));
+        assert!(
+            dbg.contains("headless: False"),
+            "headless=false must be headed: {dbg}"
+        );
     }
 }
