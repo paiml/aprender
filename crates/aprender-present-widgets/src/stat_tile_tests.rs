@@ -52,6 +52,27 @@ fn test_delta_text_follows_precision() {
     assert_eq!(tile.delta_text().as_deref(), Some("+0.5"));
 }
 
+// Review N4: an absurd precision must clamp, not panic or exhaust memory
+
+#[test]
+fn test_precision_is_clamped_to_max() {
+    let tile = StatTile::new("x", 1.0).precision(usize::MAX);
+    assert_eq!(tile.get_precision(), MAX_PRECISION);
+    let shown = StatTile::new("x", f64::MAX).precision(usize::MAX);
+    assert!(shown.value_text().len() <= 400);
+    let change = StatTile::new("x", 1.0)
+        .delta(-f64::MAX)
+        .precision(usize::MAX);
+    assert!(change.delta_text().expect("delta").len() <= 400);
+}
+
+#[test]
+fn test_precision_at_max_matches_clamped_output() {
+    let huge = StatTile::new("x", 1.5).precision(usize::MAX);
+    let capped = StatTile::new("x", 1.5).precision(MAX_PRECISION);
+    assert_eq!(huge.value_text(), capped.value_text());
+}
+
 // ===== Widget trait =====
 
 #[test]

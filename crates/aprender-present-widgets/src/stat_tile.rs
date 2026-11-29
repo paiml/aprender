@@ -19,6 +19,10 @@ const PREFERRED_HEIGHT: f32 = 64.0;
 /// Inner padding in pixels.
 const PADDING: f32 = 8.0;
 
+/// Largest decimal precision a tile will format with. Beyond this, extra
+/// digits are noise for an `f64` and an absurd request must not cost memory.
+pub const MAX_PRECISION: usize = 15;
+
 /// Stat tile: a label, a headline value and an optional change.
 ///
 /// A value or delta that is not finite is stored as absent and shown as
@@ -63,11 +67,21 @@ impl StatTile {
         }
     }
 
-    /// Set the number of decimal places.
+    /// Set the number of decimal places, clamped to [`MAX_PRECISION`].
     #[must_use]
     pub const fn precision(mut self, places: usize) -> Self {
-        self.precision = places;
+        self.precision = if places > MAX_PRECISION {
+            MAX_PRECISION
+        } else {
+            places
+        };
         self
+    }
+
+    /// The number of decimal places in use.
+    #[must_use]
+    pub const fn get_precision(&self) -> usize {
+        self.precision
     }
 
     /// Set the change since the previous value (non-finite clears it).
