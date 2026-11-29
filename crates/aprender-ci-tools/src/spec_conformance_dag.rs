@@ -587,6 +587,29 @@ mod tests {
     }
 
     #[test]
+    fn a_history_date_is_not_a_live_expiry() {
+        for cell in [
+            "**LAB**, no expiry (was 2026-11-06; 2026-10-23)",
+            "**LAB**, unblocked 2026-09-20 when row 1 was discharged",
+        ] {
+            let a = check(&format!(
+                "| row | blocked_by | expires |\n|---|---|---|\n| r1 | — | {cell} |\n"
+            ));
+            assert_eq!(expiry_of(&a, "r1"), None, "{cell}");
+            assert_eq!(fired(&a), vec![("D2", "r1".to_owned())], "{cell}");
+        }
+    }
+
+    #[test]
+    fn a_history_date_typed_on_a_blocked_row_is_still_d3() {
+        let a = check(
+            "| row | blocked_by | expires |\n|---|---|---|\n\
+             | r1 | — | Expires 2026-09-19 |\n| r2 | r1 | derived (was 2026-09-01) |\n",
+        );
+        assert_eq!(fired(&a), vec![("D3", "r2".to_owned())]);
+    }
+
+    #[test]
     fn an_expires_marker_beats_an_earlier_prose_date() {
         let text = "| row | blocked_by | expires |\n|---|---|---|\n\
                     | r1 | — | witness 2026-09-02, Expires 2026-09-19 |\n";

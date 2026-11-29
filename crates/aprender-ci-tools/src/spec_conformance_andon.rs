@@ -511,6 +511,22 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_or_negated_ruling_is_not_a_ruling() {
+        for (why, reason) in [
+            ("pending", "operator ruling pending, #7534"),
+            ("negated", "arbiter ticket, not an operator ruling, #7534"),
+            ("undated", "operator ruling, #7534"),
+            (
+                "date elsewhere",
+                "operator ruling pending since 2026-11-28, #7534",
+            ),
+        ] {
+            let bad = entry("3.2", "LAB rows: r1.", reason);
+            assert_not_exempt(&with_appendix(LAB_CELL, &bad), why);
+        }
+    }
+
+    #[test]
     fn a_lab_entry_outside_appendix_d_does_not_count() {
         let text = format!(
             "{}\n## Appendix E — Other\n\n{}",

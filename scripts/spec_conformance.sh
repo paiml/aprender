@@ -405,6 +405,24 @@ selftest() {
         "$(mk_root expiredbarelab "$ROW_ARMED" \
            "| r1 | a | o | — | **LAB** Expires **2026-09-10** |\\n" "$LEDGER_ONE" "alpha beta")"
 
+    # rc 1 is the scanner's promise that a VIOLATION line was printed. A stub that breaks the
+    # promise must redden main(), and must break a CLEAN case rather than pass it.
+    contract_row() { # contract_row <name> <needle> <command...>
+        _reg "$1" || return 0
+        local name="$1" needle="$2" out
+        shift 2
+        printf '#!/usr/bin/env bash\nprintf %s\n' "'PARSED\\t99\\n'; exit 1" > "$td/silent_rc1"
+        chmod +x "$td/silent_rc1"
+        out="$(CI_TOOLS_BIN="$td/silent_rc1" "$@" 2>&1)"
+        case "$out" in
+            *"$needle"*) printf '  ok    %-38s %s\n' "$name" "$needle"; pass=$((pass + 1)) ;;
+            *) printf '  BROKE %-38s no "%s" in the output\n' "$name" "$needle"
+               fail=$((fail + 1)) ;;
+        esac
+    }
+    contract_row silent_rc1_fails_the_gate 'FAIL (contract)' main
+    contract_row silent_rc1_breaks_a_clean_case 'BROKE' row silent_rc1_inner CLEAN "$td"
+
     if [ "$LIST_ONLY" = 1 ]; then
         rm -rf "${td:?refusing to rm an empty path}"
         return 0
