@@ -14,7 +14,7 @@
 //! | `node` (one level) | recursive / cyclic shapes |
 //! | `closed`, `ignoredProperties` | — |
 //! | `lessThan`, `lessThanOrEquals`, `equals` (property pairs) | `disjoint` |
-//! | `hasValue` (one scalar; matched as an `in` entry is) | a non-scalar (`Malformed`) |
+//! | `hasValue` (one scalar; `http(s)://…` and `ont:`/`xsd:`/`rdf:`/`prov:` strings name an IRI, the rest a literal) | a non-scalar (`Malformed`) |
 //! | a single predicate `path` | sequence, alternative, inverse, `*`/`+` paths |
 //! | — | `and`/`or`/`not`/`xone`, `sparql`, and every component not in this table |
 //!
@@ -88,12 +88,23 @@ impl InEntry {
     pub fn matches_literal(&self, value: &str, datatype: &str) -> bool {
         self.lexical == value && self.datatype == datatype
     }
-    /// Does the term `v` equal this entry, as `sh:in` and `sh:hasValue` compare?
+    /// The ONE term a `sh:hasValue` entry names, for the check and the Turtle alike: a string written as
+    /// `http(s)://…` or with the `ont:`, `xsd:`, `rdf:` or `prov:` prefix is that IRI; anything else is a literal.
     #[must_use]
-    pub fn matches(&self, v: &Term) -> bool {
-        match v {
-            Term::Iri(i) => self.matches_iri(i),
-            Term::Literal { value, datatype } => self.matches_literal(value, datatype),
+    pub fn term(&self) -> Term {
+        let iri_like = ["http://", "https://", "ont:", "xsd:", "rdf:", "prov:"]
+            .iter()
+            .any(|p| self.lexical.starts_with(p))
+            && !self
+                .lexical
+                .contains(|c: char| c.is_whitespace() || "<>\"".contains(c));
+        if self.datatype == XSD_STRING_IRI && iri_like {
+            Term::Iri(expand(&self.lexical))
+        } else {
+            Term::Literal {
+                value: self.lexical.clone(),
+                datatype: self.datatype.clone(),
+            }
         }
     }
     /// Does `iri` equal this entry, taken as an IRI (prefixed or written in full)?
@@ -761,7 +772,10 @@ fn parse_flags(shape: &str, pm: &serde_yaml::Mapping) -> Result<Option<String>, 
         return Ok(None);
     };
     match v.as_str() {
-        Some(f) if pm.get("pattern").is_some() && f.chars().all(|c| "ism".contains(c)) => {
+        Some(f)
+            if pm.get("pattern").is_some_and(serde_yaml::Value::is_string)
+                && f.chars().all(|c| "ism".contains(c)) =>
+        {
             Ok(Some(f.to_string()))
         }
         _ => Err(malformed_in(
@@ -1102,7 +1116,8 @@ fn check_has_value(
     let Some(wanted) = &p.has_value else {
         return;
     };
-    if !values.iter().any(|v| wanted.matches(v)) {
+    let term = wanted.term();
+    if !values.iter().any(|v| **v == term) {
         push(
             p.severity,
             Some(&p.path),
@@ -1706,10 +1721,16 @@ fn turtle_string_and_pair_lines(p: &PropertyShape) -> Vec<String> {
 }
 
 fn turtle_literal(v: &InEntry) -> String {
+    let text = v
+        .lexical
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
     if v.datatype == XSD_STRING_IRI {
-        format!("\"{}\"", v.lexical)
+        format!("\"{text}\"")
     } else {
-        format!("\"{}\"^^<{}>", v.lexical, v.datatype)
+        format!("\"{text}\"^^<{}>", v.datatype)
     }
 }
 
@@ -1749,11 +1770,9 @@ fn turtle_property(p: &PropertyShape) -> String {
         line(format!("sh:equals <{o}>"));
     }
     if let Some(v) = &p.has_value {
-        let iri = v.datatype == XSD_STRING_IRI && v.lexical.starts_with("http");
-        line(if iri {
-            format!("sh:hasValue <{}>", v.lexical)
-        } else {
-            format!("sh:hasValue {}", turtle_literal(v))
+        line(match v.term() {
+            Term::Iri(i) => format!("sh:hasValue <{i}>"),
+            Term::Literal { .. } => format!("sh:hasValue {}", turtle_literal(v)),
         });
     }
     for l in turtle_string_and_pair_lines(p) {
@@ -1996,6 +2015,30 @@ mod tests {
     }
 
     #[test]
+    fn has_value_names_one_term_and_the_turtle_says_the_same() {
+        let one = |v: &str| {
+            shape(&format!(
+                "shape:\n  targetClass: ont:Contract\n  properties:\n    - {{path: ont:s, hasValue: {v}}}\n"
+            ))
+        };
+        let with = |s: &NodeShape, t: Term| {
+            let mut g = graph_with("a", None);
+            g.insert(iri("contract", "a"), ont("s"), t);
+            validate(&g, std::slice::from_ref(s)).results.is_empty()
+        };
+        let green = one("'ont:Green'");
+        assert!(with(&green, Term::iri(ont("Green"))));
+        assert!(!with(&green, Term::string("ont:Green")));
+        assert!(to_turtle(&[green]).contains(&format!("sh:hasValue <{}> ;", ont("Green"))));
+        let word = one("http-proxy");
+        assert!(with(&word, Term::string("http-proxy")));
+        assert!(!with(&word, Term::iri(ont("http-proxy"))));
+        assert!(to_turtle(&[word]).contains("sh:hasValue \"http-proxy\" ;"));
+        let quoted = one("'say \"hi\" \\ x'");
+        assert!(to_turtle(&[quoted]).contains("sh:hasValue \"say \\\"hi\\\" \\\\ x\" ;"));
+    }
+
+    #[test]
     fn has_value_and_equals_refuse_a_value_that_is_not_a_scalar_or_a_name() {
         for (yaml, key) in [
             ("{path: ont:x, hasValue: [a]}", "hasValue"),
@@ -2030,6 +2073,7 @@ mod tests {
     fn flags_without_a_pattern_or_outside_i_s_m_are_refused() {
         for yaml in [
             "{path: ont:x, flags: i}",
+            "{path: ont:x, pattern: 7, flags: i}",
             "{path: ont:x, pattern: a, flags: x}",
             "{path: ont:x, pattern: a, flags: q}",
             "{path: ont:x, pattern: a, flags: [i]}",

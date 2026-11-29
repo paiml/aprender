@@ -1133,22 +1133,32 @@ pub fn validate_with_plant(
     for c in classes {
         planted.insert(plant.clone(), RDF_TYPE, Term::iri(c));
     }
+    // One plant per subjects-of predicate, apart from the typed one: an edge planted for one shape must not
+    // make another shape (a `closed` one) fire and pass the self-check for it.
+    let mut plants = BTreeSet::new();
+    if shapes.iter().any(|s| !s.target_class.is_empty()) {
+        plants.insert(plant.clone());
+    }
     for p in shapes
         .iter()
         .filter_map(|s| s.target_subjects_of.as_deref())
     {
-        planted.insert(plant.clone(), p, Term::iri(plant.clone()));
+        let node = format!("{plant}/{p}");
+        planted.insert(node.clone(), p, Term::iri(node.clone()));
+        plants.insert(node);
     }
     let mut report = shapes::validate(&planted, shapes);
     let plant_violations = report
         .results
         .iter()
         .filter(|r| {
-            r.focus == plant && r.severity == Severity::Violation && arming.is_armed(&r.shape)
+            plants.contains(&r.focus)
+                && r.severity == Severity::Violation
+                && arming.is_armed(&r.shape)
         })
         .count();
-    report.results.retain(|r| r.focus != plant);
-    report.focus_nodes_n = report.focus_nodes_n.saturating_sub(1);
+    report.results.retain(|r| !plants.contains(&r.focus));
+    report.focus_nodes_n = report.focus_nodes_n.saturating_sub(plants.len());
     (report, plant_violations)
 }
 
@@ -1202,6 +1212,20 @@ mod tests {
         let (report, plant_violations) = validate_with_plant(&g, &shapes, &arming);
         assert_eq!(plant_violations, 1, "the empty plant lacks ont:id");
         assert_eq!(report.focus_nodes_n, 1, "the plant is not counted");
+        assert!(report.results.is_empty(), "{:?}", report.results);
+    }
+
+    #[test]
+    fn the_edge_planted_for_one_shape_does_not_make_a_closed_class_shape_fire() {
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "shapes:\n  - id: c\n    targetClass: ont:Contract\n    closed: true\n    properties:\n      - {path: ont:id, pattern: x}\n  - id: s\n    targetSubjectsOf: ont:kind\n    properties:\n      - {path: ont:kind, minCount: 1}\n",
+        )
+        .expect("yaml");
+        let shapes = shapes::parse_shapes("fixture", &doc).expect("in subset");
+        let (report, plant_violations) =
+            validate_with_plant(&Graph::new(), &shapes, &ArmedShapes::All);
+        assert_eq!(plant_violations, 0, "neither shape can catch an empty node");
+        assert_eq!(report.focus_nodes_n, 0);
         assert!(report.results.is_empty(), "{:?}", report.results);
     }
 
