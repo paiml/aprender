@@ -32,6 +32,8 @@
 //!   and Graphical Statistics.
 
 mod aes;
+#[cfg(test)]
+mod area_fill_tests;
 mod build;
 #[cfg(test)]
 mod category_fill_tests;
