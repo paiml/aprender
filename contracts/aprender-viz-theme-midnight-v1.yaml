@@ -8,7 +8,8 @@ metadata:
     palette colours meet a WCAG contrast floor on the background and the panel; a theme with no palette
     draws no key and keeps its outlines; a category name has one colour on its marks and in its key; a
     blank value is never drawn in a category colour; a plain layer never wears a category colour; the key
-    stays inside the canvas; and map outlines are skipped for shapes under 6 px across.
+    stays inside the canvas; map outlines are skipped for shapes under 6 px across; and a bar or area layer
+    takes its category colours as well, one per row for bars and one series per category for areas.
   references:
   - 'PMAT-7507 (epic #7507): midnight theme, palette key, map outlines; PMAT-7629: key band fit'
   - 'WCAG 2.x relative luminance and contrast ratio (the test oracle in crates/aprender-viz/src/palette.rs)'
@@ -28,7 +29,7 @@ equations:
     - 'the 6 px outline floor does not apply'
   category_numbering:
     formula: 'the k-th distinct non-blank name, in first-appearance order across all text colour columns of a plot, takes palette[k mod len(palette)] on its marks and in its key row'
-    domain: 'text colour columns of every point layer of one plot'
+    domain: 'text colour columns of every point layer of one plot, and the text fill-or-colour column of every bar and area layer of that plot (see category_fill)'
     codomain: 'one colour per distinct name'
     invariants:
     - 'the same name has the same colour on every layer and in the key'
@@ -66,6 +67,19 @@ equations:
     codomain: 'outlined or not outlined'
     invariants:
     - 'a shape under 6 px across has no stroke under a palette theme'
+  category_fill:
+    formula: 'a bar or area layer with no colour of its own (color_value unset) on a palette theme takes its category from its text fill column, else from its text color column; a point layer reads only its color column. The colour of a category is palette[k mod len(palette)] for the k-th category of the plot numbering, and axis_color for a blank or missing cell. A bar is drawn in the colour of its own row. An area is drawn as one series per category, in numbering order, with the blank cells last in grey; each series is drawn by render_area in its colour at the layer alpha, with its own top line, over its own rows only.'
+    domain: 'bar and area layers of a palette theme plot with no color_value of their own; the rows kept by panel_points (finite x and y)'
+    codomain: 'one colour per kept bar row; one colour per area series'
+    invariants:
+    - 'colours are looked up by data row, so a dropped row takes no colour and shifts no other row'
+    - 'no stat is applied: bars and areas are drawn from their raw rows, with no count and no bin; nothing is stacked or dodged; a later bar or area series paints over an earlier one where they overlap'
+    - 'an area series with fewer than two kept rows draws nothing, because render_area needs two points'
+    - 'a colour the layer sets itself (color_value) wins: the layer takes no category colour and no key row'
+    - 'a text column has at least one text cell and no number cell; a fill column that is not text falls back to the color column'
+    - 'a text column shorter than the frame gives its missing rows the axis colour and the (missing) key row'
+    - 'a fill column on a point layer changes no point: points read only their color column'
+    - 'with no palette this rule is off and the output is byte-identical to the same plot without the fill column'
 proof_obligations:
 - id: MID-CON-001
   type: invariant
@@ -101,6 +115,16 @@ proof_obligations:
   type: invariant
   property: Outlines are skipped under 6 px on a palette theme only
   formal: '∀ shape s: palette Some ∧ across(s) < 6 px ⇒ no stroke(s); palette None ⇒ stroke(s) for every s'
+  applies_to: all
+- id: MID-EQ-008
+  type: equivalence
+  property: A bar or area row takes the colour of its own category, on its mark and in the key
+  formal: '∀ kept bar row r: colour(r) = palette[slot(cell(r))] when cell(r) names a category, else axis_color; ∀ area series s: colour(s) = palette[k] for its category k, or axis_color for the blank series, and s is drawn over its own rows only'
+  applies_to: all
+- id: MID-INV-009
+  type: invariant
+  property: Without a palette the fill column changes no output
+  formal: '∀ theme with palette = None, ∀ bar or area plot p: render(p with a text fill column) = render(p without it), in pixels and in SVG'
   applies_to: all
 enforcement:
   midnight_contrast:
@@ -138,6 +162,10 @@ enforcement:
   outline_floor:
     description: Shapes under 6 px lose their outline under a palette theme; coarse shapes keep it
     check: cargo test -p aprender-viz --features geo --lib grammar::geo_midnight_tests::midnight_dense_hex_map_draws_no_outlines
+    severity: ERROR
+  category_fill_bars_and_areas:
+    description: Bars and areas take their own category colour, the key lists them; no palette and point layers are unchanged
+    check: cargo test -p aprender-viz --lib grammar::category_fill_tests
     severity: ERROR
 falsification_tests:
 - id: FALSIFY-MID-001
@@ -188,6 +216,18 @@ falsification_tests:
   test: unit tests grammar::geo_midnight_tests::midnight_hex_key_is_dropped_when_it_leaves_no_plot_area, grammar::geo_midnight_tests::midnight_hex_key_is_kept_on_a_wide_plot, grammar::geo_midnight_tests::midnight_hex_with_no_plot_area_without_key_is_still_refused, and grammar::legend_tests::category_key_is_dropped_when_it_leaves_no_panel_width.
   planted_mutation: 'hex_key() drops the band_leaves_plot_area test, so at width 150 the ramp is drawn over a zero-width hex fit; midnight_hex_key_is_dropped_when_it_leaves_no_plot_area finds the ramp label and the test is red'
   if_fails: A map renders Ok and empty because its key took the only width it had, or a key is drawn beside no plot area
+- id: FALSIFY-MID-009
+  rule: A bar or area row takes its own category colour, and the key lists it
+  prediction: 'with three categories each bar column holds its category colour, a blank bar is axis grey, the key lists the categories and (missing), each area series is one category in its own colour, and a dropped row leaves every later row on its own colour'
+  test: 'unit tests grammar::category_fill_tests::bars_take_their_category_colour_and_the_key_lists_them, grammar::category_fill_tests::a_blank_cell_bar_is_grey_and_the_key_lists_missing, grammar::category_fill_tests::a_bar_dropped_for_a_missing_position_keeps_its_row_colours, grammar::category_fill_tests::an_area_is_one_series_per_category_in_its_own_colour and grammar::category_fill_tests::an_area_dropped_row_does_not_shift_the_series_colours'
+  planted_mutation: 'render_bars draws every bar in the colour of row 0; bars_take_their_category_colour_and_the_key_lists_them finds bar 1 in colour 0 and is red'
+  if_fails: A bar or area reads as a different category from the one its key names
+- id: FALSIFY-MID-010
+  rule: Without a palette, and on a point layer, a fill column changes nothing
+  prediction: 'on Theme::grey() a bar or area plot with a text fill column renders the same pixels and the same SVG as without it, and a point layer filled by a text column keeps its colours'
+  test: 'unit tests grammar::category_fill_tests::without_a_palette_a_text_fill_column_changes_no_pixel_and_no_svg_byte and grammar::category_fill_tests::a_point_layer_filled_by_a_text_column_keeps_its_colours'
+  planted_mutation: 'category_cells reads the fill column for points as well as bars; a_point_layer_filled_by_a_text_column_keeps_its_colours finds recoloured points and is red'
+  if_fails: A fill mapping recolours points, or changes a plot that has no palette
 qa_gate:
   id: F-MID-001
   name: Midnight Theme and Colour Key Contract
@@ -202,5 +242,6 @@ qa_gate:
   - key_inside_canvas
   - key_band_fit
   - outline_floor
-  pass_criteria: All eight falsification tests pass on the PMAT-7629 head; each planted mutation named in a test turns that test red
+  - category_fill_bars_and_areas
+  pass_criteria: All ten falsification tests pass on the PMAT-7630 head; each planted mutation named in a test turns that test red
   falsification: 'Set a text colour under the floor, make the numbering per layer, or drop the palette condition from outlined()'
