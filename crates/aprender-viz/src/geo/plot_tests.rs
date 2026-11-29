@@ -10,7 +10,7 @@ use super::plot::{fit_to_area, GeoProjection, POLYGON_FILL};
 use super::projection::{GeoError, Mercator, Projection};
 use crate::color::Rgba;
 use crate::error::Error;
-use crate::grammar::{Coord, Facet, GGPlot, Geom};
+use crate::grammar::{scale_log10, Coord, Facet, GGPlot, Geom};
 
 /// The identity projection, used only as a test double: `(lon, lat)` in, `(lon, lat)` out.
 struct Identity;
@@ -220,4 +220,31 @@ fn coord_geo_under_layout_is_refused() {
         .expect("builds");
     let err = built.layout().expect_err("layout() does not apply coord_geo");
     assert!(matches!(err, Error::UnsupportedCoord(_)), "got {err:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Review (MAP-1b, PMAT-7509): a position scale on a map is refused by both renderers. The map
+// used to be drawn before the scale refusal ran, so `scale_x`/`scale_y` vanished with an Ok.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn position_scale_on_a_map_is_refused_by_to_framebuffer() {
+    let plot = map_plot(Coord::geo(Identity), square_with_hole());
+    let x = plot.clone().scale_x(scale_log10()).build().expect("builds");
+    let err = x.to_framebuffer().expect_err("a map draws no scale_x");
+    assert!(matches!(err, Error::Rendering(_)), "scale_x: got {err:?}");
+    let y = plot.scale_y(scale_log10()).build().expect("builds");
+    let err = y.to_framebuffer().expect_err("a map draws no scale_y");
+    assert!(matches!(err, Error::Rendering(_)), "scale_y: got {err:?}");
+}
+
+#[test]
+fn position_scale_on_a_map_is_refused_by_to_svg() {
+    let plot = map_plot(Coord::geo(Identity), square_with_hole());
+    let x = plot.clone().scale_x(scale_log10()).build().expect("builds");
+    let err = x.to_svg().expect_err("a map draws no scale_x");
+    assert!(matches!(err, Error::Rendering(_)), "scale_x: got {err:?}");
+    let y = plot.scale_y(scale_log10()).build().expect("builds");
+    let err = y.to_svg().expect_err("a map draws no scale_y");
+    assert!(matches!(err, Error::Rendering(_)), "scale_y: got {err:?}");
 }
