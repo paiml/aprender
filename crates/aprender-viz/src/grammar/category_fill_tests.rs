@@ -1,7 +1,7 @@
 //! PMAT-7507: a bar or area layer on a palette theme is coloured by its text `fill` column (else its
 //! `color` column), one colour per category from the plot's shared numbering, and the key lists the
-//! categories. Points are unchanged. The pixels read are on the bottom canvas row, which the bars
-//! and the areas reach (they run down to the canvas edge, below the panel).
+//! categories. Points are unchanged. Area pixels are read on the panel's bottom row: an area is
+//! clipped to its panel, so it no longer reaches the canvas edge. Bars still run to the canvas edge.
 
 use crate::color::Rgba;
 use crate::framebuffer::Framebuffer;
@@ -71,9 +71,9 @@ fn unkeyed(i: usize, n: usize) -> u32 {
     column_of(i, n, 0)
 }
 
-/// The colour of the bottom canvas row at column `x`.
+/// The colour of the panel's bottom row at column `x`: the last row above the x-axis margin.
 fn bottom(fb: &Framebuffer, x: u32) -> Option<Rgba> {
-    fb.get_pixel(x, fb.height() - 1)
+    fb.get_pixel(x, fb.height() - Theme::midnight().margin - 1)
 }
 
 #[test]
@@ -169,7 +169,9 @@ fn a_bar_dropped_for_a_missing_position_keeps_its_row_colours() {
     let fb = p.to_framebuffer().expect("renders");
     assert_eq!(bottom(&fb, keyed(0, 3)), Some(colour(0)), "alpha moved");
     assert_eq!(bottom(&fb, keyed(2, 3)), Some(colour(2)), "gamma took another row's colour");
-    assert_eq!(bottom(&fb, keyed(1, 3)), Some(Theme::midnight().background), "dropped row drawn");
+    // A bar runs to the canvas edge, so a dropped row's column is the theme background there.
+    let canvas_bottom = fb.get_pixel(keyed(1, 3), fb.height() - 1);
+    assert_eq!(canvas_bottom, Some(Theme::midnight().background), "dropped row drawn");
 }
 
 #[test]

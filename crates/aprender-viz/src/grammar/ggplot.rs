@@ -737,6 +737,8 @@ impl BuiltGGPlot {
             self.draw_grid(fb, &f);
         }
 
+        // PMAT-7507: a palette-theme area fills inside its own panel, never into the axis margin.
+        let clip = area_fill::Clip::new(fb, (plot_x, plot_y, plot_w, plot_h));
         for (i, layer) in self.layers.iter().enumerate() {
             if path::is_path_family(&layer.geom.geom_type) {
                 if let Some((built, pi)) = strokes {
@@ -746,7 +748,7 @@ impl BuiltGGPlot {
                 }
                 continue;
             }
-            self.render_layer(fb, layer, p, x_scale, y_scale)?;
+            self.render_layer(fb, layer, p, x_scale, y_scale, clip)?;
         }
 
         if self.theme.show_axis {
@@ -1314,6 +1316,7 @@ impl BuiltGGPlot {
         panel: &Panel,
         x_scale: &LinearScale,
         y_scale: &LinearScale,
+        clip: area_fill::Clip,
     ) -> Result<()> {
         let data = layer.data.as_ref().unwrap_or(&self.data);
         let aes = self.aes.merge(&layer.aes);
@@ -1355,22 +1358,27 @@ impl BuiltGGPlot {
                             let (xs, ys): (Vec<f32>, Vec<f32>) =
                                 rows.iter().map(|&j| points[j]).unzip();
                             match (xs.as_slice(), ys.as_slice()) {
-                                ([x], [y]) => {
-                                    Self::render_area_row(fb, *x, *y, x_scale, y_scale, colour)
-                                }
-                                _ => {
-                                    Self::render_area(fb, &xs, &ys, x_scale, y_scale, colour, true)
-                                }
+                                ([x], [y]) => Self::render_area_row(
+                                    fb, *x, *y, x_scale, y_scale, colour, clip,
+                                ),
+                                _ => Self::render_area(
+                                    fb,
+                                    &xs,
+                                    &ys,
+                                    x_scale,
+                                    y_scale,
+                                    colour,
+                                    Some(clip),
+                                ),
                             }
                         }
                     }
                     None => {
                         let area_color = Rgba::new(color.r, color.g, color.b, area_alpha);
                         // PMAT-7507: a fixed-colour or plain area on a palette theme fills too.
-                        let fills = self.theme.palette.is_some_and(|p| !p.is_empty());
-                        Self::render_area(
-                            fb, &x_data, &y_data, x_scale, y_scale, area_color, fills,
-                        );
+                        let fill =
+                            self.theme.palette.is_some_and(|p| !p.is_empty()).then_some(clip);
+                        Self::render_area(fb, &x_data, &y_data, x_scale, y_scale, area_color, fill);
                     }
                 }
             }
@@ -1380,9 +1388,10 @@ impl BuiltGGPlot {
         Ok(())
     }
 
-    /// PMAT-7507: a category series of one row, drawn as `render_area` draws a longer one: a vertical
-    /// slice from the baseline to the point, then the top pixel at full opacity. `render_area` itself
-    /// still draws nothing for fewer than two rows, so only the category path reaches this.
+    /// PMAT-7507: a category series of one row on a palette theme, drawn as `area_fill::slice`: a
+    /// vertical slice from the baseline to the point, then the top pixel at full opacity, inside the
+    /// panel `clip`. `render_area` itself still draws nothing for fewer than two rows, so only the
+    /// category path reaches this.
     fn render_area_row(
         fb: &mut Framebuffer,
         x: f32,
@@ -1390,8 +1399,16 @@ impl BuiltGGPlot {
         x_scale: &LinearScale,
         y_scale: &LinearScale,
         colour: Rgba,
+        clip: area_fill::Clip,
     ) {
-        Self::area_slice(fb, x, y, x_scale, y_scale, Self::pixel(y_scale, 0.0), colour, true);
+        let Some(baseline) = Self::pixel(y_scale, 0.0) else {
+            return;
+        };
+        let pts =
+            area_fill::points(&[x], &[y], |v| Self::pixel(x_scale, v), |v| Self::pixel(y_scale, v));
+        for pt in &pts {
+            area_fill::slice(fb, pt, baseline, colour, clip);
+        }
     }
 
     /// One point of an area, shared by `render_area` and `render_area_row` (PMAT-7507): its vertical
@@ -1563,7 +1580,7 @@ impl BuiltGGPlot {
         x_scale: &LinearScale,
         y_scale: &LinearScale,
         color: Rgba,
-        fill: bool,
+        fill: Option<area_fill::Clip>,
     ) {
         let n = x_data.len().min(y_data.len());
         if n < 2 {
@@ -1574,9 +1591,9 @@ impl BuiltGGPlot {
             return;
         };
 
-        if fill {
+        if let Some(clip) = fill {
             let (xs, ys) = (&x_data[..n], &y_data[..n]);
-            Self::render_filled_area(fb, xs, ys, (x_scale, y_scale), baseline, color);
+            Self::render_filled_area(fb, xs, ys, (x_scale, y_scale), baseline, color, clip);
             return;
         }
 
@@ -1616,6 +1633,7 @@ impl BuiltGGPlot {
         scales: (&LinearScale, &LinearScale),
         baseline: f32,
         color: Rgba,
+        clip: area_fill::Clip,
     ) {
         let (x_scale, y_scale) = scales;
         let pts = area_fill::points(
@@ -1624,7 +1642,7 @@ impl BuiltGGPlot {
             |x| Self::pixel(x_scale, x),
             |y| Self::pixel(y_scale, y),
         );
-        area_fill::fill(fb, &pts, baseline, color);
+        area_fill::fill(fb, &pts, baseline, color, clip);
         let (xs, ys): (Vec<f32>, Vec<f32>) = pts.iter().map(|p| (p.xv, p.yv)).unzip();
         Self::render_line(
             fb,
