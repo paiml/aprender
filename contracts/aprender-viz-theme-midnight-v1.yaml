@@ -39,12 +39,13 @@ equations:
     invariants:
     - 'a blank cell does not change the colour of any named category'
   plain_slot:
-    formula: 'with ncat named categories and ncat < 6, a plain layer with plain index p takes palette[ncat + (p mod (6 - ncat))]; with ncat >= 6 it takes text_color'
-    domain: 'plain layers (no colour column, no explicit colour) of a palette theme plot'
-    codomain: 'palette slots ncat..6, or text_color'
+    formula: 'P = len(palette), 6 for midnight. ncat = the number of distinct named categories of the plot, counted over the layers that have no fixed colour; ncat = 0 when the plot has a plot-level colour, which every layer then takes, so no plain slot is used. A plain layer has no colour column, no explicit colour and no category column. Case ncat = 0: it takes palette[i mod P], where i is the 0-based position of the layer in the plot layer list counting every layer (fixed-colour and blank-category layers included), and its plain index is not used. Case 0 < ncat < P: with p the 0-based count of plain layers before it in the plot, it takes palette[ncat + (p mod (P - ncat))]. Case ncat >= P: it takes text_color.'
+    domain: 'plain layers (no colour column, no explicit colour, no category column) of a palette theme plot, with ncat and P as above'
+    codomain: 'palette slots 0..P (ncat = 0), palette slots ncat..P (0 < ncat < P), or text_color (ncat >= P)'
     invariants:
-    - 'a plain layer never takes a colour that a category owns'
-    - 'a plain layer never takes axis_color (the missing-value grey)'
+    - 'a plain layer never takes a colour that a category owns: for 0 < ncat < P its slot is at least ncat; for ncat >= P it is text_color; for ncat = 0 no category exists, so the invariant holds vacuously'
+    - 'a plain layer never takes axis_color (the missing-value grey): the midnight axis_color 9AA3B8 is not one of the six palette colours'
+    - 'the ncat = 0 case is the palette order the code kept before the free-slot rule: layer position, not plain index, so a fixed-colour layer before a plain layer shifts it'
   key_inside_canvas:
     formula: 'key rows are 16 px apart, the first at top margin, and a row is drawn only when its 10 px swatch ends by the bottom margin; the key band is the right 96 px of the canvas; every key label anchor has x < canvas width and y <= canvas height'
     domain: 'canvas width and height in px, number of categories, number of hex values'
