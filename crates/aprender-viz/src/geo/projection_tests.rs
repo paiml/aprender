@@ -11,17 +11,17 @@ use proptest::prelude::*;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 /// Tolerance for the committed Snyder reference values.
-const REF_TOL: f64 = 1e-6;
+pub(super) const REF_TOL: f64 = 1e-6;
 /// Tolerance for forward-then-inverse round trips, in degrees of longitude or latitude.
 const ROUND_TRIP_DEG: f64 = 1e-7;
 /// Tolerance for exact-by-construction identities (origin maps to the plane origin).
 const EXACT_TOL: f64 = 1e-12;
 
-fn albers_snyder() -> AlbersEqualArea {
+pub(super) fn albers_snyder() -> AlbersEqualArea {
     AlbersEqualArea::new(29.5, 45.5, 23.0, -96.0, 1.0).expect("Snyder Albers parameters are valid")
 }
 
-fn mercator_snyder() -> Mercator {
+pub(super) fn mercator_snyder() -> Mercator {
     Mercator::new(-180.0, 1.0).expect("Snyder Mercator parameters are valid")
 }
 
@@ -36,7 +36,7 @@ fn assert_pair_close(got: (f64, f64), want: (f64, f64), tol: f64) {
 }
 
 /// Asserts a round trip returns the original lon/lat within `ROUND_TRIP_DEG`.
-fn assert_round_trip(proj: &dyn Projection, lon: f64, lat: f64) {
+pub(super) fn assert_round_trip(proj: &dyn Projection, lon: f64, lat: f64) {
     let (x, y) = proj.forward(lon, lat).expect("forward inside the valid domain");
     let (lon2, lat2) = proj.inverse(x, y).expect("inverse of a forward image");
     assert!(lon_gap(lon, lon2) < ROUND_TRIP_DEG, "lon {lon} -> {lon2}");
