@@ -16,7 +16,7 @@
 use super::coord::Coord;
 use super::facet::Facet;
 #[cfg(feature = "geo")]
-use super::geom::GeomType;
+use super::geom::{Geom, GeomType};
 use super::ggplot::Layer;
 #[cfg(feature = "geo")]
 use super::legend;
@@ -199,10 +199,9 @@ fn hex_shapes(
         return Err(Error::UnsupportedLayer("geom_hex with facets"));
     }
     let alone = || Error::UnsupportedLayer("geom_hex draws alone: one geom_hex layer, no other");
-    let [layer] = layers else {
-        return Err(alone());
-    };
-    let GeomType::Hex { layout, cells } = &layer.geom.geom_type else {
+    // Exactly one layer, and it is a hex layer: any other shape is refused by the same error.
+    let [Layer { geom: Geom { geom_type: GeomType::Hex { layout, cells }, .. }, .. }] = layers
+    else {
         return Err(alone());
     };
     // Under a palette theme the hexagons take the midnight ramp whatever colour the layer has,
