@@ -1,0 +1,187 @@
+metadata:
+  kind: pattern
+  version: 1.0.0
+  created: '2026-11-29'
+  author: PAIML Engineering
+  description: >-
+    Midnight theme and its colour key for the aprender-viz grammar (PMAT-7507): the theme's text and
+    palette colours meet a WCAG contrast floor on the background and the panel; a theme with no palette
+    draws no key and keeps its outlines; a category name has one colour on its marks and in its key; a
+    blank value is never drawn in a category colour; a plain layer never wears a category colour; the key
+    stays inside the canvas; and map outlines are skipped for shapes under 6 px across.
+  references:
+  - 'PMAT-7507 (epic #7507): midnight theme, palette key, map outlines; commits 1bf928337, 7f9687270, a7787868a'
+  - 'WCAG 2.x relative luminance and contrast ratio (the test oracle in crates/aprender-viz/src/palette.rs)'
+equations:
+  midnight_contrast:
+    formula: 'for bg in {background, panel_background}: contrast(c, bg) >= 3.0 for each palette colour c; contrast(text_color, bg) >= 7.0; contrast(axis_color, bg) >= 4.5'
+    domain: 'Theme::midnight() fields background, panel_background, text_color, axis_color and palette (CategoricalPalette::COLOURS)'
+    codomain: 'WCAG 2.x contrast ratio in 1.0..=21.0'
+    invariants:
+    - 'the floors are the ones the existing test asserts (3.0 palette, 7.0 text, 4.5 axis); this contract sets no stronger floor'
+  palette_none:
+    formula: 'theme.palette = None: no colour key is drawn, and every shape keeps its outline when map_border is Some'
+    domain: 'Theme values with palette None (Theme::grey(), or a midnight-derived theme with palette cleared)'
+    codomain: 'SVG and framebuffer output with no key elements; one stroke per outlined shape'
+    invariants:
+    - 'no category or ramp key is drawn'
+    - 'the 6 px outline floor does not apply'
+  category_numbering:
+    formula: 'the k-th distinct non-blank name, in first-appearance order across all text colour columns of a plot, takes palette[k mod len(palette)] on its marks and in its key row'
+    domain: 'text colour columns of every point layer of one plot'
+    codomain: 'one colour per distinct name'
+    invariants:
+    - 'the same name has the same colour on every layer and in the key'
+  blank_cell:
+    formula: 'a cell that is missing or whose text is only whitespace takes the axis colour (grey) and adds a (missing) key row; it never takes a category colour'
+    domain: 'DataValue cells of a text colour column'
+    codomain: 'grey or a category colour'
+    invariants:
+    - 'a blank cell does not change the colour of any named category'
+  plain_slot:
+    formula: 'with ncat named categories and ncat < 6, a plain layer with plain index p takes palette[ncat + (p mod (6 - ncat))]; with ncat >= 6 it takes text_color'
+    domain: 'plain layers (no colour column, no explicit colour) of a palette theme plot'
+    codomain: 'palette slots ncat..6, or text_color'
+    invariants:
+    - 'a plain layer never takes a colour that a category owns'
+    - 'a plain layer never takes axis_color (the missing-value grey)'
+  key_inside_canvas:
+    formula: 'key rows are 16 px apart, the first at top margin, and a row is drawn only when its 10 px swatch ends by the bottom margin; the key band is the right 96 px of the canvas; every key label anchor has x < canvas width and y <= canvas height'
+    domain: 'canvas width and height in px, number of categories, number of hex values'
+    codomain: 'key elements inside the canvas, or no key'
+    invariants:
+    - 'a key row never runs past the bottom margin; overflow is written as "+N more" in the last row that fits'
+    - 'the key is absent when not one row fits'
+  outline_floor:
+    formula: 'under a palette theme (palette Some and non-empty) a shape keeps its outline only when its extent across is at least 6 px; under no palette every shape keeps its outline'
+    domain: 'map shapes (polygons and hexagons) of a map plot, px across'
+    codomain: 'outlined or not outlined'
+    invariants:
+    - 'a shape under 6 px across has no stroke under a palette theme'
+proof_obligations:
+- id: MID-CON-001
+  type: invariant
+  property: Midnight text and palette colours meet the WCAG floors on background and panel
+  formal: '∀ bg ∈ {background, panel_background}: min_c contrast(c, bg) >= 3.0 ∧ contrast(text_color, bg) >= 7.0 ∧ contrast(axis_color, bg) >= 4.5'
+  applies_to: all
+- id: MID-INV-002
+  type: invariant
+  property: No palette means no key and kept outlines
+  formal: '∀ theme with palette = None: key(plot) = ∅ ∧ ∀ shape: outlined(shape) iff map_border is Some'
+  applies_to: all
+- id: MID-EQ-003
+  type: equivalence
+  property: One name, one colour, on marks and in the key
+  formal: '∀ names n, layers L, L2 with n in both: colour_L(n) = colour_L2(n) = key_colour(n)'
+  applies_to: all
+- id: MID-INV-004
+  type: invariant
+  property: A blank value is never drawn in a category colour
+  formal: '∀ blank cell x: colour(x) = axis_color ∧ colour(x) ∉ {palette[k] : k < ncat}'
+  applies_to: all
+- id: MID-INV-005
+  type: invariant
+  property: A plain layer never wears a category colour
+  formal: '∀ plain layer p with ncat categories: colour(p) ∉ {palette[k] : k < ncat} ∧ colour(p) ≠ axis_color'
+  applies_to: all
+- id: MID-INV-006
+  type: invariant
+  property: The key stays inside the canvas
+  formal: '∀ key label l: 0 <= x(l) < width ∧ y(l) <= height; key rows drawn only when they fit between the margins'
+  applies_to: all
+- id: MID-INV-007
+  type: invariant
+  property: Outlines are skipped under 6 px on a palette theme only
+  formal: '∀ shape s: palette Some ∧ across(s) < 6 px ⇒ no stroke(s); palette None ⇒ stroke(s) for every s'
+  applies_to: all
+enforcement:
+  midnight_contrast:
+    description: Palette, text and axis colours meet the WCAG floors on background and panel
+    check: cargo test -p aprender-viz --lib grammar::theme::tests::test_theme_midnight_wcag_contrast
+    severity: ERROR
+  palette_none_no_key:
+    description: A theme with no palette draws no category key
+    check: cargo test -p aprender-viz --lib grammar::legend_tests::default_theme_draws_no_category_legend
+    severity: ERROR
+  palette_none_outlines:
+    description: A theme with no palette keeps outlines on every shape, even under 6 px
+    check: cargo test -p aprender-viz --features geo --lib grammar::geo_midnight_tests::palette_none_keeps_outlines_on_tiny_hexagons
+    severity: ERROR
+  category_numbering:
+    description: One numbering across layers; a name has one colour on marks and in the key
+    check: cargo test -p aprender-viz --lib grammar::legend_tests::categories_of_every_category_layer_share_one_numbering
+    severity: ERROR
+  blank_cell:
+    description: A blank category cell is grey and is listed as (missing)
+    check: cargo test -p aprender-viz --lib grammar::legend_tests::blank_category_cell_is_grey_and_listed_as_missing
+    severity: ERROR
+  plain_slot:
+    description: A plain layer takes a free slot, or text_color past six categories
+    check: cargo test -p aprender-viz --lib grammar::legend_tests::plain_layers_past_five_categories_share_the_one_free_slot
+    severity: ERROR
+  key_inside_canvas:
+    description: Key rows stop at the bottom margin with a count; labels start inside the width
+    check: cargo test -p aprender-viz --lib grammar::legend_tests::key_rows_stop_at_the_canvas_height_with_a_count
+    severity: ERROR
+  outline_floor:
+    description: Shapes under 6 px lose their outline under a palette theme; coarse shapes keep it
+    check: cargo test -p aprender-viz --features geo --lib grammar::geo_midnight_tests::midnight_dense_hex_map_draws_no_outlines
+    severity: ERROR
+falsification_tests:
+- id: FALSIFY-MID-001
+  rule: Midnight text and palette colours meet the WCAG floors on background and panel
+  prediction: 'for both background and panel_background, every palette colour has contrast >= 3.0, text_color >= 7.0 and axis_color >= 4.5'
+  test: unit test grammar::theme::tests::test_theme_midnight_wcag_contrast. Reads Theme::midnight() and CategoricalPalette::COLOURS and asserts the three floors on both backgrounds, with the oracle contrast_ratio in palette.rs.
+  planted_mutation: 'set text_color to a mid grey whose contrast on background is under 7.0; the text floor assertion is red'
+  if_fails: The midnight theme renders text or marks that a reader on a dark screen cannot see
+- id: FALSIFY-MID-002
+  rule: A theme with no palette draws no key and keeps its outlines
+  prediction: 'with palette None there is no category key, and with map_border Some every hexagon of a 1000-hexagon map keeps its stroke'
+  test: unit tests grammar::legend_tests::default_theme_draws_no_category_legend (no key on Theme::grey()) and grammar::geo_midnight_tests::palette_none_keeps_outlines_on_tiny_hexagons (the midnight theme with its palette cleared, on a 32 by 32 hex block, keeps the outline colour in the SVG).
+  planted_mutation: 'outlined() returns false whenever the palette is None; palette_none_keeps_outlines_on_tiny_hexagons finds no stroke and is red'
+  if_fails: A plain theme loses its map outlines, or a key appears on a theme that never asked for one
+- id: FALSIFY-MID-003
+  rule: A category name has one colour on its marks and in its key
+  prediction: 'a name shared by two point layers takes one palette colour on both, and the key lists each name once in first-appearance order'
+  test: unit test grammar::legend_tests::categories_of_every_category_layer_share_one_numbering. Two layers name alpha and beta; mark counts per colour and key order are asserted.
+  planted_mutation: 'Numbering is rebuilt per layer instead of per plot; alpha takes colour 0 on layer one and colour 1 on layer two, and the mark counts for colour 1 and 2 no longer match, so the test is red'
+  if_fails: The same category reads as two colours, and the key names a colour that does not match the marks
+- id: FALSIFY-MID-004
+  rule: A blank value is never drawn in a category colour
+  prediction: 'a blank cell is drawn in the axis colour, adds a (missing) row in grey, and leaves the marks of the named categories unchanged'
+  test: unit test grammar::legend_tests::blank_category_cell_is_grey_and_listed_as_missing. A plot with a blank middle name is compared with a plot whose middle name is gamma; alpha and beta counts must match, the blank marks must be grey, and the SVG must hold the (missing) row and a grey swatch.
+  planted_mutation: 'category_name no longer filters blank text, so the blank cell is numbered as a category and takes palette[1]; beta then moves and the test is red'
+  if_fails: A blank value reads as a real category, and a reader sees a colour that means something else
+- id: FALSIFY-MID-005
+  rule: A plain layer never wears a category colour
+  prediction: 'with five categories a plain layer takes palette[5], the first free slot; past five the plain layers stay on free slots, and with six or seven categories they take text_color'
+  test: unit tests grammar::legend_tests::plain_layer_takes_the_colour_after_the_categories, grammar::legend_tests::plain_layers_past_five_categories_share_the_one_free_slot, and grammar::legend_tests::plain_layer_past_six_categories_takes_the_text_colour (with the seven-category variant).
+  planted_mutation: 'the plain layer takes palette[(ncat + p) % 6] with no free-slot rule; with six categories the plain layer lands on palette[0], a category colour, and the text_color assertion is red'
+  if_fails: A layer with no category is drawn in a colour that reads as one of the categories
+- id: FALSIFY-MID-006
+  rule: The key stays inside the canvas
+  prediction: 'key rows stop at the bottom margin and the overflow is written as "+N more"; every key label starts left of the canvas width; the key is absent when not one row fits'
+  test: unit tests grammar::legend_tests::key_rows_stop_at_the_canvas_height_with_a_count (12 categories on 160 px), grammar::legend_tests::key_stays_within_a_short_canvas_for_one_row, grammar::legend_tests::key_labels_start_inside_the_canvas_width (every text x < 300 on a 300 px canvas), and grammar::legend_tests::key_is_absent_when_not_one_row_fits.
+  planted_mutation: 'rows_between() ignores the bottom margin, so the twelfth row is drawn at y > 160; key_rows_stop_at_the_canvas_height_with_a_count finds c04 and the y check is red'
+  if_fails: The key runs off the bottom or right of the figure and the labels are cut
+- id: FALSIFY-MID-007
+  rule: Outlines are skipped under 6 px on a palette theme only
+  prediction: 'a dense hex map under the midnight theme draws no outline, a coarse one keeps them, and the same tiny shapes keep their outlines when the palette is None'
+  test: unit tests grammar::geo_midnight_tests::midnight_dense_hex_map_draws_no_outlines (about 1000 hexagons, under 6 px across, no stroke), grammar::geo_midnight_tests::midnight_coarse_hex_map_keeps_its_outlines, and grammar::geo_midnight_tests::palette_none_keeps_outlines_on_tiny_hexagons.
+  planted_mutation: 'outlined() drops the palette condition, so no shape keeps its outline under palette None; palette_none_keeps_outlines_on_tiny_hexagons is red'
+  if_fails: Tiny shapes under a palette theme are drawn as solid outlines that cover their fill, or outlines vanish on a plain theme
+qa_gate:
+  id: F-MID-001
+  name: Midnight Theme and Colour Key Contract
+  description: Midnight contrast floors, palette-none behaviour, category numbering, blank cells, plain-layer slots, key placement and the outline floor
+  checks:
+  - midnight_contrast
+  - palette_none_no_key
+  - palette_none_outlines
+  - category_numbering
+  - blank_cell
+  - plain_slot
+  - key_inside_canvas
+  - outline_floor
+  pass_criteria: All seven falsification tests pass on the PMAT-7507 head; each planted mutation named in a test turns that test red
+  falsification: 'Set a text colour under the floor, make the numbering per layer, or drop the palette condition from outlined()'
