@@ -66,6 +66,10 @@ pub const CASES: &[(&str, &str)] = &[
         include_str!("../../w3c/property-pattern-001.yaml"),
     ),
     (
+        "property/pattern-002",
+        include_str!("../../w3c/property-pattern-002.yaml"),
+    ),
+    (
         "property/minLength-001",
         include_str!("../../w3c/property-minLength-001.yaml"),
     ),
@@ -122,7 +126,6 @@ pub const NOT_VENDORED: &[(&str, &str)] = &[
     ("node/closed-001", "expects an rdf:type violation under sh:closed; the subset always admits rdf:type on a closed shape (every extracted node is typed, §3.6) — closed-002, with sh:ignoredProperties (rdf:type), is the vendored form"),
     ("property/datatype-003", "sh:or — outside the subset, refused by name"),
     ("property/nodeKind-001", "data blank nodes and sh:BlankNode / sh:IRIOrLiteral kinds — the graph has no blank node (R-15) and the subset knows IRI and Literal"),
-    ("property/pattern-002", "sh:flags — outside the subset, refused by name"),
 ];
 
 /// One expected `sh:ValidationResult`, as the case states it (component as W3C's short name, lower camel).

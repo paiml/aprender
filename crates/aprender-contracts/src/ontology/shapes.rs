@@ -9,6 +9,7 @@
 //! | `minCount`, `maxCount` | the `qualifiedValueShape` family |
 //! | `datatype`, `class`, `nodeKind` | — |
 //! | `in`, `pattern`, `minLength`, `maxLength` | `languageIn`, `uniqueLang` |
+//! | `flags`: `i`, `s`, `m` beside a `pattern` | `x`, `q` (`Malformed`) |
 //! | `minInclusive`, `maxInclusive`, `minExclusive`, `maxExclusive` (numeric bound) | a non-numeric bound (`Malformed`); a bare YAML number is exact only for `i64`/`u64`, beyond that `serde_yaml` yields a double (or a file parse error), so an exact bound past 64 bits must be written `{integer: "<digits>"}` / `{decimal: "<digits.digits>"}` |
 //! | `node` (one level) | recursive / cyclic shapes |
 //! | `closed`, `ignoredProperties` | — |
@@ -132,6 +133,8 @@ pub struct PropertyShape {
     pub less_than_or_equals: Option<String>,
     /// `sh:equals`: this path and the named predicate must hold the same set of terms (SHACL §4.5.1).
     pub equals: Option<String>,
+    /// `sh:flags`, already applied to `pattern`.
+    pub flags: Option<String>,
     /// `sh:hasValue`: this term must be among the values (SHACL §4.8.2).
     pub has_value: Option<InEntry>,
     /// `sh:minInclusive`: every value must be a number `>=` this bound (SHACL §4.4.3).
@@ -244,6 +247,7 @@ const PROPERTY_KEYS: &[&str] = &[
     "lessThanOrEquals",
     "equals",
     "hasValue",
+    "flags",
     "minInclusive",
     "maxInclusive",
     "minExclusive",
@@ -595,6 +599,7 @@ fn parse_property(
         less_than_or_equals: iri_opt("lessThanOrEquals"),
         equals: parse_equals(shape, pm)?,
         has_value: parse_has_value(shape, pm)?,
+        flags: parse_flags(shape, pm)?,
         min_inclusive: numeric_bound(shape, pm, "minInclusive")?,
         max_inclusive: numeric_bound(shape, pm, "maxInclusive")?,
         min_exclusive: numeric_bound(shape, pm, "minExclusive")?,
@@ -750,6 +755,22 @@ fn in_entry(x: &serde_yaml::Value) -> InEntry {
     }
 }
 
+/// `sh:flags` (SHACL §4.4.3): `i`, `s` and `m`, which mean the same in XPath and here. `x` and `q` do not.
+fn parse_flags(shape: &str, pm: &serde_yaml::Mapping) -> Result<Option<String>, ShapeError> {
+    let Some(v) = pm.get("flags") else {
+        return Ok(None);
+    };
+    match v.as_str() {
+        Some(f) if pm.get("pattern").is_some() && f.chars().all(|c| "ism".contains(c)) => {
+            Ok(Some(f.to_string()))
+        }
+        _ => Err(malformed_in(
+            shape,
+            "`flags` is only `i`, `s` and `m`, beside a `pattern`".into(),
+        )),
+    }
+}
+
 fn parse_pattern(
     shape: &str,
     pm: &serde_yaml::Mapping,
@@ -757,7 +778,12 @@ fn parse_pattern(
     let Some(p) = pm.get("pattern").and_then(serde_yaml::Value::as_str) else {
         return Ok(None);
     };
-    let re = regex::Regex::new(p)
+    let flags = parse_flags(shape, pm)?.unwrap_or_default();
+    let re = regex::RegexBuilder::new(p)
+        .case_insensitive(flags.contains('i'))
+        .dot_matches_new_line(flags.contains('s'))
+        .multi_line(flags.contains('m'))
+        .build()
         .map_err(|e| malformed_in(shape, format!("`pattern` does not compile: {e}")))?;
     Ok(Some((p.to_string(), re)))
 }
@@ -1651,6 +1677,9 @@ fn turtle_string_and_pair_lines(p: &PropertyShape) -> Vec<String> {
             src.replace('\\', "\\\\").replace('"', "\\\"")
         ));
     }
+    if let Some(f) = &p.flags {
+        lines.push(format!("sh:flags \"{f}\""));
+    }
     if let Some(n) = p.min_length {
         lines.push(format!("sh:minLength {n}"));
     }
@@ -1979,6 +2008,38 @@ mod tests {
                 matches!(
                     parse_shape_with("t", &doc, &pv_map()),
                     Err(ShapeError::Malformed { what, .. }) if what.contains(key)
+                ),
+                "must be refused: {yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn flags_change_how_the_pattern_matches_and_are_exported() {
+        let s = shape(
+            "shape:\n  targetClass: ont:Contract\n  properties:\n    - {path: ont:id, pattern: '^a.b$', flags: is}\n",
+        );
+        assert!(validate(&graph_with("A\nB", None), std::slice::from_ref(&s)).conforms());
+        let ttl = to_turtle(&[s]);
+        assert!(ttl.contains("sh:flags \"is\" ;"), "{ttl}");
+        let m = shape("shape: {targetClass: ont:Contract, properties: [{path: ont:id, pattern: '^b$', flags: m}]}\n");
+        assert!(validate(&graph_with("a\nb", None), &[m]).conforms());
+    }
+
+    #[test]
+    fn flags_without_a_pattern_or_outside_i_s_m_are_refused() {
+        for yaml in [
+            "{path: ont:x, flags: i}",
+            "{path: ont:x, pattern: a, flags: x}",
+            "{path: ont:x, pattern: a, flags: q}",
+            "{path: ont:x, pattern: a, flags: [i]}",
+        ] {
+            let yaml = format!("shape: {{targetClass: ont:A, properties: [{yaml}]}}\n");
+            let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            assert!(
+                matches!(
+                    parse_shape_with("t", &doc, &pv_map()),
+                    Err(ShapeError::Malformed { what, .. }) if what.contains("flags")
                 ),
                 "must be refused: {yaml}"
             );

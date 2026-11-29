@@ -94,7 +94,8 @@ fn weakened_node_kind(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'stat
 /// `pattern` weakens iff `sup` constrains it and `sub` drops or changes the source regex.
 fn weakened_pattern(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'static str> {
     let src = |p: &Option<(String, regex::Regex)>| p.as_ref().map(|(s, _)| s.clone());
-    (sup.pattern.is_some() && src(&sup.pattern) != src(&sub.pattern)).then_some("pattern")
+    let same = src(&sup.pattern) == src(&sub.pattern) && sup.flags == sub.flags;
+    (sup.pattern.is_some() && !same).then_some("pattern")
 }
 
 /// `in` weakens iff `sup` constrains it and `sub`'s allowed set is not a subset of `sup`'s.
@@ -208,6 +209,7 @@ mod tests {
             less_than_or_equals: None,
             equals: None,
             has_value: None,
+            flags: None,
             min_inclusive: None,
             max_inclusive: None,
             min_exclusive: None,
@@ -310,7 +312,12 @@ mod tests {
             lexical: "a".into(),
             datatype: "xsd:string".into(),
         });
+        sup.pattern = Some(("a".into(), regex::Regex::new("a").expect("regex")));
         assert!(weakened(&sup, &sup.clone()).is_empty());
+        let mut looser = sup.clone();
+        looser.flags = Some("i".into());
+        assert_eq!(weakened(&sup, &looser), vec!["pattern"]);
+        sup.pattern = None;
         assert_eq!(weakened(&sup, &p("x")), vec!["equals", "hasValue"]);
     }
 
