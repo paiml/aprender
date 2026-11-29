@@ -248,10 +248,11 @@ fn an_area_dropped_row_does_not_shift_the_series_colours() {
     assert_eq!(bottom(&fb, keyed(2, 6)), Some(colour(0)), "alpha at 2 moved");
     assert_eq!(bottom(&fb, keyed(4, 6)), Some(colour(1)), "beta at 4 is not beta");
     assert_eq!(bottom(&fb, keyed(5, 6)), Some(colour(1)), "beta at 5 is not beta");
-    // render_area draws slices only at a series' own rows and never between them, so the dropped
-    // row's column gets no fill from either series: it is neither alpha's nor beta's colour.
+    // PMAT-7507: a series fills the columns between its own consecutive rows. Alpha's rows 0 and 2
+    // are consecutive once row 1 is dropped, so the dropped row's column is alpha's fill; beta
+    // has rows 4 and 5 only, so it fills no column at row 1.
     let dropped = bottom(&fb, keyed(1, 6));
-    assert_ne!(dropped, Some(colour(0)), "alpha is drawn at the dropped row");
+    assert_eq!(dropped, Some(colour(0)), "alpha does not bridge its consecutive rows");
     assert_ne!(dropped, Some(colour(1)), "beta is drawn at the dropped row");
 }
 
