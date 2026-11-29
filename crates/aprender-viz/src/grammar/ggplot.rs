@@ -250,17 +250,41 @@ impl GGPlot {
         // by category in the renderer (`BuiltGGPlot::category_colours`). The fill is recorded in
         // `palette_default` before it happens, so a user's `color_value` always wins. A plot-level
         // colour is copied onto the layers it would reach anyway, so the map renderer sees it too.
+        // PMAT-7507: the categories of every text-coloured layer share one numbering, so the
+        // palette colours after them go to the plain layers (`(ncat + plain_index) % len`), and a
+        // plain layer never wears a category's swatch. A category layer's own fallback is grey.
+        let palette = self.theme.palette.filter(|p| !p.is_empty());
+        let ncat = match (palette, self.aes.color_value) {
+            (Some(_), None) => legend::Numbering::of(
+                self.layers.iter().filter(|l| l.aes.color_value.is_none()).filter_map(|l| {
+                    let data = l.data.as_ref().unwrap_or(&self.data);
+                    category_cells(l, data, &self.aes.merge(&l.aes))
+                }),
+            )
+            .len(),
+            _ => 0,
+        };
         let mut layers = self.layers;
-        if let Some(palette) = self.theme.palette.filter(|p| !p.is_empty()) {
-            for (i, layer) in layers.iter_mut().enumerate() {
+        if let Some(palette) = palette {
+            let mut plain = 0;
+            for layer in &mut layers {
                 if layer.aes.color_value.is_some() {
                     continue;
                 }
                 match self.aes.color_value {
                     Some(plot_colour) => layer.aes.color_value = Some(plot_colour),
                     None => {
+                        let data = layer.data.as_ref().unwrap_or(&self.data);
+                        let aes = self.aes.merge(&layer.aes);
+                        let category = category_cells(layer, data, &aes).is_some();
                         layer.palette_default = true;
-                        layer.aes.color_value = Some(palette[i % palette.len()]);
+                        layer.aes.color_value = Some(if category {
+                            self.theme.axis_color
+                        } else {
+                            let index = ncat + plain;
+                            plain += 1;
+                            palette[index % palette.len()]
+                        });
                     }
                 }
             }
@@ -283,6 +307,21 @@ impl GGPlot {
             trained: self.trained,
         })
     }
+}
+
+/// The text colour column that colours a layer's points by category (PMAT-7507): the layer is a
+/// point layer, and the merged `aes` names a column of `data` that holds text and no number. `None`
+/// otherwise. Whether the layer takes the palette is the caller's to say.
+fn category_cells<'a>(layer: &Layer, data: &'a DataFrame, aes: &Aes) -> Option<&'a [DataValue]> {
+    if !matches!(layer.geom.geom_type, GeomType::Point { .. }) {
+        return None;
+    }
+    let cells = data.get(aes.color.as_deref()?)?;
+    let text = cells.iter().any(|c| c.as_str().is_some());
+    if !text || cells.iter().any(|c| c.as_f32().is_some()) {
+        return None;
+    }
+    Some(cells)
 }
 
 /// A built GGPlot ready for rendering.
@@ -1096,68 +1135,52 @@ impl BuiltGGPlot {
         let fallback = aes.color_value.unwrap_or(point_defaults::COLOUR);
         let categories = self.category_colours(layer, data, aes);
         rows.iter()
-            .map(|&i| {
-                categories.as_ref().and_then(|c| c.get(i).copied().flatten()).unwrap_or(fallback)
-            })
+            .map(|&i| categories.as_ref().and_then(|c| c.get(i).copied()).unwrap_or(fallback))
             .collect()
     }
 
-    /// Per-row palette colour of a text colour column, numbered by order of first appearance.
-    /// `None` unless the layer is palette-default (no fixed colour of its own), the theme has a
-    /// palette, the column is absent, or it holds any number. A missing cell is `None` and takes
-    /// the layer colour.
-    fn category_colours(
-        &self,
-        layer: &Layer,
-        data: &DataFrame,
-        aes: &Aes,
-    ) -> Option<Vec<Option<Rgba>>> {
+    /// The colour of each row of a category layer: its category's colour from the plot's one
+    /// numbering, or the grey for a cell that names no category. `None` unless the layer is
+    /// palette-default (no fixed colour of its own), the theme has a palette, and the layer has a
+    /// text colour column (PMAT-7507).
+    fn category_colours(&self, layer: &Layer, data: &DataFrame, aes: &Aes) -> Option<Vec<Rgba>> {
         let palette = self.theme.palette.filter(|p| !p.is_empty())?;
-        let cells = self.colour_column(layer, data, aes)?;
-        let key = legend::category_key(cells, palette);
-        let colours = cells
-            .iter()
-            .map(|cell| {
-                let s = cell.as_str()?;
-                key.iter().find(|(name, _)| *name == s).map(|(_, colour)| *colour)
-            })
-            .collect();
-        Some(colours)
-    }
-
-    /// The cells of a text colour column that colours a layer's points by category: the layer
-    /// has no colour of its own, the column is present, and it holds text and no number. `None`
-    /// otherwise (PMAT-7507).
-    fn colour_column<'a>(
-        &self,
-        layer: &Layer,
-        data: &'a DataFrame,
-        aes: &Aes,
-    ) -> Option<&'a [DataValue]> {
         if !layer.palette_default {
             return None;
         }
-        self.theme.palette.filter(|p| !p.is_empty())?;
-        let cells = data.get(aes.color.as_deref()?)?;
-        let text = cells.iter().any(|c| c.as_str().is_some());
-        if !text || cells.iter().any(|c| c.as_f32().is_some()) {
-            return None;
-        }
-        Some(cells)
+        let cells = category_cells(layer, data, aes)?;
+        let numbering = self.category_numbering()?;
+        let grey = self.theme.axis_color;
+        Some(cells.iter().map(|cell| numbering.colour(cell, palette, grey)).collect())
     }
 
-    /// The colour key of the first point layer coloured by category, or `None` when no layer is
-    /// (PMAT-7507). Its swatches are the colours the marks take.
+    /// The one category numbering of the plot: the text colour columns of all its palette-default
+    /// layers, in layer order, so a name has one colour everywhere (PMAT-7507). `None` with no
+    /// palette or no category layer.
+    fn category_numbering(&self) -> Option<legend::Numbering> {
+        self.theme.palette.filter(|p| !p.is_empty())?;
+        let columns: Vec<&[DataValue]> = self
+            .layers
+            .iter()
+            .filter(|l| l.palette_default)
+            .filter_map(|l| {
+                let data = l.data.as_ref().unwrap_or(&self.data);
+                category_cells(l, data, &self.aes.merge(&l.aes))
+            })
+            .collect();
+        (!columns.is_empty()).then(|| legend::Numbering::of(columns))
+    }
+
+    /// The colour key of the plot's category layers (PMAT-7507): every category of the shared
+    /// numbering, then `(missing)` when a cell names none, in the rows that fit between the top and
+    /// bottom margins. `None` with no category layer, no palette, or no row to fit; the marks then
+    /// use the full width.
     fn point_key(&self) -> Option<legend::Categories> {
         let palette = self.theme.palette.filter(|p| !p.is_empty())?;
-        self.layers.iter().filter(|l| matches!(l.geom.geom_type, GeomType::Point { .. })).find_map(
-            |layer| {
-                let data = layer.data.as_ref().unwrap_or(&self.data);
-                let aes = self.aes.merge(&layer.aes);
-                let cells = self.colour_column(layer, data, &aes)?;
-                Some(legend::Categories::new(&legend::category_key(cells, palette)))
-            },
-        )
+        let entries = self.category_numbering()?.entries(palette, self.theme.axis_color);
+        let margin = self.theme.margin;
+        let rows = legend::rows_between(margin, self.height.saturating_sub(margin));
+        legend::Categories::new(entries, rows)
     }
 
     /// The width the panels are laid out in: the figure less the key's band when a colour key is

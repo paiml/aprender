@@ -4,8 +4,157 @@
 
 use crate::color::Rgba;
 use crate::framebuffer::Framebuffer;
-use crate::grammar::{Aes, DataFrame, GGPlot, Geom, Theme};
+use crate::grammar::{Aes, DataFrame, GGPlot, Geom, Layer, Theme};
 use crate::palette::CategoricalPalette;
+
+/// The pixels of one swatch: the key draws each as a 10 by 10 px square.
+const SWATCH_PX: usize = 10 * 10;
+
+/// The text of the `<text>` element that ends with `>{text}</text>`, as its `y` coordinate.
+fn y_of_text(svg: &str, text: &str) -> f32 {
+    let at = svg.find(&format!(">{text}</text>")).unwrap_or_else(|| panic!("svg: no {text}"));
+    let open = svg[..at].rfind("<text").expect("svg: label outside a text element");
+    let element = &svg[open..at];
+    let start = element.find(" y=\"").expect("svg: text without y") + 4;
+    let len = element[start..].find('"').expect("svg: unclosed y");
+    element[start..start + len].parse().expect("svg: y is not a number")
+}
+
+/// A point plot of `names` drawn `w` by `h` px, one point per name at `(i, i)`.
+fn sized_category_plot(theme: Theme, names: &[&str], w: u32, h: u32) -> GGPlot {
+    category_plot(theme, names).dimensions(w, h)
+}
+
+/// A second point layer with its own data: `xs` on both axes, and `names` as the colour column.
+fn own_layer(xs: &[f32], names: &[&str]) -> Layer {
+    let mut df = DataFrame::new();
+    df.add_column_f32("x", xs);
+    df.add_column_f32("y", xs);
+    df.add_column_str("g", names);
+    Layer::new(Geom::point()).data(df)
+}
+
+/// A second point layer with its own data and no colour column: it takes no category.
+fn plain_layer(xs: &[f32]) -> Layer {
+    let mut df = DataFrame::new();
+    df.add_column_f32("x", xs);
+    df.add_column_f32("y", xs);
+    Layer::new(Geom::point()).data(df)
+}
+
+#[test]
+fn blank_category_cell_is_grey_and_listed_as_missing() {
+    // The same three points in both plots; only the middle name differs. A blank cell must not
+    // take the colour of a category, so the marks of alpha and beta match a plot with a name there.
+    let blank = category_plot(Theme::midnight(), &["alpha", "", "beta"]);
+    let named = category_plot(Theme::midnight(), &["alpha", "gamma", "beta"]);
+    let (blank, named) = (blank.build().expect("builds"), named.build().expect("builds"));
+    let (fb_blank, fb_named) =
+        (blank.to_framebuffer().expect("renders"), named.to_framebuffer().expect("renders"));
+    assert_eq!(count(&fb_blank, colour(0)), count(&fb_named, colour(0)), "alpha gained marks");
+    assert_eq!(count(&fb_blank, colour(1)), count(&fb_named, colour(1)), "beta's swatch moved");
+    assert!(
+        count(&fb_blank, Theme::midnight().axis_color)
+            > count(&fb_named, Theme::midnight().axis_color),
+        "the blank mark is not grey"
+    );
+    let svg = blank.to_svg().expect("renders");
+    assert!(svg.contains(">(missing)<"), "svg: the key has no (missing) row");
+    assert!(
+        svg.contains(&fill_of(Theme::midnight().axis_color)),
+        "svg: the missing swatch is not grey"
+    );
+}
+
+#[test]
+fn categories_of_every_category_layer_share_one_numbering() {
+    // Layer one names beta, alpha; layer two (its own data) names alpha, gamma. One list: beta 0,
+    // alpha 1, gamma 2. The key lists all three, and alpha is colour 1 in both layers.
+    let plot = category_plot(Theme::midnight(), &["beta", "alpha"])
+        .layer(own_layer(&[2.0, 3.0], &["alpha", "gamma"]))
+        .build()
+        .expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    let svg = plot.to_svg().expect("renders");
+    let at = |name: &str| svg.find(&format!(">{name}<")).unwrap_or_else(|| panic!("no {name}"));
+    assert!(at("beta") < at("alpha") && at("alpha") < at("gamma"), "key order is not shared");
+    // Each swatch is SWATCH_PX; beta (colour 0) has one mark, so one mark is count(0) - SWATCH_PX.
+    let mark = count(&fb, colour(0)) - SWATCH_PX;
+    assert_eq!(count(&fb, colour(2)), SWATCH_PX + mark, "gamma should have one mark");
+    assert_eq!(count(&fb, colour(1)), SWATCH_PX + 2 * mark, "alpha should have two marks");
+}
+
+#[test]
+fn plain_layer_takes_the_colour_after_the_categories() {
+    // Two categories, so the plain layer is palette[2], not the second category's palette[1].
+    let plot = category_plot(Theme::midnight(), &["alpha", "beta"])
+        .layer(plain_layer(&[2.0]))
+        .build()
+        .expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    let one_mark_px = count(&fb, colour(0)) - SWATCH_PX;
+    assert_eq!(count(&fb, colour(2)), one_mark_px, "the plain layer is not palette[2]");
+}
+
+#[test]
+fn long_non_ascii_name_is_truncated_char_safely() {
+    let name = "é".repeat(40);
+    let svg = sized_category_plot(Theme::midnight(), &[name.as_str()], 300, 200)
+        .build()
+        .expect("builds")
+        .to_svg()
+        .expect("renders");
+    assert!(!svg.contains(&name), "svg: the full 40-char name fits the key");
+    assert!(svg.contains(&format!(">{}", "é".repeat(4))), "svg: the name lost its start");
+    assert!(svg.contains("…</text>"), "svg: the cut name has no ellipsis");
+}
+
+#[test]
+fn short_names_are_not_truncated() {
+    let svg = category_plot(Theme::midnight(), &["alpha"])
+        .build()
+        .expect("builds")
+        .to_svg()
+        .expect("renders");
+    assert!(svg.contains(">alpha<"), "svg: a short name was cut");
+}
+
+#[test]
+fn key_rows_stop_at_the_canvas_height_with_a_count() {
+    // 12 categories on 160 px with a 40 px margin: 5 rows fit, so 4 names and "+8 more".
+    let names: Vec<String> = (0..12).map(|i| format!("c{i:02}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let svg = sized_category_plot(Theme::midnight(), &refs, 300, 160)
+        .build()
+        .expect("builds")
+        .to_svg()
+        .expect("renders");
+    assert!(svg.contains(">c03<"), "svg: the fourth row is missing");
+    assert!(!svg.contains(">c04<"), "svg: a row ran past the canvas");
+    assert!(svg.contains(">+8 more<"), "svg: the overflow count is missing");
+    assert!(y_of_text(&svg, "c03") <= 160.0, "svg: the last shown row is below the canvas");
+}
+
+#[test]
+fn key_is_absent_when_not_one_row_fits() {
+    let svg = sized_category_plot(Theme::midnight(), &["alpha", "beta"], 300, 85)
+        .build()
+        .expect("builds")
+        .to_svg()
+        .expect("renders");
+    assert!(!svg.contains(">alpha<"), "svg: a key was drawn with no room for a row");
+}
+
+#[test]
+fn key_stays_within_a_short_canvas_for_one_row() {
+    let svg = sized_category_plot(Theme::midnight(), &["alpha", "beta"], 300, 100)
+        .build()
+        .expect("builds")
+        .to_svg()
+        .expect("renders");
+    assert!(svg.contains(">+2 more<"), "svg: a two-category key on one row should count the rest");
+    assert!(y_of_text(&svg, "+2 more") <= 100.0, "svg: the count runs off the canvas");
+}
 
 /// Exact-colour pixel count of a rendered framebuffer.
 fn count(fb: &Framebuffer, c: Rgba) -> usize {
@@ -83,12 +232,16 @@ fn category_legend_escapes_names() {
     assert!(!svg.contains("<a&b>"), "svg: the raw category name reached the markup");
 }
 
+// The key needs 12 rows of 16 px between the margins: a 280 px canvas (40 px margins) holds them.
 #[test]
 fn twelve_categories_are_all_listed() {
     let names: Vec<String> = (0..12).map(|i| format!("c{i:02}")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let svg =
-        category_plot(Theme::midnight(), &refs).build().expect("builds").to_svg().expect("renders");
+    let svg = sized_category_plot(Theme::midnight(), &refs, 300, 280)
+        .build()
+        .expect("builds")
+        .to_svg()
+        .expect("renders");
     assert!(svg.contains(">c11<"), "svg: the twelfth category is missing");
     assert!(!svg.contains("more<"), "svg: twelve categories should not be summarised");
 }
@@ -97,8 +250,11 @@ fn twelve_categories_are_all_listed() {
 fn more_than_twelve_categories_show_eleven_and_a_count() {
     let names: Vec<String> = (0..14).map(|i| format!("c{i:02}")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let svg =
-        category_plot(Theme::midnight(), &refs).build().expect("builds").to_svg().expect("renders");
+    let svg = sized_category_plot(Theme::midnight(), &refs, 300, 280)
+        .build()
+        .expect("builds")
+        .to_svg()
+        .expect("renders");
     assert!(svg.contains(">c10<"), "svg: the eleventh category is missing");
     assert!(!svg.contains(">c11<"), "svg: a twelfth category was listed");
     assert!(svg.contains(">+3 more<"), "svg: the overflow count is missing");
@@ -188,6 +344,30 @@ mod hex {
         let ramp = ColorScale::midnight_sequential((0.0, 10.0)).expect("valid domain");
         let top = ramp.scale((10.0 * 31.5 / 32.0) as f32);
         assert!(count_from(&fb, top, 200) > 0, "the ramp bar is missing");
+    }
+
+    /// The valued plot of `valued_hex_plot`, `h` px tall.
+    fn short_hex_plot(h: u32) -> GGPlot {
+        let layout = HexLayout::new((0.0, 0.0), 10.0).expect("valid layout");
+        let cells = vec![(Cell { q: 0, r: 0 }, 0.0), (Cell { q: 1, r: 0 }, 10.0)];
+        GGPlot::new().geom(Geom::hex(layout, cells)).theme(Theme::midnight()).dimensions(300, h)
+    }
+
+    #[test]
+    fn hex_ramp_key_stays_on_a_short_canvas() {
+        // 120 px less 2 margins leaves 40 px: the bar shrinks, and its low label stays on the canvas.
+        let svg = short_hex_plot(120).build().expect("builds").to_svg().expect("ok");
+        assert!(y_of_text(&svg, "0") <= 120.0, "svg: the ramp's minimum label runs off the canvas");
+        assert!(
+            y_of_text(&svg, "10") <= 120.0,
+            "svg: the ramp's maximum label runs off the canvas"
+        );
+    }
+
+    #[test]
+    fn hex_ramp_key_is_absent_when_the_bar_cannot_fit() {
+        let svg = short_hex_plot(100).build().expect("builds").to_svg().expect("ok");
+        assert!(!svg.contains(">10</text>"), "svg: a ramp was drawn with no room for it");
     }
 
     #[test]
