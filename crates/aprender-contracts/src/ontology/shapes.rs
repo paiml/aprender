@@ -17,6 +17,7 @@
 //! | `hasValue` (one scalar; matched as an `in` entry is) | a non-scalar (`Malformed`) |
 //! | a single predicate `path` | sequence, alternative, inverse, `*`/`+` paths |
 //! | `or`, `not` on a node shape, over constraint-only branches | `or`/`not` on a property or nested, a branch with no constraint or with `resolves` |
+//! | `qualifiedValueShape` with `qualifiedMinCount` / `qualifiedMaxCount` (same limits as a branch) | `qualifiedValueShapesDisjoint` |
 //! | — | `and`/`xone`, `sparql`, and every component not in this table |
 //!
 //! A key the table does not name is REFUSED, not ignored: an ignored constraint is a shape that reports "conforms"
@@ -138,6 +139,8 @@ pub struct PropertyShape {
     pub flags: Option<String>,
     /// `sh:hasValue`: this term must be among the values (SHACL §4.8.2).
     pub has_value: Option<InEntry>,
+    /// `sh:qualifiedValueShape`: how many values must, and may, conform to an inner shape.
+    pub qualified: Option<Qualified>,
     /// `sh:minInclusive`: every value must be a number `>=` this bound (SHACL §4.4.3).
     pub min_inclusive: Option<Term>,
     /// `sh:maxInclusive`: every value must be a number `<=` this bound (SHACL §4.4.4).
@@ -250,6 +253,9 @@ const PROPERTY_KEYS: &[&str] = &[
     "minLength",
     "maxLength",
     "node",
+    "qualifiedValueShape",
+    "qualifiedMinCount",
+    "qualifiedMaxCount",
     "lessThan",
     "lessThanOrEquals",
     "equals",
@@ -493,6 +499,13 @@ fn parse_node_shape(
             properties.push(parse_property(id, pm, depth)?);
         }
     }
+    for (i, q) in properties
+        .iter_mut()
+        .filter_map(|p| p.qualified.as_mut())
+        .enumerate()
+    {
+        q.shape.id = format!("{id}/qualified/{i}");
+    }
     Ok(NodeShape {
         id: id.to_string(),
         target_class,
@@ -531,6 +544,85 @@ fn subjects_of_target(
     match v.as_str() {
         Some(p) => Ok(Some(expand(p))),
         None => Err(malformed("`targetSubjectsOf` is not a predicate name")),
+    }
+}
+
+/// `sh:qualifiedValueShape` with its counts (SHACL §4.7.3).
+#[derive(Debug, Clone)]
+pub struct Qualified {
+    pub shape: Box<NodeShape>,
+    pub min: Option<usize>,
+    pub max: Option<usize>,
+}
+
+impl Qualified {
+    /// Does `self` demand everything `other` does: the same inner constraints and counts no looser?
+    #[must_use]
+    pub fn at_least_as_strict_as(&self, other: &Qualified) -> bool {
+        turtle_node(&self.shape, "_:q") == turtle_node(&other.shape, "_:q")
+            && other.min.is_none_or(|a| self.min.is_some_and(|b| b >= a))
+            && other.max.is_none_or(|a| self.max.is_some_and(|b| b <= a))
+    }
+}
+
+fn parse_qualified(
+    shape: &str,
+    pm: &serde_yaml::Mapping,
+    depth: usize,
+) -> Result<Option<Qualified>, ShapeError> {
+    let count = |key: &str| match pm.get(key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| malformed_in(shape, format!("`{key}` is not a count"))),
+    };
+    let (min, max) = (count("qualifiedMinCount")?, count("qualifiedMaxCount")?);
+    match (pm.get("qualifiedValueShape"), min.or(max)) {
+        (None, None) => Ok(None),
+        (Some(v), Some(_)) => Ok(Some(Qualified {
+            shape: Box::new(parse_branch(format!("{shape}/qualified"), v, depth)?),
+            min,
+            max,
+        })),
+        _ => Err(malformed_in(
+            shape,
+            "`qualifiedValueShape` and a qualified count go together".into(),
+        )),
+    }
+}
+
+/// A literal has no properties; the empty subject has none either, so it stands for one.
+fn check_qualified(
+    graph: &Graph,
+    p: &PropertyShape,
+    values: &[&Term],
+    push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
+) {
+    let Some(q) = &p.qualified else {
+        return;
+    };
+    let n = values
+        .iter()
+        .filter(|v| {
+            let mut results = Vec::new();
+            validate_focus(graph, &q.shape, v.as_iri().unwrap_or(""), &mut results);
+            results.is_empty()
+        })
+        .count();
+    let mut report = |component: &'static str, bound: usize| {
+        let message = format!(
+            "{n} value(s) of {} conform, {component} is {bound}",
+            short(&p.path)
+        );
+        push(p.severity, Some(&p.path), component, message);
+    };
+    if let Some(min) = q.min.filter(|min| n < *min) {
+        report("qualifiedMinCount", min);
+    }
+    if let Some(max) = q.max.filter(|max| n > *max) {
+        report("qualifiedMaxCount", max);
     }
 }
 
@@ -685,6 +777,7 @@ fn parse_property(
         equals: parse_equals(shape, pm)?,
         has_value: parse_has_value(shape, pm)?,
         flags: parse_flags(shape, pm)?,
+        qualified: parse_qualified(shape, pm, depth)?,
         min_inclusive: numeric_bound(shape, pm, "minInclusive")?,
         max_inclusive: numeric_bound(shape, pm, "maxInclusive")?,
         min_exclusive: numeric_bound(shape, pm, "minExclusive")?,
@@ -1061,6 +1154,7 @@ fn validate_focus(graph: &Graph, shape: &NodeShape, focus: &str, out: &mut Vec<V
         check_pairs(graph, focus, p, &values, &mut push);
         check_equals(graph, focus, p, &values, &mut push);
         check_has_value(p, &values, &mut push);
+        check_qualified(graph, p, &values, &mut push);
     }
     if shape.closed {
         check_closed(graph, shape, focus, &mut push);
@@ -1755,6 +1849,10 @@ fn turtle_node(s: &NodeShape, subject: &str) -> String {
     for branch in s.or.iter().chain(s.not.as_deref()) {
         o.push_str(&turtle_node(branch, &named(branch)));
     }
+    let qualified = s.properties.iter().filter_map(|p| p.qualified.as_ref());
+    for inner in qualified.map(|q| &*q.shape) {
+        o.push_str(&turtle_node(inner, &named(inner)));
+    }
     for inner in s.properties.iter().filter_map(|p| p.node.as_deref()) {
         o.push_str(&turtle_node(
             inner,
@@ -1858,6 +1956,19 @@ fn turtle_property(p: &PropertyShape) -> String {
     }
     if p.severity == Severity::Warning {
         line("sh:severity sh:Warning".to_string());
+    }
+    if let Some(q) = &p.qualified {
+        line(format!(
+            "sh:qualifiedValueShape <{}shape/{}>",
+            crate::ontology::rdf::ONT_BASE,
+            q.shape.id
+        ));
+        if let Some(n) = q.min {
+            line(format!("sh:qualifiedMinCount {n}"));
+        }
+        if let Some(n) = q.max {
+            line(format!("sh:qualifiedMaxCount {n}"));
+        }
     }
     if let Some(inner) = &p.node {
         line(format!(
@@ -2191,6 +2302,65 @@ mod tests {
         }
     }
 
+    const QUALIFIED: &str = "shape:\n  targetClass: ont:Contract\n  properties:\n    - {path: ont:part, qualifiedValueShape: {properties: [{path: ont:kind, minCount: 1, in: [thumb]}]}, qualifiedMinCount: 1, qualifiedMaxCount: 1}\n    - {path: ont:part, qualifiedValueShape: {properties: [{path: ont:kind, maxCount: 0}]}, qualifiedMaxCount: 0}\n";
+
+    #[test]
+    fn qualified_counts_count_only_the_values_that_conform() {
+        let s = shape(QUALIFIED);
+        let hand = |parts: &[(&str, &str)]| {
+            let mut g = graph_with("a", None);
+            for (name, kind) in parts {
+                let part = iri("part", name);
+                g.insert(iri("contract", "a"), ont("part"), Term::iri(part.clone()));
+                g.insert(part, ont("kind"), Term::string(*kind));
+            }
+            let r = validate(&g, std::slice::from_ref(&s));
+            r.results.iter().map(|x| x.component).collect::<Vec<_>>()
+        };
+        assert!(hand(&[("t", "thumb"), ("i", "index")]).is_empty());
+        assert_eq!(hand(&[("i", "index")]), ["qualifiedMinCount"]);
+        assert_eq!(
+            hand(&[("t", "thumb"), ("u", "thumb")]),
+            ["qualifiedMaxCount"]
+        );
+        // A literal has no properties, so it conforms to a shape that only forbids one.
+        let mut g = graph_with("a", None);
+        g.insert(iri("contract", "a"), ont("part"), Term::string("x"));
+        let r = validate(&g, std::slice::from_ref(&s));
+        let got: Vec<&str> = r.results.iter().map(|x| x.component).collect();
+        assert_eq!(got, ["qualifiedMaxCount", "qualifiedMinCount"]);
+        let ttl = to_turtle(&[s]);
+        for needle in [
+            "sh:qualifiedValueShape <",
+            "sh:qualifiedMinCount 1 ;",
+            "sh:qualifiedMaxCount 0 ;",
+            "/qualified/0> a sh:NodeShape ;",
+            "/qualified/1> a sh:NodeShape ;",
+        ] {
+            assert!(ttl.contains(needle), "{needle}\n{ttl}");
+        }
+    }
+
+    #[test]
+    fn a_qualified_shape_needs_a_count_and_a_count_needs_a_shape() {
+        let inner = "{properties: [{path: ont:y, minCount: 1}]}";
+        for body in [
+            format!("qualifiedValueShape: {inner}"),
+            "qualifiedMinCount: 1".to_string(),
+            format!("qualifiedValueShape: {inner}, qualifiedMinCount: -1"),
+            format!("qualifiedValueShape: {inner}, qualifiedMinCount: 1, qualifiedMaxCount: x"),
+            "qualifiedValueShape: {}, qualifiedMinCount: 1".to_string(),
+        ] {
+            let yaml =
+                format!("shape: {{targetClass: ont:A, properties: [{{path: ont:x, {body}}}]}}\n");
+            let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            assert!(
+                parse_shape_with("t", &doc, &pv_map()).is_err(),
+                "must be refused: {yaml}"
+            );
+        }
+    }
+
     #[test]
     fn closed_rejects_an_undeclared_predicate_and_ignores_rdf_type() {
         let mut g = graph_with("a", None);
@@ -2374,7 +2544,7 @@ mod tests {
     fn unsupported_components_are_refused_at_parse_by_name() {
         for (yaml, want) in [
             ("shape:\n  targetNode: x\n", "targetNode"),
-            ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, qualifiedValueShape: {}}]\n", "qualifiedValueShape"),
+            ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, qualifiedValueShapesDisjoint: true}]\n", "qualifiedValueShapesDisjoint"),
             ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, languageIn: [en]}]\n", "languageIn"),
             ("entity: {type: pv-contract}\nshape:\n  properties: [{path: 'ont:a/ont:b'}]\n", "path `ont:a/ont:b`"),
             ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, or: []}]\n", "or"),

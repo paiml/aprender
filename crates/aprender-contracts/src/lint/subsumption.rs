@@ -131,8 +131,16 @@ fn weakened_equals(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'static 
 fn weakened_has_value(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'static str> {
     (sup.has_value.is_some() && sup.has_value != sub.has_value).then_some("hasValue")
 }
+fn weakened_qualified(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'static str> {
+    let kept = sup.qualified.as_ref().is_none_or(|a| {
+        sub.qualified
+            .as_ref()
+            .is_some_and(|b| b.at_least_as_strict_as(a))
+    });
+    (!kept).then_some("qualifiedValueShape")
+}
 fn weakened(sup: &PropertyShape, sub: &PropertyShape) -> Vec<&'static str> {
-    let checks: [fn(&PropertyShape, &PropertyShape) -> Option<&'static str>; 11] = [
+    let checks: [fn(&PropertyShape, &PropertyShape) -> Option<&'static str>; 12] = [
         weakened_min_count,
         weakened_max_count,
         weakened_datatype,
@@ -144,6 +152,7 @@ fn weakened(sup: &PropertyShape, sub: &PropertyShape) -> Vec<&'static str> {
         weakened_max_length,
         weakened_equals,
         weakened_has_value,
+        weakened_qualified,
     ];
     checks.iter().filter_map(|f| f(sup, sub)).collect()
 }
@@ -209,6 +218,7 @@ mod tests {
             less_than_or_equals: None,
             equals: None,
             has_value: None,
+            qualified: None,
             flags: None,
             min_inclusive: None,
             max_inclusive: None,
@@ -319,6 +329,22 @@ mod tests {
         assert_eq!(weakened(&sup, &looser), vec!["pattern"]);
         sup.pattern = None;
         assert_eq!(weakened(&sup, &p("x")), vec!["equals", "hasValue"]);
+    }
+
+    #[test]
+    fn ont4d_a_loosened_qualified_count_is_a_weakening() {
+        let parse = |min: u64| {
+            let yaml = format!("shape: {{targetClass: ont:A, properties: [{{path: ont:x, qualifiedValueShape: {{properties: [{{path: ont:y, minCount: 1}}]}}, qualifiedMinCount: {min}}}]}}\n");
+            let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("yaml");
+            crate::ontology::shapes::parse_shape_with("t", &doc, &Default::default())
+                .expect("parses")
+                .expect("a shape")
+                .properties
+                .remove(0)
+        };
+        assert!(weakened(&parse(2), &parse(3)).is_empty());
+        assert_eq!(weakened(&parse(2), &parse(1)), vec!["qualifiedValueShape"]);
+        assert_eq!(weakened(&parse(2), &p("x")), vec!["qualifiedValueShape"]);
     }
 
     #[test]
