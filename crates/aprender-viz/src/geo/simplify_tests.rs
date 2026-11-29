@@ -228,9 +228,16 @@ fn coordinates_beyond_1e150_are_refused_not_turned_into_infinity() {
 
 #[test]
 fn tiny_coordinates_do_not_underflow_the_line_distance() {
-    // The chord has length 2e-200, so its squared length underflows to zero. The distance must
-    // come from hypot and the unit vector. p1 is 3e-200 off the chord, above the 1e-201
-    // tolerance, so all three points are kept.
+    // The chord from (0, 0) to (2e-200, 0) has length 2e-200, so its squared length (4e-400)
+    // underflows to zero. Two fixtures catch the two ways a squared-length implementation fails.
+    //
+    // 1. p1 is 3e-200 off the chord, above the 1e-201 tolerance, so it must be kept. Dividing by
+    //    the underflowed squared length gives NaN, which compares false and drops p1.
     let tiny = [(0.0, 0.0), (1e-200, 3e-200), (2e-200, 0.0)];
     assert_same(&douglas_peucker(&tiny, 1e-201).expect("valid"), &tiny);
+    // 2. p1 is 1e-201 off the chord, below the 5e-201 tolerance, so it must be dropped. Its
+    //    distance to the first end point is about 1.5e-200, above the tolerance, so a fallback to
+    //    point distance (taken when the squared length reads as zero) would keep it.
+    let near = [(0.0, 0.0), (1.5e-200, 1e-201), (2e-200, 0.0)];
+    assert_same(&douglas_peucker(&near, 5e-201).expect("valid"), &[(0.0, 0.0), (2e-200, 0.0)]);
 }

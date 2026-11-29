@@ -410,6 +410,24 @@ fn albers_usa_inset_images_do_not_overlap() {
     }
 }
 
+#[test]
+fn albers_usa_contiguous_minimum_y_matches_doc() {
+    // The AlbersUsa doc states the contiguous image has y >= -0.236 R. Measured over a 401 x 401
+    // sample of the contiguous box, the minimum is -0.2358 R at 24 N near 96 W.
+    let usa = AlbersUsa::new(1.0).expect("valid");
+    let [lon_min, lon_max, lat_min, lat_max] = US_SUB_REGION_BOXES[0];
+    let mut min_y = f64::INFINITY;
+    for i in 0..=400 {
+        for j in 0..=400 {
+            let lon = lon_min + (lon_max - lon_min) * f64::from(i) / 400.0;
+            let lat = lat_min + (lat_max - lat_min) * f64::from(j) / 400.0;
+            let (_, y) = usa.forward(lon, lat).expect("inside the box");
+            min_y = min_y.min(y);
+        }
+    }
+    assert!((-0.2360..=-0.2355).contains(&min_y), "contiguous minimum y = {min_y}");
+}
+
 // ---------------------------------------------------------------------------
 // Review round 1 (MAP-1): polar radicand, sub-region edges, polar band, tables
 // ---------------------------------------------------------------------------
