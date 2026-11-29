@@ -177,7 +177,11 @@ impl TableRow {
 }
 
 /// `DataTable` widget for displaying tabular data.
+///
+/// Deserializing goes through [`DataTableWire`] so a table that arrives with a
+/// sort already set is sorted on the way in.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "DataTableWire")]
 pub struct DataTable {
     /// Column definitions
     columns: Vec<TableColumn>,
@@ -224,6 +228,62 @@ pub struct DataTable {
     /// Cached bounds
     #[serde(skip)]
     bounds: Rect,
+}
+
+/// Serialized form of [`DataTable`]: the same fields, without the cached bounds.
+#[derive(Deserialize)]
+struct DataTableWire {
+    columns: Vec<TableColumn>,
+    rows: Vec<TableRow>,
+    #[serde(default)]
+    row_seq: Vec<usize>,
+    row_height: f32,
+    header_height: f32,
+    sort_column: Option<String>,
+    sort_direction: SortDirection,
+    selected_row: Option<usize>,
+    selectable: bool,
+    striped: bool,
+    bordered: bool,
+    header_bg: Color,
+    row_bg: Color,
+    row_alt_bg: Color,
+    selected_bg: Color,
+    border_color: Color,
+    text_color: Color,
+    header_text_color: Color,
+    accessible_name_value: Option<String>,
+    test_id_value: Option<String>,
+}
+
+impl From<DataTableWire> for DataTable {
+    fn from(wire: DataTableWire) -> Self {
+        let mut table = Self {
+            columns: wire.columns,
+            rows: wire.rows,
+            row_seq: wire.row_seq,
+            row_height: wire.row_height,
+            header_height: wire.header_height,
+            sort_column: wire.sort_column,
+            sort_direction: wire.sort_direction,
+            selected_row: wire.selected_row,
+            selectable: wire.selectable,
+            striped: wire.striped,
+            bordered: wire.bordered,
+            header_bg: wire.header_bg,
+            row_bg: wire.row_bg,
+            row_alt_bg: wire.row_alt_bg,
+            selected_bg: wire.selected_bg,
+            border_color: wire.border_color,
+            text_color: wire.text_color,
+            header_text_color: wire.header_text_color,
+            accessible_name_value: wire.accessible_name_value,
+            test_id_value: wire.test_id_value,
+            bounds: Rect::default(),
+        };
+        table.apply_sort();
+        table
+    }
 }
 
 impl Default for DataTable {
@@ -275,11 +335,14 @@ impl DataTable {
         self
     }
 
-    /// Add a row. If a sort is set, the row is placed in sorted order.
+    /// Add a row. If a sort is set, the row is inserted at its sorted position.
+    ///
+    /// Each insert costs O(log n) comparisons and a memmove of the later rows
+    /// (no row is cloned and nothing is re-sorted). Use [`DataTable::rows`] for
+    /// bulk loads, which sorts once.
     #[must_use]
     pub fn row(mut self, row: TableRow) -> Self {
-        self.push_row(row);
-        self.resort_if_sorted();
+        self.insert_row(row);
         self
     }
 
@@ -472,6 +535,34 @@ impl DataTable {
         self.ensure_seq();
         self.row_seq.push(self.rows.len());
         self.rows.push(row);
+    }
+
+    /// Insert one row at its sorted position (or at the end when unsorted).
+    /// The selection stays on its row; the new row's original position is last.
+    fn insert_row(&mut self, row: TableRow) {
+        self.ensure_seq();
+        let position = self.sorted_position(&row);
+        if let Some(selected) = self.selected_row.filter(|&s| s >= position) {
+            self.selected_row = Some(selected + 1);
+        }
+        self.row_seq.insert(position, self.rows.len());
+        self.rows.insert(position, row);
+    }
+
+    /// Position after every existing row that sorts at or before `row`, so ties
+    /// keep insertion order. `rows` must already be in sorted order.
+    fn sorted_position(&self, row: &TableRow) -> usize {
+        match self.sort_column.as_deref() {
+            None => self.rows.len(),
+            Some(column) => {
+                let key = sort_key(row.get(column));
+                let direction = self.sort_direction;
+                self.rows.partition_point(|existing| {
+                    compare_keys(sort_key(existing.get(column)), key, direction)
+                        != Ordering::Greater
+                })
+            }
+        }
     }
 
     /// Re-sort after a row was added, when a sort is set.
