@@ -302,18 +302,44 @@ pub(super) fn draw(
             .map_err(|e| Error::Rendering(e.to_string()))?;
     }
     if let Some(border) = theme.map_border {
-        draw_outlines(&mut fb, &shapes, border);
+        draw_outlines(&mut fb, &shapes, border, theme);
     }
     Ok(Some(fb))
 }
 
-/// Draws every ring of every shape as a 1px line in `border`, over all the fills, so a shared edge
-/// and a hole's edge both show (PMAT-7507).
+/// The smallest extent, across its pixel bounding box, that a shape needs to keep its outline under
+/// a palette theme (PMAT-7507). Under this a shape is all edge: its outline would cover its fill.
 #[cfg(feature = "geo")]
-fn draw_outlines(fb: &mut Framebuffer, shapes: &[Shape], border: Rgba) {
+const MIN_OUTLINE_ACROSS_PX: f64 = 6.0;
+
+/// Whether a shape keeps its outline. Under a palette theme a shape under [`MIN_OUTLINE_ACROSS_PX`]
+/// across its bounding box does not (PMAT-7507). Every other theme keeps every outline.
+#[cfg(feature = "geo")]
+fn outlined(shape: &Shape, theme: &Theme) -> bool {
+    let palette = theme.palette.is_some_and(|p| !p.is_empty());
+    !palette || across(&shape.0) >= MIN_OUTLINE_ACROSS_PX
+}
+
+/// The larger side of the bounding box of `rings`, in pixels. No vertex leaves it negative
+/// infinity, which is under any floor.
+#[cfg(feature = "geo")]
+fn across(rings: &[Vec<(f64, f64)>]) -> f64 {
+    let mut lo = (f64::INFINITY, f64::INFINITY);
+    let mut hi = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for &(x, y) in rings.iter().flatten() {
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    }
+    (hi.0 - lo.0).max(hi.1 - lo.1)
+}
+
+/// Draws every ring of every outlined shape as a 1px line in `border`, over all the fills, so a
+/// shared edge and a hole's edge both show (PMAT-7507).
+#[cfg(feature = "geo")]
+fn draw_outlines(fb: &mut Framebuffer, shapes: &[Shape], border: Rgba, theme: &Theme) {
     use crate::render::draw_line;
 
-    for (rings, _) in shapes {
+    for (rings, _) in shapes.iter().filter(|s| outlined(s, theme)) {
         for ring in rings {
             let n = ring.len();
             for i in 0..n {
@@ -367,8 +393,10 @@ pub(super) fn svg_polygons(
     }
     // The outlines follow every fill, so each one sits on top of the regions beside it (PMAT-7507).
     if let Some(border) = theme.map_border {
-        for (d, _) in &paths {
-            svg = svg.path(d, None, Some(border), 1.0);
+        for ((d, _), shape) in paths.iter().zip(&shapes) {
+            if outlined(shape, theme) {
+                svg = svg.path(d, None, Some(border), 1.0);
+            }
         }
     }
     Ok(svg)
