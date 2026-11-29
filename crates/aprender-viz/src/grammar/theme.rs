@@ -38,6 +38,9 @@ pub struct Theme {
     /// Categorical palette for layers with no colour: layer `i` takes `palette[i % len]`.
     /// `None` keeps the black fallback.
     pub palette: Option<&'static [Rgba]>,
+    /// Map outline colour (`geo` feature): a 1px line of this colour along every polygon and
+    /// hexagon ring, drawn over the fills, holes included. `None` draws no outline.
+    pub map_border: Option<Rgba>,
 }
 
 impl Default for Theme {
@@ -64,6 +67,7 @@ impl Theme {
             margin: 40,
             strip_fill: None,
             palette: None,
+            map_border: None,
         }
     }
 
@@ -84,6 +88,7 @@ impl Theme {
             margin: 40,
             strip_fill: None,
             palette: None,
+            map_border: None,
         }
     }
 
@@ -104,6 +109,7 @@ impl Theme {
             margin: 40,
             strip_fill: None,
             palette: None,
+            map_border: None,
         }
     }
 
@@ -124,6 +130,7 @@ impl Theme {
             margin: 40,
             strip_fill: None,
             palette: None,
+            map_border: None,
         }
     }
 
@@ -144,6 +151,7 @@ impl Theme {
             margin: 40,
             strip_fill: None,
             palette: None,
+            map_border: None,
         }
     }
 
@@ -164,6 +172,7 @@ impl Theme {
             margin: 40,
             strip_fill: Some(Rgba::rgb(0x2A, 0x35, 0x52)),
             palette: Some(MIDNIGHT_PALETTE),
+            map_border: Some(Rgba::rgb(0x2A, 0x35, 0x52)),
         }
     }
 
@@ -184,6 +193,7 @@ impl Theme {
             margin: 10,
             strip_fill: None,
             palette: None,
+            map_border: None,
         }
     }
 

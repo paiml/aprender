@@ -301,7 +301,29 @@ pub(super) fn draw(
         fill_polygon_even_odd(&mut fb, rings, *colour)
             .map_err(|e| Error::Rendering(e.to_string()))?;
     }
+    if let Some(border) = theme.map_border {
+        draw_outlines(&mut fb, &shapes, border);
+    }
     Ok(Some(fb))
+}
+
+/// Draws every ring of every shape as a 1px line in `border`, over all the fills, so a shared edge
+/// and a hole's edge both show (PMAT-7507).
+#[cfg(feature = "geo")]
+fn draw_outlines(fb: &mut Framebuffer, shapes: &[Shape], border: Rgba) {
+    use crate::render::draw_line;
+
+    for (rings, _) in shapes {
+        for ring in rings {
+            let n = ring.len();
+            for i in 0..n {
+                let (x0, y0) = ring[i];
+                let (x1, y1) = ring[(i + 1) % n];
+                let round = |v: f64| v.round() as i32;
+                draw_line(fb, round(x0), round(y0), round(x1), round(y1), border);
+            }
+        }
+    }
 }
 
 /// Draws a map plot into a framebuffer of `size`, or returns `None` when `coord` is not a map.
@@ -335,9 +357,19 @@ pub(super) fn svg_polygons(
     let Some(shapes) = map_shapes(layers, coord, facet, size, theme)? else {
         return Ok(svg);
     };
+    let mut paths = Vec::with_capacity(shapes.len());
     for (rings, colour) in &shapes {
         let d = svg_path_d(rings).map_err(|e| Error::Rendering(e.to_string()))?;
-        svg = svg.path_even_odd(&d, *colour);
+        paths.push((d, *colour));
+    }
+    for (d, colour) in &paths {
+        svg = svg.path_even_odd(d, *colour);
+    }
+    // The outlines follow every fill, so each one sits on top of the regions beside it (PMAT-7507).
+    if let Some(border) = theme.map_border {
+        for (d, _) in &paths {
+            svg = svg.path(d, None, Some(border), 1.0);
+        }
     }
     Ok(svg)
 }
