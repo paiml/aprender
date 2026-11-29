@@ -96,6 +96,10 @@ enum Cmd {
         /// The date D6 compares against, `YYYY-MM-DD`. Default: `SPEC_CONFORMANCE_TODAY`, else today.
         #[arg(long, value_name = "YYYY-MM-DD")]
         today: Option<String>,
+        /// The repo root a RETIRED row's receipt (`docs/**.json`) is read under. Default: the
+        /// current directory, as the Python's `root` argument. No root is never a discharge.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
     },
     /// `<patch-id> <commit-oid>` per patch in the diff on stdin, byte-exact with
     /// `git patch-id` (was scripts/lib/git_patch_id.py). Exit 2 on an unknown mode.
@@ -258,7 +262,14 @@ fn run(cmd: Cmd) -> Result<String, Refusal> {
             source,
             derived,
             today,
-        } => match spec_conformance_andon::run_cli(&spec, source, derived.as_deref(), today) {
+            root,
+        } => match spec_conformance_andon::run_cli(
+            &spec,
+            source,
+            derived.as_deref(),
+            today,
+            root.or_else(|| std::env::current_dir().ok()).as_deref(),
+        ) {
             Ok((out, 0)) => Ok(out),
             Ok((out, code)) => Err((out, code, String::new())),
             Err(reason) => Err((String::new(), 2, reason)),
@@ -339,6 +350,7 @@ mod tests {
             source: None,
             derived: None,
             today: Some("2026-11-28".to_owned()),
+            root: None,
         };
         match run(cmd) {
             Ok(_) => 0,
