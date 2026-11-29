@@ -80,6 +80,9 @@ mod ggplot2_rect_oracle;
 mod ggplot2_rects_common;
 #[cfg(test)]
 mod ggplot2_tile_oracle;
+mod legend;
+#[cfg(test)]
+mod legend_tests;
 mod marks;
 mod path;
 mod position;

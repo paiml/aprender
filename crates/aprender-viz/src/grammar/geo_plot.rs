@@ -18,6 +18,8 @@ use super::facet::Facet;
 #[cfg(feature = "geo")]
 use super::geom::GeomType;
 use super::ggplot::Layer;
+#[cfg(feature = "geo")]
+use super::legend;
 use super::theme::Theme;
 #[cfg(feature = "geo")]
 use crate::color::Rgba;
@@ -209,7 +211,10 @@ fn hex_shapes(
     let colours = hex_colours(cells, midnight)?;
     let plane: Features =
         cells.iter().map(|&(cell, _)| vec![hex_plane_ring(layout, cell)]).collect();
-    let fitted = fit_to_area(&plane, plot_area(size, theme.margin));
+    // The ramp key takes a band on the right, so the hexagons are fitted to what is left (PMAT-7507).
+    let right = if hex_key(layers, theme).is_some() { legend::WIDTH } else { 0 };
+    let fit = (size.0.saturating_sub(right), size.1);
+    let fitted = fit_to_area(&plane, plot_area(fit, theme.margin));
     Ok(fitted.into_iter().zip(colours).collect())
 }
 
@@ -303,6 +308,9 @@ pub(super) fn draw(
     }
     if let Some(border) = theme.map_border {
         draw_outlines(&mut fb, &shapes, border, theme);
+    }
+    if let Some(ramp) = hex_key(layers, theme) {
+        ramp.draw(&mut fb, size.0.saturating_sub(legend::WIDTH), theme.margin);
     }
     Ok(Some(fb))
 }
@@ -399,6 +407,9 @@ pub(super) fn svg_polygons(
             }
         }
     }
+    if let Some(ramp) = hex_key(layers, theme) {
+        svg = ramp.svg(svg, size.0.saturating_sub(legend::WIDTH), theme.margin, theme.axis_color);
+    }
     Ok(svg)
 }
 
@@ -437,4 +448,21 @@ pub(super) fn is_map(layers: &[Layer], coord: &Coord) -> bool {
 #[cfg(not(feature = "geo"))]
 pub(super) fn is_map(_layers: &[Layer], coord: &Coord) -> bool {
     is_geo(coord)
+}
+
+/// The ramp key of a palette-theme `geom_hex` plot, or `None` for any other plot, a plot with no
+/// palette, or one whose values have no range (PMAT-7507).
+#[cfg(feature = "geo")]
+fn hex_key(layers: &[Layer], theme: &Theme) -> Option<legend::Ramp> {
+    let [layer] = layers else {
+        return None;
+    };
+    let GeomType::Hex { cells, .. } = &layer.geom.geom_type else {
+        return None;
+    };
+    if !theme.palette.is_some_and(|p| !p.is_empty()) {
+        return None;
+    }
+    let values: Vec<f64> = cells.iter().map(|&(_, value)| value).collect();
+    legend::Ramp::of_values(&values)
 }

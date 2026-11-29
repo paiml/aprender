@@ -46,7 +46,7 @@ fn hex_plot(theme: Theme) -> GGPlot {
     let layout = HexLayout::new((0.0, 0.0), 10.0).expect("valid layout");
     let cells =
         vec![(Cell { q: 0, r: 0 }, 0.0), (Cell { q: 1, r: 0 }, 5.0), (Cell { q: 0, r: 1 }, 10.0)];
-    GGPlot::new().geom(Geom::hex(layout, cells)).theme(theme).dimensions(180, 180)
+    GGPlot::new().geom(Geom::hex(layout, cells)).theme(theme).dimensions(300, 300)
 }
 
 /// Exact-colour pixel count of a rendered framebuffer.
@@ -257,7 +257,7 @@ fn dense_hex_plot(theme: Theme, side: i64) -> GGPlot {
     let layout = HexLayout::new((0.0, 0.0), 10.0).expect("valid layout");
     let cells: Vec<(Cell, f64)> =
         (0..side).flat_map(|q| (0..side).map(move |r| (Cell { q, r }, (q + r) as f64))).collect();
-    GGPlot::new().geom(Geom::hex(layout, cells)).theme(theme).dimensions(180, 180)
+    GGPlot::new().geom(Geom::hex(layout, cells)).theme(theme).dimensions(300, 300)
 }
 
 #[test]

@@ -20,6 +20,7 @@ use super::facet::{panels, Facet, Panel};
 use super::filled;
 use super::geo_plot;
 use super::geom::{Geom, GeomType, PointShape};
+use super::legend;
 use super::marks;
 use super::path;
 use super::rects;
@@ -438,9 +439,12 @@ impl BuiltGGPlot {
         fb.clear(self.theme.background);
 
         let ps = panels(&self.facet, &self.data)?;
-        let grid = PanelGrid::new(&ps, self.width, self.height, self.theme.margin);
+        let grid = PanelGrid::new(&ps, self.panel_width(), self.height, self.theme.margin);
         for (pi, p) in ps.iter().enumerate() {
             self.render_panel(&mut fb, p, &grid, layout.as_ref().map(|l| (l, pi)))?;
+        }
+        if let Some(key) = self.point_key() {
+            key.draw(&mut fb, self.panel_width(), self.theme.margin);
         }
 
         Ok(fb)
@@ -483,6 +487,10 @@ impl BuiltGGPlot {
         if self.theme.show_axis && !geo_plot::is_map(&self.layers, &self.coord) {
             svg = self.svg_axis_text(svg)?;
         }
+        if let Some(key) = self.point_key() {
+            let ink = self.theme.axis_color;
+            svg = key.svg(svg, self.panel_width(), self.theme.margin, ink);
+        }
         Ok(svg.render())
     }
 
@@ -510,7 +518,7 @@ impl BuiltGGPlot {
             return Ok(svg);
         };
         let ps = panels(&self.facet, &self.data)?;
-        let grid = PanelGrid::new(&ps, self.width, self.height, self.theme.margin);
+        let grid = PanelGrid::new(&ps, self.panel_width(), self.height, self.theme.margin);
         for (pi, p) in ps.iter().enumerate() {
             let f = self.panel_frame(p, &grid)?;
             for layer in built.layers.iter().filter(|l| stroke::is_stroke(l)) {
@@ -530,7 +538,7 @@ impl BuiltGGPlot {
         // The strip fill is the theme's own field (PMAT-7507); `None` keeps the grey strip.
         let strip_fill = self.theme.strip_fill.unwrap_or(Rgba::rgb(217, 217, 217));
         let ps = panels(&self.facet, &self.data)?;
-        let grid = PanelGrid::new(&ps, self.width, self.height, self.theme.margin);
+        let grid = PanelGrid::new(&ps, self.panel_width(), self.height, self.theme.margin);
         for p in &ps {
             let (x, y, w, _) = grid.rect(p);
             let (x, y, w) = (x as f32, y as f32, w as f32);
@@ -553,7 +561,7 @@ impl BuiltGGPlot {
         const AXIS_TEXT_PX: f32 = 10.0;
         let ink = self.theme.axis_color;
         let ps = panels(&self.facet, &self.data)?;
-        let grid = PanelGrid::new(&ps, self.width, self.height, self.theme.margin);
+        let grid = PanelGrid::new(&ps, self.panel_width(), self.height, self.theme.margin);
         for p in &ps {
             let f = self.panel_frame(p, &grid)?;
             let bottom = (f.y + f.h) as f32;
@@ -1096,28 +1104,62 @@ impl BuiltGGPlot {
         data: &DataFrame,
         aes: &Aes,
     ) -> Option<Vec<Option<Rgba>>> {
+        let palette = self.theme.palette.filter(|p| !p.is_empty())?;
+        let cells = self.colour_column(layer, data, aes)?;
+        let key = legend::category_key(cells, palette);
+        let colours = cells
+            .iter()
+            .map(|cell| {
+                let s = cell.as_str()?;
+                key.iter().find(|(name, _)| *name == s).map(|(_, colour)| *colour)
+            })
+            .collect();
+        Some(colours)
+    }
+
+    /// The cells of a text colour column that colours a layer's points by category: the layer
+    /// has no colour of its own, the column is present, and it holds text and no number. `None`
+    /// otherwise (PMAT-7507).
+    fn colour_column<'a>(
+        &self,
+        layer: &Layer,
+        data: &'a DataFrame,
+        aes: &Aes,
+    ) -> Option<&'a [DataValue]> {
         if !layer.palette_default {
             return None;
         }
-        let palette = self.theme.palette.filter(|p| !p.is_empty())?;
+        self.theme.palette.filter(|p| !p.is_empty())?;
         let cells = data.get(aes.color.as_deref()?)?;
         let text = cells.iter().any(|c| c.as_str().is_some());
         if !text || cells.iter().any(|c| c.as_f32().is_some()) {
             return None;
         }
-        let mut seen: Vec<&str> = Vec::new();
-        let colours = cells
-            .iter()
-            .map(|cell| {
-                let s = cell.as_str()?;
-                let k = seen.iter().position(|&v| v == s).unwrap_or_else(|| {
-                    seen.push(s);
-                    seen.len() - 1
-                });
-                Some(palette[k % palette.len()])
-            })
-            .collect();
-        Some(colours)
+        Some(cells)
+    }
+
+    /// The colour key of the first point layer coloured by category, or `None` when no layer is
+    /// (PMAT-7507). Its swatches are the colours the marks take.
+    fn point_key(&self) -> Option<legend::Categories> {
+        let palette = self.theme.palette.filter(|p| !p.is_empty())?;
+        self.layers.iter().filter(|l| matches!(l.geom.geom_type, GeomType::Point { .. })).find_map(
+            |layer| {
+                let data = layer.data.as_ref().unwrap_or(&self.data);
+                let aes = self.aes.merge(&layer.aes);
+                let cells = self.colour_column(layer, data, &aes)?;
+                Some(legend::Categories::new(&legend::category_key(cells, palette)))
+            },
+        )
+    }
+
+    /// The width the panels are laid out in: the figure less the key's band when a colour key is
+    /// drawn, so no panel reaches under the key (PMAT-7507).
+    fn panel_width(&self) -> u32 {
+        if self.point_key().is_some() {
+            self.width.saturating_sub(legend::WIDTH)
+        } else {
+            self.width
+        }
     }
 
     /// Draw the major grid lines, one per break of each position scale (ggplot2's
