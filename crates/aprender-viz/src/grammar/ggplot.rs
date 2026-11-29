@@ -482,12 +482,19 @@ impl BuiltGGPlot {
         if matches!(self.facet, Facet::None) {
             return Ok(svg);
         }
+        // PMAT-7507: the midnight theme fills the strip with its grid colour (the grey fill is
+        // about 1.8:1 under the midnight axis colour); every other theme keeps the grey.
+        let strip_fill = if self.theme.panel_background == Theme::midnight().panel_background {
+            self.theme.grid_color
+        } else {
+            Rgba::rgb(217, 217, 217)
+        };
         let ps = panels(&self.facet, &self.data)?;
         let grid = PanelGrid::new(&ps, self.width, self.height, self.theme.margin);
         for p in &ps {
             let (x, y, w, _) = grid.rect(p);
             let (x, y, w) = (x as f32, y as f32, w as f32);
-            svg = svg.rect(x, y, w, STRIP_PX, Rgba::rgb(217, 217, 217)).text_anchored(
+            svg = svg.rect(x, y, w, STRIP_PX, strip_fill).text_anchored(
                 x + w / 2.0,
                 y + STRIP_PX * 0.7,
                 &p.levels.join(", "),
@@ -1506,6 +1513,35 @@ mod tests {
         assert_eq!(strip_texts, ["a", "b", "c"], "{svg}");
         assert_eq!(svg.matches(r#"fill="rgb(217,217,217)""#).count(), 3, "{svg}");
         assert_eq!(build(Facet::None).matches("</text>").count(), 0);
+    }
+
+    /// PMAT-7507: a midnight facet strip is filled with the grid colour, so its label (the axis
+    /// colour) stays readable; every other theme keeps the grey strip.
+    #[test]
+    fn test_ggplot_svg_midnight_facet_strip_uses_grid_colour() {
+        use crate::palette::contrast_ratio;
+        let build = |theme: Theme| {
+            let mut df = DataFrame::new();
+            df.add_column_f32("x", &[1.0, 2.0, 3.0, 4.0]);
+            df.add_column_f32("y", &[1.0, 2.0, 3.0, 4.0]);
+            df.add_column_str("category", &["b", "a", "b", "c"]);
+            GGPlot::new()
+                .data(df)
+                .aes(Aes::new().x("x").y("y"))
+                .geom(Geom::point())
+                .theme(theme)
+                .facet(Facet::wrap("category", 2))
+                .build()
+                .expect("plot builds")
+                .to_svg()
+                .expect("svg renders")
+        };
+        let midnight = Theme::midnight();
+        assert!(contrast_ratio(midnight.axis_color, midnight.grid_color) >= 4.5);
+        let svg = build(Theme::midnight());
+        assert!(!svg.contains(r#"fill="rgb(217,217,217)""#), "{svg}");
+        assert_eq!(svg.matches(r#"fill="rgb(42,53,82)""#).count(), 3, "{svg}");
+        assert!(build(Theme::grey()).contains(r#"fill="rgb(217,217,217)""#));
     }
 
     /// `coord_flip()` puts y's breaks on the bottom axis.
