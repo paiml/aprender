@@ -382,3 +382,122 @@ fn test_brick_contract() {
     assert!(h.to_css().contains(".brick-histogram"));
     assert_eq!(Brick::test_id(&h), Some("hist"));
 }
+
+// ===== Review FAIL b2b87ae2e: overflow and large magnitudes =====
+
+fn assert_valid_domain(h: &Histogram) {
+    let (lo, hi) = h.domain().expect("domain present");
+    assert!(
+        lo.is_finite() && hi.is_finite(),
+        "domain ends must be finite"
+    );
+    assert!(hi > lo, "domain must be strictly increasing");
+}
+
+// F1: a span wider than f64::MAX must not overflow
+
+#[test]
+fn test_scale_fraction_handles_span_wider_than_f64_max() {
+    let domain = (-1e308, 1e308);
+    assert_eq!(Scale::Linear.to_fraction(1e308, domain), Some(1.0));
+    assert_eq!(Scale::Linear.to_fraction(-1e308, domain), Some(0.0));
+    assert_eq!(Scale::Linear.to_fraction(0.0, domain), Some(0.5));
+    assert_eq!(Scale::Linear.from_fraction(0.5, domain), Some(0.0));
+    assert_eq!(Scale::Linear.from_fraction(1.0, domain), Some(1e308));
+}
+
+#[test]
+fn test_wide_linear_span_bins_both_ends() {
+    let h = Histogram::from_values(&[-1e308, 1e308], 2, Scale::Linear).expect("valid");
+    assert_eq!(h.counts(), &[1, 1]);
+    assert_eq!(h.bin_range(0), Some((-1e308, 0.0)));
+    assert_eq!(h.bin_range(1), Some((0.0, 1e308)));
+}
+
+#[test]
+fn test_wide_linear_span_maps_without_nan() {
+    let mut h = Histogram::from_values(&[-1e308, 1e308], 2, Scale::Linear).expect("valid");
+    h.layout(Rect::new(10.0, 0.0, 80.0, 40.0));
+    assert_eq!(h.value_to_pixel(-1e308), Some(10.0));
+    assert_eq!(h.value_to_pixel(0.0), Some(50.0));
+    assert_eq!(h.value_to_pixel(1e308), Some(90.0));
+    assert_eq!(h.pixel_to_value(50.0), Some(0.0));
+    assert_eq!(h.pixel_to_value(90.0), Some(1e308));
+    let brush = h.brush_from_pixels(10.0, 90.0).expect("brush");
+    assert_eq!((brush.lo(), brush.hi()), (-1e308, 1e308));
+}
+
+// F2: all-equal values at large magnitude must still give a valid domain
+
+#[test]
+fn test_all_equal_large_linear_value_gets_valid_domain() {
+    let v = 1.7e18;
+    let h = Histogram::from_values(&[v; 3], 4, Scale::Linear).expect("valid");
+    assert_eq!(h.counts(), &[0, 0, 3, 0]);
+    assert_valid_domain(&h);
+    // With 4 bins the centre value sits on the low edge of bin 2 (fraction 0.5),
+    // and bins are closed on the low side, so the bound is inclusive.
+    let (lo, hi) = h.bin_range(2).expect("centre bin");
+    assert!(lo <= v && v <= hi);
+}
+
+#[test]
+fn test_all_equal_large_linear_value_maps_to_pixels() {
+    let v = 1.7e18;
+    let mut h = Histogram::from_values(&[v; 3], 4, Scale::Linear).expect("valid");
+    h.layout(Rect::new(0.0, 0.0, 80.0, 40.0));
+    let px = h.value_to_pixel(v).expect("pixel");
+    assert!((0.0..=80.0).contains(&px));
+    let back = h.pixel_to_value(px).expect("value");
+    let (lo, hi) = h.bin_range(2).expect("centre bin");
+    assert!(back >= lo && back <= hi);
+    assert!(h.brush_from_pixels(0.0, 80.0).is_some());
+}
+
+#[test]
+fn test_all_equal_f64_max_linear_gets_valid_domain() {
+    let h = Histogram::from_values(&[f64::MAX; 2], 4, Scale::Linear).expect("valid");
+    assert_eq!(h.counts(), &[0, 0, 2, 0]);
+    assert_valid_domain(&h);
+}
+
+#[test]
+fn test_all_equal_f64_min_linear_gets_valid_domain() {
+    let h = Histogram::from_values(&[f64::MIN; 2], 4, Scale::Linear).expect("valid");
+    assert_eq!(h.counts(), &[0, 0, 2, 0]);
+    assert_valid_domain(&h);
+}
+
+#[test]
+fn test_all_equal_f64_max_log_gets_valid_domain_and_maps() {
+    let mut h = Histogram::from_values(&[f64::MAX], 4, Scale::Log).expect("valid");
+    assert_eq!(h.counts(), &[0, 0, 1, 0]);
+    assert_valid_domain(&h);
+    h.layout(Rect::new(0.0, 0.0, 80.0, 40.0));
+    assert!(h.value_to_pixel(f64::MAX).is_some());
+    assert!(h.pixel_to_value(40.0).is_some());
+}
+
+#[test]
+fn test_all_equal_smallest_subnormal_log_gets_valid_domain() {
+    let tiny = f64::from_bits(1);
+    let h = Histogram::from_values(&[tiny], 4, Scale::Log).expect("valid");
+    assert_eq!(h.counts(), &[0, 0, 1, 0]);
+    assert_valid_domain(&h);
+}
+
+// F3: an infinite pixel is not a position
+
+#[test]
+fn test_pixel_to_value_rejects_infinite_pixels() {
+    let h = laid_out();
+    assert_eq!(h.pixel_to_value(f32::INFINITY), None);
+    assert_eq!(h.pixel_to_value(f32::NEG_INFINITY), None);
+}
+
+#[test]
+fn test_brush_from_pixels_rejects_infinite_pixels() {
+    let mut h = laid_out();
+    assert_eq!(h.brush_from_pixels(f32::NEG_INFINITY, f32::INFINITY), None);
+    assert_eq!(h.brush(), None);
+}

@@ -60,11 +60,11 @@ impl Scale {
         let x = self.coordinate(value)?;
         let lo = self.coordinate(domain.0)?;
         let hi = self.coordinate(domain.1)?;
-        Some((x - lo) / (hi - lo))
+        Some(fraction_between(x, lo, hi))
     }
 
     /// Map a fraction of `domain` back to a value. `None` for a non-finite
-    /// fraction or an invalid domain.
+    /// fraction, an invalid domain, or a result that overflows.
     #[must_use]
     pub fn from_fraction(self, t: f64, domain: (f64, f64)) -> Option<f64> {
         if !valid_domain(self, domain) || !t.is_finite() {
@@ -72,15 +72,39 @@ impl Scale {
         }
         let lo = self.coordinate(domain.0)?;
         let hi = self.coordinate(domain.1)?;
-        Some(self.value_at(lo + t * (hi - lo)))
+        let value = self.value_at(point_between(t, lo, hi));
+        value.is_finite().then_some(value)
     }
 }
 
 /// A domain is valid when both ends are finite, the high end is above the
-/// low end, and a log domain starts above zero.
+/// low end, and a log domain starts above zero. The span itself may exceed
+/// `f64::MAX`; the fraction maths handles that.
 fn valid_domain(scale: Scale, domain: (f64, f64)) -> bool {
     let (lo, hi) = domain;
     lo.is_finite() && hi.is_finite() && hi > lo && (scale != Scale::Log || lo > 0.0)
+}
+
+/// Fraction of `x` between `lo` and `hi`. When `hi - lo` overflows, the
+/// operands are halved first so the result stays finite.
+fn fraction_between(x: f64, lo: f64, hi: f64) -> f64 {
+    let width = hi - lo;
+    if width.is_finite() {
+        (x - lo) / width
+    } else {
+        (x * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5)
+    }
+}
+
+/// Point at fraction `t` between `lo` and `hi`. When `hi - lo` overflows, it
+/// interpolates with weights instead, which cannot overflow for `t` in 0..=1.
+fn point_between(t: f64, lo: f64, hi: f64) -> f64 {
+    let width = hi - lo;
+    if width.is_finite() {
+        lo + t * width
+    } else {
+        lo * (1.0 - t) + hi * t
+    }
 }
 
 /// Errors from building a histogram or setting its brush.
@@ -186,7 +210,8 @@ impl Histogram {
     ///
     /// Empty input gives all-zero counts and no domain. Input where every
     /// value is equal puts all of them in the centre bin (`bins / 2`), over a
-    /// domain padded by half a unit (linear) or half a decade (log).
+    /// finite, valid domain padded by half a unit (linear) or half a decade
+    /// (log), widened to a few ulps at magnitudes where half a unit rounds away.
     ///
     /// # Errors
     /// `ZeroBins` if `bins` is zero, `NonFiniteValue` for a NaN or infinite
@@ -281,7 +306,7 @@ impl Histogram {
     pub fn pixel_to_value(&self, x: f32) -> Option<f64> {
         let domain = self.domain?;
         let width = self.bounds.width;
-        if !(width > 0.0) {
+        if !x.is_finite() || !(width > 0.0) {
             return None;
         }
         let t = (f64::from(x) - f64::from(self.bounds.x)) / f64::from(width);
@@ -365,14 +390,24 @@ fn data_extent(values: &[f64], scale: Scale) -> Result<Option<(f64, f64)>, Histo
     Ok(extent)
 }
 
-/// Domain around a single value: half a unit each side (linear), or half a
-/// decade each side (log).
+/// Domain around a single value, always finite and strictly increasing.
+///
+/// Linear: half a unit each side, or a margin of four ulps for magnitudes
+/// where half a unit is below one ulp. Log: half a decade each side. Ends
+/// are clamped to the finite range, so `f64::MAX` stays representable.
 fn padded(value: f64, scale: Scale) -> (f64, f64) {
     match scale {
-        Scale::Linear => (value - 0.5, value + 0.5),
+        Scale::Linear => {
+            let pad = (value.abs() * 4.0 * f64::EPSILON).max(0.5);
+            ((value - pad).max(f64::MIN), (value + pad).min(f64::MAX))
+        }
         Scale::Log => {
             let half_decade = 10f64.sqrt();
-            (value / half_decade, value * half_decade)
+            let lo = value / half_decade;
+            // A subnormal value can underflow the low end to zero, which a
+            // log domain forbids; the value itself is then the low end.
+            let lo = if lo > 0.0 { lo } else { value };
+            (lo, (value * half_decade).min(f64::MAX))
         }
     }
 }
