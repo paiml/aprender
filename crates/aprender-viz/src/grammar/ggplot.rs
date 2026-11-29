@@ -35,13 +35,16 @@ pub struct Layer {
     pub data: Option<DataFrame>,
     /// Layer-specific aesthetics.
     pub aes: Aes,
+    /// PMAT-7507: `build` set this layer's `color_value` from the theme palette, because the layer
+    /// had no fixed colour. Only such a layer takes category colours from a colour column.
+    pub(crate) palette_default: bool,
 }
 
 impl Layer {
     /// Create a new layer from a geometry.
     #[must_use]
     pub fn new(geom: Geom) -> Self {
-        Self { aes: geom.aes.clone().unwrap_or_default(), geom, data: None }
+        Self { aes: geom.aes.clone().unwrap_or_default(), geom, data: None, palette_default: false }
     }
 
     /// Set layer-specific data.
@@ -240,12 +243,14 @@ impl GGPlot {
         // PMAT-7507: a layer with no fixed colour takes `palette[index % len]` when the theme has
         // a palette. Only `color_value` counts as fixed: a colour column is never left uncoloured,
         // so under a palette theme it cannot draw black. A text column then recolours its points
-        // by category in the renderer (`BuiltGGPlot::category_colours`).
+        // by category in the renderer (`BuiltGGPlot::category_colours`). The fill is recorded in
+        // `palette_default` before it happens, so a user's `color_value` always wins.
         let mut layers = self.layers;
         if let Some(palette) = self.theme.palette.filter(|p| !p.is_empty()) {
             for (i, layer) in layers.iter_mut().enumerate() {
                 let explicit = self.aes.color_value.is_some() || layer.aes.color_value.is_some();
                 if !explicit {
+                    layer.palette_default = true;
                     layer.aes.color_value = Some(palette[i % palette.len()]);
                 }
             }
@@ -950,7 +955,7 @@ impl BuiltGGPlot {
             y.push(y_axis.position(ys.get(i).unwrap_or(&MISSING))?);
         }
         let rows: Vec<usize> = (0..x.len()).collect();
-        let colours = self.point_row_colours(data, &aes, &rows);
+        let colours = self.point_row_colours(layer, data, &aes, &rows);
         let points = Self::point_aes(layer, &aes, &colours);
         Ok(BuiltLayer {
             x,
@@ -990,7 +995,7 @@ impl BuiltGGPlot {
                 }
             }
         }
-        let colours = self.point_row_colours(data, &aes, &rows);
+        let colours = self.point_row_colours(layer, data, &aes, &rows);
         let points = Self::point_aes(layer, &aes, &colours);
         Ok(BuiltLayer {
             x,
@@ -1032,9 +1037,15 @@ impl BuiltGGPlot {
     /// palette theme colours each point by its category; every other row takes the layer colour
     /// (`color_value`, which `build` fills from the palette). With no palette this is the layer
     /// colour for every row, as before.
-    fn point_row_colours(&self, data: &DataFrame, aes: &Aes, rows: &[usize]) -> Vec<Rgba> {
+    fn point_row_colours(
+        &self,
+        layer: &Layer,
+        data: &DataFrame,
+        aes: &Aes,
+        rows: &[usize],
+    ) -> Vec<Rgba> {
         let fallback = aes.color_value.unwrap_or(point_defaults::COLOUR);
-        let categories = self.category_colours(data, aes);
+        let categories = self.category_colours(layer, data, aes);
         rows.iter()
             .map(|&i| {
                 categories.as_ref().and_then(|c| c.get(i).copied().flatten()).unwrap_or(fallback)
@@ -1043,9 +1054,18 @@ impl BuiltGGPlot {
     }
 
     /// Per-row palette colour of a text colour column, numbered by order of first appearance.
-    /// `None` when the theme has no palette, the column is absent, or it holds any number. A
-    /// missing cell is `None` and takes the layer colour.
-    fn category_colours(&self, data: &DataFrame, aes: &Aes) -> Option<Vec<Option<Rgba>>> {
+    /// `None` unless the layer is palette-default (no fixed colour of its own), the theme has a
+    /// palette, the column is absent, or it holds any number. A missing cell is `None` and takes
+    /// the layer colour.
+    fn category_colours(
+        &self,
+        layer: &Layer,
+        data: &DataFrame,
+        aes: &Aes,
+    ) -> Option<Vec<Option<Rgba>>> {
+        if !layer.palette_default {
+            return None;
+        }
         let palette = self.theme.palette.filter(|p| !p.is_empty())?;
         let cells = data.get(aes.color.as_deref()?)?;
         let text = cells.iter().any(|c| c.as_str().is_some());
@@ -1135,7 +1155,7 @@ impl BuiltGGPlot {
         match &layer.geom.geom_type {
             GeomType::Point { shape } => {
                 // ggplot2's GeomPoint defaults: black, size 1.5 mm, stroke 0.5 mm.
-                let colours = self.point_row_colours(data, &aes, &kept);
+                let colours = self.point_row_colours(layer, data, &aes, &kept);
                 let size_mm = aes.size_value.map_or(point_defaults::SIZE_MM, f64::from);
                 let diameter = point_diameter_px(size_mm, point_defaults::STROKE_MM) as f32;
                 Self::render_points(
@@ -1756,6 +1776,90 @@ mod tests {
             .to_framebuffer()
             .expect("plot renders");
         assert!(pixel_count(&fb, Rgba::BLACK) > 0, "default theme lost its black points");
+    }
+
+    /// Three categories, six rows, numeric x and y, shared by the explicit-colour tests.
+    fn categorical_points_frame() -> DataFrame {
+        let mut df = DataFrame::new();
+        df.add_column_f32("x", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        df.add_column_f32("y", &[2.0, 5.0, 3.0, 6.0, 1.0, 4.0]);
+        df.add_column_str("category", &["a", "b", "c", "a", "b", "c"]);
+        df
+    }
+
+    /// PMAT-7507: a layer's own `color_value` beats a string colour column under midnight, on the
+    /// plain path: only the pink is drawn, no palette colour and no black.
+    #[test]
+    fn test_ggplot_midnight_explicit_colour_beats_colour_column() {
+        use crate::palette::CategoricalPalette;
+        let pink = Rgba::rgb(0xFF, 0x69, 0xB4);
+        let fb = GGPlot::new()
+            .data(categorical_points_frame())
+            .aes(Aes::new().x("x").y("y").color("category"))
+            .geom(Geom::point().aes(Aes::new().color_value(pink)))
+            .theme(Theme::midnight())
+            .dimensions(300, 200)
+            .build()
+            .expect("plot builds")
+            .to_framebuffer()
+            .expect("plot renders");
+        assert!(pixel_count(&fb, pink) > 0, "the explicit colour was not drawn");
+        for i in 0..3 {
+            let c = CategoricalPalette::colour(i);
+            assert_eq!(pixel_count(&fb, c), 0, "a palette colour beat the explicit colour");
+        }
+        assert_eq!(pixel_count(&fb, Rgba::BLACK), 0, "a black mark under an explicit colour");
+    }
+
+    /// The same precedence under a position scale, read from the laid-out points (the raster path
+    /// refuses position scales).
+    #[test]
+    fn test_ggplot_midnight_explicit_colour_beats_colour_column_scaled() {
+        let pink = Rgba::rgb(0xFF, 0x69, 0xB4);
+        let layout = GGPlot::new()
+            .data(categorical_points_frame())
+            .aes(Aes::new().x("x").y("y").color("category"))
+            .geom(Geom::point().aes(Aes::new().color_value(pink)))
+            .scale_x(crate::grammar::scale_spec::scale_continuous())
+            .theme(Theme::midnight())
+            .build()
+            .expect("plot builds")
+            .layout()
+            .expect("scaled layout builds");
+        let colours: Vec<Rgba> = layout.layers[0]
+            .points
+            .as_ref()
+            .expect("point layer has points")
+            .iter()
+            .map(|p| p.colour)
+            .collect();
+        assert_eq!(colours, vec![pink; 6], "scaled points ignored the explicit colour");
+    }
+
+    /// Without a fixed colour, a scaled midnight category plot takes the palette by first
+    /// appearance: gold, blue, orange, then the same again.
+    #[test]
+    fn test_ggplot_midnight_scaled_category_plot_takes_palette() {
+        use crate::palette::CategoricalPalette;
+        let layout = GGPlot::new()
+            .data(categorical_points_frame())
+            .aes(Aes::new().x("x").y("y").color("category"))
+            .geom(Geom::point())
+            .scale_x(crate::grammar::scale_spec::scale_continuous())
+            .theme(Theme::midnight())
+            .build()
+            .expect("plot builds")
+            .layout()
+            .expect("scaled layout builds");
+        let colours: Vec<Rgba> = layout.layers[0]
+            .points
+            .as_ref()
+            .expect("point layer has points")
+            .iter()
+            .map(|p| p.colour)
+            .collect();
+        let expected: Vec<Rgba> = [0, 1, 2, 0, 1, 2].map(CategoricalPalette::colour).to_vec();
+        assert_eq!(colours, expected);
     }
 
     /// `coord_flip()` puts y's breaks on the bottom axis.
