@@ -6,7 +6,7 @@
 //! | implemented | refused at parse (`error: shape uses unsupported <x>`, exit 3) |
 //! |---|---|
 //! | `targetClass`, or `targetSubjectsOf` (one of the two) | `targetNode`, `targetObjectsOf`, both targets on one shape |
-//! | `minCount`, `maxCount` | the `qualifiedValueShape` family |
+//! | `minCount`, `maxCount` | — |
 //! | `datatype`, `class`, `nodeKind` | — |
 //! | `in`, `pattern`, `minLength`, `maxLength` | `languageIn`, `uniqueLang` |
 //! | `flags`: `i`, `s`, `m` beside a `pattern` | `x`, `q` (`Malformed`) |
@@ -15,7 +15,7 @@
 //! | `closed`, `ignoredProperties` | — |
 //! | `lessThan`, `lessThanOrEquals`, `equals` (property pairs) | `disjoint` |
 //! | `hasValue` (one scalar; matched as an `in` entry is) | a non-scalar (`Malformed`) |
-//! | a single predicate `path` | sequence, alternative, inverse, `*`/`+` paths |
+//! | a single predicate `path`, or a sequence of them as a list | alternative, inverse, `*`/`+` paths, `/` syntax, `resolves` on a sequence |
 //! | `or`, `not` on a node shape, over constraint-only branches | `or`/`not` on a property or nested, a branch with no constraint or with `resolves` |
 //! | `qualifiedValueShape` with `qualifiedMinCount` / `qualifiedMaxCount` (same limits as a branch) | `qualifiedValueShapesDisjoint` |
 //! | — | `and`/`xone`, `sparql`, and every component not in this table |
@@ -115,7 +115,7 @@ impl std::fmt::Display for InEntry {
     }
 }
 
-/// One `properties[]` entry: a single-predicate path and its constraints.
+/// One `properties[]` entry: a path and its constraints. A sequence path is its predicates joined by a space.
 #[derive(Debug, Clone)]
 pub struct PropertyShape {
     pub path: String,
@@ -731,7 +731,7 @@ fn parse_property(
         what,
     };
     check_property_keys(shape, pm)?;
-    let path = parse_path(shape, pm)?;
+    let (label, path) = parse_path(shape, pm)?;
     let count = |k: &str| -> Result<Option<usize>, ShapeError> {
         match pm.get(k) {
             None => Ok(None),
@@ -755,13 +755,13 @@ fn parse_property(
     // an IRI still matches an IRI value, because a `sh:in` over `nodeKind: IRI` is a list of IRIs.
     let r#in = parse_in(shape, pm)?;
     let pattern = parse_pattern(shape, pm)?;
-    let node = parse_nested_node(shape, path, pm, depth)?;
+    let node = parse_nested_node(shape, &label, pm, depth)?;
     let severity = parse_severity(
         shape,
         pm.get("severity").and_then(serde_yaml::Value::as_str),
     )?;
     Ok(PropertyShape {
-        path: expand(path),
+        path: path.clone(),
         min_count: count("minCount")?,
         max_count: count("maxCount")?,
         datatype: iri_opt("datatype"),
@@ -856,18 +856,56 @@ fn check_property_keys(shape: &str, pm: &serde_yaml::Mapping) -> Result<(), Shap
 }
 
 /// `path`: a single predicate; a SHACL property path expression is outside the subset.
-fn parse_path<'a>(shape: &str, pm: &'a serde_yaml::Mapping) -> Result<&'a str, ShapeError> {
-    let path = pm
-        .get("path")
-        .and_then(serde_yaml::Value::as_str)
-        .ok_or_else(|| malformed_in(shape, "a property has no `path`".into()))?;
-    if path.contains(['/', '|', '^', '*', '+']) && !path.starts_with("http") {
-        return Err(ShapeError::Unsupported {
-            shape: shape.to_string(),
-            component: format!("path `{path}` (only a single predicate is a path here)"),
-        });
+/// A path is one predicate, or a list of two or more (a SHACL sequence path, §2.3.1.2). Returns the label that
+/// names nested shapes, and the expanded predicates joined by a space, which no IRI contains.
+fn parse_path(shape: &str, pm: &serde_yaml::Mapping) -> Result<(String, String), ShapeError> {
+    let steps: Vec<&str> = match pm.get("path") {
+        Some(serde_yaml::Value::String(one)) => vec![one],
+        Some(serde_yaml::Value::Sequence(list)) if list.len() > 1 => list
+            .iter()
+            .map(|v| v.as_str())
+            .collect::<Option<_>>()
+            .ok_or_else(|| malformed_in(shape, "a `path` step is not a name".into()))?,
+        Some(serde_yaml::Value::Sequence(_)) => {
+            return Err(malformed_in(
+                shape,
+                "a sequence `path` has two or more steps".into(),
+            ))
+        }
+        _ => return Err(malformed_in(shape, "a property has no `path`".into())),
+    };
+    for path in &steps {
+        if path.contains(['/', '|', '^', '*', '+', ' ']) && !path.starts_with("http") {
+            return Err(ShapeError::Unsupported {
+                shape: shape.to_string(),
+                component: format!("path `{path}` (a step is a single predicate)"),
+            });
+        }
     }
-    Ok(path)
+    if steps.len() > 1 && pm.get("resolves").is_some() {
+        return Err(malformed_in(
+            shape,
+            "`resolves` on a sequence path is never checked".into(),
+        ));
+    }
+    let expanded: Vec<String> = steps.iter().map(|s| expand(s)).collect();
+    Ok((steps.join("-"), expanded.join(" ")))
+}
+
+/// The terms a path reaches from `focus`. A sequence path reaches a set: one term by two routes counts once.
+fn path_values<'g>(graph: &'g Graph, focus: &str, path: &str) -> Vec<&'g Term> {
+    let mut steps = path.split(' ');
+    let first = steps.next().unwrap_or(path);
+    let mut values = graph.objects(focus, first);
+    for step in steps {
+        let next: BTreeSet<&Term> = values
+            .iter()
+            .filter_map(|v| v.as_iri())
+            .flat_map(|node| graph.objects(node, step))
+            .collect();
+        values = next.into_iter().collect();
+    }
+    values
 }
 
 fn parse_equals(shape: &str, pm: &serde_yaml::Mapping) -> Result<Option<String>, ShapeError> {
@@ -1146,7 +1184,7 @@ fn validate_focus(graph: &Graph, shape: &NodeShape, focus: &str, out: &mut Vec<V
             });
         };
     for p in &shape.properties {
-        let values = graph.objects(focus, &p.path);
+        let values = path_values(graph, focus, &p.path);
         check_counts(p, &values, &mut push);
         for v in &values {
             check_value(graph, p, v, &mut push);
@@ -1912,7 +1950,10 @@ fn turtle_literal(v: &InEntry) -> String {
 fn turtle_property(p: &PropertyShape) -> String {
     let mut o = String::from("    sh:property [\n");
     let mut line = |s: String| o.push_str(&format!("        {s} ;\n"));
-    line(format!("sh:path <{}>", p.path));
+    match p.path.split_once(' ') {
+        None => line(format!("sh:path <{}>", p.path)),
+        Some(_) => line(format!("sh:path ( <{}> )", p.path.replace(' ', "> <"))),
+    }
     if let Some(n) = p.min_count {
         line(format!("sh:minCount {n}"));
     }
@@ -2353,6 +2394,46 @@ mod tests {
         ] {
             let yaml =
                 format!("shape: {{targetClass: ont:A, properties: [{{path: ont:x, {body}}}]}}\n");
+            let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            assert!(
+                parse_shape_with("t", &doc, &pv_map()).is_err(),
+                "must be refused: {yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sequence_path_takes_each_step_from_the_values_before() {
+        let s = shape("shape: {targetClass: ont:Contract, closed: false, properties: [{path: [ont:owner, ont:name], minCount: 1, maxCount: 1, in: [ada]}]}\n");
+        let run = |names: &[(&str, &str)]| {
+            let mut g = graph_with("a", None);
+            for (person, name) in names {
+                let who = iri("person", person);
+                g.insert(iri("contract", "a"), ont("owner"), Term::iri(who.clone()));
+                g.insert(who, ont("name"), Term::string(*name));
+            }
+            let r = validate(&g, std::slice::from_ref(&s));
+            r.results.iter().map(|x| x.component).collect::<Vec<_>>()
+        };
+        assert_eq!(run(&[]), ["minCount"]);
+        // Two routes to one term are one value.
+        assert!(run(&[("p", "ada"), ("q", "ada")]).is_empty());
+        assert_eq!(run(&[("p", "ada"), ("q", "bob")]), ["in", "maxCount"]);
+        let ttl = to_turtle(&[s]);
+        let path = format!("sh:path ( <{}> <{}> ) ;", ont("owner"), ont("name"));
+        assert!(ttl.contains(&path), "{ttl}");
+    }
+
+    #[test]
+    fn a_sequence_path_is_two_or_more_single_predicates() {
+        for body in [
+            "{path: [ont:a]}",
+            "{path: []}",
+            "{path: [ont:a, 'ont:b|ont:c']}",
+            "{path: [ont:a, 1]}",
+            "{path: [ont:a, ont:b], resolves: receipt}",
+        ] {
+            let yaml = format!("shape: {{targetClass: ont:A, properties: [{body}]}}\n");
             let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
             assert!(
                 parse_shape_with("t", &doc, &pv_map()).is_err(),
