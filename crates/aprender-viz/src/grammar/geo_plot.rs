@@ -633,3 +633,30 @@ fn hex_key(layers: &[Layer], theme: &Theme, canvas_height: u32) -> Option<legend
     let values: Vec<f64> = cells.iter().map(|&(_, value)| value).collect();
     legend::Ramp::of_values(&values, height)
 }
+
+#[cfg(all(test, feature = "geo"))]
+mod polygon_colour_tests {
+    use super::*;
+
+    fn square(x0: f64) -> Vec<Vec<(f64, f64)>> {
+        vec![vec![(x0, 0.0), (x0 + 1.0, 0.0), (x0 + 1.0, 1.0), (x0, 1.0)]]
+    }
+
+    /// A point layer, which has no polygon features, before a polygon layer of two features.
+    fn point_then_polygon() -> Vec<Layer> {
+        let features = vec![square(0.0), square(2.0)];
+        vec![Layer::new(Geom::point()), Layer::new(Geom::polygon(features))]
+    }
+
+    #[test]
+    fn only_polygon_features_get_colours_in_order() {
+        let layers = point_then_polygon();
+
+        let no_palette = polygon_colours(&layers, None);
+        assert_eq!(no_palette, vec![crate::geo::plot::POLYGON_FILL; 2]);
+
+        let palette = [Rgba::RED, Rgba::GREEN, Rgba::BLUE];
+        let with_palette = polygon_colours(&layers, Some(&palette));
+        assert_eq!(with_palette, vec![Rgba::RED, Rgba::GREEN]);
+    }
+}
