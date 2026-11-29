@@ -68,7 +68,6 @@ pub fn build_pygmy_apr_encrypted_default() -> Vec<u8> {
 pub fn build_pygmy_apr_signed() -> (Vec<u8>, ed25519_dalek::VerifyingKey) {
     use crate::format::{save_signed, ModelType, SaveOptions};
     use ed25519_dalek::SigningKey;
-    use rand::rngs::OsRng;
     use serde::{Deserialize, Serialize};
     use tempfile::NamedTempFile;
 
@@ -106,7 +105,6 @@ pub fn build_pygmy_apr_signed() -> (Vec<u8>, ed25519_dalek::VerifyingKey) {
 #[must_use]
 pub fn generate_test_signing_key() -> ed25519_dalek::SigningKey {
     use ed25519_dalek::SigningKey;
-    use rand::rngs::OsRng;
     SigningKey::from_bytes(&rand::random())
 }
 
