@@ -381,6 +381,20 @@ selftest() {
     SPEC_CONFORMANCE_TODAY=2027-06-01 row expired_row_is_red D6 \
         "$(mk_root expired "$ROW_ARMED" \
            "| r1 | a | o | — | Expires **2026-09-10** |\\n" "$LEDGER_ONE" "alpha beta")"
+    # PMAT-5305: a RETIRED row (withdrawn by spec amendment, reason and receipt
+    # in the row) is discharged like a LANDED one. Same override date as
+    # expired_row_is_red, so r1 is past its typed expiry: without the RETIRED
+    # marker it is D6. r2 is blocked only by r1, so once r1 is discharged r2 is
+    # unblocked and its typed date is legal; were r1 still live it would be D3.
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row retired_row_is_discharged CLEAN \
+        "$(mk_root retired "$ROW_ARMED" \
+           "| r1 | a | o | — | **RETIRED** 2026-11-29: no evidence by expiry; receipt q.json. Expires **2026-09-10** |\\n| r2 | b | o | r1 | OPEN. Expires **2027-12-01** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
+    # PMAT-5305: RETIRED without a receipt in the cell is not discharged: D6 again.
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row retired_without_receipt_is_red D6 \
+        "$(mk_root retired_noreceipt "$ROW_ARMED" \
+           "| r1 | a | o | — | **RETIRED** 2026-11-29: no evidence by expiry. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
 
     if [ "$LIST_ONLY" = 1 ]; then
         rm -rf "${td:?refusing to rm an empty path}"

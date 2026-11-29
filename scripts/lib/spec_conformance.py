@@ -690,6 +690,18 @@ def parse_dag(root: str, spec: str):
     return table
 
 
+def _is_discharged(cell: str) -> bool:
+    """A §12 row is discharged when its status cell says LANDED (the work is
+    on main) or RETIRED (the obligation was withdrawn by a spec amendment,
+    whose reason and receipt the row itself carries; Appendix D records it).
+    Either way there is nothing left to wait for and nothing left to expire."""
+    upper = cell.upper()
+    if "LANDED" in upper:
+        return True
+    # RETIRED needs its quorum receipt in the cell: a bare word is not a receipt.
+    return "RETIRED" in upper and re.search(r"[\w./-]+\.json", cell) is not None
+
+
 class _Expiries:
     """Derived expiry per row: max over transitive blockers. Refuses cycles."""
 
@@ -713,7 +725,7 @@ class _Expiries:
 
     def _live(self, row) -> list:
         return [b for b in row["blocked_by"]
-                if b in self.table and "LANDED" not in self.table[b]["expires_cell"].upper()]
+                if b in self.table and not _is_discharged(self.table[b]["expires_cell"])]
 
     def _unblocked(self, key, literal):
         # A row every one of whose blockers has LANDED is unblocked: there is
@@ -800,7 +812,7 @@ class _Expiries:
         # a root with a missing date would demand a date for finished work, and
         # treating it as a live blocker would keep its dependents waiting on it
         # forever.
-        row["discharged"] = "LANDED" in cell.upper()
+        row["discharged"] = _is_discharged(cell)
         if row["discharged"]:
             return self._finish(key, None, [])
         return self._resolve(key, row, stack)
