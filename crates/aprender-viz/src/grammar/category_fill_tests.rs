@@ -238,8 +238,11 @@ fn an_area_dropped_row_does_not_shift_the_series_colours() {
     assert_eq!(bottom(&fb, keyed(2, 6)), Some(colour(0)), "alpha at 2 moved");
     assert_eq!(bottom(&fb, keyed(4, 6)), Some(colour(1)), "beta at 4 is not beta");
     assert_eq!(bottom(&fb, keyed(5, 6)), Some(colour(1)), "beta at 5 is not beta");
-    // Alpha's area runs across the dropped row, so the column there is alpha's, never beta's.
-    assert_ne!(bottom(&fb, keyed(1, 6)), Some(colour(1)), "beta drawn at the dropped row");
+    // render_area draws slices only at a series' own rows and never between them, so the dropped
+    // row's column gets no fill from either series: it is neither alpha's nor beta's colour.
+    let dropped = bottom(&fb, keyed(1, 6));
+    assert_ne!(dropped, Some(colour(0)), "alpha is drawn at the dropped row");
+    assert_ne!(dropped, Some(colour(1)), "beta is drawn at the dropped row");
 }
 
 #[test]
@@ -322,4 +325,182 @@ fn an_area_row_past_the_end_of_a_short_text_column_is_missing() {
     let fb = p.to_framebuffer().expect("renders");
     assert_eq!(bottom(&fb, keyed(4, 6)), Some(Theme::midnight().axis_color), "row 4 is not grey");
     assert_eq!(bottom(&fb, keyed(5, 6)), Some(Theme::midnight().axis_color), "row 5 is not grey");
+}
+
+#[test]
+fn a_short_text_column_lists_missing_in_the_key_of_a_bar_layer() {
+    // The text column has two cells for three rows: the third row names no category, so the key
+    // must list (missing), not only colour the bar grey.
+    let p = plot(
+        Geom::bar(),
+        Theme::midnight(),
+        frame(&[1.0, 2.0, 3.0], &["alpha", "beta"]),
+        xy().fill("g"),
+    )
+    .build()
+    .expect("builds");
+    let svg = p.to_svg().expect("renders");
+    assert!(
+        svg.contains(">(missing)<"),
+        "svg: the key has no (missing) row for a bar past the column"
+    );
+}
+
+#[test]
+fn a_short_text_column_lists_missing_in_the_key_of_an_area_layer() {
+    // The text column names four rows of six: rows 4 and 5 form the grey series, and the key lists it.
+    let p = plot(
+        Geom::area().alpha(1.0),
+        Theme::midnight(),
+        frame(&[2.0, 2.0, 2.0, 1.0, 1.0, 1.0], &["alpha", "alpha", "alpha", "beta"]),
+        xy().fill("g"),
+    )
+    .build()
+    .expect("builds");
+    let svg = p.to_svg().expect("renders");
+    assert!(
+        svg.contains(">(missing)<"),
+        "svg: the key has no (missing) row for an area past the column"
+    );
+}
+
+#[test]
+fn a_short_text_column_lists_missing_in_the_key_of_a_point_layer() {
+    let p = plot(
+        Geom::point(),
+        Theme::midnight(),
+        frame(&[1.0, 2.0, 3.0], &["alpha", "beta"]),
+        xy().color("g"),
+    )
+    .build()
+    .expect("builds");
+    let svg = p.to_svg().expect("renders");
+    assert!(
+        svg.contains(">(missing)<"),
+        "svg: the key has no (missing) row for a point past the column"
+    );
+}
+
+#[test]
+fn without_a_palette_a_short_text_column_changes_no_pixel_and_no_svg_byte() {
+    // The text column stops at two of three rows; with no palette it must change nothing.
+    let (ys, names) = ([1.0, 2.0, 3.0], ["alpha", "beta"]);
+    let cases = [
+        (Geom::bar as fn() -> Geom, xy().fill("g"), xy()),
+        (Geom::area, xy().fill("g"), xy()),
+        (Geom::point, xy().color("g"), xy()),
+    ];
+    for (make, mapped_aes, plain_aes) in cases {
+        let mapped =
+            plot(make(), Theme::grey(), frame(&ys, &names), mapped_aes).build().expect("builds");
+        let plain =
+            plot(make(), Theme::grey(), frame(&ys, &names), plain_aes).build().expect("builds");
+        let (a, b) =
+            (mapped.to_framebuffer().expect("renders"), plain.to_framebuffer().expect("renders"));
+        assert_eq!(
+            a.pixels(),
+            b.pixels(),
+            "a short text column changed the pixels with no palette"
+        );
+        assert_eq!(mapped.to_svg().expect("renders"), plain.to_svg().expect("renders"));
+    }
+}
+
+#[test]
+fn a_one_row_area_category_is_drawn_and_listed() {
+    // beta has one row, at x = 2: its series is one vertical slice from the baseline to the point.
+    let p = plot(
+        Geom::area().alpha(1.0),
+        Theme::midnight(),
+        frame(&[2.0, 2.0, 1.0], &["alpha", "alpha", "beta"]),
+        xy().fill("g"),
+    )
+    .build()
+    .expect("builds");
+    let fb = p.to_framebuffer().expect("renders");
+    let x = keyed(2, 3);
+    assert_eq!(bottom(&fb, x), Some(colour(1)), "the one-row beta series is not drawn");
+    let slice = (0..fb.height()).filter(|&y| fb.get_pixel(x, y) == Some(colour(1))).count();
+    assert!(slice >= 2, "beta is a dot, not a slice: {slice} pixels in its colour");
+    let svg = p.to_svg().expect("renders");
+    assert!(svg.contains(">beta<"), "svg: the key does not name beta");
+}
+
+#[test]
+fn a_one_row_area_category_has_an_opaque_top_pixel_at_the_layer_alpha() {
+    // At alpha 0.5 the slice is a blend, so the only pixel in beta's colour is the opaque top line.
+    let p = plot(
+        Geom::area().alpha(0.5),
+        Theme::midnight(),
+        frame(&[2.0, 2.0, 1.0], &["alpha", "alpha", "beta"]),
+        xy().fill("g"),
+    )
+    .build()
+    .expect("builds");
+    let fb = p.to_framebuffer().expect("renders");
+    let x = keyed(2, 3);
+    let top = (0..fb.height()).filter(|&y| fb.get_pixel(x, y) == Some(colour(1))).count();
+    assert_eq!(top, 1, "beta has {top} opaque pixels, expected only the top line");
+}
+
+#[test]
+fn a_one_row_area_without_a_palette_is_not_drawn() {
+    // Without a palette the one-row area keeps the old behaviour: no series, nothing drawn.
+    let plain = plot(
+        Geom::area().alpha(1.0),
+        Theme::grey(),
+        frame(&[2.0, 2.0, 1.0], &["alpha", "alpha", "beta"]),
+        xy(),
+    )
+    .build()
+    .expect("builds");
+    let fb = plain.to_framebuffer().expect("renders");
+    let x = keyed(2, 3);
+    assert_ne!(bottom(&fb, x), Some(colour(1)), "a one-row area is coloured with no palette");
+}
+
+#[test]
+fn a_point_and_a_bar_layer_share_one_numbering() {
+    // beta is the first name, so it is category 0 for both layers: the point and the bar at row 0
+    // are colour 0, and the key lists each name once.
+    let df = frame(&[2.0, 1.0, 2.0], &["beta", "alpha", "alpha"]);
+    let p = GGPlot::new()
+        .data(df)
+        .aes(xy().color("g").fill("g"))
+        .geom(Geom::point())
+        .geom(Geom::bar())
+        .theme(Theme::midnight())
+        .dimensions(300, 200)
+        .build()
+        .expect("builds");
+    let fb = p.to_framebuffer().expect("renders");
+    assert_eq!(bottom(&fb, keyed(0, 3)), Some(colour(0)), "the bar of beta is not category 0");
+    assert_eq!(bottom(&fb, keyed(1, 3)), Some(colour(1)), "the bar of alpha is not category 1");
+    let svg = p.to_svg().expect("renders");
+    assert_eq!(svg.matches(">alpha<").count(), 1, "svg: alpha is not listed once");
+    assert_eq!(svg.matches(">beta<").count(), 1, "svg: beta is not listed once");
+}
+
+#[test]
+fn a_row_past_a_short_text_column_is_drawn_and_keyed_as_a_blank_one() {
+    // The same plot twice: once with the text column stopping at two of three rows, once with the
+    // third row explicitly blank. A row the column does not reach must match a blank row exactly.
+    let ys = [1.0, 2.0, 3.0];
+    let cases = [
+        (Geom::bar as fn() -> Geom, xy().fill("g")),
+        (Geom::area, xy().fill("g")),
+        (Geom::point, xy().color("g")),
+    ];
+    for (make, aes) in cases {
+        let short = plot(make(), Theme::midnight(), frame(&ys, &["alpha", "beta"]), aes.clone())
+            .build()
+            .expect("builds");
+        let blank = plot(make(), Theme::midnight(), frame(&ys, &["alpha", "beta", ""]), aes)
+            .build()
+            .expect("builds");
+        let (a, b) =
+            (short.to_framebuffer().expect("renders"), blank.to_framebuffer().expect("renders"));
+        assert_eq!(a.pixels(), b.pixels(), "a row past the column is not drawn as a blank one");
+        assert_eq!(short.to_svg().expect("renders"), blank.to_svg().expect("renders"));
+    }
 }
