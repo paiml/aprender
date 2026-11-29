@@ -266,3 +266,30 @@ fn default_theme_draws_no_map_border() {
     let hex_svg = hex.to_svg().expect("renders");
     assert!(!hex_svg.contains("stroke="), "svg: the default theme drew a hex stroke");
 }
+
+/// A `side` x `side` block of hexagons, each valued by its axial position.
+fn dense_hex_plot(theme: Theme, side: i64) -> GGPlot {
+    let layout = HexLayout::new((0.0, 0.0), 10.0).expect("valid layout");
+    let cells: Vec<(Cell, f64)> =
+        (0..side).flat_map(|q| (0..side).map(move |r| (Cell { q, r }, (q + r) as f64))).collect();
+    GGPlot::new().geom(Geom::hex(layout, cells)).theme(theme).dimensions(180, 180)
+}
+
+#[test]
+fn midnight_dense_hex_map_draws_no_outlines() {
+    // About 1000 hexagons in 180 x 180 px: each is a few pixels across, under the 6 px floor.
+    let plot = dense_hex_plot(Theme::midnight(), 32).build().expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    assert_eq!(count(&fb, outline()), 0, "hexagons under 6 px across take no outline");
+    let svg = plot.to_svg().expect("renders");
+    assert!(!svg.contains(&stroke_of(outline())), "svg: a tiny hexagon drew an outline");
+}
+
+#[test]
+fn midnight_coarse_hex_map_keeps_its_outlines() {
+    let plot = hex_plot(Theme::midnight()).build().expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    assert!(count(&fb, outline()) > 0, "a coarse hex map still draws its outlines");
+    let svg = plot.to_svg().expect("renders");
+    assert!(svg.contains(&stroke_of(outline())), "svg: a coarse hex map lost its outlines");
+}
