@@ -57,7 +57,7 @@ shape:
 
 equations:
   shapes_admission:
-    formula: "admits(corpus) ⇔ plant_violations ≥ 1 ∧ ∀ focus ∈ instances(targetClass): ∀ p ∈ shape.properties: satisfies(focus, p)"
+    formula: "admits(corpus) ⇔ plant_violations ≥ 1 ∧ ∀ shape: ∀ focus ∈ focus_nodes(shape): conforms(focus, shape.properties) ∧ conforms_logic(focus, shape.or, shape.not)"
     domain: "the graph extract:pv-contract produces, and every shape: block in the corpus"
     codomain: "Pass | Fail | Unknown"
     invariants:
@@ -100,7 +100,7 @@ falsification_tests:
     if_fails: the graph is not a content address and the tracked contracts.nt lapses on every run
   - id: FALSIFY-SHP-002
     rule: every implemented component fires
-    prediction: minCount, maxCount, pattern, in, datatype, class, nodeKind, minLength, maxLength, minInclusive, maxInclusive, minExclusive, maxExclusive, closed, node each produce a result on a fixture built to violate it
+    prediction: minCount, maxCount, pattern, in, datatype, class, nodeKind, minLength, maxLength, minInclusive, maxInclusive, minExclusive, maxExclusive, closed, node, targetSubjectsOf, equals, hasValue, flags, or, not, qualifiedMinCount, qualifiedMaxCount, a sequence path each produce a result on a fixture built to violate it
     test: cargo test -p aprender-contracts --lib ontology::shapes
     if_fails: a component the table claims is silently vacuous
   - id: FALSIFY-SHP-003

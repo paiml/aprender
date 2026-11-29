@@ -14,7 +14,7 @@
 //! | `node` (one level) | recursive / cyclic shapes |
 //! | `closed`, `ignoredProperties` | — |
 //! | `lessThan`, `lessThanOrEquals`, `equals` (property pairs) | `disjoint` |
-//! | `hasValue` (one scalar; matched as an `in` entry is) | a non-scalar (`Malformed`) |
+//! | `hasValue` (one scalar; `http(s)://…` and `ont:`/`xsd:`/`rdf:`/`prov:` strings name an IRI, the rest a literal) | a non-scalar (`Malformed`) |
 //! | a single predicate `path`, or a sequence of them as a list | alternative, inverse, `*`/`+` paths, `/` syntax, `resolves` on a sequence |
 //! | `or`, `not` on a node shape, over constraint-only branches | `or`/`not` on a property or nested, a branch with no constraint or with `resolves` |
 //! | `qualifiedValueShape` with `qualifiedMinCount` / `qualifiedMaxCount` (same limits as a branch) | `qualifiedValueShapesDisjoint` |
@@ -90,12 +90,23 @@ impl InEntry {
     pub fn matches_literal(&self, value: &str, datatype: &str) -> bool {
         self.lexical == value && self.datatype == datatype
     }
-    /// Does the term `v` equal this entry, as `sh:in` and `sh:hasValue` compare?
+    /// The ONE term a `sh:hasValue` entry names, for the check and the Turtle alike: a string written as
+    /// `http(s)://…` or with the `ont:`, `xsd:`, `rdf:` or `prov:` prefix is that IRI; anything else is a literal.
     #[must_use]
-    pub fn matches(&self, v: &Term) -> bool {
-        match v {
-            Term::Iri(i) => self.matches_iri(i),
-            Term::Literal { value, datatype } => self.matches_literal(value, datatype),
+    pub fn term(&self) -> Term {
+        let iri_like = ["http://", "https://", "ont:", "xsd:", "rdf:", "prov:"]
+            .iter()
+            .any(|p| self.lexical.starts_with(p))
+            && !self
+                .lexical
+                .contains(|c: char| c.is_whitespace() || "<>\"".contains(c));
+        if self.datatype == XSD_STRING_IRI && iri_like {
+            Term::Iri(expand(&self.lexical))
+        } else {
+            Term::Literal {
+                value: self.lexical.clone(),
+                datatype: self.datatype.clone(),
+            }
         }
     }
     /// Does `iri` equal this entry, taken as an IRI (prefixed or written in full)?
@@ -626,6 +637,30 @@ fn check_qualified(
     }
 }
 
+/// Can this property ever produce a result? A bare `path`, or `minCount: 0`, never does.
+fn constrains(p: &PropertyShape) -> bool {
+    p.min_count.is_some_and(|n| n > 0)
+        || p.max_count.is_some()
+        || p.datatype.is_some()
+        || p.class.is_some()
+        || p.node_kind.is_some()
+        || p.r#in.is_some()
+        || p.pattern.is_some()
+        || p.min_length.is_some()
+        || p.max_length.is_some()
+        || p.node.is_some()
+        || p.less_than.is_some()
+        || p.less_than_or_equals.is_some()
+        || p.equals.is_some()
+        || p.has_value.is_some()
+        || p.qualified.is_some()
+        || p.min_inclusive.is_some()
+        || p.max_inclusive.is_some()
+        || p.min_exclusive.is_some()
+        || p.max_exclusive.is_some()
+        || p.resolves.is_some()
+}
+
 /// One `or` branch or the `not` shape: constraints on the focus node itself, with no target of its own.
 /// It must constrain something, and it holds no `resolves` (the extractor does not look inside a branch).
 fn parse_branch(id: String, v: &serde_yaml::Value, depth: usize) -> Result<NodeShape, ShapeError> {
@@ -643,7 +678,7 @@ fn parse_branch(id: String, v: &serde_yaml::Value, depth: usize) -> Result<NodeS
         return Err(malformed("a branch has no target of its own"));
     }
     let branch = parse_node_shape(&id, map, None, depth + 1)?;
-    if branch.properties.is_empty() && !branch.closed {
+    if !branch.closed && !branch.properties.iter().any(constrains) {
         return Err(malformed("a branch with no constraint"));
     }
     if branch.properties.iter().any(|p| p.resolves.is_some()) {
@@ -875,7 +910,9 @@ fn parse_path(shape: &str, pm: &serde_yaml::Mapping) -> Result<(String, String),
         _ => return Err(malformed_in(shape, "a property has no `path`".into())),
     };
     for path in &steps {
-        if path.contains(['/', '|', '^', '*', '+', ' ']) && !path.starts_with("http") {
+        if path.contains(char::is_whitespace)
+            || (path.contains(['/', '|', '^', '*', '+']) && !path.starts_with("http"))
+        {
             return Err(ShapeError::Unsupported {
                 shape: shape.to_string(),
                 component: format!("path `{path}` (a step is a single predicate)"),
@@ -889,7 +926,7 @@ fn parse_path(shape: &str, pm: &serde_yaml::Mapping) -> Result<(String, String),
         ));
     }
     let expanded: Vec<String> = steps.iter().map(|s| expand(s)).collect();
-    Ok((steps.join("-"), expanded.join(" ")))
+    Ok((steps.join(" "), expanded.join(" ")))
 }
 
 /// The terms a path reaches from `focus`. A sequence path reaches a set: one term by two routes counts once.
@@ -977,7 +1014,10 @@ fn parse_flags(shape: &str, pm: &serde_yaml::Mapping) -> Result<Option<String>, 
         return Ok(None);
     };
     match v.as_str() {
-        Some(f) if pm.get("pattern").is_some() && f.chars().all(|c| "ism".contains(c)) => {
+        Some(f)
+            if pm.get("pattern").is_some_and(serde_yaml::Value::is_string)
+                && f.chars().all(|c| "ism".contains(c)) =>
+        {
             Ok(Some(f.to_string()))
         }
         _ => Err(malformed_in(
@@ -1004,19 +1044,23 @@ fn parse_pattern(
     Ok(Some((p.to_string(), re)))
 }
 
-/// The part of a property path that names its nested shape: after the last `:`, `/` or `#`, kept to IRI-safe
-/// characters (#5501: two `node:` blocks in one shape must not share an IRI).
+/// The nested shape's name for a path label. The steps of a sequence are joined by `.`, which no single step
+/// yields, so `[a, name]` and `name` never name the same shape (#5501). Each step keeps what follows its last
+/// `:`, `/` or `#`, in IRI-safe characters.
 fn path_local(path: &str) -> String {
-    let tail = path.rsplit([':', '/', '#']).next().unwrap_or(path);
-    tail.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    let local = |step: &str| -> String {
+        let tail = step.rsplit([':', '/', '#']).next().unwrap_or(step);
+        tail.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    path.split(' ').map(local).collect::<Vec<_>>().join(".")
 }
 
 /// `node`: one level of nesting is in the subset, deeper is not. Named `<shape>/node/<path local>`.
@@ -1320,7 +1364,8 @@ fn check_has_value(
     let Some(wanted) = &p.has_value else {
         return;
     };
-    if !values.iter().any(|v| wanted.matches(v)) {
+    let term = wanted.term();
+    if !values.iter().any(|v| **v == term) {
         push(
             p.severity,
             Some(&p.path),
@@ -1939,10 +1984,16 @@ fn turtle_string_and_pair_lines(p: &PropertyShape) -> Vec<String> {
 }
 
 fn turtle_literal(v: &InEntry) -> String {
+    let text = v
+        .lexical
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
     if v.datatype == XSD_STRING_IRI {
-        format!("\"{}\"", v.lexical)
+        format!("\"{text}\"")
     } else {
-        format!("\"{}\"^^<{}>", v.lexical, v.datatype)
+        format!("\"{text}\"^^<{}>", v.datatype)
     }
 }
 
@@ -1985,11 +2036,9 @@ fn turtle_property(p: &PropertyShape) -> String {
         line(format!("sh:equals <{o}>"));
     }
     if let Some(v) = &p.has_value {
-        let iri = v.datatype == XSD_STRING_IRI && v.lexical.starts_with("http");
-        line(if iri {
-            format!("sh:hasValue <{}>", v.lexical)
-        } else {
-            format!("sh:hasValue {}", turtle_literal(v))
+        line(match v.term() {
+            Term::Iri(i) => format!("sh:hasValue <{i}>"),
+            Term::Literal { .. } => format!("sh:hasValue {}", turtle_literal(v)),
         });
     }
     for l in turtle_string_and_pair_lines(p) {
@@ -2245,6 +2294,30 @@ mod tests {
     }
 
     #[test]
+    fn has_value_names_one_term_and_the_turtle_says_the_same() {
+        let one = |v: &str| {
+            shape(&format!(
+                "shape:\n  targetClass: ont:Contract\n  properties:\n    - {{path: ont:s, hasValue: {v}}}\n"
+            ))
+        };
+        let with = |s: &NodeShape, t: Term| {
+            let mut g = graph_with("a", None);
+            g.insert(iri("contract", "a"), ont("s"), t);
+            validate(&g, std::slice::from_ref(s)).results.is_empty()
+        };
+        let green = one("'ont:Green'");
+        assert!(with(&green, Term::iri(ont("Green"))));
+        assert!(!with(&green, Term::string("ont:Green")));
+        assert!(to_turtle(&[green]).contains(&format!("sh:hasValue <{}> ;", ont("Green"))));
+        let word = one("http-proxy");
+        assert!(with(&word, Term::string("http-proxy")));
+        assert!(!with(&word, Term::iri(ont("http-proxy"))));
+        assert!(to_turtle(&[word]).contains("sh:hasValue \"http-proxy\" ;"));
+        let quoted = one("'say \"hi\" \\ x'");
+        assert!(to_turtle(&[quoted]).contains("sh:hasValue \"say \\\"hi\\\" \\\\ x\" ;"));
+    }
+
+    #[test]
     fn has_value_and_equals_refuse_a_value_that_is_not_a_scalar_or_a_name() {
         for (yaml, key) in [
             ("{path: ont:x, hasValue: [a]}", "hasValue"),
@@ -2279,6 +2352,7 @@ mod tests {
     fn flags_without_a_pattern_or_outside_i_s_m_are_refused() {
         for yaml in [
             "{path: ont:x, flags: i}",
+            "{path: ont:x, pattern: 7, flags: i}",
             "{path: ont:x, pattern: a, flags: x}",
             "{path: ont:x, pattern: a, flags: q}",
             "{path: ont:x, pattern: a, flags: [i]}",
@@ -2327,6 +2401,10 @@ mod tests {
             "or: []",
             "or: {properties: []}",
             "or: [{properties: []}]",
+            "or: [{properties: [{path: ont:x, minCount: 1}]}, {properties: [{path: ont:y}]}]",
+            "or: [{properties: [{path: ont:x, minCount: 0}]}]",
+            "or: [{properties: [{path: ont:x, datatype: [xsd:string]}]}]",
+            "not: {properties: [{path: ont:x}]}",
             "not: {properties: []}",
             "not: [a]",
             "not: {targetClass: ont:A, properties: [{path: ont:x, minCount: 1}]}",
@@ -2432,6 +2510,7 @@ mod tests {
             "{path: [ont:a, 'ont:b|ont:c']}",
             "{path: [ont:a, 1]}",
             "{path: [ont:a, ont:b], resolves: receipt}",
+            "{path: 'https://x.test/a https://x.test/b'}",
         ] {
             let yaml = format!("shape: {{targetClass: ont:A, properties: [{body}]}}\n");
             let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
@@ -2440,6 +2519,19 @@ mod tests {
                 "must be refused: {yaml}"
             );
         }
+    }
+
+    #[test]
+    fn nested_shapes_on_a_sequence_and_on_a_single_path_have_different_names() {
+        let s = shape("shape: {targetClass: ont:Contract, properties: [{path: [ont:owner, ont:name], node: {properties: [{path: ont:a, minCount: 1}]}}, {path: ont:name, node: {properties: [{path: ont:b, minCount: 1}]}}]}\n");
+        let ids: Vec<&str> = s
+            .properties
+            .iter()
+            .filter_map(|p| p.node.as_deref())
+            .map(|n| n.id.as_str())
+            .collect();
+        assert!(ids[0].ends_with("/node/owner.name"), "{ids:?}");
+        assert!(ids[1].ends_with("/node/name"), "{ids:?}");
     }
 
     #[test]

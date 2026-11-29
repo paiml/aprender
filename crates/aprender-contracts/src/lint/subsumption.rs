@@ -176,13 +176,20 @@ pub fn weakenings(shapes: &[NodeShape], sigma: &Sigma) -> Vec<String> {
             for sub in subs {
                 for sup in sups {
                     for sp in &sup.properties {
-                        let Some(bp) = sub.properties.iter().find(|p| p.path == sp.path) else {
-                            continue;
-                        };
+                        // Properties on one path apply together, so any one of them may keep a component.
+                        let lost = sub
+                            .properties
+                            .iter()
+                            .filter(|p| p.path == sp.path)
+                            .map(|bp| weakened(sp, bp))
+                            .reduce(|mut all, one| {
+                                all.retain(|k| one.contains(k));
+                                all
+                            });
                         let local = sp.path.rsplit(['/', '#']).next().unwrap_or(&sp.path);
                         out.extend(
-                            weakened(sp, bp)
-                                .into_iter()
+                            lost.into_iter()
+                                .flatten()
                                 .map(|k| format!("{} weakens {}.{local}.{k}", sub.id, sup.id)),
                         );
                     }
@@ -345,6 +352,25 @@ mod tests {
         assert!(weakened(&parse(2), &parse(3)).is_empty());
         assert_eq!(weakened(&parse(2), &parse(1)), vec!["qualifiedValueShape"]);
         assert_eq!(weakened(&parse(2), &p("x")), vec!["qualifiedValueShape"]);
+    }
+
+    #[test]
+    fn ont4d_two_properties_on_one_path_keep_their_components_between_them() {
+        let two = |id: &str, target: &str| {
+            let mut s = shape(id, target);
+            let mut at_least = p("x");
+            at_least.min_count = Some(1);
+            let mut at_most = p("x");
+            at_most.max_count = Some(1);
+            s.properties = vec![at_least, at_most];
+            s
+        };
+        let sigma = sigma_of(&["sup", "sub"], &[("sub", "sup")]);
+        let shapes = [
+            two("s", &crate::ontology::rdf::ont("sup")),
+            two("b", &crate::ontology::rdf::ont("sub")),
+        ];
+        assert_eq!(weakenings(&shapes, &sigma), Vec::<String>::new());
     }
 
     #[test]
