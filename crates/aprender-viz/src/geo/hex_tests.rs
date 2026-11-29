@@ -457,3 +457,55 @@ fn window_refuses_coordinates_beyond_the_coordinate_bound() {
     assert!(matches!(AxialWindow::new(0, beyond, 0, 0), Err(HexError::InvalidWindow { .. })));
     assert!(AxialWindow::new(beyond - 2, beyond - 1, 0, 0).is_ok());
 }
+
+/// The layout's accessors return exactly what the validated constructor was given.
+#[test]
+fn hex_layout_accessors_return_the_given_origin_and_radius() {
+    let layout = HexLayout::new((3.5, -2.0), 7.0).expect("valid layout");
+    assert_eq!(layout.origin(), (3.5, -2.0));
+    assert_eq!(layout.radius(), 7.0);
+}
+
+/// A validated window counts its cells as width times height, and is never empty.
+#[test]
+fn axial_window_len_and_emptiness() {
+    let window = AxialWindow::new(-1, 1, 0, 2).expect("valid window");
+    assert_eq!(window.len(), 9);
+    assert!(!window.is_empty());
+}
+
+/// The cell bound is 2^24 cells exactly: a window at the bound is accepted, one cell more is
+/// refused as `InvalidWindow`.
+#[test]
+fn axial_window_bound_is_exact_at_one_cell_over() {
+    assert!(AxialWindow::new(0, 4095, 0, 4095).is_ok(), "2^24 cells is the bound");
+    assert_eq!(
+        AxialWindow::new(0, 4096, 0, 4095),
+        Err(HexError::InvalidWindow { q_min: 0, q_max: 4096, r_min: 0, r_max: 4095 })
+    );
+}
+
+/// A cell column is indexed by the window it was made over, and starts all-zero.
+#[test]
+fn cell_column_reports_its_window_and_starts_at_zero() {
+    let window = AxialWindow::new(0, 1, 0, 1).expect("valid window");
+    let column = CellColumn::zeros(window);
+    assert_eq!(column.window(), &window);
+    assert_eq!(column.values(), &[0.0; 4]);
+}
+
+/// Finite vertices whose shoelace sum overflows give a non-finite area: a typed error, not a NaN
+/// or infinite area returned as a success.
+#[test]
+fn polygon_area_that_overflows_is_refused() {
+    let big = 1e200;
+    let square = vec![vec![(-big, -big), (big, -big), (big, big), (-big, big)]];
+    assert_eq!(polygon_area(&square), Err(HexError::NonFinite { what: "polygon area" }));
+}
+
+/// Areas that are each finite but sum to infinity are refused as a non-finite sum, not spread.
+#[test]
+fn spread_with_an_overflowing_area_sum_is_refused() {
+    let areas = [(Cell { q: 0, r: 0 }, f64::MAX), (Cell { q: 1, r: 0 }, f64::MAX)];
+    assert_eq!(spread(1.0, &areas), Err(HexError::NonFinite { what: "area sum" }));
+}

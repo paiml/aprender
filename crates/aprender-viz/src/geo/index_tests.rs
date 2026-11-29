@@ -305,3 +305,23 @@ proptest! {
         }
     }
 }
+
+/// `len` counts the polygons (or points) the index was built from, and `is_empty` holds exactly
+/// when there are none.
+#[test]
+fn index_len_and_is_empty_count_their_items() {
+    let none = PolygonIndex::build(&[]).expect("an empty build is valid");
+    assert_eq!(none.len(), 0);
+    assert!(none.is_empty());
+    let two = PolygonIndex::build(&[square(0.0, 0.0, 1.0, 1.0), square(2.0, 0.0, 3.0, 1.0)])
+        .expect("valid polygons");
+    assert_eq!(two.len(), 2);
+    assert!(!two.is_empty());
+
+    let no_points = PointIndex::build(&[]).expect("an empty build is valid");
+    assert_eq!(no_points.len(), 0);
+    assert!(no_points.is_empty());
+    let three = PointIndex::build(&[(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)]).expect("finite points");
+    assert_eq!(three.len(), 3);
+    assert!(!three.is_empty());
+}
