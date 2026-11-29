@@ -56,10 +56,12 @@ pub(super) struct Numbering {
 }
 
 impl Numbering {
-    /// The numbering of `columns`, each a text colour column.
-    pub(super) fn of<'a>(columns: impl IntoIterator<Item = &'a [DataValue]>) -> Self {
+    /// The numbering of `columns`, each a text colour column with the row count of its layer. A
+    /// column shorter than its layer's rows leaves the rest naming no category, so `missing` is set
+    /// for them too: the key must list `(missing)` for every row the marks draw grey (PMAT-7507).
+    pub(super) fn of<'a>(columns: impl IntoIterator<Item = (&'a [DataValue], usize)>) -> Self {
         let mut numbering = Self { names: Vec::new(), index: HashMap::new(), missing: false };
-        for cells in columns {
+        for (cells, rows) in columns {
             for cell in cells {
                 match category_name(cell) {
                     Some(name) if !numbering.index.contains_key(name) => {
@@ -69,6 +71,9 @@ impl Numbering {
                     Some(_) => {}
                     None => numbering.missing = true,
                 }
+            }
+            if cells.len() < rows {
+                numbering.missing = true;
             }
         }
         numbering
