@@ -1373,8 +1373,26 @@ impl BuiltGGPlot {
         y_scale: &LinearScale,
         colour: Rgba,
     ) {
-        let (Some(xp), Some(yp), Some(baseline)) =
-            (Self::pixel(x_scale, x), Self::pixel(y_scale, y), Self::pixel(y_scale, 0.0))
+        Self::area_slice(fb, x, y, x_scale, y_scale, Self::pixel(y_scale, 0.0), colour, true);
+    }
+
+    /// One point of an area, shared by `render_area` and `render_area_row` (PMAT-7507): its vertical
+    /// slice from the baseline to the point, on the canvas only, in `colour`; with `opaque_top`, the
+    /// point's own pixel again at full opacity. A point with no finite pixel, no baseline, or off the
+    /// canvas in x draws nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn area_slice(
+        fb: &mut Framebuffer,
+        xv: f32,
+        yv: f32,
+        x_scale: &LinearScale,
+        y_scale: &LinearScale,
+        baseline: Option<f32>,
+        colour: Rgba,
+        opaque_top: bool,
+    ) {
+        let (Some(baseline), Some(xp), Some(yp)) =
+            (baseline, Self::pixel(x_scale, xv), Self::pixel(y_scale, yv))
         else {
             return;
         };
@@ -1382,6 +1400,7 @@ impl BuiltGGPlot {
         if col < 0 || (col as u32) >= fb.width() {
             return;
         }
+        // Only the rows on the canvas are walked: the slice's own extent can be 2^31 rows.
         let last_row = i32_px(fb.height()) - 1;
         let y_top = (yp.min(baseline) as i32).max(0);
         let y_bot = (yp.max(baseline) as i32).min(last_row);
@@ -1389,7 +1408,7 @@ impl BuiltGGPlot {
             fb.blend_pixel(col as u32, py as u32, colour);
         }
         let top = yp as i32;
-        if (0..=last_row).contains(&top) {
+        if opaque_top && (0..=last_row).contains(&top) {
             let opaque = Rgba::new(colour.r, colour.g, colour.b, 255);
             fb.blend_pixel(col as u32, top as u32, opaque);
         }
@@ -1535,26 +1554,19 @@ impl BuiltGGPlot {
         let Some(baseline) = Self::pixel(y_scale, 0.0) else {
             return;
         };
-        let last_row = i32_px(fb.height()) - 1;
 
         // Draw vertical slices for area fill
         for i in 0..n {
-            let (Some(xp), Some(y)) =
-                (Self::pixel(x_scale, x_data[i]), Self::pixel(y_scale, y_data[i]))
-            else {
-                continue;
-            };
-            let x = xp as i32;
-            if x < 0 || (x as u32) >= fb.width() {
-                continue;
-            }
-            // Only the rows on the canvas are walked: the slice's own extent can be 2^31 rows.
-            let y_top = (y.min(baseline) as i32).max(0);
-            let y_bot = (y.max(baseline) as i32).min(last_row);
-
-            for py in y_top..=y_bot {
-                fb.blend_pixel(x as u32, py as u32, color);
-            }
+            Self::area_slice(
+                fb,
+                x_data[i],
+                y_data[i],
+                x_scale,
+                y_scale,
+                Some(baseline),
+                color,
+                false,
+            );
         }
 
         // Draw line on top
