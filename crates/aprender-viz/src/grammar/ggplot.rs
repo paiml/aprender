@@ -10,6 +10,7 @@ use crate::render::{draw_circle, draw_line_aa, draw_rect, draw_rect_outline, i32
 use crate::scale::{LinearScale, Scale};
 
 use super::aes::Aes;
+use super::area_fill;
 use super::build::{
     point_defaults, point_diameter_px, BuiltLayer, BuiltLayout, PointAes, PositionScale,
 };
@@ -1346,13 +1347,19 @@ impl BuiltGGPlot {
                                 ([x], [y]) => {
                                     Self::render_area_row(fb, *x, *y, x_scale, y_scale, colour)
                                 }
-                                _ => Self::render_area(fb, &xs, &ys, x_scale, y_scale, colour),
+                                _ => {
+                                    Self::render_area(fb, &xs, &ys, x_scale, y_scale, colour, true)
+                                }
                             }
                         }
                     }
                     None => {
                         let area_color = Rgba::new(color.r, color.g, color.b, area_alpha);
-                        Self::render_area(fb, &x_data, &y_data, x_scale, y_scale, area_color);
+                        // PMAT-7507: a fixed-colour or plain area on a palette theme fills too.
+                        let fills = self.theme.palette.is_some_and(|p| !p.is_empty());
+                        Self::render_area(
+                            fb, &x_data, &y_data, x_scale, y_scale, area_color, fills,
+                        );
                     }
                 }
             }
@@ -1536,8 +1543,8 @@ impl BuiltGGPlot {
         }
     }
 
-    /// Render area geometry.
-    #[allow(clippy::too_many_arguments)]
+    /// Render area geometry. With `fill` (a palette theme, PMAT-7507) every pixel column between two
+    /// consecutive points is filled; otherwise only the slices at the points are drawn, as before.
     fn render_area(
         fb: &mut Framebuffer,
         x_data: &[f32],
@@ -1545,6 +1552,7 @@ impl BuiltGGPlot {
         x_scale: &LinearScale,
         y_scale: &LinearScale,
         color: Rgba,
+        fill: bool,
     ) {
         let n = x_data.len().min(y_data.len());
         if n < 2 {
@@ -1554,6 +1562,12 @@ impl BuiltGGPlot {
         let Some(baseline) = Self::pixel(y_scale, 0.0) else {
             return;
         };
+
+        if fill {
+            let (xs, ys) = (&x_data[..n], &y_data[..n]);
+            Self::render_filled_area(fb, xs, ys, (x_scale, y_scale), baseline, color);
+            return;
+        }
 
         // Draw vertical slices for area fill
         for i in 0..n {
@@ -1574,6 +1588,37 @@ impl BuiltGGPlot {
             fb,
             x_data,
             y_data,
+            x_scale,
+            y_scale,
+            Rgba::new(color.r, color.g, color.b, 255),
+            1.0,
+        );
+    }
+
+    /// PMAT-7507: the palette-theme area of one series. The points are sorted by pixel x and every
+    /// column between two of them is filled once (`area_fill`); the top line runs through the same
+    /// sorted points, so the fill and the line agree.
+    fn render_filled_area(
+        fb: &mut Framebuffer,
+        x_data: &[f32],
+        y_data: &[f32],
+        scales: (&LinearScale, &LinearScale),
+        baseline: f32,
+        color: Rgba,
+    ) {
+        let (x_scale, y_scale) = scales;
+        let pts = area_fill::points(
+            x_data,
+            y_data,
+            |x| Self::pixel(x_scale, x),
+            |y| Self::pixel(y_scale, y),
+        );
+        area_fill::fill(fb, &pts, baseline, color);
+        let (xs, ys): (Vec<f32>, Vec<f32>) = pts.iter().map(|p| (p.xv, p.yv)).unzip();
+        Self::render_line(
+            fb,
+            &xs,
+            &ys,
             x_scale,
             y_scale,
             Rgba::new(color.r, color.g, color.b, 255),
