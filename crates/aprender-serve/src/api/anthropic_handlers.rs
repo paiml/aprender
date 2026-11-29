@@ -458,7 +458,7 @@ mod tests {
     fn non_text_blocks_are_refused_by_name_not_dropped() {
         let request = parse(
             r#"{"model":"m","max_tokens":8,
-                "messages":[{"role":"user","content":[{"type":"image","source":{}}]}]}"#,
+                "messages":[{"role":"user","content":[{"type":"image"}]}]}"#,
         );
         let err = to_chat_request(&request, "m").expect_err("an image is refused");
         assert!(err.contains("text content blocks"), "{err}");
