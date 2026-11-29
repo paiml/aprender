@@ -79,12 +79,16 @@ impl Numbering {
         self.names.len()
     }
 
+    /// The category number of `cell`: its place in the numbering, or `None` for a cell that names no
+    /// category (PMAT-7507).
+    pub(super) fn slot(&self, cell: &DataValue) -> Option<usize> {
+        category_name(cell).and_then(|name| self.index.get(name)).copied()
+    }
+
     /// The colour of `cell`: its category's `palette[k % len]` for the `k`-th category, or `grey`
     /// for a cell that names no category. `palette` must not be empty.
     pub(super) fn colour(&self, cell: &DataValue, palette: &[Rgba], grey: Rgba) -> Rgba {
-        category_name(cell)
-            .and_then(|name| self.index.get(name))
-            .map_or(grey, |&k| palette[k % palette.len()])
+        self.slot(cell).map_or(grey, |k| palette[k % palette.len()])
     }
 
     /// The key entries: each category with its colour, then `MISSING` in `grey` when any cell names

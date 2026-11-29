@@ -288,3 +288,38 @@ fn an_explicit_bar_colour_wins_over_the_category_fill() {
     }
     assert!(!p.to_svg().expect("renders").contains(">alpha<"), "svg: a key for a fixed colour");
 }
+
+#[test]
+fn an_area_with_its_own_colour_ignores_the_category_fill() {
+    let p = plot(
+        Geom::area().alpha(1.0).aes(Aes::new().color_value(Rgba::RED)),
+        Theme::midnight(),
+        frame(
+            &[2.0, 2.0, 2.0, 1.0, 1.0, 1.0],
+            &["alpha", "alpha", "alpha", "beta", "beta", "beta"],
+        ),
+        xy().fill("g"),
+    )
+    .build()
+    .expect("builds");
+    let fb = p.to_framebuffer().expect("renders");
+    // A fixed colour is one series in that colour, with no key.
+    assert_eq!(bottom(&fb, unkeyed(1, 6)), Some(Rgba::RED), "area is not its fixed colour");
+    assert!(!p.to_svg().expect("renders").contains(">alpha<"), "svg: a key for a fixed colour");
+}
+
+#[test]
+fn an_area_row_past_the_end_of_a_short_text_column_is_missing() {
+    // The text column names four rows of six: rows 4 and 5 name no category and form the grey series.
+    let p = plot(
+        Geom::area().alpha(1.0),
+        Theme::midnight(),
+        frame(&[2.0, 2.0, 2.0, 1.0, 1.0, 1.0], &["alpha", "alpha", "alpha", "beta"]),
+        xy().fill("g"),
+    )
+    .build()
+    .expect("builds");
+    let fb = p.to_framebuffer().expect("renders");
+    assert_eq!(bottom(&fb, keyed(4, 6)), Some(Theme::midnight().axis_color), "row 4 is not grey");
+    assert_eq!(bottom(&fb, keyed(5, 6)), Some(Theme::midnight().axis_color), "row 5 is not grey");
+}
