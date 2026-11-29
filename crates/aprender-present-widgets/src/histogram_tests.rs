@@ -563,3 +563,11 @@ fn test_bin_range_endpoints_are_exact_domain_ends() {
     assert_eq!(h.bin_range(0).expect("first").0, lo);
     assert_eq!(h.bin_range(3).expect("last").1, hi);
 }
+
+#[test]
+fn test_all_equal_five_gets_half_unit_domain() {
+    let h = Histogram::from_values(&[5.0; 3], 4, Scale::Linear).expect("valid");
+    let (lo, hi) = h.domain().expect("domain");
+    assert!(close(lo, 4.5) && close(hi, 5.5), "domain was ({lo}, {hi})");
+    assert_eq!(h.counts(), &[0, 0, 3, 0]);
+}

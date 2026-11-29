@@ -211,7 +211,7 @@ impl Histogram {
     /// Empty input gives all-zero counts and no domain. Input where every
     /// value is equal puts all of them in the bin that holds that value (found
     /// from its fraction of the domain), over a finite, valid domain padded by
-    /// a few ulps (linear) or half a decade (log).
+    /// half a unit (linear, more at huge magnitudes) or half a decade (log).
     ///
     /// # Errors
     /// `ZeroBins` if `bins` is zero, `NonFiniteValue` for a NaN or infinite
@@ -423,14 +423,13 @@ fn data_extent(values: &[f64], scale: Scale) -> Result<Option<(f64, f64)>, Histo
 
 /// Domain around a single value, always finite and strictly increasing.
 ///
-/// Linear: four ulps of the value each side, floored at the smallest normal
-/// so zero and subnormals still get a non-empty domain. Log: half a decade
-/// each side. Ends are clamped to the finite range, so `f64::MAX` stays
-/// representable.
+/// Linear: half a unit each side, or four ulps of the value where half a unit
+/// is below that (large magnitudes). Log: half a decade each side. Ends are
+/// clamped to the finite range, so `f64::MAX` stays representable.
 fn padded(value: f64, scale: Scale) -> (f64, f64) {
     match scale {
         Scale::Linear => {
-            let pad = (value.abs() * 4.0 * f64::EPSILON).max(f64::MIN_POSITIVE);
+            let pad = (value.abs() * 4.0 * f64::EPSILON).max(0.5);
             ((value - pad).max(f64::MIN), (value + pad).min(f64::MAX))
         }
         Scale::Log => {
