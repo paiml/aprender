@@ -250,20 +250,22 @@ fn polygon_colours(layers: &[Layer], plot_aes: &Aes, palette: Option<&[Rgba]>) -
     let palette = palette.filter(|p| !p.is_empty());
     let mut colours = Vec::new();
     for layer in layers {
-        let GeomType::Polygon { features } = &layer.geom.geom_type else {
-            continue;
-        };
-        let aes = plot_aes.merge(&layer.aes);
-        let fixed =
-            if layer.palette_default { aes.fill_value } else { aes.fill_value.or(aes.color_value) };
-        for _ in features {
-            let k = colours.len();
-            let colour = match (fixed, palette) {
-                (Some(own), _) => own,
-                (None, Some(p)) => p[k % p.len()],
-                (None, None) => POLYGON_FILL,
+        if let GeomType::Polygon { features } = &layer.geom.geom_type {
+            let aes = plot_aes.merge(&layer.aes);
+            let fixed = if layer.palette_default {
+                aes.fill_value
+            } else {
+                aes.fill_value.or(aes.color_value)
             };
-            colours.push(colour);
+            for _ in features {
+                let k = colours.len();
+                let colour = match (fixed, palette) {
+                    (Some(own), _) => own,
+                    (None, Some(p)) => p[k % p.len()],
+                    (None, None) => POLYGON_FILL,
+                };
+                colours.push(colour);
+            }
         }
     }
     colours
