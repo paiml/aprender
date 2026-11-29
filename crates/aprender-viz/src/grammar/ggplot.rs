@@ -861,6 +861,10 @@ impl BuiltGGPlot {
     /// [`Error::UnsupportedStat`] (`layout()` computes none), and any other geom than these six
     /// and `geom_point` is an [`Error::UnsupportedLayer`].
     ///
+    /// A `geom_polygon` layer, or a `coord_geo` coordinate system, is an
+    /// [`Error::UnsupportedLayer`] or [`Error::UnsupportedCoord`]: `layout()` resolves no polygon
+    /// and applies no projection, so maps are drawn by `to_svg` and `to_framebuffer` only.
+    ///
     /// With a position scale, the plot must be `geom_point` layers with the identity stat under
     /// the default `coord_cartesian()` and no facet ([`Error::UnsupportedLayer`],
     /// [`Error::UnsupportedStat`], [`Error::UnsupportedCoord`] otherwise), and
@@ -878,6 +882,7 @@ impl BuiltGGPlot {
     /// widens the shared scales), and the `geom_point` is refused for a missing, text, short or
     /// infinite `x`/`y` column; those refusals come first.
     pub fn layout(&self) -> Result<BuiltLayout> {
+        geo_plot::refuse_layout(&self.layers, &self.coord)?;
         if self.layers.iter().any(dist::is_dist) {
             if self.x_scale.is_some() || self.y_scale.is_some() {
                 return Err(Error::UnsupportedLayer(

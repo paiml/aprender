@@ -197,3 +197,27 @@ fn a_lone_zero_vertex_ring_is_a_rendering_error() {
     let err = built.to_svg().expect_err("a ring with no vertices bounds no area");
     assert!(matches!(err, Error::Rendering(_)), "got {err:?}");
 }
+
+// ---------------------------------------------------------------------------
+// Review round (MAP-1b): layout() does not draw maps, so it refuses them instead of returning
+// an Ok layout that silently lacks the polygons or ignores the projection.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn polygon_layer_under_layout_is_refused() {
+    let built = map_plot(Coord::geo(Identity), square_with_hole()).build().expect("builds");
+    let err = built.layout().expect_err("layout() does not resolve geom_polygon");
+    assert!(matches!(err, Error::UnsupportedLayer(_)), "got {err:?}");
+}
+
+#[test]
+fn coord_geo_under_layout_is_refused() {
+    let built = GGPlot::new()
+        .geom(Geom::point())
+        .coord(Coord::geo(Identity))
+        .dimensions(180, 180)
+        .build()
+        .expect("builds");
+    let err = built.layout().expect_err("layout() does not apply coord_geo");
+    assert!(matches!(err, Error::UnsupportedCoord(_)), "got {err:?}");
+}
