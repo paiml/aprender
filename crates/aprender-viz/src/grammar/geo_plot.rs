@@ -161,7 +161,7 @@ pub(super) fn map_shapes(
     theme: &Theme,
 ) -> Result<Option<Vec<Shape>>> {
     if layers.iter().any(|l| matches!(l.geom.geom_type, GeomType::Hex { .. })) {
-        return hex_shapes(layers, coord, facet, size, theme.margin).map(Some);
+        return hex_shapes(layers, coord, facet, size, theme).map(Some);
     }
     let Some(pixels) = map_pixels(layers, coord, facet, size, theme.margin)? else {
         return Ok(None);
@@ -184,7 +184,7 @@ fn hex_shapes(
     coord: &Coord,
     facet: &Facet,
     size: (u32, u32),
-    margin: u32,
+    theme: &Theme,
 ) -> Result<Vec<Shape>> {
     use crate::geo::plot::{fit_to_area, Features};
 
@@ -203,12 +203,13 @@ fn hex_shapes(
     let GeomType::Hex { layout, cells } = &layer.geom.geom_type else {
         return Err(alone());
     };
-    // A layer the theme palette coloured (no colour of its own) takes the midnight ramp; a layer
-    // with its own colour keeps the viridis scale (PMAT-7507).
-    let colours = hex_colours(cells, layer.palette_default)?;
+    // Under a palette theme the hexagons take the midnight ramp whatever colour the layer has,
+    // since geom_hex fills from values and ignores a colour; viridis is for no palette (PMAT-7507).
+    let midnight = theme.palette.is_some_and(|p| !p.is_empty());
+    let colours = hex_colours(cells, midnight)?;
     let plane: Features =
         cells.iter().map(|&(cell, _)| vec![hex_plane_ring(layout, cell)]).collect();
-    let fitted = fit_to_area(&plane, plot_area(size, margin));
+    let fitted = fit_to_area(&plane, plot_area(size, theme.margin));
     Ok(fitted.into_iter().zip(colours).collect())
 }
 

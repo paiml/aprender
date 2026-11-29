@@ -85,6 +85,27 @@ fn midnight_hex_fills_run_the_midnight_ramp_with_no_black() {
 }
 
 #[test]
+fn midnight_hex_with_a_layer_colour_still_runs_the_midnight_ramp() {
+    let layout = HexLayout::new((0.0, 0.0), 10.0).expect("valid layout");
+    let cells =
+        vec![(Cell { q: 0, r: 0 }, 0.0), (Cell { q: 1, r: 0 }, 5.0), (Cell { q: 0, r: 1 }, 10.0)];
+    let plot = GGPlot::new()
+        .geom(Geom::hex(layout, cells).aes(Aes::new().color_value(Rgba::RED)))
+        .theme(Theme::midnight())
+        .dimensions(180, 180)
+        .build()
+        .expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    let ramp = ColorScale::midnight_sequential((0.0, 10.0)).expect("valid domain");
+    assert!(count(&fb, ramp.scale(0.0)) > 0, "the lowest value takes the ramp's start colour");
+    assert!(count(&fb, ramp.scale(10.0)) > 0, "the highest value takes the ramp's end colour");
+    let viridis_low = Rgba::rgb(68, 1, 84);
+    assert_eq!(count(&fb, viridis_low), 0, "no viridis low end on midnight");
+    assert_eq!(count(&fb, Rgba::RED), 0, "geom_hex ignores the layer colour");
+    assert_eq!(count(&fb, Rgba::BLACK), 0, "no black mark on midnight");
+}
+
+#[test]
 fn default_theme_keeps_the_viridis_hex_scale() {
     let fb = hex_plot(Theme::grey()).build().expect("builds").to_framebuffer().expect("renders");
     let ramp = ColorScale::midnight_sequential((0.0, 10.0)).expect("valid domain");
