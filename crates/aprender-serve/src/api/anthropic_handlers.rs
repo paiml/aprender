@@ -439,7 +439,10 @@ mod tests {
             error_kind_of(StatusCode::BAD_REQUEST),
             "invalid_request_error"
         );
-        assert_eq!(error_kind_of(StatusCode::SERVICE_UNAVAILABLE), "api_error");
+        assert_eq!(
+            error_kind_of(StatusCode::INTERNAL_SERVER_ERROR),
+            "api_error"
+        );
     }
 
     #[test]
@@ -447,5 +450,87 @@ mod tests {
         assert_eq!(stop_reason_of("length"), "max_tokens");
         assert_eq!(stop_reason_of("stop"), "end_turn");
         assert_eq!(stop_reason_of(""), "end_turn");
+    }
+
+    #[test]
+    fn unknown_top_level_fields_are_refused_not_ignored() {
+        for field in [
+            r#""metadata":{"user_id":"u"}"#,
+            r#""stop":["x"]"#,
+            r#""max_token":8"#,
+        ] {
+            let body = format!(
+                r#"{{"model":"m","max_tokens":8,"messages":[{{"role":"user","content":"x"}}],{field}}}"#
+            );
+            let err = serde_json::from_str::<AnthropicMessagesRequest>(&body)
+                .expect_err("an unknown field is refused");
+            assert!(err.to_string().contains("unknown field"), "{err}");
+        }
+    }
+
+    #[test]
+    fn unknown_fields_inside_a_message_or_block_are_refused_by_name() {
+        let request = parse(
+            r#"{"model":"m","max_tokens":8,
+                "messages":[{"role":"user","content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral"}}]}]}"#,
+        );
+        let err = to_chat_request(&request, "m").expect_err("cache_control is refused");
+        assert!(err.contains("cache_control"), "{err}");
+    }
+
+    #[test]
+    fn a_final_assistant_turn_prefill_is_refused_by_name() {
+        let request = parse(
+            r#"{"model":"m","max_tokens":8,
+                "messages":[{"role":"user","content":"x"},{"role":"assistant","content":"Sure"}]}"#,
+        );
+        let err = to_chat_request(&request, "m").expect_err("prefill is refused");
+        assert!(err.contains("prefill"), "{err}");
+    }
+
+    #[test]
+    fn empty_content_is_refused() {
+        for content in [r#""""#, "[]"] {
+            let request = parse(&format!(
+                r#"{{"model":"m","max_tokens":8,"messages":[{{"role":"user","content":{content}}}]}}"#
+            ));
+            let err = to_chat_request(&request, "m").expect_err("empty content is refused");
+            assert!(err.contains("must not be empty"), "{err}");
+        }
+    }
+
+    #[test]
+    fn temperature_is_bounded_to_the_messages_range() {
+        let request = parse(
+            r#"{"model":"m","max_tokens":8,"temperature":1.5,"messages":[{"role":"user","content":"x"}]}"#,
+        );
+        let err = request.checked_model().expect_err("1.5 is refused");
+        assert!(err.contains("temperature"), "{err}");
+    }
+
+    #[test]
+    fn top_k_zero_is_refused() {
+        let request = parse(
+            r#"{"model":"m","max_tokens":8,"top_k":0,"messages":[{"role":"user","content":"x"}]}"#,
+        );
+        let err = request.checked_model().expect_err("top_k 0 is refused");
+        assert!(err.contains("top_k"), "{err}");
+    }
+
+    #[test]
+    fn upstream_statuses_map_to_their_messages_error_types() {
+        assert_eq!(
+            error_kind_of(StatusCode::UNAUTHORIZED),
+            "authentication_error"
+        );
+        assert_eq!(error_kind_of(StatusCode::FORBIDDEN), "permission_error");
+        assert_eq!(
+            error_kind_of(StatusCode::TOO_MANY_REQUESTS),
+            "rate_limit_error"
+        );
+        assert_eq!(
+            error_kind_of(StatusCode::SERVICE_UNAVAILABLE),
+            "overloaded_error"
+        );
     }
 }
