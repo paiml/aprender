@@ -82,9 +82,10 @@ pub(super) fn refuse_polygons_off_map(_layers: &[Layer], _coord: &Coord) -> Resu
     Ok(())
 }
 
-/// Refuses map plots in `layout()`, which resolves no polygon and applies no projection. Without
-/// this check it returned `Ok` with an empty layer: the polygons vanished and the projection was
-/// ignored, with no error. Maps are drawn by `to_svg()` and `to_framebuffer()` only.
+/// Refuses map plots in `layout()`, which resolves no polygon, applies no projection and resolves
+/// no hexagon. Without this check it returned `Ok` with an empty layer: the polygons and hexagons
+/// vanished and the projection was ignored, with no error. Maps are drawn by `to_svg()` and
+/// `to_framebuffer()` only.
 #[cfg(feature = "geo")]
 pub(super) fn refuse_layout(layers: &[Layer], coord: &Coord) -> Result<()> {
     if layers.iter().any(|l| matches!(l.geom.geom_type, GeomType::Polygon { .. })) {
@@ -95,6 +96,11 @@ pub(super) fn refuse_layout(layers: &[Layer], coord: &Coord) -> Result<()> {
     if matches!(coord, Coord::Geo { .. }) {
         return Err(Error::UnsupportedCoord(
             "coord_geo: layout() does not apply the projection; use to_svg() or to_framebuffer()",
+        ));
+    }
+    if layers.iter().any(|l| matches!(l.geom.geom_type, GeomType::Hex { .. })) {
+        return Err(Error::UnsupportedLayer(
+            "geom_hex: layout() does not resolve hexagons; use to_svg() or to_framebuffer()",
         ));
     }
     Ok(())

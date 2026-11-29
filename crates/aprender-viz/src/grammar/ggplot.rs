@@ -863,7 +863,9 @@ impl BuiltGGPlot {
     ///
     /// A `geom_polygon` layer, or a `coord_geo` coordinate system, is an
     /// [`Error::UnsupportedLayer`] or [`Error::UnsupportedCoord`]: `layout()` resolves no polygon
-    /// and applies no projection, so maps are drawn by `to_svg` and `to_framebuffer` only.
+    /// and applies no projection, so maps are drawn by `to_svg` and `to_framebuffer` only. A
+    /// `geom_hex` layer, alone or beside any other layer, is an [`Error::UnsupportedLayer`] for
+    /// the same reason.
     ///
     /// With a position scale, the plot must be `geom_point` layers with the identity stat under
     /// the default `coord_cartesian()` and no facet ([`Error::UnsupportedLayer`],

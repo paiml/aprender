@@ -8,7 +8,7 @@ use crate::color::Rgba;
 use crate::error::Error;
 use crate::geo::hex::{rasterise, AxialWindow, Cell, HexLayout};
 use crate::geo::projection::{GeoError, Projection};
-use crate::grammar::{Coord, GGPlot, Geom};
+use crate::grammar::{Aes, Coord, DataFrame, GGPlot, Geom};
 use crate::scale::{ColorScale, Scale};
 
 /// The committed SVG of the fixture. Regenerate only with a reviewed change to the geometry.
@@ -317,4 +317,35 @@ fn values_too_close_to_colour_apart_are_refused() {
     let cells = vec![(Cell { q: 0, r: 0 }, 1.0), (Cell { q: 1, r: 0 }, 1.0 + 1e-12)];
     let err = refused(hex_plot(cells));
     assert!(matches!(err, Error::ScaleDomain(_)), "got {err:?}");
+}
+
+/// `layout()` resolves no hexagons, so a plot with a hex layer is refused there with
+/// `UnsupportedLayer`, never `Ok` with no layers (PMAT-7511 review round 2).
+#[test]
+fn layout_refuses_hex_layers() {
+    let is_hex_refusal = |r: &crate::error::Result<crate::grammar::BuiltLayout>| matches!(r, Err(Error::UnsupportedLayer(m)) if m.contains("geom_hex"));
+    let lone = with_hex(GGPlot::new().dimensions(180, 180)).build().expect("builds");
+    assert!(is_hex_refusal(&lone.layout()), "lone hex: {:?}", lone.layout().err());
+
+    let mut df = DataFrame::new();
+    df.add_column_f32("x", &[1.0, 2.0]);
+    df.add_column_f32("y", &[3.0, 4.0]);
+    let with_point = with_hex(
+        GGPlot::new()
+            .data(df)
+            .aes(Aes::new().x("x").y("y"))
+            .geom(Geom::point())
+            .dimensions(180, 180),
+    )
+    .build()
+    .expect("builds");
+    assert!(is_hex_refusal(&with_point.layout()), "hex + point: {:?}", with_point.layout().err());
+
+    let tri = vec![(0.0, 0.0), (10.0, 0.0), (5.0, 10.0)];
+    let with_polygon =
+        with_hex(GGPlot::new().geom(Geom::polygon(vec![vec![tri]])).dimensions(180, 180))
+            .build()
+            .expect("builds");
+    let r = with_polygon.layout();
+    assert!(matches!(r, Err(Error::UnsupportedLayer(_))), "hex + polygon: {:?}", r.err());
 }
