@@ -29,7 +29,8 @@ pub struct Batch {
 pub enum Resume {
     /// Every batch after the client's seq is still in the ring, in seq order.
     Replay(Vec<Batch>),
-    /// The ring no longer covers the gap: the full column at `seq`.
+    /// The ring no longer covers the gap, or the client is ahead of the server
+    /// (the server restarted): the full column at `seq`.
     Snapshot {
         /// Column sequence number the values correspond to.
         seq: u64,
@@ -54,15 +55,6 @@ pub enum FeedError {
         /// Column length in cells.
         len: usize,
     },
-    /// The client claims a seq newer than the server has.
-    FutureSeq {
-        /// Column the resume addressed.
-        column: String,
-        /// Seq the client reported.
-        last_seen: u64,
-        /// Current server seq.
-        current: u64,
-    },
 }
 
 impl std::fmt::Display for FeedError {
@@ -72,16 +64,6 @@ impl std::fmt::Display for FeedError {
             Self::DuplicateColumn(c) => write!(f, "column `{c}` already exists"),
             Self::CellOutOfRange { column, cell, len } => {
                 write!(f, "cell {cell} out of range for `{column}` (len {len})")
-            },
-            Self::FutureSeq {
-                column,
-                last_seen,
-                current,
-            } => {
-                write!(
-                    f,
-                    "`{column}` resume seq {last_seen} is ahead of server seq {current}"
-                )
             },
         }
     }
@@ -158,28 +140,28 @@ impl ColumnFeed {
 
     /// Resume a client that last saw `last_seen_seq` on `column`.
     ///
+    /// A client ahead of the server (the server restarted and its seq reset)
+    /// cannot be replayed from, so it gets a snapshot like any other client the
+    /// ring no longer covers.
+    ///
     /// # Errors
-    /// Returns [`FeedError::UnknownColumn`] or [`FeedError::FutureSeq`].
+    /// Returns [`FeedError::UnknownColumn`] if the column does not exist.
     pub fn resume(&self, column: &str, last_seen_seq: u64) -> Result<Resume, FeedError> {
         let col = self.column(column)?;
-        if last_seen_seq > col.seq {
-            return Err(FeedError::FutureSeq {
-                column: column.to_owned(),
-                last_seen: last_seen_seq,
-                current: col.seq,
-            });
-        }
-        let missing = col.seq - last_seen_seq;
+        let snapshot = || Resume::Snapshot {
+            seq: col.seq,
+            values: col.values.clone(),
+        };
+        let Some(missing) = col.seq.checked_sub(last_seen_seq) else {
+            return Ok(snapshot());
+        };
         let ring_len = col.ring.len();
         match usize::try_from(missing) {
             // The last `missing` ring entries are exactly seqs last_seen+1..=seq.
             Ok(m) if m <= ring_len => Ok(Resume::Replay(
                 col.ring.iter().skip(ring_len - m).cloned().collect(),
             )),
-            _ => Ok(Resume::Snapshot {
-                seq: col.seq,
-                values: col.values.clone(),
-            }),
+            _ => Ok(snapshot()),
         }
     }
 

@@ -84,16 +84,36 @@ fn map_feed_resume_same_seq_is_empty_replay() {
 }
 
 #[test]
-fn map_feed_resume_future_seq_is_error() {
+fn resume_from_a_client_ahead_of_server_is_a_snapshot() {
+    // A server restart resets seq below what a client has already seen. The
+    // client is re-based on a full snapshot, not rejected.
     let mut f = feed_with(8);
     f.apply("lat", &[(0, 1.0)]).expect("a1");
-    let err = f.resume("lat", 2).expect_err("future");
+    match f.resume("lat", 5).expect("ahead client is not an error") {
+        Resume::Snapshot { seq, values } => {
+            assert_eq!(seq, 1);
+            assert_eq!(values, vec![1.0, 0.0, 0.0, 0.0]);
+        },
+        other => panic!("expected snapshot for a client ahead of server, got {other:?}"),
+    }
+}
+
+#[test]
+fn ring_capacity_zero_keeps_no_batches_so_only_a_caught_up_client_replays() {
+    // Capacity 0 is legal: nothing is retained. A client at the head gets an
+    // empty replay; every client behind the head gets a snapshot.
+    let mut f = feed_with(0);
+    f.apply("lat", &[(0, 1.0)]).expect("a1");
+    f.apply("lat", &[(1, 2.0)]).expect("a2");
     assert_eq!(
-        err,
-        FeedError::FutureSeq {
-            column: "lat".to_owned(),
-            last_seen: 2,
-            current: 1
+        f.resume("lat", 2).expect("at head"),
+        Resume::Replay(Vec::new())
+    );
+    assert_eq!(
+        f.resume("lat", 1).expect("one behind"),
+        Resume::Snapshot {
+            seq: 2,
+            values: vec![1.0, 2.0, 0.0, 0.0]
         }
     );
 }
