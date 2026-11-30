@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.75.5] - 2026-11-30
+
+Release from 784f4ab22 (green on x86-main). Patch release: the 0.75.0 line plus the
+changes merged since 0.75.4.
+
+### Changed
+- `pv shapes`: `sh:or`, `sh:not`, qualified value shapes and sequence paths (#7577).
+- `pv`: shape-validates an N-Triples data graph against YAML shapes (#7564); `targetSubjectsOf`, `hasValue`, `equals` and `pattern` flags (#7568).
+- Test library: the default `BrowserConfig` launches headless (#7570).
+- Presentar: containers emit children; text, button and image HTML-escaped (#7538 parts 1-2).
+- Map and viz: opt-in midnight theme and categorical palette (#7576); MAP-5 headless baseline pinned (#7571).
+- CI: nightly picks the last green main commit when HEAD is red (#7543).
+
+### Fixed
+- Dependencies: `ed25519-dalek` and `x25519-dalek` 3, clearing RUSTSEC-2026-0620 (#7566).
+- Contracts: MAP-0 fix-forward: anchored-zoom scale bound, pole cases scoped (ad7326573).
+
 ## [0.75.0] - 2026-11-18
 
 Qwen 4: preview architecture; 6/7 ops at parity; decode and KV-cache land in 0.75.x.
