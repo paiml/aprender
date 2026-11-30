@@ -170,8 +170,8 @@ pub enum Commands {
         /// Text prompt for generation (for LLM models)
         #[arg(short, long)]
         prompt: Option<PromptText>,
-        /// Maximum tokens to generate (default: 32)
-        #[arg(short = 'n', long, default_value = "32")]
+        /// Maximum tokens to generate (default: generate to end of turn, bounded by the context window)
+        #[arg(short = 'n', long, default_value_t = crate::commands::run::DEFAULT_MAX_TOKENS)]
         max_tokens: usize,
         /// Enable streaming output
         #[arg(long)]

@@ -918,6 +918,9 @@ fn build_final_json(
         "prompt_tokens": result.usage.prompt_tokens,
         "completion_tokens": result.usage.completion_tokens,
         "finish_reason": result.usage.finish_reason,
+        // #7482 U-04: the same reason under the name the ticket uses; `end-of-turn` is
+        // the EOS stop, `length` the budget cut.
+        "stop_reason": stop_reason_label(result.usage.finish_reason),
         "context_length": result.usage.context_length,
         // #3981: `tok_per_sec` is over generation when these are present. `inference_time_ms`
         // is the whole window (load, upload, F2, generation), kept for compatibility.
