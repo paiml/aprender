@@ -9,20 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.75.5] - 2026-11-30
 
-Release from 784f4ab22 (green on x86-main). Patch release: the 0.75.0 line plus the
-changes merged since 0.75.4.
+Release from 784f4ab22 (green on x86-main) plus the merge of origin/main at 002bbbcb2
+(six commits, listed below; 784f4ab22 CI does not cover them). Patch release: the 0.75.0
+line plus the changes merged since 0.75.4. Commits not listed are docs, CI and
+test-only changes; the full range is `git log v0.75.4..HEAD`.
 
 ### Changed
+- Store: one model store for `run`, `pull`, `list`, `rm` and `serve` (#7492).
 - `pv shapes`: `sh:or`, `sh:not`, qualified value shapes and sequence paths (#7577).
 - `pv`: shape-validates an N-Triples data graph against YAML shapes (#7564); `targetSubjectsOf`, `hasValue`, `equals` and `pattern` flags (#7568).
 - Test library: the default `BrowserConfig` launches headless (#7570).
 - Presentar: containers emit children; text, button and image HTML-escaped (#7538 parts 1-2).
 - Map and viz: opt-in midnight theme and categorical palette (#7576); MAP-5 headless baseline pinned (#7571).
+- Map and viz: MAP-5 slice 1, headless map runtime core (#7525); MAP-0 map kernel contracts (#7520).
+- Geo and viz (from main, #7580, #7588): geo core, readers, projections and simplification; polygon fill, `geo` plot and `coord_geo`.
+- Map (from main, #7573, #7574): URL state codec and history policy; headless column feed hub with resume and hash.
 - CI: adds `scripts/nightly_green_sha.sh`, a last-green-commit selector; not yet wired into any workflow (#7543).
 
 ### Fixed
+- Store: `pull` and `run` no longer overwrite the model store manifest (#7501).
 - Dependencies: `ed25519-dalek` and `x25519-dalek` 3, clearing RUSTSEC-2026-0620 (#7566).
 - Contracts: MAP-0 fix-forward: anchored-zoom scale bound, pole cases scoped (ad7326573).
+
+### Tests
+- `pv`: vendored W3C cases for `or`, `not`, `hasValue`, `targetSubjectsOf`, `equals` and sequence paths (#7583, #7590, from main).
 
 ## [0.75.0] - 2026-11-18
 
