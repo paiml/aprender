@@ -1,0 +1,306 @@
+//! MAP-8 route tests (PMAT-7553): a real axum server on 127.0.0.1:0 and a tokio-tungstenite
+//! client that applies frames with the crate's [`Mirror`]. Covers the replay path, the
+//! snapshot path (ring overflow), a restarted server whose seq is already past the client's,
+//! the lagged-receiver close, and an unknown column.
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+
+use super::codec::{decode_server_frame, encode_hello, Hello, ServerFrame};
+use super::route::{router, SharedFeed};
+use super::{hash_values, FeedHub, Mirror};
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+const COLUMN: &str = "elev";
+const CELLS: usize = 16;
+const EPOCH: u64 = 7;
+const FRAME_WAIT: Duration = Duration::from_secs(5);
+
+/// A shared feed with `COLUMN` registered, a ring of `ring` batches and the given epoch.
+fn shared(epoch: u64, ring: usize) -> SharedFeed {
+    let shared = SharedFeed::new(FeedHub::new(ring), epoch, 256);
+    shared.register(COLUMN, CELLS).expect("register column");
+    shared
+}
+
+/// Deterministic batch `step` of history `salt`. Two histories with different salts end
+/// with different columns, so a mirror that replays the wrong history cannot match by luck.
+fn changes(step: u32, salt: u32) -> Vec<(u32, f32)> {
+    (0..3)
+        .map(|k| {
+            let cell = (step * 5 + k * 7 + salt) % CELLS as u32;
+            let value = (step * 31 + k * 17 + salt * 101) as f32 * 0.125 - 3.0;
+            (cell, value)
+        })
+        .collect()
+}
+
+/// Apply steps `from..to` of history `salt`.
+fn apply_steps(shared: &SharedFeed, from: u32, to: u32, salt: u32) {
+    for step in from..to {
+        shared
+            .apply(COLUMN, &changes(step, salt))
+            .expect("apply batch");
+    }
+}
+
+/// The server's `(seq, hash)` for `COLUMN`.
+fn server_state(shared: &SharedFeed) -> (u64, u64) {
+    shared.with_feed(|feed| {
+        (
+            feed.seq(COLUMN).expect("column"),
+            feed.hash(COLUMN).expect("column"),
+        )
+    })
+}
+
+/// Bind `127.0.0.1:0` and serve `shared` on it in the background.
+async fn spawn(shared: SharedFeed) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router(shared)).await;
+    });
+    addr
+}
+
+/// Open the WebSocket for `COLUMN` and send `hello` as the first binary frame.
+async fn connect(addr: SocketAddr, hello: Hello) -> Socket {
+    let url = format!("ws://{addr}/map/feed/{COLUMN}");
+    let (mut ws, _) = connect_async(url).await.expect("websocket connects");
+    ws.send(Message::Binary(encode_hello(hello)))
+        .await
+        .expect("hello sent");
+    ws
+}
+
+/// Client state: the mirror, and the server epoch it last saw in a Snapshot.
+struct Client {
+    mirror: Mirror,
+    epoch: u64,
+}
+
+impl Client {
+    fn new() -> Self {
+        Self {
+            mirror: Mirror {
+                seq: 0,
+                values: vec![0.0; CELLS],
+            },
+            epoch: 0,
+        }
+    }
+
+    fn hello(&self) -> Hello {
+        Hello {
+            last_seen_seq: self.mirror.seq,
+            epoch: self.epoch,
+        }
+    }
+
+    fn apply(&mut self, frame: &ServerFrame) {
+        match frame {
+            ServerFrame::Batch(batch) => self
+                .mirror
+                .apply_batch(batch)
+                .expect("batch applies to the mirror"),
+            ServerFrame::Snapshot {
+                seq,
+                hash,
+                epoch,
+                values,
+            } => {
+                assert_eq!(
+                    hash_values(values),
+                    *hash,
+                    "snapshot hash matches its values"
+                );
+                self.mirror = Mirror::from_snapshot(*seq, values.clone());
+                self.epoch = *epoch;
+            },
+        }
+    }
+}
+
+/// Read frames into `client` until its mirror reaches `target`. Returns the frames read.
+async fn read_until(ws: &mut Socket, client: &mut Client, target: u64) -> Vec<ServerFrame> {
+    let mut frames = Vec::new();
+    while client.mirror.seq < target {
+        let msg = timeout(FRAME_WAIT, ws.next())
+            .await
+            .expect("a frame arrives before the wait ends")
+            .expect("stream still open")
+            .expect("no websocket error");
+        let Message::Binary(bytes) = msg else {
+            panic!("expected a binary frame, got {msg:?}");
+        };
+        let frame = decode_server_frame(&bytes).expect("frame decodes");
+        client.apply(&frame);
+        frames.push(frame);
+    }
+    frames
+}
+
+#[tokio::test]
+async fn map_feed_route_replay_path_reconnects_to_server_hash() {
+    let shared = shared(EPOCH, 64);
+    apply_steps(&shared, 0, 5, 1);
+    let addr = spawn(shared.clone()).await;
+
+    let mut client = Client::new();
+    let mut ws = connect(addr, client.hello()).await;
+    let first = read_until(&mut ws, &mut client, 5).await;
+    assert!(
+        matches!(first.as_slice(), [ServerFrame::Snapshot { .. }]),
+        "a first connect has no epoch, so it gets a snapshot, got {first:?}"
+    );
+    drop(ws);
+
+    apply_steps(&shared, 5, 8, 1);
+    let mut ws = connect(addr, client.hello()).await;
+    let resumed = read_until(&mut ws, &mut client, 8).await;
+    assert!(
+        resumed.iter().all(|f| matches!(f, ServerFrame::Batch(_))),
+        "the ring still reaches back, so the resume is a replay, got {resumed:?}"
+    );
+    assert_eq!(resumed.len(), 3, "exactly the three missed batches");
+    assert_eq!(
+        (client.mirror.seq, client.mirror.hash()),
+        server_state(&shared)
+    );
+}
+
+#[tokio::test]
+async fn map_feed_route_snapshot_path_reconnects_to_server_hash() {
+    let shared = shared(EPOCH, 2);
+    apply_steps(&shared, 0, 5, 1);
+    let addr = spawn(shared.clone()).await;
+
+    let mut client = Client::new();
+    let mut ws = connect(addr, client.hello()).await;
+    read_until(&mut ws, &mut client, 5).await;
+    drop(ws);
+
+    // The ring holds two batches; the client is six behind, so the ring overflowed.
+    apply_steps(&shared, 5, 15, 1);
+    let mut ws = connect(addr, client.hello()).await;
+    let resumed = read_until(&mut ws, &mut client, 15).await;
+    assert!(
+        matches!(resumed.as_slice(), [ServerFrame::Snapshot { .. }]),
+        "the ring overflowed, so the resume is one snapshot, got {resumed:?}"
+    );
+    assert_eq!(
+        (client.mirror.seq, client.mirror.hash()),
+        server_state(&shared)
+    );
+}
+
+#[tokio::test]
+async fn map_feed_route_restarted_server_snapshots_even_when_seq_is_past_the_client() {
+    let old = shared(1, 64);
+    apply_steps(&old, 0, 10, 1);
+    let old_addr = spawn(old).await;
+
+    let mut client = Client::new();
+    let mut ws = connect(old_addr, client.hello()).await;
+    read_until(&mut ws, &mut client, 10).await;
+    drop(ws);
+    assert_eq!(client.epoch, 1, "the client learned the old epoch");
+
+    // A restarted server: new epoch, and its seq (15) has passed the client's (10). Its
+    // history differs, so replaying batches 11..15 onto the client's mirror would not match.
+    let restarted = shared(2, 64);
+    apply_steps(&restarted, 0, 15, 2);
+    let new_addr = spawn(restarted.clone()).await;
+
+    let mut ws = connect(new_addr, client.hello()).await;
+    let frames = read_until(&mut ws, &mut client, 15).await;
+    assert!(
+        matches!(
+            frames.as_slice(),
+            [ServerFrame::Snapshot {
+                seq: 15,
+                epoch: 2,
+                ..
+            }]
+        ),
+        "a different epoch gets one snapshot at seq 15 under epoch 2, got {frames:?}"
+    );
+    assert_eq!(client.epoch, 2);
+    assert_eq!(
+        (client.mirror.seq, client.mirror.hash()),
+        server_state(&restarted)
+    );
+}
+
+#[tokio::test]
+async fn map_feed_route_lagged_receiver_is_closed_with_an_error() {
+    // Live capacity 1. The test applies 50 batches without yielding, so the connection's
+    // receiver has lagged before its task runs again.
+    let shared = SharedFeed::new(FeedHub::new(64), EPOCH, 1);
+    shared.register(COLUMN, CELLS).expect("register column");
+    let addr = spawn(shared.clone()).await;
+
+    let mut client = Client::new();
+    let mut ws = connect(addr, client.hello()).await;
+    // The empty column gets its one snapshot; by then the connection has subscribed.
+    let first = timeout(FRAME_WAIT, ws.next())
+        .await
+        .expect("snapshot arrives")
+        .expect("stream open")
+        .expect("no websocket error");
+    let Message::Binary(bytes) = first else {
+        panic!("expected the snapshot frame, got {first:?}");
+    };
+    assert!(matches!(
+        decode_server_frame(&bytes),
+        Ok(ServerFrame::Snapshot { .. })
+    ));
+
+    apply_steps(&shared, 0, 50, 1);
+
+    let closing = timeout(FRAME_WAIT, ws.next())
+        .await
+        .expect("the server closes the lagged connection")
+        .expect("a close frame, not an open stream")
+        .expect("no websocket error");
+    match closing {
+        Message::Close(Some(frame)) => {
+            assert_eq!(
+                u16::from(frame.code),
+                1011,
+                "an error close, not a normal one"
+            );
+            assert_eq!(frame.reason, "lagged", "the close names the lag");
+        },
+        other => panic!("expected an error close frame, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn map_feed_route_unknown_column_sends_no_frames() {
+    let shared = shared(EPOCH, 8);
+    let addr = spawn(shared).await;
+    let url = format!("ws://{addr}/map/feed/nope");
+    let (mut ws, _) = connect_async(url).await.expect("websocket connects");
+    ws.send(Message::Binary(encode_hello(Hello {
+        last_seen_seq: 0,
+        epoch: 0,
+    })))
+    .await
+    .expect("hello sent");
+    let next = timeout(FRAME_WAIT, ws.next())
+        .await
+        .expect("the server answers");
+    assert!(
+        !matches!(next, Some(Ok(Message::Binary(_)))),
+        "an unknown column gets no data frames, got {next:?}"
+    );
+}
