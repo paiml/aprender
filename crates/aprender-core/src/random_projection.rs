@@ -1,10 +1,18 @@
 //! Random projection helpers (CRUX-N-13).
 
 /// Smallest target dimension the Johnson-Lindenstrauss lemma guarantees for
-/// `n_samples` points at distortion `eps`.
+/// `n_samples` points at distortion `eps`:
+/// `floor(4 ln n / (eps^2/2 - eps^3/3))`.
+///
+/// Returns `None` when `n_samples` is 0 or `eps` is outside `(0, 1)`.
 #[must_use]
-pub fn johnson_lindenstrauss_min_dim(_n_samples: usize, _eps: f64) -> Option<usize> {
-    None
+pub fn johnson_lindenstrauss_min_dim(n_samples: usize, eps: f64) -> Option<usize> {
+    if n_samples == 0 || !(eps > 0.0 && eps < 1.0) {
+        return None;
+    }
+    let denominator = eps.powi(2) / 2.0 - eps.powi(3) / 3.0;
+    let dim = (4.0 * (n_samples as f64).ln() / denominator).floor();
+    Some(dim as usize)
 }
 
 #[cfg(test)]
