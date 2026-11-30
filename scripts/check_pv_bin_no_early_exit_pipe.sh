@@ -9,6 +9,8 @@
 # blanks the version, and a correct binary is refused as STALE. Reading the
 # first line with awk and no early `exit` lets the producer finish.
 #
+# CI: this file runs through scripts/guard_tree.sh --no-cargo (the cargo-free guard
+# subset, selected by a textual scan of each guard source).
 # The fixture is synthesized, never the dev box's real pv: a fake binary that
 # prints the identity line the real one prints, then ~1 MiB of further lines.
 #
