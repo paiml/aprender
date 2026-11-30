@@ -1,10 +1,10 @@
-# PR Authorization Gate — block PRs from unauthorized contributors
-# Calls reusable workflow from paiml/.github
+# PR Authorization Gate. FOLDED INTO ci.yml (CRUSH item 2): jobs `pr-authorize` and `no-pull-request-target` there
+# run on pull_request opened/reopened. This file no longer triggers on PRs. It is kept only because the worker
+# brief deletes no files; a follow-up removes it. On workflow_dispatch both jobs skip (no PR head repo).
 name: PR Gate
 
 on:
-  pull_request:
-    types: [opened, reopened]
+  workflow_dispatch:
 
 # RS-01 (infra#3828): one run per PR; a reopen supersedes the run it replaces.
 concurrency:
