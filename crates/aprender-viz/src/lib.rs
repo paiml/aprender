@@ -254,6 +254,9 @@ pub mod prompt;
 #[cfg(feature = "wasm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 pub mod wasm;
+/// MAP-2 browser smoke export: one Mercator-projected polygon on a canvas (PMAT-7510).
+#[cfg(all(feature = "wasm", feature = "geo"))]
+pub mod wasm_map2;
 /// Dashboard widgets for experiment tracking and visualization.
 pub mod widgets;
 // ============================================================================

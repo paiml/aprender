@@ -91,7 +91,7 @@ serde-saphyr = { workspace = true, optional = true }
 # hides these from wasm32-unknown-unknown (#6911). Optional, so non-wasm builds never pull them.
 wasm-bindgen = { version = "0.2", optional = true }
 js-sys = { version = "0.3", optional = true }
-web-sys = { version = "0.3", optional = true, features = ["console"] }
+web-sys = { version = "0.3", optional = true, features = ["console", "Document", "Element", "HtmlCanvasElement", "CanvasRenderingContext2d", "HtmlElement", "ImageData", "Node", "Window"] }
 
 # Dynamic library loading for AMD GPU (ROCm SMI)
 [target.'cfg(target_os = "linux")'.dependencies]
