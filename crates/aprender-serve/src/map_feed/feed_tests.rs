@@ -215,6 +215,15 @@ fn map_feed_fnv1a_matches_published_vector() {
 }
 
 #[test]
+fn map_feed_column_hash_matches_fnv1a_literal() {
+    // Pinned from the FNV-1a 64 definition, not from this crate: offset basis
+    // 0xcbf2_9ce4_8422_2325, prime 0x0000_0100_0000_01b3, bytes of 1.0f32 in
+    // little-endian order (00 00 80 3f). The same arithmetic reproduces the
+    // published vector for "a" (0xaf63_dc4c_8601_ec8c), so the literal is trusted.
+    assert_eq!(column_hash(&[1.0]), 0x4b72_477f_9c5c_2f98);
+}
+
+#[test]
 fn map_feed_column_hash_is_deterministic_and_order_sensitive() {
     let a = [1.5_f32, -2.0];
     assert_eq!(column_hash(&a), column_hash(&a));
