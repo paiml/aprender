@@ -1,233 +1,332 @@
-//! MAP-8 column feed hub (PMAT-7552, epic #7507).
+//! Column feed hub for realtime maps (APR-MAP-001, MAP-8 slice 1, row #7516;
+//! hardened under PMAT-7552).
 //!
-//! Named `f32` columns, each with a monotonic sequence number and a bounded
-//! ring of recent change batches. A client that last saw `seq = n` asks
-//! [`ColumnFeed::resume`]: it gets the missing batches when the ring still
-//! holds them, otherwise a full snapshot. [`column_hash`] lets the client
-//! check its mirror against the server after a resume.
-//!
-//! Headless: no network code lives here.
+//! Headless: no socket, no network code, no new dependencies. Each named f32
+//! column carries a monotonic sequence number and a bounded ring of recent
+//! change batches. A client that last saw `seq` resumes by replay when the
+//! ring still holds the batches after it, and otherwise takes a full snapshot.
+//! A deterministic column hash lets the client verify its mirror after a resume.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 
-/// FNV-1a 64-bit offset basis.
-pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-/// FNV-1a 64-bit prime.
-pub const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-/// One applied change batch: its sequence number and the `(cell, value)` writes.
+/// One applied change batch: the sequence number it was assigned and the
+/// `(cell, value)` pairs it wrote.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Batch {
-    /// Sequence number assigned by [`ColumnFeed::apply`].
+    /// Sequence number assigned by the hub.
     pub seq: u64,
-    /// `(cell index, new value)` pairs, in apply order.
+    /// Cell writes, in order.
     pub changes: Vec<(u32, f32)>,
 }
 
-/// Answer to a resume request.
+/// What a client gets back from [`FeedHub::resume`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Resume {
-    /// Every batch after the client's seq is still in the ring, in seq order.
+    /// The ring still holds every batch after the client's `last_seen`, in order.
     Replay(Vec<Batch>),
-    /// The ring no longer covers the gap, or the client is ahead of the server
-    /// (the server restarted): the full column at `seq`.
+    /// The ring no longer reaches back to `last_seen` (or the client is ahead
+    /// of the server): the full column at `seq`.
     Snapshot {
-        /// Column sequence number the values correspond to.
+        /// Sequence number the snapshot is taken at.
         seq: u64,
-        /// Full column values at `seq`.
+        /// Every cell value of the column.
         values: Vec<f32>,
     },
 }
 
-/// Errors from [`ColumnFeed`].
+/// Why a hub operation was refused. A refused call changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedError {
-    /// No column with this name exists.
+    /// No column with this name is registered.
     UnknownColumn(String),
-    /// A column with this name already exists.
-    DuplicateColumn(String),
-    /// A change addressed a cell at or beyond the column length.
+    /// A cell index is not below the column length.
     CellOutOfRange {
-        /// Column the change addressed.
-        column: String,
-        /// Offending cell index.
+        /// The offending cell index.
         cell: u32,
-        /// Column length in cells.
-        len: usize,
+        /// The column length.
+        cells: usize,
     },
+    /// A column with this name is already registered; the existing column is
+    /// left unchanged.
+    DuplicateColumn(String),
 }
 
-impl std::fmt::Display for FeedError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for FeedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownColumn(c) => write!(f, "unknown column `{c}`"),
-            Self::DuplicateColumn(c) => write!(f, "column `{c}` already exists"),
-            Self::CellOutOfRange { column, cell, len } => {
-                write!(f, "cell {cell} out of range for `{column}` (len {len})")
+            Self::UnknownColumn(name) => write!(f, "no column named `{name}`"),
+            Self::CellOutOfRange { cell, cells } => {
+                write!(
+                    f,
+                    "cell {cell} is out of range for a column of {cells} cells"
+                )
             },
+            Self::DuplicateColumn(name) => write!(f, "column `{name}` is already registered"),
         }
     }
 }
 
 impl std::error::Error for FeedError {}
 
-/// Named `f32` columns with per-column sequence numbers and bounded batch rings.
-#[derive(Debug)]
-pub struct ColumnFeed {
-    ring_capacity: usize,
-    columns: BTreeMap<String, Column>,
+/// Why a [`Mirror`] refused a batch or a replay. A refused call changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirrorError {
+    /// The batch is past the next expected sequence number, so batches are missing.
+    Gap {
+        /// The sequence number the mirror had caught up to.
+        have: u64,
+        /// The sequence number of the refused batch.
+        got: u64,
+    },
+    /// A cell index is not below the mirror's length.
+    CellOutOfRange {
+        /// The offending cell index.
+        cell: u32,
+        /// The mirror's length.
+        cells: usize,
+    },
 }
+
+impl fmt::Display for MirrorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Gap { have, got } => write!(
+                f,
+                "batch {got} leaves a gap after seq {have}: batches {} to {} are missing",
+                have + 1,
+                got - 1
+            ),
+            Self::CellOutOfRange { cell, cells } => {
+                write!(
+                    f,
+                    "cell {cell} is out of range for a mirror of {cells} cells"
+                )
+            },
+        }
+    }
+}
+
+impl std::error::Error for MirrorError {}
 
 #[derive(Debug)]
 struct Column {
     values: Vec<f32>,
     seq: u64,
-    ring: std::collections::VecDeque<Batch>,
+    ring: VecDeque<Batch>,
 }
 
-impl ColumnFeed {
-    /// Create an empty feed that keeps the last `ring_capacity` batches per column.
+/// A set of named f32 columns with a bounded change ring per column.
+#[derive(Debug)]
+pub struct FeedHub {
+    ring_cap: usize,
+    columns: BTreeMap<String, Column>,
+}
+
+impl FeedHub {
+    /// A hub that keeps the last `ring_cap` batches per column (at least 1).
     #[must_use]
-    pub fn new(ring_capacity: usize) -> Self {
+    pub fn new(ring_cap: usize) -> Self {
         Self {
-            ring_capacity,
+            ring_cap: ring_cap.max(1),
             columns: BTreeMap::new(),
         }
     }
 
-    /// Add a column of `cells` zeroed cells at seq 0.
+    /// Create a column of `cells` cells, all `0.0`, at sequence 0.
     ///
-    /// # Errors
-    /// Returns [`FeedError::DuplicateColumn`] if the name is already taken.
-    pub fn add_column(&mut self, name: &str, cells: usize) -> Result<(), FeedError> {
+    /// A name that is already registered is refused with
+    /// [`FeedError::DuplicateColumn`]: the existing column keeps its values,
+    /// its sequence number and its ring.
+    pub fn register(&mut self, name: &str, cells: usize) -> Result<(), FeedError> {
         if self.columns.contains_key(name) {
             return Err(FeedError::DuplicateColumn(name.to_owned()));
         }
-        let col = Column {
-            values: vec![0.0; cells],
-            seq: 0,
-            ring: Default::default(),
-        };
-        self.columns.insert(name.to_owned(), col);
+        self.columns.insert(
+            name.to_owned(),
+            Column {
+                values: vec![0.0; cells],
+                seq: 0,
+                ring: VecDeque::new(),
+            },
+        );
         Ok(())
     }
 
-    /// Apply a change batch atomically and return the column's new seq.
-    ///
-    /// # Errors
-    /// Returns [`FeedError::UnknownColumn`] or [`FeedError::CellOutOfRange`]
-    /// without changing any state.
+    /// Apply a batch to `column` and return its new sequence number.
+    /// Every cell is checked before any is written, so a refused batch is a no-op.
     pub fn apply(&mut self, column: &str, changes: &[(u32, f32)]) -> Result<u64, FeedError> {
-        let ring_capacity = self.ring_capacity;
+        let ring_cap = self.ring_cap;
         let col = self
             .columns
             .get_mut(column)
             .ok_or_else(|| FeedError::UnknownColumn(column.to_owned()))?;
-        let resolved = resolve_cells(column, col.values.len(), changes)?;
-        for (index, value) in resolved {
-            col.values[index] = value;
+        let cells = col.values.len();
+        if let Some(&(cell, _)) = changes.iter().find(|(c, _)| *c as usize >= cells) {
+            return Err(FeedError::CellOutOfRange { cell, cells });
+        }
+        for &(cell, value) in changes {
+            col.values[cell as usize] = value;
         }
         col.seq += 1;
         col.ring.push_back(Batch {
             seq: col.seq,
             changes: changes.to_vec(),
         });
-        while col.ring.len() > ring_capacity {
+        while col.ring.len() > ring_cap {
             col.ring.pop_front();
         }
         Ok(col.seq)
     }
 
-    /// Resume a client that last saw `last_seen_seq` on `column`.
-    ///
-    /// A client ahead of the server (the server restarted and its seq reset)
-    /// cannot be replayed from, so it gets a snapshot like any other client the
-    /// ring no longer covers.
-    ///
-    /// # Errors
-    /// Returns [`FeedError::UnknownColumn`] if the column does not exist.
-    pub fn resume(&self, column: &str, last_seen_seq: u64) -> Result<Resume, FeedError> {
-        let col = self.column(column)?;
-        let snapshot = || Resume::Snapshot {
-            seq: col.seq,
-            values: col.values.clone(),
-        };
-        let Some(missing) = col.seq.checked_sub(last_seen_seq) else {
-            return Ok(snapshot());
-        };
-        let ring_len = col.ring.len();
-        match usize::try_from(missing) {
-            // The last `missing` ring entries are exactly seqs last_seen+1..=seq.
-            Ok(m) if m <= ring_len => Ok(Resume::Replay(
-                col.ring.iter().skip(ring_len - m).cloned().collect(),
+    /// Current sequence number of `column`, if it exists.
+    #[must_use]
+    pub fn seq(&self, column: &str) -> Option<u64> {
+        self.columns.get(column).map(|c| c.seq)
+    }
+
+    /// Current cell values of `column`, if it exists.
+    #[must_use]
+    pub fn values(&self, column: &str) -> Option<&[f32]> {
+        self.columns.get(column).map(|c| c.values.as_slice())
+    }
+
+    /// What a client that last saw `last_seen` needs to catch up.
+    #[must_use]
+    pub fn resume(&self, column: &str, last_seen: u64) -> Option<Resume> {
+        let col = self.columns.get(column)?;
+        if last_seen > col.seq {
+            return Some(snapshot(col));
+        }
+        if last_seen == col.seq {
+            return Some(Resume::Replay(Vec::new()));
+        }
+        // The ring holds contiguous seqs ending at `col.seq`, so it reaches
+        // back far enough exactly when its oldest seq is at most `last_seen + 1`.
+        match col.ring.front() {
+            Some(oldest) if oldest.seq <= last_seen + 1 => Some(Resume::Replay(
+                col.ring
+                    .iter()
+                    .filter(|b| b.seq > last_seen)
+                    .cloned()
+                    .collect(),
             )),
-            _ => Ok(snapshot()),
+            _ => Some(snapshot(col)),
         }
     }
 
-    /// Current seq of `column`.
-    ///
-    /// # Errors
-    /// Returns [`FeedError::UnknownColumn`] if the column does not exist.
-    pub fn seq(&self, column: &str) -> Result<u64, FeedError> {
-        self.column(column).map(|c| c.seq)
-    }
-
-    /// Current values of `column`.
-    ///
-    /// # Errors
-    /// Returns [`FeedError::UnknownColumn`] if the column does not exist.
-    pub fn values(&self, column: &str) -> Result<&[f32], FeedError> {
-        self.column(column).map(|c| c.values.as_slice())
-    }
-
-    fn column(&self, column: &str) -> Result<&Column, FeedError> {
-        self.columns
-            .get(column)
-            .ok_or_else(|| FeedError::UnknownColumn(column.to_owned()))
+    /// Deterministic FNV-1a hash over the column's value bits.
+    #[must_use]
+    pub fn hash(&self, column: &str) -> Option<u64> {
+        self.columns.get(column).map(|c| hash_values(&c.values))
     }
 }
 
-/// Validate every cell of a batch before any write, so a rejected batch changes nothing.
-fn resolve_cells(
-    column: &str,
-    len: usize,
-    changes: &[(u32, f32)],
-) -> Result<Vec<(usize, f32)>, FeedError> {
-    changes
-        .iter()
-        .map(|&(cell, value)| {
-            usize::try_from(cell)
-                .ok()
-                .filter(|&index| index < len)
-                .map(|index| (index, value))
-                .ok_or_else(|| FeedError::CellOutOfRange {
-                    column: column.to_owned(),
-                    cell,
-                    len,
-                })
-        })
-        .collect()
+fn snapshot(col: &Column) -> Resume {
+    Resume::Snapshot {
+        seq: col.seq,
+        values: col.values.clone(),
+    }
 }
 
-/// Fold `bytes` into an FNV-1a 64-bit running hash.
+/// FNV-1a over the little-endian bit pattern of each value.
 #[must_use]
-pub fn fnv1a_extend(hash: u64, bytes: &[u8]) -> u64 {
-    bytes
-        .iter()
-        .fold(hash, |h, &b| (h ^ u64::from(b)).wrapping_mul(FNV_PRIME))
-}
-
-/// Deterministic hash of a column: FNV-1a over the little-endian bytes of each value.
-#[must_use]
-pub fn column_hash(values: &[f32]) -> u64 {
+pub fn hash_values(values: &[f32]) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
     values
         .iter()
-        .fold(FNV_OFFSET, |h, v| fnv1a_extend(h, &v.to_le_bytes()))
+        .flat_map(|v| v.to_bits().to_le_bytes())
+        .fold(OFFSET, |h, b| (h ^ u64::from(b)).wrapping_mul(PRIME))
+}
+
+/// A client-side mirror of one column, kept in step by [`Resume`] results and
+/// by single batches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mirror {
+    /// Sequence number the mirror has caught up to.
+    pub seq: u64,
+    /// Mirrored cell values.
+    pub values: Vec<f32>,
+}
+
+/// Decide whether `batch` is new to a mirror at `seq` with `cells` cells.
+/// `Ok(false)` means it is already included; `Ok(true)` means it applies;
+/// an error means it must not be applied.
+fn admit(seq: u64, cells: usize, batch: &Batch) -> Result<bool, MirrorError> {
+    if batch.seq <= seq {
+        return Ok(false);
+    }
+    if batch.seq - seq > 1 {
+        return Err(MirrorError::Gap {
+            have: seq,
+            got: batch.seq,
+        });
+    }
+    if let Some(&(cell, _)) = batch.changes.iter().find(|(c, _)| *c as usize >= cells) {
+        return Err(MirrorError::CellOutOfRange { cell, cells });
+    }
+    Ok(true)
+}
+
+impl Mirror {
+    /// A mirror that starts from a snapshot.
+    #[must_use]
+    pub fn from_snapshot(seq: u64, values: Vec<f32>) -> Self {
+        Self { seq, values }
+    }
+
+    /// Bring the mirror up to date with a resume result. A refused replay
+    /// changes nothing: the whole replay is checked before any batch is written.
+    pub fn apply_resume(&mut self, resume: &Resume) -> Result<(), MirrorError> {
+        match resume {
+            Resume::Snapshot { seq, values } => {
+                self.seq = *seq;
+                self.values.clone_from(values);
+                Ok(())
+            },
+            Resume::Replay(batches) => {
+                let cells = self.values.len();
+                let mut seq = self.seq;
+                let mut fresh = Vec::new();
+                for b in batches {
+                    if admit(seq, cells, b)? {
+                        seq = b.seq;
+                        fresh.push(b);
+                    }
+                }
+                for b in fresh {
+                    self.write(b);
+                }
+                Ok(())
+            },
+        }
+    }
+
+    /// Apply one batch. Batches at or before the mirror's `seq` are already
+    /// included and are skipped. A batch past the next expected seq (a gap)
+    /// or with a cell out of range is refused and changes nothing.
+    pub fn apply_batch(&mut self, batch: &Batch) -> Result<(), MirrorError> {
+        if admit(self.seq, self.values.len(), batch)? {
+            self.write(batch);
+        }
+        Ok(())
+    }
+
+    /// Write a batch that [`admit`] has already accepted.
+    fn write(&mut self, batch: &Batch) {
+        for &(cell, value) in &batch.changes {
+            self.values[cell as usize] = value;
+        }
+        self.seq = batch.seq;
+    }
+
+    /// Hash of the mirror's values, comparable with [`FeedHub::hash`].
+    #[must_use]
+    pub fn hash(&self) -> u64 {
+        hash_values(&self.values)
+    }
 }
 
 #[cfg(test)]
-mod feed_tests;
-
-#[cfg(test)]
-mod reconnect_tests;
+mod tests;
