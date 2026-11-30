@@ -106,6 +106,17 @@ pub const CASES: &[(&str, &str)] = &[
         "property/lessThanOrEquals-001",
         include_str!("../../w3c/property-lessThanOrEquals-001.yaml"),
     ),
+    // #7561: components the page-graph subset added
+    (
+        "targets/targetSubjectsOf-001",
+        include_str!("../../w3c/targets-targetSubjectsOf-001.yaml"),
+    ),
+    (
+        "property/hasValue-001",
+        include_str!("../../w3c/property-hasValue-001.yaml"),
+    ),
+    ("node/or-001", include_str!("../../w3c/node-or-001.yaml")),
+    ("node/not-001", include_str!("../../w3c/node-not-001.yaml")),
 ];
 
 /// The cases of ONT-0's table that the subset cannot run, each with the reason — measured at this row, not
@@ -484,11 +495,12 @@ mod tests {
 
     #[test]
     fn the_table_of_ont_0_is_accounted_for_case_by_case() {
-        // ONT-0 enumerated 32 cases over the subset's components; #3611 added the three property-pair cases
+        // ONT-0 enumerated 32 cases over the subset's components; #3611 added the three property-pair cases,
+        // #7561 four for the components it added
         assert_eq!(
             CASES.len() + NOT_VENDORED.len(),
-            35,
-            "ONT-0's 32 cases plus #3611's lessThan-001/-002 and lessThanOrEquals-001"
+            39,
+            "ONT-0's 32 cases, #3611's three property-pair cases and #7561's four"
         );
         let mut ids: Vec<&str> = CASES
             .iter()
@@ -497,7 +509,7 @@ mod tests {
             .collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 35, "no case is both vendored and excused");
+        assert_eq!(ids.len(), 39, "no case is both vendored and excused");
     }
 
     #[test]
