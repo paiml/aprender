@@ -2,12 +2,14 @@
 //!
 //! The plot area is the one panel a single-panel plot gets: the theme margin on every side.
 //! Each polygon's rings are projected, fitted to that area with one uniform scale (north up),
-//! and filled even-odd. The SVG carries the same rings as `fill-rule="evenodd"` paths on top of
+//! and filled even-odd in its layer's colour (`POLYGON_FILL` when it has none). The SVG carries
+//! the same rings as `fill-rule="evenodd"` paths on top of
 //! the framebuffer image. No axes or grid are drawn, since a map has no limits to label.
 //!
 //! Refused rather than drawn: any layer other than `geom_polygon`, and any facet. Without the
 //! `geo` feature `coord_geo` does not exist, so every entry point here is a no-op.
 
+use super::aes::Aes;
 use super::coord::Coord;
 use super::facet::Facet;
 #[cfg(feature = "geo")]
@@ -15,21 +17,33 @@ use super::geom::GeomType;
 use super::ggplot::Layer;
 use super::theme::Theme;
 #[cfg(feature = "geo")]
+use crate::color::Rgba;
+#[cfg(feature = "geo")]
 use crate::error::Error;
 use crate::error::Result;
 use crate::framebuffer::Framebuffer;
 use crate::output::SvgEncoder;
 
-/// The fitted pixel rings of every polygon feature, or `None` when the coord is not a map.
+/// The pixel rings of each polygon layer, with the fill that layer draws them in.
+#[cfg(feature = "geo")]
+type FilledLayers = Vec<(Rgba, crate::geo::plot::Features)>;
+
+/// The fitted pixel rings of every polygon layer, or `None` when the coord is not a map.
+///
+/// The layers are projected and fitted together, so they share one scale and one offset. Each
+/// layer's fill is its effective colour (`plot_aes` merged with the layer's own aes, the same
+/// merge `build_layer` uses), so an explicit colour and a theme palette colour both reach the
+/// pixels. A layer with no colour is filled with [`POLYGON_FILL`](crate::geo::plot::POLYGON_FILL).
 #[cfg(feature = "geo")]
 fn map_pixels(
     layers: &[Layer],
+    plot_aes: &Aes,
     coord: &Coord,
     facet: &Facet,
     size: (u32, u32),
     margin: u32,
-) -> Result<Option<crate::geo::plot::Features>> {
-    use crate::geo::plot::{pixel_features, Features};
+) -> Result<Option<FilledLayers>> {
+    use crate::geo::plot::{pixel_features, Features, POLYGON_FILL};
 
     let Coord::Geo { projection } = coord else {
         refuse_polygons_off_map(layers, coord)?;
@@ -38,17 +52,34 @@ fn map_pixels(
     if !matches!(facet, Facet::None) {
         return Err(Error::UnsupportedLayer("coord_geo with facets"));
     }
-    let mut features: Features = Vec::new();
+    let mut by_layer: FilledLayers = Vec::new();
     for layer in layers {
         match &layer.geom.geom_type {
-            GeomType::Polygon { features: polygons } => features.extend(polygons.iter().cloned()),
+            GeomType::Polygon { features } => {
+                let fill = plot_aes.merge(&layer.aes).color_value.unwrap_or(POLYGON_FILL);
+                by_layer.push((fill, features.clone()));
+            }
             _ => return Err(Error::UnsupportedLayer("coord_geo draws geom_polygon layers only")),
         }
     }
     let area = plot_area(size, margin);
-    pixel_features(projection.projection(), &features, area)
-        .map(Some)
-        .map_err(|e| Error::ScaleDomain(e.to_string()))
+    if area.2 == 0.0 || area.3 == 0.0 {
+        return Err(Error::Rendering(format!(
+            "coord_geo: a {}x{} plot with margin {margin} has no plot area; \
+             use a larger plot or a smaller margin",
+            size.0, size.1
+        )));
+    }
+    // One fit over every layer, so the scale is the same for all of them.
+    let all: Features = by_layer.iter().flat_map(|(_, rings)| rings.iter().cloned()).collect();
+    let mut fitted = pixel_features(projection.projection(), &all, area)
+        .map_err(|e| Error::ScaleDomain(e.to_string()))?
+        .into_iter();
+    let filled = by_layer
+        .into_iter()
+        .map(|(fill, rings)| (fill, fitted.by_ref().take(rings.len()).collect()))
+        .collect();
+    Ok(Some(filled))
 }
 
 /// Refuses a `geom_polygon` layer under any coord but `coord_geo`. No other path draws it, so
@@ -107,19 +138,20 @@ fn plot_area(size: (u32, u32), margin: u32) -> (f64, f64, f64, f64) {
 /// # Errors
 ///
 /// [`Error::UnsupportedLayer`] for a non-polygon layer or a facet, [`Error::ScaleDomain`] when
-/// the projection refuses a vertex, and [`Error::Rendering`] when a ring is degenerate.
+/// the projection refuses a vertex, [`Error::Rendering`] when a ring is degenerate or the margin
+/// leaves no plot area.
 #[cfg(feature = "geo")]
 pub(super) fn draw(
     layers: &[Layer],
+    plot_aes: &Aes,
     coord: &Coord,
     facet: &Facet,
     size: (u32, u32),
     theme: &Theme,
 ) -> Result<Option<Framebuffer>> {
     use crate::geo::fill::fill_polygon_even_odd;
-    use crate::geo::plot::POLYGON_FILL;
 
-    let Some(pixels) = map_pixels(layers, coord, facet, size, theme.margin)? else {
+    let Some(filled) = map_pixels(layers, plot_aes, coord, facet, size, theme.margin)? else {
         return Ok(None);
     };
     let mut fb = Framebuffer::new(size.0, size.1)?;
@@ -131,9 +163,11 @@ pub(super) fn draw(
             fb.set_pixel(px, py, theme.panel_background);
         }
     }
-    for feature in &pixels {
-        fill_polygon_even_odd(&mut fb, feature, POLYGON_FILL)
-            .map_err(|e| Error::Rendering(e.to_string()))?;
+    for (fill, rings) in &filled {
+        for feature in rings {
+            fill_polygon_even_odd(&mut fb, feature, *fill)
+                .map_err(|e| Error::Rendering(e.to_string()))?;
+        }
     }
     Ok(Some(fb))
 }
@@ -142,6 +176,7 @@ pub(super) fn draw(
 #[cfg(not(feature = "geo"))]
 pub(super) fn draw(
     _layers: &[Layer],
+    _plot_aes: &Aes,
     _coord: &Coord,
     _facet: &Facet,
     _size: (u32, u32),
@@ -150,7 +185,8 @@ pub(super) fn draw(
     Ok(None)
 }
 
-/// Adds the map's polygons to `svg` as `fill-rule="evenodd"` paths. Other coords return `svg`.
+/// Adds the map's polygons to `svg` as `fill-rule="evenodd"` paths, each in its layer's fill.
+/// Other coords return `svg`.
 ///
 /// # Errors
 ///
@@ -158,6 +194,7 @@ pub(super) fn draw(
 #[cfg(feature = "geo")]
 pub(super) fn svg_polygons(
     layers: &[Layer],
+    plot_aes: &Aes,
     coord: &Coord,
     facet: &Facet,
     size: (u32, u32),
@@ -165,14 +202,15 @@ pub(super) fn svg_polygons(
     mut svg: SvgEncoder,
 ) -> Result<SvgEncoder> {
     use crate::geo::fill::svg_path_d;
-    use crate::geo::plot::POLYGON_FILL;
 
-    let Some(pixels) = map_pixels(layers, coord, facet, size, margin)? else {
+    let Some(filled) = map_pixels(layers, plot_aes, coord, facet, size, margin)? else {
         return Ok(svg);
     };
-    for feature in &pixels {
-        let d = svg_path_d(feature).map_err(|e| Error::Rendering(e.to_string()))?;
-        svg = svg.path_even_odd(&d, POLYGON_FILL);
+    for (fill, rings) in &filled {
+        for feature in rings {
+            let d = svg_path_d(feature).map_err(|e| Error::Rendering(e.to_string()))?;
+            svg = svg.path_even_odd(&d, *fill);
+        }
     }
     Ok(svg)
 }
@@ -181,6 +219,7 @@ pub(super) fn svg_polygons(
 #[cfg(not(feature = "geo"))]
 pub(super) fn svg_polygons(
     _layers: &[Layer],
+    _plot_aes: &Aes,
     _coord: &Coord,
     _facet: &Facet,
     _size: (u32, u32),

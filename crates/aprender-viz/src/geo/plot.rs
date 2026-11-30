@@ -11,7 +11,8 @@ use crate::color::Rgba;
 use std::fmt;
 use std::sync::Arc;
 
-/// The fill of every map polygon, in both the framebuffer and the SVG.
+/// The fill of a polygon layer with no colour of its own, in both the framebuffer and the SVG.
+/// A layer with a colour (explicit, or from a theme palette) is filled with that colour instead.
 pub const POLYGON_FILL: Rgba = Rgba::rgb(78, 121, 167);
 
 /// Polygon features: each feature is a list of rings, and each ring a list of `(x, y)` vertices.

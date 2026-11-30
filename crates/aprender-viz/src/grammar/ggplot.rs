@@ -409,7 +409,8 @@ impl BuiltGGPlot {
             ));
         }
         let size = (self.width, self.height);
-        if let Some(fb) = geo_plot::draw(&self.layers, &self.coord, &self.facet, size, &self.theme)?
+        if let Some(fb) =
+            geo_plot::draw(&self.layers, &self.aes, &self.coord, &self.facet, size, &self.theme)?
         {
             return Ok(fb);
         }
@@ -473,6 +474,7 @@ impl BuiltGGPlot {
         let size = (self.width, self.height);
         svg = geo_plot::svg_polygons(
             &self.layers,
+            &self.aes,
             &self.coord,
             &self.facet,
             size,

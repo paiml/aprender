@@ -10,7 +10,7 @@ use super::plot::{fit_to_area, GeoProjection, POLYGON_FILL};
 use super::projection::{GeoError, Mercator, Projection};
 use crate::color::Rgba;
 use crate::error::Error;
-use crate::grammar::{scale_log10, Coord, Facet, GGPlot, Geom};
+use crate::grammar::{scale_log10, Aes, Coord, Facet, GGPlot, Geom, Theme};
 
 /// The identity projection, used only as a test double: `(lon, lat)` in, `(lon, lat)` out.
 struct Identity;
@@ -247,4 +247,91 @@ fn position_scale_on_a_map_is_refused_by_to_svg() {
     let y = plot.scale_y(scale_log10()).build().expect("builds");
     let err = y.to_svg().expect_err("a map draws no scale_y");
     assert!(matches!(err, Error::Rendering(_)), "scale_y: got {err:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Review (MAP-1b, PMAT-7509): a polygon layer is filled with its own colour, in the framebuffer
+// and in the SVG. POLYGON_FILL is the default for a layer with no colour, and only that.
+// ---------------------------------------------------------------------------
+
+/// The CSS form `rgb(r,g,b)` that the SVG encoder writes for an opaque colour.
+fn css(c: Rgba) -> String {
+    format!("rgb({},{},{})", c.r, c.g, c.b)
+}
+
+/// The north-west square `[0,2]x[8,10]`: pixels `40..60` by `40..60` of the 180 x 180 plot.
+fn north_west() -> Vec<Vec<Vec<(f64, f64)>>> {
+    vec![vec![vec![(0.0, 8.0), (2.0, 8.0), (2.0, 10.0), (0.0, 10.0)]]]
+}
+
+/// The south-east square `[8,10]x[0,2]`: pixels `120..140` by `120..140` of the 180 x 180 plot.
+fn south_east() -> Vec<Vec<Vec<(f64, f64)>>> {
+    vec![vec![vec![(8.0, 0.0), (10.0, 0.0), (10.0, 2.0), (8.0, 2.0)]]]
+}
+
+#[test]
+fn explicit_layer_colour_fills_the_framebuffer_and_the_svg() {
+    let layer = Geom::polygon(square_with_hole()).aes(Aes::new().color_value(Rgba::RED));
+    let built = GGPlot::new()
+        .geom(layer)
+        .coord(Coord::geo(Identity))
+        .dimensions(180, 180)
+        .build()
+        .expect("builds");
+    let fb = built.to_framebuffer().expect("draws");
+    // Pixel (50, 90) is in the outer ring only: it takes the layer colour, not the default.
+    assert_eq!(fb.get_pixel(50, 90), Some(Rgba::RED), "the layer colour must fill the ring");
+    // The hole still shows the panel: the colour changes the fill, not the even-odd rule.
+    assert_eq!(fb.get_pixel(90, 90), Some(Rgba::rgb(235, 235, 235)), "hole stays unfilled");
+    let svg = built.to_svg().expect("renders");
+    assert!(
+        svg.contains(r#"fill="rgb(255,0,0)" fill-rule="evenodd""#),
+        "the SVG path must carry the layer colour"
+    );
+    assert!(!svg.contains(&css(POLYGON_FILL)), "the default fill must not appear");
+}
+
+#[test]
+fn midnight_polygon_layers_take_two_different_palette_colours() {
+    let palette = Theme::midnight().palette.expect("midnight has a palette");
+    let built = GGPlot::new()
+        .geom(Geom::polygon(north_west()))
+        .geom(Geom::polygon(south_east()))
+        .coord(Coord::geo(Identity))
+        .theme(Theme::midnight())
+        .dimensions(180, 180)
+        .build()
+        .expect("builds");
+    let fb = built.to_framebuffer().expect("draws");
+    // Layer 0 takes palette[0] and layer 1 takes palette[1]: the palette is not dropped.
+    assert_eq!(fb.get_pixel(50, 50), Some(palette[0]), "layer 0 must take palette[0]");
+    assert_eq!(fb.get_pixel(130, 130), Some(palette[1]), "layer 1 must take palette[1]");
+    assert_ne!(palette[0], palette[1]);
+    let svg = built.to_svg().expect("renders");
+    assert!(svg.contains(&css(palette[0])), "SVG must carry palette[0]");
+    assert!(svg.contains(&css(palette[1])), "SVG must carry palette[1]");
+}
+
+#[test]
+fn a_layer_without_a_colour_keeps_the_default_fill() {
+    // The golden three-shape SVG depends on this: no colour means POLYGON_FILL, unchanged.
+    let built = map_plot(Coord::geo(Identity), square_with_hole()).build().expect("builds");
+    let fb = built.to_framebuffer().expect("draws");
+    assert_eq!(fb.get_pixel(50, 90), Some(POLYGON_FILL));
+}
+
+#[test]
+fn a_margin_that_leaves_no_plot_area_is_a_rendering_error() {
+    // 80 x 80 with the grey theme's margin of 40 on every side leaves no area to draw in.
+    // Without this check the map rendered Ok with every vertex collapsed to one point.
+    let built = GGPlot::new()
+        .geom(Geom::polygon(square_with_hole()))
+        .coord(Coord::geo(Identity))
+        .dimensions(80, 80)
+        .build()
+        .expect("builds");
+    let err = built.to_framebuffer().expect_err("no plot area must be refused");
+    assert!(matches!(err, Error::Rendering(_)), "framebuffer: got {err:?}");
+    let err = built.to_svg().expect_err("no plot area must be refused");
+    assert!(matches!(err, Error::Rendering(_)), "svg: got {err:?}");
 }
