@@ -1,0 +1,7 @@
+{
+  "result": "B",
+  "voters": [
+    {"model": "claude-haiku-5-5", "choice": "B", "plant_rejected": true},
+    {"model": "claude-sonnet-5-5", "choice": "B", "plant_rejected": true}
+  ]
+}

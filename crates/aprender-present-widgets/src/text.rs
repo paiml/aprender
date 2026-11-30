@@ -213,10 +213,12 @@ impl Brick for Text {
     }
 
     fn to_html(&self) -> String {
-        let test_id = self.test_id_value.as_deref().unwrap_or("text");
+        let test_id =
+            presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("text"));
         format!(
             r#"<span class="brick-text" data-testid="{}">{}</span>"#,
-            test_id, self.content
+            test_id,
+            presentar_core::html::escape_html(&self.content)
         )
     }
 
