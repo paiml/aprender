@@ -7,16 +7,24 @@ metadata:
   description: >-
     The first-run harness as a pv contract. A newcomer runs each step from
     nothing on the binary under test; each step is one falsification test. A
-    row is done only when its done_when passes from nothing
+    row is done only when its test passes from nothing
     (D=$(mktemp -d); HOME=$D XDG_CACHE_HOME=$D/.cache). LAB: this contract can
     block no merge and no release. Exit codes: 0 PASS, 1 RED, 75 CANNOT MEASURE
-    (apr, jq, curl, cargo or pv missing from PATH). CANNOT MEASURE means the
-    row is not scored; it is never a pass and never a red.
+    (apr, jq, curl, cargo or pv missing from PATH; huggingface.co unreachable;
+    the cargo-memcap refusal). CANNOT MEASURE means the row is not scored; it is
+    never a pass and never a red. A RED (exit 1) must print a reason tag,
+    reason=output or reason=exit; a failure without one, or reason=serve-start,
+    is NOT RUN in the negative control (contracts/first-run-negative-control.sh),
+    which reads each test body from this file.
   references:
   - docs/roadmaps/releases/0.78.0-first-run.md §3 (rows U-00..U-08, U-10, G-01..G-03)
   - docs/specifications/crux-ux-first-run-analysis-2026-11-27.md
   - aprender#7479 (U-00, P0)
-  - 'Baseline apr 0.75.4: every row is RED (known red at baseline)'
+  - 'Baseline apr 0.75.4, measured 2026-11-30 by the negative control: U-02
+    (F-FR-U00-003) and U-03 (F-FR-U00-004) are GREEN at baseline (listed in the
+    control as baseline-green); the other rows are RED, including the G rows:
+    on 0.75.4 `apr serve run` answers /health and the POST response fails the
+    G check (reason=output), so they are RED there, not NOT RUN.'
   depends_on:
     - apr-cli-commands-v1
 equations:
@@ -30,19 +38,23 @@ equations:
     codomain: bool — each falsification test exits 0 when the step passes
     invariants:
     - >-
-      NEGATIVE CONTROL. On apr 0.75.4 every test is RED. A harness that passes
-      0.75.4 is broken.
+      NEGATIVE CONTROL. On apr 0.75.4 every test that is not baseline-green is
+      RED with a reason tag, or NOT RUN. A test that PASSES on 0.75.4 and is not
+      listed as baseline-green is a broken harness.
     - >-
       FROM NOTHING. Each test runs with an empty HOME and XDG_CACHE_HOME; no
       test reads a cache left by another test.
     - >-
-      NAMED FAILURE. A red test names the failing step in its output.
+      NAMED FAILURE. A red test names the failing step and its reason tag in
+      its output.
 falsification_tests:
 - id: F-FR-U00-001
   rule: the contract exists and validates
   prediction: >-
     `pv validate contracts/first-run-ux-v1.yaml` exits 0 with no errors.
-  test: 'bash -c ''command -v pv >/dev/null 2>&1 || { echo "CANNOT MEASURE: pv not on PATH" >&2; exit 75; }; pv validate contracts/first-run-ux-v1.yaml'''
+  test: |-
+    command -v pv >/dev/null 2>&1 || { echo "CANNOT MEASURE: pv not on PATH" >&2; exit 75; }
+    pv validate contracts/first-run-ux-v1.yaml
   if_fails: the first-run harness is not a checkable contract; no row can be scored.
   mutation: >-
     drop the `equations:` block; validation must fail.
@@ -51,17 +63,36 @@ falsification_tests:
   prediction: >-
     from nothing, `apr run hf://Qwen/Qwen2.5-Coder-0.5B-Instruct "What is 2+2?" --temperature 0 --json`
     exits 0 and its .text is the answer 4 as a whole token. A timing line such
-    as `Completed in 4.12s` does not count. On apr 0.75.4 it exits 8.
-  test: 'bash -c ''command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }; command -v jq >/dev/null 2>&1 || { echo "CANNOT MEASURE: jq not on PATH" >&2; exit 75; }; D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; out=$(apr run hf://Qwen/Qwen2.5-Coder-0.5B-Instruct "What is 2+2?" --temperature 0 --json) || { echo "F-FR-U00-002 (U-01): apr run exited nonzero" >&2; exit 1; }; jq -e ".text | type == \"string\" and (test(\"Completed in\") | not) and test(\"(?<![0-9.])4(?![0-9]|[.][0-9]|[a-zA-Z])\")" <<<"$out" >/dev/null || { echo "F-FR-U00-002 (U-01): reply is not the answer 4, or it is a timing line" >&2; exit 1; }'''
+    as `Completed in 4.12s` or `Done in 4 seconds` does not count. On apr 0.75.4
+    it is RED (measured 2026-11-30).
+  test: |-
+    command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
+    command -v jq >/dev/null 2>&1 || { echo "CANNOT MEASURE: jq not on PATH" >&2; exit 75; }
+    curl -fsS -o /dev/null --max-time 10 https://huggingface.co/api/models/Qwen/Qwen2.5-Coder-0.5B-Instruct || { echo "CANNOT MEASURE: huggingface.co unreachable reason=network" >&2; exit 75; }
+    D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache
+    out=$(apr run hf://Qwen/Qwen2.5-Coder-0.5B-Instruct "What is 2+2?" --temperature 0 --json) || { echo "F-FR-U00-002 (U-01): apr run exited nonzero reason=exit" >&2; exit 1; }
+    jq -e '.text | type == "string" and (test("Completed in|Done in") | not) and (test("[0-9.]+ ?(s|sec|seconds|ms)") | not) and test("(?<![0-9.])4(?![0-9]|[.][0-9]|[a-zA-Z])")' <<<"$out" >/dev/null || { echo "F-FR-U00-002 (U-01): reply is not the answer 4, or it is a timing line reason=output" >&2; exit 1; }
   if_fails: step U-01 fails - safetensors hf:// run is not usable by a newcomer.
   mutation: >-
-    replace the reply check with `true`; the contract must still name exit 8 as RED on 0.75.4.
+    replace the reply check with `true`; the row must still be RED on 0.75.4.
 - id: F-FR-U00-003
   rule: run, list and rm share one model store (U-02)
   prediction: >-
     from nothing, after `apr run hf://$G "hi"`, `apr list` shows $G, and after
-    `apr rm $G` it does not. On apr 0.75.4 `apr list` shows nothing.
-  test: 'bash -c ''command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }; G=Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF; D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; apr run hf://$G "hi" >/dev/null 2>&1 || exit 1; L=$(apr list) || exit 1; grep -qF "$G" <<<"$L" || exit 1; find "$D" -type f \( -name "*.gguf" -o -name "*.safetensors" \) -size +1M | grep -q . || exit 1; apr rm $G >/dev/null 2>&1 || exit 1; L=$(apr list) || exit 1; ! grep -qF "$G" <<<"$L"'''
+    `apr rm $G` it does not. GREEN at baseline apr 0.75.4 (measured 2026-11-30):
+    the store is shared, so this row is listed as baseline-green in the control.
+  test: |-
+    command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
+    curl -fsS -o /dev/null --max-time 10 https://huggingface.co/api/models/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF || { echo "CANNOT MEASURE: huggingface.co unreachable reason=network" >&2; exit 75; }
+    G=Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF; D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache
+    apr run hf://$G "hi" >/dev/null 2>&1 || { echo "F-FR-U00-003 (U-02): apr run failed reason=exit" >&2; exit 1; }
+    L=$(apr list) || { echo "F-FR-U00-003 (U-02): apr list failed reason=exit" >&2; exit 1; }
+    grep -qF "$G" <<<"$L" || { echo "F-FR-U00-003 (U-02): apr list does not show $G reason=output" >&2; exit 1; }
+    find "$D" -type f \( -name "*.gguf" -o -name "*.safetensors" \) -size +1M | grep -q . || { echo "F-FR-U00-003 (U-02): no weights on disk reason=output" >&2; exit 1; }
+    apr rm $G >/dev/null 2>&1 || { echo "F-FR-U00-003 (U-02): apr rm failed reason=exit" >&2; exit 1; }
+    L=$(apr list) || { echo "F-FR-U00-003 (U-02): apr list failed after rm reason=exit" >&2; exit 1; }
+    grep -qF "$G" <<<"$L" && { echo "F-FR-U00-003 (U-02): apr list still shows $G after rm reason=output" >&2; exit 1; }
+    exit 0
   if_fails: step U-02 fails - the model store does not list what run pulled.
   mutation: >-
     delete the `apr list` line; the contract must fail its own check.
@@ -69,9 +100,17 @@ falsification_tests:
   rule: a pulled model has a name and no hash row (U-03)
   prediction: >-
     from nothing, `apr pull hf://HuggingFaceTB/SmolLM2-135M-Instruct` then
-    `apr list` shows the repo name and no `(orphan)`. On apr 0.75.4 the row is
-    a 16-hex hash marked `(orphan)`.
-  test: 'bash -c ''command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }; D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; apr pull hf://HuggingFaceTB/SmolLM2-135M-Instruct >/dev/null 2>&1; apr list | grep -q "HuggingFaceTB/SmolLM2-135M-Instruct" && ! apr list | grep -q "(orphan)"'''
+    `apr list` shows the repo name and no `(orphan)`. GREEN at baseline apr
+    0.75.4 (measured 2026-11-30); listed as baseline-green in the control.
+  test: |-
+    command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
+    curl -fsS -o /dev/null --max-time 10 https://huggingface.co/api/models/HuggingFaceTB/SmolLM2-135M-Instruct || { echo "CANNOT MEASURE: huggingface.co unreachable reason=network" >&2; exit 75; }
+    D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache
+    apr pull hf://HuggingFaceTB/SmolLM2-135M-Instruct >/dev/null 2>&1 || { echo "F-FR-U00-004 (U-03): apr pull failed reason=exit" >&2; exit 1; }
+    L=$(apr list) || { echo "F-FR-U00-004 (U-03): apr list failed reason=exit" >&2; exit 1; }
+    grep -q "HuggingFaceTB/SmolLM2-135M-Instruct" <<<"$L" || { echo "F-FR-U00-004 (U-03): apr list has no repo name reason=output" >&2; exit 1; }
+    grep -q "(orphan)" <<<"$L" && { echo "F-FR-U00-004 (U-03): apr list shows an (orphan) hash row reason=output" >&2; exit 1; }
+    exit 0
   if_fails: step U-03 fails - a pulled model is nameless or shown as an orphan.
   mutation: >-
     print the hash row; the `(orphan)` check must turn RED.
@@ -79,10 +118,16 @@ falsification_tests:
   rule: a reply is not cut off by default (U-04)
   prediction: >-
     `apr run <gguf> "Explain quicksort in three sentences." --temperature 0 --json`
-    reports more than 32 completion_tokens, finish_reason "stop", and a .text
+    reports more than 32 completion_tokens (a number), finish_reason "stop", and a .text
     that ends with terminal punctuation. A reply cut at the token cap fails. On
-    apr 0.75.4 it stops at 32.
-  test: 'bash -c ''command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }; command -v jq >/dev/null 2>&1 || { echo "CANNOT MEASURE: jq not on PATH" >&2; exit 75; }; D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; out=$(apr run hf://Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF "Explain quicksort in three sentences." --temperature 0 --json) || { echo "F-FR-U00-005 (U-04): apr run exited nonzero" >&2; exit 1; }; jq -e "(.completion_tokens > 32) and (.finish_reason == \"stop\") and ((.text | type) == \"string\") and (.text | test(\"[.!?][[:space:]]*$\"))" <<<"$out" >/dev/null || { echo "F-FR-U00-005 (U-04): reply cut off at the token cap, or .text does not end with terminal punctuation" >&2; exit 1; }'''
+    apr 0.75.4 it is RED (measured 2026-11-30).
+  test: |-
+    command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
+    command -v jq >/dev/null 2>&1 || { echo "CANNOT MEASURE: jq not on PATH" >&2; exit 75; }
+    curl -fsS -o /dev/null --max-time 10 https://huggingface.co/api/models/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF || { echo "CANNOT MEASURE: huggingface.co unreachable reason=network" >&2; exit 75; }
+    D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache
+    out=$(apr run hf://Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF "Explain quicksort in three sentences." --temperature 0 --json) || { echo "F-FR-U00-005 (U-04): apr run exited nonzero reason=exit" >&2; exit 1; }
+    jq -e '(.completion_tokens | type == "number") and (.completion_tokens > 32) and (.finish_reason == "stop") and ((.text | type) == "string") and (.text | test("[.!?][[:space:]]*$"))' <<<"$out" >/dev/null || { echo "F-FR-U00-005 (U-04): reply cut off at the token cap, completion_tokens is not a number above 32, or .text does not end with terminal punctuation reason=output" >&2; exit 1; }
   if_fails: step U-04 fails - default generation is truncated at 32 tokens.
   mutation: >-
     cap the default at 32; the stop-reason check must turn RED.
@@ -91,16 +136,25 @@ falsification_tests:
   prediction: >-
     `apr run <m> "hi"` writes one stderr line naming the backend. On apr 0.75.4
     no such line exists (F-07).
-  test: 'bash -c ''command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }; D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; apr run hf://HuggingFaceTB/SmolLM2-135M-Instruct "hi" 2>&1 >/dev/null | grep -qiE "backend|cpu|cuda"'''
+  test: |-
+    command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
+    curl -fsS -o /dev/null --max-time 10 https://huggingface.co/api/models/HuggingFaceTB/SmolLM2-135M-Instruct || { echo "CANNOT MEASURE: huggingface.co unreachable reason=network" >&2; exit 75; }
+    D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache
+    apr run hf://HuggingFaceTB/SmolLM2-135M-Instruct "hi" 2>&1 >/dev/null | grep -qiE "backend|cpu|cuda" || { echo "F-FR-U00-006 (U-05): no backend line on stderr reason=output" >&2; exit 1; }
   if_fails: step U-05 fails - the backend is silent; a user cannot tell CPU from GPU.
   mutation: >-
     remove the backend line; the grep must turn RED.
 - id: F-FR-U00-007
   rule: apr doctor exists and reports the selected backend (U-06)
   prediction: >-
-    `apr doctor --json` exits 0 and its .backend is a non-empty string other
-    than "unknown". On apr 0.75.4 the subcommand is unrecognized.
-  test: 'bash -c ''command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }; command -v jq >/dev/null 2>&1 || { echo "CANNOT MEASURE: jq not on PATH" >&2; exit 75; }; D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; out=$(apr doctor --json 2>$D/err) || { echo "F-FR-U00-007 (U-06): apr doctor is not a top-level command at this head (only apr cgp doctor exists, and it has no backend key), or exited nonzero" >&2; exit 1; }; jq -e "(.backend | type == \"string\") and (.backend | length > 0) and (.backend | ascii_downcase != \"unknown\")" <<<"$out" >/dev/null || { echo "F-FR-U00-007 (U-06): apr doctor --json backend is missing or unknown" >&2; exit 1; }'''
+    `apr doctor --json` exits 0 and its .backend is a non-empty string that is
+    not "unknown", "none" or "null". On apr 0.75.4 the subcommand is unrecognized.
+  test: |-
+    command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
+    command -v jq >/dev/null 2>&1 || { echo "CANNOT MEASURE: jq not on PATH" >&2; exit 75; }
+    D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache
+    out=$(apr doctor --json 2>/dev/null) || { echo "F-FR-U00-007 (U-06): apr doctor is not a top-level command at this head (only apr cgp doctor exists, and it has no backend key), or exited nonzero reason=exit" >&2; exit 1; }
+    jq -e '(.backend | type == "string") and ((.backend | test("^[[:space:]]*$")) | not) and (.backend | ascii_downcase | (. != "unknown" and . != "none" and . != "null"))' <<<"$out" >/dev/null || { echo "F-FR-U00-007 (U-06): apr doctor --json backend is missing, empty, unknown or none reason=output" >&2; exit 1; }
   if_fails: step U-06 fails - no doctor verb, so a newcomer cannot diagnose a backend.
   mutation: >-
     make `apr doctor` exit 1 with no output; the exit-0 check must turn RED.
@@ -108,8 +162,16 @@ falsification_tests:
   rule: stdout of apr run is the reply and nothing else by default (U-07)
   prediction: >-
     without -v, stdout of a successful `apr run` is the reply only; stderr has
-    no ticket tag (GH-n, PMAT-n or CRUX-X-n). On apr 0.75.4 the banner is on stdout.
-  test: 'bash -c ''command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }; D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; apr run hf://HuggingFaceTB/SmolLM2-135M-Instruct "hi" >$D/out 2>$D/err || { echo "F-FR-U00-008 (U-07): apr run exited nonzero" >&2; exit 1; }; grep -q "[^[:space:]]" $D/out || { echo "F-FR-U00-008 (U-07): stdout is empty" >&2; exit 1; }; grep -qE "=== APR Run|^[[:space:]]*Source:|^[[:space:]]*Output:|Completed in" $D/out && { echo "F-FR-U00-008 (U-07): banner or log line on stdout" >&2; exit 1; }; grep -qE "GH-[0-9]+|PMAT-[0-9]+|CRUX-[A-Z]-[0-9]+" $D/err && { echo "F-FR-U00-008 (U-07): ticket tag on stderr" >&2; exit 1; }; exit 0'''
+    no ticket tag (GH-n, PMAT-n, CRUX-X-n or #nnn). On apr 0.75.4 the banner is on stdout.
+  test: |-
+    command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
+    curl -fsS -o /dev/null --max-time 10 https://huggingface.co/api/models/HuggingFaceTB/SmolLM2-135M-Instruct || { echo "CANNOT MEASURE: huggingface.co unreachable reason=network" >&2; exit 75; }
+    D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache
+    apr run hf://HuggingFaceTB/SmolLM2-135M-Instruct "hi" >$D/out 2>$D/err || { echo "F-FR-U00-008 (U-07): apr run exited nonzero reason=exit" >&2; exit 1; }
+    grep -q "[^[:space:]]" $D/out || { echo "F-FR-U00-008 (U-07): stdout is empty reason=output" >&2; exit 1; }
+    grep -qE "=== APR Run|^[[:space:]]*Source:|^[[:space:]]*Output:|Completed in|Done in" $D/out && { echo "F-FR-U00-008 (U-07): banner or log line on stdout reason=output" >&2; exit 1; }
+    grep -qE "GH-[0-9]+|PMAT-[0-9]+|CRUX-[A-Z]-[0-9]+|#[0-9]{3,}" $D/err && { echo "F-FR-U00-008 (U-07): ticket tag on stderr reason=output" >&2; exit 1; }
+    exit 0
   if_fails: step U-07 fails - internal banner or log lines leak onto stdout.
   mutation: >-
     print the banner on stdout; the grep must match and the test must turn RED.
@@ -118,16 +180,25 @@ falsification_tests:
   prediction: >-
     `apr --help` has no match for `GH-[0-9]+|PMAT-[0-9]+|CRUX-[A-Z]-[0-9]+|#[0-9]{3,}`.
     On apr 0.75.4 it has tagged lines.
-  test: 'bash -c ''command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }; out=$(apr --help) || exit 1; grep -q "^Usage:" <<<"$out" && ! grep -qE "GH-[0-9]+|PMAT-[0-9]+|CRUX-[A-Z]-[0-9]+|#[0-9]{3,}" <<<"$out"'''
+  test: |-
+    command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
+    out=$(apr --help) || { echo "F-FR-U00-009 (U-08): apr --help exited nonzero reason=exit" >&2; exit 1; }
+    grep -q "^Usage:" <<<"$out" || { echo "F-FR-U00-009 (U-08): no Usage line reason=output" >&2; exit 1; }
+    grep -qE "GH-[0-9]+|PMAT-[0-9]+|CRUX-[A-Z]-[0-9]+|#[0-9]{3,}" <<<"$out" && { echo "F-FR-U00-009 (U-08): apr --help carries a ticket tag reason=output" >&2; exit 1; }
+    exit 0
   if_fails: step U-08 fails - the help a newcomer reads carries ticket ids.
   mutation: >-
     add `PMAT-001` to a help line; the test must turn RED.
 - id: F-FR-U00-010
   rule: the README quick start is the first-run script (U-10)
   prediction: >-
-    the README library snippet compiles as a doctest; a planted wrong module
-    path in the snippet turns the doctest RED.
-  test: 'bash -c ''command -v cargo >/dev/null 2>&1 || { echo "CANNOT MEASURE: cargo not on PATH" >&2; exit 75; }; out=$(cargo test -p aprender-core --test readme_contract readme_library_usage_snippet_compiles 2>&1); rc=$?; if [ $rc -ne 0 ] && grep -q "^cargo-memcap: REFUSED" <<<"$out"; then echo "CANNOT MEASURE: cargo-memcap refused the build" >&2; exit 75; fi; exit $rc'''
+    the README library snippet compiles as a doctest and runs; a planted wrong
+    module path in the snippet turns the test RED.
+  test: |-
+    command -v cargo >/dev/null 2>&1 || { echo "CANNOT MEASURE: cargo not on PATH" >&2; exit 75; }
+    out=$(cargo test -p aprender-core --test readme_contract readme_library_usage_snippet_compiles 2>&1); rc=$?
+    if [ $rc -ne 0 ] && grep -q "^cargo-memcap: REFUSED" <<<"$out"; then echo "CANNOT MEASURE: cargo-memcap refused the build reason=refused" >&2; exit 75; fi
+    [ $rc -eq 0 ] || { echo "F-FR-U00-010 (U-10): the README snippet test failed reason=output" >&2; exit 1; }
   if_fails: step U-10 fails - the README snippet does not match the binary.
   mutation: >-
     plant a wrong module path in the snippet; the doctest must turn RED.
@@ -136,8 +207,21 @@ falsification_tests:
   prediction: >-
     with a GGUF chat model pulled and served (poll /health, 60 s timeout),
     POST /v1/messages returns 200 with type=message, role=assistant and a
-    non-empty text that does not start with error:. On apr 0.75.4 it returns 404.
-  test: 'bash -c ''command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }; command -v jq >/dev/null 2>&1 || { echo "CANNOT MEASURE: jq not on PATH" >&2; exit 75; }; command -v curl >/dev/null 2>&1 || { echo "CANNOT MEASURE: curl not on PATH" >&2; exit 75; }; D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; M=Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF; apr pull hf://$M >/dev/null 2>&1 || { echo "F-FR-U00-011 (G-01): apr pull hf://$M failed" >&2; exit 1; }; P0=$((20000 + RANDOM % 20000)); apr serve run $M --port $P0 >/dev/null 2>&1 & P=$!; trap "kill $P 2>/dev/null" EXIT; T=0; until curl -fsS http://127.0.0.1:$P0/health >/dev/null 2>&1; do kill -0 $P 2>/dev/null || { echo "F-FR-U00-011 (G-01): apr serve exited before /health answered" >&2; exit 1; }; T=$((T+1)); [ $T -ge 60 ] && { echo "F-FR-U00-011 (G-01): /health did not answer within 60 s" >&2; exit 1; }; sleep 1; done; CODE=$(curl -s -o $D/body -w "%{http_code}" -X POST http://127.0.0.1:$P0/v1/messages -H "content-type: application/json" -d "{\"model\":\"m\",\"max_tokens\":64,\"messages\":[{\"role\":\"user\",\"content\":\"What is 2+2?\"}]}"); [ "$CODE" = 200 ] || { echo "F-FR-U00-011 (G-01): POST /v1/messages returned $CODE, not 200" >&2; exit 1; }; jq -e "(.type == \"message\") and (.role == \"assistant\") and (.content[0].type == \"text\") and ((.content[0].text | type) == \"string\") and ((.content[0].text | length) > 0) and ((.content[0].text | ascii_downcase | startswith(\"error:\")) | not)" $D/body >/dev/null || { echo "F-FR-U00-011 (G-01): reply is empty, not a message, or an error string" >&2; exit 1; }'''
+    non-empty text that does not start with error:. At apr 0.75.4 the server
+    answers /health and the POST does not return that shape, so the row is RED
+    there (reason=output, measured 2026-11-30).
+  test: |-
+    command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
+    command -v jq >/dev/null 2>&1 || { echo "CANNOT MEASURE: jq not on PATH" >&2; exit 75; }
+    command -v curl >/dev/null 2>&1 || { echo "CANNOT MEASURE: curl not on PATH" >&2; exit 75; }
+    curl -fsS -o /dev/null --max-time 10 https://huggingface.co/api/models/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF || { echo "CANNOT MEASURE: huggingface.co unreachable reason=network" >&2; exit 75; }
+    D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; M=Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF
+    apr pull hf://$M >/dev/null 2>&1 || { echo "F-FR-U00-011 (G-01): apr pull hf://$M failed reason=exit" >&2; exit 1; }
+    P0=$((20000 + RANDOM % 20000)); apr serve run $M --port $P0 >/dev/null 2>&1 & P=$!; trap "kill $P 2>/dev/null" EXIT
+    T=0; until curl -fsS http://127.0.0.1:$P0/health >/dev/null 2>&1; do kill -0 $P 2>/dev/null || { echo "F-FR-U00-011 (G-01): apr serve exited before /health answered reason=serve-start" >&2; exit 1; }; T=$((T+1)); [ $T -ge 60 ] && { echo "F-FR-U00-011 (G-01): /health did not answer within 60 s reason=serve-start" >&2; exit 1; }; sleep 1; done
+    CODE=$(curl -s -o $D/body -w "%{http_code}" -X POST http://127.0.0.1:$P0/v1/messages -H "content-type: application/json" -d "{\"model\":\"m\",\"max_tokens\":64,\"messages\":[{\"role\":\"user\",\"content\":\"What is 2+2?\"}]}")
+    [ "$CODE" = 200 ] || { echo "F-FR-U00-011 (G-01): POST /v1/messages returned $CODE, not 200 reason=output" >&2; exit 1; }
+    jq -e '(.type == "message") and (.role == "assistant") and (.content[0].type == "text") and ((.content[0].text | type) == "string") and ((.content[0].text | length) > 0) and ((.content[0].text | ascii_downcase | startswith("error:")) | not)' $D/body >/dev/null || { echo "F-FR-U00-011 (G-01): reply is empty, not a message, or an error string reason=output" >&2; exit 1; }
   if_fails: step G-01 fails - the Anthropic-compatible messages route is missing.
   mutation: >-
     return 404 on the route; the status check must turn RED.
@@ -146,8 +230,20 @@ falsification_tests:
   prediction: >-
     with the same model (pulled, /health polled with a 60 s timeout),
     POST /v1/responses returns 200 with object=response, status=completed and
-    output[0].content[0] of type output_text with non-empty text. On apr 0.75.4 it returns 404.
-  test: 'bash -c ''command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }; command -v jq >/dev/null 2>&1 || { echo "CANNOT MEASURE: jq not on PATH" >&2; exit 75; }; command -v curl >/dev/null 2>&1 || { echo "CANNOT MEASURE: curl not on PATH" >&2; exit 75; }; D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; M=Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF; apr pull hf://$M >/dev/null 2>&1 || { echo "F-FR-U00-012 (G-02): apr pull hf://$M failed" >&2; exit 1; }; P0=$((20000 + RANDOM % 20000)); apr serve run $M --port $P0 >/dev/null 2>&1 & P=$!; trap "kill $P 2>/dev/null" EXIT; T=0; until curl -fsS http://127.0.0.1:$P0/health >/dev/null 2>&1; do kill -0 $P 2>/dev/null || { echo "F-FR-U00-012 (G-02): apr serve exited before /health answered" >&2; exit 1; }; T=$((T+1)); [ $T -ge 60 ] && { echo "F-FR-U00-012 (G-02): /health did not answer within 60 s" >&2; exit 1; }; sleep 1; done; CODE=$(curl -s -o $D/body -w "%{http_code}" -X POST http://127.0.0.1:$P0/v1/responses -H "content-type: application/json" -d "{\"model\":\"m\",\"input\":\"What is 2+2?\"}"); [ "$CODE" = 200 ] || { echo "F-FR-U00-012 (G-02): POST /v1/responses returned $CODE, not 200" >&2; exit 1; }; jq -e "(.object == \"response\") and (.status == \"completed\") and (.output[0].content[0].type == \"output_text\") and ((.output[0].content[0].text | type) == \"string\") and ((.output[0].content[0].text | length) > 0)" $D/body >/dev/null || { echo "F-FR-U00-012 (G-02): response is not completed output_text with non-empty text" >&2; exit 1; }'''
+    output[0].content[0] of type output_text with non-empty text that does not
+    start with error:. At apr 0.75.4 the row is RED (reason=output, measured 2026-11-30).
+  test: |-
+    command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
+    command -v jq >/dev/null 2>&1 || { echo "CANNOT MEASURE: jq not on PATH" >&2; exit 75; }
+    command -v curl >/dev/null 2>&1 || { echo "CANNOT MEASURE: curl not on PATH" >&2; exit 75; }
+    curl -fsS -o /dev/null --max-time 10 https://huggingface.co/api/models/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF || { echo "CANNOT MEASURE: huggingface.co unreachable reason=network" >&2; exit 75; }
+    D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; M=Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF
+    apr pull hf://$M >/dev/null 2>&1 || { echo "F-FR-U00-012 (G-02): apr pull hf://$M failed reason=exit" >&2; exit 1; }
+    P0=$((20000 + RANDOM % 20000)); apr serve run $M --port $P0 >/dev/null 2>&1 & P=$!; trap "kill $P 2>/dev/null" EXIT
+    T=0; until curl -fsS http://127.0.0.1:$P0/health >/dev/null 2>&1; do kill -0 $P 2>/dev/null || { echo "F-FR-U00-012 (G-02): apr serve exited before /health answered reason=serve-start" >&2; exit 1; }; T=$((T+1)); [ $T -ge 60 ] && { echo "F-FR-U00-012 (G-02): /health did not answer within 60 s reason=serve-start" >&2; exit 1; }; sleep 1; done
+    CODE=$(curl -s -o $D/body -w "%{http_code}" -X POST http://127.0.0.1:$P0/v1/responses -H "content-type: application/json" -d "{\"model\":\"m\",\"input\":\"What is 2+2?\"}")
+    [ "$CODE" = 200 ] || { echo "F-FR-U00-012 (G-02): POST /v1/responses returned $CODE, not 200 reason=output" >&2; exit 1; }
+    jq -e '(.object == "response") and (.status == "completed") and (.output[0].content[0].type == "output_text") and ((.output[0].content[0].text | type) == "string") and ((.output[0].content[0].text | length) > 0) and ((.output[0].content[0].text | ascii_downcase | startswith("error")) | not)' $D/body >/dev/null || { echo "F-FR-U00-012 (G-02): response is not completed output_text with non-empty text, or it is an error reason=output" >&2; exit 1; }
   if_fails: step G-02 fails - the responses route is missing.
   mutation: >-
     return 404 on the route; the status check must turn RED.
@@ -155,20 +251,34 @@ falsification_tests:
   rule: a request with no model field says so (G-03)
   prediction: >-
     with the model pulled and /health polled (60 s timeout), POST
-    /v1/chat/completions without a model field returns a 4xx whose
-    .error.message names `model`. On apr 0.75.4 it returns 422 with a generic schema message.
-  test: 'bash -c ''command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }; command -v jq >/dev/null 2>&1 || { echo "CANNOT MEASURE: jq not on PATH" >&2; exit 75; }; command -v curl >/dev/null 2>&1 || { echo "CANNOT MEASURE: curl not on PATH" >&2; exit 75; }; D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; M=Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF; apr pull hf://$M >/dev/null 2>&1 || { echo "F-FR-U00-013 (G-03): apr pull hf://$M failed" >&2; exit 1; }; P0=$((20000 + RANDOM % 20000)); apr serve run $M --port $P0 >/dev/null 2>&1 & P=$!; trap "kill $P 2>/dev/null" EXIT; T=0; until curl -fsS http://127.0.0.1:$P0/health >/dev/null 2>&1; do kill -0 $P 2>/dev/null || { echo "F-FR-U00-013 (G-03): apr serve exited before /health answered" >&2; exit 1; }; T=$((T+1)); [ $T -ge 60 ] && { echo "F-FR-U00-013 (G-03): /health did not answer within 60 s" >&2; exit 1; }; sleep 1; done; CODE=$(curl -s -o $D/body -w "%{http_code}" -X POST http://127.0.0.1:$P0/v1/chat/completions -H "content-type: application/json" -d "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"); case $CODE in 4??) ;; *) echo "F-FR-U00-013 (G-03): request without model returned $CODE, not 4xx" >&2; exit 1 ;; esac; jq -e "(.error.message | type == \"string\") and (.error.message | ascii_downcase | contains(\"model\"))" $D/body >/dev/null || { echo "F-FR-U00-013 (G-03): .error.message does not name model" >&2; exit 1; }'''
+    /v1/chat/completions without a model field returns a 4xx whose top-level
+    .error is a string naming `model` (the server's error shape is a plain
+    string, aprender-serve types.rs:119-121). At apr 0.75.4 the row is RED
+    (reason=output, measured 2026-11-30).
+  test: |-
+    command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
+    command -v jq >/dev/null 2>&1 || { echo "CANNOT MEASURE: jq not on PATH" >&2; exit 75; }
+    command -v curl >/dev/null 2>&1 || { echo "CANNOT MEASURE: curl not on PATH" >&2; exit 75; }
+    curl -fsS -o /dev/null --max-time 10 https://huggingface.co/api/models/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF || { echo "CANNOT MEASURE: huggingface.co unreachable reason=network" >&2; exit 75; }
+    D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache; M=Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF
+    apr pull hf://$M >/dev/null 2>&1 || { echo "F-FR-U00-013 (G-03): apr pull hf://$M failed reason=exit" >&2; exit 1; }
+    P0=$((20000 + RANDOM % 20000)); apr serve run $M --port $P0 >/dev/null 2>&1 & P=$!; trap "kill $P 2>/dev/null" EXIT
+    T=0; until curl -fsS http://127.0.0.1:$P0/health >/dev/null 2>&1; do kill -0 $P 2>/dev/null || { echo "F-FR-U00-013 (G-03): apr serve exited before /health answered reason=serve-start" >&2; exit 1; }; T=$((T+1)); [ $T -ge 60 ] && { echo "F-FR-U00-013 (G-03): /health did not answer within 60 s reason=serve-start" >&2; exit 1; }; sleep 1; done
+    CODE=$(curl -s -o $D/body -w "%{http_code}" -X POST http://127.0.0.1:$P0/v1/chat/completions -H "content-type: application/json" -d "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}")
+    case $CODE in 4??) ;; *) echo "F-FR-U00-013 (G-03): request without model returned $CODE, not 4xx reason=output" >&2; exit 1 ;; esac
+    jq -e '(.error | type == "string") and (.error | ascii_downcase | contains("model"))' $D/body >/dev/null || { echo "F-FR-U00-013 (G-03): .error is not a string naming model reason=output" >&2; exit 1; }
   if_fails: step G-03 fails - a missing model field gets an unhelpful error.
   mutation: >-
     return the generic schema message; the `model` match must turn RED.
 - id: F-FR-U00-014
-  rule: negative control - every row is RED on apr 0.75.4 (FR-NEG-002)
+  rule: negative control - every test is RED on apr 0.75.4 unless baseline-green (FR-NEG-002)
   prediction: >-
     `bash contracts/first-run-negative-control.sh` exits 0: every row U-01..U-08,
-    U-10, G-01..G-03 exits nonzero on apr 0.75.4. Exit 75 is NOT RUN (apr is
-    not 0.75.4, or a prerequisite is missing) and is never a pass.
+    U-10, G-01..G-03 that is not baseline-green exits 1 with a reason tag on apr
+    0.75.4. Exit 75 is NOT RUN (apr is not 0.75.4, a prerequisite is missing, or
+    a row could not be measured) and is never a pass.
   test: 'bash contracts/first-run-negative-control.sh'
-  if_fails: a row passes on apr 0.75.4 (the harness is broken), or the control did not run (NOT RUN).
+  if_fails: a non-baseline-green row PASSED on apr 0.75.4 (the harness is broken), or the control did not run (NOT RUN).
   mutation: >-
     make one row's check `true`; the control must report that row PASS on 0.75.4 and exit 1.
 proof_obligations:
@@ -177,17 +287,20 @@ proof_obligations:
   property: >-
     Every first-run row is scored from its falsification test run from nothing.
     A row with no test is not scoreable (F-FR-U00-001 names the contract check).
+    The negative control reads each test body from this file, so the test and
+    the control cannot drift apart.
   formal: >-
     ∀ step ∈ rows: ∃ test(step) ∧ from_nothing(test(step))
 - id: FR-NEG-002
   type: soundness
   property: >-
-    On apr 0.75.4 every row is RED. A harness that passes 0.75.4 is broken
-    (negative control, docs/roadmaps/releases/0.78.0-first-run.md §3).
-    Runnable as contracts/first-run-negative-control.sh (F-FR-U00-014). A row
-    that exits 75 (CANNOT MEASURE, or apr is not 0.75.4) is not a PASS.
+    On apr 0.75.4 every row that is not baseline-green is RED with a reason tag,
+    or NOT RUN. Baseline-green rows (F-FR-U00-003, F-FR-U00-004, measured
+    2026-11-30) pass on 0.75.4 and are not a harness fault. A non-baseline-green
+    row that passes is a broken harness. Runnable as
+    contracts/first-run-negative-control.sh (F-FR-U00-014).
   formal: >-
-    ∀ step ∈ rows: result(step, apr_0_75_4) ≡ RED
+    ∀ step ∈ rows \ BASELINE_GREEN: result(step, apr_0_75_4) ∈ {RED_with_reason, NOT_RUN}
 kani_harnesses:
 # Declared, NOT written: the rows are shell harnesses run from nothing, not
 # bounded model-checking targets. Stated so no score is inflated (CF-5).

@@ -4,7 +4,7 @@
 // rustfmt is skipped on purpose: the README block must stay byte-for-byte here.
 #[rustfmt::skip]
 #[allow(dead_code, unused_variables)]
-fn readme_library_snippet() {
+pub fn readme_library_snippet() {
 use aprender::linear_model::LinearRegression;
 use aprender::prelude::{Matrix, Vector};
 use aprender::traits::Estimator;
