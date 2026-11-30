@@ -237,8 +237,10 @@ impl Brick for Container {
     }
 
     fn to_html(&self) -> String {
-        let test_id = self.test_id_value.as_deref().unwrap_or("container");
-        format!(r#"<div class="brick-container" data-testid="{test_id}"></div>"#)
+        let test_id =
+            presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("container"));
+        let children: String = self.children.iter().map(|c| c.to_html()).collect();
+        format!(r#"<div class="brick-container" data-testid="{test_id}">{children}</div>"#)
     }
 
     fn to_css(&self) -> String {
