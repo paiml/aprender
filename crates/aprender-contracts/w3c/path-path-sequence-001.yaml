@@ -1,0 +1,27 @@
+# vendored: w3c/data-shapes@gh-pages data-shapes-test-suite/tests/core/path/path-sequence-001.ttl (tests/oracle/w3c/path/path-sequence-001.ttl)
+id: path/path-sequence-001
+label: "Test of path sequence 001"
+prefix: "http://datashapes.org/sh/tests/core/path/path-sequence-001.test#"
+targeting: "sh:targetNode → rdf:type ex:Focus + targetClass; the top-level property shape is written as a node shape holding one property"
+shapes:
+  - id: TestShape
+    targetClass: ex:Focus
+    properties:
+      - {path: [ex:property1, ex:property2], minCount: 1}
+data: |
+  ex:InvalidResource1 rdf:type ex:Focus .
+  ex:InvalidResource2 rdf:type ex:Focus .
+  ex:ValidResource1 rdf:type ex:Focus .
+  ex:ValidResource2 rdf:type ex:Focus .
+  ex:InvalidResource1 ex:property1 ex:Node3 .
+  ex:InvalidResource1 ex:property2 ex:Node4 .
+  ex:Node1 ex:property2 "One" .
+  ex:Node2 ex:property2 "Two" .
+  ex:ValidResource1 ex:property1 ex:Node1 .
+  ex:ValidResource2 ex:property1 ex:Node1 .
+  ex:ValidResource2 ex:property1 ex:Node2 .
+expect:
+  conforms: false
+  results:
+    - {focus: ex:InvalidResource1, path: ex:property1 ex:property2, component: minCount}
+    - {focus: ex:InvalidResource2, path: ex:property1 ex:property2, component: minCount}
