@@ -2,7 +2,7 @@
 
 Renders `README.md` from files under `docs/readme/`, so that no line of it is edited by hand.
 
-```text
+```bash
 apr readme render            # write README.md and docs/readme/crate.md
 apr readme render --check    # write nothing; exit 1 on any byte difference
 apr readme render --lock     # record prose hashes, then render
