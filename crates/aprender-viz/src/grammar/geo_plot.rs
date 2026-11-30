@@ -133,6 +133,61 @@ fn refuse_undrawn_polygon_aesthetics(aes: &Aes) -> Result<()> {
     }
 }
 
+/// Refuses an aesthetic a hex map does not draw. A hexagon takes its colour from its cell value
+/// alone, so a colour, fill, size, shape or alpha setting, mapped or fixed, would be dropped
+/// without this check and the map would render Ok. `palette_default` marks a `color_value` the
+/// theme palette gave the layer, which is not a setting the user made, so it is not refused.
+/// Each refusal names its `Aes` field.
+#[cfg(feature = "geo")]
+fn refuse_undrawn_hex_aesthetics(aes: &Aes, palette_default: bool) -> Result<()> {
+    let undrawn: [(bool, &'static str); 9] = [
+        (
+            aes.color.is_some(),
+            "geom_hex: a colour mapping (Aes::color) is not drawn; hexagons take their colour \
+             from the cell value",
+        ),
+        (
+            aes.fill.is_some(),
+            "geom_hex: a fill mapping (Aes::fill) is not drawn; hexagons take their colour from \
+             the cell value",
+        ),
+        (
+            aes.size.is_some(),
+            "geom_hex: a size mapping (Aes::size) is not drawn; hexagons have no size",
+        ),
+        (
+            aes.size_value.is_some(),
+            "geom_hex: a fixed size (Aes::size_value) is not drawn; hexagons have no size",
+        ),
+        (
+            aes.shape.is_some(),
+            "geom_hex: a shape mapping (Aes::shape) is not drawn; hexagons have no shape",
+        ),
+        (
+            aes.alpha.is_some(),
+            "geom_hex: an alpha mapping (Aes::alpha) is not drawn; maps draw no transparency",
+        ),
+        (
+            aes.alpha_value.is_some(),
+            "geom_hex: a fixed alpha (Aes::alpha_value) is not drawn; maps draw no transparency",
+        ),
+        (
+            aes.color_value.is_some() && !palette_default,
+            "geom_hex: a fixed colour (Aes::color_value) is not drawn; hexagons take their colour \
+             from the cell value",
+        ),
+        (
+            aes.fill_value.is_some(),
+            "geom_hex: a fixed fill (Aes::fill_value) is not drawn; hexagons take their colour \
+             from the cell value",
+        ),
+    ];
+    match undrawn.iter().find(|(set, _)| *set) {
+        Some((_, message)) => Err(Error::UnsupportedLayer(message)),
+        None => Ok(()),
+    }
+}
+
 /// Refuses a `geom_polygon` layer under any coord but `coord_geo`. No other path draws it, so
 /// without this check the layer would vanish with no error. A plot that also holds a `geom_hex`
 /// layer is left to the render path, where `hex_shapes` refuses it with `UnsupportedLayer`.
@@ -207,7 +262,7 @@ pub(super) fn map_shapes(
     margin: u32,
 ) -> Result<Option<FilledLayers>> {
     if layers.iter().any(|l| matches!(l.geom.geom_type, GeomType::Hex { .. })) {
-        return hex_shapes(layers, coord, facet, size, margin).map(Some);
+        return hex_shapes(layers, plot_aes, coord, facet, size, margin).map(Some);
     }
     map_pixels(layers, plot_aes, coord, facet, size, margin)
 }
@@ -219,10 +274,13 @@ pub(super) fn map_shapes(
 /// # Errors
 ///
 /// [`Error::UnsupportedLayer`] for anything but exactly one `geom_hex` layer, a facet, a flipped
-/// or axis-limited Cartesian coord, or any other coord; the errors of [`hex_colours`] for the cells.
+/// or axis-limited Cartesian coord, or any other coord, and for a colour, fill, size, shape or alpha
+/// setting the hexagons do not draw (see [`refuse_undrawn_hex_aesthetics`]); the errors of
+/// [`hex_colours`] for the cells.
 #[cfg(feature = "geo")]
 fn hex_shapes(
     layers: &[Layer],
+    plot_aes: &Aes,
     coord: &Coord,
     facet: &Facet,
     size: (u32, u32),
@@ -245,6 +303,7 @@ fn hex_shapes(
     let GeomType::Hex { layout, cells } = &layer.geom.geom_type else {
         return Err(alone());
     };
+    refuse_undrawn_hex_aesthetics(&plot_aes.merge(&layer.aes), layer.palette_default)?;
     let colours = hex_colours(cells)?;
     let plane: Features =
         cells.iter().map(|&(cell, _)| vec![hex_plane_ring(layout, cell)]).collect();

@@ -389,3 +389,121 @@ fn hex_position_scale_is_refused_by_to_svg() {
         "scale_y: got {err:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// PMAT-7511 (MAP-3 review): a hex map draws no colour, fill, size, shape or alpha setting. Each
+// one is refused by both renderers, from the plot's aes or the hex layer's, as MAP-1b refuses the
+// same settings on a polygon. Hexagons take their colour from the cell value alone, so a fixed
+// colour or fill is refused too. Position mappings (x, y, group, label) are not in this list.
+// ---------------------------------------------------------------------------
+
+/// The hex plot with `aes` on the plot (`on_layer` false) or on the hex layer (`on_layer` true).
+fn hex_with_aes(aes: Aes, on_layer: bool) -> GGPlot {
+    let layout = HexLayout::new((0.0, 0.0), 10.0).expect("valid layout");
+    if on_layer {
+        GGPlot::new().geom(Geom::hex(layout, fixture_cells()).aes(aes)).dimensions(180, 180)
+    } else {
+        GGPlot::new().aes(aes).geom(Geom::hex(layout, fixture_cells())).dimensions(180, 180)
+    }
+}
+
+/// Asserts that `aes` is refused by both renderers, from the plot and from the hex layer. The
+/// refusal is `UnsupportedLayer` and names `needle`, the `Aes` field the message points at.
+fn refused_by_both_renderers(aes: &Aes, needle: &str) {
+    for on_layer in [false, true] {
+        let plot = hex_with_aes(aes.clone(), on_layer);
+        let framebuffer = plot.clone().build().expect("builds").to_framebuffer().map(|_| ());
+        let svg = plot.build().expect("builds").to_svg().map(|_| ());
+        for (renderer, result) in [("framebuffer", framebuffer), ("svg", svg)] {
+            match result {
+                Err(Error::UnsupportedLayer(m)) => assert!(
+                    m.contains("geom_hex") && m.contains(needle),
+                    "on_layer={on_layer} {renderer}: message {m:?} must name {needle}"
+                ),
+                other => panic!(
+                    "on_layer={on_layer} {renderer}: {needle} must be refused, got {other:?}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn hex_colour_mapping_is_refused_by_both_renderers() {
+    refused_by_both_renderers(&Aes::new().color("c"), "(Aes::color)");
+}
+
+#[test]
+fn hex_fill_mapping_is_refused_by_both_renderers() {
+    refused_by_both_renderers(&Aes::new().fill("f"), "(Aes::fill)");
+}
+
+#[test]
+fn hex_size_mapping_is_refused_by_both_renderers() {
+    refused_by_both_renderers(&Aes::new().size("s"), "(Aes::size)");
+}
+
+#[test]
+fn hex_shape_mapping_is_refused_by_both_renderers() {
+    refused_by_both_renderers(&Aes::new().shape("s"), "(Aes::shape)");
+}
+
+#[test]
+fn hex_alpha_mapping_is_refused_by_both_renderers() {
+    refused_by_both_renderers(&Aes::new().alpha("a"), "(Aes::alpha)");
+}
+
+#[test]
+fn hex_fixed_colour_is_refused_by_both_renderers() {
+    refused_by_both_renderers(&Aes::new().color_value(Rgba::rgb(255, 0, 0)), "(Aes::color_value)");
+}
+
+#[test]
+fn hex_fixed_fill_is_refused_by_both_renderers() {
+    refused_by_both_renderers(&Aes::new().fill_value(Rgba::rgb(0, 0, 255)), "(Aes::fill_value)");
+}
+
+#[test]
+fn hex_fixed_size_is_refused_by_both_renderers() {
+    refused_by_both_renderers(&Aes::new().size_value(3.0), "(Aes::size_value)");
+}
+
+#[test]
+fn hex_fixed_alpha_is_refused_by_both_renderers() {
+    refused_by_both_renderers(&Aes::new().alpha_value(0.5), "(Aes::alpha_value)");
+}
+
+#[test]
+fn hex_position_mappings_are_not_refused() {
+    // x and y are not drawn, but they are not in the refused list either: they must not fail.
+    let aes = Aes::new().x("x").y("y");
+    for on_layer in [false, true] {
+        let plot = hex_with_aes(aes.clone(), on_layer);
+        assert!(
+            plot.clone().build().expect("builds").to_framebuffer().is_ok(),
+            "on_layer={on_layer}"
+        );
+        assert!(plot.build().expect("builds").to_svg().is_ok(), "on_layer={on_layer}");
+    }
+}
+
+#[test]
+fn hex_under_a_palette_theme_still_renders() {
+    // The midnight palette gives the layer a `color_value` it did not ask for. That palette
+    // colour is not a setting the user made, so the hex map must still render in both renderers.
+    let themed = hex_plot(fixture_cells()).theme(crate::grammar::Theme::midnight());
+    assert!(themed.clone().build().expect("builds").to_framebuffer().is_ok(), "framebuffer");
+    assert!(themed.build().expect("builds").to_svg().is_ok(), "svg");
+}
+
+#[test]
+fn user_fixed_colour_under_a_palette_theme_is_still_refused() {
+    // An explicit fixed colour wins over the palette, so it is a setting the map would drop.
+    let plot = hex_with_aes(Aes::new().color_value(Rgba::rgb(255, 0, 0)), false)
+        .theme(crate::grammar::Theme::midnight());
+    let err = plot.build().expect("builds").to_svg().expect_err("refused");
+    assert!(
+        matches!(err, Error::UnsupportedLayer(ref m) if m.contains("(Aes::color_value)")),
+        "got {err:?}"
+    );
+}
