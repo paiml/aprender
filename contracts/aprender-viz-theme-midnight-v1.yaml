@@ -10,7 +10,7 @@ metadata:
     blank value is never drawn in a category colour; a plain layer never wears a category colour; the key
     stays inside the canvas; and map outlines are skipped for shapes under 6 px across.
   references:
-  - 'PMAT-7507 (epic #7507): midnight theme, palette key, map outlines; commits 1bf928337, 7f9687270, a7787868a'
+  - 'PMAT-7507 (epic #7507): midnight theme, palette key, map outlines; PMAT-7629: key band fit'
   - 'WCAG 2.x relative luminance and contrast ratio (the test oracle in crates/aprender-viz/src/palette.rs)'
 equations:
   midnight_contrast:
@@ -53,6 +53,13 @@ equations:
     invariants:
     - 'a key row never runs past the bottom margin; overflow is written as "+N more" in the last row that fits'
     - 'the key is absent when not one row fits'
+  key_band_fit:
+    formula: 'the key band is the right 96 px of the canvas, and it is drawn only when width - 96 - 2 * margin > 0. Otherwise the key is dropped (the category key of a point plot and the ramp key of a geom_hex map) and the plot takes the full width; the map itself is still refused when width - 2 * margin = 0'
+    domain: 'canvas width in px and theme margin, for a palette theme with a key to draw'
+    codomain: 'key drawn in the right band with the plot beside it, or no key with the plot at full width, or a refusal'
+    invariants:
+    - 'a drawn key always leaves a plot area: width - 96 - 2 * margin > 0'
+    - 'dropping the key never turns a map into an empty Ok render: a width with no plot area is refused, key or no key'
   outline_floor:
     formula: 'under a palette theme (palette Some and non-empty) a shape keeps its outline only when its extent across is at least 6 px; under no palette every shape keeps its outline'
     domain: 'map shapes (polygons and hexagons) of a map plot, px across'
@@ -124,6 +131,10 @@ enforcement:
     description: Key rows stop at the bottom margin with a count; labels start inside the width
     check: cargo test -p aprender-viz --lib grammar::legend_tests::key_rows_stop_at_the_canvas_height_with_a_count
     severity: ERROR
+  key_band_fit:
+    description: A key band that leaves no plot area is dropped; the map is still refused with no plot area
+    check: cargo test -p aprender-viz --lib grammar::legend_tests::category_key_is_dropped_when_it_leaves_no_panel_width
+    severity: ERROR
   outline_floor:
     description: Shapes under 6 px lose their outline under a palette theme; coarse shapes keep it
     check: cargo test -p aprender-viz --features geo --lib grammar::geo_midnight_tests::midnight_dense_hex_map_draws_no_outlines
@@ -171,6 +182,12 @@ falsification_tests:
   test: unit tests grammar::geo_midnight_tests::midnight_dense_hex_map_draws_no_outlines (about 1000 hexagons, under 6 px across, no stroke), grammar::geo_midnight_tests::midnight_coarse_hex_map_keeps_its_outlines, and grammar::geo_midnight_tests::palette_none_keeps_outlines_on_tiny_hexagons.
   planted_mutation: 'outlined() drops the palette condition, so no shape keeps its outline under palette None; palette_none_keeps_outlines_on_tiny_hexagons is red'
   if_fails: Tiny shapes under a palette theme are drawn as solid outlines that cover their fill, or outlines vanish on a plain theme
+- id: FALSIFY-MID-008
+  rule: A key band that leaves no plot area is dropped; the map is never drawn empty
+  prediction: 'at width 150 under the midnight theme a valued geom_hex map has nonzero hexagon pixels and no ramp key, and a point plot has no category key and a panel with width; at width 300 the key is drawn; at width 80 both renderers refuse the plot'
+  test: unit tests grammar::geo_midnight_tests::midnight_hex_key_is_dropped_when_it_leaves_no_plot_area, grammar::geo_midnight_tests::midnight_hex_key_is_kept_on_a_wide_plot, grammar::geo_midnight_tests::midnight_hex_with_no_plot_area_without_key_is_still_refused, and grammar::legend_tests::category_key_is_dropped_when_it_leaves_no_panel_width.
+  planted_mutation: 'hex_key() drops the band_leaves_plot_area test, so at width 150 the ramp is drawn over a zero-width hex fit; midnight_hex_key_is_dropped_when_it_leaves_no_plot_area finds the ramp label and the test is red'
+  if_fails: A map renders Ok and empty because its key took the only width it had, or a key is drawn beside no plot area
 qa_gate:
   id: F-MID-001
   name: Midnight Theme and Colour Key Contract
@@ -183,6 +200,7 @@ qa_gate:
   - blank_cell
   - plain_slot
   - key_inside_canvas
+  - key_band_fit
   - outline_floor
-  pass_criteria: All seven falsification tests pass on the PMAT-7507 head; each planted mutation named in a test turns that test red
+  pass_criteria: All eight falsification tests pass on the PMAT-7629 head; each planted mutation named in a test turns that test red
   falsification: 'Set a text colour under the floor, make the numbering per layer, or drop the palette condition from outlined()'
