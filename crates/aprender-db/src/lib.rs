@@ -1,3 +1,4 @@
+#![doc = include_str!("../README.md")]
 //! # Trueno-DB: GPU-First Embedded Analytics Database
 //!
 //! **Version**: 0.1.0 (Phase 1 MVP)
