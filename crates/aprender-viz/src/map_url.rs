@@ -4,10 +4,11 @@
 //!
 //! - `decode(encode(s)) == s` for every state the type can hold,
 //! - `encode` is canonical (a pure function of the state, keys in one fixed order),
-//! - a key no extension registered survives `decode` then `encode`,
+//! - a key no extension registered survives `decode` then `encode`, its value bytes unchanged
+//!   (the escaping is normalised, and a repeated key keeps its last value),
 //! - a selection or a lens switch pushes one history entry, a camera move replaces.
 //!
-//! Hash form: `cx=<f64>&cy=<f64>&z=<f64>&sel=<str>&lens=<str>&<extra>=<str>...`, with every
+//! Hash form: `cx=<f64>&cy=<f64>&z=<f64>&sel=<str>&lens=<str>&<extra>=<bytes>...`, with every
 //! key and value percent-escaped (unreserved bytes `A-Za-z0-9-._~` pass through unchanged).
 
 use std::collections::BTreeMap;
@@ -64,7 +65,8 @@ pub struct MapUrlState {
     camera: Option<Camera>,
     selection: Option<String>,
     lens: Option<String>,
-    extra: BTreeMap<String, String>,
+    /// Opaque pairs as unescaped bytes, so a value that is not UTF-8 is not rewritten.
+    extra: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
 /// Why an opaque key cannot be stored with [`MapUrlState::insert_extra`].
@@ -89,8 +91,14 @@ impl MapUrlState {
         self.camera
     }
 
-    /// Set or clear the camera.
+    /// Set or clear the camera. Setting one drops any opaque `cx`/`cy`/`z` pairs that `decode`
+    /// kept from an incomplete or malformed camera; clearing leaves them.
     pub fn set_camera(&mut self, camera: Option<Camera>) {
+        if camera.is_some() {
+            for key in [KEY_CX, KEY_CY, KEY_Z] {
+                self.extra.remove(key.as_bytes());
+            }
+        }
         self.camera = camera;
     }
 
@@ -116,10 +124,11 @@ impl MapUrlState {
         self.lens = lens;
     }
 
-    /// Value of an opaque (unregistered) key, if present.
+    /// Value of an opaque key, if present and valid UTF-8. A value that is not UTF-8 gives
+    /// `None` here and is still re-emitted by `encode`.
     #[must_use]
     pub fn extra(&self, key: &str) -> Option<&str> {
-        self.extra.get(key).map(String::as_str)
+        self.extra.get(key.as_bytes()).and_then(|v| std::str::from_utf8(v).ok())
     }
 
     /// Store an opaque key. Refuses an empty key and the registered camera, selection and
@@ -135,7 +144,7 @@ impl MapUrlState {
         if matches!(key, KEY_CX | KEY_CY | KEY_Z | KEY_SEL | KEY_LENS) {
             return Err(ExtraKeyError::Registered);
         }
-        self.extra.insert(key.to_owned(), value.to_owned());
+        self.extra.insert(key.into(), value.into());
         Ok(())
     }
 
@@ -144,15 +153,15 @@ impl MapUrlState {
     pub fn encode(&self) -> String {
         let mut pairs: Vec<String> = Vec::new();
         if let Some(c) = self.camera {
-            pairs.push(pair(KEY_CX, &c.cx.to_string()));
-            pairs.push(pair(KEY_CY, &c.cy.to_string()));
-            pairs.push(pair(KEY_Z, &c.z.to_string()));
+            pairs.push(pair(KEY_CX.as_bytes(), c.cx.to_string().as_bytes()));
+            pairs.push(pair(KEY_CY.as_bytes(), c.cy.to_string().as_bytes()));
+            pairs.push(pair(KEY_Z.as_bytes(), c.z.to_string().as_bytes()));
         }
         if let Some(sel) = &self.selection {
-            pairs.push(pair(KEY_SEL, sel));
+            pairs.push(pair(KEY_SEL.as_bytes(), sel.as_bytes()));
         }
         if let Some(lens) = &self.lens {
-            pairs.push(pair(KEY_LENS, lens));
+            pairs.push(pair(KEY_LENS.as_bytes(), lens.as_bytes()));
         }
         for (k, v) in &self.extra {
             pairs.push(pair(k, v));
@@ -160,12 +169,14 @@ impl MapUrlState {
         pairs.join("&")
     }
 
-    /// Decode a hash string. Accepts an optional leading `#`. Never fails: malformed
-    /// pairs are skipped or kept as opaque text, and invalid escapes are kept literally.
+    /// Decode a hash string. Accepts an optional leading `#`. Never fails: a pair with an
+    /// empty key is skipped, a repeated key keeps its last value, an incomplete or malformed
+    /// camera is kept as opaque pairs, and invalid escapes are kept literally. A `sel` or
+    /// `lens` value that is not UTF-8 is decoded lossily (U+FFFD).
     #[must_use]
     pub fn decode(hash: &str) -> Self {
         let hash = hash.strip_prefix('#').unwrap_or(hash);
-        let mut raw: BTreeMap<String, String> = BTreeMap::new();
+        let mut raw: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
         for part in hash.split('&').filter(|p| !p.is_empty()) {
             let (k, v) = part.split_once('=').unwrap_or((part, ""));
             let key = unescape(k);
@@ -179,9 +190,9 @@ impl MapUrlState {
         // The camera is registered only when all three components parse as finite numbers.
         // Otherwise its keys are kept as opaque pairs so no caller data is lost.
         let camera_ok = match (
-            raw.get(KEY_CX).and_then(|v| parse_finite(v)),
-            raw.get(KEY_CY).and_then(|v| parse_finite(v)),
-            raw.get(KEY_Z).and_then(|v| parse_finite(v)),
+            raw.get(KEY_CX.as_bytes()).and_then(|v| parse_finite(v)),
+            raw.get(KEY_CY.as_bytes()).and_then(|v| parse_finite(v)),
+            raw.get(KEY_Z.as_bytes()).and_then(|v| parse_finite(v)),
         ) {
             (Some(cx), Some(cy), Some(z)) => {
                 state.camera = Camera::new(cx, cy, z);
@@ -190,10 +201,10 @@ impl MapUrlState {
             _ => false,
         };
         for (key, value) in raw {
-            match key.as_str() {
-                KEY_CX | KEY_CY | KEY_Z if camera_ok => {}
-                KEY_SEL => state.selection = Some(value),
-                KEY_LENS => state.lens = Some(value),
+            match std::str::from_utf8(&key) {
+                Ok(KEY_CX | KEY_CY | KEY_Z) if camera_ok => {}
+                Ok(KEY_SEL) => state.selection = Some(lossy(&value)),
+                Ok(KEY_LENS) => state.lens = Some(lossy(&value)),
                 _ => {
                     state.extra.insert(key, value);
                 }
@@ -237,16 +248,16 @@ pub fn history_effect(event: MapEvent) -> Option<HistoryEffect> {
     }
 }
 
-fn pair(key: &str, value: &str) -> String {
+fn pair(key: &[u8], value: &[u8]) -> String {
     let mut out = escape(key);
     out.push('=');
     out.push_str(&escape(value));
     out
 }
 
-fn escape(s: &str) -> String {
+fn escape(s: &[u8]) -> String {
     let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
+    for &b in s {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
             out.push(char::from(b));
         } else {
@@ -257,7 +268,7 @@ fn escape(s: &str) -> String {
     out
 }
 
-fn unescape(s: &str) -> String {
+fn unescape(s: &str) -> Vec<u8> {
     let bytes = s.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -275,7 +286,7 @@ fn unescape(s: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 fn hex_digit(b: u8) -> Option<u8> {
@@ -287,7 +298,12 @@ fn hex_digit(b: u8) -> Option<u8> {
     }
 }
 
-fn parse_finite(s: &str) -> Option<f64> {
+fn lossy(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn parse_finite(bytes: &[u8]) -> Option<f64> {
+    let s = std::str::from_utf8(bytes).ok()?;
     s.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
@@ -376,12 +392,58 @@ mod tests {
     }
 
     #[test]
+    fn set_camera_replaces_an_incomplete_camera() {
+        let mut s = MapUrlState::decode("cy=5");
+        s.set_camera(Camera::new(1.0, 2.0, 3.0));
+        assert_eq!(s.encode(), "cx=1&cy=2&z=3");
+        assert_eq!(MapUrlState::decode(&s.encode()), s);
+    }
+
+    #[test]
+    fn set_camera_replaces_a_malformed_camera() {
+        let mut s = MapUrlState::decode("cx=abc&theme=x");
+        s.set_camera(Camera::new(1.0, 2.0, 3.0));
+        assert_eq!(s.encode(), "cx=1&cy=2&z=3&theme=x");
+        assert_eq!(MapUrlState::decode(&s.encode()), s);
+    }
+
+    #[test]
+    fn clearing_an_unset_camera_keeps_the_opaque_camera_pairs() {
+        let mut s = MapUrlState::decode("cx=abc");
+        s.set_camera(None);
+        assert_eq!(s.encode(), "cx=abc");
+    }
+
+    #[test]
+    fn non_utf8_unregistered_pairs_are_re_emitted_unchanged() {
+        assert_eq!(MapUrlState::decode("ext=%FF").encode(), "ext=%FF");
+        assert_eq!(MapUrlState::decode("%FE=1&%FF=2").encode(), "%FE=1&%FF=2");
+    }
+
+    #[test]
     fn history_policy_push_for_selection_and_lens_replace_for_camera() {
         assert_eq!(history_effect(MapEvent::Selection), Some(HistoryEffect::Push));
         assert_eq!(history_effect(MapEvent::LensSwitch), Some(HistoryEffect::Push));
         assert_eq!(history_effect(MapEvent::CameraMove), Some(HistoryEffect::Replace));
         assert_eq!(history_effect(MapEvent::Hover), None);
         assert_eq!(history_effect(MapEvent::LayerToggle), None);
+    }
+
+    /// Bytes of the value in a single-pair hash, read independently of the codec.
+    fn unescaped_value(hash: &str) -> Vec<u8> {
+        let mut rest = hash.strip_prefix("ext=").expect("ext pair").as_bytes();
+        let mut out = Vec::new();
+        while let Some((&first, tail)) = rest.split_first() {
+            if first == b'%' {
+                let hex = std::str::from_utf8(&tail[..2]).expect("hex");
+                out.push(u8::from_str_radix(hex, 16).expect("hex"));
+                rest = &tail[2..];
+            } else {
+                out.push(first);
+                rest = tail;
+            }
+        }
+        out
     }
 
     fn arb_camera() -> impl Strategy<Value = Option<Camera>> {
@@ -412,6 +474,28 @@ mod tests {
             prop_assert_eq!(MapUrlState::decode(&h), s.clone());
             prop_assert_eq!(MapUrlState::decode(&h).encode(), h.clone());
             prop_assert_eq!(s.encode(), h);
+        }
+
+        #[test]
+        fn round_trip_after_setting_a_camera_on_a_decoded_state(
+            parts in proptest::collection::vec(
+                ("(cx|cy|z|sel|lens|theme|%FF)", "(|1|-2\\.5|abc|inf|%FF)"),
+                0..6,
+            ),
+            camera in arb_camera(),
+        ) {
+            let hash: Vec<String> = parts.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            let mut s = MapUrlState::decode(&hash.join("&"));
+            prop_assert_eq!(MapUrlState::decode(&s.encode()), s.clone());
+            s.set_camera(camera);
+            prop_assert_eq!(MapUrlState::decode(&s.encode()), s);
+        }
+
+        #[test]
+        fn unregistered_bytes_are_re_emitted_unchanged(value in proptest::collection::vec(any::<u8>(), 0..8)) {
+            let hash = format!("ext={}", value.iter().map(|b| format!("%{b:02X}")).collect::<String>());
+            let out = MapUrlState::decode(&hash).encode();
+            prop_assert_eq!(unescaped_value(&out), value);
         }
 
         #[test]
