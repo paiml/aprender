@@ -7,9 +7,15 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::response::Response;
+use axum::routing::get;
 use axum::Router;
 use tokio::sync::broadcast;
 
+use super::codec::decode_hello;
+use super::session::Session;
 use super::{Batch, FeedError, FeedHub};
 
 /// A batch applied to a named column, as broadcast to live connections.
@@ -33,35 +39,56 @@ impl SharedFeed {
     /// Wrap `hub` for serving. `epoch` is this server incarnation's restart id, chosen by the
     /// caller so tests are deterministic. `live_capacity` bounds the live channel.
     #[must_use]
-    pub fn new(_hub: FeedHub, _epoch: u64, _live_capacity: usize) -> Self {
-        todo!("RED: route not implemented")
+    pub fn new(hub: FeedHub, epoch: u64, live_capacity: usize) -> Self {
+        // broadcast::channel panics on capacity 0.
+        let (live, _) = broadcast::channel(live_capacity.max(1));
+        Self {
+            hub: Arc::new(Mutex::new(hub)),
+            epoch,
+            live,
+        }
     }
 
     /// This server's restart id.
     #[must_use]
     pub fn epoch(&self) -> u64 {
-        todo!("RED: route not implemented")
+        self.epoch
     }
 
     /// Add a zeroed column of `cells` cells.
     ///
     /// # Errors
     /// Returns [`FeedError::DuplicateColumn`] if the name is taken.
-    pub fn register(&self, _name: &str, _cells: usize) -> Result<(), FeedError> {
-        todo!("RED: route not implemented")
+    pub fn register(&self, name: &str, cells: usize) -> Result<(), FeedError> {
+        self.lock().register(name, cells)
     }
 
     /// Apply a batch and broadcast it. Returns the column's new seq.
     ///
     /// # Errors
     /// Returns the [`FeedError`] from [`FeedHub::apply`]; nothing is broadcast on error.
-    pub fn apply(&self, _column: &str, _changes: &[(u32, f32)]) -> Result<u64, FeedError> {
-        todo!("RED: route not implemented")
+    pub fn apply(&self, column: &str, changes: &[(u32, f32)]) -> Result<u64, FeedError> {
+        let mut hub = self.lock();
+        let seq = hub.apply(column, changes)?;
+        // Broadcast under the same lock: live receivers see batches in seq order.
+        // An Err from send only means no connection is listening.
+        let _ = self.live.send(LiveBatch {
+            column: column.to_owned(),
+            batch: Batch {
+                seq,
+                changes: changes.to_vec(),
+            },
+        });
+        Ok(seq)
     }
 
     /// Run `f` against the feed under its lock.
-    pub fn with_feed<T>(&self, _f: impl FnOnce(&FeedHub) -> T) -> T {
-        todo!("RED: route not implemented")
+    pub fn with_feed<T>(&self, f: impl FnOnce(&FeedHub) -> T) -> T {
+        f(&self.lock())
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<LiveBatch> {
+        self.live.subscribe()
     }
 
     fn lock(&self) -> MutexGuard<'_, FeedHub> {
@@ -72,6 +99,85 @@ impl SharedFeed {
 }
 
 /// The axum router serving `GET /map/feed/:column` as a WebSocket upgrade.
-pub fn router(_feed: SharedFeed) -> Router {
-    todo!("RED: route not implemented")
+pub fn router(feed: SharedFeed) -> Router {
+    Router::new()
+        .route("/map/feed/:column", get(ws_feed))
+        .with_state(feed)
+}
+
+async fn ws_feed(
+    ws: WebSocketUpgrade,
+    Path(column): Path<String>,
+    State(feed): State<SharedFeed>,
+) -> Response {
+    ws.on_upgrade(move |socket| serve_socket(socket, feed, column))
+}
+
+/// Read the client's Hello. `None` if the socket closes or the first binary frame is bad.
+async fn read_hello(socket: &mut WebSocket) -> Option<super::codec::Hello> {
+    loop {
+        match socket.recv().await {
+            Some(Ok(Message::Binary(bytes))) => return decode_hello(&bytes).ok(),
+            Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
+            Some(Ok(_)) => {},
+        }
+    }
+}
+
+/// End the session with an error close frame whose reason names the cause.
+async fn close_with_error(socket: &mut WebSocket, reason: &'static str) {
+    let _ = socket
+        .send(Message::Close(Some(CloseFrame {
+            code: close_code::ERROR,
+            reason: reason.into(),
+        })))
+        .await;
+}
+
+async fn serve_socket(mut socket: WebSocket, feed: SharedFeed, column: String) {
+    // Subscribe before resuming: a batch applied during the resume is then also in the
+    // live channel, and the session drops it if the resume already covered it.
+    let mut live = feed.subscribe();
+    let Some(hello) = read_hello(&mut socket).await else {
+        return;
+    };
+    let mut session = Session::new(&column, feed.epoch());
+    let Ok(frames) = feed.with_feed(|hub| session.hello(hub, hello)) else {
+        return;
+    };
+    for frame in frames {
+        if socket.send(Message::Binary(frame)).await.is_err() {
+            return;
+        }
+    }
+    loop {
+        tokio::select! {
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                Some(Ok(_)) => {},
+            },
+            received = live.recv() => match received {
+                Ok(live_batch) if live_batch.column == column => {
+                    match session.live(&live_batch.batch) {
+                        Ok(Some(frame)) => {
+                            if socket.send(Message::Binary(frame)).await.is_err() {
+                                return;
+                            }
+                        },
+                        Ok(None) => {},
+                        Err(_) => {
+                            close_with_error(&mut socket, "gap").await;
+                            return;
+                        },
+                    }
+                },
+                Ok(_) => {},
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    close_with_error(&mut socket, "lagged").await;
+                    return;
+                },
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+        }
+    }
 }
