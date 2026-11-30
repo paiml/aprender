@@ -339,7 +339,8 @@ impl Brick for Image {
     fn to_html(&self) -> String {
         format!(
             r#"<img class="brick-image" src="{}" alt="{}" />"#,
-            self.source, self.alt
+            presentar_core::html::escape_html(&self.source),
+            presentar_core::html::escape_html(&self.alt)
         )
     }
 

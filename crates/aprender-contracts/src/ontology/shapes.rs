@@ -5,14 +5,16 @@
 //!
 //! | implemented | refused at parse (`error: shape uses unsupported <x>`, exit 3) |
 //! |---|---|
-//! | `targetClass` | `targetNode`, `targetSubjectsOf`, `targetObjectsOf` |
+//! | `targetClass`, or `targetSubjectsOf` (one of the two) | `targetNode`, `targetObjectsOf`, both targets on one shape |
 //! | `minCount`, `maxCount` | the `qualifiedValueShape` family |
 //! | `datatype`, `class`, `nodeKind` | — |
 //! | `in`, `pattern`, `minLength`, `maxLength` | `languageIn`, `uniqueLang` |
+//! | `flags`: `i`, `s`, `m` beside a `pattern` | `x`, `q` (`Malformed`) |
 //! | `minInclusive`, `maxInclusive`, `minExclusive`, `maxExclusive` (numeric bound) | a non-numeric bound (`Malformed`); a bare YAML number is exact only for `i64`/`u64`, beyond that `serde_yaml` yields a double (or a file parse error), so an exact bound past 64 bits must be written `{integer: "<digits>"}` / `{decimal: "<digits.digits>"}` |
 //! | `node` (one level) | recursive / cyclic shapes |
 //! | `closed`, `ignoredProperties` | — |
-//! | `lessThan`, `lessThanOrEquals` (property pairs) | `equals`, `disjoint` |
+//! | `lessThan`, `lessThanOrEquals`, `equals` (property pairs) | `disjoint` |
+//! | `hasValue` (one scalar; `http(s)://…` and `ont:`/`xsd:`/`rdf:`/`prov:` strings name an IRI, the rest a literal) | a non-scalar (`Malformed`) |
 //! | a single predicate `path` | sequence, alternative, inverse, `*`/`+` paths |
 //! | — | `and`/`or`/`not`/`xone`, `sparql`, and every component not in this table |
 //!
@@ -86,6 +88,25 @@ impl InEntry {
     pub fn matches_literal(&self, value: &str, datatype: &str) -> bool {
         self.lexical == value && self.datatype == datatype
     }
+    /// The ONE term a `sh:hasValue` entry names, for the check and the Turtle alike: a string written as
+    /// `http(s)://…` or with the `ont:`, `xsd:`, `rdf:` or `prov:` prefix is that IRI; anything else is a literal.
+    #[must_use]
+    pub fn term(&self) -> Term {
+        let iri_like = ["http://", "https://", "ont:", "xsd:", "rdf:", "prov:"]
+            .iter()
+            .any(|p| self.lexical.starts_with(p))
+            && !self
+                .lexical
+                .contains(|c: char| c.is_whitespace() || "<>\"".contains(c));
+        if self.datatype == XSD_STRING_IRI && iri_like {
+            Term::Iri(expand(&self.lexical))
+        } else {
+            Term::Literal {
+                value: self.lexical.clone(),
+                datatype: self.datatype.clone(),
+            }
+        }
+    }
     /// Does `iri` equal this entry, taken as an IRI (prefixed or written in full)?
     #[must_use]
     pub fn matches_iri(&self, iri: &str) -> bool {
@@ -121,6 +142,12 @@ pub struct PropertyShape {
     pub less_than: Option<String>,
     /// `sh:lessThanOrEquals`: every value must be `<=` every value of this predicate on the same focus node.
     pub less_than_or_equals: Option<String>,
+    /// `sh:equals`: this path and the named predicate must hold the same set of terms (SHACL §4.5.1).
+    pub equals: Option<String>,
+    /// `sh:flags`, already applied to `pattern`.
+    pub flags: Option<String>,
+    /// `sh:hasValue`: this term must be among the values (SHACL §4.8.2).
+    pub has_value: Option<InEntry>,
     /// `sh:minInclusive`: every value must be a number `>=` this bound (SHACL §4.4.3).
     pub min_inclusive: Option<Term>,
     /// `sh:maxInclusive`: every value must be a number `<=` this bound (SHACL §4.4.4).
@@ -138,7 +165,10 @@ pub struct PropertyShape {
 pub struct NodeShape {
     /// The contract that declares it (its stem); nested `node` shapes are `<stem>/node/<path local>`.
     pub id: String,
+    /// Empty for a nested `node` shape and for a `targetSubjectsOf` shape.
     pub target_class: String,
+    /// `sh:targetSubjectsOf`: the focus nodes are the subjects of this predicate (SHACL §2.1.3.4).
+    pub target_subjects_of: Option<String>,
     pub closed: bool,
     pub ignored_properties: Vec<String>,
     pub properties: Vec<PropertyShape>,
@@ -206,6 +236,7 @@ pub fn expand(name: &str) -> String {
 
 const NODE_KEYS: &[&str] = &[
     "targetClass",
+    "targetSubjectsOf",
     "closed",
     "ignoredProperties",
     "properties",
@@ -225,6 +256,9 @@ const PROPERTY_KEYS: &[&str] = &[
     "node",
     "lessThan",
     "lessThanOrEquals",
+    "equals",
+    "hasValue",
+    "flags",
     "minInclusive",
     "maxInclusive",
     "minExclusive",
@@ -265,6 +299,20 @@ pub fn parse_shape_with(
 /// [`parse_shapes_with`] with no Σ map.
 pub fn parse_shapes(stem: &str, doc: &serde_yaml::Value) -> Result<Vec<NodeShape>, ShapeError> {
     parse_shapes_with(stem, doc, &TargetMap::new())
+}
+
+/// [`parse_shapes`] over the YAML text of a standalone shapes file (#7561). Here every top-level key must be one
+/// that is read: a misspelled `shapes:` would otherwise drop its constraints and still report "conforms".
+pub fn parse_shapes_str(stem: &str, text: &str) -> Result<Vec<NodeShape>, String> {
+    let doc: serde_yaml::Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+    let map = doc.as_mapping().ok_or("the shapes file is not a mapping")?;
+    for key in map.keys() {
+        let key = key.as_str().unwrap_or("?");
+        if !["shape", "shapes", "allow_empty"].contains(&key) {
+            return Err(format!("unknown top-level key `{key}`"));
+        }
+    }
+    parse_shapes(stem, &doc).map_err(|e| e.to_string())
 }
 
 /// Every shape a contract declares: its `shape:` block (id = the stem) and each entry of its `shapes:` list
@@ -394,6 +442,12 @@ fn parse_node_shape(
             });
         }
     }
+    let target_subjects_of = subjects_of_target(id, map, depth)?;
+    // an explicit subjects-of target replaces the entity type's default class
+    let default_target = match target_subjects_of {
+        Some(_) => Some(String::new()),
+        None => default_target,
+    };
     let target_class = match map.get("targetClass").and_then(serde_yaml::Value::as_str) {
         Some(t) => expand(t),
         None => match (depth, default_target) {
@@ -446,11 +500,37 @@ fn parse_node_shape(
     Ok(NodeShape {
         id: id.to_string(),
         target_class,
+        target_subjects_of,
         closed,
         ignored_properties,
         properties,
         allow_empty: allow_empty_of(id, map, depth)?,
     })
+}
+
+/// `targetSubjectsOf` is one predicate, on a top-level shape, instead of `targetClass`.
+fn subjects_of_target(
+    id: &str,
+    map: &serde_yaml::Mapping,
+    depth: usize,
+) -> Result<Option<String>, ShapeError> {
+    let Some(v) = map.get("targetSubjectsOf") else {
+        return Ok(None);
+    };
+    let malformed = |what: &str| ShapeError::Malformed {
+        shape: id.to_string(),
+        what: what.into(),
+    };
+    if depth > 0 {
+        return Err(malformed("`targetSubjectsOf` on a nested node shape"));
+    }
+    if map.contains_key("targetClass") {
+        return Err(malformed("both `targetClass` and `targetSubjectsOf`"));
+    }
+    match v.as_str() {
+        Some(p) => Ok(Some(expand(p))),
+        None => Err(malformed("`targetSubjectsOf` is not a predicate name")),
+    }
 }
 
 /// `allowEmpty` is a reason string on a TOP-LEVEL shape; a nested `node` shape has no focus set of its own.
@@ -528,14 +608,21 @@ fn parse_property(
         node,
         less_than: iri_opt("lessThan"),
         less_than_or_equals: iri_opt("lessThanOrEquals"),
+        equals: parse_equals(shape, pm)?,
+        has_value: parse_has_value(shape, pm)?,
+        flags: parse_flags(shape, pm)?,
         min_inclusive: numeric_bound(shape, pm, "minInclusive")?,
         max_inclusive: numeric_bound(shape, pm, "maxInclusive")?,
         min_exclusive: numeric_bound(shape, pm, "minExclusive")?,
         max_exclusive: numeric_bound(shape, pm, "maxExclusive")?,
-        resolves: pm
-            .get("resolves")
-            .and_then(serde_yaml::Value::as_str)
-            .map(String::from),
+        resolves: match pm.get("resolves") {
+            None => None,
+            Some(v) => Some(
+                v.as_str()
+                    .ok_or_else(|| malformed("`resolves` is not a string".into()))?
+                    .to_string(),
+            ),
+        },
         severity,
     })
 }
@@ -616,6 +703,28 @@ fn parse_path<'a>(shape: &str, pm: &'a serde_yaml::Mapping) -> Result<&'a str, S
     Ok(path)
 }
 
+fn parse_equals(shape: &str, pm: &serde_yaml::Mapping) -> Result<Option<String>, ShapeError> {
+    match pm.get("equals") {
+        None => Ok(None),
+        Some(v) => match v.as_str() {
+            Some(p) => Ok(Some(expand(p))),
+            None => Err(malformed_in(
+                shape,
+                "`equals` is not a predicate name".into(),
+            )),
+        },
+    }
+}
+
+fn parse_has_value(shape: &str, pm: &serde_yaml::Mapping) -> Result<Option<InEntry>, ShapeError> {
+    use serde_yaml::Value::{Bool, Number, String};
+    match pm.get("hasValue") {
+        None => Ok(None),
+        Some(v @ (String(_) | Number(_) | Bool(_))) => Ok(Some(in_entry(v))),
+        Some(_) => Err(malformed_in(shape, "`hasValue` is not a scalar".into())),
+    }
+}
+
 // `sh:in` is TERM equality (SHACL §4.5.1), and a term carries its datatype. The YAML scalar's own type is
 // what gives it one: `in: [true]` is `"true"^^xsd:boolean`, `in: [1]` is `xsd:integer`, `in: [a, b]` is
 // `xsd:string`. This used to collapse every entry to its lexical form and compare strings, so a shape
@@ -657,6 +766,25 @@ fn in_entry(x: &serde_yaml::Value) -> InEntry {
     }
 }
 
+/// `sh:flags` (SHACL §4.4.3): `i`, `s` and `m`, which mean the same in XPath and here. `x` and `q` do not.
+fn parse_flags(shape: &str, pm: &serde_yaml::Mapping) -> Result<Option<String>, ShapeError> {
+    let Some(v) = pm.get("flags") else {
+        return Ok(None);
+    };
+    match v.as_str() {
+        Some(f)
+            if pm.get("pattern").is_some_and(serde_yaml::Value::is_string)
+                && f.chars().all(|c| "ism".contains(c)) =>
+        {
+            Ok(Some(f.to_string()))
+        }
+        _ => Err(malformed_in(
+            shape,
+            "`flags` is only `i`, `s` and `m`, beside a `pattern`".into(),
+        )),
+    }
+}
+
 fn parse_pattern(
     shape: &str,
     pm: &serde_yaml::Mapping,
@@ -664,7 +792,12 @@ fn parse_pattern(
     let Some(p) = pm.get("pattern").and_then(serde_yaml::Value::as_str) else {
         return Ok(None);
     };
-    let re = regex::Regex::new(p)
+    let flags = parse_flags(shape, pm)?.unwrap_or_default();
+    let re = regex::RegexBuilder::new(p)
+        .case_insensitive(flags.contains('i'))
+        .dot_matches_new_line(flags.contains('s'))
+        .multi_line(flags.contains('m'))
+        .build()
         .map_err(|e| malformed_in(shape, format!("`pattern` does not compile: {e}")))?;
     Ok(Some((p.to_string(), re)))
 }
@@ -804,13 +937,27 @@ pub fn instances_closed(graph: &Graph, class: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
-/// Validate `graph` against `shapes`. Focus nodes of a shape are the instances of its target class.
+/// A shape's focus nodes: the subjects of its `targetSubjectsOf` predicate, else its target class's instances.
+#[must_use]
+pub fn focus_nodes(graph: &Graph, shape: &NodeShape) -> Vec<String> {
+    let Some(predicate) = &shape.target_subjects_of else {
+        return instances_closed(graph, &shape.target_class);
+    };
+    let subjects: BTreeSet<&str> = graph
+        .iter()
+        .filter(|t| t.predicate == *predicate)
+        .map(|t| t.subject.as_str())
+        .collect();
+    subjects.into_iter().map(str::to_string).collect()
+}
+
+/// Validate `graph` against `shapes`, each over its own [`focus_nodes`].
 #[must_use]
 pub fn validate(graph: &Graph, shapes: &[NodeShape]) -> Report {
     let mut report = Report::default();
     let mut focus_seen: BTreeSet<String> = BTreeSet::new();
     for shape in shapes {
-        for focus in instances_closed(graph, &shape.target_class) {
+        for focus in focus_nodes(graph, shape) {
             let focus = focus.as_str();
             focus_seen.insert(focus.to_string());
             validate_focus(graph, shape, focus, &mut report.results);
@@ -841,6 +988,8 @@ fn validate_focus(graph: &Graph, shape: &NodeShape, focus: &str, out: &mut Vec<V
             check_value(graph, p, v, &mut push);
         }
         check_pairs(graph, focus, p, &values, &mut push);
+        check_equals(graph, focus, p, &values, &mut push);
+        check_has_value(p, &values, &mut push);
     }
     if shape.closed {
         check_closed(graph, shape, focus, &mut push);
@@ -928,6 +1077,56 @@ fn check_range(
 }
 
 /// `sh:lessThan` / `sh:lessThanOrEquals` (SHACL §4.5.3/§4.5.4) on one property of one focus node.
+/// SHACL §4.5.1: one result per term that one side holds and the other lacks.
+fn check_equals(
+    graph: &Graph,
+    focus: &str,
+    p: &PropertyShape,
+    values: &[&Term],
+    push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
+) {
+    let Some(other) = p.equals.as_deref() else {
+        return;
+    };
+    let others = graph.objects(focus, other);
+    let unmatched = values
+        .iter()
+        .filter(|v| !others.contains(v))
+        .chain(others.iter().filter(|w| !values.contains(w)));
+    for term in unmatched {
+        push(
+            p.severity,
+            Some(&p.path),
+            "equals",
+            format!(
+                "{}: {} is not shared with {}",
+                short(&p.path),
+                term_short(term),
+                short(other)
+            ),
+        );
+    }
+}
+
+fn check_has_value(
+    p: &PropertyShape,
+    values: &[&Term],
+    push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
+) {
+    let Some(wanted) = &p.has_value else {
+        return;
+    };
+    let term = wanted.term();
+    if !values.iter().any(|v| **v == term) {
+        push(
+            p.severity,
+            Some(&p.path),
+            "hasValue",
+            format!("{}: no value is {}", short(&p.path), wanted),
+        );
+    }
+}
+
 fn check_pairs(
     graph: &Graph,
     focus: &str,
@@ -1450,6 +1649,9 @@ pub fn to_turtle(shapes: &[NodeShape]) -> String {
 
 fn turtle_node(s: &NodeShape, subject: &str) -> String {
     let mut o = format!("{subject} a sh:NodeShape ;\n");
+    if let Some(p) = &s.target_subjects_of {
+        o.push_str(&format!("    sh:targetSubjectsOf <{p}> ;\n"));
+    }
     if !s.target_class.is_empty() {
         o.push_str(&format!("    sh:targetClass <{}> ;\n", s.target_class));
     }
@@ -1490,6 +1692,9 @@ fn turtle_string_and_pair_lines(p: &PropertyShape) -> Vec<String> {
             src.replace('\\', "\\\\").replace('"', "\\\"")
         ));
     }
+    if let Some(f) = &p.flags {
+        lines.push(format!("sh:flags \"{f}\""));
+    }
     if let Some(n) = p.min_length {
         lines.push(format!("sh:minLength {n}"));
     }
@@ -1513,6 +1718,20 @@ fn turtle_string_and_pair_lines(p: &PropertyShape) -> Vec<String> {
         lines.push(format!("sh:lessThanOrEquals <{o}>"));
     }
     lines
+}
+
+fn turtle_literal(v: &InEntry) -> String {
+    let text = v
+        .lexical
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
+    if v.datatype == XSD_STRING_IRI {
+        format!("\"{text}\"")
+    } else {
+        format!("\"{text}\"^^<{}>", v.datatype)
+    }
 }
 
 /// One `sh:property [ … ] ;` block. Every implemented component has a line; nothing else is emitted.
@@ -1544,17 +1763,17 @@ fn turtle_property(p: &PropertyShape) -> String {
     if let Some(list) = &p.r#in {
         // Typed, because `sh:in` is term equality: an untyped `"true"` is an xsd:string and would not match
         // the xsd:boolean the extractor writes — the difference `make oracle` measures.
-        let items: Vec<String> = list
-            .iter()
-            .map(|v| {
-                if v.datatype == XSD_STRING_IRI {
-                    format!("\"{}\"", v.lexical)
-                } else {
-                    format!("\"{}\"^^<{}>", v.lexical, v.datatype)
-                }
-            })
-            .collect();
+        let items: Vec<String> = list.iter().map(turtle_literal).collect();
         line(format!("sh:in ( {} )", items.join(" ")));
+    }
+    if let Some(o) = &p.equals {
+        line(format!("sh:equals <{o}>"));
+    }
+    if let Some(v) = &p.has_value {
+        line(match v.term() {
+            Term::Iri(i) => format!("sh:hasValue <{i}>"),
+            Term::Literal { .. } => format!("sh:hasValue {}", turtle_literal(v)),
+        });
     }
     for l in turtle_string_and_pair_lines(p) {
         line(l);
@@ -1712,6 +1931,163 @@ mod tests {
         g.insert(iri("contract", "x"), RDF_TYPE, Term::iri(ont("Contract"))); // no ont:id at all
         let r = validate(&g, &[shape(BASE)]);
         assert_eq!(r.results[0].component, "minCount");
+    }
+
+    #[test]
+    fn target_subjects_of_focuses_every_subject_of_the_predicate() {
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "shape:\n  targetSubjectsOf: ont:kind\n  properties:\n    - {path: ont:id, minCount: 1}\n",
+        )
+        .unwrap();
+        let s = parse_shape_with("t", &doc, &pv_map()).unwrap().unwrap();
+        assert_eq!(s.target_class, "", "no class target beside it");
+        let mut g = graph_with("a", Some("kernel"));
+        g.insert(iri("contract", "b"), ont("kind"), Term::string("pattern")); // untyped, no ont:id
+        g.insert(iri("contract", "c"), RDF_TYPE, Term::iri(ont("Contract"))); // no ont:kind
+        let r = validate(&g, std::slice::from_ref(&s));
+        assert_eq!(r.focus_nodes_n, 2, "a and b, never c");
+        assert_eq!(r.results.len(), 1, "{:?}", r.results);
+        assert!(r.results[0].focus.ends_with("/contract/b"));
+        let ttl = to_turtle(&[s]);
+        let line = format!("sh:targetSubjectsOf <{}>", ont("kind"));
+        assert!(ttl.contains(&line), "{ttl}");
+        assert!(!ttl.contains("sh:targetClass"), "{ttl}");
+    }
+
+    #[test]
+    fn target_subjects_of_refuses_a_second_target_a_non_string_and_a_nested_use() {
+        for yaml in [
+            "shape: {targetClass: ont:A, targetSubjectsOf: ont:p, properties: []}\n",
+            "shape: {targetSubjectsOf: [ont:p], properties: []}\n",
+            "shape: {targetClass: ont:A, properties: [{path: ont:x, node: {targetSubjectsOf: ont:p, properties: []}}]}\n",
+        ] {
+            let doc: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+            assert!(
+                matches!(
+                    parse_shape_with("t", &doc, &pv_map()),
+                    Err(ShapeError::Malformed { what, .. }) if what.contains("targetSubjectsOf")
+                ),
+                "must be refused: {yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn has_value_needs_the_term_among_the_values_and_equals_needs_the_same_set() {
+        let s = shape(
+            "shape:\n  targetClass: ont:Contract\n  properties:\n    - {path: ont:tag, hasValue: core}\n    - {path: ont:dep, hasValue: 'https://x.test/a'}\n    - {path: ont:n, hasValue: 3}\n    - {path: ont:id, equals: ont:name}\n",
+        );
+        let build = |tag: &str, dep: &str, n: u64, name: &str| {
+            let mut g = graph_with("a", None);
+            let a = iri("contract", "a");
+            g.insert(a.clone(), ont("tag"), Term::string("other"));
+            g.insert(a.clone(), ont("tag"), Term::string(tag));
+            g.insert(a.clone(), ont("dep"), Term::iri(dep));
+            g.insert(a.clone(), ont("n"), Term::integer(n));
+            g.insert(a, ont("name"), Term::string(name));
+            g
+        };
+        let comps = |g: &Graph| -> Vec<&'static str> {
+            let r = validate(g, std::slice::from_ref(&s));
+            r.results.iter().map(|x| x.component).collect()
+        };
+        assert!(comps(&build("core", "https://x.test/a", 3, "a")).is_empty());
+        let mut bad = comps(&build("x", "https://x.test/b", 4, "b"));
+        bad.sort_unstable();
+        // `equals` reports each term that is on one side only: "a" and "b"
+        assert_eq!(
+            bad,
+            ["equals", "equals", "hasValue", "hasValue", "hasValue"]
+        );
+        // no value at all still lacks the term
+        let mut none = comps(&graph_with("a", None));
+        none.sort_unstable();
+        assert_eq!(none, ["equals", "hasValue", "hasValue", "hasValue"]);
+        let ttl = to_turtle(&[s]);
+        for line in [
+            "sh:hasValue \"core\" ;".to_string(),
+            "sh:hasValue <https://x.test/a> ;".to_string(),
+            format!("sh:hasValue \"3\"^^<{XSD_NS}integer> ;"),
+            format!("sh:equals <{}> ;", ont("name")),
+        ] {
+            assert!(ttl.contains(&line), "{line}\n{ttl}");
+        }
+    }
+
+    #[test]
+    fn has_value_names_one_term_and_the_turtle_says_the_same() {
+        let one = |v: &str| {
+            shape(&format!(
+                "shape:\n  targetClass: ont:Contract\n  properties:\n    - {{path: ont:s, hasValue: {v}}}\n"
+            ))
+        };
+        let with = |s: &NodeShape, t: Term| {
+            let mut g = graph_with("a", None);
+            g.insert(iri("contract", "a"), ont("s"), t);
+            validate(&g, std::slice::from_ref(s)).results.is_empty()
+        };
+        let green = one("'ont:Green'");
+        assert!(with(&green, Term::iri(ont("Green"))));
+        assert!(!with(&green, Term::string("ont:Green")));
+        assert!(to_turtle(&[green]).contains(&format!("sh:hasValue <{}> ;", ont("Green"))));
+        let word = one("http-proxy");
+        assert!(with(&word, Term::string("http-proxy")));
+        assert!(!with(&word, Term::iri(ont("http-proxy"))));
+        assert!(to_turtle(&[word]).contains("sh:hasValue \"http-proxy\" ;"));
+        let quoted = one("'say \"hi\" \\ x'");
+        assert!(to_turtle(&[quoted]).contains("sh:hasValue \"say \\\"hi\\\" \\\\ x\" ;"));
+    }
+
+    #[test]
+    fn has_value_and_equals_refuse_a_value_that_is_not_a_scalar_or_a_name() {
+        for (yaml, key) in [
+            ("{path: ont:x, hasValue: [a]}", "hasValue"),
+            ("{path: ont:x, hasValue: }", "hasValue"),
+            ("{path: ont:x, equals: [ont:y]}", "equals"),
+        ] {
+            let yaml = format!("shape: {{targetClass: ont:A, properties: [{yaml}]}}\n");
+            let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            assert!(
+                matches!(
+                    parse_shape_with("t", &doc, &pv_map()),
+                    Err(ShapeError::Malformed { what, .. }) if what.contains(key)
+                ),
+                "must be refused: {yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn flags_change_how_the_pattern_matches_and_are_exported() {
+        let s = shape(
+            "shape:\n  targetClass: ont:Contract\n  properties:\n    - {path: ont:id, pattern: '^a.b$', flags: is}\n",
+        );
+        assert!(validate(&graph_with("A\nB", None), std::slice::from_ref(&s)).conforms());
+        let ttl = to_turtle(&[s]);
+        assert!(ttl.contains("sh:flags \"is\" ;"), "{ttl}");
+        let m = shape("shape: {targetClass: ont:Contract, properties: [{path: ont:id, pattern: '^b$', flags: m}]}\n");
+        assert!(validate(&graph_with("a\nb", None), &[m]).conforms());
+    }
+
+    #[test]
+    fn flags_without_a_pattern_or_outside_i_s_m_are_refused() {
+        for yaml in [
+            "{path: ont:x, flags: i}",
+            "{path: ont:x, pattern: 7, flags: i}",
+            "{path: ont:x, pattern: a, flags: x}",
+            "{path: ont:x, pattern: a, flags: q}",
+            "{path: ont:x, pattern: a, flags: [i]}",
+        ] {
+            let yaml = format!("shape: {{targetClass: ont:A, properties: [{yaml}]}}\n");
+            let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            assert!(
+                matches!(
+                    parse_shape_with("t", &doc, &pv_map()),
+                    Err(ShapeError::Malformed { what, .. }) if what.contains("flags")
+                ),
+                "must be refused: {yaml}"
+            );
+        }
     }
 
     #[test]

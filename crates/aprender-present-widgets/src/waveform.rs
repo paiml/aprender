@@ -170,14 +170,6 @@ pub fn waveform_points(samples: &[f32], bounds: Rect, max_points: usize) -> Vec<
         .collect()
 }
 
-/// Escape text for an HTML attribute value.
-fn escape_attr(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
 /// Realtime audio waveform widget.
 #[derive(Debug, Clone)]
 pub struct Waveform {
@@ -463,7 +455,8 @@ impl Brick for Waveform {
     }
 
     fn to_html(&self) -> String {
-        let label = escape_attr(self.accessible_name_value.as_deref().unwrap_or(""));
+        let label =
+            presentar_core::html::escape_html(self.accessible_name_value.as_deref().unwrap_or(""));
         format!(r#"<canvas class="brick-waveform" role="img" aria-label="{label}"></canvas>"#)
     }
 

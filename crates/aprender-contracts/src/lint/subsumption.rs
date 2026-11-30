@@ -94,7 +94,8 @@ fn weakened_node_kind(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'stat
 /// `pattern` weakens iff `sup` constrains it and `sub` drops or changes the source regex.
 fn weakened_pattern(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'static str> {
     let src = |p: &Option<(String, regex::Regex)>| p.as_ref().map(|(s, _)| s.clone());
-    (sup.pattern.is_some() && src(&sup.pattern) != src(&sub.pattern)).then_some("pattern")
+    let same = src(&sup.pattern) == src(&sub.pattern) && sup.flags == sub.flags;
+    (sup.pattern.is_some() && !same).then_some("pattern")
 }
 
 /// `in` weakens iff `sup` constrains it and `sub`'s allowed set is not a subset of `sup`'s.
@@ -124,8 +125,14 @@ fn weakened_max_length(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'sta
 }
 
 /// The components of `sup` that `sub` drops or loosens, on the same path.
+fn weakened_equals(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'static str> {
+    (sup.equals.is_some() && sup.equals != sub.equals).then_some("equals")
+}
+fn weakened_has_value(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'static str> {
+    (sup.has_value.is_some() && sup.has_value != sub.has_value).then_some("hasValue")
+}
 fn weakened(sup: &PropertyShape, sub: &PropertyShape) -> Vec<&'static str> {
-    let checks: [fn(&PropertyShape, &PropertyShape) -> Option<&'static str>; 9] = [
+    let checks: [fn(&PropertyShape, &PropertyShape) -> Option<&'static str>; 11] = [
         weakened_min_count,
         weakened_max_count,
         weakened_datatype,
@@ -135,6 +142,8 @@ fn weakened(sup: &PropertyShape, sub: &PropertyShape) -> Vec<&'static str> {
         weakened_in,
         weakened_min_length,
         weakened_max_length,
+        weakened_equals,
+        weakened_has_value,
     ];
     checks.iter().filter_map(|f| f(sup, sub)).collect()
 }
@@ -198,6 +207,9 @@ mod tests {
             node: None,
             less_than: None,
             less_than_or_equals: None,
+            equals: None,
+            has_value: None,
+            flags: None,
             min_inclusive: None,
             max_inclusive: None,
             min_exclusive: None,
@@ -293,6 +305,23 @@ mod tests {
     }
 
     #[test]
+    fn ont4d_a_dropped_equals_or_has_value_is_a_weakening() {
+        let mut sup = p("x");
+        sup.equals = Some("ont:y".into());
+        sup.has_value = Some(crate::ontology::shapes::InEntry {
+            lexical: "a".into(),
+            datatype: "xsd:string".into(),
+        });
+        sup.pattern = Some(("a".into(), regex::Regex::new("a").expect("regex")));
+        assert!(weakened(&sup, &sup.clone()).is_empty());
+        let mut looser = sup.clone();
+        looser.flags = Some("i".into());
+        assert_eq!(weakened(&sup, &looser), vec!["pattern"]);
+        sup.pattern = None;
+        assert_eq!(weakened(&sup, &p("x")), vec!["equals", "hasValue"]);
+    }
+
+    #[test]
     fn ont4d_a_super_with_no_constraint_cannot_be_weakened() {
         let sup = p("x");
         let mut sub = p("x");
@@ -304,6 +333,7 @@ mod tests {
         NodeShape {
             id: id.into(),
             target_class: target.into(),
+            target_subjects_of: None,
             closed: false,
             ignored_properties: vec![],
             properties: vec![],

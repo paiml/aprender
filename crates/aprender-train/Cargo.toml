@@ -115,7 +115,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }  # SQLite experiment sto
 sha2 = "0.10"  # SHA256 hashing for artifact CAS
 hex = "0.4"  # Hex encoding for hashes
 regex = "1.10"  # ORCID/ROR validation
-ed25519-dalek = "2.1"  # Ed25519 signing for pre-registration
+ed25519-dalek = { version = "3", features = ["rand_core"] }  # Ed25519 signing for pre-registration
 bytemuck = { version = "1.19", features = ["derive"] }  # Safe byte casting for tensor data
 jsonschema = "0.28"  # JSON Schema validation for declarative config (AI-05)
 validator = { version = "0.21", features = ["derive"] }  # Declarative struct validation (AI-05)

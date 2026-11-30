@@ -280,7 +280,7 @@ pub fn save_for_recipient<M: Serialize>(
         compress_payload(&payload_uncompressed, options.compression)?;
 
     // Generate ephemeral keypair for this encryption
-    let ephemeral_secret = X25519SecretKey::random_from_rng(&mut aes_gcm::aead::OsRng);
+    let ephemeral_secret = X25519SecretKey::random();
     let ephemeral_public = X25519PublicKey::from(&ephemeral_secret);
 
     // Perform X25519 key agreement

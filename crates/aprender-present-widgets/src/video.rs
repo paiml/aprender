@@ -359,15 +359,6 @@ impl Video {
     }
 }
 
-/// Escape a string for use inside a double-quoted HTML attribute.
-fn escape_attr(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
 /// Record one verification outcome.
 fn record(
     passed: &mut Vec<BrickAssertion>,
@@ -549,17 +540,17 @@ impl Brick for Video {
 
     fn to_html(&self) -> String {
         let poster = self.poster.as_deref().map_or_else(String::new, |url| {
-            format!(r#" poster="{}""#, escape_attr(url))
+            format!(r#" poster="{}""#, presentar_core::html::escape_html(url))
         });
         let controls = if self.controls { " controls" } else { "" };
         let autoplay = if self.autoplay { " autoplay" } else { "" };
         format!(
             r#"<video class="brick-video" src="{}"{}{}{} aria-label="{}"></video>"#,
-            escape_attr(&self.src),
+            presentar_core::html::escape_html(&self.src),
             poster,
             controls,
             autoplay,
-            escape_attr(self.effective_name().unwrap_or(""))
+            presentar_core::html::escape_html(self.effective_name().unwrap_or(""))
         )
     }
 
