@@ -4,16 +4,17 @@
 //! the lagged-receiver close, and an unknown column.
 
 use std::net::SocketAddr;
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::timeout;
+use tokio::time::{interval, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 use super::codec::{decode_server_frame, encode_hello, Hello, ServerFrame};
-use super::route::{router, SharedFeed};
+use super::route::{open_session, router, RouteLimits, SharedFeed};
 use super::{hash_values, FeedHub, Mirror};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -23,9 +24,14 @@ const CELLS: usize = 16;
 const EPOCH: u64 = 7;
 const FRAME_WAIT: Duration = Duration::from_secs(5);
 
+/// A server epoch. Zero is the client's "none", so a server epoch is never zero.
+fn nonzero(epoch: u64) -> NonZeroU64 {
+    NonZeroU64::new(epoch).expect("test epochs are non-zero")
+}
+
 /// A shared feed with `COLUMN` registered, a ring of `ring` batches and the given epoch.
 fn shared(epoch: u64, ring: usize) -> SharedFeed {
-    let shared = SharedFeed::new(FeedHub::new(ring), epoch, 256);
+    let shared = SharedFeed::new(FeedHub::new(ring), nonzero(epoch), 256);
     shared.register(COLUMN, CELLS).expect("register column");
     shared
 }
@@ -244,7 +250,7 @@ async fn map_feed_route_restarted_server_snapshots_even_when_seq_is_past_the_cli
 async fn map_feed_route_lagged_receiver_is_closed_with_an_error() {
     // Live capacity 1. The test applies 50 batches without yielding, so the connection's
     // receiver has lagged before its task runs again.
-    let shared = SharedFeed::new(FeedHub::new(64), EPOCH, 1);
+    let shared = SharedFeed::new(FeedHub::new(64), nonzero(EPOCH), 1);
     shared.register(COLUMN, CELLS).expect("register column");
     let addr = spawn(shared.clone()).await;
 
@@ -303,4 +309,169 @@ async fn map_feed_route_unknown_column_sends_no_frames() {
         !matches!(next, Some(Ok(Message::Binary(_)))),
         "an unknown column gets no data frames, got {next:?}"
     );
+}
+
+/// Connect without sending a Hello.
+async fn connect_silent(addr: SocketAddr) -> Socket {
+    let url = format!("ws://{addr}/map/feed/{COLUMN}");
+    connect_async(url).await.expect("websocket connects").0
+}
+
+/// Limits with a short hello deadline, so a silent client is cut off in tens of milliseconds.
+fn fast_hello() -> RouteLimits {
+    RouteLimits {
+        hello_timeout: Duration::from_millis(200),
+        ..RouteLimits::default()
+    }
+}
+
+#[tokio::test]
+async fn map_feed_route_forwards_a_live_batch_after_the_resume() {
+    let shared = shared(EPOCH, 64);
+    apply_steps(&shared, 0, 3, 1);
+    let addr = spawn(shared.clone()).await;
+
+    let mut client = Client::new();
+    let mut ws = connect(addr, client.hello()).await;
+    read_until(&mut ws, &mut client, 3).await;
+
+    // The resume is done and the client is current. A batch applied now is live.
+    apply_steps(&shared, 3, 4, 1);
+    let live = read_until(&mut ws, &mut client, 4).await;
+    assert!(
+        matches!(live.as_slice(), [ServerFrame::Batch(batch)] if batch.seq == 4),
+        "the live batch 4 is forwarded as one batch frame, got {live:?}"
+    );
+    assert_eq!(
+        (client.mirror.seq, client.mirror.hash()),
+        server_state(&shared)
+    );
+}
+
+#[test]
+fn map_feed_route_subscribes_before_the_resume_read() {
+    // The race: a batch applied after the resume read but before the subscription would be
+    // in neither. `open_session` subscribes first, so the window hook's batch is in `live`.
+    let shared = shared(EPOCH, 64);
+    apply_steps(&shared, 0, 3, 1);
+    let writer = shared.clone();
+    let opened = open_session(
+        &shared,
+        COLUMN,
+        Hello {
+            last_seen_seq: 3,
+            epoch: EPOCH,
+        },
+        move || apply_steps(&writer, 3, 4, 1),
+    )
+    .expect("the column exists");
+
+    assert!(
+        opened.frames.is_empty(),
+        "the client was current when the resume read the feed, so it sends nothing"
+    );
+    let mut live = opened.live;
+    let received = live
+        .try_recv()
+        .expect("the batch applied in the resume window is already in the live channel");
+    assert_eq!((received.column.as_str(), received.batch.seq), (COLUMN, 4));
+    let mut session = opened.session;
+    let frame = session
+        .live(&received.batch)
+        .expect("in order")
+        .expect("not covered by the resume, so it is forwarded");
+    assert!(matches!(
+        decode_server_frame(&frame),
+        Ok(ServerFrame::Batch(batch)) if batch.seq == 4
+    ));
+}
+
+#[tokio::test]
+async fn map_feed_route_closes_a_client_that_sends_no_hello_in_time() {
+    let shared = shared(EPOCH, 8).with_limits(fast_hello());
+    let addr = spawn(shared).await;
+    let mut ws = connect_silent(addr).await;
+
+    // Pings are control frames and must not reset the hello deadline.
+    let (mut sink, mut stream) = ws.split();
+    let mut ticker = interval(Duration::from_millis(20));
+    let close = timeout(FRAME_WAIT, async {
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    let _ = sink.send(Message::Ping(Vec::new())).await;
+                },
+                msg = stream.next() => match msg {
+                    Some(Ok(Message::Close(Some(frame)))) => return frame,
+                    Some(Ok(_)) => {},
+                    other => panic!("expected a close frame, got {other:?}"),
+                },
+            }
+        }
+    })
+    .await
+    .expect("the server closes before the test's own deadline");
+    assert_eq!(u16::from(close.code), 1008, "a policy close");
+    assert_eq!(close.reason, "hello timeout");
+}
+
+#[tokio::test]
+async fn map_feed_route_closes_an_oversized_frame_before_hello() {
+    let addr = spawn(shared(EPOCH, 8)).await;
+    let mut ws = connect_silent(addr).await;
+    // A Hello is 16 bytes. A megabyte binary frame is over the pre-hello limit.
+    let _ = ws.send(Message::Binary(vec![0u8; 1 << 20])).await;
+    let closing = timeout(FRAME_WAIT, ws.next())
+        .await
+        .expect("the server answers the oversized frame")
+        .expect("a close frame, not an open stream")
+        .expect("no websocket error");
+    match closing {
+        Message::Close(Some(frame)) => {
+            assert_eq!(u16::from(frame.code), 1009, "a message-too-big close");
+            assert_eq!(frame.reason, "too large");
+        },
+        other => panic!("expected a close frame, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn map_feed_route_closes_a_text_frame_before_hello() {
+    let shared = shared(EPOCH, 8).with_limits(fast_hello());
+    let addr = spawn(shared).await;
+    let mut ws = connect_silent(addr).await;
+    ws.send(Message::Text("hello".into()))
+        .await
+        .expect("text sent");
+    let closing = timeout(FRAME_WAIT, ws.next())
+        .await
+        .expect("the server answers the text frame")
+        .expect("a close frame, not an open stream")
+        .expect("no websocket error");
+    match closing {
+        Message::Close(Some(frame)) => {
+            assert_eq!(u16::from(frame.code), 1003, "an unsupported-data close");
+            assert_eq!(frame.reason, "unsupported data");
+        },
+        other => panic!("expected a close frame, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn map_feed_route_snapshot_carries_the_nonzero_server_epoch() {
+    let shared = shared(EPOCH, 64);
+    apply_steps(&shared, 0, 3, 1);
+    let addr = spawn(shared.clone()).await;
+
+    // A fresh client sends epoch 0 ("none"), so it gets a snapshot stamped with the server epoch.
+    let mut client = Client::new();
+    let mut ws = connect(addr, client.hello()).await;
+    let first = read_until(&mut ws, &mut client, 3).await;
+    match first.as_slice() {
+        [ServerFrame::Snapshot { epoch, .. }] => {
+            assert_eq!(*epoch, EPOCH, "the snapshot names the server epoch");
+            assert_ne!(*epoch, 0, "zero is the client's none, never a server epoch");
+        },
+        other => panic!("a fresh client gets one snapshot, got {other:?}"),
+    }
 }
