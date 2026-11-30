@@ -194,11 +194,6 @@ mod cdp {
     use futures::StreamExt;
     use std::sync::Arc;
 
-    /// Build the chromiumoxide launch config from a [`BrowserConfig`].
-    ///
-    /// chromiumoxide defaults to headless mode, and `with_head()` turns headless
-    /// OFF. So `with_head()` is called only when the caller asks for a visible
-    /// window (`headless == false`).
     /// Read a coverage report out of the JSON the in-page collector returns.
     /// Missing or mistyped fields fall back to their defaults.
     pub(super) fn coverage_report_from_json(result: &serde_json::Value) -> CoverageReport {
@@ -231,6 +226,11 @@ mod cdp {
         report
     }
 
+    /// Build the chromiumoxide launch config from a [`BrowserConfig`].
+    ///
+    /// chromiumoxide defaults to headless mode, and `with_head()` turns headless
+    /// OFF. So `with_head()` is called only when the caller asks for a visible
+    /// window (`headless == false`).
     pub(super) fn build_cdp_config(config: &BrowserConfig) -> ProbarResult<CdpConfig> {
         let mut builder = CdpConfig::builder();
 
@@ -5099,8 +5099,13 @@ mod headless_mode_tests {
 
     /// chromiumoxide's Debug output carries `headless: True|False`; the
     /// config's headless field is private, so the Debug form is the probe.
+    /// A dummy executable path stops `build()` from auto-detecting Chrome, so the
+    /// probe runs on hosts with no browser installed (the CI test container has none).
     fn headless_flag(config: &BrowserConfig) -> String {
-        let cdp = cdp::build_cdp_config(config).expect("cdp config builds");
+        let config = config
+            .clone()
+            .with_chromium_path("/nonexistent/chromium-probe");
+        let cdp = cdp::build_cdp_config(&config).expect("cdp config builds");
         format!("{cdp:?}")
     }
 
