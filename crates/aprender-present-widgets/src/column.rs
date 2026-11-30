@@ -724,4 +724,56 @@ mod html_contract_tests {
         assert!(!html.contains("<script>"), "unescaped script: {html}");
         assert!(html.contains("a &lt; b &amp; &lt;script&gt;"));
     }
+
+    /// #7538 falsifier: each leaf widget, wrapped in a Column, must escape its payload.
+    #[test]
+    fn column_wrapping_each_leaf_widget_escapes_payload() {
+        use crate::{Chart, Checkbox, DataCard, TextInput, Toggle, Tooltip};
+        let p = "\"><script>alert(1)</script>";
+        let cases = vec![
+            (
+                "checkbox",
+                Column::new().child(Checkbox::new().label(p)).to_html(),
+            ),
+            (
+                "toggle",
+                Column::new().child(Toggle::new().label(p)).to_html(),
+            ),
+            ("tooltip", Column::new().child(Tooltip::new(p)).to_html()),
+            ("data_card", Column::new().child(DataCard::new(p)).to_html()),
+            (
+                "chart",
+                Column::new().child(Chart::new().title(p)).to_html(),
+            ),
+            (
+                "text_input",
+                Column::new()
+                    .child(TextInput::new().placeholder(p).value(p))
+                    .to_html(),
+            ),
+        ];
+        for (name, html) in cases {
+            assert!(!html.contains("<script"), "{name} leaked markup: {html}");
+            assert!(
+                html.contains("&quot;&gt;&lt;script"),
+                "{name} not escaped: {html}"
+            );
+        }
+    }
+
+    /// #7538 falsifier: Row and Container must emit their children, escaped.
+    #[test]
+    fn row_and_container_emit_escaped_children() {
+        use crate::{Container, Row, Tooltip};
+        let p = "\"><script>alert(1)</script>";
+        let row = Row::new().child(Tooltip::new(p)).to_html();
+        let container = Container::new().child(Tooltip::new(p)).to_html();
+        for (name, html) in [("row", row), ("container", container)] {
+            assert!(
+                html.contains("brick-tooltip"),
+                "{name} dropped its child: {html}"
+            );
+            assert!(!html.contains("<script"), "{name} leaked markup: {html}");
+        }
+    }
 }
