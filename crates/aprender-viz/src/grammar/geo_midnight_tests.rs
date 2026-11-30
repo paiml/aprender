@@ -332,3 +332,39 @@ fn two_polygon_layers_under_midnight_draw_no_ramp_key() {
     let edge = fb.get_pixel(fb.width() - 1, fb.height() / 2);
     assert_eq!(edge, Some(Theme::midnight().background), "no ramp key in the right margin");
 }
+
+/// A valued hex map `width` px wide and 300 px tall, under the midnight theme (PMAT-7629).
+fn valued_hex_at(width: u32) -> GGPlot {
+    let layout = HexLayout::new((0.0, 0.0), 10.0).expect("valid layout");
+    let cells =
+        vec![(Cell { q: 0, r: 0 }, 0.0), (Cell { q: 1, r: 0 }, 5.0), (Cell { q: 0, r: 1 }, 10.0)];
+    GGPlot::new().geom(Geom::hex(layout, cells)).theme(Theme::midnight()).dimensions(width, 300)
+}
+
+/// PMAT-7629: the key is optional and the map is not. At width 150 the 96 px key band would leave
+/// the hexagons no width, so the key is dropped and the hexagons take the full plot area.
+#[test]
+fn midnight_hex_key_is_dropped_when_it_leaves_no_plot_area() {
+    let plot = valued_hex_at(150).build().expect("builds");
+    let fb = plot.to_framebuffer().expect("renders");
+    let ramp = ColorScale::midnight_sequential((0.0, 10.0)).expect("valid domain");
+    assert!(count(&fb, ramp.scale(10.0)) > 0, "the hexagons have no width: no hex pixels");
+    let svg = plot.to_svg().expect("renders");
+    assert!(!svg.contains(">10</text>"), "svg: a key was drawn beside no plot area");
+}
+
+/// The key stays when the plot area fits beside it.
+#[test]
+fn midnight_hex_key_is_kept_on_a_wide_plot() {
+    let svg = valued_hex_at(300).build().expect("builds").to_svg().expect("renders");
+    assert!(svg.contains(">10</text>"), "svg: the key is missing on a wide plot");
+}
+
+/// Width 80 less two 40 px margins leaves no plot area even without the key, so the map is still
+/// refused by both renderers (PMAT-7629).
+#[test]
+fn midnight_hex_with_no_plot_area_without_key_is_still_refused() {
+    let plot = valued_hex_at(80).build().expect("builds");
+    assert!(plot.to_framebuffer().is_err(), "framebuffer: a map with no plot area was not refused");
+    assert!(plot.to_svg().is_err(), "svg: a map with no plot area was not refused");
+}

@@ -386,6 +386,19 @@ fn category_marks_stay_clear_of_the_key() {
     }
 }
 
+/// PMAT-7629: a key that leaves no plot area beside it is dropped, and the panel takes the full
+/// width. At width 150 the 96 px key band would leave the panels no width at all.
+#[test]
+fn category_key_is_dropped_when_it_leaves_no_panel_width() {
+    let plot = sized_category_plot(Theme::midnight(), &["beta", "alpha", "gamma"], 150, 200)
+        .build()
+        .expect("builds");
+    let svg = plot.to_svg().expect("renders");
+    assert!(!svg.contains(">alpha<"), "svg: a key was drawn beside no panel");
+    let fb = plot.to_framebuffer().expect("renders");
+    assert!(count(&fb, Theme::midnight().panel_background) > 0, "the panel has no width");
+}
+
 #[cfg(feature = "geo")]
 mod hex {
     use super::*;
