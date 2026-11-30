@@ -141,6 +141,7 @@ pub mod models;
 pub mod monte_carlo;
 /// SIMD-native model format for zero-copy Trueno inference (spec §5)
 pub mod native;
+pub mod neighbors;
 pub mod nn;
 /// Online learning and dynamic retraining infrastructure
 pub mod online;
