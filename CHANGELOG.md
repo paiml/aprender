@@ -18,7 +18,7 @@ changes merged since 0.75.4.
 - Test library: the default `BrowserConfig` launches headless (#7570).
 - Presentar: containers emit children; text, button and image HTML-escaped (#7538 parts 1-2).
 - Map and viz: opt-in midnight theme and categorical palette (#7576); MAP-5 headless baseline pinned (#7571).
-- CI: nightly picks the last green main commit when HEAD is red (#7543).
+- CI: adds `scripts/nightly_green_sha.sh`, a last-green-commit selector; not yet wired into any workflow (#7543).
 
 ### Fixed
 - Dependencies: `ed25519-dalek` and `x25519-dalek` 3, clearing RUSTSEC-2026-0620 (#7566).
