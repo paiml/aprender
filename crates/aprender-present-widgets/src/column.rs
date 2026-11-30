@@ -254,8 +254,10 @@ impl Brick for Column {
     }
 
     fn to_html(&self) -> String {
-        let test_id = self.test_id_value.as_deref().unwrap_or("column");
-        format!(r#"<div class="brick-column" data-testid="{test_id}"></div>"#)
+        let test_id =
+            presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("column"));
+        let children: String = self.children.iter().map(|c| c.to_html()).collect();
+        format!(r#"<div class="brick-column" data-testid="{test_id}">{children}</div>"#)
     }
 
     fn to_css(&self) -> String {
@@ -692,5 +694,128 @@ mod tests {
         assert_eq!(col.child_bounds[0].x, 40.0); // (100-20)/2
         assert_eq!(col.child_bounds[1].x, 20.0); // (100-60)/2
         assert_eq!(col.child_bounds[2].x, 30.0); // (100-40)/2
+    }
+}
+
+#[cfg(test)]
+mod html_contract_tests {
+    use super::*;
+    use crate::Text;
+
+    /// #7538 falsifier: a container must emit its children, not an empty shell.
+    #[test]
+    fn column_to_html_emits_both_children_in_order() {
+        let col = Column::new()
+            .child(Text::new("first"))
+            .child(Text::new("second"));
+        let html = col.to_html();
+        let first = html.find("first").expect("first child missing");
+        let second = html.find("second").expect("second child missing");
+        assert!(first < second, "children out of order: {html}");
+        assert!(html.starts_with(r#"<div class="brick-column""#));
+        assert!(html.ends_with("</div>"));
+    }
+
+    /// #7538 falsifier: raw markup in user text must not reach the output unescaped.
+    #[test]
+    fn column_to_html_escapes_child_text() {
+        let col = Column::new().child(Text::new("a < b & <script>x</script>"));
+        let html = col.to_html();
+        assert!(!html.contains("<script>"), "unescaped script: {html}");
+        assert!(html.contains("a &lt; b &amp; &lt;script&gt;"));
+    }
+
+    /// #7538 falsifier: each leaf widget, wrapped in a Column, must escape its payload.
+    #[test]
+    fn column_wrapping_each_leaf_widget_escapes_payload() {
+        use crate::{Chart, Checkbox, DataCard, TextInput, Toggle, Tooltip};
+        let p = "\"><script>alert(1)</script>";
+        let cases = vec![
+            (
+                "checkbox",
+                Column::new().child(Checkbox::new().label(p)).to_html(),
+            ),
+            (
+                "toggle",
+                Column::new().child(Toggle::new().label(p)).to_html(),
+            ),
+            ("tooltip", Column::new().child(Tooltip::new(p)).to_html()),
+            ("data_card", Column::new().child(DataCard::new(p)).to_html()),
+            (
+                "chart",
+                Column::new().child(Chart::new().title(p)).to_html(),
+            ),
+            (
+                "text_input",
+                Column::new()
+                    .child(
+                        TextInput::new()
+                            .placeholder(p)
+                            .value(p)
+                            .with_accessible_name(p),
+                    )
+                    .to_html(),
+            ),
+        ];
+        for (name, html) in cases {
+            assert!(!html.contains("<script"), "{name} leaked markup: {html}");
+            assert!(
+                html.contains("&quot;&gt;&lt;script"),
+                "{name} not escaped: {html}"
+            );
+        }
+    }
+
+    /// #7538 falsifier: the data table's test id is written into markup and must be escaped.
+    #[test]
+    fn column_wrapping_data_table_escapes_test_id() {
+        use crate::DataTable;
+        let p = "\"><script>alert(1)</script>";
+        let html = Column::new().child(DataTable::new().test_id(p)).to_html();
+        assert!(
+            !html.contains("<script"),
+            "data_table leaked markup: {html}"
+        );
+        assert!(
+            html.contains("&quot;&gt;&lt;script"),
+            "data_table not escaped: {html}"
+        );
+    }
+
+    /// #7538 falsifier: an obscured (password) field must never write its secret into markup.
+    #[test]
+    fn obscured_text_input_keeps_secret_out_of_markup() {
+        use crate::TextInput;
+        let html = Column::new()
+            .child(TextInput::new().value("hunter2-secret").obscure(true))
+            .to_html();
+        assert!(
+            html.contains(r#"type="password""#),
+            "not a password field: {html}"
+        );
+        assert!(
+            !html.contains("hunter2-secret"),
+            "password leaked into markup: {html}"
+        );
+        assert!(
+            !html.contains("value="),
+            "password field carries a value attribute: {html}"
+        );
+    }
+
+    /// #7538 falsifier: Row and Container must emit their children, escaped.
+    #[test]
+    fn row_and_container_emit_escaped_children() {
+        use crate::{Container, Row, Tooltip};
+        let p = "\"><script>alert(1)</script>";
+        let row = Row::new().child(Tooltip::new(p)).to_html();
+        let container = Container::new().child(Tooltip::new(p)).to_html();
+        for (name, html) in [("row", row), ("container", container)] {
+            assert!(
+                html.contains("brick-tooltip"),
+                "{name} dropped its child: {html}"
+            );
+            assert!(!html.contains("<script"), "{name} leaked markup: {html}");
+        }
     }
 }

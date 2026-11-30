@@ -16,6 +16,7 @@ pub mod capability_cells;
 pub mod extract;
 pub mod liskov;
 pub mod measured_sets;
+pub mod ntriples;
 pub mod owl;
 pub mod rdf;
 pub mod readme;

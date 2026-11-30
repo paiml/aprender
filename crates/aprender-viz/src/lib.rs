@@ -81,6 +81,8 @@ pub mod framebuffer;
 pub mod geometry;
 /// Content manifest: per-file digests reduced to one root hash (APEX-001 EV-2a rule 4).
 pub mod manifest;
+/// Categorical palette: six series colours in a fixed order (PMAT-7507).
+pub mod palette;
 /// Rasterisation through a pinned, font-free `resvg` (APEX-001 EV-2a rule 3, EV-2d).
 #[cfg(feature = "raster")]
 pub mod raster;

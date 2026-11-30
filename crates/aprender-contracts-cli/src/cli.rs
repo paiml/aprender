@@ -127,6 +127,14 @@ pub enum Commands {
         #[command(flatten)]
         release: Box<ReleaseArgs>,
     },
+    /// Judge an N-Triples data graph by shapes in the contract YAML dialect (aprender#7561). Exit 0 conforms, 1 violations, 2 unreadable input, 3 nothing judged
+    ShapeValidate {
+        /// The data graph, N-Triples without blank nodes
+        data: PathBuf,
+        /// YAML with a `shapes:` list (or one `shape:` block)
+        #[arg(long)]
+        shapes: PathBuf,
+    },
     /// Σ as OWL and its advisory TBox (ONT-001 §3.8, ONT-2c)
     Ontology {
         #[command(subcommand)]
