@@ -110,6 +110,11 @@ selftest() {
         local r="$td/$1"
         rm -rf "${r:?}"
         mkdir -p "$r/docs/specifications" "$r/scripts" "$r/evidence/parity"
+        # PMAT-5305 receipt fixtures: q.json is a real quorum receipt; the others are
+        # the refusals the RETIRED rule must catch (empty, fake, no file at all).
+        printf '%s\n' '{"result":"B","voters":[{"model":"m1","choice":"B","plant_rejected":true},{"model":"m2","choice":"B","plant_rejected":true},{"model":"m3","choice":"A","plant_rejected":true}]}' > "$r/evidence/parity/q.json"
+        : > "$r/evidence/parity/empty.json"
+        printf '%s\n' '{"result":"B","voters":[]}' > "$r/evidence/parity/fake.json"
         {
             printf '#!/usr/bin/env bash\n'
             printf 'case "${1:-}" in\n'
@@ -381,7 +386,38 @@ selftest() {
     SPEC_CONFORMANCE_TODAY=2027-06-01 row expired_row_is_red D6 \
         "$(mk_root expired "$ROW_ARMED" \
            "| r1 | a | o | — | Expires **2026-09-10** |\\n" "$LEDGER_ONE" "alpha beta")"
+    # PMAT-5305: a RETIRED row is discharged only by a REAL quorum receipt.
+    # Same override date as expired_row_is_red: without a valid receipt, r1 is D6.
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row retired_row_is_discharged CLEAN \
+        "$(mk_root retired "$ROW_ARMED" \
+           "| r1 | a | o | — | **RETIRED** 2026-11-29: no evidence by expiry; receipt evidence/parity/q.json. Expires **2026-09-10** |\\n| r2 | b | o | r1 | OPEN. Expires **2027-12-01** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row retired_without_receipt_is_red D6 \
+        "$(mk_root retired_noreceipt "$ROW_ARMED" \
+           "| r1 | a | o | — | **RETIRED** 2026-11-29: no evidence by expiry. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row retired_empty_receipt_is_red D6 \
+        "$(mk_root retired_empty "$ROW_ARMED" \
+           "| r1 | a | o | — | **RETIRED** 2026-11-29; receipt evidence/parity/empty.json. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row retired_fake_receipt_is_red D6 \
+        "$(mk_root retired_fake "$ROW_ARMED" \
+           "| r1 | a | o | — | **RETIRED** 2026-11-29; receipt evidence/parity/fake.json. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row retired_missing_receipt_is_red D6 \
+        "$(mk_root retired_missing "$ROW_ARMED" \
+           "| r1 | a | o | — | **RETIRED** 2026-11-29; receipt evidence/parity/nope.json. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row not_retired_with_receipt_is_red D6 \
+        "$(mk_root not_retired "$ROW_ARMED" \
+           "| r1 | a | o | — | NOT RETIRED: receipt evidence/parity/q.json. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
 
+    # PMAT-5305 (rev20): prose "landed" in a reason must not discharge an OPEN row.
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row prose_landed_is_not_discharged D6 \
+        "$(mk_root prose_landed "$ROW_ARMED" \
+           "| r1 | a | o | — | **OPEN** 2026-11-29: no receipt landed by the expiry. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
     if [ "$LIST_ONLY" = 1 ]; then
         rm -rf "${td:?refusing to rm an empty path}"
         return 0

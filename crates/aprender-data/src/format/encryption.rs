@@ -174,10 +174,8 @@ pub fn encrypt_recipient(
     use sha2::Sha256;
     use x25519_dalek::{EphemeralSecret, PublicKey};
 
-    // Generate ephemeral key pair
-    let mut rng_bytes = [0u8; 32];
-    getrandom::getrandom(&mut rng_bytes).map_err(|e| Error::Format(format!("RNG error: {e}")))?;
-    let ephemeral_secret = EphemeralSecret::random_from_rng(RngWrapper(rng_bytes));
+    // Generate ephemeral key pair from the OS CSPRNG (x25519-dalek `getrandom` feature)
+    let ephemeral_secret = EphemeralSecret::random();
     let ephemeral_public = PublicKey::from(&ephemeral_secret);
 
     // Perform X25519 key agreement
@@ -245,37 +243,6 @@ pub fn decrypt_recipient(
         .decrypt(nonce_obj, ciphertext)
         .map_err(|_| Error::Format("Decryption failed: wrong key or corrupted data".to_string()))
 }
-
-/// Wrapper to use getrandom bytes as RngCore
-#[cfg(feature = "format-encryption")]
-struct RngWrapper([u8; 32]);
-
-#[cfg(feature = "format-encryption")]
-impl rand_core::RngCore for RngWrapper {
-    fn next_u32(&mut self) -> u32 {
-        let mut buf = [0u8; 4];
-        self.fill_bytes(&mut buf);
-        u32::from_le_bytes(buf)
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut buf = [0u8; 8];
-        self.fill_bytes(&mut buf);
-        u64::from_le_bytes(buf)
-    }
-
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        dest.copy_from_slice(&self.0[..dest.len()]);
-    }
-
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> std::result::Result<(), rand_core::Error> {
-        self.fill_bytes(dest);
-        Ok(())
-    }
-}
-
-#[cfg(feature = "format-encryption")]
-impl rand_core::CryptoRng for RngWrapper {}
 
 #[cfg(all(test, feature = "format-encryption"))]
 mod tests {
@@ -475,31 +442,6 @@ mod tests {
 
         let result = decrypt_password(&ciphertext, password, &salt, &nonce);
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_rng_wrapper() {
-        use rand_core::RngCore;
-
-        let mut rng = RngWrapper([0x42; 32]);
-
-        // Test next_u32
-        let val = rng.next_u32();
-        assert_eq!(val, 0x42424242);
-
-        // Test next_u64
-        let val64 = rng.next_u64();
-        assert_eq!(val64, 0x4242424242424242);
-
-        // Test fill_bytes
-        let mut buf = [0u8; 8];
-        rng.fill_bytes(&mut buf);
-        assert_eq!(buf, [0x42; 8]);
-
-        // Test try_fill_bytes
-        let mut buf2 = [0u8; 4];
-        rng.try_fill_bytes(&mut buf2).expect("should succeed");
-        assert_eq!(buf2, [0x42; 4]);
     }
 
     #[test]

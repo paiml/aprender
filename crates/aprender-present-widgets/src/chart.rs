@@ -1040,8 +1040,9 @@ impl Brick for Chart {
     }
 
     fn to_html(&self) -> String {
-        let test_id = self.test_id_value.as_deref().unwrap_or("chart");
-        let title = self.title.as_deref().unwrap_or("Chart");
+        let test_id =
+            presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("chart"));
+        let title = presentar_core::html::escape_html(self.title.as_deref().unwrap_or("Chart"));
         format!(
             r#"<div class="brick-chart" data-testid="{test_id}" role="img" aria-label="{title}">{title}</div>"#
         )

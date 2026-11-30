@@ -350,13 +350,17 @@ impl Brick for Button {
 
     fn to_html(&self) -> String {
         let disabled = if self.disabled { " disabled" } else { "" };
-        let test_id = self.test_id_value.as_deref().unwrap_or("button");
+        let test_id =
+            presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("button"));
+        let aria = presentar_core::html::escape_html(
+            self.accessible_name.as_deref().unwrap_or(&self.label),
+        );
         format!(
             r#"<button class="brick-button" data-testid="{}" aria-label="{}"{}>{}</button>"#,
             test_id,
-            self.accessible_name.as_deref().unwrap_or(&self.label),
+            aria,
             disabled,
-            self.label
+            presentar_core::html::escape_html(&self.label)
         )
     }
 
