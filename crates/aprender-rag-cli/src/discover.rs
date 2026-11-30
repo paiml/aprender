@@ -32,9 +32,13 @@ pub(crate) fn build_exclude_set(patterns: &[String]) -> Result<Option<GlobSet>> 
 }
 
 /// Check if a path should be excluded by glob patterns.
+///
+/// A pattern matches the full path or the entry's own file name, so a bare
+/// `--exclude whisper.cpp` skips a nested directory of that name. An excluded
+/// directory is never descended into, so its subtree is skipped too.
 pub(crate) fn is_excluded(path: &Path, exclude: &Option<GlobSet>) -> bool {
     match exclude {
-        Some(set) => set.is_match(path),
+        Some(set) => set.is_match(path) || path.file_name().is_some_and(|name| set.is_match(name)),
         None => false,
     }
 }
@@ -200,4 +204,31 @@ pub(crate) fn discover_and_report_media(
         println!("  {} .{} files", count, ext);
     }
     Ok(media_files)
+}
+
+#[cfg(test)]
+mod exclude_tests {
+    use super::*;
+
+    /// Issue trueno-rag#4: `--exclude "whisper.cpp"` must skip a nested
+    /// directory of that name during a recursive walk (names, not only
+    /// root-relative paths).
+    #[test]
+    fn exclude_bare_directory_name_skips_nested_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("keep")).unwrap();
+        fs::create_dir_all(root.join("sub/whisper.cpp")).unwrap();
+        fs::write(root.join("keep/a.txt"), "a").unwrap();
+        fs::write(root.join("sub/whisper.cpp/b.txt"), "b").unwrap();
+
+        let exclude = build_exclude_set(&["whisper.cpp".to_string()]).unwrap();
+        let files = walk_directory(root, true, &exclude, |_| true).unwrap();
+
+        let names: Vec<String> = files
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["a.txt".to_string()], "got {files:?}");
+    }
 }
