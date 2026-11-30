@@ -1,0 +1,18 @@
+schema: 1
+blocks:
+  - {id: frontmatter, kind: derived, generator: frontmatter, doc_kind: library, entrypoints: [crates/aprender-contracts-cli]}
+  - {id: title, kind: derived, generator: cargo-meta, field: title}
+  - {id: badges, kind: derived, generator: badges, workflows: [ci.yml], license_file: LICENSE, crates_io: true}
+  - {id: what, kind: prose, file: docs/readme/prose/01-what.md, owner: aprender, reviewed: "2026-11-30", max_words: 120}
+  - {id: install, kind: derived, generator: cargo-meta, field: install, comment: "CPU build, no GPU backend", heading: Install}
+  - {id: install-more, kind: prose, file: docs/readme/prose/02-install.md, owner: aprender, reviewed: "2026-11-30"}
+  - {id: usage, kind: derived, generator: cli-help, bin: apr, heading: Usage}
+  - {id: library, kind: derived, generator: example, path: examples/linear_regression.rs, lang: rust, heading: Library}
+  - {id: workspace, kind: derived, generator: workspace-members, heading: Workspace}
+  - {id: make, kind: derived, generator: make-targets, heading: Make targets, select: [test-smoke, test-fast, test, test-full, coverage, book-build, contract-validate, lint-scripts, guards-local, gate, hooks-install]}
+  - {id: quality, kind: derived, generator: ci-commands, heading: Quality signal, select: ["cargo test -p aprender-contracts --test validate_contracts", "cargo test -p aprender-contracts --test probar_test_generation", "bash scripts/contracts_gate.sh", "bash scripts/readme_sync.sh --check", "bash scripts/check_readme_claims.sh"]}
+  - {id: contracts, kind: derived, generator: contracts-count}
+  - {id: matrix, kind: derived, generator: example, path: README.md, region: RELEASE_MATRIX, heading: Verified release matrix}
+  - {id: claims, kind: prose, file: docs/readme/prose/03-claims.md, owner: aprender, reviewed: "2026-11-30"}
+  - {id: contributing, kind: prose, file: docs/readme/prose/04-contributing.md, owner: aprender, reviewed: "2026-11-30", max_words: 80}
+  - {id: license, kind: derived, generator: license, license_file: LICENSE, heading: License}
