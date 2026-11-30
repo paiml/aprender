@@ -25,22 +25,49 @@ impl Ftrl {
     }
 
     /// Current weight of coordinate `i`.
+    ///
+    /// # Panics
+    ///
+    /// If `i` is not below the feature count.
     #[must_use]
     pub fn weight(&self, i: usize) -> f32 {
-        let _ = (self.alpha, self.beta, self.l1, self.l2, &self.z, &self.n, i);
-        f32::NAN
+        let z = self.z[i];
+        if z.abs() <= self.l1 {
+            return 0.0;
+        }
+        let rate = (self.beta + self.n[i].sqrt()) / self.alpha + self.l2;
+        -(z - z.signum() * self.l1) / rate
     }
 
     /// Probability that the label of `x` is 1.
+    ///
+    /// # Panics
+    ///
+    /// If `x` does not have one value per feature.
     #[must_use]
     pub fn predict(&self, x: &[f32]) -> f32 {
-        let _ = x;
-        f32::NAN
+        assert_eq!(x.len(), self.z.len(), "feature count");
+        let score: f32 = x.iter().enumerate().map(|(i, v)| self.weight(i) * v).sum();
+        1.0 / (1.0 + (-score).exp())
     }
 
     /// Learns from one sample with label `y` in `{0, 1}`.
+    ///
+    /// # Panics
+    ///
+    /// If `x` does not have one value per feature.
     pub fn update(&mut self, x: &[f32], y: f32) {
-        let _ = (x, y);
+        let error = self.predict(x) - y;
+        for (i, v) in x.iter().enumerate() {
+            let g = error * v;
+            if g == 0.0 {
+                continue;
+            }
+            let n = self.n[i] + g * g;
+            let sigma = (n.sqrt() - self.n[i].sqrt()) / self.alpha;
+            self.z[i] += g - sigma * self.weight(i);
+            self.n[i] = n;
+        }
     }
 }
 

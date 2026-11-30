@@ -1,5 +1,8 @@
 //! Negative sampling for implicit-feedback recommenders.
 
+use rand::{rngs::StdRng, Rng, SeedableRng};
+use std::collections::HashSet;
+
 /// Draws uniform negatives, with replacement, for every user.
 ///
 /// User `u` gets `positives[u].len() * num_negs` items from `0..n_items` that are
@@ -11,8 +14,20 @@ pub fn uniform_negatives(
     num_negs: usize,
     seed: u64,
 ) -> Vec<Vec<usize>> {
-    let _ = (positives, n_items, num_negs, seed);
-    Vec::new()
+    let mut rng = StdRng::seed_from_u64(seed);
+    positives
+        .iter()
+        .map(|user| {
+            let seen: HashSet<usize> = user.iter().copied().collect();
+            let candidates: Vec<usize> = (0..n_items).filter(|i| !seen.contains(i)).collect();
+            if candidates.is_empty() {
+                return Vec::new();
+            }
+            (0..user.len() * num_negs)
+                .map(|_| candidates[rng.random_range(0..candidates.len())])
+                .collect()
+        })
+        .collect()
 }
 
 #[cfg(test)]
