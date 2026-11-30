@@ -1,0 +1,79 @@
+metadata:
+  version: "1.0.0"
+  author: "Sovereign AI Stack"
+  description: "KZ-11 provable contracts for the BM25, cosine-similarity and RRF fusion kernels (closes trueno-rag#18)"
+  crate: "aprender-rag"
+  references:
+    - "Robertson & Zaragoza (2009) The Probabilistic Relevance Framework: BM25 and Beyond"
+    - "Cormack, Clarke & Buettcher (2009) Reciprocal Rank Fusion outperforms Condorcet and individual Rank Learning Methods"
+
+equations:
+  bm25_term_frequency_bounds:
+    formula: "score(q, d) = sum_t idf(t) * tf(t,d)*(k1+1) / (tf(t,d) + k1*(1 - b + b*|d|/avgdl))"
+    implementation: "aprender_rag::index::BM25Index (score_term / SparseIndex::search)"
+    domain: "tf in N, k1 >= 0 (default 1.2), b in [0,1] (default 0.75), |d| >= 1"
+    invariants:
+      - "Every BM25 score is finite and >= 0"
+      - "Score is non-decreasing in term frequency at fixed document length"
+      - "Per-term tf normalisation is concave and saturates: tf_norm(tf) < k1 + 1 for all tf"
+      - "A document with no query term does not appear in search results"
+    falsifier: "kz11_bm25_* in crates/aprender-rag/tests/falsify_kz11_kernels_001.rs"
+  cosine_similarity_bounds:
+    formula: "cos(a, b) = a.b / (|a| |b|)"
+    implementation: "aprender_rag::embed::cosine_similarity"
+    domain: "a, b in R^d"
+    invariants:
+      - "cos(a, b) in [-1, 1]"
+      - "cos(a, a) = 1 for non-zero a"
+      - "cos(a, b) = cos(b, a) (symmetry)"
+      - "cos(c*a, b) = cos(a, b) for c > 0 (scale invariance)"
+      - "Zero vector or length mismatch yields 0.0 (no NaN)"
+    falsifier: "kz11_cosine_* in crates/aprender-rag/tests/falsify_kz11_kernels_001.rs"
+  rrf_rank_preservation:
+    formula: "RRF(d) = sum_{r in rankings} 1 / (k + rank_r(d)),  rank_r(d) >= 1 (0-based index + 1)"
+    implementation: "aprender_rag::fusion::FusionStrategy::RRF { k }.fuse"
+    domain: "k > 0 (default 60), dense and sparse ranked lists of (ChunkId, score)"
+    invariants:
+      - "Fused output is sorted by RRF score descending"
+      - "A document ranked above another in every input list scores strictly higher"
+      - "A single-list document at rank r scores exactly 1 / (k + r)"
+      - "Output contains exactly the union of the input ids"
+      - "Every fused score is > 0"
+    falsifier: "kz11_rrf_* in crates/aprender-rag/tests/falsify_kz11_kernels_001.rs"
+
+proof_obligations:
+  - id: KZ11-BM25-001
+    type: invariant
+    property: BM25 non-negativity and finiteness
+    formal: "forall q, d: finite(score(q,d)) and score(q,d) >= 0"
+    applies_to: bm25_term_frequency_bounds
+  - id: KZ11-BM25-002
+    type: monotonicity
+    property: BM25 monotone in tf
+    formal: "forall tf1 <= tf2 (same |d|): score(tf1) <= score(tf2)"
+    applies_to: bm25_term_frequency_bounds
+  - id: KZ11-BM25-003
+    type: bound
+    property: BM25 tf saturation
+    formal: "forall tf >= 0: tf*(k1+1)/(tf+k1*(1-b+b*|d|/avgdl)) < k1+1"
+    applies_to: bm25_term_frequency_bounds
+  - id: KZ11-COS-001
+    type: bound
+    property: Cosine in unit interval
+    formal: "forall a, b != 0: -1 <= cos(a,b) <= 1"
+    applies_to: cosine_similarity_bounds
+  - id: KZ11-COS-002
+    type: invariant
+    property: Cosine symmetry and scale invariance
+    formal: "cos(a,b) = cos(b,a) and cos(c*a,b) = cos(a,b) for c > 0"
+    applies_to: cosine_similarity_bounds
+  - id: KZ11-RRF-001
+    type: invariant
+    property: Rank order preserved
+    formal: "rank_dense(a) < rank_dense(b) and rank_sparse(a) < rank_sparse(b) => RRF(a) > RRF(b)"
+    applies_to: rrf_rank_preservation
+  - id: KZ11-RRF-002
+    type: equality
+    property: Single-list RRF closed form
+    formal: "d in dense only at 0-based index i: RRF(d) = 1/(k + i + 1)"
+    applies_to: rrf_rank_preservation
