@@ -202,3 +202,9 @@ pub mod zoo;
 pub use error::{AprenderError, Result};
 pub use primitives::{Matrix, Vector};
 pub use traits::{Estimator, Transformer, UnsupervisedEstimator};
+
+// Compile and run every Rust block in the README as a doctest, so the
+// Quick Start cannot name items that do not exist (#7599).
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
