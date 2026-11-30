@@ -748,7 +748,12 @@ mod html_contract_tests {
             (
                 "text_input",
                 Column::new()
-                    .child(TextInput::new().placeholder(p).value(p))
+                    .child(
+                        TextInput::new()
+                            .placeholder(p)
+                            .value(p)
+                            .with_accessible_name(p),
+                    )
                     .to_html(),
             ),
         ];
