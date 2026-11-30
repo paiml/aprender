@@ -166,7 +166,7 @@ equations:
 stories:
   # Category A — Model Acquisition & Registry (25)
   - { id: CRUX-A-01, title: "Pull model by short name",            competitor: ollama,      demand_score: 5, status: supported, contract: crux-A-01-v1.yaml }
-  - { id: CRUX-A-02, title: "Pull HF repo by hf://org/name",       competitor: huggingface, demand_score: 5, status: supported, contract: crux-A-02-v1.yaml }
+  - { id: CRUX-A-02, title: "Pull HF repo by hf://org/name",       competitor: huggingface, demand_score: 5, status: partial, contract: crux-A-02-v1.yaml } # F-03, F-05 (first-run analysis §5a)
   - { id: CRUX-A-03, title: "Pin to revision/branch/SHA",          competitor: huggingface, demand_score: 4, status: partial,   contract: crux-A-03-v1.yaml }
   - { id: CRUX-A-04, title: "Include/exclude file globs",          competitor: huggingface, demand_score: 4, status: missing,   contract: crux-A-04-v1.yaml }
   - { id: CRUX-A-05, title: "Resume interrupted download",         competitor: huggingface, demand_score: 5, status: partial,   contract: crux-A-05-v1.yaml }
@@ -214,7 +214,7 @@ stories:
   - { id: CRUX-B-20, title: "Roundtrip quant diff report",         competitor: llama_cpp,   demand_score: 3, status: partial,   contract: crux-B-20-v1.yaml }
 
   # Category C — Inference & Serving (35; gap at C-14)
-  - { id: CRUX-C-01, title: "apr run one-shot",                    competitor: ollama,      demand_score: 5, status: supported, contract: crux-C-01-v1.yaml }
+  - { id: CRUX-C-01, title: "apr run one-shot",                    competitor: ollama,      demand_score: 5, status: partial, contract: crux-C-01-v1.yaml } # F-01, F-04, F-06 (first-run analysis §5a)
   - { id: CRUX-C-02, title: "apr chat interactive REPL",           competitor: ollama,      demand_score: 5, status: supported, contract: crux-C-02-v1.yaml }
   - { id: CRUX-C-03, title: "OpenAI /v1/chat/completions",         competitor: vllm,        demand_score: 5, status: supported, contract: crux-C-03-v1.yaml }
   - { id: CRUX-C-04, title: "Ollama /api/chat",                    competitor: ollama,      demand_score: 5, status: missing,   contract: crux-C-04-v1.yaml }
