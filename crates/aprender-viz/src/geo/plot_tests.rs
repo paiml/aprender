@@ -335,3 +335,96 @@ fn a_margin_that_leaves_no_plot_area_is_a_rendering_error() {
     let err = built.to_svg().expect_err("no plot area must be refused");
     assert!(matches!(err, Error::Rendering(_)), "svg: got {err:?}");
 }
+
+// ---------------------------------------------------------------------------
+// PMAT-7509 map1b: a polygon layer draws only its fill. An aesthetic the map path does not draw
+// (a colour, fill, size, shape or alpha mapping, or a fixed size or alpha) is refused by both
+// renderers, and the error names it. A fixed fill is drawn, and takes precedence over a colour.
+// ---------------------------------------------------------------------------
+
+/// A north-west polygon layer carrying `aes` under the identity map. Both renderers must refuse
+/// it with an [`Error::UnsupportedLayer`] that names `name`.
+fn refused_by_both_renderers(aes: Aes, name: &str) {
+    let layer = Geom::polygon(north_west()).aes(aes);
+    let built = GGPlot::new()
+        .geom(layer)
+        .coord(Coord::geo(Identity))
+        .dimensions(180, 180)
+        .build()
+        .expect("builds");
+    let err = built.to_framebuffer().expect_err("an undrawn aesthetic must be refused");
+    assert!(
+        matches!(&err, Error::UnsupportedLayer(m) if m.contains(name)),
+        "framebuffer: got {err:?}"
+    );
+    let err = built.to_svg().expect_err("an undrawn aesthetic must be refused");
+    assert!(matches!(&err, Error::UnsupportedLayer(m) if m.contains(name)), "svg: got {err:?}");
+}
+
+#[test]
+fn colour_column_on_a_polygon_is_refused_by_both_renderers() {
+    refused_by_both_renderers(Aes::new().color("region"), "Aes::color");
+}
+
+#[test]
+fn fill_column_on_a_polygon_is_refused_by_both_renderers() {
+    refused_by_both_renderers(Aes::new().fill("region"), "Aes::fill");
+}
+
+#[test]
+fn size_column_on_a_polygon_is_refused_by_both_renderers() {
+    refused_by_both_renderers(Aes::new().size("population"), "Aes::size");
+}
+
+#[test]
+fn fixed_size_on_a_polygon_is_refused_by_both_renderers() {
+    refused_by_both_renderers(Aes::new().size_value(3.0), "Aes::size_value");
+}
+
+#[test]
+fn shape_column_on_a_polygon_is_refused_by_both_renderers() {
+    refused_by_both_renderers(Aes::new().shape("kind"), "Aes::shape");
+}
+
+#[test]
+fn alpha_column_on_a_polygon_is_refused_by_both_renderers() {
+    refused_by_both_renderers(Aes::new().alpha("share"), "Aes::alpha");
+}
+
+#[test]
+fn fixed_alpha_on_a_polygon_is_refused_by_both_renderers() {
+    refused_by_both_renderers(Aes::new().alpha_value(0.5), "Aes::alpha_value");
+}
+
+#[test]
+fn colour_column_inherited_from_the_plot_is_refused_by_both_renderers() {
+    // ggplot2 passes a plot-level mapping to every layer, so the polygon inherits the colour.
+    let built = GGPlot::new()
+        .aes(Aes::new().color("region"))
+        .geom(Geom::polygon(north_west()))
+        .coord(Coord::geo(Identity))
+        .dimensions(180, 180)
+        .build()
+        .expect("builds");
+    let err = built.to_framebuffer().expect_err("an inherited colour must be refused");
+    assert!(matches!(&err, Error::UnsupportedLayer(m) if m.contains("Aes::color")), "fb: {err:?}");
+    let err = built.to_svg().expect_err("an inherited colour must be refused");
+    assert!(matches!(&err, Error::UnsupportedLayer(m) if m.contains("Aes::color")), "svg: {err:?}");
+}
+
+#[test]
+fn fixed_fill_fills_the_framebuffer_and_the_svg_over_the_colour() {
+    let blue = Rgba::rgb(0, 0, 255);
+    let layer = Geom::polygon(north_west()).aes(Aes::new().color_value(Rgba::RED).fill_value(blue));
+    let built = GGPlot::new()
+        .geom(layer)
+        .coord(Coord::geo(Identity))
+        .dimensions(180, 180)
+        .build()
+        .expect("builds");
+    let fb = built.to_framebuffer().expect("draws");
+    assert_eq!(fb.get_pixel(50, 50), Some(blue), "the fixed fill must fill the layer");
+    let svg = built.to_svg().expect("renders");
+    assert!(svg.contains(&css(blue)), "the SVG must carry the fixed fill");
+    assert!(!svg.contains(&css(Rgba::RED)), "the colour must not win over the fixed fill");
+}

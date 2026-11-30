@@ -2,12 +2,13 @@
 //!
 //! The plot area is the one panel a single-panel plot gets: the theme margin on every side.
 //! Each polygon's rings are projected, fitted to that area with one uniform scale (north up),
-//! and filled even-odd in its layer's colour (`POLYGON_FILL` when it has none). The SVG carries
-//! the same rings as `fill-rule="evenodd"` paths on top of
+//! and filled even-odd in its layer's fill: a fixed fill, else a fixed colour, else `POLYGON_FILL`.
+//! The SVG carries the same rings as `fill-rule="evenodd"` paths on top of
 //! the framebuffer image. No axes or grid are drawn, since a map has no limits to label.
 //!
-//! Refused rather than drawn: any layer other than `geom_polygon`, and any facet. Without the
-//! `geo` feature `coord_geo` does not exist, so every entry point here is a no-op.
+//! Refused rather than drawn: any layer other than `geom_polygon`, any facet, and any aesthetic a
+//! polygon does not draw (a colour, fill, size, shape or alpha mapping, or a fixed size or alpha).
+//! Without the `geo` feature `coord_geo` does not exist, so every entry point here is a no-op.
 
 use super::aes::Aes;
 use super::coord::Coord;
@@ -31,9 +32,10 @@ type FilledLayers = Vec<(Rgba, crate::geo::plot::Features)>;
 /// The fitted pixel rings of every polygon layer, or `None` when the coord is not a map.
 ///
 /// The layers are projected and fitted together, so they share one scale and one offset. Each
-/// layer's fill is its effective colour (`plot_aes` merged with the layer's own aes, the same
-/// merge `build_layer` uses), so an explicit colour and a theme palette colour both reach the
-/// pixels. A layer with no colour is filled with [`POLYGON_FILL`](crate::geo::plot::POLYGON_FILL).
+/// layer's fill is its effective fill (`plot_aes` merged with the layer's own aes, the same merge
+/// `build_layer` uses): a fixed fill, else a colour (explicit or from a theme palette). A layer
+/// with neither is filled with [`POLYGON_FILL`](crate::geo::plot::POLYGON_FILL). An aesthetic
+/// the polygon does not draw is refused, see [`refuse_undrawn_polygon_aesthetics`].
 #[cfg(feature = "geo")]
 fn map_pixels(
     layers: &[Layer],
@@ -56,7 +58,9 @@ fn map_pixels(
     for layer in layers {
         match &layer.geom.geom_type {
             GeomType::Polygon { features } => {
-                let fill = plot_aes.merge(&layer.aes).color_value.unwrap_or(POLYGON_FILL);
+                let aes = plot_aes.merge(&layer.aes);
+                refuse_undrawn_polygon_aesthetics(&aes)?;
+                let fill = aes.fill_value.or(aes.color_value).unwrap_or(POLYGON_FILL);
                 by_layer.push((fill, features.clone()));
             }
             _ => return Err(Error::UnsupportedLayer("coord_geo draws geom_polygon layers only")),
@@ -80,6 +84,49 @@ fn map_pixels(
         .map(|(fill, rings)| (fill, fitted.by_ref().take(rings.len()).collect()))
         .collect();
     Ok(Some(filled))
+}
+
+/// Refuses an aesthetic a polygon does not draw. A polygon is drawn as its fill only: a colour,
+/// fill, size, shape or alpha mapping, and a fixed size or alpha, would be dropped without this
+/// check and the map would render Ok in the default fill. Each refusal names its `Aes` field.
+#[cfg(feature = "geo")]
+fn refuse_undrawn_polygon_aesthetics(aes: &Aes) -> Result<()> {
+    let undrawn: [(bool, &'static str); 7] = [
+        (
+            aes.color.is_some(),
+            "geom_polygon: a colour mapping (Aes::color) is not drawn; use a fixed colour \
+             (Aes::color_value)",
+        ),
+        (
+            aes.fill.is_some(),
+            "geom_polygon: a fill mapping (Aes::fill) is not drawn; use a fixed fill \
+             (Aes::fill_value)",
+        ),
+        (
+            aes.size.is_some(),
+            "geom_polygon: a size mapping (Aes::size) is not drawn; polygons have no size",
+        ),
+        (
+            aes.size_value.is_some(),
+            "geom_polygon: a fixed size (Aes::size_value) is not drawn; polygons have no size",
+        ),
+        (
+            aes.shape.is_some(),
+            "geom_polygon: a shape mapping (Aes::shape) is not drawn; polygons have no shape",
+        ),
+        (
+            aes.alpha.is_some(),
+            "geom_polygon: an alpha mapping (Aes::alpha) is not drawn; maps draw no transparency",
+        ),
+        (
+            aes.alpha_value.is_some(),
+            "geom_polygon: a fixed alpha (Aes::alpha_value) is not drawn; maps draw no transparency",
+        ),
+    ];
+    match undrawn.iter().find(|(set, _)| *set) {
+        Some((_, message)) => Err(Error::UnsupportedLayer(message)),
+        None => Ok(()),
+    }
 }
 
 /// Refuses a `geom_polygon` layer under any coord but `coord_geo`. No other path draws it, so
