@@ -1,0 +1,29 @@
+//! Map projections on a sphere of radius `R`, and GeoJSON/TopoJSON reading (`geo` feature).
+//!
+//! The formulas are the spherical forms in Snyder, *Map Projections: A Working Manual*
+//! (USGS Professional Paper 1395). Each projection implements [`Projection`]: geographic
+//! degrees in, plane coordinates out in the same length units as `R` (the outputs already
+//! include the factor `R`; they are not dimensionless).
+//!
+//! Invalid input is an error, never a number: a non-finite value, a point outside the
+//! projection's domain, or a non-finite result is a [`GeoError`].
+
+pub mod projection;
+pub mod reader;
+pub mod simplify;
+
+#[cfg(test)]
+mod albers_usa_bounds_tests;
+#[cfg(test)]
+mod projection_tests;
+#[cfg(test)]
+mod reader_tests;
+#[cfg(test)]
+mod simplify_tests;
+
+pub use projection::{
+    AlbersEqualArea, AlbersUsa, Equirectangular, GeoError, Mercator, Projection,
+    MERCATOR_MAX_LAT_DEG,
+};
+pub use reader::{read_geojson, read_topojson, Feature, GeoReadError, Geometry, Position, Ring};
+pub use simplify::{douglas_peucker, visvalingam};
