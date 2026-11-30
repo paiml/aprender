@@ -304,6 +304,50 @@ impl TextInput {
     }
 }
 
+impl TextInput {
+    /// Insert typed text; reports a change only when the value moved.
+    fn on_text(&mut self, text: &str) -> Option<Box<dyn Any + Send>> {
+        if self.insert_text(text) {
+            return self.changed();
+        }
+        None
+    }
+
+    /// Editing keys report a change or submit; cursor keys report nothing.
+    fn on_key(&mut self, key: &Key) -> Option<Box<dyn Any + Send>> {
+        match key {
+            Key::Backspace if self.backspace() => self.changed(),
+            Key::Delete if self.delete() => self.changed(),
+            Key::Left => {
+                self.move_left();
+                None
+            }
+            Key::Right => {
+                self.move_right();
+                None
+            }
+            Key::Home => {
+                self.move_home();
+                None
+            }
+            Key::End => {
+                self.move_end();
+                None
+            }
+            Key::Enter => Some(Box::new(TextSubmitted {
+                value: self.value.clone(),
+            })),
+            _ => None,
+        }
+    }
+
+    fn changed(&self) -> Option<Box<dyn Any + Send>> {
+        Some(Box::new(TextChanged {
+            value: self.value.clone(),
+        }))
+    }
+}
+
 impl Widget for TextInput {
     fn type_id(&self) -> TypeId {
         TypeId::of::<Self>()
@@ -370,39 +414,8 @@ impl Widget for TextInput {
             Event::FocusOut => {
                 self.focused = false;
             }
-            Event::TextInput { text } if self.focused => {
-                if self.insert_text(text) {
-                    return Some(Box::new(TextChanged {
-                        value: self.value.clone(),
-                    }));
-                }
-            }
-            Event::KeyDown { key, .. } if self.focused => match key {
-                Key::Backspace => {
-                    if self.backspace() {
-                        return Some(Box::new(TextChanged {
-                            value: self.value.clone(),
-                        }));
-                    }
-                }
-                Key::Delete => {
-                    if self.delete() {
-                        return Some(Box::new(TextChanged {
-                            value: self.value.clone(),
-                        }));
-                    }
-                }
-                Key::Left => self.move_left(),
-                Key::Right => self.move_right(),
-                Key::Home => self.move_home(),
-                Key::End => self.move_end(),
-                Key::Enter => {
-                    return Some(Box::new(TextSubmitted {
-                        value: self.value.clone(),
-                    }));
-                }
-                _ => {}
-            },
+            Event::TextInput { text } if self.focused => return self.on_text(text),
+            Event::KeyDown { key, .. } if self.focused => return self.on_key(key),
             _ => {}
         }
 
@@ -481,13 +494,25 @@ impl Brick for TextInput {
     }
 
     fn to_html(&self) -> String {
-        let test_id = self.test_id_value.as_deref().unwrap_or("text-input");
+        let test_id = presentar_core::html::escape_html(
+            self.test_id_value.as_deref().unwrap_or("text-input"),
+        );
         let disabled = if self.disabled { " disabled" } else { "" };
         let input_type = if self.obscure { "password" } else { "text" };
-        let aria_label = self.accessible_name_value.as_deref().unwrap_or("");
+        let aria_label =
+            presentar_core::html::escape_html(self.accessible_name_value.as_deref().unwrap_or(""));
+        let placeholder = presentar_core::html::escape_html(&self.placeholder);
+        // A password field never serialises its secret into markup.
+        let value_attr = if self.obscure {
+            String::new()
+        } else {
+            format!(
+                r#" value="{}""#,
+                presentar_core::html::escape_html(&self.value)
+            )
+        };
         format!(
-            r#"<input type="{}" class="brick-textinput" data-testid="{}" placeholder="{}" value="{}" aria-label="{}"{} />"#,
-            input_type, test_id, self.placeholder, self.value, aria_label, disabled
+            r#"<input type="{input_type}" class="brick-textinput" data-testid="{test_id}" placeholder="{placeholder}"{value_attr} aria-label="{aria_label}"{disabled} />"#
         )
     }
 

@@ -150,6 +150,7 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             )
         }
         Commands::Ontology { command } => commands::ontology::run(&command),
+        Commands::ShapeValidate { data, shapes } => commands::shape_validate::run(&data, &shapes),
         Commands::Coverage {
             contract_dir,
             binding,

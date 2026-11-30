@@ -284,7 +284,8 @@ impl Brick for Row {
     }
 
     fn to_html(&self) -> String {
-        r#"<div class="brick-row"></div>"#.to_string()
+        let children: String = self.children.iter().map(|c| c.to_html()).collect();
+        format!(r#"<div class="brick-row">{children}</div>"#)
     }
 
     fn to_css(&self) -> String {
