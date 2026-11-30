@@ -166,8 +166,9 @@ pub fn check_dag(
     source: &str,
     derived: Option<Derived<'_>>,
     today: &str,
+    spec_root: Option<&Path>,
 ) -> Vec<Record> {
-    let (dag, analysis) = match build(spec) {
+    let (dag, analysis) = match build(spec, spec_root) {
         Ok(built) => built,
         Err(violation) => return vec![Record::Violation(violation)],
     };
@@ -185,8 +186,8 @@ pub fn check_dag(
     out
 }
 
-fn build(spec: &str) -> Result<(Dag, Analysis), Violation> {
-    let dag = from_markdown_table(&section_12_lines(spec).join("\n"))?;
+fn build(spec: &str, spec_root: Option<&Path>) -> Result<(Dag, Analysis), Violation> {
+    let dag = from_markdown_table(&section_12_lines(spec).join("\n"), spec_root)?;
     let analysis = analyze(&dag);
     Ok((dag, analysis))
 }
@@ -255,8 +256,12 @@ fn andon(row: &Row, exp: &Expiry, today: &str, spec: &str) -> Option<Record> {
 /// # Errors
 ///
 /// The D0 violation when the §12 table cannot be parsed.
-pub fn derived_text(spec: &str, source: &str) -> Result<String, Violation> {
-    let (dag, analysis) = build(spec)?;
+pub fn derived_text(
+    spec: &str,
+    source: &str,
+    spec_root: Option<&Path>,
+) -> Result<String, Violation> {
+    let (dag, analysis) = build(spec, spec_root)?;
     Ok(render(source, &dag, &analysis))
 }
 
@@ -386,6 +391,7 @@ pub fn run_cli(
     source: Option<String>,
     derived_path: Option<&Path>,
     today: Option<String>,
+    spec_root: Option<&Path>,
 ) -> Result<(String, u8), String> {
     let spec_bytes =
         std::fs::read(spec_path).map_err(|e| format!("{}: {e}", spec_path.display()))?;
@@ -402,7 +408,7 @@ pub fn run_cli(
         committed: committed.as_deref(),
     });
     let source = source.unwrap_or_else(|| py_path_str(spec_path));
-    let records = check_dag(&spec, &source, derived, &today);
+    let records = check_dag(&spec, &source, derived, &today, spec_root);
     let code = u8::from(records.iter().any(Record::is_violation));
     let mut out = String::new();
     for record in &records {
@@ -467,7 +473,7 @@ mod tests {
     }
 
     fn check(text: &str, today: &str) -> Vec<Record> {
-        check_dag(text, SOURCE, None, today)
+        check_dag(text, SOURCE, None, today, None)
     }
 
     fn violations(recs: &[Record]) -> Vec<(&'static str, String)> {
@@ -727,7 +733,7 @@ mod tests {
 
     #[test]
     fn derived_text_of_the_main_fixture_is_byte_identical_to_the_python_output() {
-        let text = derived_text(MAIN, SOURCE).expect("§12 parses");
+        let text = derived_text(MAIN, SOURCE, None).expect("§12 parses");
         assert_eq!(text, DERIVED);
     }
 
@@ -737,7 +743,7 @@ mod tests {
             rel: REL,
             committed: Some(DERIVED),
         };
-        let recs = check_dag(MAIN, SOURCE, Some(d), TODAY);
+        let recs = check_dag(MAIN, SOURCE, Some(d), TODAY, None);
         let want: Vec<(&'static str, String)> =
             EXPIRED.iter().map(|r| ("D6", (*r).to_owned())).collect();
         assert_eq!(violations(&recs), want);
@@ -750,7 +756,7 @@ mod tests {
             rel: REL,
             committed: Some(DERIVED),
         };
-        let recs = check_dag(LAB, SOURCE, Some(d), TODAY);
+        let recs = check_dag(LAB, SOURCE, Some(d), TODAY, None);
         assert!(violations(&recs).is_empty(), "{recs:?}");
         let want: Vec<String> = EXPIRED.iter().map(|r| (*r).to_owned()).collect();
         assert_eq!(lab_rows(&recs), want);

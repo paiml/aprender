@@ -201,7 +201,7 @@ fn check_dag_section(
         committed: committed.as_deref(),
     });
     lines.extend(
-        check_dag(text, rel, derived, &today)
+        check_dag(text, rel, derived, &today, Some(paths.root.as_path()))
             .iter()
             .map(|r| r.line()),
     );
@@ -217,8 +217,13 @@ fn write_derivation(
     today: &str,
     lines: &mut Vec<String>,
 ) -> Result<bool, String> {
-    lines.extend(check_dag(text, rel, None, today).iter().map(|r| r.line()));
-    let (Some(path), Ok(doc)) = (&paths.out, derived_text(text, rel)) else {
+    lines.extend(
+        check_dag(text, rel, None, today, Some(paths.root.as_path()))
+            .iter()
+            .map(|r| r.line()),
+    );
+    let derived_doc = derived_text(text, rel, Some(paths.root.as_path()));
+    let (Some(path), Ok(doc)) = (&paths.out, derived_doc) else {
         return Ok(false);
     };
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {

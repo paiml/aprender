@@ -9,7 +9,9 @@
 
 use crate::pystr::{py_list_repr, py_repr};
 use regex::Regex;
+use serde_json::Value;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// One violation, as the Python emits it: `VIOLATION\t<rule>\t<row>\t<message>`.
@@ -47,6 +49,9 @@ pub struct Row {
 pub struct Dag {
     rows: Vec<Row>,
     index: HashMap<String, usize>,
+    /// The repo root a RETIRED row's receipt is read under (`_SPEC_ROOT` in Python).
+    /// `None` fails closed: a RETIRED row is never discharged without a root.
+    spec_root: Option<PathBuf>,
 }
 
 impl Dag {
@@ -89,12 +94,13 @@ pub struct Analysis {
     pub violations: Vec<Violation>,
 }
 
-/// Parse the first pipe table in `text` into a DAG (`parse_dag`).
+/// Parse the first pipe table in `text` into a DAG (`parse_dag`). `spec_root` is the repo
+/// root RETIRED receipts are read under; `None` means no RETIRED row can be discharged.
 ///
 /// # Errors
 ///
 /// D0 when the table has no data rows, or no `blocked_by` / `expires` column.
-pub fn from_markdown_table(text: &str) -> Result<Dag, Violation> {
+pub fn from_markdown_table(text: &str, spec_root: Option<&Path>) -> Result<Dag, Violation> {
     let lines: Vec<&str> = text.lines().collect();
     let (header, rows) = table_rows(&lines);
     if rows.is_empty() {
@@ -145,7 +151,10 @@ pub fn from_markdown_table(text: &str) -> Result<Dag, Violation> {
             }
         })
         .collect();
-    Ok(Dag::new(built))
+    Ok(Dag {
+        spec_root: spec_root.map(Path::to_path_buf),
+        ..Dag::new(built)
+    })
 }
 
 /// The ids in `ids` (other than `key`) that `text` names as whole tokens: an id
@@ -174,6 +183,93 @@ fn names_whole_token(text: &str, id: &str) -> bool {
 
 fn is_token_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '-'
+}
+
+fn landed_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    // LANDED counts only as the LEADING status word: a prose "landed by the expiry" in a
+    // reason on an OPEN row must not discharge it.
+    RE.get_or_init(|| Regex::new(r"^[\s*_`]*LANDED\b").expect("static pattern"))
+}
+
+fn retired_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[\s*_`]*RETIRED\b").expect("static pattern"))
+}
+
+fn receipt_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"`?((?:docs|evidence)/[\w./-]+\.json)`?").expect("static pattern")
+    })
+}
+
+/// `_is_discharged`: a §12 row is discharged when its status cell LEADS with LANDED (the
+/// work is on main), or LEADS with RETIRED and cites a real quorum receipt. Either way
+/// there is nothing left to wait for and nothing left to expire. With no `spec_root` a
+/// RETIRED row is never discharged (fail closed). PMAT-5305: a prose "LANDED" no longer counts.
+#[must_use]
+pub fn is_discharged(cell: &str, spec_root: Option<&Path>) -> bool {
+    landed_re().is_match(cell) || (retired_re().is_match(cell) && receipt_ok(cell, spec_root))
+}
+
+/// `_receipt_ok`: a RETIRED row is discharged only by a receipt that parses, names a result
+/// of A, B or C, carries at least three planted-rejecting voters with a model and a choice,
+/// and at least two of those voters chose that result.
+fn receipt_ok(cell: &str, spec_root: Option<&Path>) -> bool {
+    let Some(doc) = load_receipt(cell, spec_root) else {
+        return false;
+    };
+    let Some(result) = doc
+        .get("result")
+        .and_then(Value::as_str)
+        .filter(|r| matches!(*r, "A" | "B" | "C"))
+    else {
+        return false;
+    };
+    let good = planted_voters(&doc);
+    let chose = good
+        .iter()
+        .filter(|v| v.get("choice").and_then(Value::as_str) == Some(result))
+        .count();
+    good.len() >= 3 && chose >= 2
+}
+
+/// `_load_receipt`: the JSON document the cell cites under the repo root, or `None`.
+fn load_receipt(cell: &str, spec_root: Option<&Path>) -> Option<Value> {
+    let root = spec_root?;
+    let rel = receipt_re().captures(cell)?.get(1)?.as_str();
+    let text = std::fs::read_to_string(root.join(rel)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// `_planted_voters`: the voters that name a model and a choice and rejected the planted option.
+fn planted_voters(doc: &Value) -> Vec<&Value> {
+    doc.get("voters")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |voters| {
+            voters
+                .iter()
+                .filter(|v| {
+                    v.is_object()
+                        && truthy(v.get("model"))
+                        && truthy(v.get("choice"))
+                        && matches!(v.get("plant_rejected"), Some(Value::Bool(true)))
+                })
+                .collect()
+        })
+}
+
+/// Python truthiness of an optional JSON value (`v.get(k)` in a boolean context).
+fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f.abs() > 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    }
 }
 
 /// Derive every row's expiry and emit D1-D4 (`derive_expiries`).
@@ -219,7 +315,7 @@ impl Walk<'_> {
         let dag = self.dag;
         let row = &dag.rows[idx];
         // A DISCHARGED row has no deadline to derive: the work landed.
-        if row.expires_cell.to_uppercase().contains("LANDED") {
+        if is_discharged(&row.expires_cell, self.dag.spec_root.as_deref()) {
             return self.finish(idx, None, Vec::new(), true);
         }
         self.resolve(idx, stack)
@@ -266,10 +362,10 @@ impl Walk<'_> {
             .iter()
             .filter(|b| {
                 self.dag.position(b).is_some_and(|at| {
-                    !self.dag.rows[at]
-                        .expires_cell
-                        .to_uppercase()
-                        .contains("LANDED")
+                    !is_discharged(
+                        &self.dag.rows[at].expires_cell,
+                        self.dag.spec_root.as_deref(),
+                    )
                 })
             })
             .cloned()
@@ -282,7 +378,7 @@ impl Walk<'_> {
             self.violations.push(violation(
                 "D2",
                 &key,
-                "is blocked only by rows that have LANDED, so nothing derives its \
+                "is blocked only by rows that are discharged, so nothing derives its \
                  expiry any more, and it carries no date. An unblocked obligation \
                  with no deadline never expires"
                     .to_owned(),
@@ -522,8 +618,79 @@ mod tests {
     }
 
     fn check(text: &str) -> Analysis {
-        let dag = from_markdown_table(text).expect("fixture parses");
+        let dag = from_markdown_table(text, None).expect("fixture parses");
         analyze(&dag)
+    }
+
+    /// A repo root whose `docs/audits/` holds the three receipt fixtures.
+    fn receipt_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spec_dag/root")
+    }
+
+    fn retired(receipt: &str) -> String {
+        format!("**RETIRED** 2026-11-29 by spec amendment. Receipt `{receipt}`")
+    }
+
+    #[test]
+    fn a_leading_landed_cell_discharges_and_prose_landed_does_not() {
+        assert!(is_discharged("LANDED (this PR)", None));
+        assert!(is_discharged("**LANDED** (this PR)", None));
+        assert!(!is_discharged(
+            "OPEN, landed by the 2026-11-27 expiry",
+            None
+        ));
+        assert!(!is_discharged("NOT LANDED", None));
+        assert!(!is_discharged("RETIRED, reason: landed elsewhere", None));
+    }
+
+    #[test]
+    fn a_retired_cell_discharges_only_with_a_real_quorum_receipt() {
+        let root = receipt_root();
+        assert!(is_discharged(
+            &retired("docs/audits/quorum-ok.json"),
+            Some(&root)
+        ));
+        assert!(is_discharged(
+            &retired("`docs/audits/quorum-ok.json`"),
+            Some(&root)
+        ));
+        // no citation at all
+        assert!(!is_discharged(
+            "**RETIRED** by amendment, no receipt",
+            Some(&root)
+        ));
+        // a cited file that is not there
+        assert!(!is_discharged(
+            &retired("docs/audits/missing.json"),
+            Some(&root)
+        ));
+        // fewer than three planted-rejecting voters
+        assert!(!is_discharged(
+            &retired("docs/audits/quorum-few-voters.json"),
+            Some(&root)
+        ));
+        // three planted voters, but only one chose the result
+        assert!(!is_discharged(
+            &retired("docs/audits/quorum-one-choice.json"),
+            Some(&root)
+        ));
+        // a real receipt with no root to read it under fails closed
+        assert!(!is_discharged(&retired("docs/audits/quorum-ok.json"), None));
+    }
+
+    #[test]
+    fn a_retired_blocker_with_a_receipt_unblocks_its_dependent_like_landed() {
+        let cell = retired("docs/audits/quorum-ok.json");
+        let root = receipt_root();
+        let text = format!(
+            "| row | blocked_by | expires |\n|---|---|---|\n| r1 | — | {cell} |\n| r2 | r1 | 2026-12-01 |\n"
+        );
+        let dag = from_markdown_table(&text, Some(&root)).expect("fixture parses");
+        let a = analyze(&dag);
+        assert_eq!(fired(&a), Vec::new());
+        // Without the root the same receipt does not discharge r1, so r2 is blocked by it.
+        let no_root = from_markdown_table(&text, None).expect("fixture parses");
+        assert_eq!(fired(&analyze(&no_root)), vec![("D3", "r2".to_owned())]);
     }
 
     fn expiry_of(a: &Analysis, key: &str) -> Option<String> {
@@ -644,7 +811,7 @@ mod tests {
 
     #[test]
     fn a_table_without_blocked_by_and_expires_columns_is_d0() {
-        let err = from_markdown_table("| a | b |\n|---|---|\n| x | y |\n")
+        let err = from_markdown_table("| a | b |\n|---|---|\n| x | y |\n", None)
             .expect_err("no blocked_by column");
         assert_eq!(err.rule, "D0");
     }
