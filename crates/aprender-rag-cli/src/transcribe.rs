@@ -1,6 +1,6 @@
 //! Batch transcription of media files to `.srt` sidecars.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -151,16 +151,15 @@ pub(crate) fn run_transcribe(
     }
 
     // Load hotwords from file if provided (one word per line)
-    let hotwords: Vec<String> = hotwords_file
-        .map(|path| {
-            fs::read_to_string(path)
-                .unwrap_or_default()
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                .collect()
-        })
-        .unwrap_or_default();
+    let hotwords: Vec<String> = match hotwords_file {
+        Some(path) => fs::read_to_string(path)
+            .with_context(|| format!("Failed to read hotwords file: {path}"))?
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect(),
+        None => Vec::new(),
+    };
 
     if !hotwords.is_empty() {
         println!("Loaded {} hotwords for vocabulary biasing", hotwords.len());
@@ -178,4 +177,36 @@ pub(crate) fn run_transcribe(
         media_files.len() as f64 / elapsed.as_secs_f64().max(0.001)
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod vocabulary_tests {
+    use super::*;
+
+    /// trueno-rag#5: a `--hotwords` file that cannot be read must be an error,
+    /// not a silent empty vocabulary (the read was `unwrap_or_default`).
+    #[test]
+    fn run_transcribe_missing_hotwords_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("lecture.mp4"), b"not really media").unwrap();
+        let missing = dir.path().join("no-such-hotwords.txt");
+
+        let result = run_transcribe(
+            dir.path().to_str().unwrap(),
+            false,
+            true,
+            1,
+            None,
+            BackendType::Cpu,
+            false,
+            Some("AWS cloud computing"),
+            Some(missing.to_str().unwrap()),
+            &[],
+        );
+
+        assert!(
+            result.is_err(),
+            "missing --hotwords file was silently ignored (vocabulary discarded)"
+        );
+    }
 }
