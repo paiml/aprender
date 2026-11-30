@@ -41,7 +41,7 @@ PV_BIN_SH="scripts/pv_bin.sh"
 
 # The extractor under test, lifted from pv_bin.sh rather than retyped. If the
 # two ever diverge, EXTRACTOR_MISMATCH below fires.
-EXTRACTOR='NR==1{print $2; exit}'
+EXTRACTOR='NR==1{print $2}'
 # shellcheck disable=SC2154  # $NF is awk's field-count, inside a single-quoted
 # awk program. It is not a shell variable and must stay verbatim: this literal is
 # the pre-#2559 extractor, and it is grepped for against pv_bin.sh.
