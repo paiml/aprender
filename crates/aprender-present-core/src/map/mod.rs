@@ -15,6 +15,8 @@ pub mod sprites;
 pub mod urlstate;
 
 #[cfg(test)]
+mod baseline_tests;
+#[cfg(test)]
 mod contract_tests;
 
 pub use camera::{Camera2D, FlyTo, ZoomAnim};
