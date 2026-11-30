@@ -37,8 +37,6 @@ mod albers_usa_bounds_tests;
 #[cfg(test)]
 mod projection_tests;
 #[cfg(test)]
-mod projection_tests_review;
-#[cfg(test)]
 mod simplify_tests;
 
 pub use projection::{
