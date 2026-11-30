@@ -18,6 +18,7 @@ use super::data::{DataFrame, DataValue};
 use super::dist;
 use super::facet::{panels, Facet, Panel};
 use super::filled;
+use super::geo_plot;
 use super::geom::{Geom, GeomType, PointShape};
 use super::marks;
 use super::path;
@@ -240,6 +241,8 @@ impl GGPlot {
             return Err(Error::Rendering("No geometry layers specified".into()));
         }
 
+        geo_plot::refuse_polygons_off_map(&self.layers, &self.coord)?;
+
         // PMAT-7507: a layer with no fixed colour takes `palette[index % len]` when the theme has
         // a palette. Only `color_value` counts as fixed: a colour column is never left uncoloured,
         // so under a palette theme it cannot draw black. A text column then recolours its points
@@ -396,6 +399,21 @@ impl BuiltGGPlot {
         if self.layers.iter().any(dist::is_dist) {
             return Err(Error::UnsupportedLayer(dist::NOT_DRAWN));
         }
+        // Refused before the map is drawn: a map is drawn with no position scales, so a
+        // `scale_x`/`scale_y` must fail here rather than be dropped from an Ok render.
+        if geo_plot::is_geo(&self.coord) && self.uses_position_scales() {
+            return Err(Error::Rendering(
+                "scale_x/scale_y on a coord_geo map: maps are drawn without position scales; \
+                 remove them"
+                    .into(),
+            ));
+        }
+        let size = (self.width, self.height);
+        if let Some(fb) =
+            geo_plot::draw(&self.layers, &self.aes, &self.coord, &self.facet, size, &self.theme)?
+        {
+            return Ok(fb);
+        }
         if self.layers.iter().any(|l| rects::is_rect_family(&l.geom.geom_type)) {
             // A layer `build_layer` refuses keeps its own error; an accepted one is not drawn.
             self.position_scales()?;
@@ -453,8 +471,18 @@ impl BuiltGGPlot {
             svg = svg.text_anchored(m, (m * 0.9).max(12.0), y, 12.0, ink, TextAnchor::Start);
         }
         svg = self.svg_strokes(svg)?;
+        let size = (self.width, self.height);
+        svg = geo_plot::svg_polygons(
+            &self.layers,
+            &self.aes,
+            &self.coord,
+            &self.facet,
+            size,
+            self.theme.margin,
+            svg,
+        )?;
         svg = self.svg_facet_strips(svg)?;
-        if self.theme.show_axis {
+        if self.theme.show_axis && !geo_plot::is_geo(&self.coord) {
             svg = self.svg_axis_text(svg)?;
         }
         Ok(svg.render())
@@ -869,6 +897,10 @@ impl BuiltGGPlot {
     /// [`Error::UnsupportedStat`] (`layout()` computes none), and any other geom than these six
     /// and `geom_point` is an [`Error::UnsupportedLayer`].
     ///
+    /// A `geom_polygon` layer, or a `coord_geo` coordinate system, is an
+    /// [`Error::UnsupportedLayer`] or [`Error::UnsupportedCoord`]: `layout()` resolves no polygon
+    /// and applies no projection, so maps are drawn by `to_svg` and `to_framebuffer` only.
+    ///
     /// With a position scale, the plot must be `geom_point` layers with the identity stat under
     /// the default `coord_cartesian()` and no facet ([`Error::UnsupportedLayer`],
     /// [`Error::UnsupportedStat`], [`Error::UnsupportedCoord`] otherwise), and
@@ -886,6 +918,7 @@ impl BuiltGGPlot {
     /// widens the shared scales), and the `geom_point` is refused for a missing, text, short or
     /// infinite `x`/`y` column; those refusals come first.
     pub fn layout(&self) -> Result<BuiltLayout> {
+        geo_plot::refuse_layout(&self.layers, &self.coord)?;
         if self.layers.iter().any(dist::is_dist) {
             if self.x_scale.is_some() || self.y_scale.is_some() {
                 return Err(Error::UnsupportedLayer(
