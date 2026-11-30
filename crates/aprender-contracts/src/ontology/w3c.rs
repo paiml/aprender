@@ -117,10 +117,18 @@ pub const CASES: &[(&str, &str)] = &[
     ),
     ("node/or-001", include_str!("../../w3c/node-or-001.yaml")),
     ("node/not-001", include_str!("../../w3c/node-not-001.yaml")),
+    (
+        "property/equals-001",
+        include_str!("../../w3c/property-equals-001.yaml"),
+    ),
+    (
+        "path/path-sequence-001",
+        include_str!("../../w3c/path-path-sequence-001.yaml"),
+    ),
 ];
 
 /// The cases of ONT-0's table that the subset cannot run, each with the reason — measured at this row, not
-/// guessed: ONT-0 counted 32 by component name; 16 of them use a FORM the subset does not attach.
+/// guessed: ONT-0 counted 32 by component name; 15 of them use a FORM the subset does not attach.
 pub const NOT_VENDORED: &[(&str, &str)] = &[
     ("node/class-001", "sh:class on the node shape itself; the subset attaches constraints to property shapes"),
     ("node/class-002", "sh:class on the node shape itself"),
@@ -137,6 +145,8 @@ pub const NOT_VENDORED: &[(&str, &str)] = &[
     ("node/closed-001", "expects an rdf:type violation under sh:closed; the subset always admits rdf:type on a closed shape (every extracted node is typed, §3.6) — closed-002, with sh:ignoredProperties (rdf:type), is the vendored form"),
     ("property/datatype-003", "sh:or on a property shape — outside the subset, refused by name"),
     ("property/nodeKind-001", "data blank nodes and sh:BlankNode / sh:IRIOrLiteral kinds — the graph has no blank node (R-15) and the subset knows IRI and Literal"),
+    // #7561: not one of ONT-0's 32
+    ("property/qualifiedValueShape-001", "sh:node inside a property of sh:qualifiedValueShape; the subset nests one level"),
 ];
 
 /// One expected `sh:ValidationResult`, as the case states it (component as W3C's short name, lower camel).
@@ -364,7 +374,12 @@ pub fn parse_case(id: &str, yaml: &str) -> Result<Case, CaseError> {
                 .unwrap_or_default();
             expected.push(Expected {
                 focus: expand_term(focus, &prefix),
-                path: path.map(|p| expand_term(p, &prefix)),
+                // A sequence path is its steps joined by a space; each step expands on its own.
+                path: path.map(|p| {
+                    let steps: Vec<String> =
+                        p.split(' ').map(|s| expand_term(s, &prefix)).collect();
+                    steps.join(" ")
+                }),
                 component: component.to_string(),
             });
         }
@@ -496,11 +511,11 @@ mod tests {
     #[test]
     fn the_table_of_ont_0_is_accounted_for_case_by_case() {
         // ONT-0 enumerated 32 cases over the subset's components; #3611 added the three property-pair cases,
-        // #7561 four for the components it added
+        // #7561 six for the components it added, and one it cannot run
         assert_eq!(
             CASES.len() + NOT_VENDORED.len(),
-            39,
-            "ONT-0's 32 cases, #3611's three property-pair cases and #7561's four"
+            42,
+            "ONT-0's 32 cases, #3611's three property-pair cases and #7561's seven (six run, one excused)"
         );
         let mut ids: Vec<&str> = CASES
             .iter()
@@ -509,7 +524,7 @@ mod tests {
             .collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 39, "no case is both vendored and excused");
+        assert_eq!(ids.len(), 42, "no case is both vendored and excused");
     }
 
     #[test]
