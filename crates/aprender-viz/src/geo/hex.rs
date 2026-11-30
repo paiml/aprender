@@ -371,7 +371,8 @@ pub fn rasterise(
     Ok(out)
 }
 
-/// Area-weighted spread `v_c = value * a_c / A`, with `A` the sum of the areas.
+/// Area-weighted spread `v_c = value * a_c / A`, with `A` the sum of the areas passed in (not the
+/// area of any polygon).
 ///
 /// The sum of the returned values is `value` within relative 1e-9. `|value|` must not exceed
 /// [`MAX_SPREAD_VALUE`]. Areas must be finite and non-negative, with a positive sum.

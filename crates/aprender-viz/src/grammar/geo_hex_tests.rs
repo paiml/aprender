@@ -507,3 +507,22 @@ fn user_fixed_colour_under_a_palette_theme_is_still_refused() {
         "got {err:?}"
     );
 }
+
+#[test]
+fn hex_plot_with_no_plot_area_is_refused_by_both_renderers() {
+    // An 80x80 plot with the grey theme's margin of 40 has no area left to draw in. Without the
+    // check both renderers return Ok and draw nothing.
+    let layout = HexLayout::new((0.0, 0.0), 10.0).expect("valid layout");
+    let plot = GGPlot::new().geom(Geom::hex(layout, fixture_cells())).dimensions(80, 80);
+    let framebuffer = plot.clone().build().expect("builds").to_framebuffer().map(|_| ());
+    let svg = plot.build().expect("builds").to_svg().map(|_| ());
+    for (renderer, result) in [("framebuffer", framebuffer), ("svg", svg)] {
+        match result {
+            Err(Error::Rendering(m)) => assert!(
+                m.contains("has no plot area"),
+                "{renderer}: message {m:?} must say the plot has no plot area"
+            ),
+            other => panic!("{renderer}: a plot with no plot area must be refused, got {other:?}"),
+        }
+    }
+}

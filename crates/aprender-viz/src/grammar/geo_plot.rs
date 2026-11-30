@@ -18,7 +18,7 @@ use super::aes::Aes;
 use super::coord::Coord;
 use super::facet::Facet;
 #[cfg(feature = "geo")]
-use super::geom::GeomType;
+use super::geom::{Geom, GeomType};
 use super::ggplot::Layer;
 use super::theme::Theme;
 #[cfg(feature = "geo")]
@@ -71,13 +71,6 @@ fn map_pixels(
         }
     }
     let area = plot_area(size, margin);
-    if area.2 == 0.0 || area.3 == 0.0 {
-        return Err(Error::Rendering(format!(
-            "coord_geo: a {}x{} plot with margin {margin} has no plot area; \
-             use a larger plot or a smaller margin",
-            size.0, size.1
-        )));
-    }
     // One fit over every layer, so the scale is the same for all of them.
     let all: Features = by_layer.iter().flat_map(|(_, rings)| rings.iter().cloned()).collect();
     let mut fitted = pixel_features(projection.projection(), &all, area)
@@ -261,10 +254,33 @@ pub(super) fn map_shapes(
     size: (u32, u32),
     margin: u32,
 ) -> Result<Option<FilledLayers>> {
-    if layers.iter().any(|l| matches!(l.geom.geom_type, GeomType::Hex { .. })) {
+    let hex = layers.iter().any(|l| matches!(l.geom.geom_type, GeomType::Hex { .. }));
+    if hex || matches!(coord, Coord::Geo { .. }) {
+        refuse_without_plot_area(size, margin)?;
+    }
+    if hex {
         return hex_shapes(layers, plot_aes, coord, facet, size, margin).map(Some);
     }
     map_pixels(layers, plot_aes, coord, facet, size, margin)
+}
+
+/// Refuses a map plot whose margins leave no area to draw in. Both renderers would otherwise
+/// return Ok and draw nothing.
+///
+/// # Errors
+///
+/// [`Error::Rendering`] when the plot area has zero width or height.
+#[cfg(feature = "geo")]
+fn refuse_without_plot_area(size: (u32, u32), margin: u32) -> Result<()> {
+    let area = plot_area(size, margin);
+    if area.2 == 0.0 || area.3 == 0.0 {
+        return Err(Error::Rendering(format!(
+            "map: a {}x{} plot with margin {margin} has no plot area; \
+             use a larger plot or a smaller margin",
+            size.0, size.1
+        )));
+    }
+    Ok(())
 }
 
 /// The shapes of a `geom_hex` plot: every cell's hexagon, fitted to the plot area with the same
@@ -297,13 +313,16 @@ fn hex_shapes(
         return Err(Error::UnsupportedLayer("geom_hex with facets"));
     }
     let alone = || Error::UnsupportedLayer("geom_hex draws alone: one geom_hex layer, no other");
-    let [layer] = layers else {
+    let [Layer {
+        geom: Geom { geom_type: GeomType::Hex { layout, cells }, .. },
+        aes,
+        palette_default,
+        ..
+    }] = layers
+    else {
         return Err(alone());
     };
-    let GeomType::Hex { layout, cells } = &layer.geom.geom_type else {
-        return Err(alone());
-    };
-    refuse_undrawn_hex_aesthetics(&plot_aes.merge(&layer.aes), layer.palette_default)?;
+    refuse_undrawn_hex_aesthetics(&plot_aes.merge(aes), *palette_default)?;
     let colours = hex_colours(cells)?;
     let plane: Features =
         cells.iter().map(|&(cell, _)| vec![hex_plane_ring(layout, cell)]).collect();
