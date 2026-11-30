@@ -16,7 +16,8 @@ metadata:
   category: "C — Serving & Chat UX"
   competitor: ollama
   demand_score: 5  # 1..5, critical priority in pmat work
-  intake_status: supported
+  # Measured 2026-11-27 on apr 0.75.4: partial. Findings F-01, F-04, F-06 in docs/specifications/crux-ux-first-run-analysis-2026-11-27.md
+  intake_status: partial
   description: >
     apr run one-shot — the canonical `ollama run <model> "<prompt>"` verb.
     Produces generated text on stdout, streams tokens incrementally (not a

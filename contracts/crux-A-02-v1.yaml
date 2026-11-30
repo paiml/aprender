@@ -16,7 +16,8 @@ metadata:
   category: "A — Model Intake & Discovery"
   competitor: huggingface
   demand_score: 5  # 1..5, critical priority in pmat work
-  intake_status: supported
+  # Measured 2026-11-27 on apr 0.75.4: partial. Findings F-03, F-05 in docs/specifications/crux-ux-first-run-analysis-2026-11-27.md
+  intake_status: partial
   description: >
     Pull HF repo by hf://org/name. Root-cause workflow extracted from huggingface UX — see master
     subspec §5.A and §2 Five Whys methodology for rationale. This
