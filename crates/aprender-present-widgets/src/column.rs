@@ -766,6 +766,43 @@ mod html_contract_tests {
         }
     }
 
+    /// #7538 falsifier: the data table's test id is written into markup and must be escaped.
+    #[test]
+    fn column_wrapping_data_table_escapes_test_id() {
+        use crate::DataTable;
+        let p = "\"><script>alert(1)</script>";
+        let html = Column::new().child(DataTable::new().test_id(p)).to_html();
+        assert!(
+            !html.contains("<script"),
+            "data_table leaked markup: {html}"
+        );
+        assert!(
+            html.contains("&quot;&gt;&lt;script"),
+            "data_table not escaped: {html}"
+        );
+    }
+
+    /// #7538 falsifier: an obscured (password) field must never write its secret into markup.
+    #[test]
+    fn obscured_text_input_keeps_secret_out_of_markup() {
+        use crate::TextInput;
+        let html = Column::new()
+            .child(TextInput::new().value("hunter2-secret").obscure(true))
+            .to_html();
+        assert!(
+            html.contains(r#"type="password""#),
+            "not a password field: {html}"
+        );
+        assert!(
+            !html.contains("hunter2-secret"),
+            "password leaked into markup: {html}"
+        );
+        assert!(
+            !html.contains("value="),
+            "password field carries a value attribute: {html}"
+        );
+    }
+
     /// #7538 falsifier: Row and Container must emit their children, escaped.
     #[test]
     fn row_and_container_emit_escaped_children() {

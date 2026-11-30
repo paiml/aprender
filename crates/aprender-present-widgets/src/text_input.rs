@@ -502,9 +502,17 @@ impl Brick for TextInput {
         let aria_label =
             presentar_core::html::escape_html(self.accessible_name_value.as_deref().unwrap_or(""));
         let placeholder = presentar_core::html::escape_html(&self.placeholder);
-        let value = presentar_core::html::escape_html(&self.value);
+        // A password field never serialises its secret into markup.
+        let value_attr = if self.obscure {
+            String::new()
+        } else {
+            format!(
+                r#" value="{}""#,
+                presentar_core::html::escape_html(&self.value)
+            )
+        };
         format!(
-            r#"<input type="{input_type}" class="brick-textinput" data-testid="{test_id}" placeholder="{placeholder}" value="{value}" aria-label="{aria_label}"{disabled} />"#
+            r#"<input type="{input_type}" class="brick-textinput" data-testid="{test_id}" placeholder="{placeholder}"{value_attr} aria-label="{aria_label}"{disabled} />"#
         )
     }
 
