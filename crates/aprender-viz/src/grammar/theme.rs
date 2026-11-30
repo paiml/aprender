@@ -3,6 +3,10 @@
 //! Controls the non-data visual appearance of plots.
 
 use crate::color::Rgba;
+use crate::palette::CategoricalPalette;
+
+/// The midnight categorical palette: the six colours, as a slice for [`Theme::palette`].
+const MIDNIGHT_PALETTE: &[Rgba] = &CategoricalPalette::COLOURS;
 
 /// Theme specification.
 #[derive(Debug, Clone)]
@@ -29,6 +33,11 @@ pub struct Theme {
     pub axis_width: f32,
     /// Margin around the plot.
     pub margin: u32,
+    /// Facet strip fill. `None` keeps the grey (217,217,217) strip.
+    pub strip_fill: Option<Rgba>,
+    /// Categorical palette for layers with no colour: layer `i` takes `palette[i % len]`.
+    /// `None` keeps the black fallback.
+    pub palette: Option<&'static [Rgba]>,
 }
 
 impl Default for Theme {
@@ -53,6 +62,8 @@ impl Theme {
             grid_width: 1.0,
             axis_width: 1.0,
             margin: 40,
+            strip_fill: None,
+            palette: None,
         }
     }
 
@@ -71,6 +82,8 @@ impl Theme {
             grid_width: 0.5,
             axis_width: 0.5,
             margin: 40,
+            strip_fill: None,
+            palette: None,
         }
     }
 
@@ -89,6 +102,8 @@ impl Theme {
             grid_width: 0.5,
             axis_width: 1.0,
             margin: 40,
+            strip_fill: None,
+            palette: None,
         }
     }
 
@@ -107,6 +122,8 @@ impl Theme {
             grid_width: 0.0,
             axis_width: 1.0,
             margin: 40,
+            strip_fill: None,
+            palette: None,
         }
     }
 
@@ -125,6 +142,28 @@ impl Theme {
             grid_width: 0.5,
             axis_width: 0.5,
             margin: 40,
+            strip_fill: None,
+            palette: None,
+        }
+    }
+
+    /// Midnight theme: a navy dark theme for the categorical palette (PMAT-7507, opt-in).
+    #[must_use]
+    pub fn midnight() -> Self {
+        Self {
+            background: Rgba::rgb(0x0D, 0x12, 0x25),
+            panel_background: Rgba::rgb(0x13, 0x1A, 0x30),
+            grid_color: Rgba::rgb(0x2A, 0x35, 0x52),
+            axis_color: Rgba::rgb(0x9A, 0xA3, 0xB8),
+            text_color: Rgba::rgb(0xE8, 0xEC, 0xF5),
+            show_grid: true,
+            show_axis: true,
+            show_panel_border: false,
+            grid_width: 0.5,
+            axis_width: 0.5,
+            margin: 40,
+            strip_fill: Some(Rgba::rgb(0x2A, 0x35, 0x52)),
+            palette: Some(MIDNIGHT_PALETTE),
         }
     }
 
@@ -143,6 +182,8 @@ impl Theme {
             grid_width: 0.0,
             axis_width: 0.0,
             margin: 10,
+            strip_fill: None,
+            palette: None,
         }
     }
 
@@ -297,5 +338,51 @@ mod tests {
             assert!(t.grid_width >= 0.0);
             assert!(t.axis_width >= 0.0);
         }
+    }
+
+    #[test]
+    fn test_theme_midnight_fields() {
+        let t = Theme::midnight();
+        assert_eq!(t.background, Rgba::rgb(0x0D, 0x12, 0x25));
+        assert_eq!(t.panel_background, Rgba::rgb(0x13, 0x1A, 0x30));
+        assert_eq!(t.grid_color, Rgba::rgb(0x2A, 0x35, 0x52));
+        assert_eq!(t.axis_color, Rgba::rgb(0x9A, 0xA3, 0xB8));
+        assert_eq!(t.text_color, Rgba::rgb(0xE8, 0xEC, 0xF5));
+        assert!(t.show_grid && t.show_axis && !t.show_panel_border);
+        use crate::palette::CategoricalPalette;
+        assert_eq!(t.strip_fill, Some(Rgba::rgb(0x2A, 0x35, 0x52)));
+        assert_eq!(t.palette, Some(&CategoricalPalette::COLOURS[..]));
+        assert_eq!(Theme::grey().strip_fill, None);
+        assert_eq!(Theme::grey().palette, None);
+    }
+
+    #[test]
+    fn test_theme_midnight_wcag_contrast() {
+        use crate::palette::{contrast_ratio, CategoricalPalette};
+        let t = Theme::midnight();
+        for bg in [t.background, t.panel_background] {
+            for c in CategoricalPalette::COLOURS {
+                assert!(contrast_ratio(c, bg) >= 3.0, "{c:?} on {bg:?}");
+            }
+            assert!(contrast_ratio(t.text_color, bg) >= 7.0, "text on {bg:?}");
+            assert!(contrast_ratio(t.axis_color, bg) >= 4.5, "axis on {bg:?}");
+        }
+    }
+
+    #[test]
+    fn test_midnight_render_has_navy_background_pixel() {
+        use crate::grammar::{GGPlot, Geom};
+        let fb = GGPlot::new()
+            .data_xy(&[1.0, 2.0, 3.0], &[3.0, 1.0, 2.0])
+            .geom(Geom::point())
+            .theme(Theme::midnight())
+            .dimensions(200, 150)
+            .build()
+            .expect("plot builds")
+            .to_framebuffer()
+            .expect("renders");
+        let navy = Theme::midnight().background;
+        assert_eq!(fb.get_pixel(0, 0), Some(navy));
+        assert_eq!(fb.get_pixel(199, 149), Some(navy));
     }
 }

@@ -247,6 +247,21 @@ impl ColorScale {
         Self::new(vec![Rgba::BLACK, Rgba::WHITE], domain).ok()
     }
 
+    /// Create a sequential ramp for the midnight theme (PMAT-7507): navy, blue, green, gold.
+    #[must_use]
+    pub fn midnight_sequential(domain: (f32, f32)) -> Option<Self> {
+        Self::new(
+            vec![
+                Rgba::rgb(0x34, 0x50, 0x8A),
+                Rgba::rgb(0x42, 0x81, 0xF5),
+                Rgba::rgb(0x27, 0xBD, 0x73),
+                Rgba::rgb(0xF4, 0xC6, 0x3F),
+            ],
+            domain,
+        )
+        .ok()
+    }
+
     /// Create a heat color scale (black-red-yellow-white).
     #[must_use]
     pub fn heat(domain: (f32, f32)) -> Option<Self> {
@@ -527,5 +542,26 @@ mod tests {
         let _ = scale.scale(0.33);
         let _ = scale.scale(0.66);
         let _ = scale.scale(1.0);
+    }
+
+    #[test]
+    fn test_color_scale_midnight_sequential_stops_increase_in_luminance() {
+        use crate::palette::relative_luminance;
+        let scale = ColorScale::midnight_sequential((0.0, 1.0)).expect("ramp builds");
+        assert_eq!(
+            scale.colors,
+            [
+                Rgba::rgb(0x34, 0x50, 0x8A),
+                Rgba::rgb(0x42, 0x81, 0xF5),
+                Rgba::rgb(0x27, 0xBD, 0x73),
+                Rgba::rgb(0xF4, 0xC6, 0x3F),
+            ]
+        );
+        let panel = crate::grammar::Theme::midnight().panel_background;
+        assert!(crate::palette::contrast_ratio(scale.colors[0], panel) >= 2.0);
+        let lum: Vec<f64> = scale.colors.iter().map(|&c| relative_luminance(c)).collect();
+        assert!(lum.windows(2).all(|w| w[0] < w[1]), "{lum:?}");
+        assert_eq!(scale.scale(0.0), scale.colors[0]);
+        assert_eq!(scale.scale(1.0), scale.colors[3]);
     }
 }
