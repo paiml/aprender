@@ -256,7 +256,7 @@ impl<'a> Inputs<'a> {
             return Err(format!("{rel} lists no commands"));
         }
         let mut out = format!(
-            "`{bin} --help` lists **{}** CLI commands.\n\n| Command | What it does |\n|---|---|",
+            "`{bin} --help` lists **{}** commands.\n\n| Command | What it does |\n|---|---|",
             verbs.len()
         );
         for (v, d) in verbs {

@@ -26,7 +26,7 @@ cargo install gold  # CPU build
 
 ## Usage
 
-`gold --help` lists **2** CLI commands.
+`gold --help` lists **2** commands.
 
 | Command | What it does |
 |---|---|
