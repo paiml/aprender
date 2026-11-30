@@ -44,6 +44,7 @@ use std::path::{Path, PathBuf};
 #[macro_use]
 #[allow(unused_macros, clippy::duplicated_attributes)]
 mod generated_contracts;
+mod release_notice;
 
 // #2401: `--quiet` / `--verbose` control. MUST come before `mod commands;` —
 // it shadows `println!`/`print!` for every module declared after it, which is
@@ -242,6 +243,9 @@ pub fn cli_main() -> std::process::ExitCode {
     if no_color || !is_tty {
         colored::control::set_override(false);
     }
+
+    // AC-0912: warn (never refuse) when a newer release exists. Off unless stderr is a TTY.
+    release_notice::warn_if_newer_release(env!("CARGO_PKG_VERSION"));
 
     // FALSIFY-GPUTRAIN-007 / INV-GPUTRAIN-007 — `apr --version --json` MUST
     // emit a machine-parseable object containing at least the three keys
