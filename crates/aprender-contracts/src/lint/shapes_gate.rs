@@ -571,12 +571,7 @@ fn needs_receipts(shapes: &[NodeShape]) -> bool {
 fn focus_of(graph: &Graph, shapes: &[NodeShape]) -> Vec<(String, usize)> {
     shapes
         .iter()
-        .map(|s| {
-            (
-                s.id.clone(),
-                shapes::instances_closed(graph, &s.target_class).len(),
-            )
-        })
+        .map(|s| (s.id.clone(), shapes::focus_nodes(graph, s).len()))
         .collect()
 }
 
@@ -1138,16 +1133,32 @@ pub fn validate_with_plant(
     for c in classes {
         planted.insert(plant.clone(), RDF_TYPE, Term::iri(c));
     }
+    // One plant per subjects-of predicate, apart from the typed one: an edge planted for one shape must not
+    // make another shape (a `closed` one) fire and pass the self-check for it.
+    let mut plants = BTreeSet::new();
+    if shapes.iter().any(|s| !s.target_class.is_empty()) {
+        plants.insert(plant.clone());
+    }
+    for p in shapes
+        .iter()
+        .filter_map(|s| s.target_subjects_of.as_deref())
+    {
+        let node = format!("{plant}/{p}");
+        planted.insert(node.clone(), p, Term::iri(node.clone()));
+        plants.insert(node);
+    }
     let mut report = shapes::validate(&planted, shapes);
     let plant_violations = report
         .results
         .iter()
         .filter(|r| {
-            r.focus == plant && r.severity == Severity::Violation && arming.is_armed(&r.shape)
+            plants.contains(&r.focus)
+                && r.severity == Severity::Violation
+                && arming.is_armed(&r.shape)
         })
         .count();
-    report.results.retain(|r| r.focus != plant);
-    report.focus_nodes_n = report.focus_nodes_n.saturating_sub(1);
+    report.results.retain(|r| !plants.contains(&r.focus));
+    report.focus_nodes_n = report.focus_nodes_n.saturating_sub(plants.len());
     (report, plant_violations)
 }
 
@@ -1181,13 +1192,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_subjects_of_shape_is_counted_and_planted_like_a_class_shape() {
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "shapes:\n  - id: s\n    targetSubjectsOf: ont:kind\n    properties:\n      - {path: ont:id, minCount: 1}\n",
+        )
+        .expect("yaml");
+        let shapes = shapes::parse_shapes("fixture", &doc).expect("in subset");
+        let mut g = Graph::new();
+        let a = iri("contract", "a");
+        g.insert(
+            a.clone(),
+            crate::ontology::rdf::ont("kind"),
+            Term::string("k"),
+        );
+        g.insert(a, crate::ontology::rdf::ont("id"), Term::string("a"));
+        assert_eq!(focus_of(&g, &shapes), vec![("s".to_string(), 1)]);
+        let arming = ArmedShapes::All;
+        let (report, plant_violations) = validate_with_plant(&g, &shapes, &arming);
+        assert_eq!(plant_violations, 1, "the empty plant lacks ont:id");
+        assert_eq!(report.focus_nodes_n, 1, "the plant is not counted");
+        assert!(report.results.is_empty(), "{:?}", report.results);
+    }
+
+    #[test]
+    fn the_edge_planted_for_one_shape_does_not_make_a_closed_class_shape_fire() {
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "shapes:\n  - id: c\n    targetClass: ont:Contract\n    closed: true\n    properties:\n      - {path: ont:id, pattern: x}\n  - id: s\n    targetSubjectsOf: ont:kind\n    properties:\n      - {path: ont:kind, minCount: 1}\n",
+        )
+        .expect("yaml");
+        let shapes = shapes::parse_shapes("fixture", &doc).expect("in subset");
+        let (report, plant_violations) =
+            validate_with_plant(&Graph::new(), &shapes, &ArmedShapes::All);
+        assert_eq!(plant_violations, 0, "neither shape can catch an empty node");
+        assert_eq!(report.focus_nodes_n, 0);
+        assert!(report.results.is_empty(), "{:?}", report.results);
+    }
+
     fn kernel_shape(id: &str) -> NodeShape {
         NodeShape {
             id: id.to_string(),
             target_class: crate::ontology::rdf::ont("KernelSymbol"),
+            target_subjects_of: None,
             closed: false,
             ignored_properties: Vec::new(),
             properties: Vec::new(),
+            or: Vec::new(),
+            not: None,
             allow_empty: None,
         }
     }
@@ -1776,6 +1827,7 @@ mod tests {
     fn shape_over(id: &str, class: &str, allow_empty: Option<&str>) -> NodeShape {
         NodeShape {
             target_class: crate::ontology::rdf::ont(class),
+            target_subjects_of: None,
             allow_empty: allow_empty.map(str::to_string),
             ..kernel_shape(id)
         }

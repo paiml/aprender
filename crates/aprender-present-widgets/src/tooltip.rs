@@ -545,14 +545,16 @@ impl Brick for Tooltip {
     }
 
     fn to_html(&self) -> String {
-        let test_id = self.test_id_value.as_deref().unwrap_or("tooltip");
-        let aria_label = self
-            .accessible_name_value
-            .as_deref()
-            .unwrap_or(&self.content);
+        let test_id =
+            presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("tooltip"));
+        let aria_label = presentar_core::html::escape_html(
+            self.accessible_name_value
+                .as_deref()
+                .unwrap_or(&self.content),
+        );
+        let content = presentar_core::html::escape_html(&self.content);
         format!(
-            r#"<div class="brick-tooltip" role="tooltip" data-testid="{}" aria-label="{}">{}</div>"#,
-            test_id, aria_label, self.content
+            r#"<div class="brick-tooltip" role="tooltip" data-testid="{test_id}" aria-label="{aria_label}">{content}</div>"#
         )
     }
 
