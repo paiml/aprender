@@ -131,8 +131,16 @@ fn weakened_equals(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'static 
 fn weakened_has_value(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'static str> {
     (sup.has_value.is_some() && sup.has_value != sub.has_value).then_some("hasValue")
 }
+fn weakened_qualified(sup: &PropertyShape, sub: &PropertyShape) -> Option<&'static str> {
+    let kept = sup.qualified.as_ref().is_none_or(|a| {
+        sub.qualified
+            .as_ref()
+            .is_some_and(|b| b.at_least_as_strict_as(a))
+    });
+    (!kept).then_some("qualifiedValueShape")
+}
 fn weakened(sup: &PropertyShape, sub: &PropertyShape) -> Vec<&'static str> {
-    let checks: [fn(&PropertyShape, &PropertyShape) -> Option<&'static str>; 11] = [
+    let checks: [fn(&PropertyShape, &PropertyShape) -> Option<&'static str>; 12] = [
         weakened_min_count,
         weakened_max_count,
         weakened_datatype,
@@ -144,6 +152,7 @@ fn weakened(sup: &PropertyShape, sub: &PropertyShape) -> Vec<&'static str> {
         weakened_max_length,
         weakened_equals,
         weakened_has_value,
+        weakened_qualified,
     ];
     checks.iter().filter_map(|f| f(sup, sub)).collect()
 }
@@ -167,13 +176,20 @@ pub fn weakenings(shapes: &[NodeShape], sigma: &Sigma) -> Vec<String> {
             for sub in subs {
                 for sup in sups {
                     for sp in &sup.properties {
-                        let Some(bp) = sub.properties.iter().find(|p| p.path == sp.path) else {
-                            continue;
-                        };
+                        // Properties on one path apply together, so any one of them may keep a component.
+                        let lost = sub
+                            .properties
+                            .iter()
+                            .filter(|p| p.path == sp.path)
+                            .map(|bp| weakened(sp, bp))
+                            .reduce(|mut all, one| {
+                                all.retain(|k| one.contains(k));
+                                all
+                            });
                         let local = sp.path.rsplit(['/', '#']).next().unwrap_or(&sp.path);
                         out.extend(
-                            weakened(sp, bp)
-                                .into_iter()
+                            lost.into_iter()
+                                .flatten()
                                 .map(|k| format!("{} weakens {}.{local}.{k}", sub.id, sup.id)),
                         );
                     }
@@ -209,6 +225,7 @@ mod tests {
             less_than_or_equals: None,
             equals: None,
             has_value: None,
+            qualified: None,
             flags: None,
             min_inclusive: None,
             max_inclusive: None,
@@ -322,6 +339,41 @@ mod tests {
     }
 
     #[test]
+    fn ont4d_a_loosened_qualified_count_is_a_weakening() {
+        let parse = |min: u64| {
+            let yaml = format!("shape: {{targetClass: ont:A, properties: [{{path: ont:x, qualifiedValueShape: {{properties: [{{path: ont:y, minCount: 1}}]}}, qualifiedMinCount: {min}}}]}}\n");
+            let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("yaml");
+            crate::ontology::shapes::parse_shape_with("t", &doc, &Default::default())
+                .expect("parses")
+                .expect("a shape")
+                .properties
+                .remove(0)
+        };
+        assert!(weakened(&parse(2), &parse(3)).is_empty());
+        assert_eq!(weakened(&parse(2), &parse(1)), vec!["qualifiedValueShape"]);
+        assert_eq!(weakened(&parse(2), &p("x")), vec!["qualifiedValueShape"]);
+    }
+
+    #[test]
+    fn ont4d_two_properties_on_one_path_keep_their_components_between_them() {
+        let two = |id: &str, target: &str| {
+            let mut s = shape(id, target);
+            let mut at_least = p("x");
+            at_least.min_count = Some(1);
+            let mut at_most = p("x");
+            at_most.max_count = Some(1);
+            s.properties = vec![at_least, at_most];
+            s
+        };
+        let sigma = sigma_of(&["sup", "sub"], &[("sub", "sup")]);
+        let shapes = [
+            two("s", &crate::ontology::rdf::ont("sup")),
+            two("b", &crate::ontology::rdf::ont("sub")),
+        ];
+        assert_eq!(weakenings(&shapes, &sigma), Vec::<String>::new());
+    }
+
+    #[test]
     fn ont4d_a_super_with_no_constraint_cannot_be_weakened() {
         let sup = p("x");
         let mut sub = p("x");
@@ -337,6 +389,8 @@ mod tests {
             closed: false,
             ignored_properties: vec![],
             properties: vec![],
+            or: vec![],
+            not: None,
             allow_empty: None,
         }
     }

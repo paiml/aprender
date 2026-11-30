@@ -124,7 +124,7 @@ pub const NOT_VENDORED: &[(&str, &str)] = &[
     ("node/nodeKind-001", "sh:nodeKind on the node shape itself, with sh:BlankNode variants"),
     ("node/node-001", "sh:node on the node shape itself"),
     ("node/closed-001", "expects an rdf:type violation under sh:closed; the subset always admits rdf:type on a closed shape (every extracted node is typed, §3.6) — closed-002, with sh:ignoredProperties (rdf:type), is the vendored form"),
-    ("property/datatype-003", "sh:or — outside the subset, refused by name"),
+    ("property/datatype-003", "sh:or on a property shape — outside the subset, refused by name"),
     ("property/nodeKind-001", "data blank nodes and sh:BlankNode / sh:IRIOrLiteral kinds — the graph has no blank node (R-15) and the subset knows IRI and Literal"),
 ];
 
