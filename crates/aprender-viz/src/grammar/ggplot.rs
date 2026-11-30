@@ -310,9 +310,6 @@ impl GGPlot {
     }
 }
 
-/// The text colour column that colours a layer's points by category (PMAT-7507): the layer is a
-/// point layer, and the merged `aes` names a column of `data` that holds text and no number. `None`
-/// otherwise. Whether the layer takes the palette is the caller's to say.
 /// PMAT-7507: the colour of a plain layer (no category column, no fixed colour).
 ///
 /// With no category layers it keeps the palette order it always had: `palette[layer index]`.
@@ -336,6 +333,9 @@ fn plain_colour(
     palette[ncat + plain % free]
 }
 
+/// The text colour column that colours a layer's points by category (PMAT-7507): the layer is a
+/// point layer, and the merged `aes` names a column of `data` that holds text and no number. `None`
+/// otherwise. Whether the layer takes the palette is the caller's to say.
 fn category_cells<'a>(layer: &Layer, data: &'a DataFrame, aes: &Aes) -> Option<&'a [DataValue]> {
     if !matches!(layer.geom.geom_type, GeomType::Point { .. }) {
         return None;
@@ -1197,9 +1197,12 @@ impl BuiltGGPlot {
 
     /// The colour key of the plot's category layers (PMAT-7507): every category of the shared
     /// numbering, then `(missing)` when a cell names none, in the rows that fit between the top and
-    /// bottom margins. `None` with no category layer, no palette, or no row to fit; the marks then
-    /// use the full width.
+    /// bottom margins. `None` with no category layer, no palette, no row to fit, or a width too
+    /// narrow for the band beside a plot area (PMAT-7629); the marks then use the full width.
     fn point_key(&self) -> Option<legend::Categories> {
+        if !legend::band_leaves_plot_area(self.width, self.theme.margin) {
+            return None;
+        }
         let palette = self.theme.palette.filter(|p| !p.is_empty())?;
         let entries = self.category_numbering()?.entries(palette, self.theme.axis_color);
         let margin = self.theme.margin;

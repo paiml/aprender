@@ -363,7 +363,7 @@ fn hex_shapes(
     let plane: Features =
         cells.iter().map(|&(cell, _)| vec![hex_plane_ring(layout, cell)]).collect();
     // The ramp key takes a band on the right, so the hexagons are fitted to what is left (PMAT-7507).
-    let right = if hex_key(layers, theme, size.1).is_some() { legend::WIDTH } else { 0 };
+    let right = if hex_key(layers, theme, size).is_some() { legend::WIDTH } else { 0 };
     let fit = (size.0.saturating_sub(right), size.1);
     let fitted = fit_to_area(&plane, plot_area(fit, theme.margin));
     // One layer entry per cell: each hexagon is its own feature, filled with its value's colour.
@@ -471,7 +471,7 @@ pub(super) fn draw(
     if let Some(border) = theme.map_border {
         draw_outlines(&mut fb, &filled, border, theme);
     }
-    if let Some(ramp) = hex_key(layers, theme, size.1) {
+    if let Some(ramp) = hex_key(layers, theme, size) {
         ramp.draw(&mut fb, size.0.saturating_sub(legend::WIDTH), theme.margin);
     }
     Ok(Some(fb))
@@ -577,7 +577,7 @@ pub(super) fn svg_polygons(
             }
         }
     }
-    if let Some(ramp) = hex_key(layers, theme, size.1) {
+    if let Some(ramp) = hex_key(layers, theme, size) {
         svg = ramp.svg(svg, size.0.saturating_sub(legend::WIDTH), theme.margin, theme.axis_color);
     }
     Ok(svg)
@@ -621,11 +621,12 @@ pub(super) fn is_map(_layers: &[Layer], coord: &Coord) -> bool {
     is_geo(coord)
 }
 
-/// The ramp key of a palette-theme `geom_hex` plot on a canvas `canvas_height` px tall, or `None`
-/// for any other plot, a plot with no palette, one whose values have no range, or a canvas with no
-/// room for even one ramp step (PMAT-7507).
+/// The ramp key of a palette-theme `geom_hex` plot on a `size` canvas, or `None` for any other
+/// plot, a plot with no palette, one whose values have no range, a canvas with no room for even one
+/// ramp step, or a canvas whose key band leaves no plot area beside it (PMAT-7507, PMAT-7629: the
+/// key is dropped and the hexagons take the full width).
 #[cfg(feature = "geo")]
-fn hex_key(layers: &[Layer], theme: &Theme, canvas_height: u32) -> Option<legend::Ramp> {
+fn hex_key(layers: &[Layer], theme: &Theme, size: (u32, u32)) -> Option<legend::Ramp> {
     let [layer] = layers else {
         return None;
     };
@@ -636,7 +637,10 @@ fn hex_key(layers: &[Layer], theme: &Theme, canvas_height: u32) -> Option<legend
         return None;
     }
     let margin = theme.margin;
-    let height = legend::ramp_height(margin, canvas_height.saturating_sub(margin))?;
+    if !legend::band_leaves_plot_area(size.0, margin) {
+        return None;
+    }
+    let height = legend::ramp_height(margin, size.1.saturating_sub(margin))?;
     let values: Vec<f64> = cells.iter().map(|&(_, value)| value).collect();
     legend::Ramp::of_values(&values, height)
 }

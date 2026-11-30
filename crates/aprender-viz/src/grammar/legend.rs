@@ -103,6 +103,13 @@ impl Numbering {
     }
 }
 
+/// Whether the key band of a `width` px canvas leaves a plot area beside it: the same test
+/// `refuse_without_plot_area` applies to the full canvas. The key is optional and the map is not,
+/// so a band that leaves none is dropped and the plot takes the full width (PMAT-7629).
+pub(super) fn band_leaves_plot_area(width: u32, margin: u32) -> bool {
+    width.saturating_sub(WIDTH) > margin.saturating_mul(2)
+}
+
 /// How many key rows fit between `top` and `bottom` px. A row's swatch must end by `bottom`.
 pub(super) fn rows_between(top: u32, bottom: u32) -> usize {
     let span = bottom.saturating_sub(top);

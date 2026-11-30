@@ -35,7 +35,9 @@ pub struct Theme {
     pub margin: u32,
     /// Facet strip fill. `None` keeps the grey (217,217,217) strip.
     pub strip_fill: Option<Rgba>,
-    /// Categorical palette for layers with no colour: layer `i` takes `palette[i % len]`.
+    /// Categorical palette for layers with no colour. With no categories in the plot, layer `i`
+    /// takes `palette[i % len]`. With categories, a plain layer takes a free slot past the
+    /// categories instead; see `plain_colour` and the contract's `plain_slot` equation.
     /// `None` keeps the black fallback.
     pub palette: Option<&'static [Rgba]>,
     /// Map outline colour (`geo` feature): a 1px line of this colour along every polygon and
