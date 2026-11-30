@@ -1,4 +1,5 @@
-//! Column feed hub for realtime maps (APR-MAP-001, MAP-8 slice 1, row #7516).
+//! Column feed hub for realtime maps (APR-MAP-001, MAP-8 slice 1, row #7516;
+//! hardened under PMAT-7552).
 //!
 //! Headless: no socket, no network code, no new dependencies. Each named f32
 //! column carries a monotonic sequence number and a bounded ring of recent
@@ -7,6 +8,7 @@
 //! A deterministic column hash lets the client verify its mirror after a resume.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 
 /// One applied change batch: the sequence number it was assigned and the
 /// `(cell, value)` pairs it wrote.
@@ -33,7 +35,7 @@ pub enum Resume {
     },
 }
 
-/// Why a feed operation was refused. A refused call changes nothing.
+/// Why a hub operation was refused. A refused call changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedError {
     /// No column with this name is registered.
@@ -45,7 +47,67 @@ pub enum FeedError {
         /// The column length.
         cells: usize,
     },
+    /// A column with this name is already registered; the existing column is
+    /// left unchanged.
+    DuplicateColumn(String),
 }
+
+impl fmt::Display for FeedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownColumn(name) => write!(f, "no column named `{name}`"),
+            Self::CellOutOfRange { cell, cells } => {
+                write!(
+                    f,
+                    "cell {cell} is out of range for a column of {cells} cells"
+                )
+            },
+            Self::DuplicateColumn(name) => write!(f, "column `{name}` is already registered"),
+        }
+    }
+}
+
+impl std::error::Error for FeedError {}
+
+/// Why a [`Mirror`] refused a batch or a replay. A refused call changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirrorError {
+    /// The batch is past the next expected sequence number, so batches are missing.
+    Gap {
+        /// The sequence number the mirror had caught up to.
+        have: u64,
+        /// The sequence number of the refused batch.
+        got: u64,
+    },
+    /// A cell index is not below the mirror's length.
+    CellOutOfRange {
+        /// The offending cell index.
+        cell: u32,
+        /// The mirror's length.
+        cells: usize,
+    },
+}
+
+impl fmt::Display for MirrorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Gap { have, got } => write!(
+                f,
+                "batch {got} leaves a gap after seq {have}: batches {} to {} are missing",
+                have + 1,
+                got - 1
+            ),
+            Self::CellOutOfRange { cell, cells } => {
+                write!(
+                    f,
+                    "cell {cell} is out of range for a mirror of {cells} cells"
+                )
+            },
+        }
+    }
+}
+
+impl std::error::Error for MirrorError {}
 
 #[derive(Debug)]
 struct Column {
@@ -71,8 +133,15 @@ impl FeedHub {
         }
     }
 
-    /// Create (or reset) a column of `cells` cells, all `0.0`, at sequence 0.
-    pub fn register(&mut self, name: &str, cells: usize) {
+    /// Create a column of `cells` cells, all `0.0`, at sequence 0.
+    ///
+    /// A name that is already registered is refused with
+    /// [`FeedError::DuplicateColumn`]: the existing column keeps its values,
+    /// its sequence number and its ring.
+    pub fn register(&mut self, name: &str, cells: usize) -> Result<(), FeedError> {
+        if self.columns.contains_key(name) {
+            return Err(FeedError::DuplicateColumn(name.to_owned()));
+        }
         self.columns.insert(
             name.to_owned(),
             Column {
@@ -81,6 +150,7 @@ impl FeedHub {
                 ring: VecDeque::new(),
             },
         );
+        Ok(())
     }
 
     /// Apply a batch to `column` and return its new sequence number.
@@ -113,6 +183,12 @@ impl FeedHub {
     #[must_use]
     pub fn seq(&self, column: &str) -> Option<u64> {
         self.columns.get(column).map(|c| c.seq)
+    }
+
+    /// Current cell values of `column`, if it exists.
+    #[must_use]
+    pub fn values(&self, column: &str) -> Option<&[f32]> {
+        self.columns.get(column).map(|c| c.values.as_slice())
     }
 
     /// What a client that last saw `last_seen` needs to catch up.
@@ -174,6 +250,25 @@ pub struct Mirror {
     pub values: Vec<f32>,
 }
 
+/// Decide whether `batch` is new to a mirror at `seq` with `cells` cells.
+/// `Ok(false)` means it is already included; `Ok(true)` means it applies;
+/// an error means it must not be applied.
+fn admit(seq: u64, cells: usize, batch: &Batch) -> Result<bool, MirrorError> {
+    if batch.seq <= seq {
+        return Ok(false);
+    }
+    if batch.seq - seq > 1 {
+        return Err(MirrorError::Gap {
+            have: seq,
+            got: batch.seq,
+        });
+    }
+    if let Some(&(cell, _)) = batch.changes.iter().find(|(c, _)| *c as usize >= cells) {
+        return Err(MirrorError::CellOutOfRange { cell, cells });
+    }
+    Ok(true)
+}
+
 impl Mirror {
     /// A mirror that starts from a snapshot.
     #[must_use]
@@ -181,31 +276,47 @@ impl Mirror {
         Self { seq, values }
     }
 
-    /// Bring the mirror up to date with a resume result.
-    pub fn apply_resume(&mut self, resume: &Resume) {
+    /// Bring the mirror up to date with a resume result. A refused replay
+    /// changes nothing: the whole replay is checked before any batch is written.
+    pub fn apply_resume(&mut self, resume: &Resume) -> Result<(), MirrorError> {
         match resume {
             Resume::Snapshot { seq, values } => {
                 self.seq = *seq;
                 self.values.clone_from(values);
+                Ok(())
             },
             Resume::Replay(batches) => {
+                let cells = self.values.len();
+                let mut seq = self.seq;
+                let mut fresh = Vec::new();
                 for b in batches {
-                    self.apply_batch(b);
+                    if admit(seq, cells, b)? {
+                        seq = b.seq;
+                        fresh.push(b);
+                    }
                 }
+                for b in fresh {
+                    self.write(b);
+                }
+                Ok(())
             },
         }
     }
 
     /// Apply one batch. Batches at or before the mirror's `seq` are already
-    /// included and are skipped.
-    pub fn apply_batch(&mut self, batch: &Batch) {
-        if batch.seq <= self.seq {
-            return;
+    /// included and are skipped. A batch past the next expected seq (a gap)
+    /// or with a cell out of range is refused and changes nothing.
+    pub fn apply_batch(&mut self, batch: &Batch) -> Result<(), MirrorError> {
+        if admit(self.seq, self.values.len(), batch)? {
+            self.write(batch);
         }
+        Ok(())
+    }
+
+    /// Write a batch that [`admit`] has already accepted.
+    fn write(&mut self, batch: &Batch) {
         for &(cell, value) in &batch.changes {
-            if let Some(v) = self.values.get_mut(cell as usize) {
-                *v = value;
-            }
+            self.values[cell as usize] = value;
         }
         self.seq = batch.seq;
     }
