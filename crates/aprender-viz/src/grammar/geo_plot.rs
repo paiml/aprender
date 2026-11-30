@@ -659,11 +659,11 @@ mod polygon_colour_tests {
     fn only_polygon_features_get_colours_in_order() {
         let layers = point_then_polygon();
 
-        let no_palette = polygon_colours(&layers, None);
+        let no_palette = polygon_colours(&layers, &Aes::default(), None);
         assert_eq!(no_palette, vec![crate::geo::plot::POLYGON_FILL; 2]);
 
         let palette = [Rgba::RED, Rgba::GREEN, Rgba::BLUE];
-        let with_palette = polygon_colours(&layers, Some(&palette));
+        let with_palette = polygon_colours(&layers, &Aes::default(), Some(&palette));
         assert_eq!(with_palette, vec![Rgba::RED, Rgba::GREEN]);
     }
 }
