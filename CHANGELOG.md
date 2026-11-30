@@ -9,8 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.75.5] - 2026-11-30
 
-Release from 784f4ab22 (green on x86-main). Patch release: the 0.75.0 line plus the
+Release from 784f4ab22 (green on x86-main), merged with main at 95f151727. Patch release: the 0.75.0 line plus the
 changes merged since 0.75.4.
+
+Merged from main after 784f4ab22 (8 commits): 98e4e3a99 geo core (#7580); 965dd9c64 headless map column feed hub (#7574); 81bf65752 map URL state codec (#7573); 724680d7e vendored W3C cases (#7583); 10c0f4720 W3C equals and sequence cases (#7590); 002bbbcb2 MAP-1b polygon fill and geo plot (#7588); 4658afe97 MAP-8 column feed hub hardening (#7587); 95f151727 pv_bin awk fix (#7586).
 
 ### Changed
 - `pv shapes`: `sh:or`, `sh:not`, qualified value shapes and sequence paths (#7577).
