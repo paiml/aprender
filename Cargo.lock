@@ -1952,6 +1952,8 @@ dependencies = [
  "bytes",
  "clap",
  "criterion 0.6.0",
+ "csv",
+ "flate2",
  "js-sys",
  "kurbo 0.13.1",
  "libc",

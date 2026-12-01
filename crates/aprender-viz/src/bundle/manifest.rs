@@ -52,7 +52,7 @@ pub struct Part {
     pub name: String,
     /// Eager or lazy.
     pub kind: PartKind,
-    /// Table name the decoded batches are reachable under.
+    /// Table name the decoded batches are reachable under; not empty.
     pub table: String,
     /// Exact byte length of the part.
     pub bytes: u64,
@@ -118,6 +118,9 @@ impl Manifest {
 
 fn check_part(index: usize, part: &Part) -> Result<(), BundleError> {
     check_part_name(index, &part.name)?;
+    if part.table.is_empty() {
+        return Err(refuse(format!("parts[{index}].table"), "must not be empty"));
+    }
     if !is_sha256_hex(&part.sha256) {
         return Err(refuse(
             format!("parts[{index}].sha256"),
