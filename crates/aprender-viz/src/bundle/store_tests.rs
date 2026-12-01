@@ -183,3 +183,30 @@ fn flipped_byte_in_lazy_part_is_refused_on_first_use_and_the_refusal_is_cached()
     assert_eq!(opened.lazy("notes"), Err(expected), "the refusal is returned again");
     assert_eq!(store.requests(), ["cells", "notes"], "the source is asked once for notes");
 }
+
+/// The committed MAP-4 browser smoke fixture (`tests/map4_smoke/bundle/`): the manifest and the
+/// two parts of the fixed bundle, written as files. The browser page reads them over HTTP.
+///
+/// Rebuilding is a deliberate act: `MAP4_FIXTURE_REGEN=1 cargo test ...` writes the files first,
+/// then the same comparison runs. Without the env var the test only compares, so a hand edit of
+/// a committed file, or a writer change that moves the bytes, fails here.
+#[test]
+fn the_committed_smoke_fixture_is_reproducible() {
+    let (manifest, parts) = written();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/map4_smoke/bundle");
+    if std::env::var_os("MAP4_FIXTURE_REGEN").is_some() {
+        std::fs::create_dir_all(&dir).expect("fixture directory can be created");
+        std::fs::write(dir.join("manifest.json"), &manifest).expect("manifest is written");
+        for (name, bytes) in &parts {
+            std::fs::write(dir.join(name), bytes).expect("part is written");
+        }
+    }
+    let committed = std::fs::read(dir.join("manifest.json")).expect("committed manifest exists");
+    assert_eq!(committed, manifest, "committed manifest.json is the fresh writer output");
+    for (name, bytes) in &parts {
+        let on_disk = std::fs::read(dir.join(name)).expect("committed part exists");
+        assert_eq!(&on_disk, bytes, "committed part `{name}` is the fresh writer output");
+    }
+    let file_count = std::fs::read_dir(&dir).expect("fixture directory is readable").count();
+    assert_eq!(file_count, parts.len() + 1, "no file beyond the manifest and its parts");
+}
