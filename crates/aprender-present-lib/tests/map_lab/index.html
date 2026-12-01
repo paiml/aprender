@@ -1,13 +1,18 @@
 <!DOCTYPE html>
-<!-- APR-MAP-001 MAP-8 lab page (PMAT-7763, PMAT-7769). Each case appends `CASE <name> PASS|FAIL`
-     to the result block, then `DONE <n>`. Inputs are real DOM events on the canvas or controls. -->
+<!-- APR-MAP-001 MAP-8 lab page (PMAT-7763, PMAT-7769, PMAT-7770). Each case appends `CASE <name> PASS|FAIL`
+     to the result block, then `DONE <n>`. Inputs are real DOM events on the canvas or controls.
+     A `?layout` load is a frame: it reports the dock box for its own size to the parent and runs no case. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>MAP-8 lab: live delta paint and map interaction</title>
 </head>
 <body style="margin:0">
-<canvas id="lab" tabindex="0"></canvas>
+<div id="map"><canvas id="lab" tabindex="0"></canvas></div>
+<div id="dock" style="position:absolute">
+<canvas id="scatter"></canvas>
+<canvas id="legend"></canvas>
+</div>
 <pre id="result"></pre>
 <div id="controls">
 <button type="button" data-control="help">Help</button>
@@ -15,7 +20,7 @@
 <button type="button" data-control="lens-switch">Switch lens</button>
 </div>
 <script type="module">
-import init, { MapLab } from "./map_lab.js";
+import init, { MapLab, dock_boxes } from "./map_lab.js";
 
 const CELLS = 64; // two rows of 32 cells
 const COLS = 32;
@@ -27,6 +32,8 @@ const DELTA_VALUES = DELTA_CELLS.map(() => 0.95); // no initial value is 0.95
 const CHANGED_CELL = 0; // in the delta: its value moves from 0.0 to 0.95
 const UNCHANGED_CELL = 40; // not in the delta: its value stays 0.0
 const DEBOUNCE_WAIT_MS = 300; // longer than the 250 ms camera debounce
+const SCATTER_PX = 128; // scatter canvas side
+const FRAME_HEIGHT = 300; // height of the layout frames
 
 const out = document.getElementById("result");
 const cv = document.getElementById("lab");
@@ -49,7 +56,7 @@ async function run(name, body) {
 }
 
 // Cell i holds (i mod 10) / 10, so 0.0 .. 0.9 and never 0.95.
-const initial = Float32Array.from({ length: CELLS }, (_, i) => (i % 10) / 10);
+const initialValues = () => Float32Array.from({ length: CELLS }, (_, i) => (i % 10) / 10);
 
 // Whole-canvas RGBA bytes, copied so a later repaint does not change them.
 function canvasBytes() {
@@ -77,6 +84,12 @@ function pointer(type, x, y, id) {
   cv.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: id, bubbles: true }));
 }
 
+// A pointer event on a pane canvas, at canvas pixel (x, y).
+function paneEvent(el, type, x, y) {
+  const r = el.getBoundingClientRect();
+  el.dispatchEvent(new PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, pointerId: 7, bubbles: true }));
+}
+
 function key(name) {
   cv.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
 }
@@ -99,174 +112,299 @@ async function listedControls() {
     .map((line) => line.split(" -> ")[0].trim());
 }
 
-let lab = null;
-let preDelta = null;
-let postDelta = null;
-let deltaRenders = null;
-
-try {
-  await init();
-  lab = new MapLab("lab", CELLS, ACTIVE);
-  lab.register(ACTIVE, initial);
-  lab.register(INACTIVE, initial);
-  lab.attach();
-  for (const el of document.querySelectorAll("[data-control]")) {
-    lab.attach_control(el);
-  }
-} catch (e) {
-  emit("init", false, `setup threw: ${String(e)}`);
+// Scatter canvas pixel of a cell with lens values x (active) and y (other): x right, y up.
+function scatterPx(x, y) {
+  return [x * SCATTER_PX, SCATTER_PX - y * SCATTER_PX];
 }
 
-await run("DELTA_RENDERS", async () => {
-  preDelta = canvasBytes();
-  deltaRenders = lab.apply_batch(ACTIVE, 1, Uint32Array.from(DELTA_CELLS), Float32Array.from(DELTA_VALUES));
-  postDelta = canvasBytes();
-  return { ok: deltaRenders === "1,0,0", detail: `renders=${deltaRenders} want=1,0,0` };
-});
+// Loads this page as a frame at `width` px and resolves with the layout it reports.
+function frameLayout(width) {
+  return new Promise((resolve, reject) => {
+    const frame = document.createElement("iframe");
+    frame.width = String(width);
+    frame.height = String(FRAME_HEIGHT);
+    frame.src = "./index.html?layout";
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`no layout from the ${width} px frame`));
+    }, 20000);
+    const onMessage = (ev) => {
+      if (ev.source !== frame.contentWindow) return;
+      cleanup();
+      resolve(ev.data);
+    };
+    function cleanup() {
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      frame.remove();
+    }
+    window.addEventListener("message", onMessage);
+    document.body.append(frame);
+  });
+}
 
-await run("DELTA_CHANGED_PIXEL", async () => {
-  const before = pixelOf(preDelta, CHANGED_CELL);
-  const after = pixelOf(postDelta, CHANGED_CELL);
-  return {
-    ok: !sameBytes(before, after),
-    detail: `cell=${CHANGED_CELL} before=${before.join(",")} after=${after.join(",")}`,
+const FRAME = new URLSearchParams(location.search).has("layout");
+
+if (FRAME) {
+  // Layout frame: report the dock box for this viewport, which is the whole of this load.
+  await init();
+  parent.postMessage(
+    { width: innerWidth, height: innerHeight, box: Array.from(dock_boxes(innerWidth, innerHeight)) },
+    "*",
+  );
+} else {
+  let lab = null;
+  let preDelta = null;
+  let postDelta = null;
+  let deltaRenders = null;
+
+  try {
+    await init();
+    lab = new MapLab("lab", CELLS, ACTIVE);
+    lab.register(ACTIVE, initialValues());
+    lab.register(INACTIVE, initialValues());
+    lab.attach();
+    for (const el of document.querySelectorAll("[data-control]")) {
+      lab.attach_control(el);
+    }
+    lab.attach_brush("scatter", "legend");
+    // The dock is placed from the wasm dock_layout, not from CSS media queries.
+    const [, , , , dockX, dockY] = dock_boxes(innerWidth, innerHeight);
+    const dock = document.getElementById("dock");
+    dock.style.left = `${dockX}px`;
+    dock.style.top = `${dockY}px`;
+  } catch (e) {
+    emit("init", false, `setup threw: ${String(e)}`);
+  }
+
+  await run("DELTA_RENDERS", async () => {
+    preDelta = canvasBytes();
+    deltaRenders = lab.apply_batch(ACTIVE, 1, Uint32Array.from(DELTA_CELLS), Float32Array.from(DELTA_VALUES));
+    postDelta = canvasBytes();
+    return { ok: deltaRenders === "1,0,0", detail: `renders=${deltaRenders} want=1,0,0` };
+  });
+
+  await run("DELTA_CHANGED_PIXEL", async () => {
+    const before = pixelOf(preDelta, CHANGED_CELL);
+    const after = pixelOf(postDelta, CHANGED_CELL);
+    return {
+      ok: !sameBytes(before, after),
+      detail: `cell=${CHANGED_CELL} before=${before.join(",")} after=${after.join(",")}`,
+    };
+  });
+
+  await run("DELTA_UNCHANGED_PIXEL", async () => {
+    const before = pixelOf(preDelta, UNCHANGED_CELL);
+    const after = pixelOf(postDelta, UNCHANGED_CELL);
+    return {
+      ok: sameBytes(before, after),
+      detail: `cell=${UNCHANGED_CELL} before=${before.join(",")} after=${after.join(",")}`,
+    };
+  });
+
+  await run("INACTIVE_ZERO", async () => {
+    const pre = canvasBytes();
+    const renders = lab.apply_batch(INACTIVE, 1, Uint32Array.from(DELTA_CELLS), Float32Array.from(DELTA_VALUES));
+    const post = canvasBytes();
+    const same = sameBytes(pre, post);
+    return {
+      ok: renders === "0,0,0" && same,
+      detail: `renders=${renders} want=0,0,0 pixels_identical=${same}`,
+    };
+  });
+
+  await run("PNG_EQUALS_CANVAS", async () => {
+    const url = lab.export_png();
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const off = document.createElement("canvas");
+    off.width = cv.width;
+    off.height = cv.height;
+    const octx = off.getContext("2d");
+    octx.drawImage(img, 0, 0);
+    const fromPng = octx.getImageData(0, 0, cv.width, cv.height).data;
+    const fromCanvas = canvasBytes();
+    const same = sameBytes(fromPng, fromCanvas);
+    return {
+      ok: url.startsWith("data:image/png;base64,") && same,
+      detail: `prefix_ok=${url.startsWith("data:image/png;base64,")} bytes=${fromCanvas.length} equal=${same}`,
+    };
+  });
+
+  await run("HELP_OVERLAY", async () => {
+    const pushes0 = lab.push_count();
+    key("?");
+    const shownReport = lab.last_report();
+    const shownVisible = lab.help_visible();
+    key("?");
+    const hiddenAgain = !lab.help_visible();
+    const pushes1 = lab.push_count();
+    return {
+      ok: shownReport === "0,0,1,none" && shownVisible && hiddenAgain && pushes1 === pushes0,
+      detail: `report=${shownReport} want=0,0,1,none visible=${shownVisible} hidden_after_second=${hiddenAgain} pushes=${pushes0}->${pushes1}`,
+    };
+  });
+
+  await run("DRAG_POINTER", async () => {
+    const pushes0 = lab.push_count();
+    const hashBefore = location.hash;
+    pointer("pointerdown", 100, 100, 1);
+    pointer("pointermove", 130, 110, 1);
+    pointer("pointermove", 160, 120, 1);
+    pointer("pointerup", 160, 120, 1);
+    const pushes1 = lab.push_count();
+    await sleep(DEBOUNCE_WAIT_MS);
+    key("Shift"); // any event lets the wasm listener write the debounced camera
+    const hash = location.hash.slice(1);
+    const decodes = hash.length > 0 && lab.hash_matches(hash);
+    return {
+      ok: hash.length > 0 && location.hash !== hashBefore && decodes && pushes1 === pushes0,
+      detail: `hash_changed=${location.hash !== hashBefore} decodes_to_camera=${decodes} pushes=${pushes0}->${pushes1}`,
+    };
+  });
+
+  await run("PINCH_POINTER", async () => {
+    const pushes0 = lab.push_count();
+    const scale0 = lab.camera_scale();
+    pointer("pointerdown", 200, 200, 1);
+    pointer("pointerdown", 300, 200, 2);
+    pointer("pointermove", 150, 200, 1);
+    pointer("pointermove", 350, 200, 2);
+    pointer("pointerup", 150, 200, 1);
+    pointer("pointerup", 350, 200, 2);
+    const scale1 = lab.camera_scale();
+    const pushes1 = lab.push_count();
+    const ratio = scale1 / scale0;
+    return {
+      ok: ratio > 1.9 && ratio < 2.1 && pushes1 === pushes0,
+      detail: `scale=${scale0}->${scale1} ratio=${ratio.toFixed(3)} want~2 pushes=${pushes0}->${pushes1}`,
+    };
+  });
+
+  await run("COPY_LINK", async () => {
+    clickControl("copy-link");
+    const link = lab.copied_link();
+    const hashAt = link.indexOf("#");
+    const hash = hashAt >= 0 ? link.slice(hashAt + 1) : "";
+    const decodes = hash.length > 0 && lab.hash_matches(hash);
+    return {
+      ok: hash.length > 0 && decodes,
+      detail: `link_has_hash=${hash.length > 0} decodes_to_current_camera_and_selection=${decodes}`,
+    };
+  });
+
+  await run("REPAINT_ONLY_ON_LENS", async () => {
+    const r0 = lab.repaints();
+    const inactive = lab.apply_batch(INACTIVE, 2, Uint32Array.from(DELTA_CELLS), Float32Array.from(DELTA_CELLS.map(() => 0.5)));
+    const r1 = lab.repaints();
+    const active = lab.apply_batch(ACTIVE, 2, Uint32Array.from([1]), Float32Array.from([0.25]));
+    const r2 = lab.repaints();
+    return {
+      ok: inactive === "0,0,0" && r1 === r0 && active === "1,0,0" && r2 === r1 + 1,
+      detail: `inactive=${inactive} repaints_after_inactive=${r0}->${r1} active=${active} repaints_after_active=${r1}->${r2}`,
+    };
+  });
+
+  // Scatter drag: the cells whose scatter point lies in the box become the map selection. The
+  // expected set is computed from the lens columns the page reads back.
+  await run("BRUSH_SCATTER_TO_MAP", async () => {
+    const xs = lab.lens_values(ACTIVE);
+    const ys = lab.lens_values(INACTIVE);
+    const box = { x0: 5, y0: 70, x1: 60, y1: 125 }; // no edge meets a point, so rounding cannot flip one
+    const want = [];
+    for (let i = 0; i < CELLS; i += 1) {
+      const [px, py] = scatterPx(xs[i], ys[i]);
+      if (px >= box.x0 && px <= box.x1 && py >= box.y0 && py <= box.y1) want.push(i);
+    }
+    const sc = document.getElementById("scatter");
+    paneEvent(sc, "pointerdown", box.x0, box.y0);
+    paneEvent(sc, "pointerup", box.x1, box.y1);
+    const got = lab.brushed_ids();
+    const wantText = want.join(",");
+    return {
+      ok: want.length > 0 && got === wantText && lab.highlight() === "none",
+      detail: `brushed=${got} want=${wantText} highlight=${lab.highlight()}`,
+    };
+  });
+
+  // Legend drag over the value range 0.2734375 .. 0.546875: the scatter highlight, and the lit
+  // scatter points, are the cells of the active lens inside that range.
+  await run("BRUSH_LEGEND_TO_SCATTER", async () => {
+    const xs = lab.lens_values(ACTIVE);
+    const lo = 70 / 256;
+    const hi = 140 / 256;
+    const lg = document.getElementById("legend");
+    paneEvent(lg, "pointerdown", 70, 16);
+    paneEvent(lg, "pointerup", 140, 16);
+    const want = [];
+    for (let i = 0; i < CELLS; i += 1) {
+      if (xs[i] >= lo && xs[i] <= hi) want.push(i);
+    }
+    const got = lab.scatter_lit();
+    const hl = lab.highlight();
+    return {
+      ok: want.length > 0 && got === want.join(",") && hl === `${lo},${hi}`,
+      detail: `lit=${got} want=${want.join(",")} highlight=${hl} want=${lo},${hi}`,
+    };
+  });
+
+  // Lens switch: the lens layer repaints (and only it), the canvas pixels change.
+  await run("LENS_SWITCH_RENDERS", async () => {
+    const before = lab.active_lens();
+    const repaints0 = lab.repaints();
+    const pre = canvasBytes();
+    lab.apply_batch(INACTIVE, 3, Uint32Array.from(DELTA_CELLS), Float32Array.from(DELTA_CELLS.map(() => 0.9)));
+    clickControl("lens-switch");
+    const after = lab.active_lens();
+    const [base, lens, overlay] = lab.last_report().split(",");
+    const post = canvasBytes();
+    const changed = !sameBytes(pixelOf(pre, 1), pixelOf(post, 1));
+    return {
+      ok: after !== before && Number(lens) > 0 && base === "0" && overlay === "0"
+        && lab.repaints() === repaints0 + 1 && changed,
+      detail: `active=${before}->${after} report=${lab.last_report()} repaints=${repaints0}->${lab.repaints()} pixel_changed=${changed}`,
+    };
+  });
+
+  // Two frames, one at 400 px (narrow) and one at 1200 px (wide). Each reports its dock box.
+  await run("BOTTOM_SHEET_NARROW", async () => {
+    const narrow = await frameLayout(400);
+    const wide = await frameLayout(1200);
+    const n = narrow.box;
+    const w = wide.box;
+    // Narrow: the dock is the full-width bottom sheet, starting where the map ends.
+    const narrowOk = narrow.width === 400 && n[4] === 0 && n[6] === 400 && n[5] === n[3] && n[7] === narrow.height;
+    // Wide: the dock is a 320 px column on the right edge.
+    const wideOk = wide.width === 1200 && w[4] === 880 && w[6] === 1200 && w[5] === 0 && w[7] === wide.height;
+    return {
+      ok: narrowOk && wideOk,
+      detail: `narrow_w=${narrow.width} narrow_dock=${n.slice(4).join(",")} wide_w=${wide.width} wide_dock=${w.slice(4).join(",")}`,
+    };
+  });
+
+  // Each listed control must change its named state when clicked.
+  const CHECKS = {
+    help: () => { const b = lab.help_visible(); clickControl("help"); return lab.help_visible() !== b; },
+    "lens-switch": () => { const b = lab.active_lens(); clickControl("lens-switch"); return lab.active_lens() !== b; },
+    "copy-link": () => { const before = lab.copied_link(); key("ArrowLeft"); clickControl("copy-link"); const after = lab.copied_link(); const h = after.split("#")[1] ?? ""; return after !== before && h.length > 0 && lab.hash_matches(h); },
   };
-});
 
-await run("DELTA_UNCHANGED_PIXEL", async () => {
-  const before = pixelOf(preDelta, UNCHANGED_CELL);
-  const after = pixelOf(postDelta, UNCHANGED_CELL);
-  return {
-    ok: sameBytes(before, after),
-    detail: `cell=${UNCHANGED_CELL} before=${before.join(",")} after=${after.join(",")}`,
-  };
-});
+  await run("CONTROL_LIST", async () => {
+    const listed = await listedControls();
+    const present = [...document.querySelectorAll("[data-control]")].map((el) => el.dataset.control);
+    const unlisted = present.filter((n) => !listed.includes(n));
+    const missing = listed.filter((n) => !present.includes(n));
+    const driven = listed.map((n) => `${n}=${present.includes(n) && CHECKS[n]?.() === true}`);
+    return {
+      ok: listed.length > 0 && unlisted.length === 0 && missing.length === 0 && driven.every((d) => d.endsWith("=true")),
+      detail: `unlisted=${unlisted.join("|") || "none"} missing=${missing.join("|") || "none"} driven=${driven.join(",")}`,
+    };
+  });
 
-await run("INACTIVE_ZERO", async () => {
-  const pre = canvasBytes();
-  const renders = lab.apply_batch(INACTIVE, 1, Uint32Array.from(DELTA_CELLS), Float32Array.from(DELTA_VALUES));
-  const post = canvasBytes();
-  const same = sameBytes(pre, post);
-  return {
-    ok: renders === "0,0,0" && same,
-    detail: `renders=${renders} want=0,0,0 pixels_identical=${same}`,
-  };
-});
-
-await run("PNG_EQUALS_CANVAS", async () => {
-  const url = lab.export_png();
-  const img = new Image();
-  img.src = url;
-  await img.decode();
-  const off = document.createElement("canvas");
-  off.width = cv.width;
-  off.height = cv.height;
-  const octx = off.getContext("2d");
-  octx.drawImage(img, 0, 0);
-  const fromPng = octx.getImageData(0, 0, cv.width, cv.height).data;
-  const fromCanvas = canvasBytes();
-  const same = sameBytes(fromPng, fromCanvas);
-  return {
-    ok: url.startsWith("data:image/png;base64,") && same,
-    detail: `prefix_ok=${url.startsWith("data:image/png;base64,")} bytes=${fromCanvas.length} equal=${same}`,
-  };
-});
-
-await run("HELP_OVERLAY", async () => {
-  const pushes0 = lab.push_count();
-  key("?");
-  const shownReport = lab.last_report();
-  const shownVisible = lab.help_visible();
-  key("?");
-  const hiddenAgain = !lab.help_visible();
-  const pushes1 = lab.push_count();
-  return {
-    ok: shownReport === "0,0,1,none" && shownVisible && hiddenAgain && pushes1 === pushes0,
-    detail: `report=${shownReport} want=0,0,1,none visible=${shownVisible} hidden_after_second=${hiddenAgain} pushes=${pushes0}->${pushes1}`,
-  };
-});
-
-await run("DRAG_POINTER", async () => {
-  const pushes0 = lab.push_count();
-  const hashBefore = location.hash;
-  pointer("pointerdown", 100, 100, 1);
-  pointer("pointermove", 130, 110, 1);
-  pointer("pointermove", 160, 120, 1);
-  pointer("pointerup", 160, 120, 1);
-  const pushes1 = lab.push_count();
-  await sleep(DEBOUNCE_WAIT_MS);
-  key("Shift"); // any event lets the wasm listener write the debounced camera
-  const hash = location.hash.slice(1);
-  const decodes = hash.length > 0 && lab.hash_matches(hash);
-  return {
-    ok: hash.length > 0 && location.hash !== hashBefore && decodes && pushes1 === pushes0,
-    detail: `hash_changed=${location.hash !== hashBefore} decodes_to_camera=${decodes} pushes=${pushes0}->${pushes1}`,
-  };
-});
-
-await run("PINCH_POINTER", async () => {
-  const pushes0 = lab.push_count();
-  const scale0 = lab.camera_scale();
-  pointer("pointerdown", 200, 200, 1);
-  pointer("pointerdown", 300, 200, 2);
-  pointer("pointermove", 150, 200, 1);
-  pointer("pointermove", 350, 200, 2);
-  pointer("pointerup", 150, 200, 1);
-  pointer("pointerup", 350, 200, 2);
-  const scale1 = lab.camera_scale();
-  const pushes1 = lab.push_count();
-  const ratio = scale1 / scale0;
-  return {
-    ok: ratio > 1.9 && ratio < 2.1 && pushes1 === pushes0,
-    detail: `scale=${scale0}->${scale1} ratio=${ratio.toFixed(3)} want~2 pushes=${pushes0}->${pushes1}`,
-  };
-});
-
-await run("COPY_LINK", async () => {
-  clickControl("copy-link");
-  const link = lab.copied_link();
-  const hashAt = link.indexOf("#");
-  const hash = hashAt >= 0 ? link.slice(hashAt + 1) : "";
-  const decodes = hash.length > 0 && lab.hash_matches(hash);
-  return {
-    ok: hash.length > 0 && decodes,
-    detail: `link_has_hash=${hash.length > 0} decodes_to_current_camera_and_selection=${decodes}`,
-  };
-});
-
-await run("REPAINT_ONLY_ON_LENS", async () => {
-  const r0 = lab.repaints();
-  const inactive = lab.apply_batch(INACTIVE, 2, Uint32Array.from(DELTA_CELLS), Float32Array.from(DELTA_CELLS.map(() => 0.5)));
-  const r1 = lab.repaints();
-  const active = lab.apply_batch(ACTIVE, 2, Uint32Array.from([1]), Float32Array.from([0.25]));
-  const r2 = lab.repaints();
-  return {
-    ok: inactive === "0,0,0" && r1 === r0 && active === "1,0,0" && r2 === r1 + 1,
-    detail: `inactive=${inactive} repaints_after_inactive=${r0}->${r1} active=${active} repaints_after_active=${r1}->${r2}`,
-  };
-});
-
-// Each listed control must change its named state when clicked.
-const CHECKS = {
-  help: () => { const b = lab.help_visible(); clickControl("help"); return lab.help_visible() !== b; },
-  "lens-switch": () => { const b = lab.active_lens(); clickControl("lens-switch"); return lab.active_lens() !== b; },
-  "copy-link": () => { const before = lab.copied_link(); key("ArrowLeft"); clickControl("copy-link"); const after = lab.copied_link(); const h = after.split("#")[1] ?? ""; return after !== before && h.length > 0 && lab.hash_matches(h); },
-};
-
-await run("CONTROL_LIST", async () => {
-  const listed = await listedControls();
-  const present = [...document.querySelectorAll("[data-control]")].map((el) => el.dataset.control);
-  const unlisted = present.filter((n) => !listed.includes(n));
-  const missing = listed.filter((n) => !present.includes(n));
-  const driven = listed.map((n) => `${n}=${present.includes(n) && CHECKS[n]?.() === true}`);
-  return {
-    ok: listed.length > 0 && unlisted.length === 0 && missing.length === 0 && driven.every((d) => d.endsWith("=true")),
-    detail: `unlisted=${unlisted.join("|") || "none"} missing=${missing.join("|") || "none"} driven=${driven.join(",")}`,
-  };
-});
-
-lines.push(`DONE ${ran}`);
-out.textContent = lines.join("\n") + "\n";
+  lines.push(`DONE ${ran}`);
+  out.textContent = lines.join("\n") + "\n";
+}
 </script>
 </body>
 </html>

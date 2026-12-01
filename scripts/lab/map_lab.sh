@@ -18,6 +18,8 @@
 #                 2. a PLANTED defect in paint.rs (the ramp ignores the value and paints the low
 #                    colour for every finite value; kfocus scratch clone only, never this checkout)
 #                    must turn DELTA_CHANGED_PIXEL FAIL;
+#                 2c. a PLANTED drop in brush_scatter.rs (the last selected cell is dropped from the
+#                    scatter brush) must turn BRUSH_SCATTER_TO_MAP FAIL;
 #                 3. the scratch clone is restored (tree clean) and a clean build PASSes again.
 #
 # Fails closed: a missing tool, a missing page, a wasm artifact that is absent, or any result
@@ -30,6 +32,7 @@ REMOTE_ROOT_REL="map-lab-7763"
 REL_SITE_HTML="crates/aprender-present-lib/tests/map_lab/index.html"
 REL_CONTROLS="crates/aprender-present-lib/tests/map_lab/controls.txt"
 REL_SRC="crates/aprender-present-core/src/map/paint.rs"
+REL_SRC_BRUSH="crates/aprender-present-core/src/map/brush_scatter.rs"
 PORT="${MAP_LAB_PORT:-18767}"
 WASM_NAME="aprender_present_lib"
 OUT_NAME="map_lab"
@@ -46,9 +49,13 @@ EXPECT_CASES=(
     PINCH_POINTER
     COPY_LINK
     REPAINT_ONLY_ON_LENS
+    BRUSH_SCATTER_TO_MAP
+    BRUSH_LEGEND_TO_SCATTER
+    LENS_SWITCH_RENDERS
+    BOTTOM_SHEET_NARROW
     CONTROL_LIST
 )
-EXPECT_N=11
+EXPECT_N=15
 
 LOCAL_TMP=""
 SERVER_PID=""
@@ -95,6 +102,13 @@ preflight() {
         1) ;;
         *) fail "the ramp call in ${REL_SRC} is not where the plant expects it" ;;
     esac
+    # The brush plant's target: the scatter helper's final selection must exist exactly once.
+    local brush_src="${REPO_ROOT}/${REL_SRC_BRUSH}"
+    hits="$(grep -c -F 'Ok(hits)' "${brush_src}" || true)"
+    case "${hits}" in
+        1) ;;
+        *) fail "the selection return in ${REL_SRC_BRUSH} is not where the plant expects it" ;;
+    esac
     LOCAL_TMP="$(mktemp -d)"
 }
 
@@ -121,8 +135,8 @@ read -r -d '' REMOTE_BUILD << 'REMOTE_EOF' || true
 set -euo pipefail
 MODE="$1"
 OUT="$2"
-case "$MODE" in clean | planted) ;; *) echo "bad MODE" >&2; exit 1 ;; esac
-case "$OUT" in pkg-clean | pkg-planted | pkg-restored) ;; *) echo "bad OUT" >&2; exit 1 ;; esac
+case "$MODE" in clean | planted | brush) ;; *) echo "bad MODE" >&2; exit 1 ;; esac
+case "$OUT" in pkg-clean | pkg-planted | pkg-brush | pkg-restored) ;; *) echo "bad OUT" >&2; exit 1 ;; esac
 ROOT="$HOME/map-lab-7763"
 [ -d "$ROOT" ] || { echo "scratch root missing" >&2; exit 1; }
 REPO="$ROOT/repo"
@@ -132,8 +146,15 @@ cd "$REPO"
 git fetch -q "$ROOT/map_lab.bundle" HEAD
 git reset -q --hard FETCH_HEAD
 SRC=crates/aprender-present-core/src/map/paint.rs
+if [ "$MODE" = brush ]; then SRC=crates/aprender-present-core/src/map/brush_scatter.rs; fi
 if [ "$MODE" = planted ]; then
     sed -i 's/ramp(value, min, max)/ramp(0.0, min, max)/' "$SRC"
+fi
+if [ "$MODE" = brush ]; then
+    # Drops the last selected cell (the largest id) from the scatter brush's result.
+    sed -i 's/Ok(hits)/Ok(hits.into_iter().rev().skip(1).collect())/' "$SRC"
+fi
+if [ "$MODE" = planted ] || [ "$MODE" = brush ]; then
     changed="$(git diff --numstat -- "$SRC" | awk '{print $1 + $2}')"
     [ "$changed" = 2 ] || { echo "PLANT-FAIL: expected 1 line changed, got ${changed}" >&2; exit 1; }
     echo "PLANT: $(git diff -U0 -- "$SRC" | grep -E '^\+' | grep -v '^+++' | tr '\n' ' ')"
@@ -316,6 +337,15 @@ self_test() {
     [ "${rc}" -ne 0 ] || fail "self-test step 2: the planted defect did NOT turn the run red"
     grep -q -E "^CASE DELTA_CHANGED_PIXEL FAIL " "${planted_log}" \
         || fail "self-test step 2: DELTA_CHANGED_PIXEL did not FAIL under the planted defect"
+
+    echo "--- step 2c: a planted drop in brush_scatter.rs must turn BRUSH_SCATTER_TO_MAP FAIL"
+    remote_build brush pkg-brush
+    local brush_log="${LOCAL_TMP}/brush-run.log" rc_brush=0
+    run_browser pkg-brush > "${brush_log}" 2>&1 || rc_brush=$?
+    cat "${brush_log}"
+    [ "${rc_brush}" -ne 0 ] || fail "self-test step 2c: the planted brush drop did NOT turn the run red"
+    grep -q -E "^CASE BRUSH_SCATTER_TO_MAP FAIL " "${brush_log}" \
+        || fail "self-test step 2c: BRUSH_SCATTER_TO_MAP did not FAIL under the planted drop"
 
     echo "--- step 2b: an unlisted data-control button must turn CONTROL_LIST FAIL"
     local control_log="${LOCAL_TMP}/control-run.log" rc_control=0
