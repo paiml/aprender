@@ -37,7 +37,10 @@ impl MemorySource {
 
 impl PartSource for MemorySource {
     fn fetch(&self, name: &str) -> Result<Vec<u8>, BundleError> {
-        todo!("MAP-4 S2 RED: MemorySource::fetch is not implemented yet ({name})")
+        self.parts
+            .get(name)
+            .cloned()
+            .ok_or_else(|| BundleError::MissingPart { name: name.to_string() })
     }
 }
 

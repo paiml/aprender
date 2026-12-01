@@ -81,8 +81,85 @@ impl Manifest {
     /// [`BundleError::Json`] when the bytes are not the manifest schema;
     /// [`BundleError::Manifest`] naming the field when a validation rule fails.
     pub fn parse(bytes: &[u8]) -> Result<Self, BundleError> {
-        todo!("MAP-4 S2 RED: Manifest::parse is not implemented yet")
+        let manifest: Self =
+            serde_json::from_slice(bytes).map_err(|e| BundleError::Json(e.to_string()))?;
+        manifest.validate()?;
+        Ok(manifest)
     }
+
+    /// Every rule in the design, each refusing with the field that broke it.
+    fn validate(&self) -> Result<(), BundleError> {
+        self.check_header()?;
+        for (i, part) in self.parts.iter().enumerate() {
+            check_part(i, part)?;
+        }
+        check_order(&self.parts)
+    }
+
+    fn check_header(&self) -> Result<(), BundleError> {
+        if self.format != FORMAT {
+            return Err(refuse("format", format!("must be `{FORMAT}`, got `{}`", self.format)));
+        }
+        if self.version != 1 {
+            return Err(refuse("version", format!("must be 1, got {}", self.version)));
+        }
+        if !(self.hex.size > 0.0 && self.hex.size.is_finite()) {
+            return Err(refuse(
+                "hex.size",
+                format!("must be > 0 and finite, got {}", self.hex.size),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn check_part(index: usize, part: &Part) -> Result<(), BundleError> {
+    check_part_name(index, &part.name)?;
+    if !is_sha256_hex(&part.sha256) {
+        return Err(refuse(
+            format!("parts[{index}].sha256"),
+            "must be 64 lowercase hex characters",
+        ));
+    }
+    Ok(())
+}
+
+/// Sorting makes duplicates adjacent, so one pass over neighbours finds both.
+fn check_order(parts: &[Part]) -> Result<(), BundleError> {
+    for (i, pair) in parts.windows(2).enumerate() {
+        let (prev, next) = (&pair[0].name, &pair[1].name);
+        if prev == next {
+            return Err(refuse(format!("parts[{}].name", i + 1), format!("duplicates `{next}`")));
+        }
+        if prev > next {
+            return Err(refuse("parts", "must be sorted by name"));
+        }
+    }
+    Ok(())
+}
+
+const FORMAT: &str = "apr-map-bundle";
+
+fn refuse(field: impl Into<String>, reason: impl Into<String>) -> BundleError {
+    BundleError::Manifest { field: field.into(), reason: reason.into() }
+}
+
+fn check_part_name(index: usize, name: &str) -> Result<(), BundleError> {
+    let field = format!("parts[{index}].name");
+    if name.is_empty() {
+        return Err(refuse(field, "must not be empty"));
+    }
+    if name.starts_with('/') {
+        return Err(refuse(field, format!("must be a relative path, got `{name}`")));
+    }
+    if name.contains("..") {
+        return Err(refuse(field, "must not contain `..`"));
+    }
+    Ok(())
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[cfg(test)]
