@@ -15,6 +15,7 @@ pub mod layers;
 pub mod lod;
 pub mod pick;
 pub mod sprites;
+pub mod tooltip;
 pub mod urlstate;
 
 #[cfg(test)]
@@ -31,6 +32,7 @@ pub use layers::{
 };
 pub use lod::{tier_for_radius, LodTier, BOUNDARIES_PX};
 pub use sprites::{generate_sprite, side_for_bucket, size_bucket, Sprite, SpriteAtlas};
+pub use tooltip::Tooltip;
 
 /// Largest magnitude accepted for any coordinate, pixel offset or viewport size. With the scale
 /// range below, every product, quotient and difference the runtime forms stays finite.
