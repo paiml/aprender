@@ -1,0 +1,8 @@
+commit=ecfc6a12cde115ae7650ac1a43d4992bf9f38e8c
+sha9=ecfc6a12c
+version=0.75.4
+entry=scripts/release/models_t1.sh@17d2925be5a0a93ecda8e73cbdc27c7196a297ae
+measure=ladder
+t1_rc=1
+state=red
+reason=gx10 receipt has red cells
