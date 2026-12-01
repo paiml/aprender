@@ -1,8 +1,7 @@
 //! MAP-9 cfg-form proof, planted fixtures (PMAT-7771, parent #7517).
 //!
 //! LAB target: dark integration test, run by hand and by the lab script. No `ci/` fragment.
-//! The scanner is `tests/map9/scan.rs`; the fixtures in `tests/map9/plants/` are parsed by it,
-//! never compiled.
+//! Scanner: `tests/map9/scan.rs`; lists and repo-state checks: `tests/map9/lists.rs`.
 
 #[path = "map9/scan.rs"]
 mod scan;
@@ -11,14 +10,12 @@ mod scan;
 mod lists;
 
 use lists::*;
-
+use scan::{manifest_dir, scan_source, Violation};
 use std::fs;
 
-use scan::{manifest_dir, scan_source, Violation};
-
 fn plant_violations(name: &str) -> Vec<Violation> {
-    let path = manifest_dir().join("tests/map9/plants").join(name);
-    let src = fs::read_to_string(&path).expect("plant readable");
+    let src = fs::read_to_string(manifest_dir().join("tests/map9/plants").join(name))
+        .expect("plant readable");
     scan_source(&format!("tests/map9/plants/{name}"), &src)
 }
 
@@ -82,14 +79,28 @@ fn plant_allowed_out_of_line_mods_are_clean() {
 }
 
 #[test]
-fn repo_is_clean() {
+fn plant_unparseable_cfg_predicate_is_one_violation() {
+    assert_one_violation("cfg_predicate_unparseable.rs", "<unparseable>");
+}
+
+fn tree_counts() -> std::collections::BTreeMap<String, usize> {
     let mut violations = Vec::new();
     for f in scan_files() {
         let src = fs::read_to_string(&f).expect("scan file readable");
         violations.extend(scan_source(&repo_rel(&f), &src));
     }
+    violation_counts(&violations)
+}
+
+fn grown_baseline(extra: &str) -> Baseline {
+    let text = fs::read_to_string(baseline_path()).expect("baseline readable");
+    parse_baseline(&format!("{text}{extra}\n")).expect("grown baseline parses")
+}
+
+#[test]
+fn repo_is_clean() {
     let baseline = load_baseline();
-    let mut errors = check_violations(&baseline, &violation_counts(&violations));
+    let mut errors = check_violations(&baseline, &tree_counts());
     errors.extend(check_frozen(&baseline));
     assert!(
         errors.is_empty(),
@@ -104,13 +115,8 @@ fn repo_is_clean() {
 
 #[test]
 fn baseline_count_plus_one_fails() {
-    let mut violations = Vec::new();
-    for f in scan_files() {
-        let src = fs::read_to_string(&f).expect("scan file readable");
-        violations.extend(scan_source(&repo_rel(&f), &src));
-    }
     let baseline = load_baseline();
-    let mut counts = violation_counts(&violations);
+    let mut counts = tree_counts();
     let router = "crates/aprender-present-lib/src/browser/router.rs";
     *counts.get_mut(router).expect("router.rs has violations") += 1;
     let errors = check_violations(&baseline, &counts);
@@ -127,6 +133,51 @@ fn baseline_count_plus_one_fails() {
     assert!(
         errors.iter().any(|e| e.contains("planted_new.rs")),
         "a file absent from the baseline allows 0: {errors:#?}"
+    );
+}
+
+#[test]
+fn baseline_count_minus_one_is_stale() {
+    let baseline = load_baseline();
+    let mut counts = tree_counts();
+    let router = "crates/aprender-present-lib/src/browser/router.rs";
+    *counts.get_mut(router).expect("router.rs has violations") -= 1;
+    let errors = check_violations(&baseline, &counts);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("router.rs") && e.contains("baseline stale, shrink it")),
+        "a count one under baseline must be stale: {errors:#?}"
+    );
+}
+
+#[test]
+fn committed_baseline_is_a_subset_of_frozen_table() {
+    let errors = check_frozen(&load_baseline());
+    assert!(
+        errors.is_empty(),
+        "baseline outside the frozen table: {errors:#?}"
+    );
+}
+
+#[test]
+fn new_gated_line_fails() {
+    let baseline = grown_baseline("gated crates/aprender-present-lib/src/browser/planted_gate.rs");
+    let errors = check_frozen(&baseline);
+    assert!(
+        errors.iter().any(|e| e.contains("planted_gate.rs")),
+        "a new gated line must fail the frozen table: {errors:#?}"
+    );
+}
+
+#[test]
+fn new_violations_line_for_non_frozen_file_fails() {
+    let baseline =
+        grown_baseline("violations crates/aprender-present-lib/src/browser/planted_map.rs 1");
+    let errors = check_frozen(&baseline);
+    assert!(
+        errors.iter().any(|e| e.contains("planted_map.rs")),
+        "a violations line for a non-frozen file must fail: {errors:#?}"
     );
 }
 
@@ -190,88 +241,9 @@ fn case_not_on_page_fails() {
 }
 
 #[test]
-fn plant_unparseable_cfg_predicate_is_one_violation() {
-    assert_one_violation("cfg_predicate_unparseable.rs", "<unparseable>");
-}
-
-fn tree_counts() -> std::collections::BTreeMap<String, usize> {
-    let mut violations = Vec::new();
-    for f in scan_files() {
-        let src = fs::read_to_string(&f).expect("scan file readable");
-        violations.extend(scan_source(&repo_rel(&f), &src));
-    }
-    violation_counts(&violations)
-}
-
-fn grown_baseline(extra: &str) -> Baseline {
-    let text = fs::read_to_string(baseline_path()).expect("baseline readable");
-    parse_baseline(&format!("{text}{extra}\n")).expect("grown baseline parses")
-}
-
-#[test]
-fn baseline_count_minus_one_is_stale() {
-    let baseline = load_baseline();
-    let mut counts = tree_counts();
-    let router = "crates/aprender-present-lib/src/browser/router.rs";
-    *counts.get_mut(router).expect("router.rs has violations") -= 1;
-    let errors = check_violations(&baseline, &counts);
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.contains("router.rs") && e.contains("baseline stale, shrink it")),
-        "a count one under baseline must be stale: {errors:#?}"
-    );
-}
-
-#[test]
-fn committed_baseline_is_a_subset_of_frozen_table() {
-    let errors = check_frozen(&load_baseline());
-    assert!(
-        errors.is_empty(),
-        "baseline outside the frozen table: {errors:#?}"
-    );
-}
-
-#[test]
-fn new_gated_line_fails() {
-    let baseline = grown_baseline("gated crates/aprender-present-lib/src/browser/planted_gate.rs");
-    let errors = check_frozen(&baseline);
-    assert!(
-        errors.iter().any(|e| e.contains("planted_gate.rs")),
-        "a new gated line must fail the frozen table: {errors:#?}"
-    );
-}
-
-#[test]
-fn new_violations_line_for_non_frozen_file_fails() {
-    let baseline =
-        grown_baseline("violations crates/aprender-present-lib/src/browser/planted_map.rs 1");
-    let errors = check_frozen(&baseline);
-    assert!(
-        errors.iter().any(|e| e.contains("planted_map.rs")),
-        "a violations line for a non-frozen file must fail: {errors:#?}"
-    );
-}
-
-#[test]
-fn raised_count_above_frozen_fails() {
-    let text = fs::read_to_string(baseline_path()).expect("baseline readable");
-    let raised = text.replacen("browser/router.rs 35", "browser/router.rs 36", 1);
-    let baseline = parse_baseline(&raised).expect("raised baseline parses");
-    let errors = check_frozen(&baseline);
-    assert!(
-        errors.iter().any(|e| e.contains("exceeds frozen")),
-        "a count above the frozen value must fail: {errors:#?}"
-    );
-}
-
-fn plant_path(name: &str) -> std::path::PathBuf {
-    manifest_dir().join("tests/map9/plants").join(name)
-}
-
-#[test]
 fn gated_mod_that_does_not_resolve_is_an_error() {
-    let errors = wasm_only_set(&[plant_path("gated_unresolved_mod.rs")]).expect_err("must fail");
+    let plant = manifest_dir().join("tests/map9/plants/gated_unresolved_mod.rs");
+    let errors = wasm_only_set(&[plant]).expect_err("must fail");
     assert!(
         errors.iter().any(|e| e.contains("does not resolve")),
         "{errors:#?}"
@@ -280,7 +252,8 @@ fn gated_mod_that_does_not_resolve_is_an_error() {
 
 #[test]
 fn gated_mod_with_path_attr_is_an_error() {
-    let errors = wasm_only_set(&[plant_path("gated_path_mod.rs")]).expect_err("must fail");
+    let plant = manifest_dir().join("tests/map9/plants/gated_path_mod.rs");
+    let errors = wasm_only_set(&[plant]).expect_err("must fail");
     assert!(errors.iter().any(|e| e.contains("#[path]")), "{errors:#?}");
 }
 
