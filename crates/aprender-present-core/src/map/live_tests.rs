@@ -214,3 +214,106 @@ fn negative_zero_and_zero_hash_differently() {
     // Mutation: hashing by `==` on the value, rather than its bits, makes 0.0 and -0.0 collide.
     assert_ne!(hash_values(&[0.0]), hash_values(&[-0.0]));
 }
+
+#[test]
+fn gap_then_snapshot_resyncs_the_mirror() {
+    // Mutation: a snapshot that writes values but leaves the seq at 0 refuses the batch at 6 (red).
+    // Mutation: a snapshot that skips the seq update accepts a batch at 5 again (the refusal turns red).
+    let (mut live, mut cache) = setup();
+    let gap = live.apply_batch(&mut cache, ACTIVE, 2, &[(0, 1.0)]);
+    assert_eq!(gap, Err(MapError::BadSeq { have: 0, got: 2 }));
+
+    let snap = vec![1.0f32, 2.0, 3.0, 4.0];
+    let hash = hash_values(&snap);
+    live.apply_snapshot(&mut cache, ACTIVE, 5, snap, hash)
+        .expect("snapshot at seq 5");
+    assert_eq!(live.seq(ACTIVE), Some(5));
+    let repeat = live.apply_batch(&mut cache, ACTIVE, 5, &[(0, 8.0)]);
+    assert_eq!(repeat, Err(MapError::BadSeq { have: 5, got: 5 }));
+
+    live.apply_batch(&mut cache, ACTIVE, 6, &[(0, 9.0)])
+        .expect("batch at seq 6 after resync");
+    let stale = live.apply_batch(&mut cache, ACTIVE, 5, &[(0, 8.0)]);
+    assert_eq!(stale, Err(MapError::BadSeq { have: 6, got: 5 }));
+
+    let reference = [9.0f32, 2.0, 3.0, 4.0];
+    assert_eq!(live.values(ACTIVE), Some(&reference[..]));
+    assert_eq!(live.hash(ACTIVE), Some(hash_values(&reference)));
+}
+
+#[test]
+fn snapshot_with_wrong_hash_refuses_and_changes_nothing() {
+    // Mutation: skipping the hash comparison accepts the bad hash, so the Err assertion turns red.
+    // Mutation: writing the column before the hash check leaves [5,5,5,5] and seq 4 behind (red).
+    let (mut live, mut cache) = setup();
+    let good = vec![1.0f32; 4];
+    live.apply_snapshot(&mut cache, ACTIVE, 3, good.clone(), hash_values(&good))
+        .expect("valid snapshot");
+    let before = (live.clone(), cache.clone());
+
+    let bogus = vec![5.0f32; 4];
+    let err = live.apply_snapshot(&mut cache, ACTIVE, 4, bogus, hash_values(&good));
+    assert_eq!(err, Err(MapError::Malformed("snapshot hash")));
+    assert_refused_changed_nothing(&live, &cache, &before);
+    assert_eq!(live.seq(ACTIVE), Some(3));
+    assert_eq!(live.hash(ACTIVE), Some(hash_values(&good)));
+    assert_eq!(live.values(ACTIVE), Some(&good[..]));
+}
+
+#[test]
+fn snapshot_with_wrong_length_refuses_and_changes_nothing() {
+    // Mutation: skipping the length check replaces the 4-cell column with 3 or 5 cells (red).
+    // Mutation: checking `<` instead of `!=` admits the 3-cell snapshot (the 3-cell case turns red).
+    let (mut live, mut cache) = setup();
+    let before = (live.clone(), cache.clone());
+    for short in [vec![1.0f32; 3], vec![1.0f32; 5]] {
+        let hash = hash_values(&short);
+        let err = live.apply_snapshot(&mut cache, ACTIVE, 1, short, hash);
+        assert_eq!(err, Err(MapError::LengthMismatch));
+        assert_refused_changed_nothing(&live, &cache, &before);
+    }
+    assert_eq!(live.values(ACTIVE), Some(&[0.0f32; 4][..]));
+}
+
+#[test]
+fn snapshot_non_finite_or_unknown_lens_refuses_and_changes_nothing() {
+    // Mutation: no finite check lets the NaN into the column (the Err assertion turns red).
+    // Mutation: creating the column for an unknown lens instead of refusing (values(9) turns red).
+    let (mut live, mut cache) = setup();
+    let before = (live.clone(), cache.clone());
+    let nan = vec![1.0f32, f32::NAN, 1.0, 1.0];
+    let err = live.apply_snapshot(&mut cache, ACTIVE, 1, nan.clone(), hash_values(&nan));
+    assert_eq!(err, Err(MapError::NonFinite("value")));
+    assert_refused_changed_nothing(&live, &cache, &before);
+
+    let ok = vec![1.0f32; 4];
+    let err = live.apply_snapshot(&mut cache, 9, 1, ok.clone(), hash_values(&ok));
+    assert_eq!(err, Err(MapError::UnknownLens(9)));
+    assert_eq!(live.values(9), None);
+    assert_refused_changed_nothing(&live, &cache, &before);
+}
+
+#[test]
+fn snapshot_renders_once_when_active_and_never_when_inactive() {
+    // Mutation: a snapshot invalidating the base or overlay layer too turns the active counts red.
+    // Mutation: a snapshot to an inactive lens rebuilding the lens layer turns the zero counts red.
+    let (mut live, mut cache) = setup();
+    let vals = vec![2.0f32; 4];
+    let hash = hash_values(&vals);
+    let active = live
+        .apply_snapshot(&mut cache, ACTIVE, 1, vals.clone(), hash)
+        .expect("active snapshot");
+    assert_eq!(
+        active.renders,
+        Renders {
+            base: 0,
+            lens: 1,
+            overlay: 0
+        }
+    );
+    let inactive = live
+        .apply_snapshot(&mut cache, INACTIVE, 1, vals, hash)
+        .expect("inactive snapshot");
+    assert_eq!(inactive.renders, Renders::default());
+    assert!(!inactive.frame_requested);
+}

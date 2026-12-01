@@ -87,6 +87,10 @@ impl LiveColumns {
 
     /// Applies one delta batch to `lens` and reports the renders it caused.
     ///
+    /// A stale or repeated `seq` is refused with [`MapError::BadSeq`]. The client treats it as an
+    /// error. aprender-serve's `Mirror::apply_batch` skips the same batch and returns `Ok`. This
+    /// difference is deliberate.
+    ///
     /// `seq` must be exactly one more than the lens's last seq. Every cell must be below the
     /// column length and every value finite. A cell named twice in one batch keeps its later
     /// value. All checks run before any write. On success the cells are written and `cache` is
@@ -123,6 +127,39 @@ impl LiveColumns {
                 *slot = value;
             }
         }
+        col.seq = seq;
+        cache.handle(Event::LensDelta(lens))
+    }
+
+    /// Replaces the whole column of `lens` with a snapshot taken at `seq`, then reports the renders.
+    ///
+    /// This is the resync path after a gap or a late join: the next batch must carry `seq + 1`.
+    /// `values` must have the registered cell count, every value must be finite, and `hash` must
+    /// equal [`hash_values`]`(&values)`. Each check runs before any write, so a refusal changes
+    /// neither the mirror nor the cache. On success the cache is told the lens changed, so the
+    /// renders follow the active/inactive rule of [`apply_batch`](Self::apply_batch).
+    pub fn apply_snapshot(
+        &mut self,
+        cache: &mut Layers,
+        lens: LensId,
+        seq: u64,
+        values: Vec<f32>,
+        hash: u64,
+    ) -> Result<Outcome, MapError> {
+        let col = self
+            .columns
+            .get_mut(&lens)
+            .ok_or(MapError::UnknownLens(lens))?;
+        if values.len() != col.values.len() {
+            return Err(MapError::LengthMismatch);
+        }
+        if values.iter().any(|v| !v.is_finite()) {
+            return Err(MapError::NonFinite("value"));
+        }
+        if hash_values(&values) != hash {
+            return Err(MapError::Malformed("snapshot hash"));
+        }
+        col.values = values;
         col.seq = seq;
         cache.handle(Event::LensDelta(lens))
     }
