@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use super::layers::{Layers, LensId, Outcome, Renders};
+use super::layers::{Event, Layers, LensId, Outcome};
 use super::MapError;
 
 /// FNV-1a 64-bit offset basis.
@@ -23,9 +23,17 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 ///
 /// Equal to aprender-serve `map_feed::hash_values` for the same values.
 pub fn hash_values(values: &[f32]) -> u64 {
-    // RED stub: the real fold lands in the GREEN commit.
-    let _ = (values, FNV_OFFSET, FNV_PRIME);
-    0
+    values
+        .iter()
+        .flat_map(|v| v.to_bits().to_le_bytes())
+        .fold(FNV_OFFSET, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(FNV_PRIME)
+        })
+}
+
+/// True when `cell` indexes a column of `cells` cells.
+fn in_range(cell: u32, cells: usize) -> bool {
+    usize::try_from(cell).is_ok_and(|i| i < cells)
 }
 
 /// One lens column: the last applied seq and the cell values.
@@ -80,9 +88,9 @@ impl LiveColumns {
     /// Applies one delta batch to `lens` and reports the renders it caused.
     ///
     /// `seq` must be exactly one more than the lens's last seq. Every cell must be below the
-    /// column length and every value finite; a repeated lens batch with the same cell keeps the
-    /// later value. On success the cells are written and `cache` is told the lens changed. A
-    /// refusal changes neither the mirror nor the cache.
+    /// column length and every value finite. A cell named twice in one batch keeps its later
+    /// value. All checks run before any write. On success the cells are written and `cache` is
+    /// told the lens changed. A refusal changes neither the mirror nor the cache.
     pub fn apply_batch(
         &mut self,
         cache: &mut Layers,
@@ -90,12 +98,33 @@ impl LiveColumns {
         seq: u64,
         changes: &[(u32, f32)],
     ) -> Result<Outcome, MapError> {
-        // RED stub: refuses nothing and writes nothing. The GREEN commit adds the checks.
-        let _ = (cache, lens, seq, changes);
-        Ok(Outcome {
-            renders: Renders::default(),
-            frame_requested: false,
-        })
+        let col = self
+            .columns
+            .get_mut(&lens)
+            .ok_or(MapError::UnknownLens(lens))?;
+        if col.seq.checked_add(1) != Some(seq) {
+            return Err(MapError::BadSeq {
+                have: col.seq,
+                got: seq,
+            });
+        }
+        let cells = col.values.len();
+        if changes.iter().any(|&(c, _)| !in_range(c, cells)) {
+            return Err(MapError::OutOfRange("cell"));
+        }
+        if changes.iter().any(|&(_, v)| !v.is_finite()) {
+            return Err(MapError::NonFinite("value"));
+        }
+        for &(cell, value) in changes {
+            if let Some(slot) = usize::try_from(cell)
+                .ok()
+                .and_then(|i| col.values.get_mut(i))
+            {
+                *slot = value;
+            }
+        }
+        col.seq = seq;
+        cache.handle(Event::LensDelta(lens))
     }
 }
 

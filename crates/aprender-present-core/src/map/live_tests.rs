@@ -1,7 +1,7 @@
 //! Tests for the client delta mirror (#7759). Each test names the mutation that turns it red.
 
 use super::*;
-use crate::map::{Camera2D, Event};
+use crate::map::{Camera2D, Renders};
 
 /// FNV-1a of the little-endian bits of `[1.0f32]`. Cross-crate parity vector: the same literal is
 /// `HASH_OF_ONE` in `crates/aprender-serve/src/map_feed/tests.rs:7`.
