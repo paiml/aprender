@@ -11,79 +11,43 @@ mod lists;
 
 use lists::*;
 use scan::{manifest_dir, scan_source, Violation};
+use std::collections::BTreeMap;
 use std::fs;
 
+const ROUTER: &str = "crates/aprender-present-lib/src/browser/router.rs";
+
 fn plant_violations(name: &str) -> Vec<Violation> {
-    let src = fs::read_to_string(manifest_dir().join("tests/map9/plants").join(name))
-        .expect("plant readable");
+    let path = manifest_dir().join("tests/map9/plants").join(name);
+    let src = fs::read_to_string(path).expect("plant readable");
     scan_source(&format!("tests/map9/plants/{name}"), &src)
 }
 
-fn assert_one_violation(name: &str, form_contains: &str) {
-    let v = plant_violations(name);
-    assert_eq!(
-        v.len(),
-        1,
-        "{name}: expected exactly one violation, got {v:#?}"
-    );
-    assert!(
-        v[0].form.contains(form_contains),
-        "{name}: form {:?} lacks {form_contains:?}",
-        v[0].form
-    );
-}
-
-fn assert_clean_plant(name: &str) {
-    let v = plant_violations(name);
-    assert!(v.is_empty(), "{name}: expected no violations, got {v:#?}");
-}
-
 #[test]
-fn plant_cfg_on_fn_is_one_violation() {
-    assert_one_violation("cfg_on_fn.rs", "cfg(");
-}
-
-#[test]
-fn plant_cfg_on_block_is_one_violation() {
-    assert_one_violation("cfg_on_block.rs", "cfg(");
-}
-
-#[test]
-fn plant_cfg_on_inline_mod_is_one_violation() {
-    assert_one_violation("cfg_on_inline_mod.rs", "cfg(");
-}
-
-#[test]
-fn plant_cfg_macro_in_expr_is_one_violation() {
-    assert_one_violation("cfg_macro_expr.rs", "cfg!(");
-}
-
-#[test]
-fn plant_target_os_on_out_of_line_mod_is_one_violation() {
-    assert_one_violation("target_os_mod.rs", "target_os");
-}
-
-#[test]
-fn plant_cfg_attr_wasm_is_one_violation() {
-    assert_one_violation("cfg_attr_wasm.rs", "cfg_attr(");
-}
-
-#[test]
-fn plant_feature_wasm_on_fn_is_one_violation() {
-    assert_one_violation("feature_wasm_fn.rs", "feature");
+fn each_plant_is_exactly_one_violation() {
+    let plants = [
+        ("cfg_on_fn.rs", "cfg("),
+        ("cfg_on_block.rs", "cfg("),
+        ("cfg_on_inline_mod.rs", "cfg("),
+        ("cfg_macro_expr.rs", "cfg!("),
+        ("target_os_mod.rs", "target_os"),
+        ("cfg_attr_wasm.rs", "cfg_attr("),
+        ("feature_wasm_fn.rs", "feature"),
+        ("cfg_predicate_unparseable.rs", "<unparseable>"),
+    ];
+    for (name, needle) in plants {
+        let v = plant_violations(name);
+        assert_eq!(v.len(), 1, "{name}: expected one violation, got {v:#?}");
+        assert!(v[0].form.contains(needle), "{name}: form {:?}", v[0].form);
+    }
 }
 
 #[test]
 fn plant_allowed_out_of_line_mods_are_clean() {
-    assert_clean_plant("allowed_mods.rs");
+    let v = plant_violations("allowed_mods.rs");
+    assert!(v.is_empty(), "allowed forms must be clean: {v:#?}");
 }
 
-#[test]
-fn plant_unparseable_cfg_predicate_is_one_violation() {
-    assert_one_violation("cfg_predicate_unparseable.rs", "<unparseable>");
-}
-
-fn tree_counts() -> std::collections::BTreeMap<String, usize> {
+fn tree_counts() -> BTreeMap<String, usize> {
     let mut violations = Vec::new();
     for f in scan_files() {
         let src = fs::read_to_string(&f).expect("scan file readable");
@@ -102,10 +66,7 @@ fn repo_is_clean() {
     let baseline = load_baseline();
     let mut errors = check_violations(&baseline, &tree_counts());
     errors.extend(check_frozen(&baseline));
-    assert!(
-        errors.is_empty(),
-        "target-gate violations over baseline: {errors:#?}"
-    );
+    assert!(errors.is_empty(), "over baseline: {errors:#?}");
 
     let actual = wasm_only_set(&scan_files()).expect("wasm-only walk clean");
     let list = load_list(&list_path()).expect("committed list parses");
@@ -115,48 +76,35 @@ fn repo_is_clean() {
 
 #[test]
 fn baseline_count_plus_one_fails() {
-    let baseline = load_baseline();
     let mut counts = tree_counts();
-    let router = "crates/aprender-present-lib/src/browser/router.rs";
-    *counts.get_mut(router).expect("router.rs has violations") += 1;
-    let errors = check_violations(&baseline, &counts);
+    *counts.get_mut(ROUTER).expect("router.rs has violations") += 1;
+    let errors = check_violations(&load_baseline(), &counts);
     assert!(
         errors.iter().any(|e| e.contains("router.rs")),
-        "a count one over baseline must fail: {errors:#?}"
+        "{errors:#?}"
     );
 
     counts.insert(
-        "crates/aprender-present-lib/src/browser/planted_new.rs".to_string(),
+        "crates/aprender-present-lib/src/browser/planted_new.rs".into(),
         1,
     );
-    let errors = check_violations(&baseline, &counts);
+    let errors = check_violations(&load_baseline(), &counts);
     assert!(
         errors.iter().any(|e| e.contains("planted_new.rs")),
-        "a file absent from the baseline allows 0: {errors:#?}"
+        "{errors:#?}"
     );
 }
 
 #[test]
 fn baseline_count_minus_one_is_stale() {
-    let baseline = load_baseline();
     let mut counts = tree_counts();
-    let router = "crates/aprender-present-lib/src/browser/router.rs";
-    *counts.get_mut(router).expect("router.rs has violations") -= 1;
-    let errors = check_violations(&baseline, &counts);
+    *counts.get_mut(ROUTER).expect("router.rs has violations") -= 1;
+    let errors = check_violations(&load_baseline(), &counts);
     assert!(
         errors
             .iter()
-            .any(|e| e.contains("router.rs") && e.contains("baseline stale, shrink it")),
-        "a count one under baseline must be stale: {errors:#?}"
-    );
-}
-
-#[test]
-fn committed_baseline_is_a_subset_of_frozen_table() {
-    let errors = check_frozen(&load_baseline());
-    assert!(
-        errors.is_empty(),
-        "baseline outside the frozen table: {errors:#?}"
+            .any(|e| e.contains("router.rs") && e.contains("stale")),
+        "{errors:#?}"
     );
 }
 
@@ -166,7 +114,7 @@ fn new_gated_line_fails() {
     let errors = check_frozen(&baseline);
     assert!(
         errors.iter().any(|e| e.contains("planted_gate.rs")),
-        "a new gated line must fail the frozen table: {errors:#?}"
+        "{errors:#?}"
     );
 }
 
@@ -177,8 +125,18 @@ fn new_violations_line_for_non_frozen_file_fails() {
     let errors = check_frozen(&baseline);
     assert!(
         errors.iter().any(|e| e.contains("planted_map.rs")),
-        "a violations line for a non-frozen file must fail: {errors:#?}"
+        "{errors:#?}"
     );
+}
+
+/// Gate errors for a list given as text, through a temp file so `load_list` is the real parser.
+fn gate_errors_for_list(text: &str) -> Vec<String> {
+    let tmp = std::env::temp_dir().join(format!("map9-list-{}.txt", std::process::id()));
+    fs::write(&tmp, text).expect("write temp list");
+    let list = load_list(&tmp).expect("temp list parses");
+    let _ = fs::remove_file(&tmp);
+    let actual = wasm_only_set(&scan_files()).expect("wasm-only walk clean");
+    check_gated(&list, &load_baseline(), &actual, &page_cases(&lab_html()))
 }
 
 #[test]
@@ -190,54 +148,39 @@ fn list_with_one_line_removed_fails() {
         .collect::<Vec<_>>()
         .join("\n");
     assert_ne!(trimmed.trim(), text.trim(), "the map_lab line must exist");
-    let tmp = std::env::temp_dir().join(format!("map9-list-minus-{}.txt", std::process::id()));
-    fs::write(&tmp, trimmed).expect("write temp list");
-    let list = load_list(&tmp).expect("temp list parses");
-    let _ = fs::remove_file(&tmp);
-    let actual = wasm_only_set(&scan_files()).expect("wasm-only walk clean");
-    let errors = check_gated(&list, &load_baseline(), &actual, &page_cases(&lab_html()));
+    let errors = gate_errors_for_list(&trimmed);
     assert!(
         errors.iter().any(|e| e.contains("map_lab.rs")),
-        "a list missing the map_lab line must fail: {errors:#?}"
+        "{errors:#?}"
     );
+}
+
+#[test]
+fn case_not_on_page_or_none_fails() {
+    let text = fs::read_to_string(list_path()).expect("list readable");
+    for (replacement, needle) in [
+        ("-> NO_SUCH_LAB_CASE", "NO_SUCH_LAB_CASE"),
+        ("-> NONE", "NONE is not an accepted case"),
+    ] {
+        let swapped = text.replacen("-> BRUSH_SCATTER_TO_MAP", replacement, 1);
+        let errors = gate_errors_for_list(&swapped);
+        assert!(
+            errors.iter().any(|e| e.contains(needle)),
+            "{replacement}: {errors:#?}"
+        );
+    }
 }
 
 #[test]
 fn extra_gated_file_fails() {
     let list = load_list(&list_path()).expect("committed list parses");
     let mut actual = wasm_only_set(&scan_files()).expect("wasm-only walk clean");
-    actual.insert("crates/aprender-present-lib/src/browser/planted_extra.rs".to_string());
+    actual.insert("crates/aprender-present-lib/src/browser/planted_extra.rs".into());
     let errors = check_gated(&list, &load_baseline(), &actual, &page_cases(&lab_html()));
     assert!(
         errors.iter().any(|e| e.contains("planted_extra")),
-        "a new gated file in neither list must fail: {errors:#?}"
+        "{errors:#?}"
     );
-}
-
-#[test]
-fn case_not_on_page_fails() {
-    let text = fs::read_to_string(list_path()).expect("list readable");
-    assert!(
-        text.contains("-> BRUSH_SCATTER_TO_MAP"),
-        "committed list must name the map_lab case"
-    );
-    let actual = wasm_only_set(&scan_files()).expect("wasm-only walk clean");
-    let baseline = load_baseline();
-    for (replacement, needle) in [
-        ("-> NO_SUCH_LAB_CASE", "NO_SUCH_LAB_CASE"),
-        ("-> NONE", "NONE is not an accepted case"),
-    ] {
-        let swapped = text.replacen("-> BRUSH_SCATTER_TO_MAP", replacement, 1);
-        let tmp = std::env::temp_dir().join(format!("map9-list-case-{}.txt", std::process::id()));
-        fs::write(&tmp, swapped).expect("write temp list");
-        let list = load_list(&tmp).expect("temp list parses");
-        let _ = fs::remove_file(&tmp);
-        let errors = check_gated(&list, &baseline, &actual, &page_cases(&lab_html()));
-        assert!(
-            errors.iter().any(|e| e.contains(needle)),
-            "{replacement} must fail: {errors:#?}"
-        );
-    }
 }
 
 #[test]
@@ -260,10 +203,7 @@ fn gated_mod_with_path_attr_is_an_error() {
 #[test]
 fn gated_mod_inside_inline_mod_is_found() {
     let decls = mod_decls("mod outer { #[cfg(target_arch = \"wasm32\")] mod inner; }");
-    assert_eq!(decls.len(), 1, "one out-of-line decl: {}", decls.len());
-    assert!(
-        decls[0].wasm_gated,
-        "the decl keeps its wasm gate inside an inline mod"
-    );
+    assert_eq!(decls.len(), 1, "one out-of-line decl");
+    assert!(decls[0].wasm_gated, "gate kept inside an inline mod");
     assert_eq!(decls[0].inline, vec!["outer".to_string()]);
 }
