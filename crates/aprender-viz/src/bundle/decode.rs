@@ -41,6 +41,12 @@ pub enum BundleError {
         /// The requested table name.
         table: String,
     },
+    /// The builder refused its input; `what` names the offender, e.g. a CSV row or a feature.
+    #[error("bundle build refused: {what}")]
+    Build {
+        /// What was refused and which input named it.
+        what: String,
+    },
 }
 
 /// Which verification step rejected a part.
