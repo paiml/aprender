@@ -4,6 +4,8 @@
 //! and no clock: the caller passes `now_ms`. Every method returns a [`Report`] with the renders
 //! the layer scheduler performed and the history write the host must make, if any.
 
+use std::collections::BTreeSet;
+
 use super::{
     camera::Camera2D,
     check_point,
@@ -126,6 +128,28 @@ impl Interaction {
     /// The URL state as the history policy holds it.
     pub fn url_state(&self) -> &UrlState {
         self.history.state()
+    }
+
+    /// Brushed selection set.
+    pub fn brushed(&self) -> &BTreeSet<EntityId> {
+        self.layers.brushed()
+    }
+
+    /// Switches the active lens: one lens render and one history entry. Switching to the lens
+    /// already active is a no-op.
+    pub fn switch_lens(&mut self, lens: LensId, now_ms: u64) -> Result<Report, MapError> {
+        if self.layers.active_lens() == Some(lens) {
+            return Ok(quiet());
+        }
+        let out = self.layers.handle(Event::LensSwitch(lens))?;
+        let nav = self.history.apply(UrlEvent::Lens(Some(lens)), now_ms)?;
+        Ok(report(out, nav))
+    }
+
+    /// Replaces the brushed selection set: one overlay render, no history entry.
+    pub fn brush(&mut self, cells: BTreeSet<EntityId>) -> Result<Report, MapError> {
+        let out = self.layers.set_brush(cells);
+        Ok(report(out, Nav::Nothing))
     }
 
     /// Pointer over a screen pixel: sets the hovered cell. Writes no history.
