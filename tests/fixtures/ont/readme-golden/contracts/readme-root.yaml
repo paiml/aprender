@@ -1,0 +1,18 @@
+name: readme-root
+version: "1.0.0"
+metadata:
+  version: "1.0.0"
+  kind: pattern
+entity:
+  type: readme
+  ref: README.md
+shape:
+  targetClass: readme:Readme
+  closed: true
+  properties:
+    - {path: readme:schemaVersion, minCount: 1, maxCount: 1, pattern: "^[0-9]+\\.[0-9]+$"}
+    - {path: readme:kind, minCount: 1, maxCount: 1, in: [library, cli, service, spec]}
+    - {path: readme:entrypoint, minCount: 1, resolves: path}
+    - {path: readme:verifiedCommand, minCount: 1, resolves: ci-step}
+    - {path: readme:section, minCount: 3}
+    - {path: readme:contractCount, maxCount: 1, resolves: census}

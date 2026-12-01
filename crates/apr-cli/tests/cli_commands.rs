@@ -154,6 +154,8 @@ fn registered_commands() -> Vec<&'static str> {
         "pv",
         // #6991: the proven-only plot verb (trueno_viz::plot_cli); not aprender-present plot
         "plot",
+        // README-001: README.md rendered from docs/readme/
+        "readme",
         // APR-MAP-001 MAP-4 S5: `apr map bundle` (trueno_viz::bundle::cli)
         "map",
     ]
@@ -1583,6 +1585,20 @@ fn apr_plot_help_has_no_ticket_or_internal_path() {
             "{args:?}: {text}"
         );
     }
+}
+
+/// README-001: `apr readme` is wired, and a directory with no spec is unmeasured (exit 2).
+#[test]
+fn readme_comply_without_a_spec_exits_two() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = apr_binary()
+        .args(["readme", "comply"])
+        .current_dir(dir.path())
+        .output()
+        .expect("run apr");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("README.spec.yaml"), "{err}");
 }
 
 /// APR-MAP-001 MAP-4 S5: `apr map bundle --help` is a real verb with its flags, so it exits 0.

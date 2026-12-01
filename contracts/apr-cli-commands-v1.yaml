@@ -929,6 +929,14 @@ commands:
     kinds: {generative: no-model, embedding: no-model}
     side_effects: [filesystem]
 
+  # README-001: README.md rendered from docs/readme/ (aprender_contracts_cli::readme_apr).
+  - name: readme
+    category: tools
+    description: "Render README.md from docs/readme/, check it complies, and score it"
+    requires_model: false
+    kinds: {generative: no-model, embedding: no-model}
+    side_effects: [filesystem]
+    subcommands: [comply, render, score]
   # APR-MAP-001 MAP-4 S5: `apr map bundle` writes a parquet bundle (trueno_viz::bundle::cli).
   - name: map
     category: tools

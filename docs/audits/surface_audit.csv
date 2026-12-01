@@ -382,6 +382,9 @@ apr,apr rag info,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/ap
 apr,apr rag query,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:184,low
 apr,apr rag transcribe,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:228,low
 apr,apr react-trace-lint,1,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:948,low
+apr,apr readme comply,6,x86_64-linux,NONE,no,6,contracts-pv,crates/apr-cli/src/commands_enum.rs:1037,high
+apr,apr readme render,6,x86_64-linux,NONE,no,6,contracts-pv,crates/apr-cli/src/commands_enum.rs:1037,high
+apr,apr readme score,6,x86_64-linux,NONE,no,6,contracts-pv,crates/apr-cli/src/commands_enum.rs:1037,high
 apr,apr registry aliases,6,x86_64-linux,llama.cpp,no,10,apr-core-commands,crates/apr-cli/src/commands/registry.rs:12,high
 apr,apr registry-quota-lint,1,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1186,high
 apr,apr rerank,6,x86_64-linux,huggingface-transformers,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1278,high
@@ -910,17 +913,17 @@ aprender-train-shell,aprender-train-shell --version,7,x86_64-linux,NONE,no,12,te
 aprender-verify,aprender-verify --version,7,x86_64-linux,NONE,no,0,entrypoint-and-mcp,crates/aprender-verify-ml/src/bin/verificar.rs:20,high
 aprender-zram,aprender-zram --version,7,x86_64-linux,NONE,no,8,rag-eval,crates/aprender-zram-cli/src/lib.rs:23,high
 aprender-zram-generator,aprender-zram-generator --version,7,x86_64-linux,NONE,no,0,entrypoint-and-mcp,crates/aprender-zram-generator/src/main.rs:33,high
-aprender-ci-tools,aprender-ci-tools publishable-crates,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:28,high
-aprender-ci-tools,aprender-ci-tools package-include-diff,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:31,high
-aprender-ci-tools,aprender-ci-tools coverage-report-scope,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:39,high
-aprender-ci-tools,aprender-ci-tools tarball-shrink-report,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:46,high
-aprender-ci-tools,aprender-ci-tools tarball-workspace,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:55,high
-aprender-ci-tools,aprender-ci-tools tarball-build-errors,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:68,high
-aprender-ci-tools,aprender-ci-tools dag-status,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:77,high
-aprender-ci-tools,aprender-ci-tools git-patch-id,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:106,high
-aprender-ci-tools,aprender-ci-tools llama-fit-verdict,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:121,high
-aprender-ci-tools,aprender-ci-tools ladder-cells-produce,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:130,high
-aprender-ci-tools,aprender-ci-tools --version,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:16,high
+aprender-ci-tools,aprender-ci-tools publishable-crates,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:29,high
+aprender-ci-tools,aprender-ci-tools package-include-diff,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:32,high
+aprender-ci-tools,aprender-ci-tools coverage-report-scope,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:40,high
+aprender-ci-tools,aprender-ci-tools tarball-shrink-report,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:47,high
+aprender-ci-tools,aprender-ci-tools tarball-workspace,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:56,high
+aprender-ci-tools,aprender-ci-tools tarball-build-errors,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:69,high
+aprender-ci-tools,aprender-ci-tools dag-status,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:78,high
+aprender-ci-tools,aprender-ci-tools git-patch-id,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:127,high
+aprender-ci-tools,aprender-ci-tools llama-fit-verdict,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:142,high
+aprender-ci-tools,aprender-ci-tools ladder-cells-produce,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:151,high
+aprender-ci-tools,aprender-ci-tools --version,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:17,high
 aprender-rollup,aprender-rollup plan,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:180,high
 aprender-rollup,aprender-rollup build,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:180,high
 aprender-rollup,aprender-rollup --version,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:171,high

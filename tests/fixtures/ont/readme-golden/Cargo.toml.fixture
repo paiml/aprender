@@ -1,0 +1,9 @@
+[package]
+name = "gold"
+version = "1.2.3"
+edition = "2021"
+description = "A golden fixture crate."
+license = "MIT"
+repository = "https://github.com/example/gold"
+
+[workspace]
