@@ -3,11 +3,17 @@
 //! Synchronous and in-memory: no filesystem access and no clock. Corrupt input is an error,
 //! never a panic.
 
+#[cfg(feature = "bundle-build")]
+pub mod build;
 pub mod decode;
 pub mod manifest;
 pub mod source;
 pub mod verify;
 pub mod write;
+
+#[cfg(all(test, feature = "bundle-build"))]
+#[path = "build_tests.rs"]
+mod build_tests;
 
 #[cfg(test)]
 #[path = "decode_tests.rs"]
