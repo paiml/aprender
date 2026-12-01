@@ -77,8 +77,8 @@ pacha = { workspace = true, optional = true }
 trueno-viz = { workspace = true, optional = true, features = ["terminal"] }
 
 # HTTP server ONLY (swappable via HttpServer trait)
-axum = { version = "0.7", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+axum = { version = "0.7", optional = true, features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time"], optional = true }
 tokio-stream = { version = "0.1", optional = true }
 tower = { version = "0.5", default-features = false, features = ["util"], optional = true }
 # `catch-panic`: #2506 — a handler panic dropped the connection, so the client
@@ -190,6 +190,9 @@ provable-contracts = { workspace = true }  # versioned (#4175): tests call its i
 # consumer. Already a build-dependency (build.rs parses binding.yaml); a
 # build-dependency is not linked into the test binary, so it is declared here too.
 serde-saphyr = { workspace = true }
+# MAP-8 WebSocket integration test client (PMAT-7553): already in Cargo.lock via axum's ws stack,
+# so no new package. `connect` only: plain ws://127.0.0.1, no TLS stack.
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect"] }
 
 # Visual regression testing framework (playbooks, TUI testing, GPU pixel verification)
 jugar-probar = { path = "../aprender-test-lib", package = "aprender-test-lib", features = ["tui", "gpu"] }
