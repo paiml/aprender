@@ -11,6 +11,7 @@ pub mod camera;
 pub mod cull;
 pub mod layers;
 pub mod lod;
+pub mod minimap;
 pub mod sprites;
 pub mod urlstate;
 
@@ -25,6 +26,7 @@ pub use layers::{
     EntityId, Event, Layers, LensId, Outcome, OverlayChange, Renders, CACHE_MARGIN_PX,
 };
 pub use lod::{tier_for_radius, LodTier, BOUNDARIES_PX};
+pub use minimap::Minimap;
 pub use sprites::{generate_sprite, side_for_bucket, size_bucket, Sprite, SpriteAtlas};
 
 /// Largest magnitude accepted for any coordinate, pixel offset or viewport size. With the scale
