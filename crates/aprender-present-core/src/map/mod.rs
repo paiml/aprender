@@ -9,6 +9,7 @@ use std::fmt;
 
 pub mod camera;
 pub mod cull;
+pub mod dock_layout;
 pub mod layers;
 pub mod lod;
 pub mod sprites;
