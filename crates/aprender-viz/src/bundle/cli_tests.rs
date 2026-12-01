@@ -181,3 +181,16 @@ fn a_part_file_without_a_manifest_is_refused_without_force_and_left_alone() {
     assert_eq!(fs::read(fx.out.join("cells.parquet")).expect("still there"), b"not yours");
     assert!(!fx.out.join("manifest.json").exists(), "a refused run writes no manifest");
 }
+
+#[test]
+fn a_run_that_fails_writing_a_part_writes_no_manifest_and_leaves_no_tmp_file() {
+    let fx = fixture("partial");
+    fs::create_dir_all(fx.out.join("shapes.parquet")).expect("a directory where a part goes");
+    assert!(run(&fx, true).is_err(), "the part write fails");
+    assert!(!fx.out.join("manifest.json").exists(), "the manifest is written last, so none here");
+    let names: Vec<String> = fs::read_dir(&fx.out)
+        .expect("output directory is readable")
+        .map(|e| e.expect("directory entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().all(|n| !n.ends_with(".tmp")), "a temp file is left: {names:?}");
+}

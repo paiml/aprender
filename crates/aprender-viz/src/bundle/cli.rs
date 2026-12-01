@@ -135,11 +135,17 @@ pub fn run_map_bundle(args: &MapBundleArgs) -> Result<Summary, MapBundleError> {
     }
 
     fs::create_dir_all(args.out).map_err(|source| write_error(args.out, source))?;
+    // The manifest is the commit marker: the parts are written first, the manifest last. A
+    // `--force` rerun removes the old manifest first, so a run that dies partway leaves no
+    // manifest over parts it does not describe.
     let manifest_path = args.out.join(MANIFEST_FILE);
-    write_output(&manifest_path, &built.manifest)?;
+    if manifest_path.exists() {
+        fs::remove_file(&manifest_path).map_err(|source| write_error(&manifest_path, source))?;
+    }
     for (name, bytes) in &built.parts {
         write_output(&args.out.join(name), bytes)?;
     }
+    write_output(&manifest_path, &built.manifest)?;
 
     let manifest = Manifest::parse(&built.manifest)?;
     let parts = manifest
@@ -163,6 +169,20 @@ fn write_error(path: &Path, source: std::io::Error) -> MapBundleError {
     MapBundleError::Write { path: path.to_path_buf(), source }
 }
 
+/// Write `bytes` to a `<path>.tmp` beside `path`, then rename it into place, so `path` never holds
+/// a partial file. A failed write removes its temp file.
 fn write_output(path: &Path, bytes: &[u8]) -> Result<(), MapBundleError> {
-    fs::write(path, bytes).map_err(|source| write_error(path, source))
+    let tmp = tmp_path(path);
+    let written = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    written.map_err(|source| {
+        let _ = fs::remove_file(&tmp);
+        write_error(path, source)
+    })
+}
+
+/// `<path>.tmp`: the file a part is written to before it is renamed to `path`.
+fn tmp_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    PathBuf::from(name)
 }
