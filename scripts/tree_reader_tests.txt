@@ -235,6 +235,7 @@ aprender-test-cli	--lib	dev_server
 aprender-test-cli	--lib	handlers::llm
 aprender-test-cli	--lib	score
 aprender-test-cli	--lib	tree
+aprender-test-lib	--lib	<root>
 aprender-test-lib	--lib	file_ops
 aprender-test-lib	--lib	llm::prompts
 aprender-test-lib	--lib	perf_gate
