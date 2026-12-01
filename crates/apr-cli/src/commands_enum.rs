@@ -1036,6 +1036,10 @@ pub enum Commands {
     #[cfg(feature = "visualization")]
     #[command(subcommand)]
     Map(MapCommand),
+
+    /// README.md rendered from docs/readme/: render, comply, score
+    #[command(subcommand)]
+    Readme(aprender_contracts_cli::readme_apr::Action),
 }
 
 /// Subcommands for `apr map` (APR-MAP-001 MAP-4).

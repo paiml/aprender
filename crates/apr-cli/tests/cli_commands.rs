@@ -156,6 +156,8 @@ fn registered_commands() -> Vec<&'static str> {
         "plot",
         // APR-MAP-001 MAP-4 S5: `apr map bundle` (trueno_viz::bundle::cli)
         "map",
+        // README-001: README.md rendered from docs/readme/
+        "readme",
     ]
 }
 
@@ -1761,4 +1763,18 @@ fn apr_map_bundle_write_failure_exits_seven_naming_the_file() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(7), "{stderr}");
     assert!(stderr.contains("shapes.parquet"), "{stderr}");
+}
+
+/// README-001: `apr readme` is wired, and a directory with no spec is unmeasured (exit 2).
+#[test]
+fn readme_comply_without_a_spec_exits_two() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = apr_binary()
+        .args(["readme", "comply"])
+        .current_dir(dir.path())
+        .output()
+        .expect("run apr");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("README.spec.yaml"), "{err}");
 }

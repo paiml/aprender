@@ -937,6 +937,14 @@ commands:
     kinds: {generative: no-model, embedding: no-model}
     side_effects: [filesystem]
     subcommands: [bundle]
+  # README-001: README.md rendered from docs/readme/ (aprender_contracts_cli::readme_apr).
+  - name: readme
+    category: tools
+    description: "Render README.md from docs/readme/, check it complies, and score it"
+    requires_model: false
+    kinds: {generative: no-model, embedding: no-model}
+    side_effects: [filesystem]
+    subcommands: [comply, render, score]
 
   # Hidden (#[command(hide = true)]): a gate input, not a user command, so it is
   # absent from `apr --help` and from cli_commands.rs registered_commands().

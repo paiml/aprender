@@ -103,12 +103,21 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             aprender_contracts_cli::dispatch(command.clone())
                 .map_err(|e| CliError::ValidationFailed(format!("pv: {e}"))),
         ),
+        _ => dispatch_render_cli_commands(cli),
+    }
+}
+
+/// The plot, map and readme verbs: split from `dispatch_sibling_cli_commands` to keep its
+/// complexity under the pre-commit threshold.
+fn dispatch_render_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
+    match cli.command.as_ref() {
         #[cfg(feature = "visualization")]
         Commands::Plot(args) => Some(plot_result(args, cli.json, cli.quiet)),
         #[cfg(feature = "visualization")]
         Commands::Map(MapCommand::Bundle(args)) => {
             Some(map_bundle_result(args, cli.json, cli.quiet))
         }
+        Commands::Readme(action) => Some(readme_result(action)),
         _ => None,
     }
 }
@@ -172,6 +181,17 @@ fn map_bundle_error_to_cli(e: trueno_viz::bundle::cli::MapBundleError) -> CliErr
             format!("map bundle: cannot write {}: {source}", path.display()),
         )),
     }
+}
+
+/// `apr readme` exits 0 · 1 violations · 2 usage or unmeasured, run in the current directory.
+fn readme_result(action: &aprender_contracts_cli::readme_apr::Action) -> Result<(), CliError> {
+    let (code, text) = aprender_contracts_cli::readme_apr::run(action, std::path::Path::new("."));
+    if code == 0 {
+        println!("{text}");
+        return Ok(());
+    }
+    eprintln!("{text}");
+    std::process::exit(i32::from(code))
 }
 
 /// `apr plot` (#6991): the proven-only verb, run from the `plot_cli` library function, so
