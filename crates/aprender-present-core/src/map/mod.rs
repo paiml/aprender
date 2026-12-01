@@ -9,6 +9,7 @@ use std::fmt;
 
 pub mod aggregate;
 pub mod brush;
+pub mod brush_scatter;
 pub mod camera;
 pub mod cull;
 pub mod dock_layout;
