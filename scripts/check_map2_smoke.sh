@@ -6,7 +6,7 @@
 # wasm32 build host; the browser runs on this machine against the artifacts copied back.
 #
 # The page is crates/aprender-viz/tests/map2_smoke/index.html. Its only script is the wasm-bindgen
-# bootstrap (init, then map2_smoke_draw). The export is crates/aprender-viz/src/wasm_map2.rs.
+# bootstrap (init, then map2_smoke_draw). The export is crates/aprender-viz/src/wasm_map2.rs; the frame it draws is map2_frame.rs.
 #
 # Modes:
 #   (no args)     ship HEAD to kfocus, build, serve, screenshot in headless Chrome, compare pixels.
@@ -23,12 +23,12 @@ set -euo pipefail
 KFOCUS="${MAP2_KFOCUS_HOST:-kfocus}"
 REMOTE_ROOT_REL="map2-7510"
 REL_SITE_HTML="crates/aprender-viz/tests/map2_smoke/index.html"
-REL_SRC="crates/aprender-viz/src/wasm_map2.rs"
+REL_SRC="crates/aprender-viz/src/map2_frame.rs"
 PORT="${MAP2_PORT:-18765}"
 EXPECT_SIDE=256
 
 # x y r g b label. Every point is at least 20 px from a polygon edge.
-# Fill and background are the values in wasm_map2.rs (MAP2_FILL, MAP2_BACKGROUND).
+# Fill and background are the values in map2_frame.rs (MAP2_FILL, MAP2_BACKGROUND).
 PIXELS="128 128 31 119 180 interior-centre
 60 128 31 119 180 interior-left
 128 200 31 119 180 interior-lower
@@ -113,7 +113,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cd "$REPO"
 git fetch -q "$ROOT/map2.bundle" HEAD
 git reset -q --hard FETCH_HEAD
-SRC=crates/aprender-viz/src/wasm_map2.rs
+SRC=crates/aprender-viz/src/map2_frame.rs
 if [ "$MODE" = planted ]; then
     sed -i '/^pub const MAP2_FILL: Rgba/ s/180);/181);/' "$SRC"
     changed="$(git diff --numstat -- "$SRC" | awk '{print $1 + $2}')"
