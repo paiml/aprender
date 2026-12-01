@@ -154,6 +154,8 @@ fn registered_commands() -> Vec<&'static str> {
         "pv",
         // #6991: the proven-only plot verb (trueno_viz::plot_cli); not aprender-present plot
         "plot",
+        // APR-MAP-001 MAP-4 S5: `apr map bundle` (trueno_viz::bundle::cli)
+        "map",
     ]
 }
 
@@ -1581,4 +1583,47 @@ fn apr_plot_help_has_no_ticket_or_internal_path() {
             "{args:?}: {text}"
         );
     }
+}
+
+/// APR-MAP-001 MAP-4 S5: `apr map bundle --help` is a real verb with its flags, so it exits 0.
+#[test]
+fn apr_map_bundle_help_exits_zero() {
+    let out = apr_binary()
+        .args(["map", "bundle", "--help"])
+        .output()
+        .expect("failed to run apr map bundle --help");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("--shapes") && stdout.contains("--hex-radius"),
+        "{stdout}"
+    );
+}
+
+/// APR-MAP-001 MAP-4 S5: a missing `--shapes` is a usage error: non-zero, and clap names the flag.
+#[test]
+fn apr_map_bundle_without_shapes_exits_non_zero() {
+    let out = apr_binary()
+        .args([
+            "map",
+            "bundle",
+            "--join",
+            "iso_a3",
+            "--csv",
+            "values.csv",
+            "--key",
+            "iso_a3",
+            "--values",
+            "pop",
+            "--hex-radius",
+            "0.01",
+            "--out",
+            "bundle",
+        ])
+        .output()
+        .expect("failed to run apr map bundle");
+    assert!(!out.status.success(), "a run without --shapes must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--shapes"), "{stderr}");
 }

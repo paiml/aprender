@@ -105,8 +105,32 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         ),
         #[cfg(feature = "visualization")]
         Commands::Plot(args) => Some(plot_result(args, cli.json, cli.quiet)),
+        #[cfg(feature = "visualization")]
+        Commands::Map(MapCommand::Bundle(args)) => Some(map_bundle_result(args)),
         _ => None,
     }
+}
+
+/// `apr map bundle` (APR-MAP-001 MAP-4): `trueno_viz::bundle::cli` builds and writes the bundle;
+/// this only passes the paths through and prints its report. Every refusal names the offending
+/// path or input and exits as an input error.
+#[cfg(feature = "visualization")]
+fn map_bundle_result(args: &MapBundleFlags) -> Result<(), CliError> {
+    let summary =
+        trueno_viz::bundle::cli::run_map_bundle(&trueno_viz::bundle::cli::MapBundleArgs {
+            shapes: &args.shapes,
+            topojson: args.topojson,
+            join_property: &args.join,
+            csv: &args.csv,
+            key_column: &args.key,
+            value_columns: &args.values,
+            hex_radius: args.hex_radius,
+            out: &args.out,
+            force: args.force,
+        })
+        .map_err(|e| CliError::InvalidInput(format!("map bundle: {e}")))?;
+    print!("{}", summary.render());
+    Ok(())
 }
 
 /// `apr plot` (#6991): the proven-only verb, run from the `plot_cli` library function, so
