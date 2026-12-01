@@ -381,6 +381,9 @@ apr,apr rag info,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/ap
 apr,apr rag query,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:184,low
 apr,apr rag transcribe,6,x86_64-linux,huggingface-transformers,no,8,rag-eval,crates/aprender-rag-cli/src/lib.rs:228,low
 apr,apr react-trace-lint,1,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:948,low
+apr,apr readme comply,6,x86_64-linux,NONE,no,6,contracts-pv,crates/apr-cli/src/commands_enum.rs:1037,high
+apr,apr readme render,6,x86_64-linux,NONE,no,6,contracts-pv,crates/apr-cli/src/commands_enum.rs:1037,high
+apr,apr readme score,6,x86_64-linux,NONE,no,6,contracts-pv,crates/apr-cli/src/commands_enum.rs:1037,high
 apr,apr registry aliases,6,x86_64-linux,llama.cpp,no,10,apr-core-commands,crates/apr-cli/src/commands/registry.rs:12,high
 apr,apr registry-quota-lint,1,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1186,high
 apr,apr rerank,6,x86_64-linux,huggingface-transformers,yes,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1278,high
