@@ -106,7 +106,9 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         #[cfg(feature = "visualization")]
         Commands::Plot(args) => Some(plot_result(args, cli.json, cli.quiet)),
         #[cfg(feature = "visualization")]
-        Commands::Map(MapCommand::Bundle(args)) => Some(map_bundle_result(args)),
+        Commands::Map(MapCommand::Bundle(args)) => {
+            Some(map_bundle_result(args, cli.json, cli.quiet))
+        }
         _ => None,
     }
 }
@@ -115,7 +117,7 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
 /// this only passes the paths through and prints its report. Every refusal names the offending
 /// path or input and exits as an input error.
 #[cfg(feature = "visualization")]
-fn map_bundle_result(args: &MapBundleFlags) -> Result<(), CliError> {
+fn map_bundle_result(args: &MapBundleFlags, json: bool, quiet: bool) -> Result<(), CliError> {
     let summary =
         trueno_viz::bundle::cli::run_map_bundle(&trueno_viz::bundle::cli::MapBundleArgs {
             shapes: &args.shapes,
@@ -129,8 +131,33 @@ fn map_bundle_result(args: &MapBundleFlags) -> Result<(), CliError> {
             force: args.force,
         })
         .map_err(map_bundle_error_to_cli)?;
-    print!("{}", summary.render());
+    if quiet {
+        return Ok(());
+    }
+    if json {
+        println!("{}", map_bundle_summary_json(&summary));
+    } else {
+        print!("{}", summary.render());
+    }
     Ok(())
+}
+
+/// The `--json` report: one object, the parts in manifest order and the eager gzip total.
+#[cfg(feature = "visualization")]
+fn map_bundle_summary_json(summary: &trueno_viz::bundle::cli::Summary) -> serde_json::Value {
+    use trueno_viz::bundle::manifest::PartKind;
+    let parts: Vec<serde_json::Value> = summary
+        .parts
+        .iter()
+        .map(|p| {
+            let kind = match p.kind {
+                PartKind::Eager => "eager",
+                PartKind::Lazy => "lazy",
+            };
+            serde_json::json!({"name": p.name, "kind": kind, "bytes": p.bytes, "rows": p.rows})
+        })
+        .collect();
+    serde_json::json!({"parts": parts, "eager_gzip_bytes": summary.eager_gzip_bytes})
 }
 
 /// A refused input or flag is `InvalidInput` (4). A file that could not be written is an I/O
