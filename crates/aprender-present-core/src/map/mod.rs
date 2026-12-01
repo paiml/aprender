@@ -13,6 +13,7 @@ pub mod cull;
 pub mod layers;
 pub mod live;
 pub mod lod;
+pub mod paint;
 pub mod sprites;
 pub mod urlstate;
 
@@ -29,6 +30,7 @@ pub use layers::{
 };
 pub use live::{hash_values, LiveColumns};
 pub use lod::{tier_for_radius, LodTier, BOUNDARIES_PX};
+pub use paint::{grid_cells, paint_cells};
 pub use sprites::{generate_sprite, side_for_bucket, size_bucket, Sprite, SpriteAtlas};
 
 /// Largest magnitude accepted for any coordinate, pixel offset or viewport size. With the scale
