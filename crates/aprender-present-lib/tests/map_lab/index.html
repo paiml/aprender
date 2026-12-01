@@ -7,7 +7,7 @@
 <title>MAP-8 lab: live delta paint and map interaction</title>
 </head>
 <body style="margin:0">
-<canvas id="lab"></canvas>
+<canvas id="lab" tabindex="0"></canvas>
 <pre id="result"></pre>
 <div id="controls">
 <button type="button" data-control="help">Help</button>
@@ -250,7 +250,7 @@ await run("REPAINT_ONLY_ON_LENS", async () => {
 const CHECKS = {
   help: () => { const b = lab.help_visible(); clickControl("help"); return lab.help_visible() !== b; },
   "lens-switch": () => { const b = lab.active_lens(); clickControl("lens-switch"); return lab.active_lens() !== b; },
-  "copy-link": () => { clickControl("copy-link"); const h = lab.copied_link().split("#")[1] ?? ""; return h.length > 0 && lab.hash_matches(h); },
+  "copy-link": () => { const before = lab.copied_link(); key("ArrowLeft"); clickControl("copy-link"); const after = lab.copied_link(); const h = after.split("#")[1] ?? ""; return after !== before && h.length > 0 && lab.hash_matches(h); },
 };
 
 await run("CONTROL_LIST", async () => {
