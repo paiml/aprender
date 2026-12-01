@@ -44,7 +44,7 @@ verdict() {
 held() { local l; for l in $HOLD_LABELS; do grep -qxF "$l" <<<"$2" && return 0; done; grep -qwF "$1" <<<"${MQ_TRAIN_HELD:-}"; } # PR LABELS
 push_halves() { local h; mapfile -t h < <(bisect "$1"); [ "${#h[@]}" -eq 2 ] && printf '%s\n%s\n' "${h[1]}" "${h[0]}" >> "$STATE/stack"; }
 pop() { local t; t=$(tail -n 1 "$STATE/stack" 2>/dev/null) || true; [ -n "$t" ] && sed -i '$d' "$STATE/stack"; echo "$t"; }
-say() { printf '%s | mq-train | %s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$1" >> "$INBOX"; }
+say() { printf '%s | mq-train | %s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$1" >> "$INBOX"; }  # bashrs disable-line=DET002  (log timestamp only; never names an artifact)
 hashes() { printf "#%s " $1 | sed "s/ $//"; } # "1 2" -> "#1 #2"
 
 if [ "${1:-}" = --self-test ]; then
@@ -119,7 +119,7 @@ if [ -z "$batch" ]; then
 fi
 [ -n "$batch" ] || exit 0
 [ "$dry" = 1 ] && { echo "would test batch: $batch"; exit 0; }
-id="$(date -u +%Y%m%dT%H%M%SZ)"; wt="$STATE/wt"; refs=""
+id="$(date -u +%Y%m%dT%H%M%SZ)"; wt="$STATE/wt"; refs=""  # bashrs disable-line=DET002  (uniqueness of the train branch name, per .bashrsignore DET002 rationale)
 [ -d "$wt" ] || git -C "$HERE/.." worktree add -q --detach "$wt" origin/main || exit 2
 git -C "$wt" fetch -q origin main || exit 2
 for pr in $batch; do git -C "$wt" fetch -q origin "pull/$pr/head:mq-src/$pr-$id" && refs="$refs mq-src/$pr-$id"; done
