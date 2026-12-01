@@ -141,7 +141,8 @@ fn check_order(parts: &[Part]) -> Result<(), BundleError> {
     Ok(())
 }
 
-/// A table names exactly one part, eager or lazy, so `Bundle::lazy` can look a table up unambiguously.
+/// A table names exactly one part, eager or lazy, so `Bundle::lazy` can look a table up
+/// unambiguously.
 fn check_tables(parts: &[Part]) -> Result<(), BundleError> {
     let mut owner: BTreeMap<&str, &str> = BTreeMap::new();
     for (i, part) in parts.iter().enumerate() {
@@ -169,11 +170,36 @@ fn check_part_name(index: usize, name: &str) -> Result<(), BundleError> {
     if name.is_empty() {
         return Err(refuse(field, "must not be empty"));
     }
-    if name.starts_with('/') {
-        return Err(refuse(field, format!("must be a relative path, got `{name}`")));
+    if let Some(c) = name.chars().find(|c| c.is_control()) {
+        return Err(refuse(
+            field,
+            format!("must not contain control character U+{:04X}", c as u32),
+        ));
     }
-    if name.contains("..") {
-        return Err(refuse(field, "must not contain `..`"));
+    if name.contains('\\') {
+        return Err(refuse(field, "must not contain `\\`"));
+    }
+    if name.contains(':') {
+        return Err(refuse(field, "must not contain `:`"));
+    }
+    check_segments(&field, name)
+}
+
+/// Each `/`-separated segment is checked on its own: `a..b.parquet` is a name, `a/../b` is not.
+/// A leading `/`, a trailing `/` and a doubled `/` all produce an empty segment.
+fn check_segments(field: &str, name: &str) -> Result<(), BundleError> {
+    for segment in name.split('/') {
+        match segment {
+            "" => {
+                return Err(refuse(
+                    field,
+                    "must not contain an empty segment (`/` at an end, or `//`)",
+                ))
+            }
+            "." => return Err(refuse(field, "must not contain a `.` segment")),
+            ".." => return Err(refuse(field, "must not contain a `..` segment")),
+            _ => {}
+        }
     }
     Ok(())
 }
