@@ -356,3 +356,59 @@ fn each_selection_change_in_a_sequence_adds_exactly_one_entry() {
         "5, then 6, then clear; the repeated 6 adds nothing"
     );
 }
+
+#[test]
+fn question_mark_toggles_help_with_one_overlay_render_and_no_history() {
+    let (mut it, _) = start(10.0);
+    assert!(!it.help_visible());
+    let shown = it.key("?", 0).expect("key");
+    assert_eq!(shown.renders, r(0, 0, 1));
+    assert_eq!(shown.nav, Nav::Nothing);
+    assert!(it.help_visible());
+    assert_eq!(it.poll_history(10_000), Ok(Nav::Nothing));
+    let hidden = it.key("?", 20).expect("key");
+    assert_eq!(hidden.renders, r(0, 0, 1));
+    assert_eq!(hidden.nav, Nav::Nothing);
+    assert!(!it.help_visible());
+}
+
+#[test]
+fn pinch_apart_zooms_by_the_gap_ratio_exactly_as_apply_pinch() {
+    use crate::map::pinch::apply_pinch;
+    let (mut it, _) = start(10.0);
+    let prev = [(300.0, 300.0), (500.0, 300.0)];
+    let next = [(300.0, 300.0), (600.0, 300.0)];
+    let mut want = *it.camera();
+    apply_pinch(&mut want, prev, next).expect("pinch");
+    let rep = it.pinch(prev, next, 0).expect("pinch");
+    assert_eq!(rep.nav, Nav::Nothing);
+    assert!((it.camera().scale() - 15.0).abs() < 1e-9);
+    assert!((it.camera().scale() - want.scale()).abs() < 1e-9);
+    assert!((it.camera().centre().0 - want.centre().0).abs() < 1e-9);
+    assert!((it.camera().centre().1 - want.centre().1).abs() < 1e-9);
+}
+
+#[test]
+fn pinch_with_a_non_finite_finger_is_refused_and_moves_nothing() {
+    let (mut it, _) = start(10.0);
+    let before = *it.camera();
+    let bad = [(f64::NAN, 0.0), (1.0, 1.0)];
+    assert!(it.pinch(bad, [(0.0, 0.0), (2.0, 2.0)], 0).is_err());
+    assert_eq!(*it.camera(), before);
+}
+
+#[test]
+fn copy_link_carries_the_current_camera_and_hash_matches_it() {
+    let (mut it, _) = start(10.0);
+    let base = "https://lab.invalid/index.html#old";
+    let before = it.copy_link(base).expect("link");
+    let before_hash = before.split_once('#').expect("hash").1.to_string();
+    it.drag((0.0, 0.0), (40.0, 20.0), 0).expect("drag");
+    let link = it.copy_link(base).expect("link");
+    assert!(link.starts_with("https://lab.invalid/index.html#"));
+    assert!(!link.contains("old"));
+    let hash = link.split_once('#').expect("hash").1;
+    assert!(it.hash_matches(hash).expect("hash"));
+    assert!(!it.hash_matches(&before_hash).expect("hash"));
+    assert!(!it.hash_matches("").expect("hash"));
+}

@@ -13,6 +13,7 @@ pub mod camera;
 pub mod cull;
 pub mod dock_layout;
 pub mod dock_switch;
+pub mod help;
 pub mod hex;
 pub mod histogram;
 pub mod interact;

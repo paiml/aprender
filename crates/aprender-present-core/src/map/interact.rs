@@ -9,10 +9,13 @@ use std::collections::BTreeSet;
 use super::{
     camera::Camera2D,
     check_point,
+    help::Help,
     hex::HexGrid,
     layers::{EntityId, Event, Layers, LensId, Outcome, OverlayChange, Renders},
+    link,
     pick::pick,
-    urlstate::{HistoryPolicy, Nav, UrlEvent, UrlState},
+    pinch::apply_pinch,
+    urlstate::{self, HistoryPolicy, Nav, UrlEvent, UrlState},
     MapError, MAX_SCALE, MIN_SCALE,
 };
 
@@ -31,6 +34,7 @@ pub enum Key {
     ZoomIn,
     ZoomOut,
     Escape,
+    Help,
 }
 
 impl Key {
@@ -44,6 +48,7 @@ impl Key {
             "+" => Self::ZoomIn,
             "-" => Self::ZoomOut,
             "Escape" => Self::Escape,
+            "?" => Self::Help,
             _ => return None,
         })
     }
@@ -63,6 +68,7 @@ pub struct Interaction {
     grid: HexGrid,
     layers: Layers,
     history: HistoryPolicy,
+    help: Help,
 }
 
 /// Report for an input that changed nothing.
@@ -100,6 +106,7 @@ impl Interaction {
                 grid,
                 layers,
                 history,
+                help: Help::default(),
             },
             report(first, Nav::Nothing),
         )
@@ -189,7 +196,57 @@ impl Interaction {
             Key::ZoomIn => self.zoom(ZOOM_FACTOR, now_ms),
             Key::ZoomOut => self.zoom(1.0 / ZOOM_FACTOR, now_ms),
             Key::Escape => self.select(None, now_ms),
+            Key::Help => self.toggle_help(),
         }
+    }
+
+    /// Whether the help overlay is shown.
+    pub fn help_visible(&self) -> bool {
+        self.help.visible()
+    }
+
+    /// Lens that paints, or `None` when no lens is active.
+    pub fn active_lens(&self) -> Option<LensId> {
+        self.layers.active_lens()
+    }
+
+    /// The layer scheduler, for hosts that drive lens columns through it.
+    pub fn layers_mut(&mut self) -> &mut Layers {
+        &mut self.layers
+    }
+
+    /// Flips the help overlay: one overlay render, no lens or base render, no history entry.
+    /// STUB (RED): does not flip yet.
+    pub fn toggle_help(&mut self) -> Result<Report, MapError> {
+        Ok(quiet())
+    }
+
+    /// Two-finger gesture from the previous to the current finger positions. The camera is
+    /// panned by the midpoint movement and zoomed about the new midpoint. A refused gesture
+    /// moves nothing. STUB (RED): applies nothing yet.
+    pub fn pinch(
+        &mut self,
+        prev: [(f64, f64); 2],
+        next: [(f64, f64); 2],
+        now_ms: u64,
+    ) -> Result<Report, MapError> {
+        let _ = (prev, next, now_ms, apply_pinch);
+        Ok(quiet())
+    }
+
+    /// The link to copy for the current camera, selection and active lens, built on `base`.
+    /// STUB (RED): returns an empty string.
+    pub fn copy_link(&self, base: &str) -> Result<String, MapError> {
+        let _ = (base, link::copy_link);
+        Ok(String::new())
+    }
+
+    /// True when `hash` (with or without its `#`) decodes to the current camera centre and scale
+    /// and to the current selection. Scales compare within a relative 1e-9.
+    /// STUB (RED): always false.
+    pub fn hash_matches(&self, hash: &str) -> Result<bool, MapError> {
+        let _ = (hash, urlstate::decode, UrlState::camera);
+        Ok(false)
     }
 
     /// Writes the debounced camera replace once the camera has been still long enough.
