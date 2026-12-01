@@ -34,9 +34,9 @@ fn scatter_point_refuses_bad_values_and_sizes() {
 
 #[test]
 fn rect_cells_selects_the_points_inside_the_box() {
-    // Cells on a 100 x 100 scatter: 0 at (0,100), 1 at (50,50), 2 at (100,0), 3 at (50,0).
-    // Mutation: y is not flipped -> the box picks cell 0 or 3 instead of cell 1.
-    // Mutation: the edges are exclusive -> the full-box case loses the edge cells.
+    // Cells on a 100 x 100 scatter: 0 at (0,100), 1 at (50,50), 2 at (100,100), 3 at (50,100).
+    // Mutation: the corners are not ordered -> the reversed box selects nothing.
+    // Mutation: the edges are exclusive -> the full-box case loses cells 0 and 2 on the edges.
     let xs = [0.0, 0.5, 1.0, 0.5];
     let ys = [0.0, 0.5, 0.0, 0.0];
     let size = (100.0, 100.0);
