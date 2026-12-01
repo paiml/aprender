@@ -10,6 +10,7 @@ use std::fmt;
 pub mod camera;
 pub mod cull;
 pub mod layers;
+pub mod link;
 pub mod lod;
 pub mod sprites;
 pub mod urlstate;
@@ -24,6 +25,7 @@ pub use cull::{visible_indices, Bounds};
 pub use layers::{
     EntityId, Event, Layers, LensId, Outcome, OverlayChange, Renders, CACHE_MARGIN_PX,
 };
+pub use link::copy_link;
 pub use lod::{tier_for_radius, LodTier, BOUNDARIES_PX};
 pub use sprites::{generate_sprite, side_for_bucket, size_bucket, Sprite, SpriteAtlas};
 
