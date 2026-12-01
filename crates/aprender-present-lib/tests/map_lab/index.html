@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!-- APR-MAP-001 MAP-8 lab page (PMAT-7763, PMAT-7769, PMAT-7770). Each case appends `CASE <name> PASS|FAIL`
      to the result block, then `DONE <n>`. Inputs are real DOM events on the canvas or controls.
-     A `?layout` load is a frame: it reports the dock box for its own size to the parent and runs no case. -->
+     A `?layout` load is a frame: it places the page for its own size and reports the measured map and dock boxes to the parent and runs no case. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -145,13 +145,30 @@ function frameLayout(width) {
 
 const FRAME = new URLSearchParams(location.search).has("layout");
 
+// Places #map and #dock from the wasm dock_layout boxes (map x0,y0,x1,y1, dock x0,y0,x1,y1),
+// never from CSS media queries.
+function placeLayout() {
+  const b = dock_boxes(innerWidth, innerHeight);
+  const put = (id, x0, y0, x1, y1) => {
+    const el = document.getElementById(id);
+    Object.assign(el.style, {
+      position: "absolute", left: `${x0}px`, top: `${y0}px`, width: `${x1 - x0}px`, height: `${y1 - y0}px`,
+    });
+  };
+  put("map", b[0], b[1], b[2], b[3]);
+  put("dock", b[4], b[5], b[6], b[7]);
+}
+
+function boxOf(id) {
+  const r = document.getElementById(id).getBoundingClientRect();
+  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+}
+
 if (FRAME) {
-  // Layout frame: report the dock box for this viewport, which is the whole of this load.
+  // Layout frame: place the page for this viewport, then report the MEASURED boxes.
   await init();
-  parent.postMessage(
-    { width: innerWidth, height: innerHeight, box: Array.from(dock_boxes(innerWidth, innerHeight)) },
-    "*",
-  );
+  placeLayout();
+  parent.postMessage({ width: innerWidth, height: innerHeight, map: boxOf("map"), dock: boxOf("dock") }, "*");
 } else {
   let lab = null;
   let preDelta = null;
@@ -168,11 +185,7 @@ if (FRAME) {
       lab.attach_control(el);
     }
     lab.attach_brush("scatter", "legend");
-    // The dock is placed from the wasm dock_layout, not from CSS media queries.
-    const [, , , , dockX, dockY] = dock_boxes(innerWidth, innerHeight);
-    const dock = document.getElementById("dock");
-    dock.style.left = `${dockX}px`;
-    dock.style.top = `${dockY}px`;
+    placeLayout();
   } catch (e) {
     emit("init", false, `setup threw: ${String(e)}`);
   }
@@ -355,15 +368,19 @@ if (FRAME) {
     const repaints0 = lab.repaints();
     const pre = canvasBytes();
     lab.apply_batch(INACTIVE, 3, Uint32Array.from(DELTA_CELLS), Float32Array.from(DELTA_CELLS.map(() => 0.9)));
+    const pushes0 = lab.push_count();
     clickControl("lens-switch");
     const after = lab.active_lens();
+    const pushes1 = lab.push_count();
     const [base, lens, overlay] = lab.last_report().split(",");
     const post = canvasBytes();
     const changed = !sameBytes(pixelOf(pre, 1), pixelOf(post, 1));
+    const hashLens = lab.hash_lens(location.hash.replace(/^#/, ""));
     return {
-      ok: after !== before && Number(lens) > 0 && base === "0" && overlay === "0"
+      ok: after !== before && base === "0" && lens === "1" && overlay === "0"
+        && pushes1 === pushes0 + 1 && hashLens === after
         && lab.repaints() === repaints0 + 1 && changed,
-      detail: `active=${before}->${after} report=${lab.last_report()} repaints=${repaints0}->${lab.repaints()} pixel_changed=${changed}`,
+      detail: `active=${before}->${after} report=${lab.last_report()} pushes=${pushes0}->${pushes1} hash_lens=${hashLens} repaints=${repaints0}->${lab.repaints()} pixel_changed=${changed}`,
     };
   });
 
@@ -371,15 +388,20 @@ if (FRAME) {
   await run("BOTTOM_SHEET_NARROW", async () => {
     const narrow = await frameLayout(400);
     const wide = await frameLayout(1200);
-    const n = narrow.box;
-    const w = wide.box;
-    // Narrow: the dock is the full-width bottom sheet, starting where the map ends.
-    const narrowOk = narrow.width === 400 && n[4] === 0 && n[6] === 400 && n[5] === n[3] && n[7] === narrow.height;
-    // Wide: the dock is a 320 px column on the right edge.
-    const wideOk = wide.width === 1200 && w[4] === 880 && w[6] === 1200 && w[5] === 0 && w[7] === wide.height;
+    const box = (b) => [b.left, b.top, b.right, b.bottom].map(Math.round).join(",");
+    // Measured on the page: narrow puts the dock below the map at full width.
+    const nm = narrow.map;
+    const nd = narrow.dock;
+    const narrowOk = narrow.width === 400 && nd.top >= nm.bottom && nd.left === 0 && nd.right === 400
+      && nd.bottom > nd.top;
+    // Wide puts the dock to the right of the map, side by side.
+    const wm = wide.map;
+    const wd = wide.dock;
+    const wideOk = wide.width === 1200 && wd.left >= wm.right && wd.right === 1200 && wd.top < wm.bottom
+      && wd.right > wd.left;
     return {
       ok: narrowOk && wideOk,
-      detail: `narrow_w=${narrow.width} narrow_dock=${n.slice(4).join(",")} wide_w=${wide.width} wide_dock=${w.slice(4).join(",")}`,
+      detail: `narrow map=${box(nm)} dock=${box(nd)} wide map=${box(wm)} dock=${box(wd)}`,
     };
   });
 
