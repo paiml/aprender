@@ -70,6 +70,8 @@ serde_json = { workspace = true, optional = true }
 # Parquet bundle decode (`bundle` feature, src/bundle/decode.rs). Optional; the versions are the
 # ones already resolved in Cargo.lock (parquet 60.2.0), so the lock gains edges, not packages.
 # `bytes` is needed because parquet's ChunkReader is implemented for bytes::Bytes, not &[u8].
+# "No codecs" holds only when aprender-viz is built alone. In the workspace test run, Cargo merges in
+# the snap and zstd features that aprender-data and apr-cli enable on parquet.
 parquet = { version = "60", default-features = false, features = ["arrow"], optional = true }
 arrow-array = { version = "60", default-features = false, optional = true }
 arrow-schema = { version = "60", default-features = false, optional = true }

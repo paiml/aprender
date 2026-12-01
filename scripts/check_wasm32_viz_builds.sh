@@ -107,6 +107,8 @@ set_wasm_rustflags() {
     unset CARGO_ENCODED_RUSTFLAGS
     # const-random (pulled in by ahash via arrow-array, with the bundle feature) bakes random constants into
     # each wasm32 build unless seeded, so trueno_viz.wasm size flaps run to run. A fixed seed pins them. Kept so a later bundle smoke stays reproducible.
+    # The seed is public, so it fixes ahash's keys. It is only for the size guard and the smoke;
+    # a shipped wasm build must not reuse it.
     export CONST_RANDOM_SEED="apr-map-wasm32"
     export RUSTFLAGS="--cfg getrandom_backend=\"custom\"${pkg_cfg} --remap-path-prefix=${REPO_ROOT}=/src --remap-path-prefix=${CARGO_HOME:-${HOME}/.cargo}=/cargo"
 }
