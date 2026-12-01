@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+pub mod aggregate;
 pub mod camera;
 pub mod cull;
 pub mod layers;
@@ -19,6 +20,7 @@ mod baseline_tests;
 #[cfg(test)]
 mod contract_tests;
 
+pub use aggregate::sum_by_region;
 pub use camera::{Camera2D, FlyTo, ZoomAnim};
 pub use cull::{visible_indices, Bounds};
 pub use layers::{
@@ -52,6 +54,8 @@ pub enum MapError {
     OutOfRange(&'static str),
     /// Text that does not parse as the named value (URL state codec).
     Malformed(&'static str),
+    /// Two parallel slices (values and region ids) have different lengths.
+    LengthMismatch,
 }
 
 impl fmt::Display for MapError {
@@ -64,6 +68,7 @@ impl fmt::Display for MapError {
             Self::ViewportMismatch => write!(f, "fly-to cameras must share a viewport size"),
             Self::OutOfRange(what) => write!(f, "{what} is outside the supported range"),
             Self::Malformed(what) => write!(f, "{what} is malformed"),
+            Self::LengthMismatch => write!(f, "value and region slices must have equal length"),
         }
     }
 }
@@ -151,6 +156,10 @@ mod tests {
                 "pan is outside the supported range",
             ),
             (MapError::Malformed("sel"), "sel is malformed"),
+            (
+                MapError::LengthMismatch,
+                "value and region slices must have equal length",
+            ),
         ];
         for (err, want) in cases {
             assert_eq!(err.to_string(), want);
