@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::build::{build_bundle, BuildInput, ShapesFormat};
 use super::decode::BundleError;
@@ -34,6 +34,24 @@ pub struct MapBundleArgs<'a> {
     pub out: &'a Path,
     /// Overwrite a `manifest.json` already in `out`.
     pub force: bool,
+}
+
+/// Why `apr map bundle` stopped. A refusal names the input or flag that failed and exits as an
+/// input error; a write failure names the file and exits as an I/O error.
+#[derive(Debug, thiserror::Error)]
+pub enum MapBundleError {
+    /// The inputs were refused, or the output directory already holds a file a run would write.
+    #[error(transparent)]
+    Refused(#[from] BundleError),
+    /// A file in the output directory could not be written.
+    #[error("cannot write {}: {source}", .path.display())]
+    Write {
+        /// The file that could not be written.
+        path: PathBuf,
+        /// The OS error.
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// One written part, as the manifest records it.
@@ -82,16 +100,17 @@ impl Summary {
 ///
 /// # Errors
 ///
-/// Refuses, naming the path, when `out` already holds a `manifest.json` and `force` is not set,
-/// an input cannot be read, or a file cannot be written. Otherwise every refusal of
-/// [`build_bundle`].
-pub fn run_map_bundle(args: &MapBundleArgs) -> Result<Summary, BundleError> {
+/// [`MapBundleError::Refused`] when `out` already holds a `manifest.json` and `force` is not set,
+/// an input cannot be read, or the builder refuses; [`MapBundleError::Write`] when a file in `out`
+/// cannot be written.
+pub fn run_map_bundle(args: &MapBundleArgs) -> Result<Summary, MapBundleError> {
     let manifest_path = args.out.join(MANIFEST_FILE);
     if manifest_path.exists() && !args.force {
         return Err(refuse(format!(
             "{} already holds a {MANIFEST_FILE}; pass --force to overwrite it",
             args.out.display()
-        )));
+        ))
+        .into());
     }
     let shapes = read_input(args.shapes)?;
     let csv = read_input(args.csv)?;
@@ -107,8 +126,7 @@ pub fn run_map_bundle(args: &MapBundleArgs) -> Result<Summary, BundleError> {
         hex_radius: args.hex_radius,
     })?;
 
-    fs::create_dir_all(args.out)
-        .map_err(|e| refuse(format!("cannot create {}: {e}", args.out.display())))?;
+    fs::create_dir_all(args.out).map_err(|source| write_error(args.out, source))?;
     write_output(&manifest_path, &built.manifest)?;
     for (name, bytes) in &built.parts {
         write_output(&args.out.join(name), bytes)?;
@@ -132,6 +150,10 @@ fn read_input(path: &Path) -> Result<String, BundleError> {
     fs::read_to_string(path).map_err(|e| refuse(format!("cannot read {}: {e}", path.display())))
 }
 
-fn write_output(path: &Path, bytes: &[u8]) -> Result<(), BundleError> {
-    fs::write(path, bytes).map_err(|e| refuse(format!("cannot write {}: {e}", path.display())))
+fn write_error(path: &Path, source: std::io::Error) -> MapBundleError {
+    MapBundleError::Write { path: path.to_path_buf(), source }
+}
+
+fn write_output(path: &Path, bytes: &[u8]) -> Result<(), MapBundleError> {
+    fs::write(path, bytes).map_err(|source| write_error(path, source))
 }

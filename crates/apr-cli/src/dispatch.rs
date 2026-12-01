@@ -128,9 +128,23 @@ fn map_bundle_result(args: &MapBundleFlags) -> Result<(), CliError> {
             out: &args.out,
             force: args.force,
         })
-        .map_err(|e| CliError::InvalidInput(format!("map bundle: {e}")))?;
+        .map_err(map_bundle_error_to_cli)?;
     print!("{}", summary.render());
     Ok(())
+}
+
+/// A refused input or flag is `InvalidInput` (4). A file that could not be written is an I/O
+/// failure (7), named by path, so a full disk is not reported as a bad argument.
+#[cfg(feature = "visualization")]
+fn map_bundle_error_to_cli(e: trueno_viz::bundle::cli::MapBundleError) -> CliError {
+    use trueno_viz::bundle::cli::MapBundleError;
+    match e {
+        MapBundleError::Refused(e) => CliError::InvalidInput(format!("map bundle: {e}")),
+        MapBundleError::Write { path, source } => CliError::Io(std::io::Error::new(
+            source.kind(),
+            format!("map bundle: cannot write {}: {source}", path.display()),
+        )),
+    }
 }
 
 /// `apr plot` (#6991): the proven-only verb, run from the `plot_cli` library function, so

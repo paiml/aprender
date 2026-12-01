@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::bundle::cli::{run_map_bundle, MapBundleArgs, Summary};
+use crate::bundle::cli::{run_map_bundle, MapBundleArgs, MapBundleError, Summary};
 use crate::bundle::decode::BundleError;
 use crate::bundle::source::MemorySource;
 use crate::bundle::verify::Bundle;
@@ -47,7 +47,7 @@ impl Drop for Fixture {
     }
 }
 
-fn run(fx: &Fixture, force: bool) -> Result<Summary, BundleError> {
+fn run(fx: &Fixture, force: bool) -> Result<Summary, MapBundleError> {
     let columns = ["pop".to_string()];
     run_map_bundle(&MapBundleArgs {
         shapes: &fx.shapes,
@@ -63,9 +63,9 @@ fn run(fx: &Fixture, force: bool) -> Result<Summary, BundleError> {
 }
 
 /// The reason text of a refused run; panics if the run succeeded.
-fn reason(result: Result<Summary, BundleError>) -> String {
+fn reason(result: Result<Summary, MapBundleError>) -> String {
     match result {
-        Err(BundleError::Build { what }) => what,
+        Err(MapBundleError::Refused(BundleError::Build { what })) => what,
         Err(other) => panic!("expected a refusal, got {other:?}"),
         Ok(_) => panic!("expected a refusal, the run succeeded"),
     }
@@ -157,4 +157,16 @@ fn a_panicking_test_still_removes_its_scratch_directory() {
     }));
     assert!(caught.is_err(), "the simulated panic must unwind");
     assert!(!dir.exists(), "{} leaked past a failing test", dir.display());
+}
+
+#[test]
+fn a_write_failure_is_an_io_failure_that_names_the_file() {
+    let fx = fixture("io");
+    fs::create_dir_all(fx.out.join("shapes.parquet")).expect("a directory where a part goes");
+    match run(&fx, true) {
+        Err(MapBundleError::Write { path, .. }) => {
+            assert!(path.ends_with("shapes.parquet"), "{}", path.display());
+        }
+        other => panic!("expected a write failure, got {other:?}"),
+    }
 }
