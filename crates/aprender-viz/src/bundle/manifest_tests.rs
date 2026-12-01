@@ -263,6 +263,10 @@ fn every_bundle_error_variant_has_its_message_text() {
             "bundle part `cells` is not in the source",
         ),
         (BundleError::NoTable { table: "notes".into() }, "bundle has no lazy table `notes`"),
+        (
+            BundleError::Build { what: "csv key `ZZZ` at row 3 has no matching shape".into() },
+            "bundle build refused: csv key `ZZZ` at row 3 has no matching shape",
+        ),
     ];
     for (err, text) in cases {
         assert_eq!(err.to_string(), text);
