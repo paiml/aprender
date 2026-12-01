@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arrow_array::{Int64Array, RecordBatch, StringArray};
+use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 
@@ -15,8 +15,11 @@ use crate::manifest::digest_bytes;
 
 use super::{BundleWriter, CREATED_BY};
 
-/// Golden digests of the fixed input built by `write_cells_then_notes`. Computed once by running
-/// the writer and copying the value; see the receipt for how they were obtained.
+/// Golden digests of the fixed input built by `write_cells_then_notes`, computed once by running
+/// the writer and copying the value. The bytes are pinned under parquet 60.2.0 and arrow 60.2.0
+/// (and serde_json, which writes the manifest), as resolved in Cargo.lock. They are re-baselined
+/// only on an intentional parquet, arrow or serde_json bump, and the commit that re-baselines
+/// must name that bump.
 const GOLDEN_MANIFEST_SHA256: &str =
     "62b1260c669f43f50617ef75779b839b44bd5cc3c3544be6409a7e9acafa1059";
 const GOLDEN_CELLS_SHA256: &str =
@@ -171,4 +174,58 @@ fn non_finite_or_non_positive_hex_size_is_refused_naming_hex_size() {
         let (field, _) = refused_field(BundleWriter::new(size, "albers").finish());
         assert_eq!(field, "hex.size", "size {size}");
     }
+}
+
+/// Flatten record batches into `(n, s)` rows, nulls kept, so two decodes compare row for row.
+fn rows_of(batches: &[RecordBatch]) -> Vec<(Option<i64>, Option<String>)> {
+    batches
+        .iter()
+        .flat_map(|b| {
+            let n = b.column(0).as_any().downcast_ref::<Int64Array>().expect("column n is Int64");
+            let s = b.column(1).as_any().downcast_ref::<StringArray>().expect("column s is Utf8");
+            (0..b.num_rows()).map(move |i| {
+                (n.is_valid(i).then(|| n.value(i)), s.is_valid(i).then(|| s.value(i).to_string()))
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn two_batches_with_a_nullable_column_round_trip_row_for_row() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("n", DataType::Int64, true),
+        Field::new("s", DataType::Utf8, true),
+    ]));
+    let first = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(Int64Array::from(vec![Some(1), None])),
+            Arc::new(StringArray::from(vec![Some("a"), None])),
+        ],
+    )
+    .expect("first batch matches its schema");
+    let second = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Int64Array::from(vec![None, Some(3), Some(-4)])),
+            Arc::new(StringArray::from(vec![Some("c"), Some(""), None])),
+        ],
+    )
+    .expect("second batch matches its schema");
+    let batches = vec![first, second];
+    let expected = vec![
+        (Some(1), Some("a".to_string())),
+        (None, None),
+        (None, Some("c".to_string())),
+        (Some(3), Some(String::new())),
+        (Some(-4), None),
+    ];
+    assert_eq!(rows_of(&batches), expected, "the writer input");
+
+    let mut writer = BundleWriter::new(1.0, "albers");
+    writer.add_part("cells", PartKind::Eager, "cells", &batches).expect("part is accepted");
+    let (manifest, parts) = writer.finish().expect("bundle finishes");
+    let bundle = Bundle::open(&manifest, MemorySource::new(parts)).expect("bundle opens");
+    let decoded = bundle.eager("cells").expect("eager table is present");
+    assert_eq!(rows_of(decoded), expected, "decoded rows, nulls included, in order");
 }
