@@ -171,8 +171,8 @@ W
   # Finding 5: underscore/uppercase job boundaries must prevent subsequent helper jobs from satisfying verdict/preflight checks
   cat > "$d/wf_boundary_verdict.yml" <<'WF'
 on:
-  pull_request:
-  merge_group:
+  schedule:
+    - cron: '0 3 * * *'
 jobs:
   scope:
     runs-on: ubuntu-latest
@@ -197,8 +197,8 @@ WF
   t wf_job_boundary_verdict_red 1 bash "$SELF" --check-workflow "$d/wf_boundary_verdict.yml"
   cat > "$d/wf_boundary_pool.yml" <<'WF'
 on:
-  pull_request:
-  merge_group:
+  schedule:
+    - cron: '0 3 * * *'
 jobs:
   scope:
     runs-on: ubuntu-latest
@@ -222,8 +222,8 @@ WF
   t wf_job_boundary_preflight_pool_red 1 bash "$SELF" --check-workflow "$d/wf_boundary_pool.yml"
   cat > "$d/wf_boundary_gate.yml" <<'WF'
 on:
-  pull_request:
-  merge_group:
+  schedule:
+    - cron: '0 3 * * *'
 jobs:
   scope:
     runs-on: ubuntu-latest
