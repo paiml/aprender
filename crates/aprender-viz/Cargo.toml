@@ -77,6 +77,12 @@ arrow-array = { version = "60", default-features = false, optional = true }
 arrow-schema = { version = "60", default-features = false, optional = true }
 bytes = { version = "1.12", optional = true }
 
+# Bundle build (`bundle-build` feature, src/bundle/build.rs). Native only: the browser never builds
+# bundles, so nothing here is reachable from wasm32. csv 1.4.0 and flate2 1.1.9 are already in
+# Cargo.lock; the lock gains edges, not packages.
+csv = { version = "1.3", optional = true }
+flate2 = { version = "1", optional = true }
+
 # Optional: Serialization (for ML integration)
 serde = { version = "1.0", features = ["derive"], optional = true }
 
@@ -172,6 +178,10 @@ geo = ["dep:serde_json"]
 # serde_json is listed in `bundle` on purpose: the manifest parser uses it directly, so this
 # feature names its own edge and does not rely on geo to pull serde_json in.
 bundle = ["geo", "dep:parquet", "dep:arrow-array", "dep:arrow-schema", "dep:bytes", "dep:serde", "dep:serde_json"]
+
+# Bundle build (src/bundle/build.rs): CSV and shapes in, parquet parts out. Native only; the
+# browser never builds bundles, it only opens them.
+bundle-build = ["bundle", "dep:csv", "dep:flate2"]
 
 # APEX-001 EV-2a. Both are NON-DEFAULT on purpose: the row's own evidence is that
 # `cargo tree -p aprender-viz` with default features is byte-identical before and after
