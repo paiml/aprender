@@ -16,9 +16,18 @@ pub fn sum_by_region(
     values: &[Option<f64>],
     region: &[u32],
 ) -> Result<BTreeMap<u32, f64>, MapError> {
-    // RED stub: the real fold lands in the GREEN commit.
-    let _ = (values, region, check_finite);
-    Ok(BTreeMap::new())
+    if values.len() != region.len() {
+        return Err(MapError::LengthMismatch);
+    }
+    let mut sums: BTreeMap<u32, f64> = BTreeMap::new();
+    for (value, &r) in values.iter().zip(region) {
+        let Some(v) = *value else {
+            continue;
+        };
+        check_finite(v, "value")?;
+        *sums.entry(r).or_insert(0.0) += v;
+    }
+    Ok(sums)
 }
 
 #[cfg(test)]
