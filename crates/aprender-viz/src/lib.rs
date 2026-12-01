@@ -263,6 +263,9 @@ pub mod wasm;
 /// MAP-2 browser smoke export: one Mercator-projected polygon on a canvas (PMAT-7510).
 #[cfg(all(feature = "wasm", feature = "geo"))]
 pub mod wasm_map2;
+/// MAP-4 browser bundle loader (PMAT-7512 S6a): `MapBundle` over `bundle::store`.
+#[cfg(all(feature = "bundle", feature = "wasm"))]
+pub mod wasm_map4;
 /// Dashboard widgets for experiment tracking and visualization.
 pub mod widgets;
 // ============================================================================
