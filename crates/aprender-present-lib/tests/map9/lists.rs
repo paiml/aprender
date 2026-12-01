@@ -61,35 +61,60 @@ pub fn scan_files() -> Vec<PathBuf> {
         .collect()
 }
 
-/// One `mod name;` declaration at the top level of a file.
+/// One out-of-line `mod name;` declaration, with the inline modules that enclose it.
 pub struct ModDecl {
-    name: String,
-    wasm_gated: bool,
+    pub name: String,
+    /// Names of the enclosing inline `mod x { .. }` blocks, outermost first.
+    pub inline: Vec<String>,
+    /// Gated by a wasm32 cfg on the decl or on any enclosing inline mod.
+    pub wasm_gated: bool,
+    pub has_path: bool,
 }
 
+/// Every out-of-line `mod name;` in a file, including those inside inline modules.
 pub fn mod_decls(src: &str) -> Vec<ModDecl> {
     let ast = syn::parse_file(src).expect("source parses");
-    ast.items
-        .iter()
-        .filter_map(|item| match item {
-            syn::Item::Mod(m) if m.content.is_none() => Some(ModDecl {
+    let mut out = Vec::new();
+    collect_mods(&ast.items, &mut Vec::new(), false, &mut out);
+    out
+}
+
+fn collect_mods(
+    items: &[syn::Item],
+    inline: &mut Vec<String>,
+    inherited: bool,
+    out: &mut Vec<ModDecl>,
+) {
+    for item in items {
+        let syn::Item::Mod(m) = item else { continue };
+        let gated = inherited || m.attrs.iter().any(is_wasm_mod_gate);
+        match &m.content {
+            None => out.push(ModDecl {
                 name: m.ident.to_string(),
-                wasm_gated: m.attrs.iter().any(is_wasm_mod_gate),
+                inline: inline.clone(),
+                wasm_gated: gated,
+                has_path: m.attrs.iter().any(|a| a.path().is_ident("path")),
             }),
-            _ => None,
-        })
-        .collect()
+            Some((_, children)) => {
+                inline.push(m.ident.to_string());
+                collect_mods(children, inline, gated, out);
+                inline.pop();
+            }
+        }
+    }
 }
 
 /// rustc module resolution: `dir/name.rs` or `dir/name/mod.rs`, where `dir` is the parent
-/// file's directory for `mod.rs` / `lib.rs` / `main.rs`, else `parent` without its extension.
-pub fn resolve_child(parent: &Path, name: &str) -> Option<PathBuf> {
+/// file's directory for `mod.rs` / `lib.rs` / `main.rs`, else `parent` without its extension,
+/// then one directory per enclosing inline module.
+pub fn resolve_child(parent: &Path, inline: &[String], name: &str) -> Option<PathBuf> {
     let fname = parent.file_name()?.to_str()?;
-    let dir = if matches!(fname, "mod.rs" | "lib.rs" | "main.rs") {
+    let base = if matches!(fname, "mod.rs" | "lib.rs" | "main.rs") {
         parent.parent()?.to_path_buf()
     } else {
         parent.with_extension("")
     };
+    let dir = inline.iter().fold(base, |d, m| d.join(m));
     [
         dir.join(format!("{name}.rs")),
         dir.join(name).join("mod.rs"),
@@ -99,14 +124,30 @@ pub fn resolve_child(parent: &Path, name: &str) -> Option<PathBuf> {
     .and_then(|c| c.canonicalize().ok())
 }
 
+/// Fail-closed child lookup: a `#[path]` mod, or one that does not resolve, is an error.
+fn child_of(parent: &Path, decl: &ModDecl) -> Result<PathBuf, String> {
+    let rel = repo_rel(parent);
+    if decl.has_path {
+        return Err(format!(
+            "{rel}: wasm-only `mod {}` carries #[path]; the walk cannot follow it",
+            decl.name
+        ));
+    }
+    resolve_child(parent, &decl.inline, &decl.name)
+        .ok_or_else(|| format!("{rel}: wasm-only `mod {}` does not resolve", decl.name))
+}
+
 /// Repo-relative paths of every file reached through a wasm32-gated `mod name;`, recursively.
-pub fn wasm_only_set(files: &[PathBuf]) -> BTreeSet<String> {
+/// `Err` lists every mod that cannot be followed. Nothing is dropped silently.
+pub fn wasm_only_set(files: &[PathBuf]) -> Result<BTreeSet<String>, Vec<String>> {
+    let mut errors = Vec::new();
     let mut queue: Vec<PathBuf> = Vec::new();
     for file in files {
         let src = fs::read_to_string(file).expect("scan file readable");
-        for decl in mod_decls(&src) {
-            if decl.wasm_gated {
-                queue.extend(resolve_child(file, &decl.name));
+        for decl in mod_decls(&src).iter().filter(|d| d.wasm_gated) {
+            match child_of(file, decl) {
+                Ok(child) => queue.push(child),
+                Err(e) => errors.push(e),
             }
         }
     }
@@ -117,10 +158,17 @@ pub fn wasm_only_set(files: &[PathBuf]) -> BTreeSet<String> {
         }
         let src = fs::read_to_string(&path).expect("reached file readable");
         for decl in mod_decls(&src) {
-            queue.extend(resolve_child(&path, &decl.name));
+            match child_of(&path, &decl) {
+                Ok(child) => queue.push(child),
+                Err(e) => errors.push(e),
+            }
         }
     }
-    seen.iter().map(|p| repo_rel(p)).collect()
+    if errors.is_empty() {
+        Ok(seen.iter().map(|p| repo_rel(p)).collect())
+    } else {
+        Err(errors)
+    }
 }
 
 /// `tests/map9/wasm_only.txt`: one `path -> PROBADOR_CASE` per line.
@@ -196,16 +244,75 @@ pub fn violation_counts(violations: &[Violation]) -> BTreeMap<String, usize> {
     counts
 }
 
-/// A file's count may never exceed its baseline. A file absent from the baseline allows 0.
+/// Exact ratchet against the tree. A count over its baseline is a regression. A count under
+/// it, or a baseline file absent from the tree, is stale and must be shrunk. A file absent
+/// from the baseline allows 0.
 pub fn check_violations(baseline: &Baseline, counts: &BTreeMap<String, usize>) -> Vec<String> {
-    counts
-        .iter()
-        .filter_map(|(file, &n)| {
+    let files: BTreeSet<&String> = counts.keys().chain(baseline.violations.keys()).collect();
+    files
+        .into_iter()
+        .filter_map(|file| {
+            let n = counts.get(file).copied().unwrap_or(0);
             let allowed = baseline.violations.get(file).copied().unwrap_or(0);
-            (n > allowed)
-                .then(|| format!("{file}: {n} target-gate violations, baseline allows {allowed}"))
+            let missing = baseline.violations.contains_key(file) && !counts.contains_key(file);
+            if n > allowed {
+                Some(format!(
+                    "{file}: {n} target-gate violations, baseline allows {allowed}"
+                ))
+            } else if n < allowed || missing {
+                Some(format!(
+                    "{file}: baseline stale, shrink it (tree has {n}, baseline {allowed})"
+                ))
+            } else {
+                None
+            }
         })
         .collect()
+}
+
+/// The frozen pre-MAP state (PMAT-7771 ruling). The committed baseline may only shrink from
+/// these values: no new file, no raised count, no new gated line.
+pub const FROZEN_VIOLATIONS: &[(&str, usize)] = &[
+    ("crates/aprender-present-lib/src/browser/router.rs", 35),
+    ("crates/aprender-present-lib/src/browser/storage.rs", 21),
+    ("crates/aprender-present-lib/src/browser/mod.rs", 8),
+    (
+        "crates/aprender-present-lib/src/browser/shell_autocomplete.rs",
+        3,
+    ),
+    ("crates/aprender-present-lib/src/browser/websocket.rs", 2),
+    ("crates/aprender-present-lib/src/lib.rs", 1),
+];
+
+pub const FROZEN_GATED: &[&str] = &[
+    "crates/aprender-present-lib/src/browser/app.rs",
+    "crates/aprender-present-lib/src/browser/audio_source.rs",
+    "crates/aprender-present-lib/src/browser/canvas2d.rs",
+    "crates/aprender-present-lib/src/browser/entry.rs",
+    "crates/aprender-present-lib/src/browser/events.rs",
+    "crates/aprender-present-lib/src/browser/showcase.rs",
+    "crates/aprender-present-lib/src/browser/video_dom.rs",
+    "crates/aprender-present-lib/src/browser/websocket.rs",
+];
+
+/// The committed baseline must be a subset of the frozen table, each count <= its frozen value.
+pub fn check_frozen(baseline: &Baseline) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (file, &n) in &baseline.violations {
+        match FROZEN_VIOLATIONS.iter().find(|e| e.0 == file.as_str()) {
+            None => errors.push(format!("violations {file} is not a frozen pre-MAP file")),
+            Some(e) if n > e.1 => {
+                errors.push(format!("{file}: baseline {n} exceeds frozen {}", e.1));
+            }
+            Some(_) => {}
+        }
+    }
+    for file in &baseline.gated {
+        if !FROZEN_GATED.contains(&file.as_str()) {
+            errors.push(format!("gated {file} is not a frozen pre-MAP gated file"));
+        }
+    }
+    errors
 }
 
 /// Each wasm32-gated file is in the baseline `gated` set or in wasm_only.txt with a real lab

@@ -89,13 +89,14 @@ fn repo_is_clean() {
         violations.extend(scan_source(&repo_rel(&f), &src));
     }
     let baseline = load_baseline();
-    let errors = check_violations(&baseline, &violation_counts(&violations));
+    let mut errors = check_violations(&baseline, &violation_counts(&violations));
+    errors.extend(check_frozen(&baseline));
     assert!(
         errors.is_empty(),
         "target-gate violations over baseline: {errors:#?}"
     );
 
-    let actual = wasm_only_set(&scan_files());
+    let actual = wasm_only_set(&scan_files()).expect("wasm-only walk clean");
     let list = load_list(&list_path()).expect("committed list parses");
     let errors = check_gated(&list, &baseline, &actual, &page_cases(&lab_html()));
     assert!(errors.is_empty(), "wasm-only drift: {errors:#?}");
@@ -142,7 +143,7 @@ fn list_with_one_line_removed_fails() {
     fs::write(&tmp, trimmed).expect("write temp list");
     let list = load_list(&tmp).expect("temp list parses");
     let _ = fs::remove_file(&tmp);
-    let actual = wasm_only_set(&scan_files());
+    let actual = wasm_only_set(&scan_files()).expect("wasm-only walk clean");
     let errors = check_gated(&list, &load_baseline(), &actual, &page_cases(&lab_html()));
     assert!(
         errors.iter().any(|e| e.contains("map_lab.rs")),
@@ -153,7 +154,7 @@ fn list_with_one_line_removed_fails() {
 #[test]
 fn extra_gated_file_fails() {
     let list = load_list(&list_path()).expect("committed list parses");
-    let mut actual = wasm_only_set(&scan_files());
+    let mut actual = wasm_only_set(&scan_files()).expect("wasm-only walk clean");
     actual.insert("crates/aprender-present-lib/src/browser/planted_extra.rs".to_string());
     let errors = check_gated(&list, &load_baseline(), &actual, &page_cases(&lab_html()));
     assert!(
@@ -169,7 +170,7 @@ fn case_not_on_page_fails() {
         text.contains("-> BRUSH_SCATTER_TO_MAP"),
         "committed list must name the map_lab case"
     );
-    let actual = wasm_only_set(&scan_files());
+    let actual = wasm_only_set(&scan_files()).expect("wasm-only walk clean");
     let baseline = load_baseline();
     for (replacement, needle) in [
         ("-> NO_SUCH_LAB_CASE", "NO_SUCH_LAB_CASE"),
@@ -191,4 +192,105 @@ fn case_not_on_page_fails() {
 #[test]
 fn plant_unparseable_cfg_predicate_is_one_violation() {
     assert_one_violation("cfg_predicate_unparseable.rs", "<unparseable>");
+}
+
+fn tree_counts() -> std::collections::BTreeMap<String, usize> {
+    let mut violations = Vec::new();
+    for f in scan_files() {
+        let src = fs::read_to_string(&f).expect("scan file readable");
+        violations.extend(scan_source(&repo_rel(&f), &src));
+    }
+    violation_counts(&violations)
+}
+
+fn grown_baseline(extra: &str) -> Baseline {
+    let text = fs::read_to_string(baseline_path()).expect("baseline readable");
+    parse_baseline(&format!("{text}{extra}\n")).expect("grown baseline parses")
+}
+
+#[test]
+fn baseline_count_minus_one_is_stale() {
+    let baseline = load_baseline();
+    let mut counts = tree_counts();
+    let router = "crates/aprender-present-lib/src/browser/router.rs";
+    *counts.get_mut(router).expect("router.rs has violations") -= 1;
+    let errors = check_violations(&baseline, &counts);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("router.rs") && e.contains("baseline stale, shrink it")),
+        "a count one under baseline must be stale: {errors:#?}"
+    );
+}
+
+#[test]
+fn committed_baseline_is_a_subset_of_frozen_table() {
+    let errors = check_frozen(&load_baseline());
+    assert!(
+        errors.is_empty(),
+        "baseline outside the frozen table: {errors:#?}"
+    );
+}
+
+#[test]
+fn new_gated_line_fails() {
+    let baseline = grown_baseline("gated crates/aprender-present-lib/src/browser/planted_gate.rs");
+    let errors = check_frozen(&baseline);
+    assert!(
+        errors.iter().any(|e| e.contains("planted_gate.rs")),
+        "a new gated line must fail the frozen table: {errors:#?}"
+    );
+}
+
+#[test]
+fn new_violations_line_for_non_frozen_file_fails() {
+    let baseline =
+        grown_baseline("violations crates/aprender-present-lib/src/browser/planted_map.rs 1");
+    let errors = check_frozen(&baseline);
+    assert!(
+        errors.iter().any(|e| e.contains("planted_map.rs")),
+        "a violations line for a non-frozen file must fail: {errors:#?}"
+    );
+}
+
+#[test]
+fn raised_count_above_frozen_fails() {
+    let text = fs::read_to_string(baseline_path()).expect("baseline readable");
+    let raised = text.replacen("browser/router.rs 35", "browser/router.rs 36", 1);
+    let baseline = parse_baseline(&raised).expect("raised baseline parses");
+    let errors = check_frozen(&baseline);
+    assert!(
+        errors.iter().any(|e| e.contains("exceeds frozen")),
+        "a count above the frozen value must fail: {errors:#?}"
+    );
+}
+
+fn plant_path(name: &str) -> std::path::PathBuf {
+    manifest_dir().join("tests/map9/plants").join(name)
+}
+
+#[test]
+fn gated_mod_that_does_not_resolve_is_an_error() {
+    let errors = wasm_only_set(&[plant_path("gated_unresolved_mod.rs")]).expect_err("must fail");
+    assert!(
+        errors.iter().any(|e| e.contains("does not resolve")),
+        "{errors:#?}"
+    );
+}
+
+#[test]
+fn gated_mod_with_path_attr_is_an_error() {
+    let errors = wasm_only_set(&[plant_path("gated_path_mod.rs")]).expect_err("must fail");
+    assert!(errors.iter().any(|e| e.contains("#[path]")), "{errors:#?}");
+}
+
+#[test]
+fn gated_mod_inside_inline_mod_is_found() {
+    let decls = mod_decls("mod outer { #[cfg(target_arch = \"wasm32\")] mod inner; }");
+    assert_eq!(decls.len(), 1, "one out-of-line decl: {}", decls.len());
+    assert!(
+        decls[0].wasm_gated,
+        "the decl keeps its wasm gate inside an inline mod"
+    );
+    assert_eq!(decls[0].inline, vec!["outer".to_string()]);
 }
