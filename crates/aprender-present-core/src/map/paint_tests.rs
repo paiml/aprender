@@ -134,7 +134,7 @@ fn nan_and_infinite_values_paint_the_same_no_data_colour() {
     assert_eq!(first, fill_of(&cmds[1]));
     assert_eq!(first, fill_of(&cmds[2]));
     // The no-data colour is neither endpoint of the ramp.
-    let ends = paint_cells(&cells, &[0.0, 1.0], 0.0, 1.0).expect("valid paint");
+    let ends = paint_cells(&cells[..2], &[0.0, 1.0], 0.0, 1.0).expect("valid paint");
     assert_ne!(first, fill_of(&ends[0]));
     assert_ne!(first, fill_of(&ends[1]));
 }
