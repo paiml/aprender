@@ -67,6 +67,14 @@ trueno-db = { workspace = true, optional = true }
 # GeoJSON and TopoJSON reader (`geo` feature, src/geo/reader.rs). Optional: only `geo` pulls it in.
 serde_json = { workspace = true, optional = true }
 
+# Parquet bundle decode (`bundle` feature, src/bundle/decode.rs). Optional; the versions are the
+# ones already resolved in Cargo.lock (parquet 60.2.0), so the lock gains edges, not packages.
+# `bytes` is needed because parquet's ChunkReader is implemented for bytes::Bytes, not &[u8].
+parquet = { version = "60", default-features = false, features = ["arrow"], optional = true }
+arrow-array = { version = "60", default-features = false, optional = true }
+arrow-schema = { version = "60", default-features = false, optional = true }
+bytes = { version = "1.12", optional = true }
+
 # Optional: Serialization (for ML integration)
 serde = { version = "1.0", features = ["derive"], optional = true }
 
@@ -157,6 +165,9 @@ svg = []
 # TopoJSON reader. Projections: spherical formulas from Snyder, USGS Professional Paper 1395.
 # The reader needs serde_json (the only dependency the feature adds).
 geo = ["dep:serde_json"]
+
+# Parquet bundle decode (src/bundle/). Synchronous, in-memory: no fs, no clock.
+bundle = ["geo", "dep:parquet", "dep:arrow-array", "dep:arrow-schema", "dep:bytes"]
 
 # APEX-001 EV-2a. Both are NON-DEFAULT on purpose: the row's own evidence is that
 # `cargo tree -p aprender-viz` with default features is byte-identical before and after
