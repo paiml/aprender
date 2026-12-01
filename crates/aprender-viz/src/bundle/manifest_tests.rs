@@ -150,3 +150,22 @@ fn unknown_field_is_refused_as_bad_json_for_the_schema() {
         other => panic!("expected a Json refusal naming the field, got {other:?}"),
     }
 }
+
+#[test]
+fn two_eager_parts_sharing_a_table_are_refused_naming_table_and_second_part() {
+    let (field, reason) = refused(|v| {
+        v["parts"][1]["kind"] = json!("eager");
+        v["parts"][1]["table"] = json!("cells");
+    });
+    assert_eq!(field, "parts[1].table");
+    assert!(reason.contains("`cells`"), "names the table: {reason}");
+    assert!(reason.contains("`notes`"), "names the second part: {reason}");
+}
+
+#[test]
+fn an_eager_and_a_lazy_part_sharing_a_table_are_refused_naming_table_and_second_part() {
+    let (field, reason) = refused(|v| v["parts"][1]["table"] = json!("cells"));
+    assert_eq!(field, "parts[1].table");
+    assert!(reason.contains("`cells`"), "names the table: {reason}");
+    assert!(reason.contains("`notes`"), "names the second part: {reason}");
+}
