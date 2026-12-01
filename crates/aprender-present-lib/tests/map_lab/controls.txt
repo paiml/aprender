@@ -1,0 +1,6 @@
+# APR-MAP-001 MAP-8 lab control list (PMAT-7769). The page's CONTROL_LIST case reads this file.
+# One control per line: `name -> expected state change`. Every element with a data-control
+# attribute on the page must be listed here, and every name listed here must be on the page.
+help -> the help overlay flag flips
+copy-link -> the copied link has a hash that decodes to the current camera and selection
+lens-switch -> the active lens changes to the next registered lens

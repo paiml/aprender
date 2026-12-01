@@ -28,6 +28,7 @@ set -euo pipefail
 KFOCUS="${MAP_LAB_KFOCUS_HOST:-kfocus}"
 REMOTE_ROOT_REL="map-lab-7763"
 REL_SITE_HTML="crates/aprender-present-lib/tests/map_lab/index.html"
+REL_CONTROLS="crates/aprender-present-lib/tests/map_lab/controls.txt"
 REL_SRC="crates/aprender-present-core/src/map/paint.rs"
 PORT="${MAP_LAB_PORT:-18767}"
 WASM_NAME="aprender_present_lib"
@@ -40,8 +41,14 @@ EXPECT_CASES=(
     DELTA_UNCHANGED_PIXEL
     INACTIVE_ZERO
     PNG_EQUALS_CANVAS
+    HELP_OVERLAY
+    DRAG_POINTER
+    PINCH_POINTER
+    COPY_LINK
+    REPAINT_ONLY_ON_LENS
+    CONTROL_LIST
 )
-EXPECT_N=5
+EXPECT_N=11
 
 LOCAL_TMP=""
 SERVER_PID=""
@@ -79,6 +86,7 @@ preflight() {
     ssh_k 'true' > /dev/null 2>&1 || fail "kfocus unreachable over ssh (BatchMode)"
     REPO_ROOT="$(git rev-parse --show-toplevel 2> /dev/null)" || fail "not inside a git checkout"
     [ -f "${REPO_ROOT}/${REL_SITE_HTML}" ] || fail "missing ${REL_SITE_HTML}"
+    [ -f "${REPO_ROOT}/${REL_CONTROLS}" ] || fail "missing ${REL_CONTROLS}"
     local src="${REPO_ROOT}/${REL_SRC}" hits
     [ -f "${src}" ] || fail "missing ${REL_SRC}"
     # The planted defect's target must exist exactly once, or the self-test measures nothing.
@@ -236,19 +244,29 @@ copy_asset() {
     cp -- "${src}" "${dst}"
 }
 
+# Plant 2: an unlisted data-control button in the served page copy only, never the repo.
+plant_control() {
+    [ "$(grep -c -F '</body>' "$1")" = 1 ] || fail "served page has no single </body> to plant before"
+    sed -i 's|</body>|<button type="button" data-control="planted-unlisted">planted</button></body>|' "$1"
+}
+
 # Assemble the site, serve it, run the page in headless Chrome, and check its result lines.
+# Optional second argument: `control` adds the unlisted-control plant to the served copy.
 run_browser() {
-    local label="$1" pkg="${LOCAL_TMP}/$1" site dom profile
-    site="${LOCAL_TMP}/site-${label}"
-    dom="${LOCAL_TMP}/dom-${label}.html"
-    profile="${LOCAL_TMP}/profile-${label}"
+    local label="$1" plant="${2:-}" pkg="${LOCAL_TMP}/$1" site dom profile tag
+    tag="${label}${plant:+-${plant}}"
+    site="${LOCAL_TMP}/site-${tag}"
+    dom="${LOCAL_TMP}/dom-${tag}.html"
+    profile="${LOCAL_TMP}/profile-${tag}"
     [ -s "${pkg}/${OUT_NAME}_bg.wasm" ] || fail "wasm artifact missing: ${pkg}/${OUT_NAME}_bg.wasm"
     [ -s "${pkg}/${OUT_NAME}.js" ] || fail "glue missing: ${pkg}/${OUT_NAME}.js"
 
     mkdir -p "${site}"
     copy_asset "${REPO_ROOT}/${REL_SITE_HTML}" "${site}/index.html"
+    copy_asset "${REPO_ROOT}/${REL_CONTROLS}" "${site}/controls.txt"
     copy_asset "${pkg}/${OUT_NAME}.js" "${site}/${OUT_NAME}.js"
     copy_asset "${pkg}/${OUT_NAME}_bg.wasm" "${site}/${OUT_NAME}_bg.wasm"
+    if [ "${plant}" = control ]; then plant_control "${site}/index.html"; fi
 
     probador serve -d "${site}" -p "${PORT}" > "${LOCAL_TMP}/serve-${label}.log" 2>&1 &
     SERVER_PID=$!
@@ -298,6 +316,13 @@ self_test() {
     [ "${rc}" -ne 0 ] || fail "self-test step 2: the planted defect did NOT turn the run red"
     grep -q -E "^CASE DELTA_CHANGED_PIXEL FAIL " "${planted_log}" \
         || fail "self-test step 2: DELTA_CHANGED_PIXEL did not FAIL under the planted defect"
+
+    echo "--- step 2b: an unlisted data-control button must turn CONTROL_LIST FAIL"
+    local control_log="${LOCAL_TMP}/control-run.log" rc_control=0
+    run_browser pkg-clean control > "${control_log}" 2>&1 || rc_control=$?
+    cat "${control_log}"
+    [ "${rc_control}" -ne 0 ] && grep -q -E "^CASE CONTROL_LIST FAIL " "${control_log}" \
+        || fail "self-test step 2b: unlisted control did not turn CONTROL_LIST FAIL"
 
     echo "--- step 3: scratch clone restored; a clean build must PASS again"
     remote_build clean pkg-restored
