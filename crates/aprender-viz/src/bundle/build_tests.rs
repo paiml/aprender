@@ -292,3 +292,71 @@ fn the_lazy_table_kind_is_lazy_in_the_manifest() {
     let values = manifest.parts.iter().find(|p| p.table == "values").expect("values part");
     assert_eq!(values.kind, PartKind::Lazy);
 }
+
+#[test]
+fn a_value_column_named_q_r_or_key_is_refused_naming_it() {
+    for name in ["q", "r", "key"] {
+        let cols = [name];
+        let csv = format!("iso_a3,{name}\nAAA,1\nBBB,2\n");
+        let reason = reason_of(&input(SQUARES, &csv, &cols));
+        assert!(reason.contains(&format!("`{name}`")), "{name}: {reason}");
+        assert!(reason.contains("reserved"), "{name}: {reason}");
+    }
+}
+
+#[test]
+fn a_value_column_equal_to_the_key_column_is_refused_naming_it() {
+    let cols = ["iso_a3"];
+    let reason = reason_of(&input(SQUARES, CSV, &cols));
+    assert!(reason.contains("`iso_a3`") && reason.contains("equals the key column"), "{reason}");
+}
+
+#[test]
+fn a_repeated_value_column_is_refused_naming_it() {
+    let cols = ["pop", "pop"];
+    let csv = "iso_a3,pop\nAAA,1\nBBB,2\n";
+    let reason = reason_of(&input(SQUARES, csv, &cols));
+    assert!(reason.contains("`pop`") && reason.contains("repeated"), "{reason}");
+}
+
+#[test]
+fn a_matched_feature_that_reaches_no_cell_is_refused_naming_it() {
+    // BBB is a MultiPolygon with no parts: it has a CSV row but no cell.
+    let shapes = r#"{"type":"FeatureCollection","features":[
+     {"type":"Feature","properties":{"iso_a3":"AAA"},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}},
+     {"type":"Feature","properties":{"iso_a3":"BBB"},"geometry":{"type":"MultiPolygon","coordinates":[]}}
+    ]}"#;
+    let cols = ["pop"];
+    let reason = reason_of(&input(shapes, CSV, &cols));
+    assert!(reason.contains("`BBB`") && reason.contains("reaches no cell"), "{reason}");
+}
+
+/// AAA is a two-part MultiPolygon: its first part is a square with a hole, its second a square.
+const MULTI_HOLE: &str = r#"{"type":"FeatureCollection","features":[
+ {"type":"Feature","properties":{"iso_a3":"AAA"},"geometry":{"type":"MultiPolygon","coordinates":[
+   [[[0,0],[2,0],[2,2],[0,2],[0,0]],[[0.5,0.5],[1.5,0.5],[1.5,1.5],[0.5,1.5],[0.5,0.5]]],
+   [[[3,0],[4,0],[4,1],[3,1],[3,0]]]
+ ]}},
+ {"type":"Feature","properties":{"iso_a3":"BBB"},"geometry":{"type":"Polygon","coordinates":[[[5,0],[6,0],[6,1],[5,1],[5,0]]]}}
+]}"#;
+
+/// The same CSV as `CSV`, with a UTF-8 byte-order mark before the header.
+const BOM_CSV: &str = "\u{feff}iso_a3,pop\nAAA,10.0\nBBB,2.5\n";
+
+#[test]
+fn a_two_part_multipolygon_with_a_hole_and_a_bom_csv_conserve_mass_and_join_the_bom_free_key() {
+    let cols = ["pop"];
+    let built = build_bundle(&input(MULTI_HOLE, BOM_CSV, &cols)).expect("the fixture builds");
+    let bundle = Bundle::open(&built.manifest, MemorySource::new(built.parts.clone()))
+        .expect("bundle opens");
+    let values = bundle.lazy("values").expect("lazy values decode");
+    assert_eq!(str_column(values, "key"), ["AAA", "BBB"], "the BOM is not part of the key");
+    assert_eq!(f64_column(values, "pop"), [Some(10.0), Some(2.5)]);
+    let cells = bundle.eager("cells").expect("cells table is present");
+    let total: f64 = f64_column(cells, "pop").into_iter().flatten().sum();
+    let matched = 10.0 + 2.5;
+    assert!(
+        (total - matched).abs() <= 1e-9 * matched,
+        "cells sum {total} must equal the matched values {matched}"
+    );
+}

@@ -11,9 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::sync::Arc;
 
-use arrow_array::{
-    Array, ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray, UInt32Array,
-};
+use arrow_array::{ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray, UInt32Array};
 use arrow_schema::{DataType, Field, Schema};
 use flate2::{write::GzEncoder, Compression};
 
@@ -82,14 +80,16 @@ type Cells = BTreeMap<(i64, i64), Vec<Option<f64>>>;
 /// # Errors
 ///
 /// Refuses, naming the offender, when the radius is not `> 0` and finite, the shapes are empty or
-/// do not parse, a feature lacks the join property or repeats a join value, a CSV column is
-/// missing, a CSV value is not a finite number, a CSV key is duplicated or has no shape, or a
-/// shape cannot be rasterised.
+/// do not parse, a feature lacks the join property or repeats a join value, a value column is
+/// reserved (`q`, `r`, `key`), equals the key column or is repeated, a CSV column is missing, a
+/// CSV value is not a finite number, a CSV key is duplicated or has no shape, a matched feature
+/// reaches no cell, or a shape cannot be rasterised.
 pub fn build_bundle(input: &BuildInput) -> Result<BuiltBundle, BundleError> {
     let radius = input.hex_radius;
     if !(radius > 0.0 && radius.is_finite()) {
         return Err(refuse(format!("hex_radius must be > 0 and finite, got {radius}")));
     }
+    check_value_columns(input)?;
     let features = read_shapes(input)?;
     if features.is_empty() {
         return Err(refuse("shapes holds no features"));
@@ -119,6 +119,24 @@ pub fn build_bundle(input: &BuildInput) -> Result<BuiltBundle, BundleError> {
 /// Every refusal of the builder: `BundleError::Build` naming the offending input.
 fn refuse(what: impl Into<String>) -> BundleError {
     BundleError::Build { what: what.into() }
+}
+
+/// Refuses a value column the tables cannot carry: `q` and `r` (the cells table's own columns),
+/// `key` (the values table's own column), the key column itself, or a column listed twice.
+fn check_value_columns(input: &BuildInput) -> Result<(), BundleError> {
+    let mut seen = BTreeSet::new();
+    for &col in input.value_columns {
+        if matches!(col, "q" | "r" | "key") {
+            return Err(refuse(format!("value column `{col}` is reserved by the bundle tables")));
+        }
+        if col == input.key_column {
+            return Err(refuse(format!("value column `{col}` equals the key column")));
+        }
+        if !seen.insert(col) {
+            return Err(refuse(format!("value column `{col}` is repeated")));
+        }
+    }
+    Ok(())
 }
 
 fn read_shapes(input: &BuildInput) -> Result<Vec<Feature>, BundleError> {
@@ -275,7 +293,10 @@ fn build_cells(
         }
         let Some(row) = values.get(&region.key) else { continue };
         if areas.is_empty() {
-            continue;
+            return Err(refuse(format!(
+                "feature `{}` has a csv row but reaches no cell",
+                region.key
+            )));
         }
         for (col, &value) in row.iter().enumerate() {
             let shares = spread(value, &areas)
