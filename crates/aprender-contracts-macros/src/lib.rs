@@ -1,3 +1,4 @@
+#![doc = include_str!("../README.md")]
 //! # provable-contracts-macros
 //!
 //! Proc macros for compile-time contract enforcement.

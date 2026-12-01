@@ -1,3 +1,4 @@
+#![doc = include_str!("../README.md")]
 //! trueno-graph: GPU-first embedded graph database
 //!
 //! # Overview

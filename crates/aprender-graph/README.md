@@ -40,38 +40,57 @@ Call graphs, dependencies, AST traversals with 10-250x GPU acceleration.
 
 ```toml
 [dependencies]
-aprender-graph = "0.71"
+aprender-graph = "0.75"
 
 # Optional: GPU acceleration
-aprender-graph = { version = "0.71", features = ["gpu"] }
+aprender-graph = { version = "0.75", features = ["gpu"] }
 ```
 
-## Quick Start
+The package is `aprender-graph`, but its library name is `trueno_graph`: import from `trueno_graph`, not `aprender_graph`.
+
+## Usage
 
 ```rust
-use trueno_graph::{CsrGraph, NodeId, pagerank, bfs};
+use trueno_graph::algorithms::{bfs, louvain, pagerank};
+use trueno_graph::{CsrGraph, NodeId};
 
-let mut graph = CsrGraph::new();
-graph.add_edge(NodeId(0), NodeId(1), 1.0)?;
-graph.add_edge(NodeId(0), NodeId(2), 1.0)?;
+fn main() -> trueno_graph::Result<()> {
+    let mut graph = CsrGraph::new();
+    graph.add_edge(NodeId(0), NodeId(1), 1.0)?;
+    graph.add_edge(NodeId(0), NodeId(2), 1.0)?;
 
-// Graph algorithms
-let reachable = bfs(&graph, NodeId(0))?;
-let scores = pagerank(&graph, 20, 1e-6)?;
+    // Graph algorithms
+    let reachable = bfs(&graph, NodeId(0))?;
+    let scores = pagerank(&graph, 20, 1e-6)?;
+    let communities = louvain(&graph)?;
 
-// Persistence
-graph.write_parquet("graph").await?;
+    assert!(!reachable.is_empty());
+    assert_eq!(scores.len(), graph.num_nodes());
+    let _ = communities;
+    Ok(())
+}
 ```
 
-## GPU Usage
+### Persistence
 
-```rust
-use trueno_graph::gpu::{GpuDevice, GpuCsrBuffers, gpu_bfs};
+Parquet persistence is part of the default `storage` feature. The example is compiled but not run, because it writes files:
 
-let device = GpuDevice::new().await?;
-let buffers = GpuCsrBuffers::from_csr_graph(&device, &graph)?;
-let result = gpu_bfs(&device, &buffers, NodeId(0)).await?;
+```rust,no_run
+use trueno_graph::{CsrGraph, NodeId};
+
+#[tokio::main]
+async fn main() -> trueno_graph::Result<()> {
+    let mut graph = CsrGraph::new();
+    graph.add_edge(NodeId(0), NodeId(1), 1.0)?;
+    graph.write_parquet("graph").await?;
+    let _restored = CsrGraph::read_parquet("graph").await?;
+    Ok(())
+}
 ```
+
+### GPU
+
+GPU acceleration sits behind the `gpu` feature (`GpuDevice`, `GpuCsrBuffers`, `gpu_bfs`, and paged variants are re-exported from the crate root when it is enabled). It needs a GPU adapter, so its examples are not part of the doctests.
 
 ## Performance
 
@@ -82,7 +101,7 @@ let result = gpu_bfs(&device, &buffers, NodeId(0)).await?;
 
 ## Architecture
 
-```
+```text
 ┌─────────────────────────────────────────────┐
 │           Graph Algorithms                   │
 │   (BFS, PageRank, Louvain, Anti-Patterns)    │
@@ -110,26 +129,24 @@ let result = gpu_bfs(&device, &buffers, NodeId(0)).await?;
 Core graph data structure:
 
 ```rust
-let mut graph = CsrGraph::new();
-graph.add_edge(NodeId(0), NodeId(1), 1.0)?;
-let neighbors = graph.neighbors(NodeId(0));
+use trueno_graph::{CsrGraph, NodeId};
+
+fn main() -> trueno_graph::Result<()> {
+    let mut graph = CsrGraph::new();
+    graph.add_edge(NodeId(0), NodeId(1), 1.0)?;
+    let neighbors = graph.outgoing_neighbors(NodeId(0))?;
+    assert_eq!(neighbors, &[1]);
+    Ok(())
+}
 ```
 
 ### Graph Algorithms
 
-```rust
-let reachable = bfs(&graph, NodeId(0))?;          // Breadth-first search
-let scores = pagerank(&graph, 20, 1e-6)?;          // PageRank scores
-let communities = louvain(&graph)?;                 // Community detection
-```
+Each algorithm is a free function taking `&CsrGraph` and returning `trueno_graph::Result`:
 
-### GPU Acceleration
-
-```rust
-let device = GpuDevice::new().await?;
-let buffers = GpuCsrBuffers::from_csr_graph(&device, &graph)?;
-let result = gpu_bfs(&device, &buffers, NodeId(0)).await?;
-```
+- `bfs(&graph, source)` returns the breadth-first visit order as `Vec<u32>`
+- `pagerank(&graph, max_iterations, tolerance)` returns one `f32` score per node
+- `louvain(&graph)` returns a `CommunityDetectionResult`
 
 ## Examples
 
@@ -173,4 +190,4 @@ MIT
 
 ---
 
-Part of the [Aprender monorepo](https://github.com/paiml/aprender) — 70 workspace crates.
+Part of the [Aprender monorepo](https://github.com/paiml/aprender).
