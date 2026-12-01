@@ -70,13 +70,15 @@ function flipMiddleByte(u8) {
   return copy;
 }
 
-// Passes when the thunk's call is refused and the refusal names the part.
+// Passes when the thunk's call is refused and the refusal names the part AND is a sha256
+// refusal (`bundle part `<name>` failed its sha256 check`). Every caller is a flip case, so a
+// decode error that happens to name the part does not pass.
 async function refusedNaming(thunk, part) {
   try {
     await thunk();
   } catch (e) {
     const msg = String(e);
-    return { ok: msg.includes(part), detail: `refused: ${msg}` };
+    return { ok: msg.includes(part) && msg.includes("sha256"), detail: `refused: ${msg}` };
   }
   return { ok: false, detail: `accepted, expected a refusal naming ${part}` };
 }
