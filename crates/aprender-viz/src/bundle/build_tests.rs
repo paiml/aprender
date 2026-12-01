@@ -1,8 +1,6 @@
 //! Tests for the bundle builder (`bundle-build` feature). Native only.
 //!
-//! Refusals are read through [`reason_of`]. Until `BundleError::Build` exists, the builder refuses
-//! through `BundleError::Manifest`, so the helpers read the reason text. When the variant lands,
-//! only the helpers change.
+//! Refusals are read through [`reason_of`], which returns the text of `BundleError::Build`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -80,7 +78,7 @@ fn build(shapes: &str, format: ShapesFormat) -> BuiltBundle {
 /// The reason text of a refused build; panics if the build succeeded.
 fn reason_of(input: &BuildInput) -> String {
     match build_bundle(input) {
-        Err(BundleError::Manifest { reason, .. }) => reason,
+        Err(BundleError::Build { what }) => what,
         Err(other) => panic!("expected a refusal, got {other:?}"),
         Ok(_) => panic!("expected a refusal, the build succeeded"),
     }

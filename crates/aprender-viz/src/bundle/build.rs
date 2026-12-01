@@ -5,9 +5,7 @@
 //! every writer property is pinned. Shapes are projected with Mercator (origin longitude 0,
 //! radius 1), so hex units are projected units and the manifest records `mercator`.
 //!
-//! INTERIM refusals: every refusal is a `BundleError::Manifest` whose field is `build`. The brief
-//! asks for `BundleError::Build { what }`, which lives in `decode.rs` and is outside this slice's
-//! scope. [`refuse`] is the one place to change when that variant lands.
+//! Every refusal is `BundleError::Build { what }`, and `what` names the offending input.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -118,9 +116,9 @@ pub fn build_bundle(input: &BuildInput) -> Result<BuiltBundle, BundleError> {
     Ok(BuiltBundle { manifest, parts, eager_gzip_bytes })
 }
 
-/// Every refusal of the builder. INTERIM: see the module docs.
+/// Every refusal of the builder: `BundleError::Build` naming the offending input.
 fn refuse(what: impl Into<String>) -> BundleError {
-    BundleError::Manifest { field: "build".into(), reason: what.into() }
+    BundleError::Build { what: what.into() }
 }
 
 fn read_shapes(input: &BuildInput) -> Result<Vec<Feature>, BundleError> {
