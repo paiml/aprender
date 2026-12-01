@@ -88,6 +88,14 @@ fn report(out: Outcome, nav: Nav) -> Report {
     }
 }
 
+/// Midpoint of two fingers. Callers check both points are finite first.
+fn midpoint(fingers: [(f64, f64); 2]) -> (f64, f64) {
+    (
+        (fingers[0].0 + fingers[1].0) / 2.0,
+        (fingers[0].1 + fingers[1].1) / 2.0,
+    )
+}
+
 fn add(a: Renders, b: Renders) -> Renders {
     Renders {
         base: a.base.saturating_add(b.base),
@@ -216,37 +224,74 @@ impl Interaction {
     }
 
     /// Flips the help overlay: one overlay render, no lens or base render, no history entry.
-    /// STUB (RED): does not flip yet.
+    /// The overlay repaint goes through the brush path, which repaints the overlay layer only.
     pub fn toggle_help(&mut self) -> Result<Report, MapError> {
-        Ok(quiet())
+        self.help.toggle();
+        let cells = self.layers.brushed().clone();
+        Ok(report(self.layers.set_brush(cells), Nav::Nothing))
     }
 
     /// Two-finger gesture from the previous to the current finger positions. The camera is
-    /// panned by the midpoint movement and zoomed about the new midpoint. A refused gesture
-    /// moves nothing. STUB (RED): applies nothing yet.
+    /// panned by the midpoint movement and zoomed about the new midpoint. The step is computed
+    /// on a copy first, so a refused gesture moves nothing.
     pub fn pinch(
         &mut self,
         prev: [(f64, f64); 2],
         next: [(f64, f64); 2],
         now_ms: u64,
     ) -> Result<Report, MapError> {
-        let _ = (prev, next, now_ms, apply_pinch);
-        Ok(quiet())
+        let mut trial = *self.layers.camera();
+        apply_pinch(&mut trial, prev, next)?;
+        let (prev_mid, next_mid) = (midpoint(prev), midpoint(next));
+        let pan = self.layers.handle(Event::Pan {
+            dx_px: next_mid.0 - prev_mid.0,
+            dy_px: next_mid.1 - prev_mid.1,
+        })?;
+        let mut renders = pan.renders;
+        let mut frame_requested = pan.frame_requested;
+        if trial.scale() != self.layers.camera().scale() {
+            let motion = self.layers.handle(Event::ZoomMotion {
+                anchor: next_mid,
+                scale: trial.scale(),
+            })?;
+            let settle = self.layers.handle(Event::ZoomSettle)?;
+            renders = add(add(renders, motion.renders), settle.renders);
+            frame_requested |= motion.frame_requested || settle.frame_requested;
+        }
+        let nav = self
+            .history
+            .apply(UrlEvent::Camera(*self.layers.camera()), now_ms)?;
+        Ok(Report {
+            renders,
+            frame_requested,
+            nav,
+        })
     }
 
     /// The link to copy for the current camera, selection and active lens, built on `base`.
-    /// STUB (RED): returns an empty string.
     pub fn copy_link(&self, base: &str) -> Result<String, MapError> {
-        let _ = (base, link::copy_link);
-        Ok(String::new())
+        let state = UrlState::new(
+            Some(*self.layers.camera()),
+            self.layers.selected(),
+            self.layers.active_lens(),
+        );
+        link::copy_link(base, &state)
     }
 
     /// True when `hash` (with or without its `#`) decodes to the current camera centre and scale
-    /// and to the current selection. Scales compare within a relative 1e-9.
-    /// STUB (RED): always false.
+    /// and to the current selection. Coordinates and scales compare within a relative 1e-9.
     pub fn hash_matches(&self, hash: &str) -> Result<bool, MapError> {
-        let _ = (hash, urlstate::decode, UrlState::camera);
-        Ok(false)
+        let state = urlstate::decode(hash)?;
+        let Some(decoded) = state.camera() else {
+            return Ok(false);
+        };
+        let cam = self.layers.camera();
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
+        let ((dx, dy), (cx, cy)) = (decoded.centre(), cam.centre());
+        Ok(close(dx, cx)
+            && close(dy, cy)
+            && close(decoded.scale(), cam.scale())
+            && state.selection() == self.layers.selected())
     }
 
     /// Writes the debounced camera replace once the camera has been still long enough.

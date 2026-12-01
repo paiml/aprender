@@ -27,6 +27,7 @@ impl Help {
 
     /// Flips the overlay and returns the new visibility.
     pub fn toggle(&mut self) -> bool {
+        self.visible = !self.visible;
         self.visible
     }
 }
