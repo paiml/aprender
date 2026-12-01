@@ -169,7 +169,9 @@ svg = []
 geo = ["dep:serde_json"]
 
 # Parquet bundle decode (src/bundle/). Synchronous, in-memory: no fs, no clock.
-bundle = ["geo", "dep:parquet", "dep:arrow-array", "dep:arrow-schema", "dep:bytes"]
+# serde_json is listed in `bundle` on purpose: the manifest parser uses it directly, so this
+# feature names its own edge and does not rely on geo to pull serde_json in.
+bundle = ["geo", "dep:parquet", "dep:arrow-array", "dep:arrow-schema", "dep:bytes", "dep:serde", "dep:serde_json"]
 
 # APEX-001 EV-2a. Both are NON-DEFAULT on purpose: the row's own evidence is that
 # `cargo tree -p aprender-viz` with default features is byte-identical before and after
