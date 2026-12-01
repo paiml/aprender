@@ -134,6 +134,8 @@ pub(crate) fn run(
 
     let result = run_model_answering_refusals(source, &options)?;
 
+    print_verbose_backend(&result, accel_forced, verbose);
+
     if trace && trace_level == "layer" {
         print_layer_trace(&result, max_tokens);
     }
@@ -887,6 +889,28 @@ fn backend_json(result: &RunResult, accel_forced: bool) -> serde_json::Value {
         "ran": if result.used_gpu == Some(true) { "gpu" } else { "cpu" },
         "fell_back": fell_back_to_cpu(result, accel_forced),
     })
+}
+
+/// U-05 (#7483): the `--verbose` line naming the backend that ran. Derived from
+/// [`backend_json`] so the stderr line and the `backend` object in `--json`
+/// cannot disagree.
+fn backend_verbose_line(result: &RunResult, accel_forced: bool) -> String {
+    let b = backend_json(result, accel_forced);
+    format!(
+        "verbose: backend = {} (requested: {}, fell_back: {})",
+        b["ran"].as_str().unwrap_or("cpu"),
+        b["requested"].as_str().unwrap_or("default"),
+        b["fell_back"]
+    )
+}
+
+/// U-05 (#7483): under `--verbose`, print [`backend_verbose_line`] to stderr so
+/// stdout stays clean. Kept out of `run` itself: an inline `if` there pushed the
+/// function over the cyclomatic/cognitive ceiling (pre-commit gate).
+fn print_verbose_backend(result: &RunResult, accel_forced: bool, verbose: bool) {
+    if verbose {
+        eprintln!("{}", backend_verbose_line(result, accel_forced));
+    }
 }
 
 /// Build the terminal JSON blob shared by `--json` and `--stream` final events.
