@@ -6,7 +6,7 @@
 //! the part later still works.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use arrow_array::RecordBatch;
@@ -20,6 +20,7 @@ use super::verify::Bundle;
 struct Inner {
     parts: BTreeMap<String, Vec<u8>>,
     log: Vec<String>,
+    in_flight: BTreeSet<String>,
 }
 
 /// A cloneable handle to one shared store. Clones see the same parts and the same request log.
@@ -36,8 +37,29 @@ impl SharedStore {
     }
 
     /// Put the bytes of one part into the store, replacing any earlier bytes under that name.
+    /// Clears the name's in-flight mark, if any.
     pub fn insert(&self, name: &str, bytes: Vec<u8>) {
-        self.inner.borrow_mut().parts.insert(name.to_string(), bytes);
+        let mut inner = self.inner.borrow_mut();
+        inner.in_flight.remove(name);
+        inner.parts.insert(name.to_string(), bytes);
+    }
+
+    /// Claim the fetch of one part. Returns `true` for exactly one caller per name, until the
+    /// part is inserted ([`SharedStore::insert`]) or the claimed fetch fails
+    /// ([`SharedStore::fail_fetch`]). Overlapping callers get `false` and must not fetch.
+    /// A name the store already holds gets `false`.
+    #[must_use]
+    pub fn begin_fetch(&self, name: &str) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        if inner.parts.contains_key(name) {
+            return false;
+        }
+        inner.in_flight.insert(name.to_string())
+    }
+
+    /// Release the claim of a fetch that failed, so a later [`SharedStore::begin_fetch`] may retry.
+    pub fn fail_fetch(&self, name: &str) {
+        self.inner.borrow_mut().in_flight.remove(name);
     }
 
     /// Whether the store holds bytes under this part name.

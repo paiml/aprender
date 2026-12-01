@@ -210,3 +210,23 @@ fn the_committed_smoke_fixture_is_reproducible() {
     let file_count = std::fs::read_dir(&dir).expect("fixture directory is readable").count();
     assert_eq!(file_count, parts.len() + 1, "no file beyond the manifest and its parts");
 }
+
+#[test]
+fn begin_fetch_grants_one_fetch_per_name_until_insert() {
+    let (manifest, parts) = written();
+    let store = store_with(&parts, &["cells"]);
+    let opened = open_ok(&manifest, store.clone());
+    assert!(store.begin_fetch("notes"), "the first caller starts the fetch");
+    assert!(!store.begin_fetch("notes"), "an overlapping caller is refused while in flight");
+    store.insert("notes", part(&parts, "notes"));
+    assert!(!store.begin_fetch("notes"), "once supplied, no fetch begins");
+    assert_eq!(opened.lazy("notes").expect("lazy part decodes"), 3);
+}
+
+#[test]
+fn fail_fetch_releases_the_name_so_a_retry_may_begin() {
+    let store = SharedStore::new();
+    assert!(store.begin_fetch("notes"));
+    store.fail_fetch("notes");
+    assert!(store.begin_fetch("notes"), "after a failed fetch a retry may begin");
+}

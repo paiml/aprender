@@ -86,16 +86,29 @@ impl MapBundle {
     }
 
     /// Row count of a lazy table. When its part is not yet in the store and the bundle was
-    /// opened by URL, fetch `<base>/<name>` once and insert it before reading.
+    /// opened by URL, fetch `<base>/<name>` once and insert it before reading. A call that
+    /// overlaps a fetch already in flight for the same part is refused at once, with
+    /// "already loading", and does not fetch: the first call's fetch is the only one.
     ///
     /// # Errors
     ///
-    /// A JS error naming the part that failed to fetch, or the bundle error for the table.
+    /// A JS error naming the part that is already loading or failed to fetch, or the bundle
+    /// error for the table.
     pub async fn lazy_rows(&self, table: String) -> Result<u32, JsValue> {
         if let (Some(name), Some(base)) = (self.open.lazy_name(&table), self.base.as_ref()) {
             if !self.store.contains(&name) {
-                let bytes = fetch_bytes(&format!("{base}/{name}")).await?;
-                self.store.insert(&name, bytes);
+                if !self.store.begin_fetch(&name) {
+                    return Err(JsValue::from_str(&format!(
+                        "lazy part `{name}` is already loading"
+                    )));
+                }
+                match fetch_bytes(&format!("{base}/{name}")).await {
+                    Ok(bytes) => self.store.insert(&name, bytes),
+                    Err(e) => {
+                        self.store.fail_fetch(&name);
+                        return Err(e);
+                    }
+                }
             }
         }
         let rows = self.open.lazy(&table).map_err(js_err)?;
