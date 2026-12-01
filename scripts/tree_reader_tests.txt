@@ -176,6 +176,7 @@ aprender-core	--test	falsification_spec_v10_tests
 aprender-core	--test	monorepo_invariants
 aprender-core	--test	readme_contract
 aprender-core	--test	setfit_conformance
+aprender-data	--lib	<root>
 aprender-decide	--lib	<root>
 aprender-decide	--lib	test_support
 aprender-decide	--test	demo_run
@@ -235,6 +236,7 @@ aprender-test-cli	--lib	dev_server
 aprender-test-cli	--lib	handlers::llm
 aprender-test-cli	--lib	score
 aprender-test-cli	--lib	tree
+aprender-test-lib	--lib	<root>
 aprender-test-lib	--lib	file_ops
 aprender-test-lib	--lib	llm::prompts
 aprender-test-lib	--lib	perf_gate
@@ -242,6 +244,7 @@ aprender-test-lib	--lib	perf_gate::drain
 aprender-test-lib	--lib	perf_gate::protocol
 aprender-test-lib	--lib	perf_gate::ttft_verdict
 aprender-test-lib	--lib	perf_gate::witness
+aprender-train	--lib	<root>
 aprender-train	--lib	hf_pipeline::export::pipeline
 aprender-train	--lib	models::llama_370m
 aprender-train	--lib	research::archive::tests
