@@ -101,9 +101,8 @@ impl Summary {
 /// # Errors
 ///
 /// [`MapBundleError::Refused`] when `out` already holds `manifest.json` or a part this run would
-/// write, and `force` is not set,
-/// an input cannot be read, or the builder refuses; [`MapBundleError::Write`] when a file in `out`
-/// cannot be written.
+/// write and `force` is not set, when an input cannot be read, or when the builder refuses.
+/// [`MapBundleError::Write`] when a file in `out` cannot be written.
 pub fn run_map_bundle(args: &MapBundleArgs) -> Result<Summary, MapBundleError> {
     let shapes = read_input(args.shapes)?;
     let csv = read_input(args.csv)?;

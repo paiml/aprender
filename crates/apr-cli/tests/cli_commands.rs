@@ -1737,6 +1737,20 @@ fn apr_map_bundle_json_prints_one_summary_object() {
     );
 }
 
+/// `--quiet` never suppresses `--json` (contracts/apr-global-verbosity-wiring-v1.yaml): the
+/// summary object still prints, alone.
+#[test]
+fn apr_map_bundle_json_survives_quiet() {
+    let scratch = MapScratch::new("jsonquiet");
+    let out = map_bundle(&scratch, &["--json", "--quiet"], &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.lines().count(), 1, "one JSON object: {stdout}");
+    let summary: serde_json::Value = serde_json::from_str(stdout.trim()).expect("stdout is JSON");
+    assert!(summary["parts"].is_array(), "{summary}");
+}
+
 /// A part that cannot be written is an I/O failure (exit 7) that names the file, not an input error.
 #[test]
 fn apr_map_bundle_write_failure_exits_seven_naming_the_file() {

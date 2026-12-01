@@ -114,8 +114,8 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
 }
 
 /// `apr map bundle` (APR-MAP-001 MAP-4): `trueno_viz::bundle::cli` builds and writes the bundle;
-/// this only passes the paths through and prints its report. Every refusal names the offending
-/// path or input and exits as an input error.
+/// this only passes the paths through and prints its report: text, or one JSON object under
+/// `--json`. Every refusal names the offending path or input; a write failure exits as I/O.
 #[cfg(feature = "visualization")]
 fn map_bundle_result(args: &MapBundleFlags, json: bool, quiet: bool) -> Result<(), CliError> {
     let summary =
@@ -131,9 +131,9 @@ fn map_bundle_result(args: &MapBundleFlags, json: bool, quiet: bool) -> Result<(
             force: args.force,
         })
         .map_err(map_bundle_error_to_cli)?;
-    if quiet {
-        return Ok(());
-    }
+    // No `quiet` branch: the crate-wide print macros already drop text under --quiet, and
+    // --quiet never suppresses --json (contracts/apr-global-verbosity-wiring-v1.yaml).
+    let _ = quiet;
     if json {
         println!("{}", map_bundle_summary_json(&summary));
     } else {
