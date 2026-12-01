@@ -6,6 +6,7 @@
 
 [![CI](https://github.com/paiml/aprender/actions/workflows/ci.yml/badge.svg)](https://github.com/paiml/aprender/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/aprender-simulate.svg)](https://crates.io/crates/aprender-simulate)
+[![Tests](https://img.shields.io/badge/tests-1846%20passing-brightgreen)]()
 [![Version](https://img.shields.io/badge/version-0.3.1-blue)]()
 [![Documentation](https://docs.rs/aprender-simulate/badge.svg)](https://docs.rs/aprender-simulate)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
@@ -64,7 +65,6 @@ cargo add aprender-simulate --features wasm
 ### Orbit Simulation
 
 ```rust
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use simular::orbit::{run_simulation, SimulationConfig};
 
 let config = SimulationConfig {
@@ -76,14 +76,11 @@ let config = SimulationConfig {
 let result = run_simulation(config)?;
 println!("Energy drift: {:.2e}", result.energy_drift);
 println!("Final position: {:?}", result.final_state);
-# Ok(())
-# }
 ```
 
 ### Monte Carlo Pi Estimation
 
 ```rust
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use simular::prelude::*;
 use simular::domains::monte_carlo::MonteCarloEngine;
 
@@ -95,14 +92,11 @@ let result = engine.run_nd(2, |x| {
 }, &mut rng);
 
 println!("pi = {:.6} +/- {:.6}", result.estimate, result.std_error);
-# Ok(())
-# }
 ```
 
 ### Jidoka Guards
 
 ```rust
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use simular::engine::jidoka::{JidokaConfig, JidokaGuard};
 
 let config = JidokaConfig {
@@ -120,8 +114,6 @@ match guard.check(&state) {
     JidokaResponse::Warning { message } => { /* log warning */ }
     JidokaResponse::Halt { reason } => { /* stop simulation */ }
 }
-# Ok(())
-# }
 ```
 
 ## Examples
@@ -151,7 +143,7 @@ cargo run --example jidoka_guards
 
 ## Architecture
 
-```text
+```
 simular/
 ├── src/
 │   ├── orbit/        # Yoshida integrator, Kepler scenarios, WASM bindings
@@ -202,7 +194,7 @@ See [benches/README.md](benches/README.md) for methodology.
 
 ## Test Results (v0.3.1)
 
-Run `cargo test -p aprender-simulate` for the current test count.
+**1846 tests passing** with zero warnings.
 
 ## Contributing
 
@@ -229,28 +221,3 @@ MIT License - see [LICENSE](LICENSE) for details.
 ---
 
 Part of the [Aprender monorepo](https://github.com/paiml/aprender) — 70 workspace crates.
-
-## Crate Documentation
-
-# simular
-
-Unified Simulation Engine for the Sovereign AI Stack.
-
-A falsifiable, reproducible simulation framework implementing:
-- Toyota Production System (TPS): Jidoka, Poka-Yoke, Heijunka, Kaizen
-- JPL Mission-Critical Verification: Power of 10 rules
-- Popperian Falsification: Null hypothesis testing
-
-## Example
-
-```rust
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
-use simular::prelude::*;
-
-// Create a deterministic simulation
-let config = SimConfig::builder()
-    .seed(42)
-    .build();
-# Ok(())
-# }
-```

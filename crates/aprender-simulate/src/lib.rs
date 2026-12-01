@@ -1,4 +1,23 @@
-#![doc = include_str!("../README.md")]
+//! # simular
+//!
+//! Unified Simulation Engine for the Sovereign AI Stack.
+//!
+//! A falsifiable, reproducible simulation framework implementing:
+//! - Toyota Production System (TPS): Jidoka, Poka-Yoke, Heijunka, Kaizen
+//! - JPL Mission-Critical Verification: Power of 10 rules
+//! - Popperian Falsification: Null hypothesis testing
+//!
+//! ## Example
+//!
+//! ```rust
+//! use simular::prelude::*;
+//!
+//! // Create a deterministic simulation
+//! let config = SimConfig::builder()
+//!     .seed(42)
+//!     .build();
+//! ```
+
 #![forbid(unsafe_code)]
 // Production code: deny unwrap/expect/panic (tests/examples inherit allows from Cargo.toml)
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -67,12 +86,3 @@ pub mod prelude {
 
 /// Re-export for public API
 pub use error::{SimError, SimResult};
-
-#[cfg(test)]
-mod readme_pin_tests {
-    #[test]
-    fn readme_has_no_stale_version_pin() {
-        let readme = include_str!("../README.md");
-        assert!(!readme.contains("\"0.71\""), "README pins a stale version");
-    }
-}

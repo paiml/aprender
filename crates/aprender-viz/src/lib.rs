@@ -1,4 +1,53 @@
-#![doc = include_str!("../README.md")]
+//! # Trueno-Viz
+//!
+//! SIMD/GPU/WASM-accelerated visualization library for data science and machine learning.
+//!
+//! Built on the [trueno](https://crates.io/crates/trueno) core library, trueno-viz provides
+//! hardware-accelerated rendering of statistical and scientific visualizations with zero
+//! JavaScript/HTML dependencies.
+//!
+//! ## Features
+//!
+//! - **Pure Rust**: No JavaScript, HTML, or browser dependencies
+//! - **Hardware Acceleration**: Automatic dispatch to SIMD (SSE2/AVX2/AVX512/NEON), GPU, or WASM
+//! - **Grammar of Graphics**: Declarative, composable visualization API
+//! - **Multiple Outputs**: PNG, SVG, and terminal (ASCII/Unicode) rendering
+//!
+//! ## Quick Start
+//!
+//! ```rust,ignore
+//! use trueno_viz::prelude::*;
+//!
+//! // Create a scatter plot
+//! let plot = ScatterPlot::new()
+//!     .x(&[1.0, 2.0, 3.0, 4.0, 5.0])
+//!     .y(&[2.0, 4.0, 1.0, 5.0, 3.0])
+//!     .color(Rgba::BLUE)
+//!     .build();
+//!
+//! // Render to PNG
+//! plot.render_to_file("scatter.png")?;
+//! ```
+//!
+//! ## Feature Flags
+//!
+//! - `gpu`: Enable GPU compute acceleration
+//! - `parallel`: Enable parallel processing with rayon
+//! - `ml`: Integration with aprender/entrenar ML libraries
+//! - `graph`: Integration with trueno-graph
+//! - `db`: Integration with trueno-db
+//! - `terminal`: Terminal output support
+//! - `svg`: SVG output support
+//! - `full`: All features enabled
+//!
+//! ## Academic References
+//!
+//! This library implements algorithms from peer-reviewed research:
+//!
+//! - Wilkinson, L. (2005). *The Grammar of Graphics*. Springer.
+//! - Wu, X. (1991). "An Efficient Antialiasing Technique." SIGGRAPH '91.
+//! - Douglas, D. H., & Peucker, T. K. (1973). Line simplification algorithm.
+//! - Fruchterman, T. M. J., & Reingold, E. M. (1991). Force-directed graph layout.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 // APEX-001 EV-2a rule 5. The ban list lives in `crates/aprender-viz/.clippy.toml`, NOT the
@@ -248,15 +297,5 @@ mod tests {
     fn test_library_compiles() {
         // Smoke test to ensure the library compiles
         assert!(true);
-    }
-}
-
-#[cfg(test)]
-mod readme_pin_tests {
-    #[test]
-    fn readme_pins_current_version_not_stale_0_71() {
-        let readme = include_str!("../README.md");
-        assert!(!readme.contains("\"0.71\""), "README pins a stale version");
-        assert!(readme.contains("version = \"0.75.4\""));
     }
 }

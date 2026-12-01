@@ -43,20 +43,22 @@ GPU-first embedded analytics database with graceful degradation: **GPU → SIMD 
 
 ```toml
 [dependencies]
-aprender-db = "0.71"
+aprender-db = "0.75"
 
 # Optional: GPU acceleration
-aprender-db = { version = "0.71", features = ["gpu"] }
+aprender-db = { version = "0.75", features = ["gpu"] }
 ```
+
+The package is `aprender-db`, but its library name is `trueno_db`: import from `trueno_db`.
 
 ## Quick Start
 
-```rust
+```rust,no_run
 use trueno_db::query::{QueryEngine, QueryExecutor};
 use trueno_db::storage::StorageEngine;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> trueno_db::Result<()> {
+    // no_run: needs data/events.parquet on disk
     let storage = StorageEngine::load_parquet("data/events.parquet")?;
     let engine = QueryEngine::new();
     let executor = QueryExecutor::new();
@@ -65,6 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "SELECT COUNT(*), SUM(value), AVG(value) FROM events WHERE value > 100"
     )?;
     let result = executor.execute(&plan, &storage)?;
+    println!("{} rows", result.num_rows());
     Ok(())
 }
 ```
@@ -82,7 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Architecture
 
-```
+```text
 ┌─────────────────────────────────────────────┐
 │              SQL Interface                   │
 │         (QueryEngine / Parser)               │
@@ -111,37 +114,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Load and manage columnar data:
 
 ```rust
-let storage = StorageEngine::load_parquet("data.parquet")?;
-let storage = StorageEngine::from_batches(batches);
+use trueno_db::storage::StorageEngine;
+
+// Empty in-memory engine; load_parquet("data.parquet") reads a file instead
+let storage = StorageEngine::new(vec![]);
+assert!(storage.batches().is_empty());
 ```
 
 ### `QueryEngine` / `QueryExecutor`
 
-Parse and execute SQL queries:
+Parse SQL into a `QueryPlan`, then execute it against a `StorageEngine`:
 
 ```rust
-let engine = QueryEngine::new();
-let plan = engine.parse("SELECT SUM(value) FROM data WHERE id > 10")?;
-let result = QueryExecutor::new().execute(&plan, &storage)?;
+use trueno_db::query::{QueryEngine, QueryExecutor};
+use trueno_db::storage::StorageEngine;
+
+fn run() -> trueno_db::Result<()> {
+    let storage = StorageEngine::new(vec![]);
+    let engine = QueryEngine::new();
+    let plan = engine.parse("SELECT SUM(value) FROM data WHERE id > 10")?;
+    let _result = QueryExecutor::new().execute(&plan, &storage)?;
+    Ok(())
+}
 ```
 
 ### `GpuEngine`
 
-Direct GPU kernel access (requires `gpu` feature):
+Direct GPU kernel access, behind the `gpu` feature. Its async methods `GpuEngine::new`, `sum_i32`, `sum_f32` and `fused_filter_sum` need a GPU adapter, so they are not part of the doctests.
 
-```rust
-let gpu = GpuEngine::new().await?;
-let sum = gpu.sum_i32(&data).await?;
-let filtered = gpu.fused_filter_sum(&data, threshold, "gt").await?;
-```
+### `TopKSelection`
 
-### `TopK`
-
-Heap-based top-K selection for ORDER BY ... LIMIT queries:
-
-```rust
-let top = top_k_descending(&batch, column_idx, k)?;
-```
+Heap-based top-K selection for `ORDER BY ... LIMIT` queries. The trait `trueno_db::topk::TopKSelection` is implemented for `RecordBatch` as `top_k(column_index, k, order: SortOrder)`.
 
 ## Examples
 
@@ -155,7 +158,7 @@ cargo run --example gpu_aggregations --features gpu --release
 ## Testing
 
 ```bash
-cargo test --lib          # Unit tests (66 tests)
+cargo test --lib          # Unit tests
 cargo test                # All tests including integration
 cargo test --doc          # Documentation tests
 make quality-gate         # Full quality gate: lint + test + coverage
@@ -183,7 +186,7 @@ Minimum Supported Rust Version: **1.75**
 
 ## See Also
 
-- [Cookbook](examples/) — 14 runnable examples
+- [Cookbook](examples/) — runnable examples
 
 ## License
 
@@ -191,4 +194,4 @@ MIT
 
 ---
 
-Part of the [Aprender monorepo](https://github.com/paiml/aprender) — 70 workspace crates.
+Part of the [Aprender monorepo](https://github.com/paiml/aprender).

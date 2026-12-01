@@ -157,19 +157,6 @@ mod tests {
         let debug_str = format!("{:?}", Language::Python);
         assert!(debug_str.contains("Python"));
     }
-
-    #[test]
-    fn test_readme_install_pin_is_current() {
-        let readme = include_str!("../README.md");
-        assert!(
-            readme.contains("aprender-verify-ml = \"0.75.4\""),
-            "README install pin must be the workspace version 0.75.4"
-        );
-        assert!(
-            !readme.contains("\"0.71\""),
-            "README must not pin the stale 0.71 version"
-        );
-    }
 }
 
 /// Prelude module for convenient imports

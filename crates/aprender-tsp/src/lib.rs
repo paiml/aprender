@@ -32,6 +32,8 @@
 //! - **Kaizen**: Continuous model improvement through incremental updates
 //! - **Jidoka**: Build quality in through checksums and validation
 
+#![doc = include_str!("../README.md")]
+
 pub mod error;
 pub mod instance;
 pub mod model;

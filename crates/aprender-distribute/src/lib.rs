@@ -296,6 +296,12 @@ impl PoolBuilder {
     }
 }
 
+// Compile the README's Rust blocks as doctests (#7603). Blocks that cannot
+// compile as-is are fenced `text` in the README and listed in the PR body.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)]
 mod tests {
