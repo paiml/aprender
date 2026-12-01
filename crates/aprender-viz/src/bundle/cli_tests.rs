@@ -40,8 +40,11 @@ fn fixture(tag: &str) -> Fixture {
     Fixture { out: dir.join("bundle"), dir, shapes, csv }
 }
 
-fn cleanup(fx: &Fixture) {
-    let _ = fs::remove_dir_all(&fx.dir);
+/// The scratch directory is removed when the fixture drops, so a failing assert leaks nothing.
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
 }
 
 fn run(fx: &Fixture, force: bool) -> Result<Summary, BundleError> {
@@ -95,7 +98,6 @@ fn a_run_writes_the_manifest_and_every_part() {
         assert_eq!(written.len() as u64, part.bytes, "{} bytes", part.name);
     }
     assert!(summary.eager_gzip_bytes > 0);
-    cleanup(&fx);
 }
 
 #[test]
@@ -109,7 +111,6 @@ fn the_written_files_open_as_a_bundle() {
     assert!(bundle.eager("cells").is_some(), "cells table is present");
     let values = bundle.lazy("values").expect("lazy values decode");
     assert_eq!(values.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
-    cleanup(&fx);
 }
 
 #[test]
@@ -121,7 +122,6 @@ fn a_second_run_is_refused_without_force_and_a_forced_rerun_writes_the_same_byte
     assert!(refusal.contains("manifest.json") && refusal.contains("--force"), "{refusal}");
     run(&fx, true).expect("forced run");
     assert_eq!(read_dir_bytes(&fx.out), first, "a forced rerun writes the same bytes");
-    cleanup(&fx);
 }
 
 #[test]
@@ -131,7 +131,6 @@ fn a_missing_shapes_file_is_refused_naming_it_and_writes_nothing() {
     let refusal = reason(run(&fx, false));
     assert!(refusal.contains("shapes.geojson"), "{refusal}");
     assert!(!fx.out.exists(), "a refused run creates no output directory");
-    cleanup(&fx);
 }
 
 #[test]
@@ -146,5 +145,16 @@ fn the_summary_has_one_line_per_part_then_the_gzip_total() {
     assert!(lines[0].contains(" bytes ") && lines[0].contains(" rows"), "{text}");
     let expected = format!("eager gzip bytes: {}", summary.eager_gzip_bytes);
     assert_eq!(lines.last().copied(), Some(expected.as_str()));
-    cleanup(&fx);
+}
+
+#[test]
+fn a_panicking_test_still_removes_its_scratch_directory() {
+    let fx = fixture("panics");
+    let dir = fx.dir.clone();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _owned = fx;
+        panic!("simulated failing assert");
+    }));
+    assert!(caught.is_err(), "the simulated panic must unwind");
+    assert!(!dir.exists(), "{} leaked past a failing test", dir.display());
 }
