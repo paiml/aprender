@@ -100,3 +100,16 @@ fn pinch_pan_outside_coordinate_range_leaves_camera_unchanged() {
     assert_eq!(err, MapError::OutOfRange("pan"));
     assert_eq!(bits(&c), before);
 }
+
+/// An off-centre pinch whose midpoint also moves. The expected centre holds only when the pan
+/// comes first and the zoom is anchored at the NEW midpoint: zooming first gives (-30, -15), and
+/// anchoring at the screen centre gives (-20, -10).
+#[test]
+fn pinch_off_centre_pans_then_zooms_about_the_new_midpoint() {
+    let mut c = cam((0.0, 0.0), 1.0);
+    let prev = [(30.0, 20.0), (50.0, 20.0)];
+    let next = [(40.0, 30.0), (80.0, 30.0)];
+    apply_pinch(&mut c, prev, next).expect("valid pinch");
+    assert_eq!(c.scale(), 2.0);
+    assert_eq!(c.centre(), (-40.0, -20.0));
+}
