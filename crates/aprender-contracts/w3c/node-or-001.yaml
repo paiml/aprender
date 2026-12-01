@@ -1,0 +1,33 @@
+# vendored: w3c/data-shapes@gh-pages data-shapes-test-suite/tests/core/node/or-001.ttl (tests/oracle/w3c/node/or-001.ttl)
+id: node/or-001
+label: "Test of sh:or at node shape 001"
+prefix: "http://datashapes.org/sh/tests/core/node/or-001.test#"
+targeting: "implicit class target written as targetClass"
+shapes:
+  - id: RectangleWithArea
+    targetClass: ex:RectangleWithArea
+    or:
+      - {properties: [{path: ex:height, minCount: 1}, {path: ex:width, minCount: 1}]}
+      - {properties: [{path: ex:area, minCount: 1}]}
+    properties: []
+data: |
+  ex:InvalidRectangle1 rdf:type ex:RectangleWithArea .
+  ex:InvalidRectangle1 ex:height 3 .
+  ex:InvalidRectangle2 rdf:type ex:RectangleWithArea .
+  ex:ValidRectangle1 rdf:type ex:RectangleWithArea .
+  ex:ValidRectangle1 ex:height 3 .
+  ex:ValidRectangle1 ex:width 2 .
+  ex:ValidRectangle2 rdf:type ex:RectangleWithArea .
+  ex:ValidRectangle2 ex:area 6 .
+  ex:ValidRectangle2 ex:height 3 .
+  ex:ValidRectangle2 ex:width 2 .
+  ex:ValidRectangle3 rdf:type ex:RectangleWithArea .
+  ex:ValidRectangle3 ex:area 6 .
+  ex:ValidRectangle3 ex:height 3 .
+  ex:RectangleWithArea rdf:type rdfs:Class .
+  ex:RectangleWithArea rdfs:subClassOf rdfs:Resource .
+expect:
+  conforms: false
+  results:
+    - {focus: ex:InvalidRectangle1, component: or}
+    - {focus: ex:InvalidRectangle2, component: or}

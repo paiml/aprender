@@ -786,10 +786,11 @@ impl Brick for DataCard {
     }
 
     fn to_html(&self) -> String {
-        let test_id = self.test_id_value.as_deref().unwrap_or("data-card");
+        let test_id =
+            presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("data-card"));
+        let name = presentar_core::html::escape_html(&self.name);
         format!(
-            r#"<div class="brick-data-card" data-testid="{}" aria-label="{}">{}</div>"#,
-            test_id, self.name, self.name
+            r#"<div class="brick-data-card" data-testid="{test_id}" aria-label="{name}">{name}</div>"#
         )
     }
 

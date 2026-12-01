@@ -341,7 +341,7 @@ No latency bound (P-8). No summing attribution identity (Σ samples / span = c b
 
 ## §12 Obligations — a DAG, not a deadline
 
-Every row has an owner. `expires` is a date only on root rows; every other row inherits the latest expiry among its blockers, **computed by `scripts/spec_conformance.sh` and written to `evidence/parity/derived_expiries.json`**. An expiry moves only by an amendment recording who moved it and why (Appendix D). On expiry: an instrument row makes every cell it blocks `FAIL: INSTRUMENT`; a speed row makes the release notes carry `NO SPEED DELIVERED` with the row id. The chain gates what may be **claimed**; nothing in it gates what may be **investigated**.
+Every row has an owner. `expires` is a date only on root rows; every other row inherits the latest expiry among its blockers, **computed by `scripts/spec_conformance.sh` and written to `evidence/parity/derived_expiries.json`**. An expiry moves only by an amendment recording who moved it and why (Appendix D). A row the operator has ruled **LAB** keeps its expiry and its on-expiry consequence; D6 reports it and does not block (C324). The cell cites the Appendix D entry that records the ruling. On expiry: an instrument row makes every cell it blocks `FAIL: INSTRUMENT`; a speed row makes the release notes carry `NO SPEED DELIVERED` with the row id. The chain gates what may be **claimed**; nothing in it gates what may be **investigated**.
 
 | row | deliverable | discharges | owner | blocked_by | status / expires |
 |---|---|---|---|---|---|
