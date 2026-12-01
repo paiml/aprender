@@ -7,7 +7,7 @@
 # browser page is made from, then pins what they weigh.
 #
 # Packages built for wasm32-unknown-unknown (release profile):
-#   aprender-viz            --features geo
+#   aprender-viz            --features geo,wasm,bundle
 #   aprender-present-core   (default features)
 #   aprender-present-layout (default features)
 #   aprender-present-widgets (default features)
@@ -223,7 +223,7 @@ build_all() {
     local tdir
     tdir="$(target_directory)"
     rm -f "${tdir:?}/${TARGET:?}/release/aprender_present_lib.wasm" "${tdir:?}/${TARGET:?}/release/trueno_viz.wasm"
-    build_pkg aprender-viz --features geo || return 1
+    build_pkg aprender-viz --features geo,wasm,bundle || return 1
     build_pkg aprender-present-core || return 1
     build_pkg aprender-present-layout || return 1
     build_pkg aprender-present-widgets || return 1
@@ -457,7 +457,7 @@ STUB
     fi
     # build_pkg puts the per-package extra args AFTER --target, so these are ordered patterns.
     for fragment in \
-        "-p aprender-viz .*--features geo" \
+        "-p aprender-viz .*--features geo,wasm,bundle" \
         "-p aprender-present-core " \
         "-p aprender-present-layout " \
         "-p aprender-present-widgets " \
