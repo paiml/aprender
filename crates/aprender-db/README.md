@@ -43,22 +43,20 @@ GPU-first embedded analytics database with graceful degradation: **GPU → SIMD 
 
 ```toml
 [dependencies]
-aprender-db = "0.75"
+aprender-db = "0.71"
 
 # Optional: GPU acceleration
-aprender-db = { version = "0.75", features = ["gpu"] }
+aprender-db = { version = "0.71", features = ["gpu"] }
 ```
-
-The package is `aprender-db`, but its library name is `trueno_db`: import from `trueno_db`.
 
 ## Quick Start
 
-```rust,no_run
+```rust
 use trueno_db::query::{QueryEngine, QueryExecutor};
 use trueno_db::storage::StorageEngine;
 
-fn main() -> trueno_db::Result<()> {
-    // no_run: needs data/events.parquet on disk
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let storage = StorageEngine::load_parquet("data/events.parquet")?;
     let engine = QueryEngine::new();
     let executor = QueryExecutor::new();
@@ -67,7 +65,6 @@ fn main() -> trueno_db::Result<()> {
         "SELECT COUNT(*), SUM(value), AVG(value) FROM events WHERE value > 100"
     )?;
     let result = executor.execute(&plan, &storage)?;
-    println!("{} rows", result.num_rows());
     Ok(())
 }
 ```
@@ -85,7 +82,7 @@ fn main() -> trueno_db::Result<()> {
 
 ## Architecture
 
-```text
+```
 ┌─────────────────────────────────────────────┐
 │              SQL Interface                   │
 │         (QueryEngine / Parser)               │
@@ -114,37 +111,37 @@ fn main() -> trueno_db::Result<()> {
 Load and manage columnar data:
 
 ```rust
-use trueno_db::storage::StorageEngine;
-
-// Empty in-memory engine; load_parquet("data.parquet") reads a file instead
-let storage = StorageEngine::new(vec![]);
-assert!(storage.batches().is_empty());
+let storage = StorageEngine::load_parquet("data.parquet")?;
+let storage = StorageEngine::from_batches(batches);
 ```
 
 ### `QueryEngine` / `QueryExecutor`
 
-Parse SQL into a `QueryPlan`, then execute it against a `StorageEngine`:
+Parse and execute SQL queries:
 
 ```rust
-use trueno_db::query::{QueryEngine, QueryExecutor};
-use trueno_db::storage::StorageEngine;
-
-fn run() -> trueno_db::Result<()> {
-    let storage = StorageEngine::new(vec![]);
-    let engine = QueryEngine::new();
-    let plan = engine.parse("SELECT SUM(value) FROM data WHERE id > 10")?;
-    let _result = QueryExecutor::new().execute(&plan, &storage)?;
-    Ok(())
-}
+let engine = QueryEngine::new();
+let plan = engine.parse("SELECT SUM(value) FROM data WHERE id > 10")?;
+let result = QueryExecutor::new().execute(&plan, &storage)?;
 ```
 
 ### `GpuEngine`
 
-Direct GPU kernel access, behind the `gpu` feature. Its async methods `GpuEngine::new`, `sum_i32`, `sum_f32` and `fused_filter_sum` need a GPU adapter, so they are not part of the doctests.
+Direct GPU kernel access (requires `gpu` feature):
 
-### `TopKSelection`
+```rust
+let gpu = GpuEngine::new().await?;
+let sum = gpu.sum_i32(&data).await?;
+let filtered = gpu.fused_filter_sum(&data, threshold, "gt").await?;
+```
 
-Heap-based top-K selection for `ORDER BY ... LIMIT` queries. The trait `trueno_db::topk::TopKSelection` is implemented for `RecordBatch` as `top_k(column_index, k, order: SortOrder)`.
+### `TopK`
+
+Heap-based top-K selection for ORDER BY ... LIMIT queries:
+
+```rust
+let top = top_k_descending(&batch, column_idx, k)?;
+```
 
 ## Examples
 
@@ -158,7 +155,7 @@ cargo run --example gpu_aggregations --features gpu --release
 ## Testing
 
 ```bash
-cargo test --lib          # Unit tests
+cargo test --lib          # Unit tests (66 tests)
 cargo test                # All tests including integration
 cargo test --doc          # Documentation tests
 make quality-gate         # Full quality gate: lint + test + coverage
@@ -186,7 +183,7 @@ Minimum Supported Rust Version: **1.75**
 
 ## See Also
 
-- [Cookbook](examples/) — runnable examples
+- [Cookbook](examples/) — 14 runnable examples
 
 ## License
 
@@ -194,4 +191,4 @@ MIT
 
 ---
 
-Part of the [Aprender monorepo](https://github.com/paiml/aprender).
+Part of the [Aprender monorepo](https://github.com/paiml/aprender) — 70 workspace crates.
