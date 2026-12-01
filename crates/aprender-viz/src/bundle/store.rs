@@ -100,7 +100,43 @@ pub struct Loader {
     manifest: Manifest,
 }
 
+/// A refusal of the part names a caller supplies. Each variant names the part.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SupplyError {
+    /// The name is not a part the manifest lists.
+    #[error("bundle part `{name}` is not in the manifest")]
+    Unknown {
+        /// The supplied name.
+        name: String,
+    },
+    /// The same name was supplied more than once.
+    #[error("bundle part `{name}` was supplied more than once")]
+    Duplicate {
+        /// The repeated name.
+        name: String,
+    },
+}
+
 impl Loader {
+    /// Refuse a supplied name list that names a part the manifest does not list, or that repeats
+    /// a name. A listed part that is missing is not refused here: `open` refuses that.
+    ///
+    /// # Errors
+    ///
+    /// [`SupplyError::Unknown`] or [`SupplyError::Duplicate`], for the first offender in order.
+    pub fn check_supplied(&self, names: &[String]) -> Result<(), SupplyError> {
+        let mut seen = BTreeSet::new();
+        for name in names {
+            if !self.manifest.parts.iter().any(|p| &p.name == name) {
+                return Err(SupplyError::Unknown { name: name.clone() });
+            }
+            if !seen.insert(name.as_str()) {
+                return Err(SupplyError::Duplicate { name: name.clone() });
+            }
+        }
+        Ok(())
+    }
+
     /// Parse and validate the manifest.
     ///
     /// # Errors

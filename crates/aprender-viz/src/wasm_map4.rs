@@ -64,8 +64,9 @@ impl MapBundle {
     ///
     /// # Errors
     ///
-    /// A JS error when `names` and `parts` differ in length or a part is not a `Uint8Array`, and
-    /// the bundle error that refuses the open.
+    /// A JS error when `names` and `parts` differ in length, a part is not a `Uint8Array`, or a
+    /// name is not in the manifest or is given twice (the message names the part); and the
+    /// bundle error that refuses the open.
     pub fn from_buffers(
         manifest: &[u8],
         names: Vec<String>,
@@ -75,12 +76,13 @@ impl MapBundle {
             let msg = format!("from_buffers: {} names for {} parts", names.len(), parts.length());
             return Err(JsValue::from_str(&msg));
         }
+        let loader = Loader::from_manifest(manifest).map_err(js_err)?;
+        loader.check_supplied(&names).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let store = SharedStore::new();
         for (i, name) in names.iter().enumerate() {
             let bytes: Uint8Array = parts.get(i as u32).dyn_into()?;
             store.insert(name, bytes.to_vec());
         }
-        let loader = Loader::from_manifest(manifest).map_err(js_err)?;
         let open = loader.open(store.clone()).map_err(js_err)?;
         Ok(MapBundle { open, store, base: None })
     }

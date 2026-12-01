@@ -14,7 +14,7 @@ use crate::bundle::decode::{BundleError, Mismatch};
 use crate::bundle::manifest::{Manifest, PartKind};
 use crate::bundle::write::BundleWriter;
 
-use super::{Loader, OpenBundle, SharedStore};
+use super::{Loader, OpenBundle, SharedStore, SupplyError};
 
 /// Three rows of Int64 `n`, one record batch.
 fn fixture(values: Vec<i64>) -> Vec<RecordBatch> {
@@ -229,4 +229,44 @@ fn fail_fetch_releases_the_name_so_a_retry_may_begin() {
     assert!(store.begin_fetch("notes"));
     store.fail_fetch("notes");
     assert!(store.begin_fetch("notes"), "after a failed fetch a retry may begin");
+}
+
+/// Owned part names, as a caller of `from_buffers` supplies them.
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_string()).collect()
+}
+
+#[test]
+fn check_supplied_refuses_a_name_not_in_the_manifest_naming_it() {
+    let (manifest, _) = written();
+    let loader = Loader::from_manifest(&manifest).expect("manifest parses");
+    let err = loader
+        .check_supplied(&names(&["cells", "ghost"]))
+        .expect_err("a name the manifest does not list is refused");
+    assert_eq!(err, SupplyError::Unknown { name: "ghost".to_string() });
+    assert!(err.to_string().contains("ghost"), "the message names the part: {err}");
+}
+
+#[test]
+fn check_supplied_refuses_a_duplicate_name_naming_it() {
+    let (manifest, _) = written();
+    let loader = Loader::from_manifest(&manifest).expect("manifest parses");
+    let err = loader
+        .check_supplied(&names(&["cells", "notes", "cells"]))
+        .expect_err("a name supplied twice is refused");
+    assert_eq!(err, SupplyError::Duplicate { name: "cells".to_string() });
+    assert!(err.to_string().contains("cells"), "the message names the part: {err}");
+}
+
+#[test]
+fn check_supplied_accepts_each_manifest_name_once_even_when_partial() {
+    let (manifest, _) = written();
+    let loader = Loader::from_manifest(&manifest).expect("manifest parses");
+    assert_eq!(loader.check_supplied(&names(&["cells", "notes"])), Ok(()));
+    assert_eq!(
+        loader.check_supplied(&names(&["notes"])),
+        Ok(()),
+        "a missing part is open's refusal"
+    );
+    assert_eq!(loader.check_supplied(&[]), Ok(()));
 }
