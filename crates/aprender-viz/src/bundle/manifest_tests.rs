@@ -263,8 +263,20 @@ fn every_bundle_error_variant_has_its_message_text() {
             "bundle part `cells` is not in the source",
         ),
         (BundleError::NoTable { table: "notes".into() }, "bundle has no lazy table `notes`"),
+        (
+            BundleError::Build { what: "csv key `ZZZ` at row 3 has no matching shape".into() },
+            "bundle build refused: csv key `ZZZ` at row 3 has no matching shape",
+        ),
     ];
     for (err, text) in cases {
         assert_eq!(err.to_string(), text);
     }
+}
+
+#[test]
+fn empty_table_names_the_table_field_of_that_part() {
+    // A table name is the lookup key for `Bundle::lazy`; an empty one can never be asked for.
+    let (field, reason) = refused(|v| v["parts"][1]["table"] = json!(""));
+    assert_eq!(field, "parts[1].table");
+    assert!(reason.contains("must not be empty"), "names the rule: {reason}");
 }
