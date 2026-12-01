@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+pub mod brush;
 pub mod camera;
 pub mod cull;
 pub mod dock_layout;
