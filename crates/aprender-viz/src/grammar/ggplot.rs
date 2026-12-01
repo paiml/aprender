@@ -399,14 +399,14 @@ impl BuiltGGPlot {
         if self.layers.iter().any(dist::is_dist) {
             return Err(Error::UnsupportedLayer(dist::NOT_DRAWN));
         }
-        // Refused before the map is drawn: a map is drawn with no position scales, so a
-        // `scale_x`/`scale_y` must fail here rather than be dropped from an Ok render.
-        if geo_plot::is_geo(&self.coord) && self.uses_position_scales() {
-            return Err(Error::Rendering(
-                "scale_x/scale_y on a coord_geo map: maps are drawn without position scales; \
-                 remove them"
-                    .into(),
-            ));
+        // Refused before the map is drawn: a map (coord_geo or geom_hex) is drawn with no position
+        // scales, so a `scale_x`/`scale_y` must fail here rather than be dropped from an Ok render.
+        if geo_plot::is_map(&self.layers, &self.coord) && self.uses_position_scales() {
+            let what =
+                if geo_plot::is_geo(&self.coord) { "a coord_geo map" } else { "a geom_hex map" };
+            return Err(Error::Rendering(format!(
+                "scale_x/scale_y on {what}: maps are drawn without position scales; remove them"
+            )));
         }
         let size = (self.width, self.height);
         if let Some(fb) =
@@ -482,7 +482,7 @@ impl BuiltGGPlot {
             svg,
         )?;
         svg = self.svg_facet_strips(svg)?;
-        if self.theme.show_axis && !geo_plot::is_geo(&self.coord) {
+        if self.theme.show_axis && !geo_plot::is_map(&self.layers, &self.coord) {
             svg = self.svg_axis_text(svg)?;
         }
         Ok(svg.render())
@@ -899,7 +899,9 @@ impl BuiltGGPlot {
     ///
     /// A `geom_polygon` layer, or a `coord_geo` coordinate system, is an
     /// [`Error::UnsupportedLayer`] or [`Error::UnsupportedCoord`]: `layout()` resolves no polygon
-    /// and applies no projection, so maps are drawn by `to_svg` and `to_framebuffer` only.
+    /// and applies no projection, so maps are drawn by `to_svg` and `to_framebuffer` only. A
+    /// `geom_hex` layer, alone or beside any other layer, is an [`Error::UnsupportedLayer`] for
+    /// the same reason.
     ///
     /// With a position scale, the plot must be `geom_point` layers with the identity stat under
     /// the default `coord_cartesian()` and no facet ([`Error::UnsupportedLayer`],

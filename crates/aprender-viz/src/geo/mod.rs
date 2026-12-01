@@ -9,6 +9,9 @@
 //! projection's domain, or a non-finite result is a [`GeoError`].
 
 pub mod fill;
+pub mod hex;
+mod hex_clip;
+pub mod index;
 pub mod plot;
 pub mod projection;
 pub mod reader;
@@ -16,11 +19,16 @@ pub mod reader;
 #[cfg(test)]
 mod fill_tests;
 #[cfg(test)]
+mod hex_tests;
+#[cfg(test)]
+mod index_tests;
+#[cfg(test)]
 mod plot_tests;
 #[cfg(test)]
 mod reader_tests;
 
 pub use fill::{fill_polygon_even_odd, svg_path_d, FillError};
+pub use index::{IndexError, PointIndex, PolygonIndex};
 pub use reader::{read_geojson, read_topojson, Feature, GeoReadError, Geometry, Position, Ring};
 pub mod simplify;
 
