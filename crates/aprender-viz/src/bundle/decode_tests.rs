@@ -69,3 +69,16 @@ fn truncated_parquet_is_a_decode_error_not_a_panic() {
 fn empty_bytes_are_a_decode_error() {
     assert!(matches!(decode_parquet(&[]), Err(BundleError::Decode(_))));
 }
+
+#[test]
+fn every_single_byte_flip_decodes_without_panicking() {
+    // Ok or Err are both acceptable for a flipped byte; a panic fails the test. libtest prints
+    // captured stderr for a failing test, so the last "flip offset" line names the byte that panicked.
+    let full = sample_parquet();
+    for offset in 0..full.len() {
+        let mut corrupt = full.clone();
+        corrupt[offset] ^= 0xFF;
+        eprintln!("flip offset {offset}");
+        let _ = decode_parquet(&corrupt);
+    }
+}
