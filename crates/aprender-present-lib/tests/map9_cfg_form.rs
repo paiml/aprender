@@ -187,3 +187,8 @@ fn case_not_on_page_fails() {
         );
     }
 }
+
+#[test]
+fn plant_unparseable_cfg_predicate_is_one_violation() {
+    assert_one_violation("cfg_predicate_unparseable.rs", "<unparseable>");
+}

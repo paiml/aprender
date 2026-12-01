@@ -91,6 +91,26 @@ pub fn first_predicate(attr: &syn::Attribute) -> Option<(String, syn::Meta)> {
     Some((list.tokens.to_string(), first))
 }
 
+/// A `cfg` / `cfg_attr` attribute whose predicate list does not parse. Fails closed.
+fn predicate_parse_error(attr: &syn::Attribute) -> bool {
+    let name = attr
+        .path()
+        .get_ident()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    if name != "cfg" && name != "cfg_attr" {
+        return false;
+    }
+    match attr.meta.require_list() {
+        Ok(list) => list
+            .parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )
+            .is_err(),
+        Err(_) => true,
+    }
+}
+
 struct Scanner {
     pub file: String,
     /// Addresses of attributes that sit on an out-of-line `mod name;` in an allowed form.
@@ -115,7 +135,18 @@ impl<'ast> Visit<'ast> for Scanner {
     fn visit_attribute(&mut self, a: &'ast syn::Attribute) {
         let addr = a as *const syn::Attribute as usize;
         if !self.allowed.contains(&addr) {
-            if let Some((tokens, meta)) = first_predicate(a) {
+            if predicate_parse_error(a) {
+                let name = a
+                    .path()
+                    .get_ident()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                self.out.push(Violation {
+                    file: self.file.clone(),
+                    line: a.span().start().line,
+                    form: format!("{name}(<unparseable>)"),
+                });
+            } else if let Some((tokens, meta)) = first_predicate(a) {
                 if mentions_gate(&meta) {
                     let name = a
                         .path()
@@ -138,14 +169,19 @@ impl<'ast> Visit<'ast> for Scanner {
             let parsed = m.parse_body_with(
                 syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
             );
-            if let Ok(preds) = parsed {
-                if preds.iter().any(mentions_gate) {
-                    self.out.push(Violation {
-                        file: self.file.clone(),
-                        line: m.path.span().start().line,
-                        form: format!("cfg!({})", m.tokens),
-                    });
-                }
+            let line = m.path.span().start().line;
+            match parsed {
+                Err(_) => self.out.push(Violation {
+                    file: self.file.clone(),
+                    line,
+                    form: "cfg!(<unparseable>)".to_string(),
+                }),
+                Ok(preds) if preds.iter().any(mentions_gate) => self.out.push(Violation {
+                    file: self.file.clone(),
+                    line,
+                    form: format!("cfg!({})", m.tokens),
+                }),
+                Ok(_) => {}
             }
         }
         visit::visit_macro(self, m);
