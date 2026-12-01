@@ -3,15 +3,19 @@
 //! history policy. Every error is a JS string.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use presentar_core::map::brush::{BrushMessage, BrushState};
+use presentar_core::map::brush_scatter;
+use presentar_core::map::dock_layout::dock_layout;
 use presentar_core::map::interact::Report;
-use presentar_core::map::urlstate::Nav;
+use presentar_core::map::urlstate::{self, Nav};
 use presentar_core::map::{
-    grid_cells, hash_values, paint_cells, Camera2D, HexGrid, Interaction, LensId, LiveColumns,
-    MapError, Outcome,
+    grid_cells, hash_values, paint_cells, Camera2D, EntityId, HexGrid, Interaction, LensId,
+    LiveColumns, MapError, Outcome,
 };
-use presentar_core::Rect;
+use presentar_core::{Rect, Store};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -28,9 +32,62 @@ const RAMP_MIN: f32 = 0.0;
 const RAMP_MAX: f32 = 1.0;
 /// Controls this glue acts on. The page's `controls.txt` lists the same names.
 const CONTROLS: [&str; 3] = ["help", "copy-link", "lens-switch"];
+/// Canvas pixels of the scatter and of the legend.
+const SCATTER_PX: (f64, f64) = (128.0, 128.0);
+const LEGEND_PX: (f64, f64) = (256.0, 32.0);
 
 fn js_err(e: MapError) -> JsValue {
     JsValue::from_str(&e.to_string())
+}
+
+/// The canvas `id`, sized to `px` canvas pixels.
+fn canvas_named(id: &str, px: (f64, f64)) -> Result<HtmlCanvasElement, JsValue> {
+    let document = web_sys::window()
+        .and_then(|w| w.document())
+        .ok_or_else(|| JsValue::from_str("no document"))?;
+    let canvas = document
+        .get_element_by_id(id)
+        .ok_or_else(|| JsValue::from_str(&format!("no element `{id}`")))?
+        .dyn_into::<HtmlCanvasElement>()
+        .map_err(|_| JsValue::from_str(&format!("`{id}` is not a canvas")))?;
+    canvas.set_width(px.0 as u32);
+    canvas.set_height(px.1 as u32);
+    Ok(canvas)
+}
+
+/// Ids as a comma-joined list.
+fn join_ids<'a>(ids: impl IntoIterator<Item = &'a EntityId>) -> String {
+    ids.into_iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Dock boxes for a `width` x `height` viewport, from `dock_layout`:
+/// `[map_x0, map_y0, map_x1, map_y1, dock_x0, dock_y0, dock_x1, dock_y1]`.
+///
+/// # Errors
+///
+/// A JS error for a non-finite or non-positive size.
+#[wasm_bindgen]
+pub fn dock_boxes(width: f64, height: f64) -> Result<Vec<f64>, JsValue> {
+    let (map, dock) = dock_layout(width, height).map_err(js_err)?;
+    let (m0, m1, d0, d1) = (map.min(), map.max(), dock.min(), dock.max());
+    Ok(vec![m0.0, m0.1, m1.0, m1.1, d0.0, d0.1, d1.0, d1.1])
+}
+
+/// The brushable panels: the scatter and the legend.
+#[derive(Clone, Copy, PartialEq)]
+enum Pane {
+    Scatter,
+    Legend,
+}
+
+/// One brushable panel's canvas and its renderer.
+struct PaneCanvas {
+    pane: Pane,
+    canvas: HtmlCanvasElement,
+    renderer: Canvas2DRenderer,
 }
 
 fn now_ms() -> u64 {
@@ -72,6 +129,9 @@ struct Lab {
     last: String,
     repaints: u32,
     pushes: u32,
+    panes: Vec<PaneCanvas>,
+    brush: Store<BrushState>,
+    pane_drag: Option<(Pane, (f64, f64))>,
 }
 
 /// Browser lab handle. `attach` and `attach_control` install the listeners.
@@ -123,6 +183,9 @@ impl MapLab {
             last: String::new(),
             repaints: 0,
             pushes: 0,
+            panes: Vec::new(),
+            brush: Store::new(BrushState::default()),
+            pane_drag: None,
         };
         Ok(MapLab {
             lab: Rc::new(RefCell::new(lab)),
@@ -242,6 +305,90 @@ impl MapLab {
     /// A JS error when the browser refuses to encode the canvas.
     pub fn export_png(&self) -> Result<String, JsValue> {
         self.lab.borrow().canvas.to_data_url()
+    }
+
+    /// Installs the scatter and legend canvases. A pointer drag on the scatter brushes the map
+    /// selection; a drag on the legend sets the scatter highlight.
+    ///
+    /// # Errors
+    ///
+    /// A JS error for a missing or non-canvas element, no 2d context, or a refused listener.
+    pub fn attach_brush(&mut self, scatter_id: &str, legend_id: &str) -> Result<(), JsValue> {
+        let scatter = canvas_named(scatter_id, SCATTER_PX)?;
+        let legend = canvas_named(legend_id, LEGEND_PX)?;
+        self.lab.borrow_mut().panes = vec![
+            PaneCanvas {
+                pane: Pane::Scatter,
+                canvas: scatter.clone(),
+                renderer: Canvas2DRenderer::new(scatter.clone())
+                    .map_err(|e| JsValue::from_str(&e))?,
+            },
+            PaneCanvas {
+                pane: Pane::Legend,
+                canvas: legend.clone(),
+                renderer: Canvas2DRenderer::new(legend.clone())
+                    .map_err(|e| JsValue::from_str(&e))?,
+            },
+        ];
+        let target: &web_sys::EventTarget = scatter.as_ref();
+        self.bind(target, "pointerdown", |lab, ev| {
+            lab.pane_down(Pane::Scatter, ev)
+        })?;
+        self.bind(target, "pointerup", |lab, ev| {
+            lab.pane_up(Pane::Scatter, ev)
+        })?;
+        let target: &web_sys::EventTarget = legend.as_ref();
+        self.bind(target, "pointerdown", |lab, ev| {
+            lab.pane_down(Pane::Legend, ev)
+        })?;
+        self.bind(target, "pointerup", |lab, ev| lab.pane_up(Pane::Legend, ev))?;
+        self.lab.borrow_mut().paint_panes()
+    }
+
+    /// Brushed map cells, as a comma-joined list of ids.
+    pub fn brushed_ids(&self) -> String {
+        join_ids(self.lab.borrow().interaction.brushed())
+    }
+
+    /// The scatter highlight as `lo,hi`, or `none` before the legend is brushed.
+    pub fn highlight(&self) -> String {
+        match self.lab.borrow().brush.state().highlight() {
+            Some((lo, hi)) => format!("{lo},{hi}"),
+            None => "none".to_owned(),
+        }
+    }
+
+    /// Scatter points inside the highlight, as a comma-joined list of ids.
+    ///
+    /// # Errors
+    ///
+    /// A JS error when the highlight range does not validate.
+    pub fn scatter_lit(&self) -> Result<String, JsValue> {
+        let lit = self.lab.borrow().lit_ids().map_err(js_err)?;
+        Ok(join_ids(&lit))
+    }
+
+    /// The registered values of `lens`, one per cell.
+    ///
+    /// # Errors
+    ///
+    /// A JS error when the lens is not registered.
+    pub fn lens_values(&self, lens: u32) -> Result<Vec<f32>, JsValue> {
+        self.lab
+            .borrow()
+            .live
+            .values(lens)
+            .map(<[f32]>::to_vec)
+            .ok_or_else(|| js_err(MapError::UnknownLens(lens)))
+    }
+
+    /// The lens `hash` names, or nothing when it names none.
+    ///
+    /// # Errors
+    ///
+    /// A JS error when the hash does not decode.
+    pub fn hash_lens(&self, hash: &str) -> Result<Option<u32>, JsValue> {
+        Ok(urlstate::decode(hash).map_err(js_err)?.lens())
     }
 }
 
@@ -466,5 +613,100 @@ impl Lab {
         let current = self.interaction.active_lens()?;
         let at = self.lenses.iter().position(|&l| l == current)?;
         self.lenses.get((at + 1) % self.lenses.len()).copied()
+    }
+
+    /// The active lens values (x) and the next registered lens values (y), one per cell.
+    /// Empty when a lens is missing.
+    fn scatter_values(&self) -> (Vec<f32>, Vec<f32>) {
+        let active = self.interaction.active_lens();
+        let column = |lens: Option<LensId>| {
+            lens.and_then(|l| self.live.values(l))
+                .map(<[f32]>::to_vec)
+                .unwrap_or_default()
+        };
+        let other = self.lenses.iter().copied().find(|&l| Some(l) != active);
+        (column(active), column(other))
+    }
+
+    /// Cells whose active value lies in the scatter highlight.
+    fn lit_ids(&self) -> Result<BTreeSet<EntityId>, MapError> {
+        match self.brush.state().highlight() {
+            Some((lo, hi)) => brush_scatter::range_cells(&self.scatter_values().0, lo, hi),
+            None => Ok(BTreeSet::new()),
+        }
+    }
+
+    /// Paints the scatter (lit inside the highlight) and the legend histogram of the active lens.
+    fn paint_panes(&mut self) -> Result<(), JsValue> {
+        let (xs, ys) = self.scatter_values();
+        if xs.is_empty() {
+            return Ok(());
+        }
+        let lit = self.lit_ids().map_err(js_err)?;
+        let scatter =
+            brush_scatter::scatter_commands(&xs, &ys, SCATTER_PX, &lit).map_err(js_err)?;
+        let legend = brush_scatter::legend_commands(&xs, LEGEND_PX).map_err(js_err)?;
+        for pane in &mut self.panes {
+            let commands = match pane.pane {
+                Pane::Scatter => &scatter,
+                Pane::Legend => &legend,
+            };
+            pane.renderer.clear();
+            pane.renderer.render(commands);
+        }
+        Ok(())
+    }
+
+    /// Canvas pixel of a pointer event, relative to the pane's canvas.
+    fn pane_point(&self, pane: Pane, pe: &PointerEvent) -> Result<(f64, f64), JsValue> {
+        let canvas = self
+            .panes
+            .iter()
+            .find(|p| p.pane == pane)
+            .map(|p| &p.canvas)
+            .ok_or_else(|| JsValue::from_str("pane is not attached"))?;
+        let rect = canvas.get_bounding_client_rect();
+        let (x, y) = pointer_pos(pe);
+        Ok((x - rect.left(), y - rect.top()))
+    }
+
+    fn pane_down(&mut self, pane: Pane, ev: &web_sys::Event) -> Result<(), JsValue> {
+        let pe: &PointerEvent = ev.unchecked_ref();
+        let at = self.pane_point(pane, pe)?;
+        self.pane_drag = Some((pane, at));
+        Ok(())
+    }
+
+    fn pane_up(&mut self, pane: Pane, ev: &web_sys::Event) -> Result<(), JsValue> {
+        let pe: &PointerEvent = ev.unchecked_ref();
+        let Some((start, from)) = self.pane_drag.take() else {
+            return Ok(());
+        };
+        if start != pane {
+            return Ok(());
+        }
+        let to = self.pane_point(pane, pe)?;
+        match pane {
+            Pane::Scatter => self.scatter_brush(from, to),
+            Pane::Legend => self.legend_brush(from, to),
+        }
+    }
+
+    /// Scatter drag: the cells in the box become the map selection, one dispatch and one overlay.
+    fn scatter_brush(&mut self, from: (f64, f64), to: (f64, f64)) -> Result<(), JsValue> {
+        let (xs, ys) = self.scatter_values();
+        let cells = brush_scatter::rect_cells(&xs, &ys, SCATTER_PX, from, to).map_err(js_err)?;
+        let _ = self.brush.dispatch(BrushMessage::Scatter(cells.clone()));
+        let rep = self.interaction.brush(cells);
+        self.settle(rep)?;
+        self.paint_panes()
+    }
+
+    /// Legend drag: the value range under the drag becomes the scatter highlight.
+    fn legend_brush(&mut self, from: (f64, f64), to: (f64, f64)) -> Result<(), JsValue> {
+        let (lo, hi) = brush_scatter::legend_range(LEGEND_PX.0, from.0, to.0).map_err(js_err)?;
+        let msg = BrushMessage::legend(lo, hi).map_err(js_err)?;
+        let _ = self.brush.dispatch(msg);
+        self.paint_panes()
     }
 }
