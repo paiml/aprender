@@ -76,11 +76,13 @@ impl<S: PartSource> Bundle<S> {
     /// [`BundleError::NoTable`] when no lazy part has this table name; otherwise the error the
     /// first fetch produced, which is returned again on every later call.
     pub fn lazy(&self, table: &str) -> Result<&[RecordBatch], BundleError> {
+        // The manifest gives each table to exactly one part, so a single lookup is unambiguous.
         let part = self
             .manifest
             .parts
             .iter()
-            .find(|p| p.kind == PartKind::Lazy && p.table == table)
+            .find(|p| p.table == table)
+            .filter(|p| p.kind == PartKind::Lazy)
             .ok_or_else(|| BundleError::NoTable { table: table.to_string() })?;
         let cell = self.lazy.get(&part.name).expect("open gives every lazy part a cell");
         // The closure runs at most once per cell; its error is cached like a success.

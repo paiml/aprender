@@ -2,6 +2,8 @@
 //!
 //! Every refusal names the offending field, so a bad manifest says what to fix.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::decode::BundleError;
@@ -93,7 +95,8 @@ impl Manifest {
         for (i, part) in self.parts.iter().enumerate() {
             check_part(i, part)?;
         }
-        check_order(&self.parts)
+        check_order(&self.parts)?;
+        check_tables(&self.parts)
     }
 
     fn check_header(&self) -> Result<(), BundleError> {
@@ -133,6 +136,23 @@ fn check_order(parts: &[Part]) -> Result<(), BundleError> {
         }
         if prev > next {
             return Err(refuse("parts", "must be sorted by name"));
+        }
+    }
+    Ok(())
+}
+
+/// A table names exactly one part, eager or lazy, so `Bundle::lazy` can look a table up unambiguously.
+fn check_tables(parts: &[Part]) -> Result<(), BundleError> {
+    let mut owner: BTreeMap<&str, &str> = BTreeMap::new();
+    for (i, part) in parts.iter().enumerate() {
+        if let Some(first) = owner.insert(part.table.as_str(), part.name.as_str()) {
+            return Err(refuse(
+                format!("parts[{i}].table"),
+                format!(
+                    "table `{}` of part `{}` is already used by part `{first}`",
+                    part.table, part.name
+                ),
+            ));
         }
     }
     Ok(())
