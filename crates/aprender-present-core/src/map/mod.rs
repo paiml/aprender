@@ -14,6 +14,7 @@ pub mod histogram;
 pub mod interact;
 pub mod layers;
 pub mod lens;
+pub mod link;
 pub mod lod;
 pub mod overlays;
 pub mod pick;
@@ -35,6 +36,7 @@ pub use layers::{
     EntityId, Event, Layers, LensId, Outcome, OverlayChange, Renders, CACHE_MARGIN_PX,
 };
 pub use lens::{Lens, LensRegistry, Scale};
+pub use link::copy_link;
 pub use lod::{tier_for_radius, LodTier, BOUNDARIES_PX};
 pub use overlays::OverlaySet;
 pub use sprites::{generate_sprite, side_for_bucket, size_bucket, Sprite, SpriteAtlas};
