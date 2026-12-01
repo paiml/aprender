@@ -177,8 +177,9 @@ fn name_refused(name: &str) -> (String, String) {
 
 #[test]
 fn trailing_slash_in_part_name_is_refused() {
-    let (field, _) = name_refused("cells/");
+    let (field, reason) = name_refused("cells/");
     assert_eq!(field, "parts[0].name");
+    assert!(reason.contains("empty segment"), "names the rule: {reason}");
 }
 
 #[test]
@@ -193,6 +194,10 @@ fn dot_segment_in_part_name_is_refused() {
     let (field, _) = name_refused("a/./b");
     assert_eq!(field, "parts[0].name");
     let (field, _) = name_refused("./a");
+    assert_eq!(field, "parts[0].name");
+    let (field, _) = name_refused(".");
+    assert_eq!(field, "parts[0].name");
+    let (field, _) = name_refused("..");
     assert_eq!(field, "parts[0].name");
 }
 

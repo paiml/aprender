@@ -72,8 +72,9 @@ fn empty_bytes_are_a_decode_error() {
 
 #[test]
 fn every_single_byte_flip_decodes_without_panicking() {
-    // Ok or Err are both acceptable for a flipped byte; a panic fails the test. libtest prints
-    // captured stderr for a failing test, so the last "flip offset" line names the byte that panicked.
+    // Ok or Err are both acceptable for a flipped byte; a panic fails the test.
+    // libtest prints captured stderr for a failing test, so the last "flip offset" line
+    // names the byte that panicked.
     let full = sample_parquet();
     for offset in 0..full.len() {
         let mut corrupt = full.clone();
