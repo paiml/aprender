@@ -20,7 +20,16 @@
 #                    must turn DELTA_CHANGED_PIXEL FAIL;
 #                 2c. a PLANTED drop in brush_scatter.rs (the last selected cell is dropped from the
 #                    scatter brush) must turn BRUSH_SCATTER_TO_MAP FAIL;
+#                 2d. a PLANTED one-colour change in paint.rs (the low end of the ramp moves in one
+#                    channel) must turn PAGE_PIXELS FAIL;
+#                 2b. an unlisted data-control button must turn CONTROL_LIST FAIL;
 #                 3. the scratch clone is restored (tree clean) and a clean build PASSes again.
+#                 A planted build must turn ITS case red; other red cases are allowed.
+#   --print-golden  clean build; prints `sha256 <hex>`, the hash the page measures, for a person to
+#                 copy into tests/map_lab/golden.txt. Writes nothing.
+#
+# PAGE_PIXELS compares the page's canvas hash with tests/map_lab/golden.txt, served next to the page.
+# An UNMEASURED golden is a FAIL, never a PASS.
 #
 # Fails closed: a missing tool, a missing page, a wasm artifact that is absent, or any result
 # that is not exactly the expected set is FAIL. Exit 0 = pass, 1 = fail.
@@ -31,6 +40,7 @@ KFOCUS="${MAP_LAB_KFOCUS_HOST:-kfocus}"
 REMOTE_ROOT_REL="map-lab-7763"
 REL_SITE_HTML="crates/aprender-present-lib/tests/map_lab/index.html"
 REL_CONTROLS="crates/aprender-present-lib/tests/map_lab/controls.txt"
+REL_GOLDEN="crates/aprender-present-lib/tests/map_lab/golden.txt"
 REL_SRC="crates/aprender-present-core/src/map/paint.rs"
 REL_SRC_BRUSH="crates/aprender-present-core/src/map/brush_scatter.rs"
 PORT="${MAP_LAB_PORT:-18767}"
@@ -54,8 +64,9 @@ EXPECT_CASES=(
     LENS_SWITCH_RENDERS
     BOTTOM_SHEET_NARROW
     CONTROL_LIST
+    PAGE_PIXELS
 )
-EXPECT_N=15
+EXPECT_N=16
 
 LOCAL_TMP=""
 SERVER_PID=""
@@ -94,6 +105,7 @@ preflight() {
     REPO_ROOT="$(git rev-parse --show-toplevel 2> /dev/null)" || fail "not inside a git checkout"
     [ -f "${REPO_ROOT}/${REL_SITE_HTML}" ] || fail "missing ${REL_SITE_HTML}"
     [ -f "${REPO_ROOT}/${REL_CONTROLS}" ] || fail "missing ${REL_CONTROLS}"
+    [ -f "${REPO_ROOT}/${REL_GOLDEN}" ] || fail "missing ${REL_GOLDEN}"
     local src="${REPO_ROOT}/${REL_SRC}" hits
     [ -f "${src}" ] || fail "missing ${REL_SRC}"
     # The planted defect's target must exist exactly once, or the self-test measures nothing.
@@ -101,6 +113,13 @@ preflight() {
     case "${hits}" in
         1) ;;
         *) fail "the ramp call in ${REL_SRC} is not where the plant expects it" ;;
+    esac
+    # The one-colour plant's target: the low end of the ramp, exactly once.
+    local low_pat='0.10, 0.20, 0.60];'
+    hits="$(grep -c -F "${low_pat}" "${src}" || true)"
+    case "${hits}" in
+        1) ;;
+        *) fail "the LOW ramp colour in ${REL_SRC} is not where the colour plant expects it" ;;
     esac
     # The brush plant's target: the scatter helper's final selection must exist exactly once.
     local brush_src="${REPO_ROOT}/${REL_SRC_BRUSH}"
@@ -135,8 +154,8 @@ read -r -d '' REMOTE_BUILD << 'REMOTE_EOF' || true
 set -euo pipefail
 MODE="$1"
 OUT="$2"
-case "$MODE" in clean | planted | brush) ;; *) echo "bad MODE" >&2; exit 1 ;; esac
-case "$OUT" in pkg-clean | pkg-planted | pkg-brush | pkg-restored) ;; *) echo "bad OUT" >&2; exit 1 ;; esac
+case "$MODE" in clean | planted | brush | colour) ;; *) echo "bad MODE" >&2; exit 1 ;; esac
+case "$OUT" in pkg-clean | pkg-planted | pkg-brush | pkg-colour | pkg-restored) ;; *) echo "bad OUT" >&2; exit 1 ;; esac
 ROOT="$HOME/map-lab-7763"
 [ -d "$ROOT" ] || { echo "scratch root missing" >&2; exit 1; }
 REPO="$ROOT/repo"
@@ -154,7 +173,11 @@ if [ "$MODE" = brush ]; then
     # Drops the last selected cell (the largest id) from the scatter brush's result.
     sed -i 's/Ok(hits)/Ok(hits.into_iter().rev().skip(1).collect())/' "$SRC"
 fi
-if [ "$MODE" = planted ] || [ "$MODE" = brush ]; then
+if [ "$MODE" = colour ]; then
+    # Moves one ramp endpoint (the low, blue end) by 0.02 in the red channel: one colour, no logic.
+    sed -i 's/const LOW: \[f64; 3\] = \[0.10, 0.20, 0.60\];/const LOW: [f64; 3] = [0.12, 0.20, 0.60];/' "$SRC"
+fi
+if [ "$MODE" = planted ] || [ "$MODE" = brush ] || [ "$MODE" = colour ]; then
     changed="$(git diff --numstat -- "$SRC" | awk '{print $1 + $2}')"
     [ "$changed" = 2 ] || { echo "PLANT-FAIL: expected 1 line changed, got ${changed}" >&2; exit 1; }
     echo "PLANT: $(git diff -U0 -- "$SRC" | grep -E '^\+' | grep -v '^+++' | tr '\n' ' ')"
@@ -285,6 +308,7 @@ run_browser() {
     mkdir -p "${site}"
     copy_asset "${REPO_ROOT}/${REL_SITE_HTML}" "${site}/index.html"
     copy_asset "${REPO_ROOT}/${REL_CONTROLS}" "${site}/controls.txt"
+    copy_asset "${REPO_ROOT}/${REL_GOLDEN}" "${site}/golden.txt"
     copy_asset "${pkg}/${OUT_NAME}.js" "${site}/${OUT_NAME}.js"
     copy_asset "${pkg}/${OUT_NAME}_bg.wasm" "${site}/${OUT_NAME}_bg.wasm"
     if [ "${plant}" = control ]; then plant_control "${site}/index.html"; fi
@@ -321,6 +345,32 @@ normal_run() {
     run_browser pkg-clean
 }
 
+# One planted build (kfocus MODE into scratch OUT) must turn the run red, and its own case
+# (CASE_NAME) must be FAIL. Other red cases are allowed: a planted build may also redden later cases.
+plant_red() {
+    local mode="$1" out="$2" case_name="$3" log rc=0
+    log="${LOCAL_TMP}/${out}-run.log"
+    remote_build "${mode}" "${out}"
+    run_browser "${out}" > "${log}" 2>&1 || rc=$?
+    cat "${log}"
+    [ "${rc}" -ne 0 ] || fail "self-test: the planted ${mode} build did NOT turn the run red"
+    grep -q -E "^CASE ${case_name} FAIL " "${log}" \
+        || fail "self-test: ${case_name} did not FAIL under the planted ${mode} build"
+}
+
+# Prints the hash the page measures, as a golden.txt line. Writes nothing; a person copies it in.
+print_golden() {
+    preflight
+    ship_bundle
+    remote_build clean pkg-clean
+    local log="${LOCAL_TMP}/golden-run.log" rc=0 measured
+    run_browser pkg-clean > "${log}" 2>&1 || rc=$?
+    cat "${log}"
+    measured="$(sed -n 's/^CASE PAGE_PIXELS [A-Z]* measured=\([0-9a-f]*\) .*/\1/p' "${log}" | tail -n 1)"
+    [[ "${measured}" =~ ^[0-9a-f]{64}$ ]] || fail "no measured hash in the PAGE_PIXELS line (run exit ${rc})"
+    echo "GOLDEN sha256 ${measured}"
+}
+
 self_test() {
     preflight
     ship_bundle
@@ -330,22 +380,13 @@ self_test() {
     run_browser pkg-clean || fail "self-test step 1: clean build did not pass"
 
     echo "--- step 2: planted ramp in paint.rs must turn DELTA_CHANGED_PIXEL FAIL"
-    remote_build planted pkg-planted
-    local planted_log="${LOCAL_TMP}/planted-run.log" rc=0
-    run_browser pkg-planted > "${planted_log}" 2>&1 || rc=$?
-    cat "${planted_log}"
-    [ "${rc}" -ne 0 ] || fail "self-test step 2: the planted defect did NOT turn the run red"
-    grep -q -E "^CASE DELTA_CHANGED_PIXEL FAIL " "${planted_log}" \
-        || fail "self-test step 2: DELTA_CHANGED_PIXEL did not FAIL under the planted defect"
+    plant_red planted pkg-planted DELTA_CHANGED_PIXEL
 
     echo "--- step 2c: a planted drop in brush_scatter.rs must turn BRUSH_SCATTER_TO_MAP FAIL"
-    remote_build brush pkg-brush
-    local brush_log="${LOCAL_TMP}/brush-run.log" rc_brush=0
-    run_browser pkg-brush > "${brush_log}" 2>&1 || rc_brush=$?
-    cat "${brush_log}"
-    [ "${rc_brush}" -ne 0 ] || fail "self-test step 2c: the planted brush drop did NOT turn the run red"
-    grep -q -E "^CASE BRUSH_SCATTER_TO_MAP FAIL " "${brush_log}" \
-        || fail "self-test step 2c: BRUSH_SCATTER_TO_MAP did not FAIL under the planted drop"
+    plant_red brush pkg-brush BRUSH_SCATTER_TO_MAP
+
+    echo "--- step 2d: a planted one-colour change in paint.rs must turn PAGE_PIXELS FAIL"
+    plant_red colour pkg-colour PAGE_PIXELS
 
     echo "--- step 2b: an unlisted data-control button must turn CONTROL_LIST FAIL"
     local control_log="${LOCAL_TMP}/control-run.log" rc_control=0
@@ -364,5 +405,6 @@ self_test() {
 case "${1:-}" in
     "") normal_run ;;
     --self-test) self_test ;;
-    *) fail "unknown argument '${1}' (use no arguments or --self-test)" ;;
+    --print-golden) print_golden ;;
+    *) fail "unknown argument '${1}' (use no arguments, --self-test or --print-golden)" ;;
 esac
