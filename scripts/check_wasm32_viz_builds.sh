@@ -7,7 +7,7 @@
 # browser page is made from, then pins what they weigh.
 #
 # Packages built for wasm32-unknown-unknown (release profile):
-#   aprender-viz            --features geo
+#   aprender-viz            --features geo,wasm,bundle
 #   aprender-present-core   (default features)
 #   aprender-present-layout (default features)
 #   aprender-present-widgets (default features)
@@ -105,6 +105,11 @@ set_wasm_rustflags() {
         pkg_cfg=" ${WASM_DB_CFG}"
     fi
     unset CARGO_ENCODED_RUSTFLAGS
+    # const-random (pulled in by ahash via arrow-array, with the bundle feature) bakes random constants into
+    # each wasm32 build unless seeded, so trueno_viz.wasm size flaps run to run. A fixed seed pins them. Kept so a later bundle smoke stays reproducible.
+    # The seed is public, so it fixes ahash's keys. It is only for the size guard and the smoke;
+    # a shipped wasm build must not reuse it.
+    export CONST_RANDOM_SEED="apr-map-wasm32"
     export RUSTFLAGS="--cfg getrandom_backend=\"custom\"${pkg_cfg} --remap-path-prefix=${REPO_ROOT}=/src --remap-path-prefix=${CARGO_HOME:-${HOME}/.cargo}=/cargo"
 }
 
@@ -223,7 +228,7 @@ build_all() {
     local tdir
     tdir="$(target_directory)"
     rm -f "${tdir:?}/${TARGET:?}/release/aprender_present_lib.wasm" "${tdir:?}/${TARGET:?}/release/trueno_viz.wasm"
-    build_pkg aprender-viz --features geo || return 1
+    build_pkg aprender-viz --features geo,wasm,bundle || return 1
     build_pkg aprender-present-core || return 1
     build_pkg aprender-present-layout || return 1
     build_pkg aprender-present-widgets || return 1
@@ -457,7 +462,7 @@ STUB
     fi
     # build_pkg puts the per-package extra args AFTER --target, so these are ordered patterns.
     for fragment in \
-        "-p aprender-viz .*--features geo" \
+        "-p aprender-viz .*--features geo,wasm,bundle" \
         "-p aprender-present-core " \
         "-p aprender-present-layout " \
         "-p aprender-present-widgets " \

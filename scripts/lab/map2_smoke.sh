@@ -121,6 +121,9 @@ if [ "$MODE" = planted ]; then
     echo "PLANT: $(git diff -U0 -- "$SRC" | grep -E '^[-+]pub const MAP2_FILL' | tr '\n' ' ')"
 fi
 unset CARGO_ENCODED_RUSTFLAGS
+# const-random (pulled in by ahash via arrow-array, with the bundle feature) bakes random constants into
+# each wasm32 build unless seeded, so trueno_viz.wasm size flaps run to run. A fixed seed pins them. Kept so a later bundle smoke stays reproducible.
+export CONST_RANDOM_SEED="apr-map-wasm32"
 export CARGO_TARGET_DIR="$ROOT/target"
 export RUSTFLAGS="--cfg getrandom_backend=\"custom\" --remap-path-prefix=$REPO=/src --remap-path-prefix=$HOME/.cargo=/cargo"
 env -u CARGO_PROFILE_RELEASE_CODEGEN_UNITS -u CARGO_PROFILE_RELEASE_LTO \

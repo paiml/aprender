@@ -74,6 +74,9 @@
 #[allow(unused_macros, unused_variables)]
 mod generated_contracts;
 pub mod breaks;
+/// Parquet bundle decode (`bundle` feature): synchronous and in-memory (APR-MAP-001 MAP-4).
+#[cfg(feature = "bundle")]
+pub mod bundle;
 pub mod color;
 /// Core framebuffer for pixel rendering.
 pub mod framebuffer;
