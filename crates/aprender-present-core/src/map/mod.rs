@@ -15,6 +15,7 @@ pub mod interact;
 pub mod layers;
 pub mod lens;
 pub mod lod;
+pub mod overlays;
 pub mod pick;
 pub mod sprites;
 pub mod tooltip;
@@ -35,6 +36,7 @@ pub use layers::{
 };
 pub use lens::{Lens, LensRegistry, Scale};
 pub use lod::{tier_for_radius, LodTier, BOUNDARIES_PX};
+pub use overlays::OverlaySet;
 pub use sprites::{generate_sprite, side_for_bucket, size_bucket, Sprite, SpriteAtlas};
 pub use tooltip::Tooltip;
 
