@@ -248,6 +248,9 @@ pub mod interop;
 // NOTE: the `monitor` module (ttop-2.0 btop-like TUI) and its `monitor` feature were
 // removed in #1979. The module was deleted in the ttop-2.0 refactor; the feature and its
 // gated tests/examples that still imported it could no longer compile.
+/// MAP-2 smoke frame: one Mercator-projected polygon, target-neutral (PMAT-7510).
+#[cfg(feature = "geo")]
+pub mod map2_frame;
 /// Text prompt interface for declarative visualization DSL.
 pub mod prompt;
 /// WebAssembly bindings for browser usage.
