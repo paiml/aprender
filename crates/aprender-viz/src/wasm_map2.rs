@@ -1,7 +1,7 @@
 //! MAP-2 browser smoke export (APR-MAP-001 row MAP-2, PMAT-7510).
 //!
 //! `map2_smoke_draw` renders the target-neutral frame from `map2_frame` and puts it on a canvas
-//! appended to the page body. `scripts/check_map2_smoke.sh` reads the canvas pixels back from a
+//! appended to the page body. `scripts/lab/map2_smoke.sh` reads the canvas pixels back from a
 //! headless Chrome screenshot and compares them with the colours in `map2_frame`.
 
 use wasm_bindgen::prelude::*;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check_map2_smoke.sh - APR-MAP-001 MAP-2 browser smoke (PMAT-7510).
+# lab/map2_smoke.sh - APR-MAP-001 MAP-2 browser smoke (PMAT-7510).
 #
 # One Mercator-projected polygon, drawn by aprender-viz (--features geo,wasm) in a real headless
 # Chrome, then read back pixel by pixel from a screenshot. The wasm is built on kfocus, the only
@@ -146,9 +146,14 @@ REMOTE_EOF
 
 # Build on kfocus, then copy the two generated files back into LOCAL_TMP/<out>.
 remote_build() {
-    local mode="$1" out="$2" dest="${LOCAL_TMP}/${2}"
-    printf '%s\n' "${REMOTE_BUILD}" | ssh_k bash -s -- "${mode}" "${out}" \
+    local mode="$1" out="$2" dest="${LOCAL_TMP}/${2}" remote_out dirty
+    remote_out="$(printf '%s\n' "${REMOTE_BUILD}" | ssh_k bash -s -- "${mode}" "${out}")" \
         || fail "kfocus ${mode} build failed (see the remote output above)"
+    printf '%s\n' "${remote_out}"
+    # The remote script ends with restored_tree_dirty=N, the count of changed paths in the scratch
+    # clone. Anything but 0, or a missing field, means the clone was left dirty.
+    dirty="$(printf '%s\n' "${remote_out}" | sed -n 's/.*restored_tree_dirty=\([0-9]*\).*/\1/p' | tail -n 1)"
+    [ "${dirty}" = 0 ] || fail "kfocus scratch clone not clean after ${out} (restored_tree_dirty=${dirty:-missing})"
     mkdir -p "${dest}"
     scp -q -o BatchMode=yes "${KFOCUS}:${REMOTE_ROOT_REL}/${out}/map2_smoke.js" "${dest}/" \
         || fail "copy-back of ${out}/map2_smoke.js from kfocus failed"

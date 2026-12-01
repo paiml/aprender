@@ -362,7 +362,7 @@ record_self_test() {
         return 1
     fi
     # The toolchain line is recorded. [mutation: toolchain_line emits nothing]
-    if ! toolchain_line | grep -qE '^toolchain rustc '; then
+    if ! [[ "$(toolchain_line)" == 'toolchain rustc '* ]]; then
         echo "SELF-TEST FAIL: the record does not carry a 'toolchain rustc' line." >&2
         return 1
     fi

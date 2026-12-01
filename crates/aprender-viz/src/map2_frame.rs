@@ -3,7 +3,7 @@
 //!
 //! `render_smoke_frame` projects one fixed lon/lat square with Mercator and fills it with the
 //! even-odd polygon fill. The wasm export in `wasm_map2` puts the same frame on a canvas, and
-//! `scripts/check_map2_smoke.sh` reads its pixels back from a headless Chrome screenshot. The
+//! `scripts/lab/map2_smoke.sh` reads its pixels back from a headless Chrome screenshot. The
 //! native test pins the same pixel table, so the expected colours are checked on every run.
 //!
 //! This is a test export for one projected polygon. It is not a plotting API.

@@ -1,13 +1,13 @@
 //! Tests for the MAP-2 smoke frame (APR-MAP-001 row MAP-2, PMAT-7510).
 //!
 //! The expected pixels are the literal values of the browser table in
-//! `scripts/check_map2_smoke.sh`, not values read from `MAP2_FILL`. A one-channel change to the
+//! `scripts/lab/map2_smoke.sh`, not values read from `MAP2_FILL`. A one-channel change to the
 //! fill colour in `map2_frame.rs` therefore turns these tests red, as it turns the browser smoke
 //! red.
 
 use super::*;
 
-/// x, y, r, g, b, label. The same table as PIXELS in `scripts/check_map2_smoke.sh`.
+/// x, y, r, g, b, label. The same table as PIXELS in `scripts/lab/map2_smoke.sh`.
 const EXPECTED: [(u32, u32, u8, u8, u8, &str); 6] = [
     (128, 128, 31, 119, 180, "interior-centre"),
     (60, 128, 31, 119, 180, "interior-left"),
