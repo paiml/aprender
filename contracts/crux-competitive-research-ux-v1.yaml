@@ -512,8 +512,8 @@ stories:
 # Coverage — intake v2.0.0 (verified by awk over §5 of subspec)
 # ─────────────────────────────────────────────────────────────
 coverage_intake:
-  supported: 43
-  partial:   79
+  supported: 41
+  partial:   81
   missing:   173
   unclear:    0
   total:    295
