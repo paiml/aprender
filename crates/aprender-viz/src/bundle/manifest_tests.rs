@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use crate::bundle::decode::BundleError;
+use crate::bundle::decode::{BundleError, Mismatch};
 use crate::bundle::manifest::{Column, Hex, Manifest, Part, PartKind};
 
 const SHA_A: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -168,4 +168,98 @@ fn an_eager_and_a_lazy_part_sharing_a_table_are_refused_naming_table_and_second_
     assert_eq!(field, "parts[1].table");
     assert!(reason.contains("`cells`"), "names the table: {reason}");
     assert!(reason.contains("`notes`"), "names the second part: {reason}");
+}
+
+/// Refuse a part name at index 0 and return the field and reason.
+fn name_refused(name: &str) -> (String, String) {
+    refused(|v| v["parts"][0]["name"] = json!(name))
+}
+
+#[test]
+fn trailing_slash_in_part_name_is_refused() {
+    let (field, _) = name_refused("cells/");
+    assert_eq!(field, "parts[0].name");
+}
+
+#[test]
+fn doubled_slash_in_part_name_is_refused_as_an_empty_segment() {
+    let (field, reason) = name_refused("a//b");
+    assert_eq!(field, "parts[0].name");
+    assert!(reason.contains("empty segment"), "names the rule: {reason}");
+}
+
+#[test]
+fn dot_segment_in_part_name_is_refused() {
+    let (field, _) = name_refused("a/./b");
+    assert_eq!(field, "parts[0].name");
+    let (field, _) = name_refused("./a");
+    assert_eq!(field, "parts[0].name");
+}
+
+#[test]
+fn dotdot_segment_in_part_name_is_refused() {
+    let (field, _) = name_refused("a/../b");
+    assert_eq!(field, "parts[0].name");
+}
+
+#[test]
+fn backslash_in_part_name_is_refused() {
+    let (field, _) = name_refused("a\\b");
+    assert_eq!(field, "parts[0].name");
+}
+
+#[test]
+fn colon_in_part_name_is_refused() {
+    let (field, _) = name_refused("c:x");
+    assert_eq!(field, "parts[0].name");
+}
+
+#[test]
+fn control_characters_in_part_name_are_refused() {
+    let (field, _) = name_refused("a\tb");
+    assert_eq!(field, "parts[0].name");
+    let (field, _) = name_refused("a\u{7}b");
+    assert_eq!(field, "parts[0].name");
+}
+
+#[test]
+fn dots_inside_a_segment_are_accepted() {
+    let mut v = valid();
+    v["parts"][0]["name"] = json!("a..b.parquet");
+    assert!(parse_json(&v).is_ok(), "a..b.parquet is a valid part name");
+}
+
+#[test]
+fn every_bundle_error_variant_has_its_message_text() {
+    // Covers the Display text of each variant, plus the Mismatch names it embeds.
+    let cases: Vec<(BundleError, &str)> = vec![
+        (BundleError::Decode("bad footer".into()), "bundle decode failed: bad footer"),
+        (
+            BundleError::Json("expected value".into()),
+            "bundle manifest is not valid: expected value",
+        ),
+        (
+            BundleError::Manifest {
+                field: "parts[1].sha256".into(),
+                reason: "must be 64 lowercase hex characters".into(),
+            },
+            "bundle manifest field `parts[1].sha256` refused: must be 64 lowercase hex characters",
+        ),
+        (
+            BundleError::PartMismatch { name: "cells".into(), what: Mismatch::Sha256 },
+            "bundle part `cells` failed its sha256 check",
+        ),
+        (
+            BundleError::PartMismatch { name: "cells".into(), what: Mismatch::Length },
+            "bundle part `cells` failed its length check",
+        ),
+        (
+            BundleError::MissingPart { name: "cells".into() },
+            "bundle part `cells` is not in the source",
+        ),
+        (BundleError::NoTable { table: "notes".into() }, "bundle has no lazy table `notes`"),
+    ];
+    for (err, text) in cases {
+        assert_eq!(err.to_string(), text);
+    }
 }
