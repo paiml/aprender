@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use super::layers::{Event, Layers, LensId, Outcome};
+use super::layers::{Event, Layers, LensId, Outcome, Renders};
 use super::MapError;
 
 /// FNV-1a 64-bit offset basis.
@@ -125,6 +125,21 @@ impl LiveColumns {
         }
         col.seq = seq;
         cache.handle(Event::LensDelta(lens))
+    }
+
+    /// Replaces the column of `lens` with a snapshot (RED stub).
+    pub fn apply_snapshot(
+        &mut self,
+        _cache: &mut Layers,
+        _lens: LensId,
+        _seq: u64,
+        _values: Vec<f32>,
+        _hash: u64,
+    ) -> Result<Outcome, MapError> {
+        Ok(Outcome {
+            renders: Renders::default(),
+            frame_requested: false,
+        })
     }
 }
 
