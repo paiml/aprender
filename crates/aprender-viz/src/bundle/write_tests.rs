@@ -18,9 +18,9 @@ use super::{BundleWriter, CREATED_BY};
 /// Golden digests of the fixed input built by `write_cells_then_notes`. Computed once by running
 /// the writer and copying the value; see the receipt for how they were obtained.
 const GOLDEN_MANIFEST_SHA256: &str =
-    "0000000000000000000000000000000000000000000000000000000000000000";
+    "62b1260c669f43f50617ef75779b839b44bd5cc3c3544be6409a7e9acafa1059";
 const GOLDEN_CELLS_SHA256: &str =
-    "0000000000000000000000000000000000000000000000000000000000000000";
+    "8e5b6a9860b260e186386073faab8083013d141c4e5eeee073154b55b0deaf69";
 
 /// Three rows of Int64 `n` and Utf8 `s`, one record batch.
 fn fixture() -> Vec<RecordBatch> {
