@@ -170,3 +170,14 @@ fn a_write_failure_is_an_io_failure_that_names_the_file() {
         other => panic!("expected a write failure, got {other:?}"),
     }
 }
+
+#[test]
+fn a_part_file_without_a_manifest_is_refused_without_force_and_left_alone() {
+    let fx = fixture("partonly");
+    fs::create_dir_all(&fx.out).expect("output directory");
+    fs::write(fx.out.join("cells.parquet"), b"not yours").expect("a stray part");
+    let refusal = reason(run(&fx, false));
+    assert!(refusal.contains("cells.parquet") && refusal.contains("--force"), "{refusal}");
+    assert_eq!(fs::read(fx.out.join("cells.parquet")).expect("still there"), b"not yours");
+    assert!(!fx.out.join("manifest.json").exists(), "a refused run writes no manifest");
+}

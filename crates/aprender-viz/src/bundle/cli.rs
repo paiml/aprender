@@ -100,18 +100,11 @@ impl Summary {
 ///
 /// # Errors
 ///
-/// [`MapBundleError::Refused`] when `out` already holds a `manifest.json` and `force` is not set,
+/// [`MapBundleError::Refused`] when `out` already holds `manifest.json` or a part this run would
+/// write, and `force` is not set,
 /// an input cannot be read, or the builder refuses; [`MapBundleError::Write`] when a file in `out`
 /// cannot be written.
 pub fn run_map_bundle(args: &MapBundleArgs) -> Result<Summary, MapBundleError> {
-    let manifest_path = args.out.join(MANIFEST_FILE);
-    if manifest_path.exists() && !args.force {
-        return Err(refuse(format!(
-            "{} already holds a {MANIFEST_FILE}; pass --force to overwrite it",
-            args.out.display()
-        ))
-        .into());
-    }
     let shapes = read_input(args.shapes)?;
     let csv = read_input(args.csv)?;
     let columns: Vec<&str> = args.value_columns.iter().map(String::as_str).collect();
@@ -126,7 +119,23 @@ pub fn run_map_bundle(args: &MapBundleArgs) -> Result<Summary, MapBundleError> {
         hex_radius: args.hex_radius,
     })?;
 
+    // Refuse before anything is written: the manifest, or any part this run would write, already
+    // in `out` means a previous bundle, and only `--force` may replace it.
+    if !args.force {
+        let stray = std::iter::once(MANIFEST_FILE.to_string())
+            .chain(built.parts.iter().map(|(name, _)| name.to_string()))
+            .find(|name| args.out.join(name).exists());
+        if let Some(name) = stray {
+            return Err(refuse(format!(
+                "{} already exists; pass --force to overwrite it",
+                args.out.join(name).display()
+            ))
+            .into());
+        }
+    }
+
     fs::create_dir_all(args.out).map_err(|source| write_error(args.out, source))?;
+    let manifest_path = args.out.join(MANIFEST_FILE);
     write_output(&manifest_path, &built.manifest)?;
     for (name, bytes) in &built.parts {
         write_output(&args.out.join(name), bytes)?;
