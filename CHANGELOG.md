@@ -9,22 +9,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.75.5] - 2026-11-30
 
-Release from 784f4ab22 (green on x86-main), merged with main at 95f151727. Patch release: the 0.75.0 line plus the
-changes merged since 0.75.4.
+Patch release: the 0.75.0 line plus every change merged to main since 0.75.4 (d44c64523). The tagged commit is the
+merge of the 0.75.5 release PR on main (main at 3074b2dfe when this section was written), which already carries
+0.75.5; publish with `release.yml -f version=0.75.5 -f publish_only=true` after the tag. The bump path
+(`publish_only=false`) does not apply, because the version is already 0.75.5.
 
-Merged from main after 784f4ab22 (8 commits): 98e4e3a99 geo core (#7580); 965dd9c64 headless map column feed hub (#7574); 81bf65752 map URL state codec (#7573); 724680d7e vendored W3C cases (#7583); 10c0f4720 W3C equals and sequence cases (#7590); 002bbbcb2 MAP-1b polygon fill and geo plot (#7588); 4658afe97 MAP-8 column feed hub hardening (#7587); 95f151727 pv_bin awk fix (#7586).
+Docs-only commits are left out (#7465, #7466, #7472, #7489, #7493, #7506, #7519, #7560).
+
+### Added
+- `apr readme render | comply | score` (README-001) (#7589).
+- `apr run --verbose` names the backend that ran (U-05, #7483) (#7594).
+- Recipes: ship `examples/recipes/edge-lora.yaml` (#7635) (#7682).
+- Map kernel contracts MAP-0 (APR-MAP-001) (#7520); MAP-5 slice 1, the headless map runtime core (#7525).
+- Viz: geo core, readers, projections and simplification (#7580); map URL state codec and history policy, MAP-6a (#7573);
+  MAP-1b polygon fill, geo plot and `coord_geo` (#7588); MAP-3 spatial queries, hex grid and polygon index (#7593).
+- Serve: headless map column feed hub with resume and hash (#7574); MAP-8 WebSocket feed route and frame codec (#7596).
 
 ### Changed
+- Model store: `run`, `pull`, `list`, `rm` and `serve run` use one model store (#7491) (#7492).
 - `pv shapes`: `sh:or`, `sh:not`, qualified value shapes and sequence paths (#7577).
-- `pv`: shape-validates an N-Triples data graph against YAML shapes (#7564); `targetSubjectsOf`, `hasValue`, `equals` and `pattern` flags (#7568).
+- `pv`: shape-validates an N-Triples data graph against YAML shapes (#7564); `targetSubjectsOf`, `hasValue`, `equals` and `pattern` flags (#7568);
+  W3C test cases vendored for these features (#7583, #7590).
 - Test library: the default `BrowserConfig` launches headless (#7570).
-- Presentar: containers emit children; text, button and image HTML-escaped (#7538 parts 1-2).
+- Presentar: containers emit children; text, button and image HTML-escaped (#7538 parts 1-2) (#7572).
 - Map and viz: opt-in midnight theme and categorical palette (#7576); MAP-5 headless baseline pinned (#7571).
-- CI: nightly picks the last green main commit when HEAD is red (#7543).
+- CI: nightly picks the last green main commit when HEAD is red (#7543); nightly reconcile names the previous tag by
+  ancestry (#7537) (#7654); ci-tools Rust D6 andon with LAB exemption and D5 compare (#7536); m15 spec-conformance runs
+  the Rust checker, and the Python scanner is retired (#7541); the gate verifies dogfood `evidence_path` cites (#7469);
+  nightly-train retries the GraphQL lane read once (#7474); a guard treats a non-JSON `gh api` read as not_measured (#7475).
 
 ### Fixed
+- Model store: `pull` and `run` no longer overwrite the model store manifest (Closes #7500) (#7501).
+- Serve: MAP-8 column feed hub hardening (#7587).
+- `pv_bin`: no early-exit awk after printf (a pipefail race refused a fresh pv) (#7586).
 - Dependencies: `ed25519-dalek` and `x25519-dalek` 3, clearing RUSTSEC-2026-0620 (#7566).
-- Contracts: MAP-0 fix-forward: anchored-zoom scale bound, pole cases scoped (ad7326573).
+- Contracts: MAP-0 fix-forward: anchored-zoom scale bound, pole cases scoped (#7527).
 
 ## [0.75.0] - 2026-11-18
 
