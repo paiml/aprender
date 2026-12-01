@@ -1,7 +1,8 @@
 //! Column feed hub for realtime maps (APR-MAP-001, MAP-8 slice 1, row #7516;
 //! hardened under PMAT-7552).
 //!
-//! Headless: no socket, no network code, no new dependencies. Each named f32
+//! The feed itself is headless: no socket, no network code. The wire layer (`codec`,
+//! `session`, and the `server`-gated `route`) is built on top of it. Each named f32
 //! column carries a monotonic sequence number and a bounded ring of recent
 //! change batches. A client that last saw `seq` resumes by replay when the
 //! ring still holds the batches after it, and otherwise takes a full snapshot.
@@ -328,5 +329,16 @@ impl Mirror {
     }
 }
 
+pub mod codec;
+#[cfg(feature = "server")]
+pub mod route;
+pub mod session;
+
+#[cfg(test)]
+mod codec_tests;
+#[cfg(all(test, feature = "server"))]
+mod route_tests;
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod tests;
