@@ -193,6 +193,40 @@ mod tests {
         assert!(without_space.iter().all(|(s, _)| s.starts_with("git")));
     }
 
+    // ==================== Issue #7766: next token after a trailing space ====================
+
+    #[test]
+    fn test_trailing_space_predicts_the_next_token() {
+        let commands = vec![
+            "git commit -m fix".to_string(),
+            "git commit -m wip".to_string(),
+            "git commit -a".to_string(),
+        ];
+        let mut model = MarkovModel::new(3);
+        model.train(&commands);
+
+        // No whole command is "git commit -m": only the n-gram table can offer it.
+        let next = model.suggest("git commit ", 10);
+        assert!(next.iter().any(|(s, _)| s == "git commit -m"), "{next:?}");
+        assert!(next.iter().any(|(s, _)| s == "git commit -a"), "{next:?}");
+
+        // Without the space the last word is a partial token, not a context.
+        let partial = model.suggest("git commit", 10);
+        assert!(!partial.iter().any(|(s, _)| s == "git commit -m"), "{partial:?}");
+    }
+
+    // ==================== Issue #7767: a very large count ====================
+
+    #[test]
+    fn test_a_very_large_count_returns_every_match() {
+        let commands = vec!["git status".to_string(), "git commit".to_string()];
+        let mut model = MarkovModel::new(3);
+        model.train(&commands);
+
+        let all = model.suggest("git", usize::MAX);
+        assert_eq!(all.len(), 2, "{all:?}");
+    }
+
     // ==================== Issue #92: Malformed Suggestions ====================
 
     #[test]
