@@ -46,6 +46,12 @@ verdict() {
 held() { local l; for l in $HOLD_LABELS; do grep -qxF "$l" <<<"$2" && return 0; done; grep -qwF "$1" <<<"${MQ_TRAIN_HELD:-}"; } # PR LABELS
 push_halves() { local h; mapfile -t h < <(bisect "$1"); [ "${#h[@]}" -eq 2 ] && printf '%s\n%s\n' "${h[1]}" "${h[0]}" >> "$STATE/stack"; }
 pop() { local t; t=$(tail -n 1 "$STATE/stack" 2>/dev/null) || true; [ -n "$t" ] && sed -i '$d' "$STATE/stack"; echo "$t"; }
+# next_batch: a dry run only peeks at the top batch; a live run pops it
+next_batch() { if [ "$dry" = 1 ]; then tail -n 1 "$STATE/stack" 2>/dev/null || true; else pop; fi; }
+# requeue "PRS": put a batch back on top, so a failed fold or an abandoned train is not lost
+requeue() { printf '%s\n' "$1" >> "$STATE/stack"; }
+# still_ok PR HEAD LABELS: 0 when the PR may be batched (not held, no culprit at this head)
+still_ok() { held "$1" "$3" && return 1; grep -qx "$1 $2" "$STATE/culprits" 2>/dev/null && return 1; return 0; }
 say() { printf '%s | mq-train | %s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$1" >> "$INBOX"; }  # bashrs disable-line=DET002  (log timestamp only; never names an artifact)
 hashes() { printf "#%s " $1 | sed "s/ $//"; } # "1 2" -> "#1 #2"
 
@@ -83,6 +89,16 @@ if [ "${1:-}" = --self-test ]; then
   eq 'hashes' "$(hashes '1 2')" '#1 #2'
   eq 'empty stack pops nothing' "$(pop)" ''
   push_halves '7'; eq 'a culprit is not re-stacked' "$(cat "$STATE/stack")" ''
+  echo '9' > "$STATE/stack"; dry=1
+  eq 'dry-run peeks the batch' "$(next_batch)" '9'
+  eq 'dry-run keeps the stack' "$(cat "$STATE/stack")" '9'
+  dry=0; eq 'live pops the batch' "$(next_batch)" '9'
+  eq 'live empties the stack' "$(cat "$STATE/stack")" ''
+  requeue '4 5'; eq 'a failed fold is requeued' "$(next_batch)" '4 5'
+  printf '6 abc\n' > "$STATE/culprits"
+  still_ok 6 abc '' && { echo "FAIL culprit at this head is re-tested"; fail=1; }
+  still_ok 7 abc $'x\nhold' && { echo "FAIL held PR is re-tested"; fail=1; }
+  still_ok 7 abc '' || { echo "FAIL eligible PR refused"; fail=1; }
   [ "$fail" -eq 0 ] && echo "ok: self-test"; exit "$fail"
 fi
 [ "${1:-}" = --dry-run ] && dry=1 || dry=0
@@ -107,15 +123,25 @@ if [ -n "$cur" ]; then
   else push_halves "$batch"; say "RED train #$tp: bisecting $(hashes "$batch")"; fi
   exit 0
 fi
-batch=$(pop)
+batch=$(next_batch)
+if [ -n "$batch" ] && [ "$dry" = 0 ]; then # a stacked batch is re-checked at its current heads before it is tested
+  kept=""
+  for pr in $batch; do
+    meta=$(gh pr view "$pr" -R "$REPO" --json headRefOid,labels --jq '.headRefOid, (.labels[].name)' 2>/dev/null) || continue
+    head=$(head -n 1 <<<"$meta"); labels=$(tail -n +2 <<<"$meta")
+    still_ok "$pr" "$head" "$labels" || continue
+    needs_seats "$pr" "$head" > /dev/null && continue
+    kept="$kept $pr"
+  done
+  batch=$(plan "$N" "$kept")
+fi
 if [ -z "$batch" ]; then
   json=$(gh api graphql -f query="$Q" -f o="${REPO%/*}" -f n="${REPO#*/}" 2>/dev/null) || exit 2
   ok=""
   for pr in $(pick "$json" | grep -E '^[0-9]+$'); do
     meta=$(gh pr view "$pr" -R "$REPO" --json headRefOid,labels --jq '.headRefOid, (.labels[].name)' 2>/dev/null) || continue
     head=$(head -n 1 <<<"$meta"); labels=$(tail -n +2 <<<"$meta")
-    held "$pr" "$labels" && continue
-    grep -qx "$pr $head" "$STATE/culprits" 2>/dev/null && continue
+    still_ok "$pr" "$head" "$labels" || continue
     needs_seats "$pr" "$head" > /dev/null && continue
     ok="$ok $pr"; [ "$(wc -w <<<"$ok")" -ge "$N" ] && break
   done
@@ -131,7 +157,7 @@ git -C "$wt" checkout -q -b "mq-train/$id" origin/main || exit 2
 # shellcheck disable=SC2086
 out=$(cd "$wt" && bash scripts/batch_fold.sh --regen $refs 2>&1); rc=$?
 folded=$(sed -n 's/^folded mq-src\/\([0-9]*\)-.*/\1/p' <<<"$out" | paste -sd' ' -)
-[ "$rc" -le 1 ] && [ -n "$folded" ] || { say "batch '$batch' did not fold (rc=$rc): $(tail -n 1 <<<"$out" | cut -c1-120)"; exit 0; }
+[ "$rc" -le 1 ] && [ -n "$folded" ] || { requeue "$batch"; say "batch '$batch' did not fold (rc=$rc), requeued: $(tail -n 1 <<<"$out" | cut -c1-120)"; exit 0; }
 git -C "$wt" push -q -u origin "mq-train/$id" || exit 2
 body="MQ4 batch train (CRUSH item 3, #7638): these PRs, folded onto main and tested as one CI run. Do not merge by hand; arbiter-cop merges a green batch."$'\n\n'"$(printf 'Batch-of: #%s\n' $folded)"$'\n\n'"🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 gh pr create -R "$REPO" --base main --head "mq-train/$id" --title "mq-train: batch $(hashes "$folded")" --body "$body" > /dev/null || exit 2
