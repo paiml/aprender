@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+pub mod aggregate;
 pub mod brush;
 pub mod camera;
 pub mod cull;
@@ -18,6 +19,7 @@ pub mod interact;
 pub mod layers;
 pub mod lens;
 pub mod link;
+pub mod live;
 pub mod lod;
 pub mod overlays;
 pub mod pick;
@@ -30,6 +32,7 @@ mod baseline_tests;
 #[cfg(test)]
 mod contract_tests;
 
+pub use aggregate::sum_by_region;
 pub use camera::{Camera2D, FlyTo, ZoomAnim};
 pub use cull::{visible_indices, Bounds};
 pub use hex::HexGrid;
@@ -40,6 +43,7 @@ pub use layers::{
 };
 pub use lens::{Lens, LensRegistry, Scale};
 pub use link::copy_link;
+pub use live::{hash_values, LiveColumns};
 pub use lod::{tier_for_radius, LodTier, BOUNDARIES_PX};
 pub use overlays::OverlaySet;
 pub use sprites::{generate_sprite, side_for_bucket, size_bucket, Sprite, SpriteAtlas};
@@ -76,6 +80,19 @@ pub enum MapError {
     Duplicate(&'static str),
     /// A lens whose per-cell values do not match the grid's cell count.
     Mismatch(&'static str),
+    /// Two parallel slices (values and region ids) have different lengths.
+    LengthMismatch,
+    /// A delta batch's seq is not exactly one past the lens's last seq (stale, repeated or gap).
+    BadSeq {
+        /// The last seq the lens has applied.
+        have: u64,
+        /// The seq the batch carried.
+        got: u64,
+    },
+    /// A delta batch named a lens that was never registered.
+    UnknownLens(u32),
+    /// A lens was registered a second time.
+    DuplicateLens(u32),
 }
 
 impl fmt::Display for MapError {
@@ -91,6 +108,12 @@ impl fmt::Display for MapError {
             Self::EmptyDomain => write!(f, "value domain must have lo < hi"),
             Self::Duplicate(what) => write!(f, "{what} is already registered"),
             Self::Mismatch(what) => write!(f, "{what} does not match the grid"),
+            Self::LengthMismatch => write!(f, "value and region slices must have equal length"),
+            Self::BadSeq { have, got } => {
+                write!(f, "batch seq {got} does not follow seq {have}")
+            }
+            Self::UnknownLens(id) => write!(f, "lens {id} is not registered"),
+            Self::DuplicateLens(id) => write!(f, "lens {id} is already registered"),
         }
     }
 }
@@ -185,6 +208,16 @@ mod tests {
             (MapError::EmptyDomain, "value domain must have lo < hi"),
             (MapError::Duplicate("lens"), "lens is already registered"),
             (MapError::Mismatch("lens"), "lens does not match the grid"),
+            (
+                MapError::LengthMismatch,
+                "value and region slices must have equal length",
+            ),
+            (
+                MapError::BadSeq { have: 4, got: 6 },
+                "batch seq 6 does not follow seq 4",
+            ),
+            (MapError::UnknownLens(9), "lens 9 is not registered"),
+            (MapError::DuplicateLens(9), "lens 9 is already registered"),
         ];
         for (err, want) in cases {
             assert_eq!(err.to_string(), want);
