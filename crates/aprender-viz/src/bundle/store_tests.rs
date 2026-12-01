@@ -1,0 +1,185 @@
+//! Tests for the shared part store and the loader (`bundle` feature).
+//!
+//! Every bundle is written by `BundleWriter`, the same way `write_tests.rs` writes one: an eager
+//! `cells` part and a lazy `notes` part. The two hold different values, so their digests differ
+//! and a digest edit can only hit the entry it names.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use arrow_array::{Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema};
+
+use crate::bundle::decode::{BundleError, Mismatch};
+use crate::bundle::manifest::{Manifest, PartKind};
+use crate::bundle::write::BundleWriter;
+
+use super::{Loader, OpenBundle, SharedStore};
+
+/// Three rows of Int64 `n`, one record batch.
+fn fixture(values: Vec<i64>) -> Vec<RecordBatch> {
+    let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+    let batch = RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(values))])
+        .expect("fixture matches its schema");
+    vec![batch]
+}
+
+/// The manifest bytes and the part bytes of the fixed two-part bundle.
+fn written() -> (Vec<u8>, BTreeMap<String, Vec<u8>>) {
+    let mut writer = BundleWriter::new(1.0, "albers");
+    writer.add_part("cells", PartKind::Eager, "cells", &fixture(vec![1, 2, 3])).expect("accepted");
+    writer.add_part("notes", PartKind::Lazy, "notes", &fixture(vec![4, 5, 6])).expect("accepted");
+    writer.finish().expect("bundle finishes")
+}
+
+fn part(parts: &BTreeMap<String, Vec<u8>>, name: &str) -> Vec<u8> {
+    parts.get(name).expect("part is written").clone()
+}
+
+/// A store holding the named parts from `parts`, and nothing else.
+fn store_with(parts: &BTreeMap<String, Vec<u8>>, names: &[&str]) -> SharedStore {
+    let store = SharedStore::new();
+    for name in names {
+        store.insert(name, part(parts, name));
+    }
+    store
+}
+
+/// Open over `store`, and return the refusal. Panics if the open succeeds.
+fn open_err(manifest: &[u8], store: SharedStore) -> BundleError {
+    match Loader::from_manifest(manifest).expect("manifest parses").open(store) {
+        Ok(_) => panic!("open should be refused"),
+        Err(e) => e,
+    }
+}
+
+/// Open over `store`, expecting success.
+fn open_ok(manifest: &[u8], store: SharedStore) -> OpenBundle {
+    match Loader::from_manifest(manifest).expect("manifest parses").open(store) {
+        Ok(opened) => opened,
+        Err(e) => panic!("open should succeed, got {e}"),
+    }
+}
+
+/// The manifest with one hex digit of the named part's sha256 changed.
+fn flip_digest_digit(manifest: &[u8], name: &str) -> Vec<u8> {
+    let parsed = Manifest::parse(manifest).expect("manifest parses");
+    let digest =
+        parsed.parts.iter().find(|p| p.name == name).expect("part is listed").sha256.clone();
+    let mut chars: Vec<char> = digest.chars().collect();
+    chars[0] = if chars[0] == '0' { '1' } else { '0' };
+    let flipped: String = chars.into_iter().collect();
+    let text = String::from_utf8(manifest.to_vec()).expect("manifest is utf8");
+    assert_eq!(text.matches(&digest).count(), 1, "the digest appears exactly once");
+    let edited = text.replacen(&digest, &flipped, 1);
+    assert_ne!(edited, text, "the digest was found and changed");
+    edited.into_bytes()
+}
+
+#[test]
+fn eager_open_requests_each_eager_part_once_and_no_lazy_part() {
+    let (manifest, parts) = written();
+    let store = store_with(&parts, &["cells"]);
+    let loader = Loader::from_manifest(&manifest).expect("manifest parses");
+    assert_eq!(loader.eager_names(), ["cells"]);
+    let opened = loader.open(store.clone()).expect("eager part verifies");
+    assert_eq!(store.requests(), ["cells"]);
+    assert_eq!(opened.eager_rows("cells"), Some(3));
+    assert_eq!(opened.eager_rows("notes"), None, "a lazy table is not an eager one");
+    assert_eq!(opened.lazy_name("notes").as_deref(), Some("notes"));
+    assert_eq!(opened.lazy_name("cells"), None, "an eager table has no lazy part");
+    assert_eq!(opened.part_names(), ["cells", "notes"]);
+}
+
+#[test]
+fn eager_part_missing_from_the_store_refuses_open_naming_it() {
+    let (manifest, _) = written();
+    let err = open_err(&manifest, SharedStore::new());
+    assert_eq!(err, BundleError::MissingPart { name: "cells".to_string() });
+    assert!(err.to_string().contains("cells"), "the message names the part: {err}");
+}
+
+#[test]
+fn lazy_before_insert_is_refused_by_name_and_not_cached() {
+    let (manifest, parts) = written();
+    let store = store_with(&parts, &["cells"]);
+    let opened = open_ok(&manifest, store.clone());
+    match opened.lazy("notes") {
+        Err(BundleError::MissingPart { name }) => assert_eq!(name, "notes"),
+        other => panic!("expected a MissingPart for notes, got {other:?}"),
+    }
+    assert_eq!(store.requests(), ["cells"], "an absent part is not requested");
+    store.insert("notes", part(&parts, "notes"));
+    assert_eq!(opened.lazy("notes").expect("lazy part decodes once supplied"), 3);
+}
+
+#[test]
+fn lazy_after_insert_is_fetched_once_and_a_second_call_adds_no_request() {
+    let (manifest, parts) = written();
+    let store = store_with(&parts, &["cells"]);
+    let opened = open_ok(&manifest, store.clone());
+    store.insert("notes", part(&parts, "notes"));
+    assert_eq!(opened.lazy("notes").expect("first call decodes"), 3);
+    assert_eq!(opened.lazy("notes").expect("second call is cached"), 3);
+    assert_eq!(store.requests(), ["cells", "notes"]);
+}
+
+#[test]
+fn lazy_unknown_table_is_refused_with_no_table() {
+    let (manifest, parts) = written();
+    let opened = open_ok(&manifest, store_with(&parts, &["cells"]));
+    assert_eq!(opened.lazy("nope"), Err(BundleError::NoTable { table: "nope".to_string() }));
+}
+
+#[test]
+fn digest_digit_flipped_in_eager_entry_refuses_open_naming_the_part() {
+    let (manifest, parts) = written();
+    let bad = flip_digest_digit(&manifest, "cells");
+    let err = open_err(&bad, store_with(&parts, &["cells", "notes"]));
+    assert_eq!(
+        err,
+        BundleError::PartMismatch { name: "cells".to_string(), what: Mismatch::Sha256 }
+    );
+    assert!(err.to_string().contains("cells"), "the message names the part: {err}");
+}
+
+#[test]
+fn digest_digit_flipped_in_lazy_entry_is_refused_on_first_use_naming_the_part() {
+    let (manifest, parts) = written();
+    let bad = flip_digest_digit(&manifest, "notes");
+    let store = store_with(&parts, &["cells", "notes"]);
+    let opened = open_ok(&bad, store.clone());
+    let expected = BundleError::PartMismatch { name: "notes".to_string(), what: Mismatch::Sha256 };
+    assert_eq!(opened.lazy("notes"), Err(expected));
+}
+
+#[test]
+fn flipped_byte_in_eager_part_refuses_open_naming_the_part() {
+    let (manifest, parts) = written();
+    let mut cells = part(&parts, "cells");
+    let mid = cells.len() / 2;
+    cells[mid] ^= 0x01;
+    let store = store_with(&parts, &["notes"]);
+    store.insert("cells", cells);
+    let err = open_err(&manifest, store);
+    assert_eq!(
+        err,
+        BundleError::PartMismatch { name: "cells".to_string(), what: Mismatch::Sha256 }
+    );
+    assert!(err.to_string().contains("cells"), "the message names the part: {err}");
+}
+
+#[test]
+fn flipped_byte_in_lazy_part_is_refused_on_first_use_and_the_refusal_is_cached() {
+    let (manifest, parts) = written();
+    let mut notes = part(&parts, "notes");
+    let mid = notes.len() / 2;
+    notes[mid] ^= 0x01;
+    let store = store_with(&parts, &["cells"]);
+    store.insert("notes", notes);
+    let opened = open_ok(&manifest, store.clone());
+    let expected = BundleError::PartMismatch { name: "notes".to_string(), what: Mismatch::Sha256 };
+    assert_eq!(opened.lazy("notes"), Err(expected.clone()), "first use is refused");
+    assert_eq!(opened.lazy("notes"), Err(expected), "the refusal is returned again");
+    assert_eq!(store.requests(), ["cells", "notes"], "the source is asked once for notes");
+}
