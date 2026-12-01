@@ -6,6 +6,7 @@
 
 use super::{
     camera::Camera2D,
+    check_point,
     hex::HexGrid,
     layers::{EntityId, Event, Layers, LensId, Outcome, OverlayChange, Renders},
     pick::pick,
@@ -183,6 +184,23 @@ impl Interaction {
             .layers
             .handle(Event::Overlay(OverlayChange::Select(sel)))?;
         Ok(report(out, nav))
+    }
+
+    /// Drags the map from `prev` to `next` in screen pixels: the content follows the pointer.
+    /// Both points must be finite; that is checked before anything changes. A zero offset is quiet.
+    pub fn drag(
+        &mut self,
+        prev: (f64, f64),
+        next: (f64, f64),
+        now_ms: u64,
+    ) -> Result<Report, MapError> {
+        check_point(prev, "drag start")?;
+        check_point(next, "drag end")?;
+        let (dx_px, dy_px) = (next.0 - prev.0, next.1 - prev.1);
+        if dx_px == 0.0 && dy_px == 0.0 {
+            return Ok(quiet());
+        }
+        self.pan(dx_px, dy_px, now_ms)
     }
 
     /// Drags the map by a pixel offset and records the camera as a debounced replace.
