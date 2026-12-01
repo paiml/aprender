@@ -13,14 +13,16 @@
 # Usage: mq_train.sh [--dry-run] | --self-test        Exit 0 ok/noop, 2 env.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/mq_feeder.sh
+MQ_FEEDER_LIB=1 . "$HERE/mq_feeder.sh" || exit 2
+# Set AFTER sourcing: mq_feeder.sh reassigns REPO, STATE and INBOX at top level, which would clobber MQ_TRAIN_STATE and
+# MQ_TRAIN_INBOX and share the feeder's kill switch.
 REPO="${MQ_FEEDER_REPO:-paiml/aprender}"
 STATE="${MQ_TRAIN_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/mq-train}"
 INBOX="${MQ_TRAIN_INBOX:-/mnt/nvme-raid0/cop-inbox/inbox.md}"
 N="${MQ_TRAIN_N:-4}"
 HOLD_LABELS="${MQ_TRAIN_HOLD_LABELS:-hold held do-not-merge}"
 REQUIRED="${MQ_TRAIN_REQUIRED:-ci / gate|gate|workspace-test}"
-# shellcheck source=scripts/mq_feeder.sh
-MQ_FEEDER_LIB=1 . "$HERE/mq_feeder.sh" || exit 2
 
 plan() { tr ' ' '\n' <<<"$2" | grep -E '^[0-9]+$' | head -n "$1" | paste -sd' ' -; } # N "CANDS" -> one batch line
 # bisect "a b c" -> two lines, first half (ceil) then second; "a" -> "CULPRIT a"; "" -> nothing
@@ -47,8 +49,10 @@ pop() { local t; t=$(tail -n 1 "$STATE/stack" 2>/dev/null) || true; [ -n "$t" ] 
 say() { printf '%s | mq-train | %s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$1" >> "$INBOX"; }  # bashrs disable-line=DET002  (log timestamp only; never names an artifact)
 hashes() { printf "#%s " $1 | sed "s/ $//"; } # "1 2" -> "#1 #2"
 
+if [ "${1:-}" = --paths ]; then echo "$STATE $INBOX"; exit 0; fi
 if [ "${1:-}" = --self-test ]; then
   fail=0; eq() { [ "$2" = "$3" ] || { echo "FAIL $1: got '$2' want '$3'"; fail=1; }; }
+  eq 'feeder does not clobber train paths' "$(MQ_TRAIN_STATE=/probe/s MQ_TRAIN_INBOX=/probe/i bash "$0" --paths)" '/probe/s /probe/i'
   eq 'plan caps at N' "$(plan 2 '7 9 11')" '7 9'
   eq 'plan drops junk' "$(plan 4 '7 x 9')" '7 9'
   eq 'plan empty' "$(plan 4 '')" ''
