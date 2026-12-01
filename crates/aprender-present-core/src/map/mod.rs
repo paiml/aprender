@@ -9,8 +9,10 @@ use std::fmt;
 
 pub mod camera;
 pub mod cull;
+pub mod hex;
 pub mod layers;
 pub mod lod;
+pub mod pick;
 pub mod sprites;
 pub mod urlstate;
 
@@ -21,6 +23,7 @@ mod contract_tests;
 
 pub use camera::{Camera2D, FlyTo, ZoomAnim};
 pub use cull::{visible_indices, Bounds};
+pub use hex::HexGrid;
 pub use layers::{
     EntityId, Event, Layers, LensId, Outcome, OverlayChange, Renders, CACHE_MARGIN_PX,
 };
