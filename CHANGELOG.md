@@ -7,14 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.75.5] - 2026-11-30
+## [0.75.5] - 2026-12-01
 
 Patch release: the 0.75.0 line plus every change merged to main since 0.75.4 (d44c64523). The tagged commit is the
 merge of the 0.75.5 release PR on main (main at 3074b2dfe when this section was written), which already carries
 0.75.5; publish with `release.yml -f version=0.75.5 -f publish_only=true` after the tag. The bump path
 (`publish_only=false`) does not apply, because the version is already 0.75.5.
 
-Docs-only commits are left out (#7465, #7466, #7472, #7489, #7493, #7506, #7519, #7560).
+Docs-only commits are left out (#7465, #7466, #7472, #7489, #7493, #7506, #7519).
 
 ### Added
 - `apr readme render | comply | score` (README-001) (#7589).
@@ -35,7 +35,8 @@ Docs-only commits are left out (#7465, #7466, #7472, #7489, #7493, #7506, #7519,
 - Map and viz: opt-in midnight theme and categorical palette (#7576); MAP-5 headless baseline pinned (#7571).
 - CI: nightly picks the last green main commit when HEAD is red (#7543); nightly reconcile names the previous tag by
   ancestry (#7537) (#7654); ci-tools Rust D6 andon with LAB exemption and D5 compare (#7536); m15 spec-conformance runs
-  the Rust checker, and the Python scanner is retired (#7541); the gate verifies dogfood `evidence_path` cites (#7469);
+  the Rust checker, and the Python scanner is retired (#7541); spec-conformance retires the PP-29 rows by
+  spec amendment (#7560); the gate verifies dogfood `evidence_path` cites (#7469);
   nightly-train retries the GraphQL lane read once (#7474); a guard treats a non-JSON `gh api` read as not_measured (#7475).
 
 ### Fixed
