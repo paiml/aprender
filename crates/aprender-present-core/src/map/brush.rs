@@ -8,8 +8,37 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::{EntityId, MapError};
+use super::{check_finite, EntityId, MapError};
 use crate::{Command, State};
+
+/// A validated value range `lo..=hi`: both bounds finite and `lo <= hi`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ValueRange {
+    lo: f64,
+    hi: f64,
+}
+
+impl ValueRange {
+    /// Builds the range `lo..=hi`. Refuses a non-finite bound and a `lo` above `hi`.
+    pub fn new(lo: f64, hi: f64) -> Result<Self, MapError> {
+        check_finite(lo, "legend")?;
+        check_finite(hi, "legend")?;
+        if lo > hi {
+            return Err(MapError::InvertedBounds);
+        }
+        Ok(Self { lo, hi })
+    }
+
+    /// Lower bound of the range.
+    pub const fn lo(self) -> f64 {
+        self.lo
+    }
+
+    /// Upper bound of the range.
+    pub const fn hi(self) -> f64 {
+        self.hi
+    }
+}
 
 /// The linked brush state: the map selection and the scatter highlight.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -23,19 +52,14 @@ pub struct BrushState {
 pub enum BrushMessage {
     /// The scatter brushed these entity ids. Replaces the map selection.
     Scatter(BTreeSet<EntityId>),
-    /// The legend brushed the value range `lo..=hi`. Replaces the scatter highlight.
-    Legend {
-        /// Lower bound of the brushed range.
-        lo: f64,
-        /// Upper bound of the brushed range.
-        hi: f64,
-    },
+    /// The legend brushed this value range. Replaces the scatter highlight.
+    Legend(ValueRange),
 }
 
 impl BrushMessage {
     /// Builds a legend brush over `lo..=hi`. Refuses a non-finite bound and a `lo` above `hi`.
     pub fn legend(lo: f64, hi: f64) -> Result<Self, MapError> {
-        Ok(Self::Legend { lo, hi })
+        Ok(Self::Legend(ValueRange::new(lo, hi)?))
     }
 }
 
@@ -54,7 +78,11 @@ impl BrushState {
 impl State for BrushState {
     type Message = BrushMessage;
 
-    fn update(&mut self, _msg: BrushMessage) -> Command<BrushMessage> {
+    fn update(&mut self, msg: BrushMessage) -> Command<BrushMessage> {
+        match msg {
+            BrushMessage::Scatter(ids) => self.selection = ids,
+            BrushMessage::Legend(range) => self.highlight = Some((range.lo(), range.hi())),
+        }
         Command::None
     }
 }
