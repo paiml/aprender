@@ -26,7 +26,7 @@ model operations, and profiling.
 
 ```bash
 apr --version
-# apr 0.75.4
+# apr 0.76.0
 ```
 
 ## Verify
