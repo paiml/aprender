@@ -108,7 +108,7 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         Commands::Readme(action) => Some(readme_result(action)),
         #[cfg(feature = "visualization")]
         Commands::Map(MapCommand::Bundle(args)) => {
-            Some(map_bundle_result(args, cli.json, cli.quiet))
+            Some(map_bundle_result(args, cli.json))
         }
         _ => None,
     }
@@ -129,7 +129,7 @@ fn readme_result(action: &aprender_contracts_cli::readme_apr::Action) -> Result<
 /// this only passes the paths through and prints its report: text, or one JSON object under
 /// `--json`. Every refusal names the offending path or input; a write failure exits as I/O.
 #[cfg(feature = "visualization")]
-fn map_bundle_result(args: &MapBundleFlags, json: bool, quiet: bool) -> Result<(), CliError> {
+fn map_bundle_result(args: &MapBundleFlags, json: bool) -> Result<(), CliError> {
     let value_columns = batuta_common::cli_roles::strings(&args.values);
     let summary =
         trueno_viz::bundle::cli::run_map_bundle(&trueno_viz::bundle::cli::MapBundleArgs {
@@ -144,9 +144,8 @@ fn map_bundle_result(args: &MapBundleFlags, json: bool, quiet: bool) -> Result<(
             force: args.force,
         })
         .map_err(map_bundle_error_to_cli)?;
-    // No `quiet` branch: the crate-wide print macros already drop text under --quiet, and
+    // No `quiet` parameter: the crate-wide print macros already drop text under --quiet, and
     // --quiet never suppresses --json (contracts/apr-global-verbosity-wiring-v1.yaml).
-    let _ = quiet;
     if json {
         println!("{}", map_bundle_summary_json(&summary));
     } else {
