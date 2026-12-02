@@ -9,6 +9,7 @@ pub mod commands;
 pub mod contract_walk;
 pub mod json_obj;
 pub mod query_args;
+pub mod readme_apr;
 pub mod readme_cmd;
 pub mod yaml;
 
