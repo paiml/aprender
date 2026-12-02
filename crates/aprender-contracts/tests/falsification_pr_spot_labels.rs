@@ -35,6 +35,42 @@ const X64: &str = r#"["self-hosted","Linux","X64","clean-room"]"#;
 // ORDER 146: a pull_request run without the spot opt-in lands on tier2; push and merge_group keep clean-room.
 const WT_TIER2: &str = r#"["self-hosted","Linux","tier2"]"#;
 const X64_TIER2: &str = r#"["self-hosted","Linux","X64","tier2"]"#;
+/// ORDER 146 / ORDER 154 item 1 (usf-cop ruling): ordinary PR checks run on the general pool `[self-hosted, tier2]`,
+/// spot or local, so this pool label is allowed on a non-canonical job. Release, publish, sign, tag and attest
+/// jobs are never exempt: they stay on clean-room (scripts/check-pr-runner-labels.awk judges the PR event side).
+const PR_POOL_LABEL: &str = "tier2";
+
+fn on_pr_pool(job: &str, ro: &Value) -> bool {
+    let name = job.to_lowercase();
+    if ["release", "publish", "sign", "tag", "attest"]
+        .iter()
+        .any(|w| name.contains(w))
+    {
+        return false;
+    }
+    match ro {
+        Value::Sequence(q) => q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL)),
+        // per branch: a label array naming the pool is exempt; any other array must still leave spot, and at
+        // least one array must name the pool. A subset branch without the pool is therefore still judged.
+        Value::String(s) => {
+            let arrays: Vec<Vec<String>> = s
+                .split('[')
+                .skip(1)
+                .filter_map(|p| p.split(']').next())
+                .map(|a| {
+                    a.split(',')
+                        .map(|x| x.trim().trim_matches(['"', '\'']).to_string())
+                        .collect()
+                })
+                .collect();
+            let names_pool = |ls: &Vec<String>| ls.iter().any(|l| l == PR_POOL_LABEL);
+            let leaves =
+                |ls: &Vec<String>| ls.iter().any(|l| !l.contains("${{") && !seat_carried(l));
+            arrays.iter().any(names_pool) && arrays.iter().all(|ls| names_pool(ls) || leaves(ls))
+        }
+        _ => false,
+    }
+}
 
 fn canonical(job: &str) -> Option<String> {
     let (clean, tier2) = match job {
@@ -425,6 +461,7 @@ fn judge_job(file: &str, dir: &Path, name: &str, job: &Value, is_ci: bool, why: 
     let uses = key(j, "uses").is_some();
     match (&canon, key(j, "runs-on")) {
         (Some(c), _) => check_moved(&ctx, j, c, &all, why),
+        (None, Some(ro)) if on_pr_pool(name, &ro) => {}
         (None, Some(ro)) => {
             if let Err(e) = reaches_spot(j, &ro) {
                 why.push(format!("{ctx}: can land on a spot seat: {e}"));

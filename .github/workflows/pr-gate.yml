@@ -51,3 +51,6 @@ jobs:
           echo "$d" >> "$GITHUB_PATH"
       - name: guard and its fixture test
         run: sh scripts/guards/test-no-pull-request-target-guard.sh && sh scripts/guards/no-pull-request-target-guard.sh
+      # ORDER 146: every pull_request job runs on tier2; release/tag/publish/sign jobs stay on clean-room.
+      - name: PR runner-label guard and its fixture test
+        run: sh scripts/check-pr-runner-labels-test.sh && sh scripts/check-pr-runner-labels.sh
