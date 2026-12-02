@@ -322,4 +322,23 @@ mod tests {
         let c2 = c.clone();
         let _ = format!("{c2:?}");
     }
+
+    #[test]
+    fn test_polar_and_fixed_are_refused_by_apply_and_limits() {
+        let polar = Coord::polar();
+        assert!(apply(&polar, 1.0, 2.0).is_err());
+        assert!(apply_limits(&polar, (0.0, 1.0), (0.0, 1.0)).is_err());
+        let fixed = Coord::fixed(2.0);
+        assert!(apply(&fixed, 1.0, 2.0).is_err());
+        assert!(apply_limits(&fixed, (0.0, 1.0), (0.0, 1.0)).is_err());
+    }
+
+    #[cfg(feature = "geo")]
+    #[test]
+    fn test_geo_coord_projects_points_and_refuses_limits() {
+        let mercator = crate::geo::projection::Mercator::new(0.0, 1.0).expect("valid mercator");
+        let coord = Coord::geo(mercator);
+        assert!(apply(&coord, 0.0, 0.0).is_ok());
+        assert!(apply_limits(&coord, (0.0, 1.0), (0.0, 1.0)).is_err());
+    }
 }

@@ -702,4 +702,14 @@ mod tests {
             assert_eq!(shape, cloned);
         }
     }
+
+    #[test]
+    fn test_point_shape_pch_codes_cover_every_shape() {
+        assert_eq!(PointShape::Circle.pch(), 19);
+        assert_eq!(PointShape::Square.pch(), 15);
+        assert_eq!(PointShape::Triangle.pch(), 17);
+        assert_eq!(PointShape::Diamond.pch(), 18);
+        assert_eq!(PointShape::Cross.pch(), 3);
+        assert_eq!(PointShape::X.pch(), 4);
+    }
 }
