@@ -299,6 +299,46 @@ fn is_inherit(j: &Mapping) -> bool {
     matches!(key(j, "secrets"), Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("inherit"))
 }
 
+/// The PR-only routing expression the smells call may pass:
+/// `github.event_name == 'pull_request' && '<pool>' || '<else>'`. The PR branch must name tier2 and use only
+/// general-pool labels; the non-PR (else) branch must be clean-room (the release pool). Any other else branch is refused.
+fn smells_pr_expr_ok(x: &str) -> bool {
+    let labels_of = |s: &str| -> Vec<String> {
+        s.trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .map(|l| l.trim().trim_matches('"').to_string())
+            .collect()
+    };
+    let pool_ok = |s: &str, must: &str| {
+        let ls = labels_of(s);
+        ls.iter().any(|l| l == must)
+            && ls
+                .iter()
+                .all(|l| ["self-hosted", "Linux", "X64", must].contains(&l.as_str()))
+    };
+    let Some(inner) = x
+        .trim()
+        .strip_prefix("${{")
+        .and_then(|r| r.strip_suffix("}}"))
+    else {
+        return false;
+    };
+    let Some((left, b)) = inner.trim().rsplit_once(" || '") else {
+        return false;
+    };
+    let Some((cond, a)) = left.rsplit_once(" && '") else {
+        return false;
+    };
+    let (Some(b), Some(a)) = (b.strip_suffix('\''), a.strip_suffix('\'')) else {
+        return false;
+    };
+    cond.trim() == "github.event_name == 'pull_request'"
+        && pool_ok(a, "tier2")
+        && pool_ok(b, "clean-room")
+}
+
 fn judge_external(ctx: &str, u: &str, j: &Mapping, why: &mut Vec<String>) {
     let bare = u.split(" #").next().unwrap_or(u).trim();
     if !EXTERNAL_CALLS.contains(&bare) {
@@ -316,8 +356,10 @@ fn judge_external(ctx: &str, u: &str, j: &Mapping, why: &mut Vec<String>) {
             let routing = ["runs", "label", "runner", "group", "pool"]
                 .iter()
                 .any(|n| l.contains(n));
-            let exact =
-                bare == EXTERNAL_CALLS[0] && l == "runs_on" && x.as_str() == Some(SMELLS_RUNS_ON);
+            let exact = bare == EXTERNAL_CALLS[0]
+                && l == "runs_on"
+                && x.as_str()
+                    .is_some_and(|s| s == SMELLS_RUNS_ON || smells_pr_expr_ok(s));
             if routing && !exact {
                 why.push(format!(
                     "{ctx}: reusable call passes a runs-on or pool value: {k}"
@@ -1243,6 +1285,7 @@ fn reusable_calls_are_judged() {
         ("external-with-runner-label", call("    uses: paiml/.github/.github/workflows/pr-gate.yml@8289382dfd2852714a7fa14868a7545c91cd98e6\n    with:\n      runner_label: x\n"), "passes a runs-on"),
         ("external-secrets", call("    uses: paiml/.github/.github/workflows/pr-gate.yml@8289382dfd2852714a7fa14868a7545c91cd98e6\n    secrets: inherit\n"), "passes secrets"),
         ("external-smells-wrong-runs-on", call("    uses: paiml/.github/.github/workflows/runner-smells.yml@d768b8ac5abfa7d0038470fd38023a15323ac0aa\n    with:\n      runs_on: '[\"self-hosted\",\"Linux\"]'\n"), "passes a runs-on"),
+        ("external-smells-expr-else-not-clean-room", call("    uses: paiml/.github/.github/workflows/runner-smells.yml@d768b8ac5abfa7d0038470fd38023a15323ac0aa\n    with:\n      runs_on: '${{ github.event_name == ''pull_request'' && ''[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]'' || ''[\"self-hosted\",\"Linux\",\"X64\"]'' }}'\n"), "passes a runs-on"),
         ("local-missing", call("    uses: ./.github/workflows/absent.yml\n"), "unreadable"),
         ("local-escape", call("    uses: ./.github/workflows/../../x.yml\n"), "cannot judge"),
         ("local-inherit", call("    uses: ./.github/workflows/callee.yml\n    secrets: inherit\n"), "secrets: inherit"),
