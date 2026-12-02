@@ -47,6 +47,8 @@ Release 0.76.0: version bump and changelog. The entries below are the commits on
 
 ### Fixed
 
+- train monitor refuses instead of computing PSI from literal vectors (#7705) (#7786)
+- train privacy and security audit refuse instead of printing a fixed PASS (#7703) (#7785)
 - no early-exit awk after printf (pipefail race refused a fresh pv) (#7586)
 - MAP-8 harden the column feed hub (PMAT-7552) (#7587)
 - default BrowserConfig launches headless, not headed (Refs #7554) (#7570)
@@ -59,6 +61,7 @@ Release 0.76.0: version bump and changelog. The entries below are the commits on
 
 ### CI and tooling
 
+- MAP-9 cfg-form scanner and planted fixtures (PMAT-7771, slice A) (#7776)
 - pin yq and mount it into the explicit-commands container (unblocks #7419) (#7425)
 - nightly reconcile names the previous tag by ancestry (#7537) (#7654)
 - W3C cases for equals and sequence paths (#7590)
