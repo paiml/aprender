@@ -11,10 +11,22 @@
 use crate::color::Rgba;
 use crate::error::{Error, Result};
 use crate::framebuffer::Framebuffer;
-use presentar_core::map::Renders;
+use presentar_core::map::live::LiveColumns;
+use presentar_core::map::{Camera2D, Layers, LensId, Renders};
 
 /// Side of one lens cell in pixels.
 pub const LENS_CELL_PX: u32 = 4;
+
+/// Lens the canned scenario drives.
+const ACTIVE: LensId = 1;
+/// Columns of the canned lens column.
+const COLS: u32 = 4;
+/// Cells of the canned lens column (4 by 3).
+const CELLS: u32 = 12;
+/// Cell whose start value is 1.0, so a delta to 1.5 clamps to the same colour.
+const SATURATED: u32 = 11;
+/// Cell the canned delta changes from 5/12 to 1.0.
+const DELTA_CELL: u32 = 5;
 
 /// Colour of a value of 1.0 (and above). The same blue as the MAP-2 smoke polygon.
 pub const LENS_HIGH: Rgba = Rgba::rgb(31, 119, 180);
@@ -69,6 +81,93 @@ impl DeltaCheck {
     pub fn is_green(&self) -> bool {
         self.failures.is_empty()
     }
+}
+
+fn lens_err<E: std::fmt::Debug>(e: E) -> Error {
+    Error::Rendering(format!("{e:?}"))
+}
+
+/// Values of the canned lens, or an error if it is not registered.
+fn active_values(live: &LiveColumns) -> Result<&[f32]> {
+    live.values(ACTIVE).ok_or_else(|| Error::Rendering(format!("lens {ACTIVE} is not registered")))
+}
+
+fn camera() -> Result<Camera2D> {
+    Camera2D::new((0.0, 0.0), 10.0, (800.0, 600.0)).map_err(lens_err)
+}
+
+/// Registers the lens, applies the start values as seq 1 and paints them.
+///
+/// Cell `SATURATED` starts at 1.0, the others at `i / CELLS`.
+fn start_column() -> Result<(LiveColumns, Layers, Framebuffer)> {
+    let mut live = LiveColumns::default();
+    live.register(ACTIVE, CELLS as usize).map_err(lens_err)?;
+    let (mut cache, _) = Layers::new(camera()?, Some(ACTIVE));
+    let init: Vec<(u32, f32)> = (0..CELLS)
+        .map(|i| (i, if i == SATURATED { 1.0 } else { i as f32 / CELLS as f32 }))
+        .collect();
+    live.apply_batch(&mut cache, ACTIVE, 1, &init).map_err(lens_err)?;
+    let values = active_values(&live)?;
+    let fb = paint_lens_column(values, COLS)?;
+    Ok((live, cache, fb))
+}
+
+/// Outcome of [`run_active_delta_scenario`]: the verdict and fingerprints of both frames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LensScenario {
+    /// The checker's verdict on the delta.
+    pub check: DeltaCheck,
+    /// Scheduler outcome of the delta.
+    pub renders: Renders,
+    /// Byte length of the frame before the delta.
+    pub before_len: usize,
+    /// Byte length of the frame after the delta.
+    pub after_len: usize,
+    /// FNV-1a hash of the frame before the delta.
+    pub before_hash: u64,
+    /// FNV-1a hash of the frame after the delta.
+    pub after_hash: u64,
+}
+
+/// FNV-1a 64-bit hash of `bytes`. A fingerprint for the browser lab, not a security hash.
+pub fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Runs the canned scenario: seq 1 sets the start values, seq 2 changes [`DELTA_CELL`] to 1.0,
+/// and the frame after the delta is repainted from the mirror.
+///
+/// With `plant_no_op` the repaint is a paint of the start values, so the changed cell's pixels
+/// do not move and the checker must report red. The browser lab runs both forms.
+///
+/// # Errors
+///
+/// Returns an error if the lens, the camera or the paint refuses its input.
+pub fn run_active_delta_scenario(plant_no_op: bool) -> Result<LensScenario> {
+    let (mut live, mut cache, before) = start_column()?;
+    let before_vals = active_values(&live)?.to_vec();
+    let outcome =
+        live.apply_batch(&mut cache, ACTIVE, 2, &[(DELTA_CELL, 1.0)]).map_err(lens_err)?;
+    let after_vals = active_values(&live)?.to_vec();
+    let changed: Vec<u32> = (0..CELLS)
+        .filter(|&i| before_vals[i as usize].to_bits() != after_vals[i as usize].to_bits())
+        .collect();
+    let after = if plant_no_op {
+        paint_lens_column(&before_vals, COLS)?
+    } else {
+        paint_lens_column(&after_vals, COLS)?
+    };
+    let check = check_active_delta(&before, &after, COLS, &changed, outcome.renders);
+    Ok(LensScenario {
+        check,
+        renders: outcome.renders,
+        before_len: before.pixels().len(),
+        after_len: after.pixels().len(),
+        before_hash: fnv1a(before.pixels()),
+        after_hash: fnv1a(after.pixels()),
+    })
 }
 
 /// Pixels of cell `id` in a frame painted by [`paint_lens_column`] with `cols` columns.

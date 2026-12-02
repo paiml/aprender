@@ -5,30 +5,11 @@
 //! mutation that turns it red.
 
 use super::*;
-use presentar_core::map::live::LiveColumns;
-use presentar_core::map::{Camera2D, Layers, LensId};
 
-const ACTIVE: LensId = 1;
-const COLS: u32 = 4;
-const CELLS: u32 = 12;
-/// Cell whose start value is 1.0, so a delta to 1.5 clamps to the same colour.
-const SATURATED: u32 = 11;
-
-fn cam() -> Camera2D {
-    Camera2D::new((0.0, 0.0), 10.0, (800.0, 600.0)).expect("valid camera")
-}
-
-/// A 4 by 3 active lens with a non-trivial start, applied as seq 1 so the delta under test is
-/// seq 2. Cell `SATURATED` starts at 1.0, the others at `i / 12`.
+/// The canned 4 by 3 start (see `start_column`), applied as seq 1 so the delta under test is
+/// seq 2.
 fn start() -> (LiveColumns, Layers, Framebuffer) {
-    let mut live = LiveColumns::default();
-    live.register(ACTIVE, CELLS as usize).expect("fresh lens");
-    let (mut cache, _) = Layers::new(cam(), Some(ACTIVE));
-    let init: Vec<(u32, f32)> =
-        (0..CELLS).map(|i| (i, if i == SATURATED { 1.0 } else { i as f32 / 12.0 })).collect();
-    live.apply_batch(&mut cache, ACTIVE, 1, &init).expect("seq 1 applies");
-    let fb = paint_lens_column(live.values(ACTIVE).expect("registered"), COLS).expect("paints");
-    (live, cache, fb)
+    start_column().expect("start column builds")
 }
 
 fn renders_of(base: u32, lens: u32, overlay: u32) -> Renders {
@@ -127,4 +108,26 @@ fn lens_colour_clamps_to_the_ramp_ends() {
     assert_eq!(lens_colour(1.0), LENS_HIGH);
     assert_eq!(lens_colour(7.0), LENS_HIGH);
     assert_eq!(lens_colour(-3.0), LENS_BACKGROUND);
+}
+
+#[test]
+fn canned_scenario_is_green_and_its_frames_differ() {
+    let s = run_active_delta_scenario(false).expect("scenario runs");
+    assert!(s.check.is_green(), "expected green, got {:?}", s.check.failures);
+    assert_eq!(s.renders, Renders { base: 0, lens: 1, overlay: 0 });
+    assert_eq!(s.before_len, s.after_len);
+    assert_ne!(s.before_hash, s.after_hash);
+}
+
+#[test]
+fn planted_scenario_is_red_on_the_changed_cell() {
+    let s = run_active_delta_scenario(true).expect("scenario runs");
+    assert_eq!(s.check.failures, vec![format!("changed cell {DELTA_CELL}: pixels unchanged")]);
+    assert_eq!(s.before_hash, s.after_hash);
+}
+
+#[test]
+fn fnv1a_matches_the_reference_vectors() {
+    assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+    assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
 }
