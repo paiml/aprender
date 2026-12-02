@@ -26,6 +26,7 @@ pub mod data_parallel;
 mod device;
 pub mod distributed;
 mod eval;
+pub mod format_sharegpt;
 mod fused_lora_clip;
 pub mod gpu_backward_fallback;
 pub mod gradient_server;
