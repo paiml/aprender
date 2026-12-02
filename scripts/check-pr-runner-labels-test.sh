@@ -29,6 +29,7 @@ expect_red() {
 expect_pass "good fixture (mixed expression, list runs_on, intel exempt, release on clean-room)" "$fx/good"
 expect_red "mixed push/PR job left on clean-room" "$fx/bad-mixed"
 expect_red "list-form on: with pull_request job on clean-room" "$fx/bad-list-on"
+expect_red "flow-map on: {pull_request: {}} with a clean-room job" "$fx/bad-flowmap-on"
 expect_red "reusable caller runs_on clean-room on pull_request" "$fx/bad-reusable"
 expect_red "release job moved off clean-room" "$fx/bad-release"
 expect_pass "real .github/workflows" "$here/../.github/workflows"

@@ -12,7 +12,7 @@ function unq(s) {
 }
 function add_trigger(t) { if (t ~ /^[a-z_]+$/) triggers = triggers " " t }
 function scan_triggers(s,    n, parts, i) {
-    gsub(/[\[\],{}]/, " ", s)
+    gsub(/[\[\],{}:]/, " ", s)
     n = split(s, parts, /[ \t]+/)
     for (i = 1; i <= n; i++) if (parts[i] ~ /^[a-z_]+$/) add_trigger(parts[i])
 }
