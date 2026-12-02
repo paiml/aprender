@@ -30,7 +30,7 @@ Call graphs, dependencies, AST traversals with 10-250x GPU acceleration.
 ## Features
 
 - **CSR Storage**: Compressed Sparse Row for O(1) neighbor queries
-- **GPU Acceleration**: BFS (250x), PageRank (100x) via WGSL shaders
+- **GPU Acceleration**: BFS (250x), `PageRank` (100x) via WGSL shaders
 - **Parquet Persistence**: DuckDB-inspired columnar storage
 - **Louvain Clustering**: Community detection for code modules
 - **Anti-Pattern Detection**: God Class, Circular Dependencies, Dead Code
@@ -97,7 +97,7 @@ GPU acceleration sits behind the `gpu` feature (`GpuDevice`, `GpuCsrBuffers`, `g
 | Operation | Graph Size | CPU | GPU | Speedup |
 |-----------|-----------|-----|-----|---------|
 | BFS | 5K nodes | 6ms | 200µs | 30x |
-| PageRank | 1K nodes | 15ms | 500µs | 30x |
+| `PageRank` | 1K nodes | 15ms | 500µs | 30x |
 
 ## Architecture
 
@@ -118,8 +118,8 @@ GPU acceleration sits behind the `gpu` feature (`GpuDevice`, `GpuCsrBuffers`, `g
 ```
 
 - **CSR Storage**: Compressed Sparse Row format for cache-friendly traversals and O(1) neighbor access
-- **GPU Backend**: WGSL compute shaders for BFS and PageRank with automatic VRAM paging
-- **Algorithms**: BFS, PageRank (power iteration), Louvain community detection, anti-pattern analysis
+- **GPU Backend**: WGSL compute shaders for BFS and `PageRank` with automatic VRAM paging
+- **Algorithms**: BFS, `PageRank` (power iteration), Louvain community detection, anti-pattern analysis
 - **Persistence**: Parquet-based columnar storage for graph serialization
 
 ## API Reference
@@ -165,7 +165,7 @@ make coverage             # Coverage report (target: >=95%)
 make bench                # Performance benchmarks
 ```
 
-Property-based tests verify graph invariants (edge counts, BFS reachability, PageRank convergence).
+Property-based tests verify graph invariants (edge counts, BFS reachability, `PageRank` convergence).
 
 ## Development
 

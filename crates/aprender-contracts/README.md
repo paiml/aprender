@@ -22,6 +22,8 @@ Or with cargo-add:
 cargo add aprender-contracts
 ```
 
+The package is `aprender-contracts`, but its library name is `provable_contracts`: import from `provable_contracts`, not `aprender_contracts`.
+
 ## Quick Start
 
 ```rust,no_run
