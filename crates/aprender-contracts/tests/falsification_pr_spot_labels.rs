@@ -55,7 +55,8 @@ fn on_pr_pool(job: &str, ro: &Value, if_text: &str) -> bool {
         // least one array must name the pool. A subset branch without the pool is therefore still judged.
         Value::String(s) => {
             // the pool branch only counts under the PR event; a string without that event guard is judged
-            let pr_event = |t: &str| t.contains("event_name == 'pull_request'");
+            // the PR event must be a conjunct (`... && ...`), not one branch of an OR
+            let pr_event = |t: &str| t.contains("event_name == 'pull_request' &&");
             if !(pr_event(s) || pr_event(if_text)) {
                 return false;
             }

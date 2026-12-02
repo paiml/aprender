@@ -50,12 +50,18 @@ function judge_job(    excl, pr, target, release) {
     # every job of a release/tag workflow, and every job NAMED release/publish/sign/tag/attest anywhere, stays on clean-room.
     # Exempt: intel host-state, macOS builds, and matrix-driven GPU release lanes (binary-release.yml runs cuda on yoga/gx10
     # through matrix.labels). The matrix exemption is a policy question for an operator ruling, not settled here.
-    rel_job = (tolower(job) ~ /release|publish|sign|tag|attest/)
-    if ((release || rel_job) && !pr && target !~ /clean-room/ && target !~ /matrix[.]/ && !is_intel(target) && tolower(target) !~ /macos/)
-        bad(job, "release job is not on clean-room: " target)
+    # word match, so design/assign/staging/prerelease do not count as sign/tag/release
+    rel_job = (tolower(job) ~ /(^|[^a-z])(release|publish|sign|tag|attest)([^a-z]|$)/)
+    if ((release || rel_job) && !pr && target !~ /clean-room/ && !is_intel(target) && tolower(target) !~ /macos/) {
+        # matrix-driven release lane: exempt only while every labels: entry in the file names cuda or clean-room (END checks)
+        if (target ~ /matrix[.]/) mx_seen = 1
+        else bad(job, "release job is not on clean-room: " target)
+    }
 }
 function is_release_file() { return (wf ~ /^(release|binary-release|rc-cut)\.ya?ml$/) || has_trig("release") || has_trig("tags") }
-BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; job = ""; in_on = 0; in_jobs = 0; reset_job() }
+BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; job = ""; in_on = 0; in_jobs = 0; mx_seen = 0; lab_bad = 0; reset_job() }
+# every labels: entry must name cuda or clean-room; a spot seat (burst-*) named in a matrix lane is red
+/labels:/ && $0 !~ /cuda|clean-room/ { lab_bad++ }
 # column-0 line that is not blank and not a comment: a top-level key
 /^[^ \t#]/ {
     if (job != "") { judge_job(); job = "" }
@@ -97,5 +103,6 @@ END {
     if (ntrig == 0) bad("(file)", "no parseable on: trigger (fail closed)")
     if (njobs == 0) bad("(file)", "no parseable jobs: block (fail closed)")
     if (is_release_file() && !seen_clean) bad("(file)", "release workflow has no clean-room job")
+    if (mx_seen && lab_bad > 0) bad("(file)", "matrix release lane has a labels: entry naming neither cuda nor clean-room")
     if (nbad > 0) exit 1
 }
