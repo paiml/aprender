@@ -710,9 +710,13 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/ci_run_explicit_test_commands.sh --list ci/explicit-test-commands.d
+          # The docker daemon is the HOST's: a -v source under RUNNER_TEMP resolves
+          # there, not on this runner. GITHUB_WORKSPACE is the one path both see, so
+          # stage the pinned yq under it and put /workspace/.ci-bin on PATH.
+          mkdir -p "${GITHUB_WORKSPACE}/.ci-bin"
+          cp "${RUNNER_TEMP}/yq-4.52.2/yq" "${GITHUB_WORKSPACE}/.ci-bin/yq"
           docker run --rm \
           -e CI -e GITHUB_ACTIONS -e GITHUB_REF -e GITHUB_SHA -e GITHUB_REPOSITORY -e GITHUB_RUN_ID -e GITHUB_EVENT_NAME -e GITHUB_WORKFLOW \
-            -v "${RUNNER_TEMP}/yq-4.52.2/yq:/usr/local/bin/yq:ro" \
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "/mnt/nvme-raid0/cargo-ci/registry/${PR_OR_REF}:/usr/local/cargo/registry" \
             -v "/mnt/nvme-raid0/targets/aprender-ci/${PR_OR_REF}/run-${GITHUB_RUN_ID}:/workspace/target" \
@@ -726,7 +730,7 @@ jobs:
             -e CARGO_BUILD_JOBS="${RUNNER_THREAD_CAP:-4}" -e RAYON_NUM_THREADS="${RUNNER_THREAD_CAP:-4}" -e NEXTEST_TEST_THREADS="${RUNNER_THREAD_CAP:-4}" -e RUST_TEST_THREADS="${RUNNER_THREAD_CAP:-4}" \
             -e SHARD -e SHARDS \
             "$IMAGE" \
-            bash scripts/ci_run_explicit_test_commands.sh --run ci/explicit-test-commands.d --shard "${SHARD}/${SHARDS}"
+            bash -c 'PATH="/workspace/.ci-bin:${PATH}" exec bash scripts/ci_run_explicit_test_commands.sh --run ci/explicit-test-commands.d --shard "${SHARD}/${SHARDS}"'
       - name: "Σ-executed: the tests this job ran are exactly the tests it owes (#4433)"
         if: steps.tier.outputs.tier == 'full' && matrix.shard == 1
         # #4433, the cop's condition on the 5-fat-job PR: "The test-id set across
