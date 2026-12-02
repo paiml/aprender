@@ -8,8 +8,11 @@
 use std::fmt;
 
 pub mod aggregate;
+pub mod brush;
 pub mod camera;
 pub mod cull;
+pub mod dock_layout;
+pub mod dock_switch;
 pub mod hex;
 pub mod interact;
 pub mod layers;
