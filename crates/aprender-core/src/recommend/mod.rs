@@ -27,5 +27,6 @@
 //! ```
 
 pub mod content_based;
+pub mod negative_sampling;
 
 pub use content_based::ContentRecommender;
