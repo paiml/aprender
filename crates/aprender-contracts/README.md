@@ -25,8 +25,8 @@ cargo add aprender-contracts
 ## Quick Start
 
 ```rust,no_run
-use aprender_contracts::error::Violation;
-use aprender_contracts::schema::{parse_contract, validate_contract};
+use provable_contracts::error::Violation;
+use provable_contracts::schema::{parse_contract, validate_contract};
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
