@@ -541,3 +541,67 @@ async fn map_feed_route_ignores_pings_and_other_column_batches_while_live() {
         server_state(&shared)
     );
 }
+
+#[tokio::test]
+async fn map_feed_route_ignores_client_data_after_the_resume() {
+    let shared = shared(EPOCH, 64);
+    apply_steps(&shared, 0, 3, 1);
+    let addr = spawn(shared.clone()).await;
+
+    let mut client = Client::new();
+    let mut ws = connect(addr, client.hello()).await;
+    read_until(&mut ws, &mut client, 3).await;
+
+    // Binary data after the Hello is not a control message: the server reads it and goes on.
+    // The Ping behind it is answered in order, so its Pong proves the data was read first.
+    ws.send(Message::Binary(vec![1, 2, 3]))
+        .await
+        .expect("client data sent");
+    ws.send(Message::Ping(Vec::new())).await.expect("ping sent");
+    loop {
+        let msg = timeout(FRAME_WAIT, ws.next())
+            .await
+            .expect("the pong arrives")
+            .expect("stream still open")
+            .expect("no websocket error");
+        if matches!(msg, Message::Pong(_)) {
+            break;
+        }
+    }
+
+    apply_steps(&shared, 3, 4, 1);
+    let live = read_until(&mut ws, &mut client, 4).await;
+    assert!(
+        matches!(live.as_slice(), [ServerFrame::Batch(batch)] if batch.seq == 4),
+        "the connection still forwards live batches after ignoring client data, got {live:?}"
+    );
+    assert_eq!(
+        (client.mirror.seq, client.mirror.hash()),
+        server_state(&shared)
+    );
+}
+
+#[tokio::test]
+async fn map_feed_route_survives_a_client_that_vanishes_during_the_resume() {
+    // A snapshot of 2^21 cells is about 8 MiB, far more than the socket buffers hold. The
+    // client drops the connection without reading, so the server's send fails mid-resume.
+    let shared = SharedFeed::new(FeedHub::new(8), nonzero(EPOCH), 16);
+    shared
+        .register(COLUMN, 1 << 21)
+        .expect("register a large column");
+    apply_steps(&shared, 0, 1, 1);
+    let addr = spawn(shared.clone()).await;
+
+    // Epoch 0 is not this server's epoch, so the resume is a full snapshot.
+    let gone = connect(addr, Client::new().hello()).await;
+    drop(gone);
+
+    // The server outlived the broken send: a second client still syncs to the server's state.
+    let mut client = Client::new();
+    let mut ws = connect(addr, client.hello()).await;
+    read_until(&mut ws, &mut client, 1).await;
+    assert_eq!(
+        (client.mirror.seq, client.mirror.hash()),
+        server_state(&shared)
+    );
+}
