@@ -296,8 +296,8 @@ impl PoolBuilder {
     }
 }
 
-// Compile the README's Rust blocks as doctests (#7603). Blocks fenced `text` in
-// are not compiled: they are fenced `text` in the README and listed by line in the PR body.
+// Compile the README's Rust blocks as doctests (#7603). Blocks fenced `text` in the README
+// are not compiled; the PR body lists them by line.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
