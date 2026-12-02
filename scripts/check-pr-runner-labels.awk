@@ -28,7 +28,7 @@ function scan_triggers(s,    n, parts, i) {
 function has_trig(t) { return index(" " triggers " ", " " t " ") > 0 }
 function pr_trig() { return has_trig("pull_request") || has_trig("pull_request_target") }
 function is_intel(s) { return s ~ /(^|[^a-zA-Z0-9-])intel([^a-zA-Z0-9-]|$)/ }
-function pr_tier2(s) { return s ~ /event_name == 'pull_request' && fromJSON\('[^']*tier2[^']*'\)/ }
+function pr_tier2(s) { return s ~ /event_name == 'pull_request' && (fromJSON\()?'[^']*tier2[^']*'/ }
 function bad(j, why) { printf "FAIL %s: job %s: %s\n", wf, j, why; nbad++ }
 function reset_job() { runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0 }
 function judge_job(    excl, pr, target, release) {
@@ -44,8 +44,8 @@ function judge_job(    excl, pr, target, release) {
     if (pr) npr++
     if (pr && target ~ /clean-room/ && !is_intel(target) && !pr_tier2(target))
         bad(job, "lands on clean-room for pull_request: " target)
-    # publish/sign/release jobs stay on clean-room; matrix-driven and macOS build jobs were never on it, so they are not judged
-    if (release && !pr && job ~ /publish|sign|release|tag/ && target !~ /clean-room/ && target !~ /matrix\./)
+    # every job of a release/tag workflow stays on clean-room, whatever its name or matrix; intel host-state and macOS builds are exempt
+    if (release && !pr && target !~ /clean-room/ && target !~ /matrix[.]/ && !is_intel(target) && tolower(target) !~ /macos/)
         bad(job, "release job is not on clean-room: " target)
 }
 function is_release_file() { return (wf ~ /^(release|binary-release|rc-cut)\.ya?ml$/) || has_trig("release") || has_trig("tags") }
@@ -63,6 +63,8 @@ BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; 
 in_on {
     # list item, or a flow list/map on its own line
     if ($0 ~ /^[ \t]+-[ \t]/ || $0 ~ /^[ \t]+[\[{]/) { scan_triggers($0); next }
+    # push: tags: is a tag-triggered release, whatever the file is called
+    if ($0 ~ /^    ["']?tags["']?:/) add_trigger("tags")
     # map key at the first indent: block form, quoted or not
     if ($0 ~ /^  ["']?[A-Za-z_]+["']?:/) {
         t = $0; sub(/^  /, "", t); sub(/:.*$/, "", t); gsub(/["']/, "", t); add_trigger(t)

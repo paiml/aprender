@@ -37,6 +37,8 @@ expect_red "unparseable on: trigger (fail closed)" "$fx/bad-unparseable-on"
 expect_red "pull_request_target on clean-room" "$fx/bad-pull-request-target"
 expect_red "reusable caller runs_on clean-room on pull_request" "$fx/bad-reusable"
 expect_red "release job moved off clean-room" "$fx/bad-release"
+expect_red "release job with an unmatched name and a matrix on tier2" "$fx/bad-release-unnamed"
+expect_red "block-form tags: trigger in a file not named as a release" "$fx/bad-tags-block"
 expect_pass "real .github/workflows" "$here/../.github/workflows"
 
 # Release workflows must exist in the real tree: a missing one passed silently before (review of #7781).
