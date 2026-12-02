@@ -46,7 +46,7 @@ impl Minimap {
     }
 
     /// Minimap pixel of a world point under the fit.
-    fn to_px(&self, w: (f64, f64)) -> (f64, f64) {
+    fn to_px(self, w: (f64, f64)) -> (f64, f64) {
         let wmin = self.world.min();
         ((w.0 - wmin.0) * self.scale, (w.1 - wmin.1) * self.scale)
     }
