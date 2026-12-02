@@ -16,7 +16,7 @@ metadata:
   category: "C — Serving & Chat UX"
   competitor: ollama
   demand_score: 5  # 1..5, critical priority in pmat work
-  intake_status: supported
+  intake_status: partial  # measured on 0.75.4: F-01, F-04, F-06 (first-run analysis §5a)
   description: >
     apr run one-shot — the canonical `ollama run <model> "<prompt>"` verb.
     Produces generated text on stdout, streams tokens incrementally (not a
