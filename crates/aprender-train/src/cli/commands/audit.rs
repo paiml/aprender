@@ -2,7 +2,7 @@
 
 use crate::cli::logging::log;
 use crate::cli::LogLevel;
-use crate::config::{AuditArgs, AuditType, OutputFormat};
+use crate::config::{AuditArgs, AuditType};
 
 /// Run bias audit: demographic parity ratio and equalized odds.
 pub fn run_audit(args: AuditArgs, level: LogLevel) -> Result<(), String> {
@@ -35,6 +35,4 @@ pub fn run_audit(args: AuditArgs, level: LogLevel) -> Result<(), String> {
             return Err("security audit is not implemented: the input is not scanned".to_string())
         }
     }
-
-    Ok(())
 }
