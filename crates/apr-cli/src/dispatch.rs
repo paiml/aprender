@@ -127,16 +127,17 @@ fn dispatch_render_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
 /// `--json`. Every refusal names the offending path or input; a write failure exits as I/O.
 #[cfg(feature = "visualization")]
 fn map_bundle_result(args: &MapBundleFlags, json: bool, quiet: bool) -> Result<(), CliError> {
+    let value_columns = batuta_common::cli_roles::strings(&args.values);
     let summary =
         trueno_viz::bundle::cli::run_map_bundle(&trueno_viz::bundle::cli::MapBundleArgs {
-            shapes: &args.shapes,
+            shapes: args.shapes.as_path(),
             topojson: args.topojson,
-            join_property: &args.join,
-            csv: &args.csv,
-            key_column: &args.key,
-            value_columns: &args.values,
+            join_property: args.join.as_str(),
+            csv: args.csv.as_path(),
+            key_column: args.key.as_str(),
+            value_columns: &value_columns,
             hex_radius: args.hex_radius,
-            out: &args.out,
+            out: args.out.as_path(),
             force: args.force,
         })
         .map_err(map_bundle_error_to_cli)?;

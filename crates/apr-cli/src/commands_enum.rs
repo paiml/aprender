@@ -1056,28 +1056,28 @@ pub enum MapCommand {
 pub struct MapBundleFlags {
     /// Shapes file: GeoJSON, or TopoJSON with `--topojson`.
     #[arg(long, value_name = "PATH")]
-    pub shapes: PathBuf,
+    pub shapes: InputFile,
     /// Read `--shapes` as TopoJSON.
     #[arg(long)]
     pub topojson: bool,
     /// The shape property that joins a shape to a CSV key.
     #[arg(long, value_name = "PROPERTY")]
-    pub join: String,
+    pub join: FreeText,
     /// The CSV file that holds the values.
     #[arg(long, value_name = "PATH")]
-    pub csv: PathBuf,
+    pub csv: InputFile,
     /// The CSV column that holds the join key.
     #[arg(long, value_name = "COLUMN")]
-    pub key: String,
+    pub key: FreeText,
     /// The CSV columns to carry as values, comma-separated.
     #[arg(long, value_name = "COLUMNS", value_delimiter = ',', required = true)]
-    pub values: Vec<String>,
+    pub values: Vec<FreeText>,
     /// Hex circumradius, in projected units.
     #[arg(long, value_name = "RADIUS")]
     pub hex_radius: f64,
     /// Output directory; created when missing.
     #[arg(long, value_name = "DIR")]
-    pub out: PathBuf,
+    pub out: DirPath,
     /// Overwrite a `manifest.json` already in the output directory.
     #[arg(long)]
     pub force: bool,
