@@ -2,7 +2,9 @@
 # ORDER 146: PR-event jobs run on the general pool, not clean-room.
 # Fails if a workflow whose only trigger is pull_request still has a job on
 # clean-room (intel-labelled jobs are host-state and stay as they are), and if
-# a release/publish/sign workflow loses its clean-room jobs.
+# a release/publish/sign workflow is missing or loses its clean-room jobs.
+# Triggers are read in all three YAML forms: block (`on:` then `  push:`),
+# scalar (`on: pull_request`) and flow (`on: [push, pull_request]`).
 # Usage: check-pr-runner-labels.sh [workflows-dir]
 set -eu
 
@@ -13,7 +15,22 @@ for f in "$dir"/*.yml; do
     name=$(basename "$f")
     # Triggers under the top-level `on:` key.
     triggers=$(awk '
-        /^on:/ { on = 1; next }
+        /^on:/ {
+            on = 1
+            rest = substr($0, 4)
+            if (rest ~ /[^ \t]/) {
+                # scalar or flow form on the same line
+                gsub(/[][,\t]/, " ", rest)
+                gsub(/ +#.*$/, "", rest)
+                n = split(rest, parts, " ")
+                for (i = 1; i <= n; i++) {
+                    k = parts[i]; gsub(/["\047]/, "", k); gsub(/:$/, "", k)
+                    if (k != "") printf "%s ", k
+                }
+                on = 0
+            }
+            next
+        }
         /^[a-zA-Z]/ { on = 0 }
         on && /^  [a-z_]+:/ { k = $1; sub(":", "", k); printf "%s ", k }
     ' "$f")
@@ -34,9 +51,12 @@ for f in "$dir"/*.yml; do
     fi
 done
 
-# Release/publish/sign workflows keep clean-room.
+# Release/publish/sign workflows must exist and keep clean-room.
 for f in release.yml binary-release.yml rc-cut.yml; do
-    if [ -f "$dir/$f" ] && ! grep -q 'clean-room' "$dir/$f"; then
+    if [ ! -f "$dir/$f" ]; then
+        echo "FAIL $f: release workflow missing"
+        fail=1
+    elif ! grep -q 'clean-room' "$dir/$f"; then
         echo "FAIL $f: release workflow lost clean-room"
         fail=1
     fi
