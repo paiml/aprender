@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.76.0] - 2026-12-02
+
+Release train 0.76.0 (draft). Scope PRs merge to `main` first; this release PR carries the version bump and this entry only.
+
+### Scope (interim, until the architect-chat triage pack lands)
+
+The four oldest open P0 issues in milestone 0.76.1 are the interim scope:
+
+- #3676: CI diet; the intel runner-minute drop has no receipt yet.
+- #3715: `release-readiness-v1` shape; wiring is on `main`, row 5 proof is open.
+- #3745: release cells derived from the `apr` surface; mutants 1-4 are not yet run.
+- #6914: crates.io Trusted Publishing; superseded by the 2026-11-26 local-publish ruling, re-scope pending.
+
+Nothing above is claimed as shipped in 0.76.0.
+
 ## [0.75.0] - 2026-11-18
 
 Qwen 4: preview architecture; 6/7 ops at parity; decode and KV-cache land in 0.75.x.
