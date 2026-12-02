@@ -614,7 +614,7 @@ jobs:
       contents: read
     uses: paiml/.github/.github/workflows/runner-smells.yml@d768b8ac5abfa7d0038470fd38023a15323ac0aa # main at pin time (#114)
     with:
-      runs_on: '["self-hosted","tier2"]'
+      runs_on: ${{ github.event_name == 'pull_request' && '["self-hosted","tier2"]' || '["self-hosted","clean-room"]' }}
       scanner_ref: d768b8ac5abfa7d0038470fd38023a15323ac0aa
 
   x86-main-advisories:
