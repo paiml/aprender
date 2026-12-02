@@ -295,7 +295,7 @@ impl Histogram {
     pub fn value_to_pixel(&self, value: f64) -> Option<f32> {
         let domain = self.domain?;
         let width = self.bounds.width;
-        if !(width > 0.0) {
+        if width <= 0.0 || width.is_nan() {
             return None;
         }
         let t = self.scale.to_fraction(value, domain)?.clamp(0.0, 1.0);
@@ -308,7 +308,7 @@ impl Histogram {
     pub fn pixel_to_value(&self, x: f32) -> Option<f64> {
         let domain = self.domain?;
         let width = self.bounds.width;
-        if !x.is_finite() || !(width > 0.0) {
+        if !x.is_finite() || width <= 0.0 || width.is_nan() {
             return None;
         }
         let t = (f64::from(x) - f64::from(self.bounds.x)) / f64::from(width);
