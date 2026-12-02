@@ -62,7 +62,9 @@ function judge_job(    excl, pr, target, release) {
 function is_release_file() { return (wf ~ /^(release|binary-release|rc-cut)\.ya?ml$/) || has_trig("release") || has_trig("tags") }
 BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; job = ""; in_on = 0; in_jobs = 0; mx_seen = 0; lab_bad = 0; reset_job() }
 # every labels:/runner:/runs_on:/os: entry must name "cuda" or "clean-room" as an exact quoted label, and no burst-* seat
-/(labels|runner|runs_on|os):/ && ($0 !~ /"(cuda|clean-room)"/ || $0 ~ /burst/) { lab_bad++ }
+# matrix-item keys only (6+ spaces of indent; job-level runs-on at 4 is judged by the normal rules).
+# Expression lines (${{ ... }}) are judged through the literal labels they select, so only literal lines count.
+/^ {6,}(- +)?(labels|runner|runs[-_]on|os):/ && $0 !~ /[$][{][{]/ && ($0 !~ /"(cuda|clean-room)"/ || $0 ~ /burst/) { lab_bad++ }
 # column-0 line that is not blank and not a comment: a top-level key
 /^[^ \t#]/ {
     if (job != "") { judge_job(); job = "" }

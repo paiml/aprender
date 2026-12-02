@@ -59,7 +59,12 @@ fn on_pr_pool(job: &str, ro: &Value, if_text: &str) -> bool {
             let pr_event = |t: &str| {
                 let t = t.trim().trim_start_matches("${{").trim_start();
                 let t = t.strip_prefix("github.").unwrap_or(t);
-                t.starts_with("event_name == 'pull_request' &&")
+                // the PR event leads; an OR tail that names a pool (tier2 or spot) would reach it on a push run, so refuse.
+                // A tail that is clean-room (the release pool) is fine: `pr && tier2 || clean-room` never sends push there.
+                let mut parts = t.split("||");
+                let head = parts.next().unwrap_or("").trim_start();
+                head.starts_with("event_name == 'pull_request' &&")
+                    && parts.all(|tail| !tail.contains("tier2") && !tail.contains("burst"))
             };
             if !(pr_event(s) || pr_event(if_text)) {
                 return false;
@@ -1522,4 +1527,16 @@ fn pr_pool_or_branch_is_not_exempt() {
             .to_string(),
     );
     assert!(on_pr_pool("build", &leading, ""));
+    // a trailing tier2 branch reaches the pool on push: refused
+    let trailing_pool = Value::String(
+        r#"${{ github.event_name == 'pull_request' && 'x' || fromJSON('["self-hosted","tier2"]') }}"#
+            .to_string(),
+    );
+    assert!(!on_pr_pool("build", &trailing_pool, ""));
+    // PR tier2, non-PR clean-room (book-contracts shape): exempt
+    let pr_or_clean = Value::String(
+        r#"${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') || fromJSON('["self-hosted","clean-room"]') }}"#
+            .to_string(),
+    );
+    assert!(on_pr_pool("build", &pr_or_clean, ""));
 }
