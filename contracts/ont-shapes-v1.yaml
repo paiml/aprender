@@ -57,7 +57,7 @@ shape:
 
 equations:
   shapes_admission:
-    formula: "admits(corpus) ⇔ plant_violations ≥ 1 ∧ ∀ focus ∈ instances(targetClass): ∀ p ∈ shape.properties: satisfies(focus, p)"
+    formula: "admits(corpus) ⇔ plant_violations ≥ 1 ∧ ∀ shape: ∀ focus ∈ focus_nodes(shape): conforms(focus, shape.properties) ∧ conforms_logic(focus, shape.or, shape.not)"
     domain: "the graph extract:pv-contract produces, and every shape: block in the corpus"
     codomain: "Pass | Fail | Unknown"
     invariants:
@@ -100,12 +100,12 @@ falsification_tests:
     if_fails: the graph is not a content address and the tracked contracts.nt lapses on every run
   - id: FALSIFY-SHP-002
     rule: every implemented component fires
-    prediction: minCount, maxCount, pattern, in, datatype, class, nodeKind, minLength, maxLength, minInclusive, maxInclusive, minExclusive, maxExclusive, closed, node each produce a result on a fixture built to violate it
+    prediction: minCount, maxCount, pattern, in, datatype, class, nodeKind, minLength, maxLength, minInclusive, maxInclusive, minExclusive, maxExclusive, closed, node, targetSubjectsOf, equals, hasValue, flags, or, not, qualifiedMinCount, qualifiedMaxCount, a sequence path each produce a result on a fixture built to violate it
     test: cargo test -p aprender-contracts --lib ontology::shapes
     if_fails: a component the table claims is silently vacuous
   - id: FALSIFY-SHP-003
     rule: the subset is exact
-    prediction: targetNode, qualifiedValueShape, languageIn, sparql, a sequence path, or/and/not/xone, and a nested node two levels deep are each refused at parse by name
+    prediction: targetNode, qualifiedValueShapesDisjoint, languageIn, sparql, a `/` path, and/xone, or/not on a property, and a nested node two levels deep are each refused at parse by name
     test: cargo test -p aprender-contracts --lib -- ontology::shapes::tests::unsupported_components ontology::shapes::tests::sparql_and_logical ontology::shapes::tests::node_one_level
     if_fails: a shape reports conforms for a constraint it never checked
   - id: FALSIFY-SHP-004

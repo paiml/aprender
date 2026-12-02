@@ -9,6 +9,7 @@ pub mod commands;
 pub mod contract_walk;
 pub mod json_obj;
 pub mod query_args;
+pub mod readme_apr;
 pub mod readme_cmd;
 pub mod yaml;
 
@@ -150,6 +151,7 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             )
         }
         Commands::Ontology { command } => commands::ontology::run(&command),
+        Commands::ShapeValidate { data, shapes } => commands::shape_validate::run(&data, &shapes),
         Commands::Coverage {
             contract_dir,
             binding,

@@ -1,0 +1,26 @@
+# apr-recipe-v1 (contracts/apr-recipe-v1.yaml): Qwen2.5 0.5B, one epoch of LoRA, sized for an
+# edge device.
+#
+#   apr finetune --recipe examples/recipes/edge-lora.yaml --dry-run
+#
+# --dry-run validates the recipe and prints it fully resolved, without opening a model or the
+# data, so it runs on a fresh checkout. A real run needs the base, data and eval files below;
+# relative paths resolve against this file's directory.
+recipe: apr-recipe-v1
+name: edge-lora
+base: models/qwen2.5-0.5b-instruct.apr
+model_size: 0.5B
+method: lora
+data:
+  train: data/alpaca-train.jsonl
+eval:
+  heldout: data/alpaca-heldout.jsonl
+seed: 42
+lora:
+  alpha: 16
+training:
+  rank: 8
+  epochs: 1
+  max_seq_len: 512
+output:
+  dir: out/edge-lora

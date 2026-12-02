@@ -41,8 +41,13 @@ apr-format	--lib	falsifiers
 apr-format	--test	golden_fixtures
 aprender-build-sha	--lib	<root>
 aprender-cgp	--lib	analysis::contracts
+aprender-ci-tools	--lib	<root>
 aprender-ci-tools	--lib	nextest_fail_fast
+aprender-ci-tools	--lib	spec_conformance_andon
+aprender-ci-tools	--lib	spec_conformance_sec6
+aprender-ci-tools	--lib	spec_conformance_dag
 aprender-ci-tools	--test	rollup_fold
+aprender-ci-tools	--test	spec_conformance_cli
 aprender-compute-xtask	--bins
 aprender-contracts	--lib	binding
 aprender-contracts	--lib	build_helper
@@ -104,6 +109,7 @@ aprender-contracts-cli	--lib	commands::lint
 aprender-contracts-cli	--lib	commands::obligations
 aprender-contracts-cli	--lib	commands::verify_pipeline
 aprender-contracts-cli	--lib	contract_walk
+aprender-contracts-cli	--lib	readme_apr
 aprender-contracts-cli	--lib	readme_cmd
 aprender-contracts-cli	--test	check_symbolic_simular
 aprender-contracts-cli	--test	cli_integration

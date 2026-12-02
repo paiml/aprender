@@ -394,19 +394,19 @@ impl Brick for Checkbox {
     }
 
     fn to_html(&self) -> String {
-        let test_id = self.test_id_value.as_deref().unwrap_or("checkbox");
+        let test_id =
+            presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("checkbox"));
         let checked = if self.state.is_checked() {
             " checked"
         } else {
             ""
         };
         let disabled = if self.disabled { " disabled" } else { "" };
-        format!(
-            r#"<input type="checkbox" class="brick-checkbox" data-testid="{}" aria-label="{}"{}{}/>"#,
-            test_id,
+        let aria_label = presentar_core::html::escape_html(
             self.accessible_name_value.as_deref().unwrap_or(&self.label),
-            checked,
-            disabled
+        );
+        format!(
+            r#"<input type="checkbox" class="brick-checkbox" data-testid="{test_id}" aria-label="{aria_label}"{checked}{disabled}/>"#
         )
     }
 
