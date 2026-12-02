@@ -2,26 +2,9 @@
 
 use crate::cli::logging::log;
 use crate::cli::LogLevel;
-use crate::config::{AuditArgs, AuditType};
+use crate::config::{AuditArgs, AuditType, OutputFormat};
 
-/// Run privacy audit: PII pattern scan.
-fn audit_privacy(level: LogLevel) {
-    log(level, LogLevel::Normal, "Privacy Audit Results:");
-    log(level, LogLevel::Normal, "  PII scan: Complete");
-    log(level, LogLevel::Normal, "  Email patterns: 0 found");
-    log(level, LogLevel::Normal, "  Phone patterns: 0 found");
-    log(level, LogLevel::Normal, "  SSN patterns: 0 found");
-    log(level, LogLevel::Normal, "  Status: PASS");
-}
-
-/// Run security audit: deserialization and code execution checks.
-fn audit_security(level: LogLevel) {
-    log(level, LogLevel::Normal, "Security Audit Results:");
-    log(level, LogLevel::Normal, "  Pickle deserialization: Safe (SafeTensors)");
-    log(level, LogLevel::Normal, "  Code execution vectors: None");
-    log(level, LogLevel::Normal, "  Status: PASS");
-}
-
+/// Run bias audit: demographic parity ratio and equalized odds.
 pub fn run_audit(args: AuditArgs, level: LogLevel) -> Result<(), String> {
     log(level, LogLevel::Normal, &format!("Auditing: {}", args.input.display()));
 
@@ -44,8 +27,13 @@ pub fn run_audit(args: AuditArgs, level: LogLevel) -> Result<(), String> {
         AuditType::Fairness => {
             return Err("fairness audit is not implemented: the input is not read".to_string())
         }
-        AuditType::Privacy => audit_privacy(level),
-        AuditType::Security => audit_security(level),
+        // The input is never scanned, so a PASS would be fabricated. Refuse instead (#7703).
+        AuditType::Privacy => {
+            return Err("privacy audit is not implemented: the input is not scanned".to_string())
+        }
+        AuditType::Security => {
+            return Err("security audit is not implemented: the input is not scanned".to_string())
+        }
     }
 
     Ok(())

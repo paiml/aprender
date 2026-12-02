@@ -16,7 +16,7 @@ metadata:
   category: "A — Model Intake & Discovery"
   competitor: huggingface
   demand_score: 5  # 1..5, critical priority in pmat work
-  intake_status: supported
+  intake_status: partial  # measured on 0.75.4: F-03, F-05 (first-run analysis §5a)
   description: >
     Pull HF repo by hf://org/name. Root-cause workflow extracted from huggingface UX — see master
     subspec §5.A and §2 Five Whys methodology for rationale. This
