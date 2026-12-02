@@ -13,8 +13,12 @@ keywords = ["visualization", "simd", "gpu", "wasm", "data-science"]
 categories = ["visualization", "graphics", "science", "wasm"]
 
 [dependencies]
+# MAP-8 active-lens pixel check reads the map runtime Renders type (PMAT-7782). present-core is
+# target-neutral plain Rust with no dependency back on this crate.
+presentar-core = { workspace = true }
+
 # Core SIMD/GPU acceleration
-trueno = { version = "0.75.4", path = "../aprender-compute", package = "aprender-compute", default-features = false }
+trueno ={ version = "0.75.4", path = "../aprender-compute", package = "aprender-compute", default-features = false }
 
 # Shared Batuta stack utilities (display traits, formatting)
 batuta-common = { workspace = true }

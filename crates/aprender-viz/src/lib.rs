@@ -254,6 +254,8 @@ pub mod interop;
 /// MAP-2 smoke frame: one Mercator-projected polygon, target-neutral (PMAT-7510).
 #[cfg(feature = "geo")]
 pub mod map2_frame;
+/// MAP-8 active-lens delta pixel check: paint a lens column, compare before and after (PMAT-7782).
+pub mod map2_lens;
 /// Text prompt interface for declarative visualization DSL.
 pub mod prompt;
 /// WebAssembly bindings for browser usage.
