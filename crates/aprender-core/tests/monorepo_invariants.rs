@@ -1164,8 +1164,14 @@ fn draft_gate_canon() -> Vec<(&'static str, String)> {
         ("workspace-test", "always()".into()),
         ("ci-gate", "always()".into()),
         ("gate", "always()".into()),
+        // PR-open guards: run on a draft too (a fork PR is refused whatever its draft state).
+        ("pr-authorize", PR_OPEN_SAME_REPO.into()),
+        ("no-pull-request-target", PR_OPEN_SAME_REPO.into()),
     ]
 }
+
+/// The `if:` of the PR-open, same-repo guard jobs (pr-authorize, no-pull-request-target).
+const PR_OPEN_SAME_REPO: &str = "github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'reopened') && github.event.pull_request.head.repo.full_name == github.repository";
 
 /// Every violation of the draft-gate rule in `ci_yml` (empty = the rule holds).
 fn draft_gate_violations(ci_yml: &str) -> Vec<String> {
