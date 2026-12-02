@@ -1,4 +1,3 @@
-#![doc = include_str!("../README.md")]
 //! trueno-graph: GPU-first embedded graph database
 //!
 //! # Overview
@@ -38,7 +37,7 @@
 //! - **Persistence**: Parquet-backed (via trueno-db patterns)
 //! - **Algorithms**: Delegates to aprender (`PageRank`, Louvain, centrality)
 //! - **Performance**: 25-250x speedups vs CPU baselines (GPU mode)
-
+#![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 #![warn(clippy::all)]
 #![warn(clippy::pedantic)]
