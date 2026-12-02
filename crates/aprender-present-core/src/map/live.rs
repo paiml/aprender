@@ -131,6 +131,18 @@ impl LiveColumns {
         cache.handle(Event::LensDelta(lens))
     }
 
+    /// Makes `lens` the active lens of `cache`, after checking it is registered here.
+    ///
+    /// An unregistered `lens` is refused with [`MapError::UnknownLens`] before the cache is
+    /// touched, so the active lens, the render counts and the cache state are unchanged. A
+    /// registered lens is switched exactly as [`Layers::handle`] with [`Event::LensSwitch`] does.
+    pub fn switch_lens(&self, cache: &mut Layers, lens: LensId) -> Result<Outcome, MapError> {
+        if !self.columns.contains_key(&lens) {
+            return Err(MapError::UnknownLens(lens));
+        }
+        cache.handle(Event::LensSwitch(lens))
+    }
+
     /// Replaces the whole column of `lens` with a snapshot taken at `seq`, then reports the renders.
     ///
     /// This is the resync path after a gap or a late join: the next batch must carry `seq + 1`.
