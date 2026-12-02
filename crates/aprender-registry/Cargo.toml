@@ -42,7 +42,7 @@ zstd = { version = "0.14", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 
 # Ecosystem integration
-aprender = { path = "../aprender-core", version = "0.75.0", package = "aprender-core", optional = true }
+aprender = { path = "../aprender-core", version = "0.75.4", package = "aprender-core", optional = true }
 alimentar = { workspace = true, optional = true }
 
 # HTTP client (optional)
@@ -54,7 +54,7 @@ chacha20poly1305 = { version = "0.10", optional = true }
 argon2 = { version = "0.5", optional = true }
 
 # Signing (proper Ed25519)
-ed25519-dalek = { version = "2.1", features = ["rand_core"], optional = true }
+ed25519-dalek = { version = "3", features = ["rand_core"], optional = true }
 rand = { version = "0.9", optional = true }
 
 # Graph for lineage (optional)

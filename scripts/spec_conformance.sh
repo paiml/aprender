@@ -45,17 +45,20 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SCANNER="${REPO_ROOT}/scripts/lib/spec_conformance.py"
+# The scan is the Rust driver, `aprender-ci-tools spec-conformance` (PMAT-7534, slice 2d), which
+# replaced the Python scanner that stood here before it. ci_tools_bin.sh exports $CI_TOOLS_BIN: the binary
+# built from this tree, or the one the caller set. A refusal there is a refusal here.
+. "${REPO_ROOT}/scripts/ci_tools_bin.sh" || exit 1
 
 # Vacuity floor. §6 holds 33 rules; a parser that silently stopped matching
 # would report zero rows, zero violations and look like health -- the exact
 # failure this guard is about.
 MIN_ROWS="${MIN_ROWS:-33}"
 
-scan() { # scan <root> [extra args...] -> TSV on stdout, non-zero if the scan broke
+scan() { # scan <root> [args...] -> TSV on stdout. rc 0 clean, 1 a VIOLATION was printed, 2+ the driver broke
     local root="$1"
     shift
-    python3 "$SCANNER" "$root" "$@"
+    "$CI_TOOLS_BIN" spec-conformance "$root" "$@"
 }
 
 render_violations() {
@@ -66,6 +69,11 @@ render_violations() {
 
 render_notes() {
     LC_ALL=C awk -F'\t' '$1 == "NOTE" { printf "  note %s\n", $2 }' "$1"
+}
+
+# An expired LAB row (C324: a red that cannot block). Informational, never a VIOLATION.
+render_lab() {
+    LC_ALL=C awk -F'\t' '$1 == "LAB" { printf "  lab  %-28.28s %s\n", $2, $3 }' "$1"
 }
 
 # ---------------------------------------------------------------- selftest --
@@ -110,6 +118,11 @@ selftest() {
         local r="$td/$1"
         rm -rf "${r:?}"
         mkdir -p "$r/docs/specifications" "$r/scripts" "$r/evidence/parity"
+        # PMAT-5305 receipt fixtures: q.json is a real quorum receipt; the others are
+        # the refusals the RETIRED rule must catch (empty, fake, no file at all).
+        printf '%s\n' '{"result":"B","voters":[{"model":"m1","choice":"B","plant_rejected":true},{"model":"m2","choice":"B","plant_rejected":true},{"model":"m3","choice":"A","plant_rejected":true}]}' > "$r/evidence/parity/q.json"
+        : > "$r/evidence/parity/empty.json"
+        printf '%s\n' '{"result":"B","voters":[]}' > "$r/evidence/parity/fake.json"
         {
             printf '#!/usr/bin/env bash\n'
             printf 'case "${1:-}" in\n'
@@ -143,8 +156,9 @@ selftest() {
 
     row() { # row <name> <expected rules, comma-separated, or CLEAN> <root>
         _reg "$1" || return 0
-        local name="$1" want="$2" root="$3" got
-        if ! MIN_ROWS=1 scan "$root" --no-out > "$td/out.tsv" 2>"$td/err.txt"; then
+        local name="$1" want="$2" root="$3" got rc
+        MIN_ROWS=1 scan "$root" --no-out > "$td/out.tsv" 2>"$td/err.txt"; rc=$?
+        if [ "$rc" -gt 1 ] || { [ "$rc" -eq 1 ] && ! LC_ALL=C grep -q "^VIOLATION" "$td/out.tsv"; }; then
             printf '  BROKE %-38s scanner errored: %s\n' "$name" "$(head -1 "$td/err.txt")"
             fail=$((fail + 1)); return 0
         fi
@@ -161,8 +175,9 @@ selftest() {
 
     row_out() { # row_out <name> <expected rules> <root> -- like row, but COMPARES the committed derivation (no --no-out)
         _reg "$1" || return 0
-        local name="$1" want="$2" root="$3" got
-        if ! MIN_ROWS=1 scan "$root" --out "$root/evidence/parity/derived_expiries.json" > "$td/out.tsv" 2>"$td/err.txt"; then
+        local name="$1" want="$2" root="$3" got rc
+        MIN_ROWS=1 scan "$root" --out "$root/evidence/parity/derived_expiries.json" > "$td/out.tsv" 2>"$td/err.txt"; rc=$?
+        if [ "$rc" -gt 1 ] || { [ "$rc" -eq 1 ] && ! LC_ALL=C grep -q "^VIOLATION" "$td/out.tsv"; }; then
             printf '  BROKE %-38s scanner errored: %s\n' "$name" "$(head -1 "$td/err.txt")"
             fail=$((fail + 1)); return 0
         fi
@@ -381,7 +396,76 @@ selftest() {
     SPEC_CONFORMANCE_TODAY=2027-06-01 row expired_row_is_red D6 \
         "$(mk_root expired "$ROW_ARMED" \
            "| r1 | a | o | — | Expires **2026-09-10** |\\n" "$LEDGER_ONE" "alpha beta")"
+    # PMAT-7534 slice 2d: the Rust driver. An expired row that is OPEN (not LAB) is D6 and must fire.
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row expired_open_row_is_red D6 \
+        "$(mk_root expiredopen "$ROW_ARMED" \
+           "| r1 | a | o | — | **OPEN** Expires **2026-09-10** |\\n" "$LEDGER_ONE" "alpha beta")"
+    # The ruling the LAB cell cites, recorded where the spec records rulings.
+    mk_ruled() { # mk_ruled <root> -> the root, with an Appendix D entry for r1
+        printf '\n## Appendix D\n\n| 9.1 | 2026-09-11 | LAB rows: r1. | operator ruling 2026-09-11 | #7534 |\n' \
+            >> "$1/docs/specifications/PP-LLAMA-001-MASTER.md"
+        printf '%s' "$1"
+    }
+    # The one intended difference from the Python (C324): an expired LAB row is a LAB line, not
+    # a D6, so it must NOT fire. The same expiry and override date as the row above.
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row expired_lab_row_is_clean CLEAN \
+        "$(mk_ruled "$(mk_root expiredlab "$ROW_ARMED" \
+           "| r1 | a | o | — | **LAB** (see Appendix D 9.1 #7534) Expires **2026-09-10** |\\n" "$LEDGER_ONE" "alpha beta")")"
+    # ...but only with its ruling: a bare LAB (no Appendix D ruling, no ticket) is still D6.
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row expired_bare_lab_row_is_red D6 \
+        "$(mk_root expiredbarelab "$ROW_ARMED" \
+           "| r1 | a | o | — | **LAB** Expires **2026-09-10** |\\n" "$LEDGER_ONE" "alpha beta")"
 
+    # rc 1 is the scanner's promise that a VIOLATION line was printed. A stub that breaks the
+    # promise must redden main(), and must break a CLEAN case rather than pass it.
+    contract_row() { # contract_row <name> <needle> <command...>
+        _reg "$1" || return 0
+        local name="$1" needle="$2" out
+        shift 2
+        printf '#!/usr/bin/env bash\nprintf %s\n' "'PARSED\\t99\\n'; exit 1" > "$td/silent_rc1"
+        chmod +x "$td/silent_rc1"
+        out="$(CI_TOOLS_BIN="$td/silent_rc1" "$@" 2>&1)"
+        case "$out" in
+            *"$needle"*) printf '  ok    %-38s %s\n' "$name" "$needle"; pass=$((pass + 1)) ;;
+            *) printf '  BROKE %-38s no "%s" in the output\n' "$name" "$needle"
+               fail=$((fail + 1)) ;;
+        esac
+    }
+    contract_row silent_rc1_fails_the_gate 'FAIL (contract)' main
+    contract_row silent_rc1_breaks_a_clean_case 'BROKE' row silent_rc1_inner CLEAN "$td"
+
+    # PMAT-5305: a RETIRED row is discharged only by a REAL quorum receipt.
+    # Same override date as expired_row_is_red: without a valid receipt, r1 is D6.
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row retired_row_is_discharged CLEAN \
+        "$(mk_root retired "$ROW_ARMED" \
+           "| r1 | a | o | — | **RETIRED** 2026-11-29: no evidence by expiry; receipt evidence/parity/q.json. Expires **2026-09-10** |\\n| r2 | b | o | r1 | OPEN. Expires **2027-12-01** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row retired_without_receipt_is_red D6 \
+        "$(mk_root retired_noreceipt "$ROW_ARMED" \
+           "| r1 | a | o | — | **RETIRED** 2026-11-29: no evidence by expiry. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row retired_empty_receipt_is_red D6 \
+        "$(mk_root retired_empty "$ROW_ARMED" \
+           "| r1 | a | o | — | **RETIRED** 2026-11-29; receipt evidence/parity/empty.json. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row retired_fake_receipt_is_red D6 \
+        "$(mk_root retired_fake "$ROW_ARMED" \
+           "| r1 | a | o | — | **RETIRED** 2026-11-29; receipt evidence/parity/fake.json. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row retired_missing_receipt_is_red D6 \
+        "$(mk_root retired_missing "$ROW_ARMED" \
+           "| r1 | a | o | — | **RETIRED** 2026-11-29; receipt evidence/parity/nope.json. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row not_retired_with_receipt_is_red D6 \
+        "$(mk_root not_retired "$ROW_ARMED" \
+           "| r1 | a | o | — | NOT RETIRED: receipt evidence/parity/q.json. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
+
+    # PMAT-5305 (rev20): prose "landed" in a reason must not discharge an OPEN row.
+    SPEC_CONFORMANCE_TODAY=2027-06-01 row prose_landed_is_not_discharged D6 \
+        "$(mk_root prose_landed "$ROW_ARMED" \
+           "| r1 | a | o | — | **OPEN** 2026-11-29: no receipt landed by the expiry. Expires **2026-09-10** |\\n" \
+           "$LEDGER_ONE" "alpha beta")"
     if [ "$LIST_ONLY" = 1 ]; then
         rm -rf "${td:?refusing to rm an empty path}"
         return 0
@@ -413,7 +497,6 @@ main() {
 
     printf -- '--- PP-LLAMA-001 §6 / Appendix C / §12 vs the tree ----------------\n'
 
-    [ -f "$SCANNER" ] || { printf 'FAIL  %s is missing\n' "$SCANNER"; return 2; }
 
     local tsv rc=0 args=()
     tsv="$(mktemp)" || { printf 'FAIL  mktemp failed\n'; return 2; }
@@ -423,7 +506,9 @@ main() {
         args+=(--spec "$SPEC_CONFORMANCE_SPEC")
     fi
 
-    if ! scan "$REPO_ROOT" "${args[@]}" > "$tsv"; then
+    local srv=0
+    scan "$REPO_ROOT" "${args[@]}" > "$tsv" || srv=$?
+    if [ "$srv" -gt 1 ]; then
         printf 'FAIL  the scanner errored; §6 is UNMEASURED, and an unmeasured\n'
         printf '      registry is not a registry. That is a failure, not a skip.\n'
         return 1
@@ -444,10 +529,19 @@ main() {
     printf '%s row(s), %s ARMED, %s named case(s), %s missing\n' \
         "$rows" "$armed" "$cases" "$missing"
     render_notes "$tsv"
+    render_lab "$tsv"
 
     if [ "${parsed:-0}" -lt "$MIN_ROWS" ]; then
         printf '\nFAIL (vacuity): only %s row(s) parsed, expected %s+.\n' "${parsed:-0}" "$MIN_ROWS"
         printf 'The scan is broken, or §6 was emptied. Fix that, not this number.\n'
+        rc=1
+    fi
+
+    # rc 1 is the scanner's promise that a VIOLATION line was printed. Rc 1 with none is a broken
+    # contract, and it must not read as a pass.
+    if [ "$srv" -eq 1 ] && [ "$viol" -eq 0 ]; then
+        printf '\nFAIL (contract): the scanner exited 1 but printed no VIOLATION line.\n'
+        printf 'rc 1 means a violation was printed; this one is unexplained. Fix the scanner.\n'
         rc=1
     fi
 

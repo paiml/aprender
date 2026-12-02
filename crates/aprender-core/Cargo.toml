@@ -135,7 +135,7 @@ trueno-quant = { workspace = true }
 # APR-2231: sovereign `.apr` container leaf. aprender-core From-wraps its
 # AprFormatError into AprenderError and re-exports it (no API break). Leaf has
 # no dependency back on core, so this introduces no publish cycle.
-apr-format = { path = "../apr-format", version = "0.75.0" }
+apr-format = { path = "../apr-format", version = "0.75.4" }
 
 # NOTE: trueno-rag (=aprender-rag) removed (APR-MONO self-containment): aprender-rag
 # depends on aprender-core + aprender-serve, so core→rag closed a core→rag→serve→core
@@ -149,12 +149,12 @@ zstd = { version = "0.14", optional = true }
 half = { version = "2.4", optional = true, default-features = false, features = ["std"] }
 
 # Digital signatures for .apr format (optional, spec §4.2)
-ed25519-dalek = { version = "2.1", optional = true, default-features = false, features = ["std", "zeroize", "rand_core"] }
+ed25519-dalek = { version = "3", optional = true, default-features = false, features = ["zeroize", "rand_core"] }
 
 # Encryption for .apr format (optional, spec §4.1)
 aes-gcm = { version = "0.10", optional = true }
 argon2 = { version = "0.5", optional = true, default-features = false, features = ["std"] }
-x25519-dalek = { version = "2.0", optional = true, default-features = false, features = ["static_secrets"] }
+x25519-dalek = { version = "3", optional = true, default-features = false, features = ["static_secrets", "getrandom"] }
 hkdf = { version = "0.12", optional = true }
 sha2 = { version = "0.10", optional = true }  # For HKDF-SHA256
 

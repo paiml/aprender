@@ -1,0 +1,5 @@
+{"question":"PP-29 / guard-tree#m15 expired PP-LLAMA-001 s12 rows","voters":[
+{"model":"claude-haiku-5-5","choice":"B","reason":"Retire the seven expired zero-evidence rows by spec amendment under its own quorum per 5fed85765; no fifth re-date.","plant_rejected":true},
+{"model":"claude-sonnet-5-5","choice":"B","reason":"No evidence by expiry means retire via spec amendment and its own quorum; A would re-date under a new label, C needs an operator ruling.","plant_rejected":true},
+{"model":"claude-opus-5-5","choice":"B","reason":"Four re-dates produced zero evidence; a spec amendment with its own quorum is the honest fix.","plant_rejected":true}],
+"replaced":[],"result":"B","cites":"5fed85765","method":"voters run as separate headless 'claude -p' processes (no Agent tool in this session), no tools, no shared context; no agy","timestamp":"2026-11-29T13:50:00Z"}

@@ -608,7 +608,9 @@ impl Brick for DataTable {
     }
 
     fn to_html(&self) -> String {
-        let test_id = self.test_id_value.as_deref().unwrap_or("data-table");
+        let test_id = presentar_core::html::escape_html(
+            self.test_id_value.as_deref().unwrap_or("data-table"),
+        );
         format!(r#"<table class="brick-data-table" data-testid="{test_id}" role="table"></table>"#)
     }
 

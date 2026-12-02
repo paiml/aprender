@@ -51,7 +51,7 @@ trueno = { workspace = true, features = ["gpu"] }
 unicode-properties = { workspace = true }
 # CUDA PTX generation and runtime for NVIDIA GPUs (optional, pure Rust, no LLVM/nvcc)
 # v0.4.12: BatchedQ6K, MultiWarp, RopeNeox, FlashDecoding kernels
-trueno-gpu = { version = "0.75.0", path = "../aprender-gpu", package = "aprender-gpu", optional = true, features = ["cuda"] }  # APR-MONO single-source-of-truth
+trueno-gpu = { version = "0.75.4", path = "../aprender-gpu", package = "aprender-gpu", optional = true, features = ["cuda"] }  # APR-MONO single-source-of-truth
 # KV cache storage (for attention caching)
 trueno-db = { workspace = true, optional = true }
 # K-quantization formats (Q4_K, Q5_K, Q6_K) - Toyota Way: ONE source of truth
@@ -65,7 +65,7 @@ renacer-core = { workspace = true }
 
 # ML algorithms and .apr model format (optional for aprender model serving)
 # v0.24.1: chat templates, GGUF tokenizer preservation (local may be newer)
-aprender = { path = "../aprender-core", version = "0.75.0", package = "aprender-core", optional = true }
+aprender = { path = "../aprender-core", version = "0.75.4", package = "aprender-core", optional = true }
 
 # Data loading library (optional for data pipeline examples)
 alimentar = { workspace = true, optional = true }
@@ -77,8 +77,8 @@ pacha = { workspace = true, optional = true }
 trueno-viz = { workspace = true, optional = true, features = ["terminal"] }
 
 # HTTP server ONLY (swappable via HttpServer trait)
-axum = { version = "0.7", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+axum = { version = "0.7", optional = true, features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time"], optional = true }
 tokio-stream = { version = "0.1", optional = true }
 tower = { version = "0.5", default-features = false, features = ["util"], optional = true }
 # `catch-panic`: #2506 — a handler panic dropped the connection, so the client
@@ -136,7 +136,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 
 # Numerical traits (for generic code)
 num-traits = "0.2"
-apr-format = { path = "../apr-format", version = "0.75.0" }  # #7169 shared qwen4_exp refusal text
+apr-format = { path = "../apr-format", version = "0.75.4" }  # #7169 shared qwen4_exp refusal text
 
 # Half-precision floats (for Q4_K and other K-quantization formats)
 half = { version = "2.4", features = ["std"] }
@@ -190,6 +190,9 @@ provable-contracts = { workspace = true }  # versioned (#4175): tests call its i
 # consumer. Already a build-dependency (build.rs parses binding.yaml); a
 # build-dependency is not linked into the test binary, so it is declared here too.
 serde-saphyr = { workspace = true }
+# MAP-8 WebSocket integration test client (PMAT-7553): already in Cargo.lock via axum's ws stack,
+# so no new package. `connect` only: plain ws://127.0.0.1, no TLS stack.
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect"] }
 
 # Visual regression testing framework (playbooks, TUI testing, GPU pixel verification)
 jugar-probar = { path = "../aprender-test-lib", package = "aprender-test-lib", features = ["tui", "gpu"] }
