@@ -1538,7 +1538,9 @@ jobs:
       # The baseline printer holds its OWN output to the same pairing rule and
       # re-derives every number the contract quotes.
       - name: Dogfood baselines must re-derive from the ledger
-        run: python3 scripts/dogfood_baseline.py --check
+        run: |
+          . scripts/ci_tools_bin.sh || exit 1
+          "$CI_TOOLS_BIN" dogfood-baseline --check
       # The bump half of the same defect. `cargo set-version --workspace` cannot
       # reach an `exclude`d workspace and does not warn, so three files in
       # crates/facades/ have to ride in every bump commit. scripts/bump-version.sh
