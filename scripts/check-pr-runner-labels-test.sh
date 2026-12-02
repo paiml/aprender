@@ -17,12 +17,18 @@ expect_pass() {
     fi
 }
 
+# Red means exit nonzero AND a FAIL line: a missing fixture or a crash is not a planted-defect catch.
 expect_red() {
-    if sh "$guard" "$2" >/dev/null 2>&1; then
+    rc=0
+    out=$(sh "$guard" "$2" 2>&1) || rc=$?
+    if [ "$rc" -eq 0 ]; then
         echo "FAIL  expected red: $1"
         fail=1
-    else
+    elif printf '%s\n' "$out" | grep -q '^FAIL '; then
         echo "ok    red: $1"
+    else
+        echo "FAIL  red without a FAIL line (rc=$rc): $1"
+        fail=1
     fi
 }
 
@@ -37,8 +43,11 @@ expect_red "unparseable on: trigger (fail closed)" "$fx/bad-unparseable-on"
 expect_red "pull_request_target on clean-room" "$fx/bad-pull-request-target"
 expect_red "reusable caller runs_on clean-room on pull_request" "$fx/bad-reusable"
 expect_red "release job moved off clean-room" "$fx/bad-release"
-expect_red "release job with an unmatched name and a matrix on tier2" "$fx/bad-release-unnamed"
+expect_red "release-triggered job with an unmatched name on a literal tier2 label" "$fx/bad-release-unnamed"
+expect_pass "matrix-driven GPU release lane (exemption under operator review, pinned here)" "$fx/good-release-matrix-gpu"
 expect_red "block-form tags: trigger in a file not named as a release" "$fx/bad-tags-block"
+expect_red "reusable workflow_call callee with a clean-room PR-path job" "$fx/bad-callee"
+expect_red "publish-named job on a static tier2 label on push" "$fx/bad-publish-named"
 expect_pass "real .github/workflows" "$here/../.github/workflows"
 
 # Release workflows must exist in the real tree: a missing one passed silently before (review of #7781).

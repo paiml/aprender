@@ -40,7 +40,8 @@ const X64_TIER2: &str = r#"["self-hosted","Linux","X64","tier2"]"#;
 /// jobs are never exempt: they stay on clean-room (scripts/check-pr-runner-labels.awk judges the PR event side).
 const PR_POOL_LABEL: &str = "tier2";
 
-fn on_pr_pool(job: &str, ro: &Value) -> bool {
+/// `if_text` is the job's own `if:`: a PR-only pool expression may name the PR event there instead of in runs-on.
+fn on_pr_pool(job: &str, ro: &Value, if_text: &str) -> bool {
     let name = job.to_lowercase();
     if ["release", "publish", "sign", "tag", "attest"]
         .iter()
@@ -53,6 +54,11 @@ fn on_pr_pool(job: &str, ro: &Value) -> bool {
         // per branch: a label array naming the pool is exempt; any other array must still leave spot, and at
         // least one array must name the pool. A subset branch without the pool is therefore still judged.
         Value::String(s) => {
+            // the pool branch only counts under the PR event; a string without that event guard is judged
+            let pr_event = |t: &str| t.contains("event_name == 'pull_request'");
+            if !(pr_event(s) || pr_event(if_text)) {
+                return false;
+            }
             let arrays: Vec<Vec<String>> = s
                 .split('[')
                 .skip(1)
@@ -459,9 +465,12 @@ fn judge_job(file: &str, dir: &Path, name: &str, job: &Value, is_ci: bool, why: 
         }
     }
     let uses = key(j, "uses").is_some();
+    let if_text = key(j, "if")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
     match (&canon, key(j, "runs-on")) {
         (Some(c), _) => check_moved(&ctx, j, c, &all, why),
-        (None, Some(ro)) if on_pr_pool(name, &ro) => {}
+        (None, Some(ro)) if on_pr_pool(name, &ro, &if_text) => {}
         (None, Some(ro)) => {
             if let Err(e) = reaches_spot(j, &ro) {
                 why.push(format!("{ctx}: can land on a spot seat: {e}"));

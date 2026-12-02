@@ -34,7 +34,10 @@ function reset_job() { runs_on = ""; with_runs_on = ""; uses = ""; if_text = "";
 function judge_job(    excl, pr, target, release) {
     release = is_release_file()
     excl = (if_text ~ /event_name == 'push'|event_name == 'merge_group'|event_name == 'schedule'|event_name == 'workflow_dispatch'/) && (if_text !~ /pull_request/)
-    pr = pr_trig() && !excl
+    # a reusable workflow (workflow_call) runs on its caller's event: judge its jobs as PR-path unless the file is a release
+    # callee-only reusable workflow (no schedule, push or dispatch trigger) runs on its caller's event: judge it as PR-path
+    callee_only = has_trig("workflow_call") && !has_trig("schedule") && !has_trig("push") && !has_trig("workflow_dispatch") && !release
+    pr = (pr_trig() || callee_only) && !excl
     target = (runs_on != "") ? runs_on : with_runs_on
     if (release && target ~ /clean-room/) seen_clean = 1
     if (target == "") {
@@ -44,8 +47,11 @@ function judge_job(    excl, pr, target, release) {
     if (pr) npr++
     if (pr && target ~ /clean-room/ && !is_intel(target) && !pr_tier2(target))
         bad(job, "lands on clean-room for pull_request: " target)
-    # every job of a release/tag workflow stays on clean-room, whatever its name or matrix; intel host-state and macOS builds are exempt
-    if (release && !pr && target !~ /clean-room/ && target !~ /matrix[.]/ && !is_intel(target) && tolower(target) !~ /macos/)
+    # every job of a release/tag workflow, and every job NAMED release/publish/sign/tag/attest anywhere, stays on clean-room.
+    # Exempt: intel host-state, macOS builds, and matrix-driven GPU release lanes (binary-release.yml runs cuda on yoga/gx10
+    # through matrix.labels). The matrix exemption is a policy question for an operator ruling, not settled here.
+    rel_job = (tolower(job) ~ /release|publish|sign|tag|attest/)
+    if ((release || rel_job) && !pr && target !~ /clean-room/ && target !~ /matrix[.]/ && !is_intel(target) && tolower(target) !~ /macos/)
         bad(job, "release job is not on clean-room: " target)
 }
 function is_release_file() { return (wf ~ /^(release|binary-release|rc-cut)\.ya?ml$/) || has_trig("release") || has_trig("tags") }
