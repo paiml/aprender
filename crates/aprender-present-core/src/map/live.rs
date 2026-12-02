@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use super::histogram::{rebuild, Bins, Histogram};
 use super::layers::{Event, Layers, LensId, Outcome};
 use super::MapError;
 
@@ -41,6 +42,25 @@ fn in_range(cell: u32, cells: usize) -> bool {
 struct Column {
     seq: u64,
     values: Vec<f32>,
+    hist: Option<Histogram>,
+}
+
+impl Column {
+    /// Writes one in-range cell and moves it between histogram bins. Out-of-range cells are
+    /// ignored here; `apply_batch` has already refused them.
+    fn write(&mut self, cell: u32, value: f32) {
+        let Some(i) = usize::try_from(cell)
+            .ok()
+            .filter(|&i| i < self.values.len())
+        else {
+            return;
+        };
+        let old = self.values[i];
+        self.values[i] = value;
+        if let Some(hist) = self.hist.as_mut() {
+            hist.replace(Some(old), Some(value));
+        }
+    }
 }
 
 /// Client mirror of every registered lens column.
@@ -65,9 +85,32 @@ impl LiveColumns {
             Column {
                 seq: 0,
                 values: vec![0.0; cells],
+                hist: None,
             },
         );
         Ok(())
+    }
+
+    /// Attaches a histogram with `bins` edges to `lens`, counted from its current values.
+    ///
+    /// Refuses an unregistered lens and a lens that already has a histogram. After this the
+    /// histogram follows every applied batch and snapshot.
+    pub fn attach_histogram(&mut self, lens: LensId, bins: Bins) -> Result<(), MapError> {
+        let col = self
+            .columns
+            .get_mut(&lens)
+            .ok_or(MapError::UnknownLens(lens))?;
+        if col.hist.is_some() {
+            return Err(MapError::DuplicateLens(lens));
+        }
+        let cells: Vec<Option<f32>> = col.values.iter().map(|&v| Some(v)).collect();
+        col.hist = Some(rebuild(bins, &cells));
+        Ok(())
+    }
+
+    /// Histogram of `lens`, or `None` if the lens is unregistered or has none attached.
+    pub fn histogram(&self, lens: LensId) -> Option<&Histogram> {
+        self.columns.get(&lens).and_then(|c| c.hist.as_ref())
     }
 
     /// Last applied seq of `lens`, or `None` if it is not registered.
@@ -120,12 +163,7 @@ impl LiveColumns {
             return Err(MapError::NonFinite("value"));
         }
         for &(cell, value) in changes {
-            if let Some(slot) = usize::try_from(cell)
-                .ok()
-                .and_then(|i| col.values.get_mut(i))
-            {
-                *slot = value;
-            }
+            col.write(cell, value);
         }
         col.seq = seq;
         cache.handle(Event::LensDelta(lens))
@@ -159,7 +197,14 @@ impl LiveColumns {
         if hash_values(&values) != hash {
             return Err(MapError::Malformed("snapshot hash"));
         }
-        col.values = values;
+        let old = std::mem::replace(&mut col.values, values);
+        if let Some(hist) = col.hist.as_mut() {
+            for (&before, &after) in old.iter().zip(&col.values) {
+                if before.to_bits() != after.to_bits() {
+                    hist.replace(Some(before), Some(after));
+                }
+            }
+        }
         col.seq = seq;
         cache.handle(Event::LensDelta(lens))
     }
