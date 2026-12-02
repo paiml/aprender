@@ -8,8 +8,11 @@
 use std::fmt;
 
 pub mod aggregate;
+pub mod brush;
 pub mod camera;
 pub mod cull;
+pub mod dock_layout;
+pub mod dock_switch;
 pub mod hex;
 pub mod interact;
 pub mod layers;
@@ -17,6 +20,8 @@ pub mod link;
 pub mod live;
 pub mod lod;
 pub mod pick;
+pub mod pinch;
+pub mod search;
 pub mod sprites;
 pub mod tooltip;
 pub mod urlstate;
@@ -37,6 +42,8 @@ pub use layers::{
 pub use link::copy_link;
 pub use live::{hash_values, LiveColumns};
 pub use lod::{tier_for_radius, LodTier, BOUNDARIES_PX};
+pub use pinch::apply_pinch;
+pub use search::SearchIndex;
 pub use sprites::{generate_sprite, side_for_bucket, size_bucket, Sprite, SpriteAtlas};
 pub use tooltip::Tooltip;
 
