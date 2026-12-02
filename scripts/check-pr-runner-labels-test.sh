@@ -33,4 +33,14 @@ expect_red "reusable caller runs_on clean-room on pull_request" "$fx/bad-reusabl
 expect_red "release job moved off clean-room" "$fx/bad-release"
 expect_pass "real .github/workflows" "$here/../.github/workflows"
 
+# Release workflows must exist in the real tree: a missing one passed silently before (review of #7781).
+for f in release.yml binary-release.yml rc-cut.yml; do
+    if [ -f "$here/../.github/workflows/$f" ]; then
+        echo "ok    real tree has $f"
+    else
+        echo "FAIL  real tree has no $f"
+        fail=1
+    fi
+done
+
 exit "$fail"
