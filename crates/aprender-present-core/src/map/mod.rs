@@ -7,12 +7,18 @@
 
 use std::fmt;
 
+pub mod aggregate;
 pub mod camera;
 pub mod cull;
+pub mod hex;
+pub mod interact;
 pub mod layers;
 pub mod link;
+pub mod live;
 pub mod lod;
+pub mod pick;
 pub mod sprites;
+pub mod tooltip;
 pub mod urlstate;
 
 #[cfg(test)]
@@ -20,14 +26,19 @@ mod baseline_tests;
 #[cfg(test)]
 mod contract_tests;
 
+pub use aggregate::sum_by_region;
 pub use camera::{Camera2D, FlyTo, ZoomAnim};
 pub use cull::{visible_indices, Bounds};
+pub use hex::HexGrid;
+pub use interact::Interaction;
 pub use layers::{
     EntityId, Event, Layers, LensId, Outcome, OverlayChange, Renders, CACHE_MARGIN_PX,
 };
 pub use link::copy_link;
+pub use live::{hash_values, LiveColumns};
 pub use lod::{tier_for_radius, LodTier, BOUNDARIES_PX};
 pub use sprites::{generate_sprite, side_for_bucket, size_bucket, Sprite, SpriteAtlas};
+pub use tooltip::Tooltip;
 
 /// Largest magnitude accepted for any coordinate, pixel offset or viewport size. With the scale
 /// range below, every product, quotient and difference the runtime forms stays finite.
@@ -54,6 +65,19 @@ pub enum MapError {
     OutOfRange(&'static str),
     /// Text that does not parse as the named value (URL state codec).
     Malformed(&'static str),
+    /// Two parallel slices (values and region ids) have different lengths.
+    LengthMismatch,
+    /// A delta batch's seq is not exactly one past the lens's last seq (stale, repeated or gap).
+    BadSeq {
+        /// The last seq the lens has applied.
+        have: u64,
+        /// The seq the batch carried.
+        got: u64,
+    },
+    /// A delta batch named a lens that was never registered.
+    UnknownLens(u32),
+    /// A lens was registered a second time.
+    DuplicateLens(u32),
 }
 
 impl fmt::Display for MapError {
@@ -66,6 +90,12 @@ impl fmt::Display for MapError {
             Self::ViewportMismatch => write!(f, "fly-to cameras must share a viewport size"),
             Self::OutOfRange(what) => write!(f, "{what} is outside the supported range"),
             Self::Malformed(what) => write!(f, "{what} is malformed"),
+            Self::LengthMismatch => write!(f, "value and region slices must have equal length"),
+            Self::BadSeq { have, got } => {
+                write!(f, "batch seq {got} does not follow seq {have}")
+            }
+            Self::UnknownLens(id) => write!(f, "lens {id} is not registered"),
+            Self::DuplicateLens(id) => write!(f, "lens {id} is already registered"),
         }
     }
 }
@@ -153,6 +183,16 @@ mod tests {
                 "pan is outside the supported range",
             ),
             (MapError::Malformed("sel"), "sel is malformed"),
+            (
+                MapError::LengthMismatch,
+                "value and region slices must have equal length",
+            ),
+            (
+                MapError::BadSeq { have: 4, got: 6 },
+                "batch seq 6 does not follow seq 4",
+            ),
+            (MapError::UnknownLens(9), "lens 9 is not registered"),
+            (MapError::DuplicateLens(9), "lens 9 is already registered"),
         ];
         for (err, want) in cases {
             assert_eq!(err.to_string(), want);
