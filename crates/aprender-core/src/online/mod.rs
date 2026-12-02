@@ -23,6 +23,7 @@ pub mod distillation_advanced;
 pub mod dpo;
 pub mod drift;
 pub mod eval_harness;
+pub mod ftrl;
 pub mod moe_construction;
 pub mod orchestrator;
 pub mod per_layer_merge;
