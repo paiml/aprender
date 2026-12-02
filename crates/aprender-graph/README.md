@@ -31,7 +31,7 @@ Call graphs, dependencies, AST traversals with 10-250x GPU acceleration.
 
 - **CSR Storage**: Compressed Sparse Row for O(1) neighbor queries
 - **GPU Acceleration**: BFS (250x), `PageRank` (100x) via WGSL shaders
-- **Parquet Persistence**: DuckDB-inspired columnar storage
+- **Parquet Persistence**: `DuckDB`-inspired columnar storage
 - **Louvain Clustering**: Community detection for code modules
 - **Anti-Pattern Detection**: God Class, Circular Dependencies, Dead Code
 - **VRAM Paging**: Morsel-based tiling for large graphs
