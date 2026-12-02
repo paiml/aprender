@@ -140,7 +140,9 @@ falsification_tests:
     command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
     curl -fsS -o /dev/null --max-time 10 https://huggingface.co/api/models/HuggingFaceTB/SmolLM2-135M-Instruct || { echo "CANNOT MEASURE: huggingface.co unreachable reason=network" >&2; exit 75; }
     D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache
-    apr run hf://HuggingFaceTB/SmolLM2-135M-Instruct "hi" 2>&1 >/dev/null | grep -qiE "backend|cpu|cuda" || { echo "F-FR-U00-006 (U-05): no backend line on stderr reason=output" >&2; exit 1; }
+    D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache
+    apr run hf://HuggingFaceTB/SmolLM2-135M-Instruct "hi" >/dev/null 2>$D/err || { echo "F-FR-U00-006 (U-05): apr run exited nonzero reason=exit" >&2; exit 1; }
+    grep -qiE "backend|cpu|cuda" $D/err || { echo "F-FR-U00-006 (U-05): no backend line on stderr reason=output" >&2; exit 1; }
   if_fails: step U-05 fails - the backend is silent; a user cannot tell CPU from GPU.
   mutation: >-
     remove the backend line; the grep must turn RED.
