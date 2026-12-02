@@ -55,8 +55,12 @@ fn on_pr_pool(job: &str, ro: &Value, if_text: &str) -> bool {
         // least one array must name the pool. A subset branch without the pool is therefore still judged.
         Value::String(s) => {
             // the pool branch only counts under the PR event; a string without that event guard is judged
-            // the PR event must be a conjunct (`... && ...`), not one branch of an OR
-            let pr_event = |t: &str| t.contains("event_name == 'pull_request' &&");
+            // the PR event must be the leading conjunct (`event_name == 'pull_request' && ...`), not a branch of an OR
+            let pr_event = |t: &str| {
+                let t = t.trim().trim_start_matches("${{").trim_start();
+                let t = t.strip_prefix("github.").unwrap_or(t);
+                t.starts_with("event_name == 'pull_request' &&")
+            };
             if !(pr_event(s) || pr_event(if_text)) {
                 return false;
             }
@@ -1504,4 +1508,18 @@ fn guard_is_wired_unmasked_into_every_event() {
     }
     let gone = real_mut("  mg-reuse-self-test:\n", "  mg-reuse-self-test-renamed:\n");
     red("job-renamed", &gone, "mg-reuse-self-test");
+}
+
+#[test]
+fn pr_pool_or_branch_is_not_exempt() {
+    // a PR-event term that is only one OR branch must not exempt the pool: a push run would land on it
+    let or_branch = Value::String(
+        r#"${{ github.event_name == 'push' || github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') }}"#.to_string(),
+    );
+    assert!(!on_pr_pool("build", &or_branch, ""));
+    let leading = Value::String(
+        r#"${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') }}"#
+            .to_string(),
+    );
+    assert!(on_pr_pool("build", &leading, ""));
 }

@@ -51,7 +51,8 @@ function judge_job(    excl, pr, target, release) {
     # Exempt: intel host-state, macOS builds, and matrix-driven GPU release lanes (binary-release.yml runs cuda on yoga/gx10
     # through matrix.labels). The matrix exemption is a policy question for an operator ruling, not settled here.
     # word match, so design/assign/staging/prerelease do not count as sign/tag/release
-    rel_job = (tolower(job) ~ /(^|[^a-z])(release|publish|sign|tag|attest)([^a-z]|$)/)
+    # word-start prefix, so signing/publishing/releasing match; design/staging/prerelease do not (fail closed on -ature etc.)
+    rel_job = (tolower(job) ~ /(^|[^a-z])(release|releas|publish|sign|tag|attest)[a-z]*/)
     if ((release || rel_job) && !pr && target !~ /clean-room/ && !is_intel(target) && tolower(target) !~ /macos/) {
         # matrix-driven release lane: exempt only while every labels: entry in the file names cuda or clean-room (END checks)
         if (target ~ /matrix[.]/) mx_seen = 1
@@ -60,8 +61,8 @@ function judge_job(    excl, pr, target, release) {
 }
 function is_release_file() { return (wf ~ /^(release|binary-release|rc-cut)\.ya?ml$/) || has_trig("release") || has_trig("tags") }
 BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; job = ""; in_on = 0; in_jobs = 0; mx_seen = 0; lab_bad = 0; reset_job() }
-# every labels: entry must name cuda or clean-room; a spot seat (burst-*) named in a matrix lane is red
-/labels:/ && $0 !~ /cuda|clean-room/ { lab_bad++ }
+# every labels:/runner:/runs_on:/os: entry must name "cuda" or "clean-room" as an exact quoted label, and no burst-* seat
+/(labels|runner|runs_on|os):/ && ($0 !~ /"(cuda|clean-room)"/ || $0 ~ /burst/) { lab_bad++ }
 # column-0 line that is not blank and not a comment: a top-level key
 /^[^ \t#]/ {
     if (job != "") { judge_job(); job = "" }
