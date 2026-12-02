@@ -407,7 +407,7 @@ impl InstructPipeline {
                 adapter_path.display()
             ))
         })?;
-        Self::inject_adapter_weights(lora_layers, &weights, num_layers);
+        Self::inject_adapter_weights(lora_layers, &weights, num_layers)?;
         eprintln!(
             "[adapter] Loaded trained LoRA adapter ({} tensors) from {}",
             weights.len(),
@@ -420,11 +420,15 @@ impl InstructPipeline {
     ///
     /// Maps PEFT tensor names (e.g., `base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight`)
     /// to the corresponding LoRA layer index. Layers are ordered as [Q(0), V(0), Q(1), V(1), ...].
+    ///
+    /// # Errors
+    /// Returns `Error::ConfigError` when the adapter has no tensors or when some of them
+    /// do not map to a layer of this model (FT-21: a partial load is a refused load).
     fn inject_adapter_weights(
         lora_layers: &mut [LoRALayer],
         weights: &[(String, Vec<f32>)],
         num_layers: usize,
-    ) {
+    ) -> crate::Result<()> {
         let mut loaded = 0usize;
         for (name, data) in weights {
             // Parse layer index from "layers.{idx}" in the tensor name
@@ -456,7 +460,14 @@ impl InstructPipeline {
                 loaded += 1;
             }
         }
+        if weights.is_empty() || loaded != weights.len() {
+            return Err(crate::Error::ConfigError(format!(
+                "injected {loaded}/{} adapter tensors",
+                weights.len()
+            )));
+        }
         eprintln!("[adapter] Injected {loaded}/{} weight tensors", weights.len());
+        Ok(())
     }
 }
 

@@ -50,3 +50,48 @@ fn unreadable_trained_adapter_refuses_the_load_4698() {
     );
     assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
 }
+
+/// Writes a valid PEFT adapter holding one 1x1 tensor called `tensor_name`.
+fn write_one_tensor_adapter(dir: &std::path::Path, tensor_name: &str) {
+    let config = r#"{"peft_type":"LORA","r":4,"lora_alpha":8.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none"}"#;
+    std::fs::write(dir.join("adapter_config.json"), config).expect("write config");
+    let bytes = [0u8; 4];
+    let view = safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![1, 1], &bytes)
+        .expect("valid F32 view");
+    let out = safetensors::serialize(vec![(tensor_name, view)], None).expect("serialize");
+    std::fs::write(dir.join("adapter_model.safetensors"), out).expect("write adapter");
+}
+
+/// FT-21 falsifier: a valid adapter whose only tensor names a layer the model does not
+/// have refuses the load. It must not report success with the tensor silently dropped.
+#[test]
+fn out_of_range_adapter_layer_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    write_one_tensor_adapter(
+        dir.path(),
+        "base_model.model.model.layers.99.self_attn.q_proj.lora_A.weight",
+    );
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("a partly matching trained adapter must refuse the load");
+    let msg = err.to_string();
+    assert!(msg.contains("injected 0/1 adapter tensors"), "wrong refusal, got: {msg}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
+/// The in-range twin of the falsifier above: a tensor on layer 0 still loads.
+#[test]
+fn in_range_adapter_layer_loads() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    write_one_tensor_adapter(
+        dir.path(),
+        "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight",
+    );
+
+    InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect("an in-range adapter tensor must load");
+    assert_eq!(layers[0].lora_a().data().len(), 1, "layer 0 lora_a must take the 1-element tensor");
+}
