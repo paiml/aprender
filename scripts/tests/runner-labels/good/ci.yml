@@ -22,7 +22,7 @@ jobs:
   smells:
     uses: example/.github/.github/workflows/x.yml@abc
     with:
-      runs_on: '["self-hosted","tier2"]'
+      runs_on: ${{ github.event_name == 'pull_request' && '["self-hosted","Linux","X64","tier2"]' || '["self-hosted","Linux","X64","clean-room"]' }}
   host:
     runs-on: [self-hosted, Linux, X64, clean-room, intel]
     steps:

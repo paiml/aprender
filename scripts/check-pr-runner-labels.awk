@@ -45,6 +45,9 @@ function judge_job(    excl, pr, target, release) {
         return
     }
     if (pr) npr++
+    # a reusable caller with a LITERAL runs_on (no expression) on a workflow that also runs on push, tags, merge_group, schedule or dispatch: the same label runs on those events too, so push to main scans tier2 and a tag never reaches clean-room (review #7781 defect 1)
+    if (with_runs_on != "" && runs_on == "" && with_runs_on !~ /[$][{][{]/ && with_runs_on !~ /clean-room/ && !is_intel(with_runs_on) && !excl && (has_trig("push") || has_trig("tags") || has_trig("merge_group") || has_trig("schedule") || has_trig("workflow_dispatch") || has_trig("release")))
+        bad(job, "unconditional literal reusable runs_on on a push/tag path: " with_runs_on)
     if (pr && target ~ /clean-room/ && !is_intel(target) && !pr_tier2(target))
         bad(job, "lands on clean-room for pull_request: " target)
     # every job of a release/tag workflow, and every job NAMED release/publish/sign/tag/attest anywhere, stays on clean-room.

@@ -42,6 +42,7 @@ expect_red "flow list on the line after on: with a clean-room PR job" "$fx/bad-f
 expect_red "unparseable on: trigger (fail closed)" "$fx/bad-unparseable-on"
 expect_red "pull_request_target on clean-room" "$fx/bad-pull-request-target"
 expect_red "reusable caller runs_on clean-room on pull_request" "$fx/bad-reusable"
+expect_red "reusable caller with an unconditional literal tier2 runs_on (push to main scans tier2)" "$fx/bad-reusable-unconditional"
 expect_red "release job moved off clean-room" "$fx/bad-release"
 expect_red "release-triggered job with an unmatched name on a literal tier2 label" "$fx/bad-release-unnamed"
 expect_pass "matrix-driven GPU release lane (exemption under operator review, pinned here)" "$fx/good-release-matrix-gpu"
