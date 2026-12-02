@@ -1216,4 +1216,18 @@ mod tests {
         });
         assert_eq!(input.get_value(), "hello"); // Truncated to 5
     }
+
+    #[test]
+    fn test_to_html_escapes_every_interpolated_field() {
+        let input = TextInput::new()
+            .value("<script>x</script>\"q")
+            .placeholder("<b>p</b>")
+            .with_test_id("\"><img src=x onerror=1>")
+            .with_accessible_name("a&b<c>");
+        let html = input.to_html();
+        assert!(!html.contains("<script>"), "value leaked markup: {html}");
+        assert!(!html.contains("<img"), "test id leaked markup: {html}");
+        assert!(!html.contains("<b>p"), "placeholder leaked markup: {html}");
+        assert!(html.contains("&lt;script&gt;"), "value not escaped: {html}");
+    }
 }
