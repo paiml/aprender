@@ -99,7 +99,7 @@ pub fn load_instruct_corpus(path: &Path) -> crate::Result<Vec<InstructSample>> {
         if line.is_empty() {
             continue;
         }
-        let sample: InstructSample = serde_json::from_str(line).map_err(|e| {
+        let sample = parse_instruct_line(line).map_err(|e| {
             crate::Error::ConfigError(format!("Invalid JSONL at line {}: {e}", line_num + 1))
         })?;
 
@@ -151,6 +151,32 @@ pub fn instruct_corpus_stats(samples: &[InstructSample]) -> InstructCorpusStats 
         with_system,
         sources,
     }
+}
+
+/// Parses one instruct JSONL line (FT-11a). A row with `response` parses as it always
+/// has. A row with `output` and no `response` is Alpaca: the output is the response, and
+/// a non-empty `input` is appended to the instruction after a blank line. A row with
+/// neither is an error.
+pub fn parse_instruct_line(line: &str) -> Result<InstructSample, String> {
+    let v: serde_json::Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    if v.get("response").is_some() {
+        return serde_json::from_value(v).map_err(|e| e.to_string());
+    }
+    let output = v
+        .get("output")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("row has neither response nor output")?;
+    let instruction = v
+        .get("instruction")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("alpaca row is missing instruction")?;
+    let input = v.get("input").and_then(serde_json::Value::as_str).unwrap_or("");
+    let instruction = if input.trim().is_empty() {
+        instruction.to_string()
+    } else {
+        format!("{instruction}\n\n{input}")
+    };
+    Ok(InstructSample { instruction, response: output.to_string(), system: None, metadata: None })
 }
 
 #[cfg(test)]
@@ -312,4 +338,24 @@ pub fn load_preference_pairs(path: &std::path::Path) -> Result<Vec<PreferenceSam
         samples.push(sample);
     }
     Ok(samples)
+}
+
+/// FT-11a: Alpaca rows (`output`, optional `input`) load alongside `response` rows.
+#[cfg(test)]
+mod alpaca_tests {
+    use super::*;
+
+    #[test]
+    fn alpaca_row_loads_with_input_appended() {
+        let s = parse_instruct_line(r#"{"instruction":"Add","input":"1 2","output":"3"}"#)
+            .expect("alpaca row must parse");
+        assert_eq!(s.instruction, "Add\n\n1 2");
+        assert_eq!(s.response, "3");
+
+        let no_input = parse_instruct_line(r#"{"instruction":"Hi","input":"","output":"Hello"}"#)
+            .expect("empty input is not appended");
+        assert_eq!(no_input.instruction, "Hi");
+
+        assert!(parse_instruct_line(r#"{"instruction":"Hi"}"#).is_err());
+    }
 }
