@@ -598,3 +598,27 @@ fn test_brick_verify_measures_latency_and_fails_on_overrun() {
     );
     assert!(slow.passed.is_empty());
 }
+
+#[test]
+fn test_verify_measured_failed_entries_carry_a_reason() {
+    // Each failed entry pairs the assertion with why it failed (review FAIL path).
+    let v = verify_measured(
+        &[
+            BrickAssertion::MaxLatencyMs(0),
+            BrickAssertion::Custom {
+                name: "unmeasured".into(),
+                validator_id: 0,
+            },
+        ],
+        || std::thread::sleep(std::time::Duration::from_millis(5)),
+    );
+    assert_eq!(v.failed.len(), 2);
+    let (over, over_reason) = &v.failed[0];
+    assert!(matches!(over, BrickAssertion::MaxLatencyMs(0)));
+    assert!(
+        over_reason.contains("over the 0 ms budget"),
+        "{over_reason}"
+    );
+    let (_, unmeasured_reason) = &v.failed[1];
+    assert_eq!(unmeasured_reason, "no measurement here");
+}

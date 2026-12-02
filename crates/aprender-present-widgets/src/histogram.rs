@@ -104,7 +104,14 @@ pub(crate) fn verify_measured(
             {
                 passed.push(assertion.clone());
             }
-            _ => failed.push(assertion.clone()),
+            BrickAssertion::MaxLatencyMs(ms) => failed.push((
+                assertion.clone(),
+                format!(
+                    "render took {} ms, over the {ms} ms budget",
+                    elapsed.as_millis()
+                ),
+            )),
+            _ => failed.push((assertion.clone(), "no measurement here".into())),
         }
     }
     BrickVerification {
