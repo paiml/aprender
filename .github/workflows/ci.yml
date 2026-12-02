@@ -1092,4 +1092,4 @@ jobs:
         with:
           persist-credentials: false
       - name: GATE-TRUTH-001 classifier self-test (ORDER 143)
-        run: sh scripts/ci/gate_truth_test.sh
+        run: sh scripts/ci/gate_truth_test.sh && sh scripts/ci/gate_verdict_test.sh
