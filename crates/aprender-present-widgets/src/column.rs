@@ -818,4 +818,35 @@ mod html_contract_tests {
             assert!(!html.contains("<script"), "{name} leaked markup: {html}");
         }
     }
+
+    /// AC-0214 falsifier: a container forwards its children's markup, so every leaf widget must escape
+    /// its own interpolated values. A script payload must not survive inside a Column.
+    #[test]
+    fn container_escapes_script_in_every_leaf_widget() {
+        use crate::{Chart, Checkbox, DataCard, TextInput, Toggle, Tooltip};
+        let payload = "<script>alert(1)</script>";
+        let htmls = [
+            Column::new()
+                .child(Checkbox::new().label(payload))
+                .to_html(),
+            Column::new().child(Toggle::new().label(payload)).to_html(),
+            Column::new().child(Tooltip::new(payload)).to_html(),
+            Column::new().child(DataCard::new(payload)).to_html(),
+            Column::new().child(Chart::new().title(payload)).to_html(),
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .value(payload)
+                        .placeholder(payload)
+                        .with_accessible_name(payload),
+                )
+                .to_html(),
+        ];
+        for html in htmls {
+            assert!(
+                !html.contains("<script>"),
+                "script survived inside a container: {html}"
+            );
+        }
+    }
 }
