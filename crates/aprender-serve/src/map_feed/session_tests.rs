@@ -219,3 +219,14 @@ fn map_feed_session_live_gap_is_an_error_naming_both_seqs() {
     );
     assert_eq!(session.sent_seq(), 3, "a refused batch advances nothing");
 }
+
+#[test]
+fn map_feed_session_gap_display_names_both_seqs() {
+    let gap = SessionGap {
+        expected: 4,
+        got: 6,
+    };
+    assert_eq!(gap.to_string(), "live batch 6 arrived, expected 4");
+    let as_error: &dyn std::error::Error = &gap;
+    assert_eq!(as_error.to_string(), "live batch 6 arrived, expected 4");
+}

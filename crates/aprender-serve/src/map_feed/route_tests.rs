@@ -475,3 +475,69 @@ async fn map_feed_route_snapshot_carries_the_nonzero_server_epoch() {
         other => panic!("a fresh client gets one snapshot, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn map_feed_route_closes_an_undecodable_hello_with_a_policy_close() {
+    let addr = spawn(shared(EPOCH, 8)).await;
+    let mut ws = connect_silent(addr).await;
+    // A Hello is exactly 16 bytes. Three bytes are refused with a close, never a panic.
+    ws.send(Message::Binary(vec![1, 2, 3]))
+        .await
+        .expect("bad hello sent");
+    let closing = timeout(FRAME_WAIT, ws.next())
+        .await
+        .expect("the server answers the bad hello")
+        .expect("a close frame, not an open stream")
+        .expect("no websocket error");
+    match closing {
+        Message::Close(Some(frame)) => {
+            assert_eq!(u16::from(frame.code), 1008, "a policy close");
+            assert_eq!(frame.reason, "bad hello");
+        },
+        other => panic!("expected a close frame, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn map_feed_route_ends_quietly_when_the_client_closes_before_hello() {
+    let addr = spawn(shared(EPOCH, 8)).await;
+    let mut ws = connect_silent(addr).await;
+    ws.send(Message::Close(None)).await.expect("close sent");
+    // Nothing is owed before a Hello, so the session ends with no data frame.
+    let next = timeout(FRAME_WAIT, ws.next())
+        .await
+        .expect("the server ends the session");
+    assert!(
+        !matches!(next, Some(Ok(Message::Binary(_)))),
+        "no data frame before a hello, got {next:?}"
+    );
+}
+
+#[tokio::test]
+async fn map_feed_route_ignores_pings_and_other_column_batches_while_live() {
+    let shared = shared(EPOCH, 64);
+    shared
+        .register("other", CELLS)
+        .expect("register second column");
+    apply_steps(&shared, 0, 3, 1);
+    let addr = spawn(shared.clone()).await;
+
+    let mut client = Client::new();
+    let mut ws = connect(addr, client.hello()).await;
+    read_until(&mut ws, &mut client, 3).await;
+
+    // A client ping is a non-close message the live loop ignores.
+    ws.send(Message::Ping(Vec::new())).await.expect("ping sent");
+    // A batch for another column arrives on the same channel and must not be forwarded.
+    shared.apply("other", &changes(0, 9)).expect("apply other");
+    apply_steps(&shared, 3, 4, 1);
+    let live = read_until(&mut ws, &mut client, 4).await;
+    assert!(
+        matches!(live.as_slice(), [ServerFrame::Batch(batch)] if batch.seq == 4),
+        "only the column's batch 4 is forwarded, got {live:?}"
+    );
+    assert_eq!(
+        (client.mirror.seq, client.mirror.hash()),
+        server_state(&shared)
+    );
+}
