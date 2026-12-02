@@ -17,6 +17,7 @@
 //! ```
 
 pub mod keyframes;
+pub mod proj3d;
 pub mod svg;
 pub mod tui;
 pub mod wasm;
