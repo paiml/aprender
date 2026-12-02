@@ -22,6 +22,16 @@ const PADDING: f32 = 8.0;
 /// digits are noise for an `f64` and an absurd request must not cost memory.
 pub const MAX_PRECISION: usize = 15;
 
+/// Deserialize `precision` through the same clamp the builder applies, so a
+/// serialized tile cannot carry a precision the builder would refuse.
+fn deserialize_precision<'de, D>(deserializer: D) -> Result<usize, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let places = usize::deserialize(deserializer)?;
+    Ok(places.min(MAX_PRECISION))
+}
+
 /// Stat tile: a label, a headline value and an optional change.
 ///
 /// A value or delta that is not finite is stored as absent and shown as
@@ -33,6 +43,7 @@ pub struct StatTile {
     /// Headline value; `None` when the input was not finite
     value: Option<f64>,
     /// Decimal places for the value and delta
+    #[serde(deserialize_with = "deserialize_precision")]
     precision: usize,
     /// Change since the previous value; `None` when absent
     delta: Option<f64>,

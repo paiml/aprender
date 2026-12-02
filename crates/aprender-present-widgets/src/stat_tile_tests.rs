@@ -181,3 +181,14 @@ fn test_brick_contract() {
     assert!(tile.to_css().contains(".brick-stattile"));
     assert_eq!(Brick::test_id(&tile), Some("latency-tile"));
 }
+
+// ===== Review FAIL d061993631: deserialize must clamp precision (N4) =====
+
+#[test]
+fn test_deserialize_clamps_precision_to_max() {
+    let json = serde_json::to_string(&StatTile::new("x", 1.0)).expect("serialize");
+    let forged = json.replace("\"precision\":2", "\"precision\":1000");
+    assert_ne!(forged, json, "fixture must carry the precision field");
+    let tile: StatTile = serde_json::from_str(&forged).expect("deserialize");
+    assert_eq!(tile.get_precision(), MAX_PRECISION);
+}
