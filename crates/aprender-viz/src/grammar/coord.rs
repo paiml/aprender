@@ -196,46 +196,31 @@ mod tests {
     #[test]
     fn test_coord_cartesian() {
         let c = Coord::cartesian().xlim(0.0, 10.0).ylim(-5.0, 5.0);
-        match c {
-            Coord::Cartesian { xlim, ylim, flip } => {
-                assert_eq!(xlim, Some((0.0, 10.0)));
-                assert_eq!(ylim, Some((-5.0, 5.0)));
-                assert!(!flip);
-            }
-            _ => panic!("Expected Cartesian"),
-        }
+        assert!(matches!(
+            c,
+            Coord::Cartesian { xlim: Some((0.0, 10.0)), ylim: Some((-5.0, 5.0)), flip: false }
+        ));
     }
 
     #[test]
     fn test_coord_flip() {
         let c = Coord::cartesian().flip();
-        match c {
-            Coord::Cartesian { flip, .. } => assert!(flip),
-            _ => panic!("Expected Cartesian"),
-        }
+        assert!(matches!(c, Coord::Cartesian { flip: true, .. }));
     }
 
     #[test]
     fn test_coord_polar() {
         let c = Coord::polar().start_angle(std::f64::consts::PI).direction(-1);
-        match c {
-            Coord::Polar { start, direction } => {
-                assert!((start - std::f64::consts::PI).abs() < 0.001);
-                assert_eq!(direction, -1);
-            }
-            _ => panic!("Expected Polar"),
-        }
+        assert!(matches!(
+            c,
+            Coord::Polar { start, direction: -1 } if (start - std::f64::consts::PI).abs() < 0.001
+        ));
     }
 
     #[test]
     fn test_coord_fixed() {
         let c = Coord::fixed(1.5);
-        match c {
-            Coord::Fixed { ratio } => {
-                assert!((ratio - 1.5).abs() < 0.001);
-            }
-            _ => panic!("Expected Fixed"),
-        }
+        assert!(matches!(c, Coord::Fixed { ratio } if (ratio - 1.5).abs() < 0.001));
     }
 
     #[test]
@@ -282,24 +267,14 @@ mod tests {
     #[test]
     fn test_direction_positive() {
         let c = Coord::polar().direction(1);
-        match c {
-            Coord::Polar { direction, .. } => {
-                assert_eq!(direction, 1);
-            }
-            _ => panic!("Expected Polar"),
-        }
+        assert!(matches!(c, Coord::Polar { direction: 1, .. }));
     }
 
     #[test]
     fn test_direction_zero() {
         // Zero should be treated as positive (>=0)
         let c = Coord::polar().direction(0);
-        match c {
-            Coord::Polar { direction, .. } => {
-                assert_eq!(direction, 1);
-            }
-            _ => panic!("Expected Polar"),
-        }
+        assert!(matches!(c, Coord::Polar { direction: 1, .. }));
     }
 
     #[test]
