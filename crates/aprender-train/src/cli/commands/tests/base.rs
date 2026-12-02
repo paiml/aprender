@@ -589,7 +589,29 @@ fn test_audit_command_privacy() {
     };
 
     let result = audit::run_audit(args, LogLevel::Quiet);
-    assert!(result.is_ok());
+    assert!(result.is_err(), "privacy audit must refuse, not print PASS");
+}
+
+// Regression for paiml/aprender#7703: privacy and security printed a fixed
+// PASS with "0 found" counts that were never computed from the input.
+#[test]
+fn test_audit_privacy_and_security_refuse() {
+    let dir = TempDir::new().expect("temp file creation should succeed");
+    let model_path = dir.path().join("model.bin");
+    std::fs::write(&model_path, b"dummy model").expect("file write should succeed");
+
+    for audit_type in [AuditType::Privacy, AuditType::Security] {
+        let args = AuditArgs {
+            input: model_path.clone(),
+            audit_type,
+            protected_attr: None,
+            threshold: 0.8,
+            format: OutputFormat::Text,
+        };
+        let err = audit::run_audit(args, LogLevel::Quiet)
+            .expect_err("privacy and security audits must refuse");
+        assert!(err.contains("not implemented"), "refusal must say not implemented, got: {err}");
+    }
 }
 
 #[test]
@@ -607,7 +629,7 @@ fn test_audit_command_security() {
     };
 
     let result = audit::run_audit(args, LogLevel::Quiet);
-    assert!(result.is_ok());
+    assert!(result.is_err(), "security audit must refuse, not print PASS");
 }
 
 #[test]
@@ -1212,7 +1234,7 @@ fn test_run_command_audit() {
     };
 
     let result = run_command(cli);
-    assert!(result.is_ok());
+    assert!(result.is_err(), "privacy audit must refuse via run_command");
 }
 
 #[test]
