@@ -1,0 +1,15 @@
+schema: 1
+blocks:
+  - {id: frontmatter, kind: derived, generator: frontmatter, doc_kind: library, entrypoints: [gone]}
+  - {id: title, kind: derived, generator: cargo-meta, field: title}
+  - {id: badges, kind: derived, generator: badges, workflows: [ci.yml], license_file: LICENSE, crates_io: true}
+  - {id: what, kind: prose, file: docs/readme/prose/01-what.md, owner: gold, reviewed: "2026-11-01", max_words: 120}
+  - {id: install, kind: derived, generator: cargo-meta, field: install, comment: "CPU build", heading: Install}
+  - {id: usage, kind: derived, generator: cli-help, bin: gold, heading: Usage}
+  - {id: example, kind: derived, generator: example, path: examples/hello.rs, lang: rust}
+  - {id: workspace, kind: derived, generator: workspace-members, heading: Workspace}
+  - {id: make, kind: derived, generator: make-targets, heading: Make targets}
+  - {id: quality, kind: derived, generator: ci-commands, select: ["cargo test", "make lint"], heading: Quality signal}
+  - {id: contracts, kind: derived, generator: contracts-count}
+  - {id: contributing, kind: prose, file: docs/readme/prose/02-contributing.md, owner: gold, reviewed: "2026-11-01", max_words: 80}
+  - {id: license, kind: derived, generator: license, license_file: LICENSE, heading: License}

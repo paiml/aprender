@@ -1,0 +1,20 @@
+# vendored: w3c/data-shapes@gh-pages data-shapes-test-suite/tests/core/node/not-001.ttl (tests/oracle/w3c/node/not-001.ttl)
+id: node/not-001
+label: "Test of sh:not at node shape 001"
+prefix: "http://datashapes.org/sh/tests/core/node/not-001.test#"
+targeting: "sh:targetNode → rdf:type ex:Focus + targetClass"
+shapes:
+  - id: TestShape
+    targetClass: ex:Focus
+    not: {properties: [{path: ex:property, minCount: 1}]}
+    properties: []
+data: |
+  ex:InvalidResource1 rdf:type ex:Focus .
+  ex:ValidResource1 rdf:type ex:Focus .
+  ex:InvalidResource1 rdf:type rdfs:Resource .
+  ex:InvalidResource1 ex:property "some value" .
+  ex:ValidResource1 rdf:type rdfs:Resource .
+expect:
+  conforms: false
+  results:
+    - {focus: ex:InvalidResource1, component: not}

@@ -368,7 +368,7 @@ pv_bin_version_ok() {
     fi
     pv_bin_vok_all=$("$pv_bin_vok_bin" --version 2>&1) || pv_bin_vok_all=""
     pv_bin_vok_first=$(printf '%s\n' "$pv_bin_vok_all" | awk 'NR==1{print}') || pv_bin_vok_first=""
-    pv_bin_vok_semver=$(printf '%s\n' "$pv_bin_vok_all" | awk 'NR==1{print $2; exit}') || pv_bin_vok_semver=""
+    pv_bin_vok_semver=$(printf '%s\n' "$pv_bin_vok_all" | awk 'NR==1{print $2}') || pv_bin_vok_semver=""
     if [ "$pv_bin_vok_semver" != "$pv_bin_vok_declared" ]; then
         return 1
     fi
@@ -813,7 +813,7 @@ pv_bin_assert_fresh() {
     pv_bin_raw=$("$pv_bin_b" --version 2>&1) || pv_bin_vrc=$?
     pv_bin_vers="$pv_bin_raw"
     [ "$pv_bin_vrc" -eq 0 ] || pv_bin_vers=""
-    pv_bin_actual=$(printf '%s\n' "$pv_bin_vers" | awk 'NR==1{print $2; exit}') || pv_bin_actual=""
+    pv_bin_actual=$(printf '%s\n' "$pv_bin_vers" | awk 'NR==1{print $2}') || pv_bin_actual=""
     pv_bin_first=$(printf '%s\n' "$pv_bin_vers" | awk 'NR==1{print}') || pv_bin_first=""
     if [ "$pv_bin_actual" != "$pv_bin_declared" ]; then
         {
