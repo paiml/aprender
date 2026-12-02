@@ -17,4 +17,9 @@ check "cancelled is INFRA" INFRA "$("$C" cancelled "$X/defect.log" "$X/changed.t
 check "missing result is INFRA" INFRA "$("$C" missing)"
 check "skipped is INFRA" INFRA "$("$C" skipped)"
 check "failure with no log is INFRA" INFRA "$("$C" failure)"
+check "rustc --> path:line:col in the diff is DEFECT" "DEFECT crates/aprender-core/src/loss.rs:42" \
+    "$("$C" failure "$X/defect.log" "$X/changed.txt")"
+check "panicked at path:line:col in the diff is DEFECT" "DEFECT crates/aprender-core/src/loss.rs:43" \
+    "$("$C" failure "$X/panic.log" "$X/changed.txt")"
+check "panic outside every changed hunk is INFRA" INFRA "$("$C" failure "$X/panic-outside-hunk.log" "$X/changed.txt")"
 exit "$fail"

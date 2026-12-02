@@ -1,0 +1,2 @@
+thread 'loss::grad' panicked at crates/aprender-core/src/loss.rs:43:5:
+assertion failed
