@@ -105,8 +105,20 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         ),
         #[cfg(feature = "visualization")]
         Commands::Plot(args) => Some(plot_result(args, cli.json, cli.quiet)),
+        Commands::Readme(action) => Some(readme_result(action)),
         _ => None,
     }
+}
+
+/// `apr readme` exits 0 · 1 violations · 2 usage or unmeasured, run in the current directory.
+fn readme_result(action: &aprender_contracts_cli::readme_apr::Action) -> Result<(), CliError> {
+    let (code, text) = aprender_contracts_cli::readme_apr::run(action, std::path::Path::new("."));
+    if code == 0 {
+        println!("{text}");
+        return Ok(());
+    }
+    eprintln!("{text}");
+    std::process::exit(i32::from(code))
 }
 
 /// `apr plot` (#6991): the proven-only verb, run from the `plot_cli` library function, so
