@@ -238,8 +238,8 @@ fn every_example_recipe_passes_dry_run() {
         }
     }
     assert!(
-        n >= 7,
-        "expected tiny plus six notebook examples, found {n}"
+        n >= 8,
+        "expected tiny, six notebook examples and edge-lora, found {n}"
     );
 }
 
@@ -279,4 +279,25 @@ fn tiny_recipe_plan_is_byte_identical_to_main() {
         );
         assert_eq!(resolved["training"]["rank"], 8);
     }
+}
+
+/// #7635: the edge LoRA recipe ships, and its resolved plan names it.
+#[test]
+fn edge_lora_recipe_plan_names_edge_lora() {
+    let edge =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/recipes/edge-lora.yaml");
+    let out = apr(&[
+        "finetune",
+        "--recipe",
+        edge.to_str().unwrap(),
+        "--plan",
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"edge-lora\""));
 }

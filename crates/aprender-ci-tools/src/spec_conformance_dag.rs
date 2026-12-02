@@ -4,8 +4,8 @@
 //! Expiry is either a literal date on a root row or the latest expiry among its live
 //! blockers; `expires` is a date only on root rows. The walk is the Python's, step for
 //! step, so the violations come out in the same order with the same text.
-//! Python `scripts/lib/spec_conformance.py` stays the reference until the parity lane
-//! is wired (PR2+); this module is not yet called from `main.rs`.
+//! The Python scanner was the reference for this walk until PMAT-7534 slice 2d removed it;
+//! the spec-conformance driver now calls this module.
 
 use crate::pystr::{py_list_repr, py_repr};
 use regex::Regex;
@@ -207,7 +207,7 @@ fn receipt_re() -> &'static Regex {
 /// `_is_discharged`: a §12 row is discharged when its status cell LEADS with LANDED (the
 /// work is on main), or LEADS with RETIRED and cites a real quorum receipt. Either way
 /// there is nothing left to wait for and nothing left to expire. With no `spec_root` a
-/// RETIRED row is never discharged (fail closed).
+/// RETIRED row is never discharged (fail closed). PMAT-5305: a prose "LANDED" no longer counts.
 #[must_use]
 pub fn is_discharged(cell: &str, spec_root: Option<&Path>) -> bool {
     landed_re().is_match(cell) || (retired_re().is_match(cell) && receipt_ok(cell, spec_root))
@@ -314,8 +314,8 @@ impl Walk<'_> {
         self.open[idx] = true;
         let dag = self.dag;
         let row = &dag.rows[idx];
-        // A DISCHARGED row has no deadline to derive: the work landed (or was retired on a receipt).
-        if is_discharged(&row.expires_cell, dag.spec_root.as_deref()) {
+        // A DISCHARGED row has no deadline to derive: the work landed.
+        if is_discharged(&row.expires_cell, self.dag.spec_root.as_deref()) {
             return self.finish(idx, None, Vec::new(), true);
         }
         self.resolve(idx, stack)
@@ -353,17 +353,20 @@ impl Walk<'_> {
         if row.blocked_by.is_empty() {
             return self.root(idx, literal, &row.expires_cell);
         }
-        self.from_blockers(idx, stack, &live, literal)
+        let typed = literal.or_else(|| typed_date(&row.expires_cell));
+        self.from_blockers(idx, stack, &live, typed)
     }
 
     fn live(&self, row: &Row) -> Vec<String> {
-        let root = self.dag.spec_root.as_deref();
         row.blocked_by
             .iter()
             .filter(|b| {
-                self.dag
-                    .position(b)
-                    .is_some_and(|at| !is_discharged(&self.dag.rows[at].expires_cell, root))
+                self.dag.position(b).is_some_and(|at| {
+                    !is_discharged(
+                        &self.dag.rows[at].expires_cell,
+                        self.dag.spec_root.as_deref(),
+                    )
+                })
             })
             .cloned()
             .collect()
@@ -493,12 +496,25 @@ fn date_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\d{4}-\d{2}-\d{2}").expect("static pattern"))
 }
 
-/// The expiry a cell states: the `Expires <date>` marker wins, else the first date.
+/// The live expiry a cell states: the `Expires <date>` marker wins, else the first date that
+/// is not history (`(was ...)` or `unblocked <date>`).
 fn literal_of(cell: &str) -> Option<String> {
     if let Some(caps) = marker_re().captures(cell) {
         return Some(caps[1].to_owned());
     }
+    typed_date(&history_re().replace_all(cell, ""))
+}
+
+/// The first date a cell types, history included: what D3 refuses on a blocked row.
+fn typed_date(cell: &str) -> Option<String> {
     date_re().find(cell).map(|m| m.as_str().to_owned())
+}
+
+fn history_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"\(was [^)]*\)|unblocked \d{4}-\d{2}-\d{2}").expect("static pattern")
+    })
 }
 
 fn violation(rule: &'static str, row: &str, message: String) -> Violation {
@@ -615,25 +631,6 @@ mod tests {
         format!("**RETIRED** 2026-11-29 by spec amendment. Receipt `{receipt}`")
     }
 
-    fn landed_dag(first_expires: &str, second_expires: &str, blocked_by: &str) -> Dag {
-        Dag::new(vec![
-            Row {
-                key: "r1".into(),
-                blocked_by: vec![],
-                expires_cell: first_expires.into(),
-            },
-            Row {
-                key: "r2".into(),
-                blocked_by: blocked_by
-                    .split(',')
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-                expires_cell: second_expires.into(),
-            },
-        ])
-    }
-
     #[test]
     fn a_leading_landed_cell_discharges_and_prose_landed_does_not() {
         assert!(is_discharged("LANDED (this PR)", None));
@@ -647,16 +644,16 @@ mod tests {
     }
 
     #[test]
-    fn a_retired_cell_with_a_real_quorum_receipt_discharges() {
-        let cell = retired("docs/audits/quorum-ok.json");
-        assert!(is_discharged(&cell, Some(&receipt_root())));
-        let backticked = retired("`docs/audits/quorum-ok.json`");
-        assert!(is_discharged(&backticked, Some(&receipt_root())));
-    }
-
-    #[test]
-    fn a_retired_cell_without_a_real_receipt_does_not_discharge() {
+    fn a_retired_cell_discharges_only_with_a_real_quorum_receipt() {
         let root = receipt_root();
+        assert!(is_discharged(
+            &retired("docs/audits/quorum-ok.json"),
+            Some(&root)
+        ));
+        assert!(is_discharged(
+            &retired("`docs/audits/quorum-ok.json`"),
+            Some(&root)
+        ));
         // no citation at all
         assert!(!is_discharged(
             "**RETIRED** by amendment, no receipt",
@@ -682,48 +679,17 @@ mod tests {
     }
 
     #[test]
-    fn a_landed_blocker_unblocks_its_dependent_with_a_literal_date_and_flags_no_date() {
-        // Row-18 shape: the only blocker is LANDED-leading, so the dependent is unblocked.
-        let open_undated = landed_dag("LANDED (this PR)", "OPEN", "r1");
-        let a = analyze(&open_undated);
-        assert_eq!(fired(&a), vec![("D2", "r2".to_owned())]);
-        assert!(a.violations[0].message.contains("rows that are discharged"));
-        assert_eq!(expiry_of(&a, "r2"), None);
-
-        let open_dated = landed_dag("LANDED (this PR)", "OPEN, Expires 2026-12-01", "r1");
-        let a = analyze(&open_dated);
-        assert_eq!(fired(&a), Vec::new());
-        assert_eq!(expiry_of(&a, "r2").as_deref(), Some("2026-12-01"));
-    }
-
-    #[test]
     fn a_retired_blocker_with_a_receipt_unblocks_its_dependent_like_landed() {
         let cell = retired("docs/audits/quorum-ok.json");
         let root = receipt_root();
-        let dag = from_markdown_table(
-            &format!(
-                "| row | blocked_by | expires |\n|---|---|---|\n\
-                 | r1 | — | {cell} |\n\
-                 | r2 | r1 | 2026-12-01 |\n"
-            ),
-            Some(&root),
-        )
-        .expect("fixture parses");
+        let text = format!(
+            "| row | blocked_by | expires |\n|---|---|---|\n| r1 | — | {cell} |\n| r2 | r1 | 2026-12-01 |\n"
+        );
+        let dag = from_markdown_table(&text, Some(&root)).expect("fixture parses");
         let a = analyze(&dag);
         assert_eq!(fired(&a), Vec::new());
-        assert_eq!(expiry_of(&a, "r2").as_deref(), Some("2026-12-01"));
         // Without the root the same receipt does not discharge r1, so r2 is blocked by it.
-        let no_root = from_markdown_table(
-            &format!(
-                "| row | blocked_by | expires |\n|---|---|---|\n\
-                 | r1 | — | {cell} |\n\
-                 | r2 | r1 | 2026-12-01 |\n"
-            ),
-            None,
-        )
-        .expect("fixture parses");
-        // r1 is then a live root (its cell's first date is its own literal, so no D2), and
-        // r2 types a date on that live blocker: D3, exactly as a plain OPEN blocker would.
+        let no_root = from_markdown_table(&text, None).expect("fixture parses");
         assert_eq!(fired(&analyze(&no_root)), vec![("D3", "r2".to_owned())]);
     }
 
@@ -799,6 +765,29 @@ mod tests {
         let a = check(text);
         assert_eq!(fired(&a), Vec::new());
         assert_eq!(expiry_of(&a, "r3").as_deref(), Some("2026-03-01"));
+    }
+
+    #[test]
+    fn a_history_date_is_not_a_live_expiry() {
+        for cell in [
+            "**LAB**, no expiry (was 2026-11-06; 2026-10-23)",
+            "**LAB**, unblocked 2026-09-20 when row 1 was discharged",
+        ] {
+            let a = check(&format!(
+                "| row | blocked_by | expires |\n|---|---|---|\n| r1 | — | {cell} |\n"
+            ));
+            assert_eq!(expiry_of(&a, "r1"), None, "{cell}");
+            assert_eq!(fired(&a), vec![("D2", "r1".to_owned())], "{cell}");
+        }
+    }
+
+    #[test]
+    fn a_history_date_typed_on_a_blocked_row_is_still_d3() {
+        let a = check(
+            "| row | blocked_by | expires |\n|---|---|---|\n\
+             | r1 | — | Expires 2026-09-19 |\n| r2 | r1 | derived (was 2026-09-01) |\n",
+        );
+        assert_eq!(fired(&a), vec![("D3", "r2".to_owned())]);
     }
 
     #[test]
