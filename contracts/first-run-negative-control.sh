@@ -29,6 +29,8 @@ for bin in apr jq curl cargo pv; do
   command -v "$bin" >/dev/null 2>&1 || { echo "NOT RUN: $bin not on PATH" >&2; exit 75; }
 done
 [ -f "$yaml" ] || { echo "NOT RUN: contract not found: $yaml" >&2; exit 75; }
+# Every row must run from nothing (isolated HOME and XDG_CACHE_HOME); a broken body is a broken harness.
+bash "$here/first-run-isolation-selftest.sh" || { echo "F-FR-U00-014: a row is not isolated; the negative control is broken" >&2; exit 1; }
 apr --version 2>/dev/null | grep -q "$want" || { echo "NOT RUN: apr is not $want" >&2; exit 75; }
 
 # Print the body of the `test: |-` block of falsification test $1.

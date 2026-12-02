@@ -182,6 +182,7 @@ falsification_tests:
     On apr 0.75.4 it has tagged lines.
   test: |-
     command -v apr >/dev/null 2>&1 || { echo "CANNOT MEASURE: apr not on PATH" >&2; exit 75; }
+    D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache
     out=$(apr --help) || { echo "F-FR-U00-009 (U-08): apr --help exited nonzero reason=exit" >&2; exit 1; }
     grep -q "^Usage:" <<<"$out" || { echo "F-FR-U00-009 (U-08): no Usage line reason=output" >&2; exit 1; }
     grep -qE "GH-[0-9]+|PMAT-[0-9]+|CRUX-[A-Z]-[0-9]+|#[0-9]{3,}" <<<"$out" && { echo "F-FR-U00-009 (U-08): apr --help carries a ticket tag reason=output" >&2; exit 1; }
@@ -196,6 +197,8 @@ falsification_tests:
     module path in the snippet turns the test RED.
   test: |-
     command -v cargo >/dev/null 2>&1 || { echo "CANNOT MEASURE: cargo not on PATH" >&2; exit 75; }
+    REAL_CARGO=${CARGO_HOME:-$HOME/.cargo}; REAL_RUSTUP=${RUSTUP_HOME:-$HOME/.rustup}
+    D=$(mktemp -d); export HOME=$D XDG_CACHE_HOME=$D/.cache CARGO_HOME=$REAL_CARGO RUSTUP_HOME=$REAL_RUSTUP
     out=$(cargo test -p aprender-core --test readme_contract readme_library_usage_snippet_compiles 2>&1); rc=$?
     if [ $rc -ne 0 ] && grep -q "^cargo-memcap: REFUSED" <<<"$out"; then echo "CANNOT MEASURE: cargo-memcap refused the build reason=refused" >&2; exit 75; fi
     [ $rc -eq 0 ] || { echo "F-FR-U00-010 (U-10): the README snippet test failed reason=output" >&2; exit 1; }
