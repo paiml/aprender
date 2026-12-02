@@ -17,6 +17,7 @@ pub mod live;
 pub mod lod;
 pub mod minimap;
 pub mod pick;
+pub mod search;
 pub mod sprites;
 pub mod tooltip;
 pub mod urlstate;
@@ -37,6 +38,7 @@ pub use layers::{
 pub use live::{hash_values, LiveColumns};
 pub use lod::{tier_for_radius, LodTier, BOUNDARIES_PX};
 pub use minimap::Minimap;
+pub use search::SearchIndex;
 pub use sprites::{generate_sprite, side_for_bucket, size_bucket, Sprite, SpriteAtlas};
 pub use tooltip::Tooltip;
 
