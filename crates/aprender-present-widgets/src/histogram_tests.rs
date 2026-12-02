@@ -571,3 +571,30 @@ fn test_all_equal_five_gets_half_unit_domain() {
     assert!(close(lo, 4.5) && close(hi, 5.5), "domain was ({lo}, {hi})");
     assert_eq!(h.counts(), &[0, 0, 3, 0]);
 }
+
+#[test]
+fn test_to_fraction_huge_value_does_not_overflow_difference() {
+    // x - lo overflows here; the halved form must give (MAX/2 + 1e308/2) / (1e308/2).
+    let f = Scale::Linear
+        .to_fraction(f64::MAX, (-1e308, 0.0))
+        .expect("finite fraction");
+    assert!(f.is_finite(), "fraction must be finite, got {f}");
+    assert!((f - 2.797_693_134_862_315_8).abs() < 1e-9, "got {f}");
+}
+
+#[test]
+fn test_brick_verify_measures_latency_and_fails_on_overrun() {
+    let pass = verify_measured(&[BrickAssertion::MaxLatencyMs(1000)], || {});
+    assert!(pass.failed.is_empty());
+    assert_eq!(pass.passed.len(), 1);
+
+    let slow = verify_measured(&[BrickAssertion::MaxLatencyMs(0)], || {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    });
+    assert_eq!(
+        slow.failed.len(),
+        1,
+        "a 5 ms render must fail a 0 ms budget"
+    );
+    assert!(slow.passed.is_empty());
+}

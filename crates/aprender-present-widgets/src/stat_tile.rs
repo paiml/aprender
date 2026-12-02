@@ -7,7 +7,6 @@ use presentar_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::any::Any;
-use std::time::Duration;
 
 /// Text shown in place of a value that is not finite.
 const ABSENT_TEXT: &str = "n/a";
@@ -245,11 +244,10 @@ impl Brick for StatTile {
     }
 
     fn verify(&self) -> BrickVerification {
-        BrickVerification {
-            passed: self.assertions().to_vec(),
-            failed: vec![],
-            verification_time: Duration::from_micros(10),
-        }
+        crate::histogram::verify_measured(self.assertions(), || {
+            let _ = self.to_html();
+            let _ = self.to_css();
+        })
     }
 
     fn to_html(&self) -> String {

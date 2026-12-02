@@ -85,12 +85,42 @@ fn valid_domain(scale: Scale, domain: (f64, f64)) -> bool {
     lo.is_finite() && hi.is_finite() && hi > lo && (scale != Scale::Log || lo > 0.0)
 }
 
+/// Check brick assertions against a measured render. `render` runs once and
+/// is timed; `MaxLatencyMs(n)` passes only when the render took at most `n` ms.
+/// Any other assertion has no measurement here, so it is reported as failed.
+pub(crate) fn verify_measured(
+    assertions: &[BrickAssertion],
+    render: impl FnOnce(),
+) -> BrickVerification {
+    let start = std::time::Instant::now();
+    render();
+    let elapsed = start.elapsed();
+    let mut passed = Vec::new();
+    let mut failed = Vec::new();
+    for assertion in assertions {
+        match assertion {
+            BrickAssertion::MaxLatencyMs(ms)
+                if elapsed <= Duration::from_millis(u64::from(*ms)) =>
+            {
+                passed.push(assertion.clone());
+            }
+            _ => failed.push(assertion.clone()),
+        }
+    }
+    BrickVerification {
+        passed,
+        failed,
+        verification_time: elapsed,
+    }
+}
+
 /// Fraction of `x` between `lo` and `hi`. When `hi - lo` overflows, the
 /// operands are halved first so the result stays finite.
 fn fraction_between(x: f64, lo: f64, hi: f64) -> f64 {
+    let diff = x - lo;
     let width = hi - lo;
-    if width.is_finite() {
-        (x - lo) / width
+    if diff.is_finite() && width.is_finite() {
+        diff / width
     } else {
         (x * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5)
     }
@@ -536,11 +566,10 @@ impl Brick for Histogram {
     }
 
     fn verify(&self) -> BrickVerification {
-        BrickVerification {
-            passed: self.assertions().to_vec(),
-            failed: vec![],
-            verification_time: Duration::from_micros(10),
-        }
+        verify_measured(self.assertions(), || {
+            let _ = self.to_html();
+            let _ = self.to_css();
+        })
     }
 
     fn to_html(&self) -> String {
