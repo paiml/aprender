@@ -180,7 +180,7 @@ jobs:
   # its own PR, not first in the queue. gate requires it.
   mg-reuse-self-test:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -222,7 +222,7 @@ jobs:
     # "either pool" is not expressible; the option is a repo variable instead. Unset (the default) or anything but 'pr-x64' keeps the
     # X64 clean-room pool; PR_LIGHT_POOL=pr-x64 (and unsetting it) is the reversible switch. NO fallback: with the variable set and
     # both pr-x64 runners offline, pr-light queues until it is unset. pull_request only, so no merge_group or release path reads it.
-    runs-on: ${{ vars.PR_LIGHT_POOL == 'pr-x64' && fromJSON('["self-hosted","Linux","X64","pr-x64"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ vars.PR_LIGHT_POOL == 'pr-x64' && fromJSON('["self-hosted","Linux","X64","pr-x64"]') || fromJSON('["self-hosted","Linux","X64","tier2"]') }}
     timeout-minutes: 60
     # The PR-only sections (guard-tree, pr-review-sign) carry their own permissions blocks; one job token covers all.
     permissions: write-all
@@ -346,7 +346,7 @@ jobs:
     # on the same runner pool, matrix and features. A draft owes nothing until ready_for_review.
     if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && github.event.pull_request.draft != true }}
     # every event, merge_group included, takes the certified clean-room seats: [self-hosted, Linux, X64, clean-room]
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     # merge_group: 2 x p95 (8.9 min, 30 green queue runs, 2026-10-24) + 20 min for a cold image pull (the Set-up-runner pull has measured 20 min, sections.yml:94); the 240 stays for push.
     timeout-minutes: ${{ github.event_name == 'merge_group' && 40 || 240 }}
     # The sections carry their own permissions blocks (the sov provenance section
@@ -614,13 +614,13 @@ jobs:
       contents: read
     uses: paiml/.github/.github/workflows/runner-smells.yml@d768b8ac5abfa7d0038470fd38023a15323ac0aa # main at pin time (#114)
     with:
-      runs_on: '["self-hosted","Linux","X64","clean-room"]'
+      runs_on: '["self-hosted","tier2"]'
       scanner_ref: d768b8ac5abfa7d0038470fd38023a15323ac0aa
 
   x86-main-advisories:
     needs: [mg-reuse]
     if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 == '1' && github.event.pull_request.draft != true }}
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -700,7 +700,7 @@ jobs:
     # as on a push to main, so a red determinism-compare is found before the merge. This reverses the 2026-10-17 rule that
     # kept it off PR heads; the gate reads DET:determinism-compare on every event (scripts/check_determinism_wait.sh W10).
     if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && github.event.pull_request.draft != true }}
-    runs-on: [self-hosted, Linux, clean-room, ARM64]
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","ARM64","tier2"]') || fromJSON('["self-hosted","Linux","clean-room","ARM64"]') }}
     timeout-minutes: 120
     # T42: start only once x86-main has concluded. The ARM64 raster takes about a minute; before
     # this, the job sat on one of the two ARM64 clean-room runners for the full artifact wait (3600 s)
@@ -785,7 +785,7 @@ jobs:
   workspace-test-ran:
     needs: [workspace-test-shard]
     if: ${{ !cancelled() && needs.workspace-test-shard.result == 'success' && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
-    runs-on: [self-hosted, Linux, clean-room]
+    runs-on: [self-hosted, Linux, tier2]
     timeout-minutes: 5
     steps:
       - run: echo "this run owes and runs the test suite"
@@ -794,7 +794,7 @@ jobs:
     needs: [mg-reuse-wt]
     if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && github.event.pull_request.draft != true }}
     # same lane as x86-main: the plain clean-room seats on every event
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     # pull_request/push: >= section 150 (sections.yml:112) + the untimed ~20-min image pull on the full-tier fallback. merge_group is DELIBERATELY
     # below that section cap (NOAH 16:43Z: timeout = 2x p95, measured): the job wall ends the step first, by ruling.
     # The wall stays 180 on pull_request/push (not merge_group, below): a tier=full entry (Cargo.lock / root Cargo.toml / toolchain touched, or the base
@@ -875,8 +875,8 @@ jobs:
 
   workspace-test:
     # PR_SPOT_OPTIN=1 (unset by default) sends a pull_request run of this aggregator to the shared spot pool; it only reads needs.* results
-    # there. merge_group, push and every other event keep the clean-room labels. Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
-    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || fromJSON('["self-hosted","Linux","clean-room"]') }}
+    # there. merge_group, push and every other event keep the clean-room labels (a pull_request run without the opt-in runs on tier2). Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
+    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","clean-room"]') }}
     permissions:
       contents: read
     timeout-minutes: 10
@@ -961,8 +961,8 @@ jobs:
   ci-gate:
     name: ci / gate
     # PR_SPOT_OPTIN=1 (unset by default) sends a pull_request run of this aggregator to the shared spot pool; it only reads needs.* results
-    # there. merge_group, push and every other event keep the clean-room labels. Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
-    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    # there. merge_group, push and every other event keep the clean-room labels (a pull_request run without the opt-in runs on tier2). Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
+    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     permissions:
       contents: read
     timeout-minutes: 10
@@ -1013,8 +1013,8 @@ jobs:
 
   gate:
     # PR_SPOT_OPTIN=1 (unset by default) sends a pull_request run of this aggregator to the shared spot pool; it only reads needs.* results
-    # there. merge_group, push and every other event keep the clean-room labels. Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
-    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    # there. merge_group, push and every other event keep the clean-room labels (a pull_request run without the opt-in runs on tier2). Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
+    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     permissions:
       contents: read
     timeout-minutes: 22

@@ -1,0 +1,36 @@
+#!/bin/sh
+# ORDER 146: fixture test for check-pr-runner-labels.sh. Planted defects must turn the guard red; the good
+# fixture and the real workflows must pass. Usage: check-pr-runner-labels-test.sh
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+guard="$here/check-pr-runner-labels.sh"
+fx="$here/tests/runner-labels"
+fail=0
+
+expect_pass() {
+    if sh "$guard" "$2" >/dev/null 2>&1; then
+        echo "ok    pass: $1"
+    else
+        echo "FAIL  expected pass: $1"
+        fail=1
+    fi
+}
+
+expect_red() {
+    if sh "$guard" "$2" >/dev/null 2>&1; then
+        echo "FAIL  expected red: $1"
+        fail=1
+    else
+        echo "ok    red: $1"
+    fi
+}
+
+expect_pass "good fixture (mixed expression, list runs_on, intel exempt, release on clean-room)" "$fx/good"
+expect_red "mixed push/PR job left on clean-room" "$fx/bad-mixed"
+expect_red "list-form on: with pull_request job on clean-room" "$fx/bad-list-on"
+expect_red "reusable caller runs_on clean-room on pull_request" "$fx/bad-reusable"
+expect_red "release job moved off clean-room" "$fx/bad-release"
+expect_pass "real .github/workflows" "$here/../.github/workflows"
+
+exit "$fail"

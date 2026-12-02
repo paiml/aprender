@@ -32,15 +32,18 @@ fn repo() -> PathBuf {
 const SPOT: &str = r#"["self-hosted","burst-x64","burst-public"]"#;
 const WT: &str = r#"["self-hosted","Linux","clean-room"]"#;
 const X64: &str = r#"["self-hosted","Linux","X64","clean-room"]"#;
+// ORDER 146: a pull_request run without the spot opt-in lands on tier2; push and merge_group keep clean-room.
+const WT_TIER2: &str = r#"["self-hosted","Linux","tier2"]"#;
+const X64_TIER2: &str = r#"["self-hosted","Linux","X64","tier2"]"#;
 
 fn canonical(job: &str) -> Option<String> {
-    let clean = match job {
-        "workspace-test" => WT,
-        "ci-gate" | "gate" => X64,
+    let (clean, tier2) = match job {
+        "workspace-test" => (WT, WT_TIER2),
+        "ci-gate" | "gate" => (X64, X64_TIER2),
         _ => return None,
     };
     Some(format!(
-        "${{{{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('{SPOT}') || fromJSON('{clean}') }}}}"
+        "${{{{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('{SPOT}') || github.event_name == 'pull_request' && fromJSON('{tier2}') || fromJSON('{clean}') }}}}"
     ))
 }
 
@@ -76,7 +79,7 @@ const EXTERNAL_CALLS: [&str; 3] = [
     "paiml/.github/.github/workflows/fork-pr-closer.yml@830147e62523b292823e3134943de10265c4569e",
 ];
 /// The one `with.runs_on` an external call may pass, and which call may pass it.
-const SMELLS_RUNS_ON: &str = X64;
+const SMELLS_RUNS_ON: &str = r#"["self-hosted","tier2"]"#;
 
 /// Workflow keys are matched case-insensitively, as Actions does (`If:` is `if:`). Job ids use `Mapping::get`.
 fn key(m: &Mapping, k: &str) -> Option<Value> {

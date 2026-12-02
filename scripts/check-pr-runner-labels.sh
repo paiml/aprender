@@ -1,68 +1,26 @@
 #!/bin/sh
-# ORDER 146: PR-event jobs run on the general pool, not clean-room.
-# Fails if a workflow whose only trigger is pull_request still has a job on
-# clean-room (intel-labelled jobs are host-state and stay as they are), and if
-# a release/publish/sign workflow is missing or loses its clean-room jobs.
-# Triggers are read in all three YAML forms: block (`on:` then `  push:`),
-# scalar (`on: pull_request`) and flow (`on: [push, pull_request]`).
+# ORDER 146: every job of every workflow is judged by its effective runner label per event.
+# RED when a job that runs on pull_request still lands on clean-room (intel-labelled jobs are host-state and stay),
+# or when a release/tag job is not on clean-room. Rules live in check-pr-runner-labels.awk.
 # Usage: check-pr-runner-labels.sh [workflows-dir]
 set -eu
 
 dir="${1:-.github/workflows}"
-fail=0
-
-for f in "$dir"/*.yml; do
-    name=$(basename "$f")
-    # Triggers under the top-level `on:` key.
-    triggers=$(awk '
-        /^on:/ {
-            on = 1
-            rest = substr($0, 4)
-            if (rest ~ /[^ \t]/) {
-                # scalar or flow form on the same line
-                gsub(/[][,\t]/, " ", rest)
-                gsub(/ +#.*$/, "", rest)
-                n = split(rest, parts, " ")
-                for (i = 1; i <= n; i++) {
-                    k = parts[i]; gsub(/["\047]/, "", k); gsub(/:$/, "", k)
-                    if (k != "") printf "%s ", k
-                }
-                on = 0
-            }
-            next
-        }
-        /^[a-zA-Z]/ { on = 0 }
-        on && /^  [a-z_]+:/ { k = $1; sub(":", "", k); printf "%s ", k }
-    ' "$f")
-    pr_only=1
-    for t in $triggers; do
-        case "$t" in
-            pull_request | merge_group) ;;
-            *) pr_only=0 ;;
-        esac
-    done
-    if [ "$pr_only" = 1 ] && [ -n "$triggers" ]; then
-        bad=$(grep -n 'runs-on:.*clean-room' "$f" | grep -v 'intel' || true)
-        if [ -n "$bad" ]; then
-            echo "FAIL $name: PR-only workflow still on clean-room:"
-            echo "$bad"
-            fail=1
-        fi
+here=$(cd "$(dirname "$0")" && pwd)
+status=0
+judged=0
+for f in "$dir"/*.yml "$dir"/*.yaml; do
+    [ -f "$f" ] || continue
+    judged=$((judged + 1))
+    if ! awk -v wf="$(basename "$f")" -f "$here/check-pr-runner-labels.awk" "$f"; then
+        status=1
     fi
 done
-
-# Release/publish/sign workflows must exist and keep clean-room.
-for f in release.yml binary-release.yml rc-cut.yml; do
-    if [ ! -f "$dir/$f" ]; then
-        echo "FAIL $f: release workflow missing"
-        fail=1
-    elif ! grep -q 'clean-room' "$dir/$f"; then
-        echo "FAIL $f: release workflow lost clean-room"
-        fail=1
-    fi
-done
-
-if [ "$fail" = 0 ]; then
-    echo "PASS check-pr-runner-labels"
+if [ "$judged" = 0 ]; then
+    echo "FAIL no workflows under $dir"
+    status=1
 fi
-exit "$fail"
+if [ "$status" = 0 ]; then
+    echo "PASS check-pr-runner-labels ($judged workflow files)"
+fi
+exit "$status"

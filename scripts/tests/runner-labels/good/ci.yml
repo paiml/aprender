@@ -1,0 +1,29 @@
+name: good
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+jobs:
+  build:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    steps:
+      - run: true
+  test:
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    steps:
+      - run: true
+  lint:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: [self-hosted, Linux, X64, tier2]
+    steps:
+      - run: true
+  smells:
+    uses: example/.github/.github/workflows/x.yml@abc
+    with:
+      runs_on: '["self-hosted","tier2"]'
+  host:
+    runs-on: [self-hosted, Linux, X64, clean-room, intel]
+    steps:
+      - run: true

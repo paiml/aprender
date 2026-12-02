@@ -53,6 +53,7 @@ build:
 # Smoke tests (<2s): Minimal critical path verification (Section P: P2)
 # Only runs core API tests, no proptests, no encryption, no network
 check-pr-runner-labels: ## ORDER 146: PR-event jobs run on tier2, clean-room kept for release
+	@sh scripts/check-pr-runner-labels-test.sh
 	@sh scripts/check-pr-runner-labels.sh
 
 test-smoke: check-pr-runner-labels ## Smoke tests (<2s target, Section P: P2)
