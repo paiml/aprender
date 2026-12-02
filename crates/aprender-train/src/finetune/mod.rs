@@ -34,6 +34,7 @@ pub mod instruct_pipeline;
 pub mod instruct_trainer;
 pub mod linear_probe;
 pub mod multi_adapter_pipeline;
+pub mod packing;
 mod popperian;
 mod reproducibility;
 pub mod ring_allreduce;
