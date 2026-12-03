@@ -1,10 +1,10 @@
 //! `aprender-ci-tools`: one binary, one subcommand per ported Python helper.
 
 use aprender_ci_tools::{
-    coverage_report_scope, dag_status, git_patch_id, ladder_cells_produce, llama_fit_verdict,
-    lockfile_registry_packages, nextest_fail_fast, package_include_diff, publishable_crates,
-    spec_conformance_andon, spec_conformance_run, tarball_build_errors, tarball_shrink_report,
-    tarball_workspace,
+    coverage_report_scope, dag_status, dogfood_baseline, git_patch_id, ladder_cells_produce,
+    llama_fit_verdict, lockfile_registry_packages, nextest_fail_fast, package_include_diff,
+    publishable_crates, spec_conformance_andon, spec_conformance_run, tarball_build_errors,
+    tarball_shrink_report, tarball_workspace,
 };
 use clap::{ArgGroup, Parser, Subcommand};
 use std::io::{Read, Write};
@@ -166,6 +166,18 @@ enum Cmd {
         /// The nextest config, e.g. .config/nextest.toml.
         toml: PathBuf,
     },
+    /// The G2.3 coverage baselines re-derived from the surface ledger (was
+    /// scripts/dogfood_baseline.py, retired by PMAT-7774). Prints the report by default;
+    /// `--check` compares the contract's derived rows with it (exit 1 on drift); `--write`
+    /// splices the derived rows into the contract and leaves prose and `command:` lines alone.
+    DogfoodBaseline {
+        /// Compare the contract with the ledger instead of printing.
+        #[arg(long, conflicts_with = "write")]
+        check: bool,
+        /// Splice the derived rows into `contracts/apr-dogfood-coverage-v1.yaml`.
+        #[arg(long)]
+        write: bool,
+    },
 }
 
 fn cargo_metadata() -> Result<String, String> {
@@ -205,6 +217,28 @@ fn spec_conformance_cmd(opts: spec_conformance_run::Options) -> Result<String, R
         Ok((out, 0)) => Ok(out),
         Ok((out, code)) => Err((out, code, String::new())),
         Err(reason) => Err((String::new(), 2, reason)),
+    }
+}
+
+/// The `dogfood-baseline` verb: print the report, or `--check` / `--write` the contract.
+fn dogfood_baseline_cmd(check: bool, write: bool) -> Result<String, Refusal> {
+    let mode = if write {
+        dogfood_baseline::Mode::Write
+    } else if check {
+        dogfood_baseline::Mode::Check
+    } else {
+        dogfood_baseline::Mode::Print
+    };
+    let o = dogfood_baseline::run(
+        mode,
+        std::path::Path::new(dogfood_baseline::CSV_PATH),
+        std::path::Path::new(dogfood_baseline::CONTRACT_PATH),
+    );
+    // A zero code with a stderr note (the `--write` summary) still prints it.
+    if o.code == 0 && o.stderr.is_empty() {
+        Ok(o.stdout)
+    } else {
+        Err((o.stdout, o.code, o.stderr))
     }
 }
 
@@ -323,6 +357,7 @@ fn run(cmd: Cmd) -> Result<String, Refusal> {
             no_out,
             write,
         }),
+        Cmd::DogfoodBaseline { check, write } => dogfood_baseline_cmd(check, write),
         Cmd::NextestFailFast { reader, toml } => {
             // clap's value_parser admits only the two names parse() knows.
             let reader = nextest_fail_fast::Reader::parse(&reader)
