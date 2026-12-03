@@ -243,6 +243,17 @@ fn print_machine_output(args: &ComplyArgs, results: &[ComplianceResult]) {
     }
 }
 
+/// A JSON object from key/value pairs. Used where `serde_json::json!` would
+/// expand to `unwrap()` (GH-41).
+#[must_use]
+pub fn json_object(fields: Vec<(&str, serde_json::Value)>) -> serde_json::Value {
+    let map: serde_json::Map<String, serde_json::Value> = fields
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value))
+        .collect();
+    map.into()
+}
+
 /// Generate a compliance report in the specified format
 #[must_use]
 pub fn generate_comply_report(results: &[ComplianceResult], format: &ComplyOutputFormat) -> String {
@@ -251,23 +262,27 @@ pub fn generate_comply_report(results: &[ComplianceResult], format: &ComplyOutpu
             let json_results: Vec<_> = results
                 .iter()
                 .map(|r| {
-                    serde_json::json!({
-                        "id": r.id,
-                        "passed": r.passed,
-                        "details": r.details,
-                    })
+                    json_object(vec![
+                        ("id", r.id.clone().into()),
+                        ("passed", r.passed.into()),
+                        ("details", r.details.clone().into()),
+                    ])
                 })
                 .collect();
-            serde_json::json!({
-                "version": "1.0",
-                "timestamp": chrono::Utc::now().to_rfc3339(),
-                "results": json_results,
-                "summary": {
-                    "total": results.len(),
-                    "passed": results.iter().filter(|r| r.passed).count(),
-                    "failed": results.iter().filter(|r| !r.passed).count(),
-                }
-            })
+            let passed = results.iter().filter(|r| r.passed).count();
+            json_object(vec![
+                ("version", "1.0".into()),
+                ("timestamp", chrono::Utc::now().to_rfc3339().into()),
+                ("results", json_results.into()),
+                (
+                    "summary",
+                    json_object(vec![
+                        ("total", results.len().into()),
+                        ("passed", passed.into()),
+                        ("failed", (results.len() - passed).into()),
+                    ]),
+                ),
+            ])
             .to_string()
         }
         ComplyOutputFormat::Junit => {
@@ -545,19 +560,25 @@ fn find_html_files_in_dir(dir: &Path) -> Vec<std::path::PathBuf> {
 
 /// Recursively find files with extension
 fn find_files_recursive(dir: &Path, ext: &str, files: &mut Vec<std::path::PathBuf>) {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if !name.starts_with('.') && name != "target" && name != "node_modules" {
-                    find_files_recursive(&path, ext, files);
-                }
-            } else if path.extension().is_some_and(|e| e == ext) {
-                files.push(path);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if !is_skipped_dir(&path) {
+                find_files_recursive(&path, ext, files);
             }
+        } else if path.extension().is_some_and(|e| e == ext) {
+            files.push(path);
         }
     }
+}
+
+/// Hidden, build-output and dependency directories are not searched
+fn is_skipped_dir(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name.starts_with('.') || name == "target" || name == "node_modules"
 }
 
 #[cfg(test)]
