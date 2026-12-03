@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Case table for pr-fast (ORDER 222): scripts/ci/pr_fast_plan.sh (what a diff owes), scripts/ci/pr_fast_cargo.sh
+# (what runs for it, and that no exit code is swallowed) and `bash -n` of the ci.yml run blocks of the jobs involved.
+# Hermetic: a synthetic git repo and cargo metadata, a stub cargo. Needs bash, git, jq, yq.
+#   bash scripts/ci/pr_fast_plan_test.sh
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+t="$(mktemp -d "${TMPDIR:-/tmp}/pr-fast-test.XXXXXX")"; trap 'rm -rf -- "${t:?}"' EXIT
+pass=0 fail=0
+ok() { pass=$((pass + 1)); }
+no() { fail=$((fail + 1)); echo "FAIL $*"; }
+
+# --- synthetic workspace: root package aprender; leaf <- mid <- top; rootdep -> aprender; gpu has no dependent
+R="$t/repo"; mkdir -p "$R"
+pk() { # name dir kinds(space separated) deps...
+  local n="$1" d="$2" k="$3"; shift 3
+  jq -cn --arg n "$n" --arg m "$R/${d:+$d/}Cargo.toml" --arg k "$k" --arg deps "$*" \
+    '{name:$n, manifest_path:$m, targets:($k|split(" ")|map({name:., kind:[.]})), dependencies:($deps|split(" ")|map(select(.!="")|{name:.}))}'
+}
+{
+  pk aprender "" "lib bin test"
+  for c in aprender-core aprender-compute aprender-contracts aprender-contracts-cli aprender-gpu aprender-cuda-edge; do
+    pk "$c" "crates/$c" "lib test"
+  done
+  pk leaf crates/leaf "lib test"
+  pk mid crates/mid "lib" leaf
+  pk top crates/top "bin" mid
+  pk rootdep crates/rootdep "lib" aprender
+} | jq -s '{packages:.}' > "$t/meta.json"
+G() { git -C "$R" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+G init -q
+mkdir -p "$R/crates/leaf/src" && echo a > "$R/crates/leaf/src/old.rs" && echo b > "$R/crates/leaf/src/moved.rs"
+echo seed > "$R/seed"; G add -A; G commit -qm base; BASE="$(G rev-parse HEAD)"
+
+plan() { # BASE HEAD -> $t/out
+  rm -rf -- "${t:?}/out"
+  ( cd "$R" && AFFECTED_META="$t/meta.json" AFFECTED_ROOT="$R" bash "$here/pr_fast_plan.sh" "$1" "$2" "$t/out" ) > "$t/plan.log" 2>&1
+}
+got() { # "MODE name:role ..." sorted
+  local m; m="$(cat "$t/out/mode.txt")"
+  echo "$m $(awk '{print $1 ":" $2}' "$t/out/crates.txt" | sort | paste -sd' ')" | sed 's/ *$//'
+}
+check_head() { # name want
+  if plan "$BASE" HEAD && [ "$(got)" = "$2" ]; then ok; else no "$1: want [$2] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
+  G reset -q --hard "$BASE"; G clean -qfdx
+}
+row() { # name want paths...
+  local n="$1" want="$2" p; shift 2
+  for p in "$@"; do mkdir -p "$R/$(dirname "$p")"; echo x >> "$R/$p"; done
+  G add -A -f; G commit -qm c
+  check_head "$n" "$want"
+}
+S="aprender-contracts:dep"
+# must run
+row "root bin" "SOME aprender:direct rootdep:dep" src/bin/apr.rs
+row "root lib" "SOME aprender:direct rootdep:dep" src/lib.rs
+row "root test" "SOME aprender:direct" tests/e2e_cli_t.rs
+row "root test fixture is unmapped" ALL tests/fixtures/x.json
+row "contracts yaml" "SOME aprender-contracts-cli:dep aprender-contracts:direct aprender-core:dep" contracts/x-v1.yaml
+row "contracts binding" ALL contracts/binding.yaml
+row "contracts build input" ALL contracts/kernel-fusion-v1.yaml
+row "transitive reverse deps" "SOME $S leaf:direct mid:dep top:dep" crates/leaf/src/lib.rs
+row "crate integration test" "SOME $S mid:direct top:dep" crates/mid/tests/foo.rs
+row "crate manifest" ALL crates/leaf/Cargo.toml
+row "crate non-rs file" ALL crates/leaf/README.md
+row "crate build.rs" ALL crates/leaf/build.rs
+row "core crate" ALL crates/aprender-compute/src/lib.rs
+row "only an excluded GPU crate" ALL crates/aprender-gpu/src/lib.rs
+row "root Cargo.toml" ALL Cargo.toml
+row "Cargo.lock" ALL Cargo.lock
+row "toolchain" ALL rust-toolchain.toml
+row "cargo config" ALL .cargo/config.toml
+row "workflow" ALL .github/workflows/ci.yml
+row "ci dir" ALL ci/sections.yml
+row "scripts" ALL scripts/x.sh
+row "unknown path" ALL somewhere/else.bin
+row "unknown root file" ALL Makefile
+row "unmapped crate dir" ALL crates/nomanifest/src/lib.rs
+row "embedded doc" ALL docs/audits/prm-001/prereg.lock
+row "docs plus a crate" "SOME $S leaf:direct mid:dep top:dep" docs/a.md crates/leaf/src/lib.rs
+row "docs plus unknown" ALL docs/a.md somewhere/else.bin
+# may be empty
+row "docs only" NONE docs/a.md docs/sub/b.txt
+row "root markdown and agent memory" NONE README.md .claude/x/y.md
+# deletions and renames
+G rm -q crates/leaf/src/old.rs; G commit -qm d; check_head "deleted source file" "SOME $S leaf:direct mid:dep top:dep"
+mkdir -p "$R/docs"; G mv crates/leaf/src/moved.rs docs/moved.md; G commit -qm r; check_head "rename out of a crate" "SOME $S leaf:direct mid:dep top:dep"
+G rm -q seed; G commit -qm s; check_head "deleted unknown file" ALL
+G commit -qm e --allow-empty; check_head "empty diff" ALL
+if plan 0000000000000000000000000000000000000000 HEAD; then no "bad base must exit non-zero"; else ok; fi
+
+# --- pr_fast_cargo.sh with a stub cargo
+mkdir -p "$t/bin"
+cat > "$t/bin/cargo" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$CARGO_LOG"
+echo "${CI-unset}" >> "$CARGO_LOG.ci"
+case "$*" in *"${CARGO_FAIL:-@never@}"*) exit 7 ;; esac
+STUB
+chmod +x "$t/bin/cargo"
+cargo_run() { # mode failpattern rows...
+  rm -rf -- "${t:?}/p"; mkdir -p "$t/p"; echo "$1" > "$t/p/mode.txt"; local f="$2"; shift 2
+  : > "$t/p/crates.txt"; [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$t/p/crates.txt"
+  : > "$t/cargo.log"; : > "$t/cargo.log.ci"
+  env -u CI PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL="$f" bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1
+}
+has() { if grep -qE -- "$2" "$t/cargo.log"; then ok; else no "$1: no cargo call matching [$2]"; fi; }
+X='--exclude aprender-gpu --exclude aprender-cuda-edge'
+if cargo_run ALL @never@; then ok; else no "ALL run"; fi
+# `docker run` does not inherit the runner's CI; tests that need a host-installed binary read it
+if grep -qx true "$t/cargo.log.ci" && ! grep -qvx true "$t/cargo.log.ci"; then ok; else no "cargo must see CI=true inside the container"; fi
+has "ALL lint" "^clippy --workspace $X --lib --bins --locked -- -D warnings"
+has "ALL tests" "^nextest run --profile ci --workspace $X --exclude aprender-compute --lib --bins --locked"
+has "ALL compute" "^test -p aprender-compute --lib --locked"
+has "ALL root e2e" "^test -p aprender --tests --locked"
+has "ALL compile-only every target of the workspace" "^check --workspace $X --all-targets --locked$"
+rows=("leaf direct lib,test" "top dep bin" "aprender-compute dep lib,test")
+if cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run"; fi
+has "SOME lint" "^clippy -p leaf -p top -p aprender-compute --lib --bins --locked -- -D warnings"
+has "SOME lib+bin tests" "^nextest run --profile ci -p leaf -p top --lib --bins --locked"
+has "SOME compute" "^test -p aprender-compute --lib --locked"
+has "SOME compiles all test targets" "^test -p leaf -p top -p aprender-compute --tests --no-run --locked"
+has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
+has "SOME runs changed crate integration tests" "^test -p leaf --test \* --locked"
+if cargo_run SOME @never@ "top direct bin"; then ok; else no "bin-only run"; fi
+has "bin-only lint has no --lib" "^clippy -p top --bins --locked"
+if cargo_run NONE @never@ && [ ! -s "$t/cargo.log" ]; then ok; else no "NONE must run no cargo"; fi
+for f in clippy nextest "-p aprender-compute" "-p aprender --tests"; do
+  if cargo_run ALL "$f"; then no "ALL swallowed a failing [$f]"; else ok; fi
+done
+for f in clippy nextest "-p aprender-compute --lib" --no-run "--test *" "--all-targets"; do
+  if cargo_run SOME "$f" "${rows[@]}"; then no "SOME swallowed a failing [$f]"; else ok; fi
+done
+if cargo_run BOGUS @never@; then no "unknown mode must fail"; else ok; fi
+if cargo_run SOME @never@; then no "SOME with no crates must fail"; else ok; fi
+
+# --- ci.yml: every run block of the touched jobs parses, and no job reads a needs.X it does not need
+Y="$repo/.github/workflows/ci.yml"
+for j in pr-fast pr-light x86-main workspace-test ci-gate gate; do
+  n="$(J="$j" yq '.jobs[strenv(J)].steps | length' "$Y")"
+  [ "$n" -gt 0 ] || { no "job $j has no steps"; continue; }
+  for ((i = 0; i < n; i++)); do
+    J="$j" I="$i" yq -r '.jobs[strenv(J)].steps[env(I)].run // ""' "$Y" | sed 's/\${{[^}]*}}/X/g' > "$t/run.sh"
+    if bash -n "$t/run.sh" 2> "$t/syn"; then ok; else no "bash -n $j step $i: $(head -n 2 "$t/syn")"; fi
+  done
+  needs="$(J="$j" yq -o=json '.jobs[strenv(J)].needs // []' "$Y" | jq -r 'if type=="array" then .[] else . end')"
+  for r in $(J="$j" yq -o=json '.jobs[strenv(J)]' "$Y" | grep -oE 'needs\.[A-Za-z0-9_-]+' | sed 's/needs\.//' | sort -u); do
+    if grep -qx -- "$r" <<< "$needs"; then ok; else no "job $j reads needs.$r without needing it"; fi
+  done
+done
+
+echo "pr_fast_plan_test: $pass ok, $fail failed"
+[ "$fail" -eq 0 ]

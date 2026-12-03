@@ -14,14 +14,14 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dev-dependencies]
-aprender-test-lib = "0.71"
+aprender-test-lib = "0.75.4"
 ```
 
 With specific features:
 
 ```toml
 [dev-dependencies]
-aprender-test-lib = { version = "0.71", features = ["browser", "runtime", "derive"] }
+aprender-test-lib = { version = "0.75.4", features = ["browser", "runtime", "derive"] }
 ```
 
 ## Quick Start
@@ -168,4 +168,4 @@ MIT OR Apache-2.0
 
 ---
 
-Part of the [Aprender monorepo](https://github.com/paiml/aprender) — 70 workspace crates.
+Part of the [Aprender monorepo](https://github.com/paiml/aprender) — the workspace crate list is in the root Cargo.toml.
