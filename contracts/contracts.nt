@@ -23037,34 +23037,19 @@
 <https://ont.paiml.dev/v1alpha1/pr/paiml%2Faprender%233706%402026-09-21T16:17:56Z> <https://ont.paiml.dev/v1alpha1/pr/updatedAt> "2026-09-21T16:17:56Z"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/pr/paiml%2Faprender%233706%402026-09-21T16:17:56Z> <https://ont.paiml.dev/v1alpha1/pr/url> "https://github.com/paiml/aprender/pull/3706"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/readme/readme-root> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/readme/Readme> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/contractCount> "1837"^^<http://www.w3.org/2001/XMLSchema#integer> .
 <https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/entrypoint> "crates/aprender-contracts-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/kind> "library"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/schemaVersion> "1.0"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "A Qwen story"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Architecture"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "At HEAD"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Beat 1 — Discover (Registry)"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Beat 2 — Trust (QA gates)"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Beat 3 — Explore (Inspection)"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Beat 4 — Adapt (Model ops)"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Beat 5 — Use (Inference)"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Beat 6 — Serve (REST API)"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Beat 7 — Operate (Profiling)"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Beat 8 — Scale (MoE introspection)"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Command surface"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Contributing"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Cookbook"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Documentation"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Install"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Library usage"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "License"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Migration from old crates"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Performance"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Provable contracts"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Publish (separate flow)"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Quick Start"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Verified this release"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "What is Aprender?"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Quick start"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "Serve a model"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "What `apr` does"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/section> "aprender"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/readme/readme-root> <https://ont.paiml.dev/v1alpha1/readme/verifiedCommand> "bash scripts/check_readme_claims.sh"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/receipt/0.68.1%2Fgx10%2Fqwen2-1.5b-q4km> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/model/Receipt> .
 <https://ont.paiml.dev/v1alpha1/receipt/0.68.1%2Fgx10%2Fqwen2-1.5b-q4km> <https://ont.paiml.dev/v1alpha1/model/backendRan> "cpu=ok"^^<http://www.w3.org/2001/XMLSchema#string> .

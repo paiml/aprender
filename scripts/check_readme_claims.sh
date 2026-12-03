@@ -47,9 +47,8 @@ compare_count() { # compare_count <falsify id> <name> <claimed> <measured> <what
 # scripts/check_baseline_ratchets.sh.
 . "$REPO_ROOT/scripts/lib_baseline_ratchet.sh" || exit 1
 
-# BSE-03 phase A: the README's contract count is DERIVED. scripts/readme_sync.sh
-# writes the text between these markers and a human writes neither the markers
-# nor the number. They are INLINE (both on one line) because a marker on its own
+# BSE-03 phase A (retired): the README states no contract count. The marker pair below is
+# still recognised so that a stale block is caught, not silently ignored. They are INLINE (both on one line) because a marker on its own
 # line ends a GFM table and opens an HTML block, and the count is stated inside
 # README.md's metrics table.
 CONTRACT_BLOCK_START='<!-- CONTRACT_COUNT_START -->'
@@ -74,7 +73,7 @@ measured_contract_count() {
   local n
   if [ -n "${CENSUS_JSON:-}" ]; then
     [ -s "$CENSUS_JSON" ] || {
-      printf 'FAIL readme_sync: CENSUS_JSON=%s is missing or empty. The count is UNMEASURED, which is a failure, not a zero.\n' "$CENSUS_JSON" >&2
+      printf 'FAIL contract_count: CENSUS_JSON=%s is missing or empty. The count is UNMEASURED, which is a failure, not a zero.\n' "$CENSUS_JSON" >&2
       return 1
     }
     n=$(jq -r '.n_files // empty' "$CENSUS_JSON" 2>/dev/null || true)
@@ -83,12 +82,12 @@ measured_contract_count() {
   fi
   case "$n" in
     '' | *[!0-9]*)
-      printf 'FAIL readme_sync: the contract count read %q, not a number\n' "$n" >&2
+      printf 'FAIL contract_count: the contract count read %q, not a number\n' "$n" >&2
       return 1
       ;;
   esac
   [ "$n" -gt 0 ] || {
-    printf 'FAIL readme_sync: the contract count is 0. A zero count is a broken measurement, not a README to regenerate.\n' >&2
+    printf 'FAIL contract_count: the contract count is 0. A zero count is a broken measurement, not a README to regenerate.\n' >&2
     return 1
   }
   printf '%s' "$n"
@@ -180,7 +179,7 @@ measure_contract_count_rev() { # measure_contract_count_rev <rev>
 # stored anywhere a pull request can rewrite.
 #
 #   * the count is GENERATED into a CONTRACT_COUNT block by
-#     scripts/readme_sync.sh, so a block that disagrees with the merge tree is
+#     (retired generator), so a block that disagrees with the merge tree is
 #     RED by EQUALITY: a generated number cannot legitimately lag;
 #   * a number a human wrote outside the block keeps the G-11 ratchet (may lag,
 #     may never overstate, --exact for the orchestrator docs commit);
@@ -282,7 +281,7 @@ check_contract_count() {
       return 1
     fi
     check_contract_literals "$literals" || return 1
-    printf 'PASS FALSIFY-README-002 contract_count: %s (CONTRACT_COUNT block, derived by scripts/readme_sync.sh; %s block(s) agree with the merge tree %s)\n' \
+    printf 'PASS FALSIFY-README-002 contract_count: %s (CONTRACT_COUNT block; %s block(s) agree with the merge tree %s)\n' \
       "$block" "$nblocks" "$merge_short"
     return 0
   fi
@@ -292,22 +291,10 @@ check_contract_count() {
     return 0
   fi
 
-  # No block, no literal: the claim is DERIVED. This is GREEN only because the
-  # generator produces it here, twice, byte for byte -- an absent claim on its
-  # own proves nothing and inverting the old "makes no claim" FAIL without the
-  # generator would have deleted the check (threat model, open question 1).
-  p1=$(bash "$REPO_ROOT/scripts/readme_sync.sh" --print 2>/dev/null) || p1=""
-  p2=$(bash "$REPO_ROOT/scripts/readme_sync.sh" --print 2>/dev/null) || p2=""
-  if [ -z "$p1" ] || [ "$p1" != "$p2" ]; then
-    printf 'FAIL FALSIFY-README-002 contract_count: the README states no contract count and scripts/readme_sync.sh --print is not byte-stable across two runs (%q then %q). An absent claim is GREEN only when the generator can regenerate it deterministically.\n' "$p1" "$p2" >&2
-    return 1
-  fi
-  pn=$(printf '%s' "$p1" | sed -E "s|${CONTRACT_BLOCK_START}||; s|${CONTRACT_BLOCK_END}||")
-  if [ "$pn" != "$(pick_target "$pn")" ]; then
-    printf 'FAIL FALSIFY-README-002 contract_count: the generator would write %s, the merge tree carries %s — the generator and the tree under test disagree.\n' "$pn" "$merge_count" >&2
-    return 1
-  fi
-  printf 'PASS FALSIFY-README-002 contract_count: DERIVED — the README states no count, and scripts/readme_sync.sh regenerates it deterministically (two runs, byte-identical). It would write: %s\n' "$p1"
+  # No block and no literal: the README states no contract count. The generator that
+  # used to derive one (scripts/readme_sync.sh) is retired; the page carries no number
+  # at all, and check_no_counts (FALSIFY-README-014) is what keeps it that way.
+  printf 'PASS FALSIFY-README-002 contract_count: the README states no contract count (no count marker, no literal)\n'
 }
 
 check_cookbook_link() {
@@ -328,7 +315,10 @@ check_cookbook_link() {
 NOUNS='workspace crates|crates|directories|directory|provable contracts|contracts|CLI commands|commands|chapters|worked examples|examples|recipes|rungs|model rungs|subcommands'
 check_no_counts() {
   local hits
-  hits=$(grep -nE "\*\*[0-9][0-9,]*\*\*|CONTRACT_COUNT_START|(\*\*)?[0-9][0-9,]*(\*\*)? (${NOUNS})\b" "$README" || true)
+  [[ -f "$README" ]] || { echo "FAIL FALSIFY-README-014 no_counts: README.md is missing, so it cannot be checked for counts" >&2; return 1; }
+  local rc=0
+  hits=$(grep -nE "\*\*[0-9][0-9,]*\*\*|CONTRACT_COUNT_START|(\*\*)?[0-9][0-9,]*(\*\*)? (${NOUNS})\b" "$README") || rc=$?
+  if [[ $rc -gt 1 ]]; then echo "FAIL FALSIFY-README-014 no_counts: README.md could not be read (grep rc=$rc)" >&2; return 1; fi
   if [[ -n "$hits" ]]; then
     echo "FAIL FALSIFY-README-014 no_counts: README.md states a count. Counts live in the tree, not on the page; remove:" >&2
     printf '%s\n' "$hits" | sed 's/^/       L/' >&2
