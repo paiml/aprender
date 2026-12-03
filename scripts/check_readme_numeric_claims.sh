@@ -28,9 +28,13 @@ README="${README_PATH:-$REPO_ROOT/README.md}"
 # and the gate becomes noise that gets switched off.
 NOUNS='workspace crates|workspace crate|crates|crate|directories|directory|provable contracts|provable contract|contracts|contract|CLI commands|CLI command|commands|command|chapters|chapter|worked examples|worked example|examples|example|recipes|recipe|rungs|rung|model rungs|model rung|subcommands|subcommand'
 
+# A count: number (optionally bold, `1,400+`), up to two plain words ("86 monorepo crates"),
+# then a noun (case-insensitive, optionally bold); OR a table cell pair `| Crates | 86 |`.
+COUNT_RE="(\*\*)?[0-9][0-9,]*\+?(\*\*)?[ -]([A-Za-z]+ ){0,2}(\*\*)?(${NOUNS})(\*\*)?([^A-Za-z0-9]|$)|\|[ ]*(\*\*)?(${NOUNS})(\*\*)?[ ]*\|[ ]*(\*\*)?[0-9]"
+
 # Emit "line<TAB>text" for every line of stdin that states a count.
 enumerate_claims() {
-  grep -nE "(\*\*)?[0-9][0-9,]*\+?(\*\*)?[ -](${NOUNS})\b" | sed -E 's/^([0-9]+):/\1\t/'
+  grep -niE "${COUNT_RE}" | sed -E 's/^([0-9]+):/\1\t/'
 }
 
 mode=enforce
@@ -77,7 +81,7 @@ if [[ "$mode" = selftest ]]; then
   printf '# apr\n\n```\n999 recipes\n```\n' > "$TD/README.md"
   row 1 "a count INSIDE a fence: RED (fences are scanned, not skipped)"
 
-  for planted in "Aprender has 1,400+ provable contracts." "an 86-crate monorepo" "a 104-subcommand CLI" "It has **1,400+** contracts." "It has 86 crate."; do
+  for planted in "Aprender has 1,400+ provable contracts." "an 86-crate monorepo" "a 104-subcommand CLI" "It has **1,400+** contracts." "It has 86 crate." "The repo has 86 monorepo crates." "86 Crates are in the tree." "It has 86 **crates**." "| Crates | 86 |" "Aprender has 86 different crates."; do
     printf '# apr\n\n%s\n' "$planted" > "$TD/README.md"
     row 1 "measured form: $planted"
   done

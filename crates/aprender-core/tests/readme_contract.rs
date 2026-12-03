@@ -140,24 +140,59 @@ fn has_bold_count(line: &str) -> bool {
     false
 }
 
-/// A count in plain text: a digit token (optionally bold) followed by exactly one space
-/// and then one of `NOUNS` at a word boundary, as in `It ships 42 recipes.`.
+/// A count in plain text: a digit token (optionally bold) followed by one space or hyphen, up to two
+/// plain filler words (`86 monorepo crates`), then one of `NOUNS` (case-insensitive, optionally bold)
+/// at a word boundary; or a table cell pair `| Crates | 86 |`.
 fn has_plain_count(line: &str) -> bool {
-    for (sp, _) in line.match_indices(|c| c == ' ' || c == '-') {
-        let token = line[..sp].rsplit(' ').next().unwrap_or("");
-        let rest = &line[sp + 1..];
-        if !is_count_token(token.trim_start_matches("**").trim_end_matches("**")) {
-            continue;
-        }
-        for noun in NOUNS {
-            if let Some(tail) = rest.strip_prefix(noun) {
-                if !tail.starts_with(|c: char| c.is_alphanumeric()) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    let after_count = line
+        .match_indices(|c| c == ' ' || c == '-')
+        .filter(|(sp, _)| {
+            let token = line[..*sp].rsplit(' ').next().unwrap_or("");
+            is_count_token(token.trim_start_matches("**").trim_end_matches("**"))
+        })
+        .any(|(sp, _)| noun_within_two_words(&line[sp + 1..]));
+    after_count || has_table_count(line)
+}
+
+/// A `NOUNS` entry at the start of `rest`, or after at most two plain alphabetic words.
+fn noun_within_two_words(rest: &str) -> bool {
+    let mut words = rest.splitn(3, ' ');
+    let (w1, w2, tail) = (words.next(), words.next(), words.next());
+    noun_at(rest)
+        || (w1.is_some_and(is_plain_word) && noun_at(&rest[w1.map_or(0, |w| w.len() + 1)..]))
+        || (w1.is_some_and(is_plain_word)
+            && w2.is_some_and(is_plain_word)
+            && tail.is_some_and(noun_at))
+}
+
+fn is_plain_word(w: &str) -> bool {
+    !w.is_empty() && w.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+/// A table row cell that is exactly a noun, followed by a cell that starts with a digit.
+fn has_table_count(line: &str) -> bool {
+    line.split('|').collect::<Vec<_>>().windows(2).any(|w| {
+        let digit = w[1]
+            .trim()
+            .trim_start_matches("**")
+            .starts_with(|c: char| c.is_ascii_digit());
+        digit && noun_exact(w[0].trim())
+    })
+}
+
+/// `s` starts with a `NOUNS` entry (case-insensitive, optional `**`) ending at a word boundary.
+fn noun_at(s: &str) -> bool {
+    let s = s.trim_start_matches("**").to_ascii_lowercase();
+    NOUNS.iter().any(|noun| {
+        s.strip_prefix(noun)
+            .is_some_and(|tail| !tail.starts_with(|c: char| c.is_alphanumeric()))
+    })
+}
+
+/// The whole cell is one `NOUNS` entry (so `| Crates | 86 |` fires, `| Notes | 86 |` does not).
+fn noun_exact(cell: &str) -> bool {
+    let c = cell.trim_matches('*').to_ascii_lowercase();
+    NOUNS.contains(&c.as_str())
 }
 
 /// A non-empty token of ASCII digits and commas, optionally ending in `+` (`1,400+`), with at least one digit (`86`, `1,825`).
@@ -185,6 +220,11 @@ fn test_stated_count_detector_fires_on_planted_counts() {
         "a 104-subcommand CLI",
         "It has **1,400+** contracts.",
         "It has 86 crate.",
+        "The repo has 86 monorepo crates.",
+        "86 Crates are in the tree.",
+        "It has 86 **crates**.",
+        "| Crates | 86 |",
+        "Aprender has 86 different crates.",
     ] {
         assert_eq!(
             stated_counts(planted).len(),

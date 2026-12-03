@@ -313,11 +313,12 @@ check_cookbook_link() {
 # list here is a measurement and not a pattern that matches nothing.
 # NOUNS mirrors scripts/check_readme_numeric_claims.sh; the two lists must stay equal.
 NOUNS='workspace crates|workspace crate|crates|crate|directories|directory|provable contracts|provable contract|contracts|contract|CLI commands|CLI command|commands|command|chapters|chapter|worked examples|worked example|examples|example|recipes|recipe|rungs|rung|model rungs|model rung|subcommands|subcommand'
+COUNT_RE="(\*\*)?[0-9][0-9,]*\+?(\*\*)?[ -]([A-Za-z]+ ){0,2}(\*\*)?(${NOUNS})(\*\*)?([^A-Za-z0-9]|$)|\|[ ]*(\*\*)?(${NOUNS})(\*\*)?[ ]*\|[ ]*(\*\*)?[0-9]"
 check_no_counts() {
   local hits
   [[ -f "$README" ]] || { echo "FAIL FALSIFY-README-001 no_counts: README.md is missing, so it cannot be checked for counts" >&2; return 1; }
   local rc=0
-  hits=$(grep -nE "\*\*[0-9][0-9,]*\+?\*\*|CONTRACT_COUNT_START|(\*\*)?[0-9][0-9,]*\+?(\*\*)?[ -](${NOUNS})\b" "$README") || rc=$?
+  hits=$(grep -niE "\*\*[0-9][0-9,]*\+?\*\*|CONTRACT_COUNT_START|${COUNT_RE}" "$README") || rc=$?
   if [[ $rc -gt 1 ]]; then echo "FAIL FALSIFY-README-001 no_counts: README.md could not be read (grep rc=$rc)" >&2; return 1; fi
   if [[ -n "$hits" ]]; then
     echo "FAIL FALSIFY-README-001 no_counts: README.md states a count. Counts live in the tree, not on the page; remove:" >&2
@@ -431,7 +432,7 @@ case "$mode" in
     row 1 "a generated count block: RED"                                                no_counts
     fxn 'It ships 42 recipes.'
     row 1 "a plain count with a noun, no bold: RED"                                     no_counts
-    for planted in "Aprender has 1,400+ provable contracts." "an 86-crate monorepo" "a 104-subcommand CLI" "It has **1,400+** contracts." "It has 86 crate."; do
+    for planted in "Aprender has 1,400+ provable contracts." "an 86-crate monorepo" "a 104-subcommand CLI" "It has **1,400+** contracts." "It has 86 crate." "The repo has 86 monorepo crates." "86 Crates are in the tree." "It has 86 **crates**." "| Crates | 86 |" "Aprender has 86 different crates."; do
       fxn "$planted"
       row 1 "measured form: $planted"  no_counts
     done
