@@ -459,6 +459,50 @@ impl AccessibilityValidator {
     }
 }
 
+/// Check heading levels (h1..h6, in document order) for WCAG 1.3.1.
+///
+/// Refused: a page whose first heading is not `h1`, or any heading that
+/// jumps more than one level deeper than the one before it (h1 -> h3).
+/// Moving back up the hierarchy is always allowed.
+#[must_use]
+pub fn check_heading_order(levels: &[u8]) -> Option<AccessibilityIssue> {
+    let mut previous: Option<u8> = None;
+    for &level in levels {
+        let allowed = match previous {
+            None => level == 1,
+            Some(prev) => level <= prev + 1,
+        };
+        if !allowed {
+            return Some(
+                AccessibilityIssue::new(
+                    "1.3.1",
+                    format!(
+                        "Heading order skips a level: h{} follows {}",
+                        level,
+                        previous.map_or_else(
+                            || "the start of the page".to_string(),
+                            |p| format!("h{p}")
+                        )
+                    ),
+                    Severity::Major,
+                )
+                .with_fix("Use heading levels that step down by one (h1, h2, h3)"),
+            );
+        }
+        previous = Some(level);
+    }
+    None
+}
+
+impl AccessibilityAudit {
+    /// Record a heading-order issue for the given heading levels, if any.
+    pub fn add_heading_order(&mut self, levels: &[u8]) {
+        if let Some(issue) = check_heading_order(levels) {
+            self.add_issue(issue);
+        }
+    }
+}
+
 /// Flash detection for photosensitivity protection
 ///
 /// Per spec Section 9.3: Protect against seizure-inducing content
@@ -1399,5 +1443,43 @@ mod tests {
             );
             assert!(!audit.contrast.passes_wcag_aa);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod heading_order_tests {
+    use super::*;
+
+    #[test]
+    fn test_heading_order_planted_skip_is_refused() {
+        // Planted fixture: h1 followed directly by h3 skips level 2.
+        let issue = check_heading_order(&[1, 3]).unwrap();
+        assert_eq!(issue.wcag_code, "1.3.1");
+        assert_eq!(issue.severity, Severity::Major);
+    }
+
+    #[test]
+    fn test_heading_order_clean_fixture_passes() {
+        // Clean fixture: h1, h2, h2, h3, then back up to h2 is allowed.
+        assert!(check_heading_order(&[1, 2, 2, 3, 2]).is_none());
+    }
+
+    #[test]
+    fn test_heading_order_first_heading_below_h1_is_refused() {
+        assert!(check_heading_order(&[2, 3]).is_some());
+    }
+
+    #[test]
+    fn test_heading_order_empty_page_passes() {
+        assert!(check_heading_order(&[]).is_none());
+    }
+
+    #[test]
+    fn test_audit_records_heading_order_issue() {
+        let mut audit = AccessibilityAudit::new();
+        audit.add_heading_order(&[1, 4]);
+        assert!(!audit.passes());
+        assert_eq!(audit.issues[0].wcag_code, "1.3.1");
     }
 }

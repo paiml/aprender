@@ -605,9 +605,9 @@ pub mod perf_gate;
 pub mod llm;
 
 pub use accessibility::{
-    AccessibilityAudit, AccessibilityConfig, AccessibilityIssue, AccessibilityValidator, Color,
-    ContrastAnalysis, ContrastPair, FlashDetector, FlashResult, FocusConfig, KeyboardIssue,
-    Severity, MIN_CONTRAST_LARGE, MIN_CONTRAST_NORMAL, MIN_CONTRAST_UI,
+    check_heading_order, AccessibilityAudit, AccessibilityConfig, AccessibilityIssue,
+    AccessibilityValidator, Color, ContrastAnalysis, ContrastPair, FlashDetector, FlashResult,
+    FocusConfig, KeyboardIssue, Severity, MIN_CONTRAST_LARGE, MIN_CONTRAST_NORMAL, MIN_CONTRAST_UI,
 };
 pub use animation::{
     sample_easing, verify_easing, verify_events, verify_timeline, AnimationEvent,
