@@ -6,8 +6,9 @@
 #   workflow FILE              exit 1 if FILE has any trigger other than
 #                              schedule / workflow_dispatch, or any continue-on-error
 #   coverage REGISTRY CASES    report each registered command that has no case
-#                              file as `not_measured <name>` (a report line, not
-#                              a failure). Exit 1 if REGISTRY lists no commands.
+#                              file as `not_measured <name>` and exit 1 (a LAB red,
+#                              C324: no third state). Exit 1 if REGISTRY lists no
+#                              commands. Nightly only; the bare run is selftest.
 #   selftest                   run the must-RED / must-GREEN case table
 #
 # Exit 0 = pass. Exit 1 = red. Exit 2 = usage error.
@@ -86,6 +87,12 @@ check_coverage() {
     return 1
   fi
   echo "coverage measured=$measured registered=$total"
+  # C324: not_measured is a third state. A gap is a LAB red (exit 1); the guard runs
+  # only in the nightly, never on a PR path (the bare run is the selftest).
+  if [ "$measured" -ne "$total" ]; then
+    echo "RED $((total - measured)) registered command(s) have no case file (LAB red, C324)" >&2
+    return 1
+  fi
   return 0
 }
 
@@ -117,17 +124,23 @@ selftest() {
   expect_green green_schedule_dispatch.yml
   expect_green green_inline_on.yml
 
-  out="$(check_coverage "$FIXTURES/registry_two.yaml" "$FIXTURES/cases.d")"
+  out="$(check_coverage "$FIXTURES/registry_two.yaml" "$FIXTURES/cases.d" 2>/dev/null || true)"
   if grep -qx 'not_measured beta' <<<"$out" && grep -qx 'coverage measured=1 registered=2' <<<"$out"; then
     echo "ok   coverage reports beta as not_measured"
   else
     echo "FAIL coverage report wrong: $out"; fails=$((fails + 1))
   fi
-  out="$(check_coverage "$FIXTURES/registry_trailing.yaml" "$FIXTURES/cases.d")"
+  out="$(check_coverage "$FIXTURES/registry_trailing.yaml" "$FIXTURES/cases.d" 2>/dev/null || true)"
   if grep -qx 'coverage measured=1 registered=2' <<<"$out" && ! grep -q FALSIFY <<<"$out"; then
     echo "ok   coverage ignores sibling sections"
   else
     echo "FAIL coverage counted a non-commands section: $out"; fails=$((fails + 1))
+  fi
+  # C324: a registered command with no case is a LAB red (exit 1), never a third state.
+  if check_coverage "$FIXTURES/registry_two.yaml" "$FIXTURES/cases.d" >/dev/null 2>&1; then
+    echo "FAIL coverage with a command lacking a case exited 0 (not_measured is a third state)"; fails=$((fails + 1))
+  else
+    echo "ok   coverage with a missing case exits 1 (not_measured is a LAB red)"
   fi
   if check_coverage "$FIXTURES/registry_empty.yaml" "$FIXTURES/cases.d" >/dev/null 2>&1; then
     echo "FAIL empty registry passed"; fails=$((fails + 1))
