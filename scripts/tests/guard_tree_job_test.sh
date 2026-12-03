@@ -356,7 +356,7 @@ fi
 # 9. Reachability row. workspace-test-shard runs on push/schedule only (ci.yml
 #    `if:`), so a building step reachable only from it never blocks a PR or a
 #    merge-queue entry. The baseline check must sit in guard-cargo-steps.
-#    Mutant: the same step text in workspace-test-shard only turns it RED.
+#    Live-tree check only (no mutant row): the second check turns RED if the step text appears in workspace-test-shard.
 # ---------------------------------------------------------------------------
 BASELINE_STEP='Dogfood baselines must re-derive from the ledger'
 if job_block "guard-cargo-steps" "$SECT_YML" | grep -qF "$BASELINE_STEP"; then
