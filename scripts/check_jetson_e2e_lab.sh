@@ -34,6 +34,8 @@ workflow_triggers() {
     inon && /^[^[:space:]#]/ { inon = 0 }
     inon && /^  [a-z_]+:/ { t = $1; sub(/:$/, "", t); print t; next }
     inon && /^  - [a-z_]+/ { t = $2; print t; next }
+    # Any other indent-2 line (quoted key, `key :`, ...) cannot be parsed: fail closed.
+    inon && /^  [^[:space:]#]/ { t = $0; gsub(/^[[:space:]]+/, "", t); print "unparseable:" t; next }
   ' "$1"
 }
 
@@ -76,7 +78,7 @@ check_coverage() {
     else
       echo "not_measured $name"
     fi
-  done < <(awk '/^  - name: /{print $3}' "$registry")
+  done < <(awk '/^commands:/{inc=1; next} /^[^[:space:]#]/{inc=0} inc && /^  - name: /{print $3}' "$registry")
   if [ "$total" -eq 0 ]; then
     echo "RED registry lists no commands: $registry (refusing a vacuous pass)" >&2
     return 1
@@ -105,6 +107,10 @@ selftest() {
   expect_red red_merge_group.yml
   expect_red red_push.yml
   expect_red red_continue_on_error.yml
+  expect_red red_release.yml
+  expect_red red_quoted_pull_request.yml
+  expect_red red_spaced_pull_request.yml
+  expect_red red_no_trigger.yml
   expect_green green_schedule_dispatch.yml
   expect_green green_inline_on.yml
 
@@ -113,6 +119,12 @@ selftest() {
     echo "ok   coverage reports beta as not_measured"
   else
     echo "FAIL coverage report wrong: $out"; fails=$((fails + 1))
+  fi
+  out="$(check_coverage "$FIXTURES/registry_trailing.yaml" "$FIXTURES/cases.d")"
+  if echo "$out" | grep -qx 'coverage measured=1 registered=2' && ! echo "$out" | grep -q FALSIFY; then
+    echo "ok   coverage ignores sibling sections"
+  else
+    echo "FAIL coverage counted a non-commands section: $out"; fails=$((fails + 1))
   fi
   if check_coverage "$FIXTURES/registry_empty.yaml" "$FIXTURES/cases.d" >/dev/null 2>&1; then
     echo "FAIL empty registry passed"; fails=$((fails + 1))
