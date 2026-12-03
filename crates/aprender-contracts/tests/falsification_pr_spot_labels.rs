@@ -1023,6 +1023,21 @@ fn empty_and_missing_dir_fail() {
     assert!(judge(&d.path().join("absent")).is_err());
 }
 
+// The guard step pulls from the seat-local registry (localhost:5000). Burst seats carry `clean-room`
+// but serve no registry (run 47095478075, burst-w111948-s19: connection refused), so the job also
+// needs the label only the intel clean-room seats hold, as pr-fast does.
+#[test]
+fn guard_job_routes_only_to_seats_with_the_local_registry() {
+    let text = fs::read_to_string(repo().join(".github/workflows/ci.yml")).unwrap();
+    let doc: Value = serde_yaml::from_str(&text).unwrap();
+    let ro = &doc["jobs"]["mg-reuse-self-test"]["runs-on"];
+    let want: Value = serde_yaml::from_str("[self-hosted, Linux, X64, clean-room, intel]").unwrap();
+    assert_eq!(
+        ro, &want,
+        "mg-reuse-self-test can land on a seat with no localhost:5000"
+    );
+}
+
 // label SUBSET routing, on the real x86-main job and on scratch workflows
 #[test]
 fn subset_label_lists_are_red() {
