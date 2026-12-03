@@ -351,7 +351,7 @@ A non-`pass` cell names the gates the receipt records, which is not always the c
 |-------:|------:|---|
 | CLI commands | **116** CLI commands | `contracts/apr-cli-commands-v1.yaml` §`commands` (parse the list; includes hidden verbs `apr --help` leaves out) |
 | Book CLI chapters | **117** chapters | `ls book/src/cli/*.md` |
-| Book lib chapters | **73** chapters | `ls book/src/lib/*.md` (parity with `pub mod`) |
+| Book lib chapters | **75** chapters | `ls book/src/lib/*.md` (parity with `pub mod`) |
 | Crate directories | **91** directories | `ls crates/` (not the crate count: see Workspace) |
 
 [`paiml/apr-cookbook`](https://github.com/paiml/apr-cookbook) — **1,825** worked examples (apr-cookbook, 2026-09-12), a dated pin because the count lives in another repository.
