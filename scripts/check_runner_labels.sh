@@ -27,7 +27,9 @@ cd "$(dirname "$0")/.."
 # kfocus (#5889): the Kubuntu Focus host's own label; one box, so it discriminates like perf-solo.
 # mq: the merge-queue / kfocus-host seats' label (kfocus-mq, kfocus-mq-2 carry only this; no seat ever carried
 # `kfocus`, AC-1430-SAT). Not the PR pool; kfocus-shadow-lab (LAB, dispatch only) selects it.
-DISCRIM='clean-room|cuda|gpu|rtx4090|ada|blackwell|gb10|apple-silicon|m4|perf-solo|mini-builder|review-light|kfocus|mq'
+# pr-x64 (ORDER 238): the spot PR pool's label; only spot PR seats carry it, never a GPU dev box. pull_request jobs only
+# (falsification_pr_spot_labels.rs keeps it off merge_group/push).
+DISCRIM='clean-room|cuda|gpu|rtx4090|ada|blackwell|gb10|apple-silicon|m4|perf-solo|mini-builder|review-light|kfocus|mq|pr-x64'
 # A trailing `# comment` is not part of the selector: a label named only in a comment must not pass.
 strip_comment() { sed -E 's/[[:space:]]+#.*$//' <<< "$1"; }
 discriminates() { grep -q 'self-hosted' <<< "$1" && grep -qE "$DISCRIM" <<< "$(strip_comment "$1")"; }
@@ -42,6 +44,8 @@ if [ "${1:-}" = "--self-test" ]; then
   row match 'runs-on: [self-hosted, Linux, X64, mq]'
   row match 'runs-on: [self-hosted, Linux, X64, mq]  # kfocus host'
   row match 'runs-on: [self-hosted, Linux, X64, perf-solo]'
+  row match 'runs-on: [self-hosted, Linux, X64, pr-x64, aprender]'
+  row nomatch 'runs-on: [self-hosted, Linux, X64, aprender]  # pr-x64'
   row nomatch 'runs-on: [self-hosted, Linux, X64]'
   row nomatch 'runs-on: [self-hosted, Linux, X64]  # kfocus, mq, clean-room'
   row nomatch 'runs-on: [self-hosted, Linux, X64, tier2]'
