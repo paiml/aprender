@@ -286,8 +286,10 @@ run_browser() {
 wait_idle_host() {
     local i load1 nproc_n
     nproc_n="$(nproc)"
+    case "${nproc_n}" in ''|*[!0-9]*|0) fail "nproc unreadable: '${nproc_n}'; timing not measured" ;; esac
     for ((i = 0; i <= 20; i++)); do
         load1="$(awk '{print $1}' /proc/loadavg)"
+        [[ "${load1}" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "load1 unreadable: '${load1}'; timing not measured"
         if ! awk -v l="${load1}" -v n="${nproc_n}" 'BEGIN { exit !(l > n / 4) }'; then
             break
         fi

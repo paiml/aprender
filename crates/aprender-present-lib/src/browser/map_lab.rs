@@ -257,7 +257,6 @@ impl MapLab {
     /// Replaces the cache contents with the current canvas pixels and resets the pan offset,
     /// since the cache now matches the canvas at zero offset.
     fn copy_to_cache(&self) -> Result<(), JsValue> {
-        self.pan_offset.set((0.0, 0.0));
         let ctx = self.context_of(&self.cache_canvas)?;
         let (w, h) = (
             f64::from(self.cache_canvas.width()),
@@ -265,7 +264,10 @@ impl MapLab {
         );
         ctx.clear_rect(0.0, 0.0, w, h);
         ctx.draw_image_with_html_canvas_element(&self.canvas, 0.0, 0.0)
-            .map_err(|e| JsValue::from_str(&format!("cache copy: {e:?}")))
+            .map_err(|e| JsValue::from_str(&format!("cache copy: {e:?}")))?;
+        // Reset only once the cache holds the new frame; on failure the old offset still matches the old cache.
+        self.pan_offset.set((0.0, 0.0));
+        Ok(())
     }
 
     /// The 2d context of `canvas`.
