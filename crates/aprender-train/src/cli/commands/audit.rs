@@ -21,18 +21,16 @@ pub fn run_audit(args: AuditArgs, level: LogLevel) -> Result<(), String> {
 
     match args.audit_type {
         // The input is never read, so a metric or PASS would be fabricated. Refuse instead (#7704).
-        AuditType::Bias => {
-            return Err("bias audit is not implemented: the input is not read".to_string())
-        }
+        AuditType::Bias => Err("bias audit is not implemented: the input is not read".to_string()),
         AuditType::Fairness => {
-            return Err("fairness audit is not implemented: the input is not read".to_string())
+            Err("fairness audit is not implemented: the input is not read".to_string())
         }
         // The input is never scanned, so a PASS would be fabricated. Refuse instead (#7703).
         AuditType::Privacy => {
-            return Err("privacy audit is not implemented: the input is not scanned".to_string())
+            Err("privacy audit is not implemented: the input is not scanned".to_string())
         }
         AuditType::Security => {
-            return Err("security audit is not implemented: the input is not scanned".to_string())
+            Err("security audit is not implemented: the input is not scanned".to_string())
         }
     }
 }
