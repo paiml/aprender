@@ -7,7 +7,7 @@ blocks:
   - {id: install, kind: derived, generator: cargo-meta, field: install, comment: "CPU build, no GPU backend", heading: Install}
   - {id: install-more, kind: prose, file: docs/readme/prose/02-install.md, owner: aprender, reviewed: "2026-11-30"}
   - {id: usage, kind: derived, generator: cli-help, bin: apr, heading: Usage}
-  - {id: library, kind: derived, generator: example, path: examples/linear_regression.rs, lang: rust, heading: Library}
+  - {id: library, kind: derived, generator: example, path: examples/linear_regression.rs, lang: rust, heading: Library usage}
   - {id: workspace, kind: derived, generator: workspace-members, heading: Workspace}
   - {id: make, kind: derived, generator: make-targets, heading: Make targets, select: [test-smoke, test-fast, test, test-full, coverage, book-build, contract-validate, lint-scripts, guards-local, gate, hooks-install]}
   - {id: quality, kind: derived, generator: ci-commands, heading: Quality signal, select: ["cargo test -p aprender-contracts --test validate_contracts", "cargo test -p aprender-contracts --test probar_test_generation", "bash scripts/contracts_gate.sh", "bash scripts/readme_sync.sh --check", "bash scripts/check_readme_claims.sh"]}

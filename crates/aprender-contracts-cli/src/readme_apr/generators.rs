@@ -254,6 +254,9 @@ impl<'a> Inputs<'a> {
         }
         let total = all.len();
         let verbs: Vec<(String, String)> = all.into_iter().filter(|(v, _)| v != "help").collect();
+        if verbs.is_empty() {
+            return Err(format!("{rel} lists no commands besides `help`"));
+        }
         let mut out = format!(
             "`{bin} --help` lists **{total}** commands (**{}** excluding `help`).\n\n| Command | What it does |\n|---|---|",
             verbs.len()

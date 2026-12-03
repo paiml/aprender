@@ -161,7 +161,7 @@ apr run hf://Qwen/Qwen2.5-Coder-0.5B-Instruct "Explain quicksort." --temperature
 | `apr plot` | Draw a plot from CSV data (terminal or SVG), limited to the grammar the ggplot2 conformance rows prove. Proven-only: refuses by name whatever no ggplot2 row proves |
 | `apr readme` | README.md rendered from docs/readme/: render, comply, score |
 
-## Library
+## Library usage
 
 ```rust
 //! Fit a line with the `aprender` library. The README includes this file verbatim.
