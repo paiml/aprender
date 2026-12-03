@@ -1,0 +1,15 @@
+{
+  "ticket": "PMAT-7783",
+  "grid_cells": 10530,
+  "commit_sha": "3406bb20645797761215a6662f4456679425ab92",
+  "timestamp_utc": "20261203T094230Z",
+  "host": "noah-Lambda-Vector",
+  "cpu": "AMD Ryzen Threadripper 7960X 24-Cores",
+  "browser_version": "Google Chrome 157.0.8103.38 ",
+  "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36",
+  "measurements": {
+    "pan_blit": { "p50_ms": 0.030, "p95_ms": 0.040, "n": 50 },
+    "base_render": { "p50_ms": 27.680, "p95_ms": 34.580, "n": 50 },
+    "lens_render": { "p50_ms": 27.890, "p95_ms": 31.660, "n": 50 }
+  }
+}
