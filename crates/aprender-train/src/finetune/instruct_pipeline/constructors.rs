@@ -432,6 +432,17 @@ impl InstructPipeline {
             Some(serde_json::Value::Object(map)) => !map.is_empty(),
             Some(_) => true,
         };
+        // PEFT writes `true` (or `false`) by default; a string (pissa, olora, loftq, ...)
+        // means the factors are not the zero-B LoRA applied to the unmodified base.
+        let init_set = !matches!(
+            json.get("init_lora_weights"),
+            None | Some(serde_json::Value::Null | serde_json::Value::Bool(_))
+        );
+        if init_set {
+            return Err(crate::Error::ConfigError(
+                "adapter sets init_lora_weights, which this pipeline cannot apply".to_string(),
+            ));
+        }
         let fields = ["alpha_pattern", "rank_pattern", "use_rslora", "use_dora"];
         match fields.into_iter().find(|key| set(key)) {
             Some(key) => Err(crate::Error::ConfigError(format!(

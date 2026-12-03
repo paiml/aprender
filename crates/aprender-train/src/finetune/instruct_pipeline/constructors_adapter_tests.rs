@@ -103,7 +103,12 @@ fn mixed_adapter_refusal_leaves_the_layers_untouched() {
 /// Writes a valid PEFT adapter holding F32 tensors of the given names and lengths.
 fn write_adapter(dir: &std::path::Path, tensors: &[(&str, usize)]) {
     write_one_tensor_adapter(dir, "unused");
-    let bytes: Vec<Vec<u8>> = tensors.iter().map(|&(_, n)| vec![0u8; n * 4]).collect();
+    // Tensor i holds the value i + 1 everywhere, so each slot can be told apart.
+    let bytes: Vec<Vec<u8>> = tensors
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, n))| (0..n).flat_map(|_| ((i + 1) as f32).to_le_bytes()).collect())
+        .collect();
     let views = tensors.iter().zip(&bytes).map(|(&(name, n), b)| {
         let view = safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![n], b)
             .expect("valid F32 view");
@@ -284,6 +289,8 @@ fn unsupported_scaling_field_refuses_the_load() {
         r#""rank_pattern":{"model.layers.0.self_attn.q_proj":8}"#,
         r#""use_rslora":true"#,
         r#""use_dora":true"#,
+        r#""init_lora_weights":"pissa""#,
+        r#""init_lora_weights":"olora""#,
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let (mut layers, num_layers) = tiny_layers();
@@ -307,7 +314,7 @@ fn default_scaling_fields_still_load() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut layers, num_layers) = tiny_layers();
     write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
-    let config = r#"{"peft_type":"LORA","r":4,"lora_alpha":32.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none","alpha_pattern":{},"rank_pattern":{},"use_rslora":false,"use_dora":false}"#;
+    let config = r#"{"peft_type":"LORA","r":4,"lora_alpha":32.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none","alpha_pattern":{},"rank_pattern":{},"use_rslora":false,"use_dora":false,"init_lora_weights":true}"#;
     std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
 
     InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
@@ -323,6 +330,9 @@ fn in_range_adapter_layer_loads() {
 
     InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
         .expect("a complete adapter must load");
-    // The fixture writes zeros; fresh lora_A is non-zero.
-    assert!(snapshot(&layers).iter().flatten().all(|&x| x == 0.0), "every slot written");
+    // Tensor i of `full_adapter` (A, B per layer) holds i + 1, matching `snapshot` order.
+    for (i, slot) in snapshot(&layers).iter().enumerate() {
+        let want = (i + 1) as f32;
+        assert!(slot.iter().all(|&x| x == want), "slot {i} must hold {want}");
+    }
 }
