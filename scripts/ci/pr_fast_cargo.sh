@@ -15,6 +15,9 @@
 # set -e and no pipes around cargo: the first non-zero exit is the script's. stdin is /dev/null for every cargo call.
 set -euo pipefail
 plan="${1:?usage: $0 PLANDIR}"
+# `docker run` does not inherit the runner's CI variable and workspace-test's job container has it. Without it
+# aprender-orchestrate's test_find_apr_binary demands a host-installed `apr`.
+export CI=true
 [ -f "$plan/mode.txt" ] && [ -f "$plan/crates.txt" ] || { echo "::error::no plan in $plan" >&2; exit 1; }
 IFS= read -r mode < "$plan/mode.txt"
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }

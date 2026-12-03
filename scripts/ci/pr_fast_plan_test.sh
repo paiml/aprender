@@ -95,18 +95,21 @@ mkdir -p "$t/bin"
 cat > "$t/bin/cargo" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$CARGO_LOG"
+echo "${CI-unset}" >> "$CARGO_LOG.ci"
 case "$*" in *"${CARGO_FAIL:-@never@}"*) exit 7 ;; esac
 STUB
 chmod +x "$t/bin/cargo"
 cargo_run() { # mode failpattern rows...
   rm -rf -- "${t:?}/p"; mkdir -p "$t/p"; echo "$1" > "$t/p/mode.txt"; local f="$2"; shift 2
   : > "$t/p/crates.txt"; [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$t/p/crates.txt"
-  : > "$t/cargo.log"
-  PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL="$f" bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1
+  : > "$t/cargo.log"; : > "$t/cargo.log.ci"
+  env -u CI PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL="$f" bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1
 }
 has() { if grep -qE -- "$2" "$t/cargo.log"; then ok; else no "$1: no cargo call matching [$2]"; fi; }
 X='--exclude aprender-gpu --exclude aprender-cuda-edge'
 if cargo_run ALL @never@; then ok; else no "ALL run"; fi
+# `docker run` does not inherit the runner's CI; tests that need a host-installed binary read it
+if grep -qx true "$t/cargo.log.ci" && ! grep -qvx true "$t/cargo.log.ci"; then ok; else no "cargo must see CI=true inside the container"; fi
 has "ALL lint" "^clippy --workspace $X --lib --bins --locked -- -D warnings"
 has "ALL tests" "^nextest run --profile ci --workspace $X --exclude aprender-compute --lib --bins --locked"
 has "ALL compute" "^test -p aprender-compute --lib --locked"
