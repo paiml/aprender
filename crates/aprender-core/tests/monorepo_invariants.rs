@@ -1248,7 +1248,7 @@ fn rewrite_if(src: &str, job: &str, new: Option<&str>) -> String {
 /// The 18 planted mutants: (label, mutated ci.yml). Each must be RED.
 fn draft_gate_mutants(src: &str) -> Vec<(&'static str, String)> {
     let x86_if =
-        format!("    if: ${{{{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && {DF} }}}}");
+        format!("    if: ${{{{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && {DF} }}}}");
     let gate_tail = src.split_once("\n  gate:\n").expect("gate job").1;
     let gate_mut = src.replacen(
         gate_tail,
