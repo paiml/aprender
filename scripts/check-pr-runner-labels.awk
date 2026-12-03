@@ -10,7 +10,7 @@
 # allowed arrays below. Arrays are compared after stripping quotes and blanks. Anything else is refused.
 function allowed_row(nv) { return nv == "[self-hosted,Linux,X64,clean-room]" || nv == "[self-hosted,Linux,X64,cuda,yoga]" || nv == "[self-hosted,Linux,ARM64,cuda,gx10]" || nv == "[self-hosted,Linux,X64,cuda,yoga,ephemeral,docker]" || nv == "[self-hosted,Linux,ARM64,cuda,gx10,ephemeral,docker]" }
 function stripq(s) { gsub(/["' \t]/, "", s); return s }
-function is_cr(t,    n) { n = t; gsub(/["',\[\]]/, " ", n); gsub(/[ \t]+/, " ", n); n = trim(n); return n == "self-hosted Linux X64 clean-room" || n == "self-hosted Linux clean-room" || n == "self-hosted macOS ARM64 mini-builder" }
+function is_cr(t,    n) { n = tolower(t); gsub(/["',\[\]]/, " ", n); gsub(/[ \t]+/, " ", n); n = trim(n); return n == "self-hosted linux x64 clean-room" || n == "self-hosted linux clean-room" || n == "self-hosted macos arm64 mini-builder" }
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function unq(s) {
     s = trim(s)
@@ -37,7 +37,7 @@ function pr_trig() { return has_trig("pull_request") || has_trig("pull_request_t
 function is_intel(s) { return s ~ /(^|[^a-zA-Z0-9-])intel([^a-zA-Z0-9-]|$)/ }
 function pr_tier2(s) { return s ~ /event_name == 'pull_request' && (fromJSON\()?'[^']*tier2[^']*'/ }
 function bad(j, why) { printf "FAIL %s: job %s: %s\n", wf, j, why; nbad++ }
-function reset_job() { inmatrix = 0; jlab_ok = 0; jlab_bad = 0; runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0 }
+function reset_job() { inmatrix = 0; jlab_ok = 0; jlab_bad = 0; runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0; name_text = "" }
 function judge_job(    excl, pr, target, release) {
     release = is_release_file()
     excl = (if_text ~ /event_name == 'push'|event_name == 'merge_group'|event_name == 'schedule'|event_name == 'workflow_dispatch'/) && (if_text !~ /event_name == 'pull_request'|event_name != 'push'/)
@@ -46,10 +46,13 @@ function judge_job(    excl, pr, target, release) {
     callee_only = has_trig("workflow_call") && !has_trig("schedule") && !has_trig("push") && !has_trig("workflow_dispatch") && !release
     pr = (pr_trig() || callee_only) && !excl
     target = (runs_on != "") ? runs_on : with_runs_on
-    if (release && is_cr(target) && target ~ /clean-room/) seen_clean = 1
+    if (release && is_cr(target) && tolower(target) ~ /clean-room/) seen_clean = 1
     # fail closed: keywords match as case-insensitive SUBSTRINGS anywhere in the job id; only the exact ids in rel_exempt are not release jobs
     # exemptions (exact, never a pattern): design, assign, stage, staging, vintage (contain 'sign'/'tag' but are not release jobs)
     rel_job = (tolower(job) ~ /(release|publish|sign|tag|attest)/) && !(tolower(job) in rel_exempt)
+    # the display `name:` is judged too (same keywords, exempt words removed first), so a job keyed `ship` named "Publish crate" is a release job
+    nm = tolower(name_text); gsub(/design|assign|staging|stage|vintage/, " ", nm)
+    if (nm ~ /(release|publish|sign|tag|attest)/) rel_job = 1
     if (target == "") {
         if (pr && uses == "") bad(job, "no runs-on and no uses, cannot judge")
         # allowlist: a release job with no runs-on (job-level uses delegating to an unjudged callee, or nothing) is refused
@@ -58,9 +61,9 @@ function judge_job(    excl, pr, target, release) {
     }
     if (pr) npr++
     # a reusable caller with a LITERAL runs_on (no expression) on a workflow that also runs on push, tags, merge_group, schedule or dispatch: the same label runs on those events too, so push to main scans tier2 and a tag never reaches clean-room (review #7781 defect 1)
-    if (with_runs_on != "" && runs_on == "" && with_runs_on !~ /[$][{][{]/ && with_runs_on !~ /clean-room/ && !is_intel(with_runs_on) && !excl && (has_trig("push") || has_trig("tags") || has_trig("merge_group") || has_trig("schedule") || has_trig("workflow_dispatch") || has_trig("release")))
+    if (with_runs_on != "" && runs_on == "" && with_runs_on !~ /[$][{][{]/ && tolower(with_runs_on) !~ /clean-room/ && !is_intel(with_runs_on) && !excl && (has_trig("push") || has_trig("tags") || has_trig("merge_group") || has_trig("schedule") || has_trig("workflow_dispatch") || has_trig("release")))
         bad(job, "unconditional literal reusable runs_on on a push/tag path: " with_runs_on)
-    if (pr && target ~ /clean-room/ && !is_intel(target) && !pr_tier2(target))
+    if (pr && tolower(target) ~ /clean-room/ && !is_intel(target) && !pr_tier2(target))
         bad(job, "lands on clean-room for pull_request: " target)
     # every job of a release/tag workflow, and every job NAMED release/publish/sign/tag/attest anywhere: ALLOWLIST (see top).
     # No intel/macOS exemption: a release job off the allowlist is refused. Matrix labels rows are checked as they are read
@@ -109,9 +112,9 @@ in_on {
     }
     next
 }
-in_jobs && /^  ["']?[A-Za-z0-9_.-]+["']?:/ {
+in_jobs && /^  ["']?[A-Za-z0-9_.-]+["']?[ \t]*:/ {
     if (job != "") judge_job()
-    job = $0; sub(/^  /, "", job); sub(/:.*$/, "", job); gsub(/["']/, "", job)
+    job = $0; sub(/^  /, "", job); sub(/[ \t]*:.*$/, "", job); gsub(/["']/, "", job)
     njobs++
     reset_job()
     next
@@ -120,6 +123,7 @@ job != "" {
     if (ifmode) { if ($0 ~ /^      /) { if_text = if_text " " trim($0); next } ; ifmode = 0 }
     if (rmode) { if ($0 ~ /^      - /) { t = $0; sub(/^      - /, "", t); runs_on = runs_on " " unq(t); next }; rmode = 0 }
     if ($0 ~ /^    if:/) { v = $0; sub(/^    if:/, "", v); v = trim(v); if (v ~ /^[>|]/) { ifmode = 1; v = "" }; if_text = v; next }
+    if ($0 ~ /^    name:/) { v = $0; sub(/^    name:/, "", v); sub(/[ \t]+#.*$/, "", v); name_text = unq(v); next }
     if ($0 ~ /^    uses:/) { v = $0; sub(/^    uses:/, "", v); uses = trim(v); next }
     if ($0 ~ /^    runs-on:/) { v = $0; sub(/^    runs-on:/, "", v); v = trim(v); if (v == "") { rmode = 1; runs_on = "" } else runs_on = unq(v); next }
     if ($0 ~ /^      runs_on:/) { v = $0; sub(/^      runs_on:/, "", v); with_runs_on = unq(v); next }

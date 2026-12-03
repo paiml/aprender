@@ -193,9 +193,12 @@ fn spot_only_label(l: &str) -> bool {
 /// tier2 list (merge_group stays on clean-room, ORDER 146).
 fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
     let name = job.to_lowercase();
-    if ["release", "publish", "sign", "tag", "attest"]
-        .iter()
-        .any(|w| name.contains(w))
+    // same rule as check-pr-runner-labels.awk: these exact ids contain 'sign'/'tag' but are not release jobs
+    let exempt = ["design", "assign", "stage", "staging", "vintage"].contains(&name.as_str());
+    if !exempt
+        && ["release", "publish", "sign", "tag", "attest"]
+            .iter()
+            .any(|w| name.contains(w))
     {
         return false;
     }
