@@ -6,6 +6,7 @@ self-hosted-runner:
   # self-hosted job.
   labels:
     - clean-room
+    - release
     - intel
     - gpu
     - gx10
