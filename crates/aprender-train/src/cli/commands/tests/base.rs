@@ -589,7 +589,29 @@ fn test_audit_command_privacy() {
     };
 
     let result = audit::run_audit(args, LogLevel::Quiet);
-    assert!(result.is_ok());
+    assert!(result.is_err(), "privacy audit must refuse, not print PASS");
+}
+
+// Regression for paiml/aprender#7703: privacy and security printed a fixed
+// PASS with "0 found" counts that were never computed from the input.
+#[test]
+fn test_audit_privacy_and_security_refuse() {
+    let dir = TempDir::new().expect("temp file creation should succeed");
+    let model_path = dir.path().join("model.bin");
+    std::fs::write(&model_path, b"dummy model").expect("file write should succeed");
+
+    for audit_type in [AuditType::Privacy, AuditType::Security] {
+        let args = AuditArgs {
+            input: model_path.clone(),
+            audit_type,
+            protected_attr: None,
+            threshold: 0.8,
+            format: OutputFormat::Text,
+        };
+        let err = audit::run_audit(args, LogLevel::Quiet)
+            .expect_err("privacy and security audits must refuse");
+        assert!(err.contains("not implemented"), "refusal must say not implemented, got: {err}");
+    }
 }
 
 #[test]
@@ -607,7 +629,7 @@ fn test_audit_command_security() {
     };
 
     let result = audit::run_audit(args, LogLevel::Quiet);
-    assert!(result.is_ok());
+    assert!(result.is_err(), "security audit must refuse, not print PASS");
 }
 
 #[test]
@@ -644,7 +666,7 @@ fn test_monitor_command_basic() {
     };
 
     let result = monitor::run_monitor(args, LogLevel::Quiet);
-    assert!(result.is_ok());
+    assert!(result.unwrap_err().contains("not implemented"));
 }
 
 #[test]
@@ -664,7 +686,7 @@ fn test_monitor_command_with_baseline() {
     };
 
     let result = monitor::run_monitor(args, LogLevel::Quiet);
-    assert!(result.is_ok());
+    assert!(result.unwrap_err().contains("not implemented"));
 }
 
 #[test]
@@ -682,7 +704,7 @@ fn test_monitor_command_json_output() {
     };
 
     let result = monitor::run_monitor(args, LogLevel::Quiet);
-    assert!(result.is_ok());
+    assert!(result.unwrap_err().contains("not implemented"));
 }
 
 #[test]
@@ -701,7 +723,7 @@ fn test_monitor_command_drift_detected() {
 
     let result = monitor::run_monitor(args, LogLevel::Quiet);
     assert!(result.is_err());
-    assert!(result.unwrap_err().contains("Drift detected"));
+    assert!(result.unwrap_err().contains("not implemented"));
 }
 
 #[test]
@@ -1212,7 +1234,7 @@ fn test_run_command_audit() {
     };
 
     let result = run_command(cli);
-    assert!(result.is_ok());
+    assert!(result.is_err(), "privacy audit must refuse via run_command");
 }
 
 #[test]
@@ -1234,7 +1256,7 @@ fn test_run_command_monitor() {
     };
 
     let result = run_command(cli);
-    assert!(result.is_ok());
+    assert!(result.unwrap_err().contains("not implemented"));
 }
 
 // ============================================================================
@@ -1370,3 +1392,25 @@ fn test_run_command_normal_log_level() {
 // ============================================================================
 // Research command tests
 // ============================================================================
+
+#[test]
+fn test_monitor_refuses_without_reading_input() {
+    // Regression for #7705: monitor printed a PSI score and drift status computed
+    // from two literal vectors. It must refuse, not report a fabricated result.
+    let dir = TempDir::new().expect("temp file creation should succeed");
+    let model_path = dir.path().join("model.bin");
+    std::fs::write(&model_path, b"dummy model").expect("file write should succeed");
+
+    for threshold in [0.001, 0.2, 10.0] {
+        let args = MonitorArgs {
+            input: model_path.clone(),
+            baseline: None,
+            threshold,
+            interval: 60,
+            format: OutputFormat::Json,
+        };
+        let err = monitor::run_monitor(args, LogLevel::Quiet)
+            .expect_err("monitor must refuse, not compute a drift result");
+        assert!(err.contains("not implemented"), "unexpected error: {err}");
+    }
+}

@@ -148,7 +148,7 @@ always `contracts/crux-{ID}-v1.yaml` unless noted.
 | ID | Story | Competitor verb | S | D |
 |----|-------|----------------|---|---|
 | CRUX-A-01 | Pull a model by short name (`apr pull llama3`) | `ollama pull llama3` | 🔨 | 5 |
-| CRUX-A-02 | Pull a HF repo by `hf://org/name` | `huggingface-cli download` | ✅ | 5 |
+| CRUX-A-02 | Pull a HF repo by `hf://org/name` | `huggingface-cli download` | 🔨 | 5 |
 | CRUX-A-03 | Pin to revision/branch/commit SHA | `--revision` | 🔨 | 4 |
 | CRUX-A-04 | Filter files with include/exclude globs | `allow_patterns` | ❌ | 4 |
 | CRUX-A-05 | Resume an interrupted download | `huggingface-cli resume` | 🔨 | 5 |
@@ -202,7 +202,7 @@ always `contracts/crux-{ID}-v1.yaml` unless noted.
 
 | ID | Story | Competitor verb | S | D |
 |----|-------|----------------|---|---|
-| CRUX-C-01 | `apr run --prompt "..."` one-shot | `ollama run` / `llama-cli` | ✅ | 5 |
+| CRUX-C-01 | `apr run --prompt "..."` one-shot | `ollama run` / `llama-cli` | 🔨 | 5 |
 | CRUX-C-02 | `apr chat` interactive REPL streaming | `ollama run` REPL | ✅ | 5 |
 | CRUX-C-03 | OpenAI-compatible `/v1/chat/completions` | `vllm serve` | 🔨 | 5 |
 | CRUX-C-04 | Ollama-compatible `/api/chat` | Ollama REST | ❌ | 5 |
