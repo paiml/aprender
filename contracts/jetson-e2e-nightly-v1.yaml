@@ -16,7 +16,7 @@ equations:
     codomain: "(measured: usize, registered: usize, not_measured: list)"
     invariants:
       - "registered > 0 (an empty registry is refused, never a vacuous pass)"
-      - "a not_measured command is a report line, never a failure"
+      - "not_measured is a LAB red (exit 1, C324); the guard runs only in the nightly, never on a PR path"
   jetson_e2e_never_blocks:
     formula: "triggers(workflow) ⊆ {schedule, workflow_dispatch} AND continue-on-error ∉ workflow"
     domain: "a GitHub Actions workflow file"
@@ -30,7 +30,7 @@ proof_obligations:
   - id: JE2E-INV-001
     type: invariant
     property: "The LAB canary never runs on a merge path"
-    formal: "∀ f ∈ {planted_pull_request, planted_merge_group, planted_push}: guard(workflow=f) ≠ 0"
+    formal: "∀ f ∈ {planted_pull_request, planted_merge_group, planted_push, planted_release}: guard(workflow=f) ≠ 0"
     applies_to: jetson_e2e_never_blocks
   - id: JE2E-INV-002
     type: invariant
@@ -61,6 +61,6 @@ falsification_tests:
     if_fails: "a red step can be hidden from the canary report"
   - id: FALSIFY-JE2E-004
     rule: "unmeasured command treated as a pass or a failure"
-    prediction: "a registered command without a case file is listed as not_measured and the guard still exits 0"
+    prediction: "a registered command without a case file is listed as not_measured and the guard exits 1 (LAB red, C324); a complete registry exits 0"
     test: "bash scripts/check_jetson_e2e_lab.sh selftest"
     if_fails: "new commands are not shown as gaps the night they land"

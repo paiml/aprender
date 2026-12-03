@@ -142,6 +142,13 @@ selftest() {
   else
     echo "ok   coverage with a missing case exits 1 (not_measured is a LAB red)"
   fi
+  # Must-GREEN: a complete registry exits 0 and the rc is NOT swallowed. Mutating the
+  # final `return 0` of check_coverage to `return 1` turns this row red.
+  if check_coverage "$FIXTURES/registry_two.yaml" "$FIXTURES/cases_full.d" >/dev/null 2>&1; then
+    echo "ok   coverage with a complete registry exits 0"
+  else
+    echo "FAIL coverage on a complete registry did not exit 0"; fails=$((fails + 1))
+  fi
   if check_coverage "$FIXTURES/registry_empty.yaml" "$FIXTURES/cases.d" >/dev/null 2>&1; then
     echo "FAIL empty registry passed"; fails=$((fails + 1))
   else
