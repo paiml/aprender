@@ -13,6 +13,7 @@ Release 0.76.0: version bump and changelog. The entries below are the commits on
 
 ### Added
 
+- GT-aprender gate-truth classifier PASS/DEFECT/INFRA (Refs #5792) (#7779)
 - MQ4 batch merge train, bisect on red (CRUSH 3) (#7646)
 - JL minimum dimension, kd-tree query, FTRL-Proximal, negative sampling (Refs #6730) (#7675)
 - dock layout, dock switcher, two-way brush through Store (MAP-7) (#7758)
