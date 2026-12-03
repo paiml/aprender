@@ -107,6 +107,7 @@ mod locator;
 )]
 mod reporter;
 mod result;
+mod rfc3339;
 #[allow(
     clippy::missing_errors_doc,
     clippy::must_use_candidate,
