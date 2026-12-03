@@ -63,8 +63,12 @@ impl Scale {
         Some(fraction_between(x, lo, hi))
     }
 
-    /// Map a fraction of `domain` back to a value. `None` for a non-finite
-    /// fraction, an invalid domain, or a result that overflows.
+    /// Map a fraction of `domain` back to a value. For `t` in `0.0..=1.0` the
+    /// value is clamped into `domain`, so a round-trip that overflows (on a
+    /// log scale `log10(f64::MAX)` rounds up and `10^x` becomes infinite)
+    /// still lands on the domain end. Outside that range, `None` for a
+    /// result that is not finite. `None` also for a non-finite fraction or
+    /// an invalid domain.
     #[must_use]
     pub fn from_fraction(self, t: f64, domain: (f64, f64)) -> Option<f64> {
         if !valid_domain(self, domain) || !t.is_finite() {
@@ -73,6 +77,11 @@ impl Scale {
         let lo = self.coordinate(domain.0)?;
         let hi = self.coordinate(domain.1)?;
         let value = self.value_at(point_between(t, lo, hi));
+        let value = if (0.0..=1.0).contains(&t) {
+            value.clamp(domain.0, domain.1)
+        } else {
+            value
+        };
         value.is_finite().then_some(value)
     }
 }

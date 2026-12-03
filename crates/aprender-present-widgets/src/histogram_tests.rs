@@ -666,3 +666,64 @@ fn test_value_to_pixel_refuses_infinite_width() {
     h.layout(Rect::new(0.0, 0.0, 80.0, 40.0));
     assert_eq!(h.value_to_pixel(0.0), Some(0.0));
 }
+
+// ===== Log-scale overflow at the domain end =====
+
+#[test]
+fn test_log_from_fraction_at_full_f64_max_domain_stays_in_domain() {
+    // f64::MAX.log10() rounds up, so 10^(log10(MAX)) overflows to infinity.
+    // The end of the domain must still map back to a value inside it.
+    let domain = (1.0, f64::MAX);
+    let v = Scale::Log
+        .from_fraction(1.0, domain)
+        .expect("fraction 1.0 lies inside the domain");
+    assert!(v.is_finite() && (1.0..=f64::MAX).contains(&v), "got {v}");
+    assert_eq!(v, f64::MAX);
+    let lo = Scale::Log
+        .from_fraction(0.0, domain)
+        .expect("fraction 0.0 lies inside the domain");
+    assert_eq!(lo, 1.0);
+}
+
+#[test]
+fn test_log_histogram_at_f64_max_pixel_to_value_is_some() {
+    let mut h = Histogram::from_values(&[f64::MAX], 4, Scale::Log).unwrap();
+    h.layout(Rect::new(0.0, 0.0, 80.0, 40.0));
+    let (lo, hi) = h.domain().expect("domain set for data");
+    for x in [0.0_f32, 80.0, 100.0] {
+        let v = h
+            .pixel_to_value(x)
+            .unwrap_or_else(|| panic!("pixel {x} must map to a value"));
+        assert!(
+            (lo..=hi).contains(&v),
+            "pixel {x} -> {v} outside ({lo}, {hi})"
+        );
+    }
+}
+
+#[test]
+fn test_log_brush_from_pixels_at_f64_max_is_some() {
+    let mut h = Histogram::from_values(&[f64::MAX], 4, Scale::Log).unwrap();
+    h.layout(Rect::new(0.0, 0.0, 80.0, 40.0));
+    let brush = h
+        .brush_from_pixels(0.0, 80.0)
+        .expect("a brush across the full width must be representable");
+    let (lo, hi) = h.domain().expect("domain set for data");
+    assert!(lo <= brush.lo() && brush.hi() <= hi);
+}
+
+#[test]
+fn test_log_bin_range_interior_edges_near_f64_max_are_some() {
+    let v_lo = f64::from_bits(f64::MAX.to_bits() - 528);
+    let h = Histogram::from_values(&[v_lo, f64::MAX], 4, Scale::Log).unwrap();
+    let (lo, hi) = h.domain().expect("domain set for data");
+    for index in 0..4 {
+        let (a, b) = h
+            .bin_range(index)
+            .unwrap_or_else(|| panic!("bin {index} edges must be representable"));
+        assert!(
+            lo <= a && a <= b && b <= hi,
+            "bin {index} = ({a}, {b}) outside ({lo}, {hi})"
+        );
+    }
+}
