@@ -59,7 +59,7 @@ Writing CRAM and HDF5 is out of scope.
 
 ## 4. Workspace Layout
 
-Exactly one new crate is added: `crates/aprender-bio` `[O]`. All other work extends crates already present in the workspace.
+Exactly one new crate is added by this part: `crates/aprender-bio` `[O]`. (Part II adds its own two: the notebook core crate and `apr-notebook-import`.) All other work extends crates already present in the workspace.
 
 | Work | Target Location | Baseline State Today |
 |---|---|---|
@@ -115,7 +115,7 @@ The earlier proposal claimed records could be borrowed "zero-copy" directly from
 - **Variant-to-Dosage Matrices (`bio.featurize.dosage`):**
   - Produces a `samples x alt_alleles` matrix storing alternate-allele dosage (`0, 1, 2` for diploid genotypes) paired with an explicit CSR missingness mask (Section 7).
   - **Multi-allelic sites & spanning deletions:** Multi-allelic records split deterministically in file order into one column per non-spanning `ALT` allele, recording `(chrom, pos, ref, alt, source_record)` in the column table. The column table is stored as tensors (integer columns, and one byte tensor plus an offsets tensor per string column), never in the `.apr` JSON metadata, which is capped at 16 MiB `[M12]`. VCF v4.2/v4.3 upstream spanning deletion alleles (`ALT = *`) do *not* generate their own variant column; a sample carrying `*` at a split biallelic column records dosage count only for the target `ALT` allele (or marks missing if `--spanning-del missing` is specified).
-  - **Ploidy & Partial Missingness (P3):** Partial calls (`./1`, `0/.`) mark the cell in the missingness mask rather than guessing `0` or `1`. Haploid calls (`0`, `1` on sex chromosomes/mitochondria) require an explicit `--haploid-policy <raw-01 | scale-02 | refuse>` (default: `refuse` with `BIO_ERR_PLOIDY_MIXED` naming record and sample). Polyploid calls ($>2$) refuse with `BIO_ERR_PLOIDY_UNSUPPORTED`.
+  - **Ploidy & Partial Missingness (P3):** Partial calls (`./1`, `0/.`) mark the cell in the missingness mask rather than guessing `0` or `1`. Haploid calls (`0`, `1` on sex chromosomes/mitochondria) are handled by `--haploid-policy <raw-01 | scale-02 | refuse>` (default `refuse`, with `BIO_ERR_PLOIDY_MIXED` naming record and sample). Polyploid calls ($>2$) refuse with `BIO_ERR_PLOIDY_UNSUPPORTED`.
 - **Additional Sequence Kernels:** Minimizers, bounded Myers/edit distance, and genomic interval overlap—each verified via `proptest` equivalence against a naive reference implementation inside the test suite.
 
 ## 7. Sparse Matrix Upgrades (`aprender-sparse`)
@@ -137,7 +137,7 @@ No format or kernel row is marked done until all three layers pass.
 
 - Small canonical files and their expected decoded representations—generated once *outside* the repository using `samtools`, `bcftools`, and `h5dump`—are committed under `crates/aprender-bio/tests/fixtures/` alongside a mandatory `manifest.tsv` entry recording: `source`, `spdx_license`, `generator_cmd`, `tool_version`, and `sha256`.
 - Permitted sources `[O]`: synthetic files, the official GA4GH `hts-specs` test suite, and openly licensed public samples. Any fixture file lacking a `manifest.tsv` row fails CI.
-- Zero C tools run in CI; fixtures are static data.
+- No outside bioinformatics tool (`samtools`, `bcftools`, `htslib`) runs in CI; fixtures are static data. The verification tools the workspace already uses (Kani, the fuzzer) are not what this rule is about.
 - **Bidirectional Reference Parity:** Output files written by `apr bio` are validated once externally with `samtools`/`bcftools` and committed as "reference-tool-reads-our-output" fixtures.
 
 ### 8.2 Layer 2 — Single-Source Format Grammars
@@ -217,7 +217,7 @@ All commands live under `apr bio`, accept `--threads <N>` and `--json`, and foll
 
 Releases are date-driven; no week estimates are promised. A row ships when its release-binary falsification receipt is green.
 
-- **Phase 1 — Reads, Variants & Core Featurizers (Starts Now `[O]`):** `crates/aprender-bio` + `allowed-deps.txt`; BGZF (parallel deterministic read/write); FASTA/FASTQ; SAM/BAM; VCF/BCF; BED; `BAI`/`CSI`/`TBI`/`.fai`/`.gzi`; ABNF/YAML grammars; manifested golden fixtures; SHACL ontology shapes; 2-bit packing. Then, in this order, because each needs the one before: `aprender-sparse` `u64` offsets and column count; `MaskedCsrMatrix`; the `.apr` tensor layout for CSR and masked CSR matrices and their column tables (element types stated per tensor: `u64` offsets, `u32` or `u64` column indices, `u32` counts, `u8` dosage; fixed tensor names: `csr.shape` holding rows and columns as `u64`, so an empty matrix keeps its shape, `csr.offsets`, `csr.col_indices`, `csr.values`, `mask.offsets` and `mask.col_indices`, absent when there is no mask, and one tensor per column-table field with `u64` string offsets); the canonical $k$-mer and dosage featurizers; Phase 1 CLI commands.
+- **Phase 1 — Reads, Variants & Core Featurizers (Starts Now `[O]`):** `crates/aprender-bio` + `allowed-deps.txt`; BGZF (parallel deterministic read/write); FASTA/FASTQ; SAM/BAM; VCF/BCF; BED; `BAI`/`CSI`/`TBI`/`.fai`/`.gzi`; ABNF/YAML grammars; manifested golden fixtures; SHACL ontology shapes; 2-bit packing. Then, in this order, because each needs the one before: `aprender-sparse` `u64` offsets and column count; `MaskedCsrMatrix` and `sparse.filter_columns`; the `.apr` tensor layout for CSR and masked CSR matrices and their column tables (element types stated per tensor: `u64` offsets, `u32` or `u64` column indices, `u32` counts, `u8` dosage; fixed tensor names: `csr.shape` holding rows and columns as `u64`, so an empty matrix keeps its shape, `csr.offsets`, `csr.col_indices`, `csr.values`, `mask.offsets` and `mask.col_indices`, absent when there is no mask, and one tensor per column-table field with `u64` string offsets); the canonical $k$-mer and dosage featurizers; Phase 1 CLI commands.
 - **Phase 2 — Sparse Cohort Scale, Clinical Stats & Complex Readers:** `aprender-sparse` randomized sparse PCA + $k$-NN builder; `aprender-graph` Leiden; `aprender-core` KM, log-rank, Cox PH, BH-FDR, and NB-GLM shrinkage; Phase 2 `apr bio stats` CLI; GFF3; CRAM v3.0; HDF5 `.h5ad` subset.
 - **Phase 3 — Genomic & Protein Foundation Models:** ESM-2 / Nucleotide Transformer MLM encoders, Caduceus RC-equivariant Mamba, HyenaDNA implicit long-conv operator, and `.apr` biological enum registrations.
 
@@ -252,7 +252,7 @@ A notebook here is not a scratchpad of code cells. It is a shape-checked list of
 
 | # | Principle | Meaning |
 |---|---|---|
-| **N1** | **Declarative** | A notebook is one `<name>.nb.yaml` file. It says what each step is. It holds no Python, no shell and no free-form code cell. |
+| **N1** | **Declarative** | A notebook is one `<name>.nb.yaml` file. It says what each step is. A finalized notebook holds no Python, no shell and no free-form code cell. A draft made by `import` may carry code it could not convert as `inert` text, which never runs. |
 | **N2** | **Shape-checked** | Structure, references, parameter types and contract bindings are checked by ontology shapes (Part IV) before the first step runs. |
 | **N3** | **Top to bottom** | Steps run in file order from a clean state. There is no out-of-order execution and no hidden state `[O]`. |
 | **N4** | **Reproducible** | A finalized notebook is valid when a clean re-run reproduces every recorded output under the rule of Part IV, Section 3: bytes where bytes are promised, a declared bound elsewhere, and the receipt says which. |
@@ -339,7 +339,7 @@ record:
 - A model, adapter, dataset, font, mesh or any other file a step uses is a notebook input with a hash. A step never names a path or a remote source directly; the one exception is the `url` of `io.fetch`, which is the thing being pinned.
 - **Comparison class:** each output's class (`bytes`, `float`, `metric`) comes from the primitive manifest. The notebook may repeat it as `compare:`; if it does, it must equal the manifest's. A `float` or `metric` output carries its bound in the notebook (`bound:` or `metric:`), or takes the default the manifest declares. An output with no `compare:` key has the manifest's class.
 - **`inert` steps and `run`:** `run` on a draft skips an `inert` step and records that it did. `run --finalize` refuses a notebook that has one (exit `15`).
-- **Blob store:** outputs live beside the notebook in `.apr-nb/blobs/sha256-<64 hex>`, the layout `apr-cli` already uses `[M12]`. The directory is ignored by git; `bundle` collects it. The store is a cache, never a requirement `[O]`: `verify` needs only the notebook, the record and the pinned inputs (committed, or already fetched). It re-runs every step and compares each new output with the hash in the notebook. In the recorded execution class every output must match byte for byte, so each step runs on re-computed inputs that equal the recorded ones and no blob is read. Three cases do need a recorded blob: an output compared by a bound (another execution class), together with the steps that read it; an `attested` output; and an `io.fetch` output under `--offline`. When such a blob is absent the output is reported as not measured and `verify` exits `3`; a notebook with those cases is verified from a bundle or a restored store.
+- **Blob store:** outputs live beside the notebook in `.apr-nb/blobs/sha256-<64 hex>`, the layout `apr-cli` already uses `[M12]`. The directory is ignored by git; `bundle` collects it. The store is a cache, never a requirement `[O]`: `verify` needs only the notebook, the record and the pinned inputs (committed, or already fetched). It re-runs every step and compares each new output with the hash in the notebook. In the recorded execution class every output of a primitive that promises bytes must match byte for byte, so each step runs on re-computed inputs that equal the recorded ones and no blob is read. Three cases do need a recorded blob: an output compared by a bound (another execution class, or a primitive that declares `bytes_within_class: false`), together with the steps that read it; an `attested` output; and an `io.fetch` output, since `verify` never fetches. When such a blob is absent the output is reported as not measured and `verify` exits `3`; a notebook with those cases is verified from a bundle or a restored store.
 - **Draft and finalized:** a notebook with a missing output hash or no `record.chain_head` must say `state: draft`. `apr notebook run --finalize` fills the hashes, pins `requires.apr` to the running version, writes the chain head and sets `state: finalized`.
 
 ## 5. Shapes
@@ -359,7 +359,7 @@ The notebook is extracted into the ontology and checked by the in-house shape en
 11. a finalized notebook has no well-formed `record.chain_head`;
 12. a `float` or `metric` output has no bound, in the notebook or as a manifest default, or a `compare:` key differs from the manifest's class.
 
-Shapes see declarations only, because they run before step one. What exists only after a run is checked by `run` and `verify`: that the chain links to `record.chain_head` (`NB-CHAIN-001`), and that a frame set's manifest matches its frames (`NB-RENDER-002`).
+Shapes see declarations only and run before step one. The one exception is `run --finalize`, which checks `nb:FinalizedPinnedShape` and `nb:ChainHeadShape` on the finalized file after the run (Part IV, Section 2). What exists only after a run is checked by `run` and `verify`: that the chain links to `record.chain_head` (`NB-CHAIN-001`), and that a frame set's manifest matches its frames (`NB-RENDER-002`).
 
 An `inert` step is a `lint` finding and a `comply` failure, not a shape violation, so that an imported notebook can be opened and edited.
 
@@ -457,7 +457,7 @@ All under `apr notebook`. `lint`, `score` and `comply` are three views of one ru
 | Contract coverage | 20 | $20 \times$ the fraction of steps in $S$ with at least one contract, listed by the step or by its manifest, every one green in the record |
 | Prose coverage | 15 | $15 \times$ the fraction of steps in $S$ that are not in a run of more than three compute steps with no `prose` step between them (the `lint` rule) |
 
-$S$ holds every compute step and every `inert` step. An `inert` step is not a compute step (it never runs), but it is scored as a step that earns nothing: no reproducibility point, no contract, and it counts in the prose rule. A notebook with no step in $S$ (prose only) has nothing to reproduce and takes the three step-based parts in full. The total is rounded down to an integer.
+$S$ holds every compute step and every `inert` step. An `inert` step is not a compute step (it never runs), but it is scored as a step that earns nothing: no reproducibility point, no contract, and it counts as a step in the runs of the prose rule. A notebook with no step in $S$ (prose only) has nothing to reproduce and takes the three step-based parts in full. The total is rounded down to an integer.
 
 - **Two numbers.** `score` prints the score as above, and the *owned score*: the same formula with `external` steps and their outputs left out of $S$ and $O$. An outside output never earns full reproducibility points (N6); whether the printed total falls depends on the other parts. `comply` compares the floor with the owned score, so that a short notebook with one declared, allow-listed outside step is not failed by arithmetic. This keeps both operator decisions, "pass when allow-listed and recorded" and "scored lower"; the operator confirmed it (C19). If $S$ is not empty but holds no `primitive` step, the owned score is 0 and `comply` fails: a notebook made only of outside tools is not what the gate certifies.
 - **Floor.** Set per repository in a checked-in `apr-notebook.toml`; the default is 85. A shape violation or a `verify` failure fails `comply` whatever the score.
@@ -490,7 +490,7 @@ The Python parser behind that front end is an outside crate today, and `apr` is 
 ## 9. Phases and contracts
 
 - **Phase 0:** baseline. Done (Appendix A).
-- **Phase 1:** schema, the extraction mapping (Part IV, Section 4), shapes and the SPARQL subset, primitive registry, blob store, `run`, `verify`, the record.
+- **Phase 1:** schema, the extraction mapping (Part IV, Section 4), shapes and the SPARQL subset, primitive registry, blob store, `run`, `verify`, the record. An `external` step is refused with `12` until Phase 3.
 - **Phase 2:** `lint`, `score`, `comply`; `import`; `io.fetch`; the tuning primitives; `sim.run`, `sim.experiment`, `sim.montecarlo`; `render.figure`, `render.frames`, `render.animate`.
 - **Phase 3:** container extension and `bundle`; `view` in terminal and browser; `bio.simulate.*`; `sim.ode`, `sim.stochastic`; `external` steps; `scene3d` with the glTF writer.
 - **Phase 4:** `sim.agents`; the CPU 3D rasterizer; the interactive 3D view.
@@ -779,7 +779,7 @@ No simulation primitive is registered until these are green. Each is a contract 
 |---|---|---|
 | `render.figure` | One SVG or PNG from `aprender-viz` | Class `bytes`. Text is drawn as paths from a pinned font input. Each data value is converted to fixed point once, by one IEEE 754 multiplication and a round to nearest even with no fused operation, which gives the same integer on every target; scales, layout, coordinates and colours are integer arithmetic from there on. A figure that uses system-font text is a `lint` finding in a draft and rejected in a finalized notebook (`NB-RENDER-001`) |
 | `render.frames` | A frame set: numbered SVG or PNG frames plus one manifest (frame hashes in order, `fps`, source output hash, seed) | The manifest hash is the output hash. Changing, dropping or reordering one frame changes it (`NB-RENDER-002`) |
-| `render.animate` | An animated GIF or an MJPEG file built from a frame set | First-party writers, moved from the test library into `aprender-viz`. Class `bytes` |
+| `render.animate` | An animated GIF or an MJPEG file built from a frame set | First-party writers, moved from the test library into `aprender-viz`. Frames must be PNG; a frame set of SVG frames is refused. Class `bytes` |
 | `render.scene3d` | A 3D scene (Section 5) | Class `bytes` |
 | `render.raster3d` | Stills or a frame set from a scene, by the own rasterizer | Class `bytes` |
 
@@ -799,7 +799,7 @@ Three layers, in this order `[O]`.
 1. **Scene as data (enable).** `scene3d` is a declared, hashed output: meshes (positions, normals, indices), materials with plain colours, a camera, lights, and keyframes for transforms, stored as translation, rotation and scale (a matrix that does not decompose exactly is refused when the scene is built). A first-party glTF 2.0 writer exports it (`.glb`, class `bytes`), so any outside tool can read it. Core glTF 2.0 has no lights, so the writer and reader use one extension, `KHR_lights_punctual`, listed in `extensionsUsed`; a scene with no lights uses none. A first-party reader for the same subset lets a pinned mesh be an input. Features outside the subset (skins, morph targets, textures, every other extension) are refused by name.
 2. **Outside renderers (enable, never ship).** Rendering by Blender or any other tool is an `external` step that takes the `.glb` and returns images. No renderer is bundled, linked or downloaded.
 3. **Own renderer (build).**
-   - `render.raster3d`: a CPU rasterizer in safe Rust. Triangles, a depth buffer, flat and simple diffuse shading, a pinned camera and a fixed sample pattern. The camera is stored in the scene as fixed-point projection terms; when a field of view in radians is given, its tangent comes from a first-party function compiled into `apr` (execution class `math: first-party`), never from the system library. Scene values are converted once to fixed point with a stated rounding, and everything after that (projection, edge functions, depth, shading, colour) is integer arithmetic, so that the same scene gives the same PNG bytes on every target, including WebAssembly. It is the only way a hashed 3D picture is made by `aprender`.
+   - `render.raster3d`: a CPU rasterizer in safe Rust. Triangles, a depth buffer, flat and simple diffuse shading (normals are normalised with an integer square root), a pinned camera and a fixed sample pattern. The camera is stored in the scene as fixed-point projection terms; when a field of view in radians is given, its tangent comes from a first-party function compiled into `apr` (execution class `math: first-party`), never from the system library. Scene values are converted once to fixed point with a stated rounding, and everything after that (projection, edge functions, depth, shading, colour) is integer arithmetic, so that the same scene gives the same PNG bytes on every target, including WebAssembly. It is the only way a hashed 3D picture is made by `aprender`.
    - Interactive 3D view: the existing WebGPU pipeline gains a depth buffer and a mesh pass, for the browser view only. It is a view: not hashed, with an end-to-end test for every control (orbit, pan, zoom, play, pause, step, reset).
 
 | Contract | Statement | Planted defect |
@@ -913,7 +913,7 @@ Some work will not be an owned primitive: a renderer such as Blender, a video en
 
 ## 3. Run, verify, comply
 
-- **Run:** the program's file hash and probed version go into the record entry. Inputs are copied as pinned files into a fresh directory. The program runs with no network and sees only that directory. Every declared output is hashed; an undeclared file left behind is an error.
+- **Run:** the program's file hash and probed version go into the record entry. Inputs are copied as pinned files into a fresh directory. The program runs in a network namespace with no interface and sees only that directory; on a platform that has no such mechanism the step is refused with `12`. Every declared output is hashed; an undeclared file left behind is an error.
 - **Verify:**
   - determinism `bytes`: re-run, bytes must match;
   - a named metric: re-run, within the bound;
