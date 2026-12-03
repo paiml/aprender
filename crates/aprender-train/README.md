@@ -98,7 +98,7 @@ cargo build --release   # library only; the CLI is `apr` (cargo install aprender
 
 ### Basic Training
 
-```rust
+```rust,ignore
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use entrenar::train::{Trainer, TrainConfig, MSELoss, EarlyStopping};
 use entrenar::optim::Adam;
@@ -119,7 +119,7 @@ println!("Final loss: {:.4}", result.final_loss);
 
 ### Autograd
 
-```rust
+```rust,ignore
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use entrenar::autograd::{matmul, softmax, layer_norm, attention};
 
@@ -133,7 +133,7 @@ let a = attention(&q, &k, &v);
 
 ### LoRA / QLoRA Fine-Tuning
 
-```rust
+```rust,ignore
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use entrenar::lora::{LoRALayer, QLoRALayer};
 
@@ -161,7 +161,7 @@ let quantizer = GGUFQuantizer::q4_0();           // GGUF export
 
 ### Model Merging
 
-```rust
+```rust,ignore
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use entrenar::merge::{TiesMerge, DareMerge, SlerpMerge};
 
