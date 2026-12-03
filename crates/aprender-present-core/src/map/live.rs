@@ -58,7 +58,8 @@ impl Column {
         let old = self.values[i];
         self.values[i] = value;
         if let Some(hist) = self.hist.as_mut() {
-            hist.replace(Some(old), Some(value));
+            let in_sync = hist.replace(Some(old), Some(value));
+            debug_assert!(in_sync, "histogram drifted from lens column");
         }
     }
 }
@@ -213,7 +214,8 @@ impl LiveColumns {
         if let Some(hist) = col.hist.as_mut() {
             for (&before, &after) in old.iter().zip(&col.values) {
                 if before.to_bits() != after.to_bits() {
-                    hist.replace(Some(before), Some(after));
+                    let in_sync = hist.replace(Some(before), Some(after));
+                    debug_assert!(in_sync, "histogram drifted from lens column");
                 }
             }
         }
