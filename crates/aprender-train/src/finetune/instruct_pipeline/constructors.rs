@@ -407,6 +407,7 @@ impl InstructPipeline {
                 adapter_path.display()
             ))
         })?;
+        Self::check_adapter_scaling_fields(model_dir)?;
         Self::inject_adapter_weights(lora_layers, &config, &weights, num_layers)?;
         eprintln!(
             "[adapter] Loaded trained LoRA adapter ({} tensors) from {}",
@@ -414,6 +415,30 @@ impl InstructPipeline {
             model_dir.display()
         );
         Ok(())
+    }
+
+    /// Refuse PEFT fields that change the applied weights and that
+    /// `PeftAdapterConfig` drops on read.
+    fn check_adapter_scaling_fields(model_dir: &Path) -> crate::Result<()> {
+        let path = model_dir.join("adapter_config.json");
+        let unreadable = |e: String| {
+            crate::Error::ConfigError(format!("'{}' could not be read: {e}", path.display()))
+        };
+        let text = std::fs::read_to_string(&path).map_err(|e| unreadable(e.to_string()))?;
+        let json: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| unreadable(e.to_string()))?;
+        let set = |key: &str| match json.get(key) {
+            None | Some(serde_json::Value::Null | serde_json::Value::Bool(false)) => false,
+            Some(serde_json::Value::Object(map)) => !map.is_empty(),
+            Some(_) => true,
+        };
+        let fields = ["alpha_pattern", "rank_pattern", "use_rslora", "use_dora"];
+        match fields.into_iter().find(|key| set(key)) {
+            Some(key) => Err(crate::Error::ConfigError(format!(
+                "adapter sets {key}, which this pipeline cannot apply"
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// The `(lora layer index, is lora_A)` slot a PEFT tensor name addresses.

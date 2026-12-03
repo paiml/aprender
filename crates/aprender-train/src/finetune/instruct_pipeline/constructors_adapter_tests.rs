@@ -276,6 +276,44 @@ fn foreign_rank_adapter_config_refuses_the_load() {
     assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
 }
 
+/// FT-21 falsifier: per-module or alternative scaling fields refuse the load.
+#[test]
+fn unsupported_scaling_field_refuses_the_load() {
+    for field in [
+        r#""alpha_pattern":{"model.layers.0.self_attn.q_proj":64}"#,
+        r#""rank_pattern":{"model.layers.0.self_attn.q_proj":8}"#,
+        r#""use_rslora":true"#,
+        r#""use_dora":true"#,
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut layers, num_layers) = tiny_layers();
+        let before = snapshot(&layers);
+        write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+        let config = format!(
+            r#"{{"peft_type":"LORA","r":4,"lora_alpha":32.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none",{field}}}"#
+        );
+        std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
+
+        let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+            .expect_err(field);
+        assert!(err.to_string().contains("cannot apply"), "{field}: {err}");
+        assert_eq!(snapshot(&layers), before, "{field}: layers must stay untouched");
+    }
+}
+
+/// Default values of those fields, as HF PEFT writes them, still load.
+#[test]
+fn default_scaling_fields_still_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+    let config = r#"{"peft_type":"LORA","r":4,"lora_alpha":32.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none","alpha_pattern":{},"rank_pattern":{},"use_rslora":false,"use_dora":false}"#;
+    std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
+
+    InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect("defaults load");
+}
+
 /// The in-range twin of the falsifiers above: a complete adapter fills every slot.
 #[test]
 fn in_range_adapter_layer_loads() {
