@@ -1,0 +1,5 @@
+# scripts/wasm32_size_record.txt - gzip -9n byte count of each release .wasm artifact, and the toolchain that built it.
+# Regenerate after an intended size change: bash scripts/check_wasm32_viz_builds.sh --write
+toolchain rustc 1.93.0 (254b59607 2026-01-19)
+aprender_present_lib.wasm 375696
+trueno_viz.wasm 469661

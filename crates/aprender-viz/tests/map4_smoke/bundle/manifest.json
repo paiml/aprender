@@ -1,0 +1,39 @@
+{
+  "format": "apr-map-bundle",
+  "version": 1,
+  "created_by": "aprender-viz bundle v1",
+  "hex": {
+    "size": 1.0,
+    "projection": "albers"
+  },
+  "parts": [
+    {
+      "name": "cells",
+      "kind": "eager",
+      "table": "cells",
+      "bytes": 414,
+      "rows": 3,
+      "columns": [
+        {
+          "name": "n",
+          "type": "Int64"
+        }
+      ],
+      "sha256": "1122159f8d2cd4b5a1d7698d70dd2613d258c5c617482b5f5cd7a4b55243c506"
+    },
+    {
+      "name": "notes",
+      "kind": "lazy",
+      "table": "notes",
+      "bytes": 414,
+      "rows": 3,
+      "columns": [
+        {
+          "name": "n",
+          "type": "Int64"
+        }
+      ],
+      "sha256": "bcf9724502f5bff850954b11d57c8bb9d4e284d947b7c44e2c1825e0e7b7f164"
+    }
+  ]
+}

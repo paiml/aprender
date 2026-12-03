@@ -25,6 +25,9 @@
 #[allow(unused_macros, unused_variables)]
 mod generated_contracts;
 pub mod breaks;
+/// Parquet bundle decode (`bundle` feature): synchronous and in-memory (APR-MAP-001 MAP-4).
+#[cfg(feature = "bundle")]
+pub mod bundle;
 pub mod color;
 /// Core framebuffer for pixel rendering.
 pub mod framebuffer;
@@ -199,12 +202,21 @@ pub mod interop;
 // NOTE: the `monitor` module (ttop-2.0 btop-like TUI) and its `monitor` feature were
 // removed in #1979. The module was deleted in the ttop-2.0 refactor; the feature and its
 // gated tests/examples that still imported it could no longer compile.
+/// MAP-2 smoke frame: one Mercator-projected polygon, target-neutral (PMAT-7510).
+#[cfg(feature = "geo")]
+pub mod map2_frame;
 /// Text prompt interface for declarative visualization DSL.
 pub mod prompt;
 /// WebAssembly bindings for browser usage.
 #[cfg(feature = "wasm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 pub mod wasm;
+/// MAP-2 browser smoke export: one Mercator-projected polygon on a canvas (PMAT-7510).
+#[cfg(all(feature = "wasm", feature = "geo"))]
+pub mod wasm_map2;
+/// MAP-4 browser bundle loader (PMAT-7512 S6a): `MapBundle` over `bundle::store`.
+#[cfg(all(feature = "bundle", feature = "wasm"))]
+pub mod wasm_map4;
 /// Dashboard widgets for experiment tracking and visualization.
 pub mod widgets;
 // ============================================================================
