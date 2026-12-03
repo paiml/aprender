@@ -36,6 +36,7 @@ clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde-saphyr = { workspace = true }
+regex = { workspace = true }
 sha2 = { workspace = true }
 # #4604 C2: optional so the crates.io pv builds from crates that are live there;
 # release binaries and in-tree builds pass `--features update-check,build-sha`.

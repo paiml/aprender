@@ -1031,6 +1031,10 @@ pub enum Commands {
     /// Proven-only: refuses by name whatever no ggplot2 row proves.
     #[cfg(feature = "visualization")]
     Plot(trueno_viz::plot_cli::cli::PlotFlags),
+
+    /// README.md rendered from docs/readme/: render, comply, score
+    #[command(subcommand)]
+    Readme(aprender_contracts_cli::readme_apr::Action),
 }
 
 /// Subcommands for `apr debug` (aprender#2377 finding 3).

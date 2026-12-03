@@ -1,0 +1,14 @@
+violations crates/aprender-present-lib/src/browser/router.rs 35
+violations crates/aprender-present-lib/src/browser/storage.rs 21
+violations crates/aprender-present-lib/src/browser/mod.rs 8
+violations crates/aprender-present-lib/src/browser/shell_autocomplete.rs 3
+violations crates/aprender-present-lib/src/browser/websocket.rs 2
+violations crates/aprender-present-lib/src/lib.rs 1
+gated crates/aprender-present-lib/src/browser/app.rs
+gated crates/aprender-present-lib/src/browser/audio_source.rs
+gated crates/aprender-present-lib/src/browser/canvas2d.rs
+gated crates/aprender-present-lib/src/browser/entry.rs
+gated crates/aprender-present-lib/src/browser/events.rs
+gated crates/aprender-present-lib/src/browser/showcase.rs
+gated crates/aprender-present-lib/src/browser/video_dom.rs
+gated crates/aprender-present-lib/src/browser/websocket.rs
