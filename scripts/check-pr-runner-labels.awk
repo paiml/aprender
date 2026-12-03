@@ -75,11 +75,11 @@ BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; 
 # Every such line, literal or ${{ }} expression, must name a quoted cuda or clean-room label and never a burst seat.
 # Block form (key at line start, 6+ indent) and flow-map form (`{ labels: ... }` / `, labels: ...` anywhere on the line), quoted or bare key.
 # Track the job's strategy.matrix block (key at indent 6, contents deeper): only labels lines INSIDE it count as visible matrix labels.
-/^[ \t]*[^ \t#]/ { ind = match($0, /[^ ]/) - 1; if (ind <= 6) inmatrix = ($0 ~ /^ {6}["\']?matrix["\']?:/) }
-inmatrix && (/^ {6,}(- +)?["\']?(labels|runner|runs[-_]on|os)["\']?:/ || /[{,] *["\']?(labels|runner|runs[-_]on|os)["\']?:/) {
+/^[ \t]*[^ \t#]/ { ind = match($0, /[^ ]/) - 1; if (ind <= 6) inmatrix = ($0 ~ /^ {6}["\']?matrix["\']?[ \t]*:/) }
+inmatrix && (/^ {6,}(- +)?["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/ || /[{,] *["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/) {
     # value after the key: a `[` with no `]` on the line (multi-line flow sequence), or nothing / a block scalar (block sequence), cannot be read line by line
     v = $0; sub(/^[^:]*:/, "", v); v = trim(v)
-    if ($0 ~ /"(cuda|clean-room)"/ && $0 !~ /burst/ && v !~ /^\[[^\]]*$/ && v !~ /^([|>].*)?$/) jlab_ok++
+    if ($0 ~ /"(cuda|clean-room)"/ && tolower($0) !~ /burst/ && v !~ /^\[[^\]]*$/ && v !~ /^([|>].*)?$/) jlab_ok++
     else jlab_bad++
 }
 # column-0 line that is not blank and not a comment: a top-level key
