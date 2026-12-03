@@ -59,6 +59,7 @@ Release 0.76.0: version bump and changelog. The entries below are the commits on
 - verify dogfood evidence_path cites (#7370) (#7469)
 - stop pull and run overwriting the model store manifest (Closes #7500) (#7501)
 - retry the GraphQL lane read once (#7473) (#7474)
+- apr run default max-tokens is the context bound; JSON stop_reason end-of-turn (#7482) (#7581)
 
 ### CI and tooling
 
@@ -70,6 +71,8 @@ Release 0.76.0: version bump and changelog. The entries below are the commits on
 - pin the 10,530-cell headless baseline for MAP-5 (#7571)
 - pick the last green main commit when HEAD is red (Refs #7462) (#7543)
 - non-JSON gh api read is not_measured (#7446) (#7475)
+- shard explicit-commands takes the pinned yq from PATH, not the fat section RUNNER_TEMP (PMAT-7791) (#7792)
+- ORDER 222 gate cut, PR gates pr-light and pr-fast; heavy rows main-only and nightly (#7810)
 
 ### Docs
 
@@ -81,6 +84,8 @@ Release 0.76.0: version bump and changelog. The entries below are the commits on
 - front matter contract_count is census n_files (1837); body walked (1741) (#7465)
 - trim CLAUDE.md, first slice (#7471, part of #7444) (#7472)
 - mark 0.69.1 release claims as history (#7450) (#7466)
+- APR-BIO-001 bioinformatics core and APR-NB-001 declarative notebook spec (#7815)
+- fold 10 crate-README doctest slices of #3863 (#7721)
 
 ## [0.75.0] - 2026-11-18
 
