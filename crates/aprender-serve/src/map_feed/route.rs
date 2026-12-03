@@ -183,7 +183,9 @@ enum HelloStep {
     Hello(Hello),
     /// Close with this code and reason.
     Refuse(u16, &'static str),
-    /// The client closed before sending a Hello.
+    /// The client sent a Close before a Hello; its reply is still queued and must be flushed.
+    ClosedByClient,
+    /// The connection ended before a Hello with no Close frame.
     Gone,
 }
 
@@ -209,7 +211,8 @@ async fn next_hello(socket: &mut WebSocket) -> HelloStep {
             Some(Ok(Message::Text(_))) => {
                 return HelloStep::Refuse(close_code::UNSUPPORTED, "unsupported data");
             },
-            Some(Ok(Message::Close(_))) | None => return HelloStep::Gone,
+            Some(Ok(Message::Close(_))) => return HelloStep::ClosedByClient,
+            None => return HelloStep::Gone,
             // Before a Hello, the only receive error the limits can produce is a frame over
             // `max_frame_bytes` (tungstenite's capacity error).
             Some(Err(_)) => return HelloStep::Refuse(close_code::SIZE, "too large"),
@@ -217,14 +220,33 @@ async fn next_hello(socket: &mut WebSocket) -> HelloStep {
     }
 }
 
+/// How long `close_with` waits for the client's Close reply before dropping the socket.
+/// A bounded wait lets the close handshake finish, so the client does not see a reset.
+const CLOSE_GRACE: Duration = Duration::from_millis(500);
+
 /// End the session with a close frame carrying `code` and a reason that names the cause.
+///
+/// After sending the frame, waits up to [`CLOSE_GRACE`] for the client's Close reply. The
+/// wait ends early on a Close, a receive error or end of stream. The timeout is ignored.
 async fn close_with(socket: &mut WebSocket, code: u16, reason: &'static str) {
-    let _ = socket
+    let sent = socket
         .send(Message::Close(Some(CloseFrame {
             code,
             reason: reason.into(),
         })))
         .await;
+    if sent.is_err() {
+        return;
+    }
+    let _ = tokio::time::timeout(CLOSE_GRACE, async {
+        loop {
+            match socket.recv().await {
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {},
+            }
+        }
+    })
+    .await;
 }
 
 async fn serve_socket(mut socket: WebSocket, feed: SharedFeed, column: String) {
@@ -232,6 +254,10 @@ async fn serve_socket(mut socket: WebSocket, feed: SharedFeed, column: String) {
         HelloStep::Hello(hello) => hello,
         HelloStep::Refuse(code, reason) => {
             close_with(&mut socket, code, reason).await;
+            return;
+        },
+        HelloStep::ClosedByClient => {
+            let _ = futures::SinkExt::close(&mut socket).await;
             return;
         },
         HelloStep::Gone => return,
@@ -252,7 +278,11 @@ async fn serve_socket(mut socket: WebSocket, feed: SharedFeed, column: String) {
     loop {
         tokio::select! {
             incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                Some(Ok(Message::Close(_))) => {
+                    let _ = futures::SinkExt::close(&mut socket).await;
+                    return;
+                },
+                Some(Err(_)) | None => return,
                 Some(Ok(_)) => {},
             },
             received = live.recv() => match received {

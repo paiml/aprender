@@ -503,14 +503,17 @@ async fn map_feed_route_ends_quietly_when_the_client_closes_before_hello() {
     let addr = spawn(shared(EPOCH, 8)).await;
     let mut ws = connect_silent(addr).await;
     ws.send(Message::Close(None)).await.expect("close sent");
-    // Nothing is owed before a Hello, so the session ends with no data frame.
+    // Nothing is owed before a Hello, so the session ends with no data frame: either the
+    // stream ends, or the server's Close reply arrives. Anything else is a failure.
     let next = timeout(FRAME_WAIT, ws.next())
         .await
         .expect("the server ends the session");
-    assert!(
-        !matches!(next, Some(Ok(Message::Binary(_)))),
-        "no data frame before a hello, got {next:?}"
-    );
+    match next {
+        None | Some(Ok(Message::Close(_))) => {},
+        other => panic!(
+            "expected a quiet end (stream end or a close reply) before a hello, got {other:?}"
+        ),
+    }
 }
 
 #[tokio::test]
