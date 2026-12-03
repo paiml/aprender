@@ -1134,12 +1134,16 @@ fn falsify_mono_014_path_pins_name_their_target_version() {
 // contract tests use; `serde_yaml` is frozen to the modernbert test, #5208) and compared by
 // equality: each job's `if:` scalar equals ONE canonical string, the job set equals JOBS, and
 // `on.pull_request.types` equals the canonical list. A new job is RED until added here on purpose.
-// The three aggregators stay `always()` so the required check names exist and FAIL on a draft
-// (a skipped required check counts as passing on GitHub).
+// `ci-gate` and `gate` stay `always()` so those required check names exist and FAIL on a draft
+// (a skipped required check counts as passing on GitHub). ORDER 222 gate cut (#7810): the heavy rows
+// and the `workspace-test` aggregator run on push to main and the nightly schedule only; a
+// pull_request is gated by `gate` over `pr-light` and `pr-fast`.
 // ---------------------------------------------------------------------------
 
 /// The one draft form the PR-only jobs use (main already has it on `x86-main` and the shard).
 const DF: &str = "github.event.pull_request.draft != true";
+/// ORDER 222: the event scope of every heavy row.
+const HEAVY: &str = "(github.event_name == 'push' || github.event_name == 'schedule')";
 const G_ALL: &str =
     "${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}";
 const CI_TYPES: [&str; 4] = ["opened", "synchronize", "reopened", "ready_for_review"];
@@ -1150,18 +1154,19 @@ fn draft_gate_canon() -> Vec<(&'static str, String)> {
         ("mg-reuse", "github.event_name == 'push' && github.ref == 'refs/heads/main'".into()),
         ("mg-reuse-self-test", G_ALL.into()),
         ("pr-light", format!("${{{{ github.event_name == 'pull_request' && {DF} }}}}")),
+        ("pr-fast", format!("${{{{ github.event_name == 'pull_request' && {DF} }}}}")),
         // Reusable-workflow caller (paiml/.github runner-smells); same-repo PRs only, a draft is skipped.
         ("runner-smells", format!("{DF} && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)")),
-        ("x86-main", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && {DF} }}}}")),
+        ("x86-main", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && {HEAVY} && {DF} }}}}")),
         ("x86-main-advisories", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.x86 == '1' && {DF} }}}}")),
-        // #7272: determinism runs on a non-draft pull_request exactly as on a push to main; no event guard.
-        ("determinism", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.det != '1' && {DF} }}}}")),
+        // ORDER 222 (#7810) replaced #7272: determinism is a heavy row, push and schedule only.
+        ("determinism", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.det != '1' && {HEAVY} && {DF} }}}}")),
         // merge_group-only: a draft never reaches the queue, so there is nothing to skip.
         ("mg-reuse-wt", "github.event_name == 'merge_group'".into()),
         ("guards", "${{ !cancelled() && github.event_name == 'merge_group' && needs.mg-reuse.outputs.x86 != '1' }}".into()),
-        ("workspace-test-shard", format!("${{{{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && {DF} }}}}")),
+        ("workspace-test-shard", format!("${{{{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && {HEAVY} && {DF} }}}}")),
         ("workspace-test-ran", format!("${{{{ !cancelled() && needs.workspace-test-shard.result == 'success' && github.event_name == 'pull_request' && {DF} }}}}")),
-        ("workspace-test", "always()".into()),
+        ("workspace-test", format!("always() && {HEAVY}")),
         ("ci-gate", "always()".into()),
         ("gate", "always()".into()),
     ]
@@ -1247,8 +1252,9 @@ fn rewrite_if(src: &str, job: &str, new: Option<&str>) -> String {
 
 /// The 18 planted mutants: (label, mutated ci.yml). Each must be RED.
 fn draft_gate_mutants(src: &str) -> Vec<(&'static str, String)> {
-    let x86_if =
-        format!("    if: ${{{{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && {DF} }}}}");
+    let x86_if = format!(
+        "    if: ${{{{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && {HEAVY} && {DF} }}}}"
+    );
     let gate_tail = src.split_once("\n  gate:\n").expect("gate job").1;
     let gate_mut = src.replacen(
         gate_tail,
