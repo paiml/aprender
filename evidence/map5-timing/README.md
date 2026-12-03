@@ -14,7 +14,7 @@ headless Chrome on the real clock. Each run writes one receipt here.
 
 **Measured under load: not representative.** This host was heavily loaded around these runs (load
 average 73 / 186 / 140 on 32 threads, read with `uptime` at 13:21Z; the receipts predate load
-recording). An earlier idle run at d5207d1 read base render about 16 to 20 ms. `--timing` now
+recording). No idle receipt is committed. `--timing` now
 records `load1_before` / `load1_after` and refuses to time when load1 > nproc/4. These receipts will
 be replaced by an idle-host run.
 

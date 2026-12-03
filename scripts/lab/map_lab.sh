@@ -366,6 +366,8 @@ record_timing() {
 
     local host cpu chrome_ver sha ts out_dir out_file load1_after
     load1_after="$(awk '{print $1}' /proc/loadavg)"
+    awk -v l="${load1_after}" -v n="${NPROC_N}" 'BEGIN{exit !(l <= n/4)}' \
+        || fail "host load rose during the timing run (load1_after=${load1_after}, nproc=${NPROC_N}): receipt not written"
     host="$(hostname)"
     cpu="$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo)"
     chrome_ver="$(google-chrome --version)"

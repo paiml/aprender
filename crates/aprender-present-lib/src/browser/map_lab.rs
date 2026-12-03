@@ -230,9 +230,10 @@ impl MapLab {
 }
 
 impl MapLab {
-    /// Repaints when the lens layer rendered, then reports the renders as `"lens,base,overlay"`.
+    /// Repaints when any layer rendered (a pan that uncovers only base or overlay still leaves
+    /// the cache and canvas stale), then reports the renders as `"lens,base,overlay"`.
     fn after(&self, out: Outcome) -> Result<String, JsValue> {
-        if out.renders.lens > 0 {
+        if out.renders.total() > 0 {
             self.repaint()?;
         }
         Ok(format!(
