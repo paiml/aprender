@@ -127,6 +127,12 @@ pub use loader::ImageLoader;
 pub use loader::{DocumentLoader, LoaderRegistry, SubtitleLoader, TextLoader};
 pub use media::{parse_subtitles, SubtitleCue, SubtitleFormat, SubtitleTrack};
 pub use metrics::{AggregatedMetrics, RetrievalMetrics};
+
+// Compile the README's rust blocks as doctests (#7607). Feature-gated or
+// model-downloading blocks are fenced `text` in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
 #[cfg(feature = "multivector")]
 pub use multivector::{
     exact_maxsim, MockMultiVectorEmbedder, MultiVectorEmbedder, MultiVectorEmbedding,
