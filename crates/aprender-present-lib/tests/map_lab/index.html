@@ -44,7 +44,8 @@ if (params.has("timing")) {
 
   // Canvas 2d draws are deferred: a sample ends with a 1-pixel readback, which waits for every
   // queued draw, so the paint is inside the timed window. One sample is REPS calls, divided back
-  // to per-call milliseconds, so a sub-resolution call still measures above the clock's grain.
+  // to per-call milliseconds. With a 0.1 ms clock grain and REPS = 10 the floor is 0.01 ms per call, so a
+  // call far below that (pan_blit) reads as the floor: a bound, not a measurement.
   const REPS = 10;
   const flushCtx = document.getElementById("lab").getContext("2d");
   function measure(name, fn) {
