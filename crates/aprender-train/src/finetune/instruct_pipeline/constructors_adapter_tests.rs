@@ -289,6 +289,7 @@ fn unsupported_scaling_field_refuses_the_load() {
         r#""rank_pattern":{"model.layers.0.self_attn.q_proj":8}"#,
         r#""use_rslora":true"#,
         r#""use_dora":true"#,
+        r#""alora_invocation_tokens":[1,2]"#,
         r#""init_lora_weights":"pissa""#,
         r#""init_lora_weights":"olora""#,
     ] {

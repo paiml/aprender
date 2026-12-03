@@ -417,8 +417,10 @@ impl InstructPipeline {
         Ok(())
     }
 
-    /// Refuse PEFT fields that change the applied weights and that
-    /// `PeftAdapterConfig` drops on read.
+    /// Refuse a closed list of PEFT fields that change how the adapter is applied and
+    /// that `PeftAdapterConfig` drops on read (`alpha_pattern`, `rank_pattern`,
+    /// `use_rslora`, `use_dora`, `alora_invocation_tokens`, non-bool `init_lora_weights`).
+    /// A PEFT field not on this list is not checked.
     fn check_adapter_scaling_fields(model_dir: &Path) -> crate::Result<()> {
         let path = model_dir.join("adapter_config.json");
         let unreadable = |e: String| {
@@ -443,7 +445,8 @@ impl InstructPipeline {
                 "adapter sets init_lora_weights, which this pipeline cannot apply".to_string(),
             ));
         }
-        let fields = ["alpha_pattern", "rank_pattern", "use_rslora", "use_dora"];
+        let fields =
+            ["alpha_pattern", "rank_pattern", "use_rslora", "use_dora", "alora_invocation_tokens"];
         match fields.into_iter().find(|key| set(key)) {
             Some(key) => Err(crate::Error::ConfigError(format!(
                 "adapter sets {key}, which this pipeline cannot apply"
