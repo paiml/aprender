@@ -90,6 +90,8 @@ BEGIN { rel_exempt["design"]; rel_exempt["assign"]; rel_exempt["stage"]; rel_exe
 # Track the job's strategy.matrix block (key at indent 6, contents deeper): only labels lines INSIDE it count as visible matrix labels.
 /^[ \t]*[^ \t#]/ { ind = match($0, /[^ ]/) - 1; if (ind <= 6) inmatrix = ($0 ~ /^ {6}["\']?matrix["\']?[ \t]*:/) }
 inmatrix && tolower($0) ~ /clean-room/ { jlab_cr++ }
+# inline flow-map strategy (`strategy: {matrix: {labels: [[..clean-room]]}}` on one line, job level indent 4): the matrix rows are on this line
+/^ {4}["\']?strategy["\']?[ \t]*:.*matrix/ && tolower($0) ~ /clean-room/ { jlab_cr++ }
 inmatrix && (/^ {6,}(- +)?["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/ || /[{,] *["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/) {
     # allowlist: only a block-form `labels:` key whose whole single-line value is an allowlisted array counts; every other key, flow row, comment-bearing or multi-line value is refused
     v = $0; sub(/^[^:]*:/, "", v); sub(/[ \t]+#.*$/, "", v)
