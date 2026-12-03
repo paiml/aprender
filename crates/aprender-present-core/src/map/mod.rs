@@ -10,6 +10,7 @@ use std::fmt;
 pub mod aggregate;
 pub mod brush;
 pub mod camera;
+pub mod column_histogram;
 pub mod cull;
 pub mod dock_layout;
 pub mod dock_switch;
@@ -17,8 +18,12 @@ pub mod hex;
 pub mod histogram;
 pub mod interact;
 pub mod layers;
+pub mod lens;
+pub mod link;
 pub mod live;
 pub mod lod;
+pub mod minimap;
+pub mod overlays;
 pub mod paint;
 pub mod pick;
 pub mod pinch;
@@ -36,12 +41,17 @@ pub use aggregate::sum_by_region;
 pub use camera::{Camera2D, FlyTo, ZoomAnim};
 pub use cull::{visible_indices, Bounds};
 pub use hex::HexGrid;
+pub use histogram::{Histogram, HISTOGRAM_BINS};
 pub use interact::Interaction;
 pub use layers::{
     EntityId, Event, Layers, LensId, Outcome, OverlayChange, Renders, CACHE_MARGIN_PX,
 };
+pub use lens::{Lens, LensRegistry, Scale};
+pub use link::copy_link;
 pub use live::{hash_values, LiveColumns};
 pub use lod::{tier_for_radius, LodTier, BOUNDARIES_PX};
+pub use minimap::Minimap;
+pub use overlays::OverlaySet;
 pub use paint::{grid_cells, paint_cells};
 pub use pinch::apply_pinch;
 pub use search::SearchIndex;
@@ -73,6 +83,12 @@ pub enum MapError {
     OutOfRange(&'static str),
     /// Text that does not parse as the named value (URL state codec).
     Malformed(&'static str),
+    /// A value domain whose lower bound is not strictly below its upper bound.
+    EmptyDomain,
+    /// A named item (lens, overlay name) that is already registered.
+    Duplicate(&'static str),
+    /// A lens whose per-cell values do not match the grid's cell count.
+    Mismatch(&'static str),
     /// Two parallel slices (values and region ids) have different lengths.
     LengthMismatch,
     /// A delta batch's seq is not exactly one past the lens's last seq (stale, repeated or gap).
@@ -98,6 +114,9 @@ impl fmt::Display for MapError {
             Self::ViewportMismatch => write!(f, "fly-to cameras must share a viewport size"),
             Self::OutOfRange(what) => write!(f, "{what} is outside the supported range"),
             Self::Malformed(what) => write!(f, "{what} is malformed"),
+            Self::EmptyDomain => write!(f, "value domain must have lo < hi"),
+            Self::Duplicate(what) => write!(f, "{what} is already registered"),
+            Self::Mismatch(what) => write!(f, "{what} does not match the grid"),
             Self::LengthMismatch => write!(f, "value and region slices must have equal length"),
             Self::BadSeq { have, got } => {
                 write!(f, "batch seq {got} does not follow seq {have}")
@@ -166,6 +185,10 @@ pub(crate) fn check_non_negative(v: f64, what: &'static str) -> Result<(), MapEr
 }
 
 #[cfg(test)]
+#[path = "lens_switch_tests.rs"]
+mod lens_switch_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -191,6 +214,9 @@ mod tests {
                 "pan is outside the supported range",
             ),
             (MapError::Malformed("sel"), "sel is malformed"),
+            (MapError::EmptyDomain, "value domain must have lo < hi"),
+            (MapError::Duplicate("lens"), "lens is already registered"),
+            (MapError::Mismatch("lens"), "lens does not match the grid"),
             (
                 MapError::LengthMismatch,
                 "value and region slices must have equal length",

@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use super::histogram::{rebuild, Bins, Histogram};
+use super::column_histogram::{rebuild, Bins, ColumnHistogram};
 use super::layers::{Event, Layers, LensId, Outcome};
 use super::MapError;
 
@@ -42,7 +42,7 @@ fn in_range(cell: u32, cells: usize) -> bool {
 struct Column {
     seq: u64,
     values: Vec<f32>,
-    hist: Option<Histogram>,
+    hist: Option<ColumnHistogram>,
 }
 
 impl Column {
@@ -110,7 +110,7 @@ impl LiveColumns {
     }
 
     /// Histogram of `lens`, or `None` if the lens is unregistered or has none attached.
-    pub fn histogram(&self, lens: LensId) -> Option<&Histogram> {
+    pub fn histogram(&self, lens: LensId) -> Option<&ColumnHistogram> {
         self.columns.get(&lens).and_then(|c| c.hist.as_ref())
     }
 
