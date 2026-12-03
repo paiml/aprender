@@ -42,14 +42,21 @@ if (params.has("timing")) {
     return sorted[idx];
   }
 
+  // Canvas 2d draws are deferred: a sample ends with a 1-pixel readback, which waits for every
+  // queued draw, so the paint is inside the timed window. One sample is REPS calls, divided back
+  // to per-call milliseconds, so a sub-resolution call still measures above the clock's grain.
+  const REPS = 10;
+  const flushCtx = document.getElementById("lab").getContext("2d");
   function measure(name, fn) {
     for (let i = 0; i < WARMUP; i += 1) fn(i);
+    flushCtx.getImageData(0, 0, 1, 1);
     const times = [];
     for (let i = 0; i < N; i += 1) {
       const t0 = performance.now();
-      fn(i);
+      for (let r = 0; r < REPS; r += 1) fn(i * REPS + r);
+      flushCtx.getImageData(0, 0, 1, 1);
       const t1 = performance.now();
-      times.push(t1 - t0);
+      times.push((t1 - t0) / REPS);
     }
     times.sort((a, b) => a - b);
     const p50 = percentile(times, 0.5);

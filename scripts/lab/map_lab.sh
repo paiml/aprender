@@ -263,9 +263,13 @@ run_browser() {
     done
     [ "${up}" = 1 ] || fail "probador serve did not come up on port ${PORT} (see ${LOCAL_TMP}/serve-${label}.log)"
 
-    local rc=0
+    # Cases run under virtual time (deterministic). Timing must run on the real clock: under
+    # --virtual-time-budget, performance.now() does not advance during synchronous JS and every
+    # sample reads 0.
+    local rc=0 clock="--virtual-time-budget=20000"
+    [ "${mode}" = 'timing' ] && clock="--timeout=30000"
     timeout 180 google-chrome --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
-        --no-first-run --user-data-dir="${profile}" --virtual-time-budget=20000 --dump-dom \
+        --no-first-run --user-data-dir="${profile}" "${clock}" --dump-dom \
         "http://127.0.0.1:${PORT}/index.html${query}" > "${dom}" 2> "${LOCAL_TMP}/chrome-${label}.log" || rc=$?
     kill "${SERVER_PID}" 2> /dev/null || true
     wait "${SERVER_PID}" 2> /dev/null || true
@@ -293,6 +297,7 @@ record_timing() {
             tp95="${BASH_REMATCH[3]}"
             tn="${BASH_REMATCH[4]}"
             [ "${tn}" -gt 0 ] || fail "timing ${tname} has zero iterations"
+            [[ "${tp50}" =~ [1-9] ]] || fail "timing ${tname} p50 is zero: below the clock resolution, not a measurement"
             p50["${tname}"]="${tp50}"
             p95["${tname}"]="${tp95}"
             n_iter["${tname}"]="${tn}"
@@ -322,7 +327,7 @@ record_timing() {
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
     out_dir="${REPO_ROOT}/evidence/map5-timing"
     mkdir -p "${out_dir}"
-    out_file="${out_dir}/${ts}.json"
+    out_file="${out_dir}/${ts}-run${TIMING_RUN:-1}.json"
 
     cat > "${out_file}" << EOF
 {
@@ -379,7 +384,9 @@ timing_run() {
     preflight
     ship_bundle
     remote_build clean pkg-clean
-    run_browser pkg-clean timing
+    # Two back-to-back runs of the same build, one receipt each (MAP-5 acceptance).
+    TIMING_RUN=1 run_browser pkg-clean timing
+    TIMING_RUN=2 run_browser pkg-clean timing
 }
 
 case "${1:-}" in
