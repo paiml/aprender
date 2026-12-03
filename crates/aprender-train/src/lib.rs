@@ -1,34 +1,4 @@
-//! # Entrenar: Training & Optimization Library
-//!
-//! Entrenar provides a tape-based autograd engine with optimizers, LoRA/QLoRA,
-//! quantization (QAT/PTQ), model merging (TIES/DARE/SLERP), and knowledge distillation.
-//!
-//! ## Architecture
-//!
-//! - **autograd**: Tape-based automatic differentiation
-//! - **optim**: Optimizers (SGD, Adam, AdamW)
-//! - **lora**: Low-rank adaptation with QLoRA support
-//! - **quant**: Quantization-aware training and post-training quantization
-//! - **merge**: Model merging methods
-//! - **distill**: Knowledge distillation
-//! - **config**: Declarative YAML configuration
-//! - **train**: High-level training loop
-//! - **io**: Model saving and loading (JSON, YAML formats)
-//! - **hf_pipeline**: HuggingFace model fetching and distillation
-//! - **citl**: Compiler-in-the-Loop training with RAG-based fix suggestions (feature-gated)
-//! - **efficiency**: Cost tracking, device detection, and performance benchmarking
-//! - **eval**: Model evaluation framework with metrics, comparison, and drift detection
-//! - **sovereign**: Air-gapped deployment and distribution packaging
-//! - **research**: Academic research artifacts, citations, and archive deposits
-//! - **ecosystem**: PAIML stack integrations (Batuta, Realizar, Ruchy)
-//! - **dashboard**: Real-time training monitoring and WASM bindings
-//! - **yaml_mode**: Declarative YAML Mode Training (v1.0 spec)
-//! - **transformer**: Transformer layers with autograd support
-//! - **moe**: Mixture of Experts sparse routing layer
-//! - **decision**: Decision pattern storage and CITL trainer (GH-28, GH-29)
-//! - **cli**: Command-line interface handlers
-//! - **finetune**: Fine-tuning pipeline with Popperian QA (SPEC-FT-001)
-
+#![doc = include_str!("../README.md")]
 // Test code uses unwrap/expect-family freely (established convention; see
 // crates/aprender-core/src/lib.rs).
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
@@ -140,3 +110,13 @@ pub mod error;
 // Re-export commonly used types
 pub use autograd::{backward, Context, Tensor};
 pub use error::{Error, Result};
+
+#[cfg(test)]
+mod readme_pin_tests {
+    #[test]
+    fn readme_pins_current_version_not_stale_0_71() {
+        let readme = include_str!("../README.md");
+        assert!(!readme.contains("\"0.71\""), "README pins a stale version");
+        assert!(readme.contains("\"0.76.0\""), "README lacks the 0.76.0 pin");
+    }
+}

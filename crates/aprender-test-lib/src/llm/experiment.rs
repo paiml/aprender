@@ -339,7 +339,7 @@ impl Experiment {
         Self {
             name: name.into(),
             description: None,
-            created: chrono::Utc::now().to_rfc3339(),
+            created: crate::rfc3339::now_rfc3339(),
             data_audit: None,
             budget: None,
             early_stopping: None,
