@@ -4,8 +4,11 @@
 //! and no clock: the caller passes `now_ms`. Every method returns a [`Report`] with the renders
 //! the layer scheduler performed and the history write the host must make, if any.
 
+use std::collections::BTreeSet;
+
 use super::{
     camera::Camera2D,
+    check_point,
     hex::HexGrid,
     layers::{EntityId, Event, Layers, LensId, Outcome, OverlayChange, Renders},
     pick::pick,
@@ -127,6 +130,28 @@ impl Interaction {
         self.history.state()
     }
 
+    /// Brushed selection set.
+    pub fn brushed(&self) -> &BTreeSet<EntityId> {
+        self.layers.brushed()
+    }
+
+    /// Switches the active lens: one lens render and one history entry. Switching to the lens
+    /// already active is a no-op.
+    pub fn switch_lens(&mut self, lens: LensId, now_ms: u64) -> Result<Report, MapError> {
+        if self.layers.active_lens() == Some(lens) {
+            return Ok(quiet());
+        }
+        let out = self.layers.handle(Event::LensSwitch(lens))?;
+        let nav = self.history.apply(UrlEvent::Lens(Some(lens)), now_ms)?;
+        Ok(report(out, nav))
+    }
+
+    /// Replaces the brushed selection set: one overlay render, no history entry.
+    pub fn brush(&mut self, cells: BTreeSet<EntityId>) -> Result<Report, MapError> {
+        let out = self.layers.set_brush(cells);
+        Ok(report(out, Nav::Nothing))
+    }
+
     /// Pointer over a screen pixel: sets the hovered cell. Writes no history.
     pub fn hover(&mut self, screen: (f64, f64)) -> Result<Report, MapError> {
         let cell = pick(&self.grid, self.layers.camera(), screen)?;
@@ -183,6 +208,23 @@ impl Interaction {
             .layers
             .handle(Event::Overlay(OverlayChange::Select(sel)))?;
         Ok(report(out, nav))
+    }
+
+    /// Drags the map from `prev` to `next` in screen pixels: the content follows the pointer.
+    /// Both points must be finite; that is checked before anything changes. A zero offset is quiet.
+    pub fn drag(
+        &mut self,
+        prev: (f64, f64),
+        next: (f64, f64),
+        now_ms: u64,
+    ) -> Result<Report, MapError> {
+        check_point(prev, "drag start")?;
+        check_point(next, "drag end")?;
+        let (dx_px, dy_px) = (next.0 - prev.0, next.1 - prev.1);
+        if dx_px == 0.0 && dy_px == 0.0 {
+            return Ok(quiet());
+        }
+        self.pan(dx_px, dy_px, now_ms)
     }
 
     /// Drags the map by a pixel offset and records the camera as a debounced replace.
