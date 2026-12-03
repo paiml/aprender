@@ -40,8 +40,9 @@ use std::time::Instant;
 pub(crate) const DEFAULT_TOP_K: usize = realizar::infer::DEFAULT_TOP_K;
 /// `apr run --max-tokens`'s default (FIRST-RUN U-04, #7482): the context window of the
 /// models this build ships against, so a reply runs to end of turn instead of being cut
-/// at 32 tokens. Generation stops at the EOS token long before this bound; a model with
-/// a shorter window is clamped to its own `context_length` by realizar.
+/// at 32 tokens. Generation stops at the EOS token long before this bound. Only the dense
+/// CPU loop and qwen35 shrink it to the model's `context_length` (realizar's `decode_budget`);
+/// the CUDA, wgpu and MoE loops run the full bound, so their KV sizing is not clamped here.
 pub(crate) const DEFAULT_MAX_TOKENS: usize = 32768;
 
 /// The JSON `stop_reason` for `apr run`: realizar's EOS stop (`stop`) is reported as
