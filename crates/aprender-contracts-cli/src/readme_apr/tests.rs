@@ -256,7 +256,7 @@ fn plant_help_snapshot_with_only_help_command() {
         "A tool.\n\nUsage: gold <COMMAND>\n\nCommands:\n  help     Print this message\n\nOptions:\n  -h, --help  Print help\n",
     );
     let e = render(d.path(), Mode::Lock).expect_err("render refuses");
-    assert!(e.what.contains("help"), "{}", e.what);
+    assert!(e.what.contains("besides `help`"), "{}", e.what);
 }
 
 #[test]

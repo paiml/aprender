@@ -157,7 +157,7 @@ apr run hf://Qwen/Qwen2.5-Coder-0.5B-Instruct "Explain quicksort." --temperature
 ## Library usage
 
 ```rust
-//! Fit a line with the `aprender` library. The README includes this file verbatim.
+// Fit a line with the `aprender` library. The README includes this file verbatim.
 
 use aprender::linear_model::LinearRegression;
 use aprender::prelude::{Matrix, Vector};

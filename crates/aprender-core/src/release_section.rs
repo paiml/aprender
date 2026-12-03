@@ -367,8 +367,8 @@ mod release_section_doc {
 
     /// A doc missing the `BEGIN` marker must panic the regen, not skip it silently.
     /// Mutating `splice_marked_block` back to `if let Some(s) = doc.find(BEGIN) { .. }`
-    /// (returning `doc` unchanged when the marker is absent) turns this green on a
-    /// doc that never got its matrix spliced in at all — i.e. turns this test RED
+    /// (returning `doc` unchanged when the marker is absent) leaves the test failing on a
+    /// doc that never got its matrix spliced in at all — the test goes RED
     /// because no panic occurs.
     #[test]
     #[should_panic(expected = "has no")]
