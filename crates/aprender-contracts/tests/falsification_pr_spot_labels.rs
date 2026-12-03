@@ -2026,3 +2026,20 @@ fn pr_matrix_clean_room_multiline_flow_map_is_red() {
     let d = dir_with(&[("pr.yml", y)]);
     red_in(&d, "pr.yml", "matrix row names clean-room");
 }
+
+#[test]
+fn pr_matrix_clean_room_every_strategy_form_is_red() {
+    // Round 15 parity with the awk fixtures (block, inline, split-brace, next-line-brace): all four spellings of one matrix are
+    // refused. Mutation: make pr_matrix_clean_room return None -> every form goes green.
+    let head = "on:\n  pull_request:\njobs:\n  lint:\n    runs-on: ${{ matrix.labels }}\n";
+    let row = "[self-hosted, Linux, X64, clean-room]";
+    for strat in [
+        format!("    strategy:\n      matrix:\n        labels: [{row}]\n"),
+        format!("    strategy: {{matrix: {{labels: [{row}]}}}}\n"),
+        format!("    strategy:\n      {{\n        matrix: {{labels: [{row}]}}}}\n"),
+        format!("    strategy:\n      {{matrix: {{\n        labels: [{row}]}}}}\n"),
+    ] {
+        let d = dir_with(&[("pr.yml", &format!("{head}{strat}    steps: []\n"))]);
+        red_in(&d, "pr.yml", "matrix row names clean-room");
+    }
+}
