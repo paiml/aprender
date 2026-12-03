@@ -52,6 +52,14 @@ fn pr_event_leads(t: &str) -> bool {
         && parts.all(|tail| !tail.contains("tier2") && !tail.contains("burst"))
 }
 
+/// A pure-AND `if:` (no `||`, no negated event) that names the PR event as any conjunct cannot run on push, so a
+/// plain tier2 list under it is PR-only even when `!cancelled() && ...` leads.
+fn pr_event_conjunct(t: &str) -> bool {
+    !t.contains("||")
+        && t.contains("github.event_name == 'pull_request'")
+        && !t.contains("github.event_name != 'pull_request'")
+}
+
 /// `pr_only`: the workflow's `on:` names only pull_request / merge_group, so no push run can reach a plain tier2 list.
 fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
     let name = job.to_lowercase();
@@ -66,7 +74,7 @@ fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
         // job's own `if:` leads with the PR event (the same rule the string form is held to).
         Value::Sequence(q) => {
             q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL))
-                && (pr_only || pr_event_leads(if_text))
+                && (pr_only || pr_event_leads(if_text) || pr_event_conjunct(if_text))
         }
         // per branch: a label array naming the pool is exempt; any other array must still leave spot, and at
         // least one array must name the pool. A subset branch without the pool is therefore still judged.
@@ -538,6 +546,13 @@ fn judge_job(
     match (&canon, key(j, "runs-on")) {
         (Some(c), _) => check_moved(&ctx, j, c, &all, why),
         (None, Some(ro)) if on_pr_pool(name, &ro, &if_text, pr_only) => {}
+        // tier2 is not a seat label, so `reaches_spot` would pass it: a plain list naming the PR pool that
+        // on_pr_pool refused (push-capable workflow, no PR-only `if:`) is refused here, not judged as "leaves spot".
+        (None, Some(Value::Sequence(q))) if q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL)) => {
+            why.push(format!(
+                "{ctx}: plain tier2 list on a push-capable workflow without a PR-only `if:`"
+            ));
+        }
         (None, Some(ro)) => {
             if let Err(e) = reaches_spot(j, &ro) {
                 why.push(format!("{ctx}: can land on a spot seat: {e}"));
@@ -1640,6 +1655,46 @@ fn pr_pool_plain_list_needs_pr_only_workflow_or_pr_if() {
 }
 
 #[test]
+fn judge_job_refuses_push_tier2_plain_list() {
+    // mutation: delete the tier2 refusal arm in judge_job -> reaches_spot accepts it and this goes red
+    let job: Value =
+        serde_yaml::from_str("runs-on: [self-hosted, Linux, X64, tier2]\nsteps: []").unwrap();
+    let mut why = Vec::new();
+    judge_job(
+        "book.yml",
+        Path::new("."),
+        "deploy",
+        &job,
+        false,
+        false,
+        &mut why,
+    );
+    assert!(
+        why.iter().any(|w| w.contains("plain tier2 list")),
+        "{why:?}"
+    );
+    let mut ok = Vec::new();
+    judge_job(
+        "book.yml",
+        Path::new("."),
+        "deploy",
+        &job,
+        false,
+        true,
+        &mut ok,
+    );
+    assert!(ok.is_empty(), "{ok:?}");
+    // workspace-test-ran shape: `!cancelled() &&` leads but the PR event is a pure-AND conjunct
+    let ran: Value = serde_yaml::from_str(
+        "if: ${{ !cancelled() && github.event_name == 'pull_request' }}\nruns-on: [self-hosted, Linux, tier2]\nsteps: []",
+    )
+    .unwrap();
+    let mut r = Vec::new();
+    judge_job("ci.yml", Path::new("."), "x", &ran, false, false, &mut r);
+    assert!(r.is_empty(), "{r:?}");
+}
+
+#[test]
 fn smells_unconditional_tier2_literal_is_refused() {
     assert!(!smells_pr_expr_ok(r#"["self-hosted","tier2"]"#));
 }
@@ -1652,7 +1707,7 @@ fn pr_runner_label_guard_scripts_pass() {
         "scripts/check-pr-runner-labels-test.sh",
         "scripts/check-pr-runner-labels.sh",
     ] {
-        let st = std::process::Command::new("bash")
+        let st = std::process::Command::new("sh")
             .arg(root.join(s))
             .current_dir(&root)
             .status()
