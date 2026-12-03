@@ -14,14 +14,14 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dev-dependencies]
-aprender-test-lib = "0.75.4"
+aprender-test-lib = "0.76.0"
 ```
 
 With specific features:
 
 ```toml
 [dev-dependencies]
-aprender-test-lib = { version = "0.75.4", features = ["browser", "runtime", "derive"] }
+aprender-test-lib = { version = "0.76.0", features = ["browser", "runtime", "derive"] }
 ```
 
 ## Quick Start

@@ -1598,3 +1598,32 @@ fn readme_comply_without_a_spec_exits_two() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("README.spec.yaml"), "{err}");
 }
+
+/// README-001: the README's verbs table is rendered from `docs/readme/help/apr.txt`; this pins its
+/// `Commands:` block to the binary. Retake with
+/// `env -i COLUMNS=100 TERM=dumb NO_COLOR=1 <apr> --help > docs/readme/help/apr.txt`, then `apr readme render`.
+#[test]
+fn readme_help_snapshot_matches_the_binary() {
+    let commands = |text: &str| -> Vec<String> {
+        text.lines()
+            .skip_while(|l| *l != "Commands:")
+            .take_while(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let snapshot =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/readme/help/apr.txt");
+    let snapshot = std::fs::read_to_string(snapshot).expect("docs/readme/help/apr.txt");
+    let out = apr_binary()
+        .env_clear()
+        .envs([("COLUMNS", "100"), ("TERM", "dumb"), ("NO_COLOR", "1")])
+        .arg("--help")
+        .output()
+        .expect("run apr --help");
+    let live = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        commands(&snapshot).len() > 1,
+        "the snapshot lists no commands"
+    );
+    assert_eq!(commands(&snapshot), commands(&live), "retake the snapshot");
+}

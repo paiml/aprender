@@ -27,7 +27,7 @@ models:
   size: 1.5b
   cited_by_count: 1
   cited_by:
-  - README.md:81
+  - README.md:320
 - name: qwen2-7b
   family: qwen2
   size: 7b
@@ -45,9 +45,9 @@ models:
   size: 0.5b
   cited_by_count: 6
   cited_by:
-  - README.md:98
-  - README.md:99
-  - README.md:100
+  - README.md:337
+  - README.md:338
+  - README.md:339
   - book/src/tools/mcp-server.md:131
   - book/src/tools/mcp-server.md:214
   - book/src/tools/mcp-server.md:342
@@ -73,12 +73,11 @@ models:
 - name: qwen2.5-coder-0.5b-instruct
   family: qwen2.5
   size: 0.5b
-  cited_by_count: 9
+  cited_by_count: 8
   cited_by:
-  - README.md:32
-  - README.md:91
-  - README.md:105
-  - README.md:193
+  - README.md:39
+  - README.md:330
+  - README.md:344
   - book/src/cli/pull.md:17
   - book/src/cli/pull.md:19
   - book/src/examples/apr-cli-commands.md:221
@@ -89,7 +88,7 @@ models:
   size: 1.5b
   cited_by_count: 42
   cited_by:
-  - README.md:108
+  - README.md:347
   - docs/BEATS.md:131
   - docs/BEATS.md:138
   - book/src/cli/chat.md:17
@@ -105,21 +104,21 @@ models:
 - name: qwen2.5-coder-1.5b-instruct
   family: qwen2.5
   size: 1.5b
-  cited_by_count: 136
+  cited_by_count: 125
   cited_by:
-  - README.md:92
-  - README.md:93
-  - README.md:94
-  - README.md:95
-  - README.md:106
-  - README.md:107
-  - README.md:200
-  - README.md:201
-  - README.md:202
-  - README.md:208
-  - README.md:209
-  - README.md:210
-  # … and 124 more
+  - README.md:331
+  - README.md:332
+  - README.md:333
+  - README.md:334
+  - README.md:345
+  - README.md:346
+  - docs/BEATS.md:185
+  - book/src/cli/bench.md:17
+  - book/src/cli/bench.md:19
+  - book/src/cli/canary.md:17
+  - book/src/cli/check.md:17
+  - book/src/cli/check.md:19
+  # … and 113 more
 - name: qwen2.5-coder-32b
   family: qwen2.5
   size: 32b
@@ -131,7 +130,7 @@ models:
   size: 32b
   cited_by_count: 1
   cited_by:
-  - README.md:96
+  - README.md:335
 - name: qwen2.5-coder-7b
   family: qwen2.5
   size: 7b
@@ -141,25 +140,22 @@ models:
 - name: qwen2.5-coder-7b-instruct
   family: qwen2.5
   size: 7b
-  cited_by_count: 4
+  cited_by_count: 2
   cited_by:
-  - README.md:97
-  - README.md:242
-  - README.md:244
+  - README.md:336
   - book/src/lib/text.md:48
 - name: qwen3-1.7b
   family: qwen3
   size: 1.7b
   cited_by_count: 1
   cited_by:
-  - README.md:82
+  - README.md:321
 - name: qwen3-30b
   family: qwen3
   size: 30b
-  cited_by_count: 3
+  cited_by_count: 2
   cited_by:
-  - README.md:89
-  - README.md:255
+  - README.md:328
   - docs/BEATS.md:201
 - name: qwen3-4b
   family: qwen3
@@ -173,23 +169,20 @@ models:
   size: 8b
   cited_by_count: 1
   cited_by:
-  - README.md:83
+  - README.md:322
 - name: qwen3-coder-30b
   family: qwen3
   size: 30b
-  cited_by_count: 4
+  cited_by_count: 1
   cited_by:
-  - README.md:90
-  - README.md:250
-  - README.md:251
-  - README.md:255
+  - README.md:329
 - name: qwen3.5-0.8b
   family: qwen3.5
   size: 0.8b
   cited_by_count: 8
   cited_by:
-  - README.md:101
-  - README.md:102
+  - README.md:340
+  - README.md:341
   - book/src/cli/embed-viz.md:46
   - book/src/cli/embed-viz.md:69
   - book/src/cli/embed-viz.md:71
@@ -201,13 +194,13 @@ models:
   size: 35b
   cited_by_count: 1
   cited_by:
-  - README.md:103
+  - README.md:342
 - name: qwen3.5-4b
   family: qwen3.5
   size: 4b
   cited_by_count: 1
   cited_by:
-  - README.md:104
+  - README.md:343
 - name: qwen3.5-9b
   family: qwen3.5
   size: 9b
