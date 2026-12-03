@@ -23,6 +23,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = { package = "serde_norway", version = "0.9" }
 aprender-legacy-codec = { workspace = true }
+# SHA-256 of the spec bytes for the receipt (determinism::spec_sha256)
+sha2 = { workspace = true }
 
 # Validation
 validator = { version = "0.21", features = ["derive"] }
