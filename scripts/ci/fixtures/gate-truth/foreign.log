@@ -1,0 +1,2 @@
+error: linker `cc` not found
+see /usr/lib/x/y.rs:7 in the toolchain
