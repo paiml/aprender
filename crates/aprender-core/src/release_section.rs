@@ -330,6 +330,18 @@ mod release_section_doc {
                 &readme[end..]
             );
             std::fs::write(&path, updated).expect("write README.md");
+            // docs/readme/crate.md carries a copy of the same block (rendered from README.md),
+            // so the regen must keep it in step or `apr readme comply` stale-crate-md goes red.
+            let crate_md = repo_root().join("docs/readme/crate.md");
+            let doc = std::fs::read_to_string(&crate_md).expect("read docs/readme/crate.md");
+            if let Some(s) = doc.find(BEGIN) {
+                let e = doc[s..]
+                    .find(END)
+                    .map(|i| s + i + END.len())
+                    .expect("docs/readme/crate.md has a START marker with no END marker");
+                let updated_doc = format!("{}{}{}", &doc[..s], rendered.trim_end(), &doc[e..]);
+                std::fs::write(&crate_md, updated_doc).expect("write docs/readme/crate.md");
+            }
             return;
         }
         assert_eq!(

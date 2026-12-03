@@ -108,7 +108,7 @@ fn every_generator_derives_from_its_input() {
         "actions/workflows/ci.yml/badge.svg",
         "img.shields.io/crates/v/gold.svg",
         "cargo install gold  # CPU build",
-        "**2** commands",
+        "`gold --help` lists **3** commands (**2** excluding `help`).",
         "| `gold stamp` | Stamp a file with a very long description |",
         "```rust\nfn main() {}\n```",
         "| Workspace crates | **1** workspace crates |",

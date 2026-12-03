@@ -41,7 +41,7 @@ apr run hf://Qwen/Qwen2.5-Coder-0.5B-Instruct "Explain quicksort." --temperature
 
 ## Usage
 
-`apr --help` lists **115** commands.
+`apr --help` lists **116** commands (**115** excluding `help`).
 
 | Command | What it does |
 |---|---|
@@ -303,7 +303,7 @@ bash scripts/readme_sync.sh --check
 bash scripts/check_readme_claims.sh
 ```
 
-The tree carries **<!-- CONTRACT_COUNT_START -->1746<!-- CONTRACT_COUNT_END -->** provable contracts under `contracts/`.
+The tree carries **<!-- CONTRACT_COUNT_START -->1747<!-- CONTRACT_COUNT_END -->** provable contracts under `contracts/`.
 
 ## Verified release matrix
 
