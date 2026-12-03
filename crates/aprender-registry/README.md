@@ -51,7 +51,7 @@ tamper detection, and efficient delta storage.
 
 ## Architecture
 
-```
+```text
 +------------------+     +------------------+     +------------------+
 |  Model Registry  |     |  Data Registry   |     | Recipe Registry  |
 |  (.apr files)    |     |  (.ald files)    |     | (TOML configs)   |
@@ -76,7 +76,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aprender-registry = "0.71"
+aprender-registry = "0.75"
 ```
 
 Or install the CLI:
@@ -87,10 +87,12 @@ cargo install aprender   # installs `apr`; this crate ships no binary of its own
 
 ## Usage
 
-```rust
+```rust,no_run
 use pacha::prelude::*;
 
+
 fn main() -> Result<()> {
+    let model_bytes: Vec<u8> = vec![0u8; 4];
     let registry = Registry::open(RegistryConfig::default())?;
 
     // Register a model with documentation
@@ -119,7 +121,7 @@ fn main() -> Result<()> {
 
 ### Data Registry
 
-```rust
+```text
 use pacha::data::*;
 
 // Register a dataset with schema
@@ -138,7 +140,7 @@ registry.register_data(
 
 ### Experiment Tracking
 
-```rust
+```text
 use pacha::experiment::*;
 
 let experiment = Experiment::builder()
@@ -188,7 +190,7 @@ Enable all features:
 
 ```toml
 [dependencies]
-aprender-registry = { version = "0.71", features = ["full"] }
+aprender-registry = { version = "0.75", features = ["full"] }
 ```
 
 ## Benchmarks
@@ -204,7 +206,7 @@ using Criterion. See `benches/content_address.rs` for benchmark definitions.
 
 ## Testing
 
-**468 tests passing** with zero warnings.
+Test count: run `cargo test -p aprender-registry` (the count is not hand-typed here).
 
 ```bash
 # Unit tests
