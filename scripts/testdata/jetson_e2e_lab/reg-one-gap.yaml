@@ -1,0 +1,5 @@
+commands:
+  - name: alpha
+    help: a
+  - name: beta
+    help: b

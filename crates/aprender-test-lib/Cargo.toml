@@ -102,7 +102,6 @@ aprender-legacy-codec = { workspace = true }
 # Watch mode (Phase 6)
 notify = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # Optional CDP browser control
 chromiumoxide = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }

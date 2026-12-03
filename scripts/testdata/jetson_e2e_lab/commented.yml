@@ -1,0 +1,9 @@
+on:
+  schedule:
+    - cron: '30 0 * * *'
+  # pull_request: never. A comment is not a trigger.
+  workflow_dispatch:
+jobs:
+  edge:
+    runs-on: self-hosted
+    # continue-on-error is forbidden here, so this comment is documentation only.

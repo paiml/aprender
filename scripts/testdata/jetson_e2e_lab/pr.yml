@@ -1,0 +1,5 @@
+on:
+  schedule:
+    - cron: '30 0 * * *'
+  pull_request:
+    branches: [main]

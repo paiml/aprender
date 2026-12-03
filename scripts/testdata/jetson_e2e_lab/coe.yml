@@ -1,0 +1,6 @@
+on:
+  workflow_dispatch:
+jobs:
+  edge:
+    runs-on: self-hosted
+    continue-on-error: true

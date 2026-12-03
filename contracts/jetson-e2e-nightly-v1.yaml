@@ -73,7 +73,7 @@ proof_obligations:
 falsification_tests:
   - id: FALSIFY-JE-001
     rule: "The judge is right on every row of its case table"
-    prediction: "A clean schedule and workflow_dispatch workflow passes; a planted pull_request, merge_group, release, push trigger or flow-style on: [pull_request] is red; a planted continue-on-error is red; a commented-out trigger or key passes; an unreadable workflow is a caller error; a registered command with no case file prints 'not measured' and the guard exits 0"
+    prediction: "A clean schedule and workflow_dispatch workflow passes; a planted pull_request, merge_group, release, push trigger or flow-style on: [pull_request] is red; a planted continue-on-error is red; a commented-out trigger or key passes; an unreadable workflow is a caller error; an empty registry is refused with exit 2, never a vacuous pass; a registered command with no case file prints 'not measured' and the guard exits 0"
     test: "bash scripts/check_jetson_e2e_lab.sh --self-test"
     if_fails: "A PR-triggered or continue-on-error Jetson nightly could block a merge or a release, or a new command could land unmeasured without a word"
 

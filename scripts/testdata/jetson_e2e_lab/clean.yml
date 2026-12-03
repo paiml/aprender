@@ -1,0 +1,9 @@
+name: Jetson e2e LAB nightly
+on:
+  schedule:
+    - cron: '30 0 * * *'
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'release tag to pull'
+        required: false
