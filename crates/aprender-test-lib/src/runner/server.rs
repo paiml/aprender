@@ -244,11 +244,18 @@ impl WasmRunner {
         // Platform-independent timestamp formatting
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use chrono::{DateTime, Local};
-            let timestamp: DateTime<Local> = msg.timestamp.into();
+            // UTC wall clock: std has no local-timezone offset (chrono is gone, RUSTSEC-2026-0543).
+            let secs = msg
+                .timestamp
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let tod = secs % 86_400;
             format!(
-                "[{}] {} {}",
-                timestamp.format("%H:%M:%S"),
+                "[{:02}:{:02}:{:02}] {} {}",
+                tod / 3_600,
+                tod % 3_600 / 60,
+                tod % 60,
                 msg.level.prefix(),
                 msg.text
             )
