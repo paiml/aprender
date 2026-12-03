@@ -348,7 +348,7 @@ pr_fast_gated() {
   bound="$(yq -o=json ".jobs.\"$2\"" "$wf" 2>/dev/null | jq -r '.. | objects | .PRF? // empty' 2>/dev/null)" || return 1
   [ "$bound" = '${{ needs.pr-fast.result }}' ] || return 1
   run="$(yq -r ".jobs.\"$2\".steps[].run // \"\"" "$wf" 2>/dev/null | grep -Ev '^[[:space:]]*#')" || return 1
-  printf '%s\n' "$run" | grep -Eq 'PRF(:-\})?"? = success' || return 1
+  grep -Eq 'PRF(:-\})?"? = success' <<<"$run" || return 1
 }
 
 scan() {
