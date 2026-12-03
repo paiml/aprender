@@ -2244,7 +2244,8 @@ mod tests {
     }
 
     /// The point-drawing helpers draw nothing for fewer than two points, a missing baseline or a
-    /// point with no pixel, and clip what lies off the canvas.
+    /// point with no pixel, and `render_area` paints no vertical slice for points whose x lies off
+    /// the canvas (matching `render_line` alone pixel-for-pixel).
     #[test]
     fn line_bar_and_area_helpers_skip_what_has_no_pixel() {
         let red = Rgba::new(255, 0, 0, 255);
@@ -2261,16 +2262,26 @@ mod tests {
         BuiltGGPlot::render_bars(&mut fb, &[0.5], &[0.5], &id, &no_baseline, red, 0.8);
         BuiltGGPlot::render_bars(&mut fb, &[f32::NAN], &[0.5], &id, &id, red, 0.8);
 
-        // Area: one point; no baseline; a NaN x; a column off the canvas on either side.
+        // Area: one point; no baseline.
         BuiltGGPlot::render_area(&mut fb, &[0.5], &[0.5], &id, &id, red);
         BuiltGGPlot::render_area(&mut fb, &[0.2, 0.5], &[0.5, 0.5], &id, &no_baseline, red);
+        assert_eq!(pixel_count(&fb, red), 0, "draw-nothing calls should paint no pixels");
+
+        // A NaN x: its surviving point at x = 0.5 is one vertical slice.
         BuiltGGPlot::render_area(&mut fb, &[f32::NAN, 0.5], &[0.5, 0.5], &id, &id, red);
+        assert!(pixel_count(&fb, red) > 0);
+
+        // A column off the canvas on either side paints no area slice, matching `render_line`.
         let wide = LinearScale::new((0.0, 1.0), (-100.0, 1000.0)).expect("scale");
         let mut small = Framebuffer::new(10, 10).expect("framebuffer");
         BuiltGGPlot::render_area(&mut small, &[0.0, 0.5], &[0.5, 0.5], &wide, &id, red);
-
-        // Only the NaN-x area call draws: its surviving point at x = 0.5 is one vertical slice.
-        assert!(pixel_count(&fb, red) > 0);
+        let mut line_only = Framebuffer::new(10, 10).expect("framebuffer");
+        BuiltGGPlot::render_line(&mut line_only, &[0.0, 0.5], &[0.5, 0.5], &wide, &id, red, 1.5);
+        assert_eq!(
+            small.pixels(),
+            line_only.pixels(),
+            "off-canvas area points should paint no slice beyond render_line"
+        );
     }
 
     /// A column that is absent contributes nothing to a range: the accumulator is returned as is.
