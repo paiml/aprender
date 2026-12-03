@@ -1,0 +1,93 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-03'
+  author: PAIML Engineering
+  description: "Master issue #7816, build step 1: the contract for the Jetson showcase e2e nightly, a LAB canary that every apr command and the showcase story run through on the 8 GB Jetson. It never blocks: no PR, merge-queue or release path runs it, and no continue-on-error appears anywhere in its workflow. Its coverage is measured against the command registry, and a registered command with no case file is reported as not measured, never skipped. scripts/check_jetson_e2e_lab.sh is the guard, its case table (--self-test) is the judge's proof, and the workflow judge refuses a trigger outside schedule and workflow_dispatch."
+  kind: pattern
+  references:
+    - "scripts/check_jetson_e2e_lab.sh — the LAB guard: workflow judge and coverage report; --self-test is its case table"
+    - "contracts/apr-cli-commands-v1.yaml — the registry whose commands: block is the denominator of the coverage equation"
+    - "contracts/nightly-lab-receipt-v1.yaml — the per-cell receipt the nightly writes (LAB only)"
+    - "GitHub issue paiml/aprender#7816 — the master design for the Jetson showcase e2e"
+    - "GitHub issue paiml/aprender#7149 — the epic holding the GATE/LAB rule"
+
+five_whys:
+  symptom: "The Jetson edge nightly measured six fast verbs and nothing else, so an apr command could land with no measurement at all and nobody would see a gap."
+  why_1: "The nightly's command list was hand-written, so a new command in the registry was never added to it."
+  why_2: "Nothing compared the nightly's measured set with the registry, so the difference was invisible."
+  why_3: "A gap was not a red cell, so even a manual review would not have raised it."
+  why_4: "The lane had no written rule that a registered command without a measurement is a reported gap rather than a silent omission."
+  why_5: "The lab rule was enforced by workflow shape alone, not by a contract that counts the coverage."
+  root_cause: "Coverage of the command surface had no measured definition. The remedy is a coverage equation over the registry, a gap that is reported on the night it appears, and a guard that keeps the lane LAB: no PR, merge-queue or release trigger, and no continue-on-error."
+
+equations:
+  coverage:
+    formula: "coverage = measured / registered, where registered = |commands(contracts/apr-cli-commands-v1.yaml)| and measured = |{c ∈ registered : ci/jetson-e2e/cases.d/<c>.case exists}|; each c ∉ measured is printed as 'not measured: <c>'"
+    domain: "the names under the top-level commands: block of the registry, and the case files under ci/jetson-e2e/cases.d/"
+    codomain: "a ratio in [0, 1] with its numerator and denominator printed, plus one 'not measured' line per gap"
+    invariants:
+      - "registered is parsed from the commands: block, never counted with grep, because other same-indent name: keys exist in the file"
+      - "a case file is matched by exact name, never by glob; a case file for an unregistered command counts for nothing"
+      - "a gap is a report line and never a failure: the guard exits 0 with gaps present"
+
+  never_blocks:
+    formula: "lab(w) iff triggers(w) ⊆ {schedule, workflow_dispatch} ∧ ¬∃ line ∈ w: continue-on-error; the guard exits 1 on any violation"
+    domain: "the workflow file .github/workflows/jetson-e2e-nightly.yml, comments removed"
+    codomain: "{lab, finding} with one finding line per violation"
+    invariants:
+      - "a pull_request, pull_request_target, merge_group, release, push or any other event outside the allowlist is a finding"
+      - "a continue-on-error key anywhere in the file is a finding, in a job or in a step"
+      - "a flow-style on: value is refused as not judged, never guessed"
+      - "a commented-out trigger or key is not a trigger or a key"
+
+  workflow_absent:
+    formula: "absent(w) ⇒ the guard prints 'not present yet' and skips the judge; the coverage report still runs and the exit code is 0"
+    domain: "the path .github/workflows/jetson-e2e-nightly.yml"
+    codomain: "{judged, skipped}"
+    invariants:
+      - "a missing workflow is named as missing, never judged clean"
+      - "an unreadable workflow given explicitly is a caller error, exit 2, never a pass"
+
+proof_obligations:
+  - id: JE-INV-001
+    type: invariant
+    property: "A LAB workflow carries no trigger outside schedule and workflow_dispatch"
+    formal: "∀ t ∈ triggers(w): t ∈ {schedule, workflow_dispatch} ∨ finding(w)"
+    applies_to: never_blocks
+  - id: JE-INV-002
+    type: invariant
+    property: "No continue-on-error appears in the workflow"
+    formal: "∀ line ∈ w: has(line, continue-on-error) ⇒ finding(w)"
+    applies_to: never_blocks
+  - id: JE-INV-003
+    type: invariant
+    property: "A registered command is measured or reported as not measured, never silently skipped"
+    formal: "∀ c ∈ registered: measured(c) ∨ printed('not measured: ' + c)"
+    applies_to: coverage
+  - id: JE-INV-004
+    type: invariant
+    property: "A gap never fails the guard"
+    formal: "∀ state: |not_measured(state)| > 0 ⇒ exit(guard) = 0 ∨ a finding exists"
+    applies_to: coverage
+
+falsification_tests:
+  - id: FALSIFY-JE-001
+    rule: "The judge is right on every row of its case table"
+    prediction: "A clean schedule and workflow_dispatch workflow passes; a planted pull_request, merge_group, release, push trigger or flow-style on: [pull_request] is red; a planted continue-on-error is red; a commented-out trigger or key passes; an unreadable workflow is a caller error; a registered command with no case file prints 'not measured' and the guard exits 0"
+    test: "bash scripts/check_jetson_e2e_lab.sh --self-test"
+    if_fails: "A PR-triggered or continue-on-error Jetson nightly could block a merge or a release, or a new command could land unmeasured without a word"
+
+  - id: FALSIFY-JE-002
+    rule: "The repository's guard is clean on the state it is run against"
+    prediction: "With no workflow present, the guard exits 0 and says the judge was skipped; with the workflow present and LAB, it exits 0; with a planted PR trigger in its place, it exits 1"
+    test: "bash scripts/check_jetson_e2e_lab.sh"
+    if_fails: "The LAB guard is not wired to the workflow it judges, or the lane is not LAB"
+
+qa_gate:
+  id: F-JE-001
+  name: "The Jetson showcase e2e nightly is LAB and its coverage is measured against the registry"
+  description: "scripts/check_jetson_e2e_lab.sh judges the workflow (schedule and workflow_dispatch only, no continue-on-error) and reports each registered command with no case file as not measured. Its case table pins both judgements, and a gap never fails the guard."
+  checks:
+    - "coverage"
+    - "never_blocks"
+    - "workflow_absent"
