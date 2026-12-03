@@ -50,3 +50,279 @@ fn unreadable_trained_adapter_refuses_the_load_4698() {
     );
     assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
 }
+
+/// Writes a valid PEFT adapter holding one 1x1 tensor called `tensor_name`.
+fn write_one_tensor_adapter(dir: &std::path::Path, tensor_name: &str) {
+    let config = r#"{"peft_type":"LORA","r":4,"lora_alpha":32.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none"}"#;
+    std::fs::write(dir.join("adapter_config.json"), config).expect("write config");
+    let bytes = [0u8; 4];
+    let view = safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![1, 1], &bytes)
+        .expect("valid F32 view");
+    let out = safetensors::serialize(vec![(tensor_name, view)], None).expect("serialize");
+    std::fs::write(dir.join("adapter_model.safetensors"), out).expect("write adapter");
+}
+
+/// FT-21 falsifier: a valid adapter whose only tensor names a layer the model does not
+/// have refuses the load. It must not report success with the tensor silently dropped.
+#[test]
+fn out_of_range_adapter_layer_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    write_one_tensor_adapter(
+        dir.path(),
+        "base_model.model.model.layers.99.self_attn.q_proj.lora_A.weight",
+    );
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("a partly matching trained adapter must refuse the load");
+    let msg = err.to_string();
+    assert!(msg.contains("injected 0/1 adapter tensors"), "wrong refusal, got: {msg}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
+/// FT-21 falsifier: an in-range tensor next to an out-of-range one refuses the load
+/// without writing the in-range one. A refused load must not half-mutate the model.
+#[test]
+fn mixed_adapter_refusal_leaves_the_layers_untouched() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    let in_range = "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight";
+    let a_len = layers[0].lora_a().data().len();
+    let out_of_range = "base_model.model.model.layers.99.self_attn.q_proj.lora_A.weight";
+    write_adapter(dir.path(), &[(in_range, a_len), (out_of_range, a_len)]);
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("a partly matching trained adapter must refuse the load");
+    let msg = err.to_string();
+    assert!(msg.contains("injected 1/2 adapter tensors"), "wrong refusal, got: {msg}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
+/// Writes a valid PEFT adapter holding F32 tensors of the given names and lengths.
+fn write_adapter(dir: &std::path::Path, tensors: &[(&str, usize)]) {
+    write_one_tensor_adapter(dir, "unused");
+    let bytes: Vec<Vec<u8>> = tensors.iter().map(|&(_, n)| vec![0u8; n * 4]).collect();
+    let views = tensors.iter().zip(&bytes).map(|(&(name, n), b)| {
+        let view = safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![n], b)
+            .expect("valid F32 view");
+        (name, view)
+    });
+    let out = safetensors::serialize(views, None).expect("serialize");
+    std::fs::write(dir.join("adapter_model.safetensors"), out).expect("write adapter");
+}
+
+/// FT-21 falsifier: only q_proj/v_proj lora_A/lora_B weights of the right size load.
+/// Anything else must refuse, never land in the V or lora_B slot by default.
+#[test]
+fn foreign_or_missized_adapter_tensor_refuses_the_load() {
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    let a_len = layers[0].lora_a().data().len();
+    let prefix = "base_model.model.model.layers.0.self_attn";
+    for (suffix, len) in [
+        ("k_proj.lora_A.weight", a_len),
+        ("o_proj.lora_A.weight", a_len),
+        ("q_proj.lora_magnitude_vector", a_len),
+        ("q_proj.lora_A.bias", a_len),
+        ("q_proj.layers.1.self_attn.q_proj.lora_A.weight", a_len),
+        ("q_proj.extra.lora_A.weight", a_len),
+        ("q_proj.lora_A.weight", a_len + 1),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let name = format!("{prefix}.{suffix}");
+        write_adapter(dir.path(), &[(&name, len)]);
+        let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+            .expect_err(suffix);
+        assert!(err.to_string().contains("injected 0/1 adapter tensors"), "{suffix}: {err}");
+        assert_eq!(snapshot(&layers), before, "{suffix} must leave the layers untouched");
+    }
+}
+
+/// FT-21 falsifier: two tensors that map to the same slot refuse the load.
+#[test]
+fn duplicate_slot_adapter_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    let a_len = layers[0].lora_a().data().len();
+    write_adapter(
+        dir.path(),
+        &[
+            ("base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight", a_len),
+            ("other.layers.0.self_attn.q_proj.lora_A.weight", a_len),
+        ],
+    );
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("a duplicated slot must refuse the load");
+    assert!(err.to_string().contains("injected 1/2 adapter tensors"), "{err}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
+/// Every q/v A and B tensor of every layer, at its slot's size.
+fn full_adapter(layers: &[LoRALayer]) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    for (i, layer) in layers.iter().enumerate() {
+        let proj = if i % 2 == 0 { "q_proj" } else { "v_proj" };
+        let base = format!("base_model.model.model.layers.{}.self_attn.{proj}", i / 2);
+        out.push((format!("{base}.lora_A.weight"), layer.lora_a().data().len()));
+        out.push((format!("{base}.lora_B.weight"), layer.lora_b().data().len()));
+    }
+    out
+}
+
+fn borrowed(tensors: &[(String, usize)]) -> Vec<(&str, usize)> {
+    tensors.iter().map(|(name, len)| (name.as_str(), *len)).collect()
+}
+
+/// FT-21 falsifier: an adapter whose tensors all fit but leaves a configured slot
+/// empty (here the last lora_B) refuses the load.
+#[test]
+fn incomplete_adapter_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    let mut tensors = full_adapter(&layers);
+    tensors.pop();
+    write_adapter(dir.path(), &borrowed(&tensors));
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("an incomplete adapter must refuse the load");
+    assert!(err.to_string().contains("1 configured slots empty"), "{err}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
+/// FT-21 falsifier: an adapter trained at another lora_alpha/r scale refuses the load.
+#[test]
+fn foreign_scale_adapter_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+    let config = r#"{"peft_type":"LORA","r":4,"lora_alpha":8.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none"}"#;
+    std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("a scale mismatch must refuse the load");
+    assert!(err.to_string().contains("adapter scale 2"), "{err}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
+/// FT-21 falsifier: an adapter whose config also targets a module this pipeline
+/// cannot load refuses, even when every q/v tensor is present.
+#[test]
+fn unloadable_target_module_adapter_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+    let config = r#"{"peft_type":"LORA","r":4,"lora_alpha":32.0,"target_modules":["k_proj","q_proj","v_proj"],"lora_dropout":0.0,"bias":"none"}"#;
+    std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("a target the pipeline cannot load must refuse");
+    assert!(err.to_string().contains("targets k_proj"), "{err}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
+/// FT-21 falsifier: tensors for a module the config does not target refuse the load.
+#[test]
+fn untargeted_slot_adapter_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+    let config = r#"{"peft_type":"LORA","r":4,"lora_alpha":32.0,"target_modules":["v_proj"],"lora_dropout":0.0,"bias":"none"}"#;
+    std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("untargeted tensors must refuse");
+    let msg = err.to_string();
+    assert!(msg.contains(&format!("{} slots its config does not target", num_layers * 2)), "{msg}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
+/// FT-21 falsifier: r = 0 gives no scale to compare against, so the load refuses.
+#[test]
+fn zero_rank_adapter_config_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+    let config = r#"{"peft_type":"LORA","r":0,"lora_alpha":0.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none"}"#;
+    std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("a NaN scale must refuse");
+    assert!(err.to_string().contains("does not match the layer scale"), "{err}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
+/// FT-21 falsifier: a config rank the layers do not have refuses, even at an equal scale.
+#[test]
+fn foreign_rank_adapter_config_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+    let config = r#"{"peft_type":"LORA","r":8,"lora_alpha":64.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none"}"#;
+    std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("a foreign rank must refuse");
+    assert!(err.to_string().contains("adapter rank 8"), "{err}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
+/// FT-21 falsifier: per-module or alternative scaling fields refuse the load.
+#[test]
+fn unsupported_scaling_field_refuses_the_load() {
+    for field in [
+        r#""alpha_pattern":{"model.layers.0.self_attn.q_proj":64}"#,
+        r#""rank_pattern":{"model.layers.0.self_attn.q_proj":8}"#,
+        r#""use_rslora":true"#,
+        r#""use_dora":true"#,
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut layers, num_layers) = tiny_layers();
+        let before = snapshot(&layers);
+        write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+        let config = format!(
+            r#"{{"peft_type":"LORA","r":4,"lora_alpha":32.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none",{field}}}"#
+        );
+        std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
+
+        let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+            .expect_err(field);
+        assert!(err.to_string().contains("cannot apply"), "{field}: {err}");
+        assert_eq!(snapshot(&layers), before, "{field}: layers must stay untouched");
+    }
+}
+
+/// Default values of those fields, as HF PEFT writes them, still load.
+#[test]
+fn default_scaling_fields_still_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+    let config = r#"{"peft_type":"LORA","r":4,"lora_alpha":32.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none","alpha_pattern":{},"rank_pattern":{},"use_rslora":false,"use_dora":false}"#;
+    std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
+
+    InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect("defaults load");
+}
+
+/// The in-range twin of the falsifiers above: a complete adapter fills every slot.
+#[test]
+fn in_range_adapter_layer_loads() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+
+    InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect("a complete adapter must load");
+    // The fixture writes zeros; fresh lora_A is non-zero.
+    assert!(snapshot(&layers).iter().flatten().all(|&x| x == 0.0), "every slot written");
+}

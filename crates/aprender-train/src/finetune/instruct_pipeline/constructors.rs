@@ -401,13 +401,14 @@ impl InstructPipeline {
         if !adapter_path.exists() {
             return Ok(());
         }
-        let (_config, weights) = crate::lora::load_adapter_peft(model_dir).map_err(|e| {
+        let (config, weights) = crate::lora::load_adapter_peft(model_dir).map_err(|e| {
             crate::Error::ConfigError(format!(
                 "trained adapter '{}' could not be read: {e}",
                 adapter_path.display()
             ))
         })?;
-        Self::inject_adapter_weights(lora_layers, &weights, num_layers);
+        Self::check_adapter_scaling_fields(model_dir)?;
+        Self::inject_adapter_weights(lora_layers, &config, &weights, num_layers)?;
         eprintln!(
             "[adapter] Loaded trained LoRA adapter ({} tensors) from {}",
             weights.len(),
@@ -416,47 +417,163 @@ impl InstructPipeline {
         Ok(())
     }
 
+    /// Refuse PEFT fields that change the applied weights and that
+    /// `PeftAdapterConfig` drops on read.
+    fn check_adapter_scaling_fields(model_dir: &Path) -> crate::Result<()> {
+        let path = model_dir.join("adapter_config.json");
+        let unreadable = |e: String| {
+            crate::Error::ConfigError(format!("'{}' could not be read: {e}", path.display()))
+        };
+        let text = std::fs::read_to_string(&path).map_err(|e| unreadable(e.to_string()))?;
+        let json: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| unreadable(e.to_string()))?;
+        let set = |key: &str| match json.get(key) {
+            None | Some(serde_json::Value::Null | serde_json::Value::Bool(false)) => false,
+            Some(serde_json::Value::Object(map)) => !map.is_empty(),
+            Some(_) => true,
+        };
+        let fields = ["alpha_pattern", "rank_pattern", "use_rslora", "use_dora"];
+        match fields.into_iter().find(|key| set(key)) {
+            Some(key) => Err(crate::Error::ConfigError(format!(
+                "adapter sets {key}, which this pipeline cannot apply"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// The `(lora layer index, is lora_A)` slot a PEFT tensor name addresses.
+    ///
+    /// `None` for anything but `...layers.{idx}.self_attn.{q,v}_proj.lora_{A,B}.weight`
+    /// with a single `layers` segment and an `idx` the model has.
+    fn adapter_slot(name: &str, num_layers: usize) -> Option<(usize, bool)> {
+        let parts: Vec<&str> = name.split('.').collect();
+        let [head @ .., "layers", idx, "self_attn", proj, matrix, "weight"] = parts.as_slice()
+        else {
+            return None;
+        };
+        if head.contains(&"layers") {
+            return None;
+        }
+        let is_v = match *proj {
+            "q_proj" => false,
+            "v_proj" => true,
+            _ => return None,
+        };
+        let is_a = match *matrix {
+            "lora_A" => true,
+            "lora_B" => false,
+            _ => return None,
+        };
+        let idx = idx.parse::<usize>().ok()?;
+        (idx < num_layers).then(|| (idx * 2 + usize::from(is_v), is_a))
+    }
+
+    /// Refuse an adapter that leaves a configured q_proj/v_proj slot empty, or whose
+    /// `lora_alpha / r` is not the scale the layers apply.
+    fn check_adapter_fit(
+        config: &crate::lora::PeftAdapterConfig,
+        lora_layers: &[LoRALayer],
+        num_layers: usize,
+        taken: &std::collections::HashSet<(usize, bool)>,
+    ) -> crate::Result<()> {
+        let foreign = config.target_modules.iter().find(|t| *t != "q_proj" && *t != "v_proj");
+        if let Some(module) = foreign {
+            return Err(crate::Error::ConfigError(format!(
+                "adapter targets {module}, which this pipeline cannot load"
+            )));
+        }
+        let targets = |lora_idx: usize| {
+            let proj = if lora_idx % 2 == 0 { "q_proj" } else { "v_proj" };
+            config.target_modules.iter().any(|t| t == proj)
+        };
+        let empty = (0..num_layers * 2)
+            .filter(|&i| targets(i))
+            .flat_map(|i| [(i, true), (i, false)])
+            .filter(|slot| !taken.contains(slot))
+            .count();
+        if empty > 0 {
+            return Err(crate::Error::ConfigError(format!(
+                "adapter leaves {empty} configured slots empty"
+            )));
+        }
+        let untargeted = taken.iter().filter(|(i, _)| !targets(*i)).count();
+        if untargeted > 0 {
+            return Err(crate::Error::ConfigError(format!(
+                "adapter fills {untargeted} slots its config does not target"
+            )));
+        }
+        let scale = config.lora_alpha / config.r as f32;
+        // `r = 0` yields a NaN or infinite scale; NaN compares false against any bound.
+        let differs = |l: &&LoRALayer| !scale.is_finite() || (l.scale() - scale).abs() > 1e-6;
+        match lora_layers.iter().find(differs) {
+            Some(layer) => Err(crate::Error::ConfigError(format!(
+                "adapter scale {scale} does not match the layer scale {}",
+                layer.scale()
+            ))),
+            None => Self::check_adapter_rank(config.r, lora_layers),
+        }
+    }
+
+    /// Refuse a config rank the layers do not have: equal `alpha / r` can hide it.
+    fn check_adapter_rank(r: usize, lora_layers: &[LoRALayer]) -> crate::Result<()> {
+        match lora_layers.iter().find(|l| l.rank() != r) {
+            Some(layer) => Err(crate::Error::ConfigError(format!(
+                "adapter rank {r} does not match the layer rank {}",
+                layer.rank()
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Inject trained adapter weights from PEFT format into LoRA layers (ENT-269).
     ///
     /// Maps PEFT tensor names (e.g., `base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight`)
     /// to the corresponding LoRA layer index. Layers are ordered as [Q(0), V(0), Q(1), V(1), ...].
+    ///
+    /// # Errors
+    /// Returns `Error::ConfigError` when the adapter has no tensors or when some of them
+    /// do not fill their own q_proj/v_proj slot of this model at that slot's size
+    /// (FT-21: a partial load is a refused load), leave a configured slot empty, or
+    /// were trained at another `lora_alpha / r` scale.
     fn inject_adapter_weights(
         lora_layers: &mut [LoRALayer],
+        config: &crate::lora::PeftAdapterConfig,
         weights: &[(String, Vec<f32>)],
         num_layers: usize,
-    ) {
-        let mut loaded = 0usize;
+    ) -> crate::Result<()> {
+        let mut staged = Vec::with_capacity(weights.len());
+        let mut taken = std::collections::HashSet::new();
         for (name, data) in weights {
-            // Parse layer index from "layers.{idx}" in the tensor name
-            let parts: Vec<&str> = name.split('.').collect();
-            let layer_idx = parts
-                .iter()
-                .position(|&p| p == "layers")
-                .and_then(|i| parts.get(i + 1))
-                .and_then(|s| s.parse::<usize>().ok());
-
-            let is_q = name.contains("q_proj");
-            let is_a = name.contains("lora_A");
-
-            if let Some(idx) = layer_idx {
-                if idx >= num_layers {
-                    continue;
-                }
-                let lora_idx = idx * 2 + usize::from(!is_q);
-                if lora_idx >= lora_layers.len() {
-                    continue;
-                }
-
-                let tensor = Tensor::from_vec(data.clone(), true);
-                if is_a {
-                    *lora_layers[lora_idx].lora_a_mut() = tensor;
-                } else {
-                    *lora_layers[lora_idx].lora_b_mut() = tensor;
-                }
-                loaded += 1;
+            let Some((lora_idx, is_a)) = Self::adapter_slot(name, num_layers) else {
+                continue;
+            };
+            let Some(layer) = lora_layers.get(lora_idx) else {
+                continue;
+            };
+            let slot = if is_a { layer.lora_a() } else { layer.lora_b() };
+            if data.len() == slot.len() && taken.insert((lora_idx, is_a)) {
+                staged.push((lora_idx, is_a, data));
+            }
+        }
+        // Every tensor is checked before any is written: a refusal changes nothing.
+        let loaded = staged.len();
+        if weights.is_empty() || loaded != weights.len() {
+            return Err(crate::Error::ConfigError(format!(
+                "injected {loaded}/{} adapter tensors",
+                weights.len()
+            )));
+        }
+        Self::check_adapter_fit(config, lora_layers, num_layers, &taken)?;
+        for (lora_idx, is_a, data) in staged {
+            let tensor = Tensor::from_vec(data.clone(), true);
+            if is_a {
+                *lora_layers[lora_idx].lora_a_mut() = tensor;
+            } else {
+                *lora_layers[lora_idx].lora_b_mut() = tensor;
             }
         }
         eprintln!("[adapter] Injected {loaded}/{} weight tensors", weights.len());
+        Ok(())
     }
 }
 
