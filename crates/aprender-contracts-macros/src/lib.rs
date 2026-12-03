@@ -1,40 +1,4 @@
 #![doc = include_str!("../README.md")]
-//! # provable-contracts-macros
-//!
-//! Proc macros for compile-time contract enforcement.
-//!
-//! ## `#[contract]` Attribute
-//!
-//! Annotates a function with a provable-contracts YAML contract reference.
-//! At compile time, verifies the contract exists (via build.rs env vars)
-//! and registers the binding for audit.
-//!
-//! ```rust,ignore
-//! use provable_contracts_macros::contract;
-//!
-//! #[contract("rmsnorm-kernel-v1", equation = "rmsnorm")]
-//! pub fn rms_norm(input: &[f32], weight: &[f32], eps: f32) -> Vec<f32> {
-//!     // ...
-//! }
-//! ```
-//!
-//! ## How It Works
-//!
-//! 1. **build.rs** in the consuming crate reads `binding.yaml` and sets
-//!    `CONTRACT_<NAME>_<EQ>=bound` env vars for each implemented binding.
-//!
-//! 2. `#[contract("name", equation = "eq")]` expands to a `const` that reads
-//!    the corresponding env var via `option_env!()`. A missing env var is a
-//!    compile error ONLY when the producer says its registry ran
-//!    (`CONTRACT_BINDING_SOURCE=binding.yaml`, #4368). Without that sentinel
-//!    (a crates.io build, or a producer that found no binding.yaml) the
-//!    attribute enforces nothing (#2699). Assertions
-//!    are injected only for the `_PRE_*` / `_POST_*` vars a producer emitted.
-//!    Producers derive the key with `provable_contracts::build_helper::env_key`,
-//!    which is tested equal to [`contract_env_key!`], the key this macro reads.
-//!
-//! 3. A static string in a dedicated link section registers the binding for
-//!    runtime audit (when `contract-audit` feature is enabled).
 
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
