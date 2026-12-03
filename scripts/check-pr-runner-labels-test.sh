@@ -19,6 +19,12 @@ expect_pass() {
 
 # Red means exit nonzero AND a FAIL line: a missing fixture or a crash is not a planted-defect catch.
 expect_red() {
+    # A missing fixture also makes the guard print FAIL and exit 1; that is not a catch.
+    if [ ! -d "$2" ]; then
+        echo "FAIL  fixture missing: $2 ($1)"
+        fail=1
+        return
+    fi
     rc=0
     out=$(sh "$guard" "$2" 2>&1) || rc=$?
     if [ "$rc" -eq 0 ]; then
