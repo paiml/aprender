@@ -98,6 +98,38 @@ fn if_pr_only(if_text: &str) -> bool {
     pr_event_conjunct(if_text) || (!if_text.contains("||") && pr_event_leads(if_text))
 }
 
+/// Every `||` tail must itself be a literal fromJSON('[...]') array: a variable tail (`vars.X`, `inputs.x`,
+/// `matrix.x`) cannot be judged, so the string goes to resolve_expr, which refuses it.
+fn or_tails_literal(s: &str) -> bool {
+    s.split("||").skip(1).all(|t| {
+        let t = t.trim().trim_end_matches("}}").trim();
+        t.starts_with("fromJSON('[") && t.ends_with("]')")
+    })
+}
+
+/// String form of `runs-on`: the pool branch only counts under the PR event, leading the string or the job `if:`
+/// (not a branch of an OR); every `||` tail must be a literal array.
+fn string_pool_exempt(s: &str, if_text: &str) -> bool {
+    if !(pr_event_leads(s) || (!if_text.contains("||") && pr_event_leads(if_text)))
+        || !or_tails_literal(s)
+    {
+        return false;
+    }
+    let arrays: Vec<Vec<String>> = s
+        .split('[')
+        .skip(1)
+        .filter_map(|p| p.split(']').next())
+        .map(|a| {
+            a.split(',')
+                .map(|x| x.trim().trim_matches(['"', '\'']).to_string())
+                .collect()
+        })
+        .collect();
+    let names_pool = |ls: &Vec<String>| ls.iter().any(|l| l == PR_POOL_LABEL);
+    let leaves = |ls: &Vec<String>| ls.iter().any(|l| !l.contains("${{") && !seat_carried(l));
+    arrays.iter().any(names_pool) && arrays.iter().all(|ls| names_pool(ls) || leaves(ls))
+}
+
 /// `pr_only`: the workflow's `on:` names only pull_request / merge_group, so no push run can reach a plain tier2 list.
 fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
     let name = job.to_lowercase();
@@ -115,28 +147,7 @@ fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
         }
         // per branch: a label array naming the pool is exempt; any other array must still leave spot, and at
         // least one array must name the pool. A subset branch without the pool is therefore still judged.
-        Value::String(s) => {
-            // the pool branch only counts under the PR event; a string without that event guard is judged
-            // the PR event must be the leading conjunct (`event_name == 'pull_request' && ...`), not a branch of an OR
-            let pr_event = pr_event_leads;
-            if !(pr_event(s) || (!if_text.contains("||") && pr_event(if_text))) {
-                return false;
-            }
-            let arrays: Vec<Vec<String>> = s
-                .split('[')
-                .skip(1)
-                .filter_map(|p| p.split(']').next())
-                .map(|a| {
-                    a.split(',')
-                        .map(|x| x.trim().trim_matches(['"', '\'']).to_string())
-                        .collect()
-                })
-                .collect();
-            let names_pool = |ls: &Vec<String>| ls.iter().any(|l| l == PR_POOL_LABEL);
-            let leaves =
-                |ls: &Vec<String>| ls.iter().any(|l| !l.contains("${{") && !seat_carried(l));
-            arrays.iter().any(names_pool) && arrays.iter().all(|ls| names_pool(ls) || leaves(ls))
-        }
+        Value::String(s) => string_pool_exempt(s, if_text),
         _ => false,
     }
 }
@@ -1675,6 +1686,13 @@ fn pr_pool_or_branch_is_not_exempt() {
             .to_string(),
     );
     assert!(on_pr_pool("build", &pr_or_clean, "", false));
+    // non-literal OR tails land wherever the variable points on push: not exempt (red if literal_tail is dropped)
+    for tail in ["fromJSON(vars.SPOT_LABELS)", "inputs.runner", "matrix.x"] {
+        let v = Value::String(format!(
+            r#"${{{{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') || {tail} }}}}"#
+        ));
+        assert!(!on_pr_pool("build", &v, "", false), "{tail}");
+    }
 }
 
 #[test]
