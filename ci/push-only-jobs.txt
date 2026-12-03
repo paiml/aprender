@@ -4,3 +4,7 @@
 advisory-andon.yml:andon files an advisory ticket on main; never blocks a PR (PMAT-5792, C324)
 book.yml:deploy publishes the built book to GitHub Pages; the build job runs on pull_request
 ci.yml:mg-reuse reads the merge_group result for the same sha to skip a duplicate run on push; tests nothing itself
+ci.yml:x86-main GATE-CUT ORDER 222: heavy row, runs on push to main and nightly schedule, never on pull_request or merge_group (no merge queue is enabled on main)
+ci.yml:determinism GATE-CUT ORDER 222: heavy row, runs on push to main and nightly schedule, never on pull_request or merge_group (no merge queue is enabled on main)
+ci.yml:workspace-test-shard GATE-CUT ORDER 222: heavy row, runs on push to main and nightly schedule, never on pull_request or merge_group (no merge queue is enabled on main)
+ci.yml:workspace-test GATE-CUT ORDER 222: heavy row, runs on push to main and nightly schedule, never on pull_request or merge_group (no merge queue is enabled on main)
