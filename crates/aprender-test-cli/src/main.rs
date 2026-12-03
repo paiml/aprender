@@ -19,7 +19,7 @@ use probador::{
             check_c001_code_execution, check_c002_console_errors, check_c003_custom_elements,
             check_c004_threading_modes, check_c005_low_memory, check_c006_headers,
             check_c007_replay_hash, check_c008_cache, check_c009_wasm_size, check_c010_panic_paths,
-            generate_comply_report, ComplianceResult,
+            generate_comply_report, json_object, ComplianceResult,
         },
     },
     Cli, CliConfig, CliResult, ColorChoice, Commands, TestRunner, Verbosity,
@@ -1161,14 +1161,14 @@ fn format_playbook_output(
 ) {
     match args.format {
         probador::PlaybookOutputFormat::Json => {
-            let result = serde_json::json!({
-                "file": file.display().to_string(),
-                "machine_id": playbook.machine.id,
-                "states": playbook.machine.states.len(),
-                "transitions": playbook.machine.transitions.len(),
-                "valid": validation.is_valid,
-                "issues": validation.issues.len(),
-            });
+            let result = json_object(vec![
+                ("file", file.display().to_string().into()),
+                ("machine_id", playbook.machine.id.clone().into()),
+                ("states", playbook.machine.states.len().into()),
+                ("transitions", playbook.machine.transitions.len().into()),
+                ("valid", validation.is_valid.into()),
+                ("issues", validation.issues.len().into()),
+            ]);
             println!(
                 "{}",
                 serde_json::to_string_pretty(&result).unwrap_or_default()
@@ -1913,19 +1913,29 @@ Summary: {}/{} passed
                 total
             )
         }
-        probador::ComplyReportFormat::Json => serde_json::json!({
-            "project": args.path.display().to_string(),
-            "version": env!("CARGO_PKG_VERSION"),
-            "timestamp": timestamp,
-            "results": results.iter().map(|r| {
-                serde_json::json!({
-                    "id": r.id,
-                    "passed": r.passed,
-                    "details": r.details
-                })
-            }).collect::<Vec<_>>(),
-            "summary": { "passed": passed, "total": total }
-        })
+        probador::ComplyReportFormat::Json => json_object(vec![
+            ("project", args.path.display().to_string().into()),
+            ("version", env!("CARGO_PKG_VERSION").into()),
+            ("timestamp", timestamp.into()),
+            (
+                "results",
+                results
+                    .iter()
+                    .map(|r| {
+                        json_object(vec![
+                            ("id", r.id.clone().into()),
+                            ("passed", r.passed.into()),
+                            ("details", r.details.clone().into()),
+                        ])
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
+            (
+                "summary",
+                json_object(vec![("passed", passed.into()), ("total", total.into())]),
+            ),
+        ])
         .to_string(),
         probador::ComplyReportFormat::Markdown => {
             format!(
