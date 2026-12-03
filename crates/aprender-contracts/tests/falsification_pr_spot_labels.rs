@@ -1100,6 +1100,34 @@ fn parse_file(path: &Path, base: &str, why: &mut Vec<String>) -> Option<Value> {
     Some(doc)
 }
 
+/// Round 12 (awk parity): a job that runs on pull_request and whose runs-on is a matrix expression with a clean-room
+/// row lands on clean-room for the PR event. `if:` is push-only only when EVERY `||` term is a non-PR event test.
+fn pr_matrix_clean_room(j: &Mapping, on_pr: bool) -> Option<String> {
+    let t = key(j, "if")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let ev = |x: &str| {
+        ["push", "merge_group", "schedule", "workflow_dispatch"]
+            .iter()
+            .any(|e| x.contains(&format!("event_name == '{e}'")))
+    };
+    let push_only = ev(&t) && !t.contains("event_name == 'pull_request'") && t.split("||").all(ev);
+    let Some(Value::String(ro)) = key(j, "runs-on") else {
+        return None;
+    };
+    let ro = ro.trim();
+    let k = ro.strip_prefix("${{")?.strip_suffix("}}")?.trim();
+    let k = k.strip_prefix("fromJSON(")?.strip_suffix(')').unwrap_or(k);
+    let k = k.strip_prefix("matrix.").filter(|k| ident(k))?;
+    if !on_pr || push_only || ro.contains("tier2") {
+        return None;
+    }
+    let opts = matrix_options(j, k).ok()?;
+    opts.iter()
+        .any(|o| format!("{:?}", as_json(o)).contains("clean-room"))
+        .then(|| format!("matrix row names clean-room on a pull_request job: {ro}"))
+}
+
 fn judge_file(path: &Path, why: &mut Vec<String>) {
     let base = path.file_name().unwrap().to_string_lossy().to_string();
     let Some(doc) = parse_file(path, &base, why) else {
@@ -1116,7 +1144,16 @@ fn judge_file(path: &Path, why: &mut Vec<String>) {
     let is_ci = base == "ci.yml";
     let pr_only = on_block(top).is_some_and(|m| only_pull_request(&m));
     let dir = path.parent().unwrap_or(Path::new("."));
+    let on_pr = on_block(top).is_some_and(|m| {
+        m.keys()
+            .any(|k| matches!(k.as_str(), Some("pull_request" | "pull_request_target")))
+    });
     for (n, j) in &jobs {
+        if let Value::Mapping(jm) = j {
+            if let Some(w) = pr_matrix_clean_room(jm, on_pr) {
+                why.push(format!("{base}: job {}: {w}", n.as_str().unwrap_or("?")));
+            }
+        }
         match n.as_str() {
             Some(n) => judge_job(&base, dir, n, j, is_ci, pr_only, why),
             None => why.push(format!("{base}: non-string job id, cannot judge")),
@@ -1963,4 +2000,20 @@ fn pr_runner_label_guard_scripts_pass() {
             .expect("sh runs");
         assert!(st.success(), "{s} failed");
     }
+}
+
+#[test]
+fn pr_matrix_clean_room_row_is_red() {
+    // Round 12: a pull_request job on `${{ matrix.labels }}` with a clean-room row is refused; a tier2-only matrix and a
+    // push-only job pass. Mutation: make pr_matrix_clean_room return None -> the first assert goes red.
+    let y = |extra: &str, row: &str| {
+        format!("on:\n  pull_request:\njobs:\n  lint:\n{extra}    runs-on: ${{{{ matrix.labels }}}}\n    strategy:\n      matrix:\n        labels: ['{row}']\n    steps: []\n")
+    };
+    let d = dir_with(&[(
+        "pr.yml",
+        &y("", r#"["self-hosted","Linux","X64","clean-room"]"#),
+    )]);
+    red_in(&d, "pr.yml", "matrix row names clean-room");
+    let ok = dir_with(&[("pr.yml", &y("", r#"["self-hosted","Linux","X64","tier2"]"#))]);
+    assert!(judge(ok.path()).is_ok());
 }

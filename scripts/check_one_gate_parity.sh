@@ -203,7 +203,7 @@ END {
       }
       for (e = 2; e <= 3; e++) {
         ev = EVS[e]; if (!ran[key "|" ev]) continue
-        for (ak in rawattr) { split(ak, ap, "|"); if (ap[1] == w && ap[2] == j) { a1 = resolve(rawattr[ak], "push"); a2 = resolve(rawattr[ak], ev); if (a1 != a2) viol("attr", w, j, ap[3], ap[3] " differs: push=" a1 " vs " ev "=" a2) } }
+        for (ak in rawattr) { split(ak, ap, "|"); if (ap[1] == w && ap[2] == j) { a1 = resolve(rawattr[ak], "push"); a2 = resolve(rawattr[ak], ev); if (a1 != a2 && !(ap[3] == "runs-on" && ev == "pull_request" && a1 ~ /clean-room/ && a1 !~ /tier2/ && a2 ~ /tier2/ && a2 !~ /clean-room/)) viol("attr", w, j, ap[3], ap[3] " differs: push=" a1 " vs " ev "=" a2) } }
         for (si = 1; si <= nstep[key]; si++) { snm = (sname[key, si] != "" ? sname[key, si] : (suses[key, si] != "" ? suses[key, si] : "#" si)); if (ifval(sif[key, si], "push") && !ifval(sif[key, si], ev)) viol("step", w, j, snm, "step runs on push but not on " ev) }
       }
       for (ak in rawattr) { split(ak, ap, "|"); if (ap[1] == w && ap[2] == j && resolve(rawattr[ak], "push") == "UNPARSEABLE") viol("attr", w, j, ap[3], ap[3] " unparseable (fail closed)") }
@@ -242,6 +242,10 @@ Q="'"
 case_run "baseline parity holds" 0 "" ""
 case_run "M1 push-only job" 1 "" "s/^  shard:\$/  shard:\n    if: github.event_name == ${Q}push${Q}/"
 case_run "M2 runs-on differs on PR" 1 "" "0,/^  shard:\$/! s/^    runs-on: \[self-hosted, Linux, X64, clean-room\]\$/    runs-on: \${{ github.event_name == ${Q}pull_request${Q} \&\& fromJSON(${Q}[\"self-hosted\",\"Linux\",\"clean-room\"]${Q}) || fromJSON(${Q}[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]${Q}) }}/"
+TIER2="\${{ github.event_name == ${Q}pull_request${Q} \&\& fromJSON(${Q}[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]${Q}) || fromJSON(${Q}[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]${Q}) }}"
+MGT2="\${{ github.event_name == ${Q}merge_group${Q} \&\& fromJSON(${Q}[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]${Q}) || fromJSON(${Q}[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]${Q}) }}"
+case_run "A5 intended divergence (PR tier2, push clean-room) passes with no allow row" 0 "" "0,/^  shard:\$/! s/^    runs-on: \[self-hosted, Linux, X64, clean-room\]\$/    runs-on: $TIER2/"
+case_run "M23 merge_group on tier2 vs push clean-room stays RED" 1 "" "0,/^  shard:\$/! s/^    runs-on: \[self-hosted, Linux, X64, clean-room\]\$/    runs-on: $MGT2/"
 case_run "M3 matrix differs push vs merge_group" 1 "" "s/fromJSON(${Q}\[1,2,3\]${Q})/fromJSON(github.event_name == ${Q}merge_group${Q} \&\& ${Q}[1,2,3]${Q} || ${Q}[1,2,3,4]${Q})/"
 case_run "M4 push job not in required needs" 1 "" 's/^    needs: \[build, shard\]$/    needs: [build]/'
 case_run "M5 step push-only" 1 "" "s/^      - name: test\$/      - if: github.event_name == ${Q}push${Q}\n        name: test/"

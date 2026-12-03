@@ -58,6 +58,7 @@ expect_red "substring release keyword in job id (prerelease-notes) on tier2 (fai
 expect_red "job key with a space before the colon (publish :) escapes to the previous job" "$fx/bad-release-spaced-colon"
 expect_red "push-only if with an || draft tail still runs on pull_request" "$fx/bad-pushonly-or-draft"
 expect_red "push-only if with an || always() tail still runs on pull_request" "$fx/bad-pushonly-or-always"
+expect_red "PR-path matrix runs-on with a clean-room row (round 12)" "$fx/bad-pr-matrix-clean-room"
 expect_pass "push || schedule if is push-only (clean-room allowed)" "$fx/good-pushonly-or-schedule"
 expect_red "clean-room label in a different case on a PR job" "$fx/bad-clean-room-case"
 expect_red "release word only in the job display name (ship: name Publish crate) on tier2" "$fx/bad-release-display-name"

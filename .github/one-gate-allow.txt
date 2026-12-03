@@ -16,16 +16,6 @@ allow not-required book-contracts.yml namespace-discipline - -- path-filtered wo
 allow not-required book-contracts.yml summary-integrity - -- path-filtered workflow (cannot be branch-protection required); runs symmetrically on PR and push
 allow not-required install-script.yml test - -- path-filtered workflow (cannot be branch-protection required); runs symmetrically on PR and push
 allow not-required ci.yml runner-smells - -- runs on PR and push identically; joins gate needs after 3 green nights (C324 rule 7)
-allow attr book-contracts.yml book-integration-tests runs-on -- PR runs on the tier2 pool, push on clean-room (spot routing)
-allow attr book-contracts.yml chapter-examples-compile runs-on -- PR runs on the tier2 pool, push on clean-room (spot routing)
-allow attr book-contracts.yml chapter-examples-run runs-on -- PR runs on the tier2 pool, push on clean-room (spot routing)
-allow attr book-contracts.yml contract-enforcement runs-on -- PR runs on the tier2 pool, push on clean-room (spot routing)
-allow attr book-contracts.yml namespace-discipline runs-on -- PR runs on the tier2 pool, push on clean-room (spot routing)
-allow attr book-contracts.yml summary-integrity runs-on -- PR runs on the tier2 pool, push on clean-room (spot routing)
-allow attr book.yml build runs-on -- PR runs on the tier2 pool, push on clean-room (spot routing)
-allow attr ci.yml ci-gate runs-on -- PR runs on the tier2 pool, push on clean-room (spot routing)
-allow attr ci.yml gate runs-on -- PR runs on the tier2 pool, push on clean-room (spot routing)
-allow attr install-script.yml test runs-on -- PR runs on the tier2 pool, push on clean-room (spot routing)
 allow step ci.yml gate actions/checkout@v7 -- push-only by design: a checkout on pull_request is refused by falsification_pr_spot_labels.rs (step_needs_pr_skip); the gate job holds no repo token on PR
 allow step ci.yml gate GATE-TRUTH-001_classifier_self-test_(ORDER_143) -- push-only: needs the repo checkout (the step's checkout is skipped on pull_request per falsification_pr_spot_labels.rs); runs on push and merge_group
 allow push-only ci.yml x86-main - -- GATE-CUT ORDER 222: heavy row, push to main and nightly schedule only; no PR or merge_group run (no merge queue on main)

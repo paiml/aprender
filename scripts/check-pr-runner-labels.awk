@@ -37,7 +37,7 @@ function pr_trig() { return has_trig("pull_request") || has_trig("pull_request_t
 function is_intel(s) { return s ~ /(^|[^a-zA-Z0-9-])intel([^a-zA-Z0-9-]|$)/ }
 function pr_tier2(s) { return s ~ /event_name == 'pull_request' && (fromJSON\()?'[^']*tier2[^']*'/ }
 function bad(j, why) { printf "FAIL %s: job %s: %s\n", wf, j, why; nbad++ }
-function reset_job() { inmatrix = 0; jlab_ok = 0; jlab_bad = 0; runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0; name_text = "" }
+function reset_job() { jlab_cr = 0; inmatrix = 0; jlab_ok = 0; jlab_bad = 0; runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0; name_text = "" }
 function judge_job(    excl, pr, target, release) {
     release = is_release_file()
     # push-only only when EVERY `||` term is itself a non-PR event test: an `|| always()` or `|| draft == false` tail lets the job run on pull_request
@@ -65,6 +65,9 @@ function judge_job(    excl, pr, target, release) {
     # a reusable caller with a LITERAL runs_on (no expression) on a workflow that also runs on push, tags, merge_group, schedule or dispatch: the same label runs on those events too, so push to main scans tier2 and a tag never reaches clean-room (review #7781 defect 1)
     if (with_runs_on != "" && runs_on == "" && with_runs_on !~ /[$][{][{]/ && tolower(with_runs_on) !~ /clean-room/ && !is_intel(with_runs_on) && !excl && (has_trig("push") || has_trig("tags") || has_trig("merge_group") || has_trig("schedule") || has_trig("workflow_dispatch") || has_trig("release")))
         bad(job, "unconditional literal reusable runs_on on a push/tag path: " with_runs_on)
+    # a PR-path job whose runs-on is a matrix expression with a clean-room row lands on clean-room for pull_request (round 12)
+    if (pr && jlab_cr > 0 && target ~ /matrix[.]/ && !is_intel(target) && !pr_tier2(target))
+        bad(job, "matrix row names clean-room on a pull_request job: " target)
     if (pr && tolower(target) ~ /clean-room/ && !is_intel(target) && !pr_tier2(target))
         bad(job, "lands on clean-room for pull_request: " target)
     # every job of a release/tag workflow, and every job NAMED release/publish/sign/tag/attest anywhere: ALLOWLIST (see top).
@@ -86,6 +89,7 @@ BEGIN { rel_exempt["design"]; rel_exempt["assign"]; rel_exempt["stage"]; rel_exe
 # Block form (key at line start, 6+ indent) and flow-map form (`{ labels: ... }` / `, labels: ...` anywhere on the line), quoted or bare key.
 # Track the job's strategy.matrix block (key at indent 6, contents deeper): only labels lines INSIDE it count as visible matrix labels.
 /^[ \t]*[^ \t#]/ { ind = match($0, /[^ ]/) - 1; if (ind <= 6) inmatrix = ($0 ~ /^ {6}["\']?matrix["\']?[ \t]*:/) }
+inmatrix && tolower($0) ~ /clean-room/ { jlab_cr++ }
 inmatrix && (/^ {6,}(- +)?["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/ || /[{,] *["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/) {
     # allowlist: only a block-form `labels:` key whose whole single-line value is an allowlisted array counts; every other key, flow row, comment-bearing or multi-line value is refused
     v = $0; sub(/^[^:]*:/, "", v); sub(/[ \t]+#.*$/, "", v)
