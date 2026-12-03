@@ -359,13 +359,13 @@ fi
 #    Live-tree check only (no mutant row): the second check turns RED if the step text appears in workspace-test-shard.
 # ---------------------------------------------------------------------------
 BASELINE_STEP='Dogfood baselines must re-derive from the ledger'
-if job_block "guard-cargo-steps" "$SECT_YML" | grep -qF "$BASELINE_STEP"; then
+if grep -qF "$BASELINE_STEP" <<<"$(job_block "guard-cargo-steps" "$SECT_YML")"; then
     pass_row "baseline check is in guard-cargo-steps (merge_group guards job only; not on pull_request)"
 else
     fail_row "baseline check is in guard-cargo-steps (merge_group guards job only; not on pull_request)" \
         "step '$BASELINE_STEP' missing from guard-cargo-steps"
 fi
-if job_block "workspace-test-shard" "$SECT_YML" | grep -qF "$BASELINE_STEP"; then
+if grep -qF "$BASELINE_STEP" <<<"$(job_block "workspace-test-shard" "$SECT_YML")"; then
     fail_row "baseline check is not only in push-only workspace-test-shard" \
         "step present in workspace-test-shard, which never runs on pull_request"
 else
