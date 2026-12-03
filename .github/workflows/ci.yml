@@ -27,6 +27,9 @@ on:
   # both run against the queued batch. Without this trigger, enabling the queue jams
   # every PR (no checks ever run on the merge_group ref → nothing merges).
   merge_group:
+  # GATE-CUT (ORDER 222): heavy rows run nightly as score rows, never on a pull_request.
+  schedule:
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 # CONCURRENCY (#3292, measured in #3358)
@@ -344,7 +347,7 @@ jobs:
     needs: [mg-reuse]
     # One check set per repo (decision: #7272 issuecomment-7007305270): every job that runs on a push to main also runs on a pull_request,
     # on the same runner pool, matrix and features. A draft owes nothing until ready_for_review.
-    if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && github.event_name != 'pull_request' && github.event.pull_request.draft != true }}
     # every event, merge_group included, takes the certified clean-room seats: [self-hosted, Linux, X64, clean-room]
     runs-on: [self-hosted, Linux, X64, clean-room]
     # merge_group: 2 x p95 (8.9 min, 30 green queue runs, 2026-10-24) + 20 min for a cold image pull (the Set-up-runner pull has measured 20 min, sections.yml:94); the 240 stays for push.
@@ -699,7 +702,7 @@ jobs:
     # One check set per repo (decision: #7272 issuecomment-7007305270): determinism runs on a pull_request exactly
     # as on a push to main, so a red determinism-compare is found before the merge. This reverses the 2026-10-17 rule that
     # kept it off PR heads; the gate reads DET:determinism-compare on every event (scripts/check_determinism_wait.sh W10).
-    if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && github.event_name != 'pull_request' && github.event.pull_request.draft != true }}
     runs-on: [self-hosted, Linux, clean-room, ARM64]
     timeout-minutes: 120
     # T42: start only once x86-main has concluded. The ARM64 raster takes about a minute; before
@@ -792,7 +795,7 @@ jobs:
   workspace-test-shard:
     # T43b: a merge_group entry whose tree equals a green PR run's skips the shards (mg-reuse-wt); anything else runs them
     needs: [mg-reuse-wt]
-    if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && github.event_name != 'pull_request' && github.event.pull_request.draft != true }}
     # same lane as x86-main: the plain clean-room seats on every event
     runs-on: [self-hosted, Linux, X64, clean-room]
     # pull_request/push: >= section 150 (sections.yml:112) + the untimed ~20-min image pull on the full-tier fallback. merge_group is DELIBERATELY
@@ -881,7 +884,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     needs: [workspace-test-shard, mg-reuse-wt, pr-light]
-    if: always()
+    if: always() && github.event_name != 'pull_request'
     steps:
       - name: Every shard passed (or the whole set was reused from an identical-tree green PR run)
         env:
@@ -983,6 +986,11 @@ jobs:
         run: |
           set -euo pipefail
           [ "${DRAFT:-}" != true ] || { echo "ci / gate: draft PR, full CI is not owed until ready_for_review"; exit 0; }
+          # GATE-CUT (ORDER 222): a pull_request owes only pr-light. Heavy rows run on push to main and nightly, never block a PR.
+          if [ "${EVT:-}" = pull_request ]; then
+            [ "${PRL:-}" = success ] || { echo "::error::pull_request: pr-light is '${PRL:-}', not success"; exit 1; }
+            echo "pull_request: pr-light passed; heavy rows are main-only and nightly"; exit 0
+          fi
           # --- PR-LIGHT-VERDICT-BEGIN (#5955, Noah 15:09Z; scripts/ci_mg_reuse.sh --self-test runs this block) ---
           # A pull_request owes pr-light AND every heavy job that runs on a push to main (one check set per repo,
           # decision: #7272 issuecomment-7007305270). pr-light passing is never a pass by itself: the block falls through to the
@@ -1040,6 +1048,11 @@ jobs:
         run: |
           set -euo pipefail
           [ "${DRAFT:-}" != true ] || { echo "gate: draft PR, full CI is not owed until ready_for_review"; exit 0; }
+          # GATE-CUT (ORDER 222): a pull_request owes only pr-light. Heavy rows run on push to main and nightly, never block a PR.
+          if [ "${EVT:-}" = pull_request ]; then
+            [ "${PRL:-}" = success ] || { echo "::error::pull_request: pr-light is '${PRL:-}', not success"; exit 1; }
+            echo "pull_request: pr-light passed; heavy rows are main-only and nightly"; exit 0
+          fi
           res() { printf '%s' "${1:-null}" | SEC="$2" jq -r '(. // {})[env.SEC].result // "missing"'; }
           # The old gate's needs, in its order: guard-tree, guard-cargo, ci (the
           # sovereign-ci gate), workspace-test, determinism-compare. gpu-quick and
