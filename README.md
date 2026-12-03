@@ -8,20 +8,7 @@ entrypoints: [crates/aprender-contracts-cli]
   <img src="docs/hero.svg" alt="aprender" width="100%">
 </p>
 
-<p align="center">
-  <a href="https://crates.io/crates/aprender">
-    <img src="https://img.shields.io/crates/v/aprender.svg" alt="crates.io">
-  </a>
-  <a href="https://docs.rs/aprender">
-    <img src="https://docs.rs/aprender/badge.svg" alt="docs.rs">
-  </a>
-  <a href="https://github.com/paiml/aprender/actions/workflows/ci.yml">
-    <img src="https://github.com/paiml/aprender/actions/workflows/ci.yml/badge.svg" alt="CI">
-  </a>
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License">
-  </a>
-</p>
+Next-generation ML framework in pure Rust — `cargo install aprender` for the `apr` CLI
 
 # aprender
 

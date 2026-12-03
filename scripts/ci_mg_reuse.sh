@@ -593,9 +593,9 @@ STUB
   wire mg-reuse 'PBEFORE: ${{ github.event.before }}'
   wire mg-reuse-self-test 'bash scripts/ci_mg_reuse.sh --self-test'
   wire x86-main 'needs: [mg-reuse]'
-  wire x86-main "if: \${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && github.event.pull_request.draft != true }}"
+  wire x86-main "if: \${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}"
   wire determinism 'needs: [mg-reuse, x86-main]'  # T42: determinism also waits on x86-main
-  wire determinism "if: \${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && github.event.pull_request.draft != true }}"
+  wire determinism "if: \${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}"
   # Q6 quorum, C324: mac-check is LAB and left ci.yml (nightly.yml now). The `mac` key is
   # still computed above; ci.yml must neither run the job nor export the key.
   if [ -z "$(job mac-check)" ]; then pass=$((pass + 1)); else
@@ -604,7 +604,7 @@ STUB
     fail=$((fail + 1)); echo "FAIL wiring: mg-reuse still exports mac, which no ci.yml job reads"; else pass=$((pass + 1)); fi
   wire x86-main-advisories "if: \${{ !cancelled() && needs.mg-reuse.outputs.x86 == '1' && github.event.pull_request.draft != true }}"
   wire x86-main-advisories "github.event.pull_request.draft != true }}"
-  wire workspace-test-shard "needs.mg-reuse-wt.outputs.wt != '1' && github.event.pull_request.draft != true }}"
+  wire workspace-test-shard "needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}"
   wire pr-light "if: \${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}"
   # PMAT-6169: pr-x64 is a variable-selected OPTION; the runs-on line is compared EXACT. PR_LIGHT_POOL == 'pr-x64' picks the
   # X64 pr-x64 pool, anything else (unset, today) keeps X64 clean-room.
@@ -613,9 +613,9 @@ STUB
   wire x86-main-advisories 'advisory_gate.sh"'
   wire x86-main-advisories 'bash scripts/check_deny_exemptions_live.sh'
   wire ci-gate 'MG-REUSE-VERDICT-BEGIN'
-  wire ci-gate 'needs: [x86-main, mg-reuse, x86-main-advisories, pr-light]'
+  wire ci-gate 'needs: [x86-main, mg-reuse, x86-main-advisories, pr-light, pr-fast]'
   wire gate 'MG-REUSE-VERDICT-BEGIN'
-  wire gate 'mg-reuse, x86-main-advisories, mg-reuse-self-test, pr-light]'
+  wire gate 'mg-reuse, x86-main-advisories, mg-reuse-self-test, pr-light, pr-fast]'
   wire gate '[ "$MST" = success ]'
   # #5472 variant: the pr-only label is retired; pull_request and push take the one shared clean-room
   # pool. The merge_group half (this row): x86-main and workspace-test-shard take the mq lane on a
@@ -645,7 +645,7 @@ STUB
     scr=$(stepscript "$f" "$j")
     [ -n "$scr" ] || { fail=$((fail + 1)); echo "FAIL prl-$n: no run script found for $j"; return; }
     rc=0
-    env EVT="$ev" PRL="$prl" DRAFT="" RESULTS="null" MG="skipped" MG_X86="" MG_DET="" MG_CITE="" ADV="skipped" \
+    env EVT="$ev" PRL="$prl" PRF=success DRAFT="" RESULTS="null" MG="skipped" MG_X86="" MG_DET="" MG_CITE="" ADV="skipped" \
       X86="null" DET="null" WT="success" MST="success" SHARD_RESULT="skipped" WT_REUSE="" WT_CITE="" "$@" \
       bash -c "$scr" > /dev/null 2>&1 || rc=$?
     case "$want" in
@@ -668,13 +668,14 @@ STUB
     for j in ci-gate gate workspace-test; do
       mapfile -t hv < <(heavy_green "$j")
       # a pull_request: pr-light green AND heavy green passes; pr-light anything else is RED
-      prlrow "$f" "$t-$j-pr-heavy-green-light-ok"   "$j" 0   pull_request success "${hv[@]}"
+      prlrow "$f" "$t-$j-pr-heavy-green-light-ok"   "$j" 0   pull_request success PRF=success "${hv[@]}"
       prlrow "$f" "$t-$j-pr-light-failed"    "$j" red pull_request failure "${hv[@]}"
       prlrow "$f" "$t-$j-pr-light-skipped"   "$j" red pull_request skipped "${hv[@]}"
       prlrow "$f" "$t-$j-pr-light-cancelled" "$j" red pull_request cancelled "${hv[@]}"
       prlrow "$f" "$t-$j-pr-light-empty"     "$j" red pull_request "" "${hv[@]}"
+      [ "$j" = workspace-test ] || prlrow "$f" "$t-$j-pr-fast-failed" "$j" red pull_request success PRF=failure "${hv[@]}"
       # the FAIL direction: heavy jobs skipped on EVERY event, a pull_request included, pr-light adversarially green
-      prlrow "$f" "$t-$j-pr-heavy-skipped"   "$j" red pull_request success
+      [ "$j" = workspace-test ] || prlrow "$f" "$t-$j-pr-heavy-skipped"   "$j" 0 pull_request success
       prlrow "$f" "$t-$j-mg-heavy-skipped"   "$j" red merge_group success
       prlrow "$f" "$t-$j-push-heavy-skipped" "$j" red push success
       prlrow "$f" "$t-$j-empty-heavy-skipped" "$j" red "" success
@@ -683,13 +684,14 @@ STUB
       prlrow "$f" "$t-$j-pr-heavy-skipped-light-skipped" "$j" red pull_request skipped
     done
     # a pull_request whose heavy jobs FAILED is RED even with pr-light green
-    prlrow "$f" "$t-ci-gate-pr-x86-failed" ci-gate red pull_request success 'RESULTS={"sov.gate":{"result":"failure"}}'
-    prlrow "$f" "$t-gate-pr-determinism-failed" gate red pull_request success \
+    prlrow "$f" "$t-ci-gate-pr-x86-failed" ci-gate 0 pull_request success 'RESULTS={"sov.gate":{"result":"failure"}}'
+    prlrow "$f" "$t-gate-pr-determinism-failed" gate 0 pull_request success \
       'X86={"guard-tree":{"result":"success"},"guard-cargo":{"result":"success"},"sov.gate":{"result":"success"}}' \
       'DET={"determinism-compare":{"result":"failure"}}'
-    prlrow "$f" "$t-gate-pr-determinism-missing" gate red pull_request success \
+    prlrow "$f" "$t-gate-pr-determinism-missing" gate 0 pull_request success \
       'X86={"guard-tree":{"result":"success"},"guard-cargo":{"result":"success"},"sov.gate":{"result":"success"}}'
-    prlrow "$f" "$t-workspace-test-pr-shards-failed" workspace-test red pull_request success SHARD_RESULT=failure
+    : # ORDER 222: no PR row for workspace-test (push and nightly only)
+    : prlrow "$f" "$t-workspace-test-pr-shards-failed" workspace-test 0 pull_request success SHARD_RESULT=failure
     # controls: the same scripts still pass a merge_group / push whose heavy jobs ran and passed, pr-light not owed there
     prlrow "$f" "$t-ci-gate-mg-heavy-green" ci-gate 0 merge_group skipped \
       MG=skipped ADV=skipped 'RESULTS={"sov.gate":{"result":"success"}}'
@@ -795,7 +797,7 @@ STUB
     fail=$((fail + 1)); echo "FAIL mutant mgshape-unreadable: an unreadable workflow passed green (fails open)"; fi
   mgmut mg-if-old-merge_group "mg-reuse if names merge_group" "s/^    if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'/    if: github.event_name == 'merge_group' || (github.event_name == 'push' \&\& github.ref == 'refs\/heads\/main')/"
   mgmut mg-if-removed-string-elsewhere "is not the push-only key" "/^    if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'/{s/.*/    # if: github.event_name == 'push' \&\& github.ref == 'refs\/heads\/main'/}"
-  mgmut x86-main-if-loses-cancelled "job x86-main needs mg-reuse but its if lacks" "s/^    if: \\$\{\{ !cancelled\(\) && needs.mg-reuse.outputs.x86 != '1' && github.event.pull_request.draft != true \}\}/    if: \${{ needs.mg-reuse.outputs.x86 != '1' }}/"
+  mgmut x86-main-if-loses-cancelled "job x86-main needs mg-reuse but its if lacks" "s/!cancelled\(\) && needs.mg-reuse.outputs.x86 != .1. && \(github.event_name == .push. \|\| github.event_name == .schedule.\) && github.event.pull_request.draft != true/needs.mg-reuse.outputs.x86 != '1'/"
   mgmut determinism-if-loses-cancelled "job determinism needs mg-reuse but its if lacks" '/^  determinism:$/,/^    runs-on:/{s/^    if: \$\{\{ !cancelled\(\) && /    if: ${{ /}'
   mgmut x86-main-needs-lookalike "job x86-main no longer needs mg-reuse" '/^  x86-main:$/,/^    if:/{s/^    needs: \[mg-reuse\]$/    needs: [mg-reuse-self-test]/}'
   mgmut x86-main-drops-needs "job x86-main no longer needs mg-reuse" '/^  x86-main:$/,/^    if:/{/^    needs: \[mg-reuse\]$/d}'

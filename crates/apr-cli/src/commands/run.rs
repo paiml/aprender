@@ -38,6 +38,22 @@ use std::time::Instant;
 /// unchanged: it comes from `--temperature 0` (the default), or an explicit `--top-k 1`.
 #[cfg(feature = "inference")]
 pub(crate) const DEFAULT_TOP_K: usize = realizar::infer::DEFAULT_TOP_K;
+/// `apr run --max-tokens`'s default (FIRST-RUN U-04, #7482): the context window of the
+/// models this build ships against, so a reply runs to end of turn instead of being cut
+/// at 32 tokens. Generation stops at the EOS token long before this bound. Only the dense
+/// CPU loop and qwen35 shrink it to the model's `context_length` (realizar's `decode_budget`);
+/// the CUDA, wgpu and MoE loops run the full bound, so their KV sizing is not clamped here.
+pub(crate) const DEFAULT_MAX_TOKENS: usize = 32768;
+
+/// The JSON `stop_reason` for `apr run`: realizar's EOS stop (`stop`) is reported as
+/// `end-of-turn`, a budget cut stays `length`, and an absent reason stays absent.
+/// `finish_reason` keeps the raw value because `gbnf_lint` gates on `{stop, length}`.
+pub(crate) fn stop_reason_label(finish: Option<&str>) -> Option<&str> {
+    match finish {
+        Some("stop") => Some("end-of-turn"),
+        other => other,
+    }
+}
 /// Without `inference` there is no sampler: `--top-k` parses and nothing reads it.
 #[cfg(not(feature = "inference"))]
 pub(crate) const DEFAULT_TOP_K: usize = 1;
@@ -209,7 +225,7 @@ impl Default for RunOptions {
         Self {
             input: None,
             prompt: None,
-            max_tokens: 32,
+            max_tokens: DEFAULT_MAX_TOKENS,
             output_format: "text".to_string(),
             force: false,
             no_gpu: false,

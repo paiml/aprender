@@ -712,9 +712,12 @@ jobs:
           bash scripts/ci_run_explicit_test_commands.sh --list ci/explicit-test-commands.d
           # The docker daemon is the HOST's: a -v source under RUNNER_TEMP resolves
           # there, not on this runner. GITHUB_WORKSPACE is the one path both see, so
-          # stage the pinned yq under it and put /workspace/.ci-bin on PATH.
+          # stage the pinned yq under it, taken from PATH (fat sections rewrite RUNNER_TEMP).
           mkdir -p "${GITHUB_WORKSPACE}/.ci-bin"
-          cp "${RUNNER_TEMP}/yq-4.52.2/yq" "${GITHUB_WORKSPACE}/.ci-bin/yq"
+          yq_src="$(command -v yq)" || { echo "::error::pinned yq not on PATH"; exit 1; }
+          yq_ver="$("$yq_src" --version)" || true
+          grep -Eq 'version v4\.52\.2$' <<<"$yq_ver" || { echo "::error::yq at $yq_src is not v4.52.2"; exit 1; }
+          cp "$yq_src" "${GITHUB_WORKSPACE}/.ci-bin/yq"
           docker run --rm \
           -e CI -e GITHUB_ACTIONS -e GITHUB_REF -e GITHUB_SHA -e GITHUB_REPOSITORY -e GITHUB_RUN_ID -e GITHUB_EVENT_NAME -e GITHUB_WORKFLOW \
             -v "${GITHUB_WORKSPACE}:/workspace" \
@@ -2391,6 +2394,10 @@ jobs:
         run: setsid --wait bash scripts/contracts_gate.sh --self-test
       - name: contracts gate — lint, fail-closed shapes, regenerate + git diff, README, provenance
         run: setsid --wait bash scripts/contracts_gate.sh
+      # README-001: README.md is rendered from docs/readme/. This blocks a stale render, an unlocked or
+      # banned prose block and a shape violation. No network; the apr it runs is built from this tree.
+      - name: "README is rendered, locked and compliant (apr readme comply)"
+        run: setsid --wait cargo run --locked -q -p apr-cli --bin apr -- readme comply
       - name: Every contract cites a test that exists (strict-test-binding)
         run: setsid --wait bash scripts/check_contract_test_binding.sh
       # Poka-yoke (#2551): `cargo test -p aprender-contracts --test
