@@ -174,16 +174,19 @@ fn string_pool_exempt(s: &str, if_text: &str) -> bool {
         .collect();
     // the PR branch may name tier2 only with general-pool labels: a burst-* or other spot-only label in the same
     // array would let a non-aggregator job reach a spot seat on PR (rule b), so that array must leave spot instead.
-    let spot_only = |l: &String| {
-        let l = l.to_lowercase();
-        l.starts_with("burst")
-            || (SPOT_SEAT_LABELS.contains(&l.as_str())
-                && !["self-hosted", "linux", "x64"].contains(&l.as_str()))
-    };
+    let spot_only = |l: &String| spot_only_label(l);
     let names_pool =
         |ls: &Vec<String>| ls.iter().any(|l| l == PR_POOL_LABEL) && !ls.iter().any(spot_only);
     let leaves = |ls: &Vec<String>| ls.iter().any(|l| !l.contains("${{") && !seat_carried(l));
     arrays.iter().any(names_pool) && arrays.iter().all(|ls| names_pool(ls) || leaves(ls))
+}
+
+/// A label that only a spot seat can carry, so a PR-routed job naming it reaches spot. Compared lower-case.
+fn spot_only_label(l: &str) -> bool {
+    let l = l.to_lowercase();
+    l.starts_with("burst")
+        || (SPOT_SEAT_LABELS.contains(&l.as_str())
+            && !["self-hosted", "linux", "x64"].contains(&l.as_str()))
 }
 
 /// `pr_only`: the workflow's `on:` names only pull_request, so neither a push nor a merge_group run can reach a plain
@@ -199,8 +202,12 @@ fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
     match ro {
         // a plain list has no event term of its own: it is exempt only when the workflow cannot run on push, or the
         // job's own `if:` leads with the PR event (the same rule the string form is held to).
+        // the spot-label refusal is the same one the string form applies (names_pool): a burst-* or other spot-only
+        // label beside tier2 leaves the job judged by reaches_spot, whatever the event.
         Value::Sequence(q) => {
-            q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL)) && (pr_only || if_pr_only(if_text))
+            q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL))
+                && !q.iter().any(|x| x.as_str().is_some_and(spot_only_label))
+                && (pr_only || if_pr_only(if_text))
         }
         // per branch: a label array naming the pool is exempt; any other array must still leave spot, and at
         // least one array must name the pool. A subset branch without the pool is therefore still judged.
@@ -653,7 +660,10 @@ fn judge_job(
         (None, Some(ro)) if on_pr_pool(name, &ro, &if_text, pr_only) => {}
         // a plain list naming the PR pool that on_pr_pool refused (push-capable workflow, no PR-only `if:`) gets its
         // own message here; `reaches_spot` would refuse it too (letters-then-digits rule in `seat_carried`).
-        (None, Some(Value::Sequence(q))) if q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL)) => {
+        (None, Some(Value::Sequence(q)))
+            if q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL))
+                && !q.iter().any(|x| x.as_str().is_some_and(spot_only_label)) =>
+        {
             why.push(format!(
                 "{ctx}: plain tier2 list on a push-capable workflow without a PR-only `if:`"
             ));
@@ -1837,8 +1847,35 @@ fn pr_pool_plain_list_needs_pr_only_workflow_or_pr_if() {
 }
 
 #[test]
+fn judge_job_refuses_pr_only_plain_list_with_spot_label() {
+    // Haiku 5d707109 finding 1: a plain list naming tier2 AND a spot label must be refused even when the workflow is
+    // pull_request-only. Mutation: drop `!q.iter().any(..spot_only_label)` from the Sequence arm of on_pr_pool -> the
+    // on_pr_pool assert and the judge_job assert both go red (judge_job accepts the job with no finding).
+    let list: Value = serde_yaml::from_str(r#"[self-hosted, Linux, burst-x64, tier2]"#).unwrap();
+    assert!(!on_pr_pool("build", &list, "", true));
+    let job: Value =
+        serde_yaml::from_str("runs-on: [self-hosted, Linux, burst-x64, tier2]\nsteps: []").unwrap();
+    let mut why = Vec::new();
+    judge_job(
+        "pr-gate.yml",
+        Path::new("."),
+        "build",
+        &job,
+        false,
+        true,
+        &mut why,
+    );
+    assert!(
+        why.iter().any(|w| w.contains("can land on a spot seat")),
+        "{why:?}"
+    );
+}
+
+#[test]
 fn judge_job_refuses_push_tier2_plain_list() {
-    // mutation: delete the tier2 refusal arm in judge_job -> reaches_spot accepts it and this goes red
+    // The assert below pins the MESSAGE text "plain tier2 list" only. Mutation: delete the plain-tier2 message arm in
+    // judge_job -> the list falls through to reaches_spot, which refuses it with a different message, and this
+    // assert goes red. The refusal itself does not depend on the arm: seat_carried refuses the same list.
     let job: Value =
         serde_yaml::from_str("runs-on: [self-hosted, Linux, X64, tier2]\nsteps: []").unwrap();
     let mut why = Vec::new();
