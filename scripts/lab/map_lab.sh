@@ -238,10 +238,11 @@ copy_asset() {
 
 # Assemble the site, serve it, run the page in headless Chrome, and check its result lines.
 run_browser() {
-    local label="$1" pkg="${LOCAL_TMP}/$1" site dom profile
+    local label="$1" mode="${2:-cases}" pkg="${LOCAL_TMP}/$1" site dom profile query=""
     site="${LOCAL_TMP}/site-${label}"
     dom="${LOCAL_TMP}/dom-${label}.html"
     profile="${LOCAL_TMP}/profile-${label}"
+    [ "${mode}" = 'timing' ] && query='?timing=1'
     [ -s "${pkg}/${OUT_NAME}_bg.wasm" ] || fail "wasm artifact missing: ${pkg}/${OUT_NAME}_bg.wasm"
     [ -s "${pkg}/${OUT_NAME}.js" ] || fail "glue missing: ${pkg}/${OUT_NAME}.js"
 
@@ -265,14 +266,82 @@ run_browser() {
     local rc=0
     timeout 180 google-chrome --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
         --no-first-run --user-data-dir="${profile}" --virtual-time-budget=20000 --dump-dom \
-        "http://127.0.0.1:${PORT}/index.html" > "${dom}" 2> "${LOCAL_TMP}/chrome-${label}.log" || rc=$?
+        "http://127.0.0.1:${PORT}/index.html${query}" > "${dom}" 2> "${LOCAL_TMP}/chrome-${label}.log" || rc=$?
     kill "${SERVER_PID}" 2> /dev/null || true
     wait "${SERVER_PID}" 2> /dev/null || true
     SERVER_PID=""
     [ "${rc}" -eq 0 ] || fail "headless Chrome exited ${rc} (see ${LOCAL_TMP}/chrome-${label}.log)"
     [ -s "${dom}" ] || fail "headless Chrome dumped no DOM"
 
-    check_results "${label}" "${dom}"
+    if [ "${mode}" = 'timing' ]; then
+        record_timing "${dom}"
+    else
+        check_results "${label}" "${dom}"
+    fi
+}
+
+# Parse timing lines from dumped DOM, validate fail-closed, and write evidence/map5-timing/<ts>.json.
+record_timing() {
+    local file="$1" all line tname tp50 tp95 tn browser_ua="" done_n=""
+    local -A p50=() p95=() n_iter=()
+    all="$(result_lines "${file}")"
+    while IFS= read -r -t 5 line; do
+        [ -n "${line}" ] || continue
+        if [[ "${line}" =~ ^TIMING\ ([a-z_]+)\ p50_ms=([0-9]+\.[0-9]+)\ p95_ms=([0-9]+\.[0-9]+)\ n=([0-9]+)$ ]]; then
+            tname="${BASH_REMATCH[1]}"
+            tp50="${BASH_REMATCH[2]}"
+            tp95="${BASH_REMATCH[3]}"
+            tn="${BASH_REMATCH[4]}"
+            [ "${tn}" -gt 0 ] || fail "timing ${tname} has zero iterations"
+            p50["${tname}"]="${tp50}"
+            p95["${tname}"]="${tp95}"
+            n_iter["${tname}"]="${tn}"
+            echo "${line}"
+        elif [[ "${line}" =~ ^BROWSER\ (.+)$ ]]; then
+            browser_ua="${BASH_REMATCH[1]}"
+            echo "${line}"
+        elif [[ "${line}" =~ ^DONE\ ([0-9]+)$ ]]; then
+            done_n="${BASH_REMATCH[1]}"
+        else
+            fail "unexpected timing output: ${line}"
+        fi
+    done <<< "${all}"
+
+    local m
+    for m in pan_blit base_render lens_render; do
+        [ -n "${p50["${m}"]:-}" ] || fail "missing timing measurement: ${m}"
+    done
+    [ -n "${browser_ua}" ] || fail "missing BROWSER line"
+    [[ "${done_n}" == '3' ]] || fail "missing or wrong DONE line (got '${done_n}')"
+
+    local host cpu chrome_ver sha ts out_dir out_file
+    host="$(hostname)"
+    cpu="$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo)"
+    chrome_ver="$(google-chrome --version)"
+    sha="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
+    ts="$(date -u +%Y%m%dT%H%M%SZ)"
+    out_dir="${REPO_ROOT}/evidence/map5-timing"
+    mkdir -p "${out_dir}"
+    out_file="${out_dir}/${ts}.json"
+
+    cat > "${out_file}" << EOF
+{
+  "ticket": "PMAT-7783",
+  "grid_cells": 10530,
+  "commit_sha": "${sha}",
+  "timestamp_utc": "${ts}",
+  "host": "${host}",
+  "cpu": "${cpu}",
+  "browser_version": "${chrome_ver}",
+  "user_agent": "${browser_ua}",
+  "measurements": {
+    "pan_blit": { "p50_ms": ${p50["pan_blit"]}, "p95_ms": ${p95["pan_blit"]}, "n": ${n_iter["pan_blit"]} },
+    "base_render": { "p50_ms": ${p50["base_render"]}, "p95_ms": ${p95["base_render"]}, "n": ${n_iter["base_render"]} },
+    "lens_render": { "p50_ms": ${p50["lens_render"]}, "p95_ms": ${p95["lens_render"]}, "n": ${n_iter["lens_render"]} }
+  }
+}
+EOF
+    echo "RECEIPT: ${out_file}"
 }
 
 normal_run() {
@@ -306,8 +375,16 @@ self_test() {
     echo "SELF-TEST PASS: planted ramp turned DELTA_CHANGED_PIXEL red; clean runs green before and after restore"
 }
 
+timing_run() {
+    preflight
+    ship_bundle
+    remote_build clean pkg-clean
+    run_browser pkg-clean timing
+}
+
 case "${1:-}" in
     "") normal_run ;;
     --self-test) self_test ;;
-    *) fail "unknown argument '${1}' (use no arguments or --self-test)" ;;
+    --timing) timing_run ;;
+    *) fail "unknown argument '${1}' (use no arguments, --self-test, or --timing)" ;;
 esac

@@ -6,7 +6,8 @@
 //! rose. Every error is a JS string.
 
 use presentar_core::map::{
-    grid_cells, hash_values, paint_cells, Camera2D, Layers, LensId, LiveColumns, MapError, Outcome,
+    grid_cells, hash_values, paint_cells, Camera2D, Event, Layers, LensId, LiveColumns, MapError,
+    Outcome,
 };
 use presentar_core::Rect;
 use wasm_bindgen::prelude::*;
@@ -31,6 +32,7 @@ fn js_err(e: MapError) -> JsValue {
 #[wasm_bindgen]
 pub struct MapLab {
     canvas: HtmlCanvasElement,
+    cache_canvas: HtmlCanvasElement,
     renderer: Canvas2DRenderer,
     layers: Layers,
     live: LiveColumns,
@@ -49,6 +51,22 @@ impl MapLab {
     /// available, or when the grid refuses the cell count.
     #[wasm_bindgen(constructor)]
     pub fn new(canvas_id: &str, cells: u32, active_lens: u32) -> Result<MapLab, JsValue> {
+        Self::new_with_cols(canvas_id, cells, COLS as u32, CELL_PX, active_lens)
+    }
+
+    /// Binds the lab to `canvas_id` with an explicit column count and cell pixel size.
+    ///
+    /// # Errors
+    ///
+    /// A JS error when the element is missing or is not a canvas, when the 2d context is not
+    /// available, or when the grid refuses the cell count.
+    pub fn new_with_cols(
+        canvas_id: &str,
+        cells: u32,
+        cols: u32,
+        cell_px: u32,
+        active_lens: u32,
+    ) -> Result<MapLab, JsValue> {
         let document = web_sys::window()
             .and_then(|w| w.document())
             .ok_or_else(|| JsValue::from_str("no document"))?;
@@ -57,18 +75,27 @@ impl MapLab {
             .ok_or_else(|| JsValue::from_str(&format!("no element `{canvas_id}`")))?
             .dyn_into::<HtmlCanvasElement>()
             .map_err(|_| JsValue::from_str(&format!("`{canvas_id}` is not a canvas")))?;
-        let grid = grid_cells(cells as usize, COLS, CELL_PX as f32).map_err(js_err)?;
-        let rows = grid.len().div_ceil(COLS).max(1);
-        let width = COLS as u32 * CELL_PX;
-        let height = rows as u32 * CELL_PX;
+        let cache_canvas = document
+            .create_element("canvas")
+            .map_err(|e| JsValue::from_str(&format!("create cache canvas: {e:?}")))?
+            .dyn_into::<HtmlCanvasElement>()
+            .map_err(|_| JsValue::from_str("cache element is not a canvas"))?;
+        let cols_usize = cols as usize;
+        let grid = grid_cells(cells as usize, cols_usize, cell_px as f32).map_err(js_err)?;
+        let rows = grid.len().div_ceil(cols_usize).max(1);
+        let width = cols * cell_px;
+        let height = rows as u32 * cell_px;
         canvas.set_width(width);
         canvas.set_height(height);
+        cache_canvas.set_width(width);
+        cache_canvas.set_height(height);
         let renderer = Canvas2DRenderer::new(canvas.clone()).map_err(|e| JsValue::from_str(&e))?;
         let camera = Camera2D::new((0.0, 0.0), 1.0, (f64::from(width), f64::from(height)))
             .map_err(js_err)?;
         let (layers, _) = Layers::new(camera, Some(active_lens));
         Ok(MapLab {
             canvas,
+            cache_canvas,
             renderer,
             layers,
             live: LiveColumns::default(),
@@ -125,6 +152,54 @@ impl MapLab {
             .live
             .apply_batch(&mut self.layers, lens, u64::from(seq), &changes)
             .map_err(js_err)?;
+        self.after(out)
+    }
+
+    /// Pans the camera by `(dx_px, dy_px)` and blits from the cached canvas when no layer
+    /// re-rendered. Returns `"lens,base,overlay"`.
+    ///
+    /// # Errors
+    ///
+    /// A JS error when the pan fails or the 2d context is unavailable.
+    pub fn pan_blit(&mut self, dx_px: f64, dy_px: f64) -> Result<String, JsValue> {
+        let out = self
+            .layers
+            .handle(Event::Pan { dx_px, dy_px })
+            .map_err(js_err)?;
+        if out.renders.total() == 0 {
+            let ctx = self
+                .canvas
+                .get_context("2d")
+                .map_err(|e| JsValue::from_str(&format!("2d context: {e:?}")))?
+                .ok_or_else(|| JsValue::from_str("no 2d context"))?
+                .dyn_into::<web_sys::CanvasRenderingContext2d>()
+                .map_err(|_| JsValue::from_str("not a CanvasRenderingContext2d"))?;
+            ctx.draw_image_with_html_canvas_element(&self.cache_canvas, dx_px, dy_px)
+                .map_err(|e| JsValue::from_str(&format!("blit: {e:?}")))?;
+        }
+        self.after(out)
+    }
+
+    /// Performs a full base layer paint of all cells.
+    ///
+    /// # Errors
+    ///
+    /// A JS error when painting fails.
+    pub fn base_render(&self) -> Result<(), JsValue> {
+        self.repaint()
+    }
+
+    /// Switches the active lens to `lens` and repaints. Returns `"lens,base,overlay"`.
+    ///
+    /// # Errors
+    ///
+    /// A JS error when the lens switch or repaint fails.
+    pub fn lens_render(&mut self, lens: u32) -> Result<String, JsValue> {
+        let out = self
+            .layers
+            .handle(Event::LensSwitch(lens))
+            .map_err(js_err)?;
+        self.active = lens;
         self.after(out)
     }
 

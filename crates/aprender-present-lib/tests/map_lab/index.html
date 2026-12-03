@@ -28,6 +28,63 @@ const out = document.getElementById("result");
 const cv = document.getElementById("lab");
 const lines = [];
 let ran = 0;
+const params = new URLSearchParams(window.location.search);
+
+if (params.has("timing")) {
+  const TIMING_CELLS = 10530;
+  const TIMING_COLS = 117;
+  const TIMING_CELL_PX = 4;
+  const WARMUP = 5;
+  const N = 50;
+
+  function percentile(sorted, p) {
+    const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1));
+    return sorted[idx];
+  }
+
+  function measure(name, fn) {
+    for (let i = 0; i < WARMUP; i += 1) fn(i);
+    const times = [];
+    for (let i = 0; i < N; i += 1) {
+      const t0 = performance.now();
+      fn(i);
+      const t1 = performance.now();
+      times.push(t1 - t0);
+    }
+    times.sort((a, b) => a - b);
+    const p50 = percentile(times, 0.5);
+    const p95 = percentile(times, 0.95);
+    lines.push(`TIMING ${name} p50_ms=${p50.toFixed(3)} p95_ms=${p95.toFixed(3)} n=${N}`);
+  }
+
+  try {
+    await init();
+    const lab = MapLab.new_with_cols("lab", TIMING_CELLS, TIMING_COLS, TIMING_CELL_PX, ACTIVE);
+    const valsA = Float32Array.from({ length: TIMING_CELLS }, (_, i) => (i % 10) / 10);
+    const valsB = Float32Array.from({ length: TIMING_CELLS }, (_, i) => ((i + 3) % 10) / 10);
+    lab.register(ACTIVE, valsA);
+    lab.register(INACTIVE, valsB);
+
+    measure("pan_blit", (i) => {
+      const dx = (i % 2 === 0) ? 1.0 : -1.0;
+      const renders = lab.pan_blit(dx, 0.0);
+      if (renders !== "0,0,0") {
+        throw new Error(`pan_blit triggered render: ${renders}`);
+      }
+    });
+    measure("base_render", () => {
+      lab.base_render();
+    });
+    measure("lens_render", (i) => {
+      lab.lens_render(i % 2 === 0 ? INACTIVE : ACTIVE);
+    });
+    lines.push(`BROWSER ${navigator.userAgent}`);
+    lines.push("DONE 3");
+  } catch (e) {
+    lines.push(`CASE TIMING FAIL threw: ${String(e)}`);
+  }
+  out.textContent = lines.join("\n") + "\n";
+} else {
 
 function emit(name, ok, detail) {
   ran += 1;
@@ -139,6 +196,7 @@ await run("PNG_EQUALS_CANVAS", async () => {
 
 lines.push(`DONE ${ran}`);
 out.textContent = lines.join("\n") + "\n";
+}
 </script>
 </body>
 </html>
