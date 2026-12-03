@@ -26,11 +26,11 @@ README="${README_PATH:-$REPO_ROOT/README.md}"
 # The countable nouns a claim can be about. Deliberately a closed list: an open one
 # ("any word after a number") turns every version string and byte count into a claim
 # and the gate becomes noise that gets switched off.
-NOUNS='workspace crates|crates|directories|directory|provable contracts|contracts|CLI commands|commands|chapters|worked examples|examples|recipes|rungs|model rungs|subcommands'
+NOUNS='workspace crates|workspace crate|crates|crate|directories|directory|provable contracts|provable contract|contracts|contract|CLI commands|CLI command|commands|command|chapters|chapter|worked examples|worked example|examples|example|recipes|recipe|rungs|rung|model rungs|model rung|subcommands|subcommand'
 
 # Emit "line<TAB>text" for every line of stdin that states a count.
 enumerate_claims() {
-  grep -nE "(\*\*)?[0-9][0-9,]*(\*\*)? (${NOUNS})\b" | sed -E 's/^([0-9]+):/\1\t/'
+  grep -nE "(\*\*)?[0-9][0-9,]*\+?(\*\*)?[ -](${NOUNS})\b" | sed -E 's/^([0-9]+):/\1\t/'
 }
 
 mode=enforce
@@ -76,6 +76,11 @@ if [[ "$mode" = selftest ]]; then
   # reinstates a fence-skip, this row goes green and catches them.
   printf '# apr\n\n```\n999 recipes\n```\n' > "$TD/README.md"
   row 1 "a count INSIDE a fence: RED (fences are scanned, not skipped)"
+
+  for planted in "Aprender has 1,400+ provable contracts." "an 86-crate monorepo" "a 104-subcommand CLI" "It has **1,400+** contracts." "It has 86 crate."; do
+    printf '# apr\n\n%s\n' "$planted" > "$TD/README.md"
+    row 1 "measured form: $planted"
+  done
 
   cp "$REPO_ROOT/README.md" "$TD/README.md"
   row 0 "the committed README: states no count"

@@ -94,23 +94,36 @@ fn stated_counts(text: &str) -> Vec<(usize, String)> {
 
 /// The countable nouns a plain-text count can be followed by. Mirrors the NOUNS list in
 /// `scripts/check_readme_claims.sh` and `scripts/check_readme_numeric_claims.sh`; the three
-/// lists must stay equal.
+/// lists are compared by `test_nouns_lists_agree`.
 const NOUNS: &[&str] = &[
     "workspace crates",
+    "workspace crate",
     "crates",
+    "crate",
     "directories",
     "directory",
     "provable contracts",
+    "provable contract",
     "contracts",
+    "contract",
     "CLI commands",
+    "CLI command",
     "commands",
+    "command",
     "chapters",
+    "chapter",
     "worked examples",
+    "worked example",
     "examples",
+    "example",
     "recipes",
+    "recipe",
     "rungs",
+    "rung",
     "model rungs",
+    "model rung",
     "subcommands",
+    "subcommand",
 ];
 
 /// A bold number (`**86**`, `**1,825**`) in `line`.
@@ -130,7 +143,7 @@ fn has_bold_count(line: &str) -> bool {
 /// A count in plain text: a digit token (optionally bold) followed by exactly one space
 /// and then one of `NOUNS` at a word boundary, as in `It ships 42 recipes.`.
 fn has_plain_count(line: &str) -> bool {
-    for (sp, _) in line.match_indices(' ') {
+    for (sp, _) in line.match_indices(|c| c == ' ' || c == '-') {
         let token = line[..sp].rsplit(' ').next().unwrap_or("");
         let rest = &line[sp + 1..];
         if !is_count_token(token.trim_start_matches("**").trim_end_matches("**")) {
@@ -147,11 +160,13 @@ fn has_plain_count(line: &str) -> bool {
     false
 }
 
-/// A non-empty token of ASCII digits and commas with at least one digit (`86`, `1,825`).
+/// A non-empty token of ASCII digits and commas, optionally ending in `+` (`1,400+`), with at least one digit (`86`, `1,825`).
 fn is_count_token(s: &str) -> bool {
     !s.is_empty()
         && s.chars().any(|c| c.is_ascii_digit())
-        && s.chars().all(|c| c.is_ascii_digit() || c == ',')
+        && s.trim_end_matches('+')
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ',')
 }
 
 /// FALSIFY-README-014 (detector): every form the README used to state a count
@@ -165,6 +180,11 @@ fn test_stated_count_detector_fires_on_planted_counts() {
         "a **bold** word, then **116** CLI commands",
         "It ships 42 recipes.",
         "across 86 workspace crates",
+        "Aprender has 1,400+ provable contracts.",
+        "an 86-crate monorepo",
+        "a 104-subcommand CLI",
+        "It has **1,400+** contracts.",
+        "It has 86 crate.",
     ] {
         assert_eq!(
             stated_counts(planted).len(),
@@ -837,4 +857,26 @@ fn readme_library_usage_snippet_compiles() {
     );
     // Run the snippet, not only compile it: its own assertions must hold.
     readme_library_snippet_witness::readme_library_snippet();
+}
+
+/// The three NOUNS lists (this file, the two scripts) are one list. Mutation: drop or add a
+/// noun in any one of them and this goes red.
+#[test]
+fn test_nouns_lists_agree() {
+    let mut mine: Vec<&str> = NOUNS.to_vec();
+    mine.sort_unstable();
+    for script in ["check_readme_numeric_claims.sh", "check_readme_claims.sh"] {
+        let text = std::fs::read_to_string(workspace_root().join("scripts").join(script))
+            .expect("script must exist");
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("NOUNS='"))
+            .unwrap_or_else(|| panic!("{script}: no NOUNS= line"));
+        let mut theirs: Vec<&str> = line["NOUNS='".len()..line.len() - 1].split('|').collect();
+        theirs.sort_unstable();
+        assert_eq!(
+            mine, theirs,
+            "{script}: NOUNS differs from readme_contract.rs"
+        );
+    }
 }

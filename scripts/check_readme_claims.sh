@@ -271,12 +271,12 @@ check_contract_count() {
     fi
     block="$blocks"
     if ! printf '%s' "$block" | grep -qE '^[0-9]+$'; then
-      printf 'FAIL FALSIFY-README-002 contract_count: the CONTRACT_COUNT block holds %q, which is not a number. It is generated: run `make readme-sync`.\n' "$block" >&2
+      printf 'FAIL FALSIFY-README-002 contract_count: the CONTRACT_COUNT block holds %q, which is not a number. It is generated: re-run the generator that wrote the block (the `make readme-sync` target was removed).\n' "$block" >&2
       return 1
     fi
     target=$(pick_target "$block")
     if [ "$block" != "$target" ]; then
-      printf 'FAIL FALSIFY-README-002 contract_count: the CONTRACT_COUNT block states %s, the merge tree carries %s — the block is GENERATED, not authored, so this is an EQUALITY and not a ratchet (a generated number cannot legitimately lag). Run: make readme-sync\n' \
+      printf 'FAIL FALSIFY-README-002 contract_count: the CONTRACT_COUNT block states %s, the merge tree carries %s — the block is GENERATED, not authored, so this is an EQUALITY and not a ratchet (a generated number cannot legitimately lag). Re-generate the block (the `make readme-sync` target was removed)\n' \
         "$block" "$merge_count" >&2
       return 1
     fi
@@ -312,12 +312,12 @@ check_cookbook_link() {
 # case table (--self-test) plants each form and requires RED, so an empty hit
 # list here is a measurement and not a pattern that matches nothing.
 # NOUNS mirrors scripts/check_readme_numeric_claims.sh; the two lists must stay equal.
-NOUNS='workspace crates|crates|directories|directory|provable contracts|contracts|CLI commands|commands|chapters|worked examples|examples|recipes|rungs|model rungs|subcommands'
+NOUNS='workspace crates|workspace crate|crates|crate|directories|directory|provable contracts|provable contract|contracts|contract|CLI commands|CLI command|commands|command|chapters|chapter|worked examples|worked example|examples|example|recipes|recipe|rungs|rung|model rungs|model rung|subcommands|subcommand'
 check_no_counts() {
   local hits
   [[ -f "$README" ]] || { echo "FAIL FALSIFY-README-001 no_counts: README.md is missing, so it cannot be checked for counts" >&2; return 1; }
   local rc=0
-  hits=$(grep -nE "\*\*[0-9][0-9,]*\*\*|CONTRACT_COUNT_START|(\*\*)?[0-9][0-9,]*(\*\*)? (${NOUNS})\b" "$README") || rc=$?
+  hits=$(grep -nE "\*\*[0-9][0-9,]*\+?\*\*|CONTRACT_COUNT_START|(\*\*)?[0-9][0-9,]*\+?(\*\*)?[ -](${NOUNS})\b" "$README") || rc=$?
   if [[ $rc -gt 1 ]]; then echo "FAIL FALSIFY-README-001 no_counts: README.md could not be read (grep rc=$rc)" >&2; return 1; fi
   if [[ -n "$hits" ]]; then
     echo "FAIL FALSIFY-README-001 no_counts: README.md states a count. Counts live in the tree, not on the page; remove:" >&2
@@ -431,6 +431,10 @@ case "$mode" in
     row 1 "a generated count block: RED"                                                no_counts
     fxn 'It ships 42 recipes.'
     row 1 "a plain count with a noun, no bold: RED"                                     no_counts
+    for planted in "Aprender has 1,400+ provable contracts." "an 86-crate monorepo" "a 104-subcommand CLI" "It has **1,400+** contracts." "It has 86 crate."; do
+      fxn "$planted"
+      row 1 "measured form: $planted"  no_counts
+    done
     printf '%s/%s rows\n' "$((n - red))" "$n"
     [ "$red" = 0 ] || exit 1
     exit 0
