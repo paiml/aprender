@@ -250,6 +250,8 @@ inbox_once() {
   if [ -n "$(find "$STATE/once.$1" -mmin -60 2>/dev/null)" ]; then return 0; fi
   : > "$STATE/once.$1"; inbox "$2"
 }
+# Sourced as a library (scripts/mq_train.sh): functions only, never a mode, the self-test or a tick.
+[ -n "${MQ_FEEDER_LIB:-}" ] && return 0
 if [ "${1:-}" = --check-required ]; then
   wf="${2:-}"; [ -n "$wf" ] || wf="$(fetch_main_ci)" || { echo "check-required: FAIL could not read main's ci.yml (not measured)"; exit 2; }
   check_required "$wf"; exit $?
