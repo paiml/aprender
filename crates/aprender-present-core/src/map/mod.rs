@@ -82,7 +82,7 @@ pub enum MapError {
     Malformed(&'static str),
     /// A value domain whose lower bound is not strictly below its upper bound.
     EmptyDomain,
-    /// A lens id that is already registered.
+    /// A named item (lens, overlay name) that is already registered.
     Duplicate(&'static str),
     /// A lens whose per-cell values do not match the grid's cell count.
     Mismatch(&'static str),
