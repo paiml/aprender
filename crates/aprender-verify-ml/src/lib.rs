@@ -162,8 +162,8 @@ mod tests {
     fn test_readme_install_pin_is_current() {
         let readme = include_str!("../README.md");
         assert!(
-            readme.contains("aprender-verify-ml = \"0.75.4\""),
-            "README install pin must be the workspace version 0.75.4"
+            readme.contains("aprender-verify-ml = \"0.76.0\""),
+            "README install pin must be the workspace version 0.76.0"
         );
         assert!(
             !readme.contains("\"0.71\""),
