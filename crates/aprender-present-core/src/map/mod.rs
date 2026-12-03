@@ -39,7 +39,7 @@ pub use aggregate::sum_by_region;
 pub use camera::{Camera2D, FlyTo, ZoomAnim};
 pub use cull::{visible_indices, Bounds};
 pub use hex::HexGrid;
-pub use histogram::{Brush, Histogram, HISTOGRAM_BINS};
+pub use histogram::{Histogram, HISTOGRAM_BINS};
 pub use interact::Interaction;
 pub use layers::{
     EntityId, Event, Layers, LensId, Outcome, OverlayChange, Renders, CACHE_MARGIN_PX,

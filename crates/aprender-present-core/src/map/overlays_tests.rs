@@ -96,7 +96,7 @@ fn refused_add_of_a_duplicate_name_leaves_the_set_unchanged() {
     let mut set = sample();
     let before = set.clone();
     let err = set.add("a", Geometry::Points(vec![(9.0, 9.0)]));
-    assert_eq!(err, Err(MapError::Malformed("overlay name (duplicate)")));
+    assert_eq!(err, Err(MapError::Duplicate("overlay name")));
     assert_eq!(set, before);
 }
 

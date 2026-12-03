@@ -3,7 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::map::{Brush, EntityId, HexGrid, Histogram, Lens, MapError, Scale, HISTOGRAM_BINS};
+use crate::map::brush::ValueRange;
+use crate::map::{EntityId, HexGrid, Histogram, Lens, MapError, Scale, HISTOGRAM_BINS};
 
 const CELLS: u32 = 117 * 90;
 
@@ -127,7 +128,7 @@ fn bin_counts_match_the_brute_force_oracle_over_every_cell() {
 fn brush_bounds_are_inclusive() {
     let values = vec![Some(9.0), Some(10.0), Some(15.0), Some(20.0), Some(20.5)];
     let lens = Lens::new(1, "lin", Scale::Linear, (0.0, 100.0), values).expect("lens");
-    let brush = Brush::new(10.0, 20.0).expect("brush");
+    let brush = ValueRange::new(10.0, 20.0).expect("brush");
     assert!(brush.contains(10.0), "lo is inside");
     assert!(brush.contains(20.0), "hi is inside");
     assert!(!brush.contains(9.999_999), "just below lo is outside");
@@ -138,7 +139,7 @@ fn brush_bounds_are_inclusive() {
 
 #[test]
 fn a_degenerate_brush_selects_exactly_its_value() {
-    let brush = Brush::new(7.0, 7.0).expect("brush");
+    let brush = ValueRange::new(7.0, 7.0).expect("brush");
     let want: BTreeSet<EntityId> = (0..CELLS)
         .filter(|&c| pattern(c) == Some(7.0))
         .map(u64::from)
@@ -149,11 +150,14 @@ fn a_degenerate_brush_selects_exactly_its_value() {
 
 #[test]
 fn brush_refuses_inverted_and_non_finite_bounds() {
-    assert_eq!(Brush::new(5.0, 4.0), Err(MapError::InvertedBounds));
-    assert_eq!(Brush::new(f64::NAN, 4.0), Err(MapError::NonFinite("brush")));
+    assert_eq!(ValueRange::new(5.0, 4.0), Err(MapError::InvertedBounds));
     assert_eq!(
-        Brush::new(0.0, f64::INFINITY),
-        Err(MapError::NonFinite("brush"))
+        ValueRange::new(f64::NAN, 4.0),
+        Err(MapError::NonFinite("legend"))
+    );
+    assert_eq!(
+        ValueRange::new(0.0, f64::INFINITY),
+        Err(MapError::NonFinite("legend"))
     );
 }
 
@@ -161,7 +165,7 @@ fn brush_refuses_inverted_and_non_finite_bounds() {
 fn brush_selection_matches_the_brute_force_oracle_over_every_cell() {
     for lens in [linear(), log()] {
         for (lo, hi) in [(0.0, 50.0), (-5.0, 5.0), (1.0, 1.0), (30.5, 99.5)] {
-            let brush = Brush::new(lo, hi).expect("brush");
+            let brush = ValueRange::new(lo, hi).expect("brush");
             let want: BTreeSet<EntityId> = (0..CELLS)
                 .filter(|&c| match pattern(c) {
                     Some(v) => oracle_t(&lens, v).is_some() && (lo..=hi).contains(&v),
@@ -178,7 +182,7 @@ fn brush_selection_matches_the_brute_force_oracle_over_every_cell() {
 fn brush_never_selects_a_cell_without_data() {
     let values = vec![Some(-1.0), Some(0.0), Some(2.0), None];
     let lens = Lens::new(2, "log", Scale::Log, (1.0, 1000.0), values).expect("log lens");
-    let brush = Brush::new(-1.0, 5.0).expect("brush");
+    let brush = ValueRange::new(-1.0, 5.0).expect("brush");
     let want: BTreeSet<EntityId> = [2].into_iter().collect();
     assert_eq!(brush.select(&lens), want);
 }

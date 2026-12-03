@@ -60,7 +60,7 @@ impl OverlaySet {
             return Err(MapError::Malformed("overlay name"));
         }
         if self.entries.iter().any(|e| e.name == name) {
-            return Err(MapError::Malformed("overlay name (duplicate)"));
+            return Err(MapError::Duplicate("overlay name"));
         }
         match &geometry {
             Geometry::Points(points) => check_all(points)?,
