@@ -135,6 +135,13 @@ set_workspace_version() {  # root new_version
             -e "/path *= *\"/ s|(version *= *\")$mm(\")|\1$2\2|" "$f"
         n=$((n + 1))
     done
+    # #7829: crate README install pins (`aprender-x = { version = "OLD", ... }`) at the old exact version
+    # move too. Short X.Y pins and non-aprender dependencies are left alone.
+    local oldre="${old//./\\.}"
+    for f in "$1"/crates/*/README.md; do
+        [ -f "$f" ] || continue
+        sed -i -E "s|^(aprender[a-z0-9-]* = \{ version = \")$oldre(\")|\1$2\2|" "$f"
+    done
     [ "$n" -ge 1 ]
 }
 
@@ -323,9 +330,20 @@ if [ "${1:-}" = "--self-test" ]; then
     if grep -qE '^if ! \( cd "\$REPO_ROOT" && cargo update --workspace --offline \)' "$0"; then
         printf 'ok    row 25 the lockfile refresh is offline (no fetch, no tool install at release time)\n'
     else printf 'FAIL  row 25 the lockfile refresh is not cargo update --workspace --offline\n'; fails=1; fi
+    # Row 26 (#7829): a crate README install pin at the old version moves with the bump; other lines do not.
+    mkdir -p "$TD/t4/crates/m2"
+    printf '[workspace.package]\nversion = "0.72.4"\n' > "$TD/t4/Cargo.toml"
+    printf '[package]\nname = "m2"\nversion = "0.72.4"\n' > "$TD/t4/crates/m2/Cargo.toml"
+    printf 'aprender-m2 = { version = "0.72.4", features = ["gpu"] }\nserde = { version = "0.72.4" }\naprender-m3 = { version = "0.71", features = ["gpu"] }\n' > "$TD/t4/crates/m2/README.md"
+    set_workspace_version "$TD/t4" 0.73.0 >/dev/null 2>&1
+    if grep -qx 'aprender-m2 = { version = "0.73.0", features = \["gpu"\] }' "$TD/t4/crates/m2/README.md" \
+       && grep -qx 'serde = { version = "0.72.4" }' "$TD/t4/crates/m2/README.md" \
+       && grep -qx 'aprender-m3 = { version = "0.71", features = \["gpu"\] }' "$TD/t4/crates/m2/README.md"; then
+        printf 'ok    row 26 a README install pin at the old version moves with the bump; other lines stay\n'
+    else printf 'FAIL  row 26 the README install pin did not follow the bump\n'; fails=1; fi
 
     [ "$fails" -eq 0 ] || { printf '\nSELF-TEST FAILED\n'; exit 1; }
-    printf '\nSELF-TEST PASSED (25/25)\n'
+    printf '\nSELF-TEST PASSED (26/26)\n'
     exit 0
 fi
 
