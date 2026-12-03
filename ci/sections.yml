@@ -1210,14 +1210,6 @@ jobs:
             "${target_mount[@]}" \
             "$IMAGE" \
             bash -c 'for d in /workspace /usr/local/cargo/registry /workspace/target; do [ -e "$d" ] || continue; chown -R "$OWNER" "$d" || echo "::warning::post-job chown of $d to $OWNER failed (rc=$?)"; done'
-      # The baseline printer holds its OWN output to the same pairing rule and
-      # re-derives every number the contract quotes. Lives here, not in
-      # guard-tree-steps: scripts/ci_tools_bin.sh runs cargo build when
-      # CI_TOOLS_BIN is unset, and guard-tree is cargo-free by rule.
-      - name: Dogfood baselines must re-derive from the ledger
-        run: |
-          . scripts/ci_tools_bin.sh || exit 1
-          "$CI_TOOLS_BIN" dogfood-baseline --check
 
   # PACK-001: the check-run named `workspace-test`. Branch protection requires
   # this context, `gate` needs it, and the BSE-17 reuse lookup reads it by
@@ -2918,6 +2910,15 @@ jobs:
             -e CARGO_NET_OFFLINE=1 \
             "$IMAGE" \
             setsid --wait bash scripts/check_nextest_config_keys.sh --self-test
+      # The baseline printer holds its OWN output to the same pairing rule and
+      # re-derives every number the contract quotes. Lives in guard-cargo, not
+      # guard-tree-steps (cargo-free by rule) and not workspace-test-shard (push and
+      # schedule only, ci.yml `if:`): guard-cargo runs on pull_request and
+      # merge_group, and its host steps (pv_bin.sh above) already cargo-build.
+      - name: Dogfood baselines must re-derive from the ledger
+        run: |
+          . scripts/ci_tools_bin.sh || exit 1
+          "$CI_TOOLS_BIN" dogfood-baseline --check
 
   # Top-level gate: satisfies org ruleset "Green Main" which requires check named "gate".
   # The reusable workflow produces "ci / gate" but rulesets need exact match on "gate".

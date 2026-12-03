@@ -352,6 +352,26 @@ else
     pass_row "mutant: a pre-set CI_TOOLS_BIN keeps the row GREEN"
 fi
 
+# ---------------------------------------------------------------------------
+# 9. Reachability row. workspace-test-shard runs on push/schedule only (ci.yml
+#    `if:`), so a building step reachable only from it never blocks a PR or a
+#    merge-queue entry. The baseline check must sit in guard-cargo-steps.
+#    Mutant: the same step text in workspace-test-shard only turns it RED.
+# ---------------------------------------------------------------------------
+BASELINE_STEP='Dogfood baselines must re-derive from the ledger'
+if job_block "guard-cargo-steps" "$SECT_YML" | grep -qF "$BASELINE_STEP"; then
+    pass_row "baseline check is in guard-cargo-steps (PR and merge-queue path)"
+else
+    fail_row "baseline check is in guard-cargo-steps (PR and merge-queue path)" \
+        "step '$BASELINE_STEP' missing from guard-cargo-steps"
+fi
+if job_block "workspace-test-shard" "$SECT_YML" | grep -qF "$BASELINE_STEP"; then
+    fail_row "baseline check is not only in push-only workspace-test-shard" \
+        "step present in workspace-test-shard, which never runs on pull_request"
+else
+    pass_row "baseline check is not only in push-only workspace-test-shard"
+fi
+
 printf '%d checks, %d failed\n' "$total" "$failed"
 if [ "$failed" -gt 0 ]; then
     exit 1
