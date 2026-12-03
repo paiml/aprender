@@ -52,20 +52,50 @@ fn pr_event_leads(t: &str) -> bool {
         && parts.all(|tail| !tail.contains("tier2") && !tail.contains("burst"))
 }
 
-/// A pure-AND `if:` (no `||`, no negated event) that names the PR event as any conjunct cannot run on push, so a
-/// plain tier2 list under it is PR-only even when `!cancelled() && ...` leads.
+/// One `&&` conjunct that cannot invert or widen the PR event term: the event itself, `!cancelled()`, `always()`,
+/// a `needs.<job>.result == '<state>'` test, or the draft flag compared to the PR object.
+fn safe_conjunct(c: &str) -> bool {
+    let c = c.trim();
+    if matches!(
+        c,
+        "github.event_name == 'pull_request'"
+            | "!cancelled()"
+            | "always()"
+            | "github.event.pull_request.draft != true"
+            | "github.event.pull_request.draft == false"
+    ) {
+        return true;
+    }
+    let ident = |x: &str| {
+        !x.is_empty()
+            && x.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    };
+    c.strip_prefix("needs.")
+        .and_then(|r| r.split_once(".result == '"))
+        .and_then(|(job, st)| st.strip_suffix('\'').map(|st| (job, st)))
+        .is_some_and(|(job, st)| ident(job) && ident(st))
+}
+
+/// An `if:` that is a pure AND of `safe_conjunct`s, one of them the PR event, cannot run on push. Allowlist, not a
+/// blocklist: any `||`, `!(`, `! (`, `== 0` or unknown conjunct is refused.
 fn pr_event_conjunct(t: &str) -> bool {
     let t = t
         .trim()
         .trim_start_matches("${{")
         .trim_end_matches("}}")
         .trim();
-    // a negation or boolean comparison anywhere could invert the PR event term: refuse outright.
-    if t.contains("||") || t.contains("!(") || t.contains("== false") || t.contains("!= true") {
-        return false;
-    }
-    t.split("&&")
-        .any(|c| c.trim() == "github.event_name == 'pull_request'")
+    let cs: Vec<&str> = t.split("&&").collect();
+    cs.iter().all(|c| safe_conjunct(c))
+        && cs
+            .iter()
+            .any(|c| c.trim() == "github.event_name == 'pull_request'")
+}
+
+/// A job `if:` is exempt only by the allowlist above, or by a leading PR event with NO `||` anywhere: an OR tail of
+/// any kind lets a push run through (`pr && false || always()`).
+fn if_pr_only(if_text: &str) -> bool {
+    pr_event_conjunct(if_text) || (!if_text.contains("||") && pr_event_leads(if_text))
 }
 
 /// `pr_only`: the workflow's `on:` names only pull_request / merge_group, so no push run can reach a plain tier2 list.
@@ -81,8 +111,7 @@ fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
         // a plain list has no event term of its own: it is exempt only when the workflow cannot run on push, or the
         // job's own `if:` leads with the PR event (the same rule the string form is held to).
         Value::Sequence(q) => {
-            q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL))
-                && (pr_only || pr_event_leads(if_text) || pr_event_conjunct(if_text))
+            q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL)) && (pr_only || if_pr_only(if_text))
         }
         // per branch: a label array naming the pool is exempt; any other array must still leave spot, and at
         // least one array must name the pool. A subset branch without the pool is therefore still judged.
@@ -90,7 +119,7 @@ fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
             // the pool branch only counts under the PR event; a string without that event guard is judged
             // the PR event must be the leading conjunct (`event_name == 'pull_request' && ...`), not a branch of an OR
             let pr_event = pr_event_leads;
-            if !(pr_event(s) || pr_event(if_text)) {
+            if !(pr_event(s) || (!if_text.contains("||") && pr_event(if_text))) {
                 return false;
             }
             let arrays: Vec<Vec<String>> = s
@@ -1700,11 +1729,24 @@ fn judge_job_refuses_push_tier2_plain_list() {
     let mut r = Vec::new();
     judge_job("ci.yml", Path::new("."), "x", &ran, false, false, &mut r);
     assert!(r.is_empty(), "{r:?}");
-    // negated PR event is push-only: must be refused (mutation: revert pr_event_conjunct to a substring test -> red)
+    // the real ci.yml:844 `if:` (draft != true, needs.X.result) must stay accepted
+    let real: Value = serde_yaml::from_str(
+        "if: ${{ !cancelled() && needs.workspace-test-shard.result == 'success' && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}\nruns-on: [self-hosted, Linux, tier2]\nsteps: []",
+    )
+    .unwrap();
+    let mut rr = Vec::new();
+    judge_job("ci.yml", Path::new("."), "x", &real, false, false, &mut rr);
+    assert!(rr.is_empty(), "{rr:?}");
+    // negated/OR-tailed PR event is push-capable: must be refused
+    // (mutation: revert pr_event_conjunct to a substring or blocklist test, or drop the `||` refusal in if_pr_only -> red)
     for cond in [
         "!cancelled() && !(github.event_name == 'pull_request')",
         "!cancelled() && (github.event_name == 'pull_request') == false",
         "!cancelled() && github.event_name == 'pull_request_target'",
+        "! (always() && github.event_name == 'pull_request' && true)",
+        "(always() && github.event_name == 'pull_request') == 0",
+        "github.event_name == 'pull_request' && false || always()",
+        "github.event_name == 'pull_request' && false || github.event_name == 'push'",
     ] {
         let neg: Value = serde_yaml::from_str(&format!(
             "if: ${{{{ {cond} }}}}\nruns-on: [self-hosted, Linux, tier2]\nsteps: []"
