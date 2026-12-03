@@ -58,7 +58,8 @@ function judge_job(    excl, pr, target, release) {
     rel_job = (tolower(job) ~ /(^|[^a-z])(release|releas|publish|sign|tag|attest)[a-z]*/)
     if ((release || rel_job) && !pr && target !~ /clean-room/ && !is_intel(target) && tolower(target) !~ /macos/) {
         # matrix-driven release lane: exempt only while every labels: entry in the file names cuda or clean-room (END checks)
-        if (target ~ /matrix[.]labels([^A-Za-z0-9_]|$)/) mx_seen = 1
+        # the WHOLE runs-on must be exactly ${{ fromJSON(matrix.labels) }} or ${{ matrix.labels }}: no fallback (||), no literal sibling label, no other key
+        if (trim(target) ~ /^[$][{][{] *(fromJSON[(] *)?matrix[.]labels *[)]? *[}][}]$/) mx_seen = 1
         else bad(job, "release job is not on clean-room: " target)
     }
 }
@@ -67,7 +68,8 @@ BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; 
 # every labels:/runner:/runs_on:/os: entry must name "cuda" or "clean-room" as an exact quoted label, and no burst-* seat
 # matrix-item keys only (6+ spaces of indent; job-level runs-on at 4 is judged by the normal rules).
 # Every such line, literal or ${{ }} expression, must name a quoted cuda or clean-room label and never a burst seat.
-/^ {6,}(- +)?(labels|runner|runs[-_]on|os):/ && ($0 !~ /"(cuda|clean-room)"/ || $0 ~ /burst/) { lab_bad++ }
+# Block form (key at line start, 6+ indent) and flow-map form (`{ labels: ... }` / `, labels: ...` anywhere on the line), quoted or bare key.
+(/^ {6,}(- +)?["']?(labels|runner|runs[-_]on|os)["']?:/ || /[{,] *["']?(labels|runner|runs[-_]on|os)["']?:/) && ($0 !~ /"(cuda|clean-room)"/ || $0 ~ /burst/) { lab_bad++ }
 # column-0 line that is not blank and not a comment: a top-level key
 /^[^ \t#]/ {
     if (job != "") { judge_job(); job = "" }
