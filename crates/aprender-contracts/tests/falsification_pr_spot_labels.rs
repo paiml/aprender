@@ -55,9 +55,17 @@ fn pr_event_leads(t: &str) -> bool {
 /// A pure-AND `if:` (no `||`, no negated event) that names the PR event as any conjunct cannot run on push, so a
 /// plain tier2 list under it is PR-only even when `!cancelled() && ...` leads.
 fn pr_event_conjunct(t: &str) -> bool {
-    !t.contains("||")
-        && t.contains("github.event_name == 'pull_request'")
-        && !t.contains("github.event_name != 'pull_request'")
+    let t = t
+        .trim()
+        .trim_start_matches("${{")
+        .trim_end_matches("}}")
+        .trim();
+    // a negation or boolean comparison anywhere could invert the PR event term: refuse outright.
+    if t.contains("||") || t.contains("!(") || t.contains("== false") || t.contains("!= true") {
+        return false;
+    }
+    t.split("&&")
+        .any(|c| c.trim() == "github.event_name == 'pull_request'")
 }
 
 /// `pr_only`: the workflow's `on:` names only pull_request / merge_group, so no push run can reach a plain tier2 list.
@@ -546,8 +554,8 @@ fn judge_job(
     match (&canon, key(j, "runs-on")) {
         (Some(c), _) => check_moved(&ctx, j, c, &all, why),
         (None, Some(ro)) if on_pr_pool(name, &ro, &if_text, pr_only) => {}
-        // tier2 is not a seat label, so `reaches_spot` would pass it: a plain list naming the PR pool that
-        // on_pr_pool refused (push-capable workflow, no PR-only `if:`) is refused here, not judged as "leaves spot".
+        // a plain list naming the PR pool that on_pr_pool refused (push-capable workflow, no PR-only `if:`) gets its
+        // own message here; `reaches_spot` would refuse it too (letters-then-digits rule in `seat_carried`).
         (None, Some(Value::Sequence(q))) if q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL)) => {
             why.push(format!(
                 "{ctx}: plain tier2 list on a push-capable workflow without a PR-only `if:`"
@@ -1692,6 +1700,20 @@ fn judge_job_refuses_push_tier2_plain_list() {
     let mut r = Vec::new();
     judge_job("ci.yml", Path::new("."), "x", &ran, false, false, &mut r);
     assert!(r.is_empty(), "{r:?}");
+    // negated PR event is push-only: must be refused (mutation: revert pr_event_conjunct to a substring test -> red)
+    for cond in [
+        "!cancelled() && !(github.event_name == 'pull_request')",
+        "!cancelled() && (github.event_name == 'pull_request') == false",
+        "!cancelled() && github.event_name == 'pull_request_target'",
+    ] {
+        let neg: Value = serde_yaml::from_str(&format!(
+            "if: ${{{{ {cond} }}}}\nruns-on: [self-hosted, Linux, tier2]\nsteps: []"
+        ))
+        .unwrap();
+        let mut n = Vec::new();
+        judge_job("ci.yml", Path::new("."), "x", &neg, false, false, &mut n);
+        assert!(!n.is_empty(), "{cond}: accepted");
+    }
 }
 
 #[test]
