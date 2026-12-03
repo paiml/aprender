@@ -235,7 +235,6 @@ jobs:
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       PR_OR_REF: ${{ github.event.pull_request.number }}-prfast
-      SCCACHE_HOST_DIR: /home/noah/data/sccache
     steps:
       - uses: actions/checkout@v7
         with:
@@ -253,7 +252,10 @@ jobs:
           # The checkout is mounted read-only and copied inside the container, so root writes nothing into the runner's workspace.
           reg="/mnt/nvme-raid0/cargo-ci/registry/${PR_OR_REF}"
           tgt="/mnt/nvme-raid0/targets/aprender-ci/${PR_OR_REF}/run-${GITHUB_RUN_ID}"
-          mkdir -p "$reg" "$tgt"
+          # The warm sccache dir is the runner user's data dir on the intel seats, derived from $HOME
+          # (never a literal: check_hardcoded_paths.sh ratchets `/home/<user>/...`).
+          SCCACHE_HOST_DIR="$HOME/data/sccache"
+          mkdir -p "$reg" "$tgt" "$SCCACHE_HOST_DIR"
           cname="pr-fast-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           reap() { if docker rm -f "$cname" >/dev/null 2>&1; then :; fi; }
           trap reap EXIT INT TERM
