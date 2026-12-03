@@ -360,9 +360,9 @@ fi
 # ---------------------------------------------------------------------------
 BASELINE_STEP='Dogfood baselines must re-derive from the ledger'
 if job_block "guard-cargo-steps" "$SECT_YML" | grep -qF "$BASELINE_STEP"; then
-    pass_row "baseline check is in guard-cargo-steps (PR and merge-queue path)"
+    pass_row "baseline check is in guard-cargo-steps (merge_group guards job only; not on pull_request)"
 else
-    fail_row "baseline check is in guard-cargo-steps (PR and merge-queue path)" \
+    fail_row "baseline check is in guard-cargo-steps (merge_group guards job only; not on pull_request)" \
         "step '$BASELINE_STEP' missing from guard-cargo-steps"
 fi
 if job_block "workspace-test-shard" "$SECT_YML" | grep -qF "$BASELINE_STEP"; then

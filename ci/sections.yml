@@ -2913,8 +2913,9 @@ jobs:
       # The baseline printer holds its OWN output to the same pairing rule and
       # re-derives every number the contract quotes. Lives in guard-cargo, not
       # guard-tree-steps (cargo-free by rule) and not workspace-test-shard (push and
-      # schedule only, ci.yml `if:`): guard-cargo runs on pull_request and
-      # merge_group, and its host steps (pv_bin.sh above) already cargo-build.
+      # schedule only, ci.yml `if:`): guard-cargo runs in the merge_group `guards`
+      # job only (ci.yml:612,654), NOT on pull_request (pr-light runs guard-tree and
+      # pr-review-sign only), and its host steps (pv_bin.sh above) already cargo-build.
       - name: Dogfood baselines must re-derive from the ledger
         run: |
           . scripts/ci_tools_bin.sh || exit 1
