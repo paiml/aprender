@@ -160,12 +160,87 @@ fn arrow_keys_pan_by_the_step_in_the_stated_direction() {
     assert_eq!(right.renders, r(0, 0, 0), "inside the cache margin");
     assert!(right.frame_requested, "a pan moves the view");
     assert_eq!(right.nav, Nav::Nothing, "a pan writes no history entry now");
-    it.key("ArrowLeft", 2).expect("left");
+    let left = it.key("ArrowLeft", 2).expect("left");
     assert_eq!(it.camera().centre(), (0.0, 0.0));
-    it.key("ArrowDown", 3).expect("down");
+    assert_eq!(left.nav, Nav::Nothing, "a pan writes no history entry now");
+    let down = it.key("ArrowDown", 3).expect("down");
     assert_eq!(it.camera().centre(), (0.0, 5.0));
-    it.key("ArrowUp", 4).expect("up");
+    assert_eq!(down.nav, Nav::Nothing, "a pan writes no history entry now");
+    let up = it.key("ArrowUp", 4).expect("up");
     assert_eq!(it.camera().centre(), (0.0, 0.0));
+    assert_eq!(up.nav, Nav::Nothing, "a pan writes no history entry now");
+}
+
+#[test]
+fn drag_pans_by_the_screen_delta() {
+    let (mut it, _) = start(10.0);
+    // Content follows the pointer: a drag of +50 px right moves the centre -5 world units, and
+    // a drag of -20 px vertically (up the screen) moves it +2, the same sign as the arrow keys.
+    let rep = it.drag((100.0, 100.0), (150.0, 80.0), 1).expect("drag");
+    assert_eq!(it.camera().centre(), (-5.0, 2.0));
+    assert_eq!(rep.renders, r(0, 0, 0), "inside the cache margin");
+    assert!(rep.frame_requested, "a drag moves the view");
+    assert_eq!(rep.nav, Nav::Nothing, "a drag writes no history entry now");
+}
+
+#[test]
+fn a_zero_delta_drag_is_quiet() {
+    let (mut it, _) = start(10.0);
+    let before = *it.camera();
+    let rep = it.drag((40.0, 40.0), (40.0, 40.0), 1).expect("zero drag");
+    assert_eq!(rep, quiet());
+    assert_eq!(*it.camera(), before);
+    assert_eq!(it.poll_history(10_000), Ok(Nav::Nothing));
+}
+
+#[test]
+fn a_non_finite_drag_point_is_refused_with_the_camera_unchanged() {
+    let (mut it, _) = start(10.0);
+    let before = *it.camera();
+    let url_before = it.url_state().clone();
+    assert_eq!(
+        it.drag((f64::NAN, 100.0), (150.0, 80.0), 1),
+        Err(MapError::NonFinite("drag start"))
+    );
+    assert_eq!(
+        it.drag((100.0, 100.0), (f64::INFINITY, 80.0), 2),
+        Err(MapError::NonFinite("drag end"))
+    );
+    assert_eq!(*it.camera(), before);
+    assert_eq!(*it.url_state(), url_before);
+    assert_eq!(it.poll_history(10_000), Ok(Nav::Nothing));
+}
+
+#[test]
+fn an_out_of_range_drag_is_refused_with_the_camera_unchanged() {
+    let (mut it, _) = start(10.0);
+    let before = *it.camera();
+    assert_eq!(
+        it.drag((-1e12, 0.0), (1e12, 0.0), 1),
+        Err(MapError::OutOfRange("pan"))
+    );
+    assert_eq!(*it.camera(), before);
+    assert_eq!(it.poll_history(10_000), Ok(Nav::Nothing));
+}
+
+#[test]
+fn a_drag_is_one_debounced_replace() {
+    let (mut it, _) = start(10.0);
+    it.drag((100.0, 100.0), (150.0, 80.0), 1_000).expect("drag");
+    let cam = *it.camera();
+    assert_eq!(
+        it.poll_history(1_000 + CAMERA_DEBOUNCE_MS - 1),
+        Ok(Nav::Nothing)
+    );
+    assert_eq!(
+        it.poll_history(1_000 + CAMERA_DEBOUNCE_MS),
+        Ok(Nav::Replace(hash(cam, None)))
+    );
+    assert_eq!(
+        it.poll_history(10_000),
+        Ok(Nav::Nothing),
+        "one replace per burst"
+    );
 }
 
 #[test]
