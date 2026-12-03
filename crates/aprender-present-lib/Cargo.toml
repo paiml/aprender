@@ -51,6 +51,9 @@ presentar-test = { path = "../aprender-present-test", package = "aprender-presen
 sha2 = "0.10"
 hex = "0.4"
 regex = "1"
+# MAP-9 cfg-form proof (tests/map9_cfg_form.rs). span-locations gives the file:line of each violation.
+syn = { workspace = true }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 proptest = { workspace = true }
