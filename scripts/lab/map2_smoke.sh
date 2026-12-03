@@ -92,7 +92,13 @@ ship_bundle() {
     base="$(ssh_k "git -C \$HOME/${REMOTE_ROOT_REL}/repo rev-parse HEAD")" \
         || fail "kfocus scratch clone is missing"
     head="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
-    [ "${base}" != "${head}" ] || fail "kfocus already has HEAD; nothing to ship (commit first)"
+    if [ "${base}" = "${head}" ]; then
+        # The clone is already at HEAD (a re-run on an unchanged commit). Drop any old bundle so the
+        # remote build resets to its own HEAD instead of fetching a stale one.
+        echo "note: kfocus already has ${head}; nothing to ship"
+        ssh_k "rm -f \$HOME/${REMOTE_ROOT_REL}/map2.bundle" || fail "could not clear the old bundle on kfocus"
+        return 0
+    fi
     git -C "${REPO_ROOT}" bundle create "${LOCAL_TMP}/map2.bundle" HEAD "^${base}" > /dev/null 2>&1 \
         || fail "git bundle create failed (kfocus base ${base} must be an ancestor of HEAD)"
     scp -q -o BatchMode=yes "${LOCAL_TMP}/map2.bundle" "${KFOCUS}:${REMOTE_ROOT_REL}/map2.bundle" \
@@ -111,8 +117,13 @@ ROOT="$HOME/map2-7510"
 REPO="$ROOT/repo"
 export PATH="$HOME/.cargo/bin:$PATH"
 cd "$REPO"
-git fetch -q "$ROOT/map2.bundle" HEAD
-git reset -q --hard FETCH_HEAD
+if [ -f "$ROOT/map2.bundle" ]; then
+    git fetch -q "$ROOT/map2.bundle" HEAD
+    REV=FETCH_HEAD
+else
+    REV="$(git rev-parse HEAD)"
+fi
+git reset -q --hard "$REV"
 SRC=crates/aprender-viz/src/map2_frame.rs
 if [ "$MODE" = planted ]; then
     sed -i '/^pub const MAP2_FILL: Rgba/ s/180);/181);/' "$SRC"
@@ -143,7 +154,7 @@ case "$ROOT/$OUT" in
 esac
 nice -n 10 "$wbg" "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/trueno_viz.wasm" \
     --target web --out-dir "$ROOT/$OUT" --out-name map2_smoke
-git reset -q --hard FETCH_HEAD
+git reset -q --hard "$REV"
 echo "REMOTE built=$OUT mode=$MODE wasm_bindgen=$want restored_tree_dirty=$(git status --porcelain | wc -l)"
 REMOTE_EOF
 
