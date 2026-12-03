@@ -153,7 +153,8 @@ pub fn update_or_check(args: &[String]) -> Option<std::process::ExitCode> {
 /// Toyota Way: Genchi Genbutsu - Go and see the actual data.
 #[derive(Parser, Debug)]
 #[command(name = "apr")]
-#[command(author, version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("APR_GIT_SHA"), ")"), about, long_about = None)]
+#[command(author, version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("APR_GIT_SHA"), ")\npaiml.com"), about, long_about = None)]
+#[command(after_help = "paiml.com")]
 #[command(propagate_version = true)]
 pub struct Cli {
     #[command(subcommand)]
