@@ -148,7 +148,7 @@ mt_version_is() {
     case $3 in "$h"*) return 0 ;; *) return 1 ;; esac
 }
 
-# mt_host_id HOSTNAME -> the host id a box answers to, the mapping model_ladder.sh's host_id uses (gx10*) plus ANCHORED names
+# mt_host_id HOSTNAME -> the host id a box answers to, the mapping model_ladder.sh's host_id uses (gx10*) plus ANCHORED names (gx10* and the kfocus-*, jetson-* prefixes are prefix matches)
 # (no substring globs: lambda-old is not lambda); anything else is its own name. Sent ahead of the remote leg with `declare -f`.
 mt_host_id() {
     case $1 in
@@ -285,6 +285,10 @@ case $MEASURE in
     ladder|crux) ;;
     *) echo "models_t1: MODELS_T1_MEASURE='$MEASURE' is neither ladder nor crux" >&2; echo "$USAGE" >&2; exit 2 ;;
 esac
+# Operator 2026-11-27 1339Z: no whisper or crux on lambda; only gx10, kfocus and jetson. Crux mode runs a sweep on LOCAL_HOST, so it refuses here.
+if [ "$MEASURE" = crux ]; then case $LOCAL_HOST in gx10|kfocus|jetson) ;; *)
+    echo "MODELS-LEG config ENV: MODELS_T1_MEASURE=crux runs the crux sweep on LOCAL_HOST=$LOCAL_HOST, and crux runs only on gx10, kfocus or jetson (operator ruling 2026-11-27) -- refused, nothing built"; exit 2 ;;
+esac; fi
 [ $# -eq 3 ] || { echo "$USAGE" >&2; exit 2; }
 ver=$1; out=$3
 [[ $ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "models_t1: version '$ver' is not X.Y.Z" >&2; exit 2; }
