@@ -159,7 +159,10 @@ fn noun_within_two_words(rest: &str) -> bool {
     let mut words = rest.splitn(3, ' ');
     let (w1, w2, tail) = (words.next(), words.next(), words.next());
     noun_at(rest)
-        || (w1.is_some_and(is_plain_word) && noun_at(&rest[w1.map_or(0, |w| w.len() + 1)..]))
+        || (w1.is_some_and(is_plain_word)
+            && rest
+                .get(w1.map_or(0, |w| w.len() + 1)..)
+                .is_some_and(noun_at))
         || (w1.is_some_and(is_plain_word)
             && w2.is_some_and(is_plain_word)
             && tail.is_some_and(noun_at))
