@@ -142,3 +142,19 @@ pub use transform::{Fim, FimFormat, FimTokens, Sample, Shuffle};
 pub use tui::{DatasetAdapter, DatasetViewer, RowDetailView, SchemaInspector, TuiError, TuiResult};
 #[cfg(feature = "shuffle")]
 pub use weighted::WeightedDataLoader;
+
+#[cfg(test)]
+mod readme_pin_tests {
+    #[test]
+    fn test_readme_install_pin_is_current() {
+        let readme = include_str!("../README.md");
+        assert!(
+            readme.contains("aprender-data = \"0.75.4\""),
+            "README install pin must be the workspace version 0.75.4"
+        );
+        assert!(
+            !readme.contains("\"0.71\""),
+            "README must not pin the stale 0.71 version"
+        );
+    }
+}
