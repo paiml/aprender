@@ -178,8 +178,7 @@ impl MapLab {
                 0.0,
                 f64::from(self.canvas.width()),
                 f64::from(self.canvas.height()),
-            )
-            .map_err(|e| JsValue::from_str(&format!("clear: {e:?}")))?;
+            );
             ctx.draw_image_with_html_canvas_element(&self.cache_canvas, dx_px, dy_px)
                 .map_err(|e| JsValue::from_str(&format!("blit: {e:?}")))?;
         }
@@ -255,8 +254,7 @@ impl MapLab {
             f64::from(self.cache_canvas.width()),
             f64::from(self.cache_canvas.height()),
         );
-        ctx.clear_rect(0.0, 0.0, w, h)
-            .map_err(|e| JsValue::from_str(&format!("cache clear: {e:?}")))?;
+        ctx.clear_rect(0.0, 0.0, w, h);
         ctx.draw_image_with_html_canvas_element(&self.canvas, 0.0, 0.0)
             .map_err(|e| JsValue::from_str(&format!("cache copy: {e:?}")))
     }
