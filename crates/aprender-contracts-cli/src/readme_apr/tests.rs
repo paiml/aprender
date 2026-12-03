@@ -108,7 +108,7 @@ fn every_generator_derives_from_its_input() {
         "actions/workflows/ci.yml/badge.svg",
         "img.shields.io/crates/v/gold.svg",
         "cargo install gold  # CPU build",
-        "**2** commands",
+        "`gold --help` lists **3** commands (**2** excluding `help`).",
         "| `gold stamp` | Stamp a file with a very long description |",
         "```rust\nfn main() {}\n```",
         "| Workspace crates | **1** workspace crates |",
@@ -241,6 +241,22 @@ fn plant_shape_violation_is_reported_with_the_other_violations() {
         got.contains(&"prose-banned"),
         "all violations at once: {got:?}"
     );
+}
+
+/// A help snapshot listing only `help` must refuse to render, not silently emit a
+/// "lists 1 commands (0 excluding help)" table. Reverting the emptiness check in
+/// `cli_help` (generators.rs) to run on the unfiltered verb list, before `help` is
+/// stripped, turns this RED because that table would then render successfully.
+#[test]
+fn plant_help_snapshot_with_only_help_command() {
+    let d = golden();
+    write(
+        d.path(),
+        "docs/readme/help/gold.txt",
+        "A tool.\n\nUsage: gold <COMMAND>\n\nCommands:\n  help     Print this message\n\nOptions:\n  -h, --help  Print help\n",
+    );
+    let e = render(d.path(), Mode::Lock).expect_err("render refuses");
+    assert!(e.what.contains("besides `help`"), "{}", e.what);
 }
 
 #[test]

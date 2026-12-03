@@ -158,9 +158,7 @@ impl From<RunId> for String {
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn now_utc_millis() -> String {
-    chrono::Utc::now()
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string()
+    crate::rfc3339::now_utc_millis_z()
 }
 
 /// The dispatch path a run actually took. Mirrors `bench_receipt.py`'s
