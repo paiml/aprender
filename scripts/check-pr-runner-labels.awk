@@ -5,6 +5,12 @@
 # on every job. Triggers parse as block map, list, scalar and flow forms, on the `on:` line or the lines after it,
 # with quoted or unquoted keys. FAIL CLOSED: a file with no parseable trigger or no parseable jobs is red.
 # Split with the Rust judge (falsification_pr_spot_labels.rs): this awk refuses only a LITERAL clean-room label on a PR-path job; that a PR-path `${{ matrix.labels }}` job reaches only the tier2 pool is judged by reaches_spot there.
+# ALLOWLIST (round 7, FAIL CLOSED). A release/tag/publish/sign/attest job passes ONLY when runs-on is exactly the clean-room
+# array (the in-tree clean-room literals, plus the one macOS mini-builder release lane), or exactly ${{ fromJSON(matrix.labels) }} / ${{ matrix.labels }} with EVERY matrix labels row exactly one of the
+# allowed arrays below. Arrays are compared after stripping quotes and blanks. Anything else is refused.
+function allowed_row(nv) { return nv == "[self-hosted,Linux,X64,clean-room]" || nv == "[self-hosted,Linux,X64,cuda,yoga]" || nv == "[self-hosted,Linux,ARM64,cuda,gx10]" || nv == "[self-hosted,Linux,X64,cuda,yoga,ephemeral,docker]" || nv == "[self-hosted,Linux,ARM64,cuda,gx10,ephemeral,docker]" }
+function stripq(s) { gsub(/["' \t]/, "", s); return s }
+function is_cr(t,    n) { n = t; gsub(/["',\[\]]/, " ", n); gsub(/[ \t]+/, " ", n); n = trim(n); return n == "self-hosted Linux X64 clean-room" || n == "self-hosted Linux clean-room" || n == "self-hosted macOS ARM64 mini-builder" }
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function unq(s) {
     s = trim(s)
@@ -40,9 +46,12 @@ function judge_job(    excl, pr, target, release) {
     callee_only = has_trig("workflow_call") && !has_trig("schedule") && !has_trig("push") && !has_trig("workflow_dispatch") && !release
     pr = (pr_trig() || callee_only) && !excl
     target = (runs_on != "") ? runs_on : with_runs_on
-    if (release && target ~ /clean-room/) seen_clean = 1
+    if (release && is_cr(target) && target ~ /clean-room/) seen_clean = 1
+    rel_job = (tolower(job) ~ /(^|[^a-z])(release|releas|publish|sign|tag|attest)[a-z]*/)
     if (target == "") {
         if (pr && uses == "") bad(job, "no runs-on and no uses, cannot judge")
+        # allowlist: a release job with no runs-on (job-level uses delegating to an unjudged callee, or nothing) is refused
+        if ((release || rel_job) && !(pr && uses == "")) bad(job, "release job has no runs-on (job-level uses: " uses " delegates to an unjudged callee): refused")
         return
     }
     if (pr) npr++
@@ -51,24 +60,18 @@ function judge_job(    excl, pr, target, release) {
         bad(job, "unconditional literal reusable runs_on on a push/tag path: " with_runs_on)
     if (pr && target ~ /clean-room/ && !is_intel(target) && !pr_tier2(target))
         bad(job, "lands on clean-room for pull_request: " target)
-    # every job of a release/tag workflow, and every job NAMED release/publish/sign/tag/attest anywhere, stays on clean-room.
-    # Exempt: intel host-state, macOS builds, and matrix-driven GPU release lanes (binary-release.yml runs cuda on yoga/gx10
-    # through matrix.labels; ONLY the key `labels` is exempt, any other matrix key falls to the not-on-clean-room refusal). The matrix exemption is a policy question for an operator ruling, not settled here.
-    # word match, so design/assign/staging/prerelease do not count as sign/tag/release
-    # word-start prefix, so signing/publishing/releasing match; design/staging/prerelease do not (fail closed on -ature etc.)
-    rel_job = (tolower(job) ~ /(^|[^a-z])(release|releas|publish|sign|tag|attest)[a-z]*/)
-    if ((release || rel_job) && !pr && target !~ /clean-room/ && !is_intel(target) && tolower(target) !~ /macos/) {
-        # matrix-driven release lane: exempt only while every labels: entry in the file names cuda or clean-room (END checks)
-        # the WHOLE runs-on must be exactly ${{ fromJSON(matrix.labels) }} or ${{ matrix.labels }}: no fallback (||), no literal sibling label, no other key
-        # FAIL CLOSED: the labels must be VISIBLE in this job: at least one single-line labels: entry naming cuda or clean-room
-        # and none naming a burst seat or spanning lines. An indirect matrix (fromJSON(needs.*), an expression `include:`) has none: red.
+    # every job of a release/tag workflow, and every job NAMED release/publish/sign/tag/attest anywhere: ALLOWLIST (see top).
+    # No intel/macOS exemption: a release job off the allowlist is refused. Matrix labels rows are checked as they are read
+    # (jlab_bad); an indirect or empty matrix has no visible rows (jlab_ok == 0) and is refused.
+    if ((release || rel_job) && !pr && !is_cr(target)) {
         if (trim(target) ~ /^[$][{][{] *(fromJSON[(] *)?matrix[.]labels *[)]? *[}][}]$/) {
             if (jlab_ok == 0) bad(job, "release matrix labels are not visible in this file (indirect or empty matrix): refused")
-            else if (jlab_bad > 0) bad(job, "release matrix has a labels: entry naming neither cuda nor clean-room, a burst seat, or spanning lines")
-        } else bad(job, "release job is not on clean-room: " target)
+            else if (jlab_bad > 0) bad(job, "release matrix has a row that is not exactly an allowlisted label array (or a non-labels key, flow row, multi-line value)")
+        } else bad(job, "release job runs-on is not the clean-room array or matrix.labels: " target)
     }
 }
-function is_release_file() { return (wf ~ /^(release|binary-release|rc-cut)\.ya?ml$/) || has_trig("release") || has_trig("tags") }
+# a general CI file (also on pull_request) that merely builds on a v* tag push (ci.yml coverage_on: tag) is not a release file; named/release-triggered files and tag-only files are
+function is_release_file() { return (wf ~ /^(release|binary-release|rc-cut)\.ya?ml$/) || has_trig("release") || (has_trig("tags") && !pr_trig()) }
 BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; job = ""; in_on = 0; in_jobs = 0; reset_job() }
 # every labels:/runner:/runs_on:/os: entry must name "cuda" or "clean-room" as an exact quoted label, and no burst-* seat
 # matrix-item keys only (6+ spaces of indent; job-level runs-on at 4 is judged by the normal rules).
@@ -77,9 +80,9 @@ BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; 
 # Track the job's strategy.matrix block (key at indent 6, contents deeper): only labels lines INSIDE it count as visible matrix labels.
 /^[ \t]*[^ \t#]/ { ind = match($0, /[^ ]/) - 1; if (ind <= 6) inmatrix = ($0 ~ /^ {6}["\']?matrix["\']?[ \t]*:/) }
 inmatrix && (/^ {6,}(- +)?["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/ || /[{,] *["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/) {
-    # value after the key: a `[` with no `]` on the line (multi-line flow sequence), or nothing / a block scalar (block sequence), cannot be read line by line
-    v = $0; sub(/^[^:]*:/, "", v); v = trim(v)
-    if ($0 ~ /"(cuda|clean-room)"/ && tolower($0) !~ /burst/ && v !~ /^\[[^\]]*$/ && v !~ /^([|>].*)?$/) jlab_ok++
+    # allowlist: only a block-form `labels:` key whose whole single-line value is an allowlisted array counts; every other key, flow row, comment-bearing or multi-line value is refused
+    v = $0; sub(/^[^:]*:/, "", v); sub(/[ \t]+#.*$/, "", v)
+    if ($0 ~ /^ {6,}(- +)?["\']?labels["\']?[ \t]*:/ && allowed_row(stripq(v))) jlab_ok++
     else jlab_bad++
 }
 # column-0 line that is not blank and not a comment: a top-level key

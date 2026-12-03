@@ -1,0 +1,11 @@
+name: bad-release-uses-delegate
+on:
+  push:
+    tags: ['v*']
+jobs:
+  verify:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    steps:
+      - run: true
+  publish:
+    uses: ./.github/workflows/build-tier2.yml

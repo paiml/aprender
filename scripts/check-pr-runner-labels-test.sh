@@ -68,6 +68,11 @@ expect_red "matrix quoted key with a space before the colon (\"labels\" :) namin
 expect_red "block-form tags: trigger in a file not named as a release" "$fx/bad-tags-block"
 expect_red "reusable workflow_call callee with a clean-room PR-path job" "$fx/bad-callee"
 expect_red "publish-named job on a static tier2 label on push" "$fx/bad-publish-named"
+expect_red "matrix labels row tier2+cuda (allowlist: not an allowed array)" "$fx/bad-release-matrix-tier2-cuda"
+expect_red "matrix labels row ffmpeg+cuda (spot seat label)" "$fx/bad-release-matrix-ffmpeg-cuda"
+expect_red "matrix flow-map row spot+cuda" "$fx/bad-release-matrix-spot-cuda-flow"
+expect_red "release job with job-level uses: and no runs-on (unjudged callee)" "$fx/bad-release-uses-delegate"
+expect_red "release job runs-on clean-room array plus a generic extra label" "$fx/bad-release-extra-generic-label"
 expect_pass "real .github/workflows" "$here/../.github/workflows"
 
 # Release workflows must exist in the real tree: a missing one passed silently before (review of #7781).
