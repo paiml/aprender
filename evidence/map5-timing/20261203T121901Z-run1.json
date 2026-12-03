@@ -1,15 +1,15 @@
 {
   "ticket": "PMAT-7783",
   "grid_cells": 10530,
-  "commit_sha": "d5207d1ead2ac254fb704c21ca9ecbd5e616e18d",
-  "timestamp_utc": "20261203T114506Z",
+  "commit_sha": "72315447012c780487e0ad00c5e8d1152ef0022c",
+  "timestamp_utc": "20261203T121901Z",
   "host": "noah-Lambda-Vector",
   "cpu": "AMD Ryzen Threadripper 7960X 24-Cores",
   "browser_version": "Google Chrome 157.0.8103.38 ",
   "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36",
   "measurements": {
-    "pan_blit": { "p50_ms": 0.010, "p95_ms": 0.020, "n": 50 },
-    "base_render": { "p50_ms": 19.890, "p95_ms": 24.550, "n": 50 },
-    "lens_render": { "p50_ms": 20.690, "p95_ms": 28.410, "n": 50 }
+    "pan_blit": { "p50_ms": 0.010, "p95_ms": 0.070, "n": 50 },
+    "base_render": { "p50_ms": 51.210, "p95_ms": 73.520, "n": 50 },
+    "lens_render": { "p50_ms": 56.730, "p95_ms": 90.610, "n": 50 }
   }
 }
