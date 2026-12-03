@@ -40,7 +40,9 @@ function bad(j, why) { printf "FAIL %s: job %s: %s\n", wf, j, why; nbad++ }
 function reset_job() { inmatrix = 0; jlab_ok = 0; jlab_bad = 0; runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0; name_text = "" }
 function judge_job(    excl, pr, target, release) {
     release = is_release_file()
+    # push-only only when EVERY `||` term is itself a non-PR event test: an `|| always()` or `|| draft == false` tail lets the job run on pull_request
     excl = (if_text ~ /event_name == 'push'|event_name == 'merge_group'|event_name == 'schedule'|event_name == 'workflow_dispatch'/) && (if_text !~ /event_name == 'pull_request'|event_name != 'push'/)
+    if (excl) { nt = split(if_text, terms, /\|\|/); for (ti = 1; ti <= nt; ti++) if (terms[ti] !~ /event_name == 'push'|event_name == 'merge_group'|event_name == 'schedule'|event_name == 'workflow_dispatch'/) excl = 0 }
     # a reusable workflow (workflow_call) runs on its caller's event: judge its jobs as PR-path unless the file is a release
     # callee-only reusable workflow (no schedule, push or dispatch trigger) runs on its caller's event: judge it as PR-path
     callee_only = has_trig("workflow_call") && !has_trig("schedule") && !has_trig("push") && !has_trig("workflow_dispatch") && !release
