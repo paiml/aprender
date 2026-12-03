@@ -1210,6 +1210,14 @@ jobs:
             "${target_mount[@]}" \
             "$IMAGE" \
             bash -c 'for d in /workspace /usr/local/cargo/registry /workspace/target; do [ -e "$d" ] || continue; chown -R "$OWNER" "$d" || echo "::warning::post-job chown of $d to $OWNER failed (rc=$?)"; done'
+      # The baseline printer holds its OWN output to the same pairing rule and
+      # re-derives every number the contract quotes. Lives here, not in
+      # guard-tree-steps: scripts/ci_tools_bin.sh runs cargo build when
+      # CI_TOOLS_BIN is unset, and guard-tree is cargo-free by rule.
+      - name: Dogfood baselines must re-derive from the ledger
+        run: |
+          . scripts/ci_tools_bin.sh || exit 1
+          "$CI_TOOLS_BIN" dogfood-baseline --check
 
   # PACK-001: the check-run named `workspace-test`. Branch protection requires
   # this context, `gate` needs it, and the BSE-17 reuse lookup reads it by
@@ -1538,10 +1546,6 @@ jobs:
           python3 scripts/nightly_manifest.py --self-test   # #4189 nightly gate/manifest/publish plan
           bash scripts/nightly_prune_release.sh --self-test   # nightly publish overflowed page one (422)
           bash scripts/nightly_gate_retry.sh --self-test   # #5053 ci-pending retries, then RED never green
-      # The baseline printer holds its OWN output to the same pairing rule and
-      # re-derives every number the contract quotes.
-      - name: Dogfood baselines must re-derive from the ledger
-        run: python3 scripts/dogfood_baseline.py --check
       # The bump half of the same defect. `cargo set-version --workspace` cannot
       # reach an `exclude`d workspace and does not warn, so three files in
       # crates/facades/ have to ride in every bump commit. scripts/bump-version.sh
