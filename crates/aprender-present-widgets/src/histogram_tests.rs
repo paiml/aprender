@@ -436,7 +436,7 @@ fn test_all_equal_large_linear_value_gets_valid_domain() {
     assert_eq!(h.counts(), &[0, 0, 3, 0]);
     assert_valid_domain(&h);
     // With 4 bins the centre value sits on the low edge of bin 2 (fraction 0.5),
-    // and bins are closed on the low side, so the bound is inclusive.
+    // and bin_range is closed at both ends, so the bound is inclusive.
     let (lo, hi) = h.bin_range(2).expect("centre bin");
     assert!(lo <= v && v <= hi);
 }
