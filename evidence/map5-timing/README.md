@@ -31,10 +31,12 @@ pixels moved.
 
 Receipts: `20261203T121901Z-run1.json`, `20261203T122006Z-run2.json`.
 
-A pan served from the layer cache is at or below the timer floor: every receipt value is a multiple
-of 0.01 ms, which is one 0.1 ms `performance.now()` tick spread over REPS = 10 calls, so pan-blit
-p50 (0.01 ms) is the smallest value the harness can show, not a measurement. Against 51 to 59 ms
-that makes a pan at least about 5,000 times cheaper than a full repaint (a lower bound). That is the point of design item 3 (pan blits the cached raster). Under this load, a full base
+A pan served from the layer cache is at the timer floor: every receipt value is a multiple of
+0.01 ms, which is one 0.1 ms `performance.now()` tick spread over REPS = 10 calls. Both clock reads
+are quantized to 0.1 ms, so a sample that reads one tick has a true duration anywhere in (0, 0.2 ms),
+and the pan-blit p50 (0.01 ms) only supports "under 0.02 ms per call", not a measurement. Against 51
+to 59 ms that makes a pan at least about 2,500 times cheaper than a full repaint. That is the point
+of design item 3 (pan blits the cached raster). On these runs, a full base
 or lens repaint of all 10,530 cells takes about 51 to 59 ms at p50 on the software canvas. That is
 about three frames at 16.7 ms, so a lens switch costs about three to four frames here. These numbers
 are a record, not a gate.
