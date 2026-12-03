@@ -1134,7 +1134,7 @@ fn falsify_mono_014_path_pins_name_their_target_version() {
 // contract tests use; `serde_yaml` is frozen to the modernbert test, #5208) and compared by
 // equality: each job's `if:` scalar equals ONE canonical string, the job set equals JOBS, and
 // `on.pull_request.types` equals the canonical list. A new job is RED until added here on purpose.
-// The two PR aggregators (ci-gate, gate) stay `always()` so the required check names exist and FAIL on a draft
+// The three aggregators stay `always()` so the required check names exist and FAIL on a draft
 // (a skipped required check counts as passing on GitHub).
 // ---------------------------------------------------------------------------
 
@@ -1143,6 +1143,8 @@ const DF: &str = "github.event.pull_request.draft != true";
 const G_ALL: &str =
     "${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}";
 const CI_TYPES: [&str; 4] = ["opened", "synchronize", "reopened", "ready_for_review"];
+/// #7810 (ORDER 222): the heavy rows run on push and schedule only, never on a pull_request.
+const PS: &str = "(github.event_name == 'push' || github.event_name == 'schedule')";
 
 /// (job, canonical `if:` scalar)
 fn draft_gate_canon() -> Vec<(&'static str, String)> {
@@ -1153,18 +1155,16 @@ fn draft_gate_canon() -> Vec<(&'static str, String)> {
         ("pr-light", format!("${{{{ github.event_name == 'pull_request' && {DF} }}}}")),
         // Reusable-workflow caller (paiml/.github runner-smells); same-repo PRs only, a draft is skipped.
         ("runner-smells", format!("{DF} && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)")),
-        ("x86-main", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && {DF} }}}}")),
+        ("x86-main", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && {PS} && {DF} }}}}")),
         ("x86-main-advisories", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.x86 == '1' && {DF} }}}}")),
-        // ORDER 222 (#7810) moved determinism to push and schedule (it ran on non-draft PRs under #7272).
-        ("determinism", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && {DF} }}}}")),
+        // determinism: push/schedule only (#7810), and a draft is skipped.
+        ("determinism", format!("${{{{ !cancelled() && needs.mg-reuse.outputs.det != '1' && {PS} && {DF} }}}}")),
         // merge_group-only: a draft never reaches the queue, so there is nothing to skip.
         ("mg-reuse-wt", "github.event_name == 'merge_group'".into()),
         ("guards", "${{ !cancelled() && github.event_name == 'merge_group' && needs.mg-reuse.outputs.x86 != '1' }}".into()),
-        ("workspace-test-shard", format!("${{{{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && {DF} }}}}")),
+        ("workspace-test-shard", format!("${{{{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && {PS} && {DF} }}}}")),
         ("workspace-test-ran", format!("${{{{ !cancelled() && needs.workspace-test-shard.result == 'success' && github.event_name == 'pull_request' && {DF} }}}}")),
-        // ORDER 222 (#7810): workspace-test aggregates the main-only shards, so it runs on push and schedule only.
-        // On a pull_request it is SKIPPED; the PR path is pr-light and pr-fast, aggregated by ci-gate and gate.
-        ("workspace-test", "always() && (github.event_name == 'push' || github.event_name == 'schedule')".into()),
+        ("workspace-test", format!("always() && {PS}")),
         ("ci-gate", "always()".into()),
         ("gate", "always()".into()),
     ]
@@ -1250,8 +1250,9 @@ fn rewrite_if(src: &str, job: &str, new: Option<&str>) -> String {
 
 /// The 18 planted mutants: (label, mutated ci.yml). Each must be RED.
 fn draft_gate_mutants(src: &str) -> Vec<(&'static str, String)> {
-    let x86_if =
-        format!("    if: ${{{{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && {DF} }}}}");
+    let x86_if = format!(
+        "    if: ${{{{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && {PS} && {DF} }}}}"
+    );
     let gate_tail = src.split_once("\n  gate:\n").expect("gate job").1;
     let gate_mut = src.replacen(
         gate_tail,
