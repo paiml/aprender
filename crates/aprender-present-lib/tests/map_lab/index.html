@@ -91,6 +91,8 @@ if (params.has("timing")) {
     lines.push(`CASE TIMING FAIL threw: ${String(e)}`);
   }
   out.textContent = lines.join("\n") + "\n";
+  // The lab script reads timing from the console (real clock, no --dump-dom).
+  for (const l of lines) console.log(l);
 } else {
 
 function emit(name, ok, detail) {

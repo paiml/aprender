@@ -263,32 +263,54 @@ run_browser() {
     done
     [ "${up}" = 1 ] || fail "probador serve did not come up on port ${PORT} (see ${LOCAL_TMP}/serve-${label}.log)"
 
-    # Cases run under virtual time (deterministic). Timing must run on the real clock: under
-    # --virtual-time-budget, performance.now() does not advance during synchronous JS and every
-    # sample reads 0.
-    local rc=0 clock="--virtual-time-budget=20000"
-    [ "${mode}" = 'timing' ] && clock="--timeout=30000"
+    if [ "${mode}" = 'timing' ]; then
+        timing_browser "${label}" "${profile}" "${query}" "${dom}"
+        record_timing "${dom}"
+        return 0
+    fi
+
+    local rc=0
     timeout 180 google-chrome --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
-        --no-first-run --user-data-dir="${profile}" "${clock}" --dump-dom \
+        --no-first-run --user-data-dir="${profile}" --virtual-time-budget=20000 --dump-dom \
         "http://127.0.0.1:${PORT}/index.html${query}" > "${dom}" 2> "${LOCAL_TMP}/chrome-${label}.log" || rc=$?
     kill "${SERVER_PID}" 2> /dev/null || true
     wait "${SERVER_PID}" 2> /dev/null || true
     SERVER_PID=""
     [ "${rc}" -eq 0 ] || fail "headless Chrome exited ${rc} (see ${LOCAL_TMP}/chrome-${label}.log)"
     [ -s "${dom}" ] || fail "headless Chrome dumped no DOM"
+    check_results "${label}" "${dom}"
+}
 
-    if [ "${mode}" = 'timing' ]; then
-        record_timing "${dom}"
-    else
-        check_results "${label}" "${dom}"
-    fi
+# Timing runs on the REAL clock, so it cannot use --dump-dom: under --virtual-time-budget,
+# performance.now() does not advance during synchronous JS (every sample reads 0), and with
+# --timeout the DOM is dumped at load, before the async wasm init finishes. The page instead
+# console.logs its result lines; Chrome writes them to stderr, read here until DONE or 120 s.
+timing_browser() {
+    local label="$1" profile="$2" query="$3" out="$4" log cpid i
+    log="${LOCAL_TMP}/chrome-${label}-timing.log"
+    google-chrome --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
+        --no-first-run --user-data-dir="${profile}" --enable-logging=stderr --v=0 \
+        "http://127.0.0.1:${PORT}/index.html${query}" > /dev/null 2> "${log}" &
+    cpid=$!
+    for ((i = 1; i <= 120; i++)); do
+        grep -q -E '"(DONE [0-9]+|CASE TIMING FAIL [^"]*)"' "${log}" 2> /dev/null && break
+        sleep 1
+    done
+    kill "${cpid}" 2> /dev/null || true
+    wait "${cpid}" 2> /dev/null || true
+    kill "${SERVER_PID}" 2> /dev/null || true
+    wait "${SERVER_PID}" 2> /dev/null || true
+    SERVER_PID=""
+    grep -o -E '"(TIMING|BROWSER|DONE|CASE) [^"]*"' "${log}" > "${out}.raw" || true
+    tr -d '"' < "${out}.raw" > "${out}"
+    [ -s "${out}" ] || fail "headless Chrome logged no timing lines in 120 s (see ${log})"
 }
 
 # Parse timing lines from dumped DOM, validate fail-closed, and write evidence/map5-timing/<ts>.json.
 record_timing() {
     local file="$1" all line tname tp50 tp95 tn browser_ua="" done_n=""
     local -A p50=() p95=() n_iter=()
-    all="$(result_lines "${file}")"
+    all="$(cat "${file}")"
     while IFS= read -r -t 5 line; do
         [ -n "${line}" ] || continue
         if [[ "${line}" =~ ^TIMING\ ([a-z_]+)\ p50_ms=([0-9]+\.[0-9]+)\ p95_ms=([0-9]+\.[0-9]+)\ n=([0-9]+)$ ]]; then
