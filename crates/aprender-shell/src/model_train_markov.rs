@@ -148,7 +148,7 @@ impl MarkovModel {
             // Strategy 2: N-gram prediction for the next token
             let context_start = tokens.len().saturating_sub(self.n - 1);
             let context = tokens[context_start..].join(" ");
-            let keep = |_: &str| !tokens.is_empty();
+            let keep = |token: &str| !tokens.is_empty() && !Self::is_corrupted_token(token);
             self.suggest_tokens(&context, prefix, 0.8, keep, &mut suggestions, &mut seen);
         } else if let Some((partial, context_tokens)) = tokens.split_last() {
             // Strategy 3: N-gram prediction filtered by the partial last token

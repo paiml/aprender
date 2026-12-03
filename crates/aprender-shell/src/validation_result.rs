@@ -215,10 +215,24 @@ mod tests {
         assert!(!partial.iter().any(|(s, _)| s == "git commit -m"), "{partial:?}");
     }
 
+    #[test]
+    fn test_trailing_space_never_suggests_a_corrupted_token() {
+        // Mutation: dropping `!Self::is_corrupted_token` from the trailing-space `keep` turns this red.
+        let commands = vec![
+            "git commit-m fix".to_string(),
+            "git commit-m wip".to_string(),
+            "git status".to_string(),
+        ];
+        let mut model = MarkovModel::new(3);
+        model.train(&commands);
+        let next = model.suggest("git ", 10);
+        assert!(!next.iter().any(|(s, _)| s == "git commit-m"), "{next:?}");
+    }
+
     // ==================== Issue #7767: a very large count ====================
 
     #[test]
-    fn test_a_very_large_count_returns_every_match() {
+    fn test_a_very_large_count_does_not_panic() {
         let commands = vec!["git status".to_string(), "git commit".to_string()];
         let mut model = MarkovModel::new(3);
         model.train(&commands);
