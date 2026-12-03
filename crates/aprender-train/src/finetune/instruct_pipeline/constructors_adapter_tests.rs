@@ -225,6 +225,23 @@ fn unloadable_target_module_adapter_refuses_the_load() {
     assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
 }
 
+/// FT-21 falsifier: tensors for a module the config does not target refuse the load.
+#[test]
+fn untargeted_slot_adapter_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+    let config = r#"{"peft_type":"LORA","r":4,"lora_alpha":32.0,"target_modules":["v_proj"],"lora_dropout":0.0,"bias":"none"}"#;
+    std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("untargeted tensors must refuse");
+    let msg = err.to_string();
+    assert!(msg.contains(&format!("{} slots its config does not target", num_layers * 2)), "{msg}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
 /// The in-range twin of the falsifiers above: a complete adapter fills every slot.
 #[test]
 fn in_range_adapter_layer_loads() {

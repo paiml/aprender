@@ -468,6 +468,12 @@ impl InstructPipeline {
                 "adapter leaves {empty} configured slots empty"
             )));
         }
+        let untargeted = taken.iter().filter(|(i, _)| !targets(*i)).count();
+        if untargeted > 0 {
+            return Err(crate::Error::ConfigError(format!(
+                "adapter fills {untargeted} slots its config does not target"
+            )));
+        }
         let scale = config.lora_alpha / config.r as f32;
         match lora_layers.iter().find(|l| (l.scale() - scale).abs() > 1e-6) {
             Some(layer) => Err(crate::Error::ConfigError(format!(
