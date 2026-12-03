@@ -69,7 +69,7 @@ gate_probe() { # <file> -> prints ok/FAIL lines, returns 1 on a defect, 2 if the
     gate_script "$1" > "$s"
     if [ ! -s "$s" ]; then echo "ENV: no gate 'Check required sections' script in $1" >&2; rm -f "${s:?}"; return 2; fi
     g() { # <label> <want-rc> <X86> <DET>
-        r=0; EVT="${ROWEVT-merge_group}" MG=success MG_X86=0 MG_DET=0 MG_CITE= ADV=skipped WT=success MST=success X86="$3" GRD="${GRD-$G}" GRDR="${GRDR-success}" PRL="${PRL:-success}" DET="$4" bash "$s" > /dev/null 2>&1 || r=$?
+        r=0; EVT="${ROWEVT-merge_group}" MG=success MG_X86=0 MG_DET=0 MG_CITE= ADV=skipped WT="${WT-success}" MST="${MST-success}" PRF="${PRF-success}" X86="$3" GRD="${GRD-$G}" GRDR="${GRDR-success}" PRL="${PRL:-success}" DET="$4" bash "$s" > /dev/null 2>&1 || r=$?
         if [ "$r" = "$2" ]; then echo "ok   gate $1 -> exit $r"; else echo "FAIL gate $1: exit $r, wanted $2"; rc=1; fi
     }
     g "all fat needs green (control)" 0 "$G" "$D"
@@ -82,12 +82,17 @@ gate_probe() { # <file> -> prints ok/FAIL lines, returns 1 on a defect, 2 if the
     # leak: the step env carries EVT=pull_request (x86-main, run 39888226186); a merge_group row must still be RED (#6061)
     EVT=pull_request GRD="" g "guards CANCELLED stays RED when the step env leaks EVT=pull_request" 1 "$G" "$D"
     ROWEVT=pull_request GRDR="" g "pull_request: guards not run is not RED" 0 "$G" "$D"
-    # #7272: a PR head runs pr-light AND every heavy job a push runs; a heavy job's missing result is RED there too,
-    # determinism included (no event skips DET:determinism-compare), and a failed pr-light is RED
-    ROWEVT=pull_request g "pull_request: all fat needs green and pr-light green (control)" 0 "$G" "$D"
-    ROWEVT=pull_request g "pull_request: determinism skipped (no results output) is RED" 1 "$G" ""
-    ROWEVT=pull_request g "pull_request: x86-main skipped (no results output) is RED even when pr-light passed" 1 "" "$D"
-    ROWEVT=pull_request g "pull_request: heavy jobs skipped (no results output) are RED even when pr-light passed" 1 "" ""
+    # ORDER 222: a pull_request owes pr-light AND pr-fast AND mg-reuse-self-test; the heavy rows (x86-main, determinism,
+    # workspace-test) are main-only and nightly, so their skipped results never block a PR.
+    ROWEVT=pull_request PRF="${PRF-success}" g "pull_request: all fat needs green and pr-light and pr-fast green (control)" 0 "$G" "$D"
+    ROWEVT=pull_request PRF="${PRF-success}" g "pull_request: determinism skipped (main-only row) does not block a PR" 0 "$G" ""
+    ROWEVT=pull_request PRF="${PRF-success}" g "pull_request: x86-main skipped (main-only row) does not block a PR" 0 "" "$D"
+    ROWEVT=pull_request PRF="${PRF:-success}" WT=skipped g "pull_request: workspace-test skipped (main-only row) does not block a PR" 0 "$G" "$D"
+    ROWEVT=pull_request PRF="${PRF-success}" g "pull_request: heavy rows skipped with pr-light and pr-fast green pass" 0 "" ""
+    ROWEVT=pull_request PRF=failure g "pull_request: pr-fast failed is RED" 1 "$G" "$D"
+    ROWEVT=pull_request PRF=skipped g "pull_request: pr-fast skipped is RED" 1 "$G" "$D"
+    ROWEVT=pull_request PRF="${PRF:-success}" MST=failure g "pull_request: mg-reuse-self-test failed is RED (ORDER 222 M1)" 1 "$G" "$D"
+    ROWEVT=pull_request PRF="${PRF:-success}" MST=skipped g "pull_request: mg-reuse-self-test skipped is RED (ORDER 222 M1)" 1 "$G" "$D"
     ROWEVT=pull_request PRL=failure g "pull_request: pr-light failed is RED" 1 "$G" "$D"
     rm -f "${s:?}"
     return "$rc"

@@ -341,10 +341,14 @@ preflight() {
 # changed-crate test job) and its own run text names pr-fast. Its pr-light and pr-fast results are then both checked before exit 0.
 # A job without pr-fast in needs, or without the pr-fast text, stays a hit.
 pr_fast_gated() {
-  local wf="$WF/$1" needs
+  local wf="$WF/$1" needs bound run
   needs="$(yq -o=json ".jobs.\"$2\".needs // []" "$wf" 2>/dev/null | jq -r "if type==\"array\" then index(\"pr-fast\") != null else . == \"pr-fast\" end" 2>/dev/null)" || return 1
   [ "$needs" = true ] || return 1
-  yq ".jobs.\"$2\"" "$wf" 2>/dev/null | grep -q "pr-fast" || return 1
+  # PRF must be bound to the pr-fast result, and a live (non-comment) run line must check it, by name, as success.
+  bound="$(yq -o=json ".jobs.\"$2\"" "$wf" 2>/dev/null | jq -r '.. | objects | .PRF? // empty' 2>/dev/null)" || return 1
+  [ "$bound" = '${{ needs.pr-fast.result }}' ] || return 1
+  run="$(yq -r ".jobs.\"$2\".steps[].run // \"\"" "$wf" 2>/dev/null | grep -Ev '^[[:space:]]*#')" || return 1
+  printf '%s\n' "$run" | grep -Eq 'PRF(:-\})?"? = success' || return 1
 }
 
 scan() {
@@ -430,11 +434,39 @@ jobs:'
   a:
     runs-on: x
     needs: [pr-fast]
+    env:
+      PRF: \${{ needs.pr-fast.result }}
     steps:
       - run: |
           if [ \"\${EVT:-}\" = pull_request ]; then
             [ \"\${PRF:-}\" = success ] || { echo pr-fast red; exit 1; }
             echo light and pr-fast passed; exit 0
+          fi
+          check_heavy
+"
+  t "aggregate exit 0 on a PR with pr-fast checked but PRF not bound to its result is RED (ORDER 222 M5)" 1 "" "$H
+  a:
+    runs-on: x
+    needs: [pr-fast]
+    steps:
+      - run: |
+          if [ \"\${EVT:-}\" = pull_request ]; then
+            [ \"\${PRF:-}\" = success ] || { echo pr-fast red; exit 1; }
+            echo light and pr-fast passed; exit 0
+          fi
+          check_heavy
+"
+  t "aggregate exit 0 on a PR with pr-fast only in a comment is RED (ORDER 222 M5)" 1 "" "$H
+  a:
+    runs-on: x
+    needs: [pr-fast]
+    env:
+      PRF: \${{ needs.pr-fast.result }}
+    steps:
+      - run: |
+          # [ \"\${PRF:-}\" = success ] || exit 1
+          if [ \"\${EVT:-}\" = pull_request ]; then
+            echo light passed; exit 0
           fi
           check_heavy
 "

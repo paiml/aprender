@@ -588,11 +588,11 @@ const GATE_PRE_MST_LINES: [&str; 4] = [
     "set -euo pipefail",
     "[ \"${DRAFT:-}\" != true ] || { echo \"gate: draft PR, full CI is not owed until ready_for_review\"; exit 0; }",
     "res() { printf '%s' \"${1:-null}\" | SEC=\"$2\" jq -r '(. // {})[env.SEC].result // \"missing\"'; }",
-    "[ \"$WT\" = success ] || { echo \"workspace-test failed: $WT\"; exit 1; }",
+    "[ \"${EVT:-}\" = pull_request ] || [ \"$WT\" = success ] || { echo \"workspace-test failed: $WT\"; exit 1; }",
 ];
 /// `gate`'s step env, EXACT: these names bound to exactly these expressions, nothing else (a different `DRAFT`, an
 /// extra `PATH`, a constant `MST` are all red).
-const GATE_STEP_ENV: [(&str, &str); 14] = [
+const GATE_STEP_ENV: [(&str, &str); 15] = [
     ("X86", "${{ needs.x86-main.outputs.results }}"),
     ("GRD", "${{ needs.guards.outputs.results }}"),
     ("GRDR", "${{ needs.guards.result }}"),
@@ -606,6 +606,7 @@ const GATE_STEP_ENV: [(&str, &str); 14] = [
     ("ADV", "${{ needs.x86-main-advisories.result }}"),
     ("MST", "${{ needs.mg-reuse-self-test.result }}"),
     ("PRL", "${{ needs.pr-light.result }}"),
+    ("PRF", "${{ needs.pr-fast.result }}"),
     ("DRAFT", "${{ github.event.pull_request.draft }}"),
 ];
 const GATE_STEP_KEYS: [&str; 4] = ["name", "env", "run", "timeout-minutes"];
@@ -700,6 +701,8 @@ pull_request:
   branches: [main, master]
   types: [opened, synchronize, reopened, ready_for_review]
 merge_group:
+schedule:
+  - cron: '17 3 * * *'
 workflow_dispatch:
 ";
 
@@ -1390,7 +1393,7 @@ fn guard_is_wired_unmasked_into_every_event() {
         ("gate-continue-on-error", job_mut("gate", "    runs-on:", "    continue-on-error: true\n    runs-on:"), "does not enforce"),
         ("gate-mst-no-exit", real_mut("echo \"mg-reuse-self-test failed: $MST\"; exit 1; }", "echo \"mg-reuse-self-test failed: $MST\"; }"), "does not enforce"),
         ("gate-mst-assigned", real_mut("          [ \"$MST\" = success ] ||", "          MST=success\n          [ \"$MST\" = success ] ||"), "does not enforce"),
-        ("not-a-need-of-gate", real_mut("needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, mg-reuse-self-test, pr-light]", "needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, pr-light]"), "does not need"),
+        ("not-a-need-of-gate", real_mut("needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, mg-reuse-self-test, pr-light, pr-fast]", "needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, pr-light, pr-fast]"), "does not need"),
         ("duplicate-image", job_mut(job, "docker run --rm --init --name \"$cname\"", &format!("docker run --rm --init --name \"$cname\" localhost:5000/sovereign-ci:stable@sha256:{DIGEST} true")), "no unmasked step"),
         ("detach-flag", job_mut(job, "docker run --rm --init --name \"$cname\"", "docker run --rm --init --name \"$cname\" -d"), "no unmasked step"),
         ("quoted-entrypoint", job_mut(job, "docker run --rm --init --name \"$cname\"", "docker run --rm --init --name \"$cname\" --entry\"\"point true"), "no unmasked step"),
@@ -1446,7 +1449,7 @@ fn guard_is_wired_unmasked_into_every_event() {
         ("on-pr-types-narrowed", real_mut("types: [opened, synchronize, reopened, ready_for_review]", "types: [ready_for_review]"), "`on` lacks"),
         ("on-pr-branches-ignore", real_mut("  pull_request:\n    branches: [main, master]", "  pull_request:\n    branches-ignore: ['**']"), "`on` lacks"),
         ("on-merge-group-types-empty", real_mut("  merge_group:\n", "  merge_group:\n    types: []\n"), "`on` lacks"),
-        ("on-extra-trigger", real_mut("  workflow_dispatch:\n", "  workflow_dispatch:\n  schedule:\n    - cron: '0 0 * * *'\n"), "`on` lacks"),
+        ("on-extra-trigger", real_mut("  workflow_dispatch:\n", "  workflow_dispatch:\n  issues:\n    types: [opened]\n"), "`on` lacks"),
         ("no-checkout-before-guard", job_mut(job, "      - uses: actions/checkout@v7\n", ""), "actions/checkout@v7"),
         ("gate-step-if-false", job_mut("gate", "      - name: Check required sections", "      - if: false\n        name: Check required sections"), "does not enforce"),
     ];

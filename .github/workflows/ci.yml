@@ -238,30 +238,23 @@ jobs:
           persist-credentials: false
       - name: Install the toolchain rust-toolchain.toml pins
         run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
-      - name: The diff must compute (fail closed)
+      - name: Plan the crates from the diff (fail closed)
         run: |
           set -euo pipefail
-          git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed.txt" || { echo "::error::git diff $BASE_SHA $HEAD_SHA failed"; exit 1; }
-          echo "changed paths: $(wc -l < "$RUNNER_TEMP/changed.txt")"
-      - name: Affected crates (fail closed)
+          bash scripts/ci/pr_fast_plan.sh "$BASE_SHA" "$HEAD_SHA" "$RUNNER_TEMP/pf"
+      - name: Build, lint and test the planned crates, inside the sovereign-ci container
         run: |
           set -euo pipefail
-          bash scripts/affected_set.sh "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/affected.txt"
-          [ -s "$RUNNER_TEMP/affected.txt" ] || { echo "::error::affected_set printed nothing"; exit 1; }
-          cat "$RUNNER_TEMP/affected.txt"
-      - name: Build, lint and test the affected crates
-        run: |
-          set -euo pipefail
-          if [ "$(cat "$RUNNER_TEMP/affected.txt")" = ALL ]; then
-            echo "ALL: cargo check --workspace"
-            cargo check --workspace
-            exit 0
-          fi
-          while read -r c; do
-            [ -n "$c" ] || continue
-            cargo clippy -p "$c" --lib -- -D warnings
-            cargo build -p "$c"
-            cargo test -p "$c" --lib
+          # Same image and resource caps as the cargo fmt step above; the workspace is read-only, the target dir is per run.
+          mkdir -p "$RUNNER_TEMP/pf/target"
+          cname="pr-fast-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          reap() { if docker rm -f "$cname" >/dev/null 2>&1; then :; fi; }
+          trap reap EXIT
+          timeout --foreground -k 30 2400 docker run --rm --init --name "$cname" --cpus 4 --memory 8g --memory-swap 8g --pids-limit 2048 \
+            -e CARGO_TARGET_DIR=/pf/target \
+            -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf" -w /w \
+            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            bash /w/scripts/ci/pr_fast_cargo.sh /pf
           done < "$RUNNER_TEMP/affected.txt"
 
   pr-light:
@@ -1097,20 +1090,22 @@ jobs:
         run: |
           set -euo pipefail
           [ "${DRAFT:-}" != true ] || { echo "gate: draft PR, full CI is not owed until ready_for_review"; exit 0; }
-          # GATE-CUT (ORDER 222): a pull_request owes only pr-light. Heavy rows run on push to main and nightly, never block a PR.
-          if [ "${EVT:-}" = pull_request ]; then
-            [ "${PRL:-}" = success ] || { echo "::error::pull_request: pr-light is '${PRL:-}', not success"; exit 1; }
-            [ "${PRF:-}" = success ] || { echo "::error::pull_request: pr-fast is '${PRF:-}', not success"; exit 1; }
-            echo "pull_request: pr-light and pr-fast passed; heavy rows are main-only and nightly"; exit 0
-          fi
           res() { printf '%s' "${1:-null}" | SEC="$2" jq -r '(. // {})[env.SEC].result // "missing"'; }
           # The old gate's needs, in its order: guard-tree, guard-cargo, ci (the
           # sovereign-ci gate), workspace-test, determinism-compare. gpu-quick and
           # cuda-unit were never in the gate; Q6 quorum, C324 moved them to LAB
           # (gpu-lab-nightly.yml), so no job of this workflow runs them.
           # workspace-test is its own job now (three shard jobs + the sum fan-in).
-          [ "$WT" = success ] || { echo "workspace-test failed: $WT"; exit 1; }
+          # GATE-CUT (ORDER 222): workspace-test is skipped on a pull_request by design, so only that event skips its result.
+          [ "${EVT:-}" = pull_request ] || [ "$WT" = success ] || { echo "workspace-test failed: $WT"; exit 1; }
           [ "$MST" = success ] || { echo "mg-reuse-self-test failed: $MST"; exit 1; }
+          # GATE-CUT (ORDER 222): a pull_request owes pr-light and pr-fast, and the guard self-tests above (MST) on every event.
+          # Heavy rows run on push to main and nightly, never block a PR.
+          if [ "${EVT:-}" = pull_request ]; then
+            [ "${PRL:-}" = success ] || { echo "::error::pull_request: pr-light is '${PRL:-}', not success"; exit 1; }
+            [ "${PRF:-}" = success ] || { echo "::error::pull_request: pr-fast is '${PRF:-}', not success"; exit 1; }
+            echo "pull_request: pr-light and pr-fast passed; mg-reuse-self-test passed; heavy rows are main-only and nightly"; exit 0
+          fi
           # --- PR-LIGHT-VERDICT-BEGIN (#5955, Noah 15:09Z; scripts/ci_mg_reuse.sh --self-test runs this block) ---
           # A pull_request owes pr-light AND every heavy job that runs on a push to main (one check set per repo,
           # decision: #7272 issuecomment-7007305270). pr-light passing is never a pass by itself: the block falls through to the
