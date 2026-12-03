@@ -192,6 +192,10 @@ pub fn check_active_delta(
     changed: &[u32],
     renders: Renders,
 ) -> DeltaCheck {
+    if cols == 0 {
+        // No grid to compare: refuse as a failed check rather than dividing by zero below.
+        return DeltaCheck { failures: vec!["cols is 0: no lens grid to compare".to_string()] };
+    }
     let mut failures = Vec::new();
     let cells = (before.width() / LENS_CELL_PX) * (before.height() / LENS_CELL_PX);
     for id in 0..cells {
