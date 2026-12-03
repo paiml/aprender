@@ -166,14 +166,14 @@ cargo run --example checkpoint_example --features checkpoint
 Minimize network transfers by scheduling tasks on workers that already have required data:
 
 ```text
-use repartir::{Pool, task::Task, scheduler::Scheduler};
+use repartir::{task::Task, scheduler::{Scheduler, WorkerId}};
 
 #[tokio::main]
 async fn main() -> repartir::error::Result<()> {
     let scheduler = Scheduler::with_capacity(100);
 
     // Track data locations
-    let worker_id = uuid::Uuid::new_v4();
+    let worker_id = WorkerId::new();
     scheduler.data_tracker()
         .track_data("dataset_A", worker_id).await;
     scheduler.data_tracker()
@@ -264,25 +264,25 @@ Repartir supports multiple execution backends via feature flags:
 ```toml
 [dependencies]
 # CPU only (default)
-aprender-distribute = "0.71"
+aprender-distribute = "0.75"
 
 # With GPU support (v1.1+)
-aprender-distribute = { version = "0.71", features = ["gpu"] }
+aprender-distribute = { version = "0.75", features = ["gpu"] }
 
 # With remote execution (v1.1+)
-aprender-distribute = { version = "0.71", features = ["remote"] }
+aprender-distribute = { version = "0.75", features = ["remote"] }
 
 # With TLS encryption (v1.1+)
-aprender-distribute = { version = "0.71", features = ["remote-tls"] }
+aprender-distribute = { version = "0.75", features = ["remote-tls"] }
 
 # With Parquet checkpointing (v2.0+)
-aprender-distribute = { version = "0.71", features = ["checkpoint"] }
+aprender-distribute = { version = "0.75", features = ["checkpoint"] }
 
 # With SIMD tensor operations (v2.0+)
-aprender-distribute = { version = "0.71", features = ["tensor"] }
+aprender-distribute = { version = "0.75", features = ["tensor"] }
 
 # All features
-aprender-distribute = { version = "0.71", features = ["full"] }
+aprender-distribute = { version = "0.75", features = ["full"] }
 ```
 
 ### GPU Executor (v1.1+)
@@ -376,7 +376,7 @@ async fn main() -> repartir::error::Result<()> {
     channel.publish("events", Message::text("Task completed")).await?;
 
     // All subscribers receive broadcast
-    if let Some(msg) = events.recv().await {
+    if let Ok(msg) = events.recv().await {
         println!("Event: {}", msg.as_text()?);
     }
 
