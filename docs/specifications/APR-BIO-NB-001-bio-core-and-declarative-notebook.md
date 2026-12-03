@@ -78,8 +78,8 @@ Exactly one new crate is added: `crates/aprender-bio` `[O]`. All other work exte
 - **Positive Dependency Allowlist:** `crates/aprender-bio/allowed-deps.txt` enumerates every crate permitted in the transitive dependency closure (`cargo tree -p aprender-bio -e normal --prefix none --no-dedupe`). A gate fails on any unlisted crate, reusing the existing pattern `[M5]`. That pattern is a Makefile target today; whether CI runs it was not measured `[U]`, so the `aprender-bio` row includes wiring the check into the required CI job.
 - **First-party inflate and deflate `[O]`:** DEFLATE (RFC 1951) decoding and encoding are written in safe Rust inside `aprender-bio::bgzf::deflate`, with the two wrappers the formats need: the gzip member (RFC 1952, CRC-32) that BGZF uses, and the zlib stream (RFC 1950, Adler-32) that the HDF5 `deflate` filter uses. The encoder falls back to a stored block (`BTYPE=00`) whenever a compressed block would be larger than the stored one. No outside compression crate is in the dependency closure of `aprender-bio`. Reasons: the decoder is the first code to touch untrusted bytes, so it must be under our contracts (P1); and one encoder at one fixed level gives the same bytes everywhere (P5). Consequence, stated once: BGZF written by `apr bio` is valid and readable by `samtools`, but is never byte-equal to `samtools` or `bgzip` output for the same input.
 - **What the lockfile has today `[M6]`:** `zstd` resolves to `zstd-sys`, which is C; `zlib-rs` is Rust with `unsafe` inside; `miniz_oxide` is present. None of them is used by `aprender-bio`. `zstd` and `lz4` are not needed by any Phase 1 or Phase 2 format in this spec and are not part of it.
-- **CRAM Codecs:** CRAM requires `bzip2`, `lzma`, and `rANS`. Under P1 each is first-party safe Rust inside `aprender-bio::cram` (`rans`, `bzip2`, `lzma`), decode only, one row each, and refused by name until its row lands. No outside codec crate is assumed.
-- **Zero `unsafe`:** The workspace sets `unsafe_code = "deny"`, but a crate gets it only if its own `Cargo.toml` has `[lints] workspace = true`; 48 member crates, `aprender-sparse` among them, do not `[M7]`. `aprender-bio` therefore carries both `[lints] workspace = true` and `#![forbid(unsafe_code)]`, and the `aprender-sparse` row adds the lint table there. Aligned buffers reuse `AlignedVec` in `aprender-core/src/native` `[M8]`; its alignment is a literal `64` with no named constant, which the row replaces with one. Tests for inflate and deflate use hand-built RFC 1951 vectors, our own round trip, and static committed fixtures; no outside codec is a dependency, not even a dev-dependency `[O]`.
+- **CRAM Codecs:** CRAM v3.0 requires `gzip`, `bzip2`, `lzma` and `rANS 4x8`; `gzip` uses the inflate of this crate. Under P1 each is first-party safe Rust inside `aprender-bio::cram` (`rans`, `bzip2`, `lzma`), decode only, one row each, and refused by name until its row lands. No outside codec crate is assumed.
+- **Zero `unsafe`:** The workspace sets `unsafe_code = "deny"`, but a crate gets it only if its own `Cargo.toml` has `[lints] workspace = true`; 48 member crates, `aprender-sparse` among them, do not `[M7]`. `aprender-bio` therefore carries both `[lints] workspace = true` and `#![forbid(unsafe_code)]`, and the `aprender-sparse` row adds the lint table there. Aligned buffers reuse `AlignedVec` in `aprender-core/src/native` `[M8]` (if that crate's dependency closure cannot meet the allowlist, the row moves the type to a leaf crate first); its alignment is a literal `64` with no named constant, which the row replaces with one. Tests for inflate and deflate use hand-built RFC 1951 vectors, our own round trip, and static committed fixtures; no outside codec is a dependency, not even a dev-dependency `[O]`.
 
 ## 5. Memory, Framing & Parallel Execution Model
 
@@ -204,7 +204,7 @@ All commands live under `apr bio`, accept `--threads <N>` and `--json`, and foll
 | Command | Function |
 |---|---|
 | `apr bio inspect <file>` | Prints detected format, spec version, header summary, and indexed record count |
-| `apr bio validate <file> [--lenient <rule>...]` | Strict grammar & binary layout validation; exit `4` on a violation of a grammar, layout or semantic rule; `15` only when the file uses a known construct that is not supported yet (for example a CRAM codec whose row has not landed); outputs rule/deviation counts |
+| `apr bio validate <file> [--lenient <rule>...]` | Strict grammar & binary layout validation; exit `4` on a violation of a grammar, layout or semantic rule; `12` when the file uses a known construct whose row has not landed (for example a CRAM codec); `15` when a stated constraint refuses the input; outputs rule/deviation counts |
 | `apr bio convert <in> -o <out> [--drop-qualities]` | Lossless same-family conversion (`SAM<->BAM`, `VCF<->BCF`, `plain<->BGZF`). Lossy `FASTQ->FASTA` requires explicit `--drop-qualities`; `FASTA->FASTQ` is refused (P3) |
 | `apr bio index <file>` | Generates `.bai`, `.csi`, `.tbi`, `.fai`, or `.gzi`; `.bai` and `.tbi` are refused for a contig longer than $2^{29}$ bases, naming `.csi` |
 | `apr bio view <file> [region]` | Streams records as canonical text, optionally sliced via index by `chr:start-end` |
@@ -336,10 +336,10 @@ record:
   - `external`: one declared call to an outside tool (Part VII);
   - `inert`: imported code kept as text, present only until someone rewrites it; it fails `comply`. Written `inert: { language: python, source: "..." }`; stored cell outputs from an import sit under `imported_outputs:` (id, media type, `sha256`) and are shown, never compared.
 - A step reads only `inputs.<id>` or `<earlier step id>.<output id>`. A forward or self reference is rejected by the shapes (`NB-ORDER-001`).
-- A model, adapter, dataset, font, mesh or any other file a step uses is a notebook input with a hash. A step never names a path or a remote source directly.
+- A model, adapter, dataset, font, mesh or any other file a step uses is a notebook input with a hash. A step never names a path or a remote source directly; the one exception is the `url` of `io.fetch`, which is the thing being pinned.
 - **Comparison class:** each output's class (`bytes`, `float`, `metric`) comes from the primitive manifest. The notebook may repeat it as `compare:`; if it does, it must equal the manifest's. A `float` or `metric` output carries its bound in the notebook (`bound:` or `metric:`), or takes the default the manifest declares. An output with no `compare:` key has the manifest's class.
 - **`inert` steps and `run`:** `run` on a draft skips an `inert` step and records that it did. `run --finalize` refuses a notebook that has one (exit `15`).
-- **Blob store:** outputs live beside the notebook in `.apr-nb/blobs/sha256-<64 hex>`, the layout `apr-cli` already uses `[M12]`. The directory is ignored by git; `bundle` collects it. The store is a cache, never a requirement `[O]`: `verify` needs only the notebook, the record and the pinned inputs (committed, or already fetched). It re-runs every step and compares each new output with the hash in the notebook. An output that must be compared by a bound (a different execution class) needs the recorded blob; when that blob is absent the output is reported as not measured and `verify` fails.
+- **Blob store:** outputs live beside the notebook in `.apr-nb/blobs/sha256-<64 hex>`, the layout `apr-cli` already uses `[M12]`. The directory is ignored by git; `bundle` collects it. The store is a cache, never a requirement `[O]`: `verify` needs only the notebook, the record and the pinned inputs (committed, or already fetched). It re-runs every step and compares each new output with the hash in the notebook. In the recorded execution class every output must match byte for byte, so each step runs on re-computed inputs that equal the recorded ones and no blob is read. Three cases do need a recorded blob: an output compared by a bound (another execution class), together with the steps that read it; an `attested` output; and an `io.fetch` output under `--offline`. When such a blob is absent the output is reported as not measured and `verify` exits `3`; a notebook with those cases is verified from a bundle or a restored store.
 - **Draft and finalized:** a notebook with a missing output hash or no `record.chain_head` must say `state: draft`. `apr notebook run --finalize` fills the hashes, pins `requires.apr` to the running version, writes the chain head and sets `state: finalized`.
 
 ## 5. Shapes
@@ -457,7 +457,7 @@ All under `apr notebook`. `lint`, `score` and `comply` are three views of one ru
 | Contract coverage | 20 | $20 \times$ the fraction of steps in $S$ with at least one contract, listed by the step or by its manifest, every one green in the record |
 | Prose coverage | 15 | $15 \times$ the fraction of steps in $S$ that are not in a run of more than three compute steps with no `prose` step between them (the `lint` rule) |
 
-$S$ holds every compute step and every `inert` step. An `inert` step is not a compute step (it never runs), but it is scored as a step that earns nothing: no contract, one unpinned output, and it counts in the prose rule. A notebook with no step in $S$ (prose only) has nothing to reproduce and takes the three step-based parts in full. The total is rounded down to an integer.
+$S$ holds every compute step and every `inert` step. An `inert` step is not a compute step (it never runs), but it is scored as a step that earns nothing: no reproducibility point, no contract, and it counts in the prose rule. A notebook with no step in $S$ (prose only) has nothing to reproduce and takes the three step-based parts in full. The total is rounded down to an integer.
 
 - **Two numbers.** `score` prints the score as above, and the *owned score*: the same formula with `external` steps and their outputs left out of $S$ and $O$. An outside output never earns full reproducibility points (N6); whether the printed total falls depends on the other parts. `comply` compares the floor with the owned score, so that a short notebook with one declared, allow-listed outside step is not failed by arithmetic. This keeps both operator decisions, "pass when allow-listed and recorded" and "scored lower"; the operator confirmed it (C19). If $S$ is not empty but holds no `primitive` step, the owned score is 0 and `comply` fails: a notebook made only of outside tools is not what the gate certifies.
 - **Floor.** Set per repository in a checked-in `apr-notebook.toml`; the default is 85. A shape violation or a `verify` failure fails `comply` whatever the score.
@@ -496,7 +496,7 @@ The Python parser behind that front end is an outside crate today, and `apr` is 
 - **Phase 4:** `sim.agents`; the CPU 3D rasterizer; the interactive 3D view.
 - **Phase 5:** WebAssembly plugins (Part VII, Section 5).
 
-A row is done when its falsification test is green on the installed release binary. Not measured counts as red.
+A row is done when its falsification test is green on the installed release binary. A row behind a feature that released builds leave off (`import`) is done when green on a release-profile binary built with that feature. Not measured counts as red.
 
 | Contract | Statement | Falsified by (planted defect) |
 |---|---|---|
@@ -507,10 +507,10 @@ A row is done when its falsification test is green on the installed release bina
 | `NB-IMPORT-001` | `import` starts no process, opens no socket, keeps every unmapped cell as `inert`, and an `inert` notebook fails `comply` | An `.ipynb` whose cells try to run a program, plus a process-count check |
 | `NB-PARITY-001` | A primitive marked `wasm_replay: exact` gives the same output hash natively and in WebAssembly | A build with a changed reduction order |
 | `NB-FLOAT-001` | `verify` uses bytes within the recorded execution class (the bound, for a primitive that declares `bytes_within_class: false`), the declared bound elsewhere, and prints which | A `verify` that applies the bound inside the recorded class; one that demands bytes from a primitive declaring `bytes_within_class: false`; a receipt line that names the wrong rule |
-| `NB-SIM-001` to `NB-SIM-004` | Part V, Section 3 | there |
-| `NB-RENDER-001`, `NB-RENDER-002`, `NB-3D-001` | Part V, Sections 4 and 5 | there |
-| `NB-TUNE-001` to `NB-TUNE-003` | Part VI | there |
-| `NB-EXT-001` | Part VII | there |
+| `NB-SIM-001` to `NB-SIM-004` | Part V, Section 3 | in the contract table of that section |
+| `NB-RENDER-001`, `NB-RENDER-002`, `NB-3D-001` | Part V, Sections 4 and 5 | in the contract table of that section |
+| `NB-TUNE-001` to `NB-TUNE-003` | Part VI | in the contract table of that section |
+| `NB-EXT-001` | Part VII | in the contract table of that section |
 
 ---
 
@@ -644,7 +644,7 @@ Tests: each accepted construct has one fixture that must pass and one planted vi
 | `nb:FrameSetShape` | `nb:FrameSetOutput` (declared kind of the output) | exactly one `fps` matching `^[1-9][0-9]*$` (the manifest itself exists only after the run: `NB-RENDER-002`) | Core |
 | `nb:FigureFontShape` | `nb:FigureStep` in a finalized notebook | a figure that draws text has `font`, a pinned input | SPARQL |
 | `nb:MetricBoundShape` | `nb:MetricOutput` | exactly one metric name and one bound | Core |
-| `nb:FloatBoundShape` | `nb:FloatOutput` | exactly one bound name and value, from the notebook or the manifest default | Core |
+| `nb:FloatBoundShape` | `nb:FloatOutput` | exactly one bound name and value on the output node. The extractor copies the manifest's `default_bound` onto an output that states none, so the shape reads one node | Core |
 | `nb:CompareMatchesShape` | `nb:Output` with a `compare:` key | the key equals the manifest's class | SPARQL |
 | `bio:FormatModuleShape` | format module | has a grammar or layout file and a manifested fixture | SPARQL |
 | `bio:FeaturizerContractShape` | featurizer | has `BIO-ALLOC-001`, and `BIO-KMER-001` for a k-mer featurizer | SPARQL |
@@ -682,7 +682,7 @@ What a primitive must do to promise bytes within a class:
 - **NaN bits are canonical** wherever a NaN can reach an output.
 - **A primitive that cannot promise this** (some GPU training paths cannot) declares `bytes_within_class: false` with a reason in its manifest. Its outputs are then compared by their bound in every class, and the receipt says so. `lint` reports it.
 
-How `verify` treats a chain of steps: each compute step is re-run on the *recorded* blobs of its inputs, which are first checked against their hashes. A `float` output that is within its bound on another machine therefore does not change the input bytes of the `bytes` step after it, and a figure drawn from principal components is checked against the recorded components.
+How `verify` treats a chain of steps: each compute step is re-run on the *recorded* bytes of its inputs: the re-computed output when it matched its hash byte for byte, otherwise the recorded blob, checked against its hash (Part II, Section 4 says when a blob is required). A `float` output that is within its bound on another machine therefore does not change the input bytes of the `bytes` step after it, and a figure drawn from principal components is checked against the recorded components.
 
 - The choice of rule is mechanical, from the record, not a flag.
 - A `float` or `metric` output without a bound is rejected by the shapes (`nb:FloatBoundShape`, `nb:MetricBoundShape`). Named bounds in this version: `max_abs`, the largest element-wise absolute difference; and `subspace`, the sine of the largest principal angle between the recorded and the recomputed component spans, used for principal components because single vectors are not stable when singular values are close.
@@ -759,7 +759,7 @@ A reference that does not resolve to a node (a misspelt step id, an output no st
 | `sim.agents` | Declared entities, rules and events on the discrete-event scheduler | `aprender-simulate` | 4 |
 
 - Every bio generator writes the data and a truth table (what was planted, where). The truth table is what lets a later step check a method against known answers.
-- Equations in `sim.ode` and `sim.stochastic` are data in a small expression grammar `[O]`: `expr = term *( ("+" / "-") term )`; `term = factor *( ("*" / "/") factor )`; `factor = [ "-" ] power`; `power = atom [ "^" factor ]`; `atom = number / call / name / "(" expr ")"`; `call = func "(" expr *( "," expr ) ")"`; `func` is one of `exp`, `log`, `sqrt`, `sin`, `cos`, `min`, `max`; `name = ALPHA *( ALPHA / DIGIT / "_" )` and must be a declared state or parameter; `number` is a decimal with an optional exponent; spaces may separate tokens. Evaluation follows the parse tree with first-party math, no reordering and no fused operation. There are no loops, no user functions and no general-purpose language.
+- Equations in `sim.ode` and `sim.stochastic` are data in a small expression grammar `[O]`: `expr = term *( ("+" / "-") term )`; `term = factor *( ("*" / "/") factor )`; `factor = [ "-" ] power`; `power = atom [ "^" factor ]`; `atom = number / call / name / "(" expr ")"`; `call = func "(" expr *( "," expr ) ")"`; `func` is one of `exp`, `log`, `sqrt`, `sin`, `cos` (one argument), `min`, `max` (two arguments), written as case-sensitive strings (RFC 7405 `%s`); `name = ALPHA *( ALPHA / DIGIT / "_" )` and must be a declared state or parameter; `number` is a decimal with an optional exponent; spaces may separate tokens. Evaluation follows the parse tree with first-party math, no reordering and no fused operation. There are no loops, no user functions and no general-purpose language.
 - A trajectory is written in one canonical binary form with a header (seed, step, variable names); JSON Lines and CSV are views of it.
 
 ## 3. Entry conditions
@@ -891,7 +891,7 @@ The hash chain is the record. The existing run database keeps working: each tuni
 
 ## 1. Why this part exists
 
-Some work will not be an owned primitive: a renderer such as Blender, a video encoder, a tuning library that appears next year. The operator's rule `[O]`: never include a third party's code, only enable it. This part is the single place where a step is not an owned primitive. `apr-cli` starts about fifteen outside programs today with no rule about it `[M15]`; the notebook does not copy that.
+Some work will not be an owned primitive: a renderer such as Blender, a video encoder, a tuning library that appears next year. The operator's rule `[O]`: never include a third party's code, only enable it (the `import` parser is the one named exception, under N6). This part is the single place where a step is not an owned primitive. `apr-cli` starts about fifteen outside programs today with no rule about it `[M15]`; the notebook does not copy that.
 
 ## 2. The `external` step
 
@@ -917,7 +917,7 @@ Some work will not be an owned primitive: a renderer such as Blender, a video en
 - **Verify:**
   - determinism `bytes`: re-run, bytes must match;
   - a named metric: re-run, within the bound;
-  - `none`: the entry is reported as `attested, not reproduced`. The recorded output hash is still checked against the blob;
+  - `none`: the entry is reported as `attested, not reproduced`. The recorded output hash is still checked against the blob, which must be present (exit `3` otherwise);
   - the manifest declares `bytes` or a comparison and the tool is absent on the verifying machine, or its version is outside the accepted range: the output is *not measured*. `verify` says so by tool name and fails. It is never downgraded to attested, because that would let a missing tool pass a claim nobody checked.
 - **Comply `[O]`:** passes when the tool is on the repository allow-list in `apr-notebook.toml`, its hash and version are recorded, and its output is reproduced, or attested because the manifest declares `none`. An outside step lowers the printed score; the floor is compared with the owned score (Part II, Section 8, C19). The receipt lists every outside step.
 - **Browser replay:** always `inspect_only`.
