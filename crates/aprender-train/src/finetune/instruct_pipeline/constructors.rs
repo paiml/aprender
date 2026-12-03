@@ -401,13 +401,13 @@ impl InstructPipeline {
         if !adapter_path.exists() {
             return Ok(());
         }
-        let (_config, weights) = crate::lora::load_adapter_peft(model_dir).map_err(|e| {
+        let (config, weights) = crate::lora::load_adapter_peft(model_dir).map_err(|e| {
             crate::Error::ConfigError(format!(
                 "trained adapter '{}' could not be read: {e}",
                 adapter_path.display()
             ))
         })?;
-        Self::inject_adapter_weights(lora_layers, &weights, num_layers)?;
+        Self::inject_adapter_weights(lora_layers, &config, &weights, num_layers)?;
         eprintln!(
             "[adapter] Loaded trained LoRA adapter ({} tensors) from {}",
             weights.len(),
@@ -440,6 +440,38 @@ impl InstructPipeline {
         (idx < num_layers).then(|| (idx * 2 + usize::from(is_v), is_a))
     }
 
+    /// Refuse an adapter that leaves a configured q_proj/v_proj slot empty, or whose
+    /// `lora_alpha / r` is not the scale the layers apply.
+    fn check_adapter_fit(
+        config: &crate::lora::PeftAdapterConfig,
+        lora_layers: &[LoRALayer],
+        num_layers: usize,
+        taken: &std::collections::HashSet<(usize, bool)>,
+    ) -> crate::Result<()> {
+        let targets = |lora_idx: usize| {
+            let proj = if lora_idx % 2 == 0 { "q_proj" } else { "v_proj" };
+            config.target_modules.iter().any(|t| t == proj)
+        };
+        let empty = (0..num_layers * 2)
+            .filter(|&i| targets(i))
+            .flat_map(|i| [(i, true), (i, false)])
+            .filter(|slot| !taken.contains(slot))
+            .count();
+        if empty > 0 {
+            return Err(crate::Error::ConfigError(format!(
+                "adapter leaves {empty} configured slots empty"
+            )));
+        }
+        let scale = config.lora_alpha / config.r as f32;
+        match lora_layers.iter().find(|l| (l.scale() - scale).abs() > 1e-6) {
+            Some(layer) => Err(crate::Error::ConfigError(format!(
+                "adapter scale {scale} does not match the layer scale {}",
+                layer.scale()
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Inject trained adapter weights from PEFT format into LoRA layers (ENT-269).
     ///
     /// Maps PEFT tensor names (e.g., `base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight`)
@@ -448,9 +480,11 @@ impl InstructPipeline {
     /// # Errors
     /// Returns `Error::ConfigError` when the adapter has no tensors or when some of them
     /// do not fill their own q_proj/v_proj slot of this model at that slot's size
-    /// (FT-21: a partial load is a refused load).
+    /// (FT-21: a partial load is a refused load), leave a configured slot empty, or
+    /// were trained at another `lora_alpha / r` scale.
     fn inject_adapter_weights(
         lora_layers: &mut [LoRALayer],
+        config: &crate::lora::PeftAdapterConfig,
         weights: &[(String, Vec<f32>)],
         num_layers: usize,
     ) -> crate::Result<()> {
@@ -476,6 +510,7 @@ impl InstructPipeline {
                 weights.len()
             )));
         }
+        Self::check_adapter_fit(config, lora_layers, num_layers, &taken)?;
         for (lora_idx, is_a, data) in staged {
             let tensor = Tensor::from_vec(data.clone(), true);
             if is_a {
