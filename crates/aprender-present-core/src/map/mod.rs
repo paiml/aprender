@@ -16,6 +16,7 @@ pub mod dock_switch;
 pub mod hex;
 pub mod interact;
 pub mod layers;
+pub mod link;
 pub mod live;
 pub mod lod;
 pub mod minimap;
@@ -39,6 +40,7 @@ pub use interact::Interaction;
 pub use layers::{
     EntityId, Event, Layers, LensId, Outcome, OverlayChange, Renders, CACHE_MARGIN_PX,
 };
+pub use link::copy_link;
 pub use live::{hash_values, LiveColumns};
 pub use lod::{tier_for_radius, LodTier, BOUNDARIES_PX};
 pub use minimap::Minimap;
