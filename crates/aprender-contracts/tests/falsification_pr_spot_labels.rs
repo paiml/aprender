@@ -1023,19 +1023,111 @@ fn empty_and_missing_dir_fail() {
     assert!(judge(&d.path().join("absent")).is_err());
 }
 
-// ORDER 238: the job runs on the spot pr-x64 seats, as pr-fast and preflight do. The guard step pulls from
-// localhost:5000, which burst seats did not serve (run 47095478075); whether pr-x64 seats do is a known risk
-// recorded in the PR, not a routing assertion.
-#[test]
-fn guard_job_routes_to_the_spot_pr_x64_seats() {
-    let text = fs::read_to_string(repo().join(".github/workflows/ci.yml")).unwrap();
+// ORDER 238 + Noah 12:36Z: pr-x64 is for pull_request only, never merge_group, push or release. mg-reuse-self-test and
+// nightly-preflight's `preflight` also run on merge_group (and push), so each runs-on is an event split: pull_request goes to the
+// spot pr-x64 seats (no intel label), every other event stays on the intel clean-room seats. pr-x64 is NOT added to
+// SPOT_SEAT_LABELS: rule (a) would then turn pr-light's `[..., pr-x64]` branch red (it carries no label past pr-x64).
+const PR_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "pr-x64", "aprender"];
+const OTHER_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "clean-room", "intel"];
+
+/// `github.event_name == 'pull_request' && fromJSON('A') || fromJSON('B')` -> Ok when A is exactly PR_BRANCH
+/// and B exactly OTHER_BRANCH (so no intel on the pr-x64 branch, no pr-x64 on any other event).
+fn event_split(ro: &Value) -> Result<(), String> {
+    let s = ro.as_str().ok_or("runs-on is not an expression string")?;
+    let inner = s
+        .trim()
+        .strip_prefix("${{")
+        .and_then(|r| r.strip_suffix("}}"))
+        .map(str::trim)
+        .ok_or("runs-on is not a ${{ }} expression")?;
+    let (a, b) = ternary(inner).ok_or("runs-on is not `cond && fromJSON(A) || fromJSON(B)`")?;
+    let (cond, _) = inner.rsplit_once(" && fromJSON('").ok_or("no && branch")?;
+    if cond.trim() != "github.event_name == 'pull_request'" {
+        return Err(format!("condition is not the pull_request test: {cond}"));
+    }
+    let labels = |t: &str| serde_yaml::from_str::<Vec<String>>(t).map_err(|e| e.to_string());
+    if labels(a)? != PR_BRANCH {
+        return Err(format!("pull_request branch is not {PR_BRANCH:?}: {a}"));
+    }
+    if labels(b)? != OTHER_BRANCH {
+        return Err(format!(
+            "non-pull_request branch is not {OTHER_BRANCH:?}: {b}"
+        ));
+    }
+    Ok(())
+}
+
+fn real_runs_on(file: &str, job: &str) -> Value {
+    let text = fs::read_to_string(repo().join(".github/workflows").join(file)).unwrap();
     let doc: Value = serde_yaml::from_str(&text).unwrap();
-    let ro = &doc["jobs"]["mg-reuse-self-test"]["runs-on"];
-    let want: Value = serde_yaml::from_str("[self-hosted, Linux, X64, pr-x64, aprender]").unwrap();
-    assert_eq!(
-        ro, &want,
-        "mg-reuse-self-test is not on the spot pr-x64 seats"
+    doc["jobs"][job]["runs-on"].clone()
+}
+
+#[test]
+fn pr_x64_jobs_are_split_by_event() {
+    for (f, j) in [
+        ("ci.yml", "mg-reuse-self-test"),
+        ("nightly-preflight.yml", "preflight"),
+    ] {
+        let ro = real_runs_on(f, j);
+        assert_eq!(event_split(&ro), Ok(()), "{f} job {j}: {ro:?}");
+    }
+}
+
+// Each row turns the real guard red. Mutations: intel on the pr-x64 branch; pr-x64 on the merge_group branch; a plain label list
+// (no split, so pr-x64 serves merge_group); the wrong condition; the branches swapped.
+#[test]
+fn event_split_must_fail_rows() {
+    let good = real_runs_on("ci.yml", "mg-reuse-self-test");
+    let g = good.as_str().unwrap().to_string();
+    let rows = [
+        (
+            "intel-on-pr-branch",
+            g.replace("\"aprender\"", "\"aprender\",\"intel\""),
+        ),
+        (
+            "pr-x64-on-merge-group",
+            g.replace("\"clean-room\",\"intel\"", "\"pr-x64\",\"aprender\""),
+        ),
+        (
+            "wrong-condition",
+            g.replace("== 'pull_request'", "!= 'merge_group'"),
+        ),
+        (
+            "always-pr-x64",
+            "[self-hosted, Linux, X64, pr-x64, aprender]".to_string(),
+        ),
+        (
+            "always-intel",
+            "[self-hosted, Linux, X64, clean-room, intel]".to_string(),
+        ),
+    ];
+    for (name, ro) in rows {
+        assert_ne!(ro, g, "row {name} changed nothing");
+        assert!(
+            event_split(&Value::String(ro)).is_err(),
+            "row {name} stayed green"
+        );
+    }
+    let swapped = format!(
+        "${{{{ github.event_name == 'pull_request' && fromJSON('{}') || fromJSON('{}') }}}}",
+        serde_json_labels(&OTHER_BRANCH),
+        serde_json_labels(&PR_BRANCH)
     );
+    assert!(
+        event_split(&Value::String(swapped)).is_err(),
+        "swapped branches stayed green"
+    );
+}
+
+fn serde_json_labels(l: &[&str]) -> String {
+    format!(
+        "[{}]",
+        l.iter()
+            .map(|x| format!("\"{x}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
 }
 
 // label SUBSET routing, on the real x86-main job and on scratch workflows
