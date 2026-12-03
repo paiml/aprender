@@ -9,6 +9,20 @@ use crate::GpuError;
 // CPU Device Implementation
 // ============================================================================
 
+/// Parse a `temp*_input` sysfs value (millidegrees Celsius) into degrees Celsius.
+///
+/// Returns `None` for unparseable text and for values at or below absolute zero
+/// (-273.15 C): unwired zones and driver error codes report such sentinels, and
+/// they are not temperatures.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) fn parse_millidegrees(content: &str) -> Option<f64> {
+    let millidegrees = content.trim().parse::<i64>().ok()?;
+    if millidegrees <= -273_150 {
+        return None;
+    }
+    Some(millidegrees as f64 / 1000.0)
+}
+
 /// CPU compute device using sysinfo
 #[derive(Debug)]
 pub struct CpuDevice {
@@ -143,22 +157,20 @@ impl CpuDevice {
     fn read_temperature() -> Option<f64> {
         #[cfg(target_os = "linux")]
         {
-            // Try hwmon thermal zones
+            // Try hwmon thermal zones; a sentinel zone falls through to the next one
             if let Ok(entries) = std::fs::read_dir("/sys/class/hwmon") {
                 for entry in entries.flatten() {
                     let temp_path = entry.path().join("temp1_input");
                     if let Ok(content) = std::fs::read_to_string(&temp_path) {
-                        if let Ok(millidegrees) = content.trim().parse::<i64>() {
-                            return Some(millidegrees as f64 / 1000.0);
+                        if let Some(celsius) = parse_millidegrees(&content) {
+                            return Some(celsius);
                         }
                     }
                 }
             }
             // Fallback to thermal_zone
             if let Ok(content) = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp") {
-                if let Ok(millidegrees) = content.trim().parse::<i64>() {
-                    return Some(millidegrees as f64 / 1000.0);
-                }
+                return parse_millidegrees(&content);
             }
         }
         None

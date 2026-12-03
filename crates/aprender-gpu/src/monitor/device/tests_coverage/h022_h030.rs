@@ -175,9 +175,8 @@ fn h027_cpu_device_temperature_value() {
     // Temperature may or may not be available depending on hardware/permissions
     match cpu.compute_temperature_c() {
         Ok(temp) => {
-            // Sensors on some hosts report well below -60 C (offset or unwired zones), so the
-            // host range is not asserted. Only reject values that cannot be a temperature.
-            assert!(temp.is_finite(), "Temperature should be finite, got {temp}");
+            // read_temperature drops sentinels at or below absolute zero, so any reading
+            // that gets through is above -273.15 C on every host. No host range is asserted.
             assert!(
                 temp > -273.15,
                 "Temperature should be above absolute zero, got {temp}"
@@ -188,6 +187,22 @@ fn h027_cpu_device_temperature_value() {
         }
         Err(e) => panic!("Unexpected error: {:?}", e),
     }
+}
+
+#[test]
+fn h027_parse_millidegrees_accepts_physical_readings() {
+    use super::super::cpu::parse_millidegrees;
+    assert_eq!(parse_millidegrees("45000\n"), Some(45.0));
+    assert_eq!(parse_millidegrees("-273149"), Some(-273.149));
+}
+
+#[test]
+fn h027_parse_millidegrees_rejects_sentinels_and_garbage() {
+    use super::super::cpu::parse_millidegrees;
+    // Mutation check: deleting the `<= -273_150` guard turns both sentinel asserts red.
+    assert_eq!(parse_millidegrees("-273150"), None);
+    assert_eq!(parse_millidegrees("-300000"), None);
+    assert_eq!(parse_millidegrees("not-a-number"), None);
 }
 
 // =========================================================================
