@@ -52,13 +52,13 @@ function judge_job(    excl, pr, target, release) {
         bad(job, "lands on clean-room for pull_request: " target)
     # every job of a release/tag workflow, and every job NAMED release/publish/sign/tag/attest anywhere, stays on clean-room.
     # Exempt: intel host-state, macOS builds, and matrix-driven GPU release lanes (binary-release.yml runs cuda on yoga/gx10
-    # through matrix.labels). The matrix exemption is a policy question for an operator ruling, not settled here.
+    # through matrix.labels; ONLY the key `labels` is exempt, any other matrix key falls to the not-on-clean-room refusal). The matrix exemption is a policy question for an operator ruling, not settled here.
     # word match, so design/assign/staging/prerelease do not count as sign/tag/release
     # word-start prefix, so signing/publishing/releasing match; design/staging/prerelease do not (fail closed on -ature etc.)
     rel_job = (tolower(job) ~ /(^|[^a-z])(release|releas|publish|sign|tag|attest)[a-z]*/)
     if ((release || rel_job) && !pr && target !~ /clean-room/ && !is_intel(target) && tolower(target) !~ /macos/) {
         # matrix-driven release lane: exempt only while every labels: entry in the file names cuda or clean-room (END checks)
-        if (target ~ /matrix[.]/) mx_seen = 1
+        if (target ~ /matrix[.]labels([^A-Za-z0-9_]|$)/) mx_seen = 1
         else bad(job, "release job is not on clean-room: " target)
     }
 }

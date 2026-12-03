@@ -54,6 +54,7 @@ expect_red "release-triggered job with an unmatched name on a literal tier2 labe
 expect_pass "matrix-driven GPU release lane (exemption under operator review, pinned here)" "$fx/good-release-matrix-gpu"
 expect_red "matrix release lane whose labels name a spot seat (exemption narrowed)" "$fx/bad-release-matrix-spot"
 expect_red "matrix release lane whose runner expression names a spot seat" "$fx/bad-release-matrix-expr-spot"
+expect_red "matrix release lane driven by a non-labels key (pool) on a spot seat" "$fx/bad-release-matrix-pool-key"
 expect_red "block-form tags: trigger in a file not named as a release" "$fx/bad-tags-block"
 expect_red "reusable workflow_call callee with a clean-room PR-path job" "$fx/bad-callee"
 expect_red "publish-named job on a static tier2 label on push" "$fx/bad-publish-named"
