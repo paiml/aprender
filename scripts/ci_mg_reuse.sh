@@ -747,10 +747,10 @@ STUB
   poolmut pool-back-on-pr-only "does not land on the clean-room pool" '/^  x86-main-advisories:$/,/^    steps:/{s/clean-room"\]/clean-room","pr-only"]/}'
   poolmut pool-advisories-takes-mq "does not land on the clean-room pool" '/^  x86-main-advisories:$/,/^    steps:/{s/clean-room"\]/mq"]/}'
   poolmut pool-advisories-event-conditional "does not land on the clean-room pool" '/^  x86-main-advisories:$/,/^    steps:/{s/^    runs-on: .*/    runs-on: ${{ github.event_name == '"'"'merge_group'"'"' \&\& fromJSON('"'"'["clean-room"]'"'"') || fromJSON('"'"'["clean-room"]'"'"') }}/}'
-  poolmut mq-lane-uncertified-seat "does not land on the clean-room pool" '/^  x86-main:$/,/^    steps:/{s/clean-room"\]/mq"]/}'
+  poolmut mq-lane-uncertified-seat "does not land on the clean-room pool" '/^  x86-main:$/,/^    steps:/{s/clean-room\]/mq]/}'
   poolmut mq-lane-uncertified-seat-shard "does not land on the clean-room pool" '/^  workspace-test-shard:$/,/^    steps:/{s/clean-room"\]/mq"]/}'
   poolmut mq-lane-uncertified-seat-guards "does not land on the clean-room pool" '/^  guards:$/,/^    steps:/{s/clean-room\]/mq]/}'
-  poolmut third-label-on-x86-main "does not land on the clean-room pool" '/^  x86-main:$/,/^    steps:/{s/clean-room"\]/clean-room","build"]/}'
+  poolmut third-label-on-x86-main "does not land on the clean-room pool" '/^  x86-main:$/,/^    steps:/{s/clean-room\]/clean-room, build]/}'
 
   # S1 (20X): mg-reuse runs on push only, so on merge_group it is SKIPPED and every dependent
   # runs only because its own `if:` carries !cancelled()/always() (a skipped need otherwise skips
