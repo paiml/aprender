@@ -175,11 +175,11 @@ fn h027_cpu_device_temperature_value() {
     // Temperature may or may not be available depending on hardware/permissions
     match cpu.compute_temperature_c() {
         Ok(temp) => {
-            // read_temperature drops sentinels at or below absolute zero, so any reading
-            // that gets through is above -273.15 C on every host. No host range is asserted.
+            // read_temperature drops readings outside -60..=150 C, so any reading that
+            // gets through is inside that window on every host.
             assert!(
-                temp > -273.15,
-                "Temperature should be above absolute zero, got {temp}"
+                (-60.0..=150.0).contains(&temp),
+                "Temperature should be in plausible range, got {temp}"
             );
         }
         Err(GpuError::NotSupported(_)) => {
@@ -193,7 +193,8 @@ fn h027_cpu_device_temperature_value() {
 fn h027_parse_millidegrees_accepts_physical_readings() {
     use super::super::cpu::parse_millidegrees;
     assert_eq!(parse_millidegrees("45000\n"), Some(45.0));
-    assert_eq!(parse_millidegrees("-273149"), Some(-273.149));
+    assert_eq!(parse_millidegrees("150000"), Some(150.0));
+    assert_eq!(parse_millidegrees("-60000"), Some(-60.0));
 }
 
 #[test]
@@ -202,6 +203,10 @@ fn h027_parse_millidegrees_rejects_sentinels_and_garbage() {
     // Mutation check: deleting the `<= -273_150` guard turns both sentinel asserts red.
     assert_eq!(parse_millidegrees("-273150"), None);
     assert_eq!(parse_millidegrees("-300000"), None);
+    // Plausibility window: garbage non-sentinel readings are rejected too.
+    assert_eq!(parse_millidegrees("999999"), None);
+    assert_eq!(parse_millidegrees("150001"), None);
+    assert_eq!(parse_millidegrees("-60001"), None);
     assert_eq!(parse_millidegrees("not-a-number"), None);
 }
 

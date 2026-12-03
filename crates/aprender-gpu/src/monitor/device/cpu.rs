@@ -11,13 +11,13 @@ use crate::GpuError;
 
 /// Parse a `temp*_input` sysfs value (millidegrees Celsius) into degrees Celsius.
 ///
-/// Returns `None` for unparseable text and for values at or below absolute zero
-/// (-273.15 C): unwired zones and driver error codes report such sentinels, and
-/// they are not temperatures.
+/// Returns `None` for unparseable text and for values outside the plausibility
+/// window -60..=150 C: unwired zones and driver error codes report sentinels
+/// (absolute zero and below) or garbage, and they are not CPU temperatures.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) fn parse_millidegrees(content: &str) -> Option<f64> {
     let millidegrees = content.trim().parse::<i64>().ok()?;
-    if millidegrees <= -273_150 {
+    if !(-60_000..=150_000).contains(&millidegrees) {
         return None;
     }
     Some(millidegrees as f64 / 1000.0)
