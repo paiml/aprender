@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # nightly_preflight.sh -- the nightly's PREFLIGHT, run on a PR before merge (APR-GREEN-001 item 3). No train run.
 #
-# Runs on the SAME pool the nightly's `train` job pins (so landing here proves that pool has a runner), then:
+# Runs on the spot pr-x64 pool (ORDER 238; it no longer shares the nightly `train` pool, so it does not prove that pool has a runner), then:
 #   routing      nightly-train.yml pins the intel clean-room pool (scripts/check_nightly_train_pool.sh, #7375) AND the
-#                `preflight` job of nightly-preflight.yml asks for exactly the pool `train` asks for (no drift between them)
+#                `preflight` job of nightly-preflight.yml asks for exactly the spot pool [$SPOT_POOL]
 #   tools        scripts/check_tool_versions.sh (pmat/bashrs == tools.toml) and `rustc` == rust-toolchain.toml channel
 #   credentials  scripts/release/nightly_train.sh --probe-no-token (no registry token reachable from this runner's uid)
 #
@@ -27,6 +27,8 @@ job_runs_on() { # workflow job -> normalized runs-on text (labels lower-cased, s
     | tr "[],\"'" '     ' | tr '[:upper:]' '[:lower:]' | tr -s ' ' '\n' | grep -v '^$' | sort | paste -sd' ' -
 }
 
+SPOT_POOL="aprender linux pr-x64 self-hosted x64" # normalized (job_runs_on) form of [self-hosted, Linux, X64, pr-x64, aprender]
+
 step_routing() {
   local wf="$ROOT/.github/workflows/nightly-train.yml" me="$ROOT/.github/workflows/nightly-preflight.yml" a b
   if ! bash -c "${NPF_POOL_CMD:-bash \"$ROOT/scripts/check_nightly_train_pool.sh\"}" > /dev/null 2>&1; then
@@ -34,8 +36,8 @@ step_routing() {
   fi
   a="$(job_runs_on "$wf" train)"; b="$(job_runs_on "$me" preflight)"
   if [ -z "$a" ] || [ -z "$b" ]; then echo "routing: cannot read runs-on (train='$a' preflight='$b')"; return 2; fi
-  if [ "$a" != "$b" ]; then echo "routing: preflight pool [$b] differs from the nightly train pool [$a]"; return 1; fi
-  echo "routing: ok, train and preflight both on [$a]"
+  if [ "$b" != "$SPOT_POOL" ]; then echo "routing: preflight pool [$b] is not the spot pool [$SPOT_POOL]"; return 1; fi
+  echo "routing: ok, train on [$a], preflight on the spot pool [$b]"
 }
 
 step_tools() {
@@ -92,7 +94,7 @@ check_workflow() {
   chk no_continue_on_error "! grep -Eq 'continue-on-error'"
   chk aggregator_named "grep -Eq '^    name: nightly-preflight\$'"
   chk aggregator_always "awk '/^  verdict:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0} j&&/^    if: always\\(\\)/{f=1} END{exit f?0:1}'"
-  chk preflight_on_intel_pool "awk '/^  preflight:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0} j&&/runs-on:.*intel/{f=1} END{exit f?0:1}'"
+  chk preflight_on_spot_pool "awk '/^  preflight:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0} j&&/runs-on:.*pr-x64/{f=1} END{exit f?0:1}'"
   chk preflight_gated_on_scope "awk '/^  preflight:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0} j&&/needs.scope.outputs.applicable == .yes./{f=1} END{exit f?0:1}'"
   chk runs_preflight_script "grep -Eq '^ +bash scripts/ci/nightly_preflight\\.sh\$'"
   chk runs_scope_script "grep -Eq 'nightly_preflight_scope\\.sh \"\\\$BASE_SHA\"'"
@@ -121,14 +123,14 @@ self_test() {
   t verdict_empty_red 1 verdict "" "" ""
   # a fixture repo: nightly-train + preflight workflow on the same pool, rust-toolchain, a fake rustc
   w="$d/r"; mkdir -p "$w/.github/workflows"
-  fixture() { # POOL_TRAIN POOL_PRE
+  fixture() { # POOL_TRAIN POOL_PRE (preflight: the spot pool)
     printf 'jobs:\n  train:\n    runs-on: %s\n' "$1" > "$w/.github/workflows/nightly-train.yml"
     printf 'jobs:\n  preflight:\n    runs-on: %s\n' "$2" > "$w/.github/workflows/nightly-preflight.yml"
     printf '[toolchain]\nchannel = "1.93.0"\n' > "$w/rust-toolchain.toml"
   }
   printf '#!/bin/sh\necho "rustc ${FAKE_RUSTC:-1.93.0} (abc 2026-01-01)"\n' > "$d/rustc"; chmod +x "$d/rustc"
   P='[self-hosted, Linux, X64, clean-room, intel]'
-  fixture "$P" '[intel, clean-room, X64, Linux, self-hosted]'
+  fixture "$P" '[aprender, pr-x64, X64, Linux, self-hosted]'
   t preflight_green 0 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD='echo no-token: clear' NPF_RUSTC="$d/rustc" bash "$SELF"
   t pool_checker_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=false NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
   t tools_check_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=false NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
@@ -137,9 +139,11 @@ self_test() {
   t red_run_never_prints_ok 0 bash -c "! grep -q 'PREFLIGHT OK' '$d/red.out'"
   t rustc_wrong_version_red 1 env FAKE_RUSTC=1.92.0 NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
   t rustc_absent_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/nope" bash "$SELF"
-  fixture "$P" '[self-hosted, Linux, X64, clean-room]'
+  fixture "$P" "$P"
+  t preflight_on_train_pool_not_spot_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
+  fixture "$P" '[self-hosted, Linux, X64, pr-x64]'
   t preflight_pool_drift_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
-  fixture "['self-hosted', 'Linux', 'X64', 'clean-room', 'intel']" "$P"
+  fixture "['self-hosted', 'Linux', 'X64', 'clean-room', 'intel']" "['self-hosted', 'Linux', 'X64', 'pr-x64', 'aprender']"
   t single_quoted_runs_on_green 0 env NPF_ROOT="$w" NPF_POOL_CMD=true NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
   fixture '[self-hosted, Linux, X64, clean-room]' '[self-hosted, Linux, X64, clean-room]'
   t train_on_bare_pool_is_the_7375_defect_red 1 env NPF_ROOT="$w" NPF_POOL_CMD=false NPF_TOOLS_CMD=true NPF_PROBE_CMD=true NPF_RUSTC="$d/rustc" bash "$SELF"
@@ -160,8 +164,8 @@ self_test() {
     timeout-minutes: 5	    continue-on-error: true
     name: nightly-preflight	    name: nightly-preflight-x
     if: always()	    if: success()
-    runs-on: [self-hosted, Linux, X64, clean-room, intel]	    runs-on: [self-hosted, Linux, X64, clean-room]
-    runs-on: [self-hosted, Linux, X64, clean-room, intel]	    runs-on: ubuntu-latest # intel
+    runs-on: [self-hosted, Linux, X64, pr-x64, aprender]	    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, pr-x64, aprender]	    runs-on: ubuntu-latest # pr-x64
     if: needs.scope.outputs.applicable == 'yes'	    if: true
           bash scripts/ci/nightly_preflight.sh	          echo skipped
           out="$(bash scripts/ci/nightly_preflight_scope.sh 	          out="$(echo scope
@@ -180,7 +184,7 @@ jobs:
           out="$(bash scripts/ci/nightly_preflight_scope.sh "$BASE_SHA" HEAD)"
   preflight:
     if: needs.scope.outputs.applicable == 'yes'
-    runs-on: [self-hosted, intel]
+    runs-on: [self-hosted, pr-x64]
     steps:
       - run: |
           bash scripts/ci/nightly_preflight.sh
@@ -211,7 +215,7 @@ jobs:
       - run: |
           bash scripts/ci/nightly_preflight.sh
   preflight_Helper:
-    runs-on: [self-hosted, intel]
+    runs-on: [self-hosted, pr-x64]
   verdict:
     name: nightly-preflight
     if: always()
@@ -230,7 +234,7 @@ jobs:
       - run: |
           out="$(bash scripts/ci/nightly_preflight_scope.sh "$BASE_SHA" HEAD)"
   preflight:
-    runs-on: [self-hosted, intel]
+    runs-on: [self-hosted, pr-x64]
     steps:
       - run: |
           bash scripts/ci/nightly_preflight.sh
@@ -263,7 +267,7 @@ mutants() { # planted defects in THIS script: each must turn --self-test red
     else echo "  ok    mutant $n killed: $pat -> $rep"; fi
     rm -f "${HERE:?}/.npf-mutant-$$.sh"
   done <<'M'
-[ "$a" != "$b" ]	[ "$a" = "$b" ] && false
+[ "$b" != "$SPOT_POOL" ]	[ "$b" = "$SPOT_POOL" ] && false
 [ "$have" != "$want" ]	[ "$have" = "never" ]
 if ! out="$(bash -c "${NPF_PROBE_CMD	if false; then out="$(bash -c "${NPF_PROBE_CMD
     no:skipped) echo	    no:success) echo
@@ -276,7 +280,7 @@ chk no_continue_on_error "! grep -Eq 'continue-on-error'"	chk no_continue_on_err
 tr "[],\"'" '     '	tr '[],"' '    '
 sub(/(^|[[:space:]]+)#.*$/, "");	if (/^[[:space:]]*#/) next;
 chk aggregator_always "awk '/^  verdict:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0}	chk aggregator_always "awk '/^  verdict:/{j=1;next} /^  [a-z0-9-]+:\$/{j=0}
-chk preflight_on_intel_pool "awk '/^  preflight:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0}	chk preflight_on_intel_pool "awk '/^  preflight:/{j=1;next} /^  [a-z0-9-]+:\$/{j=0}
+chk preflight_on_spot_pool "awk '/^  preflight:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0}	chk preflight_on_spot_pool "awk '/^  preflight:/{j=1;next} /^  [a-z0-9-]+:\$/{j=0}
 chk preflight_gated_on_scope "awk '/^  preflight:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0}	chk preflight_gated_on_scope "awk '/^  preflight:/{j=1;next} /^  [a-z0-9-]+:\$/{j=0}
 M
   echo "$PROG mutants: $n planted, $bad not killed"

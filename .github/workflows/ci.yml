@@ -183,8 +183,9 @@ jobs:
   # its own PR, not first in the queue. gate requires it.
   mg-reuse-self-test:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    # intel: the guard step pulls from localhost:5000, which burst-* seats (also clean-room) do not serve.
-    runs-on: [self-hosted, Linux, X64, clean-room, intel]
+    # ORDER 238: spot pr-x64 seats. UNMEASURED RISK: the guard step pulls localhost:5000/sovereign-ci, which burst-* seats did not
+    # serve (run 47095478075, connection refused). If a pr-x64 seat serves no registry this job goes red, not silent.
+    runs-on: [self-hosted, Linux, X64, pr-x64, aprender]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -223,10 +224,11 @@ jobs:
   # GATE-CUT (ORDER 222): the PR build, lint and changed-crate test set. Required with pr-light on every pull_request.
   # scripts/ci/pr_fast_plan.sh plans from the diff (scripts/affected_set.sh closure: reverse dependencies; ALL on any
   # root/CI/lockfile or unmapped path); scripts/ci/pr_fast_cargo.sh states and runs the cargo commands.
-  # clean-room is the X64 general pool; burst-* is excluded (no /__e, no unshare, no rustc visibility on spot seats).
+  # ORDER 238: runs on the spot pr-x64 seats like pr-light (infra#6170 fixed unshare there). /__e and rustc visibility on those
+  # seats are not asserted by this repo; a seat lacking them fails this job red.
   pr-fast:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
-    runs-on: [self-hosted, Linux, X64, clean-room, intel]
+    runs-on: [self-hosted, Linux, X64, pr-x64, aprender]
     # 180: the same wall as workspace-test-shard on a pull_request. ALL has not been timed yet.
     timeout-minutes: 180
     permissions:
