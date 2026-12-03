@@ -200,7 +200,9 @@ fn h027_parse_millidegrees_accepts_physical_readings() {
 #[test]
 fn h027_parse_millidegrees_rejects_sentinels_and_garbage() {
     use super::super::cpu::parse_millidegrees;
-    // Mutation check: deleting the `<= -273_150` guard turns both sentinel asserts red.
+    // Mutation check: widening the -60..=150 C window in `parse_millidegrees` (e.g. to accept
+    // everything above absolute zero) turns the 999999 / 150001 / -60001 asserts red, because
+    // they would then return Some. Sentinels (-273150, -300000) fall outside the window too.
     assert_eq!(parse_millidegrees("-273150"), None);
     assert_eq!(parse_millidegrees("-300000"), None);
     // Plausibility window: garbage non-sentinel readings are rejected too.
