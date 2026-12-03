@@ -37,7 +37,7 @@ function pr_trig() { return has_trig("pull_request") || has_trig("pull_request_t
 function is_intel(s) { return s ~ /(^|[^a-zA-Z0-9-])intel([^a-zA-Z0-9-]|$)/ }
 function pr_tier2(s) { return s ~ /event_name == 'pull_request' && (fromJSON\()?'[^']*tier2[^']*'/ }
 function bad(j, why) { printf "FAIL %s: job %s: %s\n", wf, j, why; nbad++ }
-function reset_job() { jlab_cr = 0; inmatrix = 0; jlab_ok = 0; jlab_bad = 0; runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0; name_text = "" }
+function reset_job() { jlab_cr = 0; inmatrix = 0; strat_open = 0; jlab_ok = 0; jlab_bad = 0; runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0; name_text = "" }
 function judge_job(    excl, pr, target, release) {
     release = is_release_file()
     # push-only only when EVERY `||` term is itself a non-PR event test: an `|| always()` or `|| draft == false` tail lets the job run on pull_request
@@ -68,6 +68,9 @@ function judge_job(    excl, pr, target, release) {
     # a PR-path job whose runs-on is a matrix expression with a clean-room row lands on clean-room for pull_request (round 12)
     if (pr && jlab_cr > 0 && target ~ /matrix[.]/ && !is_intel(target) && !pr_tier2(target))
         bad(job, "matrix row names clean-room on a pull_request job: " target)
+    # a job-level `strategy:` flow map whose { is not closed on its own line hides its matrix rows on later lines: fail closed on a PR-path matrix job (round 14)
+    if (pr && strat_open && target ~ /matrix[.]/)
+        bad(job, "strategy flow map not closed on its own line on a pull_request matrix job (rows unreadable; use block form): " target)
     if (pr && tolower(target) ~ /clean-room/ && !is_intel(target) && !pr_tier2(target))
         bad(job, "lands on clean-room for pull_request: " target)
     # every job of a release/tag workflow, and every job NAMED release/publish/sign/tag/attest anywhere: ALLOWLIST (see top).
@@ -92,6 +95,7 @@ BEGIN { rel_exempt["design"]; rel_exempt["assign"]; rel_exempt["stage"]; rel_exe
 inmatrix && tolower($0) ~ /clean-room/ { jlab_cr++ }
 # inline flow-map strategy (`strategy: {matrix: {labels: [[..clean-room]]}}` on one line, job level indent 4): the matrix rows are on this line
 /^ {4}["\']?strategy["\']?[ \t]*:.*matrix/ && tolower($0) ~ /clean-room/ { jlab_cr++ }
+/^ {4}["\']?strategy["\']?[ \t]*:[ \t]*[{]/ { t = $0; o = gsub(/[{]/, "", t); c = gsub(/[}]/, "", t); if (o != c) strat_open = 1 }
 inmatrix && (/^ {6,}(- +)?["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/ || /[{,] *["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/) {
     # allowlist: only a block-form `labels:` key whose whole single-line value is an allowlisted array counts; every other key, flow row, comment-bearing or multi-line value is refused
     v = $0; sub(/^[^:]*:/, "", v); sub(/[ \t]+#.*$/, "", v)

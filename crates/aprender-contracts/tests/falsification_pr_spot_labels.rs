@@ -2017,3 +2017,12 @@ fn pr_matrix_clean_room_row_is_red() {
     let ok = dir_with(&[("pr.yml", &y("", r#"["self-hosted","Linux","X64","tier2"]"#))]);
     assert!(judge(ok.path()).is_ok());
 }
+
+#[test]
+fn pr_matrix_clean_room_multiline_flow_map_is_red() {
+    // Round 14 parity with the awk fixture bad-pr-matrix-clean-room-inline-multiline: a strategy flow map split across
+    // lines is parsed as YAML, so the clean-room row is still seen. Mutation: make pr_matrix_clean_room return None -> red.
+    let y = "on:\n  pull_request:\njobs:\n  lint:\n    runs-on: ${{ matrix.labels }}\n    strategy: {matrix: {labels: [\n        [self-hosted, Linux, X64, clean-room]]}}\n    steps: []\n";
+    let d = dir_with(&[("pr.yml", y)]);
+    red_in(&d, "pr.yml", "matrix row names clean-room");
+}
