@@ -421,7 +421,7 @@
                 trace_output,
                 ..
             } => {
-                assert_eq!(max_tokens, 32);
+                assert_eq!(max_tokens, crate::commands::run::DEFAULT_MAX_TOKENS);
                 assert!(!stream);
                 assert_eq!(format, "text");
                 assert!(!no_gpu);

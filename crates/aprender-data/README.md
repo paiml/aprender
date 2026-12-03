@@ -63,14 +63,14 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aprender-data = "0.71"
+aprender-data = "0.75.4"
 ```
 
 With specific features:
 
 ```toml
 [dependencies]
-aprender-data = { version = "0.71", features = ["s3", "hf-hub"] }
+aprender-data = { version = "0.75.4", features = ["s3", "hf-hub"] }
 ```
 
 ## Quick Start
