@@ -158,25 +158,37 @@ pub fn instruct_corpus_stats(samples: &[InstructSample]) -> InstructCorpusStats 
 /// a non-empty `input` is appended to the instruction after a blank line. A row with
 /// neither is an error.
 pub fn parse_instruct_line(line: &str) -> Result<InstructSample, String> {
-    let v: serde_json::Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
-    if v.get("response").is_some() {
-        return serde_json::from_value(v).map_err(|e| e.to_string());
+    // Derived deserializers refuse duplicate keys; a `serde_json::Value` keeps the last one.
+    // So every shape is parsed through a typed struct, never through `Value`.
+    #[derive(Deserialize)]
+    struct Probe {
+        response: Option<serde_json::Value>,
     }
-    let output = v
-        .get("output")
-        .and_then(serde_json::Value::as_str)
-        .ok_or("row has neither response nor output")?;
-    let instruction = v
-        .get("instruction")
-        .and_then(serde_json::Value::as_str)
-        .ok_or("alpaca row is missing instruction")?;
-    let input = v.get("input").and_then(serde_json::Value::as_str).unwrap_or("");
+    let probe: Probe = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    if probe.response.is_some() {
+        return serde_json::from_str(line).map_err(|e| e.to_string());
+    }
+
+    #[derive(Deserialize)]
+    struct AlpacaRow {
+        instruction: String,
+        #[serde(default)]
+        input: Option<String>,
+        output: Option<String>,
+        #[serde(default)]
+        system: Option<String>,
+        #[serde(default)]
+        metadata: Option<InstructMetadata>,
+    }
+    let row: AlpacaRow = serde_json::from_str(line).map_err(|e| format!("alpaca row: {e}"))?;
+    let output = row.output.ok_or("row has neither response nor output")?;
+    let input = row.input.unwrap_or_default();
     let instruction = if input.trim().is_empty() {
-        instruction.to_string()
+        row.instruction
     } else {
-        format!("{instruction}\n\n{input}")
+        format!("{}\n\n{input}", row.instruction)
     };
-    Ok(InstructSample { instruction, response: output.to_string(), system: None, metadata: None })
+    Ok(InstructSample { instruction, response: output, system: row.system, metadata: row.metadata })
 }
 
 #[cfg(test)]
@@ -357,5 +369,48 @@ mod alpaca_tests {
         assert_eq!(no_input.instruction, "Hi");
 
         assert!(parse_instruct_line(r#"{"instruction":"Hi"}"#).is_err());
+    }
+
+    #[test]
+    fn alpaca_row_keeps_system_and_metadata() {
+        let s = parse_instruct_line(
+            r#"{"instruction":"Hi","output":"Yo","system":"Answer in French","metadata":{"source":"alp","complexity":2}}"#,
+        )
+        .expect("alpaca row must parse");
+        assert_eq!(s.system.as_deref(), Some("Answer in French"));
+        let meta = s.metadata.expect("metadata must be kept");
+        assert_eq!(meta.source.as_deref(), Some("alp"));
+        assert_eq!(meta.complexity, Some(2));
+    }
+
+    #[test]
+    fn alpaca_row_refuses_non_string_input() {
+        let err = parse_instruct_line(r#"{"instruction":"Add","input":[1,2],"output":"3"}"#)
+            .expect_err("non-string input must be refused, not dropped");
+        assert!(err.contains("expected a string"), "unclear error: {err}");
+    }
+
+    #[test]
+    fn alpaca_row_null_input_is_absent() {
+        let s = parse_instruct_line(r#"{"instruction":"Hi","input":null,"output":"Yo"}"#)
+            .expect("null input reads as absent");
+        assert_eq!(s.instruction, "Hi");
+    }
+
+    #[test]
+    fn duplicate_keys_are_refused() {
+        assert!(
+            parse_instruct_line(r#"{"instruction":"a","response":"b","response":"c"}"#).is_err(),
+            "duplicate response must be refused"
+        );
+        assert!(
+            parse_instruct_line(r#"{"instruction":"a","output":"b","output":"c"}"#).is_err(),
+            "duplicate output must be refused"
+        );
+        assert!(
+            parse_instruct_line(r#"{"instruction":"a","input":"x","input":"y","output":"b"}"#)
+                .is_err(),
+            "duplicate input must be refused"
+        );
     }
 }
