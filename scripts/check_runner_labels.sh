@@ -13,6 +13,9 @@
 #   - a macOS label: apple-silicon | m4 | mini-builder
 # Reusable-workflow jobs (`uses:`) have no `runs-on` and are naturally exempt.
 # GitHub-hosted jobs (ubuntu-latest, …) don't name self-hosted and are exempt.
+# A `fromJSON('[...]')` expression is a ternary: every arm is a runner the job MAY land on, so each arm is judged.
+#
+# Usage: check_runner_labels.sh [--workflows DIR] | --self-test
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -27,43 +30,83 @@ cd "$(dirname "$0")/.."
 # kfocus (#5889): the Kubuntu Focus host's own label; one box, so it discriminates like perf-solo.
 # mq: the merge-queue / kfocus-host seats' label (kfocus-mq, kfocus-mq-2 carry only this; no seat ever carried
 # `kfocus`, AC-1430-SAT). Not the PR pool; kfocus-shadow-lab (LAB, dispatch only) selects it.
-DISCRIM='clean-room|cuda|gpu|rtx4090|ada|blackwell|gb10|apple-silicon|m4|perf-solo|mini-builder|review-light|kfocus|mq'
+# tier2 (ORDER 149, #7781): the dedicated spot PR pool. Its seats carry the `tier2` label and nothing that
+# makes a job land on the general pool, so a tier2 selector discriminates like perf-solo.
+# pr-x64 (#7781): the PR_LIGHT_POOL alternative, a dedicated two-runner pool carrying `pr-x64` alone.
+# burst-x64, burst-public (spot burst pools, ci.yml PR_SPOT_OPTIN arms): each a dedicated pool label, not the bare default.
+DISCRIM='clean-room|cuda|gpu|rtx4090|ada|blackwell|gb10|apple-silicon|m4|perf-solo|mini-builder|review-light|kfocus|mq|tier2|pr-x64|burst-x64|burst-public'
 # A trailing `# comment` is not part of the selector: a label named only in a comment must not pass.
 strip_comment() { sed -E 's/[[:space:]]+#.*$//' <<< "$1"; }
 discriminates() { grep -q 'self-hosted' <<< "$1" && grep -qE "$DISCRIM" <<< "$(strip_comment "$1")"; }
 
+# judge SELECTOR: a selector with no fromJSON is judged whole; a fromJSON expression is judged arm by arm.
+# A fromJSON with no literal array to judge fails closed.
+judge() {
+  local sel=$1 arms arm
+  if ! grep -q 'fromJSON(' <<< "$sel"; then discriminates "$sel"; return; fi
+  arms=$(grep -oE "fromJSON\('\[[^']*\]'\)" <<< "$sel" || true)
+  [ -n "$arms" ] || return 1
+  # Every fromJSON must be a literal array we can judge: an unjudgeable one (fromJSON(vars.X)) fails closed.
+  [ "$(grep -o 'fromJSON(' <<< "$sel" | wc -l)" -eq "$(grep -c . <<< "$arms")" ] || return 1
+  while IFS= read -r arm; do
+    arm=$(sed -E "s/^fromJSON\('//; s/'\)$//" <<< "$arm")
+    discriminates "$arm" || return 1
+  done <<< "$arms"
+}
+
+# check_dir DIR: prints one ::error per undiscriminating self-hosted selector; returns 1 if any.
+check_dir() {
+  local bad=0 file line sel
+  while IFS=: read -r file line sel; do
+    # Only inline self-hosted selectors.
+    grep -q 'self-hosted' <<< "$sel" || continue
+    if ! judge "$sel"; then
+      echo "::error file=${file},line=${line}::self-hosted job lacks a discriminating runner label (need clean-room or a GPU/macOS label): ${sel# }"
+      bad=1
+    fi
+  done < <(grep -rnE '^[[:space:]]*runs-on:.*self-hosted' "$1"/*.yml 2>/dev/null || true)
+  return "$bad"
+}
+
+wf_dir=.github/workflows
+if [ "${1:-}" = "--workflows" ]; then
+  [ $# -ge 2 ] || { echo "usage: $0 [--workflows DIR] | --self-test" >&2; exit 2; }
+  wf_dir=$2
+fi
+
 if [ "${1:-}" = "--self-test" ]; then
   t=0; f=0
   row() { # row WANT SELECTOR
-    if discriminates "$2"; then got=match; else got=nomatch; fi
+    if judge "$2"; then got=match; else got=nomatch; fi
     if [ "$got" = "$1" ]; then t=$((t + 1)); else f=$((f + 1)); echo "FAIL: want $1 for: $2"; fi
+  }
+  fixture() { # fixture WANT DIR: the checker over a fixture workflows dir
+    local got=pass
+    check_dir "$2" >/dev/null 2>&1 || got=red
+    if [ "$got" = "$1" ]; then t=$((t + 1)); else f=$((f + 1)); echo "FAIL: want $1 for fixture: $2"; fi
   }
   row match 'runs-on: [self-hosted, Linux, X64, clean-room]'
   row match 'runs-on: [self-hosted, Linux, X64, mq]'
   row match 'runs-on: [self-hosted, Linux, X64, mq]  # kfocus host'
   row match 'runs-on: [self-hosted, Linux, X64, perf-solo]'
+  row match 'runs-on: [self-hosted, Linux, tier2]'
+  row match 'runs-on: [self-hosted, Linux, X64, tier2]'
   row nomatch 'runs-on: [self-hosted, Linux, X64]'
   row nomatch 'runs-on: [self-hosted, Linux, X64]  # kfocus, mq, clean-room'
-  row nomatch 'runs-on: [self-hosted, Linux, X64, tier2]'
+  row match "runs-on: \${{ g.e == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}"
+  row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\"]') }}"
+  row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON(vars.LABELS) || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') }}"
+  fixture pass scripts/tests/runner-labels/good-runner-labels-tier2
+  fixture red scripts/tests/runner-labels/bad-runner-labels-nondiscrim
   echo "check_runner_labels self-test: $t passed, $f failed"
   [ "$f" -eq 0 ]
   exit
 fi
 
-fail=0
-
-while IFS=: read -r file line sel; do
-  # Only inline self-hosted selectors.
-  grep -q 'self-hosted' <<< "$sel" || continue
-  if ! discriminates "$sel"; then
-    echo "::error file=${file},line=${line}::self-hosted job lacks a discriminating runner label (need clean-room or a GPU/macOS label): ${sel# }"
-    fail=1
-  fi
-done < <(grep -rnE '^[[:space:]]*runs-on:.*self-hosted' .github/workflows/*.yml 2>/dev/null)
-
-if [ "$fail" -ne 0 ]; then
+if check_dir "$wf_dir"; then
+  echo "✓ check_runner_labels: every self-hosted job pins a discriminating runner label"
+else
   echo "FAIL: pin each self-hosted job to a provisioned pool (clean-room) or a GPU/macOS label." >&2
   echo "      Bare [self-hosted, X64, Linux] can land on ANY self-hosted runner (incl. GPU dev boxes)." >&2
   exit 1
 fi
-echo "✓ check_runner_labels: every self-hosted job pins a discriminating runner label"
