@@ -21,7 +21,8 @@ pub fn sample_from_sharegpt(line: &str) -> Result<InstructSample, String> {
             turn.get("from").and_then(serde_json::Value::as_str).ok_or("turn missing from")?;
         let value =
             turn.get("value").and_then(serde_json::Value::as_str).ok_or("turn missing value")?;
-        if value.is_empty() {
+        // F-INST-001: whitespace-only counts as empty, as in `load_instruct_corpus`.
+        if value.trim().is_empty() {
             return Err(format!("empty value in '{from}' turn"));
         }
         pairs.push((from, value));
@@ -79,5 +80,17 @@ mod tests {
         assert!(sample_from_sharegpt(empty).is_err());
         assert!(sample_from_sharegpt(no_array).is_err());
         assert!(sample_from_sharegpt("not json").is_err());
+    }
+
+    /// F-INST-001: whitespace-only turns are empty, as `load_instruct_corpus` treats them.
+    #[test]
+    fn whitespace_only_turns_are_refused() {
+        for line in [
+            r#"{"conversations":[{"from":"human","value":"   "},{"from":"gpt","value":"A"}]}"#,
+            r#"{"conversations":[{"from":"human","value":"Q"},{"from":"gpt","value":"\n\t"}]}"#,
+            r#"{"conversations":[{"from":"system","value":" "},{"from":"human","value":"Q"},{"from":"gpt","value":"A"}]}"#,
+        ] {
+            assert!(sample_from_sharegpt(line).is_err(), "accepted: {line}");
+        }
     }
 }
