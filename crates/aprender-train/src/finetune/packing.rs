@@ -61,4 +61,17 @@ mod tests {
         assert!(pack_sequences(&[6], 5).is_err(), "a sequence above max_tokens must be refused");
         assert_eq!(pack_sequences(&[], 5).expect("empty input packs to nothing"), vec![]);
     }
+
+    #[test]
+    fn length_equal_to_max_is_accepted_and_flushes() {
+        // Pins `l > max_tokens` (a `>=` mutant refuses len == max) and the
+        // full-batch-flush-before-next-sequence path.
+        assert_eq!(
+            pack_sequences(&[5, 1], 5).expect("len == max packs"),
+            vec![
+                PackedBatch { seq_indices: vec![0], position_ids: vec![0, 1, 2, 3, 4] },
+                PackedBatch { seq_indices: vec![1], position_ids: vec![0] },
+            ]
+        );
+    }
 }
