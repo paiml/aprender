@@ -1087,3 +1087,13 @@ jobs:
             done
           fi
           echo "All required sections passed"
+      # GATE-TRUTH-001 A (ORDER 143): the classifier's planted-fixture self-test runs inside this existing gate job.
+      # Guard (falsification_pr_spot_labels.rs): a checkout on pull_request must carry the exact
+      # `github.event_name != 'pull_request'` skip, so these two steps run on push and merge_group only.
+      - uses: actions/checkout@v7
+        if: github.event_name != 'pull_request'
+        with:
+          persist-credentials: false
+      - name: GATE-TRUTH-001 classifier self-test (ORDER 143)
+        if: github.event_name != 'pull_request'
+        run: sh scripts/ci/gate_truth_test.sh

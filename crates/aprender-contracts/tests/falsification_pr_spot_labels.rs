@@ -1095,9 +1095,10 @@ fn real_tree_passes() {
 #[test]
 fn trailing_slash_is_the_same_directory() {
     let p = format!("{}/", repo().join(".github/workflows").display());
+    let verdict = judge(Path::new(&p));
     assert!(
-        judge(Path::new(&p)).is_ok(),
-        "trailing slash changed the verdict"
+        verdict.is_ok(),
+        "trailing slash changed the verdict: {verdict:#?}"
     );
     let d = dir_with(&[(
         "ci.yml",
