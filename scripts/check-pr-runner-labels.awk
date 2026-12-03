@@ -4,6 +4,7 @@
 # side of a runs-on expression. intel-labelled jobs are host-state and exempt. A release/tag workflow keeps clean-room
 # on every job. Triggers parse as block map, list, scalar and flow forms, on the `on:` line or the lines after it,
 # with quoted or unquoted keys. FAIL CLOSED: a file with no parseable trigger or no parseable jobs is red.
+# Split with the Rust judge (falsification_pr_spot_labels.rs): this awk refuses only a LITERAL clean-room label on a PR-path job; that a PR-path `${{ matrix.labels }}` job reaches only the tier2 pool is judged by reaches_spot there.
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function unq(s) {
     s = trim(s)
@@ -30,7 +31,7 @@ function pr_trig() { return has_trig("pull_request") || has_trig("pull_request_t
 function is_intel(s) { return s ~ /(^|[^a-zA-Z0-9-])intel([^a-zA-Z0-9-]|$)/ }
 function pr_tier2(s) { return s ~ /event_name == 'pull_request' && (fromJSON\()?'[^']*tier2[^']*'/ }
 function bad(j, why) { printf "FAIL %s: job %s: %s\n", wf, j, why; nbad++ }
-function reset_job() { runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0 }
+function reset_job() { jlab_ok = 0; jlab_bad = 0; runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0 }
 function judge_job(    excl, pr, target, release) {
     release = is_release_file()
     excl = (if_text ~ /event_name == 'push'|event_name == 'merge_group'|event_name == 'schedule'|event_name == 'workflow_dispatch'/) && (if_text !~ /event_name == 'pull_request'|event_name != 'push'/)
@@ -59,17 +60,26 @@ function judge_job(    excl, pr, target, release) {
     if ((release || rel_job) && !pr && target !~ /clean-room/ && !is_intel(target) && tolower(target) !~ /macos/) {
         # matrix-driven release lane: exempt only while every labels: entry in the file names cuda or clean-room (END checks)
         # the WHOLE runs-on must be exactly ${{ fromJSON(matrix.labels) }} or ${{ matrix.labels }}: no fallback (||), no literal sibling label, no other key
-        if (trim(target) ~ /^[$][{][{] *(fromJSON[(] *)?matrix[.]labels *[)]? *[}][}]$/) mx_seen = 1
-        else bad(job, "release job is not on clean-room: " target)
+        # FAIL CLOSED: the labels must be VISIBLE in this job: at least one single-line labels: entry naming cuda or clean-room
+        # and none naming a burst seat or spanning lines. An indirect matrix (fromJSON(needs.*), an expression `include:`) has none: red.
+        if (trim(target) ~ /^[$][{][{] *(fromJSON[(] *)?matrix[.]labels *[)]? *[}][}]$/) {
+            if (jlab_ok == 0) bad(job, "release matrix labels are not visible in this file (indirect or empty matrix): refused")
+            else if (jlab_bad > 0) bad(job, "release matrix has a labels: entry naming neither cuda nor clean-room, a burst seat, or spanning lines")
+        } else bad(job, "release job is not on clean-room: " target)
     }
 }
 function is_release_file() { return (wf ~ /^(release|binary-release|rc-cut)\.ya?ml$/) || has_trig("release") || has_trig("tags") }
-BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; job = ""; in_on = 0; in_jobs = 0; mx_seen = 0; lab_bad = 0; reset_job() }
+BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; job = ""; in_on = 0; in_jobs = 0; reset_job() }
 # every labels:/runner:/runs_on:/os: entry must name "cuda" or "clean-room" as an exact quoted label, and no burst-* seat
 # matrix-item keys only (6+ spaces of indent; job-level runs-on at 4 is judged by the normal rules).
 # Every such line, literal or ${{ }} expression, must name a quoted cuda or clean-room label and never a burst seat.
 # Block form (key at line start, 6+ indent) and flow-map form (`{ labels: ... }` / `, labels: ...` anywhere on the line), quoted or bare key.
-(/^ {6,}(- +)?["']?(labels|runner|runs[-_]on|os)["']?:/ || /[{,] *["']?(labels|runner|runs[-_]on|os)["']?:/) && ($0 !~ /"(cuda|clean-room)"/ || $0 ~ /burst/) { lab_bad++ }
+(/^ {6,}(- +)?["']?(labels|runner|runs[-_]on|os)["']?:/ || /[{,] *["']?(labels|runner|runs[-_]on|os)["']?:/) {
+    # value after the key: a `[` with no `]` on the line (multi-line flow sequence), or nothing / a block scalar (block sequence), cannot be read line by line
+    v = $0; sub(/^[^:]*:/, "", v); v = trim(v)
+    if ($0 ~ /"(cuda|clean-room)"/ && $0 !~ /burst/ && v !~ /^\[[^\]]*$/ && v !~ /^([|>].*)?$/) jlab_ok++
+    else jlab_bad++
+}
 # column-0 line that is not blank and not a comment: a top-level key
 /^[^ \t#]/ {
     if (job != "") { judge_job(); job = "" }
@@ -111,6 +121,5 @@ END {
     if (ntrig == 0) bad("(file)", "no parseable on: trigger (fail closed)")
     if (njobs == 0) bad("(file)", "no parseable jobs: block (fail closed)")
     if (is_release_file() && !seen_clean) bad("(file)", "release workflow has no clean-room job")
-    if (mx_seen && lab_bad > 0) bad("(file)", "matrix release lane has a labels: entry naming neither cuda nor clean-room")
     if (nbad > 0) exit 1
 }

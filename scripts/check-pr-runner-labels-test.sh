@@ -59,6 +59,8 @@ expect_red "matrix release lane with a flow-map row naming a spot seat" "$fx/bad
 expect_red "matrix release lane whose runs-on falls back across keys (pool || labels)" "$fx/bad-release-matrix-fallback-key"
 expect_red "matrix release lane with a flow runs-on list holding a literal spot label" "$fx/bad-release-matrix-flow-list-literal"
 expect_red "matrix release lane with a block runs-on list holding a literal spot label" "$fx/bad-release-matrix-block-list-literal"
+expect_red "matrix release lane whose matrix is an indirect expression (labels not visible, fail closed)" "$fx/bad-release-matrix-indirect"
+expect_red "matrix release lane whose labels is a multi-line flow sequence hiding a spot seat" "$fx/bad-release-matrix-multiline-flow"
 expect_red "block-form tags: trigger in a file not named as a release" "$fx/bad-tags-block"
 expect_red "reusable workflow_call callee with a clean-room PR-path job" "$fx/bad-callee"
 expect_red "publish-named job on a static tier2 label on push" "$fx/bad-publish-named"
