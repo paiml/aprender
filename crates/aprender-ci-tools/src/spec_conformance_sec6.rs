@@ -263,9 +263,9 @@ enum Item<'a> {
 
 fn item_at(text: &str, at: usize) -> Option<(usize, Item<'_>)> {
     let rest = &text[at..];
-    if rest.starts_with('`') {
-        let q = rest[1..].find('`').filter(|&q| q > 0)?;
-        return Some((at + q + 2, Item::Ticked(&rest[1..=q])));
+    if let Some(inner) = rest.strip_prefix('`') {
+        let q = inner.find('`').filter(|&q| q > 0)?;
+        return Some((at + q + 2, Item::Ticked(&inner[..q])));
     }
     let end = surface_end(text, at)?;
     Some((end, Item::Surface(&text[at..end])))

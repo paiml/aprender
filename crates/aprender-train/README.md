@@ -77,7 +77,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aprender-train = "0.71"
+aprender-train = "0.75.4"
 ```
 
 ### CLI
@@ -98,7 +98,8 @@ cargo build --release   # library only; the CLI is `apr` (cargo install aprender
 
 ### Basic Training
 
-```rust
+```rust,ignore
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use entrenar::train::{Trainer, TrainConfig, MSELoss, EarlyStopping};
 use entrenar::optim::Adam;
 use entrenar::Tensor;
@@ -112,22 +113,28 @@ trainer.add_callback(EarlyStopping::new(5, 0.001));
 
 let result = trainer.train(100, || batches.clone(), |x| model.forward(x));
 println!("Final loss: {:.4}", result.final_loss);
+# Ok(())
+# }
 ```
 
 ### Autograd
 
-```rust
+```rust,ignore
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use entrenar::autograd::{matmul, softmax, layer_norm, attention};
 
 let y = matmul(&x, &w);
 let s = softmax(&logits);
 let n = layer_norm(&x, &gamma, &beta);
 let a = attention(&q, &k, &v);
+# Ok(())
+# }
 ```
 
 ### LoRA / QLoRA Fine-Tuning
 
-```rust
+```rust,ignore
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use entrenar::lora::{LoRALayer, QLoRALayer};
 
 // Standard LoRA
@@ -135,26 +142,34 @@ let lora = LoRALayer::new(4096, 4096, 16, 32.0);
 
 // QLoRA: 4-bit base + FP16 adapters (7B model: 28GB -> 3.5GB)
 let qlora = QLoRALayer::new(base_weights, 16, 32.0);
+# Ok(())
+# }
 ```
 
 ### Quantization
 
-```rust
+```rust,ignore
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use entrenar::quant::{FakeQuantize, PTQCalibrator, GGUFQuantizer};
 
 let fq = FakeQuantize::new(8, true);            // QAT with STE
 let calibrator = PTQCalibrator::percentile(0.999); // Post-training
 let quantizer = GGUFQuantizer::q4_0();           // GGUF export
+# Ok(())
+# }
 ```
 
 ### Model Merging
 
-```rust
+```rust,ignore
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use entrenar::merge::{TiesMerge, DareMerge, SlerpMerge};
 
 let merged = TiesMerge::new(0.2).merge(&models, &weights);
 let merged = DareMerge::new(0.9).merge(&base, &finetuned);
 let merged = SlerpMerge::new().merge(&a, &b, 0.5);
+# Ok(())
+# }
 ```
 
 ### Declarative Configuration
@@ -269,7 +284,7 @@ explosion guards, and loss divergence tracking.
 
 ## Architecture
 
-```
+```text
 entrenar/
   autograd/     Tape-based automatic differentiation
   optim/        SGD, Adam, AdamW, schedulers
@@ -337,3 +352,36 @@ MIT
 ---
 
 Part of the [Aprender monorepo](https://github.com/paiml/aprender) — 70 workspace crates.
+
+## Crate Documentation
+
+# Entrenar: Training & Optimization Library
+
+Entrenar provides a tape-based autograd engine with optimizers, LoRA/QLoRA,
+quantization (QAT/PTQ), model merging (TIES/DARE/SLERP), and knowledge distillation.
+
+## Architecture
+
+- **autograd**: Tape-based automatic differentiation
+- **optim**: Optimizers (SGD, Adam, AdamW)
+- **lora**: Low-rank adaptation with QLoRA support
+- **quant**: Quantization-aware training and post-training quantization
+- **merge**: Model merging methods
+- **distill**: Knowledge distillation
+- **config**: Declarative YAML configuration
+- **train**: High-level training loop
+- **io**: Model saving and loading (JSON, YAML formats)
+- **hf_pipeline**: HuggingFace model fetching and distillation
+- **citl**: Compiler-in-the-Loop training with RAG-based fix suggestions (feature-gated)
+- **efficiency**: Cost tracking, device detection, and performance benchmarking
+- **eval**: Model evaluation framework with metrics, comparison, and drift detection
+- **sovereign**: Air-gapped deployment and distribution packaging
+- **research**: Academic research artifacts, citations, and archive deposits
+- **ecosystem**: PAIML stack integrations (Batuta, Realizar, Ruchy)
+- **dashboard**: Real-time training monitoring and WASM bindings
+- **yaml_mode**: Declarative YAML Mode Training (v1.0 spec)
+- **transformer**: Transformer layers with autograd support
+- **moe**: Mixture of Experts sparse routing layer
+- **decision**: Decision pattern storage and CITL trainer (GH-28, GH-29)
+- **cli**: Command-line interface handlers
+- **finetune**: Fine-tuning pipeline with Popperian QA (SPEC-FT-001)
