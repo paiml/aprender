@@ -127,98 +127,40 @@ impl MarkovModel {
     /// Optimized for minimal allocations (Issue #93):
     /// - Pre-allocated vectors with capacity
     /// - HashSet for O(1) duplicate detection
-    /// - Reused string buffers where possible
     pub fn suggest(&self, prefix: &str, count: usize) -> Vec<(String, f32)> {
+        // Check for a trailing space BEFORE trimming (as `PagedMarkovModel::suggest` does):
+        // after the trim it can never be seen, and next-token prediction never runs.
+        let ends_with_space = prefix.is_empty() || prefix.ends_with(' ');
         let prefix = prefix.trim();
         let tokens: Vec<&str> = prefix.split_whitespace().collect();
-        let ends_with_space = prefix.is_empty() || prefix.ends_with(' ');
 
-        // Pre-allocate with expected capacity (reduces brk syscalls)
-        let capacity = count * 4;
-        let mut suggestions = Vec::with_capacity(capacity);
-        let mut seen = std::collections::HashSet::with_capacity(capacity);
+        // `count` is the caller's: the product must not overflow, and no caller needs
+        // room for more than a few thousand entries up front.
+        let capacity = count.saturating_mul(4);
+        let reserve = capacity.min(4096);
+        let mut suggestions = Vec::with_capacity(reserve);
+        let mut seen = std::collections::HashSet::with_capacity(reserve);
 
         // Strategy 1: Trie prefix match for exact commands
-        if let Some(ref trie) = self.trie {
-            for cmd in trie.find_prefix(prefix, capacity) {
-                // Filter corrupted commands
-                if Self::is_corrupted_command(&cmd) {
-                    continue;
-                }
+        self.suggest_commands(prefix, capacity, &mut suggestions, &mut seen);
 
-                let freq = self.command_freq.get(&cmd).copied().unwrap_or(1);
-                let score = freq as f32 / self.total_commands.max(1) as f32;
-                seen.insert(cmd.clone());
-                suggestions.push((cmd, score));
-            }
-        }
-
-        // Strategy 2: N-gram prediction for next token (only when prefix ends with space)
-        if !tokens.is_empty() && ends_with_space {
+        if ends_with_space {
+            // Strategy 2: N-gram prediction for the next token
             let context_start = tokens.len().saturating_sub(self.n - 1);
-            // Pre-compute context string once
             let context = tokens[context_start..].join(" ");
-            let prefix_trimmed = prefix.trim();
-
-            if let Some(next_tokens) = self.ngrams.get(&context) {
-                let total: u32 = next_tokens.values().sum();
-
-                // Pre-allocate completion buffer
-                let mut completion = String::with_capacity(prefix_trimmed.len() + 32);
-
-                for (token, ngram_count) in next_tokens {
-                    // Reuse buffer instead of format!()
-                    completion.clear();
-                    completion.push_str(prefix_trimmed);
-                    completion.push(' ');
-                    completion.push_str(token);
-
-                    let score = *ngram_count as f32 / total as f32;
-
-                    // O(1) duplicate check with HashSet
-                    if !seen.contains(&completion) {
-                        seen.insert(completion.clone());
-                        suggestions.push((completion.clone(), score * 0.8));
-                    }
-                }
-            }
-        }
-
-        // Strategy 3: N-gram prediction with partial token filter (when NOT ending with space)
-        if !tokens.is_empty() && !ends_with_space && tokens.len() >= 2 {
-            let partial_token = tokens.last().unwrap_or(&"");
-            let context_tokens = &tokens[..tokens.len() - 1];
+            let keep = |token: &str| !tokens.is_empty() && !Self::is_corrupted_token(token);
+            self.suggest_tokens(&context, prefix, 0.8, keep, &mut suggestions, &mut seen);
+        } else if let Some((partial, context_tokens)) = tokens.split_last() {
+            // Strategy 3: N-gram prediction filtered by the partial last token
             let context_start = context_tokens.len().saturating_sub(self.n - 1);
-            // Pre-compute context strings once
             let context = context_tokens[context_start..].join(" ");
-            let context_prefix = context_tokens.join(" ");
-
-            if let Some(next_tokens) = self.ngrams.get(&context) {
-                let total: u32 = next_tokens.values().sum();
-
-                // Pre-allocate completion buffer
-                let mut completion = String::with_capacity(context_prefix.len() + 32);
-
-                for (token, ngram_count) in next_tokens {
-                    // Only include tokens that start with the partial input
-                    // AND are not corrupted tokens
-                    if token.starts_with(partial_token) && !Self::is_corrupted_token(token) {
-                        // Reuse buffer instead of format!()
-                        completion.clear();
-                        completion.push_str(&context_prefix);
-                        completion.push(' ');
-                        completion.push_str(token);
-
-                        let score = *ngram_count as f32 / total as f32;
-
-                        // O(1) duplicate check with HashSet
-                        if !seen.contains(&completion) {
-                            seen.insert(completion.clone());
-                            suggestions.push((completion.clone(), score * 0.9));
-                        }
-                    }
-                }
-            }
+            let stem = context_tokens.join(" ");
+            let keep = |token: &str| {
+                !context_tokens.is_empty()
+                    && token.starts_with(partial)
+                    && !Self::is_corrupted_token(token)
+            };
+            self.suggest_tokens(&context, &stem, 0.9, keep, &mut suggestions, &mut seen);
         }
 
         // Sort by score and take top count
@@ -226,6 +168,56 @@ impl MarkovModel {
         suggestions.truncate(count);
 
         suggestions
+    }
+
+    /// Whole commands that start with `prefix`, scored by how often each was seen.
+    fn suggest_commands(
+        &self,
+        prefix: &str,
+        limit: usize,
+        suggestions: &mut Vec<(String, f32)>,
+        seen: &mut std::collections::HashSet<String>,
+    ) {
+        let Some(ref trie) = self.trie else {
+            return;
+        };
+        for cmd in trie.find_prefix(prefix, limit) {
+            if Self::is_corrupted_command(&cmd) {
+                continue;
+            }
+            let freq = self.command_freq.get(&cmd).copied().unwrap_or(1);
+            let score = freq as f32 / self.total_commands.max(1) as f32;
+            seen.insert(cmd.clone());
+            suggestions.push((cmd, score));
+        }
+    }
+
+    /// `stem token` for each token the n-gram table lists after `context` and `keep`
+    /// admits, scored by the token's share of that context times `weight`.
+    fn suggest_tokens(
+        &self,
+        context: &str,
+        stem: &str,
+        weight: f32,
+        keep: impl Fn(&str) -> bool,
+        suggestions: &mut Vec<(String, f32)>,
+        seen: &mut std::collections::HashSet<String>,
+    ) {
+        let Some(next_tokens) = self.ngrams.get(context) else {
+            return;
+        };
+        let total: u32 = next_tokens.values().sum();
+        for (token, ngram_count) in next_tokens {
+            if !keep(token) {
+                continue;
+            }
+            let completion = format!("{stem} {token}");
+            let score = *ngram_count as f32 / total as f32;
+            // O(1) duplicate check with HashSet
+            if seen.insert(completion.clone()) {
+                suggestions.push((completion, score * weight));
+            }
+        }
     }
 
     /// Detect corrupted commands that shouldn't be suggested.

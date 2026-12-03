@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use super::lens::Lens;
 use super::{check_finite, EntityId, MapError};
 use crate::{Command, State};
 
@@ -37,6 +38,25 @@ impl ValueRange {
     /// Upper bound of the range.
     pub const fn hi(self) -> f64 {
         self.hi
+    }
+
+    /// True when `v` lies in `lo..=hi`, both bounds included.
+    pub fn contains(self, v: f64) -> bool {
+        (self.lo..=self.hi).contains(&v)
+    }
+
+    /// Ids of the cells with data whose value the range contains. Cells without data are never
+    /// selected, whatever the bounds.
+    pub fn select(self, lens: &Lens) -> BTreeSet<EntityId> {
+        lens.values()
+            .iter()
+            .enumerate()
+            .filter_map(|(cell, v)| {
+                let v = (*v)?;
+                let id = u64::try_from(cell).ok()?;
+                (lens.color_t(v).is_some() && self.contains(v)).then_some(id)
+            })
+            .collect()
     }
 }
 

@@ -1,178 +1,78 @@
-//! Per-lens histogram of cell values with fixed bin edges (MAP-8, #7551 item 4).
+//! Histogram legend (APR-MAP-001 MAP-7 slice 1).
 //!
-//! The bins are `count` equal-width bins over `[min, max]`, fixed when the histogram is built.
-//! A value below `min` lands in bin 0 and a value at or above `max` lands in the last bin, so
-//! every finite value has a bin. An infinite value clamps the same way. NaN and a missing cell
-//! (`None`) are both counted in one separate `no_data` counter and no bin. A histogram therefore
-//! always satisfies `total() == cells`.
-//!
-//! [`Histogram::replace`] moves one cell from its old slot to its new slot in O(1). That is what
-//! [`LiveColumns`](super::live::LiveColumns) calls for each changed cell. [`rebuild`] recounts
-//! every cell from scratch and is the oracle the incremental path is checked against.
+//! The histogram bins a lens over its domain: equal-width bins on a linear scale, equal-width
+//! bins in `log10` space on a log scale. A cell with data is one whose value has a `color_t`.
+//! The brush over these bins is `brush::ValueRange`; there is no second brush type here.
 
+use super::lens::{Lens, Scale};
 use super::MapError;
 
-/// Equal-width bin edges over `[min, max]`, with `count` bins.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Bins {
-    min: f64,
-    max: f64,
-    count: usize,
-}
-
-impl Bins {
-    /// Builds `count` equal-width bins over `[min, max]`.
-    ///
-    /// Refuses a non-finite bound, a `min` that is not strictly below `max`, and a zero `count`.
-    pub fn new(min: f64, max: f64, count: usize) -> Result<Self, MapError> {
-        if !min.is_finite() || !max.is_finite() {
-            return Err(MapError::NonFinite("bin edge"));
-        }
-        if min >= max {
-            return Err(MapError::InvertedBounds);
-        }
-        if count == 0 {
-            return Err(MapError::OutOfRange("bin count"));
-        }
-        Ok(Self { min, max, count })
-    }
-
-    /// Number of bins.
-    pub fn count(&self) -> usize {
-        self.count
-    }
-
-    /// Bin index of a finite-or-infinite, non-NaN value, clamped to `0..count`.
-    fn index(&self, x: f64) -> usize {
-        // Halve both terms before subtracting. `max - min` overflows to +inf for wide edges such
-        // as (-1e308, 1e308), which made +inf a NaN fraction and every finite value bin 0. Halving
-        // is exact in binary floating point, so the fraction is unchanged when no overflow occurs.
-        let span = self.max / 2.0 - self.min / 2.0;
-        let fraction = (x / 2.0 - self.min / 2.0) / span;
-        if fraction.is_nan() {
-            return 0;
-        }
-        let scaled = fraction * self.count as f64;
-        let last = self.count - 1;
-        let floor = scaled.floor();
-        if floor <= 0.0 {
-            0
-        } else if floor >= last as f64 {
-            last
-        } else {
-            // `floor` is finite and strictly between 0 and `last`, so the cast is exact.
-            floor as usize
+/// Bin edges over `(lo, hi)`: equal steps in value space on a linear scale, equal steps in
+/// `log10` space on a log scale. `bins + 1` values.
+fn edges_for(scale: Scale, (lo, hi): (f64, f64), bins: usize) -> Vec<f64> {
+    let steps = (0..=bins).map(|i| i as f64 / bins as f64);
+    match scale {
+        Scale::Linear => steps.map(|s| lo + s * (hi - lo)).collect(),
+        Scale::Log => {
+            let (llo, lhi) = (lo.log10(), hi.log10());
+            steps.map(|s| 10f64.powf(llo + s * (lhi - llo))).collect()
         }
     }
 }
 
-/// Where one cell is counted: a bin, or the no-data counter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Slot {
-    NoData,
-    Bin(usize),
+/// Bin index of a position `t` in `[0, 1]`, with `t == 1` in the last bin.
+fn bin_of(t: f64, bins: usize) -> usize {
+    let scaled = (t * bins as f64).floor() as usize;
+    scaled.min(bins - 1)
 }
 
-/// Bin counts of one lens. See the module docs for the clamp and no-data rules.
+/// Bin count of the legend histogram.
+pub const HISTOGRAM_BINS: usize = 16;
+
+/// Equal-width bin counts over a lens domain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Histogram {
-    bins: Bins,
-    counts: Vec<u64>,
-    no_data: u64,
+    edges: Vec<f64>,
+    counts: Vec<u32>,
 }
 
 impl Histogram {
-    /// An empty histogram with the given edges.
-    pub fn empty(bins: Bins) -> Self {
-        Self {
-            bins,
-            counts: vec![0; bins.count],
-            no_data: 0,
+    /// Bins `lens` into `bins` equal-width bins over its domain. A cell counts when its value has
+    /// a position on the lens scale, so the counts sum to the cells with data.
+    pub fn of(lens: &Lens, bins: usize) -> Result<Self, MapError> {
+        if bins == 0 {
+            return Err(MapError::NonPositive("bins"));
         }
+        let mut counts = vec![0u32; bins];
+        for t in lens
+            .values()
+            .iter()
+            .flatten()
+            .filter_map(|&v| lens.color_t(v))
+        {
+            let bin = bin_of(t, bins);
+            counts[bin] = counts[bin].saturating_add(1);
+        }
+        Ok(Self {
+            edges: edges_for(lens.scale(), lens.domain(), bins),
+            counts,
+        })
     }
 
-    /// The bin edges this histogram was built with.
-    pub fn bins(&self) -> Bins {
-        self.bins
+    /// Bin edges, `bins + 1` values in ascending order.
+    pub fn edges(&self) -> &[f64] {
+        &self.edges
     }
 
-    /// Count per bin, in bin order.
-    pub fn counts(&self) -> &[u64] {
+    /// Count of cells with data per bin.
+    pub fn counts(&self) -> &[u32] {
         &self.counts
     }
 
-    /// Number of cells with no value (`None` or NaN).
-    pub fn no_data(&self) -> u64 {
-        self.no_data
-    }
-
-    /// Number of cells counted, bins and no-data together.
+    /// Sum of all bin counts.
     pub fn total(&self) -> u64 {
-        self.counts.iter().sum::<u64>() + self.no_data
+        self.counts.iter().map(|&c| u64::from(c)).sum()
     }
-
-    fn slot(&self, value: Option<f32>) -> Slot {
-        match value {
-            Some(v) if !v.is_nan() => Slot::Bin(self.bins.index(f64::from(v))),
-            _ => Slot::NoData,
-        }
-    }
-
-    fn add(&mut self, slot: Slot) {
-        match slot {
-            Slot::NoData => self.no_data += 1,
-            Slot::Bin(i) => self.counts[i] += 1,
-        }
-    }
-
-    /// Removes one cell from `slot`. Returns `false` and changes nothing if the slot is empty.
-    fn remove(&mut self, slot: Slot) -> bool {
-        let count = match slot {
-            Slot::NoData => &mut self.no_data,
-            Slot::Bin(i) => &mut self.counts[i],
-        };
-        match count.checked_sub(1) {
-            Some(n) => {
-                *count = n;
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Counts one new cell with value `value` (`None` for no data).
-    pub fn insert(&mut self, value: Option<f32>) {
-        let slot = self.slot(value);
-        self.add(slot);
-    }
-
-    /// Moves one cell from the slot of `old` to the slot of `new`.
-    ///
-    /// Decrements the old slot and increments the new one; the same slot leaves the histogram
-    /// unchanged. If the old slot is already empty the histogram has drifted from its cells:
-    /// nothing is changed (the total still equals the cell count) and `false` is returned.
-    #[must_use = "false means the histogram drifted from its cells"]
-    pub fn replace(&mut self, old: Option<f32>, new: Option<f32>) -> bool {
-        let from = self.slot(old);
-        let to = self.slot(new);
-        if !self.remove(from) {
-            return false;
-        }
-        self.add(to);
-        true
-    }
-}
-
-/// Oracle: counts every cell from scratch with the given edges.
-///
-/// Brute force by design. It shares only the slot rule with the incremental path, not the
-/// delta bookkeeping, so an incremental histogram that drifts from it is a bug.
-pub fn rebuild(bins: Bins, cells: &[Option<f32>]) -> Histogram {
-    let mut hist = Histogram::empty(bins);
-    for &cell in cells {
-        hist.insert(cell);
-    }
-    hist
 }
 
 #[cfg(test)]
