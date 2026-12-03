@@ -89,16 +89,9 @@ fn mixed_adapter_refusal_leaves_the_layers_untouched() {
     let (mut layers, num_layers) = tiny_layers();
     let before = snapshot(&layers);
     let in_range = "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight";
-    write_one_tensor_adapter(dir.path(), in_range);
-    let bytes = [0u8; 4];
-    let view = || {
-        safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![1, 1], &bytes)
-            .expect("valid F32 view")
-    };
+    let a_len = layers[0].lora_a().data().len();
     let out_of_range = "base_model.model.model.layers.99.self_attn.q_proj.lora_A.weight";
-    let out = safetensors::serialize(vec![(in_range, view()), (out_of_range, view())], None)
-        .expect("serialize");
-    std::fs::write(dir.path().join("adapter_model.safetensors"), out).expect("write adapter");
+    write_adapter(dir.path(), &[(in_range, a_len), (out_of_range, a_len)]);
 
     let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
         .expect_err("a partly matching trained adapter must refuse the load");
@@ -107,17 +100,81 @@ fn mixed_adapter_refusal_leaves_the_layers_untouched() {
     assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
 }
 
-/// The in-range twin of the falsifier above: a tensor on layer 0 still loads.
+/// Writes a valid PEFT adapter holding F32 tensors of the given names and lengths.
+fn write_adapter(dir: &std::path::Path, tensors: &[(&str, usize)]) {
+    write_one_tensor_adapter(dir, "unused");
+    let bytes: Vec<Vec<u8>> = tensors.iter().map(|&(_, n)| vec![0u8; n * 4]).collect();
+    let views = tensors.iter().zip(&bytes).map(|(&(name, n), b)| {
+        let view = safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![n], b)
+            .expect("valid F32 view");
+        (name, view)
+    });
+    let out = safetensors::serialize(views, None).expect("serialize");
+    std::fs::write(dir.join("adapter_model.safetensors"), out).expect("write adapter");
+}
+
+/// FT-21 falsifier: only q_proj/v_proj lora_A/lora_B weights of the right size load.
+/// Anything else must refuse, never land in the V or lora_B slot by default.
+#[test]
+fn foreign_or_missized_adapter_tensor_refuses_the_load() {
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    let a_len = layers[0].lora_a().data().len();
+    let prefix = "base_model.model.model.layers.0.self_attn";
+    for (suffix, len) in [
+        ("k_proj.lora_A.weight", a_len),
+        ("o_proj.lora_A.weight", a_len),
+        ("q_proj.lora_magnitude_vector", a_len),
+        ("q_proj.lora_A.bias", a_len),
+        ("q_proj.lora_A.weight", a_len + 1),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let name = format!("{prefix}.{suffix}");
+        write_adapter(dir.path(), &[(&name, len)]);
+        let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+            .expect_err(suffix);
+        assert!(err.to_string().contains("injected 0/1 adapter tensors"), "{suffix}: {err}");
+        assert_eq!(snapshot(&layers), before, "{suffix} must leave the layers untouched");
+    }
+}
+
+/// FT-21 falsifier: two tensors that map to the same slot refuse the load.
+#[test]
+fn duplicate_slot_adapter_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    let a_len = layers[0].lora_a().data().len();
+    write_adapter(
+        dir.path(),
+        &[
+            ("base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight", a_len),
+            ("other.layers.0.self_attn.q_proj.lora_A.weight", a_len),
+        ],
+    );
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("a duplicated slot must refuse the load");
+    assert!(err.to_string().contains("injected 1/2 adapter tensors"), "{err}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
+/// The in-range twin of the falsifiers above: correctly sized tensors on layer 0 load.
 #[test]
 fn in_range_adapter_layer_loads() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut layers, num_layers) = tiny_layers();
-    write_one_tensor_adapter(
+    let a_len = layers[0].lora_a().data().len();
+    let b_len = layers[1].lora_b().data().len();
+    write_adapter(
         dir.path(),
-        "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight",
+        &[
+            ("base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight", a_len),
+            ("base_model.model.model.layers.0.self_attn.v_proj.lora_B.weight", b_len),
+        ],
     );
 
     InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
-        .expect("an in-range adapter tensor must load");
-    assert_eq!(layers[0].lora_a().data().len(), 1, "layer 0 lora_a must take the 1-element tensor");
+        .expect("an in-range adapter must load");
+    assert!(layers[0].lora_a().data().iter().all(|&x| x == 0.0), "layer 0 q lora_a loaded");
 }

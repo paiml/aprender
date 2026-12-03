@@ -416,6 +416,30 @@ impl InstructPipeline {
         Ok(())
     }
 
+    /// The `(lora layer index, is lora_A)` slot a PEFT tensor name addresses.
+    ///
+    /// `None` for anything but `layers.{idx}...{q,v}_proj.lora_{A,B}.weight` with an
+    /// `idx` the model has.
+    fn adapter_slot(name: &str, num_layers: usize) -> Option<(usize, bool)> {
+        let parts: Vec<&str> = name.split('.').collect();
+        let [.., proj, matrix, "weight"] = parts.as_slice() else {
+            return None;
+        };
+        let is_v = match *proj {
+            "q_proj" => false,
+            "v_proj" => true,
+            _ => return None,
+        };
+        let is_a = match *matrix {
+            "lora_A" => true,
+            "lora_B" => false,
+            _ => return None,
+        };
+        let at = parts.iter().position(|&p| p == "layers")?;
+        let idx = parts.get(at + 1)?.parse::<usize>().ok()?;
+        (idx < num_layers).then(|| (idx * 2 + usize::from(is_v), is_a))
+    }
+
     /// Inject trained adapter weights from PEFT format into LoRA layers (ENT-269).
     ///
     /// Maps PEFT tensor names (e.g., `base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight`)
@@ -423,34 +447,24 @@ impl InstructPipeline {
     ///
     /// # Errors
     /// Returns `Error::ConfigError` when the adapter has no tensors or when some of them
-    /// do not map to a layer of this model (FT-21: a partial load is a refused load).
+    /// do not fill their own q_proj/v_proj slot of this model at that slot's size
+    /// (FT-21: a partial load is a refused load).
     fn inject_adapter_weights(
         lora_layers: &mut [LoRALayer],
         weights: &[(String, Vec<f32>)],
         num_layers: usize,
     ) -> crate::Result<()> {
         let mut staged = Vec::with_capacity(weights.len());
+        let mut taken = std::collections::HashSet::new();
         for (name, data) in weights {
-            // Parse layer index from "layers.{idx}" in the tensor name
-            let parts: Vec<&str> = name.split('.').collect();
-            let layer_idx = parts
-                .iter()
-                .position(|&p| p == "layers")
-                .and_then(|i| parts.get(i + 1))
-                .and_then(|s| s.parse::<usize>().ok());
-
-            let is_q = name.contains("q_proj");
-            let is_a = name.contains("lora_A");
-
-            if let Some(idx) = layer_idx {
-                if idx >= num_layers {
-                    continue;
-                }
-                let lora_idx = idx * 2 + usize::from(!is_q);
-                if lora_idx >= lora_layers.len() {
-                    continue;
-                }
-
+            let Some((lora_idx, is_a)) = Self::adapter_slot(name, num_layers) else {
+                continue;
+            };
+            let Some(layer) = lora_layers.get(lora_idx) else {
+                continue;
+            };
+            let slot = if is_a { layer.lora_a() } else { layer.lora_b() };
+            if data.len() == slot.len() && taken.insert((lora_idx, is_a)) {
                 staged.push((lora_idx, is_a, data));
             }
         }
