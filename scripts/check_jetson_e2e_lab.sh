@@ -118,13 +118,13 @@ selftest() {
   expect_green green_inline_on.yml
 
   out="$(check_coverage "$FIXTURES/registry_two.yaml" "$FIXTURES/cases.d")"
-  if echo "$out" | grep -qx 'not_measured beta' && echo "$out" | grep -qx 'coverage measured=1 registered=2'; then
+  if grep -qx 'not_measured beta' <<<"$out" && grep -qx 'coverage measured=1 registered=2' <<<"$out"; then
     echo "ok   coverage reports beta as not_measured"
   else
     echo "FAIL coverage report wrong: $out"; fails=$((fails + 1))
   fi
   out="$(check_coverage "$FIXTURES/registry_trailing.yaml" "$FIXTURES/cases.d")"
-  if echo "$out" | grep -qx 'coverage measured=1 registered=2' && ! echo "$out" | grep -q FALSIFY; then
+  if grep -qx 'coverage measured=1 registered=2' <<<"$out" && ! grep -q FALSIFY <<<"$out"; then
     echo "ok   coverage ignores sibling sections"
   else
     echo "FAIL coverage counted a non-commands section: $out"; fails=$((fails + 1))
@@ -145,6 +145,6 @@ selftest() {
 case "${1:-}" in
   workflow)  [ $# -eq 2 ] || { echo "usage: $0 workflow FILE" >&2; exit 2; }; check_workflow "$2" ;;
   coverage)  [ $# -eq 3 ] || { echo "usage: $0 coverage REGISTRY CASES_DIR" >&2; exit 2; }; check_coverage "$2" "$3" ;;
-  selftest)  selftest ;;
+  selftest|"")  selftest ;;
   *) echo "usage: $0 {workflow FILE|coverage REGISTRY CASES_DIR|selftest}" >&2; exit 2 ;;
 esac
