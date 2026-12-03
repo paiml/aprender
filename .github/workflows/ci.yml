@@ -224,7 +224,7 @@ jobs:
   # clean-room is the X64 general pool; burst-* is excluded (no /__e, no unshare, no rustc visibility on spot seats).
   pr-fast:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, clean-room, intel]
     timeout-minutes: 60
     permissions:
       contents: read
