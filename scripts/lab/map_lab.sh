@@ -281,12 +281,31 @@ run_browser() {
     check_results "${label}" "${dom}"
 }
 
+# Refuse to time on a loaded host. A timing taken while load1 > nproc/4 measures contention, not
+# the render path. Waits in 30 s steps for up to 10 min, then fails. Sets LOAD1_BEFORE and NPROC_N.
+wait_idle_host() {
+    local i load1 nproc_n
+    nproc_n="$(nproc)"
+    for ((i = 0; i <= 20; i++)); do
+        load1="$(awk '{print $1}' /proc/loadavg)"
+        if ! awk -v l="${load1}" -v n="${nproc_n}" 'BEGIN { exit !(l > n / 4) }'; then
+            break
+        fi
+        [ "${i}" -lt 20 ] || fail "host busy load1=${load1} nproc=${nproc_n}; timing not measured"
+        echo "host busy load1=${load1} nproc=${nproc_n}; waiting 30 s (step $((i + 1))/20)"
+        sleep 30
+    done
+    LOAD1_BEFORE="${load1}"
+    NPROC_N="${nproc_n}"
+}
+
 # Timing runs on the REAL clock, so it cannot use --dump-dom: under --virtual-time-budget,
 # performance.now() does not advance during synchronous JS (every sample reads 0), and with
 # --timeout the DOM is dumped at load, before the async wasm init finishes. The page instead
 # console.logs its result lines; Chrome writes them to stderr, read here until DONE or 120 s.
 timing_browser() {
     local label="$1" profile="$2" query="$3" out="$4" log cpid i
+    wait_idle_host
     log="${LOCAL_TMP}/chrome-${label}-timing.log"
     rm -f -- "${log:?}"
     : > "${log}"
@@ -343,7 +362,8 @@ record_timing() {
     [ -n "${browser_ua}" ] || fail "missing BROWSER line"
     [[ "${done_n}" == '3' ]] || fail "missing or wrong DONE line (got '${done_n}')"
 
-    local host cpu chrome_ver sha ts out_dir out_file
+    local host cpu chrome_ver sha ts out_dir out_file load1_after
+    load1_after="$(awk '{print $1}' /proc/loadavg)"
     host="$(hostname)"
     cpu="$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo)"
     chrome_ver="$(google-chrome --version)"
@@ -361,6 +381,9 @@ record_timing() {
   "timestamp_utc": "${ts}",
   "host": "${host}",
   "cpu": "${cpu}",
+  "load1_before": ${LOAD1_BEFORE},
+  "load1_after": ${load1_after},
+  "nproc": ${NPROC_N},
   "browser_version": "${chrome_ver}",
   "user_agent": "${browser_ua}",
   "measurements": {
