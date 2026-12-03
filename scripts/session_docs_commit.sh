@@ -6,8 +6,7 @@
 #   1. pmat work add   for DAG rows whose pmat_id is null and gh_issue is set (rows created this session)
 #   2. pmat work complete for rows whose receipt says status: complete (derived) while the roadmap
 #      entry is not `completed` — proof: the merged PR and the receipt path
-#   3. README counts regenerated to the measured values (scripts/check_readme_claims.sh --regen)
-#      and verified with --exact
+#   3. README verified to state no counts (scripts/check_readme_claims.sh --claim no_counts)
 #   4. docs/audits/pp-066-status-<date>.md refreshed from scripts/pp066_state.sh
 #   5. one kaizen line per prompt defect into docs/audits/driver-kaizen.md (from --kaizen "<line>")
 # Every write goes through the pinned analyser (scripts/pmat_bin.sh) where pmat is used.
@@ -50,7 +49,7 @@ say "=== $PROG on $BR ($( [ "$DRY" = 1 ] && echo DRY-RUN || echo WRITE )) ==="
 say "--- 1. pmat work add (rows with an issue and no ticket):"; grep -c '^ADD' "$PLAN" | sed 's/^/  count: /'; grep '^ADD' "$PLAN" | sed 's/^/  /' || true
 say "--- 2. pmat work complete (receipt complete, roadmap not):"; grep '^COMPLETE' "$PLAN" | sed 's/^/  /' || say '  none'
 grep '^MISSING-ENTRY' "$PLAN" | sed 's/^/  WARN /' || true
-say "--- 3. README counts (measured):"; bash "$ROOT/scripts/check_readme_claims.sh" --regen 2>/dev/null | sed 's/^/  /'
+say "--- 3. tree counts (measured; the README states none):"; bash "$ROOT/scripts/check_readme_claims.sh" --regen 2>/dev/null | sed 's/^/  /'
 say "--- 4. status doc: docs/audits/pp-066-status-$DATE.md (from scripts/pp066_state.sh)"
 say "--- 5. kaizen lines: ${#KAIZEN[@]}"; for k in ${KAIZEN[@]+"${KAIZEN[@]}"}; do say "  - $k"; done
 if [ "$DRY" = 1 ]; then rm -f "$PLAN"; exit 0; fi
@@ -77,12 +76,8 @@ PY
 done < "$PLAN"
 rm -f "$PLAN"
 bash "$ROOT/scripts/check_roadmap_diff_additive.sh" >/dev/null || { printf '%s: the roadmap diff is not additive; refusing\n' "$PROG" >&2; exit 1; }
-# 3. README counts: regenerate the three claims-table numbers from the measurement, then verify exactly
-crates=$(bash "$ROOT/scripts/check_readme_claims.sh" --regen 2>/dev/null | awk '/workspace members:/{print $3}')
-contracts=$(bash "$ROOT/scripts/check_readme_claims.sh" --regen 2>/dev/null | awk '/contracts\/ \*\.yaml:/{print $3}')
-[ -n "$crates" ] && sed -i -E "s/\*\*[0-9]+\*\* workspace crates/**${crates}** workspace crates/" "$README"
-[ -n "$contracts" ] && sed -i -E "s/\*\*[0-9]+\*\* provable contracts/**${contracts}** provable contracts/; s/^([0-9]+) contracts across/${contracts} contracts across/" "$README"
-README_EXACT=1 bash "$ROOT/scripts/check_readme_claims.sh" --claim crate_count >/dev/null && README_EXACT=1 bash "$ROOT/scripts/check_readme_claims.sh" --claim contract_count >/dev/null || { printf '%s: README counts not exact after regeneration\n' "$PROG" >&2; exit 1; }
+# 3. README: it states no counts, so there is nothing to regenerate; verify that it still states none
+bash "$ROOT/scripts/check_readme_claims.sh" --claim no_counts >/dev/null && bash "$ROOT/scripts/check_readme_numeric_claims.sh" >/dev/null || { printf '%s: README.md states a count; remove it\n' "$PROG" >&2; exit 1; }
 # 4. status doc
 bash "$ROOT/scripts/pp066_state.sh" > "$ROOT/docs/audits/pp-066-status-$DATE.md.tmp" 2>&1 || true
 { printf '# PP-066 status — %s (scripts/pp066_state.sh, one call)\n\n```\n' "$DATE"; cat "$ROOT/docs/audits/pp-066-status-$DATE.md.tmp"; printf '```\n'; } > "$ROOT/docs/audits/pp-066-status-$DATE.md.new"
@@ -110,5 +105,5 @@ i = s.index(B); j = s.index(E, i) + len(E) + 1; open(p, "w", encoding="utf-8").w
 PY
 rm -f "$BLOCK"
 git -C "$ROOT" add docs/roadmaps/roadmap.yaml README.md "docs/audits/pp-066-status-$DATE.md" docs/specifications/PP-066-release-spec.md docs/audits/driver-kaizen.md 2>/dev/null || true
-git -C "$ROOT" commit -q -m "docs(PP-066): session docs commit $DATE — tickets minted/completed from the DAG and the receipts, README counts exact, status doc, kaizen" -m "Pmat-Ticket: PMAT-966" && say "committed $(git -C "$ROOT" rev-parse --short HEAD)"
+git -C "$ROOT" commit -q -m "docs(PP-066): session docs commit $DATE — tickets minted/completed from the DAG and the receipts, README states no counts, status doc, kaizen" -m "Pmat-Ticket: PMAT-966" && say "committed $(git -C "$ROOT" rev-parse --short HEAD)"
 if [ "$ARM" = 1 ]; then git -C "$ROOT" push -q -u origin "$BR" && gh pr create --fill --base main --head "$BR" >/dev/null 2>&1 && gh pr merge "$BR" >/dev/null 2>&1 && say "armed"; fi
