@@ -69,13 +69,13 @@ kernels in pure Rust with no external toolchain.
 
 ```toml
 [dependencies]
-aprender-compute = "0.75.4"
+aprender-compute = "0.76.0"
 
 # Optional: wgpu GPU support for large matrices
-aprender-compute = { version = "0.75.4", features = ["gpu"] }
+aprender-compute = { version = "0.76.0", features = ["gpu"] }
 
 # Optional: pure Rust CUDA PTX generation
-aprender-gpu = "0.75.4"
+aprender-gpu = "0.76.0"
 ```
 
 ## Usage
