@@ -147,6 +147,8 @@ Commands:
                            ggplot2 conformance rows prove. Proven-only: refuses by name whatever no
                            ggplot2 row proves
   readme                   README.md rendered from docs/readme/: render, comply, score
+  map                      Map artefacts (APR-MAP-001 MAP-4): `bundle` writes a parquet bundle from
+                           shapes and a CSV.
   help                     Print this message or the help of the given subcommand(s)
 
 Options:
