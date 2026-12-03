@@ -83,8 +83,13 @@ impl MapLab {
         let cols_usize = cols as usize;
         let grid = grid_cells(cells as usize, cols_usize, cell_px as f32).map_err(js_err)?;
         let rows = grid.len().div_ceil(cols_usize).max(1);
-        let width = cols * cell_px;
-        let height = rows as u32 * cell_px;
+        let width = cols
+            .checked_mul(cell_px)
+            .ok_or_else(|| JsValue::from_str("canvas width overflows u32"))?;
+        let height = u32::try_from(rows)
+            .ok()
+            .and_then(|r| r.checked_mul(cell_px))
+            .ok_or_else(|| JsValue::from_str("canvas height overflows u32"))?;
         canvas.set_width(width);
         canvas.set_height(height);
         cache_canvas.set_width(width);
@@ -167,13 +172,14 @@ impl MapLab {
             .handle(Event::Pan { dx_px, dy_px })
             .map_err(js_err)?;
         if out.renders.total() == 0 {
-            let ctx = self
-                .canvas
-                .get_context("2d")
-                .map_err(|e| JsValue::from_str(&format!("2d context: {e:?}")))?
-                .ok_or_else(|| JsValue::from_str("no 2d context"))?
-                .dyn_into::<web_sys::CanvasRenderingContext2d>()
-                .map_err(|_| JsValue::from_str("not a CanvasRenderingContext2d"))?;
+            let ctx = self.context_of(&self.canvas)?;
+            ctx.clear_rect(
+                0.0,
+                0.0,
+                f64::from(self.canvas.width()),
+                f64::from(self.canvas.height()),
+            )
+            .map_err(|e| JsValue::from_str(&format!("clear: {e:?}")))?;
             ctx.draw_image_with_html_canvas_element(&self.cache_canvas, dx_px, dy_px)
                 .map_err(|e| JsValue::from_str(&format!("blit: {e:?}")))?;
         }
@@ -195,6 +201,10 @@ impl MapLab {
     ///
     /// A JS error when the lens switch or repaint fails.
     pub fn lens_render(&mut self, lens: u32) -> Result<String, JsValue> {
+        // Refuse an unregistered lens before anything changes, so the lab stays usable.
+        if self.live.values(lens).is_none() {
+            return Err(js_err(MapError::UnknownLens(lens)));
+        }
         let out = self
             .layers
             .handle(Event::LensSwitch(lens))
@@ -225,7 +235,8 @@ impl MapLab {
         ))
     }
 
-    /// Clears the canvas and paints every cell of the active lens through the Canvas 2D renderer.
+    /// Clears the canvas and paints every cell of the active lens through the Canvas 2D renderer,
+    /// then copies the result into the cache that `pan_blit` draws from.
     fn repaint(&self) -> Result<(), JsValue> {
         let values = self
             .live
@@ -234,6 +245,32 @@ impl MapLab {
         let commands = paint_cells(&self.cells, values, RAMP_MIN, RAMP_MAX).map_err(js_err)?;
         self.renderer.clear();
         self.renderer.render(&commands);
-        Ok(())
+        self.copy_to_cache()
+    }
+
+    /// Replaces the cache contents with the current canvas pixels.
+    fn copy_to_cache(&self) -> Result<(), JsValue> {
+        let ctx = self.context_of(&self.cache_canvas)?;
+        let (w, h) = (
+            f64::from(self.cache_canvas.width()),
+            f64::from(self.cache_canvas.height()),
+        );
+        ctx.clear_rect(0.0, 0.0, w, h)
+            .map_err(|e| JsValue::from_str(&format!("cache clear: {e:?}")))?;
+        ctx.draw_image_with_html_canvas_element(&self.canvas, 0.0, 0.0)
+            .map_err(|e| JsValue::from_str(&format!("cache copy: {e:?}")))
+    }
+
+    /// The 2d context of `canvas`.
+    fn context_of(
+        &self,
+        canvas: &HtmlCanvasElement,
+    ) -> Result<web_sys::CanvasRenderingContext2d, JsValue> {
+        canvas
+            .get_context("2d")
+            .map_err(|e| JsValue::from_str(&format!("2d context: {e:?}")))?
+            .ok_or_else(|| JsValue::from_str("no 2d context"))?
+            .dyn_into::<web_sys::CanvasRenderingContext2d>()
+            .map_err(|_| JsValue::from_str("not a CanvasRenderingContext2d"))
     }
 }

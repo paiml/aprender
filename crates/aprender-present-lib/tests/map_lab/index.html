@@ -34,7 +34,7 @@ if (params.has("timing")) {
   const TIMING_CELLS = 10530;
   const TIMING_COLS = 117;
   const TIMING_CELL_PX = 4;
-  const WARMUP = 5;
+  const WARMUP = 6; // even: each sample starts on the same lens, so the alternation holds
   const N = 50;
 
   function percentile(sorted, p) {
@@ -83,7 +83,10 @@ if (params.has("timing")) {
       lab.base_render();
     });
     measure("lens_render", (i) => {
-      lab.lens_render(i % 2 === 0 ? INACTIVE : ACTIVE);
+      const renders = lab.lens_render(i % 2 === 0 ? INACTIVE : ACTIVE);
+      if (!renders.startsWith("1,")) {
+        throw new Error(`lens_render did not render the lens layer: ${renders}`);
+      }
     });
     lines.push(`BROWSER ${navigator.userAgent}`);
     lines.push("DONE 3");
