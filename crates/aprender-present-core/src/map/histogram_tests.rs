@@ -124,10 +124,10 @@ fn replace_within_one_slot_is_a_no_op_and_across_slots_moves_one_cell() {
     // Mutation: incrementing without decrementing would make total() exceed the cell count.
     let mut hist = rebuild(bins(), &[Some(1.0), Some(1.5)]);
     let before = hist.clone();
-    hist.replace(Some(1.0), Some(1.5));
+    assert!(hist.replace(Some(1.0), Some(1.5)));
     assert_eq!(hist, before, "same-slot replace changed the histogram");
 
-    hist.replace(Some(1.5), None);
+    assert!(hist.replace(Some(1.5), None));
     assert_eq!(hist.no_data(), 1);
     assert_eq!(hist.total(), 2);
     assert_eq!(hist.counts().iter().sum::<u64>(), 1);
@@ -146,14 +146,21 @@ fn wide_edges_place_infinities_and_mid_values_correctly() {
 }
 
 #[test]
-fn replace_from_an_empty_bin_does_not_underflow() {
-    // Mutation: a bare `counts[i] -= 1` panics (debug overflow) when the old bin is empty.
+fn replace_from_an_empty_bin_reports_drift_and_changes_nothing() {
+    // Mutation: clamping the empty slot to 0 and still adding the new value (the old
+    // `checked_sub(1).unwrap_or(0)`) makes `replace` report true and total() 2 != 1 cell.
     let mut hist = rebuild(bins(), &[Some(1.0)]);
+    let before = hist.clone();
     let empty_old_bin = Some(120.0); // bin 13 of 16 over [-50, 150]: empty
-    hist.replace(empty_old_bin, Some(1.0));
-    assert_eq!(hist.counts()[13], 0, "empty old bin must stay at 0");
-    assert_eq!(hist.counts()[4], 2, "new value is still counted");
-    assert_eq!(hist.no_data(), 0);
+    assert!(
+        !hist.replace(empty_old_bin, Some(1.0)),
+        "drift must be reported"
+    );
+    assert_eq!(
+        hist, before,
+        "a drifted replace must not change the histogram"
+    );
+    assert_eq!(hist.total(), 1, "total must still equal the cell count");
 }
 
 // ---- oracle property: random delta sequences, refusals included ----------------------------
