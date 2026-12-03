@@ -1,6 +1,6 @@
 # ORDER 146: judges one workflow file. Driven by check-pr-runner-labels.sh (awk -v wf=<name> -f this file <file>).
 # A job runs on pull_request (or pull_request_target) unless its `if:` names push, merge_group, schedule or
-# workflow_dispatch and never pull_request. Such a job must not land on clean-room; its PR branch must be the tier2
+# workflow_dispatch and never the pull_request event (a `github.event.pull_request.draft` read is not the event). Such a job must not land on clean-room; its PR branch must be the tier2
 # side of a runs-on expression. intel-labelled jobs are host-state and exempt. A release/tag workflow keeps clean-room
 # on every job. Triggers parse as block map, list, scalar and flow forms, on the `on:` line or the lines after it,
 # with quoted or unquoted keys. FAIL CLOSED: a file with no parseable trigger or no parseable jobs is red.
@@ -33,7 +33,7 @@ function bad(j, why) { printf "FAIL %s: job %s: %s\n", wf, j, why; nbad++ }
 function reset_job() { runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0 }
 function judge_job(    excl, pr, target, release) {
     release = is_release_file()
-    excl = (if_text ~ /event_name == 'push'|event_name == 'merge_group'|event_name == 'schedule'|event_name == 'workflow_dispatch'/) && (if_text !~ /pull_request/)
+    excl = (if_text ~ /event_name == 'push'|event_name == 'merge_group'|event_name == 'schedule'|event_name == 'workflow_dispatch'/) && (if_text !~ /event_name == 'pull_request'|event_name != 'push'/)
     # a reusable workflow (workflow_call) runs on its caller's event: judge its jobs as PR-path unless the file is a release
     # callee-only reusable workflow (no schedule, push or dispatch trigger) runs on its caller's event: judge it as PR-path
     callee_only = has_trig("workflow_call") && !has_trig("schedule") && !has_trig("push") && !has_trig("workflow_dispatch") && !release

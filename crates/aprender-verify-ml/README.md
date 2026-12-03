@@ -34,14 +34,14 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aprender-verify-ml = "0.71"
+aprender-verify-ml = "0.75.4"
 ```
 
 Or with optional features:
 
 ```toml
 [dependencies]
-aprender-verify-ml = { version = "0.71", features = ["parquet", "ml"] }
+aprender-verify-ml = { version = "0.75.4", features = ["parquet", "ml"] }
 ```
 
 ## Quick Start
@@ -126,4 +126,4 @@ Contributions welcome! Please read the [CLAUDE.md](CLAUDE.md) for development gu
 
 ---
 
-Part of the [Aprender monorepo](https://github.com/paiml/aprender) — 70 workspace crates.
+Part of the [Aprender monorepo](https://github.com/paiml/aprender) — the workspace crate list is in the root Cargo.toml.

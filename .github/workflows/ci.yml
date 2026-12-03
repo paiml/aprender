@@ -27,6 +27,9 @@ on:
   # both run against the queued batch. Without this trigger, enabling the queue jams
   # every PR (no checks ever run on the merge_group ref → nothing merges).
   merge_group:
+  # GATE-CUT (ORDER 222): heavy rows run nightly as score rows, never on a pull_request.
+  schedule:
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 # CONCURRENCY (#3292, measured in #3358)
@@ -180,7 +183,8 @@ jobs:
   # its own PR, not first in the queue. gate requires it.
   mg-reuse-self-test:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    # intel: the guard step pulls from localhost:5000, which burst-* seats (also clean-room) do not serve.
+    runs-on: [self-hosted, Linux, X64, clean-room, intel]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -216,6 +220,58 @@ jobs:
 
   # Noah 15:09Z (#5955): what a ready PR runs instead of x86-main. Text-only cheap checks (the x86-main steps that run
   # before "install the toolchain") and the fat_driver self-test; clean-room X64 runner, no section, no cargo build.
+  # GATE-CUT (ORDER 222): the PR build, lint and changed-crate test set. Required with pr-light on every pull_request.
+  # scripts/ci/pr_fast_plan.sh plans from the diff (scripts/affected_set.sh closure: reverse dependencies; ALL on any
+  # root/CI/lockfile or unmapped path); scripts/ci/pr_fast_cargo.sh states and runs the cargo commands.
+  # clean-room is the X64 general pool; burst-* is excluded (no /__e, no unshare, no rustc visibility on spot seats).
+  pr-fast:
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
+    runs-on: [self-hosted, Linux, X64, clean-room, intel]
+    # 180: the same wall as workspace-test-shard on a pull_request. ALL has not been timed yet.
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_OR_REF: ${{ github.event.pull_request.number }}-prfast
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the toolchain rust-toolchain.toml pins
+        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
+      - name: Plan the crates from the diff (fail closed)
+        run: |
+          set -euo pipefail
+          bash scripts/ci/pr_fast_plan.sh "$BASE_SHA" "$HEAD_SHA" "$RUNNER_TEMP/pf"
+      - name: Build, lint and test the planned crates, inside the sovereign-ci container
+        run: |
+          set -euo pipefail
+          # The checkout is mounted read-only and copied inside the container, so root writes nothing into the runner's workspace.
+          reg="/mnt/nvme-raid0/cargo-ci/registry/${PR_OR_REF}"
+          tgt="/mnt/nvme-raid0/targets/aprender-ci/${PR_OR_REF}/run-${GITHUB_RUN_ID}"
+          # The warm sccache dir is the runner user's data dir on the intel seats, derived from $HOME
+          # (never a literal: check_hardcoded_paths.sh ratchets `/home/<user>/...`).
+          SCCACHE_HOST_DIR="$HOME/data/sccache"
+          mkdir -p "$reg" "$tgt" "$SCCACHE_HOST_DIR"
+          cname="pr-fast-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          reap() { if docker rm -f "$cname" >/dev/null 2>&1; then :; fi; }
+          trap reap EXIT INT TERM
+          jobs="${RUNNER_THREAD_CAP:-8}"
+          timeout --foreground -k 30 10200 docker run --rm --init --name "$cname" --cpus "$jobs" --memory 32g --memory-swap 32g --pids-limit 8192 \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/workspace \
+            -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
+            -e CARGO_BUILD_JOBS="$jobs" -e NEXTEST_TEST_THREADS="$jobs" -e RUST_TEST_THREADS="$jobs" \
+            -e RUSTC_WRAPPER=/usr/local/cargo/bin/sccache -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=50G \
+            -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf:ro" -v "$reg:/usr/local/cargo/registry" -v "$tgt:/target" -v "$SCCACHE_HOST_DIR:/sccache" \
+            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            bash -c 'set -euo pipefail; mkdir -p /workspace; cp -a /w/. /workspace/; cd /workspace; exec bash scripts/ci/pr_fast_cargo.sh /pf'
+      - name: Free this run's target dir (runs on cancel too)
+        if: always()
+        run: if [ -f scripts/ci/free_own_target_dir.sh ]; then bash scripts/ci/free_own_target_dir.sh "$PR_OR_REF" "$GITHUB_RUN_ID"; fi
+
   pr-light:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
     # Noah 12:36Z: pr-x64 is an OPTION for PR quick-tier jobs, never merge_group, never release. A runs-on label list is an AND, so
@@ -290,6 +346,7 @@ jobs:
           bash scripts/release/falsify_exec_bit_guard.sh --mutants
           bash scripts/release/falsify_one_command.sh
           bash scripts/pr_light.sh --self-test
+          setsid --wait bash scripts/ci/pr_fast_plan_test.sh
           setsid --wait bash scripts/post_publish_smoke.sh --self-test
           setsid --wait bash scripts/check_no_claim_literals.sh --selftest
           setsid --wait bash scripts/check_hardcoded_paths.sh --self-test
@@ -344,9 +401,9 @@ jobs:
     needs: [mg-reuse]
     # One check set per repo (decision: #7272 issuecomment-7007305270): every job that runs on a push to main also runs on a pull_request,
     # on the same runner pool, matrix and features. A draft owes nothing until ready_for_review.
-    if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && github.event.pull_request.draft != true }}
-    # pull_request takes the tier2 seats; push, tag and merge_group keep the certified clean-room seats: [self-hosted, Linux, X64, clean-room]
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
+    # every event, merge_group included, takes the certified clean-room seats: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, clean-room]
     # merge_group: 2 x p95 (8.9 min, 30 green queue runs, 2026-10-24) + 20 min for a cold image pull (the Set-up-runner pull has measured 20 min, sections.yml:94); the 240 stays for push.
     timeout-minutes: ${{ github.event_name == 'merge_group' && 40 || 240 }}
     # The sections carry their own permissions blocks (the sov provenance section
@@ -699,8 +756,8 @@ jobs:
     # One check set per repo (decision: #7272 issuecomment-7007305270): determinism runs on a pull_request exactly
     # as on a push to main, so a red determinism-compare is found before the merge. This reverses the 2026-10-17 rule that
     # kept it off PR heads; the gate reads DET:determinism-compare on every event (scripts/check_determinism_wait.sh W10).
-    if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && github.event.pull_request.draft != true }}
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","ARM64","tier2"]') || fromJSON('["self-hosted","Linux","clean-room","ARM64"]') }}
+    if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
+    runs-on: [self-hosted, Linux, clean-room, ARM64]
     timeout-minutes: 120
     # T42: start only once x86-main has concluded. The ARM64 raster takes about a minute; before
     # this, the job sat on one of the two ARM64 clean-room runners for the full artifact wait (3600 s)
@@ -792,7 +849,7 @@ jobs:
   workspace-test-shard:
     # T43b: a merge_group entry whose tree equals a green PR run's skips the shards (mg-reuse-wt); anything else runs them
     needs: [mg-reuse-wt]
-    if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
     # same lane as x86-main: the plain clean-room seats on every event
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     # pull_request/push: >= section 150 (sections.yml:112) + the untimed ~20-min image pull on the full-tier fallback. merge_group is DELIBERATELY
@@ -881,7 +938,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     needs: [workspace-test-shard, mg-reuse-wt, pr-light]
-    if: always()
+    if: always() && (github.event_name == 'push' || github.event_name == 'schedule')
     steps:
       - name: Every shard passed (or the whole set was reused from an identical-tree green PR run)
         env:
@@ -966,7 +1023,7 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 10
-    needs: [x86-main, mg-reuse, x86-main-advisories, pr-light]
+    needs: [x86-main, mg-reuse, x86-main-advisories, pr-light, pr-fast]
     if: always()
     steps:
       - name: The sovereign-ci gate section's result
@@ -979,10 +1036,17 @@ jobs:
           MG_CITE: ${{ needs.mg-reuse.outputs.cite }}
           ADV: ${{ needs.x86-main-advisories.result }}
           PRL: ${{ needs.pr-light.result }}
+          PRF: ${{ needs.pr-fast.result }}
           DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           set -euo pipefail
           [ "${DRAFT:-}" != true ] || { echo "ci / gate: draft PR, full CI is not owed until ready_for_review"; exit 0; }
+          # GATE-CUT (ORDER 222): a pull_request owes only pr-light. Heavy rows run on push to main and nightly, never block a PR.
+          if [ "${EVT:-}" = pull_request ]; then
+            [ "${PRL:-}" = success ] || { echo "::error::pull_request: pr-light is '${PRL:-}', not success"; exit 1; }
+            [ "${PRF:-}" = success ] || { echo "::error::pull_request: pr-fast is '${PRF:-}', not success"; exit 1; }
+            echo "pull_request: pr-light and pr-fast passed; heavy rows are main-only and nightly"; exit 0
+          fi
           # --- PR-LIGHT-VERDICT-BEGIN (#5955, Noah 15:09Z; scripts/ci_mg_reuse.sh --self-test runs this block) ---
           # A pull_request owes pr-light AND every heavy job that runs on a push to main (one check set per repo,
           # decision: #7272 issuecomment-7007305270). pr-light passing is never a pass by itself: the block falls through to the
@@ -1018,7 +1082,7 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 22
-    needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, mg-reuse-self-test, pr-light]
+    needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, mg-reuse-self-test, pr-light, pr-fast]
     if: always()
     steps:
       - name: Check required sections
@@ -1036,6 +1100,7 @@ jobs:
           ADV: ${{ needs.x86-main-advisories.result }}
           MST: ${{ needs.mg-reuse-self-test.result }}
           PRL: ${{ needs.pr-light.result }}
+          PRF: ${{ needs.pr-fast.result }}
           DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           set -euo pipefail
@@ -1046,8 +1111,16 @@ jobs:
           # cuda-unit were never in the gate; Q6 quorum, C324 moved them to LAB
           # (gpu-lab-nightly.yml), so no job of this workflow runs them.
           # workspace-test is its own job now (three shard jobs + the sum fan-in).
-          [ "$WT" = success ] || { echo "workspace-test failed: $WT"; exit 1; }
+          # GATE-CUT (ORDER 222): workspace-test is skipped on a pull_request by design, so only that event skips its result.
+          [ "${EVT:-}" = pull_request ] || [ "$WT" = success ] || { echo "workspace-test failed: $WT"; exit 1; }
           [ "$MST" = success ] || { echo "mg-reuse-self-test failed: $MST"; exit 1; }
+          # GATE-CUT (ORDER 222): a pull_request owes pr-light and pr-fast, and the guard self-tests above (MST) on every event.
+          # Heavy rows run on push to main and nightly, never block a PR.
+          if [ "${EVT:-}" = pull_request ]; then
+            [ "${PRL:-}" = success ] || { echo "::error::pull_request: pr-light is '${PRL:-}', not success"; exit 1; }
+            [ "${PRF:-}" = success ] || { echo "::error::pull_request: pr-fast is '${PRF:-}', not success"; exit 1; }
+            echo "pull_request: pr-light and pr-fast passed; mg-reuse-self-test passed; heavy rows are main-only and nightly"; exit 0
+          fi
           # --- PR-LIGHT-VERDICT-BEGIN (#5955, Noah 15:09Z; scripts/ci_mg_reuse.sh --self-test runs this block) ---
           # A pull_request owes pr-light AND every heavy job that runs on a push to main (one check set per repo,
           # decision: #7272 issuecomment-7007305270). pr-light passing is never a pass by itself: the block falls through to the

@@ -41,7 +41,19 @@ const X64_TIER2: &str = r#"["self-hosted","Linux","X64","tier2"]"#;
 const PR_POOL_LABEL: &str = "tier2";
 
 /// `if_text` is the job's own `if:`: a PR-only pool expression may name the PR event there instead of in runs-on.
-fn on_pr_pool(job: &str, ro: &Value, if_text: &str) -> bool {
+fn pr_event_leads(t: &str) -> bool {
+    let t = t.trim().trim_start_matches("${{").trim_start();
+    let t = t.strip_prefix("github.").unwrap_or(t);
+    // the PR event leads; an OR tail that names a pool (tier2 or spot) would reach it on a push run, so refuse.
+    // A tail that is clean-room (the release pool) is fine: `pr && tier2 || clean-room` never sends push there.
+    let mut parts = t.split("||");
+    let head = parts.next().unwrap_or("").trim_start();
+    head.starts_with("event_name == 'pull_request' &&")
+        && parts.all(|tail| !tail.contains("tier2") && !tail.contains("burst"))
+}
+
+/// `pr_only`: the workflow's `on:` names only pull_request / merge_group, so no push run can reach a plain tier2 list.
+fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
     let name = job.to_lowercase();
     if ["release", "publish", "sign", "tag", "attest"]
         .iter()
@@ -50,22 +62,18 @@ fn on_pr_pool(job: &str, ro: &Value, if_text: &str) -> bool {
         return false;
     }
     match ro {
-        Value::Sequence(q) => q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL)),
+        // a plain list has no event term of its own: it is exempt only when the workflow cannot run on push, or the
+        // job's own `if:` leads with the PR event (the same rule the string form is held to).
+        Value::Sequence(q) => {
+            q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL))
+                && (pr_only || pr_event_leads(if_text))
+        }
         // per branch: a label array naming the pool is exempt; any other array must still leave spot, and at
         // least one array must name the pool. A subset branch without the pool is therefore still judged.
         Value::String(s) => {
             // the pool branch only counts under the PR event; a string without that event guard is judged
             // the PR event must be the leading conjunct (`event_name == 'pull_request' && ...`), not a branch of an OR
-            let pr_event = |t: &str| {
-                let t = t.trim().trim_start_matches("${{").trim_start();
-                let t = t.strip_prefix("github.").unwrap_or(t);
-                // the PR event leads; an OR tail that names a pool (tier2 or spot) would reach it on a push run, so refuse.
-                // A tail that is clean-room (the release pool) is fine: `pr && tier2 || clean-room` never sends push there.
-                let mut parts = t.split("||");
-                let head = parts.next().unwrap_or("").trim_start();
-                head.starts_with("event_name == 'pull_request' &&")
-                    && parts.all(|tail| !tail.contains("tier2") && !tail.contains("burst"))
-            };
+            let pr_event = pr_event_leads;
             if !(pr_event(s) || pr_event(if_text)) {
                 return false;
             }
@@ -130,8 +138,8 @@ const EXTERNAL_CALLS: [&str; 3] = [
     "paiml/.github/.github/workflows/pr-gate.yml@8289382dfd2852714a7fa14868a7545c91cd98e6",
     "paiml/.github/.github/workflows/fork-pr-closer.yml@830147e62523b292823e3134943de10265c4569e",
 ];
-/// The one `with.runs_on` an external call may pass, and which call may pass it.
-const SMELLS_RUNS_ON: &str = r#"["self-hosted","tier2"]"#;
+/// The one `with.runs_on` an external call may pass is the PR-only expression (`smells_pr_expr_ok`); a bare
+/// unconditional tier2 literal is refused, it would scan tier2 on push.
 
 /// Workflow keys are matched case-insensitively, as Actions does (`If:` is `if:`). Job ids use `Mapping::get`.
 fn key(m: &Mapping, k: &str) -> Option<Value> {
@@ -358,8 +366,7 @@ fn judge_external(ctx: &str, u: &str, j: &Mapping, why: &mut Vec<String>) {
                 .any(|n| l.contains(n));
             let exact = bare == EXTERNAL_CALLS[0]
                 && l == "runs_on"
-                && x.as_str()
-                    .is_some_and(|s| s == SMELLS_RUNS_ON || smells_pr_expr_ok(s));
+                && x.as_str().is_some_and(smells_pr_expr_ok);
             if routing && !exact {
                 why.push(format!(
                     "{ctx}: reusable call passes a runs-on or pool value: {k}"
@@ -502,7 +509,15 @@ fn check_moved(ctx: &str, j: &Mapping, canon: &str, all: &[String], why: &mut Ve
     }
 }
 
-fn judge_job(file: &str, dir: &Path, name: &str, job: &Value, is_ci: bool, why: &mut Vec<String>) {
+fn judge_job(
+    file: &str,
+    dir: &Path,
+    name: &str,
+    job: &Value,
+    is_ci: bool,
+    pr_only: bool,
+    why: &mut Vec<String>,
+) {
     let ctx = format!("{file}: job {name}");
     let Value::Mapping(j) = job else {
         return why.push(format!("{ctx} is not a mapping, cannot judge"));
@@ -522,7 +537,7 @@ fn judge_job(file: &str, dir: &Path, name: &str, job: &Value, is_ci: bool, why: 
         .unwrap_or_default();
     match (&canon, key(j, "runs-on")) {
         (Some(c), _) => check_moved(&ctx, j, c, &all, why),
-        (None, Some(ro)) if on_pr_pool(name, &ro, &if_text) => {}
+        (None, Some(ro)) if on_pr_pool(name, &ro, &if_text, pr_only) => {}
         (None, Some(ro)) => {
             if let Err(e) = reaches_spot(j, &ro) {
                 why.push(format!("{ctx}: can land on a spot seat: {e}"));
@@ -689,11 +704,11 @@ const GATE_PRE_MST_LINES: [&str; 4] = [
     "set -euo pipefail",
     "[ \"${DRAFT:-}\" != true ] || { echo \"gate: draft PR, full CI is not owed until ready_for_review\"; exit 0; }",
     "res() { printf '%s' \"${1:-null}\" | SEC=\"$2\" jq -r '(. // {})[env.SEC].result // \"missing\"'; }",
-    "[ \"$WT\" = success ] || { echo \"workspace-test failed: $WT\"; exit 1; }",
+    "[ \"${EVT:-}\" = pull_request ] || [ \"$WT\" = success ] || { echo \"workspace-test failed: $WT\"; exit 1; }",
 ];
 /// `gate`'s step env, EXACT: these names bound to exactly these expressions, nothing else (a different `DRAFT`, an
 /// extra `PATH`, a constant `MST` are all red).
-const GATE_STEP_ENV: [(&str, &str); 14] = [
+const GATE_STEP_ENV: [(&str, &str); 15] = [
     ("X86", "${{ needs.x86-main.outputs.results }}"),
     ("GRD", "${{ needs.guards.outputs.results }}"),
     ("GRDR", "${{ needs.guards.result }}"),
@@ -707,6 +722,7 @@ const GATE_STEP_ENV: [(&str, &str); 14] = [
     ("ADV", "${{ needs.x86-main-advisories.result }}"),
     ("MST", "${{ needs.mg-reuse-self-test.result }}"),
     ("PRL", "${{ needs.pr-light.result }}"),
+    ("PRF", "${{ needs.pr-fast.result }}"),
     ("DRAFT", "${{ github.event.pull_request.draft }}"),
 ];
 const GATE_STEP_KEYS: [&str; 4] = ["name", "env", "run", "timeout-minutes"];
@@ -801,6 +817,8 @@ pull_request:
   branches: [main, master]
   types: [opened, synchronize, reopened, ready_for_review]
 merge_group:
+schedule:
+  - cron: '17 3 * * *'
 workflow_dispatch:
 ";
 
@@ -958,10 +976,17 @@ fn judge_file(path: &Path, why: &mut Vec<String>) {
         ));
     };
     let is_ci = base == "ci.yml";
+    let pr_only = on_block(top).is_some_and(|m| {
+        !m.is_empty()
+            && m.keys().all(|k| {
+                k.as_str()
+                    .is_some_and(|k| ["pull_request", "merge_group"].contains(&k))
+            })
+    });
     let dir = path.parent().unwrap_or(Path::new("."));
     for (n, j) in &jobs {
         match n.as_str() {
-            Some(n) => judge_job(&base, dir, n, j, is_ci, why),
+            Some(n) => judge_job(&base, dir, n, j, is_ci, pr_only, why),
             None => why.push(format!("{base}: non-string job id, cannot judge")),
         }
     }
@@ -1119,6 +1144,21 @@ fn empty_and_missing_dir_fail() {
     let d = tempfile::tempdir().unwrap();
     assert!(judge(d.path()).is_err());
     assert!(judge(&d.path().join("absent")).is_err());
+}
+
+// The guard step pulls from the seat-local registry (localhost:5000). Burst seats carry `clean-room`
+// but serve no registry (run 47095478075, burst-w111948-s19: connection refused), so the job also
+// needs the label only the intel clean-room seats hold, as pr-fast does.
+#[test]
+fn guard_job_routes_only_to_seats_with_the_local_registry() {
+    let text = fs::read_to_string(repo().join(".github/workflows/ci.yml")).unwrap();
+    let doc: Value = serde_yaml::from_str(&text).unwrap();
+    let ro = &doc["jobs"]["mg-reuse-self-test"]["runs-on"];
+    let want: Value = serde_yaml::from_str("[self-hosted, Linux, X64, clean-room, intel]").unwrap();
+    assert_eq!(
+        ro, &want,
+        "mg-reuse-self-test can land on a seat with no localhost:5000"
+    );
 }
 
 // label SUBSET routing, on the real x86-main job and on scratch workflows
@@ -1492,7 +1532,7 @@ fn guard_is_wired_unmasked_into_every_event() {
         ("gate-continue-on-error", job_mut("gate", "    runs-on:", "    continue-on-error: true\n    runs-on:"), "does not enforce"),
         ("gate-mst-no-exit", real_mut("echo \"mg-reuse-self-test failed: $MST\"; exit 1; }", "echo \"mg-reuse-self-test failed: $MST\"; }"), "does not enforce"),
         ("gate-mst-assigned", real_mut("          [ \"$MST\" = success ] ||", "          MST=success\n          [ \"$MST\" = success ] ||"), "does not enforce"),
-        ("not-a-need-of-gate", real_mut("needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, mg-reuse-self-test, pr-light]", "needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, pr-light]"), "does not need"),
+        ("not-a-need-of-gate", real_mut("needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, mg-reuse-self-test, pr-light, pr-fast]", "needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, pr-light, pr-fast]"), "does not need"),
         ("duplicate-image", job_mut(job, "docker run --rm --init --name \"$cname\"", &format!("docker run --rm --init --name \"$cname\" localhost:5000/sovereign-ci:stable@sha256:{DIGEST} true")), "no unmasked step"),
         ("detach-flag", job_mut(job, "docker run --rm --init --name \"$cname\"", "docker run --rm --init --name \"$cname\" -d"), "no unmasked step"),
         ("quoted-entrypoint", job_mut(job, "docker run --rm --init --name \"$cname\"", "docker run --rm --init --name \"$cname\" --entry\"\"point true"), "no unmasked step"),
@@ -1548,7 +1588,7 @@ fn guard_is_wired_unmasked_into_every_event() {
         ("on-pr-types-narrowed", real_mut("types: [opened, synchronize, reopened, ready_for_review]", "types: [ready_for_review]"), "`on` lacks"),
         ("on-pr-branches-ignore", real_mut("  pull_request:\n    branches: [main, master]", "  pull_request:\n    branches-ignore: ['**']"), "`on` lacks"),
         ("on-merge-group-types-empty", real_mut("  merge_group:\n", "  merge_group:\n    types: []\n"), "`on` lacks"),
-        ("on-extra-trigger", real_mut("  workflow_dispatch:\n", "  workflow_dispatch:\n  schedule:\n    - cron: '0 0 * * *'\n"), "`on` lacks"),
+        ("on-extra-trigger", real_mut("  workflow_dispatch:\n", "  workflow_dispatch:\n  issues:\n    types: [opened]\n"), "`on` lacks"),
         ("no-checkout-before-guard", job_mut(job, "      - uses: actions/checkout@v7\n", ""), "actions/checkout@v7"),
         ("gate-step-if-false", job_mut("gate", "      - name: Check required sections", "      - if: false\n        name: Check required sections"), "does not enforce"),
     ];
@@ -1565,22 +1605,58 @@ fn pr_pool_or_branch_is_not_exempt() {
     let or_branch = Value::String(
         r#"${{ github.event_name == 'push' || github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') }}"#.to_string(),
     );
-    assert!(!on_pr_pool("build", &or_branch, ""));
+    assert!(!on_pr_pool("build", &or_branch, "", false));
     let leading = Value::String(
         r#"${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') }}"#
             .to_string(),
     );
-    assert!(on_pr_pool("build", &leading, ""));
+    assert!(on_pr_pool("build", &leading, "", false));
     // a trailing tier2 branch reaches the pool on push: refused
     let trailing_pool = Value::String(
         r#"${{ github.event_name == 'pull_request' && 'x' || fromJSON('["self-hosted","tier2"]') }}"#
             .to_string(),
     );
-    assert!(!on_pr_pool("build", &trailing_pool, ""));
+    assert!(!on_pr_pool("build", &trailing_pool, "", false));
     // PR tier2, non-PR clean-room (book-contracts shape): exempt
     let pr_or_clean = Value::String(
         r#"${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') || fromJSON('["self-hosted","clean-room"]') }}"#
             .to_string(),
     );
-    assert!(on_pr_pool("build", &pr_or_clean, ""));
+    assert!(on_pr_pool("build", &pr_or_clean, "", false));
+}
+
+#[test]
+fn pr_pool_plain_list_needs_pr_only_workflow_or_pr_if() {
+    // book.yml `deploy` shape: push-capable workflow, plain tier2 list, no PR `if:` -> judged (red)
+    let list: Value = serde_yaml::from_str(r#"[self-hosted, Linux, X64, tier2]"#).unwrap();
+    assert!(!on_pr_pool("deploy", &list, "", false));
+    assert!(on_pr_pool("deploy", &list, "", true));
+    assert!(on_pr_pool(
+        "deploy",
+        &list,
+        "${{ github.event_name == 'pull_request' && true }}",
+        false
+    ));
+}
+
+#[test]
+fn smells_unconditional_tier2_literal_is_refused() {
+    assert!(!smells_pr_expr_ok(r#"["self-hosted","tier2"]"#));
+}
+
+/// The shell guard is part of this suite: its fixture test and the real-tree run must both pass.
+#[test]
+fn pr_runner_label_guard_scripts_pass() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for s in [
+        "scripts/check-pr-runner-labels-test.sh",
+        "scripts/check-pr-runner-labels.sh",
+    ] {
+        let st = std::process::Command::new("bash")
+            .arg(root.join(s))
+            .current_dir(&root)
+            .status()
+            .expect("bash runs");
+        assert!(st.success(), "{s} failed");
+    }
 }
