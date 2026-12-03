@@ -70,7 +70,7 @@ CASES
 }
 
 self_test; st=$?
-[ "$st" -eq 0 ] || { echo "FAIL the checker's own self-test (rc $st): a bad conf would pass"; exit 1; }
+[ "$st" -eq 0 ] || { echo "FAIL the checker's own self-test (rc $st): a bad conf would pass"; exit "$st"; }
 [ "${1:-}" = --self-test ] && exit 0
 fail=0
 check_conf "$CONF" || fail=1
