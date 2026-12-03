@@ -909,3 +909,22 @@ fn readme_library_usage_snippet_compiles() {
     // Run the snippet, not only compile it: its own assertions must hold.
     readme_library_snippet_witness::readme_library_snippet();
 }
+
+/// #7805: the release matrix and its known-issue blocks live in a linked doc,
+/// not inline on the root README. The page links to the doc, and the doc exists.
+#[test]
+fn readme_release_matrix_moved_to_linked_doc() {
+    let readme = read_readme();
+    assert!(
+        !readme.contains("RELEASE_MATRIX_START") && !readme.contains("### Verified this release"),
+        "#7805: the root README must not inline the release matrix; move it to docs/release-matrix.md"
+    );
+    assert!(
+        readme.contains("(docs/release-matrix.md)"),
+        "#7805: the root README must link to docs/release-matrix.md"
+    );
+    assert!(
+        workspace_root().join("docs/release-matrix.md").is_file(),
+        "#7805: docs/release-matrix.md must exist"
+    );
+}
