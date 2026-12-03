@@ -135,12 +135,15 @@ set_workspace_version() {  # root new_version
             -e "/path *= *\"/ s|(version *= *\")$mm(\")|\1$2\2|" "$f"
         n=$((n + 1))
     done
-    # #7829: crate README install pins (`aprender-x = { version = "OLD", ... }`) at the old exact version
-    # move too. Short X.Y pins and non-aprender dependencies are left alone.
+    # #7829: crate README install pins at the old exact version move too, in both forms:
+    # `aprender-x = { version = "OLD", ... }` and bare `aprender-x = "OLD"`. Short X.Y pins and
+    # non-aprender dependencies are left alone.
     local oldre="${old//./\\.}"
     for f in "$1"/crates/*/README.md; do
         [ -f "$f" ] || continue
-        sed -i -E "s|^(aprender[a-z0-9-]* = \{ version = \")$oldre(\")|\1$2\2|" "$f"
+        sed -i -E \
+            -e "s|^(aprender[a-z0-9-]* = \{ version = \")$oldre(\")|\1$2\2|" \
+            -e "s|^(aprender[a-z0-9-]* = \")$oldre(\")|\1$2\2|" "$f"
     done
     [ "$n" -ge 1 ]
 }
@@ -341,9 +344,20 @@ if [ "${1:-}" = "--self-test" ]; then
        && grep -qx 'aprender-m3 = { version = "0.71", features = \["gpu"\] }' "$TD/t4/crates/m2/README.md"; then
         printf 'ok    row 26 a README install pin at the old version moves with the bump; other lines stay\n'
     else printf 'FAIL  row 26 the README install pin did not follow the bump\n'; fails=1; fi
+    # Row 27 (#7829): the bare-form install pin `aprender-x = "OLD"` moves too; a short X.Y pin does not.
+    # Its own fixture: row 26 already moved t4 to 0.73.0, so reusing it would bump from the wrong version.
+    mkdir -p "$TD/t5/crates/m2"
+    printf '[workspace.package]\nversion = "0.72.4"\n' > "$TD/t5/Cargo.toml"
+    printf '[package]\nname = "m2"\nversion = "0.72.4"\n' > "$TD/t5/crates/m2/Cargo.toml"
+    printf 'aprender-m4 = "0.72.4"\naprender-m5 = "0.71"\n' > "$TD/t5/crates/m2/README.md"
+    set_workspace_version "$TD/t5" 0.73.0 >/dev/null 2>&1
+    if grep -qx 'aprender-m4 = "0.73.0"' "$TD/t5/crates/m2/README.md" \
+       && grep -qx 'aprender-m5 = "0.71"' "$TD/t5/crates/m2/README.md"; then
+        printf 'ok    row 27 a bare-form README install pin at the old version moves; a short X.Y pin stays\n'
+    else printf 'FAIL  row 27 the bare-form README install pin did not follow the bump\n'; fails=1; fi
 
     [ "$fails" -eq 0 ] || { printf '\nSELF-TEST FAILED\n'; exit 1; }
-    printf '\nSELF-TEST PASSED (26/26)\n'
+    printf '\nSELF-TEST PASSED (27/27)\n'
     exit 0
 fi
 
