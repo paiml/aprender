@@ -36,6 +36,8 @@ lcov.info
 # mdBook generated output
 book/book/
 *.log
+# GATE-TRUTH-001 planted fixtures are tracked inputs for scripts/ci/gate_truth_test.sh.
+!/scripts/ci/fixtures/gate-truth/*.log
 # Kernel A/B receipt logs are tracked evidence (ont-kernel-receipts-v1), not build noise.
 !/evidence/kernels/*/*.ab.log
 

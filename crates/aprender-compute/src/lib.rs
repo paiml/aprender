@@ -625,3 +625,20 @@ mod contract_tests_linalg;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod readme_pin_tests {
+    #[test]
+    fn test_readme_install_pins_are_current() {
+        let readme = include_str!("../README.md");
+        assert!(
+            readme.contains("aprender-compute = \"0.76.0\""),
+            "README install pin must be the workspace version 0.76.0"
+        );
+        assert!(
+            readme.contains("aprender-gpu = \"0.76.0\""),
+            "README aprender-gpu pin must be the workspace version 0.76.0"
+        );
+        assert!(!readme.contains("\"0.71\""), "README must not pin the stale 0.71 version");
+    }
+}

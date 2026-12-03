@@ -354,7 +354,7 @@ impl Walk<'_> {
             return self.root(idx, literal, &row.expires_cell);
         }
         let typed = literal.or_else(|| typed_date(&row.expires_cell));
-        self.from_blockers(idx, stack, &live, typed)
+        self.finish_blockers(idx, stack, &live, typed)
     }
 
     fn live(&self, row: &Row) -> Vec<String> {
@@ -404,7 +404,7 @@ impl Walk<'_> {
         self.finish(idx, literal, Vec::new(), false)
     }
 
-    fn from_blockers(
+    fn finish_blockers(
         &mut self,
         idx: usize,
         stack: &[String],
