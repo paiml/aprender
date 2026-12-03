@@ -117,6 +117,23 @@ fn minimap_refuses_a_fit_scale_that_overflows() {
 }
 
 #[test]
+fn world_at_refuses_a_result_that_a_tiny_fit_scale_blows_up() {
+    // scale = 1e-300 / 1e12 = 1e-312 (subnormal): finite and positive, so `new` accepts it.
+    let big = bounds((0.0, 0.0), (1e12, 1e12));
+    let m = Minimap::new(big, (1e-300, 1e-300)).expect("subnormal fit scale is accepted");
+    assert_eq!(
+        m.world_at((1.0, 0.0)),
+        Err(MapError::NonFinite("minimap world point"))
+    );
+    // Not subnormal: scale 1e-18, world_at(1e12) = 1e30, past MAX_COORD.
+    let m = Minimap::new(big, (1e-6, 1e-6)).expect("small fit scale is accepted");
+    assert_eq!(
+        m.world_at((1e12, 0.0)),
+        Err(MapError::OutOfRange("minimap world point"))
+    );
+}
+
+#[test]
 fn world_at_refuses_a_non_finite_or_out_of_range_point() {
     let m = minimap();
     assert_eq!(

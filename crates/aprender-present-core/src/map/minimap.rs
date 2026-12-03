@@ -38,11 +38,14 @@ impl Minimap {
         Bounds::new(self.to_px(lo), self.to_px(hi))
     }
 
-    /// World point under a minimap pixel: the inverse of the fit. Refuses a non-finite point.
+    /// World point under a minimap pixel: the inverse of the fit. Refuses a non-finite point, and a result that is non-finite or beyond `MAX_COORD`
+    /// (a tiny fit scale amplifies the pixel).
     pub fn world_at(&self, p: (f64, f64)) -> Result<(f64, f64), MapError> {
         check_point(p, "minimap point")?;
         let wmin = self.world.min();
-        Ok((wmin.0 + p.0 / self.scale, wmin.1 + p.1 / self.scale))
+        let w = (wmin.0 + p.0 / self.scale, wmin.1 + p.1 / self.scale);
+        check_point(w, "minimap world point")?;
+        Ok(w)
     }
 
     /// Minimap pixel of a world point under the fit.
