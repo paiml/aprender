@@ -95,7 +95,19 @@ fn pr_event_conjunct(t: &str) -> bool {
 /// A job `if:` is exempt only by the allowlist above, or by a leading PR event with NO `||` anywhere: an OR tail of
 /// any kind lets a push run through (`pr && false || always()`).
 fn if_pr_only(if_text: &str) -> bool {
-    pr_event_conjunct(if_text) || (!if_text.contains("||") && pr_event_leads(if_text))
+    if_single_expr(if_text)
+        && (pr_event_conjunct(if_text) || (!if_text.contains("||") && pr_event_leads(if_text)))
+}
+
+/// An `if:` with text outside its one `${{ }}` is a non-empty string, which GitHub treats as always true
+/// (`${{ pr && true }} x` runs on push). Only bare text (no `${{`) or exactly one wrapping `${{ ... }}` is judged.
+fn if_single_expr(t: &str) -> bool {
+    let t = t.trim();
+    !t.contains("${{")
+        || (t.starts_with("${{")
+            && t.ends_with("}}")
+            && t.matches("${{").count() == 1
+            && t.matches("}}").count() == 1)
 }
 
 /// A literal `fromJSON('[...]')` operand: the only value shape that can be judged without evaluating GitHub context.
@@ -109,7 +121,9 @@ fn literal_array(t: &str) -> bool {
 }
 
 /// The one grammar the tree uses: `<PR event> && <literal array> || <literal array>`, or (PR event in the job `if:`)
-/// a single literal array, with at most one `||` tail. A non-literal value anywhere (`vars.X`, `inputs.x`, `matrix.x`
+/// a single literal array or `<cond> && <literal array> || <literal array>` (ci.yml `pr-light`), with at most one
+/// `||` tail. With the event in `if:` the cond only picks between the two literal arrays, so it may be any text with
+/// no array, `fromJSON` or `||` of its own; both arrays are still judged by `string_pool_exempt`. A non-literal value anywhere (`vars.X`, `inputs.x`, `matrix.x`
 /// as the PR branch or the tail) cannot be judged, so the string goes to resolve_expr, which refuses it.
 fn pool_grammar_literal(s: &str, if_led: bool) -> bool {
     let mut parts = s.split("||");
@@ -119,7 +133,20 @@ fn pool_grammar_literal(s: &str, if_led: bool) -> bool {
         return false;
     }
     if if_led {
-        return tails.is_empty() && literal_array(head);
+        let h = head.trim().trim_start_matches("${{");
+        let cond_pick = h.rsplit_once("&&").is_some_and(|(cond, arr)| {
+            let cond = cond.trim();
+            !cond.is_empty()
+                && !cond.contains('[')
+                && !cond.contains("fromJSON")
+                && !cond.contains("${{")
+                && literal_array(arr)
+        });
+        return if tails.is_empty() {
+            literal_array(head)
+        } else {
+            cond_pick
+        };
     }
     let h = head.trim().trim_start_matches("${{").trim_start();
     h.strip_prefix("github.event_name == 'pull_request' &&")
@@ -130,7 +157,8 @@ fn pool_grammar_literal(s: &str, if_led: bool) -> bool {
 /// (not a branch of an OR); every operand must be a literal array (`pool_grammar_literal`).
 fn string_pool_exempt(s: &str, if_text: &str) -> bool {
     let str_led = pr_event_leads(s);
-    let if_led = !str_led && !if_text.contains("||") && pr_event_leads(if_text);
+    let if_led =
+        !str_led && if_single_expr(if_text) && !if_text.contains("||") && pr_event_leads(if_text);
     if !(str_led || if_led) || !pool_grammar_literal(s, if_led) {
         return false;
     }
@@ -144,7 +172,16 @@ fn string_pool_exempt(s: &str, if_text: &str) -> bool {
                 .collect()
         })
         .collect();
-    let names_pool = |ls: &Vec<String>| ls.iter().any(|l| l == PR_POOL_LABEL);
+    // the PR branch may name tier2 only with general-pool labels: a burst-* or other spot-only label in the same
+    // array would let a non-aggregator job reach a spot seat on PR (rule b), so that array must leave spot instead.
+    let spot_only = |l: &String| {
+        let l = l.to_lowercase();
+        l.starts_with("burst")
+            || (SPOT_SEAT_LABELS.contains(&l.as_str())
+                && !["self-hosted", "linux", "x64"].contains(&l.as_str()))
+    };
+    let names_pool =
+        |ls: &Vec<String>| ls.iter().any(|l| l == PR_POOL_LABEL) && !ls.iter().any(spot_only);
     let leaves = |ls: &Vec<String>| ls.iter().any(|l| !l.contains("${{") && !seat_carried(l));
     arrays.iter().any(names_pool) && arrays.iter().all(|ls| names_pool(ls) || leaves(ls))
 }
@@ -1705,7 +1742,7 @@ fn pr_pool_or_branch_is_not_exempt() {
             .to_string(),
     );
     assert!(on_pr_pool("build", &pr_or_clean, "", false));
-    // non-literal OR tails land wherever the variable points on push: not exempt (red if literal_tail is dropped)
+    // non-literal OR tails land wherever the variable points on push: not exempt (red if or_tails_literal is dropped)
     for tail in ["fromJSON(vars.SPOT_LABELS)", "inputs.runner", "matrix.x"] {
         let v = Value::String(format!(
             r#"${{{{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') || {tail} }}}}"#
@@ -1736,6 +1773,44 @@ fn pr_pool_or_branch_is_not_exempt() {
         "${{ github.event_name == 'pull_request' && true }}",
         false
     ));
+}
+
+#[test]
+fn pr_light_shape_is_exempt_and_its_neighbours_are_not() {
+    // N10: the live ci.yml pr-light job (`if:` + runs-on, verbatim). Mutation: restore `tails.is_empty() &&
+    // literal_array(head)` as the only if-led arm of pool_grammar_literal -> the first assert goes red.
+    let pr_if =
+        "${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}";
+    let pr_light = Value::String(
+        r#"${{ vars.PR_LIGHT_POOL == 'pr-x64' && fromJSON('["self-hosted","Linux","X64","pr-x64"]') || fromJSON('["self-hosted","Linux","X64","tier2"]') }}"#
+            .to_string(),
+    );
+    assert!(on_pr_pool("pr-light", &pr_light, pr_if, false));
+    // the same string without the PR-only `if:` is not exempt (push would reach tier2)
+    assert!(!on_pr_pool("pr-light", &pr_light, "", false));
+    // a cond carrying its own array or fromJSON cannot be judged
+    let fj = Value::String(
+        r#"${{ fromJSON(vars.X) && fromJSON('["self-hosted","tier2"]') || fromJSON('["self-hosted","clean-room"]') }}"#
+            .to_string(),
+    );
+    assert!(!on_pr_pool("build", &fj, pr_if, false));
+    // Haiku N10: a spot label beside tier2 in the PR branch. Mutation: drop `&& !ls.iter().any(spot_only)` from
+    // names_pool -> both asserts below go red.
+    let burst_pr = Value::String(
+        r#"${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","burst-x64","tier2"]') || fromJSON('["self-hosted","Linux","clean-room"]') }}"#
+            .to_string(),
+    );
+    assert!(!on_pr_pool("build", &burst_pr, "", false));
+    let burst_if =
+        Value::String(r#"${{ fromJSON('["self-hosted","burst-x64","tier2"]') }}"#.to_string());
+    assert!(!on_pr_pool("build", &burst_if, pr_if, false));
+    // Opus N11: text outside the `if:`'s one `${{ }}` makes it an always-true string. Mutation: make
+    // if_single_expr return true -> both asserts go red.
+    let trailing_if = "${{ github.event_name == 'pull_request' && true }} x";
+    let c = Value::String(r#"${{ fromJSON('["self-hosted","tier2"]') }}"#.to_string());
+    assert!(!on_pr_pool("build", &c, trailing_if, false));
+    let list: Value = serde_yaml::from_str(r#"[self-hosted, Linux, X64, tier2]"#).unwrap();
+    assert!(!on_pr_pool("deploy", &list, trailing_if, false));
 }
 
 #[test]
