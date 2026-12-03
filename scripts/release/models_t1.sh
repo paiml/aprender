@@ -148,14 +148,14 @@ mt_version_is() {
     case $3 in "$h"*) return 0 ;; *) return 1 ;; esac
 }
 
-# mt_host_id HOSTNAME -> the host id a box answers to, the mapping model_ladder.sh's host_id uses (gx10*, *lambda*)
-# plus kfocus and jetson; anything else is its own name. Sent ahead of the remote leg with `declare -f`.
+# mt_host_id HOSTNAME -> the host id a box answers to, the mapping model_ladder.sh's host_id uses (gx10*) plus ANCHORED names
+# (no substring globs: lambda-old is not lambda); anything else is its own name. Sent ahead of the remote leg with `declare -f`.
 mt_host_id() {
     case $1 in
         gx10*) printf 'gx10' ;;
-        *[Ll]ambda*) printf 'lambda' ;;
-        *[Kk]focus*) printf 'kfocus' ;;
-        *[Jj]etson*) printf 'jetson' ;;
+        lambda|noah-Lambda-Vector) printf 'lambda' ;;
+        kfocus|kfocus-*) printf 'kfocus' ;;
+        jetson|jetson-*) printf 'jetson' ;;
         *) printf '%s' "$1" ;;
     esac
 }
@@ -229,7 +229,11 @@ VERSION
     done <<'HOSTID'
 gx10~gx10-a5b5
 lambda~noah-Lambda-Vector
-lambda~lambda-labs
+lambda~lambda
+lambda-old~lambda-old
+not-lambda-box~not-lambda-box
+kfocus~kfocus
+lambda-labs~lambda-labs
 kfocus~kfocus-ir14
 jetson~jetson-orin
 intel~intel
