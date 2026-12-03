@@ -1,0 +1,66 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-03'
+  author: PAIML Engineering
+  description: "Jetson showcase e2e nightly (#7816) is a LAB canary: it runs on schedule and workflow_dispatch only, never blocks a merge or release, and reports every registered apr command as measured or not_measured."
+  kind: pattern
+  references:
+    - "scripts/check_jetson_e2e_lab.sh — the LAB guard (workflow and coverage modes, selftest table)"
+    - "contracts/apr-cli-commands-v1.yaml — §commands, the registry the coverage equation counts"
+    - "ci/jetson-e2e/cases.d/ — one case file per measured command"
+
+equations:
+  jetson_e2e_command_coverage:
+    formula: "coverage = |{c ∈ registry.commands : exists(cases.d/c.case)}| / |registry.commands|; unmeasured = registry.commands \\ measured, each reported as not_measured"
+    domain: "the commands: list of contracts/apr-cli-commands-v1.yaml and the files in ci/jetson-e2e/cases.d/"
+    codomain: "(measured: usize, registered: usize, not_measured: list)"
+    invariants:
+      - "registered > 0 (an empty registry is refused, never a vacuous pass)"
+      - "a not_measured command is a report line, never a failure"
+  jetson_e2e_never_blocks:
+    formula: "triggers(workflow) ⊆ {schedule, workflow_dispatch} AND continue-on-error ∉ workflow"
+    domain: "a GitHub Actions workflow file"
+    codomain: "{GREEN, RED}"
+    invariants:
+      - "no pull_request, merge_group, push or release trigger"
+      - "no continue-on-error anywhere in the workflow"
+      - "no triggers found is RED (fail closed)"
+
+proof_obligations:
+  - id: JE2E-INV-001
+    type: invariant
+    property: "The LAB canary never runs on a merge path"
+    formal: "∀ f ∈ {planted_pull_request, planted_merge_group, planted_push}: guard(workflow=f) ≠ 0"
+    applies_to: jetson_e2e_never_blocks
+  - id: JE2E-INV-002
+    type: invariant
+    property: "A failure is never hidden by continue-on-error"
+    formal: "guard(workflow=red_continue_on_error) ≠ 0"
+    applies_to: jetson_e2e_never_blocks
+  - id: JE2E-INV-003
+    type: invariant
+    property: "An empty command registry never passes"
+    formal: "guard(coverage, registry=empty) ≠ 0"
+    applies_to: jetson_e2e_command_coverage
+
+falsification_tests:
+  - id: FALSIFY-JE2E-001
+    rule: "pull_request trigger accepted"
+    prediction: "a workflow that adds pull_request to the schedule trigger turns the guard RED"
+    test: "bash scripts/check_jetson_e2e_lab.sh selftest"
+    if_fails: "the LAB guard lets a PR path run the canary"
+  - id: FALSIFY-JE2E-002
+    rule: "merge_group trigger accepted"
+    prediction: "a workflow with merge_group in the trigger list turns the guard RED"
+    test: "bash scripts/check_jetson_e2e_lab.sh selftest"
+    if_fails: "the LAB guard lets the merge queue run the canary"
+  - id: FALSIFY-JE2E-003
+    rule: "continue-on-error accepted"
+    prediction: "a planted continue-on-error: true turns the guard RED"
+    test: "bash scripts/check_jetson_e2e_lab.sh selftest"
+    if_fails: "a red step can be hidden from the canary report"
+  - id: FALSIFY-JE2E-004
+    rule: "unmeasured command treated as a pass or a failure"
+    prediction: "a registered command without a case file is listed as not_measured and the guard still exits 0"
+    test: "bash scripts/check_jetson_e2e_lab.sh selftest"
+    if_fails: "new commands are not shown as gaps the night they land"
