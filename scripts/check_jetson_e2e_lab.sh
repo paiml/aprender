@@ -22,6 +22,8 @@ FIXTURES="$HERE/testdata/jetson_e2e_lab"
 workflow_triggers() {
   awk '
     /^on:[[:space:]]*\[/ {
+      # A list that does not close on this line spans lines: fail closed.
+      if ($0 !~ /\]/) { print "unparseable:multi-line inline list"; next }
       s = $0; sub(/^on:[[:space:]]*\[/, "", s); sub(/\].*$/, "", s)
       n = split(s, parts, ",")
       for (i = 1; i <= n; i++) { t = parts[i]; gsub(/[[:space:]]/, "", t); if (t != "") print t }
@@ -110,6 +112,7 @@ selftest() {
   expect_red red_release.yml
   expect_red red_quoted_pull_request.yml
   expect_red red_spaced_pull_request.yml
+  expect_red red_multiline_inline_on.yml
   expect_red red_no_trigger.yml
   expect_green green_schedule_dispatch.yml
   expect_green green_inline_on.yml
