@@ -1,7 +1,7 @@
 # MAP-5 lab timing (PMAT-7783)
 
-LAB only: run by hand with `scripts/lab/map_lab.sh --timing`. No CI fragment and no workflow change.
-One invocation builds the wasm once on kfocus, then runs the lab page twice, back to back, in
+LAB only: run by hand with `scripts/lab/map_lab.sh --timing`. The timing harness itself adds no CI fragment and no workflow change (the stacked MAP-2/MAP-4 content in this PR does; see the PR body).
+One invocation builds the wasm once on the host named below, then runs the lab page twice, back to back, in
 headless Chrome on the real clock. Each run writes one receipt here.
 
 - Grid: 10,530 cells (117 columns, 4 px cells).
@@ -12,9 +12,10 @@ headless Chrome on the real clock. Each run writes one receipt here.
 - Browser: Google Chrome 157.0.8103.38, headless, `--disable-gpu` (software canvas).
 - Commit: `72315447012c780487e0ad00c5e8d1152ef0022c` (`723154470`, the pan-blit and timing-log fix).
 
-**Measured under load: not representative.** This host was heavily loaded around these runs (load
-average 73 / 186 / 140 on 32 threads, read with `uptime` at 13:21Z; the receipts predate load
-recording). No idle receipt is committed. `--timing` now
+**Measured under load: not representative.** The load during these two runs (12:19Z and 12:20Z) is
+unknown: the receipts predate load recording. A later `uptime` reading at 13:21Z, about an hour
+after, showed load average 73 / 186 / 140 on 32 threads; it is context only, not a measurement of
+these runs. No idle receipt is committed. `--timing` now
 records `load1_before` / `load1_after` and refuses to time when load1 > nproc/4. These receipts will
 be replaced by an idle-host run.
 
