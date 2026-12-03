@@ -81,6 +81,32 @@ fn out_of_range_adapter_layer_refuses_the_load() {
     assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
 }
 
+/// FT-21 falsifier: an in-range tensor next to an out-of-range one refuses the load
+/// without writing the in-range one. A refused load must not half-mutate the model.
+#[test]
+fn mixed_adapter_refusal_leaves_the_layers_untouched() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    let in_range = "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight";
+    write_one_tensor_adapter(dir.path(), in_range);
+    let bytes = [0u8; 4];
+    let view = || {
+        safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![1, 1], &bytes)
+            .expect("valid F32 view")
+    };
+    let out_of_range = "base_model.model.model.layers.99.self_attn.q_proj.lora_A.weight";
+    let out = safetensors::serialize(vec![(in_range, view()), (out_of_range, view())], None)
+        .expect("serialize");
+    std::fs::write(dir.path().join("adapter_model.safetensors"), out).expect("write adapter");
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("a partly matching trained adapter must refuse the load");
+    let msg = err.to_string();
+    assert!(msg.contains("injected 1/2 adapter tensors"), "wrong refusal, got: {msg}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
 /// The in-range twin of the falsifier above: a tensor on layer 0 still loads.
 #[test]
 fn in_range_adapter_layer_loads() {

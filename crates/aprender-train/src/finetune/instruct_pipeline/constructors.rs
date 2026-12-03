@@ -429,7 +429,7 @@ impl InstructPipeline {
         weights: &[(String, Vec<f32>)],
         num_layers: usize,
     ) -> crate::Result<()> {
-        let mut loaded = 0usize;
+        let mut staged = Vec::with_capacity(weights.len());
         for (name, data) in weights {
             // Parse layer index from "layers.{idx}" in the tensor name
             let parts: Vec<&str> = name.split('.').collect();
@@ -451,20 +451,24 @@ impl InstructPipeline {
                     continue;
                 }
 
-                let tensor = Tensor::from_vec(data.clone(), true);
-                if is_a {
-                    *lora_layers[lora_idx].lora_a_mut() = tensor;
-                } else {
-                    *lora_layers[lora_idx].lora_b_mut() = tensor;
-                }
-                loaded += 1;
+                staged.push((lora_idx, is_a, data));
             }
         }
+        // Every tensor is checked before any is written: a refusal changes nothing.
+        let loaded = staged.len();
         if weights.is_empty() || loaded != weights.len() {
             return Err(crate::Error::ConfigError(format!(
                 "injected {loaded}/{} adapter tensors",
                 weights.len()
             )));
+        }
+        for (lora_idx, is_a, data) in staged {
+            let tensor = Tensor::from_vec(data.clone(), true);
+            if is_a {
+                *lora_layers[lora_idx].lora_a_mut() = tensor;
+            } else {
+                *lora_layers[lora_idx].lora_b_mut() = tensor;
+            }
         }
         eprintln!("[adapter] Injected {loaded}/{} weight tensors", weights.len());
         Ok(())
