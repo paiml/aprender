@@ -167,6 +167,10 @@ impl MapLab {
     /// Pans the camera by `(dx_px, dy_px)` and blits from the cached canvas when no layer
     /// re-rendered. Returns `"lens,base,overlay"`.
     ///
+    /// When any layer re-renders, the canvas is repainted from the fixed screen-space `cells`
+    /// (the lab applies no camera transform to them), so it snaps to the unpanned frame and the
+    /// blit offset resets to zero. That snap is intended: the lab times repaint cost, not scrolling.
+    ///
     /// # Errors
     ///
     /// A JS error when the pan fails or the 2d context is unavailable.
@@ -175,10 +179,9 @@ impl MapLab {
             .layers
             .handle(Event::Pan { dx_px, dy_px })
             .map_err(js_err)?;
-        let (ox, oy) = self.pan_offset.get();
-        let offset = (ox + dx_px, oy + dy_px);
-        self.pan_offset.set(offset);
         if out.renders.total() == 0 {
+            let (ox, oy) = self.pan_offset.get();
+            let offset = (ox + dx_px, oy + dy_px);
             let ctx = self.context_of(&self.canvas)?;
             ctx.clear_rect(
                 0.0,
@@ -188,6 +191,8 @@ impl MapLab {
             );
             ctx.draw_image_with_html_canvas_element(&self.cache_canvas, offset.0, offset.1)
                 .map_err(|e| JsValue::from_str(&format!("blit: {e:?}")))?;
+            // Advance only after the blit succeeded, so a failed call leaves offset and canvas agreeing.
+            self.pan_offset.set(offset);
         }
         self.after(out)
     }
