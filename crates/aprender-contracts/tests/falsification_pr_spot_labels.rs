@@ -98,21 +98,40 @@ fn if_pr_only(if_text: &str) -> bool {
     pr_event_conjunct(if_text) || (!if_text.contains("||") && pr_event_leads(if_text))
 }
 
-/// Every `||` tail must itself be a literal fromJSON('[...]') array: a variable tail (`vars.X`, `inputs.x`,
-/// `matrix.x`) cannot be judged, so the string goes to resolve_expr, which refuses it.
-fn or_tails_literal(s: &str) -> bool {
-    s.split("||").skip(1).all(|t| {
-        let t = t.trim().trim_end_matches("}}").trim();
-        t.starts_with("fromJSON('[") && t.ends_with("]')")
-    })
+/// A literal `fromJSON('[...]')` operand: the only value shape that can be judged without evaluating GitHub context.
+fn literal_array(t: &str) -> bool {
+    let t = t
+        .trim()
+        .trim_start_matches("${{")
+        .trim_end_matches("}}")
+        .trim();
+    t.starts_with("fromJSON('[") && t.ends_with("]')") && !t.contains("&&") && !t.contains("||")
+}
+
+/// The one grammar the tree uses: `<PR event> && <literal array> || <literal array>`, or (PR event in the job `if:`)
+/// a single literal array, with at most one `||` tail. A non-literal value anywhere (`vars.X`, `inputs.x`, `matrix.x`
+/// as the PR branch or the tail) cannot be judged, so the string goes to resolve_expr, which refuses it.
+fn pool_grammar_literal(s: &str, if_led: bool) -> bool {
+    let mut parts = s.split("||");
+    let head = parts.next().unwrap_or("");
+    let tails: Vec<&str> = parts.collect();
+    if tails.len() > 1 || !tails.iter().all(|t| literal_array(t)) {
+        return false;
+    }
+    if if_led {
+        return tails.is_empty() && literal_array(head);
+    }
+    let h = head.trim().trim_start_matches("${{").trim_start();
+    h.strip_prefix("github.event_name == 'pull_request' &&")
+        .is_some_and(literal_array)
 }
 
 /// String form of `runs-on`: the pool branch only counts under the PR event, leading the string or the job `if:`
-/// (not a branch of an OR); every `||` tail must be a literal array.
+/// (not a branch of an OR); every operand must be a literal array (`pool_grammar_literal`).
 fn string_pool_exempt(s: &str, if_text: &str) -> bool {
-    if !(pr_event_leads(s) || (!if_text.contains("||") && pr_event_leads(if_text)))
-        || !or_tails_literal(s)
-    {
+    let str_led = pr_event_leads(s);
+    let if_led = !str_led && !if_text.contains("||") && pr_event_leads(if_text);
+    if !(str_led || if_led) || !pool_grammar_literal(s, if_led) {
         return false;
     }
     let arrays: Vec<Vec<String>> = s
@@ -130,7 +149,8 @@ fn string_pool_exempt(s: &str, if_text: &str) -> bool {
     arrays.iter().any(names_pool) && arrays.iter().all(|ls| names_pool(ls) || leaves(ls))
 }
 
-/// `pr_only`: the workflow's `on:` names only pull_request / merge_group, so no push run can reach a plain tier2 list.
+/// `pr_only`: the workflow's `on:` names only pull_request, so neither a push nor a merge_group run can reach a plain
+/// tier2 list (merge_group stays on clean-room, ORDER 146).
 fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
     let name = job.to_lowercase();
     if ["release", "publish", "sign", "tag", "attest"]
@@ -861,6 +881,11 @@ fn earlier_step_ok(s: &Mapping) -> bool {
 }
 
 /// The `on:` key (`on` is a string here, but a YAML 1.1 reader makes it `true`, so accept both).
+/// `on:` names exactly `pull_request` and nothing else (merge_group would reach a tier2 list).
+fn only_pull_request(m: &Mapping) -> bool {
+    !m.is_empty() && m.keys().all(|k| k.as_str() == Some("pull_request"))
+}
+
 fn on_block(top: &Mapping) -> Option<Mapping> {
     top.iter()
         .find(|(k, _)| {
@@ -1039,13 +1064,7 @@ fn judge_file(path: &Path, why: &mut Vec<String>) {
         ));
     };
     let is_ci = base == "ci.yml";
-    let pr_only = on_block(top).is_some_and(|m| {
-        !m.is_empty()
-            && m.keys().all(|k| {
-                k.as_str()
-                    .is_some_and(|k| ["pull_request", "merge_group"].contains(&k))
-            })
-    });
+    let pr_only = on_block(top).is_some_and(|m| only_pull_request(&m));
     let dir = path.parent().unwrap_or(Path::new("."));
     for (n, j) in &jobs {
         match n.as_str() {
@@ -1693,6 +1712,39 @@ fn pr_pool_or_branch_is_not_exempt() {
         ));
         assert!(!on_pr_pool("build", &v, "", false), "{tail}");
     }
+    // N9 shape A: a non-literal PR branch with literal arrays around it (red if pool_grammar_literal is dropped)
+    let a = Value::String(
+        r#"${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') && fromJSON(vars.SPOT) || fromJSON('["self-hosted","Linux","clean-room"]') }}"#
+            .to_string(),
+    );
+    assert!(!on_pr_pool("build", &a, "", false));
+    // N9 shape B: PR event in `if:`, non-literal head, literal tier2 tail
+    let b = Value::String(
+        r#"${{ fromJSON(vars.SPOT) || fromJSON('["self-hosted","tier2"]') }}"#.to_string(),
+    );
+    assert!(!on_pr_pool(
+        "build",
+        &b,
+        "${{ github.event_name == 'pull_request' && true }}",
+        false
+    ));
+    // if-led with a single literal tier2 array stays exempt
+    let c = Value::String(r#"${{ fromJSON('["self-hosted","tier2"]') }}"#.to_string());
+    assert!(on_pr_pool(
+        "build",
+        &c,
+        "${{ github.event_name == 'pull_request' && true }}",
+        false
+    ));
+}
+
+#[test]
+fn pr_only_refuses_merge_group() {
+    // mutation: put merge_group back in only_pull_request -> the second assert goes red
+    let pr: Mapping = serde_yaml::from_str("pull_request: {}").unwrap();
+    let mg: Mapping = serde_yaml::from_str("pull_request: {}\nmerge_group: {}").unwrap();
+    assert!(only_pull_request(&pr));
+    assert!(!only_pull_request(&mg));
 }
 
 #[test]
@@ -1793,7 +1845,7 @@ fn pr_runner_label_guard_scripts_pass() {
             .arg(root.join(s))
             .current_dir(&root)
             .status()
-            .expect("bash runs");
+            .expect("sh runs");
         assert!(st.success(), "{s} failed");
     }
 }
