@@ -305,3 +305,20 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn index_len_and_is_empty_report_the_built_size() {
+    let empty = PolygonIndex::build(&[]).expect("valid");
+    assert_eq!(empty.len(), 0);
+    assert!(empty.is_empty());
+    let one = PolygonIndex::build(&[square(0.0, 0.0, 1.0, 1.0)]).expect("valid");
+    assert_eq!(one.len(), 1);
+    assert!(!one.is_empty());
+
+    let no_points = PointIndex::build(&[]).expect("valid");
+    assert_eq!(no_points.len(), 0);
+    assert!(no_points.is_empty());
+    let points = PointIndex::build(&[(0.0, 0.0), (1.0, 1.0)]).expect("valid");
+    assert_eq!(points.len(), 2);
+    assert!(!points.is_empty());
+}

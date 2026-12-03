@@ -541,3 +541,18 @@ impl ResolvedAxis {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::geom::Geom;
+    use super::*;
+
+    #[cfg(feature = "geo")]
+    #[test]
+    fn coord_geo_is_refused_with_position_scales() {
+        let mercator = crate::geo::projection::Mercator::new(0.0, 1.0).expect("valid mercator");
+        let layers = [Layer::new(Geom::point())];
+        let r = require_scale_scope(&layers, &Coord::geo(mercator), &Facet::None);
+        assert!(matches!(r, Err(Error::UnsupportedCoord(m)) if m.contains("coord_geo")), "{r:?}");
+    }
+}

@@ -575,4 +575,13 @@ mod tests {
         assert!(reference_parts(&Geom::line().geom_type).is_none());
         assert!(reference_parts(&Geom::step().geom_type).is_none());
     }
+
+    #[cfg(feature = "geo")]
+    #[test]
+    fn coord_geo_is_refused_for_line_layers() {
+        let mercator = crate::geo::projection::Mercator::new(0.0, 1.0).expect("valid mercator");
+        let layers = [Layer::new(Geom::line())];
+        let r = require_default_coord(&layers, &Coord::geo(mercator));
+        assert!(matches!(r, Err(Error::UnsupportedCoord(m)) if m.contains("coord_geo")), "{r:?}");
+    }
 }
