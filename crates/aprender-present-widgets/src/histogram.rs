@@ -79,10 +79,16 @@ impl Scale {
 
 /// A domain is valid when both ends are finite, the high end is above the
 /// low end, and a log domain starts above zero. The span itself may exceed
-/// `f64::MAX`; the fraction maths handles that.
+/// `f64::MAX`; the fraction maths handles that. The two ends must also stay
+/// distinct after the scale maps them: on a log scale `1e100` and
+/// `1e100 + 1e86` differ, but their `log10` values are equal.
 fn valid_domain(scale: Scale, domain: (f64, f64)) -> bool {
     let (lo, hi) = domain;
-    lo.is_finite() && hi.is_finite() && hi > lo && (scale != Scale::Log || lo > 0.0)
+    lo.is_finite()
+        && hi.is_finite()
+        && hi > lo
+        && (scale != Scale::Log || lo > 0.0)
+        && matches!((scale.coordinate(lo), scale.coordinate(hi)), (Some(a), Some(b)) if b > a)
 }
 
 /// Check brick assertions against a measured render. `render` runs once and
@@ -272,7 +278,7 @@ impl Histogram {
         let Some((lo, hi)) = data_extent(values, scale)? else {
             return Ok(histogram);
         };
-        if lo == hi {
+        if lo == hi || !valid_domain(scale, (lo, hi)) {
             histogram.domain = Some(padded(lo, scale));
             if let Some(index) = histogram.bin_holding(lo) {
                 histogram.counts[index] = values.len() as u64;
@@ -332,7 +338,7 @@ impl Histogram {
     pub fn value_to_pixel(&self, value: f64) -> Option<f32> {
         let domain = self.domain?;
         let width = self.bounds.width;
-        if width <= 0.0 || width.is_nan() {
+        if !width.is_finite() || width <= 0.0 || !self.bounds.x.is_finite() {
             return None;
         }
         let t = self.scale.to_fraction(value, domain)?.clamp(0.0, 1.0);
@@ -345,7 +351,7 @@ impl Histogram {
     pub fn pixel_to_value(&self, x: f32) -> Option<f64> {
         let domain = self.domain?;
         let width = self.bounds.width;
-        if !x.is_finite() || width <= 0.0 || width.is_nan() {
+        if !x.is_finite() || !width.is_finite() || width <= 0.0 || !self.bounds.x.is_finite() {
             return None;
         }
         let t = (f64::from(x) - f64::from(self.bounds.x)) / f64::from(width);
@@ -364,10 +370,12 @@ impl Histogram {
         self.counts.len()
     }
 
-    /// Total count over all bins.
+    /// Total count over all bins, saturating at `u64::MAX`.
     #[must_use]
     pub fn total(&self) -> u64 {
-        self.counts.iter().sum()
+        self.counts
+            .iter()
+            .fold(0u64, |acc, &c| acc.saturating_add(c))
     }
 
     /// Value range covered by the bins, or `None` when there was no data.

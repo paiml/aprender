@@ -622,3 +622,47 @@ fn test_verify_measured_failed_entries_carry_a_reason() {
     let (_, unmeasured_reason) = &v.failed[1];
     assert_eq!(unmeasured_reason, "no measurement here");
 }
+
+// ===== Review findings (lane 2, 2751c33) =====
+
+#[test]
+fn test_log_domain_whose_ends_collapse_in_log_space_is_invalid() {
+    let hi: f64 = 1e100 + 1e86;
+    assert!(hi > 1e100);
+    assert_eq!(1e100f64.log10(), hi.log10());
+    assert_eq!(Scale::Log.to_fraction(1e100, (1e100, hi)), None);
+    assert_eq!(Scale::Log.from_fraction(0.5, (1e100, hi)), None);
+}
+
+#[test]
+fn test_from_values_pads_a_log_domain_that_collapses() {
+    let h = Histogram::from_values(&[1e100, 1e100 + 1e86], 4, Scale::Log).unwrap();
+    assert_eq!(h.total(), 2);
+    let (lo, hi) = h.domain().unwrap();
+    assert!(Scale::Log.to_fraction(1e100, (lo, hi)).unwrap().is_finite());
+    for i in 0..h.bin_count() {
+        if h.counts()[i] > 0 {
+            let (a, b) = h.bin_range(i).unwrap();
+            assert!(a <= 1e100 && 1e100 + 1e86 <= b, "bin {i} = ({a}, {b})");
+        }
+    }
+}
+
+#[test]
+fn test_total_saturates_on_deserialized_overflow() {
+    let mut h = Histogram::from_values(&[0.0, 8.0], 2, Scale::Linear).unwrap();
+    let mut json = serde_json::to_value(&h).unwrap();
+    json["counts"] = serde_json::json!([u64::MAX, 1]);
+    h = serde_json::from_value(json).unwrap();
+    assert_eq!(h.total(), u64::MAX);
+}
+
+#[test]
+fn test_value_to_pixel_refuses_infinite_width() {
+    let mut h = Histogram::from_values(&[0.0, 8.0], 4, Scale::Linear).unwrap();
+    h.layout(Rect::new(0.0, 0.0, f32::INFINITY, 40.0));
+    assert_eq!(h.value_to_pixel(0.0), None);
+    assert_eq!(h.pixel_to_value(1.0), None);
+    h.layout(Rect::new(0.0, 0.0, 80.0, 40.0));
+    assert_eq!(h.value_to_pixel(0.0), Some(0.0));
+}
