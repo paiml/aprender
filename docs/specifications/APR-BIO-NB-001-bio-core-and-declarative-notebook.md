@@ -79,7 +79,7 @@ Exactly one new crate is added by this part: `crates/aprender-bio` `[O]`. (Part 
 - **First-party inflate and deflate `[O]`:** DEFLATE (RFC 1951) decoding and encoding are written in safe Rust inside `aprender-bio::bgzf::deflate`, with the two wrappers the formats need: the gzip member (RFC 1952, CRC-32) that BGZF uses, and the zlib stream (RFC 1950, Adler-32) that the HDF5 `deflate` filter uses. The encoder falls back to a stored block (`BTYPE=00`) whenever a compressed block would be larger than the stored one. No outside compression crate is in the dependency closure of `aprender-bio`. Reasons: the decoder is the first code to touch untrusted bytes, so it must be under our contracts (P1); and one encoder at one fixed level gives the same bytes everywhere (P5). Consequence, stated once: BGZF written by `apr bio` is valid and readable by `samtools`, but is never byte-equal to `samtools` or `bgzip` output for the same input.
 - **What the lockfile has today `[M6]`:** `zstd` resolves to `zstd-sys`, which is C; `zlib-rs` is Rust with `unsafe` inside; `miniz_oxide` is present. None of them is used by `aprender-bio`. `zstd` and `lz4` are not needed by any Phase 1 or Phase 2 format in this spec and are not part of it.
 - **CRAM Codecs:** CRAM v3.0 requires `gzip`, `bzip2`, `lzma` and `rANS 4x8`; `gzip` uses the inflate of this crate. Under P1 each is first-party safe Rust inside `aprender-bio::cram` (`rans`, `bzip2`, `lzma`), decode only, one row each, and refused by name until its row lands. No outside codec crate is assumed.
-- **Zero `unsafe`:** The workspace sets `unsafe_code = "deny"`, but a crate gets it only if its own `Cargo.toml` has `[lints] workspace = true`; 48 member crates, `aprender-sparse` among them, do not `[M7]`. `aprender-bio` therefore carries both `[lints] workspace = true` and `#![forbid(unsafe_code)]`, and the `aprender-sparse` row adds the lint table there. Aligned buffers reuse `AlignedVec` in `aprender-core/src/native` `[M8]` (if that crate's dependency closure cannot meet the allowlist, the row moves the type to a leaf crate first); its alignment is a literal `64` with no named constant, which the row replaces with one. Tests for inflate and deflate use hand-built RFC 1951 vectors, our own round trip, and static committed fixtures; no outside codec is a dependency, not even a dev-dependency `[O]`.
+- **Zero `unsafe`:** The workspace sets `unsafe_code = "deny"`, but a crate gets it only if its own `Cargo.toml` has `[lints] workspace = true`; 48 member crates have no `[lints]` table, and `aprender-sparse` sets its own lints without inheriting the workspace's `[M7]`. `aprender-bio` therefore carries both `[lints] workspace = true` and `#![forbid(unsafe_code)]`, and the `aprender-sparse` row makes that crate inherit the workspace table. Aligned buffers reuse `AlignedVec` in `aprender-core/src/native` `[M8]` (if that crate's dependency closure cannot meet the allowlist, the row moves the type to a leaf crate first); its alignment is a literal `64` with no named constant, which the row replaces with one. Tests for inflate and deflate use hand-built RFC 1951 vectors, our own round trip, and static committed fixtures; no outside codec is a dependency, not even a dev-dependency `[O]`.
 
 ## 5. Memory, Framing & Parallel Execution Model
 
@@ -122,7 +122,7 @@ The earlier proposal claimed records could be borrowed "zero-copy" directly from
 
 `crates/aprender-sparse` exists `[M1]` and is extended in place:
 
-- **64-bit Indexing (breaking change):** row offsets (the field `offsets`, `Vec<u32>` today `[M1]`) become `u64` so cohort matrices can exceed $2^{32}$ non-zeros (`nnz`). This changes the public type and every caller; it lands as its own row with a migration note, in Phase 1, before any `aprender-bio` featurizer depends on it. The column count is `u64`. Column indices support `u32` (default) and `u64` through a second type parameter (`CsrMatrix<T, I = u32>`, part of the same breaking change; `u64` is required when the column count $4^k$ exceeds what `u32` holds, i.e., $k \ge 16$, or for very large split-variant tables).
+- **64-bit Indexing (breaking change):** row offsets (the field `offsets`, `Vec<u32>` today `[M1]`) become `u64` so cohort matrices can exceed $2^{32}$ non-zeros (`nnz`). This changes the public type and every caller; it lands as its own row with a migration note, in Phase 1, before any `aprender-bio` featurizer depends on it. The column count is `u64`. Column indices support `u32` (default) and `u64` through a second type parameter (`CsrMatrix<T, I = u32>`, part of the same breaking change; `u64` is required when the column count $4^k$ exceeds what `u32` holds, i.e., $k \ge 17$, or for very large split-variant tables).
 - **Total Validation, Zero Panics (`BIO-CSR-001`):** `validate_csr_invariants` is extended so every malformed input returns a typed `SparseError`—never panicking. A first row pointer other than `0`, non-monotone row pointers (e.g., `[0, 10, 5]`), unsorted or duplicate column indices within a row, out-of-bounds `col_indices[i] >= ncols`, `offsets.last() != Some(&nnz)`, and array length mismatches all produce distinct error variants.
 - **Valid Empty Matrices:** Matrices with `nrows == 0`, `ncols == 0`, or `nnz == 0` (`offsets = vec![0; nrows + 1]`) are valid first-class citizens.
 - **Explicit Missing-Value Mask:** `MaskedCsrMatrix` pairs a `CsrMatrix` of observed non-zero values with an optional structural `CsrPattern` marking unknown/missing entries (`./.`). Every downstream operator (`SparseOps`, PCA, k-NN, GLM) must either explicitly account for the mask or refuse a masked input by name (`SPARSE_ERR_MASK_UNSUPPORTED` per P3). Missing values are **never** coerced to zero silently. Invariant: the two patterns are disjoint (no cell is both observed and missing), and the mask has the matrix's shape.
@@ -356,7 +356,7 @@ The notebook is extracted into the ontology and checked by the in-house shape en
 8. a tuning step's model, adapter, teacher or dataset is not a pinned input;
 9. a simulation step has no seed, or names an integrator or kind the engine does not register;
 10. a frame-set output declares no `fps`, or a hashed figure uses text without a pinned font;
-11. a finalized notebook has no well-formed `record.chain_head`;
+11. a finalized notebook has no well-formed `record.chain_head` (checked on the finalized file: by `run --finalize` after the run, and by `verify` and `comply`);
 12. a `float` or `metric` output has no bound, in the notebook or as a manifest default, or a `compare:` key differs from the manifest's class.
 
 Shapes see declarations only and run before step one. The one exception is `run --finalize`, which checks `nb:FinalizedPinnedShape` and `nb:ChainHeadShape` on the finalized file after the run (Part IV, Section 2). What exists only after a run is checked by `run` and `verify`: that the chain links to `record.chain_head` (`NB-CHAIN-001`), and that a frame set's manifest matches its frames (`NB-RENDER-002`).
@@ -585,7 +585,7 @@ Shapes from earlier proposals that needed `qualifiedValueShape`, `hasValue` or `
 | NB-Q8 | Outside steps and `comply` | Pass when allow-listed and recorded; scored lower `[O]`. How the two fit together is C19 |
 | NB-Q9 | Video files | Frame set, GIF and MJPEG first-party; MP4 and WebM through an outside step `[O]` |
 | NB-Q10 | Plugins | WebAssembly modules, later phase; no native dynamic loading `[O]` |
-| NB-Q11 | SPARQL row limit | 10,000 rows per constraint; reaching it is a failure `[O]` |
+| NB-Q11 | SPARQL row limit | 10,000 rows per constraint; binding more is a failure `[O]` |
 
 ## 4. Still open
 
@@ -602,7 +602,7 @@ Shapes from earlier proposals that needed `qualifiedValueShape`, `hasValue` or `
 
 ## 1. SPARQL constraint subset
 
-The engine today implements a SHACL Core subset: `targetClass` as the only target, and `minCount`, `maxCount`, `datatype`, `class`, `nodeKind`, `in`, `pattern`, `minLength`, `maxLength`, one level of `node`, `closed`, `lessThan`, and a single-predicate path. It refuses every other component at parse, among them `sparql`, `qualifiedValueShape`, `hasValue` and `and`/`or`/`not`/`xone` `[M4]`. Several rows below compare two nodes (an output and the step that reads it), which that subset cannot express. The engine gains a first-party SPARQL constraint component `[O]`. No outside SPARQL or SHACL crate is added.
+The engine today implements a SHACL Core subset: `targetClass` as the only target, and `minCount`, `maxCount`, `datatype`, `class`, `nodeKind`, `in`, `pattern`, `minLength`, `maxLength`, one level of `node`, `closed` with `ignoredProperties`, `lessThan`, `lessThanOrEquals`, and a single-predicate path. It refuses every other component at parse, among them `sparql`, `qualifiedValueShape`, `hasValue` and `and`/`or`/`not`/`xone` `[M4]`. Several rows below compare two nodes (an output and the step that reads it), which that subset cannot express. The engine gains a first-party SPARQL constraint component `[O]`. No outside SPARQL or SHACL crate is added.
 
 Accepted, and nothing else:
 
@@ -759,7 +759,7 @@ A reference that does not resolve to a node (a misspelt step id, an output no st
 | `sim.agents` | Declared entities, rules and events on the discrete-event scheduler | `aprender-simulate` | 4 |
 
 - Every bio generator writes the data and a truth table (what was planted, where). The truth table is what lets a later step check a method against known answers.
-- Equations in `sim.ode` and `sim.stochastic` are data in a small expression grammar `[O]`: `expr = term *( ("+" / "-") term )`; `term = factor *( ("*" / "/") factor )`; `factor = [ "-" ] power`; `power = atom [ "^" factor ]`; `atom = number / call / name / "(" expr ")"`; `call = func "(" expr *( "," expr ) ")"`; `func` is one of `exp`, `log`, `sqrt`, `sin`, `cos` (one argument), `min`, `max` (two arguments), written as case-sensitive strings (RFC 7405 `%s`); `name = ALPHA *( ALPHA / DIGIT / "_" )` and must be a declared state or parameter; `number` is a decimal with an optional exponent; spaces may separate tokens. Evaluation follows the parse tree with first-party math, no reordering and no fused operation. There are no loops, no user functions and no general-purpose language.
+- Equations in `sim.ode` and `sim.stochastic` are data in a small expression grammar `[O]`: `expr = term *( ("+" / "-") term )`; `term = factor *( ("*" / "/") factor )`; `factor = [ "-" ] power`; `power = atom [ "^" factor ]`; `atom = number / call / name / "(" expr ")"`; `call = func "(" expr *( "," expr ) ")"`; `func` is one of `exp`, `log`, `sqrt`, `sin`, `cos` (one argument), `min`, `max` (two arguments), written as case-sensitive strings (RFC 7405 `%s`); `name = ALPHA *( ALPHA / DIGIT / "_" )` and must be a declared state or parameter; `number = 1*DIGIT [ "." 1*DIGIT ] [ %s"e" [ "-" ] 1*DIGIT ]`; a call with the wrong number of arguments is refused at parse; spaces may separate tokens. Evaluation follows the parse tree with first-party math, no reordering and no fused operation. There are no loops, no user functions and no general-purpose language.
 - A trajectory is written in one canonical binary form with a header (seed, step, variable names); JSON Lines and CSV are views of it.
 
 ## 3. Entry conditions
@@ -851,7 +851,7 @@ steps:
       - id: adapter
         sha256: "<sha256>"
         compare: metric
-        metric: { name: eval_loss, data: inputs.eval, bound: 0.02 }
+        metric: { name: eval_loss, data: inputs.eval, bound: 0.02 }   # two-sided: |recomputed - recorded| <= 0.02
   - id: merged
     primitive: tune.merge
     with: { strategy: ties, models: [inputs.base, adapt.adapter] }
@@ -862,7 +862,7 @@ steps:
 ## 3. Pinning
 
 - A base model, adapter, teacher, dataset or evaluation set is a notebook input with a hash, or an output of an earlier step. The step passes the resolved local file to the existing config field. The training config itself is not changed.
-- A remote source (`hf://`, `s3://`) is never named in a tuning step. It is fetched by an `io.fetch` step with a pinned hash, and that step's output is the input.
+- A remote source is never named in a tuning step. A model or dataset held at a remote store is fetched by an `io.fetch` step from its `https` URL with a pinned hash, and that step's output is the input. The `hf://` and `s3://` forms are refused by name; `io.fetch` takes `https` only.
 - Shape `nb:TunePinnedShape` enforces this (`NB-TUNE-003`).
 
 ## 4. Reproducing a tuned model `[O]`
@@ -918,7 +918,7 @@ Some work will not be an owned primitive: a renderer such as Blender, a video en
   - determinism `bytes`: re-run, bytes must match;
   - a named metric: re-run, within the bound;
   - `none`: the entry is reported as `attested, not reproduced`. The recorded output hash is still checked against the blob, which must be present (exit `3` otherwise);
-  - the manifest declares `bytes` or a comparison and the tool is absent on the verifying machine, or its version is outside the accepted range: the output is *not measured*. `verify` says so by tool name and fails. It is never downgraded to attested, because that would let a missing tool pass a claim nobody checked.
+  - the manifest declares `bytes` or a comparison and the tool is absent on the verifying machine, or its version is outside the accepted range: the output is *not measured*. `verify` says so by tool name and exits `3`. It is never downgraded to attested, because that would let a missing tool pass a claim nobody checked.
 - **Comply `[O]`:** passes when the tool is on the repository allow-list in `apr-notebook.toml`, its hash and version are recorded, and its output is reproduced, or attested because the manifest declares `none`. An outside step lowers the printed score; the floor is compared with the owned score (Part II, Section 8, C19). The receipt lists every outside step.
 - **Browser replay:** always `inspect_only`.
 - `import` never creates an `external` step and never starts a process.
