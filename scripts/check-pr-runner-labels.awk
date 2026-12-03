@@ -31,7 +31,7 @@ function pr_trig() { return has_trig("pull_request") || has_trig("pull_request_t
 function is_intel(s) { return s ~ /(^|[^a-zA-Z0-9-])intel([^a-zA-Z0-9-]|$)/ }
 function pr_tier2(s) { return s ~ /event_name == 'pull_request' && (fromJSON\()?'[^']*tier2[^']*'/ }
 function bad(j, why) { printf "FAIL %s: job %s: %s\n", wf, j, why; nbad++ }
-function reset_job() { jlab_ok = 0; jlab_bad = 0; runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0 }
+function reset_job() { inmatrix = 0; jlab_ok = 0; jlab_bad = 0; runs_on = ""; with_runs_on = ""; uses = ""; if_text = ""; ifmode = 0; rmode = 0 }
 function judge_job(    excl, pr, target, release) {
     release = is_release_file()
     excl = (if_text ~ /event_name == 'push'|event_name == 'merge_group'|event_name == 'schedule'|event_name == 'workflow_dispatch'/) && (if_text !~ /event_name == 'pull_request'|event_name != 'push'/)
@@ -74,7 +74,9 @@ BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; 
 # matrix-item keys only (6+ spaces of indent; job-level runs-on at 4 is judged by the normal rules).
 # Every such line, literal or ${{ }} expression, must name a quoted cuda or clean-room label and never a burst seat.
 # Block form (key at line start, 6+ indent) and flow-map form (`{ labels: ... }` / `, labels: ...` anywhere on the line), quoted or bare key.
-(/^ {6,}(- +)?["']?(labels|runner|runs[-_]on|os)["']?:/ || /[{,] *["']?(labels|runner|runs[-_]on|os)["']?:/) {
+# Track the job's strategy.matrix block (key at indent 6, contents deeper): only labels lines INSIDE it count as visible matrix labels.
+/^[ \t]*[^ \t#]/ { ind = match($0, /[^ ]/) - 1; if (ind <= 6) inmatrix = ($0 ~ /^ {6}["\']?matrix["\']?:/) }
+inmatrix && (/^ {6,}(- +)?["\']?(labels|runner|runs[-_]on|os)["\']?:/ || /[{,] *["\']?(labels|runner|runs[-_]on|os)["\']?:/) {
     # value after the key: a `[` with no `]` on the line (multi-line flow sequence), or nothing / a block scalar (block sequence), cannot be read line by line
     v = $0; sub(/^[^:]*:/, "", v); v = trim(v)
     if ($0 ~ /"(cuda|clean-room)"/ && $0 !~ /burst/ && v !~ /^\[[^\]]*$/ && v !~ /^([|>].*)?$/) jlab_ok++
@@ -82,6 +84,7 @@ BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; 
 }
 # column-0 line that is not blank and not a comment: a top-level key
 /^[^ \t#]/ {
+    inmatrix = 0
     if (job != "") { judge_job(); job = "" }
     k = key_of($0)
     in_on = (k == "on")
