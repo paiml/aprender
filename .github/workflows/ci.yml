@@ -220,17 +220,21 @@ jobs:
   # Noah 15:09Z (#5955): what a ready PR runs instead of x86-main. Text-only cheap checks (the x86-main steps that run
   # before "install the toolchain") and the fat_driver self-test; clean-room X64 runner, no section, no cargo build.
   # GATE-CUT (ORDER 222): the PR build, lint and changed-crate test set. Required with pr-light on every pull_request.
-  # Crates come from scripts/affected_set.sh (cargo metadata closure; ALL on any root/CI/lockfile path or unknown path).
+  # scripts/ci/pr_fast_plan.sh plans from the diff (scripts/affected_set.sh closure: reverse dependencies; ALL on any
+  # root/CI/lockfile or unmapped path); scripts/ci/pr_fast_cargo.sh states and runs the cargo commands.
   # clean-room is the X64 general pool; burst-* is excluded (no /__e, no unshare, no rustc visibility on spot seats).
   pr-fast:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
     runs-on: [self-hosted, Linux, X64, clean-room, intel]
-    timeout-minutes: 60
+    # 180: the same wall as workspace-test-shard on a pull_request. ALL has not been timed yet.
+    timeout-minutes: 180
     permissions:
       contents: read
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_OR_REF: ${{ github.event.pull_request.number }}-prfast
+      SCCACHE_HOST_DIR: /home/noah/data/sccache
     steps:
       - uses: actions/checkout@v7
         with:
@@ -245,17 +249,25 @@ jobs:
       - name: Build, lint and test the planned crates, inside the sovereign-ci container
         run: |
           set -euo pipefail
-          # Same image and resource caps as the cargo fmt step above; the workspace is read-only, the target dir is per run.
-          mkdir -p "$RUNNER_TEMP/pf/target"
+          # The checkout is mounted read-only and copied inside the container, so root writes nothing into the runner's workspace.
+          reg="/mnt/nvme-raid0/cargo-ci/registry/${PR_OR_REF}"
+          tgt="/mnt/nvme-raid0/targets/aprender-ci/${PR_OR_REF}/run-${GITHUB_RUN_ID}"
+          mkdir -p "$reg" "$tgt"
           cname="pr-fast-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           reap() { if docker rm -f "$cname" >/dev/null 2>&1; then :; fi; }
-          trap reap EXIT
-          timeout --foreground -k 30 2400 docker run --rm --init --name "$cname" --cpus 4 --memory 8g --memory-swap 8g --pids-limit 2048 \
-            -e CARGO_TARGET_DIR=/pf/target \
-            -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf" -w /w \
+          trap reap EXIT INT TERM
+          jobs="${RUNNER_THREAD_CAP:-8}"
+          timeout --foreground -k 30 10200 docker run --rm --init --name "$cname" --cpus "$jobs" --memory 32g --memory-swap 32g --pids-limit 8192 \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/workspace \
+            -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
+            -e CARGO_BUILD_JOBS="$jobs" -e NEXTEST_TEST_THREADS="$jobs" -e RUST_TEST_THREADS="$jobs" \
+            -e RUSTC_WRAPPER=/usr/local/cargo/bin/sccache -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=50G \
+            -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf:ro" -v "$reg:/usr/local/cargo/registry" -v "$tgt:/target" -v "$SCCACHE_HOST_DIR:/sccache" \
             localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
-            bash /w/scripts/ci/pr_fast_cargo.sh /pf
-          done < "$RUNNER_TEMP/affected.txt"
+            bash -c 'set -euo pipefail; mkdir -p /workspace; cp -a /w/. /workspace/; cd /workspace; exec bash scripts/ci/pr_fast_cargo.sh /pf'
+      - name: Free this run's target dir (runs on cancel too)
+        if: always()
+        run: if [ -f scripts/ci/free_own_target_dir.sh ]; then bash scripts/ci/free_own_target_dir.sh "$PR_OR_REF" "$GITHUB_RUN_ID"; fi
 
   pr-light:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
@@ -331,6 +343,7 @@ jobs:
           bash scripts/release/falsify_exec_bit_guard.sh --mutants
           bash scripts/release/falsify_one_command.sh
           bash scripts/pr_light.sh --self-test
+          setsid --wait bash scripts/ci/pr_fast_plan_test.sh
           setsid --wait bash scripts/post_publish_smoke.sh --self-test
           setsid --wait bash scripts/check_no_claim_literals.sh --selftest
           setsid --wait bash scripts/check_hardcoded_paths.sh --self-test
@@ -932,7 +945,6 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
           EVT: ${{ github.event_name }}
           PRL: ${{ needs.pr-light.result }}
-          PRF: ${{ needs.pr-fast.result }}
         run: |
           set -euo pipefail
           [ "${DRAFT:-}" != true ] || { echo "draft PR: the shards are not owed until ready_for_review"; exit 0; }
