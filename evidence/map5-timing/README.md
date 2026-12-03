@@ -12,6 +12,12 @@ headless Chrome on the real clock. Each run writes one receipt here.
 - Browser: Google Chrome 157.0.8103.38, headless, `--disable-gpu` (software canvas).
 - Commit: `72315447012c780487e0ad00c5e8d1152ef0022c` (`723154470`, the pan-blit and timing-log fix).
 
+**Measured under load: not representative.** This host was heavily loaded around these runs (load
+average 73 / 186 / 140 on 32 threads, read with `uptime` at 13:21Z; the receipts predate load
+recording). An earlier idle run at d5207d1 read base render about 16 to 20 ms. `--timing` now
+records `load1_before` / `load1_after` and refuses to time when load1 > nproc/4. These receipts will
+be replaced by an idle-host run.
+
 The pan-blit path is timed with alternating 1 px and -1 px deltas. The timing check confirms the blit
 ran (every `pan_blit` call returned `0,0,0`, so no layer re-rendered). It does not confirm that the
 pixels moved.
@@ -25,7 +31,7 @@ pixels moved.
 Receipts: `20261203T121901Z-run1.json`, `20261203T122006Z-run2.json`.
 
 A pan served from the layer cache is about 1/5,000 to 1/6,000 of a full repaint at p50 (0.01 ms
-against 51 to 59 ms). That is the point of design item 3 (pan blits the cached raster). A full base
+against 51 to 59 ms). That is the point of design item 3 (pan blits the cached raster). Under this load, a full base
 or lens repaint of all 10,530 cells takes about 51 to 59 ms at p50 on the software canvas. That is
 about three frames at 16.7 ms, so a lens switch costs about three to four frames here. These numbers
 are a record, not a gate.
