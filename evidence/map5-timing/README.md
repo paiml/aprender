@@ -1,8 +1,8 @@
 # MAP-5 lab timing (PMAT-7783)
 
 LAB only: run by hand with `scripts/lab/map_lab.sh --timing`. The timing harness itself adds no CI fragment and no workflow change (the stacked MAP-2/MAP-4 content in this PR does; see the PR body).
-One invocation builds the wasm once on the host named below, then runs the lab page twice, back to back, in
-headless Chrome on the real clock. Each run writes one receipt here.
+One invocation builds the wasm once on kfocus (`scripts/lab/map_lab.sh:5`), then runs the lab page twice, back to back, in
+headless Chrome on the real clock on the receipt host (noah-Lambda-Vector). Each run writes one receipt here.
 
 - Grid: 10,530 cells (117 columns, 4 px cells).
 - Per measurement: 6 warm-up calls (`WARMUP = 6` in `crates/aprender-present-lib/tests/map_lab/index.html`),

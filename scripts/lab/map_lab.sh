@@ -366,6 +366,7 @@ record_timing() {
 
     local host cpu chrome_ver sha ts out_dir out_file load1_after
     load1_after="$(awk '{print $1}' /proc/loadavg)"
+    [[ "${load1_after}" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "load1_after unreadable: '${load1_after}': receipt not written"
     awk -v l="${load1_after}" -v n="${NPROC_N}" 'BEGIN{exit !(l <= n/4)}' \
         || fail "host load rose during the timing run (load1_after=${load1_after}, nproc=${NPROC_N}): receipt not written"
     host="$(hostname)"
