@@ -448,6 +448,12 @@ impl InstructPipeline {
         num_layers: usize,
         taken: &std::collections::HashSet<(usize, bool)>,
     ) -> crate::Result<()> {
+        let foreign = config.target_modules.iter().find(|t| *t != "q_proj" && *t != "v_proj");
+        if let Some(module) = foreign {
+            return Err(crate::Error::ConfigError(format!(
+                "adapter targets {module}, which this pipeline cannot load"
+            )));
+        }
         let targets = |lora_idx: usize| {
             let proj = if lora_idx % 2 == 0 { "q_proj" } else { "v_proj" };
             config.target_modules.iter().any(|t| t == proj)
