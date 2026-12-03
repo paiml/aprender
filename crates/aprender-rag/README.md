@@ -46,8 +46,10 @@ SIMD-accelerated RAG pipeline built on [Trueno](https://crates.io/crates/aprende
 
 ```toml
 [dependencies]
-aprender-rag = "0.71"
+aprender-rag = "0.75"
 ```
+
+The library crate is named `aprender_rag` (`use aprender_rag::...`).
 
 ## Usage
 
@@ -61,17 +63,20 @@ use aprender_rag::{
     Document,
 };
 
-let mut pipeline = RagPipelineBuilder::new()
-    .chunker(RecursiveChunker::new(512, 50))
-    .embedder(MockEmbedder::new(384))
-    .reranker(LexicalReranker::new())
-    .fusion(FusionStrategy::RRF { k: 60.0 })
-    .build()?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut pipeline = RagPipelineBuilder::new()
+        .chunker(RecursiveChunker::new(512, 50))
+        .embedder(MockEmbedder::new(384))
+        .reranker(LexicalReranker::new())
+        .fusion(FusionStrategy::RRF { k: 60.0 })
+        .build()?;
 
-let doc = Document::new("Your content here...").with_title("Doc Title");
-pipeline.index_document(&doc)?;
+    let doc = Document::new("Your content here...").with_title("Doc Title");
+    pipeline.index_document(&doc)?;
 
-let (results, context) = pipeline.query_with_context("your query", 5)?;
+    let (_results, _context) = pipeline.query_with_context("your query", 5)?;
+    Ok(())
+}
 ```
 
 ## Examples
@@ -100,10 +105,10 @@ NEMOTRON_MODEL_PATH=/path/to/model.gguf cargo run --example nemotron_embeddings 
 Production-quality vector embeddings via FastEmbed (ONNX Runtime):
 
 ```toml
-aprender-rag = { version = "0.71", features = ["embeddings"] }
+aprender-rag = { version = "0.75", features = ["embeddings"] }
 ```
 
-```rust
+```text
 use aprender_rag::embed::{FastEmbedder, EmbeddingModelType, Embedder};
 
 let embedder = FastEmbedder::new(EmbeddingModelType::AllMiniLmL6V2)?;
@@ -123,10 +128,10 @@ Available models:
 High-quality 4096-dimensional embeddings via GGUF model inference:
 
 ```toml
-aprender-rag = { version = "0.71", features = ["nemotron"] }
+aprender-rag = { version = "0.75", features = ["nemotron"] }
 ```
 
-```rust
+```text
 use aprender_rag::embed::{NemotronEmbedder, NemotronConfig, Embedder};
 
 let config = NemotronConfig::new("models/NV-Embed-v2-Q4_K.gguf")
@@ -144,10 +149,10 @@ let doc_emb = embedder.embed_document("Machine learning is a branch of AI...")?;
 LZ4/ZSTD compressed index persistence:
 
 ```toml
-aprender-rag = { version = "0.71", features = ["compression"] }
+aprender-rag = { version = "0.75", features = ["compression"] }
 ```
 
-```rust
+```text
 use aprender_rag::{compressed::Compression, BM25Index};
 
 let bytes = index.to_compressed_bytes(Compression::Zstd)?;
@@ -156,7 +161,7 @@ let bytes = index.to_compressed_bytes(Compression::Zstd)?;
 
 ## Architecture
 
-```
+```text
 ┌─────────────────────────────────────────────┐
 │            RAG Pipeline API                  │
 │      (RagPipelineBuilder, query)             │
@@ -185,12 +190,12 @@ let bytes = index.to_compressed_bytes(Compression::Zstd)?;
 
 ```bash
 cargo test --lib          # Unit tests
-cargo test                # All tests including integration (548 passing)
+cargo test                # All tests including integration
 make coverage             # Coverage report (target: >=95%)
 make lint                 # Clippy lints
 ```
 
-548 tests passing. Property-based tests cover chunking boundary conditions, BM25 scoring invariants, fusion correctness, and multivector dim=0 regression.
+Property-based tests cover chunking boundary conditions, BM25 scoring invariants, fusion correctness, and multivector dim=0 regression.
 
 ## Stack Dependencies
 
@@ -198,9 +203,9 @@ aprender-rag (formerly trueno-rag) is part of the Sovereign AI Stack:
 
 | Crate | Version | Purpose |
 |-------|---------|---------|
-| [aprender-compute](https://crates.io/crates/aprender-compute) | 0.71 | SIMD/GPU compute primitives |
-| [aprender-db](https://crates.io/crates/aprender-db) | 0.71 | GPU-first analytics database |
-| [aprender-serve](https://crates.io/crates/aprender-serve) | 0.71 | GGUF/APR model inference |
+| [aprender-compute](https://crates.io/crates/aprender-compute) | 0.75 | SIMD/GPU compute primitives |
+| [aprender-db](https://crates.io/crates/aprender-db) | 0.75 | GPU-first analytics database |
+| [aprender-serve](https://crates.io/crates/aprender-serve) | 0.75 | GGUF/APR model inference |
 | [fastembed](https://crates.io/crates/fastembed) | 5.x | ONNX embeddings |
 
 ## Development
