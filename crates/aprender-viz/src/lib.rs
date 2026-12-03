@@ -267,6 +267,6 @@ mod readme_pin_tests {
     fn readme_pins_current_version_not_stale_0_71() {
         let readme = include_str!("../README.md");
         assert!(!readme.contains("\"0.71\""), "README pins a stale version");
-        assert!(readme.contains("version = \"0.75.4\""));
+        assert!(readme.contains("version = \"0.76.0\""));
     }
 }

@@ -898,7 +898,7 @@ fn aggregate_results(
         0.0
     };
 
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::rfc3339::now_rfc3339();
 
     // Truncation rate: finish_reason="length" means max_tokens hit
     let success_records: Vec<&RequestRecord> = records.iter().filter(|r| r.success).collect();
