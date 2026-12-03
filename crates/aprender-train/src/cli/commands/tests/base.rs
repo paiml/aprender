@@ -1393,6 +1393,28 @@ fn test_run_command_normal_log_level() {
 // ============================================================================
 
 #[test]
+fn test_monitor_refuses_without_reading_input() {
+    // Regression for #7705: monitor printed a PSI score and drift status computed
+    // from two literal vectors. It must refuse, not report a fabricated result.
+    let dir = TempDir::new().expect("temp file creation should succeed");
+    let model_path = dir.path().join("model.bin");
+    std::fs::write(&model_path, b"dummy model").expect("file write should succeed");
+
+    for threshold in [0.001, 0.2, 10.0] {
+        let args = MonitorArgs {
+            input: model_path.clone(),
+            baseline: None,
+            threshold,
+            interval: 60,
+            format: OutputFormat::Json,
+        };
+        let err = monitor::run_monitor(args, LogLevel::Quiet)
+            .expect_err("monitor must refuse, not compute a drift result");
+        assert!(err.contains("not implemented"), "unexpected error: {err}");
+    }
+}
+
+#[test]
 fn test_audit_bias_and_fairness_refuse() {
     // Regression for #7704: bias and fairness printed literal metrics (DPR 0.923,
     // calibration error 0.05) and PASS/FAIL for any input. They must refuse.

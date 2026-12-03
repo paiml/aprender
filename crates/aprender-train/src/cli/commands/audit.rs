@@ -4,7 +4,7 @@ use crate::cli::logging::log;
 use crate::cli::LogLevel;
 use crate::config::{AuditArgs, AuditType};
 
-/// Run bias audit: demographic parity ratio and equalized odds.
+/// Run an audit. Every audit type refuses until it reads the input.
 pub fn run_audit(args: AuditArgs, level: LogLevel) -> Result<(), String> {
     log(level, LogLevel::Normal, &format!("Auditing: {}", args.input.display()));
 
