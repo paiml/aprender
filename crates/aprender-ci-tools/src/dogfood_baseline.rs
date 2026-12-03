@@ -974,6 +974,49 @@ aprender-x,d,4,CPU,x,no,2,beta,p,high
         }
     }
 
+    /// Frozen golden: the full stdout of the deleted `scripts/dogfood_baseline.py` (as it stood
+    /// on main, run with `python3 -I scripts/dogfood_baseline.py` over `LEDGER` as
+    /// docs/audits/surface_audit.csv), byte for byte. Every spacing, column, band and sort
+    /// choice is pinned; `any()` membership checks above cannot see those.
+    const PY_GOLDEN: &str = "\
+# totals
+rows: 4
+covered: 2
+ratio: 0.5000            # 2/4 -- 50.0%
+binaries: 2
+binaries_at_zero_coverage: 0
+clusters: 2
+clusters_at_zero_coverage: 0
+# clusters gated 2/2, features gated 2/4
+unknown_hardware: 1
+low_and_uncovered: 1
+broken_and_ungated: 1
+
+# per_binary
+apr: {total: 2, covered: 1}
+aprender-x: {total: 2, covered: 1}
+
+# per_band
+q1_2: {total: 0, covered: 0}     # 0.0%
+q3_4: {total: 2, covered: 1}     # 50.0%
+q5_6: {total: 1, covered: 0}     # 0.0%
+q7_8: {total: 0, covered: 0}     # 0.0%
+q9_10: {total: 1, covered: 1}     # 100.0%
+
+# per_cluster  -- ALLOCATION OF GATE EFFORT, the reason clustering earns
+#                 its place. Nobody chose this allocation; it accreted.
+alpha: {total: 2, covered: 1}     # 50.0% of the cluster, 50.0% of all gate effort
+beta: {total: 2, covered: 1}     # 50.0% of the cluster, 50.0% of all gate effort
+";
+
+    /// Mutation that turns it red: change any space in a format string in `report_lines`
+    /// (e.g. the 5 spaces before a band's `# 0.0%`), or swap the per_binary sort order.
+    #[test]
+    fn print_report_is_byte_identical_to_the_python_golden() {
+        let lines = report_lines(&full());
+        assert_eq!(render(&lines, &[]), PY_GOLDEN);
+    }
+
     #[test]
     fn check_passes_on_a_contract_that_matches() {
         let m = full();
