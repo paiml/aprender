@@ -8,6 +8,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Format a UTC instant given as seconds since the Unix epoch plus nanoseconds.
+#[cfg(any(feature = "llm", feature = "llm-types", test))]
 #[must_use]
 pub fn format_rfc3339_utc(secs: i64, nanos: u32) -> String {
     let (y, m, d, tod) = civil_from_secs(secs);
@@ -42,6 +43,7 @@ pub fn format_utc_millis_z(secs: i64, nanos: u32) -> String {
 }
 
 /// Current UTC time as RFC 3339 (`+00:00` offset, fractional seconds as needed).
+#[cfg(any(feature = "llm", feature = "llm-types", test))]
 #[must_use]
 pub fn now_rfc3339() -> String {
     let (secs, nanos) = now_parts();
