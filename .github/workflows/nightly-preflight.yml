@@ -1,6 +1,7 @@
 # Nightly preflight (APR-GREEN-001 item 3): routing + tool versions + credentials probe, NO train, on the nightly's
-# own pool. SCHEDULE ONLY (RULING CRUSH item 1): it used to run on every PR and merge_group and queued 17 of 58
-# runs; it was never a required check (required: ci / gate, gate, workspace-test), so no PR waits on it.
+# own pool. SCHEDULE ONLY: it used to run on every PR and merge_group and queued 17 of 58 runs. It is not a
+# required check: no ruleset lists it (the rulesets read on this change: gate, workspace-test), so no PR waits on it.
+# Branch protection was not readable by the author of this change, so it is not measured here.
 # On schedule there is no PR base, so the scope script finds no merge-base and fails closed to applicable=yes.
 # Guards: scripts/ci/nightly_preflight.sh --check-workflow (wiring) and its --self-test/--mutants.
 name: Nightly Preflight
