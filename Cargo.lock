@@ -905,7 +905,6 @@ version = "0.75.4"
 dependencies = [
  "aprender",
  "assert_cmd",
- "chrono",
  "clap",
  "criterion 0.7.0",
  "csv",
@@ -1234,7 +1233,6 @@ name = "aprender-qa-gen"
 version = "0.75.4"
 dependencies = [
  "anyhow",
- "chrono",
  "hex",
  "proptest",
  "safetensors 0.4.5",
@@ -1610,7 +1608,6 @@ name = "aprender-test-js-gen"
 version = "0.75.4"
 dependencies = [
  "blake3",
- "chrono",
  "pretty_assertions",
  "proptest",
  "quickcheck",

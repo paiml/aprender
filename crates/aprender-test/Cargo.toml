@@ -104,7 +104,6 @@ probar-js-gen = { version = "=1.0.3", path = "crates/probar-js-gen" }
 
 # Hashing
 blake3 = "1"
-chrono = { version = "0.4", features = ["serde"] }
 
 # Docker SDK for container management
 bollard = "0.18"
