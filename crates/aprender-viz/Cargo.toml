@@ -67,6 +67,22 @@ trueno-db = { workspace = true, optional = true }
 # GeoJSON and TopoJSON reader (`geo` feature, src/geo/reader.rs). Optional: only `geo` pulls it in.
 serde_json = { workspace = true, optional = true }
 
+# Parquet bundle decode (`bundle` feature, src/bundle/decode.rs). Optional; the versions are the
+# ones already resolved in Cargo.lock (parquet 60.2.0), so the lock gains edges, not packages.
+# `bytes` is needed because parquet's ChunkReader is implemented for bytes::Bytes, not &[u8].
+# "No codecs" holds only when aprender-viz is built alone. In the workspace test run, Cargo merges in
+# the snap and zstd features that aprender-data and apr-cli enable on parquet.
+parquet = { version = "60", default-features = false, features = ["arrow"], optional = true }
+arrow-array = { version = "60", default-features = false, optional = true }
+arrow-schema = { version = "60", default-features = false, optional = true }
+bytes = { version = "1.12", optional = true }
+
+# Bundle build (`bundle-build` feature, src/bundle/build.rs). Native only: the browser never builds
+# bundles, so nothing here is reachable from wasm32. csv 1.4.0 and flate2 1.1.9 are already in
+# Cargo.lock; the lock gains edges, not packages.
+csv = { version = "1.3", optional = true }
+flate2 = { version = "1", optional = true }
+
 # Optional: Serialization (for ML integration)
 serde = { version = "1.0", features = ["derive"], optional = true }
 
@@ -91,7 +107,10 @@ serde-saphyr = { workspace = true, optional = true }
 # hides these from wasm32-unknown-unknown (#6911). Optional, so non-wasm builds never pull them.
 wasm-bindgen = { version = "0.2", optional = true }
 js-sys = { version = "0.3", optional = true }
-web-sys = { version = "0.3", optional = true, features = ["console"] }
+web-sys = { version = "0.3", optional = true, features = ["console", "Document", "Element", "HtmlCanvasElement", "CanvasRenderingContext2d", "HtmlElement", "ImageData", "Node", "Response", "Window"] }
+# MAP-4 browser bundle loader (`wasm_map4`): JsFuture over window.fetch. Already in Cargo.lock
+# (0.4.75, transitive); declaring it adds a lock edge, no new package.
+wasm-bindgen-futures = { version = "0.4", optional = true }
 
 # Dynamic library loading for AMD GPU (ROCm SMI)
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -158,6 +177,15 @@ svg = []
 # The reader needs serde_json (the only dependency the feature adds).
 geo = ["dep:serde_json"]
 
+# Parquet bundle decode (src/bundle/). Synchronous, in-memory: no fs, no clock.
+# serde_json is listed in `bundle` on purpose: the manifest parser uses it directly, so this
+# feature names its own edge and does not rely on geo to pull serde_json in.
+bundle = ["geo", "dep:parquet", "dep:arrow-array", "dep:arrow-schema", "dep:bytes", "dep:serde", "dep:serde_json"]
+
+# Bundle build (src/bundle/build.rs): CSV and shapes in, parquet parts out. Native only; the
+# browser never builds bundles, it only opens them.
+bundle-build = ["bundle", "dep:csv", "dep:flate2"]
+
 # APEX-001 EV-2a. Both are NON-DEFAULT on purpose: the row's own evidence is that
 # `cargo tree -p aprender-viz` with default features is byte-identical before and after
 # this ticket, so no existing consumer pays for skrifa/kurbo/resvg.
@@ -170,7 +198,7 @@ text-path = ["dep:skrifa", "dep:kurbo"]
 raster = ["dep:resvg"]
 
 # WASM/WebAssembly support
-wasm = ["dep:wasm-bindgen", "dep:js-sys", "dep:web-sys"]
+wasm = ["dep:wasm-bindgen", "dep:js-sys", "dep:web-sys", "dep:wasm-bindgen-futures"]
 
 # NOTE: the `monitor` feature and its sub-features (monitor-nvidia, monitor-remote,
 # monitor-tls, monitor-stack, gpu-wgpu, gpu-iokit, afterburner, apple-hardware, gpu-full,
