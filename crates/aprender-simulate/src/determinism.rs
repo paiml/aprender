@@ -13,6 +13,20 @@ const STEP_DOMAIN: &[u8] = b"simular.determinism.step.v1";
 /// Domain tag for the genesis value `h_(-1)`.
 const GENESIS_DOMAIN: &[u8] = b"simular.determinism.genesis.v1";
 
+/// SHA-256 of the raw spec bytes as 64 lowercase hex characters (the receipt's `spec_sha256`).
+/// Same value as `sha256sum` over the file.
+#[must_use]
+pub fn spec_sha256(spec_bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    use std::fmt::Write as _;
+    sha2::Sha256::digest(spec_bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut acc, b| {
+            let _ = write!(acc, "{b:02x}");
+            acc
+        })
+}
+
 /// splitmix64 finalizer applied to `x + golden-gamma`. A bijection on `u64`.
 #[must_use]
 pub fn mix(x: u64) -> u64 {
@@ -140,6 +154,18 @@ pub fn run(spec: &Spec) -> Result<Vec<[u8; 32]>, SpecError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spec_sha256_matches_sha256sum() {
+        assert_eq!(
+            spec_sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            spec_sha256(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
 
     fn spec(seed: u64) -> Spec {
         Spec {
