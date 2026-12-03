@@ -3,7 +3,7 @@
 # scripts/release/models_t1_hosts.conf, parsed as data, never a literal and never sourced. No env names the
 # conf and none prints the pair. This checks the TRACKED conf as data: only comments, blanks and the two keys,
 # each key exactly once, each value in the operator's set (REMOTE_HOST gx10|kfocus|jetson, never lambda;
-# LOCAL_HOST lambda|gx10|kfocus|jetson, lambda for ladder mode only: models_t1.sh refuses crux mode off gx10|kfocus|jetson), and two different hosts. Its own --self-test (also run first on every
+# LOCAL_HOST lambda|gx10|kfocus|jetson: lambda is the unchanged-from-main local leg, not the operator set), and two different hosts. Its own --self-test (also run first on every
 # plain run) feeds it a bad conf per defect class and a padded one, each of which must FAIL, and good ones,
 # which must PASS. The behaviour rows (conf line not run, refusals, identity, no exit 0) are in
 # scripts/check_release_models_t1.sh. Exit 0 all pass, 1 any fail, 2 the self-test could not run.

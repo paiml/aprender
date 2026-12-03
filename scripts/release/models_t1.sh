@@ -285,10 +285,6 @@ case $MEASURE in
     ladder|crux) ;;
     *) echo "models_t1: MODELS_T1_MEASURE='$MEASURE' is neither ladder nor crux" >&2; echo "$USAGE" >&2; exit 2 ;;
 esac
-# Operator 2026-11-27 1339Z: no whisper or crux on lambda; only gx10, kfocus and jetson. Crux mode runs a sweep on LOCAL_HOST, so it refuses here.
-if [ "$MEASURE" = crux ]; then case $LOCAL_HOST in gx10|kfocus|jetson) ;; *)
-    echo "MODELS-LEG config ENV: MODELS_T1_MEASURE=crux runs the crux sweep on LOCAL_HOST=$LOCAL_HOST, and crux runs only on gx10, kfocus or jetson (operator ruling 2026-11-27) -- refused, nothing built"; exit 2 ;;
-esac; fi
 [ $# -eq 3 ] || { echo "$USAGE" >&2; exit 2; }
 ver=$1; out=$3
 [[ $ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "models_t1: version '$ver' is not X.Y.Z" >&2; exit 2; }

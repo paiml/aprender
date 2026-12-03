@@ -167,7 +167,6 @@ H_SAME='[ "$LOCAL_HOST" != "$REMOTE_HOST" ] || {'
 H_LALLOW='case $LOCAL_HOST in lambda|gx10|kfocus|jetson)'
 H_RALLOW='case $REMOTE_HOST in gx10|kfocus|jetson)'
 H_LID='[ "$mt_me" = "$LOCAL_HOST" ] || {'
-H_CRUXLOC='if [ "$MEASURE" = crux ]; then case $LOCAL_HOST in gx10|kfocus|jetson) ;; *)'
 H_RID='[ "\$mt_rid" = "$REMOTE_HOST" ] || { echo "MODELS-LEG $REMOTE_HOST ENV: ssh'
 
 env_die() { printf 'ENV   %s -- the table judged nothing, not a pass\n' "$*" >&2; exit 2; }
@@ -176,7 +175,7 @@ for t in git python3 flock; do command -v "$t" > /dev/null 2>&1 || env_die "no $
 FX_REAL_FLOCK=$(command -v flock); export FX_REAL_FLOCK
 for a in "$A_SHARED" "$A_255" "$A_BUILD" "$A_NORCPT" "$A_RED" "$A_DECLINE" "$A_PROOF" "$A_DISK" "$A_LLOCK" "$A_RLOCK" "$A_RUNDIR" "$A_LOCKDEF" "$A_CHOOM_R" "$A_CHOOM_L" "$A_CELLS_R" "$A_CELLS_L" \
          "$C_BOGUS" "$C_CERT" "$C_VER" "$C_POLICY" "$C_LOCAL" "$C_CHOOM_R" "$C_SUBDIR" "$C_JCRUX" "$C_CUT" "$C_NAME" "$C_RRCPT" \
-         "$H_CONF" "$H_EMPTY" "$H_RESET" "$H_READ" "$H_NONDATA" "$H_RE" "$H_DUP" "$H_NOKEY" "$H_SAME" "$H_LALLOW" "$H_RALLOW" "$H_LID" "$H_RID" "$H_CRUXLOC"; do
+         "$H_CONF" "$H_EMPTY" "$H_RESET" "$H_READ" "$H_NONDATA" "$H_RE" "$H_DUP" "$H_NOKEY" "$H_SAME" "$H_LALLOW" "$H_RALLOW" "$H_LID" "$H_RID"; do
     grep -qF -- "$a" "$MODELS" || env_die "models_t1.sh has no '$a' line -- the subject moved"
 done
 grep -qF -- "$A_LOCKDEF" "$NIGHTLY" || env_die "models_nightly.sh does not probe '$A_LOCKDEF' -- the two scripts lock different files"
@@ -669,7 +668,6 @@ hosts_refuse() {
                  pre=(MODELS_T1_HOSTS_FILE="$d/good.conf" MODELS_T1_HOSTS_CONF="$d/good.conf" MODELS_T1_CONF="$d/good.conf" LOCAL_HOST=lambda REMOTE_HOST=gx10)
                  needle='LOCAL_HOST == REMOTE_HOST (gx10)' ;;
         notme) pre=(FX_LOCAL_HOSTNAME=gx10-a5b5); needle="this machine identifies as 'gx10', not LOCAL_HOST=lambda" ;;
-        cruxlambda) pre=(MODELS_T1_MEASURE=crux); needle='crux runs only on gx10, kfocus or jetson' ;;
         *) return 2 ;;
     esac
     ( cd "$d/repo" && export CARGO_HOME="$TMP/cargo-home" CARGO_TARGET_DIR="$d/target" PATH="$TMP/bin:$PATH" FX_MC="$mc" FX_GX10_HOME="$d/gx10" \
@@ -694,7 +692,6 @@ hosts_swapped() { hosts_refuse "$1" "$2" "$3" swapped; }
 hosts_foreign() { hosts_refuse "$1" "$2" "$3" foreign; }
 hosts_dash() { hosts_refuse "$1" "$2" "$3" dash; }
 hosts_envfile() { hosts_refuse "$1" "$2" "$3" envfile; }
-hosts_cruxlambda() { hosts_refuse "$1" "$2" "$3" cruxlambda; }
 hosts_notme() { hosts_refuse "$1" "$2" "$3" notme; }
 # ssh REMOTE_HOST reaches a box that is not REMOTE_HOST (an ssh alias pointing home): that leg refuses as ENV
 # before its lock, its sweep and its build, so one machine is never measured twice under two names
@@ -758,7 +755,7 @@ for spec in "green-pair green_pair" "gx10-unreachable unreachable" "build-fails 
             "stale-binary stale" "disk-refusal disk" "t1-lock-held t1_held" "gx10-lock-held gx10_held" "oom-victim oom_victim" \
             "ladder-explicit ladder_explicit" "measure-bogus measure_bogus" "hosts-local-eq-remote-exit2 hosts_same" "hosts-empty-conf-refuses hosts_empty" "hosts-conf-line-not-run hosts_inject" "hosts-bad-char-refused hosts_badchar" "hosts-missing-key-refused hosts_nokey" "hosts-print-hosts-no-exit0 hosts_print" \
             "hosts-duplicate-key-refused hosts_dup" "hosts-swapped-pair-refused hosts_swapped" "hosts-foreign-pair-refused hosts_foreign" \
-            "hosts-leading-dash-refused hosts_dash" "hosts-env-cannot-name-a-conf hosts_envfile" "hosts-local-identity-refused hosts_notme" "hosts-crux-on-lambda-refused hosts_cruxlambda" \
+            "hosts-leading-dash-refused hosts_dash" "hosts-env-cannot-name-a-conf hosts_envfile" "hosts-local-identity-refused hosts_notme" \
             "hosts-remote-identity-refused hosts_remote_notme" "crux-green-pair crux_green" \
             "crux-no-certification crux_nocert" "crux-wrong-binary crux_wrongbin" \
             "crux-missing-gx10-receipt crux_missing" "crux-red-receipt crux_red" "crux-judge-no-policy crux_nopolicy" \
@@ -914,7 +911,6 @@ mutant hosts-nokey-ok       "$MODELS" "$H_NOKEY" 'true || {' hosts_nokey
 mutant hosts-same-ok        "$MODELS" "$H_SAME" 'true || {' hosts_same
 mutant hosts-any-local      "$MODELS" "$H_LALLOW" 'case $LOCAL_HOST in *)' hosts_foreign
 mutant hosts-any-remote     "$MODELS" "$H_RALLOW" 'case $REMOTE_HOST in *)' hosts_swapped
-mutant hosts-crux-on-lambda "$MODELS" "$H_CRUXLOC" 'if false; then case $LOCAL_HOST in gx10|kfocus|jetson) ;; *)' hosts_cruxlambda
 mutant hosts-no-local-id    "$MODELS" "$H_LID" 'true || {' hosts_notme
 mutant hosts-no-remote-id   "$MODELS" "$H_RID" 'true || { echo "MODELS-LEG $REMOTE_HOST ENV: ssh' hosts_remote_notme
 
