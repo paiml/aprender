@@ -255,7 +255,6 @@ jobs:
             -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf" -w /w \
             localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
             bash /w/scripts/ci/pr_fast_cargo.sh /pf
-          done < "$RUNNER_TEMP/affected.txt"
 
   pr-light:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
