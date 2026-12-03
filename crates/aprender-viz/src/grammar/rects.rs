@@ -381,3 +381,36 @@ pub(super) fn train(built: &BuiltLayer, x: (f64, f64), y: (f64, f64)) -> ((f64, 
     let y = extend(extend(extend(y, &built.y), &r.ymin), &r.ymax);
     (x, y)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::geom::Geom;
+    use super::*;
+
+    #[test]
+    fn coord_cartesian_limits_are_refused_for_rect_layers() {
+        let r = require_default_coord(&Coord::cartesian().xlim(0.0, 1.0));
+        assert!(matches!(r, Err(Error::UnsupportedCoord(m)) if m.contains("limits")), "{r:?}");
+    }
+
+    #[cfg(feature = "geo")]
+    #[test]
+    fn coord_geo_is_refused_for_rect_layers() {
+        let mercator = crate::geo::projection::Mercator::new(0.0, 1.0).expect("valid mercator");
+        let r = require_default_coord(&Coord::geo(mercator));
+        assert!(matches!(r, Err(Error::UnsupportedCoord(m)) if m.contains("coord_geo")), "{r:?}");
+    }
+
+    #[test]
+    fn a_fixed_size_is_refused_on_a_rect_layer() {
+        assert!(require_plain_aes(&Aes::new().size_value(2.0)).is_err());
+    }
+
+    #[test]
+    fn a_point_layer_is_not_built_as_a_rect() {
+        let layer = Layer::new(Geom::point());
+        let d = DataFrame::from_xy(&[1.0], &[1.0]);
+        let r = build_layer(&layer, &Aes::new(), &d, &Facet::None);
+        assert!(matches!(&r, Err(Error::Rendering(m)) if m.contains("not a tile")), "{r:?}");
+    }
+}

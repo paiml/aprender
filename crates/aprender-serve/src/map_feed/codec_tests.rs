@@ -226,3 +226,18 @@ fn map_feed_codec_empty_input_is_err_not_a_panic() {
         Err(CodecError::Truncated { .. })
     ));
 }
+
+#[test]
+fn map_feed_codec_error_display_names_each_cause() {
+    assert_eq!(
+        CodecError::Truncated { have: 5 }.to_string(),
+        "truncated frame (5 bytes)"
+    );
+    assert_eq!(CodecError::UnknownTag(9).to_string(), "unknown frame tag 9");
+    assert_eq!(
+        CodecError::TrailingBytes(3).to_string(),
+        "3 trailing bytes after frame"
+    );
+    let as_error: &dyn std::error::Error = &CodecError::UnknownTag(9);
+    assert_eq!(as_error.to_string(), "unknown frame tag 9");
+}

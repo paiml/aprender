@@ -244,10 +244,20 @@ pub use trueno;
 // ============================================================================
 #[cfg(test)]
 mod tests {
+    use super::flush_number;
+
     #[test]
     fn test_library_compiles() {
         // Smoke test to ensure the library compiles
         assert!(true);
+    }
+
+    #[test]
+    fn flush_number_keeps_text_that_is_not_a_number() {
+        let mut num = String::from("-");
+        let mut out = String::new();
+        flush_number(&mut num, &mut out);
+        assert_eq!(out, "-");
     }
 }
 
