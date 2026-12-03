@@ -13,7 +13,7 @@ Provable contracts for the [Aprender](https://github.com/paiml/aprender) ML fram
 
 ```toml
 [dependencies]
-aprender-contracts = "0.75"
+aprender-contracts = "0.76"
 ```
 
 Or with cargo-add:

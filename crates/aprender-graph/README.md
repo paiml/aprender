@@ -40,10 +40,10 @@ Call graphs, dependencies, AST traversals with 10-250x GPU acceleration.
 
 ```toml
 [dependencies]
-aprender-graph = "0.75"
+aprender-graph = "0.76"
 
 # Optional: GPU acceleration
-aprender-graph = { version = "0.75", features = ["gpu"] }
+aprender-graph = { version = "0.76", features = ["gpu"] }
 ```
 
 The package is `aprender-graph`, but its library name is `trueno_graph`: import from `trueno_graph`, not `aprender_graph`.

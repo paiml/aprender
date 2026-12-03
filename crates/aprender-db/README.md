@@ -43,10 +43,10 @@ GPU-first embedded analytics database with graceful degradation: **GPU → SIMD 
 
 ```toml
 [dependencies]
-aprender-db = "0.75"
+aprender-db = "0.76"
 
 # Optional: GPU acceleration
-aprender-db = { version = "0.75", features = ["gpu"] }
+aprender-db = { version = "0.76", features = ["gpu"] }
 ```
 
 The package is `aprender-db`, but its library name is `trueno_db`: import from `trueno_db`.

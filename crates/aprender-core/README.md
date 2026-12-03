@@ -13,10 +13,10 @@ Published as `aprender-core` on crates.io; import as `use aprender::*`. It is pa
 
 ```toml
 [dependencies]
-aprender-core = "0.75"
+aprender-core = "0.76"
 
 # Optional features
-aprender-core = { version = "0.75", features = ["format-compression", "format-quantize"] }
+aprender-core = { version = "0.76", features = ["format-compression", "format-quantize"] }
 ```
 
 Or with cargo-add:

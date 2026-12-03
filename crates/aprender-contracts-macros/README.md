@@ -13,7 +13,7 @@ Procedural macros for compile-time contract enforcement in the [Aprender](https:
 
 ```toml
 [dependencies]
-aprender-contracts-macros = "0.75"
+aprender-contracts-macros = "0.76"
 ```
 
 Or with cargo-add:
