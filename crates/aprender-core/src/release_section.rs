@@ -183,9 +183,26 @@ pub fn render(receipts: &[Receipt]) -> String {
     out
 }
 
+/// Splice `rendered` into `doc` between its `BEGIN`/`END` markers.
+///
+/// Panics (never silently skips) if `doc` has no `BEGIN` marker — a document
+/// meant to carry the release matrix that has lost its marker is a drift bug,
+/// not a no-op. `doc_name` is only for the panic message.
+#[must_use]
+pub fn splice_marked_block(doc: &str, rendered: &str, doc_name: &str) -> String {
+    let start = doc.find(BEGIN).unwrap_or_else(|| {
+        panic!("{doc_name} has no {BEGIN} marker. Add the block, then regenerate.")
+    });
+    let end = doc[start..]
+        .find(END)
+        .map(|i| start + i + END.len())
+        .unwrap_or_else(|| panic!("{doc_name} has a START marker with no END marker."));
+    format!("{}{}{}", &doc[..start], rendered.trim_end(), &doc[end..])
+}
+
 #[cfg(test)]
 mod release_section_doc {
-    use super::{render, Receipt, BEGIN, END};
+    use super::{render, splice_marked_block, Receipt, BEGIN, END};
 
     fn repo_root() -> std::path::PathBuf {
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -332,16 +349,12 @@ mod release_section_doc {
             std::fs::write(&path, updated).expect("write README.md");
             // docs/readme/crate.md carries a copy of the same block (rendered from README.md),
             // so the regen must keep it in step or `apr readme comply` stale-crate-md goes red.
+            // A missing marker here panics (via splice_marked_block) rather than silently
+            // skipping the write, so crate.md cannot drift out of lockstep unnoticed.
             let crate_md = repo_root().join("docs/readme/crate.md");
             let doc = std::fs::read_to_string(&crate_md).expect("read docs/readme/crate.md");
-            if let Some(s) = doc.find(BEGIN) {
-                let e = doc[s..]
-                    .find(END)
-                    .map(|i| s + i + END.len())
-                    .expect("docs/readme/crate.md has a START marker with no END marker");
-                let updated_doc = format!("{}{}{}", &doc[..s], rendered.trim_end(), &doc[e..]);
-                std::fs::write(&crate_md, updated_doc).expect("write docs/readme/crate.md");
-            }
+            let updated_doc = splice_marked_block(&doc, &rendered, "docs/readme/crate.md");
+            std::fs::write(&crate_md, updated_doc).expect("write docs/readme/crate.md");
             return;
         }
         assert_eq!(
@@ -350,5 +363,17 @@ mod release_section_doc {
             "README.md's release matrix has drifted from the ladder receipts. Regenerate: \
              APR_WRITE_RELEASE_MATRIX=1 cargo test -p aprender-core --lib release_section_doc"
         );
+    }
+
+    /// A doc missing the `BEGIN` marker must panic the regen, not skip it silently.
+    /// Mutating `splice_marked_block` back to `if let Some(s) = doc.find(BEGIN) { .. }`
+    /// (returning `doc` unchanged when the marker is absent) turns this green on a
+    /// doc that never got its matrix spliced in at all — i.e. turns this test RED
+    /// because no panic occurs.
+    #[test]
+    #[should_panic(expected = "has no")]
+    fn splice_marked_block_panics_on_missing_begin_marker() {
+        let doc = "# crate.md\n\nno markers here at all.\n";
+        let _ = splice_marked_block(doc, "rendered content", "docs/readme/crate.md");
     }
 }
