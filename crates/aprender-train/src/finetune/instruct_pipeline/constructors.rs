@@ -418,13 +418,17 @@ impl InstructPipeline {
 
     /// The `(lora layer index, is lora_A)` slot a PEFT tensor name addresses.
     ///
-    /// `None` for anything but `layers.{idx}...{q,v}_proj.lora_{A,B}.weight` with an
-    /// `idx` the model has.
+    /// `None` for anything but `...layers.{idx}.self_attn.{q,v}_proj.lora_{A,B}.weight`
+    /// with a single `layers` segment and an `idx` the model has.
     fn adapter_slot(name: &str, num_layers: usize) -> Option<(usize, bool)> {
         let parts: Vec<&str> = name.split('.').collect();
-        let [.., proj, matrix, "weight"] = parts.as_slice() else {
+        let [head @ .., "layers", idx, "self_attn", proj, matrix, "weight"] = parts.as_slice()
+        else {
             return None;
         };
+        if head.contains(&"layers") {
+            return None;
+        }
         let is_v = match *proj {
             "q_proj" => false,
             "v_proj" => true,
@@ -435,8 +439,7 @@ impl InstructPipeline {
             "lora_B" => false,
             _ => return None,
         };
-        let at = parts.iter().position(|&p| p == "layers")?;
-        let idx = parts.get(at + 1)?.parse::<usize>().ok()?;
+        let idx = idx.parse::<usize>().ok()?;
         (idx < num_layers).then(|| (idx * 2 + usize::from(is_v), is_a))
     }
 
@@ -475,7 +478,9 @@ impl InstructPipeline {
             )));
         }
         let scale = config.lora_alpha / config.r as f32;
-        match lora_layers.iter().find(|l| (l.scale() - scale).abs() > 1e-6) {
+        // `r = 0` yields a NaN or infinite scale; NaN compares false against any bound.
+        let differs = |l: &&LoRALayer| !scale.is_finite() || (l.scale() - scale).abs() > 1e-6;
+        match lora_layers.iter().find(differs) {
             Some(layer) => Err(crate::Error::ConfigError(format!(
                 "adapter scale {scale} does not match the layer scale {}",
                 layer.scale()

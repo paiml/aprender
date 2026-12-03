@@ -126,6 +126,8 @@ fn foreign_or_missized_adapter_tensor_refuses_the_load() {
         ("o_proj.lora_A.weight", a_len),
         ("q_proj.lora_magnitude_vector", a_len),
         ("q_proj.lora_A.bias", a_len),
+        ("q_proj.layers.1.self_attn.q_proj.lora_A.weight", a_len),
+        ("q_proj.extra.lora_A.weight", a_len),
         ("q_proj.lora_A.weight", a_len + 1),
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -239,6 +241,22 @@ fn untargeted_slot_adapter_refuses_the_load() {
         .expect_err("untargeted tensors must refuse");
     let msg = err.to_string();
     assert!(msg.contains(&format!("{} slots its config does not target", num_layers * 2)), "{msg}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
+/// FT-21 falsifier: r = 0 gives no scale to compare against, so the load refuses.
+#[test]
+fn zero_rank_adapter_config_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+    let config = r#"{"peft_type":"LORA","r":0,"lora_alpha":0.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none"}"#;
+    std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("a NaN scale must refuse");
+    assert!(err.to_string().contains("does not match the layer scale"), "{err}");
     assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
 }
 
