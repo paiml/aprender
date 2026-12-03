@@ -10,6 +10,7 @@ use presentar_core::map::{
     Outcome,
 };
 use presentar_core::Rect;
+use std::cell::Cell;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlCanvasElement;
@@ -38,6 +39,8 @@ pub struct MapLab {
     live: LiveColumns,
     cells: Vec<Rect>,
     active: LensId,
+    /// Pan accumulated since the cache was last refilled; the cache is blitted at this offset.
+    pan_offset: Cell<(f64, f64)>,
 }
 
 #[wasm_bindgen]
@@ -106,6 +109,7 @@ impl MapLab {
             live: LiveColumns::default(),
             cells: grid,
             active: active_lens,
+            pan_offset: Cell::new((0.0, 0.0)),
         })
     }
 
@@ -171,6 +175,9 @@ impl MapLab {
             .layers
             .handle(Event::Pan { dx_px, dy_px })
             .map_err(js_err)?;
+        let (ox, oy) = self.pan_offset.get();
+        let offset = (ox + dx_px, oy + dy_px);
+        self.pan_offset.set(offset);
         if out.renders.total() == 0 {
             let ctx = self.context_of(&self.canvas)?;
             ctx.clear_rect(
@@ -179,7 +186,7 @@ impl MapLab {
                 f64::from(self.canvas.width()),
                 f64::from(self.canvas.height()),
             );
-            ctx.draw_image_with_html_canvas_element(&self.cache_canvas, dx_px, dy_px)
+            ctx.draw_image_with_html_canvas_element(&self.cache_canvas, offset.0, offset.1)
                 .map_err(|e| JsValue::from_str(&format!("blit: {e:?}")))?;
         }
         self.after(out)
@@ -247,8 +254,10 @@ impl MapLab {
         self.copy_to_cache()
     }
 
-    /// Replaces the cache contents with the current canvas pixels.
+    /// Replaces the cache contents with the current canvas pixels and resets the pan offset,
+    /// since the cache now matches the canvas at zero offset.
     fn copy_to_cache(&self) -> Result<(), JsValue> {
+        self.pan_offset.set((0.0, 0.0));
         let ctx = self.context_of(&self.cache_canvas)?;
         let (w, h) = (
             f64::from(self.cache_canvas.width()),

@@ -288,6 +288,8 @@ run_browser() {
 timing_browser() {
     local label="$1" profile="$2" query="$3" out="$4" log cpid i
     log="${LOCAL_TMP}/chrome-${label}-timing.log"
+    rm -f -- "${log:?}"
+    : > "${log}"
     google-chrome --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
         --no-first-run --user-data-dir="${profile}" --enable-logging=stderr --v=0 \
         "http://127.0.0.1:${PORT}/index.html${query}" > /dev/null 2> "${log}" &
