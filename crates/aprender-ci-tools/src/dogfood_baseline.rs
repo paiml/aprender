@@ -694,7 +694,7 @@ fn scalar_replacements(
             .get(&(sec.to_owned(), key.to_owned()))
             .ok_or_else(|| format!("baselines.{sec}.{key}: no derived row in the contract"))?;
         if s.value != want {
-            drift.push(format!("{sec}.{key} -> {key}: {want}"));
+            drift.push(format!("{sec}.{key}: {} -> {want}", s.value));
         }
         repl.insert(s.idx, format!("{}{want}{}", s.head, s.tail));
     }
@@ -987,7 +987,7 @@ aprender-x,d,4,CPU,x,no,2,beta,p,high
         let m = full();
         let stale = contract_for(&m).replace("rows: 4", "rows: 5");
         let (_, drift) = splice(&stale, &m).expect("splices");
-        assert_eq!(drift, vec!["overall.rows -> rows: 4".to_owned()]);
+        assert_eq!(drift, vec!["overall.rows: 5 -> 4".to_owned()]);
     }
 
     #[test]
