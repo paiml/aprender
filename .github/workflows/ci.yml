@@ -219,6 +219,51 @@ jobs:
 
   # Noah 15:09Z (#5955): what a ready PR runs instead of x86-main. Text-only cheap checks (the x86-main steps that run
   # before "install the toolchain") and the fat_driver self-test; clean-room X64 runner, no section, no cargo build.
+  # GATE-CUT (ORDER 222): the PR build, lint and changed-crate test set. Required with pr-light on every pull_request.
+  # Crates come from scripts/affected_set.sh (cargo metadata closure; ALL on any root/CI/lockfile path or unknown path).
+  # clean-room is the X64 general pool; burst-* is excluded (no /__e, no unshare, no rustc visibility on spot seats).
+  pr-fast:
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the toolchain rust-toolchain.toml pins
+        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
+      - name: The diff must compute (fail closed)
+        run: |
+          set -euo pipefail
+          git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed.txt" || { echo "::error::git diff $BASE_SHA $HEAD_SHA failed"; exit 1; }
+          echo "changed paths: $(wc -l < "$RUNNER_TEMP/changed.txt")"
+      - name: Affected crates (fail closed)
+        run: |
+          set -euo pipefail
+          bash scripts/affected_set.sh "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/affected.txt"
+          [ -s "$RUNNER_TEMP/affected.txt" ] || { echo "::error::affected_set printed nothing"; exit 1; }
+          cat "$RUNNER_TEMP/affected.txt"
+      - name: Build, lint and test the affected crates
+        run: |
+          set -euo pipefail
+          if [ "$(cat "$RUNNER_TEMP/affected.txt")" = ALL ]; then
+            echo "ALL: cargo check --workspace"
+            cargo check --workspace
+            exit 0
+          fi
+          while read -r c; do
+            [ -n "$c" ] || continue
+            cargo clippy -p "$c" --lib -- -D warnings
+            cargo build -p "$c"
+            cargo test -p "$c" --lib
+          done < "$RUNNER_TEMP/affected.txt"
+
   pr-light:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
     # Noah 12:36Z: pr-x64 is an OPTION for PR quick-tier jobs, never merge_group, never release. A runs-on label list is an AND, so
@@ -347,7 +392,7 @@ jobs:
     needs: [mg-reuse]
     # One check set per repo (decision: #7272 issuecomment-7007305270): every job that runs on a push to main also runs on a pull_request,
     # on the same runner pool, matrix and features. A draft owes nothing until ready_for_review.
-    if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && github.event_name != 'pull_request' && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
     # every event, merge_group included, takes the certified clean-room seats: [self-hosted, Linux, X64, clean-room]
     runs-on: [self-hosted, Linux, X64, clean-room]
     # merge_group: 2 x p95 (8.9 min, 30 green queue runs, 2026-10-24) + 20 min for a cold image pull (the Set-up-runner pull has measured 20 min, sections.yml:94); the 240 stays for push.
@@ -702,7 +747,7 @@ jobs:
     # One check set per repo (decision: #7272 issuecomment-7007305270): determinism runs on a pull_request exactly
     # as on a push to main, so a red determinism-compare is found before the merge. This reverses the 2026-10-17 rule that
     # kept it off PR heads; the gate reads DET:determinism-compare on every event (scripts/check_determinism_wait.sh W10).
-    if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && github.event_name != 'pull_request' && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
     runs-on: [self-hosted, Linux, clean-room, ARM64]
     timeout-minutes: 120
     # T42: start only once x86-main has concluded. The ARM64 raster takes about a minute; before
@@ -795,7 +840,7 @@ jobs:
   workspace-test-shard:
     # T43b: a merge_group entry whose tree equals a green PR run's skips the shards (mg-reuse-wt); anything else runs them
     needs: [mg-reuse-wt]
-    if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && github.event_name != 'pull_request' && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
     # same lane as x86-main: the plain clean-room seats on every event
     runs-on: [self-hosted, Linux, X64, clean-room]
     # pull_request/push: >= section 150 (sections.yml:112) + the untimed ~20-min image pull on the full-tier fallback. merge_group is DELIBERATELY
@@ -884,7 +929,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     needs: [workspace-test-shard, mg-reuse-wt, pr-light]
-    if: always() && github.event_name != 'pull_request'
+    if: always() && (github.event_name == 'push' || github.event_name == 'schedule')
     steps:
       - name: Every shard passed (or the whole set was reused from an identical-tree green PR run)
         env:
@@ -894,6 +939,7 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
           EVT: ${{ github.event_name }}
           PRL: ${{ needs.pr-light.result }}
+          PRF: ${{ needs.pr-fast.result }}
         run: |
           set -euo pipefail
           [ "${DRAFT:-}" != true ] || { echo "draft PR: the shards are not owed until ready_for_review"; exit 0; }
@@ -969,7 +1015,7 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 10
-    needs: [x86-main, mg-reuse, x86-main-advisories, pr-light]
+    needs: [x86-main, mg-reuse, x86-main-advisories, pr-light, pr-fast]
     if: always()
     steps:
       - name: The sovereign-ci gate section's result
@@ -982,6 +1028,7 @@ jobs:
           MG_CITE: ${{ needs.mg-reuse.outputs.cite }}
           ADV: ${{ needs.x86-main-advisories.result }}
           PRL: ${{ needs.pr-light.result }}
+          PRF: ${{ needs.pr-fast.result }}
           DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           set -euo pipefail
@@ -989,7 +1036,8 @@ jobs:
           # GATE-CUT (ORDER 222): a pull_request owes only pr-light. Heavy rows run on push to main and nightly, never block a PR.
           if [ "${EVT:-}" = pull_request ]; then
             [ "${PRL:-}" = success ] || { echo "::error::pull_request: pr-light is '${PRL:-}', not success"; exit 1; }
-            echo "pull_request: pr-light passed; heavy rows are main-only and nightly"; exit 0
+            [ "${PRF:-}" = success ] || { echo "::error::pull_request: pr-fast is '${PRF:-}', not success"; exit 1; }
+            echo "pull_request: pr-light and pr-fast passed; heavy rows are main-only and nightly"; exit 0
           fi
           # --- PR-LIGHT-VERDICT-BEGIN (#5955, Noah 15:09Z; scripts/ci_mg_reuse.sh --self-test runs this block) ---
           # A pull_request owes pr-light AND every heavy job that runs on a push to main (one check set per repo,
@@ -1026,7 +1074,7 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 22
-    needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, mg-reuse-self-test, pr-light]
+    needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, mg-reuse-self-test, pr-light, pr-fast]
     if: always()
     steps:
       - name: Check required sections
@@ -1044,6 +1092,7 @@ jobs:
           ADV: ${{ needs.x86-main-advisories.result }}
           MST: ${{ needs.mg-reuse-self-test.result }}
           PRL: ${{ needs.pr-light.result }}
+          PRF: ${{ needs.pr-fast.result }}
           DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           set -euo pipefail
@@ -1051,7 +1100,8 @@ jobs:
           # GATE-CUT (ORDER 222): a pull_request owes only pr-light. Heavy rows run on push to main and nightly, never block a PR.
           if [ "${EVT:-}" = pull_request ]; then
             [ "${PRL:-}" = success ] || { echo "::error::pull_request: pr-light is '${PRL:-}', not success"; exit 1; }
-            echo "pull_request: pr-light passed; heavy rows are main-only and nightly"; exit 0
+            [ "${PRF:-}" = success ] || { echo "::error::pull_request: pr-fast is '${PRF:-}', not success"; exit 1; }
+            echo "pull_request: pr-light and pr-fast passed; heavy rows are main-only and nightly"; exit 0
           fi
           res() { printf '%s' "${1:-null}" | SEC="$2" jq -r '(. // {})[env.SEC].result // "missing"'; }
           # The old gate's needs, in its order: guard-tree, guard-cargo, ci (the

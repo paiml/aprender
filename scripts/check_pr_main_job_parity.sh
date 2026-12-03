@@ -337,6 +337,16 @@ preflight() {
   [ "$jn" -gt 0 ] || { echo "ENV: the workflows under $WF define no job"; return 2; }
 }
 
+# GATE-CUT (ORDER 222): an aggregate may exit 0 on a pull_request only when it NEEDS pr-fast (the PR build, lint and
+# changed-crate test job) and its own run text names pr-fast. Its pr-light and pr-fast results are then both checked before exit 0.
+# A job without pr-fast in needs, or without the pr-fast text, stays a hit.
+pr_fast_gated() {
+  local wf="$WF/$1" needs
+  needs="$(yq -o=json ".jobs.\"$2\".needs // []" "$wf" 2>/dev/null | jq -r "if type==\"array\" then index(\"pr-fast\") != null else . == \"pr-fast\" end" 2>/dev/null)" || return 1
+  [ "$needs" = true ] || return 1
+  yq ".jobs.\"$2\"" "$wf" 2>/dev/null | grep -q "pr-fast" || return 1
+}
+
 scan() {
   local fail=0 f j p pr mg key reason SHORTS DRAFTS
   local exempt="" used=""
@@ -365,6 +375,7 @@ $key"; continue; fi
   done <<<"$ROWS"
   while IFS=$'\t' read -r f j; do
     [ -n "$f" ] || continue
+    if pr_fast_gated "$f" "$j"; then continue; fi
     echo "RED: $f:$j passes a pull_request (exit 0) before it checks the heavy jobs"
     fail=1
   done <<<"$SHORTS"
@@ -412,6 +423,28 @@ jobs:'
       - run: |
           if [ \"\${EVT:-}\" = pull_request ]; then
             echo light passed; exit 0
+          fi
+          check_heavy
+"
+  t "aggregate exit 0 on a PR is green only when it needs pr-fast and checks it (ORDER 222)" 0 "" "$H
+  a:
+    runs-on: x
+    needs: [pr-fast]
+    steps:
+      - run: |
+          if [ \"\${EVT:-}\" = pull_request ]; then
+            [ \"\${PRF:-}\" = success ] || { echo pr-fast red; exit 1; }
+            echo light and pr-fast passed; exit 0
+          fi
+          check_heavy
+"
+  t "aggregate exit 0 on a PR with pr-fast in run text but not in needs is RED (ORDER 222)" 1 "" "$H
+  a:
+    runs-on: x
+    steps:
+      - run: |
+          if [ \"\${EVT:-}\" = pull_request ]; then
+            [ \"\${PRF:-}\" = success ] || exit 1; exit 0
           fi
           check_heavy
 "
