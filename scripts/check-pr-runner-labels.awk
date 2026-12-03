@@ -47,7 +47,9 @@ function judge_job(    excl, pr, target, release) {
     pr = (pr_trig() || callee_only) && !excl
     target = (runs_on != "") ? runs_on : with_runs_on
     if (release && is_cr(target) && target ~ /clean-room/) seen_clean = 1
-    rel_job = (tolower(job) ~ /(^|[^a-z])(release|releas|publish|sign|tag|attest)[a-z]*/)
+    # fail closed: keywords match as case-insensitive SUBSTRINGS anywhere in the job id; only the exact ids in rel_exempt are not release jobs
+    # exemptions (exact, never a pattern): design, assign, stage, staging, vintage (contain 'sign'/'tag' but are not release jobs)
+    rel_job = (tolower(job) ~ /(release|publish|sign|tag|attest)/) && !(tolower(job) in rel_exempt)
     if (target == "") {
         if (pr && uses == "") bad(job, "no runs-on and no uses, cannot judge")
         # allowlist: a release job with no runs-on (job-level uses delegating to an unjudged callee, or nothing) is refused
@@ -72,7 +74,7 @@ function judge_job(    excl, pr, target, release) {
 }
 # a general CI file (also on pull_request) that merely builds on a v* tag push (ci.yml coverage_on: tag) is not a release file; named/release-triggered files and tag-only files are
 function is_release_file() { return (wf ~ /^(release|binary-release|rc-cut)\.ya?ml$/) || has_trig("release") || (has_trig("tags") && !pr_trig()) }
-BEGIN { nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; job = ""; in_on = 0; in_jobs = 0; reset_job() }
+BEGIN { rel_exempt["design"]; rel_exempt["assign"]; rel_exempt["stage"]; rel_exempt["staging"]; rel_exempt["vintage"]; nbad = 0; npr = 0; njobs = 0; ntrig = 0; seen_clean = 0; triggers = ""; job = ""; in_on = 0; in_jobs = 0; reset_job() }
 # every labels:/runner:/runs_on:/os: entry must name "cuda" or "clean-room" as an exact quoted label, and no burst-* seat
 # matrix-item keys only (6+ spaces of indent; job-level runs-on at 4 is judged by the normal rules).
 # Every such line, literal or ${{ }} expression, must name a quoted cuda or clean-room label and never a burst seat.
