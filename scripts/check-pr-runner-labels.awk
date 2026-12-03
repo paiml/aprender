@@ -88,15 +88,15 @@ BEGIN { rel_exempt["design"]; rel_exempt["assign"]; rel_exempt["stage"]; rel_exe
 # Every such line, literal or ${{ }} expression, must name a quoted cuda or clean-room label and never a burst seat.
 # Block form (key at line start, 6+ indent) and flow-map form (`{ labels: ... }` / `, labels: ...` anywhere on the line), quoted or bare key.
 # Track the job's strategy.matrix block (key at indent 6, contents deeper): only labels lines INSIDE it count as visible matrix labels.
-/^[ \t]*[^ \t#]/ { ind = match($0, /[^ ]/) - 1; if (ind <= 6) inmatrix = ($0 ~ /^ {6}["\']?matrix["\']?[ \t]*:/) }
+/^[ \t]*[^ \t#]/ { ind = match($0, /[^ ]/) - 1; if (ind <= 6) inmatrix = ($0 ~ /^      ["\']?matrix["\']?[ \t]*:/) }
 # Whole job-level strategy block: from `strategy:` (indent 4) to the next non-blank, non-comment line at indent <= 4, comments stripped, joined into strat_text.
 job != "" && /^[ \t]*[^ \t#]/ { ind4 = match($0, /[^ ]/) - 1; if (ind4 <= 4) in_strat = 0 }
-job != "" && !in_strat && /^ {4}["\']?strategy["\']?[ \t]*:/ { in_strat = 1; strat_text = "" }
+job != "" && !in_strat && /^    ["\']?strategy["\']?[ \t]*:/ { in_strat = 1; strat_text = "" }
 in_strat && !/^[ \t]*(#.*)?$/ { sl = $0; sub(/[ \t]#.*$/, "", sl); strat_text = strat_text " " sl }
-inmatrix && (/^ {6,}(- +)?["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/ || /[{,] *["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/) {
+inmatrix && (/^      [ ]*(- +)?["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/ || /[{,] *["\']?(labels|runner|runs[-_]on|os)["\']?[ \t]*:/) {
     # allowlist: only a block-form `labels:` key whose whole single-line value is an allowlisted array counts; every other key, flow row, comment-bearing or multi-line value is refused
     v = $0; sub(/^[^:]*:/, "", v); sub(/[ \t]+#.*$/, "", v)
-    if ($0 ~ /^ {6,}(- +)?["\']?labels["\']?[ \t]*:/ && allowed_row(stripq(v))) jlab_ok++
+    if ($0 ~ /^      [ ]*(- +)?["\']?labels["\']?[ \t]*:/ && allowed_row(stripq(v))) jlab_ok++
     else jlab_bad++
 }
 # column-0 line that is not blank and not a comment: a top-level key

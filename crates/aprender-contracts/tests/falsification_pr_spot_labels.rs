@@ -189,6 +189,41 @@ fn spot_only_label(l: &str) -> bool {
             && !["self-hosted", "linux", "x64"].contains(&l.as_str()))
 }
 
+/// A matrix runs-on (`${{ matrix.K }}` or `${{ fromJSON(matrix.K) }}`) on a PR-only job or workflow is exempt when EVERY
+/// option is a plain PR-pool list: it names tier2 and no spot-only label, exactly the rule `on_pr_pool` applies to a
+/// literal list. Any other option (a spot seat, an unparseable option, a clean-room row) is left to `reaches_spot`.
+fn matrix_pr_pool(j: &Mapping, ro: &str, if_text: &str, pr_only: bool) -> bool {
+    if !(pr_only || if_pr_only(if_text)) {
+        return false;
+    }
+    let Some(expr) = ro
+        .trim()
+        .strip_prefix("${{")
+        .and_then(|s| s.strip_suffix("}}"))
+        .map(str::trim)
+    else {
+        return false;
+    };
+    let inner = expr
+        .strip_prefix("fromJSON(")
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(expr)
+        .trim();
+    let Some(k) = inner.strip_prefix("matrix.").filter(|k| ident(k)) else {
+        return false;
+    };
+    matrix_options(j, k).is_ok_and(|opts| {
+        !opts.is_empty()
+            && opts.iter().all(|o| match as_json(o) {
+                Value::Sequence(q) => {
+                    q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL))
+                        && !q.iter().any(|x| x.as_str().is_some_and(spot_only_label))
+                }
+                _ => false,
+            })
+    })
+}
+
 /// `pr_only`: the workflow's `on:` names only pull_request, so neither a push nor a merge_group run can reach a plain
 /// tier2 list (merge_group stays on clean-room, ORDER 146).
 fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
@@ -661,6 +696,8 @@ fn judge_job(
     match (&canon, key(j, "runs-on")) {
         (Some(c), _) => check_moved(&ctx, j, c, &all, why),
         (None, Some(ro)) if on_pr_pool(name, &ro, &if_text, pr_only) => {}
+        // a matrix over PR-pool rows on a PR-only job: judged row by row, the same rule as the literal list above
+        (None, Some(Value::String(s))) if matrix_pr_pool(j, &s, &if_text, pr_only) => {}
         // a plain list naming the PR pool that on_pr_pool refused (push-capable workflow, no PR-only `if:`) gets its
         // own message here; `reaches_spot` would refuse it too (letters-then-digits rule in `seat_carried`).
         (None, Some(Value::Sequence(q)))
@@ -1116,13 +1153,28 @@ fn pr_matrix_clean_room(j: &Mapping, on_pr: bool) -> Option<String> {
         return None;
     };
     let ro = ro.trim();
-    let k = ro.strip_prefix("${{")?.strip_suffix("}}")?.trim();
-    let k = k.strip_prefix("fromJSON(")?.strip_suffix(')').unwrap_or(k);
-    let k = k.strip_prefix("matrix.").filter(|k| ident(k))?;
-    if !on_pr || push_only || ro.contains("tier2") {
+    // a runs-on that is not a `${{ … }}` expression, or names no matrix, is not this judge's concern
+    let expr = ro
+        .strip_prefix("${{")
+        .and_then(|s| s.strip_suffix("}}"))?
+        .trim();
+    if !expr.contains("matrix") || !on_pr || push_only || ro.contains("tier2") {
         return None;
     }
-    let opts = matrix_options(j, k).ok()?;
+    // fail closed: the optional fromJSON( ) wrapper is stripped WITHOUT `?` (a bare `matrix.x` is a valid form), and any
+    // matrix form this judge cannot model is refused on a pull_request job rather than waved through
+    let refuse = format!("matrix runs-on on a pull_request job cannot be judged, refused: {ro}");
+    let inner = expr
+        .strip_prefix("fromJSON(")
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(expr)
+        .trim();
+    let Some(name) = inner.strip_prefix("matrix.").filter(|n| ident(n)) else {
+        return Some(refuse);
+    };
+    let Ok(opts) = matrix_options(j, name) else {
+        return Some(refuse);
+    };
     opts.iter()
         .any(|o| format!("{:?}", as_json(o)).contains("clean-room"))
         .then(|| format!("matrix row names clean-room on a pull_request job: {ro}"))
