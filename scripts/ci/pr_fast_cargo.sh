@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# ORDER 222 pr-fast, step 2 (inside the sovereign-ci container): lint, build and test what the plan owes.
+#
+#   bash scripts/ci/pr_fast_cargo.sh PLANDIR      (mode.txt and crates.txt from scripts/ci/pr_fast_plan.sh)
+#
+# ALL:  clippy --workspace --lib --bins -D warnings (without aprender-gpu, aprender-cuda-edge);
+#       check --workspace --all-targets (compile-only: every lib, bin, test, example and bench target);
+#       nextest --workspace --lib --bins (also without aprender-compute); cargo test -p aprender-compute --lib;
+#       cargo test -p aprender --tests (root e2e). Other integration tests run on push to main and nightly.
+# SOME: over the planned packages, clippy --lib --bins -D warnings; nextest --lib --bins (aprender-compute:
+#       cargo test --lib; a selection with no unit test passes nextest); compile-only check --all-targets
+#       (every target, examples and benches included); compile every test target (--tests --no-run); run the
+#       integration tests of the DIRECTLY changed packages.
+# NONE: nothing.
+# set -e and no pipes around cargo: the first non-zero exit is the script's. stdin is /dev/null for every cargo call.
+set -euo pipefail
+plan="${1:?usage: $0 PLANDIR}"
+# `docker run` does not inherit the runner's CI variable and workspace-test's job container has it. Without it
+# aprender-orchestrate's test_find_apr_binary demands a host-installed `apr`.
+export CI=true
+[ -f "$plan/mode.txt" ] && [ -f "$plan/crates.txt" ] || { echo "::error::no plan in $plan" >&2; exit 1; }
+IFS= read -r mode < "$plan/mode.txt"
+run() { echo "== cargo $*"; cargo "$@" </dev/null; }
+gpu=(--exclude aprender-gpu --exclude aprender-cuda-edge)
+case "$mode" in
+  NONE) echo "pr-fast cargo: nothing to compile" ;;
+  ALL)
+    run clippy --workspace "${gpu[@]}" --lib --bins --locked -- -D warnings
+    run check --workspace "${gpu[@]}" --all-targets --locked
+    run nextest run --profile ci --workspace "${gpu[@]}" --exclude aprender-compute --lib --bins --locked
+    run test -p aprender-compute --lib --locked
+    run test -p aprender --tests --locked
+    ;;
+  SOME)
+    all=() unit=() integ=()
+    lib=0 bin=0 ulib=0 ubin=0 compute=0
+    while read -r c role kinds; do
+      [ -n "$c" ] || continue
+      all+=(-p "$c")
+      case ",$kinds," in *,lib,*) lib=1 ;; esac
+      case ",$kinds," in *,bin,*) bin=1 ;; esac
+      if [ "$c" = aprender-compute ]; then
+        compute=1
+      else
+        unit+=(-p "$c")
+        case ",$kinds," in *,lib,*) ulib=1 ;; esac
+        case ",$kinds," in *,bin,*) ubin=1 ;; esac
+      fi
+      if [ "$role" = direct ]; then case ",$kinds," in *,test,*) integ+=("$c") ;; esac; fi
+    done < "$plan/crates.txt"
+    [ "${#all[@]}" -gt 0 ] || { echo "::error::mode SOME with no package" >&2; exit 1; }
+    targets=() utargets=()
+    [ "$lib" = 0 ] || targets+=(--lib)
+    [ "$bin" = 0 ] || targets+=(--bins)
+    [ "$ulib" = 0 ] || utargets+=(--lib)
+    [ "$ubin" = 0 ] || utargets+=(--bins)
+    [ "${#targets[@]}" -eq 0 ] || run clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
+    [ "${#utargets[@]}" -eq 0 ] || run nextest run --profile ci "${unit[@]}" "${utargets[@]}" --locked --no-tests=pass
+    [ "$compute" = 0 ] || run test -p aprender-compute --lib --locked
+    run check "${all[@]}" --all-targets --locked
+    run test "${all[@]}" --tests --no-run --locked
+    for c in "${integ[@]}"; do run test -p "$c" --test '*' --locked; done
+    ;;
+  *) echo "::error::unknown plan mode '$mode'" >&2; exit 1 ;;
+esac
+echo "pr-fast cargo: $mode done"

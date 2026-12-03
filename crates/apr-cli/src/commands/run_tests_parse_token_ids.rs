@@ -13,7 +13,10 @@
         let opts = RunOptions::default();
         assert!(opts.input.is_none(), "input should default to None");
         assert!(opts.prompt.is_none(), "prompt should default to None");
-        assert_eq!(opts.max_tokens, 32, "max_tokens should default to 32");
+        assert_eq!(
+            opts.max_tokens, DEFAULT_MAX_TOKENS,
+            "max_tokens should default to DEFAULT_MAX_TOKENS"
+        );
         assert_eq!(
             opts.output_format, "text",
             "output_format should default to text"

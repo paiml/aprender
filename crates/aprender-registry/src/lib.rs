@@ -139,3 +139,9 @@ pub mod storage;
 pub mod uri;
 pub use error::{PachaError, Result};
 pub use registry::{Registry, RegistryConfig, StorageStats};
+
+// Compile the README's rust blocks as doctests (#7608). Blocks that need
+// data or a feature not present by default are fenced `text` in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

@@ -1635,7 +1635,6 @@ dependencies = [
  "base64 0.22.1",
  "bollard",
  "chromiumoxide",
- "chrono",
  "criterion 0.5.1",
  "crossterm 0.28.1",
  "flate2",

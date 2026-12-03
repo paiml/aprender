@@ -279,23 +279,20 @@ fn strip_concurrency_suffix(name: &str) -> String {
     name.to_string()
 }
 
-/// Compute scorecard from a set of benchmark results.
-///
-/// All results must share the same concurrency level. For throughput scoring,
-/// provide `c1_results` to compute throughput_scaling ratios.
-pub fn compute_scorecard(
-    results: &[(LoadTestResult, String)], // (result, source_filename)
-    c1_results: Option<&[(LoadTestResult, String)]>, // c=1 baselines for scaling ratio
-    contract: &ScoringContract,
-) -> Scorecard {
-    let concurrency = results.first().map(|r| r.0.concurrency).unwrap_or(1);
-    let is_throughput = concurrency > 1;
-    let weights = if is_throughput {
-        &contract.throughput_weights
-    } else {
-        &contract.interactive_weights
-    };
+/// One runtime's raw metrics: (runtime name, source file, metric values, tail analysis).
+type RuntimeMetrics<'a> = (
+    String,
+    String,
+    HashMap<String, f64>,
+    Option<&'a TailAnalysis>,
+);
 
+/// Phase 1: raw metric values per runtime, plus `throughput_scaling` when c=1 data exists.
+fn collect_runtime_metrics<'a>(
+    results: &'a [(LoadTestResult, String)],
+    c1_results: Option<&[(LoadTestResult, String)]>,
+    is_throughput: bool,
+) -> Vec<RuntimeMetrics<'a>> {
     // Build c=1 decode lookup for throughput_scaling.
     // Strip concurrency suffixes (-c1, -c4, etc.) for cross-concurrency matching.
     let c1_decode: HashMap<String, f64> = c1_results
@@ -311,40 +308,41 @@ pub fn compute_scorecard(
         })
         .unwrap_or_default();
 
-    // Phase 1: Extract raw metric values per runtime
-    let mut runtime_metrics: Vec<(String, String, HashMap<String, f64>, Option<&TailAnalysis>)> =
-        Vec::new();
-
-    for (result, source_file) in results {
-        let mut metrics = extract_metrics(result, is_throughput);
-
-        // Compute throughput_scaling if we have c=1 data
-        if is_throughput {
-            let base_name = strip_concurrency_suffix(&result.runtime_name);
-            if let Some(&c1_decode_val) = c1_decode.get(&base_name) {
-                if c1_decode_val > 0.0 {
-                    metrics.insert(
-                        "throughput_scaling".into(),
-                        result.tokens_per_sec / c1_decode_val,
-                    );
+    results
+        .iter()
+        .map(|(result, source_file)| {
+            let mut metrics = extract_metrics(result, is_throughput);
+            if is_throughput {
+                let base_name = strip_concurrency_suffix(&result.runtime_name);
+                if let Some(&c1_decode_val) = c1_decode.get(&base_name) {
+                    if c1_decode_val > 0.0 {
+                        metrics.insert(
+                            "throughput_scaling".into(),
+                            result.tokens_per_sec / c1_decode_val,
+                        );
+                    }
                 }
             }
-        }
+            (
+                result.runtime_name.clone(),
+                source_file.clone(),
+                metrics,
+                result.tail_analysis.as_ref(),
+            )
+        })
+        .collect()
+}
 
-        runtime_metrics.push((
-            result.runtime_name.clone(),
-            source_file.clone(),
-            metrics,
-            result.tail_analysis.as_ref(),
-        ));
-    }
-
-    // Phase 2: Find best value per metric (for best-in-class bonus)
-    let mut best_per_metric: HashMap<String, (f64, usize)> = HashMap::new(); // metric → (best_value, runtime_idx)
+/// Phase 2: the best runtime index for each contract metric (for the best-in-class bonus).
+fn best_per_metric(
+    runtime_metrics: &[RuntimeMetrics<'_>],
+    contract: &ScoringContract,
+) -> HashMap<String, (f64, usize)> {
+    let mut best: HashMap<String, (f64, usize)> = HashMap::new(); // metric → (best_value, runtime_idx)
     for (idx, (_, _, metrics, _)) in runtime_metrics.iter().enumerate() {
         for (metric_name, &value) in metrics {
             if let Some(threshold) = contract.thresholds.get(metric_name) {
-                let is_better = match best_per_metric.get(metric_name) {
+                let is_better = match best.get(metric_name) {
                     None => true,
                     Some(&(best_val, _)) => {
                         if threshold.higher_is_better {
@@ -355,72 +353,106 @@ pub fn compute_scorecard(
                     }
                 };
                 if is_better {
-                    best_per_metric.insert(metric_name.clone(), (value, idx));
+                    best.insert(metric_name.clone(), (value, idx));
                 }
             }
         }
     }
+    best
+}
 
-    // Phase 3: Compute scores per runtime
-    let mut scored_runtimes: Vec<RuntimeScore> = Vec::new();
+/// Phase 3 (per runtime): per-metric scores and the unrounded weighted sum.
+fn score_runtime(
+    idx: usize,
+    metrics: &HashMap<String, f64>,
+    tail: Option<&TailAnalysis>,
+    is_throughput: bool,
+    best: &HashMap<String, (f64, usize)>,
+    contract: &ScoringContract,
+) -> (HashMap<String, MetricScore>, f64) {
+    let weights = if is_throughput {
+        &contract.throughput_weights
+    } else {
+        &contract.interactive_weights
+    };
+    let mut metric_scores: HashMap<String, MetricScore> = HashMap::new();
+    let mut weighted_sum = 0.0;
 
-    for (idx, (name, source_file, metrics, tail)) in runtime_metrics.iter().enumerate() {
-        let mut metric_scores: HashMap<String, MetricScore> = HashMap::new();
-        let mut weighted_sum = 0.0;
+    for (metric_name, weight) in weights {
+        let Some(&value) = metrics.get(metric_name) else {
+            continue;
+        };
+        let Some(threshold) = contract.thresholds.get(metric_name) else {
+            continue;
+        };
 
-        for (metric_name, weight) in weights {
-            if let Some(&value) = metrics.get(metric_name) {
-                if let Some(threshold) = contract.thresholds.get(metric_name) {
-                    let mut score = compute_metric_score(value, threshold);
+        let mut score = compute_metric_score(value, threshold);
 
-                    // Apply jitter penalty to ITL
-                    let jitter_penalty = if metric_name == "itl_p50_ms" {
-                        if let Some(tail_analysis) = tail {
-                            let penalty = compute_jitter_penalty(tail_analysis);
-                            score = score.saturating_sub(penalty);
-                            Some(penalty)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-
-                    // Best-in-class bonus
-                    let is_best = best_per_metric
-                        .get(metric_name)
-                        .is_some_and(|&(_, best_idx)| best_idx == idx);
-
-                    if is_best {
-                        score = score.saturating_add(contract.best_in_class_bonus).min(100);
-                    }
-
-                    weighted_sum += *weight * f64::from(score);
-
-                    metric_scores.insert(
-                        metric_name.clone(),
-                        MetricScore {
-                            value,
-                            score,
-                            best: is_best,
-                            jitter_penalty,
-                        },
-                    );
-                }
+        // Apply jitter penalty to ITL
+        let mut jitter_penalty = None;
+        if metric_name == "itl_p50_ms" {
+            if let Some(tail_analysis) = tail {
+                let penalty = compute_jitter_penalty(tail_analysis);
+                score = score.saturating_sub(penalty);
+                jitter_penalty = Some(penalty);
             }
         }
 
-        let composite = weighted_sum.round().min(100.0);
-        let grade = assign_grade(composite, &contract.grades);
+        // Best-in-class bonus
+        let is_best = best
+            .get(metric_name)
+            .is_some_and(|&(_, best_idx)| best_idx == idx);
+        if is_best {
+            score = score.saturating_add(contract.best_in_class_bonus).min(100);
+        }
 
-        scored_runtimes.push(RuntimeScore {
-            name: name.clone(),
-            source_file: source_file.clone(),
-            metrics: metric_scores,
-            composite,
-            grade,
-        });
+        weighted_sum += *weight * f64::from(score);
+        metric_scores.insert(
+            metric_name.clone(),
+            MetricScore {
+                value,
+                score,
+                best: is_best,
+                jitter_penalty,
+            },
+        );
     }
+
+    (metric_scores, weighted_sum)
+}
+
+/// Compute scorecard from a set of benchmark results.
+///
+/// All results must share the same concurrency level. For throughput scoring,
+/// provide `c1_results` to compute throughput_scaling ratios.
+pub fn compute_scorecard(
+    results: &[(LoadTestResult, String)], // (result, source_filename)
+    c1_results: Option<&[(LoadTestResult, String)]>, // c=1 baselines for scaling ratio
+    contract: &ScoringContract,
+) -> Scorecard {
+    let concurrency = results.first().map(|r| r.0.concurrency).unwrap_or(1);
+    let is_throughput = concurrency > 1;
+
+    let runtime_metrics = collect_runtime_metrics(results, c1_results, is_throughput);
+    let best = best_per_metric(&runtime_metrics, contract);
+
+    let mut scored_runtimes: Vec<RuntimeScore> = runtime_metrics
+        .iter()
+        .enumerate()
+        .map(|(idx, (name, source_file, metrics, tail))| {
+            let (metric_scores, weighted_sum) =
+                score_runtime(idx, metrics, *tail, is_throughput, &best, contract);
+            let composite = weighted_sum.round().min(100.0);
+            let grade = assign_grade(composite, &contract.grades);
+            RuntimeScore {
+                name: name.clone(),
+                source_file: source_file.clone(),
+                metrics: metric_scores,
+                composite,
+                grade,
+            }
+        })
+        .collect();
 
     // Sort by composite descending
     scored_runtimes.sort_by(|a, b| {
@@ -431,7 +463,7 @@ pub fn compute_scorecard(
 
     Scorecard {
         contract_version: "2.0.0".into(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::rfc3339::now_rfc3339(),
         concurrency,
         runtimes: scored_runtimes,
     }
@@ -660,7 +692,7 @@ pub fn compute_layer_scorecard(
     }
 
     LayerScorecard {
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::rfc3339::now_rfc3339(),
         runtimes: scored,
     }
 }
@@ -838,7 +870,7 @@ pub fn compute_training_step_scorecard(
     }
 
     TrainingStepScorecard {
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::rfc3339::now_rfc3339(),
         model_name: model_name.to_string(),
         runtimes,
     }
@@ -1012,25 +1044,7 @@ pub fn compute_profile_scorecard(
                 0.0
             };
 
-            // Compute composite from available metrics
-            let mut weighted_sum = 0.0;
-            for (metric_name, weight) in weights {
-                let value = match metric_name.as_str() {
-                    "decode_tok_s" => result.decode_tok_per_sec,
-                    "ttft_p50_ms" => result.ttft_p50_ms,
-                    "itl_p50_ms" => result.itl_p50_ms,
-                    "ttft_p99_ms" => result.ttft_p99_ms,
-                    "error_rate" => result.error_rate,
-                    "aggregate_tok_s" => result.tokens_per_sec,
-                    _ => continue,
-                };
-                if let Some(threshold) = contract.thresholds.get(metric_name) {
-                    let score = compute_metric_score(value, threshold);
-                    weighted_sum += weight * f64::from(score);
-                }
-            }
-
-            let composite = weighted_sum.round().min(100.0);
+            let composite = profile_composite(result, weights, contract);
             let grade = assign_grade(composite, &contract.grades);
 
             entries.push(ProfileEntry {
@@ -1048,20 +1062,63 @@ pub fn compute_profile_scorecard(
 
     // Sort by runtime name, then profile order
     entries.sort_by(|a, b| {
-        a.name.cmp(&b.name).then_with(|| {
-            let order = |p: &PromptCategory| match p {
-                PromptCategory::Micro => 0,
-                PromptCategory::Short => 1,
-                PromptCategory::Medium => 2,
-                PromptCategory::Long => 3,
-            };
-            order(&a.profile).cmp(&order(&b.profile))
-        })
+        a.name
+            .cmp(&b.name)
+            .then_with(|| profile_rank(a.profile).cmp(&profile_rank(b.profile)))
     });
 
-    // Compute consistency per runtime
+    let consistency = profile_consistency(&entries, contract);
+
+    ProfileScorecard {
+        timestamp: crate::rfc3339::now_rfc3339(),
+        concurrency,
+        entries,
+        consistency,
+    }
+}
+
+/// Composite score of one profile result from the metrics the weights name.
+fn profile_composite(
+    result: &LoadTestResult,
+    weights: &HashMap<String, f64>,
+    contract: &ScoringContract,
+) -> f64 {
+    let mut weighted_sum = 0.0;
+    for (metric_name, weight) in weights {
+        let value = match metric_name.as_str() {
+            "decode_tok_s" => result.decode_tok_per_sec,
+            "ttft_p50_ms" => result.ttft_p50_ms,
+            "itl_p50_ms" => result.itl_p50_ms,
+            "ttft_p99_ms" => result.ttft_p99_ms,
+            "error_rate" => result.error_rate,
+            "aggregate_tok_s" => result.tokens_per_sec,
+            _ => continue,
+        };
+        if let Some(threshold) = contract.thresholds.get(metric_name) {
+            let score = compute_metric_score(value, threshold);
+            weighted_sum += weight * f64::from(score);
+        }
+    }
+    weighted_sum.round().min(100.0)
+}
+
+/// Sort rank of a prompt category: Micro, Short, Medium, Long.
+fn profile_rank(p: PromptCategory) -> u8 {
+    match p {
+        PromptCategory::Micro => 0,
+        PromptCategory::Short => 1,
+        PromptCategory::Medium => 2,
+        PromptCategory::Long => 3,
+    }
+}
+
+/// Per-runtime consistency (worst/best composite), for runtimes with at least two profiles.
+fn profile_consistency(
+    entries: &[ProfileEntry],
+    contract: &ScoringContract,
+) -> Vec<ConsistencyScore> {
     let mut runtime_scores: HashMap<String, Vec<f64>> = HashMap::new();
-    for entry in &entries {
+    for entry in entries {
         runtime_scores
             .entry(entry.name.clone())
             .or_default()
@@ -1095,13 +1152,7 @@ pub fn compute_profile_scorecard(
             .partial_cmp(&a.consistency)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-
-    ProfileScorecard {
-        timestamp: chrono::Utc::now().to_rfc3339(),
-        concurrency,
-        entries,
-        consistency,
-    }
+    consistency
 }
 
 /// Format profile scorecard as a terminal table.
@@ -1265,7 +1316,7 @@ pub fn compute_correctness_scorecard(
     }
 
     CorrectnessScorecard {
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::rfc3339::now_rfc3339(),
         runtimes: scored,
     }
 }
@@ -1457,7 +1508,7 @@ pub fn compute_output_length_scorecard(
     });
 
     OutputLengthScorecard {
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::rfc3339::now_rfc3339(),
         entries,
     }
 }
@@ -1594,7 +1645,7 @@ pub fn compute_memory_scorecard(
     }
 
     MemoryScorecard {
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::rfc3339::now_rfc3339(),
         runtimes: scored,
     }
 }
@@ -1716,7 +1767,7 @@ pub fn compute_cold_start_scorecard(
     }
 
     ColdStartScorecard {
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::rfc3339::now_rfc3339(),
         runtimes: scored,
     }
 }
@@ -1839,7 +1890,7 @@ pub fn compute_power_efficiency_scorecard(
     }
 
     PowerEfficiencyScorecard {
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::rfc3339::now_rfc3339(),
         runtimes: scored,
     }
 }
@@ -1958,37 +2009,9 @@ pub fn compute_concurrency_scaling_scorecard(
             continue;
         }
 
-        // Get c=1 baseline (best decode tok/s)
-        let c1_decode = by_c
-            .get(&1)
-            .and_then(|runs| {
-                runs.iter()
-                    .map(|r| r.decode_tok_per_sec)
-                    .fold(None, |max: Option<f64>, v| {
-                        Some(max.map_or(v, |m: f64| m.max(v)))
-                    })
-            })
-            .unwrap_or(0.0);
-
-        if c1_decode <= 0.0 {
+        let Some((c1_decode, peak_agg, peak_c)) = c1_and_peak(&by_c) else {
             continue;
-        }
-
-        // Find peak aggregate across all concurrency levels
-        let mut peak_agg = 0.0f64;
-        let mut peak_c = 1usize;
-        for (&c, runs) in &by_c {
-            for r in runs {
-                if r.tokens_per_sec > peak_agg {
-                    peak_agg = r.tokens_per_sec;
-                    peak_c = c;
-                }
-            }
-        }
-
-        if peak_c == 0 {
-            continue;
-        }
+        };
 
         let efficiency = peak_agg / (c1_decode * peak_c as f64);
         let score = compute_metric_score(efficiency, &threshold);
@@ -2016,9 +2039,43 @@ pub fn compute_concurrency_scaling_scorecard(
     }
 
     ConcurrencyScalingScorecard {
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::rfc3339::now_rfc3339(),
         runtimes: scored,
     }
+}
+
+/// The c=1 baseline (best decode tok/s) and the peak aggregate tok/s with its
+/// concurrency. `None` when there is no positive c=1 baseline or no usable peak.
+fn c1_and_peak(by_c: &HashMap<usize, Vec<&LoadTestResult>>) -> Option<(f64, f64, usize)> {
+    let c1_decode = by_c
+        .get(&1)
+        .and_then(|runs| {
+            runs.iter()
+                .map(|r| r.decode_tok_per_sec)
+                .fold(None, |max: Option<f64>, v| {
+                    Some(max.map_or(v, |m: f64| m.max(v)))
+                })
+        })
+        .unwrap_or(0.0);
+    if c1_decode <= 0.0 {
+        return None;
+    }
+
+    // Find peak aggregate across all concurrency levels
+    let mut peak_agg = 0.0f64;
+    let mut peak_c = 1usize;
+    for (&c, runs) in by_c {
+        for r in runs {
+            if r.tokens_per_sec > peak_agg {
+                peak_agg = r.tokens_per_sec;
+                peak_c = c;
+            }
+        }
+    }
+    if peak_c == 0 {
+        return None;
+    }
+    Some((c1_decode, peak_agg, peak_c))
 }
 
 /// Format concurrency scaling scorecard as a terminal table.
