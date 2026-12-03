@@ -1,0 +1,4 @@
+args=--format json {fixture}
+fixture=crates/apr-format/tests/fixtures/golden_v2.apr
+exit=0
+assert=regex:"tensor_count": 2
