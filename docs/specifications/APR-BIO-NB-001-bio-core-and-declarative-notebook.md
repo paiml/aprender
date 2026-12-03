@@ -22,9 +22,9 @@ Each principle is an operator decision `[O]` and each is falsifiable by an autom
 
 | # | Principle | What it means in practice |
 |---|---|---|
-| **P1** | **Sovereignty** | `aprender` owns every parser. No outside genomic crate (no `noodles`, no `rust-bio`), no C. Code touching user data must be held to `aprender`'s contracts, grammars, and SHACL shapes; outside code cannot be. |
+| **P1** | **Sovereignty** | `aprender` owns every parser of a bioinformatics format. No outside genomic crate (no `noodles`, no `rust-bio`), no C. Code touching user data must be held to `aprender`'s contracts, grammars, and SHACL shapes; outside code cannot be. |
 | **P2** | **Strict by default** | Input rejected by the format grammar returns an error naming the exact byte offset, record number, and grammar rule. A lenient mode exists; it handles only a finite, named list of deviations and emits a count for each. |
-| **P3** | **Refuse the unknown** | An unsupported feature (unknown tag type, codec, format version, ploidy, or file size ceiling breach) stops the run with a named refusal reason. Nothing is skipped silently and nothing is loaded and run wrong. |
+| **P3** | **Refuse the unknown** | An unsupported feature (unknown tag type, codec, format version, ploidy, or file size ceiling breach) stops the run with a named refusal reason. Nothing is skipped silently and nothing is loaded and run wrong. A region that a format's own specification tells a reader to ignore is passed over by a stated rule of the layout table, which is not a silent skip. |
 | **P4** | **Provable first** | Safe Rust (`#[forbid(unsafe_code)]`) and simple decoders. Throughput is measured and published as-is. This spec promises no speed floor. |
 | **P5** | **Byte-identical** | Identical input bytes and CLI flags produce identical output bytes at any `--threads` count. For format and integer outputs (BAM, BCF, VCF, indexes, k-mer counts, dosage) this also holds across supported CPU architectures. For floating-point kernels (PCA, statistics, embeddings) it holds across thread counts within one execution class (Part IV, Section 3), because chunk boundaries and the reduction order are fixed by the input and never by the thread count; across execution classes the kernel declares a tolerance `[O]`. |
 | **P6** | **Local only** | Zero network sockets and zero telemetry in any `apr bio` command. |
@@ -259,7 +259,7 @@ A notebook here is not a scratchpad of code cells. It is a shape-checked list of
 | **N5** | **Tamper-evident** | The record is an append-only SHA-256 hash chain. Changing any past step, input or output breaks verification `[O]`. No signatures in this version. |
 | **N6** | **Owned primitives by default** | A step calls a primitive `aprender` owns, which also builds for `wasm32-unknown-unknown` `[O]`. There are two other ways to compute, both declared: the outside-tool step of Part VII, which is recorded, allow-listed and scored lower; and, from Phase 5, a pinned WebAssembly plugin (Part VII, Section 5). No third-party renderer, codec, tool or tuning library is shipped, linked or downloaded by a notebook primitive or by the notebook commands `[O]`. (What the rest of `apr` links today is listed at `[M6]` and is not changed by this spec.) Two things are stated here so that the rule is not broken silently: `io.fetch` downloads data only, pinned by hash, never code; and the `import` command links one outside Python parser when its feature is on, as named debt (Section 8). |
 | **N7** | **Extend, do not duplicate** | The notebook reuses what the workspace has (Section 3): the simulation engine and its YAML, the training spec, the renderers, the run database. It adds no second tracker and no new simulation or training format. |
-| **N8** | **Local only** | No network access during a run, except a step typed `io.fetch` with a pinned `sha256` (refused under `--offline`). |
+| **N8** | **Local only** | No network access during a run, except a step typed `io.fetch` with a pinned `sha256`. Under `run --offline` and in `verify` that step opens no connection: it takes the bytes from the blob store by hash and exits `3` when the blob is absent. |
 
 ## 3. Baseline (Phase 0, measured)
 
@@ -429,7 +429,7 @@ One line of the log is one JSON object with exactly three keys: `entry` (the has
   - keys are ordered as JCS orders them (by UTF-16 code unit); strings are NFC-checked and a string that is not NFC is refused.
 - `step_decl_sha256` is the SHA-256 of that canonical form of the step as declared, with the recorded `sha256` values of its outputs left out (they are results, not declaration).
 - **`tune.search`** writes one entry per trial (same `step_id`, a `trial` object, that trial's output hashes) and then one closing entry for the step, whose `output_hashes` are the chosen trial's. `verify` treats trial entries as chain links and re-runs only the chosen trial unless `--full` is given.
-- Genesis: `entry_hash_0 = SHA256("APR-NB-001-GENESIS:" ‖ notebook id)`.
+- Genesis: `entry_hash_0 = SHA256("APR-NB-001-GENESIS:" ‖ the value of the `notebook:` key)`.
 - Start time, end time, host name and durations go in an unhashed `observed` object on the same line. They are never compared.
 - Editing any hashed field breaks every later link up to `record.chain_head` (`NB-CHAIN-001`).
 
@@ -439,8 +439,8 @@ All under `apr notebook`. `lint`, `score` and `comply` are three views of one ru
 
 | Command | Does | Exit |
 |---|---|---|
-| `run <nb> [--finalize]` | Checks shapes, runs every step from a clean directory, fills the blob store, checks contracts, writes the record. A contract with a runtime check (a precondition or postcondition named in the primitive manifest under `runtime_checks:`) is evaluated on the step's real inputs and outputs and recorded `pass` or `fail`. A contract proved only when `apr` is built (a fuzz target, a thread-count comparison, a dependency check) is recorded `build`: the run does not repeat it, and `contract_index_sha256` ties the entry to the build whose gate proved it. The contract part of the score counts `pass` and `build` as green | `5` on a red contract; `15` on `--finalize` with an `inert` step; the primitive's own code on a primitive error |
-| `verify <nb>` | Checks the chain first, then re-runs each compute step in a clean directory and compares every output under its rule (Part IV, Section 3); prints, per output, which rule was used | `5` if the chain is broken or any output is outside its rule |
+| `run <nb> [--finalize] [--offline]` | Checks shapes, runs every step from a clean directory, fills the blob store, checks contracts, writes the record. A contract with a runtime check (a precondition or postcondition named in the primitive manifest under `runtime_checks:`) is evaluated on the step's real inputs and outputs and recorded `pass` or `fail`. A contract proved only when `apr` is built (a fuzz target, a thread-count comparison, a dependency check) is recorded `build`: the run does not repeat it, and `contract_index_sha256` ties the entry to the build whose gate proved it. The contract part of the score counts `pass` and `build` as green | `5` on a red contract; `15` on `--finalize` with an `inert` step; the primitive's own code on a primitive error |
+| `verify <nb>` | Checks the chain first, then re-runs each compute step in a clean directory and compares every output under its rule (Part IV, Section 3); prints, per output, which rule was used | `5` if the chain is broken or any output is outside its rule; `3` if an output is not measured (a required blob or tool is absent) |
 | `lint <nb>` | Reports findings from the rule table: unused inputs, more than three compute steps in a row with no prose, unpinned version, `inert` steps, system-font figures, `external` steps. Error level: the prose run, an `inert` step. Warning level: an unused input, an `external` step, a primitive with `bytes_within_class: false`, and in a draft a version range or a figure with system-font text (in a finalized notebook those two are shape violations, exit `4`) | `0` with no error-level finding, `5` otherwise |
 | `score <nb>` | A grade from 0 to 100 from the fixed rubric below, computed from the file and its record only | `0` |
 | `comply <nb>` | The gate: `lint` has no error-level finding (so no `inert` step and no long run without prose), `verify` passes, every `external` step is allow-listed and recorded, and the owned score is at or above the repository floor | `5` if any part fails |
@@ -655,7 +655,7 @@ Every row has a fixture that passes and a planted violation that fails.
 
 ## 3. The verify rule (C13, C21)
 
-Every output has one comparison class, declared in its primitive manifest (Part II, Section 6). `verify` applies it and prints the rule it used for each output.
+Every output has one comparison class, declared in its primitive manifest (Part II, Section 6) or, for an `external` step, in its tool manifest (Part VII). `verify` applies it and prints the rule it used for each output.
 
 | Class | Used for | Rule |
 |---|---|---|
