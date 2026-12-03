@@ -311,9 +311,15 @@ mod tests {
     #[cfg(feature = "geo")]
     #[test]
     fn test_geo_coord_projects_points_and_refuses_limits() {
+        use crate::geo::projection::Projection;
         let mercator = crate::geo::projection::Mercator::new(0.0, 1.0).expect("valid mercator");
         let coord = Coord::geo(mercator);
-        assert!(apply(&coord, 0.0, 0.0).is_ok());
+        // At radius 1 and origin 0, lon 10 maps to 10 degrees in radians on x.
+        let (x, y) = apply(&coord, 10.0, 20.0).expect("in-domain point projects");
+        assert!((x - 10.0_f64.to_radians()).abs() < 1e-9, "x = {x}");
+        // y is the projection's own output for the same point.
+        let (ex, ey) = mercator.forward(10.0, 20.0).expect("in-domain point projects");
+        assert!((x - ex).abs() < 1e-9 && (y - ey).abs() < 1e-9, "({x}, {y}) != ({ex}, {ey})");
         assert!(apply_limits(&coord, (0.0, 1.0), (0.0, 1.0)).is_err());
     }
 }

@@ -528,6 +528,17 @@ async fn map_feed_route_ignores_pings_and_other_column_batches_while_live() {
 
     // A client ping is a non-close message the live loop ignores.
     ws.send(Message::Ping(Vec::new())).await.expect("ping sent");
+    // The Pong proves the Ping was read and ignored before the batches below are sent.
+    loop {
+        let msg = timeout(FRAME_WAIT, ws.next())
+            .await
+            .expect("the pong arrives")
+            .expect("stream still open")
+            .expect("no websocket error");
+        if matches!(msg, Message::Pong(_)) {
+            break;
+        }
+    }
     // A batch for another column arrives on the same channel and must not be forwarded.
     shared.apply("other", &changes(0, 9)).expect("apply other");
     apply_steps(&shared, 3, 4, 1);

@@ -2238,7 +2238,9 @@ mod tests {
             .geom(Geom::text())
             .build()
             .expect("operation should succeed");
-        assert!(plot.to_framebuffer().is_ok());
+        let fb = plot.to_framebuffer().expect("the text layer is passed over, not refused");
+        // A drawn mark takes the default layer colour (blue); the text layer draws none of it.
+        assert_eq!(pixel_count(&fb, Rgba::new(66, 133, 244, 255)), 0, "text layer drew marks");
     }
 
     /// The point-drawing helpers draw nothing for fewer than two points, a missing baseline or a
