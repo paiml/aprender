@@ -2,8 +2,7 @@
 //!
 //! Thin wasm glue only. `presentar_core::map::LiveColumns` mirrors the columns, `Layers` counts
 //! the renders, and `paint_cells` builds the draw commands. This module binds them to a canvas
-//! and repaints through the existing Canvas 2D renderer, and only when the lens render count
-//! rose. Every error is a JS string.
+//! and repaints through the existing Canvas 2D renderer, and only when a layer rendered. Every error is a JS string.
 
 use presentar_core::map::{
     grid_cells, hash_values, paint_cells, Camera2D, Event, Layers, LensId, LiveColumns, MapError,
@@ -139,8 +138,8 @@ impl MapLab {
 
     /// Applies one delta batch to `lens` at `seq`: `cells[i]` takes `values[i]`.
     ///
-    /// Returns the renders as `"lens,base,overlay"`. The canvas is repainted only when the lens
-    /// render count rose. An inactive lens renders nothing.
+    /// Returns the renders as `"lens,base,overlay"`. The canvas is repainted only when a layer
+    /// rendered. An inactive lens renders nothing.
     ///
     /// # Errors
     ///
@@ -191,7 +190,8 @@ impl MapLab {
             );
             ctx.draw_image_with_html_canvas_element(&self.cache_canvas, offset.0, offset.1)
                 .map_err(|e| JsValue::from_str(&format!("blit: {e:?}")))?;
-            // Advance only after the blit succeeded, so a failed call leaves offset and canvas agreeing.
+            // Advance only after the blit succeeded. A failed draw leaves the canvas cleared and the
+            // offset unchanged; the JS call errors and the lab is repainted by the next render.
             self.pan_offset.set(offset);
         }
         self.after(out)

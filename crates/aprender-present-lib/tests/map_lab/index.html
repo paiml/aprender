@@ -188,19 +188,20 @@ await run("INACTIVE_ZERO", async () => {
 });
 
 await run("PAN_REPAINT_MATCHES_BASE", async () => {
-  // A pan that re-renders any layer (base-only included) must leave the canvas equal to a fresh
-  // base paint. Fails if `after()` skips the repaint for a base-only uncover (canvas stays blitted).
-  let seen = 0;
-  let bad = 0;
-  for (let i = 0; i < 40; i += 1) {
-    const renders = lab.pan_blit(CELL_PX * 40, CELL_PX * 40);
-    if (renders === "0,0,0") continue;
-    seen += 1;
-    const got = canvasBytes();
-    lab.base_render();
-    if (!sameBytes(got, canvasBytes())) bad += 1;
-  }
-  return { ok: seen > 0 && bad === 0, detail: `rendering_pans=${seen} mismatched=${bad}` };
+  // Base-only uncover: a blit shifts the canvas, then a pan leaves base's margin (160 px) but not
+  // the lens raster's. Must render "0,1,1" and repaint, so the canvas equals a fresh base paint.
+  // RED if `after()` repaints only when `renders.lens > 0`: the canvas stays shifted from step 3.
+  const r1 = lab.pan_blit(100, 0); // blit: camera 100 px from every raster
+  lab.apply_batch(ACTIVE, 2, Uint32Array.from(DELTA_CELLS), Float32Array.from(DELTA_CELLS.map(() => 0.05))); // lens raster now at 100
+  const r3 = lab.pan_blit(50, 0); // base at 150 <= 160, lens at 50: blit, canvas shifted
+  const r4 = lab.pan_blit(50, 0); // base at 200 > 160, lens at 100 covers: base-only render
+  const got = canvasBytes();
+  lab.base_render();
+  const same = sameBytes(got, canvasBytes());
+  return {
+    ok: r1 === "0,0,0" && r3 === "0,0,0" && r4 === "0,1,1" && same,
+    detail: `r1=${r1} r3=${r3} r4=${r4} want=0,0,0/0,0,0/0,1,1 canvas_equals_base=${same}`,
+  };
 });
 
 await run("PNG_EQUALS_CANVAS", async () => {
