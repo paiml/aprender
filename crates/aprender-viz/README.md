@@ -75,7 +75,7 @@ cargo install ttop
 
 ### Advanced Features
 
-```
+```text
 PSI Pressure:    CPU ○ 2.1%  MEM ○ 0.0%  I/O ◔ 1.5%
 Containers:      ▶  5.2%  512M web-app
 Connections:     ESTAB TCP nginx → 192.168.1.100:443
@@ -100,18 +100,19 @@ File Treemap:    Pareto-style large file visualization
 
 ```toml
 [dependencies]
-aprender-viz = "0.71"
+aprender-viz = "0.76.0"
 
 # With GPU acceleration
-aprender-viz = { version = "0.71", features = ["gpu"] }
+aprender-viz = { version = "0.76.0", features = ["gpu"] }
 
 # With system monitoring (powers ttop)
-aprender-viz = { version = "0.71", features = ["monitor"] }
+aprender-viz = { version = "0.76.0", features = ["monitor"] }
 ```
 
 ### Quick Start
 
 ```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use trueno_viz::prelude::*;
 use trueno_viz::output::{TerminalEncoder, TerminalMode};
 
@@ -124,6 +125,8 @@ let fb = plot.to_framebuffer()?;
 TerminalEncoder::new()
     .mode(TerminalMode::Ascii)
     .print(&fb);
+# Ok(())
+# }
 ```
 
 ### Plot Types
@@ -153,7 +156,7 @@ TerminalEncoder::new()
 
 Real platform intrinsics for system monitoring (v0.1.14+):
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────┐
 │  SSE2/AVX2 (x86_64)     │  std::arch::x86_64 intrinsics    │
 │  NEON (aarch64)         │  std::arch::aarch64 intrinsics   │
@@ -163,7 +166,7 @@ Real platform intrinsics for system monitoring (v0.1.14+):
 
 ### Three-Tier Storage
 
-```
+```text
 Hot   → SimdRingBuffer  (O(1) statistics)
 Warm  → Compressed      (LZ4 in-memory)
 Cold  → Disk            (Persistent history)
@@ -205,7 +208,7 @@ cargo run --example grammar_of_graphics
 
 ## Architecture
 
-```
+```text
 trueno-viz/
 ├── src/
 │   ├── framebuffer.rs      # SIMD-aligned pixel buffer (64-byte AVX-512)
@@ -267,3 +270,23 @@ MIT OR Apache-2.0
 ---
 
 Part of the [Aprender monorepo](https://github.com/paiml/aprender) — 70 workspace crates.
+
+## Feature Flags
+
+- `gpu`: Enable GPU compute acceleration
+- `parallel`: Enable parallel processing with rayon
+- `ml`: Integration with aprender/entrenar ML libraries
+- `graph`: Integration with trueno-graph
+- `db`: Integration with trueno-db
+- `terminal`: Terminal output support
+- `svg`: SVG output support
+- `full`: All features enabled
+
+## Academic References
+
+This library implements algorithms from peer-reviewed research:
+
+- Wilkinson, L. (2005). *The Grammar of Graphics*. Springer.
+- Wu, X. (1991). "An Efficient Antialiasing Technique." SIGGRAPH '91.
+- Douglas, D. H., & Peucker, T. K. (1973). Line simplification algorithm.
+- Fruchterman, T. M. J., & Reingold, E. M. (1991). Force-directed graph layout.
