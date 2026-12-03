@@ -111,12 +111,14 @@ has "ALL lint" "^clippy --workspace $X --lib --bins --locked -- -D warnings"
 has "ALL tests" "^nextest run --profile ci --workspace $X --exclude aprender-compute --lib --bins --locked"
 has "ALL compute" "^test -p aprender-compute --lib --locked"
 has "ALL root e2e" "^test -p aprender --tests --locked"
+has "ALL compile-only every target of the workspace" "^check --workspace $X --all-targets --locked$"
 rows=("leaf direct lib,test" "top dep bin" "aprender-compute dep lib,test")
 if cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run"; fi
 has "SOME lint" "^clippy -p leaf -p top -p aprender-compute --lib --bins --locked -- -D warnings"
 has "SOME lib+bin tests" "^nextest run --profile ci -p leaf -p top --lib --bins --locked"
 has "SOME compute" "^test -p aprender-compute --lib --locked"
 has "SOME compiles all test targets" "^test -p leaf -p top -p aprender-compute --tests --no-run --locked"
+has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
 has "SOME runs changed crate integration tests" "^test -p leaf --test \* --locked"
 if cargo_run SOME @never@ "top direct bin"; then ok; else no "bin-only run"; fi
 has "bin-only lint has no --lib" "^clippy -p top --bins --locked"
@@ -124,7 +126,7 @@ if cargo_run NONE @never@ && [ ! -s "$t/cargo.log" ]; then ok; else no "NONE mus
 for f in clippy nextest "-p aprender-compute" "-p aprender --tests"; do
   if cargo_run ALL "$f"; then no "ALL swallowed a failing [$f]"; else ok; fi
 done
-for f in clippy nextest "-p aprender-compute --lib" --no-run "--test *"; do
+for f in clippy nextest "-p aprender-compute --lib" --no-run "--test *" "--all-targets"; do
   if cargo_run SOME "$f" "${rows[@]}"; then no "SOME swallowed a failing [$f]"; else ok; fi
 done
 if cargo_run BOGUS @never@; then no "unknown mode must fail"; else ok; fi

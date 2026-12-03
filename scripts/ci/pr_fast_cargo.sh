@@ -4,10 +4,12 @@
 #   bash scripts/ci/pr_fast_cargo.sh PLANDIR      (mode.txt and crates.txt from scripts/ci/pr_fast_plan.sh)
 #
 # ALL:  clippy --workspace --lib --bins -D warnings (without aprender-gpu, aprender-cuda-edge);
+#       check --workspace --all-targets (compile-only: every lib, bin, test, example and bench target);
 #       nextest --workspace --lib --bins (also without aprender-compute); cargo test -p aprender-compute --lib;
 #       cargo test -p aprender --tests (root e2e). Other integration tests run on push to main and nightly.
 # SOME: over the planned packages, clippy --lib --bins -D warnings; nextest --lib --bins (aprender-compute:
-#       cargo test --lib; a selection with no unit test passes nextest); compile every lib, bin and integration test target (--tests --no-run); run the
+#       cargo test --lib; a selection with no unit test passes nextest); compile-only check --all-targets
+#       (every target, examples and benches included); compile every test target (--tests --no-run); run the
 #       integration tests of the DIRECTLY changed packages.
 # NONE: nothing.
 # set -e and no pipes around cargo: the first non-zero exit is the script's. stdin is /dev/null for every cargo call.
@@ -21,6 +23,7 @@ case "$mode" in
   NONE) echo "pr-fast cargo: nothing to compile" ;;
   ALL)
     run clippy --workspace "${gpu[@]}" --lib --bins --locked -- -D warnings
+    run check --workspace "${gpu[@]}" --all-targets --locked
     run nextest run --profile ci --workspace "${gpu[@]}" --exclude aprender-compute --lib --bins --locked
     run test -p aprender-compute --lib --locked
     run test -p aprender --tests --locked
@@ -51,6 +54,7 @@ case "$mode" in
     [ "${#targets[@]}" -eq 0 ] || run clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
     [ "${#utargets[@]}" -eq 0 ] || run nextest run --profile ci "${unit[@]}" "${utargets[@]}" --locked --no-tests=pass
     [ "$compute" = 0 ] || run test -p aprender-compute --lib --locked
+    run check "${all[@]}" --all-targets --locked
     run test "${all[@]}" --tests --no-run --locked
     for c in "${integ[@]}"; do run test -p "$c" --test '*' --locked; done
     ;;
