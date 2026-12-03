@@ -44,7 +44,15 @@ impl Bins {
 
     /// Bin index of a finite-or-infinite, non-NaN value, clamped to `0..count`.
     fn index(&self, x: f64) -> usize {
-        let scaled = (x - self.min) / (self.max - self.min) * self.count as f64;
+        // Halve both terms before subtracting. `max - min` overflows to +inf for wide edges such
+        // as (-1e308, 1e308), which made +inf a NaN fraction and every finite value bin 0. Halving
+        // is exact in binary floating point, so the fraction is unchanged when no overflow occurs.
+        let span = self.max / 2.0 - self.min / 2.0;
+        let fraction = (x / 2.0 - self.min / 2.0) / span;
+        if fraction.is_nan() {
+            return 0;
+        }
+        let scaled = fraction * self.count as f64;
         let last = self.count - 1;
         let floor = scaled.floor();
         if floor <= 0.0 {
@@ -117,10 +125,11 @@ impl Histogram {
         }
     }
 
+    /// Removes one cell from `slot`. An already-empty slot stays at 0 instead of underflowing.
     fn remove(&mut self, slot: Slot) {
         match slot {
-            Slot::NoData => self.no_data -= 1,
-            Slot::Bin(i) => self.counts[i] -= 1,
+            Slot::NoData => self.no_data = self.no_data.checked_sub(1).unwrap_or(0),
+            Slot::Bin(i) => self.counts[i] = self.counts[i].checked_sub(1).unwrap_or(0),
         }
     }
 
@@ -133,7 +142,9 @@ impl Histogram {
     /// Moves one cell from the slot of `old` to the slot of `new`.
     ///
     /// Decrements the old slot and increments the new one. A cell whose old and new values fall
-    /// in the same slot leaves the histogram unchanged.
+    /// in the same slot leaves the histogram unchanged. If the old slot is already empty, it stays
+    /// at 0 (no underflow, no panic) and the new value is still counted. Callers pass the value
+    /// that was last counted, so an empty old slot means the histogram has drifted from its cells.
     pub fn replace(&mut self, old: Option<f32>, new: Option<f32>) {
         let from = self.slot(old);
         let to = self.slot(new);

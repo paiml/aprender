@@ -96,6 +96,15 @@ fn render_counts_other_than_one_lens_are_red() {
 }
 
 #[test]
+fn zero_columns_is_refused_not_a_panic() {
+    // Mutation: without the cols == 0 guard, cell_pixels computes `id % 0` and panics.
+    let (_live, _cache, before) = start();
+    let check = check_active_delta(&before, &before, 0, &[0], renders_of(0, 1, 0));
+    assert!(!check.is_green());
+    assert_eq!(check.failures, vec!["cols is 0: no lens grid to compare".to_string()]);
+}
+
+#[test]
 fn paint_refuses_a_ragged_or_empty_column() {
     assert!(paint_lens_column(&[0.0; 5], 4).is_err());
     assert!(paint_lens_column(&[0.0; 4], 0).is_err());

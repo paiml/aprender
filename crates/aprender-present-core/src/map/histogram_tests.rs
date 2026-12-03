@@ -133,6 +133,29 @@ fn replace_within_one_slot_is_a_no_op_and_across_slots_moves_one_cell() {
     assert_eq!(hist.counts().iter().sum::<u64>(), 1);
 }
 
+#[test]
+fn wide_edges_place_infinities_and_mid_values_correctly() {
+    // Mutation: computing max - min directly overflows to +inf for (-1e308, 1e308). Then +inf
+    // maps to NaN (cast to bin 0) and 0.0 maps to bin 0 instead of the middle bin.
+    let mut hist = Histogram::empty(Bins::new(-1e308, 1e308, 4).expect("bins"));
+    hist.insert(Some(f32::NEG_INFINITY));
+    hist.insert(Some(f32::INFINITY));
+    hist.insert(Some(0.0));
+    assert_eq!(hist.counts(), &[1, 0, 1, 1]);
+    assert_eq!(hist.no_data(), 0);
+}
+
+#[test]
+fn replace_from_an_empty_bin_does_not_underflow() {
+    // Mutation: a bare `counts[i] -= 1` panics (debug overflow) when the old bin is empty.
+    let mut hist = rebuild(bins(), &[Some(1.0)]);
+    let empty_old_bin = Some(120.0); // bin 13 of 16 over [-50, 150]: empty
+    hist.replace(empty_old_bin, Some(1.0));
+    assert_eq!(hist.counts()[13], 0, "empty old bin must stay at 0");
+    assert_eq!(hist.counts()[4], 2, "new value is still counted");
+    assert_eq!(hist.no_data(), 0);
+}
+
 // ---- oracle property: random delta sequences, refusals included ----------------------------
 
 /// One step of a random session against a 16-cell lens.
