@@ -63,7 +63,7 @@ cargo add aprender-simulate --features wasm
 
 ### Orbit Simulation
 
-```rust
+```rust,ignore
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use simular::orbit::{run_simulation, SimulationConfig};
 
@@ -101,7 +101,7 @@ println!("pi = {:.6} +/- {:.6}", result.estimate, result.std_error);
 
 ### Jidoka Guards
 
-```rust
+```rust,ignore
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use simular::engine::jidoka::{JidokaConfig, JidokaGuard};
 

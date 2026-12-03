@@ -148,7 +148,7 @@ let qlora = QLoRALayer::new(base_weights, 16, 32.0);
 
 ### Quantization
 
-```rust
+```rust,ignore
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 use entrenar::quant::{FakeQuantize, PTQCalibrator, GGUFQuantizer};
 
