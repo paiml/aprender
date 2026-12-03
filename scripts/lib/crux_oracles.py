@@ -121,6 +121,33 @@ def sandbox_argv():
     return ["unshare", "-rn"] if probe.returncode == 0 else None
 
 
+def _proc_status(keys):
+    """The named fields of this process's /proc/self/status (the probe child inherits them)."""
+    found = {}
+    try:
+        with open("/proc/self/status", encoding="utf-8") as f:
+            for line in f:
+                key, _, value = line.partition(":")
+                if key in keys:
+                    found[key] = value.strip()
+    except OSError:
+        pass
+    return {k: found.get(k, "absent") for k in keys}
+
+
+def probe_note():
+    """Why the `unshare -rn true` probe failed: its rc, first stderr line (160 chars), uid, NoNewPrivs, Seccomp.
+    Message only: sandbox_argv() decides, this only explains a refusal."""
+    if not shutil.which("unshare"):
+        return "rc=absent stderr='' uid=%d nnp=absent seccomp=absent" % os.getuid()
+    probe = subprocess.run(["unshare", "-rn", "true"], capture_output=True, check=False)
+    err = probe.stderr.decode("utf-8", "replace").strip().splitlines()
+    first = (err[0] if err else "")[:160]
+    st = _proc_status(("NoNewPrivs", "Seccomp"))
+    return "rc=%d stderr='%s' uid=%d nnp=%s seccomp=%s" % (
+        probe.returncode, first, os.getuid(), st["NoNewPrivs"], st["Seccomp"])
+
+
 def _limits(timeout_s: int):
     def apply():
         resource.setrlimit(resource.RLIMIT_CPU, (timeout_s, timeout_s))

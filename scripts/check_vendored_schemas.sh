@@ -123,6 +123,15 @@ netns_available() {
     unshare -r -n true 2>/dev/null
 }
 
+# Why the probe failed (message only): its rc, its first stderr line (160 chars), uid, and this shell's NoNewPrivs and Seccomp.
+netns_probe_note() {
+    local err rc
+    err=$(unshare -r -n true 2>&1 >/dev/null); rc=$?
+    err=$(printf '%s\n' "$err" | head -n 1 | cut -c1-160)
+    printf "rc=%s stderr='%s' uid=%s nnp=%s seccomp=%s" "$rc" "$err" "$(id -u)" \
+        "$(awk '/^NoNewPrivs:/{print $2}' /proc/$$/status)" "$(awk '/^Seccomp:/{print $2}' /proc/$$/status)"
+}
+
 run_offline() {
     local cachedir rc=0
     mk_tmp -d cachedir || return "$RC_ENV"
@@ -421,7 +430,7 @@ main() {
     check_validator_present || exit "$RC_ENV"
 
     if ! netns_available; then
-        printf '\nENV: `unshare -r -n` is unavailable on this host, so the OFFLINE claim\n'
+        printf '\nENV: `unshare -r -n` is unavailable on this host (probe: %s), so the OFFLINE claim\n' "$(netns_probe_note)"
         printf '     cannot be proved here. Refusing to report GREEN on an unmeasured gate.\n'
         printf '     (Unprivileged user namespaces: sysctl kernel.unprivileged_userns_clone=1)\n'
         exit "$RC_ENV"

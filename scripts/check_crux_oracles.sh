@@ -39,7 +39,7 @@ o = importlib.util.module_from_spec(spec); spec.loader.exec_module(o)
 # answer them: that is ENV (rc 2, an unmeasured gate is still not a pass), never "BROKE" rows that
 # accuse the oracle (sandbox_unavailable looked like a defect in the 2026-11-25 t2yoga-tier2 run).
 if o.sandbox_argv() is None:
-    print("check_crux_oracles: ENV - `unshare -rn` is unavailable on this host, so the code_tests rows cannot be judged;"
+    print("check_crux_oracles: ENV - `unshare -rn` is unavailable on this host (probe: " + o.probe_note() + "), so the code_tests rows cannot be judged;"
           " nothing was measured (enable unprivileged user namespaces).")
     sys.exit(2)
 
@@ -324,7 +324,48 @@ else
   printf '  BROKE %s:\n' "${PROMPTS#"$ROOT"/}"; printf '%s\n' "$LINT_OUT" | sed 's/^/          /'
 fi
 
-if [ "$table" -eq 0 ] && [ "$lint" -eq 0 ] && [ "$drift" -eq 0 ]; then
+# The ENV row must say WHY the probe failed (the probe's own rc and stderr, the uid, and the seat's NoNewPrivs and
+# Seccomp). Both guards' probes run under a stub `unshare` that fails with a known stderr line, put first on PATH.
+PROBE_OUT=$(python3 - "$ORACLES" "$ROOT/scripts/check_vendored_schemas.sh" <<'PROBE'
+import os, subprocess, sys, tempfile, importlib.util
+oracles, vendored = sys.argv[1], sys.argv[2]
+KNOWN = "unshare: unshare failed: Operation not permitted"
+bad = []
+with tempfile.TemporaryDirectory() as d:
+    for name, body in (("unshare", "#!/bin/sh\necho '%s' >&2\nexit 1\n" % KNOWN),
+                       ("check-jsonschema", "#!/bin/sh\necho 'check-jsonschema 0.38.0'\n")):
+        p = os.path.join(d, name)
+        with open(p, "w") as f:
+            f.write(body)
+        os.chmod(p, 0o755)
+    old = os.environ.get("PATH", "")
+    os.environ["PATH"] = d + os.pathsep + old
+    try:
+        spec = importlib.util.spec_from_file_location("crux_oracles", oracles)
+        o = importlib.util.module_from_spec(spec); spec.loader.exec_module(o)
+        note = o.probe_note()
+    finally:
+        os.environ["PATH"] = old
+    want = ["rc=1", "stderr='" + KNOWN + "'", "uid=", "nnp=", "seccomp="]
+    for w in want:
+        if w not in note:
+            bad.append(f"crux probe note lacks {w!r}: {note!r}")
+    env = dict(os.environ, PATH=d + os.pathsep + old)
+    r = subprocess.run(["bash", vendored], env=env, capture_output=True, text=True)
+    if r.returncode != 2:
+        bad.append(f"vendored guard exit {r.returncode}, want 2 (ENV)")
+    for w in want:
+        if w not in r.stdout:
+            bad.append(f"vendored ENV line lacks {w!r}")
+print("\n".join(bad) if bad else "crux and vendored ENV rows carry rc, stderr, uid, nnp, seccomp")
+sys.exit(1 if bad else 0)
+PROBE
+)
+probe=$?
+if [ "$probe" -eq 0 ]; then printf '  ok    %s\n' "$PROBE_OUT"
+else printf '  BROKE probe-failure message:\n'; printf '%s\n' "$PROBE_OUT" | sed 's/^/          /'; fi
+
+if [ "$table" -eq 0 ] && [ "$lint" -eq 0 ] && [ "$drift" -eq 0 ] && [ "$probe" -eq 0 ]; then
   printf '%s: PASS\n' "$PROG"; exit 0
 fi
-printf '%s: FAIL (table rc=%s, prompt-set lint rc=%s, golden drift rc=%s)\n' "$PROG" "$table" "$lint" "$drift"; exit 1
+printf '%s: FAIL (table rc=%s, prompt-set lint rc=%s, golden drift rc=%s, probe message rc=%s)\n' "$PROG" "$table" "$lint" "$drift" "$probe"; exit 1
