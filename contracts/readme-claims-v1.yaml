@@ -93,7 +93,7 @@ proof_obligations:
   formal: "'apr-cookbook' ∈ links(README.md)"
   applies_to: metadata
 falsification_tests:
-- id: FALSIFY-README-014
+- id: FALSIFY-README-001
   rule: |
     README.md states no bold number and no generated count block.
   prediction: |
@@ -128,7 +128,7 @@ falsification_tests:
   - stale_number
   - two_different_counts
 
-- id: FALSIFY-README-008
+- id: FALSIFY-README-003
   rule: |
     README.md states no number followed by a countable noun, in or out of a
     fenced block.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check_readme_numeric_claims.sh — README.md states no "number + countable noun".
 #
-# FALSIFY-README-008. The README used to carry counts (crates, contracts, commands,
+# FALSIFY-README-003. The README used to carry counts (crates, contracts, commands,
 # chapters, examples) and an inventory that dispositioned each one. The counts were
 # removed from the page, so the rule is now the simple one: a line that states a
 # count is RED. There is no inventory and no exemption.
@@ -87,19 +87,19 @@ fi
 
 # ANTI-VACUITY, before any verdict about the README.
 if [[ -z "$(printf 'plant: 42 recipes\n' | enumerate_claims || true)" ]]; then
-  echo "FAIL FALSIFY-README-008 numeric_claims: the enumerator did not report a planted count ('42 recipes'). It cannot find anything, so an empty result proves nothing. This is a broken check, not a README defect." >&2
+  echo "FAIL FALSIFY-README-003 numeric_claims: the enumerator did not report a planted count ('42 recipes'). It cannot find anything, so an empty result proves nothing. This is a broken check, not a README defect." >&2
   exit 1
 fi
 if [[ ! -s "$README" ]]; then
-  echo "FAIL FALSIFY-README-008 numeric_claims: $README is missing or empty" >&2
+  echo "FAIL FALSIFY-README-003 numeric_claims: $README is missing or empty" >&2
   exit 1
 fi
 
 claims=$(enumerate_claims < "$README" || true)
 if [[ "$mode" = list ]]; then printf '%s\n' "$claims"; exit 0; fi
 if [[ -n "$claims" ]]; then
-  echo "FAIL FALSIFY-README-008 numeric_claims: README.md states a count. Counts live in the tree, not on the page; remove:" >&2
+  echo "FAIL FALSIFY-README-003 numeric_claims: README.md states a count. Counts live in the tree, not on the page; remove:" >&2
   printf '%s\n' "$claims" | sed -E 's/^([0-9]+)\t/       L\1: /' >&2
   exit 1
 fi
-echo "PASS FALSIFY-README-008 numeric_claims: README.md states no counts (enumerator proven on a planted count)"
+echo "PASS FALSIFY-README-003 numeric_claims: README.md states no counts (enumerator proven on a planted count)"

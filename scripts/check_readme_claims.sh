@@ -8,7 +8,7 @@
 #   bash scripts/check_readme_claims.sh --self-test         # the case table
 #
 # Claims:
-#   no_counts          → README.md states no count at all (FALSIFY-README-014). A count on
+#   no_counts          → README.md states no count at all (FALSIFY-README-001). A count on
 #                        the page is a second copy of a number the tree already holds; the
 #                        crate, CLI-command, book-chapter, directory and cookbook counts were
 #                        removed from the page and their five checks retired with them.
@@ -293,7 +293,7 @@ check_contract_count() {
 
   # No block and no literal: the README states no contract count. The generator that
   # used to derive one (scripts/readme_sync.sh) is retired; the page carries no number
-  # at all, and check_no_counts (FALSIFY-README-014) is what keeps it that way.
+  # at all, and check_no_counts (FALSIFY-README-001) is what keeps it that way.
   printf 'PASS FALSIFY-README-002 contract_count: the README states no contract count (no count marker, no literal)\n'
 }
 
@@ -307,7 +307,7 @@ check_cookbook_link() {
   echo "PASS FALSIFY-README-004 cookbook_link: present"
 }
 
-# FALSIFY-README-014: the README states no counts. A bold number (`**86**`,
+# FALSIFY-README-001: the README states no counts. A bold number (`**86**`,
 # `**1,825**`) and a generated count block are the two forms the page used. The
 # case table (--self-test) plants each form and requires RED, so an empty hit
 # list here is a measurement and not a pattern that matches nothing.
@@ -315,16 +315,16 @@ check_cookbook_link() {
 NOUNS='workspace crates|crates|directories|directory|provable contracts|contracts|CLI commands|commands|chapters|worked examples|examples|recipes|rungs|model rungs|subcommands'
 check_no_counts() {
   local hits
-  [[ -f "$README" ]] || { echo "FAIL FALSIFY-README-014 no_counts: README.md is missing, so it cannot be checked for counts" >&2; return 1; }
+  [[ -f "$README" ]] || { echo "FAIL FALSIFY-README-001 no_counts: README.md is missing, so it cannot be checked for counts" >&2; return 1; }
   local rc=0
   hits=$(grep -nE "\*\*[0-9][0-9,]*\*\*|CONTRACT_COUNT_START|(\*\*)?[0-9][0-9,]*(\*\*)? (${NOUNS})\b" "$README") || rc=$?
-  if [[ $rc -gt 1 ]]; then echo "FAIL FALSIFY-README-014 no_counts: README.md could not be read (grep rc=$rc)" >&2; return 1; fi
+  if [[ $rc -gt 1 ]]; then echo "FAIL FALSIFY-README-001 no_counts: README.md could not be read (grep rc=$rc)" >&2; return 1; fi
   if [[ -n "$hits" ]]; then
-    echo "FAIL FALSIFY-README-014 no_counts: README.md states a count. Counts live in the tree, not on the page; remove:" >&2
+    echo "FAIL FALSIFY-README-001 no_counts: README.md states a count. Counts live in the tree, not on the page; remove:" >&2
     printf '%s\n' "$hits" | sed 's/^/       L/' >&2
     return 1
   fi
-  echo "PASS FALSIFY-README-014 no_counts: README.md states no counts"
+  echo "PASS FALSIFY-README-001 no_counts: README.md states no counts"
 }
 
 # --- dispatcher ---
@@ -418,7 +418,7 @@ case "$mode" in
     fx "$((cc - 1))";     row 1 "lags by one under --exact (the orchestrator docs commit): RED"    contract_count README_EXACT=1
     fx "$((cc + 1))";     row 1 "README OVERSTATES the contract count by one: RED (the registered mutation)" contract_count
     fx "$cc" "and $((cc - 1)) contracts elsewhere"; row 1 "two different contract counts in one README: RED (self-contradiction)" contract_count
-    # FALSIFY-README-014. Each form the page used to state a count in must be RED,
+    # FALSIFY-README-001. Each form the page used to state a count in must be RED,
     # and ordinary prose with digits in it must stay GREEN.
     fxn() { printf '# apr\n\n%s\n' "$1" > "$TD/README.md"; }
     fxn 'A **bold** word, port 8080 and `aprender = "0.75"`.'
