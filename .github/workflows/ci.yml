@@ -346,7 +346,9 @@ jobs:
     # on the same runner pool, matrix and features. A draft owes nothing until ready_for_review.
     if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && github.event.pull_request.draft != true }}
     # every event, merge_group included, takes the certified clean-room seats: [self-hosted, Linux, X64, clean-room]
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    # push (main) and schedule also require the `intel` label: this job hosts guard-tree and vendored-schemas, which run here on push
+    # (not off spot: burst seats carry clean-room too, so only the intel label keeps them off burst). pull_request and merge_group unchanged.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     # merge_group: 2 x p95 (8.9 min, 30 green queue runs, 2026-10-24) + 20 min for a cold image pull (the Set-up-runner pull has measured 20 min, sections.yml:94); the 240 stays for push.
     timeout-minutes: ${{ github.event_name == 'merge_group' && 40 || 240 }}
     # The sections carry their own permissions blocks (the sov provenance section
