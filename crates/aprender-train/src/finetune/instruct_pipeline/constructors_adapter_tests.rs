@@ -260,6 +260,22 @@ fn zero_rank_adapter_config_refuses_the_load() {
     assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
 }
 
+/// FT-21 falsifier: a config rank the layers do not have refuses, even at an equal scale.
+#[test]
+fn foreign_rank_adapter_config_refuses_the_load() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut layers, num_layers) = tiny_layers();
+    let before = snapshot(&layers);
+    write_adapter(dir.path(), &borrowed(&full_adapter(&layers)));
+    let config = r#"{"peft_type":"LORA","r":8,"lora_alpha":64.0,"target_modules":["q_proj","v_proj"],"lora_dropout":0.0,"bias":"none"}"#;
+    std::fs::write(dir.path().join("adapter_config.json"), config).expect("write config");
+
+    let err = InstructPipeline::load_trained_adapter(dir.path(), &mut layers, num_layers)
+        .expect_err("a foreign rank must refuse");
+    assert!(err.to_string().contains("adapter rank 8"), "{err}");
+    assert_eq!(snapshot(&layers), before, "a refused load must leave the layers untouched");
+}
+
 /// The in-range twin of the falsifiers above: a complete adapter fills every slot.
 #[test]
 fn in_range_adapter_layer_loads() {

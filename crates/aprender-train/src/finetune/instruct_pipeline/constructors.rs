@@ -485,6 +485,17 @@ impl InstructPipeline {
                 "adapter scale {scale} does not match the layer scale {}",
                 layer.scale()
             ))),
+            None => Self::check_adapter_rank(config.r, lora_layers),
+        }
+    }
+
+    /// Refuse a config rank the layers do not have: equal `alpha / r` can hide it.
+    fn check_adapter_rank(r: usize, lora_layers: &[LoRALayer]) -> crate::Result<()> {
+        match lora_layers.iter().find(|l| l.rank() != r) {
+            Some(layer) => Err(crate::Error::ConfigError(format!(
+                "adapter rank {r} does not match the layer rank {}",
+                layer.rank()
+            ))),
             None => Ok(()),
         }
     }
