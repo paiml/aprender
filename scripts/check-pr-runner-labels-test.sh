@@ -51,6 +51,8 @@ expect_red "reusable caller runs_on clean-room on pull_request" "$fx/bad-reusabl
 expect_red "reusable caller with an unconditional literal tier2 runs_on (push to main scans tier2)" "$fx/bad-reusable-unconditional"
 expect_red "release job moved off clean-room" "$fx/bad-release"
 expect_red "release-triggered job with an unmatched name on a literal tier2 label" "$fx/bad-release-unnamed"
+expect_red "release-named job on a pull_request workflow on a tier2 label (allowlist not gated on pr)" "$fx/bad-release-named-job-on-pr"
+expect_red "release-named job in a workflow_call-only callee on a tier2 label" "$fx/bad-release-named-job-callee-only"
 expect_pass "matrix-driven GPU release lane (exemption under operator review, pinned here)" "$fx/good-release-matrix-gpu"
 expect_red "matrix release lane whose labels name a spot seat (exemption narrowed)" "$fx/bad-release-matrix-spot"
 expect_red "matrix release lane whose runner expression names a spot seat" "$fx/bad-release-matrix-expr-spot"

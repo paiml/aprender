@@ -63,9 +63,9 @@ function judge_job(    excl, pr, target, release) {
     # every job of a release/tag workflow, and every job NAMED release/publish/sign/tag/attest anywhere: ALLOWLIST (see top).
     # No intel/macOS exemption: a release job off the allowlist is refused. Matrix labels rows are checked as they are read
     # (jlab_bad); an indirect or empty matrix has no visible rows (jlab_ok == 0) and is refused.
-    if ((release || rel_job) && !pr && !is_cr(target)) {
+    if ((release || rel_job) && !is_cr(target)) {
         if (trim(target) ~ /^[$][{][{] *(fromJSON[(] *)?matrix[.]labels *[)]? *[}][}]$/) {
-            if (jlab_ok == 0) bad(job, "release matrix labels are not visible in this file (indirect or empty matrix): refused")
+            if (jlab_bad == 0 && jlab_ok == 0) bad(job, "release matrix labels are not visible in this file (indirect or empty matrix): refused")
             else if (jlab_bad > 0) bad(job, "release matrix has a row that is not exactly an allowlisted label array (or a non-labels key, flow row, multi-line value)")
         } else bad(job, "release job runs-on is not the clean-room array or matrix.labels: " target)
     }
