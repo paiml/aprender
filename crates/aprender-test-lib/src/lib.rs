@@ -1564,3 +1564,19 @@ mod tests {
 
 #[cfg(all(test, feature = "browser"))]
 mod validators_partials_5625_tests;
+
+#[cfg(test)]
+mod readme_pin_tests {
+    #[test]
+    fn test_readme_install_pin_is_current() {
+        let readme = include_str!("../README.md");
+        assert!(
+            readme.contains("aprender-test-lib = \"0.75.4\""),
+            "README install pin must be the workspace version 0.75.4"
+        );
+        assert!(
+            !readme.contains("\"0.71\""),
+            "README must not pin the stale 0.71 version"
+        );
+    }
+}
