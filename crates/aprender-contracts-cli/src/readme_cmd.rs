@@ -4,9 +4,9 @@
 //! update of README.md on release". Two halves, both already owned by the ontology:
 //!
 //! * RENDER — the generated parts of README.md are the `CONTRACT_COUNT` inline blocks (the walked count of
-//!   contract files, the one definition `pv census` and `scripts/readme_sync.sh` share) and the frontmatter
-//!   `contract_count:` line (the tracked `census.json` `n_files`, which lags the walk by design). This is the
-//!   Rust port of `scripts/readme_sync.sh`'s rewrite; the script stays until the fold.
+//!   contract files, the one definition `pv census` and this render share) and the frontmatter
+//!   `contract_count:` line (the tracked `census.json` `n_files`, which lags the walk by design). This
+//!   replaced the deleted `scripts/readme_sync.sh` rewrite.
 //! * VALIDATE — README.md goes through `extract:readme` (the same emitter `pv extract` runs) into a
 //!   `readme:Readme` node, which is checked against the `readme:Readme` shape(s) `pv extract` writes to
 //!   `shapes.ttl` (here read from the `shape:` blocks they are generated from). Required sections, entrypoints
@@ -59,7 +59,7 @@ pub fn block_count(text: &str) -> usize {
 
 /// The README with every `CONTRACT_COUNT` block body set to `walked` and every whole-line `contract_count: N`
 /// set to `census`. Nothing else is touched. A block body is the text up to the next `<`, so a hand-edited
-/// body is replaced just as a stale number is (the same rule as `readme_sync.sh`).
+/// body is replaced just as a stale number is (the rule the deleted `readme_sync.sh` used).
 #[must_use]
 pub fn render(text: &str, walked: u64, census: u64) -> String {
     let mut out = String::with_capacity(text.len());
@@ -95,7 +95,7 @@ pub fn render(text: &str, walked: u64, census: u64) -> String {
     lines.join("\n")
 }
 
-/// `contract_files_only` of `readme_sync.sh`: a `*.yaml` under `contracts/` that is not in a retired directory,
+/// The former `readme_sync.sh` `contract_files_only` rule: a `*.yaml` under `contracts/` that is not in a retired directory,
 /// not one of the four named non-contracts, and not a dotfile.
 fn is_contract_file(rel: &[String]) -> bool {
     let Some(name) = rel.last() else { return false };
@@ -132,7 +132,7 @@ fn walk(dir: &Path, rel: &mut Vec<String>, n: &mut u64) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The walked contract count: the same universe `scripts/readme_sync.sh` measures.
+/// The walked contract count: the same universe `pv census` measures.
 pub fn walked_count(contract_dir: &Path) -> Result<u64, Refusal> {
     let mut n = 0;
     walk(contract_dir, &mut Vec::new(), &mut n)

@@ -353,7 +353,7 @@ timing_browser() {
     [ -s "${out}" ] || fail "headless Chrome logged no timing lines in 120 s (see ${log})"
 }
 
-# Parse timing lines from dumped DOM, validate fail-closed, and write evidence/map5-timing/<ts>.json.
+# Parse timing lines from dumped DOM, validate fail-closed, and write evidence/map5-timing/<ts>-<sha12>-run<N>.json.
 record_timing() {
     local file="$1" all line tname tp50 tp95 tn browser_ua="" done_n=""
     local -A p50=() p95=() n_iter=()
@@ -388,7 +388,7 @@ record_timing() {
     [ -n "${browser_ua}" ] || fail "missing BROWSER line"
     [[ "${done_n}" == '3' ]] || fail "missing or wrong DONE line (got '${done_n}')"
 
-    local host cpu chrome_ver sha ts out_dir out_file load1_after
+    local host cpu chrome_ver sha ts out_file load1_after
     load1_after="$(awk '{print $1}' /proc/loadavg)"
     [[ "${load1_after}" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "load1_after unreadable: '${load1_after}': receipt not written"
     awk -v l="${load1_after}" -v n="${NPROC_N}" 'BEGIN{exit !(l <= n/4)}' \
@@ -397,12 +397,22 @@ record_timing() {
     cpu="$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo)"
     chrome_ver="$(google-chrome --version)"
     sha="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
-    ts="$(date -u +%Y%m%dT%H%M%SZ)"
-    out_dir="${REPO_ROOT}/evidence/map5-timing"
-    mkdir -p "${out_dir}"
-    out_file="${out_dir}/${ts}-run${TIMING_RUN:-1}.json"
-
-    cat > "${out_file}" << EOF
+    # Deterministic: the receipt is named and stamped by the commit it measures, not by the wall clock.
+    ts="$(TZ=UTC git -C "${REPO_ROOT}" log -1 --format=%cd --date=format-local:%Y%m%dT%H%M%SZ)" \
+        || fail "commit timestamp unreadable: git log failed"
+    [[ "${ts}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || fail "commit timestamp unreadable: '${ts}'"
+    [[ "${TIMING_RUN:-1}" =~ ^[0-9]+$ ]] || fail "TIMING_RUN must be digits: '${TIMING_RUN}'"
+    # Physical paths on both sides: git's toplevel is physical, PWD may be a symlinked checkout.
+    [[ "$(pwd -P)" == "${REPO_ROOT}" ]] || fail "run from the repo root (${REPO_ROOT}), not ${PWD}: the receipt path is relative"
+    # Keyed on the commit SHA as well as its time: two commits in one second must not collide.
+    out_file="evidence/map5-timing/${ts}-${sha:0:12}-run${TIMING_RUN:-1}.json"
+    # -L too: a dangling symlink passes -e as absent, and `>` would write through it.
+    [[ ! -e "${out_file}" && ! -L "${out_file}" ]] || fail "receipt already exists for this commit: ${out_file} (never overwrite evidence)"
+    # A symlinked evidence dir would send the receipt outside evidence/map5-timing.
+    [[ ! -L evidence && ! -L evidence/map5-timing ]] || fail "evidence path is a symlink: refusing to write a receipt through it"
+    mkdir -p "evidence/map5-timing"
+    {
+    cat << EOF
 {
   "ticket": "PMAT-7783",
   "grid_cells": 10530,
@@ -422,6 +432,8 @@ record_timing() {
   }
 }
 EOF
+    } > "${out_file}"
+    [[ -s "${out_file}" ]] || fail "receipt not written at the path RECEIPT names: ${out_file}"
     echo "RECEIPT: ${out_file}"
 }
 

@@ -19,7 +19,7 @@ cargo install gold  # CPU build
 
 ## Usage
 
-`gold --help` lists **3** commands (**2** excluding `help`).
+The `gold` commands:
 
 | Command | What it does |
 |---|---|
@@ -32,9 +32,7 @@ fn main() {}
 
 ## Workspace
 
-| Metric | Count |
-|---|---|
-| Workspace crates | **1** workspace crates |
+Workspace crates:
 
 | Crate | Description |
 |---|---|

@@ -570,23 +570,6 @@ COV_CARGO_ENV := $(if $(COV_TARGET_DIR),CARGO_TARGET_DIR=$(COV_TARGET_DIR))
 # survive it (31 present afterwards), so coverage-html still has data to work from.
 .PHONY: coverage-check contracts census
 
-# BSE-03 phase A (Pmat-Ticket: PMAT-1068). The README's contract count is
-# DERIVED: scripts/readme_sync.sh rewrites the text between the
-# <!-- CONTRACT_COUNT_START/END --> markers with `find contracts/ -name '*.yaml'`
-# and nothing else in the file. Idempotent — running it twice is byte-identical.
-#
-# Before this, three literals in three prose sites were maintained by hand and
-# `--regen` only PRINTED the numbers for a human to copy; they sat two behind
-# the filesystem (1812 vs 1814) and were GREEN, because the guard lets the
-# README lag. scripts/check_readme_claims.sh judges the generated block by
-# EQUALITY against the MERGE TREE, with origin/main as the comparand.
-.PHONY: readme-sync readme-sync-check
-readme-sync: ## Regenerate the README's derived contract count (BSE-03)
-	@bash scripts/readme_sync.sh --write
-
-readme-sync-check: ## Fail if README.md is not what the generator produces
-	@bash scripts/readme_sync.sh --check
-
 # The polarity table of the D2 normaliser, on a throwaway git repo (BSE-03
 # phase A). It carries its own registered mutation: a copy of the guard whose
 # merge-tree measurement READS A FILE ON DISK must turn the hand-edited rows
@@ -643,7 +626,6 @@ label-ratchet:
 # release/X.Y.Z, where the guard exempts the edit.
 census:
 	@. scripts/pv_bin.sh && t=$$(mktemp contracts/census.json.XXXXXX) && "$$PV" census contracts --format json > "$$t" && bash scripts/check_census_derived.sh --census "$$t" && mv "$$t" contracts/census.json || { rm -f "$$t"; exit 1; }
-	@bash scripts/readme_sync.sh --write
 
 # EXIT PROPAGATION (PVL-001 EV-4, aprender#4168). Under .ONESHELL this whole
 # recipe is ONE shell script, so without errexit its status is the LAST line's
