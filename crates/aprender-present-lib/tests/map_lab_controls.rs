@@ -106,11 +106,23 @@ fn parse_attrs(s: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Byte index of the next `<` that opens markup: one followed by a letter, `/` or `!`. A bare `<`
+/// in text (`x < y`) opens nothing, so it must not start a quote scan.
+fn next_tag_start(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    (0..bytes.len()).find(|&i| {
+        bytes[i] == b'<'
+            && bytes
+                .get(i + 1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/' || *b == b'!')
+    })
+}
+
 /// Every start tag in `markup`, in document order. Closing tags and `<!...>` are skipped.
 fn elements(markup: &str) -> Vec<Element> {
     let mut found = Vec::new();
     let mut rest = markup;
-    while let Some(lt) = rest.find('<') {
+    while let Some(lt) = next_tag_start(rest) {
         let body = &rest[lt + 1..];
         let name = tag_name(body);
         let end = tag_end(body);
@@ -130,7 +142,7 @@ fn strip_non_markup(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     loop {
-        let Some(lt) = rest.find('<') else {
+        let Some(lt) = next_tag_start(rest) else {
             out.push_str(rest);
             break;
         };
