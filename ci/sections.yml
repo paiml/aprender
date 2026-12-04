@@ -2097,6 +2097,12 @@ jobs:
             exec setsid --wait bash scripts/check_verifier_pinning.sh
           fi
           printf "host build env: RUSTFLAGS=[%s] CARGO_INCREMENTAL=[%s] CARGO_PROFILE=[%s]\n" "${RUSTFLAGS:-}" "${CARGO_INCREMENTAL:-}" "$(env | grep -c ^CARGO_PROFILE_ || true)"
+          # the probe rows 16a-16e must hold before the mount is trusted (a failing row fails this step)
+          bash "$root/scripts/ci/sccache_probe.sh" --self-test
+          # the host probe above checks the host uid; sccache writes as the container uid, so check the mount from inside the image (else a temp dir)
+          # created on the host first: a missing bind source is made root-owned by the docker daemon
+          mkdir -p "$sc" 2>/dev/null || true
+          sc=$(bash "$root/scripts/ci/sccache_probe.sh" --in-container "$sc" "$img")
           mkdir -p "$ch" "$sc"
           # one mount when CARGO_HOME is ~/.cargo (a second -v of the same target is a docker error)
           if [ "$ch" = "$ca" ]; then mounts=(-v "$ca:$ca"); else mounts=(-v "$ca:$ca:ro" -v "$ch:$ch"); fi
