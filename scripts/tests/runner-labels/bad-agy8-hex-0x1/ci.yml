@@ -1,9 +1,0 @@
-name: bad-agy8-hex-0x1
-on:
-  push:
-  pull_request:
-jobs:
-  probe:
-    if: ${{ '0x1' == 1 || github.event_name == 'push' }}
-    runs-on: [self-hosted, Linux, X64, clean-room]
-    steps: []

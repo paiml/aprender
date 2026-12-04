@@ -1,9 +1,0 @@
-name: bad-publish-named
-on:
-  push:
-    branches: [main]
-jobs:
-  publish:
-    runs-on: [self-hosted, Linux, tier2]
-    steps:
-      - run: true

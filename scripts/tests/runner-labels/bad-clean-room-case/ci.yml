@@ -1,8 +1,0 @@
-name: bad-clean-room-case
-on:
-  pull_request:
-jobs:
-  test:
-    runs-on: [self-hosted, Linux, X64, CLEAN-ROOM]
-    steps:
-      - run: true

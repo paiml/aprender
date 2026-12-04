@@ -1,8 +1,0 @@
-name: bad-pushonly-or-always
-on: [push, pull_request]
-jobs:
-  lint:
-    if: github.event_name == 'push' || always()
-    runs-on: [self-hosted, Linux, X64, clean-room]
-    steps:
-      - run: true

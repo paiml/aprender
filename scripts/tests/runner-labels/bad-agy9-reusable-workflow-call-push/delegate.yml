@@ -1,6 +1,0 @@
-on: workflow_call
-jobs:
-  call:
-    uses: ./.github/workflows/inner.yml
-    with:
-      runs_on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}

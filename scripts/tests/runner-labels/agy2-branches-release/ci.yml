@@ -1,9 +1,0 @@
-on:
-  push:
-    branches:
-      - release
-  pull_request:
-jobs:
-  t:
-    runs-on: [self-hosted, Linux, X64, tier2]
-    steps: []

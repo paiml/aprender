@@ -72,7 +72,7 @@ concurrency:
 jobs:
   build:
     name: Build Book
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: [self-hosted, Linux, X64, clean-room]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7

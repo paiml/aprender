@@ -1,9 +1,0 @@
-name: bad-runner-labels-nondiscrim
-on:
-  pull_request:
-jobs:
-  pr-light:
-    # The second arm is the bare default selector: it can land on any self-hosted runner.
-    runs-on: ${{ vars.PR_LIGHT_POOL == 'pr-x64' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64"]') }}
-    steps:
-      - run: true

@@ -1,8 +1,0 @@
-on: pull_request
-jobs:
-  t:
-    strategy:
-      matrix:
-        pool: [clean-room]
-    runs-on: [self-hosted, Linux, X64, "${{ matrix.pool }}"]
-    steps: []

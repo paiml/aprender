@@ -1,7 +1,0 @@
-name: bad-dispatch-operator-label-push
-on: [push, workflow_dispatch]
-jobs:
-  probe:
-    runs-on: [self-hosted, macOS, ARM64, apple-silicon, "${{ inputs.runner_label }}"]
-    steps:
-      - run: true

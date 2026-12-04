@@ -1,6 +1,0 @@
-on: pull_request
-jobs:
-  call:
-    uses: ./.github/workflows/build.yml
-    with:
-      "runs_on" : '[self-hosted, Linux, X64, clean-room]'

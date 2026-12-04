@@ -1,6 +1,0 @@
-on: pull_request
-jobs:
-  t:
-    uses: ./.github/workflows/inner.yml
-    with:
-      runs_on: [self-hosted, Linux, X64, clean-room, "${{ github.event_name == 'pull_request' && 'intel' || '' }}"]

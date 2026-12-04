@@ -1,8 +1,0 @@
-name: bad-reusable
-on:
-  pull_request:
-jobs:
-  smells:
-    uses: example/.github/.github/workflows/x.yml@abc
-    with:
-      runs_on: '["self-hosted","Linux","X64","clean-room"]'

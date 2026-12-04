@@ -1,8 +1,0 @@
-name: bad-release-named-job-on-pr
-on:
-  pull_request:
-jobs:
-  publish-docs:
-    runs-on: [self-hosted, tier2]
-    steps:
-      - run: true

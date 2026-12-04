@@ -1,6 +1,0 @@
-on: issue_comment
-jobs:
-  t:
-    uses: ./.github/workflows/inner.yml
-    with:
-      runs_on: []

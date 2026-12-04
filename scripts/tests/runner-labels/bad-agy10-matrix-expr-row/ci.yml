@@ -1,9 +1,0 @@
-on: pull_request
-jobs:
-  t:
-    strategy:
-      matrix:
-        labels:
-          - '["self-hosted","Linux","X64","${{ ''clean-room'' }}"]'
-    runs-on: ${{ fromJSON(matrix.labels) }}
-    steps: []

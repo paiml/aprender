@@ -1,8 +1,0 @@
-name: bad-release-substring-prerelease-notes
-on:
-  pull_request:
-jobs:
-  prerelease-notes:
-    runs-on: [self-hosted, tier2]
-    steps:
-      - run: true

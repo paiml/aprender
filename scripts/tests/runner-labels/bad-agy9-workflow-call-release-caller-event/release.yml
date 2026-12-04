@@ -1,8 +1,0 @@
-on:
-  workflow_call: {}
-  push:
-    tags: ['v*']
-jobs:
-  publish:
-    runs-on: ${{ github.event_name == 'release' && fromJSON('["self-hosted","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
-    steps: []

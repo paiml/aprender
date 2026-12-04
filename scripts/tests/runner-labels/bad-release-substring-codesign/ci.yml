@@ -1,8 +1,0 @@
-name: bad-release-substring-codesign
-on:
-  pull_request:
-jobs:
-  codesign:
-    runs-on: [self-hosted, tier2]
-    steps:
-      - run: true

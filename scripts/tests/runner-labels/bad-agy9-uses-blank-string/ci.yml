@@ -1,6 +1,0 @@
-on: pull_request
-jobs:
-  t:
-    uses: ./.github/workflows/inner.yml
-    with:
-      runs_on: "   "

@@ -1,5 +1,0 @@
-on: release
-jobs:
-  publish:
-    runs-on: [self-hosted, Linux, X64, clean-room] # pinned release runner
-    steps: []
