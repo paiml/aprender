@@ -111,7 +111,10 @@ serde-saphyr = { workspace = true, optional = true }
 # hides these from wasm32-unknown-unknown (#6911). Optional, so non-wasm builds never pull them.
 wasm-bindgen = { version = "0.2", optional = true }
 js-sys = { version = "0.3", optional = true }
-web-sys = { version = "0.3", optional = true, features = ["console", "Document", "Element", "HtmlCanvasElement", "CanvasRenderingContext2d", "HtmlElement", "ImageData", "Node", "Window"] }
+web-sys = { version = "0.3", optional = true, features = ["console", "Document", "Element", "HtmlCanvasElement", "CanvasRenderingContext2d", "HtmlElement", "ImageData", "Node", "Response", "Window"] }
+# MAP-4 browser bundle loader (`wasm_map4`): JsFuture over window.fetch. Already in Cargo.lock
+# (0.4.75, transitive); declaring it adds a lock edge, no new package.
+wasm-bindgen-futures = { version = "0.4", optional = true }
 
 # Dynamic library loading for AMD GPU (ROCm SMI)
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -199,7 +202,7 @@ text-path = ["dep:skrifa", "dep:kurbo"]
 raster = ["dep:resvg"]
 
 # WASM/WebAssembly support
-wasm = ["dep:wasm-bindgen", "dep:js-sys", "dep:web-sys"]
+wasm = ["dep:wasm-bindgen", "dep:js-sys", "dep:web-sys", "dep:wasm-bindgen-futures"]
 
 # NOTE: the `monitor` feature and its sub-features (monitor-nvidia, monitor-remote,
 # monitor-tls, monitor-stack, gpu-wgpu, gpu-iokit, afterburner, apple-hardware, gpu-full,

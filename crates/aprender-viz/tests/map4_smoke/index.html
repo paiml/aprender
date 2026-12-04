@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<!-- APR-MAP-001 MAP-4 browser smoke page (PMAT-7512 S6b). Served by scripts/lab/map4_smoke.sh next
+     to the wasm-bindgen output (map4_smoke.js, map4_smoke_bg.wasm), the committed bundle/ fixture
+     and two copies with a planted defect (bundle-mflip/, bundle-dflip/). The one module script
+     runs every case and appends one line per case to <pre id="result">. The script reads those
+     lines back from the dumped DOM and decides PASS or FAIL. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MAP-4 smoke: browser bundle load</title>
+</head>
+<body style="margin:0">
+<pre id="result"></pre>
+<script type="module">
+// Log every request path before any part is fetched. open_url and lazy_rows call window.fetch.
+window.__netlog = [];
+const realFetch = window.fetch.bind(window);
+window.fetch = (input, init) => {
+  const raw = typeof input === "string" ? input : input.url;
+  window.__netlog.push(new URL(raw, location.href).pathname);
+  return realFetch(input, init);
+};
+
+import init, { MapBundle } from "./map4_smoke.js";
+
+const LAZY = "notes";
+const EAGER = "cells";
+const NAMES = [EAGER, LAZY];
+const out = document.getElementById("result");
+const lines = [];
+let ran = 0;
+
+function emit(name, ok, detail) {
+  ran += 1;
+  lines.push(`CASE ${name} ${ok ? "PASS" : "FAIL"} ${String(detail).replace(/\s+/g, " ")}`);
+  out.textContent = lines.join("\n") + "\n";
+}
+
+async function bytesOf(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`status ${r.status} for ${url}`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+async function textOf(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`status ${r.status} for ${url}`);
+  return r.text();
+}
+
+// Row count of a part as the manifest states it. The expectation comes from the text, not the wasm.
+function rowsIn(manifestText, name) {
+  const part = JSON.parse(manifestText).parts.find((p) => p.name === name);
+  if (!part) throw new Error(`manifest has no part ${name}`);
+  return part.rows;
+}
+
+// The manifest text with one hex digit of the named part's sha256 changed. Still valid hex.
+function flipDigest(manifestText, name) {
+  const sha = JSON.parse(manifestText).parts.find((p) => p.name === name).sha256;
+  const flipped = (sha[0] === "0" ? "1" : "0") + sha.slice(1);
+  if (manifestText.split(sha).length !== 2) throw new Error(`digest of ${name} is not unique`);
+  return manifestText.replace(sha, flipped);
+}
+
+// A copy of the bytes with bit 0 of one byte flipped, the middle byte as the Rust tests do.
+function flipMiddleByte(u8) {
+  const copy = u8.slice();
+  copy[copy.length >> 1] ^= 0x01;
+  return copy;
+}
+
+// Passes when the thunk's call is refused and the refusal names the part AND is a sha256
+// refusal (`bundle part `<name>` failed its sha256 check`). Every caller is a flip case, so a
+// decode error that happens to name the part does not pass.
+async function refusedNaming(thunk, part) {
+  try {
+    await thunk();
+  } catch (e) {
+    const msg = String(e);
+    return { ok: msg.includes(part) && msg.includes("sha256"), detail: `refused: ${msg}` };
+  }
+  return { ok: false, detail: `accepted, expected a refusal naming ${part}` };
+}
+
+async function run(name, body) {
+  try {
+    const res = await body();
+    emit(name, res.ok, res.detail);
+  } catch (e) {
+    emit(name, false, `threw: ${String(e)}`);
+  }
+}
+
+let urlBundle = null;
+
+try {
+  await init();
+} catch (e) {
+  emit("init", false, `wasm init threw: ${String(e)}`);
+}
+
+await run("url-open", async () => {
+  urlBundle = await MapBundle.open_url("bundle");
+  const want = rowsIn(await textOf("bundle/manifest.json"), EAGER);
+  const got = urlBundle.eager_rows(EAGER);
+  const lazyInNet = window.__netlog.some((p) => p.endsWith(`/${LAZY}`));
+  const lazyInReq = urlBundle.requests().includes(LAZY);
+  return {
+    ok: got === want && !lazyInNet && !lazyInReq,
+    detail: `eager_rows=${got} want=${want} lazy_in_netlog=${lazyInNet} lazy_in_requests=${lazyInReq} requests=${urlBundle.requests().join(",")}`,
+  };
+});
+
+await run("url-lazy-once", async () => {
+  const want = rowsIn(await textOf("bundle/manifest.json"), LAZY);
+  const first = await urlBundle.lazy_rows(LAZY);
+  const second = await urlBundle.lazy_rows(LAZY);
+  const count = window.__netlog.filter((p) => p.endsWith(`/${LAZY}`)).length;
+  return {
+    ok: first === want && second === want && count === 1,
+    detail: `first=${first} second=${second} want=${want} lazy_url_count=${count}`,
+  };
+});
+
+await run("buf-open", async () => {
+  const manifest = await bytesOf("bundle/manifest.json");
+  const rowsWant = rowsIn(new TextDecoder().decode(manifest), EAGER);
+  const lazyWant = rowsIn(new TextDecoder().decode(manifest), LAZY);
+  const parts = [await bytesOf(`bundle/${EAGER}`), await bytesOf(`bundle/${LAZY}`)];
+  const b = MapBundle.from_buffers(manifest, NAMES, parts);
+  const eager = b.eager_rows(EAGER);
+  const lazy = await b.lazy_rows(LAZY);
+  return {
+    ok: eager === rowsWant && lazy === lazyWant,
+    detail: `eager_rows=${eager} want=${rowsWant} lazy_rows=${lazy} want=${lazyWant}`,
+  };
+});
+
+await run("buf-manifest-flip", async () => {
+  const text = flipDigest(await textOf("bundle/manifest.json"), EAGER);
+  const manifest = new TextEncoder().encode(text);
+  const parts = [await bytesOf(`bundle/${EAGER}`), await bytesOf(`bundle/${LAZY}`)];
+  return refusedNaming(() => MapBundle.from_buffers(manifest, NAMES, parts), EAGER);
+});
+
+await run("buf-data-flip", async () => {
+  const manifest = await bytesOf("bundle/manifest.json");
+  const parts = [flipMiddleByte(await bytesOf(`bundle/${EAGER}`)), await bytesOf(`bundle/${LAZY}`)];
+  return refusedNaming(() => MapBundle.from_buffers(manifest, NAMES, parts), EAGER);
+});
+
+await run("buf-lazy-flip", async () => {
+  const manifest = await bytesOf("bundle/manifest.json");
+  const parts = [await bytesOf(`bundle/${EAGER}`), flipMiddleByte(await bytesOf(`bundle/${LAZY}`))];
+  const b = MapBundle.from_buffers(manifest, NAMES, parts);
+  return refusedNaming(() => b.lazy_rows(LAZY), LAZY);
+});
+
+await run("url-manifest-flip", async () => {
+  return refusedNaming(() => MapBundle.open_url("bundle-mflip"), EAGER);
+});
+
+await run("url-data-flip", async () => {
+  return refusedNaming(() => MapBundle.open_url("bundle-dflip"), EAGER);
+});
+
+out.textContent = lines.join("\n") + `\nDONE ${ran}\n`;
+</script>
+</body>
+</html>

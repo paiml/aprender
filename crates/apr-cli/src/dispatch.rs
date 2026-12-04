@@ -103,14 +103,88 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             aprender_contracts_cli::dispatch(command.clone())
                 .map_err(|e| CliError::ValidationFailed(format!("pv: {e}"))),
         ),
+        _ => dispatch_render_cli_commands(cli),
+    }
+}
+
+/// The plot, map and readme verbs: split from `dispatch_sibling_cli_commands` to keep its
+/// complexity under the pre-commit threshold.
+fn dispatch_render_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
+    match cli.command.as_ref() {
         #[cfg(feature = "visualization")]
         Commands::Plot(args) => Some(plot_result(args, cli.json, cli.quiet)),
+        #[cfg(feature = "visualization")]
+        Commands::Map(MapCommand::Bundle(args)) => {
+            Some(map_bundle_result(args, cli.json, cli.quiet))
+        }
         Commands::Readme(action) => Some(readme_result(action)),
         #[cfg(feature = "visualization")]
         Commands::Map(MapCommand::Bundle(args)) => {
             Some(map_bundle_result(args, cli.json))
         }
         _ => None,
+    }
+}
+
+/// `apr map bundle` (APR-MAP-001 MAP-4): `trueno_viz::bundle::cli` builds and writes the bundle;
+/// this only passes the paths through and prints its report: text, or one JSON object under
+/// `--json`. Every refusal names the offending path or input; a write failure exits as I/O.
+#[cfg(feature = "visualization")]
+fn map_bundle_result(args: &MapBundleFlags, json: bool, quiet: bool) -> Result<(), CliError> {
+    let value_columns = batuta_common::cli_roles::strings(&args.values);
+    let summary =
+        trueno_viz::bundle::cli::run_map_bundle(&trueno_viz::bundle::cli::MapBundleArgs {
+            shapes: args.shapes.as_path(),
+            topojson: args.topojson,
+            join_property: args.join.as_str(),
+            csv: args.csv.as_path(),
+            key_column: args.key.as_str(),
+            value_columns: &value_columns,
+            hex_radius: args.hex_radius,
+            out: args.out.as_path(),
+            force: args.force,
+        })
+        .map_err(map_bundle_error_to_cli)?;
+    // No `quiet` branch: the crate-wide print macros already drop text under --quiet, and
+    // --quiet never suppresses --json (contracts/apr-global-verbosity-wiring-v1.yaml).
+    let _ = quiet;
+    if json {
+        println!("{}", map_bundle_summary_json(&summary));
+    } else {
+        print!("{}", summary.render());
+    }
+    Ok(())
+}
+
+/// The `--json` report: one object, the parts in manifest order and the eager gzip total.
+#[cfg(feature = "visualization")]
+fn map_bundle_summary_json(summary: &trueno_viz::bundle::cli::Summary) -> serde_json::Value {
+    use trueno_viz::bundle::manifest::PartKind;
+    let parts: Vec<serde_json::Value> = summary
+        .parts
+        .iter()
+        .map(|p| {
+            let kind = match p.kind {
+                PartKind::Eager => "eager",
+                PartKind::Lazy => "lazy",
+            };
+            serde_json::json!({"name": p.name, "kind": kind, "bytes": p.bytes, "rows": p.rows})
+        })
+        .collect();
+    serde_json::json!({"parts": parts, "eager_gzip_bytes": summary.eager_gzip_bytes})
+}
+
+/// A refused input or flag is `InvalidInput` (4). A file that could not be written is an I/O
+/// failure (7), named by path, so a full disk is not reported as a bad argument.
+#[cfg(feature = "visualization")]
+fn map_bundle_error_to_cli(e: trueno_viz::bundle::cli::MapBundleError) -> CliError {
+    use trueno_viz::bundle::cli::MapBundleError;
+    match e {
+        MapBundleError::Refused(e) => CliError::InvalidInput(format!("map bundle: {e}")),
+        MapBundleError::Write { path, source } => CliError::Io(std::io::Error::new(
+            source.kind(),
+            format!("map bundle: cannot write {}: {source}", path.display()),
+        )),
     }
 }
 
