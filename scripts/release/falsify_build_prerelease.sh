@@ -42,7 +42,7 @@ expect_rc() {
 
 # expect_has NAME NEEDLE: $out must contain the fixed string NEEDLE
 expect_has() {
-	if printf '%s\n' "$out" | grep -qF -- "$2"; then
+	if grep -qF -- "$2" <<<"$out"; then
 		pass=$((pass + 1))
 	else
 		fail=$((fail + 1))
@@ -52,7 +52,7 @@ expect_has() {
 
 # expect_lacks NAME NEEDLE: $out must not contain the fixed string NEEDLE
 expect_lacks() {
-	if printf '%s\n' "$out" | grep -qF -- "$2"; then
+	if grep -qF -- "$2" <<<"$out"; then
 		fail=$((fail + 1))
 		echo "FAIL $1: output has forbidden [$2]"
 	else
