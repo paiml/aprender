@@ -138,6 +138,28 @@ if [ "${1:-}" = "--self-test" ]; then
     check "row 12 unreadable preprocessor/0/0 falls back" "$t/ur12" fallback
     chmod 755 "$t/ur12/preprocessor/0/0"
   fi
+  # row 13: a stray unreadable dir under preprocessor/ is outside sccache's shard tree, so it is kept (no slash)
+  mkdir -p "$t/s13/preprocessor/lost"; chmod 000 "$t/s13/preprocessor/lost"
+  check "row 13 unreadable stray dir under preprocessor/ is kept (no slash)" "$t/s13" keep
+  # row 14: the same stray dir with a trailing slash on the cache dir gives the same answer
+  check "row 14 unreadable stray dir under preprocessor/ is kept (trailing slash)" "$t/s13/" keep
+  chmod 755 "$t/s13/preprocessor/lost"
+  # row 15: churn. A leaf shard dir holding thousands of cache objects, emptied while the probe runs, must not
+  # fall back. A walk that lists a leaf and stats each entry fails with ENOENT on the first unlink.
+  mkdir -p "$t/ch15/0/0"
+  ( while :; do for i in $(seq 3000); do : > "$t/ch15/0/0/f$i"; done
+      for f in "$t"/ch15/0/0/f*; do rm -f "${f:?}"; done; done ) >/dev/null 2>&1 &
+  churn=$!
+  miss=0
+  for _ in $(seq 20); do
+    got=$(RUNNER_TEMP="$t" choose "$t/ch15" 2>/dev/null) || got=""
+    [ "$got" = "$t/ch15" ] || miss=$((miss + 1))
+  done
+  kill "$churn" 2>/dev/null || true
+  wait "$churn" 2>/dev/null || true
+  if [ "$miss" = 0 ]; then echo "ok    row 15 churn in a leaf shard dir keeps the cache (20 runs)"
+  else echo "FAIL  row 15 churn in a leaf shard dir fell back $miss of 20 runs"; fails=1; fi
+  exit "$fails"
   exit "$fails"
 fi
 
