@@ -249,6 +249,27 @@ impl AccessibilityAudit {
         }
     }
 
+    /// Check foreground/background pairs against the WCAG 1.4.3 normal-text
+    /// floor (`MIN_CONTRAST_NORMAL`). One Major issue is recorded per failing
+    /// pair, carrying that pair's context. Slice of #7889.
+    pub fn check_contrast(&mut self, pairs: &[(Color, Color, &str)]) {
+        for (fg, bg, context) in pairs {
+            let before = self.contrast.failing_pairs.len();
+            self.contrast.add_pair(*fg, *bg, *context);
+            if self.contrast.failing_pairs.len() > before {
+                self.add_issue(
+                    AccessibilityIssue::new(
+                        "1.4.3",
+                        "Text contrast is below the WCAG AA minimum",
+                        Severity::Major,
+                    )
+                    .with_context(*context)
+                    .with_fix("Increase contrast ratio to at least 4.5:1 for normal text"),
+                );
+            }
+        }
+    }
+
     /// Add an issue
     pub fn add_issue(&mut self, issue: AccessibilityIssue) {
         // Deduct points based on severity
