@@ -482,6 +482,20 @@ CASES
     # The mutations are self-test-only: without TREE_READER_SELF_TEST the switch is inert.
     row 1 "the mutation switches are inert outside --self-test (TREE_READER_SELF_TEST unset -> the real golden)" '^[<>]' \
         env -u TREE_READER_SELF_TEST TREE_READER_MUTATE_FLAT=1 bash -c "bash '$T' --derive '$FX' 2>/dev/null | diff '$FX/derived.flat.golden.txt' -"
+    # --- PR 7955 defects: a failing discovery producer must fail CLOSED, never a partial list.
+    # Shims put on PATH for one invocation only. The find shim prints the first 3 real
+    # rows then exits 1; the grep shim fails (rc 2) only on the cfg(test) producer, so
+    # the tests/ producer succeeds first and the list is partial.
+    local real_find real_grep shf shg
+    real_find=$(command -v find); real_grep=$(command -v grep)
+    shf="$td/shim-find"; shg="$td/shim-grep"; mkdir -p "$shf" "$shg"
+    printf '#!/bin/bash\n"%s" "$@" | head -n 3\nexit 1\n' "$real_find" > "$shf/find"
+    printf '#!/bin/bash\ncase "$*" in *cfg*) exit 2 ;; esac\nexec "%s" "$@"\n' "$real_grep" > "$shg/grep"
+    chmod +x "$shf/find" "$shg/grep"
+    row 1 "MUTANT: a failing find -> --print fails closed (rc 1), never a partial list at rc 0" \
+        'discovery producer failed' env PATH="$shf:$PATH" bash "$T" --print "$td"
+    row 1 "MUTANT: a partial wired_targets (cfg(test) producer fails after tests/) -> --check-derived RED, never PASS" \
+        '^FAIL' env PATH="$shg:$PATH" bash "$T" --check-derived "$td"
     # The real tree: every lib row carries a module, or its 2-column fallback was warned about.
     n=$((n + 1))
     bash "$T" --derive . > "$td/real.out" 2> "$td/real.warn" || true
