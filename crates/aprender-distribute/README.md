@@ -55,17 +55,19 @@ cargo build --release   # library crate; no binary
 
 ## Quick Start
 
-Add to your `Cargo.toml`:
+Add to your `Cargo.toml`. The package is `aprender-distribute`; the library crate it provides is named `repartir`, so code imports `repartir::...`:
 
 ```toml
 [dependencies]
-aprender-distribute = "0.71"
+aprender-distribute = "0.76"
 tokio = { version = "1.35", features = ["rt-multi-thread", "macros"] }
 ```
 
 ### Basic Example
 
-```rust
+This block spawns `/bin/echo`, so it is compiled but not run by `cargo test --doc`.
+
+```rust,no_run
 use repartir::{Pool, task::{Task, Backend}};
 
 #[tokio::main]
@@ -127,7 +129,7 @@ Repartir v2.0 introduces **Parquet checkpoint storage** and **data-locality awar
 
 Enable persistent checkpointing with Apache Parquet format (5-10x compression vs JSON):
 
-```rust
+```text
 use repartir::checkpoint::{CheckpointManager, CheckpointId};
 use repartir::task::TaskState;
 
@@ -163,15 +165,15 @@ cargo run --example checkpoint_example --features checkpoint
 
 Minimize network transfers by scheduling tasks on workers that already have required data:
 
-```rust
-use repartir::{Pool, task::Task, scheduler::Scheduler};
+```text
+use repartir::{task::Task, scheduler::{Scheduler, WorkerId}};
 
 #[tokio::main]
 async fn main() -> repartir::error::Result<()> {
     let scheduler = Scheduler::with_capacity(100);
 
     // Track data locations
-    let worker_id = uuid::Uuid::new_v4();
+    let worker_id = WorkerId::new();
     scheduler.data_tracker()
         .track_data("dataset_A", worker_id).await;
     scheduler.data_tracker()
@@ -209,7 +211,7 @@ async fn main() -> repartir::error::Result<()> {
 
 High-performance tensor operations with automatic SIMD optimization:
 
-```rust
+```text
 use repartir::tensor::{TensorExecutor, Tensor};
 use repartir::task::Backend;
 
@@ -262,32 +264,32 @@ Repartir supports multiple execution backends via feature flags:
 ```toml
 [dependencies]
 # CPU only (default)
-aprender-distribute = "0.71"
+aprender-distribute = "0.76"
 
 # With GPU support (v1.1+)
-aprender-distribute = { version = "0.71", features = ["gpu"] }
+aprender-distribute = { version = "0.76", features = ["gpu"] }
 
 # With remote execution (v1.1+)
-aprender-distribute = { version = "0.71", features = ["remote"] }
+aprender-distribute = { version = "0.76", features = ["remote"] }
 
 # With TLS encryption (v1.1+)
-aprender-distribute = { version = "0.71", features = ["remote-tls"] }
+aprender-distribute = { version = "0.76", features = ["remote-tls"] }
 
 # With Parquet checkpointing (v2.0+)
-aprender-distribute = { version = "0.71", features = ["checkpoint"] }
+aprender-distribute = { version = "0.76", features = ["checkpoint"] }
 
 # With SIMD tensor operations (v2.0+)
-aprender-distribute = { version = "0.71", features = ["tensor"] }
+aprender-distribute = { version = "0.76", features = ["tensor"] }
 
 # All features
-aprender-distribute = { version = "0.71", features = ["full"] }
+aprender-distribute = { version = "0.76", features = ["full"] }
 ```
 
 ### GPU Executor (v1.1+)
 
 The GPU executor uses [wgpu](https://wgpu.rs/) for cross-platform GPU compute:
 
-```rust
+```text
 use repartir::executor::gpu::GpuExecutor;
 use repartir::executor::Executor;
 
@@ -316,7 +318,7 @@ cargo run --example gpu_detect --features gpu
 
 Secure remote execution with TLS/SSL encryption using [rustls](https://github.com/rustls/rustls):
 
-```rust
+```text
 use repartir::executor::tls::TlsConfig;
 
 #[tokio::main]
@@ -359,7 +361,7 @@ Advanced messaging for distributed coordination with PUB/SUB and PUSH/PULL patte
 
 One publisher broadcasts to multiple subscribers:
 
-```rust
+```text
 use repartir::messaging::{PubSubChannel, Message};
 
 #[tokio::main]
@@ -374,7 +376,7 @@ async fn main() -> repartir::error::Result<()> {
     channel.publish("events", Message::text("Task completed")).await?;
 
     // All subscribers receive broadcast
-    if let Some(msg) = events.recv().await {
+    if let Ok(msg) = events.recv().await {
         println!("Event: {}", msg.as_text()?);
     }
 
@@ -388,7 +390,7 @@ async fn main() -> repartir::error::Result<()> {
 
 Work distribution with automatic load balancing:
 
-```rust
+```text
 use repartir::messaging::{PushPullChannel, Message};
 
 #[tokio::main]
@@ -418,7 +420,7 @@ cargo run --example pushpull_example
 
 Repartir follows a clean, layered architecture with pepita providing low-level primitives:
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────────┐
 │                         repartir                                 │
 │                  (High-level Distributed API)                    │
@@ -468,7 +470,7 @@ Repartir v2.0 integrates with [pepita](../pepita) for hardware-accelerated execu
 
 Execute vectorized operations using AVX-512/AVX2/SSE/NEON:
 
-```rust
+```text
 use repartir::executor::simd::{SimdExecutor, SimdTask};
 
 #[tokio::main]
@@ -495,7 +497,7 @@ async fn main() -> repartir::error::Result<()> {
 
 Hardware-isolated execution with sub-100ms cold start:
 
-```rust
+```text
 use repartir::executor::microvm::{MicroVmExecutor, MicroVmExecutorConfig};
 
 #[tokio::main]
@@ -520,7 +522,7 @@ async fn main() -> repartir::error::Result<()> {
 
 Function-as-a-Service with automatic warm pool management:
 
-```rust
+```text
 use repartir::serverless::{Function, FunctionService, Runtime, Trigger, HttpMethod};
 use std::path::PathBuf;
 
@@ -623,7 +625,7 @@ make tier3
 
 ## Test Results (v2.0.3)
 
-```
+```text
 ✓ 84 tests PASSED (0 warnings)
 ```
 

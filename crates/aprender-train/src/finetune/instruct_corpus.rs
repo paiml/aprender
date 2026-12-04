@@ -99,7 +99,7 @@ pub fn load_instruct_corpus(path: &Path) -> crate::Result<Vec<InstructSample>> {
         if line.is_empty() {
             continue;
         }
-        let sample: InstructSample = serde_json::from_str(line).map_err(|e| {
+        let sample = parse_instruct_line(line).map_err(|e| {
             crate::Error::ConfigError(format!("Invalid JSONL at line {}: {e}", line_num + 1))
         })?;
 
@@ -151,6 +151,44 @@ pub fn instruct_corpus_stats(samples: &[InstructSample]) -> InstructCorpusStats 
         with_system,
         sources,
     }
+}
+
+/// Parses one instruct JSONL line (FT-11a). A row with `response` parses as it always
+/// has. A row with `output` and no `response` is Alpaca: the output is the response, and
+/// a non-empty `input` is appended to the instruction after a blank line. A row with
+/// neither is an error.
+pub fn parse_instruct_line(line: &str) -> Result<InstructSample, String> {
+    // Derived deserializers refuse duplicate keys; a `serde_json::Value` keeps the last one.
+    // So every shape is parsed through a typed struct, never through `Value`.
+    #[derive(Deserialize)]
+    struct Probe {
+        response: Option<serde_json::Value>,
+    }
+    let probe: Probe = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    if probe.response.is_some() {
+        return serde_json::from_str(line).map_err(|e| e.to_string());
+    }
+
+    #[derive(Deserialize)]
+    struct AlpacaRow {
+        instruction: String,
+        #[serde(default)]
+        input: Option<String>,
+        output: Option<String>,
+        #[serde(default)]
+        system: Option<String>,
+        #[serde(default)]
+        metadata: Option<InstructMetadata>,
+    }
+    let row: AlpacaRow = serde_json::from_str(line).map_err(|e| format!("alpaca row: {e}"))?;
+    let output = row.output.ok_or("row has neither response nor output")?;
+    let input = row.input.unwrap_or_default();
+    let instruction = if input.trim().is_empty() {
+        row.instruction
+    } else {
+        format!("{}\n\n{input}", row.instruction)
+    };
+    Ok(InstructSample { instruction, response: output, system: row.system, metadata: row.metadata })
 }
 
 #[cfg(test)]
@@ -312,4 +350,67 @@ pub fn load_preference_pairs(path: &std::path::Path) -> Result<Vec<PreferenceSam
         samples.push(sample);
     }
     Ok(samples)
+}
+
+/// FT-11a: Alpaca rows (`output`, optional `input`) load alongside `response` rows.
+#[cfg(test)]
+mod alpaca_tests {
+    use super::*;
+
+    #[test]
+    fn alpaca_row_loads_with_input_appended() {
+        let s = parse_instruct_line(r#"{"instruction":"Add","input":"1 2","output":"3"}"#)
+            .expect("alpaca row must parse");
+        assert_eq!(s.instruction, "Add\n\n1 2");
+        assert_eq!(s.response, "3");
+
+        let no_input = parse_instruct_line(r#"{"instruction":"Hi","input":"","output":"Hello"}"#)
+            .expect("empty input is not appended");
+        assert_eq!(no_input.instruction, "Hi");
+
+        assert!(parse_instruct_line(r#"{"instruction":"Hi"}"#).is_err());
+    }
+
+    #[test]
+    fn alpaca_row_keeps_system_and_metadata() {
+        let s = parse_instruct_line(
+            r#"{"instruction":"Hi","output":"Yo","system":"Answer in French","metadata":{"source":"alp","complexity":2}}"#,
+        )
+        .expect("alpaca row must parse");
+        assert_eq!(s.system.as_deref(), Some("Answer in French"));
+        let meta = s.metadata.expect("metadata must be kept");
+        assert_eq!(meta.source.as_deref(), Some("alp"));
+        assert_eq!(meta.complexity, Some(2));
+    }
+
+    #[test]
+    fn alpaca_row_refuses_non_string_input() {
+        let err = parse_instruct_line(r#"{"instruction":"Add","input":[1,2],"output":"3"}"#)
+            .expect_err("non-string input must be refused, not dropped");
+        assert!(err.contains("expected a string"), "unclear error: {err}");
+    }
+
+    #[test]
+    fn alpaca_row_null_input_is_absent() {
+        let s = parse_instruct_line(r#"{"instruction":"Hi","input":null,"output":"Yo"}"#)
+            .expect("null input reads as absent");
+        assert_eq!(s.instruction, "Hi");
+    }
+
+    #[test]
+    fn duplicate_keys_are_refused() {
+        assert!(
+            parse_instruct_line(r#"{"instruction":"a","response":"b","response":"c"}"#).is_err(),
+            "duplicate response must be refused"
+        );
+        assert!(
+            parse_instruct_line(r#"{"instruction":"a","output":"b","output":"c"}"#).is_err(),
+            "duplicate output must be refused"
+        );
+        assert!(
+            parse_instruct_line(r#"{"instruction":"a","input":"x","input":"y","output":"b"}"#)
+                .is_err(),
+            "duplicate input must be refused"
+        );
+    }
 }

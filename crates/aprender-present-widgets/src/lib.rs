@@ -13,6 +13,7 @@ pub mod data_card;
 pub mod data_table;
 pub mod formats;
 pub mod grid;
+pub mod histogram;
 pub mod image;
 pub mod list;
 pub mod menu;
@@ -25,6 +26,7 @@ pub mod sample_window;
 pub mod select;
 pub mod slider;
 pub mod stack;
+pub mod stat_tile;
 pub mod tabs;
 pub mod text;
 pub mod text_input;
@@ -44,6 +46,7 @@ pub use data_table::{
     TextAlign,
 };
 pub use grid::Grid;
+pub use histogram::{Brush, Histogram, HistogramError, Scale};
 pub use image::{Image, ImageFit};
 pub use list::{
     List, ListDirection, ListItem, ListItemClicked, ListItemSelected, ListScrolled, SelectionMode,
@@ -60,6 +63,7 @@ pub use sample_window::SampleWindow;
 pub use select::{Select, SelectOption, SelectionChanged};
 pub use slider::{Slider, SliderChanged};
 pub use stack::{Stack, StackAlignment, StackFit};
+pub use stat_tile::StatTile;
 pub use tabs::{Tab, TabChanged, TabOrientation, Tabs};
 pub use text::Text;
 pub use text_input::{TextChanged, TextInput, TextSubmitted};

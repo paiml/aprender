@@ -178,6 +178,31 @@ fn unregistered_lens_refuses_and_changes_nothing() {
 }
 
 #[test]
+fn switch_to_unregistered_lens_refuses_and_changes_nothing() {
+    // Mutation: dropping the registry check in `switch_lens` turns this red: the cache would
+    // take lens 9 as active and count its render.
+    let (live, mut cache) = setup();
+    let before = cache.clone();
+    let err = live.switch_lens(&mut cache, 9);
+    assert_eq!(err, Err(MapError::UnknownLens(9)));
+    assert_eq!(cache.active_lens(), Some(ACTIVE));
+    assert_eq!(
+        cache, before,
+        "refused switch changed the cache or counted a render"
+    );
+}
+
+#[test]
+fn switch_to_registered_lens_still_switches_and_renders_once() {
+    let (live, mut cache) = setup();
+    let out = live
+        .switch_lens(&mut cache, INACTIVE)
+        .expect("registered lens");
+    assert_eq!(out.renders.lens, 1);
+    assert_eq!(cache.active_lens(), Some(INACTIVE));
+}
+
+#[test]
 fn register_refuses_a_second_registration() {
     // Mutation: overwriting the column on re-register resets its seq and values (turns red).
     let (mut live, mut cache) = setup();
