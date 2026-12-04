@@ -549,6 +549,31 @@ mod tests {
     }
 
     #[test]
+    fn test_text_heading_level_emits_h1_to_h6() {
+        for level in 1u8..=6 {
+            let html = Text::new("x").with_heading_level(level).to_html();
+            assert!(html.starts_with(&format!("<h{level}")), "{html}");
+            assert!(html.ends_with(&format!("</h{level}>")), "{html}");
+            assert!(html.contains("brick-text"));
+        }
+    }
+
+    #[test]
+    fn test_text_heading_level_out_of_range_refused() {
+        for level in [0u8, 7, 255] {
+            let html = Text::new("x").with_heading_level(level).to_html();
+            assert!(html.starts_with("<span"), "{html}");
+            assert!(html.ends_with("</span>"), "{html}");
+        }
+    }
+
+    #[test]
+    fn test_text_heading_level_still_escapes() {
+        let html = Text::new("<b>").with_heading_level(2).to_html();
+        assert!(html.contains("&lt;b&gt;"), "{html}");
+    }
+
+    #[test]
     fn test_text_to_html_default_test_id() {
         let t = Text::new("Hello");
         let html = t.to_html();
