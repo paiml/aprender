@@ -623,8 +623,35 @@ CASES
     row 1 "MUTANT: a grep error reading the workflow excludes (full_tier_excludes) -> --check-derived RED" \
         '^FAIL' env PATH="$shx:$PATH" bash "$T" --check-derived "$td"
     # The wired-partial self-test hook was read by wired_targets but set by NO row (dead).
-    row 1 "MUTANT: wired_targets emits its rows then rc 1 (TREE_READER_MUTATE_WIRED_PARTIAL) -> --check-derived RED" \
-        '^FAIL' env TREE_READER_MUTATE_WIRED_PARTIAL=1 bash "$T" --check-derived "$td"
+    # Asserts check_derived's OWN verdict line: the mutant prints a '^FAIL' of its own, so a
+    # check_derived that lost its explicit status (errexit exits silently) would still match '^FAIL'.
+    row 1 "MUTANT: wired_targets emits its rows then rc 1 (TREE_READER_MUTATE_WIRED_PARTIAL) -> --check-derived RED with its own verdict" \
+        'the tree-reader derivation failed' env TREE_READER_MUTATE_WIRED_PARTIAL=1 bash "$T" --check-derived "$td"
+    # PR 7960 defects: a failing `head` in full_tier_excludes read as "no excludes" (the
+    # excluded crate came back at rc 0). The tree has one excluded crate, so a fail-open
+    # shows as a list that includes it.
+    local real_head shh shg2
+    real_head=$(command -v head)
+    mkdir -p "$td/exc/.github/workflows" "$td/exc/crates/gamma/tests"
+    printf 'jobs:\n  t:\n    steps:\n      - run: cargo nextest run --profile ci --workspace --lib --exclude gamma\n' > "$td/exc/.github/workflows/ci.yml"
+    printf '#[test] fn t() { let _ = std::fs::read_to_string("README.md"); }\n' > "$td/exc/crates/gamma/tests/readme.rs"
+    shh=$(shim head head 'exit 2' "$real_head")
+    row 1 "MUTANT: a failing head reading the workflow excludes (full_tier_excludes) -> --print fails closed, never a list" \
+        'discovery producer failed' env PATH="$shh:$PATH" bash "$T" --print "$td/exc"
+    # The unwired half had no self-test row: a names_test producer error must give no list
+    # (--print-unwired), no verdict (--check-unwired) and no ledger write (--update).
+    row 1 "MUTANT: a names grep error in the unwired derivation -> --print-unwired RED, no partial list" \
+        'discovery producer failed' env PATH="$shn:$PATH" bash "$T" --print-unwired "$td"
+    printf '# ledger\n' > "$td/ledger.txt"
+    row 1 "MUTANT: a names grep error during --check-unwired -> RED, no verdict from a partial list" \
+        'no verdict' env PATH="$shn:$PATH" bash "$T" --check-unwired "$td" "$td/ledger.txt"
+    printf 'SENTINEL\n' > "$td/ledger-upd.txt"
+    row 1 "MUTANT: a names grep error during --update -> exit 1 and the ledger is NOT rewritten" \
+        'SENTINEL-KEPT' bash -c "PATH='$shn':\$PATH bash '$T' --update '$td' '$td/ledger-upd.txt' >/dev/null 2>&1; rc=\$?; grep -q SENTINEL '$td/ledger-upd.txt' && echo SENTINEL-KEPT; exit \$rc"
+    # registry_body: an unreadable ledger is "could not be read", never an empty ledger that drifts.
+    shg2=$(shim ledger grep 'case "$*" in *"(#|"*) exit 2 ;; esac' "$real_grep")
+    row 1 "MUTANT: an unreadable ledger (registry_body grep rc 2) -> --check-unwired says 'could not be read', not drift" \
+        'could not be read' env PATH="$shg2:$PATH" bash "$T" --check-unwired "$td" "$td/ledger.txt"
     # The real tree: every lib row carries a module, or its 2-column fallback was warned about.
     n=$((n + 1))
     bash "$T" --derive . > "$td/real.out" 2> "$td/real.warn" || true
