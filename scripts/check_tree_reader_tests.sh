@@ -286,7 +286,9 @@ full_tier_excludes() { # full_tier_excludes <root> -> one crate per line. rc 2 =
     # captured, never a pipeline's: a failed grep must not read as "no excludes".
     rc=0; line=$(grep -rhoE 'nextest run --profile ci --workspace --lib( --exclude [a-z0-9-]+)+' "${paths[@]}") || rc=$?
     if [ "$rc" -gt 1 ]; then printf 'FAIL  discovery producer failed (rc=%s): grep for the full-tier excludes under %s — no partial list\n' "$rc" "$root" >&2; return 2; fi
-    line=$(head -n 1 <<< "$line")
+    # head has its own status: a failed head must not read as "no excludes".
+    rc=0; line=$(head -n 1 <<< "$line") || rc=$?
+    if [ "$rc" -gt 0 ]; then printf 'FAIL  discovery producer failed (rc=%s): head over the full-tier line under %s — no partial list\n' "$rc" "$root" >&2; return 2; fi
     [ -n "$line" ] || return 0
     rc=0; excl=$(grep -oE -- '--exclude [a-z0-9-]+' <<< "$line") || rc=$?
     if [ "$rc" -gt 1 ]; then printf 'FAIL  discovery producer failed (rc=%s): grep for the exclude names under %s — no partial list\n' "$rc" "$root" >&2; return 2; fi
