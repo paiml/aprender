@@ -146,7 +146,7 @@ fi
 
 # --- Step 4: emit evidence JSON -----------------------------------------
 HOSTNAME_VAL="$(hostname)"
-APR_VERSION="$( "$APR_BINARY" --version 2>/dev/null | head -n 1 )"; APR_VERSION="${APR_VERSION:-unknown}"
+APR_VERSION="$( { "$APR_BINARY" --version 2>/dev/null || true; } | head -n 1 )"; APR_VERSION="${APR_VERSION:-unknown}"
 # Same SOURCE_DATE_EPOCH convention as START_EPOCH/END_EPOCH above.
 DATE_UTC="$(date -u -d "@${SOURCE_DATE_EPOCH:-$(date -u +%s)}" +%Y-%m-%d)"
 
