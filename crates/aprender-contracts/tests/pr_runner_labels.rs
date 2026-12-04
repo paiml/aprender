@@ -752,11 +752,15 @@ fn round19_discrim_self_test_rows_match_the_lib_judge() {
         "runs-on: [self-hosted, Linux, X64, mq]  # kfocus host",
         "runs-on: [self-hosted, Linux, X64, perf-solo]",
         "runs-on: [self-hosted, Linux, X64, pr-x64, aprender]",
+        // tier2 is the dedicated tier-2 pool label; main's line grep never saw the 19 tier2 jobs, ruling usf-cop ORDER 146 r19
+        "runs-on: [self-hosted, Linux, X64, tier2]",
     ];
     const NOMATCH: &[&str] = &[
         "runs-on: [self-hosted, Linux, X64, aprender]  # pr-x64",
         "runs-on: [self-hosted, Linux, X64]",
         "runs-on: [self-hosted, Linux, X64]  # kfocus, mq, clean-room",
+        // burst-public is not in DISCRIM: no real-tree job needs it (burst-x64 alone discriminates the three ci.yml jobs)
+        "runs-on: [self-hosted, Linux, X64, burst-public]",
     ];
     for row in MATCH {
         assert!(

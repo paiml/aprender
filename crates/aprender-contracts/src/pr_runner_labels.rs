@@ -1076,7 +1076,7 @@ fn labels_eq(got: &Labels, want: &[&str]) -> bool {
 
 /// Labels that discriminate a self-hosted runner from the bare default pool (aprender#2269). GitHub adds
 /// self-hosted, Linux, X64, ARM64 and macOS to every runner, so a job naming only those lands on any of them.
-const DISCRIM: [&str; 18] = [
+const DISCRIM: [&str; 17] = [
     "clean-room",
     "cuda",
     "gpu",
@@ -1094,7 +1094,6 @@ const DISCRIM: [&str; 18] = [
     "tier2",
     "pr-x64",
     "burst-x64",
-    "burst-public",
 ];
 
 /// One workflow_dispatch choice input. `options` are ASCII-folded (`ascii_key`); a non-ASCII option folds to "" so it
