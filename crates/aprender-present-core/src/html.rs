@@ -41,3 +41,49 @@ mod tests {
         assert_eq!(escape_html("&amp;"), "&amp;amp;");
     }
 }
+
+#[cfg(test)]
+mod prerender_tests {
+    use super::prerender;
+    use crate::brick_types::{Brick, BrickAssertion, BrickBudget, BrickVerification};
+    use std::time::Duration;
+
+    struct Stub;
+
+    impl Brick for Stub {
+        fn brick_name(&self) -> &'static str {
+            "stub"
+        }
+        fn assertions(&self) -> &[BrickAssertion] {
+            &[]
+        }
+        fn budget(&self) -> BrickBudget {
+            BrickBudget::default()
+        }
+        fn verify(&self) -> BrickVerification {
+            BrickVerification {
+                passed: vec![],
+                failed: vec![],
+                verification_time: Duration::ZERO,
+            }
+        }
+        fn to_html(&self) -> String {
+            "<h2>Hi</h2>".to_string()
+        }
+        fn to_css(&self) -> String {
+            ".brick-stub { display: block; }".to_string()
+        }
+    }
+
+    #[test]
+    fn prerender_wraps_brick_in_static_document() {
+        let doc = prerender(&Stub);
+        assert!(doc.starts_with("<!DOCTYPE html>"), "{doc}");
+        assert!(
+            doc.contains("<style>.brick-stub { display: block; }</style>"),
+            "{doc}"
+        );
+        assert!(doc.contains("<body><h2>Hi</h2></body>"), "{doc}");
+        assert!(doc.ends_with("</html>"), "{doc}");
+    }
+}
