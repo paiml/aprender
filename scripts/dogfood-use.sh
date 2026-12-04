@@ -44,7 +44,9 @@ if [ -z "${BIN:-}" ] || [ ! -x "${BIN:-}" ]; then
     fi
 fi
 
-VERSION_LINE=$("$BIN" --version 2>&1 | head -n 1)
+VERSION_FULL=$("$BIN" --version 2>&1) || true
+# Line 1 in shell: under pipefail, `| head -n 1` can SIGPIPE the binary when the trailer line follows.
+VERSION_LINE=${VERSION_FULL%%$'\n'*}
 printf 'dogfood-use: %s\n  %s\n' "$BIN" "$VERSION_LINE"
 
 # Provenance: the binary must carry the commit under test. A dogfood run against
