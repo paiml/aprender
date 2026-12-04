@@ -98,6 +98,23 @@ verify_file() {
   else
     row "the jq step does not soften its failure (no '|| true', no continue-on-error)" 0
   fi
+  # The guard reads step text INCLUDING comments: a comment inside a run block is part of
+  # the run string it scans, so a script path named in a comment makes the step look like
+  # it runs that script. The raw step text (comments kept) must not name the one-gate
+  # parity script, which make guards-local cannot reach (run 47380546427's guard-tree red).
+  local raw
+  raw=$(awk '
+    /^  workspace-test-shard:$/ { in_sec = 1; next }
+    in_sec && (/^  [A-Za-z0-9_-]+:$/ || /^[^ \t#]/) { in_sec = 0; in_step = 0; next }
+    in_sec && /^      - name: Integration tests$/ { in_step = 1; print; next }
+    in_step && /^      - / { in_step = 0 }
+    in_step { print }
+  ' "$sections")
+  if grep -Fq 'check_one_gate_parity.sh' <<<"$raw"; then
+    row "the step text (comments included) does not name scripts/check_one_gate_parity.sh" 0
+  else
+    row "the step text (comments included) does not name scripts/check_one_gate_parity.sh" 1
+  fi
   return "$fail"
 }
 
