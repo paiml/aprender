@@ -182,7 +182,12 @@ pub fn judge_text(wf: &str, text: &str) -> Vec<String> {
         Some(Value::Mapping(j)) if !j.is_empty() => j,
         _ => return vec![file_fail(wf, "no parseable jobs: block (fail closed)")],
     };
-    let (mut out, seen_clean) = judge_jobs(&cx, jobs);
+    let mut out: Vec<String> = runs_on_shape_refusals(top)
+        .into_iter()
+        .map(|(job, why)| file_fail(wf, &format!("job {job}: runs-on shape refused: {why}")))
+        .collect();
+    let (judged, seen_clean) = judge_jobs(&cx, jobs);
+    out.extend(judged);
     if cx.release_file && !seen_clean {
         out.push(file_fail(wf, "release workflow has no clean-room job"));
     }
@@ -659,6 +664,12 @@ fn tokens(text: &str) -> Labels {
 /// split like a literal runs-on.
 fn string_labels(s: &str) -> Result<Labels, String> {
     let t = s.trim();
+    if t.starts_with('"') {
+        // A JSON string scalar: the callee's fromJSON decodes it, so the escapes must decode too.
+        let one: String = serde_json::from_str(t)
+            .map_err(|e| format!("label string is not a JSON string (fail closed): {e}"))?;
+        return Ok(vec![one.trim().to_lowercase()]);
+    }
     if !t.starts_with('[') {
         return Ok(tokens(s));
     }
@@ -1619,6 +1630,249 @@ pub fn matrix_model(job: &Mapping) -> Mx {
     Ok(Some(mx))
 }
 
+/// The runs-on ALLOWLIST (ORDER 146, aprender#7781). A runs-on, and a reusable call's `with.runs_on`, is judged only
+/// when its shape is one of these; every other shape is refused by name, fail closed. Both judges call this.
+///   A  a literal label, or a non-empty list of literal labels;
+///   B  `${{ matrix.K }}` or `${{ fromJSON(matrix.K) }}` where every row of K, and every include/exclude entry, is
+///      literal;
+///   C  a selector `${{ c1 && fromJSON(L1) || ... || fromJSON(Ln) }}` whose every value is a literal label list, its
+///      last alternative unguarded so it cannot be falsy; a list element `${{ inputs.K }}` only in a workflow whose
+///      sole trigger is workflow_dispatch.
+/// Returns `(job id, why)` for each refused job. A trigger this judge cannot read is refused by `judge_text`.
+pub fn runs_on_shape_refusals(top: &Mapping) -> Vec<(String, String)> {
+    let Ok(names) = triggers(top) else {
+        return Vec::new();
+    };
+    let dispatch_only = names.len() == 1 && names[0] == "workflow_dispatch";
+    let Some(Value::Mapping(jobs)) = get(top, "jobs") else {
+        return Vec::new();
+    };
+    jobs.iter()
+        .filter_map(|(k, v)| {
+            let (Some(id), Value::Mapping(job)) = (k.as_str(), v) else {
+                return None;
+            };
+            job_shape(job, dispatch_only)
+                .err()
+                .map(|why| (id.to_string(), why))
+        })
+        .collect()
+}
+
+fn job_shape(job: &Mapping, dispatch_only: bool) -> Result<(), String> {
+    if let Some(Value::Mapping(with)) = key(job, "with") {
+        if let Some(Value::String(s)) = key(&with, "runs_on") {
+            if s.contains("${{") {
+                expr_shape(&s, job)?;
+            } else if s.trim_start().starts_with(['[', '"']) {
+                // A literal JSON label list or string, decoded by the callee's fromJSON.
+                let v: serde_json::Value = serde_json::from_str(s.trim())
+                    .map_err(|_| "a with.runs_on JSON text that does not decode".to_string())?;
+                literal_labels(&v).map_err(|e| format!("with.runs_on: {e}"))?;
+            }
+        }
+    }
+    match key(job, "runs-on") {
+        None => Ok(()),
+        Some(ro) => runs_on_shape(&ro, job, dispatch_only),
+    }
+}
+
+fn runs_on_shape(ro: &Value, job: &Mapping, dispatch_only: bool) -> Result<(), String> {
+    match ro {
+        Value::String(s) if !s.contains("${{") => {
+            if s.trim().is_empty() {
+                Err("an empty runs-on".into())
+            } else {
+                Ok(())
+            }
+        }
+        Value::String(s) => expr_shape(s, job),
+        Value::Sequence(q) if q.is_empty() => Err("an empty runs-on list".into()),
+        Value::Sequence(q) => q.iter().try_for_each(|x| element_shape(x, dispatch_only)),
+        // the mapping form (`group:` / `labels:`) is read by the spot judge, which refuses any key it does not model
+        Value::Mapping(_) => Ok(()),
+        _ => Err("a runs-on that is neither a label, a list, nor an allowlisted expression".into()),
+    }
+}
+
+/// One element of a runs-on list: a literal label, or the operator input of a workflow_dispatch-only file.
+fn element_shape(x: &Value, dispatch_only: bool) -> Result<(), String> {
+    let Value::String(s) = x else {
+        return Err("a runs-on list element that is not a string".into());
+    };
+    if !s.contains("${{") {
+        return if s.trim().is_empty() {
+            Err("an empty runs-on label".into())
+        } else {
+            Ok(())
+        };
+    }
+    let input = s
+        .trim()
+        .strip_prefix("${{")
+        .and_then(|r| r.strip_suffix("}}"))
+        .map(str::trim)
+        .and_then(|r| r.strip_prefix("inputs."))
+        .filter(|k| ident_name(k));
+    match input {
+        Some(_) if dispatch_only => Ok(()),
+        Some(_) => Err(format!(
+            "an operator input {s} outside a workflow_dispatch-only workflow"
+        )),
+        None => Err(format!("a runs-on list element that is an expression: {s}")),
+    }
+}
+
+fn expr_shape(s: &str, job: &Mapping) -> Result<(), String> {
+    let inner = single_expr(s.trim())
+        .ok_or_else(|| format!("text around or beside more than one expression in runs-on: {s}"))?;
+    let (ex, _) =
+        parse(inner).map_err(|e| format!("expression is not allowlisted ({e}): {inner}"))?;
+    match ex {
+        Ex::Matrix(k) | Ex::MatrixJson(k) => matrix_rows_literal(job, &k),
+        other => selector(&other).map_err(|e| format!("{e}: {inner}")),
+    }
+}
+
+/// A selector: an `||` chain whose LAST alternative is an unguarded value (so it cannot be falsy); every earlier
+/// alternative is a guarded value (`cond && value`) or a value.
+fn selector(ex: &Ex) -> Result<(), String> {
+    match ex {
+        Ex::And(..) => Err("a guarded value with no fallback, which can be falsy".into()),
+        Ex::Or(l, r) => {
+            middle(l)?;
+            value(r)
+        }
+        other => value(other),
+    }
+}
+
+fn middle(ex: &Ex) -> Result<(), String> {
+    match ex {
+        Ex::Or(l, r) => {
+            middle(l)?;
+            middle(r)
+        }
+        Ex::And(_, v) => value(v),
+        other => value(other),
+    }
+}
+
+fn value(ex: &Ex) -> Result<(), String> {
+    match ex {
+        Ex::Json(v) => literal_labels(v),
+        Ex::Str(s) => {
+            let v: serde_json::Value = serde_json::from_str(s)
+                .map_err(|_| "a string value that is not a JSON label list".to_string())?;
+            literal_labels(&v)
+        }
+        _ => Err("a selector value that is not a literal label list".into()),
+    }
+}
+
+fn literal_labels(v: &serde_json::Value) -> Result<(), String> {
+    let one = |s: &str| -> Result<(), String> {
+        if s.trim().is_empty() || s.contains("${{") {
+            Err("a label that is empty or an expression".into())
+        } else {
+            Ok(())
+        }
+    };
+    match v {
+        serde_json::Value::String(s) => one(s),
+        serde_json::Value::Array(items) if !items.is_empty() => {
+            items.iter().try_for_each(|i| match i {
+                serde_json::Value::String(s) => one(s),
+                _ => Err("a label list holding a non-string".into()),
+            })
+        }
+        _ => Err("a value that is not a literal label list".into()),
+    }
+}
+
+/// `${{ matrix.K }}`: every row of K, and every include/exclude entry, must be literal, with at least one row.
+fn matrix_rows_literal(job: &Mapping, k: &str) -> Result<(), String> {
+    let matrix = literal_matrix(job)?;
+    let rows = dimension_rows(&matrix, k)? + include_rows(&matrix, k)?;
+    if rows == 0 {
+        return Err(format!("matrix.{k} has no literal rows"));
+    }
+    Ok(())
+}
+
+fn literal_matrix(job: &Mapping) -> Result<Mapping, String> {
+    let Some(Value::Mapping(strategy)) = key(job, "strategy") else {
+        return Err("matrix reference without a literal strategy mapping".into());
+    };
+    match key(&strategy, "matrix") {
+        Some(Value::Mapping(matrix)) => Ok(matrix),
+        _ => Err("strategy.matrix is not a literal mapping".into()),
+    }
+}
+
+/// The literal rows of the dimension `k` itself.
+fn dimension_rows(matrix: &Mapping, k: &str) -> Result<usize, String> {
+    match key(matrix, k) {
+        None => Ok(0),
+        Some(Value::Sequence(v)) => {
+            v.iter().try_for_each(literal_row)?;
+            Ok(v.len())
+        }
+        Some(_) => Err(format!("matrix.{k} is not a literal list")),
+    }
+}
+
+/// The rows `k` takes from `include` (counted) and `exclude` (checked for literals only).
+fn include_rows(matrix: &Mapping, k: &str) -> Result<usize, String> {
+    Ok(entries(matrix, "include", k, true)? + entries(matrix, "exclude", k, false)?)
+}
+
+fn entries(matrix: &Mapping, field: &str, k: &str, counts: bool) -> Result<usize, String> {
+    let items = match key(matrix, field) {
+        None => return Ok(0),
+        Some(Value::Sequence(items)) => items,
+        Some(_) => return Err(format!("matrix {field} is not a literal list")),
+    };
+    let mut rows = 0;
+    for it in &items {
+        if yaml_text(it).contains("${{") {
+            return Err(format!("a matrix {field} entry holds an expression"));
+        }
+        if let (true, Value::Mapping(m)) = (counts, it) {
+            if let Some(r) = key(m, k) {
+                literal_row(&r)?;
+                rows += 1;
+            }
+        }
+    }
+    Ok(rows)
+}
+
+fn literal_row(r: &Value) -> Result<(), String> {
+    if yaml_text(r).contains("${{") {
+        return Err("a matrix row holds an expression".into());
+    }
+    let v = match r {
+        Value::String(s) if s.trim_start().starts_with(['[', '"']) => {
+            serde_json::from_str(s.trim())
+                .map_err(|_| "a matrix row is not JSON label text".to_string())?
+        }
+        Value::String(s) => serde_json::Value::String(s.clone()),
+        Value::Sequence(_) => serde_json::to_value(r).map_err(|e| e.to_string())?,
+        _ => return Err("a matrix row that is not a label list".into()),
+    };
+    literal_labels(&v)
+}
+
+fn yaml_text(v: &Value) -> String {
+    serde_yaml::to_string(v).unwrap_or_default()
+}
+
+fn ident_name(k: &str) -> bool {
+    !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1989,5 +2243,151 @@ mod agy_round5_tests {
     #[test]
     fn reusable_literal_checks_no_synthetic_tags_event() {
         assert!(!PUSH_OR_TAG_TRIGGERS.contains(&"tags"));
+    }
+}
+
+/// ORDER 146 round 7 (aprender#7781): every lane example, verbatim, red first. Each must be refused.
+#[cfg(test)]
+mod agy7_tests {
+    use super::judge_text;
+
+    fn red(wf: &str, text: &str) -> Vec<String> {
+        let lines = judge_text(wf, text);
+        assert!(!lines.is_empty(), "expected RED, judged PASS:\n{text}");
+        lines
+    }
+
+    #[test]
+    fn agy7_pr_sequence_falsy_clean_room_branch_is_red() {
+        red(
+            "ci.yml",
+            r#"on: pull_request
+jobs:
+  t:
+    runs-on: [self-hosted, Linux, X64, clean-room, "${{ vars.OPT && 'intel' }}"]
+    steps: []
+"#,
+        );
+    }
+
+    #[test]
+    fn agy7_push_sequence_falsy_clean_room_branch_is_red() {
+        red(
+            "ci.yml",
+            r#"on: push
+jobs:
+  t:
+    runs-on: [self-hosted, burst-x64, burst-public, "${{ vars.OPT && 'clean-room' }}"]
+    steps: []
+"#,
+        );
+    }
+
+    #[test]
+    fn agy7_release_sequence_falsy_clean_room_branch_is_red() {
+        red(
+            "release.yml",
+            r#"on: release
+jobs:
+  publish:
+    runs-on: [self-hosted, Linux, X64, "${{ vars.OPT && 'clean-room' }}"]
+    steps: []
+"#,
+        );
+    }
+
+    #[test]
+    fn agy7_release_empty_string_branch_is_red() {
+        red(
+            "release.yml",
+            r#"on: release
+jobs:
+  publish:
+    runs-on: [self-hosted, Linux, X64, "${{ vars.USE_CLEAN == '1' && 'clean-room' || '' }}"]
+    steps: []
+"#,
+        );
+    }
+
+    #[test]
+    fn agy7_pr_intel_exemption_from_empty_branch_is_red() {
+        red(
+            "ci.yml",
+            r#"on: pull_request
+jobs:
+  t:
+    runs-on: [self-hosted, Linux, X64, clean-room, "${{ vars.X == '1' && 'intel' || '' }}"]
+    steps: []
+"#,
+        );
+    }
+
+    #[test]
+    fn agy7_pr_matrix_row_with_expression_is_red() {
+        red(
+            "ci.yml",
+            r#"on: pull_request
+jobs:
+  t:
+    strategy:
+      matrix:
+        labels:
+          - '["self-hosted", "Linux", "X64", "${{ ''clean-room'' }}"]'
+    runs-on: ${{ fromJSON(matrix.labels) }}
+    steps: []
+"#,
+        );
+    }
+
+    #[test]
+    fn agy7_push_matrix_row_with_expression_is_red() {
+        red(
+            "ci.yml",
+            r#"on: push
+jobs:
+  t:
+    strategy:
+      matrix:
+        labels:
+          - '["self-hosted", "${{ ''burst-x64'' }}"]'
+    runs-on: [self-hosted, "${{ fromJSON(matrix.labels) }}"]
+    steps: []
+"#,
+        );
+    }
+
+    #[test]
+    fn agy7_pr_empty_runs_on_list_is_red() {
+        red(
+            "ci.yml",
+            "on: pull_request\njobs:\n  t:\n    runs-on: []\n    steps: []\n",
+        );
+    }
+
+    #[test]
+    fn agy7_pr_reusable_json_string_clean_room_is_red() {
+        red(
+            "ci.yml",
+            r#"on: pull_request
+jobs:
+  t:
+    uses: ./.github/workflows/callee.yml
+    with:
+      runs_on: '"\u0063lean-room"'
+"#,
+        );
+    }
+
+    #[test]
+    fn agy7_list_with_opaque_expression_element_is_red() {
+        red(
+            "ci.yml",
+            r#"on: [push, pull_request, merge_group]
+jobs:
+  t:
+    runs-on: [self-hosted, Linux, X64, tier2, "${{ github.event_name == 'pull_request' && 'tier2' || '' && 'matrix.' }}"]
+    steps: []
+"#,
+        );
     }
 }

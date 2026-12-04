@@ -23,7 +23,7 @@
 
 use provable_contracts::pr_runner_labels::{
     can_run_on, key, matrix_model, only_pull_request, pr_events_of, pr_matrix_clean_room,
-    runs_on_outcomes, Mx, KNOWN_EVENTS,
+    runs_on_outcomes, runs_on_shape_refusals, Mx, KNOWN_EVENTS,
 };
 use serde_yaml::{Mapping, Value};
 use std::fs;
@@ -92,15 +92,15 @@ fn on_pr_pool_mx(job: &str, mx: &Mx, ro: &Value, if_text: &str, pr_only: bool) -
 /// `Some(true)`: a runnable event lands on the PR pool. `Some(false)`: every runnable event's outcome is decided
 /// and none is the PR pool (a clean-room seat, say). `None`: an outcome the judge cannot decide.
 fn pool_verdict(job: &str, mx: &Mx, ro: &Value, if_text: &str, pr_only: bool) -> Option<bool> {
-    // a `${{ }}` element the matrix does not model (`${{ 'burst-x64' }}`, `${{ inputs.x }}`) may be dropped by the
-    // lib, so the list is judged whole by reaches_spot instead; `${{ matrix.* }}` is decoded by `mx` here.
-    if release_named(job) || opaque_sequence(ro) {
+    if release_named(job) {
         return None;
     }
     let mut names_pool = false;
     let mut decided = false;
-    for ev in judged_events()
-        .into_iter()
+    let evs = judged_for(if_text, ro);
+    for ev in evs
+        .iter()
+        .map(String::as_str)
         .filter(|ev| runnable(ev, if_text, pr_only))
     {
         let outs = event_outcomes(ro, ev, mx)?;
@@ -138,24 +138,63 @@ fn fold_outcome(o: &[String], pr: bool, ev: &str, names_pool: bool) -> Option<bo
     Some(names_pool || pool)
 }
 
-/// A sequence runs-on holding a `${{ }}` element other than a `matrix.` reference.
-fn opaque_sequence(ro: &Value) -> bool {
-    let Value::Sequence(q) = ro else { return false };
-    q.iter().any(|x| {
-        x.as_str()
-            .is_some_and(|s| s.contains("${{") && !s.contains("matrix."))
-    })
-}
-
 /// The runs-on label sets `ro` can take on `ev`, from the lib's evaluator. An error is refused by the caller: there is
 /// no fallback that reads the expression again, because a second reader can disagree with the evaluator.
 fn event_outcomes(ro: &Value, ev: &str, mx: &Mx) -> Option<Vec<Vec<String>>> {
     match runs_on_outcomes(ro, ev, mx) {
         Ok(o) => Some(o),
-        // the lib refuses an empty outcome set; for the pool verdict it is an event the job names no runner on
+        // the lib refuses an empty outcome set; for the pool verdict it is an event the job names no runner on.
+        // The file-level allowlist refuses a guarded value with no fallback, so a real workflow never reaches this.
         Err(e) if e.starts_with("runs-on names no runner on any path") => Some(Vec::new()),
         Err(_) => None,
     }
+}
+
+/// Every event the spot judges walk for this job: the modelled events, plus each event name the job's `if:` or
+/// runs-on compares `github.event_name` against. A name outside `KNOWN_EVENTS` is a branch `ANY_OTHER_EVENT` alone
+/// never takes, so it is judged as its own event (fail closed: an extra event can only add a judgement).
+fn judged_for(if_text: &str, ro: &Value) -> Vec<String> {
+    let mut out: Vec<String> = judged_events().into_iter().map(str::to_string).collect();
+    let mut why = Vec::new();
+    let ro_text = all_scalars(ro, &mut why).join("\n");
+    for lit in event_literals(&format!("{if_text}\n{ro_text}")) {
+        if !out.contains(&lit) {
+            out.push(lit);
+        }
+    }
+    out
+}
+
+/// The string literals compared with `github.event_name` by `==` or `!=`, on either side of the operator.
+fn event_literals(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, _) in text.match_indices("event_name") {
+        let after = text[i + "event_name".len()..].trim_start();
+        if let Some(rest) = after
+            .strip_prefix("==")
+            .or_else(|| after.strip_prefix("!="))
+        {
+            out.extend(quoted_start(rest.trim_start()));
+        }
+        let before = text[..i].trim_end();
+        if let Some(lhs) = before
+            .strip_suffix("==")
+            .or_else(|| before.strip_suffix("!="))
+        {
+            out.extend(quoted_end(lhs.trim_end()));
+        }
+    }
+    out
+}
+
+fn quoted_start(s: &str) -> Option<String> {
+    let body = s.strip_prefix('\'')?;
+    Some(body[..body.find('\'')?].to_string())
+}
+
+fn quoted_end(s: &str) -> Option<String> {
+    let body = s.strip_suffix('\'')?;
+    Some(body[body.rfind('\'')? + 1..].to_string())
 }
 
 /// One outcome's verdict: `None` refuses it; `Some(names_pool)` accepts it, where `names_pool` says it
@@ -285,7 +324,7 @@ fn leaves_spot(v: &Value) -> Result<(), String> {
 /// A JSON-looking string is the list or map it spells; anything else stays a string.
 fn as_json(v: &Value) -> Value {
     match v {
-        Value::String(s) if matches!(s.trim_start().chars().next(), Some('[' | '{')) => {
+        Value::String(s) if matches!(s.trim_start().chars().next(), Some('[' | '{' | '"')) => {
             serde_yaml::from_str(s).unwrap_or_else(|_| v.clone())
         }
         other => other.clone(),
@@ -417,10 +456,14 @@ fn decoded_reach(j: &Mapping, ro: &Value, if_text: &str, pr_only: bool) -> Resul
     }
     let ro = &Value::Sequence(fixed);
     let mx = matrix_model(j);
-    for ev in judged_events()
-        .into_iter()
+    let evs = judged_for(if_text, ro);
+    let mut decided = false;
+    for ev in evs
+        .iter()
+        .map(String::as_str)
         .filter(|ev| runnable(ev, if_text, pr_only))
     {
+        decided = true;
         let outs = runs_on_outcomes(ro, ev, &mx)
             .map_err(|e| format!("runs-on cannot be decoded on {ev}: {e}"))?;
         if let Some(o) = outs
@@ -431,6 +474,10 @@ fn decoded_reach(j: &Mapping, ro: &Value, if_text: &str, pr_only: bool) -> Resul
                 "labels {o:?} are a subset of the spot seat labels, or unresolved"
             ));
         }
+    }
+    // zero runnable events is no positive evidence that the job avoids a spot seat (fail closed)
+    if !decided {
+        return Err("runs-on is on no event the job can run on (fail closed)".into());
     }
     Ok(())
 }
@@ -1114,6 +1161,9 @@ fn judge_file(path: &Path, why: &mut Vec<String>) {
     let Value::Mapping(top) = &doc else {
         return why.push(format!("{base}: document is not a mapping, cannot judge"));
     };
+    for (job, w) in runs_on_shape_refusals(top) {
+        why.push(format!("{base}: job {job}: runs-on shape refused: {w}"));
+    }
     let Some(Value::Mapping(jobs)) = key(top, "jobs") else {
         return why.push(format!(
             "{base}: jobs is missing or not a mapping, cannot judge"
@@ -1470,8 +1520,12 @@ fn unresolvable_expressions_are_red() {
         )]);
         red_in(&d, &format!("unresolved-{i}"), "spot seat");
     }
-    // the macOS list: a literal label no seat carries beside one unresolved element is fine
-    let mac = wf("[self-hosted, macOS, ARM64, apple-silicon, \"${{ inputs.runner_label }}\"]");
+    // the macOS list: a literal label no seat carries beside one operator input is fine, on the dispatch-only
+    // trigger that gives the input meaning (mini-probe.yml). The same element on push is refused by the allowlist.
+    let mac = "on: workflow_dispatch\njobs:\n  t:\n    runs-on: [self-hosted, macOS, ARM64, apple-silicon, \"${{ inputs.runner_label }}\"]\n    steps: []\n";
+    let push_input =
+        wf("[self-hosted, macOS, ARM64, apple-silicon, \"${{ inputs.runner_label }}\"]");
+    assert!(judge(dir_with(&[("a.yml", &push_input)]).path()).is_err());
     assert!(judge(dir_with(&[("a.yml", &mac)]).path()).is_ok());
 }
 
@@ -2448,4 +2502,46 @@ fn agy6_pool_exemption_does_not_cover_pull_request_target_outcome() {
             .to_string(),
     );
     assert!(!on_pr_pool("build", &ro, "", false));
+}
+
+// ORDER 146 round 7 (aprender#7781): the spot judge's lane examples, verbatim. Each must be refused by name.
+#[test]
+fn agy7_unlisted_event_comparison_can_run_on_the_spot_seat() {
+    red_probe(
+        "unlisted_event",
+        "on: push\njobs:\n  t:\n    if: github.event_name == 'sponsorship'\n    runs-on: ${{ fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') }}\n    steps: []\n",
+        "can land on a spot seat",
+    );
+}
+
+#[test]
+fn agy7_workflow_call_unlisted_event_branch_is_judged() {
+    red_probe(
+        "workflow_call_unlisted",
+        "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: ${{ github.event_name == 'sponsorship' && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}\n    steps: []\n",
+        "can land on a spot seat",
+    );
+}
+
+#[test]
+fn agy7_matrix_json_string_burst_on_push_is_red() {
+    red_probe(
+        "matrix_json_string_push",
+        "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        labels: ['\"\\u0062urst-x64\"']\n    runs-on: ${{ fromJSON(matrix.labels) }}\n    steps: []\n",
+        "can land on a spot seat",
+    );
+}
+
+#[test]
+fn agy7_list_opaque_element_on_push_is_red() {
+    red_probe(
+        "opaque_list_push",
+        "on: [push, pull_request, merge_group]\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, tier2, \"${{ github.event_name == 'pull_request' && 'tier2' || '' && 'matrix.' }}\"]\n    steps: []\n",
+        "runs-on shape refused",
+    );
+}
+
+/// A fixture workflow named for what it is: `ci.yml` also carries the CI wiring rules, which these fixtures are not about.
+fn red_probe(name: &str, yaml: &str, needle: &str) {
+    red_in(&dir_with(&[("probe.yml", yaml)]), name, needle);
 }
