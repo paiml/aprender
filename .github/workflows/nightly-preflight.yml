@@ -41,8 +41,10 @@ jobs:
   preflight:
     needs: [scope]
     if: needs.scope.outputs.applicable == 'yes'
-    # The pool nightly-train.yml's `train` job pins (#7375). The routing step fails if the two ever differ.
-    runs-on: [self-hosted, Linux, X64, clean-room, intel]
+    # ORDER 238: pr-x64 is pull_request only (Noah 12:36Z), never merge_group. This workflow also runs on merge_group, so the labels split
+    # by event: pull_request -> spot pr-x64 seats; every other event -> the intel clean-room pool nightly-train.yml's `train` pins (#7375).
+    # nightly_preflight.sh routing checks this line exactly.
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","pr-x64","aprender"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
