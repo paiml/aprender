@@ -12,6 +12,7 @@ pub mod brush;
 pub mod camera;
 pub mod column_histogram;
 pub mod cull;
+pub mod delta_wire;
 pub mod dock_layout;
 pub mod dock_switch;
 pub mod hex;
