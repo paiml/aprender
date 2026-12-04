@@ -120,6 +120,10 @@ expect_red "agy10: case-variant matrix keys (labels and Labels) are refused" "$f
 expect_red "agy10: push.tags-ignore is a tag trigger: the release clean-room rule applies" "$fx/bad-agy10-tags-ignore"
 expect_red "agy10: reusable literal runs_on routing tier2 on workflow_run is red" "$fx/bad-agy10-reusable-workflow-run"
 expect_red "agy10: mini-probe name with release words after an expression is judged" "$fx/bad-agy10-probe-release-name"
+expect_red "discriminating label: pull_request self-hosted arm with only self-hosted/Linux/X64 is red" "$fx/bad-runner-labels-nondiscrim"
+expect_pass "discriminating label: tier2 pool label on pull_request passes" "$fx/good-runner-labels-tier2"
+expect_pass "operator input runner label on a workflow_dispatch-only file passes" "$fx/good-dispatch-operator-label"
+expect_red "operator input runner label on a file that also runs on push is red" "$fx/bad-dispatch-operator-label-push"
 expect_pass "real .github/workflows" "$here/../.github/workflows"
 
 # Release workflows must exist in the real tree: a missing one passed silently before (review of #7781).

@@ -550,7 +550,46 @@ fn judge_local(
     };
     for (n, cj) in &jobs {
         let cctx = format!("{ctx}: job {}", n.as_str().unwrap_or("?"));
+        if reach.is_release(name) {
+            release_reached_job(&cctx, cj, why);
+        }
         judge_callee_job(&cctx, dir, cj, &with, depth, &pr_events, reach, why);
+    }
+}
+
+/// A callee a release file reaches runs as a release job (ORDER 146 r15): its literal runs-on must name the
+/// clean-room pool and no PR-pool or spot label. A runs-on that is not a literal list is refused (fail closed);
+/// a job that only delegates with `uses:` is judged through its callee.
+fn release_reached_job(cctx: &str, cj: &Value, why: &mut Vec<String>) {
+    let Value::Mapping(cm) = cj else {
+        return;
+    };
+    let Some(ro) = key(cm, "runs-on") else {
+        return;
+    };
+    let Value::Sequence(seq) = ro else {
+        return why.push(format!(
+            "{cctx}: release-reached runs-on is not a literal list, cannot judge"
+        ));
+    };
+    let labels: Option<Vec<&str>> = seq.iter().map(Value::as_str).collect();
+    let Some(labels) = labels else {
+        return why.push(format!(
+            "{cctx}: release-reached runs-on is not a literal list, cannot judge"
+        ));
+    };
+    if !labels.contains(&"clean-room") {
+        why.push(format!(
+            "{cctx}: release-reached job does not name clean-room: {labels:?}"
+        ));
+    }
+    if labels
+        .iter()
+        .any(|l| *l == PR_POOL_LABEL || SPOT_SEAT_LABELS.contains(l))
+    {
+        why.push(format!(
+            "{cctx}: release-reached job names a PR-pool or spot label: {labels:?}"
+        ));
     }
 }
 
@@ -2703,5 +2742,17 @@ fn agy14_spot_judge_reads_callee_under_caller_events() {
     assert!(
         judge(dir_with(&[("caller.yml", dotted), ("callee.yml", callee)]).path()).is_err(),
         "a dot-segment local uses is refused"
+    );
+}
+
+// ORDER 146 round 15 (aprender#7781), defect (c) in the spot judge: a callee a release file reaches runs as a
+// release job. A spot or PR-pool label on it is red; the same callee reached only from a PR caller stays as it was.
+#[test]
+fn agy15_release_reached_callee_on_pr_pool_label_is_red() {
+    let release_caller = "on:\n  push:\n    tags: ['v*']\njobs:\n  ship:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n  c:\n    uses: ./.github/workflows/callee.yml\n";
+    let callee = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    assert!(
+        judge(dir_with(&[("release.yml", release_caller), ("callee.yml", callee)]).path()).is_err(),
+        "a release-reached callee ran on a PR-pool label"
     );
 }

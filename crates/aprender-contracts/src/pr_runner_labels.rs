@@ -238,62 +238,159 @@ fn refused_local_uses(top: &Mapping) -> Vec<(String, String)> {
 /// `uses: ./.github/workflows/<file>` graph. One type feeds both judges (this one and the spot judge).
 #[derive(Default)]
 pub struct PrReach {
-    /// callee file name -> the PR events (`pull_request`, `pull_request_target`) its callers reach it with
-    reached: std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>>,
-    /// every file name some workflow in the directory calls, on any event
-    called: std::collections::BTreeSet<String>,
+    /// every parsed file -> the PR events it is judged under
+    events: std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>>,
+    /// the callee files a release file reaches, transitively: judged as release jobs
+    release: std::collections::BTreeSet<String>,
+}
+
+/// One parsed workflow of a directory, as the reach computation reads it.
+struct ReachNode {
+    wf: String,
+    own_pr: Vec<&'static str>,
+    static_release: bool,
+    workflow_call: bool,
+    callees: Vec<String>,
+}
+
+/// A file a release trigger or a release file name makes a release file. Unreadable triggers fail closed.
+fn file_is_release(wf: &str, top: &Mapping) -> bool {
+    match triggers(top) {
+        Ok(t) => {
+            let pr = has(&t, "pull_request") || has(&t, "pull_request_target");
+            RELEASE_FILES.contains(&wf) || has(&t, "release") || (has(&t, "tags") && !pr)
+        }
+        Err(_) => true,
+    }
+}
+
+/// A file's PR events: its own PR triggers, the events its callers run it under, and every PR event when it is
+/// an uncalled workflow_call file (see `PrReach::of`).
+fn node_events(
+    n: &ReachNode,
+    inbound: &std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>>,
+    uncalled: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<&'static str> {
+    let mut ev: std::collections::BTreeSet<&'static str> = n.own_pr.iter().copied().collect();
+    if let Some(i) = inbound.get(&n.wf) {
+        ev.extend(i.iter().copied());
+    }
+    if uncalled.contains(&n.wf) {
+        ev.extend(PR_EVENTS);
+    }
+    ev
+}
+
+/// The parsed nodes of a directory's workflows; a file that does not parse is left out here.
+fn reach_nodes(texts: &[(String, String)]) -> Vec<ReachNode> {
+    texts
+        .iter()
+        .filter_map(|(wf, text)| {
+            let Ok(Value::Mapping(top)) = serde_yaml::from_str::<Value>(text) else {
+                return None;
+            };
+            Some(ReachNode {
+                wf: wf.clone(),
+                own_pr: pr_events_of(&top),
+                static_release: file_is_release(wf, &top),
+                workflow_call: triggers(&top).is_ok_and(|t| has(&t, "workflow_call")),
+                callees: local_callees(&top),
+            })
+        })
+        .collect()
+}
+
+/// The files release reaches through `uses:` edges, to a fixed point (release only grows).
+fn release_reach(nodes: &[ReachNode]) -> std::collections::BTreeSet<String> {
+    let mut release: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    loop {
+        let mut changed = false;
+        for n in nodes {
+            if n.static_release || release.contains(&n.wf) {
+                for c in &n.callees {
+                    changed |= release.insert(c.clone());
+                }
+            }
+        }
+        if !changed {
+            return release;
+        }
+    }
+}
+
+/// The uncalled workflow_call files: no caller outside release reach calls them. A release caller does not count:
+/// a file only release calls is still judged under every PR event (ORDER 146 r15).
+fn uncalled_set(
+    nodes: &[ReachNode],
+    release: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let called_outside_release: std::collections::BTreeSet<String> = nodes
+        .iter()
+        .filter(|n| !(n.static_release || release.contains(&n.wf)))
+        .flat_map(|n| n.callees.iter().cloned())
+        .collect();
+    nodes
+        .iter()
+        .filter(|n| n.workflow_call && !called_outside_release.contains(&n.wf))
+        .map(|n| n.wf.clone())
+        .collect()
+}
+
+/// The PR events each callee receives from its callers, to a fixed point (events only grow).
+fn inbound_events(
+    nodes: &[ReachNode],
+    uncalled: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>> {
+    let mut inbound: std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>> =
+        std::collections::BTreeMap::new();
+    loop {
+        let mut changed = false;
+        for n in nodes {
+            let ev = node_events(n, &inbound, uncalled);
+            for c in &n.callees {
+                let slot = inbound.entry(c.clone()).or_default();
+                for e in &ev {
+                    changed |= slot.insert(*e);
+                }
+            }
+        }
+        if !changed {
+            return inbound;
+        }
+    }
 }
 
 impl PrReach {
     /// The reach of every workflow in `texts` (file name, text). A file that does not parse calls nothing here;
     /// it is refused by its own judge.
     pub fn of(texts: &[(String, String)]) -> Self {
-        let mut reach = Self::default();
-        let mut graph: Vec<(String, Mapping, Vec<String>)> = Vec::new();
-        for (wf, text) in texts {
-            let Ok(Value::Mapping(top)) = serde_yaml::from_str::<Value>(text) else {
-                continue;
-            };
-            let callees = local_callees(&top);
-            reach.called.extend(callees.iter().cloned());
-            graph.push((wf.clone(), top, callees));
-        }
-        // Events only grow and there are finitely many, so this terminates.
-        loop {
-            let mut changed = false;
-            for (wf, top, callees) in &graph {
-                let events = reach.events_for(wf, top);
-                for c in callees {
-                    let slot = reach.reached.entry(c.clone()).or_default();
-                    for e in &events {
-                        changed |= slot.insert(*e);
-                    }
-                }
-            }
-            if !changed {
-                return reach;
-            }
-        }
+        let nodes = reach_nodes(texts);
+        let release = release_reach(&nodes);
+        let uncalled = uncalled_set(&nodes, &release);
+        let inbound = inbound_events(&nodes, &uncalled);
+        let events = nodes
+            .iter()
+            .map(|n| (n.wf.clone(), node_events(n, &inbound, &uncalled)))
+            .collect();
+        Self { events, release }
     }
 
-    /// The PR events the file `wf` (parsed as `top`) is judged under, in `PR_EVENTS` order: its own PR triggers,
-    /// the events a caller reaches it with, and every PR event when it is a workflow_call file no caller in the
-    /// directory invokes (fail closed). Empty: the file is not PR-judged.
+    /// The PR events the file `wf` (parsed as `top`) is judged under, in `PR_EVENTS` order. Empty: not PR-judged.
     pub fn events_for(&self, wf: &str, top: &Mapping) -> Vec<&'static str> {
-        let mut ev: std::collections::BTreeSet<&'static str> =
-            pr_events_of(top).into_iter().collect();
-        if let Some(r) = self.reached.get(wf) {
-            ev.extend(r.iter().copied());
-        }
-        let workflow_call = triggers(top).is_ok_and(|t| has(&t, "workflow_call"));
-        if workflow_call && !self.called.contains(wf) {
-            ev.extend(PR_EVENTS);
-        }
+        let ev: std::collections::BTreeSet<&'static str> = match self.events.get(wf) {
+            Some(e) => e.clone(),
+            None => pr_events_of(top).into_iter().collect(),
+        };
         PR_EVENTS
             .iter()
             .copied()
             .filter(|e| ev.contains(e))
             .collect()
+    }
+
+    /// Whether a release file reaches `wf` through `uses:` edges: its jobs are judged as release jobs.
+    pub fn is_release(&self, wf: &str) -> bool {
+        self.release.contains(wf)
     }
 }
 
@@ -322,7 +419,9 @@ fn judge_text_reached(wf: &str, text: &str, reach: &PrReach) -> Vec<String> {
         Ok(t) => t,
         Err(why) => return vec![file_fail(wf, &why)],
     };
-    let cx = file_ctx(wf, &triggers, reach.events_for(wf, top));
+    let mut cx = file_ctx(wf, &triggers, reach.events_for(wf, top));
+    // A file a release file reaches through uses: is judged as a release job (ORDER 146 r15).
+    cx.release_file |= reach.is_release(wf);
     let jobs = match get(top, "jobs") {
         Some(Value::Mapping(j)) if !j.is_empty() => j,
         _ => return vec![file_fail(wf, "no parseable jobs: block (fail closed)")],
@@ -689,6 +788,15 @@ fn judge_job(cx: &FileCtx, id: &str, job: &Mapping) -> Result<(Vec<String>, bool
         return Ok((no_target_fails(cx, id, &input, pr, rel), false));
     };
     let mut fails: Vec<String> = reusable_literal_fail(cx, id, &input).into_iter().collect();
+    if !delegated {
+        fails.extend(discrim_fails(
+            cx,
+            id,
+            &input.if_text,
+            &ro,
+            &matrix_model(job),
+        ));
+    }
     if pr {
         // the PR events this job is judged under: its file's own triggers plus every event a caller reaches it with
         let events: Vec<&str> = cx.pr_events.clone();
@@ -841,6 +949,78 @@ fn string_labels(s: &str) -> Result<Labels, String> {
 /// The label set is exactly one of the arrays, label for label, in order.
 fn labels_eq(got: &Labels, want: &[&str]) -> bool {
     got.len() == want.len() && got.iter().zip(want.iter()).all(|(g, w)| g == w)
+}
+
+/// Labels that discriminate a self-hosted runner from the bare default pool (aprender#2269). GitHub adds
+/// self-hosted, Linux, X64, ARM64 and macOS to every runner, so a job naming only those lands on any of them.
+const DISCRIM: [&str; 18] = [
+    "clean-room",
+    "cuda",
+    "gpu",
+    "rtx4090",
+    "ada",
+    "blackwell",
+    "gb10",
+    "apple-silicon",
+    "m4",
+    "perf-solo",
+    "mini-builder",
+    "review-light",
+    "kfocus",
+    "mq",
+    "tier2",
+    "pr-x64",
+    "burst-x64",
+    "burst-public",
+];
+
+/// A runs-on that is an operator input (`${{ inputs.K }}` as a list element) is judged by the human who dispatches
+/// the run; `element_shape` already allows it only in a workflow_dispatch-only file.
+fn has_operator_input(ro: &Value) -> bool {
+    match ro {
+        Value::Sequence(items) => items.iter().any(|i| {
+            i.as_str()
+                .is_some_and(|s| s.contains("${{") && s.contains("inputs."))
+        }),
+        _ => false,
+    }
+}
+
+/// Every self-hosted runs-on names a discriminating label on every path of every event it is judged on. An
+/// unjudgeable runs-on is refused here too (fail closed). An operator-input runs-on is exempt (see above).
+fn discrim_fails(cx: &FileCtx, id: &str, if_text: &str, ro: &Value, mx: &Mx) -> Vec<String> {
+    if has_operator_input(ro) {
+        return Vec::new();
+    }
+    let events = match compared_events(if_text, ro) {
+        Ok(evs) => evs,
+        Err(why) => return vec![job_fail(cx.wf, id, &why)],
+    };
+    let mut out = Vec::new();
+    for ev in &events {
+        match runs_on_outcomes(ro, ev, mx) {
+            Err(why) => out.push(job_fail(
+                cx.wf,
+                id,
+                &format!("runs-on cannot be judged on {ev}: {why}"),
+            )),
+            Ok(outs) => {
+                for o in outs {
+                    let self_hosted = o.iter().any(|l| l == "self-hosted");
+                    let discrim = o.iter().any(|l| DISCRIM.contains(&l.as_str()));
+                    if self_hosted && !discrim {
+                        let labels = o.join(" ");
+                        out.push(job_fail(
+                            cx.wf,
+                            id,
+                            &format!("self-hosted runs-on names no discriminating label on {ev}: {labels}"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Lands on clean-room on a pull_request run: the first path that names clean-room without intel, or a path

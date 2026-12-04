@@ -91,7 +91,33 @@ const FIXTURES: &[(&str, bool)] = &[
     ("bad-agy10-tags-ignore", false),
     ("bad-agy10-reusable-workflow-run", false),
     ("bad-agy10-probe-release-name", false),
+    ("bad-runner-labels-nondiscrim", false),
+    ("good-runner-labels-tier2", true),
+    ("good-dispatch-operator-label", true),
+    ("bad-dispatch-operator-label-push", false),
 ];
+
+/// Every fixture directory on disk is named by a harness: this table, an assert in this file, or the shell
+/// harness. A directory no harness names is never run, so it is an orphan.
+#[test]
+fn every_fixture_directory_is_wired() {
+    let rust = include_str!("pr_runner_labels.rs");
+    let shell = include_str!("../../../scripts/check-pr-runner-labels-test.sh");
+    let mut orphans = Vec::new();
+    for entry in std::fs::read_dir(fixture("")).expect("fixture root") {
+        let entry = entry.expect("fixture entry");
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let quoted = format!("\"{name}\"");
+        if !rust.contains(&quoted) && !shell.contains(&name) {
+            orphans.push(name);
+        }
+    }
+    orphans.sort();
+    assert!(orphans.is_empty(), "fixture dirs never run: {orphans:?}");
+}
 
 #[test]
 fn every_fixture_matches_its_expected_outcome() {
@@ -505,4 +531,57 @@ fn agy14_pr_list_element_is_one_label_not_split_words() {
     let pr = "on: pull_request\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, clean-room, \"not intel\"]\n    steps: []\n";
     let w = refused_dir(&[("ci.yml", pr)]);
     assert!(w.iter().any(|x| x.starts_with("FAIL ci.yml")), "{w:?}");
+}
+
+// ORDER 146 round 15 (aprender#7781): the judge binary answers --version and --help (the snapshot records both).
+#[test]
+fn bin_answers_version_and_help_and_refuses_unknown_flags() {
+    let bin = env!("CARGO_BIN_EXE_aprender-pr-runner-labels");
+    for flag in ["--version", "-V", "--help", "-h"] {
+        let out = std::process::Command::new(bin)
+            .arg(flag)
+            .output()
+            .expect("run judge binary");
+        assert!(out.status.success(), "{flag}: exit {:?}", out.status);
+        assert!(!out.stdout.is_empty(), "{flag}: empty stdout");
+    }
+    let v = std::process::Command::new(bin)
+        .arg("--version")
+        .output()
+        .expect("run judge binary");
+    let line = String::from_utf8_lossy(&v.stdout).to_string();
+    assert!(line.starts_with("aprender-pr-runner-labels "), "{line}");
+    let bad = std::process::Command::new(bin)
+        .arg("--nope")
+        .output()
+        .expect("run judge binary");
+    assert_eq!(bad.status.code(), Some(2), "unknown flag must exit 2");
+}
+
+// ORDER 146 round 15 (aprender#7781), defect (c): release reach propagates to local callees, and being called
+// from release does not disable the uncalled-workflow_call check (that check is keyed on PR reach).
+const RELEASE_CALLER: &str = "on:\n  push:\n    tags: ['v*']\njobs:\n  ship:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n  c:\n    uses: ./.github/workflows/callee.yml\n    with:\n      runs_on: [self-hosted, Linux, X64, clean-room]\n";
+
+#[test]
+fn agy15_release_called_callee_keeps_the_uncalled_pr_check() {
+    // callee.yml is called ONLY from release; on PR it is uncalled, so every PR event is judged. The clean-room
+    // array with no intel is red on pull_request.
+    let callee = "on: workflow_call\njobs:\n  j:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n";
+    let w = refused_dir(&[("release.yml", RELEASE_CALLER), ("callee.yml", callee)]);
+    assert!(
+        w.iter()
+            .any(|l| l.contains("callee.yml") && l.contains("clean-room")),
+        "release-only caller disabled the uncalled PR check: {w:?}"
+    );
+}
+
+#[test]
+fn agy15_release_called_callee_is_judged_as_a_release_job() {
+    // A job a release calls must run on the exact clean-room array; ubuntu-latest is red as a release job.
+    let callee = "on: workflow_call\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps: []\n";
+    let w = refused_dir(&[("release.yml", RELEASE_CALLER), ("callee.yml", callee)]);
+    assert!(
+        w.iter().any(|l| l.contains("callee.yml")),
+        "release reach did not reach the callee: {w:?}"
+    );
 }
