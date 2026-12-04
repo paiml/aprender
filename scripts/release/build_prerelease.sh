@@ -14,7 +14,8 @@
 #
 # Tag: build-<YYYYMMDDHHMM>-<sha7>. One tag per batch: a new minute is a new tag. Tags are never moved.
 #
-# Exit codes: 0 plan printed, 2 usage, 3 CI not green (no plan), 4 tag already on the remote (no plan).
+# Exit codes: 0 plan printed, 2 usage, 3 CI not green (no plan), 4 tag already on the remote (no plan),
+# 5 remote tag list unreadable (no plan).
 set -uo pipefail
 
 die() {
@@ -28,10 +29,16 @@ remote_tags=""
 now=""
 while [ "$#" -gt 0 ]; do
 	case "$1" in
-	--sha) sha="${2:-}"; shift 2 ;;
-	--ci-state) ci_state="${2:-}"; shift 2 ;;
-	--remote-tags) remote_tags="${2:-}"; shift 2 ;;
-	--now) now="${2:-}"; shift 2 ;;
+	--sha | --ci-state | --remote-tags | --now)
+		[ "$#" -ge 2 ] || die "$1 needs a value" 2
+		case "$1" in
+		--sha) sha="$2" ;;
+		--ci-state) ci_state="$2" ;;
+		--remote-tags) remote_tags="$2" ;;
+		--now) now="$2" ;;
+		esac
+		shift 2
+		;;
 	*) die "unknown argument: $1" 2 ;;
 	esac
 done
@@ -39,6 +46,7 @@ done
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "--sha must be 40 lowercase hex characters" 2
 [ "$ci_state" != "__unset__" ] || die "--ci-state is required" 2
 [ -n "$remote_tags" ] || die "--remote-tags FILE is required" 2
+[ -f "$remote_tags" ] || die "--remote-tags: not a regular file: $remote_tags" 2
 [ -r "$remote_tags" ] || die "--remote-tags: cannot read $remote_tags" 2
 if [ -z "$now" ]; then
 	now="$(date -u +%Y%m%d%H%M)"
@@ -50,8 +58,13 @@ if [ "$ci_state" != "success" ]; then
 fi
 
 tag="build-${now}-${sha:0:7}"
-if grep -qxF -- "$tag" "$remote_tags"; then
+# grep: 0 = found (refuse), 1 = not found (proceed). Any other status is a read failure: fail closed.
+grep_status=0
+grep -qxF -- "$tag" "$remote_tags" || grep_status=$?
+if [ "$grep_status" -eq 0 ]; then
 	die "refused: tag $tag already exists on the remote; tags are never re-tagged" 4
+elif [ "$grep_status" -ne 1 ]; then
+	die "refused: cannot read the remote tag list $remote_tags (grep status $grep_status)" 5
 fi
 
 echo "build_prerelease plan (DRY RUN: nothing is created)"
