@@ -1,0 +1,222 @@
+//! ORDER 146 / aprender#7781: red-first tests for the PR runner-label judge.
+//!
+//! Every fixture under `scripts/tests/runner-labels/` has an expected outcome (the same table as
+//! `scripts/check-pr-runner-labels-test.sh`). The `agy*` fixtures are the blocking examples of the agy
+//! review at 11dd39600f, one directory per example, YAML verbatim. Each was RED-first against the old awk
+//! judge (git HEAD:scripts/check-pr-runner-labels.awk) and is GREEN against `pr_runner_labels`.
+
+use provable_contracts::pr_runner_labels::{judge_dir, judge_text};
+use std::fs;
+use std::path::PathBuf;
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/tests/runner-labels")
+        .join(name)
+}
+
+fn assert_red(name: &str) {
+    match judge_dir(&fixture(name)) {
+        Ok(n) => panic!("{name}: expected RED, judged {n} file(s) PASS"),
+        Err(lines) => assert!(
+            lines.iter().any(|l| l.starts_with("FAIL ")),
+            "{name}: RED without a FAIL line: {lines:?}"
+        ),
+    }
+}
+
+fn assert_pass(name: &str) {
+    if let Err(lines) = judge_dir(&fixture(name)) {
+        panic!("{name}: expected PASS, got RED: {lines:#?}");
+    }
+}
+
+/// (fixture directory, expected to pass). Mirrors scripts/check-pr-runner-labels-test.sh.
+const FIXTURES: &[(&str, bool)] = &[
+    ("good", true),
+    ("bad-mixed", false),
+    ("bad-list-on", false),
+    ("bad-flowmap-on", false),
+    ("bad-quoted-on", false),
+    ("bad-single-quoted-on", false),
+    ("bad-flow-next-line", false),
+    ("bad-unparseable-on", false),
+    ("bad-pull-request-target", false),
+    ("bad-reusable", false),
+    ("bad-reusable-unconditional", false),
+    ("bad-release", false),
+    ("bad-release-unnamed", false),
+    ("bad-release-named-job-on-pr", false),
+    ("bad-release-substring-cratepublish", false),
+    ("bad-release-substring-codesign", false),
+    ("bad-release-substring-prerelease-notes", false),
+    ("bad-release-spaced-colon", false),
+    ("bad-pushonly-or-draft", false),
+    ("bad-pushonly-or-always", false),
+    ("bad-pr-matrix-clean-room", false),
+    ("bad-pr-matrix-clean-room-inline", false),
+    ("bad-pr-matrix-clean-room-inline-multiline", false),
+    ("bad-pr-matrix-clean-room-nextline-brace", false),
+    ("bad-pr-matrix-clean-room-splitbrace", false),
+    ("good-pushonly-or-schedule", true),
+    ("bad-clean-room-case", false),
+    ("bad-release-display-name", false),
+    ("bad-release-named-job-callee-only", false),
+    ("good-release-matrix-gpu", true),
+    ("bad-release-matrix-spot", false),
+    ("bad-release-matrix-expr-spot", false),
+    ("bad-release-matrix-pool-key", false),
+    ("bad-release-matrix-flowmap-row", false),
+    ("bad-release-matrix-fallback-key", false),
+    ("bad-release-matrix-flow-list-literal", false),
+    ("bad-release-matrix-block-list-literal", false),
+    ("bad-release-matrix-indirect", false),
+    ("bad-release-matrix-indirect-step-with", false),
+    ("bad-release-matrix-multiline-flow", false),
+    ("bad-release-matrix-space-before-colon", false),
+    ("bad-release-matrix-burst-uppercase", false),
+    ("bad-release-matrix-quoted-key-space", false),
+    ("bad-tags-block", false),
+    ("bad-callee", false),
+    ("bad-publish-named", false),
+    ("bad-release-matrix-tier2-cuda", false),
+    ("bad-release-matrix-ffmpeg-cuda", false),
+    ("bad-release-matrix-spot-cuda-flow", false),
+    ("bad-release-uses-delegate", false),
+    ("bad-release-extra-generic-label", false),
+];
+
+#[test]
+fn every_fixture_matches_its_expected_outcome() {
+    let mut bad = Vec::new();
+    for (name, want_pass) in FIXTURES {
+        let got_pass = judge_dir(&fixture(name)).is_ok();
+        if got_pass != *want_pass {
+            bad.push(format!(
+                "{name}: want pass={want_pass}, got pass={got_pass}"
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "fixture mismatches:\n{}", bad.join("\n"));
+}
+
+#[test]
+fn real_workflows_pass() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+    if let Err(lines) = judge_dir(&dir) {
+        panic!("real workflows RED: {lines:#?}");
+    }
+}
+
+#[test]
+fn empty_directory_is_red_not_vacuous() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(
+        judge_dir(dir.path()).is_err(),
+        "a directory with no workflows must be RED"
+    );
+}
+
+#[test]
+fn unparseable_yaml_fails_closed() {
+    assert!(!judge_text("ci.yml", "on: [pull_request\njobs: {").is_empty());
+}
+
+#[test]
+fn missing_on_block_fails_closed() {
+    let text = "jobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n";
+    assert!(!judge_text("ci.yml", text).is_empty());
+}
+
+#[test]
+fn unknown_trigger_fails_closed() {
+    let text = "on: ${{ DYN }}\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n";
+    assert!(!judge_text("ci.yml", text).is_empty());
+}
+
+// --- agy example 1: unstripped YAML comments on runs-on / if ---
+
+#[test]
+fn agy1_comment_after_runs_on_does_not_hide_clean_room() {
+    // `runs-on: [...clean-room] # not intel` matched is_intel on the comment and exited 0.
+    assert_red("agy1-comment-intel");
+}
+
+#[test]
+fn agy1_comment_on_runs_on_with_block_list_still_judged() {
+    // `runs-on: # comment` then a block list left the old judge reading no labels and exiting 0.
+    assert_red("agy1-comment-blocklist");
+}
+
+#[test]
+fn agy1_comment_in_if_does_not_make_job_push_only() {
+    // `if: ... # unlike event_name == 'push'` matched the push-only test on the comment.
+    assert_red("agy1-if-comment");
+}
+
+#[test]
+fn agy1_comment_on_release_runs_on_is_clean() {
+    // `runs-on: [...clean-room] # pinned release runner` failed the old clean-room test and exited 1.
+    assert_pass("agy1-release-comment");
+}
+
+// --- agy example 2: `on:` scanning and inline tags ---
+
+#[test]
+fn agy2_branch_list_item_is_not_a_release_trigger() {
+    // a `branches:` list item `- release` was read as a trigger, so every tier2 PR job went RED.
+    assert_pass("agy2-branches-release");
+}
+
+#[test]
+fn agy2_input_option_is_not_a_trigger() {
+    // a workflow_call input option `- schedule` cleared callee_only and skipped the PR-path checks.
+    assert_red("agy2-callee-schedule-option");
+}
+
+#[test]
+fn agy2_inline_tags_release_on_tier2_is_red() {
+    // `on: {push: {tags: ['v*']}}` must be detected as a tag/release trigger; the release job is off clean-room.
+    assert_red("agy2-inline-tags-release");
+}
+
+#[test]
+fn agy2_inline_tags_release_on_clean_room_is_green() {
+    assert_pass("agy2-inline-tags-clean");
+}
+
+// --- agy example 3: case and quoting of the matrix and runs_on keys ---
+
+#[test]
+fn agy3_capitalised_labels_key_in_release_matrix_is_judged() {
+    // `Labels:` beside a valid `labels:` row left jlab_bad at 0 and passed.
+    assert_red("agy3-labels-caps");
+}
+
+#[test]
+fn agy3_quoted_runs_on_key_in_reusable_caller_is_judged() {
+    // `"runs_on" :` (quoted key, space before colon) left target empty and passed.
+    assert_red("agy3-runsOn-quoted");
+}
+
+// --- agy example 4: Rust spot-judge bypasses, mirrored in the judge where they apply ---
+
+#[test]
+fn agy4_release_named_matrix_tier2_job_is_not_exempt() {
+    assert_red("agy4-matrix-tier2-release");
+}
+
+#[test]
+fn agy4_tier2_substring_in_matrix_key_does_not_exempt_clean_room() {
+    assert_red("agy4-matrix-tier2-token");
+}
+
+#[test]
+fn agy4_clean_room_label_is_case_insensitive() {
+    assert_red("agy4-clean-uppercase");
+}
+
+#[test]
+fn agy4_sequence_runs_on_with_matrix_expression_is_judged() {
+    assert_red("agy4-seq-matrix-clean");
+}

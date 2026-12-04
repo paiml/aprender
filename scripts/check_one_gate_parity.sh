@@ -203,7 +203,7 @@ END {
       }
       for (e = 2; e <= 3; e++) {
         ev = EVS[e]; if (!ran[key "|" ev]) continue
-        for (ak in rawattr) { split(ak, ap, "|"); if (ap[1] == w && ap[2] == j) { a1 = resolve(rawattr[ak], "push"); a2 = resolve(rawattr[ak], ev); if (a1 != a2 && !(ap[3] == "runs-on" && ev == "pull_request" && a1 ~ /clean-room/ && a1 !~ /tier2/ && a2 ~ /tier2/ && a2 !~ /clean-room/)) viol("attr", w, j, ap[3], ap[3] " differs: push=" a1 " vs " ev "=" a2) } }
+        for (ak in rawattr) { split(ak, ap, "|"); if (ap[1] == w && ap[2] == j) { a1 = resolve(rawattr[ak], "push"); a2 = resolve(rawattr[ak], ev); rp = a1; sub(/clean-room/, "tier2", rp); if (a1 != a2 && !(ap[3] == "runs-on" && ev == "pull_request" && a1 ~ /clean-room/ && rp == a2)) viol("attr", w, j, ap[3], ap[3] " differs: push=" a1 " vs " ev "=" a2) } }
         for (si = 1; si <= nstep[key]; si++) { snm = (sname[key, si] != "" ? sname[key, si] : (suses[key, si] != "" ? suses[key, si] : "#" si)); if (ifval(sif[key, si], "push") && !ifval(sif[key, si], ev)) viol("step", w, j, snm, "step runs on push but not on " ev) }
       }
       for (ak in rawattr) { split(ak, ap, "|"); if (ap[1] == w && ap[2] == j && resolve(rawattr[ak], "push") == "UNPARSEABLE") viol("attr", w, j, ap[3], ap[3] " unparseable (fail closed)") }

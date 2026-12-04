@@ -1,0 +1,10 @@
+on: pull_request
+jobs:
+  t:
+    strategy:
+      matrix:
+        include:
+          - tier2: yes
+            pool: clean-room
+    runs-on: ${{ matrix.tier2 }}
+    steps: []

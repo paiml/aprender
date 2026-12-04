@@ -42,12 +42,17 @@ discriminates() { grep -q 'self-hosted' <<< "$1" && grep -qE "$DISCRIM" <<< "$(s
 # judge SELECTOR: a selector with no fromJSON is judged whole; a fromJSON expression is judged arm by arm.
 # A fromJSON with no literal array to judge fails closed.
 judge() {
-  local sel=$1 arms arm
+  local sel arms arm rest
+  sel=$(strip_comment "$(sed -E 's/^[[:space:]]*runs-on:[[:space:]]*//' <<< "$1")")
   if ! grep -q 'fromJSON(' <<< "$sel"; then discriminates "$sel"; return; fi
   arms=$(grep -oE "fromJSON\('\[[^']*\]'\)" <<< "$sel" || true)
   [ -n "$arms" ] || return 1
   # Every fromJSON must be a literal array we can judge: an unjudgeable one (fromJSON(vars.X)) fails closed.
   [ "$(grep -o 'fromJSON(' <<< "$sel" | wc -l)" -eq "$(grep -c . <<< "$arms")" ] || return 1
+  # Every other arm of the ternary must be judged too. Remove the literal arms, the event comparisons and
+  # the operators; any leftover (a bare 'self-hosted' fallback, a vars.X arm) is an unjudged arm: fail closed.
+  rest=$(sed -E "s/fromJSON\('\[[^']*\]'\)//g; s/[A-Za-z_.]+ *(==|!=) *'[^']*'//g; s/&&|\|\||\\$\\{\\{|\\}\\}//g; s/[()]//g; s/[[:space:]]//g" <<< "$sel")
+  [ -z "$rest" ] || return 1
   while IFS= read -r arm; do
     arm=$(sed -E "s/^fromJSON\('//; s/'\)$//" <<< "$arm")
     discriminates "$arm" || return 1
@@ -56,15 +61,22 @@ judge() {
 
 # check_dir DIR: prints one ::error per undiscriminating self-hosted selector; returns 1 if any.
 check_dir() {
-  local bad=0 file line sel
+  local bad=0 file line sel f n=0
+  # Anti-vacuity: a directory with no workflow files judges nothing, so it is RED, never green.
+  for f in "$1"/*.yml "$1"/*.yaml; do [ -f "$f" ] && n=$((n + 1)); done
+  if [ "$n" -eq 0 ]; then
+    echo "::error::no workflow files (*.yml, *.yaml) under $1: nothing judged" >&2
+    return 1
+  fi
   while IFS=: read -r file line sel; do
-    # Only inline self-hosted selectors.
+    # Only inline self-hosted selectors; a label named only in a comment does not count.
+    sel=$(strip_comment "$sel")
     grep -q 'self-hosted' <<< "$sel" || continue
     if ! judge "$sel"; then
       echo "::error file=${file},line=${line}::self-hosted job lacks a discriminating runner label (need clean-room or a GPU/macOS label): ${sel# }"
       bad=1
     fi
-  done < <(grep -rnE '^[[:space:]]*runs-on:.*self-hosted' "$1"/*.yml 2>/dev/null || true)
+  done < <(grep -HnE '^[[:space:]]*runs-on:.*self-hosted' "$1"/*.yml "$1"/*.yaml 2>/dev/null || true)
   return "$bad"
 }
 
@@ -96,6 +108,10 @@ if [ "${1:-}" = "--self-test" ]; then
   row match "runs-on: \${{ g.e == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}"
   row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\"]') }}"
   row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON(vars.LABELS) || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') }}"
+  row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || 'self-hosted' }}"
+  row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || vars.RUNNER }}"
+  row match 'runs-on: [self-hosted, Linux, X64, clean-room] # fromJSON(x)'
+  row nomatch 'runs-on: [self-hosted, Linux, X64] # clean-room'
   fixture pass scripts/tests/runner-labels/good-runner-labels-tier2
   fixture red scripts/tests/runner-labels/bad-runner-labels-nondiscrim
   echo "check_runner_labels self-test: $t passed, $f failed"

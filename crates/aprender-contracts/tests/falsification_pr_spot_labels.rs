@@ -37,7 +37,7 @@ const WT_TIER2: &str = r#"["self-hosted","Linux","tier2"]"#;
 const X64_TIER2: &str = r#"["self-hosted","Linux","X64","tier2"]"#;
 /// ORDER 146 / ORDER 154 item 1 (usf-cop ruling): ordinary PR checks run on the general pool `[self-hosted, tier2]`,
 /// spot or local, so this pool label is allowed on a non-canonical job. Release, publish, sign, tag and attest
-/// jobs are never exempt: they stay on clean-room (scripts/check-pr-runner-labels.awk judges the PR event side).
+/// jobs are never exempt: they stay on clean-room (pr_runner_labels judges the PR event side).
 const PR_POOL_LABEL: &str = "tier2";
 
 /// `if_text` is the job's own `if:`: a PR-only pool expression may name the PR event there instead of in runs-on.
@@ -226,15 +226,19 @@ fn matrix_pr_pool(j: &Mapping, ro: &str, if_text: &str, pr_only: bool) -> bool {
 
 /// `pr_only`: the workflow's `on:` names only pull_request, so neither a push nor a merge_group run can reach a plain
 /// tier2 list (merge_group stays on clean-room, ORDER 146).
-fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
+/// A release job by id: release, publish, sign, tag or attest in the id, except the exact ids that contain
+/// 'sign'/'tag' but are not release jobs. Release-named jobs are never exempt from the clean-room rule.
+fn release_named(job: &str) -> bool {
     let name = job.to_lowercase();
-    // same rule as check-pr-runner-labels.awk: these exact ids contain 'sign'/'tag' but are not release jobs
     let exempt = ["design", "assign", "stage", "staging", "vintage"].contains(&name.as_str());
-    if !exempt
+    !exempt
         && ["release", "publish", "sign", "tag", "attest"]
             .iter()
             .any(|w| name.contains(w))
-    {
+}
+
+fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
+    if release_named(job) {
         return false;
     }
     match ro {
@@ -697,7 +701,9 @@ fn judge_job(
         (Some(c), _) => check_moved(&ctx, j, c, &all, why),
         (None, Some(ro)) if on_pr_pool(name, &ro, &if_text, pr_only) => {}
         // a matrix over PR-pool rows on a PR-only job: judged row by row, the same rule as the literal list above
-        (None, Some(Value::String(s))) if matrix_pr_pool(j, &s, &if_text, pr_only) => {}
+        // a release-named job is never exempt (ORDER 146): its matrix rows are judged by the clean-room rules below.
+        (None, Some(Value::String(s)))
+            if !release_named(name) && matrix_pr_pool(j, &s, &if_text, pr_only) => {}
         // a plain list naming the PR pool that on_pr_pool refused (push-capable workflow, no PR-only `if:`) gets its
         // own message here; `reaches_spot` would refuse it too (letters-then-digits rule in `seat_carried`).
         (None, Some(Value::Sequence(q)))
@@ -973,6 +979,26 @@ fn only_pull_request(m: &Mapping) -> bool {
     !m.is_empty() && m.keys().all(|k| k.as_str() == Some("pull_request"))
 }
 
+/// True when the workflow triggers on a pull request. `on:` is a scalar (`on: pull_request`), a list
+/// (`on: [push, pull_request]`) or a mapping; only the mapping form is a block `on_block` can read, so every
+/// form is read here. A scalar or list trigger that is missed would skip every PR-event check on the workflow.
+fn triggers_pull_request(top: &Mapping) -> bool {
+    let Some((_, on)) = top.iter().find(|(k, _)| {
+        k.as_bool() == Some(true) || k.as_str().is_some_and(|k| k.eq_ignore_ascii_case("on"))
+    }) else {
+        return false;
+    };
+    let names: Vec<&str> = match on {
+        Value::String(s) => vec![s.as_str()],
+        Value::Sequence(items) => items.iter().filter_map(Value::as_str).collect(),
+        Value::Mapping(m) => m.keys().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    names
+        .iter()
+        .any(|n| matches!(*n, "pull_request" | "pull_request_target"))
+}
+
 fn on_block(top: &Mapping) -> Option<Mapping> {
     top.iter()
         .find(|(k, _)| {
@@ -1149,16 +1175,27 @@ fn pr_matrix_clean_room(j: &Mapping, on_pr: bool) -> Option<String> {
             .any(|e| x.contains(&format!("event_name == '{e}'")))
     };
     let push_only = ev(&t) && !t.contains("event_name == 'pull_request'") && t.split("||").all(ev);
-    let Some(Value::String(ro)) = key(j, "runs-on") else {
-        return None;
+    // a string runs-on, or a list runs-on with a matrix element (`[self-hosted, Linux, X64, "${{ matrix.pool }}"]`)
+    let ro_owned: String = match key(j, "runs-on") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Sequence(items)) => {
+            let elem = items
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|s| s.contains("${{") && s.contains("matrix"));
+            elem?.to_string()
+        }
+        _ => return None,
     };
-    let ro = ro.trim();
+    let ro = ro_owned.trim();
     // a runs-on that is not a `${{ … }}` expression, or names no matrix, is not this judge's concern
     let expr = ro
         .strip_prefix("${{")
         .and_then(|s| s.strip_suffix("}}"))?
         .trim();
-    if !expr.contains("matrix") || !on_pr || push_only || ro.contains("tier2") {
+    // no `tier2` short-circuit: a substring of the matrix key (`${{ matrix.tier2 }}`) is not a PR-pool label, so a
+    // clean-room row behind it is judged like any other matrix row. The PR-pool exemption is matrix_pr_pool's, only.
+    if !expr.contains("matrix") || !on_pr || push_only {
         return None;
     }
     // fail closed: the optional fromJSON( ) wrapper is stripped WITHOUT `?` (a bare `matrix.x` is a valid form), and any
@@ -1176,7 +1213,8 @@ fn pr_matrix_clean_room(j: &Mapping, on_pr: bool) -> Option<String> {
         return Some(refuse);
     };
     opts.iter()
-        .any(|o| format!("{:?}", as_json(o)).contains("clean-room"))
+        // case-insensitive: GitHub runner labels are (`CLEAN-ROOM` names the same pool)
+        .any(|o| format!("{:?}", as_json(o)).to_lowercase().contains("clean-room"))
         .then(|| format!("matrix row names clean-room on a pull_request job: {ro}"))
 }
 
@@ -1196,10 +1234,7 @@ fn judge_file(path: &Path, why: &mut Vec<String>) {
     let is_ci = base == "ci.yml";
     let pr_only = on_block(top).is_some_and(|m| only_pull_request(&m));
     let dir = path.parent().unwrap_or(Path::new("."));
-    let on_pr = on_block(top).is_some_and(|m| {
-        m.keys()
-            .any(|k| matches!(k.as_str(), Some("pull_request" | "pull_request_target")))
-    });
+    let on_pr = triggers_pull_request(top);
     for (n, j) in &jobs {
         if let Value::Mapping(jm) = j {
             if let Some(w) = pr_matrix_clean_room(jm, on_pr) {
@@ -2094,4 +2129,75 @@ fn pr_matrix_clean_room_every_strategy_form_is_red() {
         let d = dir_with(&[("pr.yml", &format!("{head}{strat}    steps: []\n"))]);
         red_in(&d, "pr.yml", "matrix row names clean-room");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// ORDER 146 / aprender#7781, agy example 4: red-first tests. Each asserts the specific clean-room reason
+// ("matrix row names clean-room"), not the generic spot-seat reason, so it is RED on the old logic.
+
+/// The reasons `judge` gives for one ci.yml holding `yaml`; empty when the file passes.
+fn spot_reasons(yaml: &str) -> Vec<String> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("ci.yml"), yaml).expect("write ci.yml");
+    judge(dir.path()).err().unwrap_or_default()
+}
+
+fn names_clean_room(yaml: &str) -> bool {
+    spot_reasons(yaml)
+        .iter()
+        .any(|w| w.contains("matrix row names clean-room"))
+}
+
+#[test]
+fn agy4_tier2_substring_in_matrix_key_does_not_hide_clean_room_row() {
+    // the old `ro.contains("tier2")` short-circuit skipped the clean-room check for `${{ matrix.tier2_pool }}`.
+    let yaml = "on:\n  pull_request:\njobs:\n  t:\n    strategy:\n      matrix:\n        include:\n          - tier2_pool: [self-hosted, Linux, X64, clean-room]\n    runs-on: ${{ matrix.tier2_pool }}\n    steps: []\n";
+    assert!(
+        names_clean_room(yaml),
+        "clean-room row behind a tier2 key was not judged"
+    );
+}
+
+#[test]
+fn agy4_clean_room_row_in_any_case_is_judged() {
+    // the clean-room match was case-sensitive, so the same runner label written `CLEAN-ROOM` passed.
+    let yaml = "on:\n  pull_request:\njobs:\n  t:\n    strategy:\n      matrix:\n        include:\n          - pool: CLEAN-ROOM\n    runs-on: ${{ matrix.pool }}\n    steps: []\n";
+    assert!(
+        names_clean_room(yaml),
+        "CLEAN-ROOM matrix row was not judged"
+    );
+}
+
+#[test]
+fn agy4_scalar_on_pull_request_is_a_pr_event() {
+    // `on: pull_request` (scalar) was read as "not a PR event" because on_block reads only a mapping `on:`.
+    let yaml = "on: pull_request\njobs:\n  t:\n    strategy:\n      matrix:\n        include:\n          - pool: [self-hosted, Linux, X64, clean-room]\n    runs-on: ${{ matrix.pool }}\n    steps: []\n";
+    assert!(
+        names_clean_room(yaml),
+        "scalar `on: pull_request` skipped the clean-room matrix check"
+    );
+}
+
+#[test]
+fn agy4_sequence_runs_on_with_matrix_element_is_judged() {
+    // a list runs-on was skipped by pr_matrix_clean_room, which read only a string runs-on.
+    let yaml = "on:\n  pull_request:\njobs:\n  t:\n    strategy:\n      matrix:\n        include:\n          - pool: [self-hosted, Linux, X64, clean-room]\n    runs-on: [self-hosted, Linux, X64, \"${{ matrix.pool }}\"]\n    steps: []\n";
+    assert!(
+        names_clean_room(yaml),
+        "list runs-on with a clean-room matrix element was not judged"
+    );
+}
+
+#[test]
+fn agy4_release_named_matrix_tier2_job_is_refused() {
+    // guard, not a red-first proof: the spot-seat rule refuses this shape on the old logic too. It pins that a
+    // release-named job is refused, so the name exemption cannot let a tier2 matrix through.
+    let yaml =
+        include_str!("../../../scripts/tests/runner-labels/agy4-matrix-tier2-release/ci.yml");
+    assert!(
+        spot_reasons(yaml)
+            .iter()
+            .any(|w| w.contains("job sign-artifacts")),
+        "release-named tier2 matrix job was exempt from the spot rules"
+    );
 }
