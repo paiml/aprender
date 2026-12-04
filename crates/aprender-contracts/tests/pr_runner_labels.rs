@@ -261,3 +261,12 @@ fn agy6_matrix_json_string_clean_room_is_red() {
     let text = "on: pull_request\njobs:\n  t:\n    strategy:\n      matrix:\n        labels: ['\"\\u0063lean-room\"']\n    runs-on: ${{ fromJSON(matrix.labels) }}\n    steps: []\n";
     judged_red("ci.yml", text);
 }
+
+// F5 (Opus sign FAIL, comment 7399232340): a runs-on falsy on every path yields no outcomes; the job must be
+// refused, not counted clean. Mutation that turns this red: drop the `!any_outcome` refusal in `release_fails`.
+#[test]
+fn f5_release_job_with_no_outcomes_is_red() {
+    let wf = "on:\n  push:\n    tags: ['v*']\njobs:\n  ship:\n    runs-on: ${{ false && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}\n    steps:\n      - run: echo hi\n";
+    let out = judge_text("release.yml", wf);
+    assert!(out.iter().any(|l| l.starts_with("FAIL ")), "{out:?}");
+}
