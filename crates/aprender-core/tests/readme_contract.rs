@@ -187,7 +187,7 @@ fn has_table_count(line: &str) -> bool {
 fn noun_at(s: &str) -> bool {
     let s = s.trim_start_matches("**").to_ascii_lowercase();
     NOUNS.iter().any(|noun| {
-        s.strip_prefix(noun)
+        s.strip_prefix(noun.to_ascii_lowercase().as_str())
             .is_some_and(|tail| !tail.starts_with(|c: char| c.is_alphanumeric()))
     })
 }
@@ -195,7 +195,7 @@ fn noun_at(s: &str) -> bool {
 /// The whole cell is one `NOUNS` entry (so `| Crates | 86 |` fires, `| Notes | 86 |` does not).
 fn noun_exact(cell: &str) -> bool {
     let c = cell.trim_matches('*').to_ascii_lowercase();
-    NOUNS.contains(&c.as_str())
+    NOUNS.iter().any(|n| n.to_ascii_lowercase() == c)
 }
 
 /// A non-empty token of ASCII digits and commas, optionally ending in `+` (`1,400+`), with at least one digit (`86`, `1,825`).
@@ -227,6 +227,8 @@ fn test_stated_count_detector_fires_on_planted_counts() {
         "86 Crates are in the tree.",
         "It has 86 **crates**.",
         "| Crates | 86 |",
+        "| CLI commands | 116 |",
+        "It has 116 CLI commands.",
         "Aprender has 86 different crates.",
     ] {
         assert_eq!(
