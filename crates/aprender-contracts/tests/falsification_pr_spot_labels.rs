@@ -1023,8 +1023,7 @@ fn empty_and_missing_dir_fail() {
     assert!(judge(&d.path().join("absent")).is_err());
 }
 
-// ORDER 238 + Noah 12:36Z: pr-x64 is for pull_request only, never merge_group, push or release. mg-reuse-self-test and
-// nightly-preflight's `preflight` also run on merge_group (and push), so each runs-on is an event split: pull_request goes to the
+// ORDER 238 + Noah 12:36Z: pr-x64 is for pull_request only, never merge_group, push or release. mg-reuse-self-test also runs on merge_group (and push), so its runs-on is an event split: pull_request goes to the
 // spot pr-x64 seats (no intel label), every other event stays on the intel clean-room seats. pr-x64 is NOT added to
 // SPOT_SEAT_LABELS: rule (a) would then turn pr-light's `[..., pr-x64]` branch red (it carries no label past pr-x64).
 const PR_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "pr-x64", "aprender"];
@@ -1065,12 +1064,54 @@ fn real_runs_on(file: &str, job: &str) -> Value {
 
 #[test]
 fn pr_x64_jobs_are_split_by_event() {
-    for (f, j) in [
-        ("ci.yml", "mg-reuse-self-test"),
-        ("nightly-preflight.yml", "preflight"),
+    let ro = real_runs_on("ci.yml", "mg-reuse-self-test");
+    assert_eq!(event_split(&ro), Ok(()), "mg-reuse-self-test: {ro:?}");
+}
+
+/// nightly-preflight.yml is schedule-only, so its `preflight` job has no pull_request branch to split: it stays on the
+/// intel clean-room pool and the workflow carries no pull_request/merge_group trigger. Mutation: add `pull_request:` to
+/// `on:` or put `pr-x64` in the job's runs-on -> red.
+fn preflight_schedule_only(text: &str) -> Result<(), String> {
+    let doc: Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+    let on = doc.get("on").or_else(|| doc.get(true)).ok_or("no `on`")?;
+    for t in ["pull_request", "pull_request_target", "merge_group"] {
+        if on.get(t).is_some() {
+            return Err(format!("trigger {t} present"));
+        }
+    }
+    let ro =
+        serde_yaml::to_string(&doc["jobs"]["preflight"]["runs-on"]).map_err(|e| e.to_string())?;
+    if ro.contains("pr-x64") || !ro.contains("intel") {
+        return Err(format!(
+            "preflight runs-on is not the intel clean-room pool: {ro}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn nightly_preflight_is_schedule_only_on_the_intel_pool() {
+    let t = fs::read_to_string(repo().join(".github/workflows/nightly-preflight.yml")).unwrap();
+    assert_eq!(preflight_schedule_only(&t), Ok(()));
+    for (name, bad) in [
+        (
+            "pull_request",
+            t.replacen("on:\n  schedule:", "on:\n  pull_request:\n  schedule:", 1),
+        ),
+        (
+            "merge_group",
+            t.replacen("on:\n  schedule:", "on:\n  merge_group:\n  schedule:", 1),
+        ),
+        (
+            "pr-x64",
+            t.replacen("clean-room, intel]", "clean-room, intel, pr-x64]", 1),
+        ),
     ] {
-        let ro = real_runs_on(f, j);
-        assert_eq!(event_split(&ro), Ok(()), "{f} job {j}: {ro:?}");
+        assert_ne!(bad, t, "row {name} changed nothing");
+        assert!(
+            preflight_schedule_only(&bad).is_err(),
+            "row {name} stayed green"
+        );
     }
 }
 

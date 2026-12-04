@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # nightly_preflight_scope.sh -- does this PR touch what the nightly depends on? (APR-GREEN-001 item 3)
 #
+# NOTE: nightly-preflight.yml is SCHEDULE-ONLY now (no pull_request or merge_group trigger). On schedule there is no PR base,
+# so BASE_SHA is empty and this script fails closed to applicable=yes; the PR-diff rules below only apply if a base is given.
+#
 # The nightly reds that reach main are runner/tool drift found at night: #7375 (train landed on the wrong
 # pool), a pmat pin, a reachable registry token. The `nightly-preflight` workflow runs the nightly's PREFLIGHT
 # (no train) on any PR that changes one of those inputs. This script decides "does it apply": the workflow

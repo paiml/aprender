@@ -1,7 +1,7 @@
 # Nightly preflight (APR-GREEN-001 item 3): routing + tool versions + credentials probe, NO train, on the nightly's
 # own pool. SCHEDULE ONLY: it used to run on every PR and merge_group and queued 17 of 58 runs. It is not a
-# required check: no ruleset lists it (the rulesets read on this change: gate, workspace-test), so no PR waits on it.
-# Branch protection was not readable by the author of this change, so it is not measured here.
+# required check on the rulesets: rulesets 13878864, 19814559 and merge-queue 17836320 list no nightly-preflight context
+# (verified). Classic branch protection was unreadable (HTTP 403), so "not a required check" is measured on rulesets only.
 # On schedule there is no PR base, so the scope script finds no merge-base and fails closed to applicable=yes.
 # Guards: scripts/ci/nightly_preflight.sh --check-workflow (wiring) and its --self-test/--mutants.
 name: Nightly Preflight
@@ -41,10 +41,8 @@ jobs:
   preflight:
     needs: [scope]
     if: needs.scope.outputs.applicable == 'yes'
-    # ORDER 238: pr-x64 is pull_request only (Noah 12:36Z), never merge_group. This workflow also runs on merge_group, so the labels split
-    # by event: pull_request -> spot pr-x64 seats; every other event -> the intel clean-room pool nightly-train.yml's `train` pins (#7375).
-    # nightly_preflight.sh routing checks this line exactly.
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","pr-x64","aprender"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
+    # The pool nightly-train.yml's `train` job pins (#7375). The routing step fails if the two ever differ.
+    runs-on: [self-hosted, Linux, X64, clean-room, intel]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
