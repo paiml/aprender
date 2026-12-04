@@ -268,7 +268,7 @@ if [ "${1:-}" = "--self-test" ]; then
   else echo "FAIL  row 16g failed fallback left a temp dir: $(ls -A "$t/c16g-rt" | tr '\n' ' ')"; fails=1; fi
   # row 16h: in a container, sh is PID 1, so $$ is always 1. Stub docker18 runs the probe with $$ forced to 1
   # and a leftover .sccache-probe.1 (a dir here) in the cache dir. The probe must pick a unique name, not collide.
-  mkdir -p "$t/c16h/.sccache-probe.1"; chmod 777 "$t/c16h"; : > "$t/c16h/.accept"
+  mkdir -p "$t/c16h/.sccache-probe.1"; : > "$t/c16h/.accept"
   cat > "$t/docker18" <<'STUB'
 #!/bin/bash
 for a; do case $a in *:/sccache) h=${a%:/sccache} ;; esac; done
