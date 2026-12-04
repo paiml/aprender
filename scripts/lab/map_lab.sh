@@ -48,9 +48,10 @@ EXPECT_CASES=(
     DELTA_UNCHANGED_PIXEL
     INACTIVE_ZERO
     PNG_EQUALS_CANVAS
+    PAN_REPAINT_MATCHES_BASE
     PAGE_PIXELS
 )
-EXPECT_N=6
+EXPECT_N=7
 
 LOCAL_TMP=""
 SERVER_PID=""
@@ -260,10 +261,11 @@ copy_asset() {
 
 # Assemble the site, serve it, run the page in headless Chrome, and check its result lines.
 run_browser() {
-    local label="$1" pkg="${LOCAL_TMP}/$1" site dom profile
+    local label="$1" mode="${2:-cases}" pkg="${LOCAL_TMP}/$1" site dom profile query=""
     site="${LOCAL_TMP}/site-${label}"
     dom="${LOCAL_TMP}/dom-${label}.html"
     profile="${LOCAL_TMP}/profile-${label}"
+    [ "${mode}" = 'timing' ] && query='?timing=1'
     [ -s "${pkg}/${OUT_NAME}_bg.wasm" ] || fail "wasm artifact missing: ${pkg}/${OUT_NAME}_bg.wasm"
     [ -s "${pkg}/${OUT_NAME}.js" ] || fail "glue missing: ${pkg}/${OUT_NAME}.js"
 
@@ -285,17 +287,142 @@ run_browser() {
     done
     [ "${up}" = 1 ] || fail "probador serve did not come up on port ${PORT} (see ${LOCAL_TMP}/serve-${label}.log)"
 
+    if [ "${mode}" = 'timing' ]; then
+        timing_browser "${label}" "${profile}" "${query}" "${dom}"
+        record_timing "${dom}"
+        return 0
+    fi
+
     local rc=0
     timeout 180 google-chrome --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
         --no-first-run --user-data-dir="${profile}" --virtual-time-budget=20000 --dump-dom \
-        "http://127.0.0.1:${PORT}/index.html" > "${dom}" 2> "${LOCAL_TMP}/chrome-${label}.log" || rc=$?
+        "http://127.0.0.1:${PORT}/index.html${query}" > "${dom}" 2> "${LOCAL_TMP}/chrome-${label}.log" || rc=$?
     kill "${SERVER_PID}" 2> /dev/null || true
     wait "${SERVER_PID}" 2> /dev/null || true
     SERVER_PID=""
     [ "${rc}" -eq 0 ] || fail "headless Chrome exited ${rc} (see ${LOCAL_TMP}/chrome-${label}.log)"
     [ -s "${dom}" ] || fail "headless Chrome dumped no DOM"
-
     check_results "${label}" "${dom}"
+}
+
+# Refuse to time on a loaded host. A timing taken while load1 > nproc/4 measures contention, not
+# the render path. Waits in 30 s steps for up to 10 min, then fails. Sets LOAD1_BEFORE and NPROC_N.
+wait_idle_host() {
+    local i load1 nproc_n
+    nproc_n="$(nproc)"
+    case "${nproc_n}" in ''|*[!0-9]*|0) fail "nproc unreadable: '${nproc_n}'; timing not measured" ;; esac
+    for ((i = 0; i <= 20; i++)); do
+        load1="$(awk '{print $1}' /proc/loadavg)"
+        [[ "${load1}" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "load1 unreadable: '${load1}'; timing not measured"
+        if ! awk -v l="${load1}" -v n="${nproc_n}" 'BEGIN { exit !(l > n / 4) }'; then
+            break
+        fi
+        [ "${i}" -lt 20 ] || fail "host busy load1=${load1} nproc=${nproc_n}; timing not measured"
+        echo "host busy load1=${load1} nproc=${nproc_n}; waiting 30 s (step $((i + 1))/20)"
+        sleep 30
+    done
+    LOAD1_BEFORE="${load1}"
+    NPROC_N="${nproc_n}"
+}
+
+# Timing runs on the REAL clock, so it cannot use --dump-dom: under --virtual-time-budget,
+# performance.now() does not advance during synchronous JS (every sample reads 0), and with
+# --timeout the DOM is dumped at load, before the async wasm init finishes. The page instead
+# console.logs its result lines; Chrome writes them to stderr, read here until DONE or 120 s.
+timing_browser() {
+    local label="$1" profile="$2" query="$3" out="$4" log cpid i
+    wait_idle_host
+    log="${LOCAL_TMP}/chrome-${label}-timing.log"
+    rm -f -- "${log:?}"
+    : > "${log}"
+    google-chrome --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
+        --no-first-run --user-data-dir="${profile}" --enable-logging=stderr --v=0 \
+        "http://127.0.0.1:${PORT}/index.html${query}" > /dev/null 2> "${log}" &
+    cpid=$!
+    for ((i = 1; i <= 120; i++)); do
+        grep -q -E '"(DONE [0-9]+|CASE TIMING FAIL [^"]*)"' "${log}" 2> /dev/null && break
+        sleep 1
+    done
+    kill "${cpid}" 2> /dev/null || true
+    wait "${cpid}" 2> /dev/null || true
+    kill "${SERVER_PID}" 2> /dev/null || true
+    wait "${SERVER_PID}" 2> /dev/null || true
+    SERVER_PID=""
+    grep -o -E '"(TIMING|BROWSER|DONE|CASE) [^"]*"' "${log}" > "${out}.raw" || true
+    tr -d '"' < "${out}.raw" > "${out}"
+    [ -s "${out}" ] || fail "headless Chrome logged no timing lines in 120 s (see ${log})"
+}
+
+# Parse timing lines from dumped DOM, validate fail-closed, and write evidence/map5-timing/<ts>.json.
+record_timing() {
+    local file="$1" all line tname tp50 tp95 tn browser_ua="" done_n=""
+    local -A p50=() p95=() n_iter=()
+    all="$(cat "${file}")"
+    while IFS= read -r -t 5 line; do
+        [ -n "${line}" ] || continue
+        if [[ "${line}" =~ ^TIMING\ ([a-z_]+)\ p50_ms=([0-9]+\.[0-9]+)\ p95_ms=([0-9]+\.[0-9]+)\ n=([0-9]+)$ ]]; then
+            tname="${BASH_REMATCH[1]}"
+            tp50="${BASH_REMATCH[2]}"
+            tp95="${BASH_REMATCH[3]}"
+            tn="${BASH_REMATCH[4]}"
+            [ "${tn}" -gt 0 ] || fail "timing ${tname} has zero iterations"
+            [[ "${tp50}" =~ [1-9] ]] || fail "timing ${tname} p50 is zero: below the clock resolution, not a measurement"
+            p50["${tname}"]="${tp50}"
+            p95["${tname}"]="${tp95}"
+            n_iter["${tname}"]="${tn}"
+            echo "${line}"
+        elif [[ "${line}" =~ ^BROWSER\ (.+)$ ]]; then
+            browser_ua="${BASH_REMATCH[1]}"
+            echo "${line}"
+        elif [[ "${line}" =~ ^DONE\ ([0-9]+)$ ]]; then
+            done_n="${BASH_REMATCH[1]}"
+        else
+            fail "unexpected timing output: ${line}"
+        fi
+    done <<< "${all}"
+
+    local m
+    for m in pan_blit base_render lens_render; do
+        [ -n "${p50["${m}"]:-}" ] || fail "missing timing measurement: ${m}"
+    done
+    [ -n "${browser_ua}" ] || fail "missing BROWSER line"
+    [[ "${done_n}" == '3' ]] || fail "missing or wrong DONE line (got '${done_n}')"
+
+    local host cpu chrome_ver sha ts out_dir out_file load1_after
+    load1_after="$(awk '{print $1}' /proc/loadavg)"
+    [[ "${load1_after}" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "load1_after unreadable: '${load1_after}': receipt not written"
+    awk -v l="${load1_after}" -v n="${NPROC_N}" 'BEGIN{exit !(l <= n/4)}' \
+        || fail "host load rose during the timing run (load1_after=${load1_after}, nproc=${NPROC_N}): receipt not written"
+    host="$(hostname)"
+    cpu="$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo)"
+    chrome_ver="$(google-chrome --version)"
+    sha="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
+    ts="$(date -u +%Y%m%dT%H%M%SZ)"
+    out_dir="${REPO_ROOT}/evidence/map5-timing"
+    mkdir -p "${out_dir}"
+    out_file="${out_dir}/${ts}-run${TIMING_RUN:-1}.json"
+
+    cat > "${out_file}" << EOF
+{
+  "ticket": "PMAT-7783",
+  "grid_cells": 10530,
+  "commit_sha": "${sha}",
+  "timestamp_utc": "${ts}",
+  "host": "${host}",
+  "cpu": "${cpu}",
+  "load1_before": ${LOAD1_BEFORE},
+  "load1_after": ${load1_after},
+  "nproc": ${NPROC_N},
+  "browser_version": "${chrome_ver}",
+  "user_agent": "${browser_ua}",
+  "measurements": {
+    "pan_blit": { "p50_ms": ${p50["pan_blit"]}, "p95_ms": ${p95["pan_blit"]}, "n": ${n_iter["pan_blit"]} },
+    "base_render": { "p50_ms": ${p50["base_render"]}, "p95_ms": ${p95["base_render"]}, "n": ${n_iter["base_render"]} },
+    "lens_render": { "p50_ms": ${p50["lens_render"]}, "p95_ms": ${p95["lens_render"]}, "n": ${n_iter["lens_render"]} }
+  }
+}
+EOF
+    echo "RECEIPT: ${out_file}"
 }
 
 normal_run() {
@@ -358,9 +485,19 @@ self_test() {
     echo "SELF-TEST PASS: planted ramp turned DELTA_CHANGED_PIXEL red; clean runs green before and after restore"
 }
 
+timing_run() {
+    preflight
+    ship_bundle
+    remote_build clean pkg-clean
+    # Two back-to-back runs of the same build, one receipt each (MAP-5 acceptance).
+    TIMING_RUN=1 run_browser pkg-clean timing
+    TIMING_RUN=2 run_browser pkg-clean timing
+}
+
 case "${1:-}" in
     "") normal_run ;;
     --self-test) self_test ;;
     --print-golden) print_golden ;;
-    *) fail "unknown argument '${1}' (use no arguments, --self-test or --print-golden)" ;;
+    --timing) timing_run ;;
+    *) fail "unknown argument '${1}' (use no arguments, --self-test, --print-golden or --timing)" ;;
 esac
