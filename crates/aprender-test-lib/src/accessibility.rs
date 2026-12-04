@@ -354,7 +354,7 @@ fn cached(
 }
 
 /// Attribute text of a tag: quoted values may contain `>`.
-const ATTRS: &str = r#"(?:"[^"]*"|'[^']*'|[^'">])*"#;
+const ATTRS: &str = r#"(?:"[^"]*"|'[^']*'|[^>])*"#;
 
 fn void_re() -> Option<&'static regex::Regex> {
     static C: OnceLock<Option<regex::Regex>> = OnceLock::new();
@@ -407,7 +407,9 @@ fn markup_inner_named(inner: &str) -> bool {
 /// True when the control at byte offset `at` is labelled by `<label for>` or wraps.
 fn markup_labelled(html: &str, attrs: &str, at: usize) -> bool {
     let before = html[..at].to_lowercase();
-    if before.rfind("<label") > before.rfind("</label") {
+    let last =
+        |p: &str| markup_re(p).and_then(|re| re.find_iter(&before).last().map(|m| m.start()));
+    if last(r"<label[\s/>]") > last(r"</label[\s>]") {
         return true;
     }
     markup_attr(attrs, "id").is_some_and(|id| {
@@ -1000,6 +1002,27 @@ mod tests {
             let mut bad = AccessibilityAudit::new();
             bad.check_markup(r#"<img-x><img src="y">"#);
             assert_eq!(bad.issues.len(), 1, "{:?}", bad.issues);
+        }
+
+        #[test]
+        fn markup_label_prefixed_custom_element_does_not_wrap() {
+            // Mutation: plain `rfind("<label")` -> `<label-row>` reads as an open label.
+            let mut bad = AccessibilityAudit::new();
+            bad.check_markup(r#"<label-row><input name="q"></label-row>"#);
+            assert_eq!(bad.issues.len(), 1, "{:?}", bad.issues);
+            let mut ok = AccessibilityAudit::new();
+            ok.check_markup(r#"<label>Q <input name="q"></label>"#);
+            assert!(ok.issues.is_empty(), "{:?}", ok.issues);
+        }
+
+        #[test]
+        fn markup_unquoted_apostrophe_still_matches_tag() {
+            // Mutation: bare ATTRS branch `[^'">]` -> tag with `it's` never matches.
+            for html in [r#"<img data-x=it's src="a.png">"#, "<img data-x=5'>"] {
+                let mut bad = AccessibilityAudit::new();
+                bad.check_markup(html);
+                assert_eq!(bad.issues.len(), 1, "{html}: {:?}", bad.issues);
+            }
         }
 
         #[test]
