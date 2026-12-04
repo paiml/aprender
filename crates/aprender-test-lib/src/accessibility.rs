@@ -302,6 +302,34 @@ impl AccessibilityAudit {
         }
     }
 
+    /// Check that no element sets a positive `tabindex`. A positive value
+    /// reorders the tab sequence away from document order (WCAG 2.4.3 focus
+    /// order). `0` and `-1` are allowed. One Major issue per offending element.
+    /// Slice of #7889.
+    pub fn check_focus_order(&mut self, html: &str) {
+        let tags = scan_tags(html);
+        let mut found = Vec::new();
+        for t in tags.iter().filter(|t| !t.closing) {
+            let Some(raw) = markup_attr(t.attrs, "tabindex") else {
+                continue;
+            };
+            if raw.trim().parse::<i32>().is_ok_and(|v| v > 0) {
+                found.push(
+                    AccessibilityIssue::new(
+                        "2.4.3",
+                        format!("Positive tabindex=\"{}\" breaks focus order", raw.trim()),
+                        Severity::Major,
+                    )
+                    .with_context(format!("<{}>", t.name))
+                    .with_fix("Use tabindex=\"0\" or rely on document order"),
+                );
+            }
+        }
+        for issue in found {
+            self.add_issue(issue);
+        }
+    }
+
     /// Check foreground/background pairs against the WCAG 1.4.3 normal-text
     /// floor (`MIN_CONTRAST_NORMAL`). One Major issue is recorded per failing
     /// pair, carrying that pair's context. Slice of #7889.
@@ -2321,5 +2349,59 @@ mod contrast_rule_tests {
         assert_eq!(audit.issues.len(), 2);
         assert_eq!(audit.contrast.pairs_analyzed, 3);
         assert_eq!(audit.score, 60);
+    }
+}
+
+#[cfg(test)]
+mod focus_order_rule_tests {
+    use super::*;
+
+    // Planted fixtures for the focus-order rule (WCAG 2.4.3, #7889).
+
+    #[test]
+    fn focus_clean_fixture_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_focus_order(
+            r#"<a href="/x">x</a><div tabindex="0">d</div><p tabindex="-1">p</p>"#,
+        );
+        assert!(audit.passes(), "{:?}", audit.issues);
+        assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn focus_positive_tabindex_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_focus_order(r#"<button tabindex="3">go</button>"#);
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].wcag_code, "2.4.3");
+        assert_eq!(audit.issues[0].severity, Severity::Major);
+        assert_eq!(audit.issues[0].context.as_deref(), Some("<button>"));
+    }
+
+    #[test]
+    fn focus_each_positive_element_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_focus_order(
+            r#"<a tabindex="2">a</a><input tabindex="1"><b tabindex="0">ok</b>"#,
+        );
+        assert_eq!(audit.issues.len(), 2);
+    }
+
+    #[test]
+    fn focus_non_numeric_tabindex_ignored() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_focus_order(r#"<div tabindex="abc">x</div>"#);
+        assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn focus_same_page_same_result() {
+        let html = r#"<a tabindex="5">a</a>"#;
+        let mut a = AccessibilityAudit::new();
+        let mut b = AccessibilityAudit::new();
+        a.check_focus_order(html);
+        b.check_focus_order(html);
+        assert_eq!(a.score, b.score);
+        assert_eq!(a.issues.len(), b.issues.len());
     }
 }
