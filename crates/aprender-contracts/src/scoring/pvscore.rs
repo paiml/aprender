@@ -56,6 +56,45 @@ pub fn pvscore_10dim(score: &CodebaseScore) -> f64 {
     (log_sum / n).exp()
 }
 
+/// `PVScore` over explicit measurements (#7912).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeasuredPvScore {
+    /// Geometric mean on a 0-100 scale.
+    pub score: f64,
+    /// 0-based indices of dimensions that were not measured (D1 = index 0).
+    pub not_measured: Vec<usize>,
+}
+
+/// Compute the 10-dimension `PVScore`, distinguishing "not measured" from "measured zero".
+///
+/// - `None`: not measured. Excluded from the mean and listed in `not_measured`.
+/// - `Some(0.0)`: measured zero. Drives the score to 0, as the geometric mean should.
+#[allow(clippy::cast_precision_loss)]
+#[must_use]
+pub fn pvscore_measured(dims: &[Option<f64>; 10]) -> MeasuredPvScore {
+    let not_measured: Vec<usize> = dims
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.is_none())
+        .map(|(i, _)| i)
+        .collect();
+    let measured: Vec<f64> = dims.iter().flatten().copied().map(|d| d * 100.0).collect();
+
+    if measured.is_empty() || measured.contains(&0.0) {
+        return MeasuredPvScore {
+            score: 0.0,
+            not_measured,
+        };
+    }
+
+    let n = measured.len() as f64;
+    let log_sum: f64 = measured.iter().map(|d| d.ln()).sum();
+    MeasuredPvScore {
+        score: (log_sum / n).exp(),
+        not_measured,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
