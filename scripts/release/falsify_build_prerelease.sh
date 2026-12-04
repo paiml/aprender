@@ -70,15 +70,11 @@ expect_lacks green_no_delete "delete"
 expect_lacks green_no_force "--force"
 expect_lacks green_no_retag "tag -f"
 
-# 2. the default --now is the UTC clock: a 12-digit minute stamp
+# 2. --now is required: the planner reads no clock, so a missing stamp is a usage error and no plan
 run --sha "$SHA" --ci-state success --remote-tags "$WORK/tags-empty"
-expect_rc default_now 0
-if printf '%s\n' "$out" | grep -qE 'build-[0-9]{12}-0123456'; then
-	pass=$((pass + 1))
-else
-	fail=$((fail + 1))
-	echo "FAIL default_now: no build-<12 digits>-0123456 in output"
-fi
+expect_rc missing_now 2
+expect_has missing_now "--now"
+expect_lacks missing_now_no_plan "gh release create"
 
 # 3. a new minute gives a new tag even when an older build tag exists (never re-tag)
 run --sha "$SHA" --ci-state success --remote-tags "$WORK/tags-hit" --now 202612042013
@@ -118,6 +114,23 @@ done
 run --sha "$SHA" --ci-state success --remote-tags "$WORK" --now 202612042012
 expect_rc remote_tags_dir 2
 expect_lacks remote_tags_dir_no_plan "gh release create"
+
+# 6d. an unreadable tag list (a regular file, but no read permission) is a read failure: exit 5, not usage
+printf 'build-202612042012-0123456\n' >"$WORK/tags-unreadable"
+chmod 000 "$WORK/tags-unreadable"
+run --sha "$SHA" --ci-state success --remote-tags "$WORK/tags-unreadable" --now 202612042012
+expect_rc remote_tags_unreadable 5
+expect_lacks remote_tags_unreadable_no_plan "gh release create"
+
+# 6e. grep failing with status 2 (not "found" or "not found") must fail closed with exit 5.
+# A fake grep is put on PATH for the script only, so the falsifier's own greps are unaffected.
+mkdir -p "$WORK/bin-grep"
+printf '#!/bin/sh\nexit 2\n' >"$WORK/bin-grep/grep"
+chmod +x "$WORK/bin-grep/grep"
+out="$(PATH="$WORK/bin-grep:$PATH" bash "$SCRIPT" --sha "$SHA" --ci-state success --remote-tags "$WORK/tags-empty" --now 202612042012 2>&1)"
+rc=$?
+expect_rc grep_read_failure 5
+expect_lacks grep_read_failure_no_plan "gh release create"
 
 # 7. no row may have called gh
 if [ -e "$WORK/gh-called" ]; then
