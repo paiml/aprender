@@ -657,6 +657,8 @@ CASES
     shg2=$(shim ledger grep 'case "$*" in *"(#|"*) exit 2 ;; esac' "$real_grep")
     row 1 "MUTANT: an unreadable ledger (registry_body grep rc 2) -> --check-unwired says 'could not be read', not drift" \
         'could not be read' env PATH="$shg2:$PATH" bash "$T" --check-unwired "$td" "$td/ledger.txt"
+    # This script's own comments must not spell a pipe into grep -q: the repo ratchet counts them.
+    row 0 "the pipe-into-grep-q ratchet holds on this tree (no new producer | grep -q site, this file included)" '  PASS' bash scripts/check_no_pipe_into_grep_q.sh
     # The real tree: every lib row carries a module, or its 2-column fallback was warned about.
     n=$((n + 1))
     bash "$T" --derive . > "$td/real.out" 2> "$td/real.warn" || true
