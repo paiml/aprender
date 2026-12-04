@@ -271,6 +271,37 @@ impl AccessibilityAudit {
         }
     }
 
+    /// Check a page for exactly one `main` landmark (`<main>` or
+    /// `role="main"`). No main landmark is a WCAG 2.4.1 bypass-blocks failure;
+    /// more than one is a WCAG 1.3.1 structure failure. Slice of #7889.
+    pub fn check_landmarks(&mut self, html: &str) {
+        let tags = scan_tags(html);
+        let mains = tags
+            .iter()
+            .filter(|t| !t.closing)
+            .filter(|t| {
+                t.name.eq_ignore_ascii_case("main")
+                    || markup_attr(t.attrs, "role")
+                        .is_some_and(|r| r.trim().eq_ignore_ascii_case("main"))
+            })
+            .count();
+        match mains {
+            0 => self.add_issue(
+                AccessibilityIssue::new("2.4.1", "Page has no main landmark", Severity::Major)
+                    .with_fix("Wrap the primary content in a <main> element"),
+            ),
+            1 => {}
+            n => self.add_issue(
+                AccessibilityIssue::new(
+                    "1.3.1",
+                    format!("Page has {n} main landmarks; expected one"),
+                    Severity::Major,
+                )
+                .with_fix("Keep a single <main> element per page"),
+            ),
+        }
+    }
+
     /// Check foreground/background pairs against the WCAG 1.4.3 normal-text
     /// floor (`MIN_CONTRAST_NORMAL`). One Major issue is recorded per failing
     /// pair, carrying that pair's context. Slice of #7889.
@@ -2182,6 +2213,66 @@ mod target_size_tests {
         let mut audit = AccessibilityAudit::new();
         audit.check_target_size(&[(48.0, f32::NAN, "nan-h")]);
         assert_eq!(audit.issues.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod landmark_rule_tests {
+    use super::*;
+
+    // Planted fixtures for the main-landmark rule (WCAG 2.4.1 / 1.3.1, #7889).
+
+    #[test]
+    fn landmark_clean_fixture_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_landmarks("<header>H</header><main><h1>T</h1></main><footer>F</footer>");
+        assert!(audit.passes(), "{:?}", audit.issues);
+        assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn landmark_role_main_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_landmarks(r#"<div role="main"><p>body</p></div>"#);
+        assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn landmark_missing_main_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_landmarks("<div><p>no landmark here</p></div>");
+        assert!(!audit.passes());
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].wcag_code, "2.4.1");
+        assert_eq!(audit.issues[0].severity, Severity::Major);
+    }
+
+    #[test]
+    fn landmark_closing_main_does_not_count() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_landmarks("<p>x</p></main>");
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].wcag_code, "2.4.1");
+    }
+
+    #[test]
+    fn landmark_two_mains_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_landmarks(r#"<main>a</main><div role="main">b</div>"#);
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].wcag_code, "1.3.1");
+        assert!(audit.issues[0].description.contains("2 main landmarks"));
+    }
+
+    #[test]
+    fn landmark_same_page_same_result() {
+        let html = "<div>no main</div>";
+        let mut a = AccessibilityAudit::new();
+        let mut b = AccessibilityAudit::new();
+        a.check_landmarks(html);
+        b.check_landmarks(html);
+        assert_eq!(a.score, b.score);
+        assert_eq!(a.issues.len(), b.issues.len());
     }
 }
 
