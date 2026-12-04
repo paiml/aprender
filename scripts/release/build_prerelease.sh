@@ -10,7 +10,7 @@
 #   --sha          the commit to pre-release (40 lowercase hex)
 #   --ci-state     the state of `ci / gate` on that commit; only `success` proceeds
 #   --remote-tags  a file with one tag name per line, as read from the remote
-#   --now          UTC minute stamp for the tag (default: the current UTC time)
+#   --now          UTC minute stamp for the tag, YYYYMMDDHHMM (required: the caller supplies the clock)
 #
 # Tag: build-<YYYYMMDDHHMM>-<sha7>. One tag per batch: a new minute is a new tag. Tags are never moved.
 #
@@ -47,10 +47,8 @@ done
 [ "$ci_state" != "__unset__" ] || die "--ci-state is required" 2
 [ -n "$remote_tags" ] || die "--remote-tags FILE is required" 2
 [ -f "$remote_tags" ] || die "--remote-tags: not a regular file: $remote_tags" 2
-[ -r "$remote_tags" ] || die "--remote-tags: cannot read $remote_tags" 2
-if [ -z "$now" ]; then
-	now="$(date -u +%Y%m%d%H%M)"
-fi
+[ -r "$remote_tags" ] || die "--remote-tags: cannot read $remote_tags" 5
+[ -n "$now" ] || die "--now YYYYMMDDHHMM is required (the planner reads no clock)" 2
 [[ "$now" =~ ^[0-9]{12}$ ]] || die "--now must be YYYYMMDDHHMM" 2
 
 if [ "$ci_state" != "success" ]; then
