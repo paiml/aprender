@@ -553,6 +553,52 @@ mod tests {
     // EXTREME TDD: Tests for Accessibility validation per Section 6.3
     // ========================================================================
 
+    mod markup_tests {
+        use super::*;
+
+        const CLEAN: &str = r#"<h1>T</h1><h2>S</h2><img src="a.png" alt="logo">
+            <label for="n">Name</label><input id="n" type="text">
+            <label>Mail <input type="email"></label>
+            <button>Go</button><a href="/x"><img src="i.png" alt="Home"></a>"#;
+
+        #[test]
+        fn markup_clean_fixture_passes() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(CLEAN);
+            assert!(audit.passes(), "{:?}", audit.issues);
+        }
+
+        #[test]
+        fn markup_img_without_alt_refused() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(r#"<h1>T</h1><img src="a.png">"#);
+            assert!(!audit.passes());
+            assert!(audit.issues.iter().any(|i| i.wcag_code == "1.1.1"));
+        }
+
+        #[test]
+        fn markup_unlabelled_control_refused() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(r#"<input type="text" id="q">"#);
+            assert!(audit.issues.iter().any(|i| i.wcag_code == "4.1.2"));
+        }
+
+        #[test]
+        fn markup_nameless_button_and_link_refused() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(r#"<button> </button><a href="/x"></a>"#);
+            assert_eq!(audit.issues.len(), 2);
+        }
+
+        #[test]
+        fn markup_skipped_heading_level_refused() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup("<h1>A</h1><h3>B</h3>");
+            assert_eq!(audit.issues.len(), 1);
+            assert_eq!(audit.issues[0].wcag_code, "1.3.1");
+        }
+    }
+
     mod color_tests {
         use super::*;
 
