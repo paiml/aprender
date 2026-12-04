@@ -83,33 +83,52 @@ const ALL_EVENT_NAMES: [&str; 7] = [
 /// is the release pool (`smells_pr_expr_ok`'s rule). A `${{ }}` element, a `fromJSON` escape or a matrix row is
 /// decoded by the lib first, so none of them can hide a spot label. A PR-only workflow judges only pull_request.
 fn on_pr_pool_mx(job: &str, mx: &Mx, ro: &Value, if_text: &str, pr_only: bool) -> bool {
+    pool_verdict(job, mx, ro, if_text, pr_only).unwrap_or(false)
+}
+
+/// `Some(true)`: a runnable event lands on the PR pool. `Some(false)`: every runnable event's outcome is decided
+/// and none is the PR pool (a clean-room seat, say). `None`: an outcome the judge cannot decide.
+fn pool_verdict(job: &str, mx: &Mx, ro: &Value, if_text: &str, pr_only: bool) -> Option<bool> {
     // a `${{ }}` element the matrix does not model (`${{ 'burst-x64' }}`, `${{ inputs.x }}`) may be dropped by the
     // lib, so the list is judged whole by reaches_spot instead; `${{ matrix.* }}` is decoded by `mx` here.
     if release_named(job) || opaque_sequence(ro) {
-        return false;
+        return None;
     }
-    let pr_gated = pr_only || requires_pull_request(if_text);
-    let gate = lone_gate(ro);
     let mut names_pool = false;
-    for ev in ALL_EVENT_NAMES {
-        // `${{ cond && fromJSON(A) }}` is the job's gate: on an event where `cond` is false it has no runs-on
-        let skipped = pr_gated && ev != "pull_request"
-            || !can_run_on(if_text, ev)
-            || gate.as_deref().is_some_and(|g| !can_run_on(g, ev));
-        if skipped {
-            continue;
-        }
-        let Some(outs) = event_outcomes(ro, ev, mx) else {
-            return false;
-        };
-        for o in &outs {
-            let Some(pool) = outcome_verdict(o, PR_EVENT_NAMES.contains(&ev), ev) else {
-                return false;
-            };
-            names_pool |= pool;
-        }
+    for ev in ALL_EVENT_NAMES
+        .into_iter()
+        .filter(|ev| runnable(ev, if_text, pr_only))
+    {
+        names_pool = event_pool(ro, ev, mx, names_pool)?;
     }
-    names_pool
+    Some(names_pool)
+}
+
+/// Whether `ev` can run the job. The lib's evaluator decides whether the `if:` can be true on this event (an `if:` it
+/// cannot read can be). `${{ cond && fromJSON(A) }}` has no runs-on on an event where `cond` is false: the lib skips it.
+fn runnable(ev: &str, if_text: &str, pr_only: bool) -> bool {
+    !(pr_only && ev != "pull_request" || !can_run_on(if_text, ev))
+}
+
+/// Folds the outcomes of one runnable event into `names_pool`; `None` when one is undecided.
+fn event_pool(ro: &Value, ev: &str, mx: &Mx, names_pool: bool) -> Option<bool> {
+    let pr = PR_EVENT_NAMES.contains(&ev);
+    let mut acc = names_pool;
+    for o in event_outcomes(ro, ev, mx)? {
+        acc = fold_outcome(&o, pr, ev, acc)?;
+    }
+    Some(acc)
+}
+
+/// One outcome's verdict folded into `names_pool`. The pool label on a run that is not the PR-pool route (a
+/// pull_request_target gate) is still a spot landing: undecided, so the caller's reaches_spot fallback judges it.
+fn fold_outcome(o: &[String], pr: bool, ev: &str, names_pool: bool) -> Option<bool> {
+    let pool = outcome_verdict(o, pr, ev)?;
+    let acc = names_pool || pool;
+    if !acc && o.iter().any(|t| t == PR_POOL_LABEL) {
+        return None;
+    }
+    Some(acc)
 }
 
 /// A sequence runs-on holding a `${{ }}` element other than a `matrix.` reference.
@@ -121,12 +140,10 @@ fn opaque_sequence(ro: &Value) -> bool {
     })
 }
 
-/// The runs-on label sets `ro` can take on `ev`, from the lib or from the unknown-condition fallback.
+/// The runs-on label sets `ro` can take on `ev`, from the lib's evaluator. An error is refused by the caller: there is
+/// no fallback that reads the expression again, because a second reader can disagree with the evaluator.
 fn event_outcomes(ro: &Value, ev: &str, mx: &Mx) -> Option<Vec<Vec<String>>> {
-    match runs_on_outcomes(ro, ev, mx) {
-        Ok(outs) => Some(outs),
-        Err(_) => unknown_condition_branches(ro),
-    }
+    runs_on_outcomes(ro, ev, mx).ok()
 }
 
 /// One outcome's verdict: `None` refuses it; `Some(names_pool)` accepts it, where `names_pool` says it
@@ -149,57 +166,6 @@ fn outcome_verdict(o: &[String], pr: bool, ev: &str) -> Option<bool> {
     } else {
         Some(false)
     }
-}
-
-/// The `if:` can only be true on pull_request: one top-level `&&` conjunct is exactly `github.event_name ==
-/// 'pull_request'` and no top-level `||` exists. Other conjuncts (`needs.*`, `!cancelled()`, `draft != true`) only
-/// narrow a run, so they cannot make a push run possible; an OR or a negation does not qualify.
-fn requires_pull_request(if_text: &str) -> bool {
-    let t = if_text.trim();
-    let inner = t
-        .strip_prefix("${{")
-        .and_then(|r| r.strip_suffix("}}"))
-        .unwrap_or(t)
-        .trim();
-    // `!cancelled()`, `!=` and `always()` cannot make a push run; any other `!`, a `(` or a `||` could, so no gate
-    let plain = inner
-        .replace("!cancelled()", "")
-        .replace("!=", "")
-        .replace("always()", "");
-    if plain.contains("||") || plain.contains('!') || plain.contains('(') {
-        return false;
-    }
-    plain
-        .split(" && ")
-        .any(|c| c.trim() == "github.event_name == 'pull_request'")
-}
-
-/// `${{ cond && fromJSON('A') }}` with no `||`: the job's one gate, a runs-on only where `cond` holds.
-fn lone_gate(ro: &Value) -> Option<String> {
-    let Value::String(s) = ro else { return None };
-    let inner = s.trim().strip_prefix("${{")?.strip_suffix("}}")?.trim();
-    if inner.contains("||") {
-        return None;
-    }
-    let (cond, a) = inner.rsplit_once(" && fromJSON('")?;
-    a.ends_with("')")
-        .then(|| format!("${{{{ {} }}}}", cond.trim()))
-}
-
-/// A runs-on the lib cannot evaluate (its condition reads `vars.` or `inputs.`) is `cond && fromJSON('A') ||
-/// fromJSON('B')` with a plain condition: either branch may be the one the job lands on, so both are returned as
-/// outcomes and judged. A condition that carries its own fromJSON or array is not plain and stays undecided.
-fn unknown_condition_branches(ro: &Value) -> Option<Vec<Vec<String>>> {
-    let Value::String(s) = ro else { return None };
-    let inner = s.trim().strip_prefix("${{")?.strip_suffix("}}")?.trim();
-    let (a, b) = ternary(inner)?;
-    let (left, _) = inner.rsplit_once(" || fromJSON('")?;
-    let (cond, _) = left.rsplit_once(" && fromJSON('")?;
-    if cond.contains("fromJSON") || cond.contains('[') {
-        return None;
-    }
-    let branch = |x: &str| serde_yaml::from_str::<Vec<String>>(x).ok();
-    Some(vec![branch(a)?, branch(b)?])
 }
 
 /// The `on_pr_pool_mx` rule for a job with no modelled matrix (the unit-test shape).
@@ -686,6 +652,10 @@ fn judge_job(
     match (&canon, key(j, "runs-on")) {
         (Some(c), _) => check_moved(&ctx, j, c, &all, why),
         (None, Some(ro)) if on_pr_pool_mx(name, &matrix_model(j), &ro, &if_text, pr_only) => {}
+        // decided on every runnable event and none names the PR pool (a `${{ gate && fromJSON(tier2) || … }}` the
+        // `if:` rules out on pull_request): the ternary's refused branch cannot run where the `if:` holds
+        (None, Some(ro))
+            if pool_verdict(name, &matrix_model(j), &ro, &if_text, pr_only) == Some(false) => {}
         // a plain list naming the PR pool that on_pr_pool refused (push-capable workflow, no PR-only `if:`) gets its
         // own message here; `reaches_spot` would refuse it too (letters-then-digits rule in `seat_carried`).
         (None, Some(Value::Sequence(q)))
@@ -2240,5 +2210,42 @@ jobs:
             .iter()
             .any(|w| w.contains("can land on a spot seat")),
         "fromJSON with a unicode-escaped spot label on push was exempt from the spot rules"
+    );
+}
+
+/// class 3: an `if:` the old literal parser read as a PR gate can run on push and merge_group, so a tier2 runs-on
+/// there is not exempt from the spot rules.
+#[test]
+fn mixed_text_or_erased_operator_if_is_not_a_pr_gate() {
+    let ro = Value::Sequence(
+        ["self-hosted", "Linux", "X64", "tier2"]
+            .iter()
+            .map(|s| Value::String(s.to_string()))
+            .collect(),
+    );
+    for cond in [
+        "${{ true }} && github.event_name == 'pull_request' && ${{ true }}",
+        "${{ true }} && github.event_name == 'pull_request'",
+        "github.event_name == 'pull_request' != always()",
+        "github.event_name == 'pull_request' != !cancelled()",
+    ] {
+        assert!(
+            !on_pr_pool("build", &ro, cond, false),
+            "exempted a tier2 job whose if: {cond} can run on push"
+        );
+    }
+}
+
+/// class 4 (judge side): a runs-on the evaluator cannot read is refused, not re-read by a second parser that drops
+/// its earlier string branch.
+#[test]
+fn unmodelled_runs_on_is_refused_not_reparsed() {
+    let ro = Value::String(
+        "${{ github.actor && 'burst-x64' || true && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') }}"
+            .to_string(),
+    );
+    assert!(
+        !on_pr_pool("build", &ro, "", false),
+        "an unmodelled runs-on was exempted by a second parser"
     );
 }

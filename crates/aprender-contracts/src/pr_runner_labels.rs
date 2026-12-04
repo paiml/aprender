@@ -111,9 +111,10 @@ const KNOWN_EVENTS: [&str; 38] = [
     "package",
     "branch_protection_rule",
 ];
-const PUSH_OR_TAG_TRIGGERS: [&str; 6] = [
+/// Events a reusable literal `with.runs_on` is judged on. A tag push is a `push` event (`github.event_name` is
+/// `push`), so there is no separate `tags` event to evaluate.
+const PUSH_OR_TAG_TRIGGERS: [&str; 5] = [
     "push",
-    "tags",
     "merge_group",
     "schedule",
     "workflow_dispatch",
@@ -653,6 +654,32 @@ fn tokens(text: &str) -> Labels {
         .collect()
 }
 
+/// The labels a string names. A JSON array is what `fromJSON` decodes, so it is decoded strictly (`\uXXXX`
+/// escapes become the label they spell, and a non-array or an empty label fails closed); any other string is
+/// split like a literal runs-on.
+fn string_labels(s: &str) -> Result<Labels, String> {
+    let t = s.trim();
+    if !t.starts_with('[') {
+        return Ok(tokens(s));
+    }
+    let items: Vec<String> = serde_json::from_str(t)
+        .map_err(|e| format!("label array is not a JSON string array (fail closed): {e}"))?;
+    if items.is_empty() {
+        return Err("label array is empty (fail closed)".to_string());
+    }
+    items
+        .iter()
+        .map(|i| {
+            let l = i.trim().to_lowercase();
+            if l.is_empty() {
+                Err("label array holds an empty label (fail closed)".to_string())
+            } else {
+                Ok(l)
+            }
+        })
+        .collect()
+}
+
 /// The label set is exactly one of the arrays, label for label, in order.
 fn labels_eq(got: &Labels, want: &[&str]) -> bool {
     got.len() == want.len() && got.iter().zip(want.iter()).all(|(g, w)| g == w)
@@ -937,7 +964,9 @@ impl Parser {
             };
             self.pos += 1;
             let r = self.not()?;
-            l = if matches!(l, Ex::Unknown(_)) || matches!(r, Ex::Unknown(_)) {
+            // a comparison over any unknown input (even under `||`/`&&`/`!`) is itself unknown: a fresh atom that
+            // every path tries both ways, never a concrete boolean that hides the other branch
+            l = if has_unknown(&l) || has_unknown(&r) {
                 self.fresh()
             } else {
                 Ex::Eq(Box::new(l), Box::new(r), eq)
@@ -1034,7 +1063,7 @@ impl Parser {
         if args.len() != 2 {
             return Err(format!("{name} takes two arguments (fail closed)"));
         }
-        if args.iter().any(|a| matches!(a, Ex::Unknown(_))) {
+        if args.iter().any(has_unknown) {
             return Ok(self.fresh());
         }
         Ok(Ex::Call(name, args))
@@ -1070,6 +1099,17 @@ impl Parser {
                 }
             }
         })
+    }
+}
+
+/// Whether any unknown input (`vars.`, `needs.`, `inputs.`) sits anywhere under `e`.
+fn has_unknown(e: &Ex) -> bool {
+    match e {
+        Ex::Unknown(_) => true,
+        Ex::Not(a) => has_unknown(a),
+        Ex::Call(_, args) => args.iter().any(has_unknown),
+        Ex::And(a, b) | Ex::Or(a, b) | Ex::Eq(a, b, _) => has_unknown(a) || has_unknown(b),
+        _ => false,
     }
 }
 
@@ -1186,7 +1226,7 @@ fn loose_eq(a: &V, b: &V) -> Result<bool, String> {
 /// The label set a runs-on value names: a string is split like a literal; a JSON array is one label per item.
 fn labels_of(v: &V) -> Result<Labels, String> {
     match v {
-        V::S(s) if !s.trim().is_empty() => Ok(tokens(s)),
+        V::S(s) if !s.trim().is_empty() => string_labels(s),
         V::J(serde_json::Value::Array(items)) if !items.is_empty() => items
             .iter()
             .map(|i| match i {
@@ -1271,11 +1311,22 @@ pub fn can_run_on(if_text: &str, event: &str) -> bool {
         None => t,
     };
     let Ok((ast, n)) = parse(src) else {
-        return true;
+        // a whole `if:` this judge cannot parse (`github.event.pull_request.draft != true`) still cannot run on
+        // `event` when one of its top-level `&&` operands is falsy there: `A && B` is falsy whenever `A` is
+        return !conjuncts(src)
+            .iter()
+            .any(|(ast, n)| falsy_on_event(ast, *n, event));
     };
     picks(n)
         .iter()
         .any(|p| !matches!(eval(&ast, event, p), Ok(v) if !truthy(&v)))
+}
+
+/// True when the expression is falsy for every assignment of its unknown inputs on `event`.
+fn falsy_on_event(ast: &Ex, n: usize, event: &str) -> bool {
+    picks(n)
+        .iter()
+        .all(|p| matches!(eval(ast, event, p), Ok(v) if !truthy(&v)))
 }
 
 /// Every assignment of the unknown inputs: 2^n paths.
@@ -1299,7 +1350,7 @@ fn element_outcomes(text: &str, event: &str, mx: &Mx) -> Result<Vec<Labels>, Str
         if t.contains("}}") {
             return Err(format!("stray }} in runs-on (fail closed): {t}"));
         }
-        return Ok(vec![tokens(t)]);
+        return Ok(vec![string_labels(t)?]);
     }
     let inner = single_expr(t).ok_or_else(|| {
         format!("runs-on has text around ${{{{ }}}} or several expressions (fail closed): {t}")
@@ -1316,7 +1367,12 @@ fn element_outcomes(text: &str, event: &str, mx: &Mx) -> Result<Vec<Labels>, Str
     }
     let mut out: Vec<Labels> = Vec::new();
     for pick in picks(n) {
-        let l = labels_of(&eval(&ast, event, &pick)?).map_err(|e| format!("{e}: {t}"))?;
+        let v = eval(&ast, event, &pick)?;
+        // a falsy value on this path names no runner: the job does not run there (`cond && fromJSON(A)`, `cond` false)
+        if !truthy(&v) {
+            continue;
+        }
+        let l = labels_of(&v).map_err(|e| format!("{e}: {t}"))?;
         if !out.contains(&l) {
             out.push(l);
         }
@@ -1392,7 +1448,7 @@ fn scalar_labels(v: &Value) -> Result<Labels, String> {
         Value::String(s) if s.contains("${{") => {
             return Err(format!("matrix row is an expression (fail closed): {s}"))
         }
-        Value::String(s) => s.clone(),
+        Value::String(s) => return string_labels(s),
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Sequence(items) => {
@@ -1754,5 +1810,92 @@ mod tests {
         assert!(all.iter().all(truthy), "{all:?}");
         let all = all_paths("endsWith('release', github.event_name)", "release").expect("parses");
         assert!(all.iter().all(truthy), "{all:?}");
+    }
+}
+
+#[cfg(test)]
+mod agy_round5_tests {
+    use super::*;
+
+    fn outs_of(ro: &str, ev: &str) -> Vec<Labels> {
+        runs_on_outcomes(&Value::String(ro.to_string()), ev, &Ok(None)).expect("evaluates")
+    }
+
+    fn any_has(outs: &[Labels], label: &str) -> bool {
+        outs.iter().any(|o| o.iter().any(|t| t == label))
+    }
+
+    // class 1: a comparison over an unknown input under `||` is unknown, so both branches are enumerated
+    #[test]
+    fn unknown_under_or_in_compare_reaches_spot_branch_on_release() {
+        let ro = r#"${{ (vars.X || '') == 'a' && fromJSON('["self-hosted","Linux","X64","burst-x64"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}"#;
+        let outs = outs_of(ro, "push");
+        assert!(any_has(&outs, "burst-x64"), "{outs:?}");
+    }
+
+    #[test]
+    fn unknown_under_or_in_compare_reaches_clean_room_branch_on_pull_request() {
+        let ro = r#"${{ (vars.X || '') == 'a' && fromJSON('["self-hosted","Linux","X64","clean-room"]') || fromJSON('["self-hosted","Linux","X64","tier2"]') }}"#;
+        let outs = outs_of(ro, "pull_request");
+        assert!(any_has(&outs, "clean-room"), "{outs:?}");
+    }
+
+    #[test]
+    fn if_comparing_an_unknown_under_or_is_not_push_only() {
+        assert!(!push_only("(vars.X || '') == 'a'"));
+    }
+
+    #[test]
+    fn if_with_unknown_compare_under_or_can_run_on_push() {
+        assert!(can_run_on(
+            "github.event_name == 'pull_request' || (vars.X || '') == 'a'",
+            "push"
+        ));
+    }
+
+    // class 2: fromJSON(matrix.K) and a literal runs-on decode the JSON string, so `\uXXXX` is the label it spells
+    #[test]
+    fn matrix_row_unicode_escape_decodes_to_clean_room() {
+        let job: Mapping = serde_yaml::from_str(
+            "strategy:\n  matrix:\n    labels:\n      - '[\"self-hosted\",\"Linux\",\"X64\",\"\\u0063lean-room\"]'\n",
+        )
+        .expect("yaml");
+        let outs = runs_on_outcomes(
+            &Value::String("${{ fromJSON(matrix.labels) }}".to_string()),
+            "pull_request",
+            &matrix_model(&job),
+        )
+        .expect("evaluates");
+        assert!(any_has(&outs, "clean-room"), "{outs:?}");
+    }
+
+    #[test]
+    fn matrix_row_unicode_escape_decodes_to_burst_label() {
+        let job: Mapping = serde_yaml::from_str(
+            "strategy:\n  matrix:\n    labels:\n      - '[\"self-hosted\",\"Linux\",\"X64\",\"tier2\",\"\\u0062urst-x64\"]'\n",
+        )
+        .expect("yaml");
+        let outs = runs_on_outcomes(
+            &Value::String("${{ fromJSON(matrix.labels) }}".to_string()),
+            "pull_request",
+            &matrix_model(&job),
+        )
+        .expect("evaluates");
+        assert!(any_has(&outs, "burst-x64"), "{outs:?}");
+    }
+
+    #[test]
+    fn literal_runs_on_unicode_escape_decodes_to_clean_room() {
+        let outs = outs_of(
+            r#"["self-hosted","Linux","X64","\u0063lean-room"]"#,
+            "pull_request",
+        );
+        assert!(any_has(&outs, "clean-room"), "{outs:?}");
+    }
+
+    // class 4: a tag push is a `push` event; there is no separate `tags` event to evaluate
+    #[test]
+    fn reusable_literal_checks_no_synthetic_tags_event() {
+        assert!(!PUSH_OR_TAG_TRIGGERS.contains(&"tags"));
     }
 }
