@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<!-- APR-MAP-001 MAP-8 browser lab page (PMAT-7763). Served by scripts/lab/map_lab.sh next to the
-     wasm-bindgen output (map_lab.js, map_lab_bg.wasm). One module script runs every case and
+<!-- APR-MAP-001 MAP-8 browser lab page (PMAT-7763, PMAT-7773). Served by scripts/lab/map_lab.sh next to the
+     wasm-bindgen output (map_lab.js, map_lab_bg.wasm) and golden.txt. One module script runs every case and
      appends one line per case to <pre id="result">, then DONE <n>. The script reads those lines
-     back from the dumped DOM and decides PASS or FAIL. -->
+     back from the dumped DOM and decides PASS or FAIL. A `?pixels` load is a frame: a fresh document
+     that builds the lab, hashes its canvas and reports the hash to the parent; it runs no case. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -23,12 +24,94 @@ const DELTA_CELLS = Array.from({ length: 16 }, (_, i) => i);
 const DELTA_VALUES = DELTA_CELLS.map(() => 0.95); // no initial value is 0.95
 const CHANGED_CELL = 0; // in the delta: its value moves from 0.0 to 0.95
 const UNCHANGED_CELL = 40; // not in the delta: its value stays 0.0
+const FRAME_HEIGHT = 300; // height of the pixel frame
+const PIXEL_FRAME_WIDTH = 1200; // width of the pixel frame; fixed so the hashed state is fixed
 
 const out = document.getElementById("result");
 const cv = document.getElementById("lab");
 const lines = [];
 let ran = 0;
+
+function emit(name, ok, detail) {
+  ran += 1;
+  lines.push(`CASE ${name} ${ok ? "PASS" : "FAIL"} ${String(detail).replace(/\s+/g, " ")}`);
+  out.textContent = lines.join("\n") + "\n";
+}
+
+async function run(name, body) {
+  try {
+    const res = await body();
+    emit(name, res.ok, res.detail);
+  } catch (e) {
+    emit(name, false, `threw: ${String(e)}`);
+  }
+}
+
+// The initial column: cell i holds (i mod 10) / 10, so 0.0 .. 0.9 and never 0.95.
+const initial = Float32Array.from({ length: CELLS }, (_, i) => (i % 10) / 10);
+
+// Whole-canvas RGBA bytes, copied so a later repaint does not change them.
+function canvasBytes() {
+  return cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data.slice();
+}
+
+// The four RGBA bytes at the centre of a cell, read from a whole-canvas byte copy.
+function pixelOf(bytes, cell) {
+  const x = (cell % COLS) * CELL_PX + CELL_PX / 2;
+  const y = Math.floor(cell / COLS) * CELL_PX + CELL_PX / 2;
+  const at = (y * cv.width + x) * 4;
+  return Array.from(bytes.slice(at, at + 4));
+}
+
+function sameBytes(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+// SHA-256 (hex) over the RGBA bytes of the lab canvas. The canvas contributes its `width x height`
+// as ASCII text, then its bytes.
+async function pixelsHash() {
+  const enc = new TextEncoder();
+  const data = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data;
+  const head = enc.encode(`${cv.width}x${cv.height}\n`);
+  const joined = new Uint8Array(head.byteLength + data.byteLength);
+  joined.set(head, 0);
+  joined.set(data, head.byteLength);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", joined));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Loads this page as a `?pixels` frame at `width` px and resolves with the hash it posts.
+function frameReport(query, width) {
+  return new Promise((resolve, reject) => {
+    const frame = document.createElement("iframe");
+    frame.width = String(width);
+    frame.height = String(FRAME_HEIGHT);
+    frame.src = `./index.html?${query}`;
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`no ${query} report from the ${width} px frame`));
+    }, 20000);
+    const onMessage = (ev) => {
+      if (ev.source !== frame.contentWindow) return;
+      cleanup();
+      resolve(ev.data);
+    };
+    function cleanup() {
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      frame.remove();
+    }
+    window.addEventListener("message", onMessage);
+    document.body.append(frame);
+  });
+}
+
 const params = new URLSearchParams(window.location.search);
+const PIXELS = params.has("pixels");
 
 if (params.has("timing")) {
   const TIMING_CELLS = 10530;
@@ -98,47 +181,14 @@ if (params.has("timing")) {
   out.textContent = lines.join("\n") + "\n";
   // The lab script reads timing from the console (real clock, no --dump-dom).
   for (const l of lines) console.log(l);
+} else if (PIXELS) {
+  // Pixel frame: a fresh document, so the lab starts from its fixed initial state. Report the hash.
+  await init();
+  const built = new MapLab("lab", CELLS, ACTIVE);
+  built.register(ACTIVE, initial);
+  built.register(INACTIVE, initial);
+  parent.postMessage({ pixels: await pixelsHash() }, "*");
 } else {
-
-function emit(name, ok, detail) {
-  ran += 1;
-  lines.push(`CASE ${name} ${ok ? "PASS" : "FAIL"} ${String(detail).replace(/\s+/g, " ")}`);
-  out.textContent = lines.join("\n") + "\n";
-}
-
-async function run(name, body) {
-  try {
-    const res = await body();
-    emit(name, res.ok, res.detail);
-  } catch (e) {
-    emit(name, false, `threw: ${String(e)}`);
-  }
-}
-
-// The initial column: cell i holds (i mod 10) / 10, so 0.0 .. 0.9 and never 0.95.
-const initial = Float32Array.from({ length: CELLS }, (_, i) => (i % 10) / 10);
-
-// Whole-canvas RGBA bytes, copied so a later repaint does not change them.
-function canvasBytes() {
-  return cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data.slice();
-}
-
-// The four RGBA bytes at the centre of a cell, read from a whole-canvas byte copy.
-function pixelOf(bytes, cell) {
-  const x = (cell % COLS) * CELL_PX + CELL_PX / 2;
-  const y = Math.floor(cell / COLS) * CELL_PX + CELL_PX / 2;
-  const at = (y * cv.width + x) * 4;
-  return Array.from(bytes.slice(at, at + 4));
-}
-
-function sameBytes(a, b) {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
 let lab = null;
 let preDelta = null;
 let postDelta = null;
@@ -223,6 +273,17 @@ await run("PNG_EQUALS_CANVAS", async () => {
     ok: url.startsWith("data:image/png;base64,") && same,
     detail: `prefix_ok=${url.startsWith("data:image/png;base64,")} bytes=${fromCanvas.length} equal=${same}`,
   };
+});
+
+// Runs last. The pixel frame is the fixed state (initial values, lens ACTIVE, a fresh document), so
+// its hash must equal golden.txt exactly. The golden line is `sha256 <hex>`; UNMEASURED, or any
+// other value, never passes.
+await run("PAGE_PIXELS", async () => {
+  const measured = (await frameReport("pixels", PIXEL_FRAME_WIDTH)).pixels;
+  const golden = (await (await fetch("./golden.txt")).text()).trim().split(/\s+/);
+  const ok = golden.length === 2 && golden[0] === "sha256" && /^[0-9a-f]{64}$/.test(golden[1])
+    && golden[1] === measured;
+  return { ok, detail: `measured=${measured} golden=${golden.join(" ")}` };
 });
 
 lines.push(`DONE ${ran}`);

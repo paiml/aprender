@@ -1,6 +1,6 @@
 # MAP-5 lab timing (PMAT-7783)
 
-LAB only: run by hand with `scripts/lab/map_lab.sh --timing`. The timing harness itself adds no CI fragment and no workflow change (the stacked MAP-2/MAP-4 content in this PR does; see the PR body).
+LAB only: run by hand with `scripts/lab/map_lab.sh --timing`. The timing harness adds no CI fragment and no workflow change; this PR changes no gate.
 One invocation builds the wasm once on kfocus (`scripts/lab/map_lab.sh:5`), then runs the lab page twice, back to back, in
 headless Chrome on the real clock on the receipt host (noah-Lambda-Vector). Each run writes one receipt here.
 
@@ -26,17 +26,21 @@ pixels moved.
 | Measurement | Run 1 p50 (ms) | Run 1 p95 (ms) | Run 2 p50 (ms) | Run 2 p95 (ms) |
 |---|---|---|---|---|
 | pan-blit | 0.01 | 0.07 | 0.01 | 0.05 |
-| base-render | 51.21 | 73.52 | 59.04 | 82.3 |
-| lens-render | 56.73 | 90.61 | 59.29 | 79.78 |
+| base_render call (full repaint of the active lens) | 51.21 | 73.52 | 59.04 | 82.3 |
+| lens_render call (lens switch, then the same repaint) | 56.73 | 90.61 | 59.29 | 79.78 |
 
 Receipts: `20261203T121901Z-run1.json`, `20261203T122006Z-run2.json`.
 
 A pan served from the layer cache is at the timer floor: every receipt value is a multiple of
 0.01 ms, which is one 0.1 ms `performance.now()` tick spread over REPS = 10 calls. Both clock reads
 are quantized to 0.1 ms, so a sample that reads one tick has a true duration anywhere in (0, 0.2 ms),
-and the pan-blit p50 (0.01 ms) only supports "under 0.02 ms per call", not a measurement. Against 51
-to 59 ms that makes a pan at least about 2,500 times cheaper than a full repaint. That is the point
-of design item 3 (pan blits the cached raster). On these runs, a full base
-or lens repaint of all 10,530 cells takes about 51 to 59 ms at p50 on the software canvas. That is
+and the pan-blit p50 (0.01 ms) only supports "under 0.02 ms per call", not a measurement. The ratio against a full repaint is NOT measured: the repaint rows come from a loaded host (above)
+and the pan row is a timer-floor bound, so no "at least N times cheaper" figure is claimed until an
+idle-host run replaces these receipts. Design item 3 (pan blits the cached raster) is what the pan row exercises.
+Note on the two repaint rows: the lab has one full-paint path. `base_render` and the repaint inside
+`lens_render` both paint the active lens's values, so the rows differ only by the lens switch; they are
+not a base-layer vs lens-layer comparison.
+On these runs, a full
+repaint of all 10,530 cells takes about 51 to 59 ms at p50 on the software canvas. That is
 about three frames at 16.7 ms, so a lens switch costs about three to four frames here. These numbers
 are a record, not a gate.
