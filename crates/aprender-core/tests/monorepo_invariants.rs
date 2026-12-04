@@ -1174,7 +1174,10 @@ fn draft_gate_canon() -> Vec<(&'static str, String)> {
 }
 
 /// The `if:` of the PR-open, same-repo guard jobs (pr-authorize, no-pull-request-target).
-const PR_OPEN_SAME_REPO: &str = "github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'reopened') && github.event.pull_request.head.repo.full_name == github.repository";
+/// Runs on every pull_request event (opened, synchronize, reopened, ready_for_review), because
+/// the workflow's concurrency group cancels the run of the opening event when a push follows,
+/// and a job limited to opened/reopened would then never run.
+const PR_OPEN_SAME_REPO: &str = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository";
 
 /// Every violation of the draft-gate rule in `ci_yml` (empty = the rule holds).
 fn draft_gate_violations(ci_yml: &str) -> Vec<String> {
