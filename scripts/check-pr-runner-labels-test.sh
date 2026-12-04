@@ -98,6 +98,7 @@ expect_red "matrix labels row ffmpeg+cuda (spot seat label)" "$fx/bad-release-ma
 expect_red "matrix flow-map row spot+cuda" "$fx/bad-release-matrix-spot-cuda-flow"
 expect_red "release job with job-level uses: and no runs-on (unjudged callee)" "$fx/bad-release-uses-delegate"
 expect_red "release job runs-on clean-room array plus a generic extra label" "$fx/bad-release-extra-generic-label"
+expect_pass "release job on the sanctioned release row (clean-room, release; RUNNER-LABELS-PLAN step 3)" "$fx/good-release-label"
 expect_pass "real .github/workflows" "$here/../.github/workflows"
 
 # Release workflows must exist in the real tree: a missing one passed silently before (review of #7781).

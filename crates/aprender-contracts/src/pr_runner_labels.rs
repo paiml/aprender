@@ -32,6 +32,9 @@ const CLEAN_ROOM_ARRAYS: [&[&str]; 3] = [
     &["self-hosted", "linux", "clean-room"],
     &["self-hosted", "macos", "arm64", "mini-builder"],
 ];
+/// The release runner label (RUNNER-LABELS-PLAN step 3, #7832): the clean-room release pool with the `release` label.
+/// Exactly this set is an allowed direct release-job row; any other extra label stays refused.
+const RELEASE_RUNNER_ROW: &[&str] = &["self-hosted", "linux", "x64", "clean-room", "release"];
 const ALLOWED_MATRIX_ROWS: [&[&str]; 5] = [
     &["self-hosted", "linux", "x64", "clean-room"],
     &["self-hosted", "linux", "x64", "cuda", "yoga"],
@@ -589,7 +592,7 @@ fn release_fails(
             Ok(outs) => {
                 for o in outs {
                     let exact = CLEAN_ROOM_ARRAYS.iter().any(|a| labels_eq(&o, a));
-                    all_clean &= exact;
+                    all_clean &= exact || labels_eq(&o, RELEASE_RUNNER_ROW);
                     fails.extend(release_outcome_fail(
                         cx.wf,
                         id,
@@ -627,7 +630,8 @@ fn release_outcome_fail(
             )
         });
     }
-    let allowed = from_matrix && ALLOWED_MATRIX_ROWS.iter().any(|a| labels_eq(o, a));
+    let allowed = labels_eq(o, RELEASE_RUNNER_ROW)
+        || (from_matrix && ALLOWED_MATRIX_ROWS.iter().any(|a| labels_eq(o, a)));
     (!(exact || allowed)).then(|| {
         job_fail(
             wf,

@@ -83,6 +83,7 @@ const FIXTURES: &[(&str, bool)] = &[
     ("bad-release-matrix-spot-cuda-flow", false),
     ("bad-release-uses-delegate", false),
     ("bad-release-extra-generic-label", false),
+    ("good-release-label", true),
 ];
 
 #[test]
