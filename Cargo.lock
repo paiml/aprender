@@ -370,6 +370,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-bio"
+version = "0.76.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "aprender-build-sha"
 version = "0.76.0"
 dependencies = [
