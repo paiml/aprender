@@ -3,7 +3,7 @@
 #
 #   scripts/ci/pr_fast_plan.sh BASE HEAD OUTDIR
 #
-# Writes OUTDIR/mode.txt and OUTDIR/crates.txt.
+# Writes OUTDIR/mode.txt, OUTDIR/crates.txt and OUTDIR/tests.txt (SOME: the non-gated test targets of direct crates).
 #   ALL   the whole workspace (pr_fast_cargo.sh states the commands). Root Cargo.toml, Cargo.lock, toolchain,
 #         .cargo/, .github/, ci/, scripts/, a crate manifest, build.rs or non-.rs crate file, a CORE crate, a
 #         build-input contract or doc, an empty diff, and ANY path that cannot be mapped to a package.
