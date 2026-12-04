@@ -22,12 +22,17 @@ writable_dir() { # dir -> 0 when a file can be created and removed in it
 probe_writable() { # dir -> 0 when dir and every entry sccache writes into below it is usable
   writable_dir "${1:?}" || return 1
   # sccache dies with "fatal error" when it cannot create preprocessor/ (guard-cargo#m5 rc=101), and the
-  # 0-f shard dirs (top level and nested, incl. preprocessor/x/y) must be usable too. One bounded find,
-  # depth 3, stops at the first blocker: an unwritable or untraversable dir, a broken symlink, or a
-  # non-directory at a hex shard name. Files are never stat'ed (-name and -type filter first), and an
-  # unreadable subtree makes find fail, which is a blocker, not a pass.
+  # 0-f shard dirs (top level and nested, incl. preprocessor/x/y) must be usable too. Only sccache's own
+  # subtrees are walked: hex dirs and preprocessor/, so lost+found or a stray entry cannot force a fallback.
+  # -H follows a symlinked DIR itself. Cache objects at hex/hex/<hash> are pruned unseen, never stat'ed.
+  # The name tests come before -type. A mode-300 shard dir fails -readable, so it is a blocker too.
+  # An unreadable subtree makes find fail, which is a blocker, not a pass. One bounded find, first hit wins.
   local bad=""
-  bad=$(find "$1" -mindepth 1 -maxdepth 3 \( -type d \( ! -writable -o ! -executable \) -o -type l -xtype l -o \( \( -name '[0-9a-f]' -o -name preprocessor \) ! -type d \) \) -print -quit 2>/dev/null) || return 1
+  bad=$(find -H "$1" -mindepth 1 -maxdepth 3 \
+    \( ! -path "$1/*/*" ! -name '[0-9a-f]' ! -name preprocessor \) -prune -o \
+    \( -path "$1/*/*/*" ! -path "$1/preprocessor/*" \) -prune -o \
+    \( \( -name '[0-9a-f]' -o -name preprocessor \) ! -type d -o -type d \( ! -readable -o ! -writable -o ! -executable \) -o -type l -xtype l \) \
+    -print -quit 2>/dev/null) || return 1
   [ -z "$bad" ]
 }
 
