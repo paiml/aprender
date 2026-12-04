@@ -1,0 +1,54 @@
+metadata:
+  kind: pattern
+  version: "1.0.0"
+  created: "2026-12-04"
+  updated: "2026-12-04"
+  author: PAIML Engineering
+  registry: false
+  references:
+    - "paiml/aprender#7556 — probar accessibility category score"
+    - "crates/aprender-test-lib/src/accessibility.rs — A11Y_CATEGORY_WEIGHTS and AccessibilityAudit::category_score"
+  description: >
+    The accessibility category score is a weighted sum over a fixed audit
+    list. The list and its weights are recorded here so the score cannot
+    drift silently.
+
+name: probar-a11y-category
+version: "1.0.0"
+scope: >
+  A11Y_CATEGORY_WEIGHTS and AccessibilityAudit::category_score in
+  crates/aprender-test-lib/src/accessibility.rs (probar), observed through
+  the public API. SEO scoring is not covered here.
+status: active
+
+contract: |
+  (1) WEIGHTS SUM TO 100. The seven audits are weighted 20, 10, 20, 15, 10,
+      15, 10 for WCAG 1.1.1, 1.3.1, 1.4.3, 2.1.1, 2.3.3, 2.4.7, 4.1.2.
+  (2) A FAILED AUDIT COSTS ITS WEIGHT. An audit fails when any issue carries
+      its WCAG code, whatever the severity. A clean audit scores 100.
+  (3) DETERMINISTIC. The same page gives the same score on every run.
+equations:
+  category_score:
+    description: "score = round(100 * sum of weights of passed audits / 100)"
+    formula: "score(A) = sum over (code, w) in W where no issue of A has code, of w"
+    domain: "an AccessibilityAudit"
+    codomain: "u8 in 0..=100"
+    invariants:
+      - "sum of weights in W is 100"
+      - "adding an issue never raises the score"
+falsification_tests:
+  - id: FALSIFY-PROBAR-A11Y-CATEGORY-001
+    description: "each audit in the weighted list lowers the score when planted"
+    test: "cargo test -p aprender-test-lib --lib h0_a11y_7556_each_planted_audit_failure_lowers_score"
+    prediction: "score < 100 for every code in A11Y_CATEGORY_WEIGHTS"
+    if_fails: "a failing audit leaves the category score unchanged"
+  - id: FALSIFY-PROBAR-A11Y-CATEGORY-002
+    description: "the weights sum to 100 and a clean audit scores 100"
+    test: "cargo test -p aprender-test-lib --lib h0_a11y_7556_weights_sum_to_100"
+    prediction: "sum of weights equals 100"
+    if_fails: "the category score can exceed or undershoot its scale"
+  - id: FALSIFY-PROBAR-A11Y-CATEGORY-003
+    description: "the same page gives the same score twice"
+    test: "cargo test -p aprender-test-lib --lib h0_a11y_7556_same_page_same_score_twice"
+    prediction: "equal scores from two independent audits of one page"
+    if_fails: "the category score is not reproducible"

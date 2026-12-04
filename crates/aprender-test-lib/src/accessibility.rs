@@ -253,7 +253,16 @@ impl AccessibilityAudit {
     /// Issue #7556.
     #[must_use]
     pub fn category_score(&self) -> u8 {
-        100
+        // An audit fails when any issue carries its WCAG code; severity does
+        // not matter here, so a planted failure always counts.
+        let total: u32 = A11Y_CATEGORY_WEIGHTS.iter().map(|(_, w)| w).sum();
+        let passed: u32 = A11Y_CATEGORY_WEIGHTS
+            .iter()
+            .filter(|(code, _)| !self.issues.iter().any(|i| i.wcag_code == *code))
+            .map(|(_, w)| w)
+            .sum();
+        // Integer rounding: (passed * 100 + total / 2) / total, total is 100.
+        u8::try_from((passed * 100 + total / 2) / total).unwrap_or(100)
     }
 
     /// Check markup for accessible names/labels (WCAG 1.1.1, 4.1.2) and
