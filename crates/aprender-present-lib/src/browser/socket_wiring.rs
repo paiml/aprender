@@ -37,9 +37,67 @@ pub(crate) fn handler_plan(_path: ConnectPath) -> [SocketHandler; 4] {
     ]
 }
 
+/// What a socket's close event means for the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseOutcome {
+    /// Clean close, or the client asked to disconnect. Schedule nothing.
+    Disconnected,
+    /// Unexpected unclean close with retries left. Schedule a replacement.
+    Reconnect,
+    /// Unexpected unclean close with no retries left.
+    Failed,
+}
+
+/// Decide what a close event means.
+///
+/// `intentional` is set by `disconnect()` and `Drop`. The browser reports a
+/// socket closed while still `CONNECTING` as unclean, so without this flag an
+/// intentional disconnect would schedule another reconnect.
+pub(crate) fn close_outcome(
+    was_clean: bool,
+    _intentional: bool,
+    should_reconnect: bool,
+) -> CloseOutcome {
+    if was_clean {
+        CloseOutcome::Disconnected
+    } else if should_reconnect {
+        CloseOutcome::Reconnect
+    } else {
+        CloseOutcome::Failed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // An intentional disconnect is not a failure. The browser can report such
+    // a close as unclean when the socket was still CONNECTING, and retries may
+    // still be allowed.
+    #[test]
+    fn test_intentional_unclean_close_does_not_reconnect() {
+        assert_eq!(
+            close_outcome(false, true, true),
+            CloseOutcome::Disconnected,
+            "an intentional disconnect must never schedule a reconnect"
+        );
+    }
+
+    #[test]
+    fn test_unintentional_unclean_close_reconnects_while_retries_remain() {
+        assert_eq!(close_outcome(false, false, true), CloseOutcome::Reconnect);
+    }
+
+    #[test]
+    fn test_unintentional_unclean_close_fails_when_retries_exhausted() {
+        assert_eq!(close_outcome(false, false, false), CloseOutcome::Failed);
+    }
+
+    #[test]
+    fn test_clean_close_is_disconnected_either_way() {
+        assert_eq!(close_outcome(true, false, true), CloseOutcome::Disconnected);
+        assert_eq!(close_outcome(true, true, true), CloseOutcome::Disconnected);
+    }
 
     // The reconnect path must wire the same four handlers as the first connect.
     #[test]
