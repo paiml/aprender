@@ -63,6 +63,11 @@ pub fn pvscore_10dim(score: &CodebaseScore) -> f64 {
 #[allow(clippy::cast_precision_loss)]
 #[must_use]
 pub fn pvscore_10dim_opt(dims: &[Option<f64>; 10]) -> f64 {
+    // A negative or NaN measurement is out of domain: ln() would make the score NaN.
+    // Fail closed to 0.0 rather than report a number for invalid input.
+    if dims.iter().flatten().any(|d| d.is_nan() || *d < 0.0) {
+        return 0.0;
+    }
     let measured: Vec<f64> = dims.iter().flatten().map(|d| d * 100.0).collect();
     if measured.is_empty() {
         return 0.0;
