@@ -1,3 +1,5 @@
+// Used only by the wasm WebSocket wiring; native builds see it as dead code.
+#![allow(dead_code)]
 //! Which event handlers a WebSocket is wired with, and on which connect path.
 //!
 //! The browser `websocket` module is wasm32-only because it touches web-sys
