@@ -354,7 +354,7 @@ fn cached(
 }
 
 /// Attribute text of a tag: quoted values may contain `>`.
-const ATTRS: &str = r#"(?:"[^"]*"|'[^']*'|[^>])*"#;
+const ATTRS: &str = r#"(?:=\s*"[^"]*"|=\s*'[^']*'|[^>])*"#;
 
 fn void_re() -> Option<&'static regex::Regex> {
     static C: OnceLock<Option<regex::Regex>> = OnceLock::new();
@@ -1023,6 +1023,21 @@ mod tests {
                 bad.check_markup(html);
                 assert_eq!(bad.issues.len(), 1, "{html}: {:?}", bad.issues);
             }
+        }
+
+        #[test]
+        fn markup_unquoted_apostrophe_does_not_span_tags() {
+            // Mutation: ATTRS quoted branch without the leading `=` -> the
+            // `'` in `it's` runs across `>` to a later apostrophe, the first
+            // img is swallowed and 0 issues are reported.
+            let mut bad = AccessibilityAudit::new();
+            bad.check_markup(
+                r#"<img data-x=it's src="a.png"><img src="b.png" alt="B"><p>Don't</p>"#,
+            );
+            assert_eq!(bad.issues.len(), 1, "{:?}", bad.issues);
+            let mut ok = AccessibilityAudit::new();
+            ok.check_markup(r#"<img src="a>b" alt="x">"#);
+            assert!(ok.issues.is_empty(), "{:?}", ok.issues);
         }
 
         #[test]
