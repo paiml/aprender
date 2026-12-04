@@ -108,10 +108,10 @@ fn every_generator_derives_from_its_input() {
         "actions/workflows/ci.yml/badge.svg",
         "img.shields.io/crates/v/gold.svg",
         "cargo install gold  # CPU build",
-        "`gold --help` lists **3** commands (**2** excluding `help`).",
+        "The `gold` commands:",
         "| `gold stamp` | Stamp a file with a very long description |",
         "```rust\nfn main() {}\n```",
-        "| Workspace crates | **1** workspace crates |",
+        "Workspace crates:",
         "| `gold` | A golden fixture crate. |",
         "| `make build` | Build \\| all |",
         "```bash\ncargo test\nmake lint\n```",
@@ -124,6 +124,30 @@ fn every_generator_derives_from_its_input() {
         !t.contains("make quiet"),
         "an uncommented target is not listed"
     );
+}
+
+/// True when a number stands directly before `noun` (`**3** commands`, `3 commands`).
+fn states_count(text: &str, noun: &str) -> bool {
+    text.match_indices(noun).any(|(i, _)| {
+        text[..i]
+            .trim_end_matches(' ')
+            .trim_end_matches('*')
+            .ends_with(|c: char| c.is_ascii_digit())
+    })
+}
+
+#[test]
+fn cli_help_block_states_no_count() {
+    let t = read(rendered().path(), "README.md");
+    assert!(t.contains("| `gold stamp` |"), "{t}");
+    assert!(!states_count(&t, " commands"), "{t}");
+}
+
+#[test]
+fn workspace_block_states_no_count() {
+    let t = read(rendered().path(), "README.md");
+    assert!(t.contains("| `gold` |"), "{t}");
+    assert!(!states_count(&t, " workspace crates"), "{t}");
 }
 
 #[test]
