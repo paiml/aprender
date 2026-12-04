@@ -177,7 +177,8 @@ mutant_caught "|| true on the sha256sum -c line" "$tmp/m2.yml"
 # M3: the checksum verification is removed from the shard step; the later job still
 # has a sha256sum -c line. Leaked content from that job would hide the removal.
 sed -e '/\.ci-bin\/jq" | sha256sum -c -$/ s/ | sha256sum -c -$//' \
-  -e '/jq --version || true/d' "$base" > "$tmp/m3.yml"
+  -e '/jq --version || true/d' \
+  -e '/^  later-job:$/,$ { /continue-on-error: true/d; }' "$base" > "$tmp/m3.yml"
 mutant_caught "sha256sum -c removed from the step, kept in a later job" "$tmp/m3.yml"
 # M3 must be caught on its own row: the later job must carry no continue-on-error, or a
 # leaking extractor would turn M3 red for the softening row instead of the checksum row.
