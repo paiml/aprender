@@ -725,6 +725,7 @@ fn release_fails(
 ) -> (Vec<String>, bool) {
     let mut fails = Vec::new();
     let mut all_clean = true;
+    let mut any_outcome = false;
     let from_matrix = runs_on_text(ro).is_ok_and(|t| t.to_lowercase().contains("matrix."));
     for ev in cx.release_events() {
         match runs_on_outcomes(ro, &ev, mx) {
@@ -737,6 +738,7 @@ fn release_fails(
                 ));
             }
             Ok(outs) => {
+                any_outcome |= !outs.is_empty();
                 for o in outs {
                     let exact = CLEAN_ROOM_ARRAYS.iter().any(|a| labels_eq(&o, a));
                     all_clean &= exact || release_set_ok(&o);
@@ -751,6 +753,15 @@ fn release_fails(
                 }
             }
         }
+    }
+    // a runs-on that is falsy on every release event names no runner: the job never runs, so it is no clean-room proof
+    if !any_outcome && fails.is_empty() {
+        all_clean = false;
+        fails.push(job_fail(
+            cx.wf,
+            id,
+            "release job runs-on names no runner on any release event (fail closed)",
+        ));
     }
     (fails, all_clean)
 }

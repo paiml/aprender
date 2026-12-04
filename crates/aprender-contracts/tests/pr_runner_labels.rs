@@ -222,3 +222,12 @@ fn agy4_clean_room_label_is_case_insensitive() {
 fn agy4_sequence_runs_on_with_matrix_expression_is_judged() {
     assert_red("agy4-seq-matrix-clean");
 }
+
+// F5 (Opus sign FAIL, comment 7399232340): a runs-on falsy on every path yields no outcomes; the job must be
+// refused, not counted clean. Mutation that turns this red: drop the `!any_outcome` refusal in `release_fails`.
+#[test]
+fn f5_release_job_with_no_outcomes_is_red() {
+    let wf = "on:\n  push:\n    tags: ['v*']\njobs:\n  ship:\n    runs-on: ${{ false && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}\n    steps:\n      - run: echo hi\n";
+    let out = judge_text("release.yml", wf);
+    assert!(out.iter().any(|l| l.starts_with("FAIL ")), "{out:?}");
+}
