@@ -64,4 +64,21 @@ mod tests {
             handler_plan(ConnectPath::Initial)
         );
     }
+
+    // `handler_plan` ignores its argument, so the plan tests above cannot see
+    // a reconnect path that stops calling `wire`. The wasm-only websocket
+    // module is not compiled natively, so this guard reads its source and
+    // requires both connect paths to call `wire` with their own ConnectPath.
+    #[test]
+    fn test_reconnect_closure_calls_same_wire_as_connect() {
+        const SRC: &str = include_str!("websocket.rs");
+        assert!(
+            SRC.contains("self.wiring().wire(&ws, ConnectPath::Initial);"),
+            "connect() must wire the first socket with ConnectPath::Initial"
+        );
+        assert!(
+            SRC.contains("wiring_clone.wire(&new_ws, ConnectPath::Reconnect);"),
+            "the reconnect closure must wire the replacement socket with ConnectPath::Reconnect"
+        );
+    }
 }
