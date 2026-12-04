@@ -285,17 +285,27 @@ fn parse_segment(toks: &[Tok]) -> Option<(Ex, usize)> {
 
 /// The job-level pull_request judgement for the spot judge: a job that runs on pull_request and whose
 /// runs-on lands on clean-room (any path, any matrix row) is named. `None` when it does not.
-pub fn pr_matrix_clean_room(j: &Mapping, on_pr: bool) -> Option<String> {
+/// Only the PR events the file itself triggers on are evaluated, as `judge_job` does: a file that
+/// triggers on pull_request alone never reaches a pull_request_target branch.
+pub fn pr_matrix_clean_room(top: &Mapping, j: &Mapping) -> Option<String> {
     let if_text = match key(j, "if") {
         Some(Value::String(s)) => s,
         Some(Value::Bool(b)) => b.to_string(),
         _ => String::new(),
     };
-    if !on_pr || push_only(&if_text) {
+    let events: Vec<&str> = match triggers(top) {
+        Ok(t) => PR_EVENTS
+            .iter()
+            .copied()
+            .filter(|e| t.iter().any(|x| x.as_str() == *e))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    if events.is_empty() || push_only(&if_text) {
         return None;
     }
     let ro = key(j, "runs-on")?;
-    pr_clean_room_reason(&ro, &matrix_model(j), &PR_EVENTS)
+    pr_clean_room_reason(&ro, &matrix_model(j), &events)
 }
 
 /// Judges every job. Returns the FAIL lines and whether any release job is on clean-room.
@@ -1215,7 +1225,7 @@ fn eval_short(
 }
 
 /// Whether a job's `if:` can be true on `event`. An `if:` this judge cannot evaluate can run (fail closed).
-fn can_run_on(if_text: &str, event: &str) -> bool {
+pub fn can_run_on(if_text: &str, event: &str) -> bool {
     let t = if_text.trim();
     if t.is_empty() {
         return true;
@@ -1281,7 +1291,7 @@ fn element_outcomes(text: &str, event: &str, mx: &Mx) -> Result<Vec<Labels>, Str
 
 /// Every label set a whole runs-on lands on for `event`. A list runs-on is the cartesian product of its
 /// elements' outcomes, so a clean-room value in any element (any matrix row) is seen.
-fn runs_on_outcomes(v: &Value, event: &str, mx: &Mx) -> Result<Vec<Labels>, String> {
+pub fn runs_on_outcomes(v: &Value, event: &str, mx: &Mx) -> Result<Vec<Labels>, String> {
     match v {
         Value::String(s) => element_outcomes(s, event, mx),
         Value::Sequence(items) => {
@@ -1589,7 +1599,8 @@ mod tests {
 "#,
         )
         .expect("yaml");
-        assert!(pr_matrix_clean_room(&j, true).is_some());
+        let top: Mapping = serde_yaml::from_str("on:\n  pull_request_target:\n").expect("yaml");
+        assert!(pr_matrix_clean_room(&top, &j).is_some());
     }
 
     // agy-0 item 1: the reusable literal guard had an inverted excl polarity
