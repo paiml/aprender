@@ -1,3 +1,4 @@
+#![doc = include_str!("../README.md")]
 //! # Repartir: Sovereign AI-Grade Distributed Computing
 //!
 //! Repartir is a pure Rust library for distributed execution across CPUs, GPUs,
