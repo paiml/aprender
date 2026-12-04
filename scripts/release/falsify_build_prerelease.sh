@@ -116,19 +116,18 @@ run --sha "$SHA" --ci-state success --remote-tags "$WORK" --now 202612042012
 expect_rc remote_tags_dir 2
 expect_lacks remote_tags_dir_no_plan "gh release create"
 
-# 6d. an unreadable tag list (a regular file, but no read permission) is a read failure: exit 5, not usage.
-# Root ignores mode bits (CAP_DAC_OVERRIDE), so chmod 000 cannot make the file unreadable under root and
-# the row is skipped there. The exit-5 read path is still covered by 6e, where grep itself fails.
-if [ "$(id -u)" -eq 0 ]; then
-	skip=$((skip + 1))
-	echo "SKIP remote_tags_unreadable: running as root, chmod 000 is not enforced (6e covers exit 5)"
-else
-	printf 'build-202612042012-0123456\n' >"$WORK/tags-unreadable"
-	chmod 000 "$WORK/tags-unreadable"
-	run --sha "$SHA" --ci-state success --remote-tags "$WORK/tags-unreadable" --now 202612042012
-	expect_rc remote_tags_unreadable 5
-	expect_lacks remote_tags_unreadable_no_plan "gh release create"
-fi
+# 6d. a tag list that cannot be read is a read failure: exit 5, not usage. The path does not exist, so no uid
+# can read it, root included. chmod-based fixtures are not used: root ignores mode bits, so they would skip.
+# Line 50 of build_prerelease.sh is the check that exits 5 here; if it exits 2, this row goes red.
+run --sha "$SHA" --ci-state success --remote-tags "$WORK/no-such-tags" --now 202612042012
+expect_rc remote_tags_unreadable 5
+expect_lacks remote_tags_unreadable_no_plan "gh release create"
+
+# 6d2. a tag list with CRLF line endings still matches the tag: the planner must refuse the existing tag (exit 4)
+printf 'v0.1.0\r\nbuild-202612042012-0123456\r\n' >"$WORK/tags-crlf"
+run --sha "$SHA" --ci-state success --remote-tags "$WORK/tags-crlf" --now 202612042012
+expect_rc tag_exists_crlf 4
+expect_lacks tag_exists_crlf_no_plan "gh release create"
 
 # 6e. grep failing with status 2 (not "found" or "not found") must fail closed with exit 5.
 # A fake grep is put on PATH for the script only, so the falsifier's own greps are unaffected.
