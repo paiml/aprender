@@ -22,8 +22,8 @@
 //!      pull_request, merge_group AND push, and that job is a need of `gate`.
 
 use provable_contracts::pr_runner_labels::{
-    ascii_key, can_run_on, case_variant_key, compared_events, key, local_use, matrix_model,
-    only_pull_request, pr_matrix_clean_room, row_is_literal, runs_on_outcomes,
+    ascii_key, can_run_on, case_variant_key, compared_events, judge_text, key, local_use,
+    matrix_model, only_pull_request, pr_matrix_clean_room, row_is_literal, runs_on_outcomes,
     runs_on_shape_refusals, LocalUse, Mx, PrReach, KNOWN_EVENTS,
 };
 use serde_yaml::{Mapping, Value};
@@ -346,6 +346,7 @@ fn resolve_expr(j: &Mapping, s: &str, if_text: &str, pr_only: bool) -> Result<()
             .try_for_each(|o| leaves_spot(&as_json(o)?));
     }
     // only a `fromJSON(` routing expression is read; any other (`'a' || 'b'`, `vars.X`) stays unresolved
+    // a detection scan over expression text, not a label: the wider fold is the fail-closed direction
     if !inner.to_lowercase().contains("fromjson(") {
         return Err(format!("runs-on expression cannot be resolved: {s}"));
     }
@@ -785,6 +786,7 @@ fn check_workflow_level(base: &str, top: &Mapping, why: &mut Vec<String>) {
         }
         let mut names = all_scalars(v, &mut Vec::new());
         names.push(ks.to_string());
+        // a detection scan over free text, not a label, job name or uses: the wider fold is the fail-closed direction
         for s in names
             .iter()
             .filter(|s| s.to_lowercase().contains("secrets"))
@@ -2806,5 +2808,44 @@ fn agy16b_non_ascii_labels_are_refused_not_folded() {
     assert!(
         release_named("sig\u{212A}"),
         "fail closed: non-ASCII job name reads as release-named"
+    );
+}
+
+// ORDER 146 round 17, item 1: an uncalled workflow_call file is release-judged, and so is every callee release reaches
+// from it. The lane examples are red in the lib's directory judge, in this spot judge, and in judge_text alone.
+#[test]
+fn agy17_uncalled_workflow_call_is_red_in_all_three_judges() {
+    let pr_x64 = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    let ubuntu = "on: workflow_call\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps: []\n";
+    for (name, text) in [("callee.yml", pr_x64), ("callee.yml", ubuntu)] {
+        let d = dir_with(&[(name, text)]);
+        let lib = provable_contracts::pr_runner_labels::judge_dir(d.path());
+        assert!(lib.is_err(), "judge_dir accepted an uncalled {text:?}");
+        assert!(judge(d.path()).is_err(), "spot judge accepted {text:?}");
+        assert!(
+            !judge_text(name, text).is_empty(),
+            "judge_text accepted {text:?}"
+        );
+    }
+}
+
+// The same through a chain: an uncalled workflow_call file reaches its callee, which is release-judged too.
+#[test]
+fn agy17_callee_of_an_uncalled_workflow_call_file_is_release_judged() {
+    let mid = "on: workflow_call\njobs:\n  m:\n    uses: ./.github/workflows/leaf.yml\n";
+    let leaf = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    let d = dir_with(&[("mid.yml", mid), ("leaf.yml", leaf)]);
+    let lib = match provable_contracts::pr_runner_labels::judge_dir(d.path()) {
+        Ok(n) => panic!("accepted {n} files: uncalled mid reaches leaf"),
+        Err(w) => w,
+    };
+    assert!(
+        lib.iter().any(|x| x.starts_with("FAIL leaf.yml")),
+        "{lib:?}"
+    );
+    assert!(judge(d.path()).is_err(), "spot judge accepted the chain");
+    assert!(
+        !judge_text("leaf.yml", leaf).is_empty(),
+        "judge_text accepted the leaf alone"
     );
 }

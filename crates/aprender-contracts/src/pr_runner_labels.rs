@@ -241,8 +241,11 @@ fn refused_local_uses(top: &Mapping) -> Vec<(String, String)> {
 pub struct PrReach {
     /// every parsed file -> the PR events it is judged under
     events: std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>>,
-    /// the callee files a release file reaches, transitively: judged as release jobs
+    /// the callee files a release file reaches, transitively: judged as release jobs. Includes the uncalled
+    /// workflow_call files and everything they reach (ORDER 146 r17).
     release: std::collections::BTreeSet<String>,
+    /// every file some caller in the directory names with `uses:`
+    called: std::collections::BTreeSet<String>,
 }
 
 /// One parsed workflow of a directory, as the reach computation reads it.
@@ -340,10 +343,14 @@ fn reach_nodes(texts: &[(String, String)]) -> Vec<ReachNode> {
         .collect()
 }
 
-/// The files release reaches through `uses:` edges, to a fixed point (release only grows). A release job's callee
-/// is release-reached; a release-reached file's every callee is release-reached (its jobs are release jobs).
-fn release_reach(nodes: &[ReachNode]) -> std::collections::BTreeSet<String> {
-    let mut release: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+/// The files release reaches through `uses:` edges from `seed` and from the release jobs, to a fixed point (release
+/// only grows). A release job's callee is release-reached; a release-reached file's every callee is release-reached
+/// (its jobs are release jobs).
+fn release_reach(
+    nodes: &[ReachNode],
+    seed: std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let mut release = seed;
     loop {
         let mut changed = false;
         for n in nodes {
@@ -404,19 +411,46 @@ fn inbound_events(
     }
 }
 
+/// The release files and the uncalled workflow_call files of a directory, to a fixed point (ORDER 146 r17). An uncalled
+/// workflow_call file is release-judged, and so is every callee release reaches from it. Both sets only grow as the
+/// release set grows, so the loop ends.
+fn release_and_uncalled(
+    nodes: &[ReachNode],
+) -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
+    let mut release = release_reach(nodes, std::collections::BTreeSet::new());
+    loop {
+        let uncalled = uncalled_set(nodes, &release);
+        let next = release_reach(nodes, uncalled.clone());
+        if next == release {
+            return (release, uncalled);
+        }
+        release = next;
+    }
+}
+
 impl PrReach {
     /// The reach of every workflow in `texts` (file name, text). A file that does not parse calls nothing here;
     /// it is refused by its own judge.
     pub fn of(texts: &[(String, String)]) -> Self {
         let nodes = reach_nodes(texts);
-        let release = release_reach(&nodes);
-        let uncalled = uncalled_set(&nodes, &release);
+        let (release, uncalled) = release_and_uncalled(&nodes);
         let inbound = inbound_events(&nodes, &uncalled);
         let events = nodes
             .iter()
             .map(|n| (n.wf.clone(), node_events(n, &inbound, &uncalled)))
             .collect();
-        Self { events, release }
+        let called = nodes
+            .iter()
+            .flat_map(|n| n.callees.iter().cloned())
+            .collect();
+        Self {
+            events,
+            release,
+            called,
+        }
     }
 
     /// The PR events the file `wf` (parsed as `top`) is judged under, in `PR_EVENTS` order. Empty: not PR-judged.
@@ -441,9 +475,10 @@ impl PrReach {
         self.release.contains(wf)
     }
 
-    /// Whether this reach names `wf` at all (a file the directory holds and this reach computed).
-    pub fn knows(&self, wf: &str) -> bool {
-        self.events.contains_key(wf)
+    /// Whether some caller in this reach names `wf` with `uses:`. A directory's reach always knows every file it
+    /// holds, so only a caller's name decides this; a file judged alone is named by no caller.
+    pub fn is_called(&self, wf: &str) -> bool {
+        self.called.contains(wf)
     }
 }
 
@@ -474,9 +509,10 @@ fn judge_text_reached(wf: &str, text: &str, reach: &PrReach) -> Vec<String> {
     };
     let mut cx = file_ctx(wf, &triggers, reach.events_for(wf, top));
     // A file a release file reaches through uses: is judged as a release job (ORDER 146 r15). A workflow_call file
-    // no caller in this reach names is release-judged too (ORDER 146 r16): nothing proves it is not a release job.
+    // no caller names is release-judged too (ORDER 146 r16, r17): nothing proves it is not a release job. A directory's
+    // uncalled files are already in its release set; this clause decides a file judged alone, where no caller is known.
     cx.release_file |=
-        reach.is_release(wf) || (!reach.knows(wf) && has(&triggers, "workflow_call"));
+        reach.is_release(wf) || (!reach.is_called(wf) && has(&triggers, "workflow_call"));
     cx.choices = dispatch_choices(top);
     let jobs = match get(top, "jobs") {
         Some(Value::Mapping(j)) if !j.is_empty() => j,
@@ -621,8 +657,8 @@ struct FileCtx<'a> {
     /// every PR event for an uncalled workflow_call file). Empty: the file is not PR-judged.
     pr_events: Vec<&'static str>,
     release_file: bool,
-    /// the workflow_dispatch choice inputs of this file: name -> its lower-cased options (ORDER 146 r16)
-    choices: BTreeMap<String, Vec<String>>,
+    /// the workflow_dispatch choice inputs of this file: name -> its options and default (ORDER 146 r16, r17)
+    choices: BTreeMap<String, DispatchChoice>,
 }
 
 impl FileCtx<'_> {
@@ -672,7 +708,8 @@ fn triggers(top: &Mapping) -> Result<Vec<String>, String> {
     const NO_TRIGGER: &str = "no parseable on: trigger (fail closed)";
     // a trigger name must be a GitHub event this judge knows; an expression or a typo fails closed
     let known = |name: &str| -> Result<String, String> {
-        let l = name.to_lowercase();
+        // ASCII fold only: a non-ASCII name is never a known event (`ascii_key` is `None`, so it is unknown)
+        let l = ascii_key(name).unwrap_or_default();
         if KNOWN_EVENTS.contains(&l.as_str()) {
             Ok(l)
         } else {
@@ -957,10 +994,12 @@ fn release_name(wf: &str, id: &str, name: &str, job: &Mapping) -> String {
 
 /// A release job by id (a release word, outside the exempt ids) or by display name (exempt words removed first).
 fn release_job(id: &str, name: &str) -> bool {
-    let lid = id.to_lowercase();
+    // a non-ASCII id or name is not a key this judge can read: it is release-judged (fail closed)
+    let (Some(lid), Some(mut nm)) = (ascii_key(id), ascii_key(name)) else {
+        return true;
+    };
     let by_id =
         RELEASE_WORDS.iter().any(|w| lid.contains(w)) && !EXEMPT_JOB_IDS.contains(&lid.as_str());
-    let mut nm = name.to_lowercase();
     for noise in NAME_NOISE {
         nm = nm.replace(noise, " ");
     }
@@ -1034,9 +1073,17 @@ const DISCRIM: [&str; 18] = [
     "burst-public",
 ];
 
-/// The workflow_dispatch choice inputs of a file: input name -> its lower-cased options. Only `type: choice` inputs
-/// with a literal options list are listed; any other input is not a choice.
-fn dispatch_choices(top: &Mapping) -> BTreeMap<String, Vec<String>> {
+/// One workflow_dispatch choice input. `options` are ASCII-folded (`ascii_key`); a non-ASCII option folds to "" so it
+/// never names a discriminating label. `default` is the ASCII-folded default, `None` when absent or not a string.
+struct DispatchChoice {
+    options: Vec<String>,
+    required: bool,
+    default: Option<String>,
+}
+
+/// The workflow_dispatch choice inputs of a file: input name -> its choice. Only `type: choice` inputs with a literal
+/// options list are listed; any other input is not a choice.
+fn dispatch_choices(top: &Mapping) -> BTreeMap<String, DispatchChoice> {
     let mut out = BTreeMap::new();
     let on = top
         .iter()
@@ -1061,22 +1108,41 @@ fn dispatch_choices(top: &Mapping) -> BTreeMap<String, Vec<String>> {
             continue;
         }
         if let Some(Value::Sequence(opts)) = get(im, "options") {
-            let opts: Vec<String> = opts
+            let options: Vec<String> = opts
                 .iter()
-                .map(|o| o.as_str().map_or_else(String::new, |s| s.to_lowercase()))
+                .map(|o| o.as_str().and_then(ascii_key).unwrap_or_default())
                 .collect();
-            out.insert(name.to_string(), opts);
+            let required = get(im, "required").and_then(Value::as_bool) == Some(true);
+            let default = get(im, "default")
+                .and_then(Value::as_str)
+                .and_then(ascii_key);
+            out.insert(
+                name.to_string(),
+                DispatchChoice {
+                    options,
+                    required,
+                    default,
+                },
+            );
         }
     }
     out
 }
 
 impl FileCtx<'_> {
-    /// Whether `${{ inputs.K }}` is a workflow_dispatch choice whose every option is a discriminating label.
+    /// Whether `${{ inputs.K }}` is a workflow_dispatch choice that always names a discriminating label. Every option
+    /// must be one (a non-ASCII option never is). The input is set when it is required; an unset one takes its
+    /// default, which must be one of the options.
     fn choice_discrim(&self, k: &str) -> bool {
-        self.choices
-            .get(k)
-            .is_some_and(|o| !o.is_empty() && o.iter().all(|x| DISCRIM.contains(&x.as_str())))
+        self.choices.get(k).is_some_and(|c| {
+            let all =
+                !c.options.is_empty() && c.options.iter().all(|o| DISCRIM.contains(&o.as_str()));
+            let default_is_option = c
+                .default
+                .as_ref()
+                .is_some_and(|d| c.options.contains(d) && DISCRIM.contains(&d.as_str()));
+            all && (c.required || default_is_option)
+        })
     }
 }
 
@@ -1093,17 +1159,18 @@ fn operator_input(item: &str) -> Option<String> {
 /// `None` when no item is an operator input. Otherwise the failures: none when a static item already discriminates
 /// (a runs-on list is an AND of its labels), else one per operator input that is not a discriminating choice.
 fn operator_discrim_fails(cx: &FileCtx, id: &str, items: &[&str]) -> Option<Vec<String>> {
+    // only an item that is exactly `${{ inputs.K }}` is an operator input; any other expression is evaluated (ORDER 146 r17)
     let operator: Vec<&str> = items
         .iter()
         .copied()
-        .filter(|s| s.contains("inputs."))
+        .filter(|s| operator_input(s).is_some())
         .collect();
     if operator.is_empty() {
         return None;
     }
     let static_discrim = items
         .iter()
-        .any(|s| !s.contains("inputs.") && DISCRIM.contains(&s.trim().to_lowercase().as_str()));
+        .any(|s| ascii_key(s).is_some_and(|k| DISCRIM.contains(&k.as_str())));
     if static_discrim {
         return Some(Vec::new());
     }
@@ -1813,7 +1880,7 @@ fn labels_of(v: &V) -> Result<Labels, String> {
             .iter()
             .map(|i| match i {
                 serde_json::Value::String(s) if !s.trim().is_empty() => {
-                    ascii_label(s).map(|()| s.trim().to_lowercase())
+                    ascii_label(s).map(|()| ascii_key(s).unwrap_or_default())
                 }
                 _ => Err("runs-on array holds a non-label item (fail closed)".to_string()),
             })
@@ -2204,7 +2271,8 @@ fn scalar_labels(v: &Value) -> Result<Labels, String> {
 /// so whitespace, a quote, a bracket or a comma inside it fails closed instead of splitting into several labels.
 fn one_label(s: &str) -> Result<String, String> {
     ascii_label(s)?;
-    let l = s.trim().to_lowercase();
+    // ASCII-checked above, so the one key is always present
+    let l = ascii_key(s).unwrap_or_default();
     if l.is_empty()
         || l.chars().any(|c| {
             c.is_whitespace() || matches!(c, '\'' | '"' | ',' | '[' | ']' | '{' | '}' | '(' | ')')
@@ -2565,6 +2633,7 @@ pub fn case_variant_key(v: &Value) -> Option<String> {
             let mut seen: Vec<String> = Vec::new();
             for (k, child) in m.iter() {
                 if let Some(s) = k.as_str() {
+                    // a detection scan over keys, not a label: the wider fold flags more, the fail-closed direction
                     let l = s.to_lowercase();
                     if seen.contains(&l) {
                         return Some(s.to_string());

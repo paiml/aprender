@@ -630,7 +630,7 @@ fn agy16_dispatch_choice_with_non_discriminating_option_is_red() {
 
 #[test]
 fn agy16_dispatch_choice_with_only_discriminating_options_passes() {
-    let dispatch = "on:\n  workflow_dispatch:\n    inputs:\n      pool:\n        type: choice\n        options: [clean-room, tier2]\njobs:\n  t:\n    runs-on: [self-hosted, \"${{ inputs.pool }}\"]\n    steps: []\n";
+    let dispatch = "on:\n  workflow_dispatch:\n    inputs:\n      pool:\n        type: choice\n        required: true\n        options: [clean-room, tier2]\njobs:\n  t:\n    runs-on: [self-hosted, \"${{ inputs.pool }}\"]\n    steps: []\n";
     let d = tempfile::tempdir().expect("tempdir");
     std::fs::write(d.path().join("dispatch.yml"), dispatch).expect("write");
     if let Err(w) = judge_dir(d.path()) {
@@ -647,5 +647,68 @@ fn agy16_judge_text_uncalled_workflow_call_is_release_and_pr_judged() {
     assert!(
         !w.is_empty(),
         "uncalled workflow_call accepted by judge_text"
+    );
+}
+
+// ORDER 146 round 17, item 2: a workflow_dispatch choice counts as discriminating only when it is required, or its
+// default is one of its options and a discriminating label. Options fold ASCII-only, so KELVIN SIGN never reads as 'k'.
+fn agy17_choice_file(choice: &str) -> String {
+    format!(
+        "on:\n  workflow_dispatch:\n    inputs:\n      pool:\n        type: choice\n{choice}jobs:\n  t:\n    runs-on: [self-hosted, \"${{{{ inputs.pool }}}}\"]\n    steps: []\n"
+    )
+}
+
+#[test]
+fn agy17_dispatch_unrequired_choice_without_discriminating_default_is_red() {
+    let text = agy17_choice_file("        options: [clean-room, tier2]\n");
+    let w = refused_dir(&[("dispatch.yml", &text)]);
+    assert!(w.iter().any(|x| x.contains("dispatch.yml")), "{w:?}");
+}
+
+#[test]
+fn agy17_dispatch_default_outside_the_options_is_red() {
+    let text = agy17_choice_file("        options: [clean-room, tier2]\n        default: Linux\n");
+    let w = refused_dir(&[("dispatch.yml", &text)]);
+    assert!(w.iter().any(|x| x.contains("dispatch.yml")), "{w:?}");
+}
+
+#[test]
+fn agy17_dispatch_default_that_is_a_discriminating_option_passes() {
+    let text = agy17_choice_file("        options: [clean-room, tier2]\n        default: tier2\n");
+    let d = tempfile::tempdir().expect("tempdir");
+    std::fs::write(d.path().join("dispatch.yml"), text).expect("write");
+    if let Err(w) = judge_dir(d.path()) {
+        panic!("discriminating default refused: {w:#?}");
+    }
+}
+
+#[test]
+fn agy17_dispatch_non_ascii_option_folding_to_a_label_is_red() {
+    // "\u{212A}focus" lower-cases to "kfocus" under Unicode folding; the judge folds ASCII only, so it is refused.
+    let text = agy17_choice_file("        required: true\n        options: [\"\u{212A}focus\"]\n");
+    let w = refused_dir(&[("dispatch.yml", &text)]);
+    assert!(w.iter().any(|x| x.contains("dispatch.yml")), "{w:?}");
+}
+
+// ORDER 146 round 17, item 3: only a runs-on item that is exactly `${{ inputs.K }}` is an operator input. Any other
+// expression that reads an input is evaluated like any other runs-on.
+#[test]
+fn agy17_selector_expression_with_discriminating_branches_passes() {
+    let text = "on:\n  workflow_dispatch:\n    inputs:\n      use_gpu:\n        type: boolean\n        default: false\njobs:\n  t:\n    runs-on: ${{ inputs.use_gpu == 'true' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"cuda\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}\n    steps: []\n";
+    let d = tempfile::tempdir().expect("tempdir");
+    std::fs::write(d.path().join("selector.yml"), text).expect("write");
+    if let Err(w) = judge_dir(d.path()) {
+        panic!("discriminating selector refused: {w:#?}");
+    }
+}
+
+#[test]
+fn agy17_selector_expression_with_a_non_discriminating_branch_is_red() {
+    let text = "on:\n  workflow_dispatch:\n    inputs:\n      use_gpu:\n        type: boolean\n        default: false\njobs:\n  t:\n    runs-on: ${{ inputs.use_gpu == 'true' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"cuda\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\"]') }}\n    steps: []\n";
+    let w = refused_dir(&[("selector.yml", text)]);
+    assert!(
+        w.iter().any(|x| x.starts_with("FAIL selector.yml")
+            && x.contains("names no discriminating label on")),
+        "{w:?}"
     );
 }
