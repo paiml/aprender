@@ -712,3 +712,23 @@ fn agy17_selector_expression_with_a_non_discriminating_branch_is_red() {
         "{w:?}"
     );
 }
+
+// ORDER 146 round 18, item 2: a required choice still needs its default, when given, to be a discriminating option.
+#[test]
+fn agy18_required_choice_with_non_discriminating_default_is_red() {
+    let text = agy17_choice_file(
+        "        required: true\n        options: [clean-room, tier2]\n        default: Linux\n",
+    );
+    let w = refused_dir(&[("dispatch.yml", &text)]);
+    assert!(w.iter().any(|x| x.contains("dispatch.yml")), "{w:?}");
+}
+
+#[test]
+fn agy18_required_choice_with_non_ascii_default_is_red() {
+    // a default that does not fold to ASCII is never a discriminating option: it fails closed
+    let text = agy17_choice_file(
+        "        required: true\n        options: [clean-room, tier2]\n        default: \"\u{212A}ier2\"\n",
+    );
+    let w = refused_dir(&[("dispatch.yml", &text)]);
+    assert!(w.iter().any(|x| x.contains("dispatch.yml")), "{w:?}");
+}

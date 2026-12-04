@@ -2849,3 +2849,46 @@ fn agy17_callee_of_an_uncalled_workflow_call_file_is_release_judged() {
         "judge_text accepted the leaf alone"
     );
 }
+
+// ORDER 146 round 18, item 1: "called" is forward reach over plain callees from grounded callers only (a file with a
+// trigger other than workflow_call). A workflow_call file named only by itself, or by a cycle of workflow_call-only
+// files, is uncalled: judged under every PR event and as release, through all three judges.
+fn agy18_self_call(runs_on: &str) -> String {
+    format!(
+        "on: workflow_call\njobs:\n  noop:\n    if: false\n    uses: ./.github/workflows/callee.yml\n  t:\n    runs-on: {runs_on}\n    steps: []\n"
+    )
+}
+
+fn agy18_all_judges_refuse(files: &[(&str, &str)]) {
+    let d = dir_with(files);
+    assert!(
+        provable_contracts::pr_runner_labels::judge_dir(d.path()).is_err(),
+        "judge_dir accepted {files:?}"
+    );
+    assert!(judge(d.path()).is_err(), "spot judge accepted {files:?}");
+    for (name, text) in files {
+        assert!(
+            !judge_text(name, text).is_empty(),
+            "judge_text accepted {name}: {text:?}"
+        );
+    }
+}
+
+#[test]
+fn agy18_self_calling_uncalled_workflow_call_is_red_in_all_three_judges() {
+    for runs_on in [
+        "[self-hosted, Linux, X64, clean-room]",
+        "[self-hosted, Linux, X64, pr-x64]",
+        "ubuntu-latest",
+    ] {
+        let text = agy18_self_call(runs_on);
+        agy18_all_judges_refuse(&[("callee.yml", &text)]);
+    }
+}
+
+#[test]
+fn agy18_two_file_workflow_call_cycle_is_red_in_all_three_judges() {
+    let a = "on: workflow_call\njobs:\n  call:\n    uses: ./.github/workflows/b.yml\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    let b = "on: workflow_call\njobs:\n  call:\n    uses: ./.github/workflows/a.yml\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    agy18_all_judges_refuse(&[("a.yml", a), ("b.yml", b)]);
+}

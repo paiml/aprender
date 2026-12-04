@@ -253,6 +253,8 @@ struct ReachNode {
     wf: String,
     own_pr: Vec<&'static str>,
     static_release: bool,
+    /// a trigger other than workflow_call: the file is a caller in its own right (ORDER 146 r18)
+    grounded: bool,
     workflow_call: bool,
     /// every local callee of the file (release and plain)
     callees: Vec<String>,
@@ -334,6 +336,7 @@ fn reach_nodes(texts: &[(String, String)]) -> Vec<ReachNode> {
                 wf: wf.clone(),
                 own_pr: pr_events_of(&top),
                 static_release,
+                grounded: triggers(&top).is_ok_and(|t| t.iter().any(|x| x != "workflow_call")),
                 workflow_call: triggers(&top).is_ok_and(|t| has(&t, "workflow_call")),
                 callees: local_callees(&top),
                 release_callees,
@@ -369,20 +372,41 @@ fn release_reach(
     }
 }
 
-/// The uncalled workflow_call files: no caller outside release reach calls them. A release caller does not count:
-/// a file only release calls is still judged under every PR event (ORDER 146 r15).
+/// The files a grounded caller reaches through plain `uses:` edges (ORDER 146 r18). Roots are the grounded files outside
+/// release reach: a file with a trigger other than workflow_call. A release caller does not count: a file only release
+/// calls is still judged under every PR event (ORDER 146 r15). A workflow_call file named only by itself, or by a cycle
+/// of workflow_call-only files, is never reached from a root.
+fn plain_reached(
+    nodes: &[ReachNode],
+    release: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let by_wf: std::collections::BTreeMap<&str, &ReachNode> =
+        nodes.iter().map(|n| (n.wf.as_str(), n)).collect();
+    let mut frontier: Vec<&str> = nodes
+        .iter()
+        .filter(|n| n.grounded && !(n.static_release || release.contains(&n.wf)))
+        .flat_map(|n| n.plain_callees.iter().map(String::as_str))
+        .collect();
+    let mut reached = std::collections::BTreeSet::new();
+    while let Some(c) = frontier.pop() {
+        if reached.insert(c.to_string()) {
+            if let Some(n) = by_wf.get(c) {
+                frontier.extend(n.plain_callees.iter().map(String::as_str));
+            }
+        }
+    }
+    reached
+}
+
+/// The uncalled workflow_call files: those `plain_reached` from no grounded caller (ORDER 146 r18).
 fn uncalled_set(
     nodes: &[ReachNode],
     release: &std::collections::BTreeSet<String>,
 ) -> std::collections::BTreeSet<String> {
-    let called_outside_release: std::collections::BTreeSet<String> = nodes
-        .iter()
-        .filter(|n| !(n.static_release || release.contains(&n.wf)))
-        .flat_map(|n| n.plain_callees.iter().cloned())
-        .collect();
+    let reached = plain_reached(nodes, release);
     nodes
         .iter()
-        .filter(|n| n.workflow_call && !called_outside_release.contains(&n.wf))
+        .filter(|n| n.workflow_call && !reached.contains(&n.wf))
         .map(|n| n.wf.clone())
         .collect()
 }
@@ -1074,7 +1098,8 @@ const DISCRIM: [&str; 18] = [
 ];
 
 /// One workflow_dispatch choice input. `options` are ASCII-folded (`ascii_key`); a non-ASCII option folds to "" so it
-/// never names a discriminating label. `default` is the ASCII-folded default, `None` when absent or not a string.
+/// never names a discriminating label. `default` is the ASCII-folded default, `None` when absent; a present default
+/// that is not an ASCII string is `Some("")`, which names no label.
 struct DispatchChoice {
     options: Vec<String>,
     required: bool,
@@ -1113,9 +1138,9 @@ fn dispatch_choices(top: &Mapping) -> BTreeMap<String, DispatchChoice> {
                 .map(|o| o.as_str().and_then(ascii_key).unwrap_or_default())
                 .collect();
             let required = get(im, "required").and_then(Value::as_bool) == Some(true);
-            let default = get(im, "default")
-                .and_then(Value::as_str)
-                .and_then(ascii_key);
+            // a present default that is not an ASCII string folds to "": never a discriminating option (fail closed)
+            let default =
+                get(im, "default").map(|d| d.as_str().and_then(ascii_key).unwrap_or_default());
             out.insert(
                 name.to_string(),
                 DispatchChoice {
@@ -1137,11 +1162,12 @@ impl FileCtx<'_> {
         self.choices.get(k).is_some_and(|c| {
             let all =
                 !c.options.is_empty() && c.options.iter().all(|o| DISCRIM.contains(&o.as_str()));
-            let default_is_option = c
-                .default
-                .as_ref()
-                .is_some_and(|d| c.options.contains(d) && DISCRIM.contains(&d.as_str()));
-            all && (c.required || default_is_option)
+            // a default, when given, must itself be a discriminating option, required or not (ORDER 146 r18)
+            let default_ok = match &c.default {
+                None => true,
+                Some(d) => c.options.contains(d) && DISCRIM.contains(&d.as_str()),
+            };
+            all && default_ok && (c.required || c.default.is_some())
         })
     }
 }
