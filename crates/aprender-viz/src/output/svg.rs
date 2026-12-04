@@ -925,4 +925,34 @@ mod tests {
         assert_eq!(render(a), render(b));
         assert!(render(a).contains("cx=\"10\""), "{}", render(a));
     }
+
+    #[test]
+    fn test_svg_metadata_is_the_first_child_and_malformed_is_refused() {
+        let svg = SvgEncoder::new(10, 10)
+            .metadata("<license>MIT</license>")
+            .expect("well-formed metadata")
+            .rect(0.0, 0.0, 1.0, 1.0, Rgba::RED)
+            .render();
+        assert!(svg.contains("<metadata><license>MIT</license></metadata>"));
+        assert!(
+            svg.find("<metadata>").expect("metadata written")
+                < svg.find("<rect").expect("rect written")
+        );
+        assert!(SvgEncoder::new(10, 10).metadata("<a>").is_err());
+        assert!(SvgEncoder::new(10, 10).metadata("<!DOCTYPE x>").is_err());
+    }
+
+    #[test]
+    fn test_svg_even_odd_path_is_drawn_before_the_element_after_it() {
+        // No background: the default white background is itself a `<rect`.
+        let svg = SvgEncoder::new(10, 10)
+            .background(None)
+            .path_even_odd("M0 0 L5 0 L5 5 Z", Rgba::RED)
+            .rect(0.0, 0.0, 1.0, 1.0, Rgba::RED)
+            .render();
+        assert!(
+            svg.find("M0 0").expect("even-odd path written")
+                < svg.find("<rect").expect("rect written")
+        );
+    }
 }

@@ -439,7 +439,40 @@ case "$mode" in
     fx "$((cc - 1))" "The stack ships $((cc - 1)) provable contracts."
     row 0 "lagging authored count: contract_count alone PASSES (why the PR path also runs no_counts)" contract_count
     row 1 "lagging authored count: no_counts is RED (the PR-path row)"                               no_counts
-    for planted in "Aprender has 1,400+ provable contracts." "an 86-crate monorepo" "a 104-subcommand CLI" "It has **1,400+** contracts." "It has 86 crate." "The repo has 86 monorepo crates." "86 Crates are in the tree." "It has 86 **crates**." "| Crates | 86 |" "Aprender has 86 different crates." "| Crates | ~86 |" "| Crates | \`86\` |" "<b>86</b> crates" "<strong>86</strong> crates" "86 _crates_" "86 \`crates\`" "\`86\` crates" "86 [crates](https://x.y)" "$(printf 'Aprender has 86\tcrates.')" "__86__ crates" "It has __1,400+__ contracts." "86 __crates__" "***86*** crates" "*86* crates" "<em>86</em> crates" "The stack has 86 pure-Rust crates." "86 Rust-based crates" "The stack has 86 **unique** crates." "86 <em>unique</em> crates" "The stack has 86: crates in it." "$(printf '86\xc2\xa0crates')"; do
+    planted_forms=(
+      "Aprender has 1,400+ provable contracts."
+      "an 86-crate monorepo"
+      "a 104-subcommand CLI"
+      "It has **1,400+** contracts."
+      "It has 86 crate."
+      "The repo has 86 monorepo crates."
+      "86 Crates are in the tree."
+      "It has 86 **crates**."
+      "| Crates | 86 |"
+      "Aprender has 86 different crates."
+      "| Crates | ~86 |"
+      "| Crates | \`86\` |"
+      "<b>86</b> crates"
+      "<strong>86</strong> crates"
+      "86 _crates_"
+      "86 \`crates\`"
+      "\`86\` crates"
+      "86 [crates](https://x.y)"
+      "$(printf 'Aprender has 86\tcrates.')"
+      "__86__ crates"
+      "It has __1,400+__ contracts."
+      "86 __crates__"
+      "***86*** crates"
+      "*86* crates"
+      "<em>86</em> crates"
+      "The stack has 86 pure-Rust crates."
+      "86 Rust-based crates"
+      "The stack has 86 **unique** crates."
+      "86 <em>unique</em> crates"
+      "The stack has 86: crates in it."
+      "$(printf '86\xc2\xa0crates')"
+    )
+    for planted in "${planted_forms[@]}"; do
       fxn "$planted"
       row 1 "measured form: $planted"  no_counts
     done
