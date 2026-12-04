@@ -22,9 +22,9 @@
 //!      pull_request, merge_group AND push, and that job is a need of `gate`.
 
 use provable_contracts::pr_runner_labels::{
-    can_run_on, case_variant_key, compared_events, key, matrix_model, only_pull_request,
-    pr_events_of, pr_matrix_clean_room, row_is_literal, runs_on_outcomes, runs_on_shape_refusals,
-    Mx, KNOWN_EVENTS,
+    can_run_on, case_variant_key, compared_events, key, local_use, matrix_model, only_pull_request,
+    pr_matrix_clean_room, row_is_literal, runs_on_outcomes, runs_on_shape_refusals, LocalUse, Mx,
+    PrReach, KNOWN_EVENTS,
 };
 use serde_yaml::{Mapping, Value};
 use std::fs;
@@ -512,22 +512,24 @@ fn judge_external(ctx: &str, u: &str, j: &Mapping, why: &mut Vec<String>) {
     }
 }
 
-fn judge_local(ctx: &str, dir: &Path, rel: &str, j: &Mapping, depth: usize, why: &mut Vec<String>) {
-    let ctx = format!("{ctx} via local call ./{rel}");
+/// Judges a plain local callee `name` (`.github/workflows/<name>`), already classified by `local_use`.
+fn judge_local(
+    ctx: &str,
+    dir: &Path,
+    name: &str,
+    j: &Mapping,
+    depth: usize,
+    reach: &PrReach,
+    why: &mut Vec<String>,
+) {
+    let ctx = format!("{ctx} via local call ./.github/workflows/{name}");
     if is_inherit(j) {
         why.push(format!(
             "{ctx}: secrets: inherit to a call not on an allowlist"
         ));
     }
-    let name = rel.strip_prefix(".github/workflows/").unwrap_or("");
-    let plain = !name.is_empty()
-        && !name.contains('/')
-        && !name.contains("..")
-        && (name.ends_with(".yml") || name.ends_with(".yaml"));
-    if !plain || depth >= 3 {
-        return why.push(format!(
-            "{ctx}: not a plain workflow file here (or nested too deep), cannot judge"
-        ));
+    if depth >= 3 {
+        return why.push(format!("{ctx}: nested too deep, cannot judge"));
     }
     let mut inner = Vec::new();
     let top = parse_file(&dir.join(name), name, &mut inner);
@@ -540,23 +542,29 @@ fn judge_local(ctx: &str, dir: &Path, rel: &str, j: &Mapping, depth: usize, why:
     let Some(Value::Mapping(jobs)) = key(&top, "jobs") else {
         return why.push(format!("{ctx}: callee jobs missing, cannot judge"));
     };
+    // the PR events this callee runs under: its own triggers plus every event a caller in this directory reaches it with
+    let pr_events = reach.events_for(name, &top);
     let with = match key(j, "with") {
         Some(Value::Mapping(w)) => w,
         _ => Mapping::new(),
     };
     for (n, cj) in &jobs {
         let cctx = format!("{ctx}: job {}", n.as_str().unwrap_or("?"));
-        judge_callee_job(&cctx, dir, cj, &with, depth, why);
+        judge_callee_job(&cctx, dir, cj, &with, depth, &pr_events, reach, why);
     }
 }
 
 /// Judges one job of a local callee: a reusable call recurses, a runs-on is resolved through the caller's `with`.
+/// A job the callee's PR events reach is judged on those events too: a clean-room runs-on on any of them is red.
+#[allow(clippy::too_many_arguments)]
 fn judge_callee_job(
     cctx: &str,
     dir: &Path,
     cj: &Value,
     with: &Mapping,
     depth: usize,
+    pr_events: &[&str],
+    reach: &PrReach,
     why: &mut Vec<String>,
 ) {
     let Value::Mapping(cm) = cj else {
@@ -565,7 +573,7 @@ fn judge_callee_job(
     };
     let Some(ro) = key(cm, "runs-on") else {
         if key(cm, "uses").is_some() {
-            judge_call(cctx, dir, cm, depth + 1, why);
+            judge_call(cctx, dir, cm, depth + 1, reach, why);
         } else {
             why.push(format!("{cctx}: no runs-on and no uses, cannot judge"));
         }
@@ -575,6 +583,16 @@ fn judge_callee_job(
         Ok(resolved) => {
             if let Err(e) = reaches_spot(cm, &resolved, "", false) {
                 why.push(format!("{cctx}: can land on a spot seat: {e}"));
+            }
+            // judged with the caller's resolved runs-on, so `${{ inputs.K }}` is read as the caller passes it
+            let mut judged = cm.clone();
+            judged.retain(|k, _| {
+                !k.as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("runs-on"))
+            });
+            judged.insert(Value::String("runs-on".into()), resolved);
+            if let Some(w) = pr_matrix_clean_room(&judged, pr_events) {
+                why.push(format!("{cctx}: {w}"));
             }
         }
         Err(e) => why.push(format!("{cctx}: {e}")),
@@ -597,13 +615,23 @@ fn resolve_callee_runs_on(with: &Mapping, ro: &Value) -> Result<Value, String> {
     }
 }
 
-fn judge_call(ctx: &str, dir: &Path, j: &Mapping, depth: usize, why: &mut Vec<String>) {
+fn judge_call(
+    ctx: &str,
+    dir: &Path,
+    j: &Mapping,
+    depth: usize,
+    reach: &PrReach,
+    why: &mut Vec<String>,
+) {
     let Some(uses) = key(j, "uses") else { return };
     match uses.as_str() {
         None => why.push(format!("{ctx}: `uses` is not a string, cannot judge")),
-        Some(u) => match u.strip_prefix("./") {
-            Some(local) => judge_local(ctx, dir, local, j, depth, why),
-            None => judge_external(ctx, u, j, why),
+        Some(u) => match local_use(u) {
+            LocalUse::Plain(name) => judge_local(ctx, dir, &name, j, depth, reach, why),
+            LocalUse::Refused => why.push(format!(
+                "{ctx}: local uses {u:?} refused, cannot judge: only ./.github/workflows/<name>.yml|.yaml (fail closed)"
+            )),
+            LocalUse::External => judge_external(ctx, u, j, why),
         },
     }
 }
@@ -675,6 +703,7 @@ fn judge_job(
     job: &Value,
     is_ci: bool,
     pr_only: bool,
+    reach: &PrReach,
     why: &mut Vec<String>,
 ) {
     let ctx = format!("{file}: job {name}");
@@ -719,7 +748,7 @@ fn judge_job(
         (None, None) => {}
     }
     if uses {
-        judge_call(&ctx, dir, j, 0, why);
+        judge_call(&ctx, dir, j, 0, reach, why);
     }
 }
 
@@ -1139,7 +1168,7 @@ fn parse_file(path: &Path, base: &str, why: &mut Vec<String>) -> Option<Value> {
     Some(doc)
 }
 
-fn judge_file(path: &Path, why: &mut Vec<String>) {
+fn judge_file(path: &Path, reach: &PrReach, why: &mut Vec<String>) {
     let base = path.file_name().unwrap().to_string_lossy().to_string();
     let Some(doc) = parse_file(path, &base, why) else {
         return;
@@ -1158,7 +1187,8 @@ fn judge_file(path: &Path, why: &mut Vec<String>) {
     let is_ci = base == "ci.yml";
     let pr_only = only_pull_request(top);
     let dir = path.parent().unwrap_or(Path::new("."));
-    let on_pr = pr_events_of(top);
+    // the PR events this file's jobs run under: its own triggers plus every event a caller in the directory reaches it with
+    let on_pr = reach.events_for(&base, top);
     for (n, j) in &jobs {
         if let Value::Mapping(jm) = j {
             if let Some(w) = pr_matrix_clean_room(jm, &on_pr) {
@@ -1166,7 +1196,7 @@ fn judge_file(path: &Path, why: &mut Vec<String>) {
             }
         }
         match n.as_str() {
-            Some(n) => judge_job(&base, dir, n, j, is_ci, pr_only, why),
+            Some(n) => judge_job(&base, dir, n, j, is_ci, pr_only, reach, why),
             None => why.push(format!("{base}: non-string job id, cannot judge")),
         }
     }
@@ -1196,8 +1226,17 @@ fn judge(dir: &Path) -> Result<usize, Vec<String>> {
             dir.display()
         )]);
     }
+    // every file's text, so one reach over the directory decides which events each callee runs under
+    let texts: Vec<(String, String)> = files
+        .iter()
+        .filter_map(|f| {
+            let name = f.file_name()?.to_string_lossy().to_string();
+            Some((name, fs::read_to_string(f).ok()?))
+        })
+        .collect();
+    let reach = PrReach::of(&texts);
     let mut why = Vec::new();
-    files.iter().for_each(|f| judge_file(f, &mut why));
+    files.iter().for_each(|f| judge_file(f, &reach, &mut why));
     if why.is_empty() {
         Ok(files.len())
     } else {
@@ -2012,6 +2051,7 @@ fn judge_job_refuses_pr_only_plain_list_with_spot_label() {
         &job,
         false,
         true,
+        &PrReach::default(),
         &mut why,
     );
     assert!(
@@ -2035,6 +2075,7 @@ fn judge_job_refuses_push_tier2_plain_list() {
         &job,
         false,
         false,
+        &PrReach::default(),
         &mut why,
     );
     assert!(
@@ -2049,6 +2090,7 @@ fn judge_job_refuses_push_tier2_plain_list() {
         &job,
         false,
         true,
+        &PrReach::default(),
         &mut ok,
     );
     assert!(ok.is_empty(), "{ok:?}");
@@ -2058,7 +2100,16 @@ fn judge_job_refuses_push_tier2_plain_list() {
     )
     .expect("fixture YAML parses");
     let mut r = Vec::new();
-    judge_job("ci.yml", Path::new("."), "x", &ran, false, false, &mut r);
+    judge_job(
+        "ci.yml",
+        Path::new("."),
+        "x",
+        &ran,
+        false,
+        false,
+        &PrReach::default(),
+        &mut r,
+    );
     assert!(r.is_empty(), "{r:?}");
     // the real ci.yml:844 `if:` (draft != true, needs.X.result) must stay accepted
     let real: Value = serde_yaml::from_str(
@@ -2066,7 +2117,16 @@ fn judge_job_refuses_push_tier2_plain_list() {
     )
     .expect("fixture YAML parses");
     let mut rr = Vec::new();
-    judge_job("ci.yml", Path::new("."), "x", &real, false, false, &mut rr);
+    judge_job(
+        "ci.yml",
+        Path::new("."),
+        "x",
+        &real,
+        false,
+        false,
+        &PrReach::default(),
+        &mut rr,
+    );
     assert!(rr.is_empty(), "{rr:?}");
     // negated/OR-tailed PR event is push-capable: must be refused
     // (mutation: revert pr_event_conjunct to a substring or blocklist test, or drop the `||` refusal in if_pr_only -> red)
@@ -2084,7 +2144,16 @@ fn judge_job_refuses_push_tier2_plain_list() {
         ))
         .expect("fixture YAML parses");
         let mut n = Vec::new();
-        judge_job("ci.yml", Path::new("."), "x", &neg, false, false, &mut n);
+        judge_job(
+            "ci.yml",
+            Path::new("."),
+            "x",
+            &neg,
+            false,
+            false,
+            &PrReach::default(),
+            &mut n,
+        );
         assert!(!n.is_empty(), "{cond}: accepted");
     }
 }
@@ -2601,4 +2670,38 @@ fn agy13_spot_callee_with_push_trigger_called_from_pr_is_red() {
     let callee = "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: [\"self-hosted\",\"Linux\",\"X64\",\"burst-x64\"]\n    steps: []\n";
     let d = dir_with(&[("caller.yml", caller), ("callee.yml", callee)]);
     red_in(&d, "agy13-spot-callee-from-pr", "spot seat");
+}
+
+// ORDER 146 round 14 (aprender#7781): the spot judge reads a callee under the same caller events the lib judge does.
+#[test]
+fn agy14_spot_judge_reads_callee_under_caller_events() {
+    let caller_target =
+        "on: pull_request_target\njobs:\n  c:\n    uses: ./.github/workflows/callee.yml\n";
+    let caller_pr = "on: pull_request\njobs:\n  c:\n    uses: ./.github/workflows/callee.yml\n";
+    let ternary = "${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}";
+    let push_callee =
+        format!("on: [workflow_call, push]\njobs:\n  t:\n    runs-on: {ternary}\n    steps: []\n");
+    assert!(
+        judge(dir_with(&[("caller.yml", caller_target), ("callee.yml", &push_callee)]).path())
+            .is_err(),
+        "pull_request_target caller reaches a clean-room arm of a push callee"
+    );
+    let release_callee = "on: [workflow_call, release]\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n";
+    assert!(
+        judge(dir_with(&[("caller.yml", caller_pr), ("callee.yml", release_callee)]).path())
+            .is_err(),
+        "pull_request caller reaches a release callee on clean-room"
+    );
+    let standalone =
+        format!("on: workflow_call\njobs:\n  t:\n    runs-on: {ternary}\n    steps: []\n");
+    assert!(
+        judge(dir_with(&[("callee.yml", &standalone)]).path()).is_err(),
+        "a workflow_call callee with no caller is judged on every PR event"
+    );
+    let dotted = "on: pull_request\njobs:\n  c:\n    uses: ./.github/workflows/./callee.yml\n";
+    let callee = "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n";
+    assert!(
+        judge(dir_with(&[("caller.yml", dotted), ("callee.yml", callee)]).path()).is_err(),
+        "a dot-segment local uses is refused"
+    );
 }

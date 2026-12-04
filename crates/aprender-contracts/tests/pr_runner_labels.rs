@@ -438,3 +438,71 @@ fn agy13_callee_with_push_trigger_called_from_pr_is_red() {
         ),
     }
 }
+
+// ORDER 146 round 14 (aprender#7781): the lane examples of the AGY14 review, red first. A PR event reaches a
+// callee with the caller's event set, a local `uses:` names exactly ./.github/workflows/<file>, and a scalar or list
+// element is exactly one label.
+const CLEAN_TERNARY: &str = "${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}";
+
+fn refused_dir(files: &[(&str, &str)]) -> Vec<String> {
+    let d = tempfile::tempdir().expect("tempdir");
+    for (n, t) in files {
+        std::fs::write(d.path().join(n), t).expect("write");
+    }
+    match judge_dir(d.path()) {
+        Ok(n) => panic!("accepted ({n} files): {files:?}"),
+        Err(w) => w,
+    }
+}
+
+#[test]
+fn agy14_pull_request_target_caller_judges_callee_on_its_event() {
+    let caller = "on: pull_request_target\njobs:\n  c:\n    uses: ./.github/workflows/callee.yml\n";
+    let callee = format!(
+        "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: {CLEAN_TERNARY}\n    steps: []\n"
+    );
+    let w = refused_dir(&[("caller.yml", caller), ("callee.yml", &callee)]);
+    assert!(w.iter().any(|x| x.starts_with("FAIL callee.yml")), "{w:?}");
+}
+
+#[test]
+fn agy14_pull_request_caller_judges_release_callee_as_pr_job() {
+    let caller = "on: pull_request\njobs:\n  c:\n    uses: ./.github/workflows/callee.yml\n";
+    let callee = "on: [workflow_call, release]\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n";
+    let w = refused_dir(&[("caller.yml", caller), ("callee.yml", callee)]);
+    assert!(w.iter().any(|x| x.starts_with("FAIL callee.yml")), "{w:?}");
+}
+
+#[test]
+fn agy14_workflow_call_with_no_caller_is_judged_on_every_pr_event() {
+    let callee =
+        format!("on: workflow_call\njobs:\n  t:\n    runs-on: {CLEAN_TERNARY}\n    steps: []\n");
+    let w = refused_dir(&[("callee.yml", &callee)]);
+    assert!(w.iter().any(|x| x.starts_with("FAIL callee.yml")), "{w:?}");
+}
+
+#[test]
+fn agy14_dot_segment_local_uses_is_refused() {
+    let caller = "on: pull_request\njobs:\n  c:\n    uses: ./.github/workflows/./callee.yml\n";
+    let callee = "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n";
+    let w = refused_dir(&[("caller.yml", caller), ("callee.yml", callee)]);
+    assert!(
+        w.iter()
+            .any(|x| x.contains("./.github/workflows/./callee.yml")),
+        "{w:?}"
+    );
+}
+
+#[test]
+fn agy14_release_scalar_is_one_label_not_split_words() {
+    let release = "on:\n  release:\n    types: [published]\njobs:\n  publish:\n    runs-on: \"self-hosted Linux X64 clean-room\"\n    steps: []\n";
+    let w = refused_dir(&[("release.yml", release)]);
+    assert!(w.iter().any(|x| x.starts_with("FAIL release.yml")), "{w:?}");
+}
+
+#[test]
+fn agy14_pr_list_element_is_one_label_not_split_words() {
+    let pr = "on: pull_request\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, clean-room, \"not intel\"]\n    steps: []\n";
+    let w = refused_dir(&[("ci.yml", pr)]);
+    assert!(w.iter().any(|x| x.starts_with("FAIL ci.yml")), "{w:?}");
+}

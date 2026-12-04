@@ -151,10 +151,10 @@ pub fn judge_dir(dir: &Path) -> Result<usize, Vec<String>> {
             Err(e) => why.push(format!("FAIL {wf}: (file): unreadable: {e}")),
         }
     }
-    // A callee is PR-reachable only through a pull_request caller in this directory: the judge sees all of it.
-    let reached = pr_reached_callees(&texts);
+    // A callee is judged under every PR event a caller in this directory reaches it with: the judge sees all of it.
+    let reach = PrReach::of(&texts);
     for (wf, text) in &texts {
-        why.extend(judge_text_reached(wf, text, reached.contains(wf)));
+        why.extend(judge_text_reached(wf, text, &reach));
     }
     if why.is_empty() {
         Ok(files.len())
@@ -163,30 +163,39 @@ pub fn judge_dir(dir: &Path) -> Result<usize, Vec<String>> {
     }
 }
 
-/// The workflow files a pull_request reaches through `uses: ./.github/workflows/<file>`, transitively, within `texts`.
-fn pr_reached_callees(texts: &[(String, String)]) -> std::collections::HashSet<String> {
-    let mut calls: std::collections::HashMap<String, Vec<String>> = Default::default();
-    let mut frontier: Vec<String> = Vec::new();
-    for (wf, text) in texts {
-        let Ok(Value::Mapping(top)) = serde_yaml::from_str::<Value>(text) else {
-            continue;
-        };
-        let callees = local_callees(&top);
-        if triggers_pull_request(&top) {
-            frontier.extend(callees.iter().cloned());
-        }
-        calls.insert(wf.clone(), callees);
-    }
-    let mut reached = std::collections::HashSet::new();
-    while let Some(c) = frontier.pop() {
-        if reached.insert(c.clone()) {
-            frontier.extend(calls.get(&c).cloned().unwrap_or_default());
-        }
-    }
-    reached
+/// How a `uses:` names a local reusable workflow. Only the exact form `./.github/workflows/<name>.yml|.yaml` is local,
+/// with `<name>` made of `[A-Za-z0-9._-]` and not `.` or `..`. Any other `./` form (a dot segment, `//`, whitespace,
+/// `..`) is `Refused`: the judge cannot prove which file runs, so it fails closed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LocalUse {
+    External,
+    Plain(String),
+    Refused,
 }
 
-/// The file names of the local reusable workflows a document's jobs call.
+/// Classifies one `uses:` text. See [`LocalUse`].
+pub fn local_use(u: &str) -> LocalUse {
+    let Some(rest) = u.strip_prefix("./") else {
+        return LocalUse::External;
+    };
+    let Some(name) = rest.strip_prefix(".github/workflows/") else {
+        return LocalUse::Refused;
+    };
+    let chars_ok = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    let yml = name.ends_with(".yml") || name.ends_with(".yaml");
+    if chars_ok && yml {
+        LocalUse::Plain(name.to_string())
+    } else {
+        LocalUse::Refused
+    }
+}
+
+/// The local reusable-workflow file names a document's jobs call (exact form only; see [`local_use`]).
 fn local_callees(top: &Mapping) -> Vec<String> {
     let Some(Value::Mapping(jobs)) = key(top, "jobs") else {
         return Vec::new();
@@ -194,9 +203,10 @@ fn local_callees(top: &Mapping) -> Vec<String> {
     jobs.values()
         .filter_map(|j| match j {
             Value::Mapping(m) => match key(m, "uses") {
-                Some(Value::String(u)) => {
-                    u.strip_prefix("./.github/workflows/").map(str::to_string)
-                }
+                Some(Value::String(u)) => match local_use(&u) {
+                    LocalUse::Plain(name) => Some(name),
+                    _ => None,
+                },
                 _ => None,
             },
             _ => None,
@@ -204,13 +214,97 @@ fn local_callees(top: &Mapping) -> Vec<String> {
         .collect()
 }
 
-/// Judges one workflow document named `wf`. Returns the `FAIL` lines; empty means the file passes.
-pub fn judge_text(wf: &str, text: &str) -> Vec<String> {
-    judge_text_reached(wf, text, false)
+/// Each job's `uses:` that names a local workflow in a form [`local_use`] refuses: `(job id, the text)`.
+fn refused_local_uses(top: &Mapping) -> Vec<(String, String)> {
+    let Some(Value::Mapping(jobs)) = key(top, "jobs") else {
+        return Vec::new();
+    };
+    jobs.iter()
+        .filter_map(|(k, v)| {
+            let (Some(id), Value::Mapping(m)) = (k.as_str(), v) else {
+                return None;
+            };
+            match key(m, "uses") {
+                Some(Value::String(u)) if local_use(&u) == LocalUse::Refused => {
+                    Some((id.to_string(), u))
+                }
+                _ => None,
+            }
+        })
+        .collect()
 }
 
-/// Judges one workflow document; `reached_from_pr` says a pull_request caller in its directory calls it.
-fn judge_text_reached(wf: &str, text: &str, reached_from_pr: bool) -> Vec<String> {
+/// The PR events each workflow file of a directory is judged under, computed to a fixed point over the
+/// `uses: ./.github/workflows/<file>` graph. One type feeds both judges (this one and the spot judge).
+#[derive(Default)]
+pub struct PrReach {
+    /// callee file name -> the PR events (`pull_request`, `pull_request_target`) its callers reach it with
+    reached: std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>>,
+    /// every file name some workflow in the directory calls, on any event
+    called: std::collections::BTreeSet<String>,
+}
+
+impl PrReach {
+    /// The reach of every workflow in `texts` (file name, text). A file that does not parse calls nothing here;
+    /// it is refused by its own judge.
+    pub fn of(texts: &[(String, String)]) -> Self {
+        let mut reach = Self::default();
+        let mut graph: Vec<(String, Mapping, Vec<String>)> = Vec::new();
+        for (wf, text) in texts {
+            let Ok(Value::Mapping(top)) = serde_yaml::from_str::<Value>(text) else {
+                continue;
+            };
+            let callees = local_callees(&top);
+            reach.called.extend(callees.iter().cloned());
+            graph.push((wf.clone(), top, callees));
+        }
+        // Events only grow and there are finitely many, so this terminates.
+        loop {
+            let mut changed = false;
+            for (wf, top, callees) in &graph {
+                let events = reach.events_for(wf, top);
+                for c in callees {
+                    let slot = reach.reached.entry(c.clone()).or_default();
+                    for e in &events {
+                        changed |= slot.insert(*e);
+                    }
+                }
+            }
+            if !changed {
+                return reach;
+            }
+        }
+    }
+
+    /// The PR events the file `wf` (parsed as `top`) is judged under, in `PR_EVENTS` order: its own PR triggers,
+    /// the events a caller reaches it with, and every PR event when it is a workflow_call file no caller in the
+    /// directory invokes (fail closed). Empty: the file is not PR-judged.
+    pub fn events_for(&self, wf: &str, top: &Mapping) -> Vec<&'static str> {
+        let mut ev: std::collections::BTreeSet<&'static str> =
+            pr_events_of(top).into_iter().collect();
+        if let Some(r) = self.reached.get(wf) {
+            ev.extend(r.iter().copied());
+        }
+        let workflow_call = triggers(top).is_ok_and(|t| has(&t, "workflow_call"));
+        if workflow_call && !self.called.contains(wf) {
+            ev.extend(PR_EVENTS);
+        }
+        PR_EVENTS
+            .iter()
+            .copied()
+            .filter(|e| ev.contains(e))
+            .collect()
+    }
+}
+
+/// Judges one workflow document named `wf`. Returns the `FAIL` lines; empty means the file passes.
+/// Judged alone: no caller is known, so a workflow_call file is judged under every PR event.
+pub fn judge_text(wf: &str, text: &str) -> Vec<String> {
+    judge_text_reached(wf, text, &PrReach::default())
+}
+
+/// Judges one workflow document; `reach` is the PR reach of its directory.
+fn judge_text_reached(wf: &str, text: &str, reach: &PrReach) -> Vec<String> {
     let doc: Value = match serde_yaml::from_str(text) {
         Ok(d) => d,
         Err(e) => return vec![file_fail(wf, &format!("does not parse (fail closed): {e}"))],
@@ -228,7 +322,7 @@ fn judge_text_reached(wf: &str, text: &str, reached_from_pr: bool) -> Vec<String
         Ok(t) => t,
         Err(why) => return vec![file_fail(wf, &why)],
     };
-    let cx = file_ctx(wf, &triggers, reached_from_pr);
+    let cx = file_ctx(wf, &triggers, reach.events_for(wf, top));
     let jobs = match get(top, "jobs") {
         Some(Value::Mapping(j)) if !j.is_empty() => j,
         _ => return vec![file_fail(wf, "no parseable jobs: block (fail closed)")],
@@ -237,6 +331,13 @@ fn judge_text_reached(wf: &str, text: &str, reached_from_pr: bool) -> Vec<String
         .into_iter()
         .map(|(job, why)| file_fail(wf, &format!("job {job}: runs-on shape refused: {why}")))
         .collect();
+    out.extend(refused_local_uses(top).into_iter().map(|(job, u)| {
+        job_fail(
+            wf,
+            &job,
+            &format!("local uses {u:?} refused, cannot judge: only ./.github/workflows/<name>.yml|.yaml (fail closed)"),
+        )
+    }));
     let (judged, seen_clean) = judge_jobs(&cx, jobs);
     out.extend(judged);
     if cx.release_file && !seen_clean {
@@ -344,24 +445,15 @@ fn judge_jobs(cx: &FileCtx, jobs: &Mapping) -> (Vec<String>, bool) {
 }
 
 /// The file-level facts every job is judged against, derived from the trigger names.
-fn file_ctx<'a>(wf: &'a str, triggers: &'a [String], reached_from_pr: bool) -> FileCtx<'a> {
+fn file_ctx<'a>(wf: &'a str, triggers: &'a [String], pr_events: Vec<&'static str>) -> FileCtx<'a> {
     let pr_trig = has(triggers, "pull_request") || has(triggers, "pull_request_target");
     let release_file = RELEASE_FILES.contains(&wf)
         || has(triggers, "release")
         || (has(triggers, "tags") && !pr_trig);
-    // A callee is PR-reachable when a pull_request caller reaches it; with only workflow_call triggers it is judged so
-    // on its own. A callee that also runs on push, dispatch or schedule is judged on those paths unless a PR caller reaches it.
-    let callee = has(triggers, "workflow_call") && !release_file;
-    let callee_only = callee
-        && (reached_from_pr
-            || (!has(triggers, "schedule")
-                && !has(triggers, "push")
-                && !has(triggers, "workflow_dispatch")));
     FileCtx {
         wf,
         triggers,
-        pr_trig,
-        callee_only,
+        pr_events,
         release_file,
     }
 }
@@ -369,8 +461,9 @@ fn file_ctx<'a>(wf: &'a str, triggers: &'a [String], reached_from_pr: bool) -> F
 struct FileCtx<'a> {
     wf: &'a str,
     triggers: &'a [String],
-    pr_trig: bool,
-    callee_only: bool,
+    /// the PR events this file is judged under (its own triggers, the events its callers reach it with, or
+    /// every PR event for an uncalled workflow_call file). Empty: the file is not PR-judged.
+    pr_events: Vec<&'static str>,
     release_file: bool,
 }
 
@@ -589,7 +682,7 @@ fn reusable_literal_fail(cx: &FileCtx, id: &str, input: &JobIn) -> Option<String
 fn judge_job(cx: &FileCtx, id: &str, job: &Mapping) -> Result<(Vec<String>, bool), String> {
     let input = job_in(job)?;
     let excl = push_only(&input.if_text);
-    let pr = (cx.pr_trig || cx.callee_only) && !excl;
+    let pr = !cx.pr_events.is_empty() && !excl;
     let rel = release_job(id, &release_name(cx.wf, id, &input.name_text, job));
     let delegated = input.runs_on.is_none();
     let Some(ro) = input.runs_on.clone().or_else(|| input.with_runs_on.clone()) else {
@@ -597,13 +690,8 @@ fn judge_job(cx: &FileCtx, id: &str, job: &Mapping) -> Result<(Vec<String>, bool
     };
     let mut fails: Vec<String> = reusable_literal_fail(cx, id, &input).into_iter().collect();
     if pr {
-        // only the PR events this file actually triggers on: a pull_request_target arm is not a pull_request path
-        let pr_events: Vec<&str> = PR_EVENTS.iter().copied().filter(|e| cx.has(e)).collect();
-        let events = if pr_events.is_empty() {
-            vec!["pull_request"]
-        } else {
-            pr_events
-        };
+        // the PR events this job is judged under: its file's own triggers plus every event a caller reaches it with
+        let events: Vec<&str> = cx.pr_events.clone();
         if let Some(why) = pr_clean_room_reason(&ro, &matrix_model(job), &events) {
             fails.push(job_fail(cx.wf, id, &why));
         }
@@ -713,20 +801,9 @@ fn release_job(id: &str, name: &str) -> bool {
     by_id || unresolvable || RELEASE_WORDS.iter().any(|w| nm.contains(w))
 }
 
-/// Lowercase tokens: blanks, quotes, commas, brackets and braces separate them.
-fn tokens(text: &str) -> Labels {
-    text.to_lowercase()
-        .split(|c: char| {
-            c.is_whitespace() || matches!(c, '\'' | '"' | ',' | '[' | ']' | '{' | '}' | '(' | ')')
-        })
-        .filter(|t| !t.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
 /// The labels a string names. A JSON array is what `fromJSON` decodes, so it is decoded strictly (`\uXXXX`
-/// escapes become the label they spell, and a non-array or an empty label fails closed); any other string is
-/// split like a literal runs-on.
+/// escapes become the label they spell, and a non-array or an empty label fails closed). A JSON string or any
+/// other non-array scalar is exactly one label (`one_label`): whitespace, quotes, commas or brackets fail closed.
 fn string_labels(s: &str) -> Result<Labels, String> {
     ascii_label(s)?;
     let t = s.trim();
@@ -737,8 +814,12 @@ fn string_labels(s: &str) -> Result<Labels, String> {
         // The decoded label is judged too: a `\u` escape can spell whitespace, a quote or a non-ASCII char.
         return one_label(&one).map(|l| vec![l]);
     }
+    // an empty scalar names no label (as it always has); it is not a label, so it is not refused as one
+    if t.is_empty() {
+        return Ok(Vec::new());
+    }
     if !t.starts_with('[') {
-        return Ok(tokens(s));
+        return one_label(s).map(|l| vec![l]);
     }
     let items: Vec<String> = serde_json::from_str(t)
         .map_err(|e| format!("label array is not a JSON string array (fail closed): {e}"))?;
@@ -1771,29 +1852,23 @@ fn json_labels(v: &serde_json::Value) -> Result<Labels, String> {
 
 /// A literal row value: a scalar or a list of scalars, with no expression.
 fn scalar_labels(v: &Value) -> Result<Labels, String> {
-    let text = match v {
+    match v {
         Value::String(s) if s.contains("${{") => {
-            return Err(format!("matrix row is an expression (fail closed): {s}"))
+            Err(format!("matrix row is an expression (fail closed): {s}"))
         }
-        Value::String(s) => return string_labels(s),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Sequence(items) => {
-            let mut parts = Vec::with_capacity(items.len());
-            for i in items {
-                match i {
-                    Value::String(s) if !s.contains("${{") => parts.push(s.clone()),
-                    _ => {
-                        return Err("matrix row holds a non-literal item (fail closed)".to_string())
-                    }
-                }
-            }
-            parts.join(" ")
-        }
-        _ => return Err("matrix row is not a literal (fail closed)".to_string()),
-    };
-    ascii_label(&text)?;
-    Ok(tokens(&text))
+        Value::String(s) => string_labels(s),
+        Value::Number(n) => one_label(&n.to_string()).map(|l| vec![l]),
+        Value::Bool(b) => one_label(&b.to_string()).map(|l| vec![l]),
+        // each list element is exactly one label: a literal element with a space is refused, never split
+        Value::Sequence(items) => items
+            .iter()
+            .map(|i| match i {
+                Value::String(s) if !s.contains("${{") => one_label(s),
+                _ => Err("matrix row holds a non-literal item (fail closed)".to_string()),
+            })
+            .collect(),
+        _ => Err("matrix row is not a literal (fail closed)".to_string()),
+    }
 }
 
 /// One runner label, judged after decoding: ASCII, non-empty, and never a list. A scalar is exactly one label,
@@ -1854,8 +1929,10 @@ pub fn matrix_model(job: &Mapping) -> Mx {
                             .as_str()
                             .ok_or_else(|| "include key is not a string (fail closed)".to_string())?
                             .to_lowercase();
+                        // an unreadable value is an unreadable row (None), refused only where a runs-on reads it,
+                        // as the dimension rows below do; a non-label key such as `preflight` must not refuse the matrix
                         mx.rows
-                            .push((rn, Some(scalar_labels(rv)?), serde_json::to_value(rv).ok()));
+                            .push((rn, scalar_labels(rv).ok(), serde_json::to_value(rv).ok()));
                     }
                 }
             }
@@ -1970,11 +2047,10 @@ fn element_shape(x: &Value, dispatch_only: bool) -> Result<(), String> {
         return Err("a runs-on list element that is not a string".into());
     };
     if !s.contains("${{") {
-        return if s.trim().is_empty() {
-            Err("an empty runs-on label".into())
-        } else {
-            Ok(())
-        };
+        // a literal list element is exactly one runner label (one_label fails closed on whitespace and brackets)
+        return one_label(s)
+            .map(|_| ())
+            .map_err(|e| format!("a runs-on list element: {e}"));
     }
     let input = s
         .trim()
