@@ -367,7 +367,7 @@ wired_targets() { # wired_targets <root> -- the derived set, wired half only. rc
     done <<< "$rows"
     # Self-test only: a wired_targets that emits its rows AND then fails. The caller
     # must read that as RED (rc 1), never as a shorter list that passes.
-    if [ "${TREE_READER_SELF_TEST:-}" = 1 ] && [ -n "${TREE_READER_MUTATE_WIRED_PARTIAL:-}" ]; then
+    if [ "${TREE_READER_SELF_TEST:-}" = 1 ] && [ "${TREE_READER_MUTATE_WIRED_PARTIAL:-}" = 1 ]; then
         printf 'FAIL  discovery producer failed (self-test mutant): wired_targets returned rc 1 after its rows\n' >&2
         printf '%s' "$out"
         return 1
@@ -629,6 +629,9 @@ CASES
     # check_derived that lost its explicit status (errexit exits silently) would still match '^FAIL'.
     row 1 "MUTANT: wired_targets emits its rows then rc 1 (TREE_READER_MUTATE_WIRED_PARTIAL) -> --check-derived RED with its own verdict" \
         'the tree-reader derivation failed' env TREE_READER_MUTATE_WIRED_PARTIAL=1 bash "$T" --check-derived "$td"
+    # The guard is `= 1` like every other self-test switch: a switch set to 0 is inert (rc 0 on the same tree).
+    row 0 "MUTANT switch set to 0 is inert (TREE_READER_MUTATE_WIRED_PARTIAL=0) -> --check-derived GREEN" \
+        '.' env TREE_READER_SELF_TEST=1 TREE_READER_MUTATE_WIRED_PARTIAL=0 bash "$T" --check-derived "$td"
     # PR 7960 defects: a failing `head` in full_tier_excludes read as "no excludes" (the
     # excluded crate came back at rc 0). The tree has one excluded crate, so a fail-open
     # shows as a list that includes it.
