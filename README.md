@@ -235,6 +235,7 @@ Workspace crates:
 | `aprender` | Next-generation ML framework in pure Rust — `cargo install aprender` for the `apr` CLI |
 | `aprender-bench-compute` | Head-to-head compute benchmarks: aprender/trueno vs ndarray for LLM inference hotspots |
 | `aprender-bench-tokenizer` | Head-to-head BPE tokenizer benchmarks: aprender vs HuggingFace tokenizers v0.22 |
+| `aprender-bio` | Bioinformatics formats and sequence kernels for aprender (first-party, no C dependency) |
 | `aprender-build-sha` | Build-script helper that stamps APR_GIT_SHA into every aprender binary's --version |
 | `aprender-cbtop` | Compute Block Top - Real-time load testing and hardware monitoring TUI |
 | `aprender-cgp` | Compute-GPU-Profile: Unified performance analysis CLI for scalar, SIMD, wgpu, and CUDA workloads |
