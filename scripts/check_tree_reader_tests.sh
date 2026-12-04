@@ -449,6 +449,10 @@ unwired|cargo test -p other --test manifest_dir|same test name, ANOTHER package
 unwired|cargo test -p gamma-extra --test manifest_dir|a package that only PREFIXES gamma
 unwired|cargo test -p gamma\ncargo test -p other --test manifest_dir|package and test on DIFFERENT commands
 CASES
+    # THE LIST IS THE SOURCES (no second list): the derived check needs no registry file.
+    # Before the change this command does not exist, so both rows fail.
+    row 0 "derived check on a tree with NO registry file -> PASS (no hand-kept list to drift)" '^PASS' bash "$T" --check-derived "$td"
+    row 1 "derived check on a tree with ZERO readers -> RED (vacuity), never a pass" 'derived ZERO' bash "$T" --check-derived "$td/empty"
     update "$td" "$td/registry.txt" > /dev/null 2>&1
     row 0 "registry equals derived -> PASS" '^PASS' bash "$T" --check "$td" "$td/registry.txt"
     printf 'zeta\t--lib\n' >> "$td/registry.txt"
