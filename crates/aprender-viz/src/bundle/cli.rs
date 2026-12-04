@@ -122,7 +122,7 @@ pub fn run_map_bundle(args: &MapBundleArgs) -> Result<Summary, MapBundleError> {
     // in `out` means a previous bundle, and only `--force` may replace it.
     if !args.force {
         let stray = std::iter::once(MANIFEST_FILE.to_string())
-            .chain(built.parts.iter().map(|(name, _)| name.to_string()))
+            .chain(built.parts.keys().map(|name| name.to_string()))
             .find(|name| args.out.join(name).exists());
         if let Some(name) = stray {
             return Err(refuse(format!(
