@@ -52,7 +52,7 @@ jobs:
   test:
     name: install_test.sh
     if: github.event.pull_request.draft != true # RS-09 (infra#3828)
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, spot]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

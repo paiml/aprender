@@ -72,7 +72,7 @@ concurrency:
 jobs:
   build:
     name: Build Book
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, spot]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7

@@ -30,7 +30,7 @@ cd "$(dirname "$0")/.."
 # pr-x64 (ORDER 238): the spot PR pool's label, meant for spot PR seats only (not verified here: the runner list is 403 to
 # the fleet tokens). This guard only says the label discriminates; it does NOT check the event. Event routing is pinned
 # only for mg-reuse-self-test and preflight (falsification_pr_spot_labels.rs event_split); pr-fast is pull_request-only by its if:.
-DISCRIM='clean-room|cuda|gpu|rtx4090|ada|blackwell|gb10|apple-silicon|m4|perf-solo|mini-builder|review-light|kfocus|mq|pr-x64'
+DISCRIM='clean-room|cuda|gpu|rtx4090|ada|blackwell|gb10|apple-silicon|m4|perf-solo|mini-builder|review-light|kfocus|mq|pr-x64|spot'
 # A trailing `# comment` is not part of the selector: a label named only in a comment must not pass.
 strip_comment() { sed -E 's/[[:space:]]+#.*$//' <<< "$1"; }
 discriminates() { grep -q 'self-hosted' <<< "$1" && grep -qE "$DISCRIM" <<< "$(strip_comment "$1")"; }
