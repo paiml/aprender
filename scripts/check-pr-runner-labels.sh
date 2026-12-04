@@ -32,7 +32,13 @@ if [ ! -d "$dir" ]; then
     echo "FAIL no workflows under $dir"
     exit 1
 fi
-dir=$(cd "$dir" && pwd)
+case "$dir" in
+    *[!A-Za-z0-9._/-]*) printf 'FAIL unsafe workflows dir: %s\n' "$dir"; exit 1 ;;
+esac
+case "$dir" in
+    /*) ;;
+    *) dir="$(pwd)/$dir" ;;
+esac
 
 bin="${PR_RUNNER_LABELS_BIN:-}"
 if [ -z "$bin" ]; then
