@@ -11,7 +11,7 @@
 #   contracts/census.json        pv census -- NOT regenerated here since #3569: the train is its one writer
 #   contracts/contracts.nt       pv extract
 #   contracts/shapes.ttl         pv extract (every `shape:` block)
-#   (README.md has no generated count blocks since scripts/readme_sync.sh was retired)
+#   README.md CONTRACT_COUNT     scripts/readme_sync.sh -- the COUNT BLOCKS only
 # A conflict in those is taken and marked for regeneration. README.md is merged
 # three-way with the counts normalised out, so a README conflict OUTSIDE a count
 # block is a real conflict, not a generated one. Any real conflict aborts that
@@ -61,7 +61,7 @@ touches_generated() { # REV_A REV_B -> prints the generated paths that differ
 }
 
 # readme_counts_only -> 0 iff README.md's conflict is ONLY in CONTRACT_COUNT blocks.
-# On 0 the file is written merged and staged.
+# On 0 the file is written merged (counts left for readme_sync.sh) and staged.
 readme_counts_only() {
     local t rc=0
     t=$(mktemp -d "${TMPDIR:-/tmp}/batch-fold-readme.XXXXXX") || return 1
@@ -130,9 +130,11 @@ regen() { # regenerate the generated set once, assert the fixed points, commit i
     # No `pv census` here: contracts/census.json is a release-train snapshot and a
     # fold is not the train (#3569, scripts/check_census_derived.sh).
     "$PV" extract contracts >/dev/null 2>&1                             || die "regen: pv extract failed"
+    bash scripts/readme_sync.sh --write >/dev/null 2>&1                 || die "regen: readme_sync.sh --write failed"
     # the fixed points: each regenerated artifact must equal a second regeneration
     make roadmap-aggregate-check >/dev/null 2>&1                        || die "regen: fixed point FAILED -- make roadmap-aggregate-check"
     "$PV" extract contracts --check >/dev/null 2>&1                     || die "regen: fixed point FAILED -- pv extract contracts --check"
+    bash scripts/readme_sync.sh --check >/dev/null 2>&1                 || die "regen: fixed point FAILED -- readme_sync.sh --check"
     # only the generated set may have moved; anything else is a tool writing where it should not
     extra=$(git status --porcelain --untracked-files=no | awk '{print $2}' \
             | grep -vxE 'docs/roadmaps/roadmap\.yaml|contracts/contracts\.nt|contracts/shapes\.ttl|README\.md' || true)
@@ -141,8 +143,10 @@ regen() { # regenerate the generated set once, assert the fixed points, commit i
         git add -- docs/roadmaps/roadmap.yaml contracts/contracts.nt contracts/shapes.ttl README.md 2>/dev/null
         git -c commit.gpgsign=false commit -q -m "batch: regenerate the generated set once (batch_fold.sh --regen)
 
-roadmap aggregate and pv extract (contracts.nt + shapes.ttl), regenerated with the
-pv built from this tree; fixed points asserted: make roadmap-aggregate-check, pv extract --check." >/dev/null 2>&1 || die "regen: commit failed"
+roadmap aggregate, pv extract (contracts.nt + shapes.ttl) and the
+README CONTRACT_COUNT blocks, regenerated with the pv built from this tree;
+fixed points asserted: make roadmap-aggregate-check, pv extract --check,
+readme_sync.sh --check." >/dev/null 2>&1 || die "regen: commit failed"
         printf 'regenerated the generated set and committed it (fixed points asserted)\n'
     else
         printf 'regenerated the generated set: already consistent (fixed points asserted)\n'

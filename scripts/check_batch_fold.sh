@@ -5,7 +5,7 @@
 # generated set, and must leave out -- never silently resolve -- every real conflict.
 #
 # The table runs the real batch_fold.sh against throwaway git repos. Regeneration uses
-# stub tools (a stub pv via BATCH_FOLD_PV and a stub Makefile in the
+# stub tools (a stub pv via BATCH_FOLD_PV, a stub Makefile and readme_sync.sh in the
 # fixture), so no build and no network are needed.
 #
 # WHY THIS FILE AND NOT `batch_fold.sh --self-test`: a script that carries its own
@@ -41,6 +41,13 @@ mkfixture() {
         printf 'x\n' > src/lib.rs
         printf '# T\nprose line one\ncount: <!-- CONTRACT_COUNT_START -->5<!-- CONTRACT_COUNT_END -->\nprose line two\n' > README.md
         printf 'roadmap-aggregate:\n\t@printf %s > docs/roadmaps/roadmap.yaml\nroadmap-aggregate-check:\n\t@test "$$(cat docs/roadmaps/roadmap.yaml)" = aggregated\n' "'aggregated\\n'" > Makefile
+        cat > scripts/readme_sync.sh <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  --write) sed -E -i 's/(<!-- CONTRACT_COUNT_START -->)[0-9]+(<!-- CONTRACT_COUNT_END -->)/\17\2/g' README.md ;;
+  --check) grep -q 'CONTRACT_COUNT_START -->7<!--' README.md ;;
+esac
+SH
         git add -A && git commit -q -m base
         # one edit function per branch (no eval: the edit is code, not a string)
         e_plain() { printf 'o\n' > src/other.rs; }
@@ -101,7 +108,7 @@ table() {
     fold "$d/r" "$subj" rc1 rc2
     has '^folded rc2 generated=\[README\.md\]$';                         row "a README conflict ONLY in a CONTRACT_COUNT block folds, marked for regeneration" $?
     grep -q 'and a clean edit from rc2' "$d/r/README.md";                row "  ...and the other side's clean README prose edit is kept" $?
-    grep -qE 'CONTRACT_COUNT_START -->[0-9]+<!-- CONTRACT_COUNT_END' "$d/r/README.md"; row "  ...and the count block stays numeric (well-formed)" $?
+    grep -qE 'CONTRACT_COUNT_START -->[0-9]+<!-- CONTRACT_COUNT_END' "$d/r/README.md"; row "  ...and the count block stays numeric (well-formed for readme_sync)" $?
     [ "$RC" = 3 ] && has '^REGEN REQUIRED';                              row "a folded, unregenerated generated set is never silent: REGEN REQUIRED, exit 3 (rc=$RC)" $?
 
     fold "$d/r" "$subj" rp1 rp2
@@ -122,7 +129,7 @@ table() {
     fold "$d/r" "$subj" --regen gen1 gen2 rc1 rc2
     [ "$RC" = 0 ] && has '^regenerated the generated set and committed it'; row "--regen regenerates once, asserts the fixed points, commits (rc=$RC)" $?
     v=$(git -C "$d/r" log -1 --format=%s);  [ "${v#batch: regenerate}" != "$v" ]; row "  ...the last commit is the regeneration ($v)" $?
-    v=$(cat "$d/r/docs/roadmaps/roadmap.yaml"); [ "$v" = aggregated ]; row "  ...roadmap aggregated" $?
+    v=$(cat "$d/r/docs/roadmaps/roadmap.yaml"); [ "$v" = aggregated ] && grep -q -- '-->7<!--' "$d/r/README.md"; row "  ...roadmap aggregated and README counts rewritten" $?
     v=$(git -C "$d/r" status --porcelain | wc -l | tr -d ' '); [ "$v" = 0 ]; row "  ...and the tree is clean after it (dirty=$v)" $?
 
     BATCH_FOLD_PV="$d/r.pv-badcheck" fold "$d/r" "$subj" --regen gen1

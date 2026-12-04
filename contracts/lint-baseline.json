@@ -2,7 +2,7 @@
   "_spec": "APR-RELEASE-001 §11.2 counters are MEASURED comparand->head by scripts/check_ont_ratchet.sh (#3569); this file holds decisions only",
   "armed_gates": ["validate", "audit", "score", "verify", "enforce", "enforcement-level", "duplicate-stems", "composition", "sigma", "relations", "shapes", "proved-is-derived"],
   "armed_shapes": ["ont-shapes-v1", "ladder-measured", "ladder-green", "github-repo", "github-issue", "github-pull-request", "github-milestone", "readme-root", "claude-md", "model-setfit-slice", "csv-train", "capability-cells"],
-  "readme": {"verified_commands":["bash scripts/check_readme_claims.sh","bash scripts/contracts_gate.sh","cargo test -p aprender-contracts --test probar_test_generation","cargo test -p aprender-contracts --test validate_contracts"],"withdrawn":["bash scripts/readme_sync.sh --check"]},
+  "readme": {"verified_commands":["bash scripts/check_readme_claims.sh","bash scripts/contracts_gate.sh","bash scripts/readme_sync.sh --check","cargo test -p aprender-contracts --test probar_test_generation","cargo test -p aprender-contracts --test validate_contracts"],"withdrawn":[]},
   "claude_md": {"verified_commands":["bash scripts/check_package_includes.sh"],"withdrawn":[]},
   "contracts_without_valid_under": 386,
   "command": "make lint-ratchet",

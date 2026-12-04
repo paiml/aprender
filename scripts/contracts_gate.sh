@@ -33,7 +33,7 @@
 set -u
 SCRATCH=(); trap 'rm -rf -- "${SCRATCH[@]}"' EXIT  # PMAT-6647: scratch dies with the script
 
-STEPS=(lint shapes consistency census regen provenance diff)
+STEPS=(lint shapes consistency census regen readme provenance diff)
 # contracts/census.json is NOT here: it is a release-train snapshot with one writer (`make census`) and is
 # expected to lag; a PR may not edit it (scripts/check_census_derived.sh). The census step checks a FRESH one.
 GENERATED=(contracts/contracts.nt contracts/shapes.ttl)
@@ -108,13 +108,14 @@ step_regen() {
     "$PV" extract contracts >/dev/null || { echo "FAIL: pv extract contracts exited non-zero"; return 1; }
 }
 
-# A FRESH census, into a temp file: its identities hold (check_census_derived.sh --census). The tracked contracts/census.json is never rewritten here.
+# A FRESH census, into a temp file: its identities hold (check_census_derived.sh --census) and the README's count
+# equals its n_files. The tracked contracts/census.json is never rewritten here.
 step_census() {
     local t rc
     t=$(mktemp "${TMPDIR:-/tmp}/pv-census.XXXXXX") || return 1
     SCRATCH+=("$t")
     if "$PV" census contracts --format json >"$t"; then
-        bash scripts/check_census_derived.sh --census "$t"
+        bash scripts/check_census_derived.sh --census "$t" && CENSUS_JSON="$t" bash scripts/readme_sync.sh --check
         rc=$?
     else
         echo "FAIL: pv census exited non-zero"
@@ -123,6 +124,8 @@ step_census() {
     rm -f "${t:?}"
     return "$rc"
 }
+
+step_readme() { bash scripts/readme_sync.sh --check; }
 
 step_provenance() {
     bash scripts/lint-provenance.sh --self-test \
@@ -195,7 +198,8 @@ STUB
             && echo 'id: a' >contracts/a.yaml \
             && echo '{"n_files": 1}' >contracts/census.json \
             && echo 'nt 1' >contracts/contracts.nt && echo 'ttl 1' >contracts/shapes.ttl \
-            && printf "#!/usr/bin/env bash\nexit 0\n" >scripts/lint-provenance.sh \
+            && printf '#!/usr/bin/env bash\nexit 0\n' >scripts/readme_sync.sh \
+            && cp scripts/readme_sync.sh scripts/lint-provenance.sh \
             && printf '#!/usr/bin/env bash\n[ "$1" = --census ] && [ -s "$2" ] || exit 1\n[ "${STUB_CD:-}" != fail ] || { echo "stub: census invariants FAIL"; exit 1; }\n' >scripts/check_census_derived.sh \
             && git add -A && git -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm fixture
     ) || { echo "self-test: fixture setup failed"; return 2; }
@@ -210,11 +214,11 @@ STUB
     }
 
     out=$(run "$SELF" "" pass); rc=$?
-    [ "$rc" = 0 ] && grep -q '7 of 7 step(s) RAN, 0 FAILED' <<<"$out" && grep -q '^SHAPES PASS shapes_n=21' <<<"$out"
-    row "all green: exit 0, all 7 steps RAN (the .ONESHELL recipe stopped after 1), shapes PASS" $?
+    [ "$rc" = 0 ] && grep -q '8 of 8 step(s) RAN, 0 FAILED' <<<"$out" && grep -q '^SHAPES PASS shapes_n=21' <<<"$out"
+    row "all green: exit 0, all 8 steps RAN (the .ONESHELL recipe stopped after 1), shapes PASS" $?
 
     out=$(run "$SELF" lint pass); rc=$?
-    [ "$rc" != 0 ] && grep -q '7 of 7 step(s) RAN, 1 FAILED: lint' <<<"$out"
+    [ "$rc" != 0 ] && grep -q '8 of 8 step(s) RAN, 1 FAILED: lint' <<<"$out"
     row "a red pv lint is non-zero AND every later step still runs (rc=$rc)" $?
 
     out=$(run "$SELF" sat pass); rc=$?

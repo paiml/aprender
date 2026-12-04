@@ -1,16 +1,14 @@
-## Provable contracts
+## At HEAD
 
-Each CLI command and compute kernel is bound to a YAML contract that states its equations, preconditions and postconditions, with tests written to falsify them. CI fails when code and contract disagree.
+| Metric | Count | Source of truth |
+|-------:|------:|---|
+| CLI commands | **116** CLI commands | `contracts/apr-cli-commands-v1.yaml` §`commands` (parse the list; includes hidden verbs `apr --help` leaves out) |
+| Book CLI chapters | **117** chapters | `ls book/src/cli/*.md` |
+| Book lib chapters | **75** chapters | `ls book/src/lib/*.md` (parity with `pub mod`) |
+| Crate directories | **91** directories | `ls crates/` (not the crate count: see Workspace) |
 
-```yaml
-equations:
-  validate_exit_code:
-    formula: exit_code = if score < 50 then 5 else 0
-    invariants:
-    - score < 50 implies exit_code != 0
-falsification_tests:
-- id: FALSIFY-CLI-001
-  prediction: apr validate bad-model.apr exits non-zero
-```
+[`paiml/apr-cookbook`](https://github.com/paiml/apr-cookbook) — **1,825** worked examples (apr-cookbook, 2026-09-12), a dated pin because the count lives in another repository.
 
-The contracts live under [`contracts/`](https://github.com/paiml/aprender/blob/HEAD/contracts/) and cover inference, training, quantization, tokenization, model formats and the CLI.
+Throughput and comparator figures are quoted only with the run that produced them, in the [measurement ledger](https://github.com/paiml/aprender/blob/HEAD/evidence/parity/LEDGER.md). The reproducing harnesses are [candle-vs-apr](https://github.com/paiml/candle-vs-apr) for inference and [ground-truth-apr-ludwig](https://github.com/paiml/ground-truth-apr-ludwig) for training.
+
+Known limits: Qwen3 MoE (30B-A3B) on GB10 and dense Qwen2.5 and Qwen3 on GB10 are withdrawn from the claims; see the `cells.declaimed` entry of the [capability ladder](https://github.com/paiml/aprender/blob/HEAD/contracts/model-capability-ladder-v1.yaml).

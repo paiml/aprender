@@ -135,7 +135,10 @@ impl<'a> Inputs<'a> {
             .collect();
         rows.sort_unstable();
         let versions = b.versions == Some(true);
-        let mut out = String::from("Workspace crates:\n\n");
+        let mut out = format!(
+            "| Metric | Count |\n|---|---|\n| Workspace crates | **{}** workspace crates |\n\n",
+            rows.len()
+        );
         out.push_str(if versions {
             "| Crate | Version | Description |\n|---|---|---|"
         } else {
@@ -249,11 +252,15 @@ impl<'a> Inputs<'a> {
         if all.is_empty() {
             return Err(format!("{rel} lists no commands"));
         }
+        let total = all.len();
         let verbs: Vec<(String, String)> = all.into_iter().filter(|(v, _)| v != "help").collect();
         if verbs.is_empty() {
             return Err(format!("{rel} lists no commands besides `help`"));
         }
-        let mut out = format!("The `{bin}` commands:\n\n| Command | What it does |\n|---|---|");
+        let mut out = format!(
+            "`{bin} --help` lists **{total}** commands (**{}** excluding `help`).\n\n| Command | What it does |\n|---|---|",
+            verbs.len()
+        );
         for (v, d) in verbs {
             out.push_str(&format!("\n| `{bin} {v}` | {} |", cell(&d)));
         }

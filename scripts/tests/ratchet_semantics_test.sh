@@ -8,6 +8,7 @@
 # a ratchet verdict is a function of (comparand SHA, merge SHA) and of nothing
 # on disk. Phase A covers ONE class, `readme` — the contract-count claim:
 #
+#   * scripts/readme_sync.sh          the generator that makes the count DERIVED
 #   * scripts/check_readme_claims.sh  the D2 comparand diff that judges it
 #
 # Rows (`--class readme`), each asserting an exit code AND a named verdict
@@ -16,8 +17,9 @@
 #   1  block states the truth                      -> GREEN
 #   2  block hand-edited to a wrong number         -> RED, BOTH numbers printed
 #   3  authored literal, no markers, overstating    -> RED, BOTH numbers printed
-#   4  no block and no literal (no count stated)   -> GREEN
-#   5  (retired: the generator that wrote the block is gone)
+#   4  no block and no literal (count is derived)   -> GREEN, and the bytes
+#      readme_sync.sh would write are printed and are stable across two runs
+#   5  readme_sync.sh --write is idempotent         (byte-identical 2nd run)
 #   6  comparand unresolvable                       -> RED at PREFLIGHT, and the
 #      measurement line is ABSENT (the failure precedes the measurement)
 #   7  the count FELL vs the comparand              -> GREEN (the verdict is
@@ -83,6 +85,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 GUARD="$ROOT/scripts/check_readme_claims.sh"
+SYNC="$ROOT/scripts/readme_sync.sh"
 START='<!-- CONTRACT_COUNT_START -->'
 END='<!-- CONTRACT_COUNT_END -->'
 
@@ -123,6 +126,7 @@ esac
 
 if [ "$CLASS" = 'readme' ]; then
   [ -f "$GUARD" ] || die "missing $GUARD"
+  [ -f "$SYNC" ]  || die "missing $SYNC — the generator that makes the count derived (BSE-03 decision 1)"
 fi
 CXGUARD="$ROOT/scripts/check_complexity_ratchet.sh"
 if [ "$CLASS" = 'complexity' ]; then
@@ -162,7 +166,7 @@ fixture() { # fixture <dir> <n contracts> <readme body>
   # The guard and the generator are copied IN, so REPO_ROOT resolves to the
   # fixture (they derive it from their own location) and the mutant copy below
   # sits beside them with the same resolution.
-  cp "$GUARD" "$ROOT/scripts/cargo_classify.sh" "$ROOT/scripts/lib_baseline_ratchet.sh" "$dir/scripts/" || return 1
+  cp "$GUARD" "$SYNC" "$ROOT/scripts/cargo_classify.sh" "$ROOT/scripts/lib_baseline_ratchet.sh" "$dir/scripts/" || return 1
   cp -R "$ROOT/scripts/lib" "$dir/scripts/lib" || return 1
   GIT_TERMINAL_PROMPT=0 git init -q --template="$WORK/empty-template" "$dir" >/dev/null 2>&1 || return 1
   git_fx "$dir" add -A -f contracts README.md >/dev/null 2>&1 || return 1
@@ -806,16 +810,40 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Row 4 — no block, no literal: the README states no count. GREEN; nothing is derived
-# any more (readme_sync.sh is retired). no_counts keeps the page free of numbers.
+# Row 4 — no block, no literal: the count is DERIVED. GREEN only because
+# readme_sync.sh regenerates it deterministically IN THIS RUN and the bytes are
+# printed. (P7 of the threat model, inverted only once the generator exists.)
 F4="$WORK/f4"
 fixture "$F4" 2 "$(readme_derived)" || die "row 4 fixture could not be built"
 out4="$(run_guard "$F4" check_readme_claims.sh)"; rc=$?
 if [ "$rc" -eq 0 ] \
-   && grep -q 'PASS FALSIFY-README-002 contract_count: the README states no contract count' <<<"$out4"; then
-  ok "row 4  no block and no literal: GREEN, the README states no contract count"
+   && grep -q 'PASS FALSIFY-README-002 contract_count: DERIVED' <<<"$out4" \
+   && grep -qF "${START}2${END}" <<<"$out4"; then
+  ok "row 4  no block and no literal: GREEN, and the bytes readme_sync would write are printed"
 else
-  bad "row 4  no block and no literal: rc=$rc, wanted 0 and the no-count PASS line"$'\n'"$(printf '%s' "$out4" | sed 's/^/        /')"
+  bad "row 4  derived claim: rc=$rc, wanted 0, a 'DERIVED' PASS line and the regenerated block bytes"$'\n'"$(printf '%s' "$out4" | sed 's/^/        /')"
+fi
+
+# ---------------------------------------------------------------------------
+# Row 5 — readme_sync.sh --write is idempotent: a stale block converges in one
+# run and the second run changes nothing, byte for byte.
+F5="$WORK/f5"
+fixture "$F5" 3 "$(readme_with_block 9)" || die "row 5 fixture could not be built"
+( cd "$F5" && bash "$F5/scripts/readme_sync.sh" --write ) >"$WORK/sync1.log" 2>&1; rc=$?
+h1="$(sha256sum "$F5/README.md" | cut -d' ' -f1)"
+( cd "$F5" && bash "$F5/scripts/readme_sync.sh" --write ) >"$WORK/sync2.log" 2>&1; rc2=$?
+h2="$(sha256sum "$F5/README.md" | cut -d' ' -f1)"
+if [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && [ "$h1" = "$h2" ] && grep -qF "${START}3${END}" "$F5/README.md"; then
+  ok "row 5  readme_sync.sh --write rewrites the stale block to 3 and is idempotent (identical sha256 on the second run)"
+else
+  bad "row 5  readme_sync idempotency: rc=$rc/$rc2, sha $h1 vs $h2"$'\n'"$(sed 's/^/        /' "$WORK/sync1.log" "$WORK/sync2.log")"
+fi
+# and the guard now agrees with the generator's output, in the same fixture
+out5="$(run_guard "$F5" check_readme_claims.sh)"; rc=$?
+if [ "$rc" -eq 0 ]; then
+  ok "row 5  the guard passes on what the generator wrote (generator and guard share one instrument)"
+else
+  bad "row 5  the guard REJECTS what readme_sync.sh wrote: rc=$rc"$'\n'"$(printf '%s' "$out5" | sed 's/^/        /')"
 fi
 
 # ---------------------------------------------------------------------------

@@ -1,11 +1,6 @@
 {
-  "docs/readme/prose/01-what.md": "2b401864a95809d02e639092ede679ad18c41e34d2f556b954b065daf4822643",
+  "docs/readme/prose/01-what.md": "ecec61fda169506fe3db68db63045a25a0509dbe85ac8095e28586d7cbb22a90",
   "docs/readme/prose/02-install.md": "f4e0b18372e0c8e4c322ed503e08c215cac0381c6e44a559e2c6f7820e70ba8a",
-  "docs/readme/prose/03-claims.md": "daf48e194e485c60ee89d2404c40e9b0fb130523857bd3f3c78437a3d2b177d5",
-  "docs/readme/prose/04-contributing.md": "28e27081569a4f7699fcc739dba6ea30f451c75383068569fc37e11c65c84363",
-  "docs/readme/prose/05-quickstart.md": "4abb192fcba6aa213380ea2945bb69b2be24dd3a4dcda9656174ad30143975bd",
-  "docs/readme/prose/06-serve.md": "52513e9e51a0cb0bcf1db3dbf5c8678af8a639df0bdec02a7f970dc478a34afe",
-  "docs/readme/prose/07-documentation.md": "fa6448aebb9671bc0aae57330eb58acf509db3b767b5db4c3f062e1e2f6f6f29",
-  "docs/readme/prose/08-commands.md": "8a4aae9d0697b69e53cac7e98252c492e3daafce84c449c309c6900e99d0599e",
-  "docs/readme/prose/09-library.md": "f124c1254e58fa0b45393f16d9603ed6fc13b553980035ff8e9bcb847f166bd4"
+  "docs/readme/prose/03-claims.md": "a9763657fbb23f324b61b254259681f2bcf1ace79f3d24e47ed2d4b0752380c3",
+  "docs/readme/prose/04-contributing.md": "28e27081569a4f7699fcc739dba6ea30f451c75383068569fc37e11c65c84363"
 }
