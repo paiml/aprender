@@ -44,7 +44,7 @@ probe_writable() { # dir -> 0 when dir and every shard dir sccache writes into b
 fallback_dir() { # -> a fresh temp dir any uid can write. mktemp makes 0700, owned by the host uid: unusable by a
   local alt                # container uid that differs (userns-remap, rootless), so it is chmod'ed 1777
   alt=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sccache.XXXXXX") || return 1
-  chmod 1777 "$alt" || return 1
+  chmod 1777 "$alt" || { rm -rf "${alt:?}"; return 1; }
   printf '%s\n' "$alt"
 }
 
@@ -59,12 +59,26 @@ choose() { # dir -> chosen dir on stdout, one log line on stderr when it fell ba
   printf '%s\n' "$alt"
 }
 
-# container_writable DIR IMAGE -> 0 when the container user can create preprocessor/ in the mount. It runs as the
-# SAME uid:gid as the real build container (ci/sections.yml `docker run --user`), so it probes the identity sccache
-# actually uses. docker's own errors (daemon, image pull) stay on stderr so they are not read as "unwritable".
+# CONTAINER_PROBE: POSIX sh run inside the container against /sccache. It walks the SAME dirs as probe_writable
+# (the top dir, then the 0-f shards and preprocessor/, then their nested shards), top-down, and in each existing dir
+# creates and removes a file. A level is globbed only after the level above passed, as probe_writable does, so a
+# shard that cannot be read is never globbed into. An absent dir is skipped: sccache creates it.
+CONTAINER_PROBE='chk() {
+  if [ -L "$1" ] && [ ! -e "$1" ]; then exit 1; fi
+  [ -e "$1" ] || return 0
+  f="$1/.sccache-probe.$$"; : > "$f" && rm -f "$f" || exit 1
+}
+chk /sccache
+for p in /sccache/[0-9a-f] /sccache/preprocessor; do chk "$p"; done
+for p in /sccache/[0-9a-f]/[0-9a-f] /sccache/preprocessor/[0-9a-f]; do chk "$p"; done
+for p in /sccache/preprocessor/[0-9a-f]/[0-9a-f]; do chk "$p"; done'
+
+# container_writable DIR IMAGE -> 0 when the container user can write DIR and every shard dir sccache writes below
+# it (CONTAINER_PROBE). It runs as the SAME uid:gid as the real build container (ci/sections.yml `docker run --user`),
+# so it probes the identity sccache actually uses. docker's own errors (daemon, image pull) stay on stderr.
 container_writable() {
   "${SCCACHE_PROBE_DOCKER:-docker}" run --rm --user "$(id -u):$(id -g)" -v "$1:/sccache" "$2" \
-    sh -c 'mkdir -p /sccache/preprocessor && test -w /sccache/preprocessor' >/dev/null
+    sh -c "$CONTAINER_PROBE" >/dev/null
 }
 
 choose_in_container() { # dir image -> dir on stdout. Created on the host first, so docker never makes it root-owned.
@@ -76,6 +90,7 @@ choose_in_container() { # dir image -> dir on stdout. Created on the host first,
   fi
   alt=$(fallback_dir) || { echo "sccache_probe: FAIL cannot create a fallback cache dir" >&2; return 1; }
   if ! container_writable "$alt" "$2"; then
+    rm -rf "${alt:?}"
     echo "sccache_probe: FAIL neither $want nor $alt is writable by the container uid $(id -u) in $2" >&2
     return 1
   fi
