@@ -111,21 +111,13 @@ pub const KNOWN_EVENTS: [&str; 38] = [
     "package",
     "branch_protection_rule",
 ];
-/// Events a reusable literal `with.runs_on` is judged on. A tag push is a `push` event (`github.event_name` is
-/// `push`), so there is no separate `tags` event to evaluate.
-const PUSH_OR_TAG_TRIGGERS: [&str; 5] = [
-    "push",
-    "merge_group",
-    "schedule",
-    "workflow_dispatch",
-    "release",
-];
 const PR_EVENTS: [&str; 2] = ["pull_request", "pull_request_target"];
 /// Unknown inputs in one expression are enumerated (2^n paths). Past this the expression fails closed.
 const MAX_ATOMS: usize = 8;
 /// Label sets a single runs-on may expand to. Past this the runs-on fails closed.
 const MAX_OUTCOMES: usize = 256;
-/// An event name no GitHub event carries. Every event no compared literal names takes the same branches as this one.
+/// Stands for every GitHub event no listed (`KNOWN_EVENTS`) name is. A comparison of `github.event_name` with a
+/// literal no listed event carries is undecided on it (`eval`), so no literal can make it match this sentinel.
 pub const ANY_OTHER_EVENT: &str = "unlisted-event";
 
 /// One runner label set, lowercased tokens in order.
@@ -172,6 +164,12 @@ pub fn judge_text(wf: &str, text: &str) -> Vec<String> {
         Ok(d) => d,
         Err(e) => return vec![file_fail(wf, &format!("does not parse (fail closed): {e}"))],
     };
+    if let Some(k) = case_variant_key(&doc) {
+        return vec![file_fail(
+            wf,
+            &format!("case-variant duplicate key {k:?} (fail closed)"),
+        )];
+    }
     let Value::Mapping(top) = &doc else {
         return vec![file_fail(wf, "document is not a mapping (fail closed)")];
     };
@@ -348,10 +346,7 @@ fn release_events_of(cx: &FileCtx, if_text: &str, ro: &Value) -> Result<Vec<Stri
     if !cx.has("workflow_call") {
         return Ok(cx.release_events());
     }
-    let mut ev: Vec<String> = KNOWN_EVENTS.iter().map(|e| e.to_string()).collect();
-    ev.push(ANY_OTHER_EVENT.to_string());
-    ev.extend(compared_events(if_text, ro)?);
-    Ok(ev)
+    compared_events(if_text, ro)
 }
 
 fn file_fail(wf: &str, why: &str) -> String {
@@ -400,7 +395,8 @@ fn triggers(top: &Mapping) -> Result<Vec<String>, String> {
                 let name = k.as_str().ok_or_else(|| NO_TRIGGER.to_string())?;
                 out.push(known(name)?);
                 if let (true, Value::Mapping(pm)) = (name.eq_ignore_ascii_case("push"), v) {
-                    if get(pm, "tags").is_some() {
+                    // `tags-ignore` never removes the tag trigger: a tag push still fires the workflow
+                    if get(pm, "tags").is_some() || get(pm, "tags-ignore").is_some() {
                         out.push("tags".to_string());
                     }
                 }
@@ -488,17 +484,23 @@ fn reusable_literal_fail(cx: &FileCtx, id: &str, input: &JobIn) -> Option<String
     let (None, Some(w)) = (&input.runs_on, &input.with_runs_on) else {
         return None;
     };
-    // a workflow_call callee runs under the caller's event, which may be any push or tag path: judge them all
-    let evs: Vec<&str> = if cx.has("workflow_call") {
-        PUSH_OR_TAG_TRIGGERS.to_vec()
-    } else {
-        PUSH_OR_TAG_TRIGGERS
-            .iter()
-            .copied()
-            .filter(|t| cx.has(t))
-            .collect()
+    // the one event list (`compared_events`): every event the callee's runs_on names. A workflow_call callee runs
+    // under any caller event; any other file is judged on the events it can fire, its own triggers.
+    let evs = match compared_events(&input.if_text, w) {
+        Ok(evs) => evs,
+        Err(why) => {
+            return Some(job_fail(
+                cx.wf,
+                id,
+                &format!("reusable runs_on cannot be judged, refused: {why}"),
+            ))
+        }
     };
-    for ev in evs {
+    for ev in evs
+        .iter()
+        .filter(|ev| !PR_EVENTS.contains(&ev.as_str()))
+        .filter(|ev| cx.has("workflow_call") || cx.has(ev))
+    {
         if !can_run_on(&input.if_text, ev) {
             continue;
         }
@@ -636,7 +638,8 @@ fn expand_matrix_name(name: &str, job: &Mapping) -> String {
 /// (`probe / ${{ matrix.job }}`, row `pr-review-sign`): its legs only measure, so its rows are not read as release
 /// words; its static name text still is. Every other job has its matrix rows expanded and read (fail closed).
 fn release_name(wf: &str, id: &str, name: &str, job: &Mapping) -> String {
-    if wf == MINI_PROBE && id == "probe" && name.starts_with("probe / ${{") {
+    // only the exact name the real mini-probe.yml uses is exempt; any other text after the expression is read
+    if wf == MINI_PROBE && id == "probe" && name.trim() == "probe / ${{ matrix.job }}" {
         return "probe".to_string();
     }
     expand_matrix_name(name, job)
@@ -1345,6 +1348,14 @@ fn eval(e: &Ex, event: &str, pick: &[bool]) -> Result<V, String> {
         Ex::And(a, b) => eval_short(a, b, event, pick, false)?,
         Ex::Or(a, b) => eval_short(a, b, event, pick, true)?,
         Ex::Eq(a, b, eq) => {
+            // the unlisted sentinel stands for every event no listed name is: a literal no listed name carries is
+            // undecided for it, never a match, so no literal can route it
+            if event == ANY_OTHER_EVENT && compares_unlisted_literal(a, b) {
+                return Err(
+                    "github.event_name compared with a name no listed event carries (undecided, fail closed)"
+                        .to_string(),
+                );
+            }
             let x = eval(a, event, pick)?;
             let y = eval(b, event, pick)?;
             V::B(loose_eq(&x, &y)? == *eq)
@@ -1752,10 +1763,12 @@ pub fn matrix_model(job: &Mapping) -> Mx {
                     return Err(format!("matrix.{name} is not a literal list (fail closed)"));
                 };
                 for item in items {
+                    // a row holding an expression is modelled as unreadable in both representations
+                    let literal = row_is_literal(item);
                     mx.rows.push((
                         name.clone(),
-                        scalar_labels(item).ok(),
-                        serde_json::to_value(item).ok(),
+                        literal.then(|| scalar_labels(item).ok()).flatten(),
+                        literal.then(|| serde_json::to_value(item).ok()).flatten(),
                     ));
                 }
             }
@@ -2020,6 +2033,47 @@ fn literal_row(r: &Value) -> Result<(), String> {
 
 fn yaml_text(v: &Value) -> String {
     serde_yaml::to_string(v).unwrap_or_default()
+}
+
+/// The one rule for a literal matrix row, read by every judge: no `${{ }}` in any key or value of it. GitHub
+/// evaluates such a row, so its written text is not its value and no reader takes it as one.
+pub fn row_is_literal(v: &Value) -> bool {
+    !yaml_text(v).contains("${{")
+}
+
+/// The first mapping key that repeats in another case (`labels` and `Labels` in one map), anywhere in the document.
+/// Two readings of one key are not a reading this judge takes, so the whole document is refused.
+pub fn case_variant_key(v: &Value) -> Option<String> {
+    match v {
+        Value::Mapping(m) => {
+            let mut seen: Vec<String> = Vec::new();
+            for (k, child) in m.iter() {
+                if let Some(s) = k.as_str() {
+                    let l = s.to_lowercase();
+                    if seen.contains(&l) {
+                        return Some(s.to_string());
+                    }
+                    seen.push(l);
+                }
+                if let Some(bad) = case_variant_key(child) {
+                    return Some(bad);
+                }
+            }
+            None
+        }
+        Value::Sequence(items) => items.iter().find_map(case_variant_key),
+        _ => None,
+    }
+}
+
+/// True when `github.event_name` is compared with a literal that no listed (`KNOWN_EVENTS`) event carries.
+fn compares_unlisted_literal(a: &Ex, b: &Ex) -> bool {
+    match (a, b) {
+        (Ex::Event, Ex::Str(s)) | (Ex::Str(s), Ex::Event) => {
+            !KNOWN_EVENTS.iter().any(|k| k.eq_ignore_ascii_case(s))
+        }
+        _ => false,
+    }
 }
 
 fn ident_name(k: &str) -> bool {
@@ -2475,7 +2529,9 @@ mod agy_round5_tests {
     // class 4: a tag push is a `push` event; there is no separate `tags` event to evaluate
     #[test]
     fn reusable_literal_checks_no_synthetic_tags_event() {
-        assert!(!PUSH_OR_TAG_TRIGGERS.contains(&"tags"));
+        let ro = Value::String("${{ github.event_name == 'push' }}".to_string());
+        let evs = compared_events("", &ro).expect("expression parses");
+        assert!(!evs.iter().any(|e| e == "tags"), "{evs:?}");
     }
 }
 

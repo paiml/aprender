@@ -22,9 +22,9 @@
 //!      pull_request, merge_group AND push, and that job is a need of `gate`.
 
 use provable_contracts::pr_runner_labels::{
-    can_run_on, compared_events, key, matrix_model, only_pull_request, pr_events_of,
-    pr_matrix_clean_room, runs_on_outcomes, runs_on_shape_refusals, Mx, ANY_OTHER_EVENT,
-    KNOWN_EVENTS,
+    can_run_on, case_variant_key, compared_events, key, matrix_model, only_pull_request,
+    pr_events_of, pr_matrix_clean_room, row_is_literal, runs_on_outcomes, runs_on_shape_refusals,
+    Mx, KNOWN_EVENTS,
 };
 use serde_yaml::{Mapping, Value};
 use std::fs;
@@ -68,16 +68,6 @@ fn release_named(job: &str) -> bool {
 
 /// The events a GitHub workflow can be triggered by, as this judge models them. Pull-request events first.
 const PR_EVENT_NAMES: [&str; 2] = ["pull_request", "pull_request_target"];
-/// Every event the judges walk: all GitHub events the lib models, plus one that is none of them. Only the
-/// `PR_EVENT_NAMES` can reach the PR pool; every other event is a non-PR event.
-fn judged_events() -> Vec<&'static str> {
-    KNOWN_EVENTS
-        .iter()
-        .copied()
-        .chain(std::iter::once(ANY_OTHER_EVENT))
-        .collect()
-}
-
 /// The PR-pool exemption, decided on the DECODED runs-on for every event the job can run on (the lib's evaluator
 /// decides which: an `if:` it cannot evaluate can run on all of them, fail closed). On a PR event the job must
 /// name the pool in every label set and no spot-only label; on any other event it must land on clean-room, which
@@ -317,6 +307,12 @@ fn matrix_options(j: &Mapping, k: &str) -> Result<Vec<Value>, String> {
     }
     if out.is_empty() {
         return Err(format!("matrix.{k} has no literal options"));
+    }
+    // the lib's one row rule: an option holding an expression is never read as its written text
+    if let Some(bad) = out.iter().find(|o| !row_is_literal(o)) {
+        return Err(format!(
+            "matrix.{k} row holds an expression (fail closed): {bad:?}"
+        ));
     }
     Ok(out)
 }
@@ -1104,6 +1100,12 @@ fn parse_file(path: &Path, base: &str, why: &mut Vec<String>) -> Option<Value> {
     let doc: Value = serde_yaml::from_str(&text)
         .map_err(|e| why.push(format!("{base}: does not parse (cannot judge): {e}")))
         .ok()?;
+    if let Some(k) = case_variant_key(&doc) {
+        why.push(format!(
+            "{base}: case-variant duplicate key {k:?} (fail closed)"
+        ));
+        return None;
+    }
     let mut unmodeled = Vec::new();
     all_scalars(&doc, &mut unmodeled);
     unmodeled
@@ -1313,14 +1315,9 @@ fn event_split(ro: &Value) -> Result<(), String> {
     ro.as_str().ok_or("runs-on is not an expression string")?;
     let lower = |b: &[&str]| b.iter().map(|l| l.to_lowercase()).collect::<Vec<_>>();
     let (pr, other) = (lower(&PR_BRANCH), lower(&OTHER_BRANCH));
-    // the known events and the unlisted default, plus every event the expression compares by name (an arm for
-    // `github.event_name == 'sponsorship'` is judged too)
-    let compared = judged_for("", ro)?;
-    let events = judged_events()
-        .into_iter()
-        .map(str::to_string)
-        .chain(compared);
-    for ev in events {
+    // the one event list the lib gives: the known events, the unlisted default, and every event the expression
+    // compares by name (an arm for `github.event_name == 'sponsorship'` is judged too)
+    for ev in judged_for("", ro)? {
         let outs = runs_on_outcomes(ro, &ev, &Ok(None))
             .map_err(|e| format!("runs-on cannot be decoded on {ev}: {e}"))?;
         let (want, name) = if ev == "pull_request" {
@@ -2550,4 +2547,12 @@ fn agy9_padded_spot_label_in_a_json_array_is_refused_on_pull_request() {
 /// A fixture workflow named for what it is: `ci.yml` also carries the CI wiring rules, which these fixtures are not about.
 fn red_probe(name: &str, yaml: &str, needle: &str) {
     red_in(&dir_with(&[("probe.yml", yaml)]), name, needle);
+}
+
+// agy10 (aprender#7781, round 10): a matrix whose key appears twice in case variants (`labels` and `Labels`) is
+// refused, so the spot judge can never read only the first of them.
+#[test]
+fn agy10_case_variant_matrix_keys_on_push_are_red() {
+    let ci = "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        labels:\n          - '[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]'\n        Labels:\n          - '[\"self-hosted\",\"burst-x64\",\"burst-public\"]'\n    runs-on: ${{ fromJSON(matrix.labels) }}\n    steps: []\n";
+    red("agy10-case-variant-matrix-keys", ci, "case-variant");
 }

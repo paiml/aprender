@@ -86,6 +86,11 @@ const FIXTURES: &[(&str, bool)] = &[
     ("good-release-label", true),
     ("good-release-no-x64", true),
     ("bad-release-unknown-label", false),
+    ("bad-agy10-matrix-expr-row", false),
+    ("bad-agy10-matrix-case-dup-key", false),
+    ("bad-agy10-tags-ignore", false),
+    ("bad-agy10-reusable-workflow-run", false),
+    ("bad-agy10-probe-release-name", false),
 ];
 
 #[test]
@@ -328,4 +333,45 @@ fn agy9_uses_empty_sequence_is_shape_refused() {
 #[test]
 fn agy9_uses_blank_string_is_shape_refused() {
     shape_red("bad-agy9-uses-blank-string");
+}
+
+// agy10 (aprender#7781, round 10): each lane example is a fixture, RED first.
+#[test]
+fn agy10_matrix_row_with_expression_is_red() {
+    assert_red("bad-agy10-matrix-expr-row");
+}
+
+#[test]
+fn agy10_case_variant_matrix_keys_are_red() {
+    assert_red("bad-agy10-matrix-case-dup-key");
+}
+
+#[test]
+fn agy10_tags_ignore_is_a_tag_trigger_and_release_is_red() {
+    assert_red("bad-agy10-tags-ignore");
+}
+
+#[test]
+fn agy10_reusable_literal_on_workflow_run_is_red() {
+    assert_red("bad-agy10-reusable-workflow-run");
+}
+
+#[test]
+fn agy10_mini_probe_release_words_after_expression_are_red() {
+    assert_red("bad-agy10-probe-release-name");
+}
+
+#[test]
+fn agy10_unlisted_event_is_undecided_not_clean_room() {
+    use provable_contracts::pr_runner_labels::{runs_on_outcomes, ANY_OTHER_EVENT};
+    let expr = "${{ github.event_name == 'unlisted-event' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') }}";
+    let ro = serde_yaml::Value::String(expr.to_string());
+    assert!(
+        runs_on_outcomes(&ro, ANY_OTHER_EVENT, &Ok(None)).is_err(),
+        "a literal no listed event names is undecided for the unlisted event"
+    );
+    assert!(
+        runs_on_outcomes(&ro, "unlisted-event", &Ok(None)).is_err(),
+        "the sentinel string itself is the same undecided event"
+    );
 }

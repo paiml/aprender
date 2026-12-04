@@ -46,6 +46,9 @@ discriminates() { grep -q 'self-hosted' <<< "$1" && grep -qE "$DISCRIM" <<< "$(s
 judge() {
   local sel arms arm rest
   sel=$(strip_comment "$(sed -E 's/^[[:space:]]*runs-on:[[:space:]]*//' <<< "$1")")
+  # An expression is judged only in the fromJSON('[...]') form below. Any other ${{ }} (a ternary of plain
+  # strings, a bare 'self-hosted' arm) is not something this script can judge: fail closed, never flat-match it.
+  if grep -q '[$][{][{]' <<< "$sel" && ! grep -qi 'fromJSON(' <<< "$sel"; then return 1; fi
   if ! grep -qi 'fromJSON(' <<< "$sel"; then discriminates "$sel"; return; fi
   arms=$(grep -oiE "fromJSON\('\[[^']*\]'\)" <<< "$sel" || true)
   [ -n "$arms" ] || return 1
@@ -113,6 +116,8 @@ if [ "${1:-}" = "--self-test" ]; then
   row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\"]') }}"
   row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON(vars.LABELS) || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') }}"
   row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || 'self-hosted' }}"
+  row nomatch "runs-on: \${{ github.event_name == 'pull_request' && 'self-hosted' || 'clean-room' }}"
+  row nomatch "runs-on: \${{ github.event_name == 'pull_request' && 'clean-room' || 'self-hosted' }}"
   row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || vars.RUNNER }}"
   row nomatch "runs-on: \${{ g.e == 'pull_request' && fromjson('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromjson('[\"self-hosted\",\"Linux\",\"X64\"]') }}"
   row nomatch "runs-on: \${{ g.e == 'pull_request' && FROMJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || FROMJSON('[\"self-hosted\",\"Linux\",\"X64\"]') }}"

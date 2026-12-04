@@ -115,6 +115,11 @@ expect_red "agy9: a blank JSON label is refused (fail closed)" "$fx/bad-agy9-pr-
 expect_red "agy9: with.runs_on sequence with an expression element is shape-refused" "$fx/bad-agy9-uses-sequence-expression"
 expect_red "agy9: with.runs_on empty sequence is shape-refused" "$fx/bad-agy9-uses-empty-sequence"
 expect_red "agy9: with.runs_on blank string is shape-refused" "$fx/bad-agy9-uses-blank-string"
+expect_red 'agy10: a matrix row holding a ${{ }} expression is refused (fail closed)' "$fx/bad-agy10-matrix-expr-row"
+expect_red "agy10: case-variant matrix keys (labels and Labels) are refused" "$fx/bad-agy10-matrix-case-dup-key"
+expect_red "agy10: push.tags-ignore is a tag trigger: the release clean-room rule applies" "$fx/bad-agy10-tags-ignore"
+expect_red "agy10: reusable literal runs_on routing tier2 on workflow_run is red" "$fx/bad-agy10-reusable-workflow-run"
+expect_red "agy10: mini-probe name with release words after an expression is judged" "$fx/bad-agy10-probe-release-name"
 expect_pass "real .github/workflows" "$here/../.github/workflows"
 
 # Release workflows must exist in the real tree: a missing one passed silently before (review of #7781).
