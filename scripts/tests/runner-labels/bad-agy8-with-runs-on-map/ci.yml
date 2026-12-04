@@ -1,0 +1,9 @@
+name: bad-agy8-with-runs-on-map
+on:
+  pull_request:
+jobs:
+  smells:
+    uses: example/.github/.github/workflows/x.yml@abc
+    with:
+      runs_on:
+        labels: [self-hosted, Linux, X64, clean-room]

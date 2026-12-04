@@ -1,0 +1,10 @@
+name: bad-pr-matrix-clean-room-inline-multiline
+on:
+  pull_request:
+jobs:
+  lint:
+    runs-on: ${{ matrix.labels }}
+    strategy: {matrix: {labels: [
+        [self-hosted, Linux, X64, clean-room]]}}
+    steps:
+      - run: true

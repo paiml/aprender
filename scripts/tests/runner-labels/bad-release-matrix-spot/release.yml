@@ -1,0 +1,17 @@
+name: bad-release-matrix-spot
+on:
+  push:
+    tags: ['v*']
+jobs:
+  verify:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    steps:
+      - run: true
+  build:
+    strategy:
+      matrix:
+        include:
+          - labels: '["self-hosted", "Linux", "X64", "burst-x64"]'
+    runs-on: ${{ fromJSON(matrix.labels) }}
+    steps:
+      - run: true

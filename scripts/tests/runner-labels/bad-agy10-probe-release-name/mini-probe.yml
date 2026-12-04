@@ -1,0 +1,6 @@
+on: pull_request
+jobs:
+  probe:
+    name: "probe / ${{ vars.LEG }} publish"
+    runs-on: [self-hosted, Linux, X64, tier2]
+    steps: []

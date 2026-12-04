@@ -37,6 +37,8 @@ struct EquationYaml {
 }
 
 fn main() {
+    // APR_GIT_SHA for the bin's --version line (the snapshot's G0.1 check: the version names the commit).
+    build_sha::emit();
     let contracts_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")

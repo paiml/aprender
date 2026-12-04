@@ -1,0 +1,7 @@
+name: bad-list-on
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    steps:
+      - run: true

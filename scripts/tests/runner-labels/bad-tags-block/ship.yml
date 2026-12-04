@@ -1,0 +1,14 @@
+name: bad-tags-block
+on:
+  push:
+    tags:
+      - 'v*'
+jobs:
+  verify:
+    runs-on: [self-hosted, Linux, clean-room]
+    steps:
+      - run: true
+  ship:
+    runs-on: [self-hosted, Linux, tier2]
+    steps:
+      - run: true

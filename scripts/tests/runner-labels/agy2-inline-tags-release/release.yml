@@ -1,0 +1,5 @@
+on: {push: {tags: ['v*']}}
+jobs:
+  publish:
+    runs-on: [self-hosted, Linux, X64, tier2]
+    steps: []
