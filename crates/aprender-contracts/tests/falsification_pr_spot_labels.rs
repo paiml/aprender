@@ -270,13 +270,15 @@ fn leaves_spot(v: &Value) -> Result<(), String> {
     }
 }
 
-/// A JSON-looking string is the list or map it spells; anything else stays a string.
-fn as_json(v: &Value) -> Value {
+/// A JSON-looking string is the list or map it spells, decoded after trimming (a leading tab is whitespace, not a
+/// shape change). A JSON-looking string that does not decode fails closed: it is never kept as a raw label.
+fn as_json(v: &Value) -> Result<Value, String> {
     match v {
         Value::String(s) if matches!(s.trim_start().chars().next(), Some('[' | '{' | '"')) => {
-            serde_yaml::from_str(s).unwrap_or_else(|_| v.clone())
+            serde_yaml::from_str(s.trim())
+                .map_err(|e| format!("label list does not decode (fail closed): {e}"))
         }
-        other => other.clone(),
+        other => Ok(other.clone()),
     }
 }
 
@@ -336,7 +338,7 @@ fn resolve_expr(j: &Mapping, s: &str, if_text: &str, pr_only: bool) -> Result<()
     if let Some(k) = m {
         return matrix_options(j, k)?
             .iter()
-            .try_for_each(|o| leaves_spot(&as_json(o)));
+            .try_for_each(|o| leaves_spot(&as_json(o)?));
     }
     // only a `fromJSON(` routing expression is read; any other (`'a' || 'b'`, `vars.X`) stays unresolved
     if !inner.to_lowercase().contains("fromjson(") {
@@ -371,7 +373,7 @@ fn reaches_spot(j: &Mapping, ro: &Value, if_text: &str, pr_only: bool) -> Result
             match (key(m, "group"), key(m, "labels")) {
                 (Some(Value::String(g)), _) if NON_SPOT_GROUPS.contains(&g.as_str()) => Ok(()),
                 (Some(g), _) => Err(format!("runner group {g:?} is not on the non-spot list")),
-                (None, Some(l)) => leaves_spot(&as_json(&l)),
+                (None, Some(l)) => leaves_spot(&as_json(&l)?),
                 (None, None) => Err("empty runs-on mapping".into()),
             }
         }
@@ -544,31 +546,54 @@ fn judge_local(ctx: &str, dir: &Path, rel: &str, j: &Mapping, depth: usize, why:
     };
     for (n, cj) in &jobs {
         let cctx = format!("{ctx}: job {}", n.as_str().unwrap_or("?"));
-        let Value::Mapping(cm) = cj else {
-            why.push(format!("{cctx} is not a mapping, cannot judge"));
-            continue;
-        };
-        match key(cm, "runs-on") {
-            None if key(cm, "uses").is_some() => judge_call(&cctx, dir, cm, depth + 1, why),
-            None => why.push(format!("{cctx}: no runs-on and no uses, cannot judge")),
-            Some(ro) => {
-                let input = ro.as_str().and_then(|s| {
-                    s.trim()
-                        .strip_prefix("${{ inputs.")
-                        .and_then(|r| r.strip_suffix(" }}"))
-                });
-                let resolved = match input {
-                    Some(k) => key(&with, k).map_or_else(
-                        || Value::String(format!("${{{{ inputs.{k} }}}}")),
-                        |v| as_json(&v),
-                    ),
-                    None => ro,
-                };
-                if let Err(e) = reaches_spot(cm, &resolved, "", false) {
-                    why.push(format!("{cctx}: can land on a spot seat: {e}"));
-                }
+        judge_callee_job(&cctx, dir, cj, &with, depth, why);
+    }
+}
+
+/// Judges one job of a local callee: a reusable call recurses, a runs-on is resolved through the caller's `with`.
+fn judge_callee_job(
+    cctx: &str,
+    dir: &Path,
+    cj: &Value,
+    with: &Mapping,
+    depth: usize,
+    why: &mut Vec<String>,
+) {
+    let Value::Mapping(cm) = cj else {
+        why.push(format!("{cctx} is not a mapping, cannot judge"));
+        return;
+    };
+    let Some(ro) = key(cm, "runs-on") else {
+        if key(cm, "uses").is_some() {
+            judge_call(cctx, dir, cm, depth + 1, why);
+        } else {
+            why.push(format!("{cctx}: no runs-on and no uses, cannot judge"));
+        }
+        return;
+    };
+    match resolve_callee_runs_on(with, &ro) {
+        Ok(resolved) => {
+            if let Err(e) = reaches_spot(cm, &resolved, "", false) {
+                why.push(format!("{cctx}: can land on a spot seat: {e}"));
             }
         }
+        Err(e) => why.push(format!("{cctx}: {e}")),
+    }
+}
+
+/// A `${{ inputs.K }}` runs-on resolves to the caller's `with: K` (decoded); any other runs-on stays as written.
+fn resolve_callee_runs_on(with: &Mapping, ro: &Value) -> Result<Value, String> {
+    let input = ro.as_str().and_then(|s| {
+        s.trim()
+            .strip_prefix("${{ inputs.")
+            .and_then(|r| r.strip_suffix(" }}"))
+    });
+    let Some(k) = input else {
+        return Ok(ro.clone());
+    };
+    match key(with, k) {
+        None => Ok(Value::String(format!("${{{{ inputs.{k} }}}}"))),
+        Some(v) => as_json(&v),
     }
 }
 
@@ -2553,4 +2578,27 @@ fn red_probe(name: &str, yaml: &str, needle: &str) {
 fn agy10_case_variant_matrix_keys_on_push_are_red() {
     let ci = "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        labels:\n          - '[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]'\n        Labels:\n          - '[\"self-hosted\",\"burst-x64\",\"burst-public\"]'\n    runs-on: ${{ fromJSON(matrix.labels) }}\n    steps: []\n";
     red("agy10-case-variant-matrix-keys", ci, "case-variant");
+}
+
+// agy13 (aprender#7781, round 13): a leading tab must not change how a matrix row or scalar is judged.
+#[test]
+fn agy13_leading_tab_matrix_row_is_judged() {
+    let ci = "on: push\njobs:\n  t:\n    runs-on: ${{ fromJSON(matrix.labels) }}\n    strategy:\n      matrix:\n        include:\n          - labels: '\t[\"self-hosted\",\"burst-x64\",\"burst-public\"]'\n    steps: []\n";
+    red("agy13-leading-tab-matrix-row", ci, "spot seat");
+}
+
+#[test]
+fn agy13_leading_tab_scalar_is_judged() {
+    let ci = "on: push\njobs:\n  t:\n    runs-on: ${{ fromJSON(matrix.labels) }}\n    strategy:\n      matrix:\n        include:\n          - labels: '\t\"burst-x64\"'\n    steps: []\n";
+    red("agy13-leading-tab-scalar", ci, "spot seat");
+}
+
+// agy13 (aprender#7781, round 13): a workflow_call callee reached from a pull_request caller is judged with the caller's events,
+// whatever its own triggers are (here `on: [workflow_call, push]`).
+#[test]
+fn agy13_spot_callee_with_push_trigger_called_from_pr_is_red() {
+    let caller = "on: pull_request\njobs:\n  c:\n    uses: ./.github/workflows/callee.yml\n";
+    let callee = "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: [\"self-hosted\",\"Linux\",\"X64\",\"burst-x64\"]\n    steps: []\n";
+    let d = dir_with(&[("caller.yml", caller), ("callee.yml", callee)]);
+    red_in(&d, "agy13-spot-callee-from-pr", "spot seat");
 }

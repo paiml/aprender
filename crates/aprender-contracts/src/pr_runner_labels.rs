@@ -140,15 +140,21 @@ pub fn judge_dir(dir: &Path) -> Result<usize, Vec<String>> {
         return Err(vec![format!("FAIL no workflows under {}", dir.display())]);
     }
     let mut why = Vec::new();
+    let mut texts: Vec<(String, String)> = Vec::new();
     for f in &files {
         let wf = f
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         match fs::read_to_string(f) {
-            Ok(text) => why.extend(judge_text(&wf, &text)),
+            Ok(text) => texts.push((wf, text)),
             Err(e) => why.push(format!("FAIL {wf}: (file): unreadable: {e}")),
         }
+    }
+    // A callee is PR-reachable only through a pull_request caller in this directory: the judge sees all of it.
+    let reached = pr_reached_callees(&texts);
+    for (wf, text) in &texts {
+        why.extend(judge_text_reached(wf, text, reached.contains(wf)));
     }
     if why.is_empty() {
         Ok(files.len())
@@ -157,8 +163,54 @@ pub fn judge_dir(dir: &Path) -> Result<usize, Vec<String>> {
     }
 }
 
+/// The workflow files a pull_request reaches through `uses: ./.github/workflows/<file>`, transitively, within `texts`.
+fn pr_reached_callees(texts: &[(String, String)]) -> std::collections::HashSet<String> {
+    let mut calls: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut frontier: Vec<String> = Vec::new();
+    for (wf, text) in texts {
+        let Ok(Value::Mapping(top)) = serde_yaml::from_str::<Value>(text) else {
+            continue;
+        };
+        let callees = local_callees(&top);
+        if triggers_pull_request(&top) {
+            frontier.extend(callees.iter().cloned());
+        }
+        calls.insert(wf.clone(), callees);
+    }
+    let mut reached = std::collections::HashSet::new();
+    while let Some(c) = frontier.pop() {
+        if reached.insert(c.clone()) {
+            frontier.extend(calls.get(&c).cloned().unwrap_or_default());
+        }
+    }
+    reached
+}
+
+/// The file names of the local reusable workflows a document's jobs call.
+fn local_callees(top: &Mapping) -> Vec<String> {
+    let Some(Value::Mapping(jobs)) = key(top, "jobs") else {
+        return Vec::new();
+    };
+    jobs.values()
+        .filter_map(|j| match j {
+            Value::Mapping(m) => match key(m, "uses") {
+                Some(Value::String(u)) => {
+                    u.strip_prefix("./.github/workflows/").map(str::to_string)
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
 /// Judges one workflow document named `wf`. Returns the `FAIL` lines; empty means the file passes.
 pub fn judge_text(wf: &str, text: &str) -> Vec<String> {
+    judge_text_reached(wf, text, false)
+}
+
+/// Judges one workflow document; `reached_from_pr` says a pull_request caller in its directory calls it.
+fn judge_text_reached(wf: &str, text: &str, reached_from_pr: bool) -> Vec<String> {
     let doc: Value = match serde_yaml::from_str(text) {
         Ok(d) => d,
         Err(e) => return vec![file_fail(wf, &format!("does not parse (fail closed): {e}"))],
@@ -176,7 +228,7 @@ pub fn judge_text(wf: &str, text: &str) -> Vec<String> {
         Ok(t) => t,
         Err(why) => return vec![file_fail(wf, &why)],
     };
-    let cx = file_ctx(wf, &triggers);
+    let cx = file_ctx(wf, &triggers, reached_from_pr);
     let jobs = match get(top, "jobs") {
         Some(Value::Mapping(j)) if !j.is_empty() => j,
         _ => return vec![file_fail(wf, "no parseable jobs: block (fail closed)")],
@@ -292,16 +344,19 @@ fn judge_jobs(cx: &FileCtx, jobs: &Mapping) -> (Vec<String>, bool) {
 }
 
 /// The file-level facts every job is judged against, derived from the trigger names.
-fn file_ctx<'a>(wf: &'a str, triggers: &'a [String]) -> FileCtx<'a> {
+fn file_ctx<'a>(wf: &'a str, triggers: &'a [String], reached_from_pr: bool) -> FileCtx<'a> {
     let pr_trig = has(triggers, "pull_request") || has(triggers, "pull_request_target");
     let release_file = RELEASE_FILES.contains(&wf)
         || has(triggers, "release")
         || (has(triggers, "tags") && !pr_trig);
-    let callee_only = has(triggers, "workflow_call")
-        && !has(triggers, "schedule")
-        && !has(triggers, "push")
-        && !has(triggers, "workflow_dispatch")
-        && !release_file;
+    // A callee is PR-reachable when a pull_request caller reaches it; with only workflow_call triggers it is judged so
+    // on its own. A callee that also runs on push, dispatch or schedule is judged on those paths unless a PR caller reaches it.
+    let callee = has(triggers, "workflow_call") && !release_file;
+    let callee_only = callee
+        && (reached_from_pr
+            || (!has(triggers, "schedule")
+                && !has(triggers, "push")
+                && !has(triggers, "workflow_dispatch")));
     FileCtx {
         wf,
         triggers,
@@ -679,11 +734,8 @@ fn string_labels(s: &str) -> Result<Labels, String> {
         // A JSON string scalar: the callee's fromJSON decodes it, so the escapes must decode too.
         let one: String = serde_json::from_str(t)
             .map_err(|e| format!("label string is not a JSON string (fail closed): {e}"))?;
-        let one = one.trim().to_lowercase();
-        if one.is_empty() {
-            return Err("label string is blank (fail closed)".to_string());
-        }
-        return Ok(vec![one]);
+        // The decoded label is judged too: a `\u` escape can spell whitespace, a quote or a non-ASCII char.
+        return one_label(&one).map(|l| vec![l]);
     }
     if !t.starts_with('[') {
         return Ok(tokens(s));
@@ -696,11 +748,10 @@ fn string_labels(s: &str) -> Result<Labels, String> {
     items
         .iter()
         .map(|i| {
-            let l = i.trim().to_lowercase();
-            if l.is_empty() {
+            if i.trim().is_empty() {
                 Err("label array holds an empty label (fail closed)".to_string())
             } else {
-                Ok(l)
+                one_label(i)
             }
         })
         .collect()
@@ -1699,7 +1750,7 @@ fn json_labels(v: &serde_json::Value) -> Result<Labels, String> {
             })?;
             match decoded {
                 serde_json::Value::String(d) if !d.trim().is_empty() => {
-                    ascii_label(&d).map(|()| tokens(&d))
+                    one_label(&d).map(|l| vec![l])
                 }
                 serde_json::Value::Array(_) => json_labels(&decoded),
                 _ => {
@@ -1710,9 +1761,7 @@ fn json_labels(v: &serde_json::Value) -> Result<Labels, String> {
         serde_json::Value::Array(items) if !items.is_empty() => items
             .iter()
             .map(|i| match i {
-                serde_json::Value::String(s) if !s.trim().is_empty() => {
-                    ascii_label(s).map(|()| s.trim().to_lowercase())
-                }
+                serde_json::Value::String(s) if !s.trim().is_empty() => one_label(s),
                 _ => Err("matrix row array holds a non-label item (fail closed)".to_string()),
             })
             .collect(),
@@ -1745,6 +1794,23 @@ fn scalar_labels(v: &Value) -> Result<Labels, String> {
     };
     ascii_label(&text)?;
     Ok(tokens(&text))
+}
+
+/// One runner label, judged after decoding: ASCII, non-empty, and never a list. A scalar is exactly one label,
+/// so whitespace, a quote, a bracket or a comma inside it fails closed instead of splitting into several labels.
+fn one_label(s: &str) -> Result<String, String> {
+    ascii_label(s)?;
+    let l = s.trim().to_lowercase();
+    if l.is_empty()
+        || l.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '\'' | '"' | ',' | '[' | ']' | '{' | '}' | '(' | ')')
+        })
+    {
+        return Err(format!(
+            "runner label is not exactly one label (fail closed): {s}"
+        ));
+    }
+    Ok(l)
 }
 
 /// Models `strategy.matrix`. A literal mapping of dimension lists plus literal `include` rows is modelled.
@@ -1974,15 +2040,17 @@ fn value(ex: &Ex) -> Result<(), String> {
 }
 
 fn literal_labels(v: &serde_json::Value) -> Result<(), String> {
-    let one = |s: &str| -> Result<(), String> {
-        ascii_label(s)?;
-        if s.trim().is_empty() || s.contains("${{") {
-            Err("a label that is empty or an expression".into())
-        } else {
-            Ok(())
-        }
-    };
+    // A runs-on label is exactly one label: whitespace, a quote, a bracket or a comma inside it fails closed.
+    let one = |s: &str| -> Result<(), String> { one_label(s).map(|_| ()) };
     match v {
+        // A JSON-looking row is the list or string it spells: judge what it decodes to, label for label.
+        serde_json::Value::String(s)
+            if matches!(s.trim_start().chars().next(), Some('[' | '"')) =>
+        {
+            let decoded: serde_json::Value = serde_json::from_str(s.trim())
+                .map_err(|e| format!("a label list that is not JSON (fail closed): {e}"))?;
+            literal_labels(&decoded)
+        }
         serde_json::Value::String(s) => one(s),
         serde_json::Value::Array(items) if !items.is_empty() => {
             items.iter().try_for_each(|i| match i {

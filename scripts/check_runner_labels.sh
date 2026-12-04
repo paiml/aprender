@@ -41,6 +41,18 @@ DISCRIM='clean-room|cuda|gpu|rtx4090|ada|blackwell|gb10|apple-silicon|m4|perf-so
 strip_comment() { sed -E 's/[[:space:]]+#.*$//' <<< "$1"; }
 discriminates() { grep -q 'self-hosted' <<< "$1" && grep -qE "$DISCRIM" <<< "$(strip_comment "$1")"; }
 
+# An operator-input runner label (`"${{ inputs.runner_label }}"` as a list element) is judged by the human who
+# dispatches the run. It is allowed only in a list form, and only when the file's sole trigger is workflow_dispatch:
+# any PR, push, schedule, call, workflow_run or release trigger keeps it red (fail closed).
+operator_input_list() {
+  grep -qE '[$][{][{][[:space:]]*(inputs|github[.]event[.]inputs)[.][A-Za-z_]+[[:space:]]*[}][}]' <<< "$1" \
+    && ! grep -qi 'fromJSON(' <<< "$1"
+}
+dispatch_only() {
+  grep -qE '^[[:space:]]*workflow_dispatch[[:space:]]*:' "$1" || return 1
+  ! grep -qE '^[[:space:]]*(pull_request|pull_request_target|push|schedule|workflow_call|workflow_run|release|merge_group)[[:space:]]*:|^on:[[:space:]]*\[[^#]*(pull_request|push|schedule|workflow_call|workflow_run|release|merge_group)' "$1"
+}
+
 # judge SELECTOR: a selector with no fromJSON is judged whole; a fromJSON expression is judged arm by arm.
 # A fromJSON with no literal array to judge fails closed.
 judge() {
@@ -49,6 +61,8 @@ judge() {
   # An expression is judged only in the fromJSON('[...]') form below. Any other ${{ }} (a ternary of plain
   # strings, a bare 'self-hosted' arm) is not something this script can judge: fail closed, never flat-match it.
   if grep -q '[$][{][{]' <<< "$sel" && ! grep -qi 'fromJSON(' <<< "$sel"; then return 1; fi
+  # A `cond && fromJSON(...)` arm with no `||` fallback yields no runner when cond is false: fail closed.
+  if grep -qi '&&[[:space:]]*fromJSON(' <<< "$sel" && ! grep -q '||' <<< "$sel"; then return 1; fi
   if ! grep -qi 'fromJSON(' <<< "$sel"; then discriminates "$sel"; return; fi
   arms=$(grep -oiE "fromJSON\('\[[^']*\]'\)" <<< "$sel" || true)
   [ -n "$arms" ] || return 1
@@ -78,6 +92,7 @@ check_dir() {
     sel=$(strip_comment "$sel")
     grep -q 'self-hosted' <<< "$sel" || continue
     if ! judge "$sel"; then
+      if operator_input_list "$sel" && dispatch_only "$file"; then continue; fi
       echo "::error file=${file},line=${line}::self-hosted job lacks a discriminating runner label (need clean-room or a GPU/macOS label): ${sel# }"
       bad=1
     fi
@@ -123,6 +138,9 @@ if [ "${1:-}" = "--self-test" ]; then
   row nomatch "runs-on: \${{ g.e == 'pull_request' && FROMJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || FROMJSON('[\"self-hosted\",\"Linux\",\"X64\"]') }}"
   row match 'runs-on: [self-hosted, Linux, X64, clean-room] # fromJSON(x)'
   row nomatch 'runs-on: [self-hosted, Linux, X64] # clean-room'
+  row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}"
+  fixture pass scripts/tests/runner-labels/good-dispatch-operator-label
+  fixture red scripts/tests/runner-labels/bad-dispatch-operator-label-push
   fixture pass scripts/tests/runner-labels/good-runner-labels-tier2
   fixture red scripts/tests/runner-labels/bad-runner-labels-nondiscrim
   echo "check_runner_labels self-test: $t passed, $f failed"

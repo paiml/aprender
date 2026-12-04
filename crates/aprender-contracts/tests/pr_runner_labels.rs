@@ -375,3 +375,66 @@ fn agy10_unlisted_event_is_undecided_not_clean_room() {
         "the sentinel string itself is the same undecided event"
     );
 }
+
+// agy13 (aprender#7781, round 13): every label is judged AFTER decoding, never the raw text before it.
+fn agy13_matrix(row: &str) -> String {
+    format!(
+        "on: push\njobs:\n  t:\n    runs-on: ${{{{ fromJSON(matrix.labels) }}}}\n    strategy:\n      matrix:\n        include:\n          - labels: '{row}'\n    steps: []\n"
+    )
+}
+
+#[test]
+fn agy13_json_escape_array_row_non_ascii_guard() {
+    let wf = agy13_matrix(r#"["self-hosted","Linux","X64","cl\u00e9an"]"#);
+    let errs = judge_text("x.yml", &wf);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("non-ASCII") || e.contains("ASCII")),
+        "a \\u-escaped non-ASCII label must be refused after decoding: {errs:?}"
+    );
+}
+
+#[test]
+fn agy13_scalar_that_splits_into_several_labels_is_red() {
+    let wf = agy13_matrix("self-hosted burst-x64");
+    let errs = judge_text("x.yml", &wf);
+    assert!(
+        !errs.is_empty(),
+        "a scalar is exactly one label; whitespace splitting into two must be refused"
+    );
+}
+
+#[test]
+fn agy13_scalar_with_whitespace_in_quoted_label_is_red() {
+    let wf = agy13_matrix(r#""burst x64""#);
+    assert!(
+        !judge_text("x.yml", &wf).is_empty(),
+        "a quoted scalar label containing whitespace is one invalid label"
+    );
+}
+
+// agy13: a workflow_call callee that is reached from a pull_request caller is judged with the caller's PR events,
+// even when the callee itself triggers on push (the lib judge refused nothing here before this fix).
+#[test]
+fn agy13_callee_with_push_trigger_called_from_pr_is_red() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("caller.yml"),
+        "on: pull_request\njobs:\n  c:\n    uses: ./.github/workflows/callee.yml\n",
+    )
+    .unwrap();
+    std::fs::write(
+        d.path().join("callee.yml"),
+        "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: ${{ fromJSON(matrix.labels) }}\n    strategy:\n      matrix:\n        include:\n          - labels: '[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]'\n    steps: []\n",
+    )
+    .unwrap();
+    match judge_dir(d.path()) {
+        Ok(n) => panic!(
+            "a clean-room callee reached from a pull_request caller was accepted ({n} files)"
+        ),
+        Err(w) => assert!(
+            w.iter().any(|x| x.contains("clean-room")),
+            "refused for the wrong reason: {w:?}"
+        ),
+    }
+}
