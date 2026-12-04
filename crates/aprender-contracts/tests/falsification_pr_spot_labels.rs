@@ -37,12 +37,7 @@ const SPOT_A2: &str = r#"["self-hosted","Linux","X64","spot"]"#;
 
 fn canonical(job: &str) -> Option<String> {
     let clean = match job {
-        "workspace-test" => WT,
-        "ci-gate" | "gate" => {
-            return Some(format!(
-                "${{{{ github.event_name == 'schedule' && fromJSON('{X64}') || fromJSON('{SPOT_A2}') }}}}"
-            ))
-        }
+        "workspace-test" | "ci-gate" | "gate" => WT,
         _ => return None,
     };
     Some(format!(
