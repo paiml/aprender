@@ -10,6 +10,7 @@ pub mod cli;
 pub mod decode;
 pub mod manifest;
 pub mod source;
+pub mod store;
 pub mod verify;
 pub mod write;
 

@@ -1949,6 +1949,7 @@ dependencies = [
  "aprender-core",
  "aprender-db",
  "aprender-graph",
+ "aprender-present-core",
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
  "base64 0.22.1",
@@ -1974,6 +1975,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

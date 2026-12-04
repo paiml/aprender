@@ -304,7 +304,7 @@ bash scripts/readme_sync.sh --check
 bash scripts/check_readme_claims.sh
 ```
 
-The tree carries **<!-- CONTRACT_COUNT_START -->1747<!-- CONTRACT_COUNT_END -->** provable contracts under `contracts/`.
+The tree carries **<!-- CONTRACT_COUNT_START -->1748<!-- CONTRACT_COUNT_END -->** provable contracts under `contracts/`.
 
 ## Verified release matrix
 
