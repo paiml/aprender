@@ -388,7 +388,7 @@ record_timing() {
     [ -n "${browser_ua}" ] || fail "missing BROWSER line"
     [[ "${done_n}" == '3' ]] || fail "missing or wrong DONE line (got '${done_n}')"
 
-    local host cpu chrome_ver sha ts out_dir out_file load1_after
+    local host cpu chrome_ver sha ts out_dir out_file load1_after run_idx
     load1_after="$(awk '{print $1}' /proc/loadavg)"
     [[ "${load1_after}" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "load1_after unreadable: '${load1_after}': receipt not written"
     awk -v l="${load1_after}" -v n="${NPROC_N}" 'BEGIN{exit !(l <= n/4)}' \
@@ -397,27 +397,32 @@ record_timing() {
     cpu="$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo)"
     chrome_ver="$(google-chrome --version)"
     sha="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
-    # DET002: the stamp is the commit's time (or SOURCE_DATE_EPOCH when set), not the wall clock, so the receipt name and
-    # body are a function of the measured commit. The receipt's run index and host fields still tell repeated runs apart.
+    # DET002: the stamp is the commit's time (or SOURCE_DATE_EPOCH when set), not the wall clock. The body labels it
+    # commit_time_utc. It is not a measurement time: this receipt records no wall-clock time at all.
     ts_epoch=${SOURCE_DATE_EPOCH:-$(git -C "${REPO_ROOT}" log -1 --format=%ct HEAD)}
     ts=$(jq -rn --argjson e "${ts_epoch}" '$e | strftime("%Y%m%dT%H%M%SZ")') \
         || fail "cannot format the receipt stamp from epoch '${ts_epoch}'"
     # SEC010: the repo root is resolved to a real, existing path before it becomes a write target (as dogfood.sh does).
     out_dir="$(realpath -e -- "${REPO_ROOT}")/evidence/map5-timing"
-    out_file="${out_dir}/${ts}-run${TIMING_RUN:-1}.json"
+    # The run index is digits only, so it cannot carry a path separator into the receipt name.
+    run_idx="${TIMING_RUN:-1}"
+    [[ "${run_idx}" =~ ^[1-9][0-9]{0,3}$ ]] || fail "TIMING_RUN must be a positive integer, got '${run_idx}'"
+    out_file="${out_dir}/${ts}-run${run_idx}.json"
     mkdir -p -- "${out_dir}"
     # SEC010: the receipt is written only inside the evidence directory; anything else fails closed, nothing is written.
     case "${out_file}" in
         "${out_dir}"/*.json) ;;
         *) fail "receipt path outside ${out_dir}: ${out_file}" ;;
     esac
+    # The name comes from the commit time, so a rerun with the same run index would collide. Refuse rather than overwrite.
+    [ ! -e "${out_file}" ] || fail "receipt already exists, refusing to overwrite: ${out_file} (use a new TIMING_RUN)"
 
     body="$(cat << EOF
 {
   "ticket": "PMAT-7783",
   "grid_cells": 10530,
   "commit_sha": "${sha}",
-  "timestamp_utc": "${ts}",
+  "commit_time_utc": "${ts}",
   "host": "${host}",
   "cpu": "${cpu}",
   "load1_before": ${LOAD1_BEFORE},
