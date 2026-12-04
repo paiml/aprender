@@ -201,4 +201,45 @@ mod tests {
             "negative measurement must score 0.0, got {pv}"
         );
     }
+
+    #[test]
+    fn positive_infinity_scores_zero_not_inf() {
+        // +inf (e.g. a positive ratio divided by zero) is out of domain. It must fail
+        // closed to 0.0, not pass a finite gate as +inf.
+        let mut dims = [Some(1.0); 10];
+        dims[2] = Some(f64::INFINITY);
+        let pv = pvscore_10dim_opt(&dims);
+        assert!(pv.abs() < 1e-9, "+inf measurement must score 0.0, got {pv}");
+    }
+
+    #[test]
+    fn positive_infinity_with_measured_zero_scores_zero_not_nan() {
+        // (+inf) + (-inf) would be NaN. Fail closed to 0.0.
+        let mut dims = [Some(1.0); 10];
+        dims[2] = Some(f64::INFINITY);
+        dims[3] = Some(0.0);
+        let pv = pvscore_10dim_opt(&dims);
+        assert!(
+            pv.abs() < 1e-9,
+            "+inf with a measured zero must score 0.0, got {pv}"
+        );
+    }
+
+    #[test]
+    fn value_above_one_scores_zero() {
+        // The domain is the ratio range [0.0, 1.0]. 1.5 is out of domain.
+        let mut dims = [Some(1.0); 10];
+        dims[2] = Some(1.5);
+        let pv = pvscore_10dim_opt(&dims);
+        assert!(pv.abs() < 1e-9, "value above 1.0 must score 0.0, got {pv}");
+    }
+
+    #[test]
+    fn f64_max_scores_zero_not_inf() {
+        // f64::MAX * 100.0 overflows to +inf. Out of domain, fail closed to 0.0.
+        let mut dims = [Some(1.0); 10];
+        dims[2] = Some(f64::MAX);
+        let pv = pvscore_10dim_opt(&dims);
+        assert!(pv.abs() < 1e-9, "f64::MAX must score 0.0, got {pv}");
+    }
 }
