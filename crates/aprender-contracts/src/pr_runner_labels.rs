@@ -594,7 +594,9 @@ fn release_job(id: &str, name: &str) -> bool {
     for noise in NAME_NOISE {
         nm = nm.replace(noise, " ");
     }
-    by_id || RELEASE_WORDS.iter().any(|w| nm.contains(w))
+    // a name built from an expression cannot be read: fail closed, treat it as a release job
+    let unresolvable = name.contains("${{");
+    by_id || unresolvable || RELEASE_WORDS.iter().any(|w| nm.contains(w))
 }
 
 /// Lowercase tokens: blanks, quotes, commas, brackets and braces separate them.
@@ -1433,6 +1435,19 @@ mod tests {
     /// `ro` is the runs-on text as written (the `${{ }}` expression or a literal), taken as a YAML string value.
     fn outs(ro: &str, ev: &str) -> Result<Vec<Labels>, String> {
         runs_on_outcomes(&Value::String(ro.to_string()), ev, &Ok(None))
+    }
+
+    #[test]
+    fn expression_job_name_is_a_release_job() {
+        assert!(release_job("build", "${{ matrix.x }}"));
+        assert!(!release_job("build", "plain build"));
+    }
+
+    #[test]
+    fn tag_push_publish_with_expression_name_on_tier2_fails() {
+        let wf = "on:\n  pull_request:\n  push:\n    tags: ['v*']\njobs:\n  ship:\n    name: ${{ matrix.x }}\n    runs-on: [self-hosted, Linux, X64, tier2]\n    steps:\n      - run: echo hi\n";
+        let out = judge_text("ci.yml", wf);
+        assert!(out.iter().any(|l| l.contains("ship")), "{out:?}");
     }
 
     #[test]
