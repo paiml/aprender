@@ -54,12 +54,12 @@ on:
 # refs and never meet. `push` and `workflow_dispatch` still QUEUE. The case table
 # is scripts/check_ci_concurrency_cancel.sh.
 #
-# ORDER 257: a push to main gets one group PER COMMIT (`ci-main-<sha>`). With one shared
+# ORDER 257: a push to main gets one group PER COMMIT (`ci-<sha>`). With one shared
 # `ci-refs/heads/main` group GitHub keeps one running + one pending run and each merge
 # evicts the pending one (26 of the last 40 main push runs were cancelled). PR and
 # merge_group groups are unchanged.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && format('main-{0}', github.sha)) || github.ref }}
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
