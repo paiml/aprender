@@ -51,6 +51,16 @@ if [ "${1:-}" = "--self-test" ]; then
     if [ "$got" != "$t/ro" ] && probe_writable "$got"; then echo "ok    row 3 read-only dir falls back"; else echo "FAIL  row 3 got=$got"; fails=1; fi
   fi
   chmod 755 "$t/ro"
+  # row 4: a writable top dir whose preprocessor/ subdir is unwritable falls back. sccache creates
+  # preprocessor/ itself and dies with "fatal error" (guard-cargo#m5 rc=101) when it cannot; the top-level
+  # probe alone passed on a host where a root container had left that subdir root-owned.
+  if [ "$(id -u)" = 0 ]; then echo "ok    row 4 skipped: uid 0 ignores directory modes"
+  else
+    mkdir -p "$t/pp/preprocessor"; chmod 555 "$t/pp/preprocessor"
+    got=$(RUNNER_TEMP="$t" choose "$t/pp" 2>/dev/null)
+    if [ "$got" != "$t/pp" ] && probe_writable "$got"; then echo "ok    row 4 unwritable preprocessor/ subdir falls back"; else echo "FAIL  row 4 got=$got"; fails=1; fi
+    chmod 755 "$t/pp/preprocessor"
+  fi
   exit "$fails"
 fi
 
