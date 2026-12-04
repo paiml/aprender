@@ -132,12 +132,27 @@ rc=$?
 expect_rc grep_read_failure 5
 expect_lacks grep_read_failure_no_plan "gh release create"
 
-# 7. no row may have called gh
+# 7a. no row may have called gh
 if [ -e "$WORK/gh-called" ]; then
 	fail=$((fail + 1))
 	echo "FAIL no_gh_call: the script called gh"
 else
 	pass=$((pass + 1))
+fi
+
+# 7b. the check must be able to go red. The planner never calls gh by construction, so a copy of it with
+# one gh call prepended is the mutant: the same marker must appear, or the check is blind.
+{
+	printf 'gh release list >/dev/null 2>&1 || true\n'
+	cat "$SCRIPT"
+} >"$WORK/mutant.sh"
+bash "$WORK/mutant.sh" --sha "$SHA" --ci-state success --remote-tags "$WORK/tags-empty" --now 202612042012 >/dev/null 2>&1
+if [ -e "$WORK/gh-called" ]; then
+	pass=$((pass + 1))
+	rm -f -- "$WORK/gh-called"
+else
+	fail=$((fail + 1))
+	echo "FAIL no_gh_call_detector_blind: a script that calls gh was not caught"
 fi
 
 echo "build_prerelease falsifier: pass=$pass fail=$fail"
