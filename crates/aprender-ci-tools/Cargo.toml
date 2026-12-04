@@ -12,6 +12,7 @@ default-run = "aprender-ci-tools"
 publish = false
 
 [dependencies]
+aprender-contracts = { workspace = true }  # provable_contracts::pr_runner_labels, the judge behind aprender-pr-runner-labels
 aprender-rollup = { workspace = true }
 clap = { workspace = true }
 regex = { workspace = true }
@@ -29,7 +30,8 @@ aprender-build-sha = { workspace = true }  # #4219: APR_GIT_SHA for --version
 [lints]
 workspace = true
 
-# The rollup CLI ships here, not as a bin of aprender-rollup (FALSIFY-MONO-011: the
+# The rollup CLI and the PR runner-label judge ship here, not as bins of aprender-rollup and
+# aprender-contracts (FALSIFY-MONO-011: the
 # [[bin]] allowlist is shrink-only, and this package is already on it).
 [[bin]]
 name = "aprender-ci-tools"
@@ -38,3 +40,7 @@ path = "src/main.rs"
 [[bin]]
 name = "aprender-rollup"
 path = "src/bin/aprender-rollup.rs"
+
+[[bin]]
+name = "aprender-pr-runner-labels"
+path = "src/bin/aprender-pr-runner-labels.rs"

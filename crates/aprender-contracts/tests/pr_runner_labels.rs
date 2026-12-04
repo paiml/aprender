@@ -533,31 +533,6 @@ fn agy14_pr_list_element_is_one_label_not_split_words() {
     assert!(w.iter().any(|x| x.starts_with("FAIL ci.yml")), "{w:?}");
 }
 
-// ORDER 146 round 15 (aprender#7781): the judge binary answers --version and --help (the snapshot records both).
-#[test]
-fn bin_answers_version_and_help_and_refuses_unknown_flags() {
-    let bin = env!("CARGO_BIN_EXE_aprender-pr-runner-labels");
-    for flag in ["--version", "-V", "--help", "-h"] {
-        let out = std::process::Command::new(bin)
-            .arg(flag)
-            .output()
-            .expect("run judge binary");
-        assert!(out.status.success(), "{flag}: exit {:?}", out.status);
-        assert!(!out.stdout.is_empty(), "{flag}: empty stdout");
-    }
-    let v = std::process::Command::new(bin)
-        .arg("--version")
-        .output()
-        .expect("run judge binary");
-    let line = String::from_utf8_lossy(&v.stdout).to_string();
-    assert!(line.starts_with("aprender-pr-runner-labels "), "{line}");
-    let bad = std::process::Command::new(bin)
-        .arg("--nope")
-        .output()
-        .expect("run judge binary");
-    assert_eq!(bad.status.code(), Some(2), "unknown flag must exit 2");
-}
-
 // ORDER 146 round 15 (aprender#7781), defect (c): release reach propagates to local callees, and being called
 // from release does not disable the uncalled-workflow_call check (that check is keyed on PR reach).
 const RELEASE_CALLER: &str = "on:\n  push:\n    tags: ['v*']\njobs:\n  ship:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n  c:\n    uses: ./.github/workflows/callee.yml\n    with:\n      runs_on: [self-hosted, Linux, X64, clean-room]\n";

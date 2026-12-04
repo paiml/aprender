@@ -433,6 +433,7 @@ name = "aprender-ci-tools"
 version = "0.76.0"
 dependencies = [
  "aprender-build-sha",
+ "aprender-contracts",
  "aprender-rollup",
  "clap",
  "regex",
@@ -520,7 +521,6 @@ dependencies = [
 name = "aprender-contracts"
 version = "0.76.0"
 dependencies = [
- "aprender-build-sha",
  "aprender-contracts-macros",
  "blake3",
  "criterion 0.5.1",
