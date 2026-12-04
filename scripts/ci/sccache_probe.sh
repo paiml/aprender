@@ -107,6 +107,32 @@ if [ "${1:-}" = "--self-test" ]; then
   # row 8: positive control: a cache tree whose shard and nested dirs are all writable is kept, no log
   mkdir -p "$t/good8/preprocessor/0/0" "$t/good8/0/0"
   check "row 8 writable tree with shard and nested dirs is kept, no log" "$t/good8" keep
+  # row 1b: a target that does not exist yet is created and kept, no log (row 1 pre-creates its dir)
+  check "row 1b nonexistent writable dir is created and kept, no log" "$t/new1b/ok" keep
+  # row 9a: a cache dir that is itself a symlink must still be walked. find without -H does not follow
+  # a symlink at the start path, so a broken preprocessor/ behind it passed silently.
+  mkdir -p "$t/real9"; : > "$t/real9/preprocessor"; ln -sfn "$t/real9" "$t/sym9"
+  check "row 9a symlinked cache dir with a file at preprocessor/ falls back (any uid)" "$t/sym9" fallback
+  # row 10a: entries sccache never writes (a stray dangling link beside the shard tree) must not force a fallback
+  mkdir -p "$t/oos10"; ln -sfn "$t/nowhere" "$t/oos10/stray"
+  check "row 10a dangling symlink outside the shard tree is kept (any uid)" "$t/oos10" keep
+  # row 10b: an unwritable lost+found (ext4 mountpoint) must not force a fallback (mode-based: skipped as uid 0)
+  if [ "$(id -u)" = 0 ]; then echo "skip  row 10b unwritable lost+found: uid 0 ignores directory modes"
+  else
+    mkdir -p "$t/oos10b/lost+found"; chmod 000 "$t/oos10b/lost+found"
+    check "row 10b unwritable lost+found outside the shard tree is kept" "$t/oos10b" keep
+    chmod 755 "$t/oos10b/lost+found"
+  fi
+  # row 11: a cache object at hex/hex/<hash> is never stat'ed, so a dangling link there is not a blocker
+  mkdir -p "$t/obj11/0/0"; ln -sfn "$t/nowhere" "$t/obj11/0/0/abcd"
+  check "row 11 dangling symlink at a cache object path is kept (any uid)" "$t/obj11" keep
+  # row 12: an unreadable (mode 300) preprocessor/x/y shard dir is a blocker (mode-based: skipped as uid 0)
+  if [ "$(id -u)" = 0 ]; then echo "skip  row 12 unreadable preprocessor/0/0: uid 0 ignores directory modes"
+  else
+    mkdir -p "$t/ur12/preprocessor/0/0"; chmod 300 "$t/ur12/preprocessor/0/0"
+    check "row 12 unreadable preprocessor/0/0 falls back" "$t/ur12" fallback
+    chmod 755 "$t/ur12/preprocessor/0/0"
+  fi
   exit "$fails"
 fi
 
