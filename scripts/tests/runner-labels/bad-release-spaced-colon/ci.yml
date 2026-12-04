@@ -1,0 +1,12 @@
+name: bad-release-spaced-colon
+on:
+  pull_request:
+jobs:
+  build:
+    runs-on: [self-hosted, Linux, tier2]
+    steps:
+      - run: true
+  publish :
+    runs-on: [self-hosted, Linux, tier2]
+    steps:
+      - run: true

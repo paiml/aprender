@@ -1,0 +1,9 @@
+on: pull_request
+jobs:
+  sign-artifacts:
+    strategy:
+      matrix:
+        include:
+          - labels: '["self-hosted","Linux","X64","tier2"]'
+    runs-on: ${{ fromJSON(matrix.labels) }}
+    steps: []

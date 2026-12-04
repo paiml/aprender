@@ -1,0 +1,8 @@
+name: bad-pushonly-or-draft
+on: [push, pull_request]
+jobs:
+  lint:
+    if: ${{ github.event_name == 'push' || github.event.pull_request.draft == false }}
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    steps:
+      - run: true

@@ -1,0 +1,6 @@
+on: [workflow_run, pull_request]
+jobs:
+  call:
+    uses: ./.github/workflows/worker.yml
+    with:
+      runs_on: '["self-hosted","Linux","X64","tier2"]'

@@ -52,7 +52,11 @@ build:
 
 # Smoke tests (<2s): Minimal critical path verification (Section P: P2)
 # Only runs core API tests, no proptests, no encryption, no network
-test-smoke: ## Smoke tests (<2s target, Section P: P2)
+check-pr-runner-labels: ## ORDER 146: PR-event jobs run on tier2, clean-room kept for release
+	@sh scripts/check-pr-runner-labels-test.sh
+	@sh scripts/check-pr-runner-labels.sh
+
+test-smoke: check-pr-runner-labels ## Smoke tests (<2s target, Section P: P2)
 	@echo "💨 Running smoke tests (target: <2s)..."
 	@time PROPTEST_CASES=5 QUICKCHECK_TESTS=5 cargo test --lib --no-fail-fast -- \
 		--skip prop_ \
@@ -255,7 +259,7 @@ tier3:
 	@echo "Checking build.rs crate-root escapes (v0.31.1 yank class)..."
 	@bash scripts/check_build_rs_paths.sh
 	@echo "Checking self-hosted CI jobs pin a discriminating runner label..."
-	@bash scripts/check_runner_labels.sh
+	@sh scripts/check-pr-runner-labels.sh
 	@echo "Checking the toolchain-ceiling guard's comparator (aprender#2370)..."
 	@bash scripts/check_clippy_current_stable.sh --self-test
 	@echo "Checking no contract cites a test that does not exist (aprender#2465)..."

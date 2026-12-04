@@ -21,6 +21,11 @@
 //!  (f) the guard is wired, unmasked, into `mg-reuse-self-test`, the ci.yml job that runs on
 //!      pull_request, merge_group AND push, and that job is a need of `gate`.
 
+use provable_contracts::pr_runner_labels::{
+    ascii_key, can_run_on, case_variant_key, compared_events, judge_text, key, local_use,
+    matrix_model, only_pull_request, pr_matrix_clean_room, row_is_literal, runs_on_outcomes,
+    runs_on_shape_refusals, LocalUse, Mx, PrReach, KNOWN_EVENTS,
+};
 use serde_yaml::{Mapping, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,15 +37,154 @@ fn repo() -> PathBuf {
 const SPOT: &str = r#"["self-hosted","burst-x64","burst-public"]"#;
 const WT: &str = r#"["self-hosted","Linux","clean-room"]"#;
 const X64: &str = r#"["self-hosted","Linux","X64","clean-room"]"#;
+// ORDER 146: a pull_request run without the spot opt-in lands on tier2; push and merge_group keep clean-room.
+const WT_TIER2: &str = r#"["self-hosted","Linux","tier2"]"#;
+const X64_TIER2: &str = r#"["self-hosted","Linux","X64","tier2"]"#;
+/// ORDER 146 / ORDER 154 item 1 (usf-cop ruling): ordinary PR checks run on the general pool `[self-hosted, tier2]`,
+/// spot or local, so this pool label is allowed on a non-canonical job. Release, publish, sign, tag and attest
+/// jobs are never exempt: they stay on clean-room (pr_runner_labels judges the PR event side).
+const PR_POOL_LABEL: &str = "tier2";
+
+/// A label that only a spot seat can carry, so a PR-routed job naming it reaches spot. Compared lower-case.
+fn spot_only_label(l: &str) -> bool {
+    // fail closed: a non-ASCII label reads as a spot label (ORDER 146 r16 item A)
+    let Some(l) = ascii_key(l) else { return true };
+    l.starts_with("burst")
+        || (SPOT_SEAT_LABELS.contains(&l.as_str())
+            && !["self-hosted", "linux", "x64"].contains(&l.as_str()))
+}
+
+/// `pr_only`: the workflow's `on:` names only pull_request, so neither a push nor a merge_group run can reach a plain
+/// tier2 list (merge_group stays on clean-room, ORDER 146).
+/// A release job by id: release, publish, sign, tag or attest in the id, except the exact ids that contain
+/// 'sign'/'tag' but are not release jobs. Release-named jobs are never exempt from the clean-room rule.
+fn release_named(job: &str) -> bool {
+    // fail closed: a non-ASCII job name is release-named (ORDER 146 r16 item A)
+    let Some(name) = ascii_key(job) else {
+        return true;
+    };
+    let exempt = ["design", "assign", "stage", "staging", "vintage"].contains(&name.as_str());
+    !exempt
+        && ["release", "publish", "sign", "tag", "attest"]
+            .iter()
+            .any(|w| name.contains(w))
+}
+
+/// The events a GitHub workflow can be triggered by, as this judge models them. Pull-request events first.
+const PR_EVENT_NAMES: [&str; 2] = ["pull_request", "pull_request_target"];
+/// The PR-pool exemption, decided on the DECODED runs-on for every event the job can run on (the lib's evaluator
+/// decides which: an `if:` it cannot evaluate can run on all of them, fail closed). On a PR event the job must
+/// name the pool in every label set and no spot-only label; on any other event it must land on clean-room, which
+/// is the release pool (`smells_pr_expr_ok`'s rule). A `${{ }}` element, a `fromJSON` escape or a matrix row is
+/// decoded by the lib first, so none of them can hide a spot label. A PR-only workflow judges only pull_request.
+fn on_pr_pool_mx(job: &str, mx: &Mx, ro: &Value, if_text: &str, pr_only: bool) -> bool {
+    pool_verdict(job, mx, ro, if_text, pr_only).unwrap_or(false)
+}
+
+/// `Some(true)`: a runnable event lands on the PR pool. `Some(false)`: every runnable event's outcome is decided
+/// and none is the PR pool (a clean-room seat, say). `None`: an outcome the judge cannot decide.
+fn pool_verdict(job: &str, mx: &Mx, ro: &Value, if_text: &str, pr_only: bool) -> Option<bool> {
+    if release_named(job) {
+        return None;
+    }
+    let mut names_pool = false;
+    let mut decided = false;
+    // an events list the lib cannot give (an `if:` or runs-on it does not parse) decides nothing: undecided
+    let evs = judged_for(if_text, ro).ok()?;
+    for ev in evs
+        .iter()
+        .map(String::as_str)
+        .filter(|ev| runnable(ev, if_text, pr_only))
+    {
+        let outs = event_outcomes(ro, ev, mx)?;
+        // an event with no runner names nothing; the verdict stands on the events that do (positive evidence)
+        decided |= !outs.is_empty();
+        names_pool = event_pool(&outs, ev, names_pool)?;
+    }
+    decided.then_some(names_pool)
+}
+
+/// Whether `ev` can run the job. The lib's evaluator decides whether the `if:` can be true on this event (an `if:` it
+/// cannot read can be). `${{ cond && fromJSON(A) }}` has no runs-on on an event where `cond` is false: the lib skips it.
+fn runnable(ev: &str, if_text: &str, pr_only: bool) -> bool {
+    !(pr_only && ev != "pull_request" || !can_run_on(if_text, ev))
+}
+
+/// Folds the outcomes of one runnable event into `names_pool`; `None` when one is undecided.
+fn event_pool(outs: &[Vec<String>], ev: &str, names_pool: bool) -> Option<bool> {
+    let pr = PR_EVENT_NAMES.contains(&ev);
+    let mut acc = names_pool;
+    for o in outs {
+        acc = fold_outcome(&o, pr, ev, acc)?;
+    }
+    Some(acc)
+}
+
+/// One outcome's verdict folded into `names_pool`. The pool label on a run that is not the PR-pool route (a
+/// pull_request_target gate) is still a spot landing: undecided, so the caller's reaches_spot fallback judges it.
+fn fold_outcome(o: &[String], pr: bool, ev: &str, names_pool: bool) -> Option<bool> {
+    let pool = outcome_verdict(o, pr, ev)?;
+    // the outcome's OWN verdict: another event's pool credit never excuses this one
+    if !pool && o.iter().any(|t| t == PR_POOL_LABEL) {
+        return None;
+    }
+    Some(names_pool || pool)
+}
+
+/// The runs-on label sets `ro` can take on `ev`, from the lib's evaluator. An error is refused by the caller: there is
+/// no fallback that reads the expression again, because a second reader can disagree with the evaluator.
+fn event_outcomes(ro: &Value, ev: &str, mx: &Mx) -> Option<Vec<Vec<String>>> {
+    match runs_on_outcomes(ro, ev, mx) {
+        Ok(o) => Some(o),
+        // the lib refuses an empty outcome set; for the pool verdict it is an event the job names no runner on.
+        // The file-level allowlist refuses a guarded value with no fallback, so a real workflow never reaches this.
+        Err(e) if e.starts_with("runs-on names no runner on any path") => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
+/// Every event the spot judges walk for this job. The lib reads the events from the parsed `if:` and runs-on
+/// expressions: the modelled events, each event name they compare `github.event_name` with, and `ANY_OTHER_EVENT`.
+/// An expression the lib does not parse gives an error, which the caller refuses (fail closed).
+fn judged_for(if_text: &str, ro: &Value) -> Result<Vec<String>, String> {
+    compared_events(if_text, ro)
+}
+
+/// One outcome's verdict: `None` refuses it; `Some(names_pool)` accepts it, where `names_pool` says it
+/// credits the PR pool (only on a `pull_request` run).
+fn outcome_verdict(o: &[String], pr: bool, ev: &str) -> Option<bool> {
+    let pool = o.iter().any(|t| t == PR_POOL_LABEL);
+    // an expression the lib left unevaluated, a spot-only label, or a label set every spot seat carries
+    // without the pool label (a spot seat can take it) is refused
+    if o.iter().any(|t| spot_only_label(t) || t.contains("${{"))
+        || !pool && o.iter().all(|t| seat_carried(t))
+    {
+        return None;
+    }
+    let clean = o.iter().any(|t| t == "clean-room");
+    if pr {
+        // only a pull_request run names the pool: a pull_request_target gate is not the PR-pool route
+        Some(pool && ev == "pull_request")
+    } else if !clean || pool {
+        None
+    } else {
+        Some(false)
+    }
+}
+
+/// The `on_pr_pool_mx` rule for a job with no modelled matrix (the unit-test shape).
+fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
+    on_pr_pool_mx(job, &Ok(None), ro, if_text, pr_only)
+}
 
 fn canonical(job: &str) -> Option<String> {
-    let clean = match job {
-        "workspace-test" => WT,
-        "ci-gate" | "gate" => X64,
+    let (clean, tier2) = match job {
+        "workspace-test" => (WT, WT_TIER2),
+        "ci-gate" | "gate" => (X64, X64_TIER2),
         _ => return None,
     };
     Some(format!(
-        "${{{{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('{SPOT}') || fromJSON('{clean}') }}}}"
+        "${{{{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('{SPOT}') || github.event_name == 'pull_request' && fromJSON('{tier2}') || fromJSON('{clean}') }}}}"
     ))
 }
 
@@ -59,7 +203,8 @@ const SPOT_SEAT_LABELS: [&str; 6] = [
 ];
 
 fn seat_carried(l: &str) -> bool {
-    let l = l.trim().to_lowercase();
+    // fail closed: a non-ASCII label is carried by a seat (ORDER 146 r16 item A)
+    let Some(l) = ascii_key(l) else { return true };
     let digits = l.trim_start_matches(|c: char| c.is_ascii_lowercase());
     let class_label =
         digits.len() < l.len() && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
@@ -75,15 +220,8 @@ const EXTERNAL_CALLS: [&str; 3] = [
     "paiml/.github/.github/workflows/pr-gate.yml@8289382dfd2852714a7fa14868a7545c91cd98e6",
     "paiml/.github/.github/workflows/fork-pr-closer.yml@830147e62523b292823e3134943de10265c4569e",
 ];
-/// The one `with.runs_on` an external call may pass, and which call may pass it.
-const SMELLS_RUNS_ON: &str = X64;
-
-/// Workflow keys are matched case-insensitively, as Actions does (`If:` is `if:`). Job ids use `Mapping::get`.
-fn key(m: &Mapping, k: &str) -> Option<Value> {
-    m.iter()
-        .find(|(n, _)| n.as_str().is_some_and(|n| n.eq_ignore_ascii_case(k)))
-        .map(|(_, v)| v.clone())
-}
+/// The one `with.runs_on` an external call may pass is the PR-only expression (`smells_pr_expr_ok`); a bare
+/// unconditional tier2 literal is refused, it would scan tier2 on push.
 
 /// Every scalar (keys and values) under `v`; a merge key or a tag cannot be judged.
 fn scalars(v: &Value, out: &mut Vec<String>, why: &mut Vec<String>) {
@@ -112,16 +250,6 @@ fn all_scalars(v: &Value, why: &mut Vec<String>) -> Vec<String> {
     out
 }
 
-/// A JSON-looking string is the list or map it spells; anything else stays a string.
-fn as_json(v: &Value) -> Value {
-    match v {
-        Value::String(s) if matches!(s.trim_start().chars().next(), Some('[' | '{')) => {
-            serde_yaml::from_str(s).unwrap_or_else(|_| v.clone())
-        }
-        other => other.clone(),
-    }
-}
-
 /// Ok when this label list holds one literal label no spot seat carries (a job runs only on a seat
 /// whose labels include ALL of the job's labels). An unresolved `${{` element proves nothing.
 fn leaves_spot(v: &Value) -> Result<(), String> {
@@ -144,6 +272,18 @@ fn leaves_spot(v: &Value) -> Result<(), String> {
         Err(format!(
             "labels {ls:?} are a subset of the spot seat labels, or unresolved"
         ))
+    }
+}
+
+/// A JSON-looking string is the list or map it spells, decoded after trimming (a leading tab is whitespace, not a
+/// shape change). A JSON-looking string that does not decode fails closed: it is never kept as a raw label.
+fn as_json(v: &Value) -> Result<Value, String> {
+    match v {
+        Value::String(s) if matches!(s.trim_start().chars().next(), Some('[' | '{' | '"')) => {
+            serde_yaml::from_str(s.trim())
+                .map_err(|e| format!("label list does not decode (fail closed): {e}"))
+        }
+        other => Ok(other.clone()),
     }
 }
 
@@ -175,6 +315,12 @@ fn matrix_options(j: &Mapping, k: &str) -> Result<Vec<Value>, String> {
     if out.is_empty() {
         return Err(format!("matrix.{k} has no literal options"));
     }
+    // the lib's one row rule: an option holding an expression is never read as its written text
+    if let Some(bad) = out.iter().find(|o| !row_is_literal(o)) {
+        return Err(format!(
+            "matrix.{k} row holds an expression (fail closed): {bad:?}"
+        ));
+    }
     Ok(out)
 }
 
@@ -182,17 +328,7 @@ fn ident(k: &str) -> bool {
     !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// `cond && fromJSON('A') || fromJSON('B')` -> (A, B), both literal JSON without a quote or `${{`.
-fn ternary(inner: &str) -> Option<(&str, &str)> {
-    let (left, right) = inner.rsplit_once(" || fromJSON('")?;
-    let b = right.strip_suffix("')")?;
-    let (cond, a) = left.rsplit_once(" && fromJSON('")?;
-    let a = a.strip_suffix("')")?;
-    let plain = |s: &str| !s.contains('\'') && !s.contains("${{");
-    (!cond.trim().is_empty() && plain(a) && plain(b)).then_some((a, b))
-}
-
-fn resolve_expr(j: &Mapping, s: &str) -> Result<(), String> {
+fn resolve_expr(j: &Mapping, s: &str, if_text: &str, pr_only: bool) -> Result<(), String> {
     let inner = s
         .trim()
         .strip_prefix("${{")
@@ -207,19 +343,31 @@ fn resolve_expr(j: &Mapping, s: &str) -> Result<(), String> {
     if let Some(k) = m {
         return matrix_options(j, k)?
             .iter()
-            .try_for_each(|o| leaves_spot(&as_json(o)));
+            .try_for_each(|o| leaves_spot(&as_json(o)?));
     }
-    if let Some((a, b)) = ternary(inner) {
-        for br in [a, b] {
-            leaves_spot(&as_json(&Value::String(br.to_string())))?;
+    // only a `fromJSON(` routing expression is read; any other (`'a' || 'b'`, `vars.X`) stays unresolved
+    // a detection scan over expression text, not a label: the wider fold is the fail-closed direction
+    if !inner.to_lowercase().contains("fromjson(") {
+        return Err(format!("runs-on expression cannot be resolved: {s}"));
+    }
+    // decoded by the lib's evaluator on every event the job can run on
+    decoded_reach(
+        j,
+        &Value::Sequence(vec![Value::String(s.to_string())]),
+        if_text,
+        pr_only,
+    )
+    .map_err(|e| {
+        if e.contains("cannot be decoded") {
+            format!("runs-on expression cannot be resolved: {s}: {e}")
+        } else {
+            e
         }
-        return Ok(());
-    }
-    Err(format!("runs-on expression cannot be resolved: {s}"))
+    })
 }
 
 /// Ok when this job can NOT land on a spot seat.
-fn reaches_spot(j: &Mapping, ro: &Value) -> Result<(), String> {
+fn reaches_spot(j: &Mapping, ro: &Value, if_text: &str, pr_only: bool) -> Result<(), String> {
     match ro {
         Value::Mapping(m) => {
             if let Some(k) = m
@@ -231,17 +379,114 @@ fn reaches_spot(j: &Mapping, ro: &Value) -> Result<(), String> {
             match (key(m, "group"), key(m, "labels")) {
                 (Some(Value::String(g)), _) if NON_SPOT_GROUPS.contains(&g.as_str()) => Ok(()),
                 (Some(g), _) => Err(format!("runner group {g:?} is not on the non-spot list")),
-                (None, Some(l)) => leaves_spot(&as_json(&l)),
+                (None, Some(l)) => leaves_spot(&as_json(&l)?),
                 (None, None) => Err("empty runs-on mapping".into()),
             }
         }
-        Value::String(s) if s.contains("${{") && !s.trim().starts_with('[') => resolve_expr(j, s),
+        Value::String(s) if s.contains("${{") && !s.trim().starts_with('[') => {
+            resolve_expr(j, s, if_text, pr_only)
+        }
+        Value::Sequence(q)
+            if q.iter()
+                .any(|x| x.as_str().is_some_and(|s| s.contains("${{"))) =>
+        {
+            decoded_reach(j, ro, if_text, pr_only)
+        }
         other => leaves_spot(other),
     }
 }
 
+/// A list runs-on with `${{ }}` elements, decoded by the lib on every event: a label set that is a subset of the
+/// spot seat labels (a spot-only label, or only labels a spot seat carries, tier2 included) can route to a spot seat.
+fn decoded_reach(j: &Mapping, ro: &Value, if_text: &str, pr_only: bool) -> Result<(), String> {
+    // an operator input (`${{ inputs.NAME }}`) only ADDS a label to the job's set, so the job can reach a seat only if its
+    // other labels already fit one: those elements are dropped before the subset check, and a list of only inputs is red.
+    let Value::Sequence(q) = ro else {
+        return Err("runs-on is not a list".into());
+    };
+    let fixed: Vec<Value> = q
+        .iter()
+        .filter(|x| {
+            !x.as_str()
+                .map(str::trim)
+                .and_then(|s| s.strip_prefix("${{ inputs.")?.strip_suffix(" }}"))
+                .is_some_and(ident)
+        })
+        .cloned()
+        .collect();
+    if fixed.is_empty() {
+        return Err("runs-on names no label but an operator input".into());
+    }
+    let ro = &Value::Sequence(fixed);
+    let mx = matrix_model(j);
+    let evs = judged_for(if_text, ro)?;
+    let mut decided = false;
+    for ev in evs
+        .iter()
+        .map(String::as_str)
+        .filter(|ev| runnable(ev, if_text, pr_only))
+    {
+        decided = true;
+        let outs = runs_on_outcomes(ro, ev, &mx)
+            .map_err(|e| format!("runs-on cannot be decoded on {ev}: {e}"))?;
+        if let Some(o) = outs
+            .iter()
+            .find(|o| o.iter().all(|l| seat_carried(l) || l == PR_POOL_LABEL))
+        {
+            return Err(format!(
+                "labels {o:?} are a subset of the spot seat labels, or unresolved"
+            ));
+        }
+    }
+    // zero runnable events is no positive evidence that the job avoids a spot seat (fail closed)
+    if !decided {
+        return Err("runs-on is on no event the job can run on (fail closed)".into());
+    }
+    Ok(())
+}
+
 fn is_inherit(j: &Mapping) -> bool {
     matches!(key(j, "secrets"), Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("inherit"))
+}
+
+/// The PR-only routing expression the smells call may pass:
+/// `github.event_name == 'pull_request' && '<pool>' || '<else>'`. The PR branch must name tier2 and use only
+/// general-pool labels; the non-PR (else) branch must be clean-room (the release pool). Any other else branch is refused.
+fn smells_pr_expr_ok(x: &str) -> bool {
+    let labels_of = |s: &str| -> Vec<String> {
+        s.trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .map(|l| l.trim().trim_matches('"').to_string())
+            .collect()
+    };
+    let pool_ok = |s: &str, must: &str| {
+        let ls = labels_of(s);
+        ls.iter().any(|l| l == must)
+            && ls
+                .iter()
+                .all(|l| ["self-hosted", "Linux", "X64", must].contains(&l.as_str()))
+    };
+    let Some(inner) = x
+        .trim()
+        .strip_prefix("${{")
+        .and_then(|r| r.strip_suffix("}}"))
+    else {
+        return false;
+    };
+    let Some((left, b)) = inner.trim().rsplit_once(" || '") else {
+        return false;
+    };
+    let Some((cond, a)) = left.rsplit_once(" && '") else {
+        return false;
+    };
+    let (Some(b), Some(a)) = (b.strip_suffix('\''), a.strip_suffix('\'')) else {
+        return false;
+    };
+    cond.trim() == "github.event_name == 'pull_request'"
+        && pool_ok(a, "tier2")
+        && pool_ok(b, "clean-room")
 }
 
 fn judge_external(ctx: &str, u: &str, j: &Mapping, why: &mut Vec<String>) {
@@ -257,12 +502,17 @@ fn judge_external(ctx: &str, u: &str, j: &Mapping, why: &mut Vec<String>) {
     if let Some(Value::Mapping(w)) = key(j, "with") {
         for (k, x) in &w {
             let k = k.as_str().unwrap_or("");
-            let l = k.to_lowercase();
+            // a non-ASCII `with` key is refused, never folded (ORDER 146 r16 item A)
+            let Some(l) = ascii_key(k) else {
+                why.push(format!("{ctx}: non-ASCII `with` key refused: {k:?}"));
+                continue;
+            };
             let routing = ["runs", "label", "runner", "group", "pool"]
                 .iter()
                 .any(|n| l.contains(n));
-            let exact =
-                bare == EXTERNAL_CALLS[0] && l == "runs_on" && x.as_str() == Some(SMELLS_RUNS_ON);
+            let exact = bare == EXTERNAL_CALLS[0]
+                && l == "runs_on"
+                && x.as_str().is_some_and(smells_pr_expr_ok);
             if routing && !exact {
                 why.push(format!(
                     "{ctx}: reusable call passes a runs-on or pool value: {k}"
@@ -272,22 +522,24 @@ fn judge_external(ctx: &str, u: &str, j: &Mapping, why: &mut Vec<String>) {
     }
 }
 
-fn judge_local(ctx: &str, dir: &Path, rel: &str, j: &Mapping, depth: usize, why: &mut Vec<String>) {
-    let ctx = format!("{ctx} via local call ./{rel}");
+/// Judges a plain local callee `name` (`.github/workflows/<name>`), already classified by `local_use`.
+fn judge_local(
+    ctx: &str,
+    dir: &Path,
+    name: &str,
+    j: &Mapping,
+    depth: usize,
+    reach: &PrReach,
+    why: &mut Vec<String>,
+) {
+    let ctx = format!("{ctx} via local call ./.github/workflows/{name}");
     if is_inherit(j) {
         why.push(format!(
             "{ctx}: secrets: inherit to a call not on an allowlist"
         ));
     }
-    let name = rel.strip_prefix(".github/workflows/").unwrap_or("");
-    let plain = !name.is_empty()
-        && !name.contains('/')
-        && !name.contains("..")
-        && (name.ends_with(".yml") || name.ends_with(".yaml"));
-    if !plain || depth >= 3 {
-        return why.push(format!(
-            "{ctx}: not a plain workflow file here (or nested too deep), cannot judge"
-        ));
+    if depth >= 3 {
+        return why.push(format!("{ctx}: nested too deep, cannot judge"));
     }
     let mut inner = Vec::new();
     let top = parse_file(&dir.join(name), name, &mut inner);
@@ -300,47 +552,97 @@ fn judge_local(ctx: &str, dir: &Path, rel: &str, j: &Mapping, depth: usize, why:
     let Some(Value::Mapping(jobs)) = key(&top, "jobs") else {
         return why.push(format!("{ctx}: callee jobs missing, cannot judge"));
     };
+    // the PR events this callee runs under: its own triggers plus every event a caller in this directory reaches it with
+    let pr_events = reach.events_for(name, &top);
     let with = match key(j, "with") {
         Some(Value::Mapping(w)) => w,
         _ => Mapping::new(),
     };
     for (n, cj) in &jobs {
         let cctx = format!("{ctx}: job {}", n.as_str().unwrap_or("?"));
-        let Value::Mapping(cm) = cj else {
-            why.push(format!("{cctx} is not a mapping, cannot judge"));
-            continue;
-        };
-        match key(cm, "runs-on") {
-            None if key(cm, "uses").is_some() => judge_call(&cctx, dir, cm, depth + 1, why),
-            None => why.push(format!("{cctx}: no runs-on and no uses, cannot judge")),
-            Some(ro) => {
-                let input = ro.as_str().and_then(|s| {
-                    s.trim()
-                        .strip_prefix("${{ inputs.")
-                        .and_then(|r| r.strip_suffix(" }}"))
-                });
-                let resolved = match input {
-                    Some(k) => key(&with, k).map_or_else(
-                        || Value::String(format!("${{{{ inputs.{k} }}}}")),
-                        |v| as_json(&v),
-                    ),
-                    None => ro,
-                };
-                if let Err(e) = reaches_spot(cm, &resolved) {
-                    why.push(format!("{cctx}: can land on a spot seat: {e}"));
-                }
-            }
-        }
+        // release reach and release labels are the lib's (`judge` reports its verdict): not re-judged here (ORDER 146 r16)
+        judge_callee_job(&cctx, dir, cj, &with, depth, &pr_events, reach, why);
     }
 }
 
-fn judge_call(ctx: &str, dir: &Path, j: &Mapping, depth: usize, why: &mut Vec<String>) {
+/// Judges one job of a local callee: a reusable call recurses, a runs-on is resolved through the caller's `with`.
+/// A job the callee's PR events reach is judged on those events too: a clean-room runs-on on any of them is red.
+#[allow(clippy::too_many_arguments)]
+fn judge_callee_job(
+    cctx: &str,
+    dir: &Path,
+    cj: &Value,
+    with: &Mapping,
+    depth: usize,
+    pr_events: &[&str],
+    reach: &PrReach,
+    why: &mut Vec<String>,
+) {
+    let Value::Mapping(cm) = cj else {
+        why.push(format!("{cctx} is not a mapping, cannot judge"));
+        return;
+    };
+    let Some(ro) = key(cm, "runs-on") else {
+        if key(cm, "uses").is_some() {
+            judge_call(cctx, dir, cm, depth + 1, reach, why);
+        } else {
+            why.push(format!("{cctx}: no runs-on and no uses, cannot judge"));
+        }
+        return;
+    };
+    match resolve_callee_runs_on(with, &ro) {
+        Ok(resolved) => {
+            if let Err(e) = reaches_spot(cm, &resolved, "", false) {
+                why.push(format!("{cctx}: can land on a spot seat: {e}"));
+            }
+            // judged with the caller's resolved runs-on, so `${{ inputs.K }}` is read as the caller passes it
+            let mut judged = cm.clone();
+            judged.retain(|k, _| {
+                !k.as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("runs-on"))
+            });
+            judged.insert(Value::String("runs-on".into()), resolved);
+            if let Some(w) = pr_matrix_clean_room(&judged, pr_events) {
+                why.push(format!("{cctx}: {w}"));
+            }
+        }
+        Err(e) => why.push(format!("{cctx}: {e}")),
+    }
+}
+
+/// A `${{ inputs.K }}` runs-on resolves to the caller's `with: K` (decoded); any other runs-on stays as written.
+fn resolve_callee_runs_on(with: &Mapping, ro: &Value) -> Result<Value, String> {
+    let input = ro.as_str().and_then(|s| {
+        s.trim()
+            .strip_prefix("${{ inputs.")
+            .and_then(|r| r.strip_suffix(" }}"))
+    });
+    let Some(k) = input else {
+        return Ok(ro.clone());
+    };
+    match key(with, k) {
+        None => Ok(Value::String(format!("${{{{ inputs.{k} }}}}"))),
+        Some(v) => as_json(&v),
+    }
+}
+
+fn judge_call(
+    ctx: &str,
+    dir: &Path,
+    j: &Mapping,
+    depth: usize,
+    reach: &PrReach,
+    why: &mut Vec<String>,
+) {
     let Some(uses) = key(j, "uses") else { return };
     match uses.as_str() {
         None => why.push(format!("{ctx}: `uses` is not a string, cannot judge")),
-        Some(u) => match u.strip_prefix("./") {
-            Some(local) => judge_local(ctx, dir, local, j, depth, why),
-            None => judge_external(ctx, u, j, why),
+        Some(u) => match local_use(u) {
+            LocalUse::Plain(name) => judge_local(ctx, dir, &name, j, depth, reach, why),
+            LocalUse::Refused => why.push(format!(
+                "{ctx}: local uses {u:?} refused, cannot judge: only ./.github/workflows/<name>.yml|.yaml (fail closed)"
+            )),
+            LocalUse::External => judge_external(ctx, u, j, why),
         },
     }
 }
@@ -348,9 +650,11 @@ fn judge_call(ctx: &str, dir: &Path, j: &Mapping, depth: usize, why: &mut Vec<St
 /// A step that touches the repo, a cache or an artifact needs a token: on a moved job it must be
 /// skipped on `pull_request`.
 fn step_needs_pr_skip(step: &Mapping) -> bool {
-    let uses = key(step, "uses")
-        .and_then(|u| u.as_str().map(str::to_lowercase))
-        .unwrap_or_default();
+    // a non-ASCII `uses:` is treated as a repo-touching step (fail closed, ORDER 146 r16 item A)
+    let raw = key(step, "uses").and_then(|u| u.as_str().map(str::to_owned));
+    let Some(uses) = raw.as_deref().map_or(Some(String::new()), ascii_key) else {
+        return true;
+    };
     [
         "actions/checkout",
         "actions/cache",
@@ -368,11 +672,14 @@ fn check_moved(ctx: &str, j: &Mapping, canon: &str, all: &[String], why: &mut Ve
             "{ctx}: runs-on is not its one canonical value: {other:?}"
         )),
     }
-    let want: Value = serde_yaml::from_str("contents: read").unwrap();
+    let want: Value = serde_yaml::from_str("contents: read").expect("fixture YAML parses");
     if key(j, "permissions").as_ref() != Some(&want) {
         why.push(format!("{ctx}: permissions are not exactly contents: read"));
     }
     for s in all {
+        // a detection scan over free text, not a label, job name or uses: it keeps the Unicode fold, because folding
+        // more (KELVIN SIGN reads as 'k' in "token") flags more, the fail-closed direction. Refusing every non-ASCII
+        // run script instead turns the real tree red (ci.yml has a Σ in its run text). (ORDER 146 r16 item A)
         let l = s.to_lowercase();
         if ["secrets", "id-token", "token", "write"]
             .iter()
@@ -405,7 +712,16 @@ fn check_moved(ctx: &str, j: &Mapping, canon: &str, all: &[String], why: &mut Ve
     }
 }
 
-fn judge_job(file: &str, dir: &Path, name: &str, job: &Value, is_ci: bool, why: &mut Vec<String>) {
+fn judge_job(
+    file: &str,
+    dir: &Path,
+    name: &str,
+    job: &Value,
+    is_ci: bool,
+    pr_only: bool,
+    reach: &PrReach,
+    why: &mut Vec<String>,
+) {
     let ctx = format!("{file}: job {name}");
     let Value::Mapping(j) = job else {
         return why.push(format!("{ctx} is not a mapping, cannot judge"));
@@ -420,10 +736,27 @@ fn judge_job(file: &str, dir: &Path, name: &str, job: &Value, is_ci: bool, why: 
         }
     }
     let uses = key(j, "uses").is_some();
+    let if_text = key(j, "if")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
     match (&canon, key(j, "runs-on")) {
         (Some(c), _) => check_moved(&ctx, j, c, &all, why),
+        (None, Some(ro)) if on_pr_pool_mx(name, &matrix_model(j), &ro, &if_text, pr_only) => {}
+        // a plain list naming the PR pool that on_pr_pool refused (push-capable workflow, no PR-only `if:`) gets its
+        // own message here; `reaches_spot` would refuse it too (letters-then-digits rule in `seat_carried`).
+        (None, Some(Value::Sequence(q)))
+            if q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL))
+                && !q.iter().any(|x| x.as_str().is_some_and(spot_only_label))
+                && !q
+                    .iter()
+                    .any(|x| x.as_str().is_some_and(|s| s.contains("${{"))) =>
+        {
+            why.push(format!(
+                "{ctx}: plain tier2 list on a push-capable workflow without a PR-only `if:`"
+            ));
+        }
         (None, Some(ro)) => {
-            if let Err(e) = reaches_spot(j, &ro) {
+            if let Err(e) = reaches_spot(j, &ro, &if_text, pr_only) {
                 why.push(format!("{ctx}: can land on a spot seat: {e}"));
             }
         }
@@ -431,7 +764,7 @@ fn judge_job(file: &str, dir: &Path, name: &str, job: &Value, is_ci: bool, why: 
         (None, None) => {}
     }
     if uses {
-        judge_call(&ctx, dir, j, 0, why);
+        judge_call(&ctx, dir, j, 0, reach, why);
     }
 }
 
@@ -453,6 +786,7 @@ fn check_workflow_level(base: &str, top: &Mapping, why: &mut Vec<String>) {
         }
         let mut names = all_scalars(v, &mut Vec::new());
         names.push(ks.to_string());
+        // a detection scan over free text, not a label, job name or uses: the wider fold is the fail-closed direction
         for s in names
             .iter()
             .filter(|s| s.to_lowercase().contains("secrets"))
@@ -681,7 +1015,6 @@ fn earlier_step_ok(s: &Mapping) -> bool {
         }
 }
 
-/// The `on:` key (`on` is a string here, but a YAML 1.1 reader makes it `true`, so accept both).
 fn on_block(top: &Mapping) -> Option<Mapping> {
     top.iter()
         .find(|(k, _)| {
@@ -838,6 +1171,12 @@ fn parse_file(path: &Path, base: &str, why: &mut Vec<String>) -> Option<Value> {
     let doc: Value = serde_yaml::from_str(&text)
         .map_err(|e| why.push(format!("{base}: does not parse (cannot judge): {e}")))
         .ok()?;
+    if let Some(k) = case_variant_key(&doc) {
+        why.push(format!(
+            "{base}: case-variant duplicate key {k:?} (fail closed)"
+        ));
+        return None;
+    }
     let mut unmodeled = Vec::new();
     all_scalars(&doc, &mut unmodeled);
     unmodeled
@@ -846,7 +1185,7 @@ fn parse_file(path: &Path, base: &str, why: &mut Vec<String>) -> Option<Value> {
     Some(doc)
 }
 
-fn judge_file(path: &Path, why: &mut Vec<String>) {
+fn judge_file(path: &Path, reach: &PrReach, why: &mut Vec<String>) {
     let base = path.file_name().unwrap().to_string_lossy().to_string();
     let Some(doc) = parse_file(path, &base, why) else {
         return;
@@ -854,16 +1193,27 @@ fn judge_file(path: &Path, why: &mut Vec<String>) {
     let Value::Mapping(top) = &doc else {
         return why.push(format!("{base}: document is not a mapping, cannot judge"));
     };
+    for (job, w) in runs_on_shape_refusals(top) {
+        why.push(format!("{base}: job {job}: runs-on shape refused: {w}"));
+    }
     let Some(Value::Mapping(jobs)) = key(top, "jobs") else {
         return why.push(format!(
             "{base}: jobs is missing or not a mapping, cannot judge"
         ));
     };
     let is_ci = base == "ci.yml";
+    let pr_only = only_pull_request(top);
     let dir = path.parent().unwrap_or(Path::new("."));
+    // the PR events this file's jobs run under: its own triggers plus every event a caller in the directory reaches it with
+    let on_pr = reach.events_for(&base, top);
     for (n, j) in &jobs {
+        if let Value::Mapping(jm) = j {
+            if let Some(w) = pr_matrix_clean_room(jm, &on_pr) {
+                why.push(format!("{base}: job {}: {w}", n.as_str().unwrap_or("?")));
+            }
+        }
         match n.as_str() {
-            Some(n) => judge_job(&base, dir, n, j, is_ci, why),
+            Some(n) => judge_job(&base, dir, n, j, is_ci, pr_only, reach, why),
             None => why.push(format!("{base}: non-string job id, cannot judge")),
         }
     }
@@ -893,8 +1243,22 @@ fn judge(dir: &Path) -> Result<usize, Vec<String>> {
             dir.display()
         )]);
     }
+    // every file's text, so one reach over the directory decides which events each callee runs under
+    let texts: Vec<(String, String)> = files
+        .iter()
+        .filter_map(|f| {
+            let name = f.file_name()?.to_string_lossy().to_string();
+            Some((name, fs::read_to_string(f).ok()?))
+        })
+        .collect();
+    let reach = PrReach::of(&texts);
     let mut why = Vec::new();
-    files.iter().for_each(|f| judge_file(f, &mut why));
+    files.iter().for_each(|f| judge_file(f, &reach, &mut why));
+    // the lib's verdict on the same directory is part of this judge (ORDER 146 r16): release reach and release
+    // labels are judged once, there
+    if let Err(lib) = provable_contracts::pr_runner_labels::judge_dir(dir) {
+        why.extend(lib);
+    }
     if why.is_empty() {
         Ok(files.len())
     } else {
@@ -1030,36 +1394,33 @@ fn empty_and_missing_dir_fail() {
 const PR_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "pr-x64", "aprender"];
 const OTHER_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "clean-room", "intel"];
 
-/// `github.event_name == 'pull_request' && fromJSON('A') || fromJSON('B')` -> Ok when A is exactly PR_BRANCH
-/// and B exactly OTHER_BRANCH (so no intel on the pr-x64 branch, no pr-x64 on any other event).
+/// Decoded by the lib's evaluator on every event the judge walks: `pull_request` must land on exactly PR_BRANCH
+/// and every other event (listed or not) on exactly OTHER_BRANCH (so no intel on the pr-x64 branch, no pr-x64 on
+/// any other event).
 fn event_split(ro: &Value) -> Result<(), String> {
-    let s = ro.as_str().ok_or("runs-on is not an expression string")?;
-    let inner = s
-        .trim()
-        .strip_prefix("${{")
-        .and_then(|r| r.strip_suffix("}}"))
-        .map(str::trim)
-        .ok_or("runs-on is not a ${{ }} expression")?;
-    let (a, b) = ternary(inner).ok_or("runs-on is not `cond && fromJSON(A) || fromJSON(B)`")?;
-    let (cond, _) = inner.rsplit_once(" && fromJSON('").ok_or("no && branch")?;
-    if cond.trim() != "github.event_name == 'pull_request'" {
-        return Err(format!("condition is not the pull_request test: {cond}"));
-    }
-    let labels = |t: &str| serde_yaml::from_str::<Vec<String>>(t).map_err(|e| e.to_string());
-    if labels(a)? != PR_BRANCH {
-        return Err(format!("pull_request branch is not {PR_BRANCH:?}: {a}"));
-    }
-    if labels(b)? != OTHER_BRANCH {
-        return Err(format!(
-            "non-pull_request branch is not {OTHER_BRANCH:?}: {b}"
-        ));
+    ro.as_str().ok_or("runs-on is not an expression string")?;
+    let lower = |b: &[&str]| b.iter().map(|l| l.to_ascii_lowercase()).collect::<Vec<_>>();
+    let (pr, other) = (lower(&PR_BRANCH), lower(&OTHER_BRANCH));
+    // the one event list the lib gives: the known events, the unlisted default, and every event the expression
+    // compares by name (an arm for `github.event_name == 'sponsorship'` is judged too)
+    for ev in judged_for("", ro)? {
+        let outs = runs_on_outcomes(ro, &ev, &Ok(None))
+            .map_err(|e| format!("runs-on cannot be decoded on {ev}: {e}"))?;
+        let (want, name) = if ev == "pull_request" {
+            (&pr, "pull_request branch")
+        } else {
+            (&other, "non-pull_request branch")
+        };
+        if outs.len() != 1 || &outs[0] != want {
+            return Err(format!("{name} on {ev} is not {want:?}: {outs:?}"));
+        }
     }
     Ok(())
 }
 
 fn real_runs_on(file: &str, job: &str) -> Value {
     let text = fs::read_to_string(repo().join(".github/workflows").join(file)).unwrap();
-    let doc: Value = serde_yaml::from_str(&text).unwrap();
+    let doc: Value = serde_yaml::from_str(&text).expect("fixture YAML parses");
     doc["jobs"][job]["runs-on"].clone()
 }
 
@@ -1163,11 +1524,18 @@ fn subset_label_lists_are_red() {
         );
     }
     // a group on the non-spot list, and a label no seat carries, are fine
-    for ok in [
-        "{group: Default}",
-        "[self-hosted, Linux, clean-room]",
-        "[self-hosted, other-pool]",
-    ] {
+    // a group with no labels is unreadable for labels: the lib refuses it (fail closed), and this judge reports that
+    red_in(
+        &dir_with(&[("a.yml", &wf("{group: Default}"))]),
+        "group-only-unjudgeable",
+        "is not a scalar or a list",
+    );
+    // a self-hosted list with no discriminating label is refused by the lib on a PR path (ORDER 146 r16)
+    assert!(
+        judge(dir_with(&[("a.yml", &wf("[self-hosted, other-pool]"))]).path()).is_err(),
+        "self-hosted list without a discriminating label must be refused"
+    );
+    for ok in ["[self-hosted, Linux, clean-room]"] {
         assert!(
             judge(dir_with(&[("a.yml", &wf(ok))]).path()).is_ok(),
             "false red: {ok}"
@@ -1208,8 +1576,12 @@ fn unresolvable_expressions_are_red() {
         )]);
         red_in(&d, &format!("unresolved-{i}"), "spot seat");
     }
-    // the macOS list: a literal label no seat carries beside one unresolved element is fine
-    let mac = wf("[self-hosted, macOS, ARM64, apple-silicon, \"${{ inputs.runner_label }}\"]");
+    // the macOS list: a literal label no seat carries beside one operator input is fine, on the dispatch-only
+    // trigger that gives the input meaning (mini-probe.yml). The same element on push is refused by the allowlist.
+    let mac = "on: workflow_dispatch\njobs:\n  t:\n    runs-on: [self-hosted, macOS, ARM64, apple-silicon, \"${{ inputs.runner_label }}\"]\n    steps: []\n";
+    let push_input =
+        wf("[self-hosted, macOS, ARM64, apple-silicon, \"${{ inputs.runner_label }}\"]");
+    assert!(judge(dir_with(&[("a.yml", &push_input)]).path()).is_err());
     assert!(judge(dir_with(&[("a.yml", &mac)]).path()).is_ok());
 }
 
@@ -1295,6 +1667,7 @@ fn reusable_calls_are_judged() {
         ("external-with-runner-label", call("    uses: paiml/.github/.github/workflows/pr-gate.yml@8289382dfd2852714a7fa14868a7545c91cd98e6\n    with:\n      runner_label: x\n"), "passes a runs-on"),
         ("external-secrets", call("    uses: paiml/.github/.github/workflows/pr-gate.yml@8289382dfd2852714a7fa14868a7545c91cd98e6\n    secrets: inherit\n"), "passes secrets"),
         ("external-smells-wrong-runs-on", call("    uses: paiml/.github/.github/workflows/runner-smells.yml@d768b8ac5abfa7d0038470fd38023a15323ac0aa\n    with:\n      runs_on: '[\"self-hosted\",\"Linux\"]'\n"), "passes a runs-on"),
+        ("external-smells-expr-else-not-clean-room", call("    uses: paiml/.github/.github/workflows/runner-smells.yml@d768b8ac5abfa7d0038470fd38023a15323ac0aa\n    with:\n      runs_on: '${{ github.event_name == ''pull_request'' && ''[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]'' || ''[\"self-hosted\",\"Linux\",\"X64\"]'' }}'\n"), "passes a runs-on"),
         ("local-missing", call("    uses: ./.github/workflows/absent.yml\n"), "unreadable"),
         ("local-escape", call("    uses: ./.github/workflows/../../x.yml\n"), "cannot judge"),
         ("local-inherit", call("    uses: ./.github/workflows/callee.yml\n    secrets: inherit\n"), "secrets: inherit"),
@@ -1325,7 +1698,11 @@ fn reusable_calls_are_judged() {
     );
     let ok = call("    uses: ./.github/workflows/callee.yml\n    with:\n      ro: '[\"self-hosted\",\"Linux\",\"clean-room\"]'\n");
     let w = judge(dir_with(&[("a.yml", &ok), ("callee.yml", by_input)]).path()).unwrap_err();
-    assert!(w.iter().all(|x| x.starts_with("callee.yml")), "{w:?}");
+    assert!(
+        w.iter()
+            .all(|x| x.trim_start_matches("FAIL ").starts_with("callee.yml")),
+        "{w:?}"
+    );
 }
 
 // the three moved jobs: canonical expression only, and nowhere else
@@ -1565,4 +1942,953 @@ fn guard_is_wired_unmasked_into_every_event() {
     }
     let gone = real_mut("  mg-reuse-self-test:\n", "  mg-reuse-self-test-renamed:\n");
     red("job-renamed", &gone, "mg-reuse-self-test");
+}
+
+#[test]
+fn pr_pool_or_branch_is_not_exempt() {
+    // a PR-event term that is only one OR branch must not exempt the pool: a push run would land on it
+    let or_branch = Value::String(
+        r#"${{ github.event_name == 'push' || github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') }}"#.to_string(),
+    );
+    assert!(!on_pr_pool("build", &or_branch, "", false));
+    let leading = Value::String(
+        r#"${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') }}"#
+            .to_string(),
+    );
+    assert!(on_pr_pool("build", &leading, "", false));
+    // a trailing tier2 branch reaches the pool on push: refused
+    let trailing_pool = Value::String(
+        r#"${{ github.event_name == 'pull_request' && 'x' || fromJSON('["self-hosted","tier2"]') }}"#
+            .to_string(),
+    );
+    assert!(!on_pr_pool("build", &trailing_pool, "", false));
+    // PR tier2, non-PR clean-room (book-contracts shape): exempt
+    let pr_or_clean = Value::String(
+        r#"${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') || fromJSON('["self-hosted","clean-room"]') }}"#
+            .to_string(),
+    );
+    assert!(on_pr_pool("build", &pr_or_clean, "", false));
+    // non-literal OR tails land wherever the variable points on push: not exempt (red if or_tails_literal is dropped)
+    for tail in ["fromJSON(vars.SPOT_LABELS)", "inputs.runner", "matrix.x"] {
+        let v = Value::String(format!(
+            r#"${{{{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') || {tail} }}}}"#
+        ));
+        assert!(!on_pr_pool("build", &v, "", false), "{tail}");
+    }
+    // N9 shape A: a non-literal PR branch with literal arrays around it (red if pool_grammar_literal is dropped)
+    let a = Value::String(
+        r#"${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') && fromJSON(vars.SPOT) || fromJSON('["self-hosted","Linux","clean-room"]') }}"#
+            .to_string(),
+    );
+    assert!(!on_pr_pool("build", &a, "", false));
+    // N9 shape B: PR event in `if:`, non-literal head, literal tier2 tail
+    let b = Value::String(
+        r#"${{ fromJSON(vars.SPOT) || fromJSON('["self-hosted","tier2"]') }}"#.to_string(),
+    );
+    assert!(!on_pr_pool(
+        "build",
+        &b,
+        "${{ github.event_name == 'pull_request' && true }}",
+        false
+    ));
+    // if-led with a single literal tier2 array stays exempt
+    let c = Value::String(r#"${{ fromJSON('["self-hosted","tier2"]') }}"#.to_string());
+    assert!(on_pr_pool(
+        "build",
+        &c,
+        "${{ github.event_name == 'pull_request' && true }}",
+        false
+    ));
+}
+
+#[test]
+fn pr_light_shape_is_exempt_and_its_neighbours_are_not() {
+    // N10: the live ci.yml pr-light job (`if:` + runs-on, verbatim). Mutation: restore `tails.is_empty() &&
+    // literal_array(head)` as the only if-led arm of pool_grammar_literal -> the first assert goes red.
+    let pr_if =
+        "${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}";
+    let pr_light = Value::String(
+        r#"${{ vars.PR_LIGHT_POOL == 'pr-x64' && fromJSON('["self-hosted","Linux","X64","pr-x64"]') || fromJSON('["self-hosted","Linux","X64","tier2"]') }}"#
+            .to_string(),
+    );
+    assert!(on_pr_pool("pr-light", &pr_light, pr_if, false));
+    // the same string without the PR-only `if:` is not exempt (push would reach tier2)
+    assert!(!on_pr_pool("pr-light", &pr_light, "", false));
+    // a cond carrying its own array or fromJSON cannot be judged
+    let fj = Value::String(
+        r#"${{ fromJSON(vars.X) && fromJSON('["self-hosted","tier2"]') || fromJSON('["self-hosted","clean-room"]') }}"#
+            .to_string(),
+    );
+    assert!(!on_pr_pool("build", &fj, pr_if, false));
+    // Haiku N10: a spot label beside tier2 in the PR branch. Mutation: drop `&& !ls.iter().any(spot_only)` from
+    // names_pool -> both asserts below go red.
+    let burst_pr = Value::String(
+        r#"${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","burst-x64","tier2"]') || fromJSON('["self-hosted","Linux","clean-room"]') }}"#
+            .to_string(),
+    );
+    assert!(!on_pr_pool("build", &burst_pr, "", false));
+    let burst_if =
+        Value::String(r#"${{ fromJSON('["self-hosted","burst-x64","tier2"]') }}"#.to_string());
+    assert!(!on_pr_pool("build", &burst_if, pr_if, false));
+    // Opus N11: text outside the `if:`'s one `${{ }}` makes it an always-true string. Mutation: make
+    // if_single_expr return true -> both asserts go red.
+    let trailing_if = "${{ github.event_name == 'pull_request' && true }} x";
+    let c = Value::String(r#"${{ fromJSON('["self-hosted","tier2"]') }}"#.to_string());
+    assert!(!on_pr_pool("build", &c, trailing_if, false));
+    let list: Value =
+        serde_yaml::from_str(r#"[self-hosted, Linux, X64, tier2]"#).expect("fixture YAML parses");
+    assert!(!on_pr_pool("deploy", &list, trailing_if, false));
+}
+
+#[test]
+fn pr_only_refuses_merge_group() {
+    // mutation: put merge_group back in only_pull_request -> the second assert goes red
+    let pr: Mapping = serde_yaml::from_str("on:\n  pull_request: {}").expect("fixture YAML parses");
+    let mg: Mapping = serde_yaml::from_str("on:\n  pull_request: {}\n  merge_group: {}")
+        .expect("fixture YAML parses");
+    assert!(only_pull_request(&pr));
+    assert!(!only_pull_request(&mg));
+}
+
+#[test]
+fn pr_pool_plain_list_needs_pr_only_workflow_or_pr_if() {
+    // book.yml `deploy` shape: push-capable workflow, plain tier2 list, no PR `if:` -> judged (red)
+    let list: Value =
+        serde_yaml::from_str(r#"[self-hosted, Linux, X64, tier2]"#).expect("fixture YAML parses");
+    assert!(!on_pr_pool("deploy", &list, "", false));
+    assert!(on_pr_pool("deploy", &list, "", true));
+    assert!(on_pr_pool(
+        "deploy",
+        &list,
+        "${{ github.event_name == 'pull_request' && true }}",
+        false
+    ));
+}
+
+#[test]
+fn judge_job_refuses_pr_only_plain_list_with_spot_label() {
+    // Haiku 5d707109 finding 1: a plain list naming tier2 AND a spot label must be refused even when the workflow is
+    // pull_request-only. Mutation: drop `!q.iter().any(..spot_only_label)` from the Sequence arm of on_pr_pool -> the
+    // on_pr_pool assert and the judge_job assert both go red (judge_job accepts the job with no finding).
+    let list: Value = serde_yaml::from_str(r#"[self-hosted, Linux, burst-x64, tier2]"#)
+        .expect("fixture YAML parses");
+    assert!(!on_pr_pool("build", &list, "", true));
+    let job: Value =
+        serde_yaml::from_str("runs-on: [self-hosted, Linux, burst-x64, tier2]\nsteps: []")
+            .expect("fixture YAML parses");
+    let mut why = Vec::new();
+    judge_job(
+        "pr-gate.yml",
+        Path::new("."),
+        "build",
+        &job,
+        false,
+        true,
+        &PrReach::default(),
+        &mut why,
+    );
+    assert!(
+        why.iter().any(|w| w.contains("can land on a spot seat")),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn judge_job_refuses_push_tier2_plain_list() {
+    // The assert below pins the MESSAGE text "plain tier2 list" only. Mutation: delete the plain-tier2 message arm in
+    // judge_job -> the list falls through to reaches_spot, which refuses it with a different message, and this
+    // assert goes red. The refusal itself does not depend on the arm: seat_carried refuses the same list.
+    let job: Value = serde_yaml::from_str("runs-on: [self-hosted, Linux, X64, tier2]\nsteps: []")
+        .expect("fixture YAML parses");
+    let mut why = Vec::new();
+    judge_job(
+        "book.yml",
+        Path::new("."),
+        "deploy",
+        &job,
+        false,
+        false,
+        &PrReach::default(),
+        &mut why,
+    );
+    assert!(
+        why.iter().any(|w| w.contains("plain tier2 list")),
+        "{why:?}"
+    );
+    let mut ok = Vec::new();
+    judge_job(
+        "book.yml",
+        Path::new("."),
+        "deploy",
+        &job,
+        false,
+        true,
+        &PrReach::default(),
+        &mut ok,
+    );
+    assert!(ok.is_empty(), "{ok:?}");
+    // workspace-test-ran shape: `!cancelled() &&` leads but the PR event is a pure-AND conjunct
+    let ran: Value = serde_yaml::from_str(
+        "if: ${{ !cancelled() && github.event_name == 'pull_request' }}\nruns-on: [self-hosted, Linux, tier2]\nsteps: []",
+    )
+    .expect("fixture YAML parses");
+    let mut r = Vec::new();
+    judge_job(
+        "ci.yml",
+        Path::new("."),
+        "x",
+        &ran,
+        false,
+        false,
+        &PrReach::default(),
+        &mut r,
+    );
+    assert!(r.is_empty(), "{r:?}");
+    // the real ci.yml:844 `if:` (draft != true, needs.X.result) must stay accepted
+    let real: Value = serde_yaml::from_str(
+        "if: ${{ !cancelled() && needs.workspace-test-shard.result == 'success' && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}\nruns-on: [self-hosted, Linux, tier2]\nsteps: []",
+    )
+    .expect("fixture YAML parses");
+    let mut rr = Vec::new();
+    judge_job(
+        "ci.yml",
+        Path::new("."),
+        "x",
+        &real,
+        false,
+        false,
+        &PrReach::default(),
+        &mut rr,
+    );
+    assert!(rr.is_empty(), "{rr:?}");
+    // negated/OR-tailed PR event is push-capable: must be refused
+    // (mutation: revert pr_event_conjunct to a substring or blocklist test, or drop the `||` refusal in if_pr_only -> red)
+    for cond in [
+        "!cancelled() && !(github.event_name == 'pull_request')",
+        "!cancelled() && (github.event_name == 'pull_request') == false",
+        "!cancelled() && github.event_name == 'pull_request_target'",
+        "! (always() && github.event_name == 'pull_request' && true)",
+        "(always() && github.event_name == 'pull_request') == 0",
+        "github.event_name == 'pull_request' && false || always()",
+        "github.event_name == 'pull_request' && false || github.event_name == 'push'",
+    ] {
+        let neg: Value = serde_yaml::from_str(&format!(
+            "if: ${{{{ {cond} }}}}\nruns-on: [self-hosted, Linux, tier2]\nsteps: []"
+        ))
+        .expect("fixture YAML parses");
+        let mut n = Vec::new();
+        judge_job(
+            "ci.yml",
+            Path::new("."),
+            "x",
+            &neg,
+            false,
+            false,
+            &PrReach::default(),
+            &mut n,
+        );
+        assert!(!n.is_empty(), "{cond}: accepted");
+    }
+}
+
+#[test]
+fn smells_unconditional_tier2_literal_is_refused() {
+    assert!(!smells_pr_expr_ok(r#"["self-hosted","tier2"]"#));
+}
+
+/// The shell guard is part of this suite: its fixture test and the real-tree run must both pass.
+#[test]
+fn pr_runner_label_guard_scripts_pass() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for s in [
+        "scripts/check-pr-runner-labels-test.sh",
+        "scripts/check-pr-runner-labels.sh",
+    ] {
+        let st = std::process::Command::new("sh")
+            .arg(root.join(s))
+            .current_dir(&root)
+            .status()
+            .expect("sh runs");
+        assert!(st.success(), "{s} failed");
+    }
+}
+
+#[test]
+fn pr_matrix_clean_room_row_is_red() {
+    // Round 12: a pull_request job on `${{ matrix.labels }}` with a clean-room row is refused; a tier2-only matrix and a
+    // push-only job pass. Mutation: make pr_matrix_clean_room return None -> the first assert goes red.
+    let y = |extra: &str, row: &str| {
+        format!("on:\n  pull_request:\njobs:\n  lint:\n{extra}    runs-on: ${{{{ matrix.labels }}}}\n    strategy:\n      matrix:\n        labels: ['{row}']\n    steps: []\n")
+    };
+    let d = dir_with(&[(
+        "pr.yml",
+        &y("", r#"["self-hosted","Linux","X64","clean-room"]"#),
+    )]);
+    red_in(&d, "pr.yml", "matrix row names clean-room");
+    let ok = dir_with(&[("pr.yml", &y("", r#"["self-hosted","Linux","X64","tier2"]"#))]);
+    assert!(judge(ok.path()).is_ok());
+}
+
+#[test]
+fn tier2_split_is_green_on_pull_request_and_red_on_pull_request_target() {
+    // ORDER 146 split: `event_name == 'pull_request' && tier2 || clean-room`. Under pull_request_target the left side is
+    // false, so the job lands on clean-room. Mutation: pass PR_EVENTS (both events) to pr_clean_room_reason in
+    // pr_matrix_clean_room -> the pull_request-only assert goes red; ignore pull_request_target -> the second goes red.
+    let y = |on: &str| {
+        format!("on:\n{on}jobs:\n  lint:\n    runs-on: ${{{{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}}}\n    steps: []\n")
+    };
+    let ok = dir_with(&[("pr.yml", &y("  pull_request:\n"))]);
+    assert!(judge(ok.path()).is_ok(), "{:?}", judge(ok.path()));
+    let bad = dir_with(&[("pr.yml", &y("  pull_request:\n  pull_request_target:\n"))]);
+    red_in(&bad, "pr.yml", "clean-room");
+}
+
+#[test]
+fn pr_matrix_clean_room_multiline_flow_map_is_red() {
+    // Round 14 parity with the awk fixture bad-pr-matrix-clean-room-inline-multiline: a strategy flow map split across
+    // lines is parsed as YAML, so the clean-room row is still seen. Mutation: make pr_matrix_clean_room return None -> red.
+    let y = "on:\n  pull_request:\njobs:\n  lint:\n    runs-on: ${{ matrix.labels }}\n    strategy: {matrix: {labels: [\n        [self-hosted, Linux, X64, clean-room]]}}\n    steps: []\n";
+    let d = dir_with(&[("pr.yml", y)]);
+    red_in(&d, "pr.yml", "matrix row names clean-room");
+}
+
+#[test]
+fn pr_matrix_clean_room_every_strategy_form_is_red() {
+    // Round 15 parity with the awk fixtures (block, inline, split-brace, next-line-brace): all four spellings of one matrix are
+    // refused. Mutation: make pr_matrix_clean_room return None -> every form goes green.
+    let head = "on:\n  pull_request:\njobs:\n  lint:\n    runs-on: ${{ matrix.labels }}\n";
+    let row = "[self-hosted, Linux, X64, clean-room]";
+    for strat in [
+        format!("    strategy:\n      matrix:\n        labels: [{row}]\n"),
+        format!("    strategy: {{matrix: {{labels: [{row}]}}}}\n"),
+        format!("    strategy:\n      {{\n        matrix: {{labels: [{row}]}}}}\n"),
+        format!("    strategy:\n      {{matrix: {{\n        labels: [{row}]}}}}\n"),
+    ] {
+        let d = dir_with(&[("pr.yml", &format!("{head}{strat}    steps: []\n"))]);
+        red_in(&d, "pr.yml", "matrix row names clean-room");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// ORDER 146 / aprender#7781, agy example 4: red-first tests. Each asserts the specific clean-room reason
+// ("matrix row names clean-room"), not the generic spot-seat reason, so it is RED on the old logic.
+
+/// The reasons `judge` gives for one ci.yml holding `yaml`; empty when the file passes.
+fn spot_reasons(yaml: &str) -> Vec<String> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("ci.yml"), yaml).expect("write ci.yml");
+    judge(dir.path()).err().unwrap_or_default()
+}
+
+fn names_clean_room(yaml: &str) -> bool {
+    spot_reasons(yaml)
+        .iter()
+        .any(|w| w.contains("matrix row names clean-room"))
+}
+
+#[test]
+fn agy4_tier2_substring_in_matrix_key_does_not_hide_clean_room_row() {
+    // the old `ro.contains("tier2")` short-circuit skipped the clean-room check for `${{ matrix.tier2_pool }}`.
+    let yaml = "on:\n  pull_request:\njobs:\n  t:\n    strategy:\n      matrix:\n        include:\n          - tier2_pool: [self-hosted, Linux, X64, clean-room]\n    runs-on: ${{ matrix.tier2_pool }}\n    steps: []\n";
+    assert!(
+        names_clean_room(yaml),
+        "clean-room row behind a tier2 key was not judged"
+    );
+}
+
+#[test]
+fn agy4_clean_room_row_in_any_case_is_judged() {
+    // the clean-room match was case-sensitive, so the same runner label written `CLEAN-ROOM` passed.
+    let yaml = "on:\n  pull_request:\njobs:\n  t:\n    strategy:\n      matrix:\n        include:\n          - pool: CLEAN-ROOM\n    runs-on: ${{ matrix.pool }}\n    steps: []\n";
+    assert!(
+        names_clean_room(yaml),
+        "CLEAN-ROOM matrix row was not judged"
+    );
+}
+
+#[test]
+fn agy4_scalar_on_pull_request_is_a_pr_event() {
+    // `on: pull_request` (scalar) was read as "not a PR event" because on_block reads only a mapping `on:`.
+    let yaml = "on: pull_request\njobs:\n  t:\n    strategy:\n      matrix:\n        include:\n          - pool: [self-hosted, Linux, X64, clean-room]\n    runs-on: ${{ matrix.pool }}\n    steps: []\n";
+    assert!(
+        names_clean_room(yaml),
+        "scalar `on: pull_request` skipped the clean-room matrix check"
+    );
+}
+
+#[test]
+fn agy4_sequence_runs_on_with_matrix_element_is_judged() {
+    // a list runs-on was skipped by pr_matrix_clean_room, which read only a string runs-on.
+    let yaml = "on:\n  pull_request:\njobs:\n  t:\n    strategy:\n      matrix:\n        include:\n          - pool: [self-hosted, Linux, X64, clean-room]\n    runs-on: [self-hosted, Linux, X64, \"${{ matrix.pool }}\"]\n    steps: []\n";
+    assert!(
+        names_clean_room(yaml),
+        "list runs-on with a clean-room matrix element was not judged"
+    );
+}
+
+#[test]
+fn agy4_release_named_matrix_tier2_job_is_refused() {
+    // guard, not a red-first proof: the spot-seat rule refuses this shape on the old logic too. It pins that a
+    // release-named job is refused, so the name exemption cannot let a tier2 matrix through.
+    let yaml =
+        include_str!("../../../scripts/tests/runner-labels/agy4-matrix-tier2-release/ci.yml");
+    assert!(
+        spot_reasons(yaml)
+            .iter()
+            .any(|w| w.contains("job sign-artifacts")),
+        "release-named tier2 matrix job was exempt from the spot rules"
+    );
+}
+
+#[test]
+fn agy4_sequence_runs_on_with_expression_spot_element_is_refused() {
+    // agy finding 4: a `${{ }}` element in a sequence runs-on was not decoded, so `'burst-x64'` passed as an
+    // opaque string and the PR-pool exemption let a non-aggregator job reach a spot seat on pull_request.
+    let yaml = "on: pull_request\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, tier2, \"${{ 'burst-x64' }}\"]\n    steps: []\n";
+    assert!(
+        spot_reasons(yaml)
+            .iter()
+            .any(|w| w.contains("can land on a spot seat")),
+        "sequence runs-on with a `${{{{ }}}}` spot element was exempt from the spot rules"
+    );
+}
+
+#[test]
+fn agy5_fromjson_unicode_escape_spot_label_on_push_is_refused() {
+    // agy finding 5: the `\u0062urst-x64` escape only becomes `burst-x64` once fromJSON decodes it, and the
+    // PR-led string was exempt because its `||` tail carried no literal "burst". On push the tail runs.
+    let yaml = r#"on: push
+jobs:
+  t:
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","\u0062urst-x64","\u0062urst-public"]') }}
+    steps: []
+"#;
+    assert!(
+        spot_reasons(yaml)
+            .iter()
+            .any(|w| w.contains("can land on a spot seat")),
+        "fromJSON with a unicode-escaped spot label on push was exempt from the spot rules"
+    );
+}
+
+/// class 3: an `if:` the old literal parser read as a PR gate can run on push and merge_group, so a tier2 runs-on
+/// there is not exempt from the spot rules.
+#[test]
+fn mixed_text_or_erased_operator_if_is_not_a_pr_gate() {
+    let ro = Value::Sequence(
+        ["self-hosted", "Linux", "X64", "tier2"]
+            .iter()
+            .map(|s| Value::String(s.to_string()))
+            .collect(),
+    );
+    for cond in [
+        "${{ true }} && github.event_name == 'pull_request' && ${{ true }}",
+        "${{ true }} && github.event_name == 'pull_request'",
+        "github.event_name == 'pull_request' != always()",
+        "github.event_name == 'pull_request' != !cancelled()",
+    ] {
+        assert!(
+            !on_pr_pool("build", &ro, cond, false),
+            "exempted a tier2 job whose if: {cond} can run on push"
+        );
+    }
+}
+
+/// class 4 (judge side): a runs-on the evaluator cannot read is refused, not re-read by a second parser that drops
+/// its earlier string branch.
+#[test]
+fn unmodelled_runs_on_is_refused_not_reparsed() {
+    let ro = Value::String(
+        "${{ github.actor && 'burst-x64' || true && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') }}"
+            .to_string(),
+    );
+    assert!(
+        !on_pr_pool("build", &ro, "", false),
+        "an unmodelled runs-on was exempted by a second parser"
+    );
+}
+
+// --- agy round 6: a judge passes only on POSITIVE evidence (empty outcome sets, unlisted events, folded
+// accumulators, JSON string literals). One test per lane example, verbatim. ---
+
+/// The 37 GitHub event names the lib models (`KNOWN_EVENTS`). A trigger the list does not carry is `OTHER_EVENT`.
+const GITHUB_EVENTS: [&str; 37] = [
+    "push",
+    "pull_request",
+    "pull_request_target",
+    "pull_request_review",
+    "pull_request_review_comment",
+    "workflow_call",
+    "workflow_dispatch",
+    "workflow_run",
+    "schedule",
+    "release",
+    "merge_group",
+    "issues",
+    "issue_comment",
+    "label",
+    "milestone",
+    "discussion",
+    "discussion_comment",
+    "create",
+    "delete",
+    "fork",
+    "gollum",
+    "watch",
+    "repository_dispatch",
+    "page_build",
+    "public",
+    "check_run",
+    "check_suite",
+    "deployment",
+    "deployment_status",
+    "project",
+    "project_card",
+    "project_column",
+    "registry_package",
+    "status",
+    "member",
+    "package",
+    "branch_protection_rule",
+];
+
+#[test]
+fn agy6_push_falsy_expression_element_is_red() {
+    // `"${{ '' }}"` names no runner on any path: the empty outcome set must not read as a clean pass.
+    let yaml = "on: push\njobs:\n  t:\n    runs-on: [self-hosted, burst-x64, burst-public, \"${{ '' }}\"]\n    steps: []\n";
+    assert!(
+        !spot_reasons(yaml).is_empty(),
+        "a falsy element passed the spot judge"
+    );
+}
+
+#[test]
+fn agy6_issue_comment_spot_runner_is_red() {
+    // `issue_comment` is not in the old seven-event list, so the job was skipped as "never runnable".
+    let yaml = "on:\n  issue_comment:\njobs:\n  t:\n    if: github.event_name == 'issue_comment'\n    runs-on: [self-hosted, burst-x64, burst-public]\n    steps: []\n";
+    let reasons = spot_reasons(yaml);
+    assert!(
+        reasons.iter().any(|r| r.contains("spot seat")),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn agy6_workflow_call_ternary_spot_branch_is_red() {
+    // the spot branch is taken on `workflow_call`, an event the old list never evaluated.
+    let yaml = r#"on: [workflow_call, push]
+jobs:
+  t:
+    runs-on: ${{ github.event_name == 'workflow_call' && fromJSON('["self-hosted","burst-x64","burst-public"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    steps: []
+"#;
+    let reasons = spot_reasons(yaml);
+    assert!(
+        reasons.iter().any(|r| r.contains("spot seat")),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn agy6_workflow_run_expression_element_is_red() {
+    let yaml = "on:\n  workflow_run:\njobs:\n  t:\n    runs-on: [self-hosted, \"${{ github.event_name == 'workflow_run' && 'burst-x64' || 'clean-room' }}\"]\n    steps: []\n";
+    assert!(
+        !spot_reasons(yaml).is_empty(),
+        "a workflow_run spot branch passed"
+    );
+}
+
+#[test]
+fn agy6_pull_request_target_tier2_is_red_even_when_pull_request_is_tier2() {
+    // both PR events land on tier2: `fold_outcome` read the accumulated pool and exempted the pull_request_target arm.
+    let yaml = r#"on: [pull_request, pull_request_target]
+jobs:
+  t:
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || github.event_name == 'pull_request_target' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    steps: []
+"#;
+    assert!(
+        !spot_reasons(yaml).is_empty(),
+        "pull_request_target on tier2 passed the spot judge"
+    );
+}
+
+#[test]
+fn agy6_pull_request_target_only_tier2_is_red() {
+    // only pull_request_target lands on tier2 (pull_request lands on clean-room): refused, as before.
+    let yaml = r#"on: [pull_request, pull_request_target]
+jobs:
+  t:
+    runs-on: ${{ github.event_name == 'pull_request_target' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    steps: []
+"#;
+    assert!(
+        !spot_reasons(yaml).is_empty(),
+        "pull_request_target on tier2 passed"
+    );
+}
+
+#[test]
+fn agy6_matrix_json_string_burst_on_pull_request_is_red() {
+    // `"\u0062urst-x64"` is a JSON string that decodes to the spot label burst-x64.
+    let yaml = "on: pull_request\njobs:\n  t:\n    strategy:\n      matrix:\n        labels: ['\"\\u0062urst-x64\"']\n    runs-on: [self-hosted, Linux, X64, tier2, \"${{ fromJSON(matrix.labels) }}\"]\n    steps: []\n";
+    assert!(
+        !spot_reasons(yaml).is_empty(),
+        "a JSON-escaped spot label passed on pull_request"
+    );
+}
+
+#[test]
+fn agy6_matrix_json_string_burst_on_push_is_red() {
+    let yaml = "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        labels: ['\"\\u0062urst-x64\"']\n    runs-on: [self-hosted, \"${{ fromJSON(matrix.labels) }}\"]\n    steps: []\n";
+    assert!(
+        !spot_reasons(yaml).is_empty(),
+        "a JSON-escaped spot label passed on push"
+    );
+}
+
+#[test]
+fn agy6_every_github_event_is_judged_not_just_seven() {
+    assert_eq!(
+        GITHUB_EVENTS, KNOWN_EVENTS,
+        "the test list drifted from the lib's KNOWN_EVENTS"
+    );
+    // a burst job whose `if:` names each real event must be refused on that event (the old list judged seven).
+    for ev in GITHUB_EVENTS {
+        let on = match ev {
+            "schedule" => "schedule:\n    - cron: '0 0 * * *'".to_string(),
+            _ => format!("{ev}:"),
+        };
+        let yaml = format!(
+            "on:\n  {on}\njobs:\n  t:\n    if: github.event_name == '{ev}'\n    runs-on: [self-hosted, burst-x64, burst-public]\n    steps: []\n"
+        );
+        let reasons = spot_reasons(&yaml);
+        assert!(
+            reasons.iter().any(|r| r.contains("spot seat")),
+            "{ev}: a burst job runnable on {ev} was not refused: {reasons:?}"
+        );
+    }
+}
+
+#[test]
+fn agy6_unlisted_event_name_is_judged_as_any_other_event() {
+    // an `if:` on an event name the list does not carry: the job still runs on that event, so reaches_spot judges it.
+    let yaml = "on:\n  push:\njobs:\n  t:\n    if: github.event_name == 'sponsorship'\n    runs-on: [self-hosted, burst-x64, burst-public]\n    steps: []\n";
+    let reasons = spot_reasons(yaml);
+    assert!(
+        reasons.iter().any(|r| r.contains("spot seat")),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn agy6_pool_exemption_does_not_cover_pull_request_target_outcome() {
+    // pull_request lands on tier2 (the PR pool) and pull_request_target lands on tier2 too: the pool credit of the
+    // first outcome must not excuse the second (`fold_outcome` read the accumulated pool, not the outcome's own).
+    let ro = Value::String(
+        r#"${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') || github.event_name == 'pull_request_target' && fromJSON('["self-hosted","tier2"]') }}"#
+            .to_string(),
+    );
+    assert!(!on_pr_pool("build", &ro, "", false));
+}
+
+// ORDER 146 round 7 (aprender#7781): the spot judge's lane examples, verbatim. Each must be refused by name.
+#[test]
+fn agy7_unlisted_event_comparison_can_run_on_the_spot_seat() {
+    red_probe(
+        "unlisted_event",
+        "on: push\njobs:\n  t:\n    if: github.event_name == 'sponsorship'\n    runs-on: ${{ fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') }}\n    steps: []\n",
+        "can land on a spot seat",
+    );
+}
+
+#[test]
+fn agy7_workflow_call_unlisted_event_branch_is_judged() {
+    red_probe(
+        "workflow_call_unlisted",
+        "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: ${{ github.event_name == 'sponsorship' && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}\n    steps: []\n",
+        "can land on a spot seat",
+    );
+}
+
+#[test]
+fn agy7_matrix_json_string_burst_on_push_is_red() {
+    red_probe(
+        "matrix_json_string_push",
+        "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        labels: ['\"\\u0062urst-x64\"']\n    runs-on: ${{ fromJSON(matrix.labels) }}\n    steps: []\n",
+        "can land on a spot seat",
+    );
+}
+
+#[test]
+fn agy7_list_opaque_element_on_push_is_red() {
+    red_probe(
+        "opaque_list_push",
+        "on: [push, pull_request, merge_group]\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, tier2, \"${{ github.event_name == 'pull_request' && 'tier2' || '' && 'matrix.' }}\"]\n    steps: []\n",
+        "runs-on shape refused",
+    );
+}
+
+// ORDER 146 round 9 (aprender#7781): the spot judge's lane examples, verbatim. Each must be refused by name.
+#[test]
+fn agy9_startswith_on_event_name_is_an_unknown_atom_on_the_unlisted_event() {
+    red_probe(
+        "startswith_unlisted",
+        "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: ${{ startsWith(github.event_name, 'sponsorship') && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}\n    steps: []\n",
+        "can land on a spot seat",
+    );
+}
+
+#[test]
+fn agy9_conjunctive_string_functions_on_event_name_cannot_exclude_an_unlisted_event() {
+    // true for `workflow_job` (a real event no KNOWN_EVENTS entry names), false for every literal the lib lists
+    red_probe(
+        "conjunctive_string_fns",
+        "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: ${{ startsWith(github.event_name, 'workflow_') && endsWith(github.event_name, '_job') && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}\n    steps: []\n",
+        "can land on a spot seat",
+    );
+}
+
+#[test]
+fn agy9_event_split_judges_a_compared_event_that_no_known_event_names() {
+    // `sponsorship` is compared by the expression but is not in KNOWN_EVENTS: event_split must judge its arm
+    let ro = Value::String(
+        "${{ github.event_name == 'sponsorship' && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"pr-x64\",\"aprender\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\",\"intel\"]') }}"
+            .to_string(),
+    );
+    let err = event_split(&ro).expect_err("event_split stayed green on an unlisted compared arm");
+    assert!(err.contains("sponsorship"), "{err}");
+}
+
+#[test]
+fn agy9_padded_spot_label_in_a_json_array_is_refused_on_pull_request() {
+    red_probe(
+        "padded_spot_label",
+        "on: pull_request\njobs:\n  t:\n    runs-on: ${{ fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\",\" burst-x64 \"]') }}\n    steps: []\n",
+        "can land on a spot seat",
+    );
+}
+
+/// A fixture workflow named for what it is: `ci.yml` also carries the CI wiring rules, which these fixtures are not about.
+fn red_probe(name: &str, yaml: &str, needle: &str) {
+    red_in(&dir_with(&[("probe.yml", yaml)]), name, needle);
+}
+
+// agy10 (aprender#7781, round 10): a matrix whose key appears twice in case variants (`labels` and `Labels`) is
+// refused, so the spot judge can never read only the first of them.
+#[test]
+fn agy10_case_variant_matrix_keys_on_push_are_red() {
+    let ci = "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        labels:\n          - '[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]'\n        Labels:\n          - '[\"self-hosted\",\"burst-x64\",\"burst-public\"]'\n    runs-on: ${{ fromJSON(matrix.labels) }}\n    steps: []\n";
+    red("agy10-case-variant-matrix-keys", ci, "case-variant");
+}
+
+// agy13 (aprender#7781, round 13): a leading tab must not change how a matrix row or scalar is judged.
+#[test]
+fn agy13_leading_tab_matrix_row_is_judged() {
+    let ci = "on: push\njobs:\n  t:\n    runs-on: ${{ fromJSON(matrix.labels) }}\n    strategy:\n      matrix:\n        include:\n          - labels: '\t[\"self-hosted\",\"burst-x64\",\"burst-public\"]'\n    steps: []\n";
+    red("agy13-leading-tab-matrix-row", ci, "spot seat");
+}
+
+#[test]
+fn agy13_leading_tab_scalar_is_judged() {
+    let ci = "on: push\njobs:\n  t:\n    runs-on: ${{ fromJSON(matrix.labels) }}\n    strategy:\n      matrix:\n        include:\n          - labels: '\t\"burst-x64\"'\n    steps: []\n";
+    red("agy13-leading-tab-scalar", ci, "spot seat");
+}
+
+// agy13 (aprender#7781, round 13): a workflow_call callee reached from a pull_request caller is judged with the caller's events,
+// whatever its own triggers are (here `on: [workflow_call, push]`).
+#[test]
+fn agy13_spot_callee_with_push_trigger_called_from_pr_is_red() {
+    let caller = "on: pull_request\njobs:\n  c:\n    uses: ./.github/workflows/callee.yml\n";
+    let callee = "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: [\"self-hosted\",\"Linux\",\"X64\",\"burst-x64\"]\n    steps: []\n";
+    let d = dir_with(&[("caller.yml", caller), ("callee.yml", callee)]);
+    red_in(&d, "agy13-spot-callee-from-pr", "spot seat");
+}
+
+// ORDER 146 round 14 (aprender#7781): the spot judge reads a callee under the same caller events the lib judge does.
+#[test]
+fn agy14_spot_judge_reads_callee_under_caller_events() {
+    let caller_target =
+        "on: pull_request_target\njobs:\n  c:\n    uses: ./.github/workflows/callee.yml\n";
+    let caller_pr = "on: pull_request\njobs:\n  c:\n    uses: ./.github/workflows/callee.yml\n";
+    let ternary = "${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}";
+    let push_callee =
+        format!("on: [workflow_call, push]\njobs:\n  t:\n    runs-on: {ternary}\n    steps: []\n");
+    assert!(
+        judge(dir_with(&[("caller.yml", caller_target), ("callee.yml", &push_callee)]).path())
+            .is_err(),
+        "pull_request_target caller reaches a clean-room arm of a push callee"
+    );
+    let release_callee = "on: [workflow_call, release]\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n";
+    assert!(
+        judge(dir_with(&[("caller.yml", caller_pr), ("callee.yml", release_callee)]).path())
+            .is_err(),
+        "pull_request caller reaches a release callee on clean-room"
+    );
+    let standalone =
+        format!("on: workflow_call\njobs:\n  t:\n    runs-on: {ternary}\n    steps: []\n");
+    assert!(
+        judge(dir_with(&[("callee.yml", &standalone)]).path()).is_err(),
+        "a workflow_call callee with no caller is judged on every PR event"
+    );
+    let dotted = "on: pull_request\njobs:\n  c:\n    uses: ./.github/workflows/./callee.yml\n";
+    let callee = "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n";
+    assert!(
+        judge(dir_with(&[("caller.yml", dotted), ("callee.yml", callee)]).path()).is_err(),
+        "a dot-segment local uses is refused"
+    );
+}
+
+// ORDER 146 round 15 (aprender#7781), defect (c) in the spot judge: a callee a release file reaches runs as a
+// release job. A spot or PR-pool label on it is red; the same callee reached only from a PR caller stays as it was.
+#[test]
+fn agy15_release_reached_callee_on_pr_pool_label_is_red() {
+    let release_caller = "on:\n  push:\n    tags: ['v*']\njobs:\n  ship:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n  c:\n    uses: ./.github/workflows/callee.yml\n";
+    let callee = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    assert!(
+        judge(dir_with(&[("release.yml", release_caller), ("callee.yml", callee)]).path()).is_err(),
+        "a release-reached callee ran on a PR-pool label"
+    );
+}
+
+// ORDER 146 round 16 (aprender#7781), defect (A): the spot judge takes release reach and label judgement from the
+// lib alone. A release-reached callee on the exact clean-room array (never reached by a PR event) is green here;
+// the old spot-side check, which named `self-hosted` as a spot label, made it red.
+#[test]
+fn agy16_release_reached_clean_room_callee_is_green_in_spot_judge() {
+    let release_caller = "on:\n  push:\n    tags: ['v*']\njobs:\n  ship:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n  c:\n    uses: ./.github/workflows/callee.yml\n";
+    let callee = "on: workflow_call\njobs:\n  t:\n    if: github.event_name == 'push'\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n";
+    let d = dir_with(&[("release.yml", release_caller), ("callee.yml", callee)]);
+    // the release caller's own delegating job is refused by its own rule; the claim here is about the callee only
+    if let Err(w) = judge(d.path()) {
+        assert!(
+            !w.iter().any(|x| x.contains("callee.yml")),
+            "release-reached exact clean-room callee refused by spot judge: {w:#?}"
+        );
+    }
+}
+
+// ORDER 146 round 16, defect (B) in the spot judge: a release-named job of a PR file reaches its callee, and the
+// spot judge reports the lib's refusal of that callee (the lib judgement is part of this judge).
+#[test]
+fn agy16_spot_judge_reports_lib_refusal_of_release_reached_callee() {
+    let ci = "on: pull_request\njobs:\n  publish:\n    uses: ./.github/workflows/callee.yml\n";
+    let callee = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    let d = dir_with(&[("ci.yml", ci), ("callee.yml", callee)]);
+    red_in(&d, "agy16-release-named-pr-file-callee", "callee.yml");
+}
+
+// ORDER 146 round 16, item A (AGY16B): one lib key for every label, job-name and uses comparison. U+212A KELVIN SIGN
+// lower-cases to 'k' under Unicode folding (GitHub folds that way; this judge folds ASCII only), so a non-ASCII
+// spelling must be refused, never folded into a known name. Fail closed: each helper answers as if it were the
+// dangerous name.
+#[test]
+fn agy16b_non_ascii_labels_are_refused_not_folded() {
+    assert_eq!(ascii_key("tier2\u{212A}"), None);
+    assert_eq!(ascii_key(" Clean-Room "), Some("clean-room".to_string()));
+    assert_eq!(ascii_key("tier2"), Some("tier2".to_string()));
+    for lab in ["clean-room\u{212A}", "tier\u{212A}2", "ff\u{212A}mpeg"] {
+        let text = format!(
+            "on: push\njobs:\n  t:\n    runs-on: [self-hosted, Linux, {lab}]\n    steps: []\n"
+        );
+        let d = dir_with(&[("a.yml", &text)]);
+        assert!(
+            judge(d.path()).is_err(),
+            "non-ASCII label {lab:?} must be refused, not folded"
+        );
+    }
+    assert!(
+        spot_only_label("ffmpeg\u{212A}"),
+        "fail closed: non-ASCII reads as spot-only"
+    );
+    assert!(
+        seat_carried("x64\u{212A}"),
+        "fail closed: non-ASCII reads as a seat label"
+    );
+    assert!(
+        release_named("sig\u{212A}"),
+        "fail closed: non-ASCII job name reads as release-named"
+    );
+}
+
+// ORDER 146 round 17, item 1: an uncalled workflow_call file is release-judged, and so is every callee release reaches
+// from it. The lane examples are red in the lib's directory judge, in this spot judge, and in judge_text alone.
+#[test]
+fn agy17_uncalled_workflow_call_is_red_in_all_three_judges() {
+    let pr_x64 = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    let ubuntu = "on: workflow_call\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps: []\n";
+    for (name, text) in [("callee.yml", pr_x64), ("callee.yml", ubuntu)] {
+        let d = dir_with(&[(name, text)]);
+        let lib = provable_contracts::pr_runner_labels::judge_dir(d.path());
+        assert!(lib.is_err(), "judge_dir accepted an uncalled {text:?}");
+        assert!(judge(d.path()).is_err(), "spot judge accepted {text:?}");
+        assert!(
+            !judge_text(name, text).is_empty(),
+            "judge_text accepted {text:?}"
+        );
+    }
+}
+
+// The same through a chain: an uncalled workflow_call file reaches its callee, which is release-judged too.
+#[test]
+fn agy17_callee_of_an_uncalled_workflow_call_file_is_release_judged() {
+    let mid = "on: workflow_call\njobs:\n  m:\n    uses: ./.github/workflows/leaf.yml\n";
+    let leaf = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    let d = dir_with(&[("mid.yml", mid), ("leaf.yml", leaf)]);
+    let lib = match provable_contracts::pr_runner_labels::judge_dir(d.path()) {
+        Ok(n) => panic!("accepted {n} files: uncalled mid reaches leaf"),
+        Err(w) => w,
+    };
+    assert!(
+        lib.iter().any(|x| x.starts_with("FAIL leaf.yml")),
+        "{lib:?}"
+    );
+    assert!(judge(d.path()).is_err(), "spot judge accepted the chain");
+    assert!(
+        !judge_text("leaf.yml", leaf).is_empty(),
+        "judge_text accepted the leaf alone"
+    );
+}
+
+// ORDER 146 round 18, item 1: "called" is forward reach over plain callees from grounded callers only (a file with a
+// trigger other than workflow_call). A workflow_call file named only by itself, or by a cycle of workflow_call-only
+// files, is uncalled: judged under every PR event and as release, through all three judges.
+fn agy18_self_call(runs_on: &str) -> String {
+    format!(
+        "on: workflow_call\njobs:\n  noop:\n    if: false\n    uses: ./.github/workflows/callee.yml\n  t:\n    runs-on: {runs_on}\n    steps: []\n"
+    )
+}
+
+fn agy18_all_judges_refuse(files: &[(&str, &str)]) {
+    let d = dir_with(files);
+    assert!(
+        provable_contracts::pr_runner_labels::judge_dir(d.path()).is_err(),
+        "judge_dir accepted {files:?}"
+    );
+    assert!(judge(d.path()).is_err(), "spot judge accepted {files:?}");
+    for (name, text) in files {
+        assert!(
+            !judge_text(name, text).is_empty(),
+            "judge_text accepted {name}: {text:?}"
+        );
+    }
+}
+
+#[test]
+fn agy18_self_calling_uncalled_workflow_call_is_red_in_all_three_judges() {
+    for runs_on in [
+        "[self-hosted, Linux, X64, clean-room]",
+        "[self-hosted, Linux, X64, pr-x64]",
+        "ubuntu-latest",
+    ] {
+        let text = agy18_self_call(runs_on);
+        agy18_all_judges_refuse(&[("callee.yml", &text)]);
+    }
+}
+
+#[test]
+fn agy18_two_file_workflow_call_cycle_is_red_in_all_three_judges() {
+    let a = "on: workflow_call\njobs:\n  call:\n    uses: ./.github/workflows/b.yml\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    let b = "on: workflow_call\njobs:\n  call:\n    uses: ./.github/workflows/a.yml\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    agy18_all_judges_refuse(&[("a.yml", a), ("b.yml", b)]);
 }

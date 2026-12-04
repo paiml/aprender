@@ -1,0 +1,11 @@
+name: bad-release-display-name
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+jobs:
+  ship:
+    name: Publish crate to crates.io
+    runs-on: [self-hosted, tier2]
+    steps:
+      - run: true

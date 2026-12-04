@@ -1,0 +1,9 @@
+name: good-release
+on:
+  push:
+    tags: ['v*']
+jobs:
+  publish:
+    runs-on: [self-hosted, Linux, clean-room]
+    steps:
+      - run: true

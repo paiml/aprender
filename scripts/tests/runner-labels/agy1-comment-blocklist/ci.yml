@@ -1,0 +1,7 @@
+on: pull_request
+jobs:
+  t:
+    runs-on: # pool
+      - self-hosted
+      - clean-room
+    steps: []
