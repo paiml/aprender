@@ -46,17 +46,17 @@ discriminates() { grep -q 'self-hosted' <<< "$1" && grep -qE "$DISCRIM" <<< "$(s
 judge() {
   local sel arms arm rest
   sel=$(strip_comment "$(sed -E 's/^[[:space:]]*runs-on:[[:space:]]*//' <<< "$1")")
-  if ! grep -q 'fromJSON(' <<< "$sel"; then discriminates "$sel"; return; fi
-  arms=$(grep -oE "fromJSON\('\[[^']*\]'\)" <<< "$sel" || true)
+  if ! grep -qi 'fromJSON(' <<< "$sel"; then discriminates "$sel"; return; fi
+  arms=$(grep -oiE "fromJSON\('\[[^']*\]'\)" <<< "$sel" || true)
   [ -n "$arms" ] || return 1
   # Every fromJSON must be a literal array we can judge: an unjudgeable one (fromJSON(vars.X)) fails closed.
-  [ "$(grep -o 'fromJSON(' <<< "$sel" | wc -l)" -eq "$(grep -c . <<< "$arms")" ] || return 1
+  [ "$(grep -oi 'fromJSON(' <<< "$sel" | wc -l)" -eq "$(grep -c . <<< "$arms")" ] || return 1
   # Every other arm of the ternary must be judged too. Remove the literal arms, the event comparisons and
   # the operators; any leftover (a bare 'self-hosted' fallback, a vars.X arm) is an unjudged arm: fail closed.
-  rest=$(sed -E "s/fromJSON\('\[[^']*\]'\)//g; s/[A-Za-z_.]+ *(==|!=) *'[^']*'//g; s/&&|\|\||\\$\\{\\{|\\}\\}//g; s/[()]//g; s/[[:space:]]//g" <<< "$sel")
+  rest=$(sed -E "s/fromJSON\('\[[^']*\]'\)//Ig;s/[A-Za-z_.]+ *(==|!=) *'[^']*'//g; s/&&|\|\||\\$\\{\\{|\\}\\}//g; s/[()]//g; s/[[:space:]]//g" <<< "$sel")
   [ -z "$rest" ] || return 1
   while IFS= read -r arm; do
-    arm=$(sed -E "s/^fromJSON\('//; s/'\)$//" <<< "$arm")
+    arm=$(sed -E "s/^fromJSON\('//I; s/'\)$//" <<< "$arm")
     discriminates "$arm" || return 1
   done <<< "$arms"
 }
@@ -114,6 +114,8 @@ if [ "${1:-}" = "--self-test" ]; then
   row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON(vars.LABELS) || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') }}"
   row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || 'self-hosted' }}"
   row nomatch "runs-on: \${{ g.e == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || vars.RUNNER }}"
+  row nomatch "runs-on: \${{ g.e == 'pull_request' && fromjson('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromjson('[\"self-hosted\",\"Linux\",\"X64\"]') }}"
+  row nomatch "runs-on: \${{ g.e == 'pull_request' && FROMJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || FROMJSON('[\"self-hosted\",\"Linux\",\"X64\"]') }}"
   row match 'runs-on: [self-hosted, Linux, X64, clean-room] # fromJSON(x)'
   row nomatch 'runs-on: [self-hosted, Linux, X64] # clean-room'
   fixture pass scripts/tests/runner-labels/good-runner-labels-tier2
