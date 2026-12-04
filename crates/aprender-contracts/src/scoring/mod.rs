@@ -12,7 +12,7 @@ mod pvscore;
 mod types;
 
 pub use codebase::{score_codebase, score_codebase_full, score_codebase_with_pagerank};
-pub use pvscore::pvscore_10dim;
+pub use pvscore::{pvscore_10dim, pvscore_10dim_opt};
 pub use types::{CodebaseScore, ContractScore, Grade, ScoreProbe, ScoringGap, ScoringWeights};
 
 use crate::binding::{BindingRegistry, ImplStatus};
