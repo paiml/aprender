@@ -9,7 +9,7 @@ use provable_contracts::query::ContractIndex;
 use provable_contracts::schema::parse_contract;
 use provable_contracts::scoring;
 use provable_contracts::scoring::drift;
-use provable_contracts::scoring::pvscore_10dim;
+use provable_contracts::scoring::pvscore_codebase;
 use provable_contracts::scoring::{CodebaseScore, ContractScore, Grade, ScoringWeights};
 use serde_json::Value;
 
@@ -334,9 +334,18 @@ fn print_top_gaps(scores: &[ContractScore], n: usize, format: &str) {
 }
 
 fn print_pvscore(codebase: &CodebaseScore) {
-    let pv = pvscore_10dim(codebase);
+    let measured = pvscore_codebase(codebase);
+    let pv = measured.score;
     let grade = Grade::from_score(pv / 100.0);
     println!("\nPVScore: {pv:.1} (Grade: {grade})");
+    if !measured.not_measured.is_empty() {
+        let labels: Vec<String> = measured
+            .not_measured
+            .iter()
+            .map(|i| format!("D{}", i + 1))
+            .collect();
+        println!("  not measured (excluded): {}", labels.join(", "));
+    }
     println!(
         "  D1  Spec Depth:        {:.1}",
         codebase.contract_coverage * 100.0

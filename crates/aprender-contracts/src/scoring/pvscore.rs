@@ -97,14 +97,24 @@ pub fn pvscore_measured(dims: &[Option<f64>; 10]) -> MeasuredPvScore {
 
 /// `PVScore` for a [`CodebaseScore`], with D6-D10 zero read as "not measured" (#7912).
 ///
-/// STUB (red commit): still uses the legacy f64 path, so it cannot report
-/// measured zeros or not-measured dimensions yet.
+/// D1-D5 are always computed by `score_codebase_full`, so a zero there is a
+/// real measurement. D6-D10 are only populated by external tools and default
+/// to 0.0, so a zero there means "not measured".
 #[must_use]
 pub fn pvscore_codebase(score: &CodebaseScore) -> MeasuredPvScore {
-    MeasuredPvScore {
-        score: pvscore_10dim(score),
-        not_measured: Vec::new(),
-    }
+    let populated = |d: f64| (d > 0.0).then_some(d);
+    pvscore_measured(&[
+        Some(score.contract_coverage),
+        Some(score.binding_completeness),
+        Some(score.mean_contract_score),
+        Some(score.proof_depth_dist),
+        Some(score.drift),
+        populated(score.reverse_coverage),
+        populated(score.mutation_testing),
+        populated(score.ci_pipeline_depth),
+        populated(score.proof_freshness),
+        populated(score.defect_patterns),
+    ])
 }
 
 #[cfg(test)]
