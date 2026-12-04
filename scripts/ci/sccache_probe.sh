@@ -7,7 +7,8 @@
 # build runs with a cold but WORKING sccache instead of failing a build script with
 # "sccache: error: ... Permission denied" (main run 44583965968, guard-cargo#m60, burst runner).
 #
-#   usage: sccache_probe.sh DIR      prints the chosen dir on stdout
+#   usage: sccache_probe.sh DIR                  prints the chosen dir on stdout (host uid)
+#          sccache_probe.sh --in-container DIR IMAGE  same, but probed as the build container user inside IMAGE
 #          sccache_probe.sh --self-test
 set -euo pipefail
 
@@ -40,31 +41,44 @@ probe_writable() { # dir -> 0 when dir and every shard dir sccache writes into b
   return 0
 }
 
+fallback_dir() { # -> a fresh temp dir any uid can write. mktemp makes 0700, owned by the host uid: unusable by a
+  local alt                # container uid that differs (userns-remap, rootless), so it is chmod'ed 1777
+  alt=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sccache.XXXXXX") || return 1
+  chmod 1777 "$alt" || return 1
+  printf '%s\n' "$alt"
+}
+
 choose() { # dir -> chosen dir on stdout, one log line on stderr when it fell back
   local want=$1 alt
   if probe_writable "$want"; then
     printf '%s\n' "$want"
     return 0
   fi
-  alt=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sccache.XXXXXX")
+  alt=$(fallback_dir) || return 1
   printf 'sccache_probe: %s is not writable by uid %s; using %s (cold cache, sccache still works)\n' "$want" "$(id -u)" "$alt" >&2
   printf '%s\n' "$alt"
 }
 
-# container_writable DIR IMAGE -> 0 when the container user can create preprocessor/ in the mount. This is the
-# identity sccache runs as; the host probe above checks the host uid, which can differ (guard-cargo#m5).
+# container_writable DIR IMAGE -> 0 when the container user can create preprocessor/ in the mount. It runs as the
+# SAME uid:gid as the real build container (ci/sections.yml `docker run --user`), so it probes the identity sccache
+# actually uses. docker's own errors (daemon, image pull) stay on stderr so they are not read as "unwritable".
 container_writable() {
   "${SCCACHE_PROBE_DOCKER:-docker}" run --rm --user "$(id -u):$(id -g)" -v "$1:/sccache" "$2" \
-    sh -c 'mkdir -p /sccache/preprocessor && test -w /sccache/preprocessor' >/dev/null 2>&1
+    sh -c 'mkdir -p /sccache/preprocessor && test -w /sccache/preprocessor' >/dev/null
 }
 
-choose_in_container() { # dir image -> dir on stdout; a fresh temp dir (cold cache) when the container cannot write it
+choose_in_container() { # dir image -> dir on stdout. Created on the host first, so docker never makes it root-owned.
+  # Falls back to a 1777 temp dir when the container cannot write it; exits 1 when the fallback is not writable either.
   local want=$1 alt
-  if container_writable "$want" "$2"; then
+  if mkdir -p "$want" 2>/dev/null && container_writable "$want" "$2"; then
     printf '%s\n' "$want"
     return 0
   fi
-  alt=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sccache.XXXXXX")
+  alt=$(fallback_dir) || { echo "sccache_probe: FAIL cannot create a fallback cache dir" >&2; return 1; }
+  if ! container_writable "$alt" "$2"; then
+    echo "sccache_probe: FAIL neither $want nor $alt is writable by the container uid $(id -u) in $2" >&2
+    return 1
+  fi
   printf 'sccache_probe: %s is not writable by the container uid %s in %s; using %s (cold cache, sccache still works)\n' "$want" "$(id -u)" "$2" "$alt" >&2
   printf '%s\n' "$alt"
 }
@@ -191,10 +205,9 @@ if [ "${1:-}" = "--self-test" ]; then
   # mount (guard-cargo#m5: "failed to create directory /sccache/preprocessor"). A mount the container cannot
   # write is replaced by a temp dir with one log line. Stub docker: false = cannot write, true = can write.
   mkdir -p "$t/c16"
-  # The stub docker records its argv in $t/dlog and accepts a mount only when the host dir is other-writable
-  # (mode ending in 7), a stand-in for a container uid that differs from the host uid.
+  # The stub docker records its argv in $t/dlog and accepts a mount when the host dir is 1777 or holds .accept (a stand-in for a container uid that differs).
   printf '%s\n' '#!/usr/bin/env bash' 'printf "%s " "$@" >> "$DOCKER_LOG"; printf "\n" >> "$DOCKER_LOG"' \
-    'h=${6%:/sccache}; case "$(stat -c %a "$h")" in *7) exit 0 ;; *) exit 1 ;; esac' > "$t/docker16"
+    'h=${6%:/sccache}; [ -e "$h/.accept" ] || [ "$(stat -c %a "$h")" = 1777 ] && exit 0; exit 1' > "$t/docker16"
   chmod 755 "$t/docker16"
   dk() { RUNNER_TEMP="$t" SCCACHE_PROBE_DOCKER="$t/docker16" DOCKER_LOG="$t/dlog" bash "${BASH_SOURCE[0]}" --in-container "$@"; }
   # row 16a: a cache dir the container cannot write (mode 755) is replaced by a fallback the container CAN write
@@ -205,7 +218,7 @@ if [ "${1:-}" = "--self-test" ]; then
      && [ "$(wc -l < "$t/err16a")" = 1 ]; then echo "ok    row 16a unwritable cache falls back to a container-writable 1777 dir, one log line"
   else echo "FAIL  row 16a unwritable cache falls back to a container-writable dir, got=$got"; fails=1; fi
   # row 16b: a cache dir the container can write (mode 777) is kept, no log
-  mkdir -p "$t/c16b"; chmod 777 "$t/c16b"
+  mkdir -p "$t/c16b"; : > "$t/c16b/.accept"
   got=$(dk "$t/c16b" img:x 2>"$t/err16b") || got=""
   if [ "$got" = "$t/c16b" ] && [ ! -s "$t/err16b" ]; then echo "ok    row 16b cache the container can write is kept, no log"
   else echo "FAIL  row 16b cache the container can write is kept, got=$got"; fails=1; fi
@@ -220,12 +233,12 @@ if [ "${1:-}" = "--self-test" ]; then
   if [ "$got" = "$t/c16d/sub" ] && [ -d "$t/c16d/sub" ]; then echo "ok    row 16d absent cache dir is created on the host before the mount"
   else echo "FAIL  row 16d absent cache dir is created on the host before the mount, got=$got"; fails=1; fi
   # row 16e: the probe runs as the same uid:gid the real build container uses, with the cache mounted at /sccache
-  mkdir -p "$t/c16e"; chmod 777 "$t/c16e"
+  mkdir -p "$t/c16e"; : > "$t/c16e/.accept"
   rm -f "$t/dlog"; dk "$t/c16e" img:x >/dev/null 2>&1 || true
   if grep -qF -- "--user $(id -u):$(id -g) -v $t/c16e:/sccache img:x" "$t/dlog"; then echo "ok    row 16e probe runs as the build container user with the cache at /sccache"
   else echo "FAIL  row 16e probe argv does not match the build container: $(cat "$t/dlog" 2>/dev/null)"; fails=1; fi
   exit "$fails"
 fi
 
-[ "$#" -eq 1 ] || { echo "usage: sccache_probe.sh DIR | --self-test" >&2; exit 2; }
+[ "$#" -eq 1 ] || { echo "usage: sccache_probe.sh DIR | --in-container DIR IMAGE | --self-test" >&2; exit 2; }
 choose "$1"
