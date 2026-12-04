@@ -20,6 +20,7 @@ export PATH="$WORK/bin:$PATH"
 
 pass=0
 fail=0
+skip=0
 out=""
 rc=0
 
@@ -115,12 +116,19 @@ run --sha "$SHA" --ci-state success --remote-tags "$WORK" --now 202612042012
 expect_rc remote_tags_dir 2
 expect_lacks remote_tags_dir_no_plan "gh release create"
 
-# 6d. an unreadable tag list (a regular file, but no read permission) is a read failure: exit 5, not usage
-printf 'build-202612042012-0123456\n' >"$WORK/tags-unreadable"
-chmod 000 "$WORK/tags-unreadable"
-run --sha "$SHA" --ci-state success --remote-tags "$WORK/tags-unreadable" --now 202612042012
-expect_rc remote_tags_unreadable 5
-expect_lacks remote_tags_unreadable_no_plan "gh release create"
+# 6d. an unreadable tag list (a regular file, but no read permission) is a read failure: exit 5, not usage.
+# Root ignores mode bits (CAP_DAC_OVERRIDE), so chmod 000 cannot make the file unreadable under root and
+# the row is skipped there. The exit-5 read path is still covered by 6e, where grep itself fails.
+if [ "$(id -u)" -eq 0 ]; then
+	skip=$((skip + 1))
+	echo "SKIP remote_tags_unreadable: running as root, chmod 000 is not enforced (6e covers exit 5)"
+else
+	printf 'build-202612042012-0123456\n' >"$WORK/tags-unreadable"
+	chmod 000 "$WORK/tags-unreadable"
+	run --sha "$SHA" --ci-state success --remote-tags "$WORK/tags-unreadable" --now 202612042012
+	expect_rc remote_tags_unreadable 5
+	expect_lacks remote_tags_unreadable_no_plan "gh release create"
+fi
 
 # 6e. grep failing with status 2 (not "found" or "not found") must fail closed with exit 5.
 # A fake grep is put on PATH for the script only, so the falsifier's own greps are unaffected.
@@ -155,5 +163,5 @@ else
 	echo "FAIL no_gh_call_detector_blind: a script that calls gh was not caught"
 fi
 
-echo "build_prerelease falsifier: pass=$pass fail=$fail"
+echo "build_prerelease falsifier: pass=$pass fail=$fail skip=$skip"
 [ "$fail" -eq 0 ]
