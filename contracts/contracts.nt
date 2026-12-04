@@ -514,6 +514,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "lint"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "list"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "manifest"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "map bundle"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "mcp"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "merge"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "modelfile parse"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -530,6 +531,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pipeline plan"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pipeline status"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pipeline validate"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "plot"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "ppl"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pretrain"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "profile"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -549,6 +551,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv challenge check"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv challenge gen"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv check-parity"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv check-symbolic"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv codegen"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv coq"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv coverage"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -576,6 +579,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv mirai"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv obligations"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv ontology export"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv ontology readme"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv ontology tbox"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv pipeline"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv probar"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -584,6 +588,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv roofline"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv scaffold"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv score"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv shape-validate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv status"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv tla"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv unlock"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -602,6 +607,9 @@
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "rag query"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "rag transcribe"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "react-trace-lint"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "readme comply"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "readme render"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "readme score"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "registry aliases"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "registry-quota-lint"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "rerank"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -624,11 +632,14 @@
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "shard"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "shared-cache-lint"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "showcase"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim course-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim emc-check"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim emc-validate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim help"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim list-emc"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim pr-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim render"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim repo-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim run"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim validate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim verify"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -636,6 +647,9 @@
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "stamp"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "tensors"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "test llm bench"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "test llm parity"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "test llm shape-check"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "test llm ttft-verdict"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "test tensor"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "tokenize apply"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "tokenize encode"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -666,20 +680,16 @@
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "zram create"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "zram remove"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "zram status"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "b7a93598835cd6d0fe750fa42a685a497045bf126c7a0e47533fed7ca5e28b9d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "a2042adfb0d51c25b22a222332aa4e05c78550ca20f3e0c0fd9d73969166cfb4"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "data x doctest extract"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "data x doctest merge"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "data x hub push"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "data x import hf"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "map bundle"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "mono archive"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "mono audit"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "mono publish"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "mono shims"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "plot"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "pv check-symbolic"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "pv ontology readme"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "rag eval compare"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "rag eval gate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "rag eval generate"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -687,11 +697,6 @@
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "rag eval metrics"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "rag eval retrieve"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "rag eval sample"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "readme comply"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "readme render"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "readme score"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "sim course-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "sim repo-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphanRoute> "POST /v1/logprobs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphanRoute> "POST /v1/perplexity"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/mcpTool> "apr.bench"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -741,19 +746,26 @@
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/batch/completions"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/chat/completions"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/chat/completions/stream"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/chat/prompt-ids"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/completions"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/embeddings"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/explain"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/gpu/warmup"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/predict"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/sha256> "31384c3c30ad47bfcaae4dd8352bd25b2ccf146e102159f63546c212a79aebc9"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/sha256> "4c1a59dd99c38b02f41aada31e21a3e59d6875bc22ee78ca5d897a1272ee800d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/apr-cli/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/target> "apr"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "ptx-debug analyze"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "ptx-debug gen-fkr"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "ptx-debug version"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "9c7d74d55399bdaf139a088a4a021006fdde1a2721d86c333cc890ada9804801"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/versionString> "apr 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "pv shape-validate"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "sim pr-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "test llm parity"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "test llm shape-check"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "test llm ttft-verdict"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredRoute> "POST /v1/chat/prompt-ids"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "2aa35ade1aebd8ee0a231f95b58158aeb080d71f26017eca2c022ce2b1a9c606"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/apr> <https://ont.paiml.dev/v1alpha1/bin/versionString> "apr 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/apr-cli/aprender-corpus-ingest> .
@@ -762,15 +774,15 @@
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-corpus-ingest validate-contract"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/command> "plan"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/command> "validate-contract"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "3aacb0d04dcfea82adf867ce13ea8ee82d827b7935f9b1aded576458eeed880e"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-corpus-ingest"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/package> "apr-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/sha256> "72254e647f8e6125949043ac24ee644e24cdd9f8fcdc54a6ef3ebeb7b2c5ce75"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/sha256> "f8b220f737c354aef0839bf00effca2f8e433da60354ad81638752bedffebd2c"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/apr-cli/src/bin/apr-corpus-ingest.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-corpus-ingest"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "16c3b1de2c1b82707a2fa8ae8bd88a7143131c28cd741c6893d989c8492c60df"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-corpus-ingest 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "892608d8f51b6c699187b6ed6338e7def6972af4e42e12b205b40ca847f290b6"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/apr-cli/aprender-corpus-ingest> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-corpus-ingest 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-cbtop/aprender-cbtop> .
@@ -784,15 +796,15 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/command> "optimize analyze"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/command> "optimize baseline"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/command> "optimize check"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "c4dc2690a55b6d36248ac132a7b1253eb387b8eddc04daf5f342270f96d5ef03"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-cbtop"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-cbtop"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/sha256> "bcd44383284afe6db0c9cfe1b56dd34aa93618dcb968bb1fe73365c7709a62a9"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/sha256> "dcd388cd1e5535a1a339c6f255c8c86c6217cd3f709ce18b75c7eb31e1abe50f"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-cbtop/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-cbtop"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "30b28d29712282263664bb5f0daa2e6211b55af0ac05b995fa01908d871023b5"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-cbtop 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "a607e1c5b317fcfd2e3e316943f039ffe898bb976282291b7fcaacd95dba74b4"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-cbtop/aprender-cbtop> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-cbtop 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-cgp/aprender-cgp> .
@@ -847,15 +859,15 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/command> "roofline"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/command> "trace"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/command> "tui"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "b8af590c9699f603777465783d50c195dfa1c1b1ee756cecc6e331cb6be666f8"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-cgp"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-cgp"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/sha256> "8955bc6a879ac73d914aa4194355f434e191657617422aed47148000cf8a5aff"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/sha256> "61f78de2a8421d4da635efb41b84d9206e8ad79120585bd1cac86fcb7cfd735f"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-cgp/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-cgp"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "8d1c881f906f48c3a0e674af69bc09edf765d3a54b9913094c156e00ac70f90e"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/versionString> "cgp 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "ed071d9aacb5ec1b04b6135899064707e9ec7635c4a4ac004cf581510275c2bb"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-cgp/aprender-cgp> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-cgp 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-ci-tools/aprender-ci-tools> .
@@ -872,25 +884,39 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-ci-tools tarball-shrink-report"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-ci-tools tarball-workspace"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "coverage-report-scope"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "dag-status"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "dogfood-baseline"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "git-patch-id"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "ladder-cells-produce enrich"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "ladder-cells-produce gpumem"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "ladder-cells-produce measure"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "llama-fit-verdict"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "lockfile-registry-packages"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "nextest-fail-fast"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "package-include-diff"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "publishable-crates"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "8b7d6a04c5f36e957c2a3a71d661e294c41fabed"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "6fd04d873b6672953a624dd01eaeb3f310d983ab50e4e79994a38b690b6be057"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "dag-status"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "dogfood-baseline"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "git-patch-id"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "spec-conformance"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "spec-conformance-dag"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "tarball-build-errors"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "tarball-shrink-report"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/command> "tarball-workspace"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "ae0324f2577bc9f2669e6b12a842c9c5668bd44c5d6445ade98594849a486678"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "ladder-cells-produce"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "llama-fit-verdict"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "tarball-build-errors"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "tarball-shrink-report"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "tarball-workspace"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-ci-tools"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-ci-tools"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/sha256> "0a9534e3416ab0acf2dc3c6523caecc317b645cbbe66ea60bb2af4b1ccd032f2"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/sha256> "af27a56f1abb4ce9f8cbface435d4116b47e7ecaf040c2e9b602e4a1210d5fe7"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-ci-tools/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-ci-tools"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "2ffcc380b81bf4779669ef921b1f2607d68308693adb5fe1cafbd5cc5beb2574"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-ci-tools 0.70.0 (8b7d6a04c5)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "ladder-cells-produce enrich"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "ladder-cells-produce gpumem"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "ladder-cells-produce measure"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "lockfile-registry-packages"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "nextest-fail-fast"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "spec-conformance"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "spec-conformance-dag"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "d9d673a97b1f90a65e96b88bf07e2f385cec24265b7a407cbe62a6e0a1333989"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-ci-tools 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-ci-tools/aprender-rollup> .
@@ -901,9 +927,8 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-rollup plan"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-rollup verify"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-rollup verify --apply"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "acde1c41ec2a53a4783464a72f12ac097702256c"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/helpFailed> "true"^^<http://www.w3.org/2001/XMLSchema#boolean> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "4a70f8557bdd62ef913ac5458efc4040dacdda50985bc7701afe8e86f3aa5aa1"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "build"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "check"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "fold"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -911,12 +936,11 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "verify"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-rollup"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-ci-tools"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/sha256> "1a8d68713c3c2cdbf8a416eef593606e234d0687eace936e7c23159787c8f312"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/sha256> "4d7d25505820586d00e91c866d51c174a15109620a8e4915dddb2bbe80de1979"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-ci-tools/src/bin/aprender-rollup.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-rollup"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/versionLacksSha> "acde1c41e"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/versionString> ""^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "69f382ab13b62de66bb0a72cfe59e3c762806e5f2cfb5eaef5b1f9ea690b9467"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-rollup 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-compute-xtask/aprender-compute-xtask> .
@@ -927,29 +951,30 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/command> "check-simd"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/command> "install-hooks"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/command> "validate-examples"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "0fd1378010ef06964de87702bde179b3ec1bd1d2c773017ef442bba01bce7c8b"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-compute-xtask"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-compute-xtask"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/sha256> "7d2d3e79853f22187544b57969e67fa53a1550f595ea8611e49246243cd36040"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/sha256> "6702414314e81397d91701ae688f35f20346f9e5f3e44d87573da37b34a080e5"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-compute-xtask/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-compute-xtask"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "7c87b626a1eca6d1178ed19ad9935bd5371476bcb594b2e34363cf3ba420329d"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-compute-xtask 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "61ff752b5596fe8b6307f6f528826a985fe17f4d856e9aa3b66fa96f58cfb753"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-compute-xtask/aprender-compute-xtask> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-compute-xtask 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-contracts-cli/aprender-roadmap> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-roadmap --help"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-roadmap --version"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "b59960c91bd7135795b4ec422aeb051dbd9f243f"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "0b48af167e020dd2c14a66e14d9e4fb72bdb68426e381c38f6d9c3b23413628b"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "dff440bfc59011ba5c72944a9fb5dc701ba90591651ed90a999ad7ce0d72457e"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-roadmap"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-contracts-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/sha256> "141ae60d0195ac08810820b7d69d1fa9bf24a6106633716f004c38a63122be86"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/sha256> "0b03085ed255658d6ce96df6ed5ddca667e9d5b33440dea67be9daed4a0b377d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-contracts-cli/src/bin/aprender-roadmap/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-roadmap"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "710c1db553f957df2c41fdba74798dcd122cad5fe9c5cdd5c5b4675b74431b29"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-roadmap 0.72.3 (b59960c91bd7135795b4ec422aeb051dbd9f243f) (aprender roadmap fragment tooling)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/versionLacksSha> "9c1607c39"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "7aa2da4fb036ce70f8448a578f4ceff9f4d00b7aa508455a377684f437d3cf2b"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-roadmap> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-roadmap 0.76.0 (v0.76.0+no-git) (aprender roadmap fragment tooling)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-contracts-cli/pv> .
@@ -1011,6 +1036,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "challenge check"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "challenge gen"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "check-parity"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "check-symbolic"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "codegen"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "coq"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "coverage"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -1038,6 +1064,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "mirai"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "obligations"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "ontology export"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "ontology readme"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "ontology tbox"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "pipeline"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "probar"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -1046,6 +1073,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "roofline"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "scaffold"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "score"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "shape-validate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "status"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "tla"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "unlock"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -1053,46 +1081,48 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "verify-bindings"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "verify-pipeline"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/command> "verify-structure"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "89531431006777244e533a7a98ee1a7977a108514e222dda12df1e44834e7733"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "check-symbolic"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "ontology readme"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "716a72de4118ecefbdcbe2affa6309e53b5b006e22d05370cf946a2536ca57d8"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/name> "pv"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-contracts-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/sha256> "188818e209c9af1861339f5a70c6a11adf50e2dbeb1d004bcfacf92fcab64fad"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/sha256> "8eddfc25d64a109a842fc8aecc05df93cbf70b923b380187abb8bddf5b47a5b4"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-contracts-cli/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/target> "pv"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "b97ae0ee2b274082af78439eadb6168d2bb1551f1a3646938c74e268d3f067c2"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/versionString> "pv 0.70.0 (47d198202) (aprender provable-contracts verifier)\ncrate aprender-contracts-cli — https://github.com/paiml/aprender\nVerifies YAML contracts under contracts/; run `pv --help` for the command surface.\nThis is NOT pv(1), the pipe viewer (distro package `pv`, or the `pv` crate on crates.io)."^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "shape-validate"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/versionLacksSha> "9c1607c39"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "17ac7d2583f41db5fa7e553fbd3cdf4638a6dde5b3d9276b06fc8385321faf3d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv> <https://ont.paiml.dev/v1alpha1/bin/versionString> "pv 0.76.0 (v0.76.0+no-git) (aprender provable-contracts verifier)\ncrate aprender-contracts-cli — https://github.com/paiml/aprender\nVerifies YAML contracts under contracts/; run `pv --help` for the command surface.\nThis is NOT pv(1), the pipe viewer (distro package `pv`, or the `pv` crate on crates.io)."^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-contracts-cli/pv-readme> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv-readme --check"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv-readme --version"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv-readme --write"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "64f66934c3d8d72c73edabcd2db4ca29312bc2e2"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "769a795bb1b0640b6c56d06ddbbab1c33ef3ea416aba4ff10b729e9fef37501f"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/name> "pv-readme"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-contracts-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/sha256> "65e249036760a6e8362d36dbf55a0fff5cdd45e78ac0b65b92e3f6f6c95c454a"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/sha256> "180efc7e53be10d3ead499ecb4eed719a3dcdc384234fd6b6731b0c04fee21b9"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-contracts-cli/src/bin/pv-readme/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/target> "pv-readme"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "33a67dd2029a7cc726eefc1c505df51a0b466034ae188e13e1af5b35a75cd576"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/versionString> "pv-readme 0.71.3 (64f66934c3d8d72c73edabcd2db4ca29312bc2e2) (aprender README renderer)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/versionLacksSha> "9c1607c39"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "54edd76345b8840a0d31cf0b377411c3fe3d9734c0e5b431a741c361aab4fc7e"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-readme> <https://ont.paiml.dev/v1alpha1/bin/versionString> "pv-readme 0.76.0 (v0.76.0+no-git) (aprender README renderer)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-contracts-cli/pv-sat> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv-sat --self-test"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "pv-sat [CONTRACT_DIR] (SAT witness write)"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "58bca35c2499aaf32a3c6535b86ec7e60c77ca0a4f53a6ecec61bc4fd3c14564"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/name> "pv-sat"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-contracts-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/sha256> "349c75a188b705a67dbec0383174e088d7c73b12363745e79570fa18aa1f893b"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/sha256> "44901a8e9b7e05e7cdca9ee19df5f13a96f234bf0fda4c07f9a7a99e307385af"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-contracts-cli/src/bin/pv-sat/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/target> "pv-sat"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "ccc3a35f79fb5a2114a3caa2e5fb1243539a9004f4478c571ad14c77f7287bfd"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/versionString> "pv-sat 0.70.0 (47d198202) (aprender ONT-5 reasoner)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/versionLacksSha> "9c1607c39"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "4eb6f110c71fd36e563117f669a44631b1634edb4d2398d04d284f118c990fd0"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/pv-sat> <https://ont.paiml.dev/v1alpha1/bin/versionString> "pv-sat 0.76.0 (v0.76.0+no-git) (aprender ONT-5 reasoner)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-data/aprender-data> .
@@ -1163,7 +1193,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/command> "repl"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/command> "schema"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/command> "view"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "b8214ec953dfe3ebb99617eb2ea4200c517ce11e5b4374851a917439d0ba6bf3"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "doctest extract"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "doctest merge"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -1171,11 +1201,11 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "import hf"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-data"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-data"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/sha256> "03f4d3209c6facc3b0603b26d209d8a310117a3239571c780e3b3b0fc1c1011e"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/sha256> "5d5c8469755d17274af4e5600c1b5cf098ebff153498ecb8fb1546db873c3de7"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-data/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-data"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "a2b1007b2427d651f306e97d0bd753eb9b7f329a765e036b0f8fbc138e50f73f"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-data 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "9064d5fccedda8abe5f0704d3d417ae621a59a61b73b58b214f8c924eb2ddc84"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-data/aprender-data> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-data 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-db/aprender-db> .
@@ -1184,18 +1214,18 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "POST /query (aprender-db)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-db --config <PATH> (single-mode DB server)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-db --version"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "0f906ee0b41275dd8edfab3dda71d1251b6a962552d9c241e717f156f8a48857"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphanRoute> "GET /health"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphanRoute> "GET /status"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphanRoute> "POST /query"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-db"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-db"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/sha256> "81cb86f2c811665a6a8ca04de4f6f5237e007314a5ec869ec72457279ab3555c"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/sha256> "672e45e9811bc1d40c306860b1ab3a9d328fdb56169728c2482adeb2abaea0b5"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-db/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-db"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "c2b613c616c04920a4f4b0678dfd3f78eb2891f33ef862d65b9c275a530e3ebc"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-db 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "1cbe1d03bc856e709cf592bfcfa9fb6e0f084a97d1e052713da7abde11c94c34"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-db/aprender-db> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-db 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-explain/aprender-explain> .
@@ -1214,15 +1244,15 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/command> "simd"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/command> "tui"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/command> "wgpu"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "152f7c9b34f1ad69065ca65f6606d59eefdc7972d7e7eac3bbb18f2e49181d6e"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-explain"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-explain"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/sha256> "4d0c33d4f8156e69147dd9f9202416e9b9f710b4ed000d8c71f6402d39ece6e6"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/sha256> "cc188a3c0b3235fb5c189b87ff452e2e4f670dc6243b9afc4383d388d9c6454d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-explain/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-explain"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "598a96c3ce54b733ecdfc808719e232a27c46945c7bdd5a813790c1b08665871"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-explain 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "fcfc4d76bd990a6a8dddea1bc088db23c272fff2cf8b5e688566104179e57d43"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-explain/aprender-explain> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-explain 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-orchestrate/aprender-orchestrate> .
@@ -1501,7 +1531,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/command> "validate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/command> "viz dashboard"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/command> "viz tree"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "75d3d25a35e94ea7654c7bc12ba89da8885ee5b61546cb679bb4e632bd8560d6"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-orchestrate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-orchestrate"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -1597,11 +1627,11 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/route> "PUT /api/v1/chat/parameters"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/route> "PUT /api/v1/config"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/route> "PUT /api/v1/tools/:name/config"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/sha256> "f33909d49eaa195870889c319c2c5e759b5bfd65b9b3ff894e3085ce467e16f1"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/sha256> "0ce6589ff26941b6f3a9814bcc7791d93cf6d7bf540931147422f9f3dc3f2641"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-orchestrate/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-orchestrate"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "bef9a228bc7a9611d6434f8eaf14560aad6d08c12d599a4547dd88314edb4b82"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-orchestrate 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "c26fb8efa7a67ae1f5d0a85eb5a42e87a1436e37f8ce4962a1e1cb97dbcd6d45"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-orchestrate/aprender-orchestrate> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-orchestrate 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-present-cli/aprender-present> .
@@ -1619,18 +1649,18 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/command> "deploy"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/command> "gate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/command> "new"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/command> "plot"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/command> "score"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/command> "serve"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "b098b9327edab97690a6feffa6c5b7aede7254125b922a59d135aeb2d23ea70a"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "plot"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "efef70303f81088c327d3b38790de5a7bff3ac677d2cf016ac283ef924edf0b3"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-present"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-present-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/sha256> "5779553d8501238b97ccab98b2386ebac950a14de67b268f7e9000e30621a828"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/sha256> "29e64958f1d0bf703ab7e488c5d9895501326fca8c5c92514586b61c142985ba"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-present-cli/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-present"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "9189e3c58390b77ff546157ee126b57b6aff3397e539fc248928c02b8644406a"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-present 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "a688ccb91dbf294f09d1624966e0f9a5894f7638b36cfed4c92fa05667907803"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-cli/aprender-present> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-present 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-present-terminal/aprender-ptop> .
@@ -1639,30 +1669,30 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-ptop --render-once"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-ptop --render-once --explode <PANEL>"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-ptop --version"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "6e44c6b6793846711bed695354d8fdfcaa760f3c53f22b7e0264523a35aca036"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-ptop"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-present-terminal"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/sha256> "bb6bb8271d3e277ebcb622892199a6959a7fcf9dc55eb4c56c5eb55fbc38fe9a"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/sha256> "4c1a1c5db6c869e31bea918c7f0d0b4005aec322c4a7463538ae651ac0cc9dc6"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-present-terminal/src/bin/ptop.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-ptop"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "022221b68f660356ca6923ddeebab5b72e0cc688b072597408885eb318513b9c"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-ptop 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "a603bd49644788d725318e217be08274ab5b3feeb17cc481a9ff6fa7f9c6c01d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-ptop> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-ptop 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-present-terminal/aprender-score> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-score --ci --threshold <N> (gate mode, exit 1 below threshold)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-score --version"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-score [PATH] (TUI-crate quality scoring)"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "472f30797188a3f73cd85bd866fa1546f0ced41cf232c969edd7452b3f915f0a"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-score"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-present-terminal"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/sha256> "c2fff5d89890757f96005998634f4cd4e312fcf9bafa9903ea6a16f5aa5e6731"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/sha256> "96593abb98de59d318934e43e48c397e3678d987a778a20a4f4f78d848402fa9"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-present-terminal/src/bin/score.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-score"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "84b51a94f4382c0d0c888ae368530b947130978f2966a8874a73ec6ea63a939a"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-score 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "501ecfe8586b740132b39e9910bae2e196f8e9c238278e34c687d898efe4f241"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-present-terminal/aprender-score> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-score 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-profile/aprender-profile> .
@@ -1684,15 +1714,15 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-profile -s/--source (DWARF source correlation)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-profile validate -- <COMMAND> (golden-baseline trace validation)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/command> "validate"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "5e34c71f7393013aacb5cc8c217d31287cac5d719797fe50d4c2a8e4881e45da"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-profile"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-profile"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/sha256> "191e14b470c2011dc801bcb94072b46e35ad4168bc22fc3d4b68b78bd128bfb7"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/sha256> "38365b2eb78ea904a3dde1f44add04f576e38fdbfc0c72f72d42a73614958c68"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-profile/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-profile"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "a96a92dd7dde45441a30254f1157268705ee20e56480cd51b9686537a65b351a"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-profile 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "67c60c18626a710ace90c5e575ac5776d3a4116e6d3ac92313e0d8c91a562e4a"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-profile/aprender-profile> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-profile 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-ptx-debug/aprender-ptx-debug> .
@@ -1703,29 +1733,29 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/command> "analyze"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/command> "gen-fkr"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/command> "version"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "f12815327ac0f82a16b762881cb82c7ab20209614e682e27bf4ea47be2de8de7"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-ptx-debug"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-ptx-debug"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/sha256> "5a26e4d5675c4b0e9d8972fee59d0c110c549fe4b823ce4dd450cdf8c7f21e8a"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/sha256> "681a13a24d07cc5e66f299cfb5594c6b1658afc77e4a1625572e1bc35b4f5483"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-ptx-debug/src/bin/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-ptx-debug"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "6b733fabbd4a40a85a8481bf02a99c1931aa1cd96a37b71951fd09497081b03c"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-ptx-debug 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "fb06df38645247b15df70a1242b6d710ea256bb7e0ca0cabd53c08fc4f692f2d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ptx-debug/aprender-ptx-debug> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-ptx-debug 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-qa-certify/aprender-qa-readme-sync> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-qa-readme-sync (README certification-table sync)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-qa-readme-sync --version"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "edfc1fade8953df6a4cbfd49e5e0a1da55f604dd8aeffa0d49763b3c39bc5fa3"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-qa-readme-sync"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-qa-certify"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/sha256> "5a1a71cc88d2eafe930c6578e27e526e06b88f77ce8547197b7677c78df68453"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/sha256> "c312934045b449eed0a30bb35ab3032b45114c37f02316a3c759ecb625ede1b7"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-qa-certify/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-qa-readme-sync"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "f5272da6ac0c9ce78272891e6fa9fab2d004480c80c75a0ce56a42be65a4d507"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-qa-readme-sync 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "8efdb3d9beb6934d715e829ffa787982cc8b8307f75490d6ec8aaa5769b7cccd"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-certify/aprender-qa-readme-sync> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-qa-readme-sync 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-qa-cli/apr-qa> .
@@ -1760,15 +1790,15 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/command> "tickets"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/command> "tools"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/command> "validate-contract"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "a8cb537ca5744570d2eb338170b8da5d48088358f17dbd88aa8a538d3a5f102f"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/name> "apr-qa"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-qa-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/sha256> "1b9087ae6055960718263d8491d18e93712130d37a597ea2a4c4140b81b3303c"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/sha256> "16402b84b02bf4c88d402ed80ad2a88a556777cffde4a1da2d2074b5352b1dec"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-qa-cli/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/target> "apr-qa"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "31ef071f9c7b471a1fb09798ad92435623491583a674cdb5de7e1e3c88c41aa2"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/versionString> "apr-qa 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "6178c1376b15e889246f372b2eec5e4df4a9ed3c3f9af7f6bb26a8c7d17e1247"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-qa-cli/apr-qa> <https://ont.paiml.dev/v1alpha1/bin/versionString> "apr-qa 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-rag-cli/aprender-rag> .
@@ -1792,7 +1822,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/command> "info"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/command> "query"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/command> "transcribe"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "49786a548b7c25c6a67c16db5bd8b1ab336b410556955ef5f7f6657a6fdbd26d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "eval compare"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "eval gate"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -1803,11 +1833,11 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "eval sample"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-rag"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-rag-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/sha256> "d6945efe30bd87ec5865d7bd48a7f232399f9b1a3e03c5f972ff04ac7d99e857"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/sha256> "ff6b667af0e849b8c982ebb951b636350870c913aecac6c2a4ea7305d5a9da93"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-rag-cli/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-rag"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "a7a00dd65876e1a486acf580879c8528d9262d20a6211a293b8558b58838967d"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-rag 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "36f4194c5c42a91f9f07b7a65a83081ffa61e549a284e59d285f2667bbcd1f2f"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-rag-cli/aprender-rag> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-rag 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-simulate/aprender-simulate> .
@@ -1826,26 +1856,28 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "unserved: GET / (visualization UI; library feature web; no aprender-simulate command starts the server)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "unserved: GET /health (visualization; library feature web; no aprender-simulate command starts the server)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "unserved: GET /ws (visualization WebSocket; library feature web; no aprender-simulate command starts the server)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/command> "course-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/command> "emc-check"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/command> "emc-validate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/command> "help"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/command> "list-emc"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/command> "pr-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/command> "render"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/command> "repo-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/command> "run"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/command> "validate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/command> "verify"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/command> "version"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "adaaa5979da2b555e584a1ca8e918e8c4859c1bab12c89c3924044a1a002f0ee"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "course-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "repo-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "991768f8052744511baa5e8a3e67bf202141a3804c25394c9838da608181ecfc"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-simulate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-simulate"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/sha256> "1d57fceab026705fbcb61e62721b0cbdc4299277f2e4cfd76340981781ccb241"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/sha256> "8600ff9116dcf9152d765ea9f4157bb5d05517fbc83145269041c82755d7c76b"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-simulate/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-simulate"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "a7ad86bad2c4090750f8d805b282e4002f21b3e62ddf30924c6549b080f64532"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-simulate 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "pr-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "27a734e3000693f4be132170cb601c927d19a1e5411bd433566080bcb6983007"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-simulate/aprender-simulate> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-simulate 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-test-cli/aprender-test-cli> .
@@ -1926,17 +1958,17 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/command> "test"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/command> "video check"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/command> "watch"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "097224de11e0b6ba9e38e363e4d4238f17aa9aca0a9425627faed1abba0b1d36"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphanRoute> "GET /"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphanRoute> "GET /ws"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-test-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-test-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/sha256> "879b610adf5b3ad8e501d4393a3baa5bf33e37a8564f588c440596260a9ed809"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/sha256> "f70d5931fd3ca5f9b2a95c6b188da4c714b7e2eeb1b771d6e047ecd3ab94c332"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-test-cli/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-test-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "419743418d4db8edf98ce3859c7dbf8339e7f6e1518078ebeea25cccf9edbfba"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-test-cli 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "54cd8da46f06dc0d5c7e1b572000e886eaf3303ff1d0c373fa04aa31ac7e4803"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-test-cli/aprender-test-cli> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-test-cli 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-train-bench/aprender-train-bench> .
@@ -1953,15 +1985,15 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/command> "cost-performance"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/command> "recommend"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/command> "temperature"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "b5aa1cc255f9c515f81b46bee28321b64bbf1e66cbae739517d188b7dc0ddf6a"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-train-bench"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-train-bench"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/sha256> "056d8f340d7d22a182be7ccf869033513c527d91218df7d9d0cdf77a170e1d4e"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/sha256> "646b11d55abafa2faede2b2babf52de4c593a47da98a871c2ab66351aaf47921"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-train-bench/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-train-bench"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "1500e4fce255af39f1026cfdb9a0347ad4d81834fd9590fa9d552508b028cff1"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-train-bench 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "73d69fa695e0ba747f55d85813a9a2b6f3466139ab8c38aae0969d8aa925fa1c"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-bench/aprender-train-bench> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-train-bench 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-train-distill/aprender-train-distill> .
@@ -1974,16 +2006,15 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/command> "export"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/command> "run"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/command> "validate"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "9c48b2c611ef6282ff8ede6d950668f754fe1ed71663a5fa2c50aff8d35a6619"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-train-distill"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-train-distill"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/sha256> "a28c2633f1eb0cdc59740d05428718848e7ca0821c7489256c97e003948e7aba"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/sha256> "8a699b51a4d1ab874240a45b2e5f1d78f912330d9cebb648a188792b21c4d054"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-train-distill/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-train-distill"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/versionLacksSha> "47d198202"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "dea595cb552113cc22123332952be20c5066293226a4267f8a2ba366aadac34f"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-train-distill 0.70.0 (30c82831a)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "a392f6efdc4e3fde238b6b0240ea253ac6ffcf2b861a5e665f3feef70105f986"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-distill/aprender-train-distill> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-train-distill 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-train-inspect/aprender-train-inspect> .
@@ -2000,16 +2031,15 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/command> "layers"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/command> "memory"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/command> "validate"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "0b114be87b733dc322c8d7951aa8ca796155e44fd63345ca3cd274c01a326807"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-train-inspect"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-train-inspect"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/sha256> "ff02409c717c8fc17cb31bbf1abad35dd5572d63e613801d80b30bd09493f0ae"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/sha256> "81359859d5cf22e9b0637620da2d5cef5cfce1b330d662212261e2d68b2f8818"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-train-inspect/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-train-inspect"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/versionLacksSha> "47d198202"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "b542a4039dc8027694cad11f5e67626df29538f338000f1e159ffd3d07f47e06"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-train-inspect 0.70.0 (30c82831a)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "5633a8f0c327a1167637cc96fd0d9fe4194c6cd6e664dfeb11d909fc6e6068a7"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-inspect/aprender-train-inspect> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-train-inspect 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-train-lora/aprender-train-lora> .
@@ -2022,16 +2052,15 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/command> "inspect"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/command> "merge"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/command> "plan"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "2db88803c3d4ccf6ba5b28ce8ad22c39496872c8a026bc448a219f4838a5b749"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-train-lora"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-train-lora"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/sha256> "8df40581a5002b99a5b32af40157d1b70d6782a8e9120dbe4a2288138f3a4cd0"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/sha256> "b1ff7e4f61ef5a4708dc2d6fe65c157dbb3c9c7d4ee3349a6c1a67df5441316a"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-train-lora/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-train-lora"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/versionLacksSha> "47d198202"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "6140671332e554af21451c9cdd1bbedf64ccfcbc7210469d8bff70c2e05ec423"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-train-lora 0.70.0 (30c82831a)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "0f6b9520f849682894f39b91dc337e8d12916cbb71e119c763284cc91747466c"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-lora/aprender-train-lora> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-train-lora 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-train-shell/aprender-train-shell> .
@@ -2049,16 +2078,15 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "repl: memory"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "repl: quit"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "repl: set <key> <value>"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "33befe892dd03f346595dd245b554ee67a1b203e3086835c935320a5d57ebb61"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-train-shell"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-train-shell"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/sha256> "598a25ea9e13bba763e78a0e3c8c83007411597f382fa356e97c2c71695550cc"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/sha256> "477cbadf0a7d4dd0555bf0273da14ad0dfe956e222d67b82c1b3a1fd51656eb5"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-train-shell/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-train-shell"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/versionLacksSha> "47d198202"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "eb96c7b80514044e623eea57073198ad0d4dc9c96d7f5d5626e1c822a467c00e"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-train-shell 0.70.0 (30c82831a)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "fa5a2ac758c59e1a1aff09c8768ee282f561372de744fc105c4063b7aef7d2df"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-train-shell/aprender-train-shell> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-train-shell 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-verify-ml/aprender-verify> .
@@ -2085,16 +2113,15 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/command> "stats"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/command> "train"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/command> "verify"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "9c14999cd467b14fd5eb53f32c76d1b651af4a6de348c68458c55cf16f033a5c"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-verify"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-verify-ml"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/sha256> "48912f807c8e1ece39c3d3bc60d86a0939d5baaabf18a3018836b269cba6a313"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/sha256> "f8fddc5fb8d435dbc2e8389dc767593c0d4dee4e7d28ef2651dc9eed13a29ad5"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-verify-ml/src/bin/verificar.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-verify"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/versionLacksSha> "47d198202"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "bfe884f17d58d3eb9b352f93ad94c911c9f37f4e8f625eb11910efeefa1f020f"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-verify 0.70.0 (30c82831a)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "6926f24fba1ced057883a1a9b4329cad59cb4ef111f137b5348312b7b0432f83"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-verify-ml/aprender-verify> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-verify 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-zram-cli/aprender-zram> .
@@ -2107,31 +2134,29 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/command> "create"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/command> "remove"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/command> "status"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "d0e946e5ddeda21f85994e2e8ad8f6eac5810b54ddf31bf1e1625462d709a754"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-zram"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-zram-cli"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/sha256> "ee0724de3942bb8c552da7e4f3c541c5e9e6db766d75edf636651f8eadba2f91"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/sha256> "d9d5ee38a434e28241a9fb84b9570cabf692025d86c71f421454b9360554b617"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-zram-cli/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-zram"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/versionLacksSha> "47d198202"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "9a028d8fc31d6d781d864695adff182ed2dd60fb1447d286f7823ec8478b3f0b"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-zram 0.70.0 (30c82831a)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "bb68f11cdba6525edd0ec713c99d239e6cd1ace7766ad7877b2a76ecf46f70ba"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-cli/aprender-zram> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-zram 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-zram-generator/aprender-zram-generator> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-zram-generator --version"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-zram-generator <NORMAL_DIR> (systemd.generator unit emission)"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "fe009e6965a2894e5f381f06dd2440ebc9249c71c718cf52259e1d338eadf591"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-zram-generator"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-zram-generator"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/sha256> "7f854ce96bc21cb53dd6ee8dcce73c8dd2f20521a7e2dae9a493c217a76644ee"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/sha256> "b6625241dc7d2a87ce7415468501c50d111bde436116074d5a161e93b136020b"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-zram-generator/src/main.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-zram-generator"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/versionLacksSha> "47d198202"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "252be0957d56d20f81a305700a7b698cff8e4a48873560e71b167c569fbbcda9"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-zram-generator 0.70.0 (30c82831a)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "832b947a06bada3ad9fde6a228d5be5c51531c6b7da1b5b61f83ec9a99527b97"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-zram-generator/aprender-zram-generator> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-zram-generator 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender/apr> .
@@ -2647,6 +2672,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "lint"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "list"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "manifest"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "map bundle"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "mcp"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "merge"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "modelfile parse"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -2663,6 +2689,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pipeline plan"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pipeline status"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pipeline validate"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "plot"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "ppl"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pretrain"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "profile"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -2682,6 +2709,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv challenge check"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv challenge gen"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv check-parity"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv check-symbolic"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv codegen"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv coq"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv coverage"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -2709,6 +2737,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv mirai"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv obligations"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv ontology export"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv ontology readme"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv ontology tbox"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv pipeline"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv probar"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -2717,6 +2746,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv roofline"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv scaffold"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv score"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv shape-validate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv status"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv tla"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "pv unlock"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -2735,6 +2765,9 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "rag query"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "rag transcribe"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "react-trace-lint"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "readme comply"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "readme render"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "readme score"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "registry aliases"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "registry-quota-lint"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "rerank"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -2757,11 +2790,14 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "shard"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "shared-cache-lint"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "showcase"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim course-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim emc-check"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim emc-validate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim help"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim list-emc"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim pr-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim render"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim repo-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim run"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim validate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "sim verify"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -2769,6 +2805,9 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "stamp"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "tensors"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "test llm bench"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "test llm parity"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "test llm shape-check"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "test llm ttft-verdict"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "test tensor"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "tokenize apply"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "tokenize encode"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -2799,20 +2838,16 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "zram create"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "zram remove"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/command> "zram status"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "47d198202ff793c91cb790beba358f531505cb51"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "b7a93598835cd6d0fe750fa42a685a497045bf126c7a0e47533fed7ca5e28b9d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "9c1607c390561418e1435898e221a31dc65a8c3d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "a2042adfb0d51c25b22a222332aa4e05c78550ca20f3e0c0fd9d73969166cfb4"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "data x doctest extract"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "data x doctest merge"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "data x hub push"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "data x import hf"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "map bundle"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "mono archive"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "mono audit"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "mono publish"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "mono shims"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "plot"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "pv check-symbolic"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "pv ontology readme"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "rag eval compare"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "rag eval gate"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "rag eval generate"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -2820,11 +2855,6 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "rag eval metrics"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "rag eval retrieve"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "rag eval sample"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "readme comply"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "readme render"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "readme score"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "sim course-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> "sim repo-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphanRoute> "POST /v1/logprobs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphanRoute> "POST /v1/perplexity"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/mcpTool> "apr.bench"^^<http://www.w3.org/2001/XMLSchema#string> .
@@ -2874,19 +2904,26 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/batch/completions"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/chat/completions"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/chat/completions/stream"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/chat/prompt-ids"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/completions"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/embeddings"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/explain"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/gpu/warmup"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/route> "POST /v1/predict"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/sha256> "6193c1184ad0e0b43128dbd4a5c89ffa01b576a47241874f9495e3493d5109c8"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/sha256> "d06af822de1c67a76bb31e59483ba8a7b39b31ebd92d754856120e0803aa30ad"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "src/bin/apr.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/target> "apr"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "ptx-debug analyze"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "ptx-debug gen-fkr"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "ptx-debug version"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "9c7d74d55399bdaf139a088a4a021006fdde1a2721d86c333cc890ada9804801"^^<http://www.w3.org/2001/XMLSchema#string> .
-<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/versionString> "apr 0.70.0 (47d198202)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "pv shape-validate"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "sim pr-flow"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "test llm parity"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "test llm shape-check"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "test llm ttft-verdict"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/unledgeredRoute> "POST /v1/chat/prompt-ids"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "2aa35ade1aebd8ee0a231f95b58158aeb080d71f26017eca2c022ce2b1a9c606"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender/apr> <https://ont.paiml.dev/v1alpha1/bin/versionString> "apr 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/contract/PMAT-1099> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/contract/PMAT-1099> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Contract> .
 <https://ont.paiml.dev/v1alpha1/contract/PMAT-1099> <https://ont.paiml.dev/v1alpha1/file> "contracts/work/PMAT-1099.yaml"^^<http://www.w3.org/2001/XMLSchema#string> .
