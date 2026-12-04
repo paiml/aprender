@@ -370,6 +370,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-bio"
+version = "0.76.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "aprender-build-sha"
 version = "0.76.0"
 dependencies = [
@@ -542,6 +549,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
+ "serde_norway",
  "sha2 0.10.9",
  "tempfile",
 ]

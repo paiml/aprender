@@ -140,6 +140,7 @@ aprender-contracts-cli	--test	ont_extract_json
 aprender-contracts-cli	--test	ont_findings_ledger
 aprender-contracts-cli	--test	ont_refusal_receipt
 aprender-contracts-cli	--test	ont_release_readiness
+aprender-contracts-cli	--test	pr_runner_labels
 aprender-contracts-cli	--test	pv_dry_run_6395
 aprender-contracts-cli	--test	pv_surface_gate
 aprender-contracts-cli	--test	pvl_challenge

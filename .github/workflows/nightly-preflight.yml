@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   scope:
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 10
     outputs:
       applicable: ${{ steps.scope.outputs.applicable }}
@@ -58,7 +58,7 @@ jobs:
     name: nightly-preflight
     needs: [scope, preflight]
     if: always()
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

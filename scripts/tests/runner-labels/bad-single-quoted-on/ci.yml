@@ -1,0 +1,7 @@
+'on':
+  'pull_request':
+
+jobs:
+  t:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    steps: []
