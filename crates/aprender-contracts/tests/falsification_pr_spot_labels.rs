@@ -8,8 +8,8 @@
 //!      a job's resolved `runs-on` must hold a label no spot seat carries (or a runner group on the
 //!      committed non-spot list). `[self-hosted]`, `[self-hosted, Linux]`, `[self-hosted, Linux,
 //!      pool2, ffmpeg]`, `{labels: [...]}` and matrix options are all judged by that rule.
-//!  (b) the only jobs that may route to the spot pool are the three ci.yml aggregators, and only
-//!      with their one canonical expression. They must have permissions exactly `contents: read`,
+//!  (b) the only jobs that may route to the spot pool are the two ci.yml gate aggregators (`ci-gate`,
+//!      `gate`), and only with their one canonical expression (ORDER 249 A2, R-G2). They must have permissions exactly `contents: read`,
 //!      no scalar naming secrets, a token or id-token, and no checkout, cache or artifact step that
 //!      is not skipped on `pull_request`.
 //!  (c) a `cond && fromJSON('A') || fromJSON('B')` expression is judged on BOTH branches; any other
@@ -32,11 +32,17 @@ fn repo() -> PathBuf {
 const SPOT: &str = r#"["self-hosted","burst-x64","burst-public"]"#;
 const WT: &str = r#"["self-hosted","Linux","clean-room"]"#;
 const X64: &str = r#"["self-hosted","Linux","X64","clean-room"]"#;
+/// ORDER 249 A2 (R-G2): the spot label a PR, push or merge_group run of the gate aggregators takes.
+const SPOT_A2: &str = r#"["self-hosted","Linux","X64","spot"]"#;
 
 fn canonical(job: &str) -> Option<String> {
     let clean = match job {
         "workspace-test" => WT,
-        "ci-gate" | "gate" => X64,
+        "ci-gate" | "gate" => {
+            return Some(format!(
+                "${{{{ github.event_name == 'schedule' && fromJSON('{X64}') || fromJSON('{SPOT_A2}') }}}}"
+            ))
+        }
         _ => return None,
     };
     Some(format!(
@@ -49,13 +55,14 @@ fn canonical(job: &str) -> Option<String> {
 /// label may appear on a seat, and `burst-public` is the PR-only spot label). Compared lower-case.
 /// Any label of the generic pool-class form (letters then digits, e.g. `pool2`) also counts as seat-carried, so a
 /// class label never makes a job look safe.
-const SPOT_SEAT_LABELS: [&str; 6] = [
+const SPOT_SEAT_LABELS: [&str; 7] = [
     "self-hosted",
     "linux",
     "x64",
     "ffmpeg",
     "burst-x64",
     "burst-public",
+    "spot",
 ];
 
 fn seat_carried(l: &str) -> bool {
@@ -1337,7 +1344,7 @@ fn only_the_three_aggregators_may_take_the_spot_expression() {
         "runs-on: [self-hosted, Linux, X64, clean-room]",
         &format!("runs-on: {canon}"),
     );
-    red("canonical-on-x86-main", &on_x86, "opt-in variable outside");
+    red("canonical-on-x86-main", &on_x86, "can land on a spot seat");
     // `gate` carrying workspace-test's expression is not its one canonical value
     let swapped = job_mut("gate", &canon, &canonical("workspace-test").unwrap());
     red(
@@ -1352,7 +1359,11 @@ fn only_the_three_aggregators_may_take_the_spot_expression() {
         &spot,
         "not its one canonical value",
     );
-    let var = job_mut("gate", "PR_SPOT_OPTIN == '1'", "PR_SPOT_OPTIN != '0'");
+    let var = job_mut(
+        "gate",
+        "github.event_name == 'schedule'",
+        "github.event_name == 'push'",
+    );
     red(
         "gate-changed-condition",
         &var,
