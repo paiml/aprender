@@ -265,7 +265,7 @@ impl AccessibilityAudit {
 /// Value of an HTML attribute (empty string when valueless), if present.
 ///
 /// Scans the attribute list as tokens (name, optional `=` value that is
-/// double-quoted, single-quoted or unquoted up to whitespace, `>` or `/`),
+/// double-quoted, single-quoted or unquoted up to whitespace, `>` or a self-closing `/`),
 /// so a name appearing inside another attribute's quoted value never matches.
 fn markup_attr(attrs: &str, name: &str) -> Option<String> {
     let mut it = attrs.char_indices().peekable();
@@ -314,11 +314,24 @@ fn read_attr_value(it: &mut CharIt<'_>) -> String {
             value.push(c);
         }
     } else {
-        while let Some((_, c)) = it.next_if(|&(_, c)| !c.is_whitespace() && c != '>' && c != '/') {
-            value.push(c);
-        }
+        read_unquoted(it, &mut value);
     }
     value
+}
+
+/// Unquoted value: runs to whitespace or `>`; `/` ends it only when it is the
+/// self-closing slash (followed by `>` or end of the tag text).
+fn read_unquoted(it: &mut CharIt<'_>, value: &mut String) {
+    while let Some(&(_, c)) = it.peek() {
+        let mut ahead = it.clone();
+        ahead.next();
+        let self_close = c == '/' && ahead.peek().is_none_or(|&(_, n)| n == '>');
+        if c.is_whitespace() || c == '>' || self_close {
+            break;
+        }
+        value.push(c);
+        it.next();
+    }
 }
 
 /// True when aria-label, aria-labelledby or title gives a non-empty name.
@@ -862,6 +875,16 @@ mod tests {
         }
 
         #[test]
+        fn markup_unquoted_value_may_contain_slash() {
+            // Mutation: stop unquoted values at any `/` -> `alt` is read as a
+            // bare attribute, the missing-alt finding disappears.
+            let mut a = AccessibilityAudit::new();
+            a.check_markup("<img src=/alt>");
+            assert_eq!(a.issues.len(), 1, "{:?}", a.issues);
+            assert_eq!(markup_attr("src=/a/b alt=x", "alt").as_deref(), Some("x"));
+        }
+
+        #[test]
         fn markup_attr_name_inside_quoted_value_is_not_an_attribute() {
             // Mutation: restore the optional-value regex -> `type` matches the
             // bare word inside the placeholder, hidden input is flagged.
@@ -871,7 +894,7 @@ mod tests {
             // Same mutation: `alt` inside title matches as valueless alt,
             // hiding the missing-alt finding.
             let mut img = AccessibilityAudit::new();
-            img.check_markup(r#"<img title="see alt text" src="a.png">"#);
+            img.check_markup(r#"<img data-x="see alt text" src="a.png">"#);
             assert_eq!(img.issues.len(), 1, "{:?}", img.issues);
             assert_eq!(
                 markup_attr(r#"<x title='a alt b' alt>"#, "alt").as_deref(),
