@@ -111,6 +111,19 @@ mod tests {
     }
 
     #[test]
+    fn nan_duration_fails_the_limit() {
+        // Mutation: record() accepting NaN (total_cmp sorts it first, `NaN > limit` is false) turns this red.
+        assert!(fixture(&[450.0, f64::NAN]).check_inp(200.0).is_err());
+    }
+
+    #[test]
+    fn negative_duration_fails_the_limit() {
+        // Mutation: record() accepting a negative duration (a slow run reads green) turns this red.
+        assert!(fixture(&[450.0, -1.0]).check_inp(200.0).is_err());
+        assert!(fixture(&[10.0, -5.0]).check_inp(200.0).is_err());
+    }
+
+    #[test]
     fn metric_type_has_inp() {
         // Mutation: changing the metric type from Custom (performance.rs is gate-locked) turns this red.
         let m = InteractionTimings::new().measurement().is_none();
