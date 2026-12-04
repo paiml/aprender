@@ -294,6 +294,10 @@ pub mod websocket;
 )]
 pub mod performance;
 
+/// Interaction to Next Paint over scripted interactions (#7557)
+#[allow(clippy::missing_errors_doc, clippy::must_use_candidate)]
+pub mod performance_inp;
+
 /// Multi-Browser Context Management (Feature 14)
 #[allow(
     clippy::missing_errors_doc,
