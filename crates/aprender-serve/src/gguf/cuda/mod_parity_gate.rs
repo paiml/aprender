@@ -1,4 +1,64 @@
 
+/// `(head_dim, kv_dim)` the load-time parity gate sizes its KV caches with.
+///
+/// Both must come from the model config: Qwen3-0.6B has `head_dim = 128` while
+/// `hidden_dim / num_heads = 1024 / 16 = 64`. Deriving them from `hidden / heads`
+/// halves both caches and the GPU and CPU forwards then read a different function.
+fn parity_gate_cache_dims(config: &crate::gguf::GGUFConfig) -> (usize, usize) {
+    let head_dim = if config.num_heads > 0 {
+        config.hidden_dim / config.num_heads
+    } else {
+        0
+    };
+    (head_dim, config.num_kv_heads * head_dim)
+}
+
+#[cfg(test)]
+mod parity_gate_cache_dims_tests {
+    use super::parity_gate_cache_dims;
+    use crate::gguf::{ArchConstraints, GGUFConfig};
+
+    /// Qwen3-0.6B shape: head_dim (128) is NOT hidden_dim / num_heads (64).
+    fn qwen3_0_6b_like() -> GGUFConfig {
+        GGUFConfig {
+            architecture: "qwen3".to_string(),
+            constraints: ArchConstraints::from_architecture("qwen3"),
+            hidden_dim: 1024,
+            num_layers: 28,
+            num_heads: 16,
+            num_kv_heads: 8,
+            vocab_size: 151_936,
+            intermediate_dim: 3072,
+            context_length: 40_960,
+            rope_theta: 1_000_000.0,
+            eps: 1e-6,
+            rope_type: 2,
+            explicit_head_dim: Some(128),
+            query_pre_attn_scalar: None,
+            bos_token_id: Some(151_643),
+            eos_token_id: Some(151_645),
+        }
+    }
+
+    #[test]
+    fn kv_cache_dim_uses_config_head_dim_not_hidden_over_heads() {
+        let cfg = qwen3_0_6b_like();
+        let (head_dim, kv_dim) = parity_gate_cache_dims(&cfg);
+        assert_eq!(head_dim, 128, "head_dim must come from the config");
+        assert_eq!(kv_dim, 8 * 128, "kv cache width is num_kv_heads * head_dim");
+    }
+
+    #[test]
+    fn default_head_dim_is_hidden_over_heads_when_unset() {
+        let mut cfg = qwen3_0_6b_like();
+        cfg.explicit_head_dim = None;
+        cfg.hidden_dim = 512;
+        cfg.num_heads = 8;
+        cfg.num_kv_heads = 2;
+        assert_eq!(parity_gate_cache_dims(&cfg), (64, 128));
+    }
+}
+
 /// Run the load-time parity gate.
 ///
 /// Processes BOS token (ID=1) through both CPU and GPU forward passes.
