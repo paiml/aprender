@@ -2070,8 +2070,10 @@ jobs:
           ru=${RUSTUP_HOME:-$HOME/.rustup}; ca=$HOME/.cargo; tc=$(readlink -f "$(dirname "$(dirname "$(rustup which rustc --toolchain 1.93.0)")")")
           # the job's own cargo home (GUARD_CARGO_HOME), never a runner-wide CARGO_HOME: the runner's is root-owned (m5 rc=101, 35ccdafa1c)
           . scripts/guard_cargo_home.sh || exit 1
-          bash scripts/check_guard_cargo_home.sh
+          setsid --wait bash scripts/check_guard_cargo_home.sh
           ch=$(guard_cargo_home "${GUARD_CARGO_HOME:-}" "${CARGO_HOME:-}" "${HOME:-}") || exit 1
+          # exported so the host-only pinning step (check_verifier_pinning.sh -> pv_bin.sh) builds under the job's cargo home too
+          export CARGO_HOME="$ch"
           # a /sccache mount this user cannot write fails the cc-rs build script (main run 44583965968): probe, else a temp dir
           sc=$(bash "$root/scripts/ci/sccache_probe.sh" "${SCCACHE_HOST_DIR:-$HOME/.cache/sccache}")
           # pinned by digest, never :stable (pace condition 7); bump with the image

@@ -95,8 +95,9 @@ fi
 # 4. wiring falsifier: the guard build, the host probe and the host pinning step all run
 #    under the job's $ch. Only LIVE lines count: a commented-out copy is not wiring.
 sections="$root/ci/sections.yml"
-has_line() { # file literal-line: 0 if the file contains the literal
-    grep -qF -- "$2" "$1"
+has_line() { # file literal-line: 0 if a NON-COMMENT line of the file contains the literal
+    # no grep -q here: under pipefail, -q's early exit SIGPIPEs the upstream grep and reads as a miss
+    grep -v '^[[:space:]]*#' "$1" | grep -F -- "$2" >/dev/null
 }
 wired_in() { # label file literal-line
     if has_line "$2" "$3"; then
