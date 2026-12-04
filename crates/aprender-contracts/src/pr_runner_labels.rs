@@ -71,7 +71,7 @@ const ALLOWED_MATRIX_ROWS: [&[&str]; 5] = [
     ],
 ];
 /// GitHub `on:` event names this judge models. An unknown name (an expression, a typo) is refused.
-pub const KNOWN_EVENTS: [&str; 38] = [
+pub const KNOWN_EVENTS: [&str; 37] = [
     "push",
     "pull_request",
     "pull_request_target",
@@ -82,7 +82,6 @@ pub const KNOWN_EVENTS: [&str; 38] = [
     "workflow_run",
     "schedule",
     "release",
-    "tags",
     "merge_group",
     "issues",
     "issue_comment",
@@ -2692,5 +2691,30 @@ mod agy9_tests {
                    && needs.d.result == 'success' && needs.e.result == 'success'";
         let (_, n) = parse(src).expect("five opaque comparisons parse within MAX_ATOMS");
         assert_eq!(n, 5);
+    }
+}
+
+/// ORDER 146 round 11 (aprender#7781): a tag push is a `push` event. `tags` is a `push:` filter, never an event.
+#[cfg(test)]
+mod agy11_tests {
+    use super::{compared_events, judge_text};
+
+    const TAG_PUSH_EXPR: &str = "${{ github.event_name == 'push' && '[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]' || '[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]' }}";
+
+    #[test]
+    fn tag_push_expression_is_judged_on_push_and_passes_on_clean_room() {
+        let wf = format!(
+            "on:\n  push:\n    tags: ['v*']\njobs:\n  publish:\n    runs-on: {TAG_PUSH_EXPR}\n    steps:\n      - run: echo hi\n"
+        );
+        let lines = judge_text("publish.yml", &wf);
+        assert!(lines.is_empty(), "expected PASS, judged: {lines:?}");
+    }
+
+    #[test]
+    fn tag_push_expression_lists_no_tags_event() {
+        let ro = serde_yaml::Value::String(TAG_PUSH_EXPR.to_string());
+        let evs = compared_events("", &ro).expect("expression parses");
+        assert!(!evs.iter().any(|e| e == "tags"), "{evs:?}");
+        assert!(evs.iter().any(|e| e == "push"), "{evs:?}");
     }
 }

@@ -2284,8 +2284,8 @@ fn unmodelled_runs_on_is_refused_not_reparsed() {
 // --- agy round 6: a judge passes only on POSITIVE evidence (empty outcome sets, unlisted events, folded
 // accumulators, JSON string literals). One test per lane example, verbatim. ---
 
-/// The 38 GitHub event names the lib models (`KNOWN_EVENTS`). A trigger the list does not carry is `OTHER_EVENT`.
-const GITHUB_EVENTS: [&str; 38] = [
+/// The 37 GitHub event names the lib models (`KNOWN_EVENTS`). A trigger the list does not carry is `OTHER_EVENT`.
+const GITHUB_EVENTS: [&str; 37] = [
     "push",
     "pull_request",
     "pull_request_target",
@@ -2296,7 +2296,6 @@ const GITHUB_EVENTS: [&str; 38] = [
     "workflow_run",
     "schedule",
     "release",
-    "tags",
     "merge_group",
     "issues",
     "issue_comment",
@@ -2431,7 +2430,6 @@ fn agy6_every_github_event_is_judged_not_just_seven() {
     for ev in GITHUB_EVENTS {
         let on = match ev {
             "schedule" => "schedule:\n    - cron: '0 0 * * *'".to_string(),
-            "tags" => "push:\n    tags: ['v*']".to_string(),
             _ => format!("{ev}:"),
         };
         let yaml = format!(
