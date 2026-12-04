@@ -732,3 +732,42 @@ fn agy18_required_choice_with_non_ascii_default_is_red() {
     let w = refused_dir(&[("dispatch.yml", &text)]);
     assert!(w.iter().any(|x| x.contains("dispatch.yml")), "{w:?}");
 }
+
+// ORDER 146 round 19, item 1: the rows of the retired `scripts/check_runner_labels.sh --self-test` block, ported
+// verbatim against the lib discrimination judge. `true` = the row must match (judged discriminating, PASS);
+// `false` = the row must not match (judged non-discriminating, RED). A trailing `# comment` is never a label: the
+// YAML parser drops it, so a label named only in a comment cannot satisfy the rule.
+fn discrim_row_judged_pass(row: &str) -> bool {
+    let text = format!("on: workflow_dispatch\njobs:\n  t:\n    {row}\n    steps: []\n");
+    let d = tempfile::tempdir().expect("tempdir");
+    std::fs::write(d.path().join("ci.yml"), text).expect("write");
+    judge_dir(d.path()).is_ok()
+}
+
+#[test]
+fn round19_discrim_self_test_rows_match_the_lib_judge() {
+    const MATCH: &[&str] = &[
+        "runs-on: [self-hosted, Linux, X64, clean-room]",
+        "runs-on: [self-hosted, Linux, X64, mq]",
+        "runs-on: [self-hosted, Linux, X64, mq]  # kfocus host",
+        "runs-on: [self-hosted, Linux, X64, perf-solo]",
+        "runs-on: [self-hosted, Linux, X64, pr-x64, aprender]",
+    ];
+    const NOMATCH: &[&str] = &[
+        "runs-on: [self-hosted, Linux, X64, aprender]  # pr-x64",
+        "runs-on: [self-hosted, Linux, X64]",
+        "runs-on: [self-hosted, Linux, X64]  # kfocus, mq, clean-room",
+    ];
+    for row in MATCH {
+        assert!(
+            discrim_row_judged_pass(row),
+            "want match, judged RED: {row}"
+        );
+    }
+    for row in NOMATCH {
+        assert!(
+            !discrim_row_judged_pass(row),
+            "want nomatch, judged PASS: {row}"
+        );
+    }
+}
