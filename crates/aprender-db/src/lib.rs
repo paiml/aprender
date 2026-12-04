@@ -1,33 +1,4 @@
-//! # Trueno-DB: GPU-First Embedded Analytics Database
-//!
-//! **Version**: 0.1.0 (Phase 1 MVP)
-//!
-//! Trueno-DB is a GPU-aware, compute-intensity-based embedded analytics database
-//! designed for high-performance aggregations with graceful degradation from
-//! GPU → SIMD → Scalar.
-//!
-//! ## Design Principles (Toyota Way Aligned)
-//!
-//! - **Muda elimination**: Kernel fusion minimizes `PCIe` transfers
-//! - **Poka-Yoke safety**: Out-of-core execution prevents VRAM OOM
-//! - **Genchi Genbutsu**: Physics-based cost model (5x rule for GPU dispatch)
-//! - **Jidoka**: Backend equivalence tests (GPU == SIMD == Scalar)
-//!
-//! ## Example Usage (Phase 1 MVP)
-//!
-//! ```rust,no_run
-//! use trueno_db::storage::StorageEngine;
-//!
-//! // Load Parquet file
-//! let storage = StorageEngine::load_parquet("data/events.parquet")?;
-//!
-//! // Iterate over 128MB morsels (out-of-core execution)
-//! for morsel in storage.morsels() {
-//!     println!("Morsel: {} rows", morsel.num_rows());
-//! }
-//! # Ok::<(), Box<dyn std::error::Error>>(())
-//! ```
-
+#![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 #![warn(clippy::all)]
 #![warn(clippy::pedantic)]

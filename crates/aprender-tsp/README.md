@@ -40,11 +40,13 @@ aprender-tsp benchmark berlin52.apr --instances instances/berlin52.tsp
 
 ## Library Usage
 
-```rust
+```rust,no_run
+use std::path::Path;
 use aprender_tsp::{TspInstance, AcoSolver, TspSolver, Budget};
+use aprender_tsp::solver::optimality_gap;
 
-// Load instance
-let instance = TspInstance::from_tsplib("berlin52.tsp")?;
+// Load a TSPLIB instance from disk
+let instance = TspInstance::load(Path::new("berlin52.tsp")).expect("valid TSPLIB file");
 
 // Solve with ACO
 let mut solver = AcoSolver::new()
@@ -52,10 +54,12 @@ let mut solver = AcoSolver::new()
     .with_alpha(1.0)
     .with_beta(2.5);
 
-let solution = solver.solve(&instance, Budget::iterations(1000))?;
+let solution = solver.solve(&instance, Budget::Iterations(1000)).expect("solver converges");
 
+// berlin52 optimal tour length (TSPLIB)
+let optimal = 7542.0;
 println!("Tour length: {}", solution.length);
-println!("Gap from optimal: {:.2}%", solution.optimality_gap(&instance)?);
+println!("Gap from optimal: {:.2}%", optimality_gap(solution.length, optimal));
 ```
 
 ## Pre-trained Models
@@ -72,7 +76,7 @@ POC models available on Hugging Face: [paiml/aprender-tsp-poc](https://huggingfa
 
 Supports TSPLIB format (`.tsp`):
 
-```
+```text
 NAME: example
 TYPE: TSP
 DIMENSION: 4
