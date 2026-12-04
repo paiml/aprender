@@ -137,4 +137,32 @@ mod tests {
         let pv = pvscore_10dim(&score);
         assert!(pv.abs() < 1e-9, "All zeros should give 0.0, got {pv}");
     }
+
+    #[test]
+    fn measured_zero_scores_zero_not_excluded() {
+        // #7912: a dimension measured at 0.0 must zero the score, not be dropped.
+        let mut dims = [Some(1.0); 10];
+        dims[2] = Some(0.0);
+        let pv = pvscore_measured(&dims);
+        assert!(
+            pv.score.abs() < 1e-9,
+            "Some(0.0) must give 0, got {}",
+            pv.score
+        );
+        assert!(pv.not_measured.is_empty(), "Some(0.0) is measured");
+    }
+
+    #[test]
+    fn unmeasured_dimension_excluded_and_reported() {
+        // #7912: None is "not measured": excluded from the mean and reported.
+        let mut dims = [Some(1.0); 10];
+        dims[2] = None;
+        let pv = pvscore_measured(&dims);
+        assert!(
+            (pv.score - 100.0).abs() < 1e-6,
+            "None excluded, rest = 100, got {}",
+            pv.score
+        );
+        assert_eq!(pv.not_measured, vec![2]);
+    }
 }
