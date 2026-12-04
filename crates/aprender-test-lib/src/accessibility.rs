@@ -235,6 +235,18 @@ impl AccessibilityAudit {
         self.issues.is_empty() && self.score >= 80
     }
 
+    /// Check markup for accessible names/labels (WCAG 1.1.1, 4.1.2) and
+    /// heading order (WCAG 1.3.1). Slice 1 of the axe-parity rules (#7555).
+    pub fn check_markup(&mut self, html: &str) {
+        let mut found = Vec::new();
+        markup_void_issues(html, &mut found);
+        markup_name_issues(html, &mut found);
+        markup_heading_issues(html, &mut found);
+        for issue in found {
+            self.add_issue(issue);
+        }
+    }
+
     /// Add an issue
     pub fn add_issue(&mut self, issue: AccessibilityIssue) {
         // Deduct points based on severity
@@ -246,6 +258,129 @@ impl AccessibilityAudit {
         };
         self.score = self.score.saturating_sub(deduction);
         self.issues.push(issue);
+    }
+}
+
+/// Value of an HTML attribute (empty string when valueless), if present.
+fn markup_attr(attrs: &str, name: &str) -> Option<String> {
+    let re = regex::Regex::new(&format!(
+        r#"(?i)(?:^|\s){name}\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))"#
+    ))
+    .ok()?;
+    let c = re.captures(attrs)?;
+    Some(
+        (1..=3)
+            .find_map(|i| c.get(i))
+            .map_or("", |m| m.as_str())
+            .to_string(),
+    )
+}
+
+/// True when aria-label, aria-labelledby or title gives a non-empty name.
+fn markup_named(attrs: &str) -> bool {
+    ["aria-label", "aria-labelledby", "title"]
+        .iter()
+        .any(|a| markup_attr(attrs, a).is_some_and(|v| !v.trim().is_empty()))
+}
+
+fn markup_re(pattern: &str) -> Option<regex::Regex> {
+    regex::Regex::new(pattern).ok()
+}
+
+const VOID_RE: &str = r"(?is)<(img|input|select|textarea)\b([^>]*)>";
+
+/// True when the control at byte offset `at` is labelled by `<label for>` or wraps.
+fn markup_labelled(html: &str, attrs: &str, at: usize) -> bool {
+    let before = html[..at].to_lowercase();
+    if before.rfind("<label") > before.rfind("</label") {
+        return true;
+    }
+    markup_attr(attrs, "id").is_some_and(|id| {
+        markup_re(&format!(
+            r#"(?i)<label\b[^>]*\bfor\s*=\s*["']?{}["'\s>]"#,
+            regex::escape(&id)
+        ))
+        .is_some_and(|re| re.is_match(html))
+    })
+}
+
+fn markup_void_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
+    let Some(void) = markup_re(VOID_RE) else {
+        return;
+    };
+    for c in void.captures_iter(html) {
+        let (tag, attrs) = (c[1].to_lowercase(), &c[2]);
+        let kind = markup_attr(attrs, "type")
+            .unwrap_or_default()
+            .to_lowercase();
+        let skip = ["hidden", "submit", "reset", "button", "image"].contains(&kind.as_str());
+        let at = c.get(0).map_or(0, |m| m.start());
+        let issue = if tag == "img" {
+            (markup_attr(attrs, "alt").is_none() && !markup_named(attrs)).then(|| {
+                AccessibilityIssue::new("1.1.1", "Image has no alt text", Severity::Critical)
+                    .with_fix("Add an alt attribute (alt=\"\" if decorative)")
+            })
+        } else {
+            (!(skip && tag == "input") && !markup_named(attrs) && !markup_labelled(html, attrs, at))
+                .then(|| {
+                    AccessibilityIssue::new(
+                        "4.1.2",
+                        "Form control has no label",
+                        Severity::Critical,
+                    )
+                    .with_fix("Add a <label for>, aria-label or aria-labelledby")
+                })
+        };
+        out.extend(issue.map(|i| i.with_context(c[0].to_string())));
+    }
+}
+
+fn markup_name_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
+    let (Some(pair), Some(void), Some(tags)) = (
+        markup_re(r"(?is)<(button|a)\b([^>]*)>(.*?)</(?:button|a)\s*>"),
+        markup_re(VOID_RE),
+        markup_re(r"(?s)<[^>]*>"),
+    ) else {
+        return;
+    };
+    for c in pair.captures_iter(html) {
+        let img_named = void.captures_iter(&c[3]).any(|i| {
+            i[1].eq_ignore_ascii_case("img")
+                && markup_attr(&i[2], "alt").is_some_and(|v| !v.trim().is_empty())
+        });
+        let has_text = !tags.replace_all(&c[3], "").trim().is_empty();
+        if !(markup_named(&c[2]) || img_named || has_text) {
+            out.push(
+                AccessibilityIssue::new(
+                    "4.1.2",
+                    "Button or link has no accessible name",
+                    Severity::Critical,
+                )
+                .with_context(c[0].to_string())
+                .with_fix("Add text content or aria-label"),
+            );
+        }
+    }
+}
+
+fn markup_heading_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
+    let Some(head) = markup_re(r"(?i)<h([1-6])\b") else {
+        return;
+    };
+    let mut prev = 0u8;
+    for c in head.captures_iter(html) {
+        let level = c[1].parse::<u8>().unwrap_or(0);
+        if prev != 0 && level > prev + 1 {
+            out.push(
+                AccessibilityIssue::new(
+                    "1.3.1",
+                    format!("Heading level skipped: h{prev} to h{level}"),
+                    Severity::Major,
+                )
+                .with_fix("Do not skip heading levels"),
+            );
+        }
+        prev = level;
     }
 }
 
