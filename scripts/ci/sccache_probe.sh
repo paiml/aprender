@@ -191,13 +191,39 @@ if [ "${1:-}" = "--self-test" ]; then
   # mount (guard-cargo#m5: "failed to create directory /sccache/preprocessor"). A mount the container cannot
   # write is replaced by a temp dir with one log line. Stub docker: false = cannot write, true = can write.
   mkdir -p "$t/c16"
-  got=$(RUNNER_TEMP="$t" SCCACHE_PROBE_DOCKER=false bash "${BASH_SOURCE[0]}" --in-container "$t/c16" img:x 2>"$t/err16") || got=""
-  if [ -n "$got" ] && [ "$got" != "$t/c16" ] && [ -d "$got" ] && [ "$(wc -l < "$t/err16")" = 1 ]; then echo "ok    row 16 cache the container cannot write falls back, one log line"
-  else echo "FAIL  row 16 cache the container cannot write falls back, got=$got"; fails=1; fi
-  got=$(RUNNER_TEMP="$t" SCCACHE_PROBE_DOCKER=true bash "${BASH_SOURCE[0]}" --in-container "$t/c16" img:x 2>"$t/err16b") || got=""
-  if [ "$got" = "$t/c16" ] && [ ! -s "$t/err16b" ]; then echo "ok    row 16b cache the container can write is kept, no log"
+  # The stub docker records its argv in $t/dlog and accepts a mount only when the host dir is other-writable
+  # (mode ending in 7), a stand-in for a container uid that differs from the host uid.
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s " "$@" >> "$DOCKER_LOG"; printf "\n" >> "$DOCKER_LOG"' \
+    'h=${6%:/sccache}; case "$(stat -c %a "$h")" in *7) exit 0 ;; *) exit 1 ;; esac' > "$t/docker16"
+  chmod 755 "$t/docker16"
+  dk() { RUNNER_TEMP="$t" SCCACHE_PROBE_DOCKER="$t/docker16" DOCKER_LOG="$t/dlog" bash "${BASH_SOURCE[0]}" --in-container "$@"; }
+  # row 16a: a cache dir the container cannot write (mode 755) is replaced by a fallback the container CAN write
+  # (mode 1777, not mktemp's 0700), with one log line
+  mkdir -p "$t/c16a"; chmod 755 "$t/c16a"
+  got=$(dk "$t/c16a" img:x 2>"$t/err16a") || got=""
+  if [ -n "$got" ] && [ "$got" != "$t/c16a" ] && [ -d "$got" ] && [ "$(stat -c %a "$got")" = 1777 ] \
+     && [ "$(wc -l < "$t/err16a")" = 1 ]; then echo "ok    row 16a unwritable cache falls back to a container-writable 1777 dir, one log line"
+  else echo "FAIL  row 16a unwritable cache falls back to a container-writable dir, got=$got"; fails=1; fi
+  # row 16b: a cache dir the container can write (mode 777) is kept, no log
+  mkdir -p "$t/c16b"; chmod 777 "$t/c16b"
+  got=$(dk "$t/c16b" img:x 2>"$t/err16b") || got=""
+  if [ "$got" = "$t/c16b" ] && [ ! -s "$t/err16b" ]; then echo "ok    row 16b cache the container can write is kept, no log"
   else echo "FAIL  row 16b cache the container can write is kept, got=$got"; fails=1; fi
-  exit "$fails"
+  # row 16c: when neither the cache nor the fallback is writable by the container, fail loudly: exit non-zero,
+  # no path on stdout (never hand a build a mount that cannot work)
+  got=$(SCCACHE_PROBE_DOCKER=false RUNNER_TEMP="$t" bash "${BASH_SOURCE[0]}" --in-container "$t/c16c" img:x 2>"$t/err16c") && rc=0 || rc=$?
+  if [ "$rc" != 0 ] && [ -z "$got" ]; then echo "ok    row 16c no writable dir in the container exits non-zero"
+  else echo "FAIL  row 16c no writable dir in the container must exit non-zero, rc=$rc got=$got"; fails=1; fi
+  # row 16d: a cache dir that does not exist yet is created on the host BEFORE docker mounts it (else the daemon
+  # creates it root-owned); the stub accepts everything here, so the dir must be kept and must exist
+  got=$(SCCACHE_PROBE_DOCKER=true RUNNER_TEMP="$t" bash "${BASH_SOURCE[0]}" --in-container "$t/c16d/sub" img:x 2>"$t/err16d") || got=""
+  if [ "$got" = "$t/c16d/sub" ] && [ -d "$t/c16d/sub" ]; then echo "ok    row 16d absent cache dir is created on the host before the mount"
+  else echo "FAIL  row 16d absent cache dir is created on the host before the mount, got=$got"; fails=1; fi
+  # row 16e: the probe runs as the same uid:gid the real build container uses, with the cache mounted at /sccache
+  mkdir -p "$t/c16e"; chmod 777 "$t/c16e"
+  rm -f "$t/dlog"; dk "$t/c16e" img:x >/dev/null 2>&1 || true
+  if grep -qF -- "--user $(id -u):$(id -g) -v $t/c16e:/sccache img:x" "$t/dlog"; then echo "ok    row 16e probe runs as the build container user with the cache at /sccache"
+  else echo "FAIL  row 16e probe argv does not match the build container: $(cat "$t/dlog" 2>/dev/null)"; fails=1; fi
   exit "$fails"
 fi
 
