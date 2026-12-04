@@ -75,7 +75,9 @@ MODEL_SHA=$(sha256sum "$MODEL") || die "sha256sum failed on $MODEL"
 MODEL_SHA=${MODEL_SHA%% *}
 MODEL_NAME=$(basename "$MODEL" .gguf)
 QUANT=$(printf '%s' "$MODEL_NAME" | command grep -oE 'Q[0-9]_[A-Z0-9_]+$' || true)
-APR_VERSION=$("$APR" --version 2>/dev/null | head -n 1) || die "$APR --version failed"
+APR_VERSION_FULL=$("$APR" --version 2>/dev/null) || die "$APR --version failed"
+# Take line 1 in shell: under pipefail, `| head -n 1` can SIGPIPE apr (141) when it prints the trailer line.
+APR_VERSION=${APR_VERSION_FULL%%$'\n'*}
 APR_SHA=$(sha256sum "$APR") || die "sha256sum failed on $APR"
 APR_SHA=${APR_SHA%% *}
 VERSION=$(printf '%s' "$APR_VERSION" | command grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
