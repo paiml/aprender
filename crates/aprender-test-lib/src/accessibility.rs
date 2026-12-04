@@ -19,6 +19,8 @@ pub const MIN_CONTRAST_LARGE: f32 = 3.0;
 
 /// Minimum contrast ratio for UI components (WCAG 2.1 AA)
 pub const MIN_CONTRAST_UI: f32 = 3.0;
+/// Minimum interactive target size in CSS px (WCAG 2.5.8 AA).
+pub const MIN_TARGET_SIZE_CSS_PX: f32 = 24.0;
 
 /// Color represented as RGB values
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +248,26 @@ impl AccessibilityAudit {
         markup_heading_issues(&tags, &mut found);
         for issue in found {
             self.add_issue(issue);
+        }
+    }
+
+    /// Check interactive target sizes against the WCAG 2.5.8 AA minimum
+    /// (24x24 CSS px, `MIN_TARGET_SIZE_CSS_PX`). Each entry is
+    /// `(width, height, context)`. One Major issue is recorded per target
+    /// that is below the minimum in either dimension. A NaN size is refused. Slice of #7904.
+    pub fn check_target_size(&mut self, targets: &[(f32, f32, &str)]) {
+        for (width, height, context) in targets {
+            if !(*width >= MIN_TARGET_SIZE_CSS_PX && *height >= MIN_TARGET_SIZE_CSS_PX) {
+                self.add_issue(
+                    AccessibilityIssue::new(
+                        "2.5.8",
+                        format!("Target size {width}x{height} CSS px is below the 24x24 minimum"),
+                        Severity::Major,
+                    )
+                    .with_context(*context)
+                    .with_fix("Make the interactive target at least 24x24 CSS px"),
+                );
+            }
         }
     }
 
@@ -2088,6 +2110,78 @@ mod tests {
             );
             assert!(!audit.contrast.passes_wcag_aa);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod target_size_tests {
+    use super::*;
+
+    // Planted fixtures for the target-size rule (WCAG 2.5.8 AA, #7904).
+    // The minimum interactive target is 24x24 CSS px.
+
+    #[test]
+    fn target_clean_fixture_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(44.0, 44.0, "submit button")]);
+        assert!(audit.passes());
+        assert!(audit.issues.is_empty());
+        assert_eq!(audit.score, 100);
+    }
+
+    #[test]
+    fn target_planted_small_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(16.0, 16.0, "close icon")]);
+        assert!(!audit.passes());
+        assert_eq!(audit.issues.len(), 1);
+        let issue = &audit.issues[0];
+        assert_eq!(issue.wcag_code, "2.5.8");
+        assert_eq!(issue.severity, Severity::Major);
+        assert_eq!(issue.context.as_deref(), Some("close icon"));
+    }
+
+    #[test]
+    fn target_one_short_dimension_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(80.0, 12.0, "tab strip link")]);
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].context.as_deref(), Some("tab strip link"));
+    }
+
+    #[test]
+    fn target_exact_minimum_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(24.0, 24.0, "edge target")]);
+        assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn target_refuses_each_small_and_keeps_clean_ones() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[
+            (48.0, 48.0, "play"),
+            (10.0, 10.0, "dot one"),
+            (24.0, 24.0, "menu"),
+            (8.0, 30.0, "dot two"),
+        ]);
+        assert_eq!(audit.issues.len(), 2);
+        assert_eq!(audit.score, 60);
+    }
+
+    #[test]
+    fn target_nan_width_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(f32::NAN, 48.0, "nan-w")]);
+        assert_eq!(audit.issues.len(), 1);
+    }
+
+    #[test]
+    fn target_nan_height_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(48.0, f32::NAN, "nan-h")]);
+        assert_eq!(audit.issues.len(), 1);
     }
 }
 
