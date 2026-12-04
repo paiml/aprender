@@ -56,6 +56,22 @@ pub fn pvscore_10dim(score: &CodebaseScore) -> f64 {
     (log_sum / n).exp()
 }
 
+/// Compute `PVScore` from per-dimension measurements (#7912).
+///
+/// `None` means the dimension was not measured and is excluded. `Some(0.0)` is a
+/// measured zero and drives the score to 0.0, so a real zero is never hidden.
+#[allow(clippy::cast_precision_loss)]
+#[must_use]
+pub fn pvscore_10dim_opt(dims: &[Option<f64>; 10]) -> f64 {
+    let measured: Vec<f64> = dims.iter().flatten().map(|d| d * 100.0).collect();
+    if measured.is_empty() {
+        return 0.0;
+    }
+    let n = measured.len() as f64;
+    let log_sum: f64 = measured.iter().map(|d| d.ln()).sum();
+    (log_sum / n).exp()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +152,32 @@ mod tests {
         let score = make_score([0.0; 10]);
         let pv = pvscore_10dim(&score);
         assert!(pv.abs() < 1e-9, "All zeros should give 0.0, got {pv}");
+    }
+
+    #[test]
+    fn measured_zero_scores_zero_not_excluded() {
+        // #7912: Some(0.0) is a measured zero and must drag the score to 0.
+        let mut dims = [Some(1.0); 10];
+        dims[2] = Some(0.0);
+        let pv = pvscore_10dim_opt(&dims);
+        assert!(pv.abs() < 1e-9, "measured zero must give 0.0, got {pv}");
+    }
+
+    #[test]
+    fn unmeasured_none_is_excluded() {
+        // #7912: None is not measured and is excluded from the mean.
+        let mut dims = [Some(1.0); 10];
+        dims[2] = None;
+        let pv = pvscore_10dim_opt(&dims);
+        assert!(
+            (pv - 100.0).abs() < 1e-6,
+            "unmeasured dimension excluded, rest = 100.0, got {pv}"
+        );
+    }
+
+    #[test]
+    fn all_unmeasured_returns_zero() {
+        let pv = pvscore_10dim_opt(&[None; 10]);
+        assert!(pv.abs() < 1e-9, "nothing measured gives 0.0, got {pv}");
     }
 }
