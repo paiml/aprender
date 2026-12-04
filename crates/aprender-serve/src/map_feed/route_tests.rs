@@ -624,6 +624,12 @@ async fn map_feed_route_survives_a_client_that_vanishes_during_the_resume() {
     drop(gone);
     // The first session ends on its own (its send fails): its live receiver is released.
     wait_for_live_receivers(&shared, 0).await;
+    // It ended through the send-failure path, not a panic (a panic also frees the receiver).
+    assert_eq!(
+        shared.resume_send_failures(),
+        1,
+        "the session must end by the failed resume send"
+    );
 
     // The server outlived the broken send: a second client still syncs to the server's state.
     let mut client = Client::new();

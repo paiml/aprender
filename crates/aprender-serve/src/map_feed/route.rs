@@ -56,6 +56,9 @@ pub struct SharedFeed {
     epoch: NonZeroU64,
     live: broadcast::Sender<LiveBatch>,
     limits: RouteLimits,
+    /// Test-only: resume-frame sends that returned an error (the client vanished mid-resume).
+    #[cfg(test)]
+    resume_send_failures: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl SharedFeed {
@@ -71,6 +74,8 @@ impl SharedFeed {
             epoch,
             live,
             limits: RouteLimits::default(),
+            #[cfg(test)]
+            resume_send_failures: Arc::default(),
         }
     }
 
@@ -123,6 +128,13 @@ impl SharedFeed {
     #[cfg(test)]
     pub(super) fn live_receivers(&self) -> usize {
         self.live.receiver_count()
+    }
+
+    /// Resume-frame sends that failed because the client was gone.
+    #[cfg(test)]
+    pub(super) fn resume_send_failures(&self) -> usize {
+        self.resume_send_failures
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn subscribe(&self) -> broadcast::Receiver<LiveBatch> {
@@ -278,6 +290,9 @@ async fn serve_socket(mut socket: WebSocket, feed: SharedFeed, column: String) {
     };
     for frame in frames {
         if socket.send(Message::Binary(frame)).await.is_err() {
+            #[cfg(test)]
+            feed.resume_send_failures
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             return;
         }
     }
