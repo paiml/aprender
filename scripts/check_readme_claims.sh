@@ -313,14 +313,14 @@ check_cookbook_link() {
 # list here is a measurement and not a pattern that matches nothing.
 # NOUNS mirrors scripts/check_readme_numeric_claims.sh; the two lists must stay equal.
 NOUNS='workspace crates|workspace crate|crates|crate|directories|directory|provable contracts|provable contract|contracts|contract|CLI commands|CLI command|commands|command|chapters|chapter|worked examples|worked example|examples|example|recipes|recipe|rungs|rung|model rungs|model rung|subcommands|subcommand'
-WRAP_OPEN='(\*\*|<b>|<strong>|`|_|\[)?'
-WRAP_CLOSE='(\*\*|</b>|</strong>|`|_|\])?'
-COUNT_RE="~?${WRAP_OPEN}[0-9][0-9,]*\+?${WRAP_CLOSE}[ "$'\t'"-]([A-Za-z]+ ){0,2}${WRAP_OPEN}(${NOUNS})${WRAP_CLOSE}([^A-Za-z0-9]|$)|\|[ ]*${WRAP_OPEN}(${NOUNS})${WRAP_CLOSE}[ ]*\|[ ]*~?${WRAP_OPEN}[0-9]"
+WRAP_OPEN='(\*\*\*|\*\*|\*|__|<[a-z]+>|`|_|\[)?'
+WRAP_CLOSE='(\*\*\*|\*\*|\*|__|</[a-z]+>|`|_|\])?'
+COUNT_RE="~?${WRAP_OPEN}[0-9][0-9,]*\+?${WRAP_CLOSE}(:[ ]|[ "$'\t'"-]|"$'\xc2\xa0'")(${WRAP_OPEN}[A-Za-z-]+${WRAP_CLOSE} ){0,2}${WRAP_OPEN}(${NOUNS})${WRAP_CLOSE}([^A-Za-z0-9]|$)|\|[ ]*${WRAP_OPEN}(${NOUNS})${WRAP_CLOSE}[ ]*\|[ ]*~?${WRAP_OPEN}[0-9]"
 check_no_counts() {
   local hits
   [[ -f "$README" ]] || { echo "FAIL FALSIFY-README-001 no_counts: README.md is missing, so it cannot be checked for counts" >&2; return 1; }
   local rc=0
-  hits=$(grep -niE "\*\*[0-9][0-9,]*\+?\*\*|CONTRACT_COUNT_START|${COUNT_RE}" "$README") || rc=$?
+  hits=$(grep -niE "\*\*[0-9][0-9,]*\+?\*\*|__[0-9][0-9,]*\+?__|CONTRACT_COUNT_START|${COUNT_RE}" "$README") || rc=$?
   if [[ $rc -gt 1 ]]; then echo "FAIL FALSIFY-README-001 no_counts: README.md could not be read (grep rc=$rc)" >&2; return 1; fi
   if [[ -n "$hits" ]]; then
     echo "FAIL FALSIFY-README-001 no_counts: README.md states a count. Counts live in the tree, not on the page; remove:" >&2
@@ -439,7 +439,7 @@ case "$mode" in
     fx "$((cc - 1))" "The stack ships $((cc - 1)) provable contracts."
     row 0 "lagging authored count: contract_count alone PASSES (why the PR path also runs no_counts)" contract_count
     row 1 "lagging authored count: no_counts is RED (the PR-path row)"                               no_counts
-    for planted in "Aprender has 1,400+ provable contracts." "an 86-crate monorepo" "a 104-subcommand CLI" "It has **1,400+** contracts." "It has 86 crate." "The repo has 86 monorepo crates." "86 Crates are in the tree." "It has 86 **crates**." "| Crates | 86 |" "Aprender has 86 different crates." "| Crates | ~86 |" "| Crates | \`86\` |" "<b>86</b> crates" "<strong>86</strong> crates" "86 _crates_" "86 \`crates\`" "\`86\` crates" "86 [crates](https://x.y)" "$(printf 'Aprender has 86\tcrates.')"; do
+    for planted in "Aprender has 1,400+ provable contracts." "an 86-crate monorepo" "a 104-subcommand CLI" "It has **1,400+** contracts." "It has 86 crate." "The repo has 86 monorepo crates." "86 Crates are in the tree." "It has 86 **crates**." "| Crates | 86 |" "Aprender has 86 different crates." "| Crates | ~86 |" "| Crates | \`86\` |" "<b>86</b> crates" "<strong>86</strong> crates" "86 _crates_" "86 \`crates\`" "\`86\` crates" "86 [crates](https://x.y)" "$(printf 'Aprender has 86\tcrates.')" "__86__ crates" "It has __1,400+__ contracts." "86 __crates__" "***86*** crates" "*86* crates" "<em>86</em> crates" "The stack has 86 pure-Rust crates." "86 Rust-based crates" "The stack has 86 **unique** crates." "86 <em>unique</em> crates" "The stack has 86: crates in it." "$(printf '86\xc2\xa0crates')"; do
       fxn "$planted"
       row 1 "measured form: $planted"  no_counts
     done

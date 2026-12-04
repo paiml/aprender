@@ -925,3 +925,44 @@ fn test_nouns_lists_agree() {
         );
     }
 }
+
+/// The two scripts carry one count pattern. Mutation: edit WRAP_OPEN, WRAP_CLOSE or COUNT_RE in
+/// one script only and this goes red (the PR-path gate would then differ from the self-tested one).
+#[test]
+fn test_count_patterns_agree() {
+    let read = |script: &str| {
+        std::fs::read_to_string(workspace_root().join("scripts").join(script))
+            .expect("script must exist")
+    };
+    let (a, b) = (
+        read("check_readme_numeric_claims.sh"),
+        read("check_readme_claims.sh"),
+    );
+    for key in ["WRAP_OPEN='", "WRAP_CLOSE='", "COUNT_RE=\""] {
+        let pick = |t: &str| {
+            t.lines()
+                .find(|l| l.starts_with(key))
+                .unwrap_or_else(|| panic!("no {key} line"))
+                .to_string()
+        };
+        assert_eq!(pick(&a), pick(&b), "{key} differs between the two scripts");
+    }
+}
+
+/// The shell gate (`--claim no_counts`) is the full-strength no-counts check (markup, tabs, NBSP,
+/// hyphenated and marked-up filler words). The in-Rust `has_plain_count` is narrower, so this
+/// test also runs the shell gate on the committed README.
+#[test]
+fn test_readme_states_no_counts_shell_gate() {
+    let out = std::process::Command::new("bash")
+        .arg(workspace_root().join("scripts/check_readme_claims.sh"))
+        .args(["--claim", "no_counts"])
+        .current_dir(workspace_root())
+        .output()
+        .expect("bash must run");
+    assert!(
+        out.status.success(),
+        "no_counts gate failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
