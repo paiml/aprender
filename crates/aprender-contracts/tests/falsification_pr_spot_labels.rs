@@ -23,7 +23,7 @@
 
 use provable_contracts::pr_runner_labels::{
     can_run_on, key, matrix_model, only_pull_request, pr_events_of, pr_matrix_clean_room,
-    runs_on_outcomes, Mx,
+    runs_on_outcomes, Mx, KNOWN_EVENTS,
 };
 use serde_yaml::{Mapping, Value};
 use std::fs;
@@ -67,15 +67,18 @@ fn release_named(job: &str) -> bool {
 
 /// The events a GitHub workflow can be triggered by, as this judge models them. Pull-request events first.
 const PR_EVENT_NAMES: [&str; 2] = ["pull_request", "pull_request_target"];
-const ALL_EVENT_NAMES: [&str; 7] = [
-    "pull_request",
-    "pull_request_target",
-    "push",
-    "merge_group",
-    "release",
-    "schedule",
-    "workflow_dispatch",
-];
+/// An event name no GitHub event carries: every event not in `KNOWN_EVENTS` is judged as this one (default-deny).
+const ANY_OTHER_EVENT: &str = "unlisted-event";
+
+/// Every event the judges walk: all GitHub events the lib models, plus one that is none of them. Only the
+/// `PR_EVENT_NAMES` can reach the PR pool; every other event is a non-PR event.
+fn judged_events() -> Vec<&'static str> {
+    KNOWN_EVENTS
+        .iter()
+        .copied()
+        .chain(std::iter::once(ANY_OTHER_EVENT))
+        .collect()
+}
 
 /// The PR-pool exemption, decided on the DECODED runs-on for every event the job can run on (the lib's evaluator
 /// decides which: an `if:` it cannot evaluate can run on all of them, fail closed). On a PR event the job must
@@ -95,13 +98,17 @@ fn pool_verdict(job: &str, mx: &Mx, ro: &Value, if_text: &str, pr_only: bool) ->
         return None;
     }
     let mut names_pool = false;
-    for ev in ALL_EVENT_NAMES
+    let mut decided = false;
+    for ev in judged_events()
         .into_iter()
         .filter(|ev| runnable(ev, if_text, pr_only))
     {
-        names_pool = event_pool(ro, ev, mx, names_pool)?;
+        let outs = event_outcomes(ro, ev, mx)?;
+        // an event with no runner names nothing; the verdict stands on the events that do (positive evidence)
+        decided |= !outs.is_empty();
+        names_pool = event_pool(&outs, ev, names_pool)?;
     }
-    Some(names_pool)
+    decided.then_some(names_pool)
 }
 
 /// Whether `ev` can run the job. The lib's evaluator decides whether the `if:` can be true on this event (an `if:` it
@@ -111,10 +118,10 @@ fn runnable(ev: &str, if_text: &str, pr_only: bool) -> bool {
 }
 
 /// Folds the outcomes of one runnable event into `names_pool`; `None` when one is undecided.
-fn event_pool(ro: &Value, ev: &str, mx: &Mx, names_pool: bool) -> Option<bool> {
+fn event_pool(outs: &[Vec<String>], ev: &str, names_pool: bool) -> Option<bool> {
     let pr = PR_EVENT_NAMES.contains(&ev);
     let mut acc = names_pool;
-    for o in event_outcomes(ro, ev, mx)? {
+    for o in outs {
         acc = fold_outcome(&o, pr, ev, acc)?;
     }
     Some(acc)
@@ -124,11 +131,11 @@ fn event_pool(ro: &Value, ev: &str, mx: &Mx, names_pool: bool) -> Option<bool> {
 /// pull_request_target gate) is still a spot landing: undecided, so the caller's reaches_spot fallback judges it.
 fn fold_outcome(o: &[String], pr: bool, ev: &str, names_pool: bool) -> Option<bool> {
     let pool = outcome_verdict(o, pr, ev)?;
-    let acc = names_pool || pool;
-    if !acc && o.iter().any(|t| t == PR_POOL_LABEL) {
+    // the outcome's OWN verdict: another event's pool credit never excuses this one
+    if !pool && o.iter().any(|t| t == PR_POOL_LABEL) {
         return None;
     }
-    Some(acc)
+    Some(names_pool || pool)
 }
 
 /// A sequence runs-on holding a `${{ }}` element other than a `matrix.` reference.
@@ -143,7 +150,12 @@ fn opaque_sequence(ro: &Value) -> bool {
 /// The runs-on label sets `ro` can take on `ev`, from the lib's evaluator. An error is refused by the caller: there is
 /// no fallback that reads the expression again, because a second reader can disagree with the evaluator.
 fn event_outcomes(ro: &Value, ev: &str, mx: &Mx) -> Option<Vec<Vec<String>>> {
-    runs_on_outcomes(ro, ev, mx).ok()
+    match runs_on_outcomes(ro, ev, mx) {
+        Ok(o) => Some(o),
+        // the lib refuses an empty outcome set; for the pool verdict it is an event the job names no runner on
+        Err(e) if e.starts_with("runs-on names no runner on any path") => Some(Vec::new()),
+        Err(_) => None,
+    }
 }
 
 /// One outcome's verdict: `None` refuses it; `Some(names_pool)` accepts it, where `names_pool` says it
@@ -315,17 +327,7 @@ fn ident(k: &str) -> bool {
     !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// `cond && fromJSON('A') || fromJSON('B')` -> (A, B), both literal JSON without a quote or `${{`.
-fn ternary(inner: &str) -> Option<(&str, &str)> {
-    let (left, right) = inner.rsplit_once(" || fromJSON('")?;
-    let b = right.strip_suffix("')")?;
-    let (cond, a) = left.rsplit_once(" && fromJSON('")?;
-    let a = a.strip_suffix("')")?;
-    let plain = |s: &str| !s.contains('\'') && !s.contains("${{");
-    (!cond.trim().is_empty() && plain(a) && plain(b)).then_some((a, b))
-}
-
-fn resolve_expr(j: &Mapping, s: &str) -> Result<(), String> {
+fn resolve_expr(j: &Mapping, s: &str, if_text: &str, pr_only: bool) -> Result<(), String> {
     let inner = s
         .trim()
         .strip_prefix("${{")
@@ -342,17 +344,28 @@ fn resolve_expr(j: &Mapping, s: &str) -> Result<(), String> {
             .iter()
             .try_for_each(|o| leaves_spot(&as_json(o)));
     }
-    if let Some((a, b)) = ternary(inner) {
-        for br in [a, b] {
-            leaves_spot(&as_json(&Value::String(br.to_string())))?;
-        }
-        return Ok(());
+    // only a `fromJSON(` routing expression is read; any other (`'a' || 'b'`, `vars.X`) stays unresolved
+    if !inner.to_lowercase().contains("fromjson(") {
+        return Err(format!("runs-on expression cannot be resolved: {s}"));
     }
-    Err(format!("runs-on expression cannot be resolved: {s}"))
+    // decoded by the lib's evaluator on every event the job can run on
+    decoded_reach(
+        j,
+        &Value::Sequence(vec![Value::String(s.to_string())]),
+        if_text,
+        pr_only,
+    )
+    .map_err(|e| {
+        if e.contains("cannot be decoded") {
+            format!("runs-on expression cannot be resolved: {s}: {e}")
+        } else {
+            e
+        }
+    })
 }
 
 /// Ok when this job can NOT land on a spot seat.
-fn reaches_spot(j: &Mapping, ro: &Value) -> Result<(), String> {
+fn reaches_spot(j: &Mapping, ro: &Value, if_text: &str, pr_only: bool) -> Result<(), String> {
     match ro {
         Value::Mapping(m) => {
             if let Some(k) = m
@@ -368,12 +381,14 @@ fn reaches_spot(j: &Mapping, ro: &Value) -> Result<(), String> {
                 (None, None) => Err("empty runs-on mapping".into()),
             }
         }
-        Value::String(s) if s.contains("${{") && !s.trim().starts_with('[') => resolve_expr(j, s),
+        Value::String(s) if s.contains("${{") && !s.trim().starts_with('[') => {
+            resolve_expr(j, s, if_text, pr_only)
+        }
         Value::Sequence(q)
             if q.iter()
                 .any(|x| x.as_str().is_some_and(|s| s.contains("${{"))) =>
         {
-            decoded_reach(j, ro)
+            decoded_reach(j, ro, if_text, pr_only)
         }
         other => leaves_spot(other),
     }
@@ -381,7 +396,7 @@ fn reaches_spot(j: &Mapping, ro: &Value) -> Result<(), String> {
 
 /// A list runs-on with `${{ }}` elements, decoded by the lib on every event: a label set that is a subset of the
 /// spot seat labels (a spot-only label, or only labels a spot seat carries, tier2 included) can route to a spot seat.
-fn decoded_reach(j: &Mapping, ro: &Value) -> Result<(), String> {
+fn decoded_reach(j: &Mapping, ro: &Value, if_text: &str, pr_only: bool) -> Result<(), String> {
     // an operator input (`${{ inputs.NAME }}`) only ADDS a label to the job's set, so the job can reach a seat only if its
     // other labels already fit one: those elements are dropped before the subset check, and a list of only inputs is red.
     let Value::Sequence(q) = ro else {
@@ -402,7 +417,10 @@ fn decoded_reach(j: &Mapping, ro: &Value) -> Result<(), String> {
     }
     let ro = &Value::Sequence(fixed);
     let mx = matrix_model(j);
-    for ev in ALL_EVENT_NAMES {
+    for ev in judged_events()
+        .into_iter()
+        .filter(|ev| runnable(ev, if_text, pr_only))
+    {
         let outs = runs_on_outcomes(ro, ev, &mx)
             .map_err(|e| format!("runs-on cannot be decoded on {ev}: {e}"))?;
         if let Some(o) = outs
@@ -544,7 +562,7 @@ fn judge_local(ctx: &str, dir: &Path, rel: &str, j: &Mapping, depth: usize, why:
                     ),
                     None => ro,
                 };
-                if let Err(e) = reaches_spot(cm, &resolved) {
+                if let Err(e) = reaches_spot(cm, &resolved, "", false) {
                     why.push(format!("{cctx}: can land on a spot seat: {e}"));
                 }
             }
@@ -652,10 +670,6 @@ fn judge_job(
     match (&canon, key(j, "runs-on")) {
         (Some(c), _) => check_moved(&ctx, j, c, &all, why),
         (None, Some(ro)) if on_pr_pool_mx(name, &matrix_model(j), &ro, &if_text, pr_only) => {}
-        // decided on every runnable event and none names the PR pool (a `${{ gate && fromJSON(tier2) || … }}` the
-        // `if:` rules out on pull_request): the ternary's refused branch cannot run where the `if:` holds
-        (None, Some(ro))
-            if pool_verdict(name, &matrix_model(j), &ro, &if_text, pr_only) == Some(false) => {}
         // a plain list naming the PR pool that on_pr_pool refused (push-capable workflow, no PR-only `if:`) gets its
         // own message here; `reaches_spot` would refuse it too (letters-then-digits rule in `seat_carried`).
         (None, Some(Value::Sequence(q)))
@@ -670,7 +684,7 @@ fn judge_job(
             ));
         }
         (None, Some(ro)) => {
-            if let Err(e) = reaches_spot(j, &ro) {
+            if let Err(e) = reaches_spot(j, &ro, &if_text, pr_only) {
                 why.push(format!("{ctx}: can land on a spot seat: {e}"));
             }
         }
@@ -1283,29 +1297,24 @@ fn empty_and_missing_dir_fail() {
 const PR_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "pr-x64", "aprender"];
 const OTHER_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "clean-room", "intel"];
 
-/// `github.event_name == 'pull_request' && fromJSON('A') || fromJSON('B')` -> Ok when A is exactly PR_BRANCH
-/// and B exactly OTHER_BRANCH (so no intel on the pr-x64 branch, no pr-x64 on any other event).
+/// Decoded by the lib's evaluator on every event the judge walks: `pull_request` must land on exactly PR_BRANCH
+/// and every other event (listed or not) on exactly OTHER_BRANCH (so no intel on the pr-x64 branch, no pr-x64 on
+/// any other event).
 fn event_split(ro: &Value) -> Result<(), String> {
-    let s = ro.as_str().ok_or("runs-on is not an expression string")?;
-    let inner = s
-        .trim()
-        .strip_prefix("${{")
-        .and_then(|r| r.strip_suffix("}}"))
-        .map(str::trim)
-        .ok_or("runs-on is not a ${{ }} expression")?;
-    let (a, b) = ternary(inner).ok_or("runs-on is not `cond && fromJSON(A) || fromJSON(B)`")?;
-    let (cond, _) = inner.rsplit_once(" && fromJSON('").ok_or("no && branch")?;
-    if cond.trim() != "github.event_name == 'pull_request'" {
-        return Err(format!("condition is not the pull_request test: {cond}"));
-    }
-    let labels = |t: &str| serde_yaml::from_str::<Vec<String>>(t).map_err(|e| e.to_string());
-    if labels(a)? != PR_BRANCH {
-        return Err(format!("pull_request branch is not {PR_BRANCH:?}: {a}"));
-    }
-    if labels(b)? != OTHER_BRANCH {
-        return Err(format!(
-            "non-pull_request branch is not {OTHER_BRANCH:?}: {b}"
-        ));
+    ro.as_str().ok_or("runs-on is not an expression string")?;
+    let lower = |b: &[&str]| b.iter().map(|l| l.to_lowercase()).collect::<Vec<_>>();
+    let (pr, other) = (lower(&PR_BRANCH), lower(&OTHER_BRANCH));
+    for ev in judged_events() {
+        let outs = runs_on_outcomes(ro, ev, &Ok(None))
+            .map_err(|e| format!("runs-on cannot be decoded on {ev}: {e}"))?;
+        let (want, name) = if ev == "pull_request" {
+            (&pr, "pull_request branch")
+        } else {
+            (&other, "non-pull_request branch")
+        };
+        if outs.len() != 1 || &outs[0] != want {
+            return Err(format!("{name} on {ev} is not {want:?}: {outs:?}"));
+        }
     }
     Ok(())
 }
@@ -2248,4 +2257,190 @@ fn unmodelled_runs_on_is_refused_not_reparsed() {
         !on_pr_pool("build", &ro, "", false),
         "an unmodelled runs-on was exempted by a second parser"
     );
+}
+
+// --- agy round 6: a judge passes only on POSITIVE evidence (empty outcome sets, unlisted events, folded
+// accumulators, JSON string literals). One test per lane example, verbatim. ---
+
+/// The 38 GitHub event names the lib models (`KNOWN_EVENTS`). A trigger the list does not carry is `OTHER_EVENT`.
+const GITHUB_EVENTS: [&str; 38] = [
+    "push",
+    "pull_request",
+    "pull_request_target",
+    "pull_request_review",
+    "pull_request_review_comment",
+    "workflow_call",
+    "workflow_dispatch",
+    "workflow_run",
+    "schedule",
+    "release",
+    "tags",
+    "merge_group",
+    "issues",
+    "issue_comment",
+    "label",
+    "milestone",
+    "discussion",
+    "discussion_comment",
+    "create",
+    "delete",
+    "fork",
+    "gollum",
+    "watch",
+    "repository_dispatch",
+    "page_build",
+    "public",
+    "check_run",
+    "check_suite",
+    "deployment",
+    "deployment_status",
+    "project",
+    "project_card",
+    "project_column",
+    "registry_package",
+    "status",
+    "member",
+    "package",
+    "branch_protection_rule",
+];
+
+#[test]
+fn agy6_push_falsy_expression_element_is_red() {
+    // `"${{ '' }}"` names no runner on any path: the empty outcome set must not read as a clean pass.
+    let yaml = "on: push\njobs:\n  t:\n    runs-on: [self-hosted, burst-x64, burst-public, \"${{ '' }}\"]\n    steps: []\n";
+    assert!(
+        !spot_reasons(yaml).is_empty(),
+        "a falsy element passed the spot judge"
+    );
+}
+
+#[test]
+fn agy6_issue_comment_spot_runner_is_red() {
+    // `issue_comment` is not in the old seven-event list, so the job was skipped as "never runnable".
+    let yaml = "on:\n  issue_comment:\njobs:\n  t:\n    if: github.event_name == 'issue_comment'\n    runs-on: [self-hosted, burst-x64, burst-public]\n    steps: []\n";
+    let reasons = spot_reasons(yaml);
+    assert!(
+        reasons.iter().any(|r| r.contains("spot seat")),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn agy6_workflow_call_ternary_spot_branch_is_red() {
+    // the spot branch is taken on `workflow_call`, an event the old list never evaluated.
+    let yaml = r#"on: [workflow_call, push]
+jobs:
+  t:
+    runs-on: ${{ github.event_name == 'workflow_call' && fromJSON('["self-hosted","burst-x64","burst-public"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    steps: []
+"#;
+    let reasons = spot_reasons(yaml);
+    assert!(
+        reasons.iter().any(|r| r.contains("spot seat")),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn agy6_workflow_run_expression_element_is_red() {
+    let yaml = "on:\n  workflow_run:\njobs:\n  t:\n    runs-on: [self-hosted, \"${{ github.event_name == 'workflow_run' && 'burst-x64' || 'clean-room' }}\"]\n    steps: []\n";
+    assert!(
+        !spot_reasons(yaml).is_empty(),
+        "a workflow_run spot branch passed"
+    );
+}
+
+#[test]
+fn agy6_pull_request_target_tier2_is_red_even_when_pull_request_is_tier2() {
+    // both PR events land on tier2: `fold_outcome` read the accumulated pool and exempted the pull_request_target arm.
+    let yaml = r#"on: [pull_request, pull_request_target]
+jobs:
+  t:
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || github.event_name == 'pull_request_target' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    steps: []
+"#;
+    assert!(
+        !spot_reasons(yaml).is_empty(),
+        "pull_request_target on tier2 passed the spot judge"
+    );
+}
+
+#[test]
+fn agy6_pull_request_target_only_tier2_is_red() {
+    // only pull_request_target lands on tier2 (pull_request lands on clean-room): refused, as before.
+    let yaml = r#"on: [pull_request, pull_request_target]
+jobs:
+  t:
+    runs-on: ${{ github.event_name == 'pull_request_target' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    steps: []
+"#;
+    assert!(
+        !spot_reasons(yaml).is_empty(),
+        "pull_request_target on tier2 passed"
+    );
+}
+
+#[test]
+fn agy6_matrix_json_string_burst_on_pull_request_is_red() {
+    // `"\u0062urst-x64"` is a JSON string that decodes to the spot label burst-x64.
+    let yaml = "on: pull_request\njobs:\n  t:\n    strategy:\n      matrix:\n        labels: ['\"\\u0062urst-x64\"']\n    runs-on: [self-hosted, Linux, X64, tier2, \"${{ fromJSON(matrix.labels) }}\"]\n    steps: []\n";
+    assert!(
+        !spot_reasons(yaml).is_empty(),
+        "a JSON-escaped spot label passed on pull_request"
+    );
+}
+
+#[test]
+fn agy6_matrix_json_string_burst_on_push_is_red() {
+    let yaml = "on: push\njobs:\n  t:\n    strategy:\n      matrix:\n        labels: ['\"\\u0062urst-x64\"']\n    runs-on: [self-hosted, \"${{ fromJSON(matrix.labels) }}\"]\n    steps: []\n";
+    assert!(
+        !spot_reasons(yaml).is_empty(),
+        "a JSON-escaped spot label passed on push"
+    );
+}
+
+#[test]
+fn agy6_every_github_event_is_judged_not_just_seven() {
+    assert_eq!(
+        GITHUB_EVENTS, KNOWN_EVENTS,
+        "the test list drifted from the lib's KNOWN_EVENTS"
+    );
+    // a burst job whose `if:` names each real event must be refused on that event (the old list judged seven).
+    for ev in GITHUB_EVENTS {
+        let on = match ev {
+            "schedule" => "schedule:\n    - cron: '0 0 * * *'".to_string(),
+            "tags" => "push:\n    tags: ['v*']".to_string(),
+            _ => format!("{ev}:"),
+        };
+        let yaml = format!(
+            "on:\n  {on}\njobs:\n  t:\n    if: github.event_name == '{ev}'\n    runs-on: [self-hosted, burst-x64, burst-public]\n    steps: []\n"
+        );
+        let reasons = spot_reasons(&yaml);
+        assert!(
+            reasons.iter().any(|r| r.contains("spot seat")),
+            "{ev}: a burst job runnable on {ev} was not refused: {reasons:?}"
+        );
+    }
+}
+
+#[test]
+fn agy6_unlisted_event_name_is_judged_as_any_other_event() {
+    // an `if:` on an event name the list does not carry: the job still runs on that event, so reaches_spot judges it.
+    let yaml = "on:\n  push:\njobs:\n  t:\n    if: github.event_name == 'sponsorship'\n    runs-on: [self-hosted, burst-x64, burst-public]\n    steps: []\n";
+    let reasons = spot_reasons(yaml);
+    assert!(
+        reasons.iter().any(|r| r.contains("spot seat")),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn agy6_pool_exemption_does_not_cover_pull_request_target_outcome() {
+    // pull_request lands on tier2 (the PR pool) and pull_request_target lands on tier2 too: the pool credit of the
+    // first outcome must not excuse the second (`fold_outcome` read the accumulated pool, not the outcome's own).
+    let ro = Value::String(
+        r#"${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","tier2"]') || github.event_name == 'pull_request_target' && fromJSON('["self-hosted","tier2"]') }}"#
+            .to_string(),
+    );
+    assert!(!on_pr_pool("build", &ro, "", false));
 }

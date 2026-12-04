@@ -71,7 +71,7 @@ const ALLOWED_MATRIX_ROWS: [&[&str]; 5] = [
     ],
 ];
 /// GitHub `on:` event names this judge models. An unknown name (an expression, a typo) is refused.
-const KNOWN_EVENTS: [&str; 38] = [
+pub const KNOWN_EVENTS: [&str; 38] = [
     "push",
     "pull_request",
     "pull_request_target",
@@ -810,6 +810,8 @@ enum Ex {
     Event,
     /// `matrix.K`, or `fromJSON(matrix.K)`. Valid only as the whole runs-on expression.
     Matrix(String),
+    /// `fromJSON(matrix.K)`: each row is decoded as JSON, then read as labels. Valid only as the whole runs-on.
+    MatrixJson(String),
     /// An input the judge cannot read (`vars.*`, `needs.*`, `inputs.*`, or a comparison with one).
     /// Enumerated: each occurrence is true on some paths and false on others.
     Unknown(usize),
@@ -1040,7 +1042,7 @@ impl Parser {
                     .map_err(|e| format!("fromJSON literal is not JSON (fail closed): {e}"))?;
                 Ok(Ex::Json(v))
             }
-            Ex::Matrix(k) => Ok(Ex::Matrix(k)),
+            Ex::Matrix(k) => Ok(Ex::MatrixJson(k)),
             _ => Err("fromJSON of an unmodelled input (fail closed)".to_string()),
         }
     }
@@ -1089,7 +1091,7 @@ impl Parser {
             _ => {
                 if let Some(k) = l.strip_prefix("matrix.").filter(|k| !k.is_empty()) {
                     Ex::Matrix(k.to_string())
-                } else if ["vars.", "needs.", "inputs."]
+                } else if ["vars.", "needs.", "inputs.", "github.event.schedule"]
                     .iter()
                     .any(|p| l.starts_with(p))
                 {
@@ -1143,8 +1145,10 @@ fn parse(src: &str) -> Result<(Ex, usize), String> {
 /// A matrix reference is valid only as the whole expression: never inside a condition, a comparison or a call.
 fn check_matrix(e: &Ex, root: bool) -> Result<(), String> {
     match e {
-        Ex::Matrix(_) if root => Ok(()),
-        Ex::Matrix(_) => Err("matrix reference in a condition (fail closed)".to_string()),
+        Ex::Matrix(_) | Ex::MatrixJson(_) if root => Ok(()),
+        Ex::Matrix(_) | Ex::MatrixJson(_) => {
+            Err("matrix reference in a condition (fail closed)".to_string())
+        }
         Ex::Not(a) => check_matrix(a, false),
         Ex::Call(_, args) => args.iter().try_for_each(|a| check_matrix(a, false)),
         Ex::And(a, b) | Ex::Or(a, b) | Ex::Eq(a, b, _) => {
@@ -1249,7 +1253,7 @@ fn eval(e: &Ex, event: &str, pick: &[bool]) -> Result<V, String> {
         Ex::Bool(b) => V::B(*b),
         Ex::Event => V::S(event.to_string()),
         Ex::Unknown(i) => V::B(pick[*i]),
-        Ex::Matrix(_) => {
+        Ex::Matrix(_) | Ex::MatrixJson(_) => {
             return Err("matrix reference outside a runs-on value (fail closed)".to_string())
         }
         Ex::Call(name, args) => eval_call(name, args, event, pick)?,
@@ -1356,18 +1360,34 @@ fn element_outcomes(text: &str, event: &str, mx: &Mx) -> Result<Vec<Labels>, Str
         format!("runs-on has text around ${{{{ }}}} or several expressions (fail closed): {t}")
     })?;
     let (ast, n) = parse(inner)?;
-    if let Ex::Matrix(k) = &ast {
-        return match mx {
-            Ok(Some(m)) => m.rows_of(k),
-            Ok(None) => Err(format!(
-                "runs-on names matrix.{k} but the job has no strategy.matrix (fail closed)"
-            )),
-            Err(e) => Err(e.clone()),
-        };
+    if let Some(rows) = matrix_outcomes(&ast, mx) {
+        return rows;
     }
+    expr_outcomes(&ast, n, event, t)
+}
+
+/// The rows a whole-expression `matrix.K` / `fromJSON(matrix.K)` names; `None` for any other expression.
+fn matrix_outcomes(ast: &Ex, mx: &Mx) -> Option<Result<Vec<Labels>, String>> {
+    let (k, json) = match ast {
+        Ex::Matrix(k) => (k, false),
+        Ex::MatrixJson(k) => (k, true),
+        _ => return None,
+    };
+    Some(match mx {
+        Ok(Some(m)) if json => m.json_rows_of(k),
+        Ok(Some(m)) => m.rows_of(k),
+        Ok(None) => Err(format!(
+            "runs-on names matrix.{k} but the job has no strategy.matrix (fail closed)"
+        )),
+        Err(e) => Err(e.clone()),
+    })
+}
+
+/// Every label set an expression lands on across the paths of its unknown inputs; none at all fails closed.
+fn expr_outcomes(ast: &Ex, n: usize, event: &str, t: &str) -> Result<Vec<Labels>, String> {
     let mut out: Vec<Labels> = Vec::new();
     for pick in picks(n) {
-        let v = eval(&ast, event, &pick)?;
+        let v = eval(ast, event, &pick)?;
         // a falsy value on this path names no runner: the job does not run there (`cond && fromJSON(A)`, `cond` false)
         if !truthy(&v) {
             continue;
@@ -1376,6 +1396,11 @@ fn element_outcomes(text: &str, event: &str, mx: &Mx) -> Result<Vec<Labels>, Str
         if !out.contains(&l) {
             out.push(l);
         }
+    }
+    if out.is_empty() {
+        return Err(format!(
+            "runs-on names no runner on any path (a judge passes only on positive evidence, fail closed): {t}"
+        ));
     }
     Ok(out)
 }
@@ -1405,6 +1430,9 @@ pub fn runs_on_outcomes(v: &Value, event: &str, mx: &Mx) -> Result<Vec<Labels>, 
                 }
                 acc = next;
             }
+            if acc.is_empty() {
+                return Err("runs-on names no runner on any path (fail closed)".to_string());
+            }
             Ok(acc)
         }
         _ => Err("runs-on is not a scalar or a list (fail closed)".to_string()),
@@ -1415,15 +1443,36 @@ pub fn runs_on_outcomes(v: &Value, event: &str, mx: &Mx) -> Result<Vec<Labels>, 
 /// A row that is not a literal (an expression, a mapping) is `None` and fails closed where it is used.
 #[derive(Debug, Default)]
 pub struct Matrix {
-    rows: Vec<(String, Option<Labels>)>,
+    rows: Vec<(String, Option<Labels>, Option<serde_json::Value>)>,
 }
 
 impl Matrix {
+    /// Every row of key `k` as `fromJSON(matrix.K)` reads it: a JSON string is decoded, then read as labels;
+    /// a string array is its labels; anything else, or a row this judge cannot model, fails closed.
+    fn json_rows_of(&self, k: &str) -> Result<Vec<Labels>, String> {
+        let k = k.to_lowercase();
+        let mut out = Vec::new();
+        for (_, _, row) in self.rows.iter().filter(|(n, _, _)| n == &k) {
+            let Some(v) = row else {
+                return Err(format!(
+                    "matrix.{k} has a row this judge cannot model (fail closed)"
+                ));
+            };
+            out.push(json_labels(v)?);
+        }
+        if out.is_empty() {
+            return Err(format!(
+                "matrix.{k} is not a modelled matrix key (fail closed)"
+            ));
+        }
+        Ok(out)
+    }
+
     /// Every row value of key `k`. An unknown key, or a row this judge cannot model, fails closed.
     fn rows_of(&self, k: &str) -> Result<Vec<Labels>, String> {
         let k = k.to_lowercase();
         let mut out = Vec::new();
-        for (_, row) in self.rows.iter().filter(|(n, _)| n == &k) {
+        for (_, row, _) in self.rows.iter().filter(|(n, _, _)| n == &k) {
             match row {
                 Some(l) => out.push(l.clone()),
                 None => {
@@ -1439,6 +1488,33 @@ impl Matrix {
             ));
         }
         Ok(out)
+    }
+}
+
+/// The labels `fromJSON` yields for one matrix row: a JSON string is decoded then tokenized, a string array is
+/// one label per item, anything else fails closed.
+fn json_labels(v: &serde_json::Value) -> Result<Labels, String> {
+    match v {
+        serde_json::Value::String(s) => {
+            let decoded: serde_json::Value = serde_json::from_str(s).map_err(|e| {
+                format!("fromJSON of a matrix row that is not JSON (fail closed): {e}")
+            })?;
+            match decoded {
+                serde_json::Value::String(d) if !d.trim().is_empty() => Ok(tokens(&d)),
+                serde_json::Value::Array(_) => json_labels(&decoded),
+                _ => {
+                    Err("fromJSON of a matrix row names no runner label (fail closed)".to_string())
+                }
+            }
+        }
+        serde_json::Value::Array(items) if !items.is_empty() => items
+            .iter()
+            .map(|i| match i {
+                serde_json::Value::String(s) if !s.trim().is_empty() => Ok(s.to_lowercase()),
+                _ => Err("matrix row array holds a non-label item (fail closed)".to_string()),
+            })
+            .collect(),
+        _ => Err("fromJSON of a matrix row names no runner label (fail closed)".to_string()),
     }
 }
 
@@ -1509,7 +1585,8 @@ pub fn matrix_model(job: &Mapping) -> Mx {
                             .as_str()
                             .ok_or_else(|| "include key is not a string (fail closed)".to_string())?
                             .to_lowercase();
-                        mx.rows.push((rn, Some(scalar_labels(rv)?)));
+                        mx.rows
+                            .push((rn, Some(scalar_labels(rv)?), serde_json::to_value(rv).ok()));
                     }
                 }
             }
@@ -1519,7 +1596,11 @@ pub fn matrix_model(job: &Mapping) -> Mx {
                     return Err(format!("matrix.{name} is not a literal list (fail closed)"));
                 };
                 for item in items {
-                    mx.rows.push((name.clone(), scalar_labels(item).ok()));
+                    mx.rows.push((
+                        name.clone(),
+                        scalar_labels(item).ok(),
+                        serde_json::to_value(item).ok(),
+                    ));
                 }
             }
         }

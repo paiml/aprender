@@ -222,3 +222,42 @@ fn agy4_clean_room_label_is_case_insensitive() {
 fn agy4_sequence_runs_on_with_matrix_expression_is_judged() {
     assert_red("agy4-seq-matrix-clean");
 }
+
+// --- agy round 6: a judge passes only on POSITIVE evidence. An empty outcome set is fail closed. ---
+/// The judge must refuse `text` as `wf`, with a FAIL line.
+fn judged_red(wf: &str, text: &str) -> Vec<String> {
+    let lines = judge_text(wf, text);
+    assert!(
+        lines.iter().any(|l| l.starts_with("FAIL ")),
+        "{wf}: expected RED, got {lines:#?}"
+    );
+    lines
+}
+
+#[test]
+fn agy6_pull_request_falsy_expression_element_is_red() {
+    // `"${{ '' }}"` names no runner on every path: the clean-room label beside it must not be waved through.
+    let text = "on: pull_request\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, clean-room, \"${{ '' }}\"]\n    steps: []\n";
+    judged_red("ci.yml", text);
+}
+
+#[test]
+fn agy6_release_falsy_expression_element_is_red() {
+    // a release job whose only path is falsy has no label set to check: an empty outcome set passed vacuously.
+    let text = "on: release\njobs:\n  publish:\n    runs-on: [self-hosted, burst-x64, burst-public, \"${{ '' }}\"]\n    steps: []\n";
+    judged_red("release.yml", text);
+}
+
+#[test]
+fn agy6_release_falsy_scalar_expression_on_tag_push_is_red() {
+    // a scalar runs-on that is falsy on every tag push names no runner: `all_clean` was left true over zero outcomes.
+    let text = "on:\n  push:\n    tags: ['v*']\njobs:\n  publish:\n    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') }}\n    steps: []\n";
+    judged_red("release.yml", text);
+}
+
+#[test]
+fn agy6_matrix_json_string_clean_room_is_red() {
+    // `fromJSON(matrix.labels)` decodes the JSON string `"\u0063lean-room"` to clean-room; the judge read the escape literally.
+    let text = "on: pull_request\njobs:\n  t:\n    strategy:\n      matrix:\n        labels: ['\"\\u0063lean-room\"']\n    runs-on: ${{ fromJSON(matrix.labels) }}\n    steps: []\n";
+    judged_red("ci.yml", text);
+}
