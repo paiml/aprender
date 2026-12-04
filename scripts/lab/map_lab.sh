@@ -427,7 +427,8 @@ record_timing() {
   }
 }
 EOF
-    } > "evidence/map5-timing/${ts}-run${TIMING_RUN:-1}.json"
+    } > "evidence/map5-timing/${ts}-${sha:0:12}-run${TIMING_RUN:-1}.json"
+    [[ -s "${out_file}" ]] || fail "receipt not written at the path RECEIPT names: ${out_file}"
     echo "RECEIPT: ${out_file}"
 }
 
