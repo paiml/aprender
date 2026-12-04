@@ -327,6 +327,15 @@ fn gt_inside_attribute_does_not_hide_a_control() {
 }
 
 #[test]
+fn stray_less_than_does_not_hide_following_controls() {
+    // A `<` that starts no tag (here `x < y`) must not open a tag. Otherwise the apostrophe after it
+    // opens a quote that never closes, and the button after it is lost.
+    let html = "<p>x < y, don't</p><button id=\"ghost\"></button>";
+    let controls = page_controls(html).expect("page parses");
+    assert_eq!(controls.get("ghost").map(String::as_str), Some("button"));
+}
+
+#[test]
 fn malformed_list_line_fails() {
     let err = list_controls("lab\n").expect_err("a line with no kind must fail");
     assert!(err.contains("want `<id> <kind>`"), "{err}");
