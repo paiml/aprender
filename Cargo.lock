@@ -433,7 +433,6 @@ name = "aprender-ci-tools"
 version = "0.76.0"
 dependencies = [
  "aprender-build-sha",
- "aprender-contracts",
  "aprender-rollup",
  "clap",
  "regex",
@@ -550,6 +549,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
+ "serde_norway",
  "sha2 0.10.9",
  "tempfile",
 ]
