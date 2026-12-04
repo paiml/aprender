@@ -2,7 +2,7 @@
 # contracts_resolve.sh -- finish a `git merge origin/main` that stopped on the GENERATED contract files.
 #
 # contracts/contracts.nt, contracts/shapes.ttl and contracts/witness/*.json are derived from contracts/*.yaml
-# (scripts/contracts_gate.sh GENERATED=, pv-sat); README.md carries a derived count (scripts/readme_sync.sh). Two PRs that each add a contract conflict on them, and
+# (scripts/contracts_gate.sh GENERATED=, pv-sat); README.md carries no generated count. Two PRs that each add a contract conflict on them, and
 # neither side's copy is right: the merged tree needs a fresh one. This takes no side. It drops the
 # generated paths from the conflict, regenerates them from the merged sources with the gate's own regen
 # step and pv-sat, and stages the result. It never touches a source file, and it refuses to run if any
@@ -35,7 +35,6 @@ done
 . scripts/pv_bin.sh || exit 1
 bash scripts/contracts_gate.sh regen
 "${PV_SAT:-$(dirname "$PV")/pv-sat}" contracts
-bash scripts/readme_sync.sh --write   # README.md carries a derived contract count: also stale after a merge
 git add -A -- contracts/contracts.nt contracts/shapes.ttl contracts/witness README.md
 left=$(git diff --name-only --diff-filter=U)
 [ -z "$left" ] || { printf 'contracts_resolve: still conflicted:\n%s\n' "$left" >&2; exit 1; }

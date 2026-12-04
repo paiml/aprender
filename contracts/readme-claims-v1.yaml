@@ -1,165 +1,66 @@
 metadata:
   id: C-README-CLAIMS
-  version: "1.0.0"
+  version: "2.0.0"
   created: "2026-04-24"
   author: PAIML Engineering
   kind: pattern
   status: enforced
   description: |
-    Verifiable claims made in the root `README.md`. Every quantitative
-    statement ("N crates", "M contracts", "K CLI commands") and every
-    runnable snippet is bound to a shell-command that re-derives the
-    number from live repository state. Drift between the README and the
-    code is a contract defect.
+    Verifiable claims made in the root `README.md`.
 
-    Written 2026-04-24 in response to long-standing README drift:
-    numbers were re-authored by hand across multiple editors and diverged
-    (three different crate counts, three contract counts, two CLI command
-    counts, two test totals). The fix is the same pattern applied to
-    SHIP-TWO-001: pin the claim, bind it to a falsifiable recomputation,
-    reject drift at CI time.
+    The README states no counts. A count on the page ("N crates", "M
+    contracts", "K CLI commands") is a second copy of a number the tree
+    already holds, and it drifts with every merge. Version 1 of this
+    contract pinned each count to a recomputation and rejected drift at CI
+    time; that kept the numbers true at the cost of a guard per number and
+    a README edit per merge. Version 2 removes the numbers from the page
+    and checks that they stay off it.
+
+    What the page still claims is checked: the cookbook link, the install
+    line, and a contract count if someone authors one again.
   references:
     - README.md
     - ../apr-cookbook/README.md
     - docs/specifications/aprender-monorepo-consolidation.md
   depends_on: []
 equations:
-  # ─────────────────────────────────────────────────────────────────────────
-  # #3867: EVERY numeric claim in README.md, each GATED or EXEMPT WITH A REASON.
-  #
-  # README.md was never ungated — it was gated in a REGION, and the boundary was
-  # invisible in the rendered file. Measured at 766326360 the boundary ran THROUGH
-  # the `At HEAD` table, between adjacent rows: L45 gated, L46/L47 not, and both
-  # drifted (112 vs 113, 71 vs 72). #3769's cookbook count escaped the same way and
-  # was wrong by 5.4x.
-  #
-  # `scripts/check_readme_numeric_claims.sh` enumerates the claims and requires each
-  # to appear here. A claim with neither `gated_by` nor `exempt_because` is REJECTED:
-  # an exemption with no reason is the seam #3769 deliberately refused.
-  #
-  # THE KEY IS THE WHOLE LINE with numbers replaced by N, so the inventory does not
-  # churn when a count changes, and two claims about the same noun stay distinct.
-  # Keying on the phrase alone collapsed L46 and L47 (both `**N** chapters`) into one
-  # entry — a collision that would have let a drifted claim ride on its neighbour.
-  #
-  # `readme_line_when_written` is a NAVIGATION AID, not a key. Line numbers move; the
-  # gate never reads it.
-  # ─────────────────────────────────────────────────────────────────────────
-  numeric_claims_inventory:
+  no_counts:
     formula: |
-      every_numeric_claim(README.md) is gated_by(x) or exempt_because(reason)
+      count_lines(README.md) == 0
     domain: |
-      The claim set is what scripts/check_readme_numeric_claims.sh enumerates: a
-      number followed by a countable noun, INCLUDING inside fenced blocks. Fenced
-      lines are scanned rather than skipped — a skip rule is an unwritten coverage
-      boundary, which is the defect this inventory exists to end.
+      A count line is one that carries a bold number (`**86**`, `**1,825**`),
+      a generated CONTRACT_COUNT block, or a number followed by a countable
+      noun (crates, contracts, commands, chapters, examples, recipes, rungs,
+      directories), inside or outside a fenced block. Fenced lines are scanned
+      rather than skipped: a skip rule is an unwritten coverage boundary.
     invariants:
-    - "every enumerated claim has an entry here"
-    - "every entry has gated_by or exempt_because; neither is a rejection"
-    - "parsing zero claims is an instrument failure, never a pass"
-    preconditions: []
-    claims:
-      "`apr --help` lists **N** commands (**N** excluding `help`).":
-        exempt_because: "written by `apr readme render` from docs/readme/help/apr.txt, which an apr-cli test pins to the binary's --help; `apr readme comply` is red on any drift"
-        readme_line_when_written: 44
-      "| Workspace crates | **N** workspace crates |":
-        gated_by: crate_count
-        readme_line_when_written: 189
-      "| Crate directories | **N** directories | `ls crates/` (not the crate count: see Workspace) |":
-        gated_by: crates_directory_count
-        readme_line_when_written: 362
-      "| Workspace crates | **N** workspace crates | `cargo metadata --no-deps` (NOT `ls crates/` — N are":
-        gated_by: crate_count
-        readme_line_when_written: 43
-      "| CLI commands | **N** CLI commands | `contracts/apr-cli-commands-vN.yaml` §`commands` (parse the l":
-        gated_by: cli_command_count
-        readme_line_when_written: 45
-      "| Book CLI chapters | **N** chapters | `ls book/src/cli/*.md` |":
-        gated_by: book_cli_chapter_count
-        readme_line_when_written: 46
-      "| Book lib chapters | **N** chapters | `ls book/src/lib/*.md` (parity with `pub mod`) |":
-        gated_by: book_lib_chapter_count
-        readme_line_when_written: 47
-      "[`paiml/apr-cookbook`](https://github.com/paiml/apr-cookbook) — **N** worked examples (apr-cookboo":
-        gated_by: cookbook_recipe_count
-        readme_line_when_written: 93
-      "│ └── ... (**N** directories — NOT the crate count: see the table above)":
-        gated_by: crates_directory_count
-        readme_line_when_written: 260
-  # ─────────────────────────────────────────────────────────────────────────
-  # THE COOKBOOK RECIPE COUNT IS A PIN, NOT A MEASUREMENT (#3769).
-  #
-  # The source of truth is in ANOTHER REPOSITORY (paiml/apr-cookbook). A guard
-  # here cannot read it: CI has no clone, and adding one would make aprender's
-  # release gate depend on another repo's availability — a new failure mode on
-  # the release path. So the number is pinned HERE with its provenance in-band,
-  # `check_readme_claims.sh --claim cookbook_recipe_count` gates the README
-  # against this pin, and the post-release step refreshes it.
-  #
-  # NAME THE POPULATION. Two counts exist and they differ by 158:
-  #     1825  `[[example]]` entries declared in apr-cookbook's Cargo.toml   <- THIS ONE
-  #     1983  `.rs` files under apr-cookbook's examples/
-  # A reader who finds a bare `1825` cannot tell which population it counts and
-  # will "correct" it to the other. The pinned value is the DECLARED example
-  # count, because that is what `cargo run --example <name>` can actually run.
-  #
-  # WHY IT IS PINNED AND NOT DERIVED: the README claimed 341 for long enough
-  # that nobody could date it. 341 -> 1825 is 5.4x. Every count in CLAUDE.md
-  # drifted the same way (3.2x on the test count, 29 minor versions on the
-  # release line), which is why the as-of date is part of the claim and not a
-  # footnote.
-  # ─────────────────────────────────────────────────────────────────────────
-  cookbook_recipe_count:
-    formula: |
-      readme_cookbook_recipe_count == cookbook_recipe_count_pin
-    domain: |
-      The README's cookbook example count must equal the pinned value below,
-      exactly. This is an EQUALITY, not the ratchet the derived counts use:
-      a ratchet exists so a row PR may lag a live measurement, but both sides
-      of this comparison are committed files in this repo, so a lag is simply
-      a wrong number that nobody has to tolerate.
-    invariants:
-    - "the README's count must equal cookbook_recipe_count_pin exactly"
-    - "the README must state the as-of date, so a stale number is visibly stale"
-    - "the pin must name its population; a bare integer is ambiguous by 158 here"
-    preconditions: []
-    # The pin. `check_readme_claims.sh` greps the next line by this exact key.
-    cookbook_recipe_count_pin: 1825
-    pin_provenance:
-      repository: "paiml/apr-cookbook"
-      sha: "cdb3315"
-      measured_on: "2026-09-12"
-      population: "[[example]] entries declared in Cargo.toml"
-      command: "git show cdb3315:Cargo.toml | grep -c '^\\[\\[example\\]\\]'"
-      not_this_population: "1983 .rs files under examples/ — differs by 158"
-      refreshed_by: "the post-release step (#3769 part 3)"
-  workspace_crate_count:
-    formula: |
-      readme_crate_count == count(ls crates/)
-    domain: |
-      Every crate directory under `crates/` must be reflected in the
-      README's workspace-crate claim.
-    invariants:
-    - "the quoted count must match `ls crates/ | wc -l` at HEAD"
+    - "README.md carries no bold number and no generated count block"
+    - "README.md carries no number followed by a countable noun"
+    - "an enumerator that cannot find a planted count is an instrument failure, never a pass"
     preconditions: []
   contract_count:
     formula: |
-      readme_contract_count == count(find contracts/ -name "*.yaml")
+      authored_contract_count(README.md) is absent
+        OR authored_contract_count(README.md) <= count(contracts/**/*.yaml at the merge tree)
     domain: |
-      Every YAML contract under `contracts/` (including nested families)
-      must be included in the README's provable-contract claim.
+      The README is not required to state a contract count, and `no_counts`
+      keeps it off the page. This equation is the backstop for prose forms
+      `no_counts` does not match: an authored contract count may lag the
+      tree, never overstate it, and two different ones are a contradiction.
     invariants:
-    - "the quoted count must match `find contracts/ -name '*.yaml' | wc -l`"
+    - "an authored contract count never exceeds the measured count"
+    - "with no authored count, the generator is byte-stable across two runs"
     preconditions: []
-  cli_command_count:
+  install_line:
     formula: |
-      readme_cli_command_count == count(apr --help | grep -cE "^  [a-z][-a-z0-9]* ")
+      backends_named(install_line(README.md)) ⊆ default_features(Cargo.toml)
     domain: |
-      The README's CLI-command count must match what `apr --help` lists.
+      The `cargo install aprender  # ...` line may not advertise a backend
+      the default feature set does not compile in. A negation ("no GPU
+      backend") is not a claim.
     invariants:
-    - "the quoted count must match the live `--help` subcommand list"
-    preconditions:
-    - "apr-cli builds clean on HEAD"
+    - "the install line names no backend absent from the default features"
+    preconditions: []
   apr_cookbook_link_present:
     formula: |
       readme_mentions("../apr-cookbook") AND readme_mentions("apr-cookbook")
@@ -173,18 +74,18 @@ equations:
 proof_obligations:
 - id: RC2139-INV-001
   type: invariant
-  property: README crate count matches filesystem
-  formal: "readme_crate_count == |crates/|"
+  property: README states no bold or generated count
+  formal: "bold_numbers(README.md) ∪ count_blocks(README.md) == ∅"
   applies_to: metadata
 - id: RC2139-INV-002
   type: invariant
-  property: README contract count matches filesystem
-  formal: "readme_contract_count == |contracts/**/*.yaml|"
+  property: an authored README contract count never overstates the tree
+  formal: "authored_contract_count(README.md) ⊆ {n : n <= |contracts/**/*.yaml|}"
   applies_to: metadata
 - id: RC2139-INV-003
   type: invariant
-  property: README CLI command count matches apr --help
-  formal: "readme_cli_command_count == lines_starting_with_lowercase(apr --help)"
+  property: README states no number followed by a countable noun
+  formal: "numeric_claims(README.md) == ∅"
   applies_to: metadata
 - id: RC2139-INV-004
   type: invariant
@@ -194,53 +95,57 @@ proof_obligations:
 falsification_tests:
 - id: FALSIFY-README-001
   rule: |
-    Workspace crate count in README matches `ls crates/ | wc -l`.
+    README.md states no bold number and no generated count block.
   prediction: |
-    `README.md` states N workspace crates ↔ `ls crates/ | wc -l` = N.
+    Adding `**86** workspace crates` or a CONTRACT_COUNT block to README.md
+    makes the check exit 1 naming the line; removing it makes it pass.
   test: |
-    bash scripts/check_readme_claims.sh --claim crate_count
+    bash scripts/check_readme_claims.sh --claim no_counts
+  test_harness: |
+    bash scripts/check_readme_claims.sh --self-test
   if_fails: |
-    Either a new crate was added without bumping the README, or a crate
-    was removed without updating the count. Fix the README.
+    A count was added to the README. Remove it: counts live in the tree,
+    and the page links to where they can be read.
   ship_blocking: false
   counter_example_classes:
-  - stale_number
-  - off_by_one_new_crate
-  - off_by_one_removed_crate
+  - bold_count_added
+  - count_block_added
 
 - id: FALSIFY-README-002
   rule: |
-    Contract count in README matches `find contracts/ -name "*.yaml" | wc -l`.
+    An authored contract count in README.md never exceeds the count of YAML
+    contracts in the merge tree.
   prediction: |
-    `README.md` states M provable contracts ↔ filesystem contains M YAML
-    contracts under `contracts/`.
+    A README stating one more contract than the tree holds exits 1; a README
+    stating none passes, provided the generator is stable across two runs.
   test: |
     bash scripts/check_readme_claims.sh --claim contract_count
   if_fails: |
-    Contract folder grew/shrank without README update. Rerun
-    `bash scripts/check_readme_claims.sh --regen` to refresh.
+    Someone authored a contract count that overstates the tree. Remove the
+    count from the README.
   ship_blocking: false
   counter_example_classes:
   - stale_number
-  - missed_kernel_add
-  - missed_registry_add
+  - two_different_counts
 
 - id: FALSIFY-README-003
   rule: |
-    CLI command count in README matches `apr --help` subcommand list.
+    README.md states no number followed by a countable noun, in or out of a
+    fenced block.
   prediction: |
-    `README.md` states K CLI commands ↔ `apr --help` prints K
-    subcommands on lines matching `^  [a-z][-a-z0-9]* `.
+    Adding `42 recipes` to README.md, fenced or not, makes the check exit 1
+    naming the line. The check first proves its enumerator on a planted count.
   test: |
-    bash scripts/check_readme_claims.sh --claim cli_command_count
+    bash scripts/check_readme_numeric_claims.sh
+  test_harness: |
+    bash scripts/check_readme_numeric_claims.sh --self-test
   if_fails: |
-    A subcommand was added or renamed without README sync. Update the
-    README or revert the CLI change.
+    A count was added to the README in plain text. Remove it.
   ship_blocking: false
   counter_example_classes:
-  - stale_number
-  - subcommand_added_without_doc
-  - subcommand_renamed_without_doc
+  - plain_count_added
+  - count_hidden_in_fence
+  - enumerator_matches_nothing
 
 - id: FALSIFY-README-004
   rule: |
@@ -298,37 +203,30 @@ falsification_tests:
 
 - id: FALSIFY-README-007
   rule: |
-    The README's cookbook example count equals `cookbook_recipe_count_pin` in this
-    contract, and states the date it was measured.
+    The README install line advertises no backend the default feature set
+    does not compile in.
   prediction: |
-    `README.md` states "**N** worked examples (apr-cookbook, YYYY-MM-DD)" ↔ N ==
-    cookbook_recipe_count_pin. Either side wrong is the same failed equality.
+    Changing the install line comment to name `wgpu` while Cargo.toml says
+    `default = ["cli"]` makes the check exit 1; "no GPU backend" passes.
   test: |
-    bash scripts/check_readme_claims.sh --claim cookbook_recipe_count
-  test_harness: |
-    bash scripts/check_readme_claims.sh --self-test
+    bash scripts/check_readme_claims.sh --claim install_line
   if_fails: |
-    The cookbook grew or shrank and the pin was not refreshed, or the README was
-    edited by hand. Re-measure against paiml/apr-cookbook:
-      git show <sha>:Cargo.toml | grep -c '^\[\[example\]\]'
-    then update BOTH cookbook_recipe_count_pin (with its sha and date) and the
-    README line. The post-release step (#3769 part 3) does this automatically.
+    The install line promises a backend the default build lacks. Correct
+    the line, or change the default features.
   ship_blocking: false
   counter_example_classes:
-  - stale_number
-  - dateless_count
-  - wrong_population_counted
-  - missing_pin
+  - backend_advertised_but_not_default
+  - install_line_missing
 
 kani_harnesses: []
 qa_gate:
   id: QA-README-001
   name: README claim consistency
-  description: All README quantitative claims re-derive from live repo state
+  description: The README states no counts, and what it does claim holds
   checks:
-  - workspace_crate_count
+  - no_counts
   - contract_count
-  - cli_command_count
+  - install_line
   - apr_cookbook_link_present
   - book_cli_chapter_coverage
   - book_lib_chapter_coverage
