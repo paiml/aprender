@@ -81,7 +81,7 @@ check_coverage() {
     else
       echo "not_measured $name"
     fi
-  done < <(awk '/^commands:/{inc=1; next} /^[^[:space:]#]/{inc=0} inc && /^  - name: /{print $3}' "$registry")
+  done < <(awk '/^commands:/{inc=1; next} /^[^[:space:]#]/{inc=0} inc && /^  - name: /{n=$3; gsub(/["\047]/, "", n); print n}' "$registry")
   if [ "$total" -eq 0 ]; then
     echo "RED registry lists no commands: $registry (refusing a vacuous pass)" >&2
     return 1
@@ -121,6 +121,7 @@ selftest() {
   expect_red red_spaced_pull_request.yml
   expect_red red_multiline_inline_on.yml
   expect_red red_no_trigger.yml
+  expect_red red_no_trigger_bare.yml
   expect_green green_schedule_dispatch.yml
   expect_green green_inline_on.yml
 
@@ -135,6 +136,13 @@ selftest() {
     echo "ok   coverage ignores sibling sections"
   else
     echo "FAIL coverage counted a non-commands section: $out"; fails=$((fails + 1))
+  fi
+  # A quoted `- name: "alpha"` must look up alpha.case, not "alpha".case.
+  out="$(check_coverage "$FIXTURES/registry_quoted.yaml" "$FIXTURES/cases.d" 2>/dev/null || true)"
+  if grep -qx 'coverage measured=1 registered=1' <<<"$out"; then
+    echo "ok   coverage strips quotes from command names"
+  else
+    echo "FAIL coverage quoted name wrong: $out"; fails=$((fails + 1))
   fi
   # C324: a registered command with no case is a LAB red (exit 1), never a third state.
   if check_coverage "$FIXTURES/registry_two.yaml" "$FIXTURES/cases.d" >/dev/null 2>&1; then
