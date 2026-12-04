@@ -1260,7 +1260,7 @@ fn eval_short(
 }
 
 /// Whether a job's `if:` can be true on `event`. An `if:` this judge cannot evaluate can run (fail closed).
-fn can_run_on(if_text: &str, event: &str) -> bool {
+pub fn can_run_on(if_text: &str, event: &str) -> bool {
     let t = if_text.trim();
     if t.is_empty() {
         return true;
@@ -1326,7 +1326,7 @@ fn element_outcomes(text: &str, event: &str, mx: &Mx) -> Result<Vec<Labels>, Str
 
 /// Every label set a whole runs-on lands on for `event`. A list runs-on is the cartesian product of its
 /// elements' outcomes, so a clean-room value in any element (any matrix row) is seen.
-fn runs_on_outcomes(v: &Value, event: &str, mx: &Mx) -> Result<Vec<Labels>, String> {
+pub fn runs_on_outcomes(v: &Value, event: &str, mx: &Mx) -> Result<Vec<Labels>, String> {
     match v {
         Value::String(s) => element_outcomes(s, event, mx),
         Value::Sequence(items) => {

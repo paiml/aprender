@@ -22,7 +22,8 @@
 //!      pull_request, merge_group AND push, and that job is a need of `gate`.
 
 use provable_contracts::pr_runner_labels::{
-    key, only_pull_request, pr_events_of, pr_matrix_clean_room,
+    can_run_on, key, matrix_model, only_pull_request, pr_events_of, pr_matrix_clean_room,
+    runs_on_outcomes, Mx,
 };
 use serde_yaml::{Mapping, Value};
 use std::fs;
@@ -43,188 +44,12 @@ const X64_TIER2: &str = r#"["self-hosted","Linux","X64","tier2"]"#;
 /// jobs are never exempt: they stay on clean-room (pr_runner_labels judges the PR event side).
 const PR_POOL_LABEL: &str = "tier2";
 
-/// `if_text` is the job's own `if:`: a PR-only pool expression may name the PR event there instead of in runs-on.
-fn pr_event_leads(t: &str) -> bool {
-    let t = t.trim().trim_start_matches("${{").trim_start();
-    let t = t.strip_prefix("github.").unwrap_or(t);
-    // the PR event leads; an OR tail that names a pool (tier2 or spot) would reach it on a push run, so refuse.
-    // A tail that is clean-room (the release pool) is fine: `pr && tier2 || clean-room` never sends push there.
-    let mut parts = t.split("||");
-    let head = parts.next().unwrap_or("").trim_start();
-    head.starts_with("event_name == 'pull_request' &&")
-        && parts.all(|tail| !tail.contains("tier2") && !tail.contains("burst"))
-}
-
-/// One `&&` conjunct that cannot invert or widen the PR event term: the event itself, `!cancelled()`, `always()`,
-/// a `needs.<job>.result == '<state>'` test, or the draft flag compared to the PR object.
-fn safe_conjunct(c: &str) -> bool {
-    let c = c.trim();
-    if matches!(
-        c,
-        "github.event_name == 'pull_request'"
-            | "!cancelled()"
-            | "always()"
-            | "github.event.pull_request.draft != true"
-            | "github.event.pull_request.draft == false"
-    ) {
-        return true;
-    }
-    let ident = |x: &str| {
-        !x.is_empty()
-            && x.chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-    };
-    c.strip_prefix("needs.")
-        .and_then(|r| r.split_once(".result == '"))
-        .and_then(|(job, st)| st.strip_suffix('\'').map(|st| (job, st)))
-        .is_some_and(|(job, st)| ident(job) && ident(st))
-}
-
-/// An `if:` that is a pure AND of `safe_conjunct`s, one of them the PR event, cannot run on push. Allowlist, not a
-/// blocklist: any `||`, `!(`, `! (`, `== 0` or unknown conjunct is refused.
-fn pr_event_conjunct(t: &str) -> bool {
-    let t = t
-        .trim()
-        .trim_start_matches("${{")
-        .trim_end_matches("}}")
-        .trim();
-    let cs: Vec<&str> = t.split("&&").collect();
-    cs.iter().all(|c| safe_conjunct(c))
-        && cs
-            .iter()
-            .any(|c| c.trim() == "github.event_name == 'pull_request'")
-}
-
-/// A job `if:` is exempt only by the allowlist above, or by a leading PR event with NO `||` anywhere: an OR tail of
-/// any kind lets a push run through (`pr && false || always()`).
-fn if_pr_only(if_text: &str) -> bool {
-    if_single_expr(if_text)
-        && (pr_event_conjunct(if_text) || (!if_text.contains("||") && pr_event_leads(if_text)))
-}
-
-/// An `if:` with text outside its one `${{ }}` is a non-empty string, which GitHub treats as always true
-/// (`${{ pr && true }} x` runs on push). Only bare text (no `${{`) or exactly one wrapping `${{ ... }}` is judged.
-fn if_single_expr(t: &str) -> bool {
-    let t = t.trim();
-    !t.contains("${{")
-        || (t.starts_with("${{")
-            && t.ends_with("}}")
-            && t.matches("${{").count() == 1
-            && t.matches("}}").count() == 1)
-}
-
-/// A literal `fromJSON('[...]')` operand: the only value shape that can be judged without evaluating GitHub context.
-fn literal_array(t: &str) -> bool {
-    let t = t
-        .trim()
-        .trim_start_matches("${{")
-        .trim_end_matches("}}")
-        .trim();
-    t.starts_with("fromJSON('[") && t.ends_with("]')") && !t.contains("&&") && !t.contains("||")
-}
-
-/// The one grammar the tree uses: `<PR event> && <literal array> || <literal array>`, or (PR event in the job `if:`)
-/// a single literal array or `<cond> && <literal array> || <literal array>` (ci.yml `pr-light`), with at most one
-/// `||` tail. With the event in `if:` the cond only picks between the two literal arrays, so it may be any text with
-/// no array, `fromJSON` or `||` of its own; both arrays are still judged by `string_pool_exempt`. A non-literal value anywhere (`vars.X`, `inputs.x`, `matrix.x`
-/// as the PR branch or the tail) cannot be judged, so the string goes to resolve_expr, which refuses it.
-fn pool_grammar_literal(s: &str, if_led: bool) -> bool {
-    let mut parts = s.split("||");
-    let head = parts.next().unwrap_or("");
-    let tails: Vec<&str> = parts.collect();
-    if tails.len() > 1 || !tails.iter().all(|t| literal_array(t)) {
-        return false;
-    }
-    if if_led {
-        let h = head.trim().trim_start_matches("${{");
-        let cond_pick = h.rsplit_once("&&").is_some_and(|(cond, arr)| {
-            let cond = cond.trim();
-            !cond.is_empty()
-                && !cond.contains('[')
-                && !cond.contains("fromJSON")
-                && !cond.contains("${{")
-                && literal_array(arr)
-        });
-        return if tails.is_empty() {
-            literal_array(head)
-        } else {
-            cond_pick
-        };
-    }
-    let h = head.trim().trim_start_matches("${{").trim_start();
-    h.strip_prefix("github.event_name == 'pull_request' &&")
-        .is_some_and(literal_array)
-}
-
-/// String form of `runs-on`: the pool branch only counts under the PR event, leading the string or the job `if:`
-/// (not a branch of an OR); every operand must be a literal array (`pool_grammar_literal`).
-fn string_pool_exempt(s: &str, if_text: &str) -> bool {
-    let str_led = pr_event_leads(s);
-    let if_led =
-        !str_led && if_single_expr(if_text) && !if_text.contains("||") && pr_event_leads(if_text);
-    if !(str_led || if_led) || !pool_grammar_literal(s, if_led) {
-        return false;
-    }
-    let arrays: Vec<Vec<String>> = s
-        .split('[')
-        .skip(1)
-        .filter_map(|p| p.split(']').next())
-        .map(|a| {
-            a.split(',')
-                .map(|x| x.trim().trim_matches(['"', '\'']).to_string())
-                .collect()
-        })
-        .collect();
-    // the PR branch may name tier2 only with general-pool labels: a burst-* or other spot-only label in the same
-    // array would let a non-aggregator job reach a spot seat on PR (rule b), so that array must leave spot instead.
-    let spot_only = |l: &String| spot_only_label(l);
-    let names_pool =
-        |ls: &Vec<String>| ls.iter().any(|l| l == PR_POOL_LABEL) && !ls.iter().any(spot_only);
-    let leaves = |ls: &Vec<String>| ls.iter().any(|l| !l.contains("${{") && !seat_carried(l));
-    arrays.iter().any(names_pool) && arrays.iter().all(|ls| names_pool(ls) || leaves(ls))
-}
-
 /// A label that only a spot seat can carry, so a PR-routed job naming it reaches spot. Compared lower-case.
 fn spot_only_label(l: &str) -> bool {
     let l = l.to_lowercase();
     l.starts_with("burst")
         || (SPOT_SEAT_LABELS.contains(&l.as_str())
             && !["self-hosted", "linux", "x64"].contains(&l.as_str()))
-}
-
-/// A matrix runs-on (`${{ matrix.K }}` or `${{ fromJSON(matrix.K) }}`) on a PR-only job or workflow is exempt when EVERY
-/// option is a plain PR-pool list: it names tier2 and no spot-only label, exactly the rule `on_pr_pool` applies to a
-/// literal list. Any other option (a spot seat, an unparseable option, a clean-room row) is left to `reaches_spot`.
-fn matrix_pr_pool(j: &Mapping, ro: &str, if_text: &str, pr_only: bool) -> bool {
-    if !(pr_only || if_pr_only(if_text)) {
-        return false;
-    }
-    let Some(expr) = ro
-        .trim()
-        .strip_prefix("${{")
-        .and_then(|s| s.strip_suffix("}}"))
-        .map(str::trim)
-    else {
-        return false;
-    };
-    let inner = expr
-        .strip_prefix("fromJSON(")
-        .and_then(|s| s.strip_suffix(')'))
-        .unwrap_or(expr)
-        .trim();
-    let Some(k) = inner.strip_prefix("matrix.").filter(|k| ident(k)) else {
-        return false;
-    };
-    matrix_options(j, k).is_ok_and(|opts| {
-        !opts.is_empty()
-            && opts.iter().all(|o| match as_json(o) {
-                Value::Sequence(q) => {
-                    q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL))
-                        && !q.iter().any(|x| x.as_str().is_some_and(spot_only_label))
-                }
-                _ => false,
-            })
-    })
 }
 
 /// `pr_only`: the workflow's `on:` names only pull_request, so neither a push nor a merge_group run can reach a plain
@@ -240,25 +65,146 @@ fn release_named(job: &str) -> bool {
             .any(|w| name.contains(w))
 }
 
-fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
-    if release_named(job) {
+/// The events a GitHub workflow can be triggered by, as this judge models them. Pull-request events first.
+const PR_EVENT_NAMES: [&str; 2] = ["pull_request", "pull_request_target"];
+const ALL_EVENT_NAMES: [&str; 7] = [
+    "pull_request",
+    "pull_request_target",
+    "push",
+    "merge_group",
+    "release",
+    "schedule",
+    "workflow_dispatch",
+];
+
+/// The PR-pool exemption, decided on the DECODED runs-on for every event the job can run on (the lib's evaluator
+/// decides which: an `if:` it cannot evaluate can run on all of them, fail closed). On a PR event the job must
+/// name the pool in every label set and no spot-only label; on any other event it must land on clean-room, which
+/// is the release pool (`smells_pr_expr_ok`'s rule). A `${{ }}` element, a `fromJSON` escape or a matrix row is
+/// decoded by the lib first, so none of them can hide a spot label. A PR-only workflow judges only pull_request.
+fn on_pr_pool_mx(job: &str, mx: &Mx, ro: &Value, if_text: &str, pr_only: bool) -> bool {
+    // a `${{ }}` element the matrix does not model (`${{ 'burst-x64' }}`, `${{ inputs.x }}`) may be dropped by the
+    // lib, so the list is judged whole by reaches_spot instead; `${{ matrix.* }}` is decoded by `mx` here.
+    if release_named(job) || opaque_sequence(ro) {
         return false;
     }
-    match ro {
-        // a plain list has no event term of its own: it is exempt only when the workflow cannot run on push, or the
-        // job's own `if:` leads with the PR event (the same rule the string form is held to).
-        // the spot-label refusal is the same one the string form applies (names_pool): a burst-* or other spot-only
-        // label beside tier2 leaves the job judged by reaches_spot, whatever the event.
-        Value::Sequence(q) => {
-            q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL))
-                && !q.iter().any(|x| x.as_str().is_some_and(spot_only_label))
-                && (pr_only || if_pr_only(if_text))
+    let pr_gated = pr_only || requires_pull_request(if_text);
+    let gate = lone_gate(ro);
+    let mut names_pool = false;
+    for ev in ALL_EVENT_NAMES {
+        // `${{ cond && fromJSON(A) }}` is the job's gate: on an event where `cond` is false it has no runs-on
+        let skipped = pr_gated && ev != "pull_request"
+            || !can_run_on(if_text, ev)
+            || gate.as_deref().is_some_and(|g| !can_run_on(g, ev));
+        if skipped {
+            continue;
         }
-        // per branch: a label array naming the pool is exempt; any other array must still leave spot, and at
-        // least one array must name the pool. A subset branch without the pool is therefore still judged.
-        Value::String(s) => string_pool_exempt(s, if_text),
-        _ => false,
+        let Some(outs) = event_outcomes(ro, ev, mx) else {
+            return false;
+        };
+        for o in &outs {
+            let Some(pool) = outcome_verdict(o, PR_EVENT_NAMES.contains(&ev), ev) else {
+                return false;
+            };
+            names_pool |= pool;
+        }
     }
+    names_pool
+}
+
+/// A sequence runs-on holding a `${{ }}` element other than a `matrix.` reference.
+fn opaque_sequence(ro: &Value) -> bool {
+    let Value::Sequence(q) = ro else { return false };
+    q.iter().any(|x| {
+        x.as_str()
+            .is_some_and(|s| s.contains("${{") && !s.contains("matrix."))
+    })
+}
+
+/// The runs-on label sets `ro` can take on `ev`, from the lib or from the unknown-condition fallback.
+fn event_outcomes(ro: &Value, ev: &str, mx: &Mx) -> Option<Vec<Vec<String>>> {
+    match runs_on_outcomes(ro, ev, mx) {
+        Ok(outs) => Some(outs),
+        Err(_) => unknown_condition_branches(ro),
+    }
+}
+
+/// One outcome's verdict: `None` refuses it; `Some(names_pool)` accepts it, where `names_pool` says it
+/// credits the PR pool (only on a `pull_request` run).
+fn outcome_verdict(o: &[String], pr: bool, ev: &str) -> Option<bool> {
+    let pool = o.iter().any(|t| t == PR_POOL_LABEL);
+    // an expression the lib left unevaluated, a spot-only label, or a label set every spot seat carries
+    // without the pool label (a spot seat can take it) is refused
+    if o.iter().any(|t| spot_only_label(t) || t.contains("${{"))
+        || !pool && o.iter().all(|t| seat_carried(t))
+    {
+        return None;
+    }
+    let clean = o.iter().any(|t| t == "clean-room");
+    if pr {
+        // only a pull_request run names the pool: a pull_request_target gate is not the PR-pool route
+        Some(pool && ev == "pull_request")
+    } else if !clean || pool {
+        None
+    } else {
+        Some(false)
+    }
+}
+
+/// The `if:` can only be true on pull_request: one top-level `&&` conjunct is exactly `github.event_name ==
+/// 'pull_request'` and no top-level `||` exists. Other conjuncts (`needs.*`, `!cancelled()`, `draft != true`) only
+/// narrow a run, so they cannot make a push run possible; an OR or a negation does not qualify.
+fn requires_pull_request(if_text: &str) -> bool {
+    let t = if_text.trim();
+    let inner = t
+        .strip_prefix("${{")
+        .and_then(|r| r.strip_suffix("}}"))
+        .unwrap_or(t)
+        .trim();
+    // `!cancelled()`, `!=` and `always()` cannot make a push run; any other `!`, a `(` or a `||` could, so no gate
+    let plain = inner
+        .replace("!cancelled()", "")
+        .replace("!=", "")
+        .replace("always()", "");
+    if plain.contains("||") || plain.contains('!') || plain.contains('(') {
+        return false;
+    }
+    plain
+        .split(" && ")
+        .any(|c| c.trim() == "github.event_name == 'pull_request'")
+}
+
+/// `${{ cond && fromJSON('A') }}` with no `||`: the job's one gate, a runs-on only where `cond` holds.
+fn lone_gate(ro: &Value) -> Option<String> {
+    let Value::String(s) = ro else { return None };
+    let inner = s.trim().strip_prefix("${{")?.strip_suffix("}}")?.trim();
+    if inner.contains("||") {
+        return None;
+    }
+    let (cond, a) = inner.rsplit_once(" && fromJSON('")?;
+    a.ends_with("')")
+        .then(|| format!("${{{{ {} }}}}", cond.trim()))
+}
+
+/// A runs-on the lib cannot evaluate (its condition reads `vars.` or `inputs.`) is `cond && fromJSON('A') ||
+/// fromJSON('B')` with a plain condition: either branch may be the one the job lands on, so both are returned as
+/// outcomes and judged. A condition that carries its own fromJSON or array is not plain and stays undecided.
+fn unknown_condition_branches(ro: &Value) -> Option<Vec<Vec<String>>> {
+    let Value::String(s) = ro else { return None };
+    let inner = s.trim().strip_prefix("${{")?.strip_suffix("}}")?.trim();
+    let (a, b) = ternary(inner)?;
+    let (left, _) = inner.rsplit_once(" || fromJSON('")?;
+    let (cond, _) = left.rsplit_once(" && fromJSON('")?;
+    if cond.contains("fromJSON") || cond.contains('[') {
+        return None;
+    }
+    let branch = |x: &str| serde_yaml::from_str::<Vec<String>>(x).ok();
+    Some(vec![branch(a)?, branch(b)?])
+}
+
+/// The `on_pr_pool_mx` rule for a job with no modelled matrix (the unit-test shape).
+fn on_pr_pool(job: &str, ro: &Value, if_text: &str, pr_only: bool) -> bool {
+    on_pr_pool_mx(job, &Ok(None), ro, if_text, pr_only)
 }
 
 fn canonical(job: &str) -> Option<String> {
@@ -457,8 +403,52 @@ fn reaches_spot(j: &Mapping, ro: &Value) -> Result<(), String> {
             }
         }
         Value::String(s) if s.contains("${{") && !s.trim().starts_with('[') => resolve_expr(j, s),
+        Value::Sequence(q)
+            if q.iter()
+                .any(|x| x.as_str().is_some_and(|s| s.contains("${{"))) =>
+        {
+            decoded_reach(j, ro)
+        }
         other => leaves_spot(other),
     }
+}
+
+/// A list runs-on with `${{ }}` elements, decoded by the lib on every event: a label set that is a subset of the
+/// spot seat labels (a spot-only label, or only labels a spot seat carries, tier2 included) can route to a spot seat.
+fn decoded_reach(j: &Mapping, ro: &Value) -> Result<(), String> {
+    // an operator input (`${{ inputs.NAME }}`) only ADDS a label to the job's set, so the job can reach a seat only if its
+    // other labels already fit one: those elements are dropped before the subset check, and a list of only inputs is red.
+    let Value::Sequence(q) = ro else {
+        return Err("runs-on is not a list".into());
+    };
+    let fixed: Vec<Value> = q
+        .iter()
+        .filter(|x| {
+            !x.as_str()
+                .map(str::trim)
+                .and_then(|s| s.strip_prefix("${{ inputs.")?.strip_suffix(" }}"))
+                .is_some_and(ident)
+        })
+        .cloned()
+        .collect();
+    if fixed.is_empty() {
+        return Err("runs-on names no label but an operator input".into());
+    }
+    let ro = &Value::Sequence(fixed);
+    let mx = matrix_model(j);
+    for ev in ALL_EVENT_NAMES {
+        let outs = runs_on_outcomes(ro, ev, &mx)
+            .map_err(|e| format!("runs-on cannot be decoded on {ev}: {e}"))?;
+        if let Some(o) = outs
+            .iter()
+            .find(|o| o.iter().all(|l| seat_carried(l) || l == PR_POOL_LABEL))
+        {
+            return Err(format!(
+                "labels {o:?} are a subset of the spot seat labels, or unresolved"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn is_inherit(j: &Mapping) -> bool {
@@ -695,16 +685,15 @@ fn judge_job(
         .unwrap_or_default();
     match (&canon, key(j, "runs-on")) {
         (Some(c), _) => check_moved(&ctx, j, c, &all, why),
-        (None, Some(ro)) if on_pr_pool(name, &ro, &if_text, pr_only) => {}
-        // a matrix over PR-pool rows on a PR-only job: judged row by row, the same rule as the literal list above
-        // a release-named job is never exempt (ORDER 146): its matrix rows are judged by the clean-room rules below.
-        (None, Some(Value::String(s)))
-            if !release_named(name) && matrix_pr_pool(j, &s, &if_text, pr_only) => {}
+        (None, Some(ro)) if on_pr_pool_mx(name, &matrix_model(j), &ro, &if_text, pr_only) => {}
         // a plain list naming the PR pool that on_pr_pool refused (push-capable workflow, no PR-only `if:`) gets its
         // own message here; `reaches_spot` would refuse it too (letters-then-digits rule in `seat_carried`).
         (None, Some(Value::Sequence(q)))
             if q.iter().any(|x| x.as_str() == Some(PR_POOL_LABEL))
-                && !q.iter().any(|x| x.as_str().is_some_and(spot_only_label)) =>
+                && !q.iter().any(|x| x.as_str().is_some_and(spot_only_label))
+                && !q
+                    .iter()
+                    .any(|x| x.as_str().is_some_and(|s| s.contains("${{"))) =>
         {
             why.push(format!(
                 "{ctx}: plain tier2 list on a push-capable workflow without a PR-only `if:`"
@@ -2220,5 +2209,36 @@ fn agy4_release_named_matrix_tier2_job_is_refused() {
             .iter()
             .any(|w| w.contains("job sign-artifacts")),
         "release-named tier2 matrix job was exempt from the spot rules"
+    );
+}
+
+#[test]
+fn agy4_sequence_runs_on_with_expression_spot_element_is_refused() {
+    // agy finding 4: a `${{ }}` element in a sequence runs-on was not decoded, so `'burst-x64'` passed as an
+    // opaque string and the PR-pool exemption let a non-aggregator job reach a spot seat on pull_request.
+    let yaml = "on: pull_request\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, tier2, \"${{ 'burst-x64' }}\"]\n    steps: []\n";
+    assert!(
+        spot_reasons(yaml)
+            .iter()
+            .any(|w| w.contains("can land on a spot seat")),
+        "sequence runs-on with a `${{{{ }}}}` spot element was exempt from the spot rules"
+    );
+}
+
+#[test]
+fn agy5_fromjson_unicode_escape_spot_label_on_push_is_refused() {
+    // agy finding 5: the `\u0062urst-x64` escape only becomes `burst-x64` once fromJSON decodes it, and the
+    // PR-led string was exempt because its `||` tail carried no literal "burst". On push the tail runs.
+    let yaml = r#"on: push
+jobs:
+  t:
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","\u0062urst-x64","\u0062urst-public"]') }}
+    steps: []
+"#;
+    assert!(
+        spot_reasons(yaml)
+            .iter()
+            .any(|w| w.contains("can land on a spot seat")),
+        "fromJSON with a unicode-escaped spot label on push was exempt from the spot rules"
     );
 }
