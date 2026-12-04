@@ -23,6 +23,8 @@ use serde_yaml::{Mapping, Value};
 use std::fs;
 use std::path::Path;
 
+/// The one workflow whose `probe` job is a measurement leg per ci.yml job (see `release_name`).
+const MINI_PROBE: &str = "mini-probe.yml";
 const RELEASE_FILES: [&str; 3] = ["release.yml", "binary-release.yml", "rc-cut.yml"];
 const RELEASE_WORDS: [&str; 5] = ["release", "publish", "sign", "tag", "attest"];
 const EXEMPT_JOB_IDS: [&str; 5] = ["design", "assign", "stage", "staging", "vintage"];
@@ -492,7 +494,7 @@ fn no_target_fails(cx: &FileCtx, id: &str, input: &JobIn, pr: bool, rel: bool) -
     if pr && !input.uses_present {
         fails.push(job_fail(cx.wf, id, "no runs-on and no uses, cannot judge"));
     }
-    if (cx.release_file || rel) && !(pr && !input.uses_present) {
+    if (cx.release_file || rel) && (!pr || input.uses_present) {
         fails.push(job_fail(
             cx.wf,
             id,
@@ -546,7 +548,7 @@ fn judge_job(cx: &FileCtx, id: &str, job: &Mapping) -> Result<(Vec<String>, bool
     let input = job_in(job)?;
     let excl = push_only(&input.if_text);
     let pr = (cx.pr_trig || cx.callee_only) && !excl;
-    let rel = release_job(id, &release_name(id, &input.name_text, job));
+    let rel = release_job(id, &release_name(cx.wf, id, &input.name_text, job));
     let delegated = input.runs_on.is_none();
     let Some(ro) = input.runs_on.clone().or_else(|| input.with_runs_on.clone()) else {
         return Ok((no_target_fails(cx, id, &input, pr, rel), false));
@@ -616,11 +618,11 @@ fn expand_matrix_name(name: &str, job: &Mapping) -> String {
     out
 }
 
-/// The name judged for release words. The `probe` measurement job (mini-probe.yml) names one leg per ci.yml job
+/// The name judged for release words. The `probe` measurement job (only in `mini-probe.yml`) names one leg per ci.yml job
 /// (`probe / ${{ matrix.job }}`, row `pr-review-sign`): its legs only measure, so its rows are not read as release
 /// words; its static name text still is. Every other job has its matrix rows expanded and read (fail closed).
-fn release_name(id: &str, name: &str, job: &Mapping) -> String {
-    if id == "probe" && name.starts_with("probe / ${{") {
+fn release_name(wf: &str, id: &str, name: &str, job: &Mapping) -> String {
+    if wf == MINI_PROBE && id == "probe" && name.starts_with("probe / ${{") {
         return "probe".to_string();
     }
     expand_matrix_name(name, job)
@@ -981,7 +983,7 @@ impl Parser {
     /// A bare word (already lower-cased): a function, a niladic status, or a named value.
     fn ident_atom(&mut self, l: &str) -> Result<Ex, String> {
         match l {
-            "fromjson" => self.from_json(),
+            "fromjson" => self.fromjson_call(),
             "contains" => self.call("contains"),
             "startswith" => self.call("startsWith"),
             "endswith" => self.call("endsWith"),
@@ -993,7 +995,7 @@ impl Parser {
 
     /// `fromJSON(arg)`: a string literal is decoded as JSON now (invalid JSON fails closed); a matrix
     /// reference is kept; any other argument fails closed.
-    fn from_json(&mut self) -> Result<Ex, String> {
+    fn fromjson_call(&mut self) -> Result<Ex, String> {
         if !self.peek_op("(") {
             return Err("fromJSON without arguments (fail closed)".to_string());
         }
@@ -1484,9 +1486,22 @@ mod tests {
             serde_yaml::from_str("strategy:\n  matrix:\n    job: [guard-tree, pr-review-sign]\n")
                 .expect("yaml");
         let n = "probe / ${{ matrix.job }}";
-        assert!(!release_job("probe", &release_name("probe", n, &j)));
+        assert!(!release_job(
+            "probe",
+            &release_name("mini-probe.yml", "probe", n, &j)
+        ));
         // mutation: drop the id check in release_name and the first assert goes red; the second pins fail-closed
-        assert!(release_job("legs", &release_name("legs", n, &j)));
+        assert!(release_job(
+            "legs",
+            &release_name("mini-probe.yml", "legs", n, &j)
+        ));
+    }
+
+    #[test]
+    fn probe_exemption_is_scoped_to_mini_probe_yml() {
+        let wf = "on:\n  pull_request:\n  push:\n    tags: ['v*']\njobs:\n  probe:\n    name: probe / ${{ matrix.job }}\n    strategy:\n      matrix:\n        job: [publish-crate]\n    runs-on: [self-hosted, Linux, X64, tier2]\n    steps:\n      - run: echo\n";
+        // mutation: drop the `wf == MINI_PROBE` scope in release_name and this goes red (the row escapes judgement)
+        assert!(!judge_text("other.yml", wf).is_empty());
     }
 
     #[test]
