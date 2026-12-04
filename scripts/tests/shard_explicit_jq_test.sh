@@ -19,60 +19,128 @@
 #   3. the step verifies the checksum (`sha256sum -c`) and puts the binary at
 #      ${GITHUB_WORKSPACE}/.ci-bin/jq, the path the container's PATH prefix reads;
 #   4. the step does not soften the check (no `|| true`, no `continue-on-error`).
+#   5. MUTATION ROWS: the same checks run against copies of the file with one
+#      softening or one leak each. Every mutant must turn the check red; a mutant
+#      that stays green is a row that FAILs here, so the falsifier cannot go dead.
 #
 # Exit 0 = all rows hold. Any miss prints the row and exits 1.
 
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-sections="$root/ci/sections.yml"
+real="$root/ci/sections.yml"
 ci_yml="$root/.github/workflows/ci.yml"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
 
 fail=0
 row() { # $1 = label, $2 = 0|1 (1 = holds)
   if [ "$2" = 1 ]; then printf 'ok    %s\n' "$1"; else printf 'FAIL  %s\n' "$1"; fail=1; fi
 }
 
-# Extract the run/env text of the "Integration tests" step inside the
-# workspace-test-shard section (from its header line up to the next top-level job).
-block=$(awk '
-  /^  workspace-test-shard:$/ { in_sec = 1; next }
-  in_sec && /^  [A-Za-z0-9_-]+:$/ { in_sec = 0 }
-  in_sec && /- name: Integration tests$/ { in_step = 1; print; next }
-  in_step && /- name:/ { in_step = 0 }
-  in_step { print }
-' "$sections")
+# verify_file FILE: prints one row per check for FILE's workspace-test-shard
+# Integration step. Sets the global `fail` and returns it (0 = all rows hold).
+verify_file() {
+  local sections="$1" block amd_sha arm_sha
+  fail=0
 
-if [ -z "$block" ]; then
-  row "workspace-test-shard has an 'Integration tests' step" 0
-  exit 1
-fi
-row "workspace-test-shard has an 'Integration tests' step" 1
+  # Extract the run/env text of the "Integration tests" step inside the
+  # workspace-test-shard section (from its header line up to the next top-level job).
+  block=$(awk '
+    /^  workspace-test-shard:$/ { in_sec = 1; next }
+    in_sec && /^  [A-Za-z0-9_-]+:$/ { in_sec = 0 }
+    in_sec && /- name: Integration tests$/ { in_step = 1; print; next }
+    in_step && /- name:/ { in_step = 0 }
+    in_step { print }
+  ' "$sections")
 
-has() { grep -Fq -- "$1" <<<"$block"; }
+  if [ -z "$block" ]; then
+    row "workspace-test-shard has an 'Integration tests' step" 0
+    return 1
+  fi
+  row "workspace-test-shard has an 'Integration tests' step" 1
 
-has 'jq-linux-amd64' && row "stages the amd64 upstream jq-1.8.2 asset" 1 || row "stages the amd64 upstream jq-1.8.2 asset" 0
-has 'jq-linux-arm64' && row "stages the arm64 upstream jq-1.8.2 asset" 1 || row "stages the arm64 upstream jq-1.8.2 asset" 0
+  has() { grep -Fq -- "$1" <<<"$block"; }
 
-amd_sha=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f
-arm_sha=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309
-has "$amd_sha" && row "amd64 sha256 equals the ci.yml pin" 1 || row "amd64 sha256 equals the ci.yml pin" 0
-has "$arm_sha" && row "arm64 sha256 equals the ci.yml pin" 1 || row "arm64 sha256 equals the ci.yml pin" 0
+  has 'jq-linux-amd64' && row "stages the amd64 upstream jq-1.8.2 asset" 1 || row "stages the amd64 upstream jq-1.8.2 asset" 0
+  has 'jq-linux-arm64' && row "stages the arm64 upstream jq-1.8.2 asset" 1 || row "stages the arm64 upstream jq-1.8.2 asset" 0
 
-# The same pins must exist in ci.yml; a drift between the two is a red row here.
-if grep -Fq "$amd_sha" "$ci_yml" && grep -Fq "$arm_sha" "$ci_yml"; then
-  row "ci.yml still carries both jq pins (single source of the checksums)" 1
+  amd_sha=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f
+  arm_sha=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309
+  has "$amd_sha" && row "amd64 sha256 equals the ci.yml pin" 1 || row "amd64 sha256 equals the ci.yml pin" 0
+  has "$arm_sha" && row "arm64 sha256 equals the ci.yml pin" 1 || row "arm64 sha256 equals the ci.yml pin" 0
+
+  # The same pins must exist in ci.yml; a drift between the two is a red row here.
+  if grep -Fq "$amd_sha" "$ci_yml" && grep -Fq "$arm_sha" "$ci_yml"; then
+    row "ci.yml still carries both jq pins (single source of the checksums)" 1
+  else
+    row "ci.yml still carries both jq pins (single source of the checksums)" 0
+  fi
+
+  has 'sha256sum -c' && row "verifies the download with sha256sum -c" 1 || row "verifies the download with sha256sum -c" 0
+  has '${GITHUB_WORKSPACE}/.ci-bin/jq' && row "stages jq at \${GITHUB_WORKSPACE}/.ci-bin/jq" 1 || row "stages jq at \${GITHUB_WORKSPACE}/.ci-bin/jq" 0
+
+  if grep -E 'jq' <<<"$block" | grep -Eq '\|\| *true|continue-on-error'; then
+    row "the jq step does not soften its failure (no '|| true', no continue-on-error)" 0
+  else
+    row "the jq step does not soften its failure (no '|| true', no continue-on-error)" 1
+  fi
+  return "$fail"
+}
+
+# Baseline: the real file must hold every row.
+if verify_file "$real"; then :; else fail=1; fi
+
+# Fixture: the shard job cut at the end of its Integration step (so that step is the
+# LAST step of the job), followed by a later job carrying content that must not leak
+# into the shard step: a job-level continue-on-error and an unnamed jq `|| true`.
+base="$tmp/base.yml"
+awk '
+  /^  workspace-test-shard:$/ { s = 1 }
+  s && /^  [A-Za-z0-9_-]+:$/ && !/^  workspace-test-shard:$/ { exit }
+  s && /^      - name: / { if (seen) exit; if (/Integration tests$/) seen = 1 }
+  s { print }
+' "$real" > "$base"
+cat >> "$base" <<'EOF'
+  later-job:
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    steps:
+      - run: jq --version || true
+      - run: echo later | sha256sum -c -
+EOF
+
+if ( verify_file "$base" ) >/dev/null 2>&1; then
+  row "clean fixture: a later job's continue-on-error and unnamed jq '|| true' do not leak into the step" 1
 else
-  row "ci.yml still carries both jq pins (single source of the checksums)" 0
+  row "clean fixture: a later job's continue-on-error and unnamed jq '|| true' do not leak into the step" 0
 fi
 
-has 'sha256sum -c' && row "verifies the download with sha256sum -c" 1 || row "verifies the download with sha256sum -c" 0
-has '${GITHUB_WORKSPACE}/.ci-bin/jq' && row "stages jq at \${GITHUB_WORKSPACE}/.ci-bin/jq" 1 || row "stages jq at \${GITHUB_WORKSPACE}/.ci-bin/jq" 0
+# mutant_caught LABEL FILE: the mutant must turn verify_file red.
+mutant_caught() {
+  if ( verify_file "$2" ) >/dev/null 2>&1; then
+    row "mutant survived (must be red): $1" 0
+  else
+    row "mutant caught: $1" 1
+  fi
+}
 
-if grep -E 'jq' <<<"$block" | grep -Eq '\|\| *true|continue-on-error'; then
-  row "the jq step does not soften its failure (no '|| true', no continue-on-error)" 0
-else
-  row "the jq step does not soften its failure (no '|| true', no continue-on-error)" 1
-fi
+# M1: the Integration step is softened with a step-level continue-on-error.
+sed '/^      - name: Integration tests$/a\        continue-on-error: true' "$real" > "$tmp/m1.yml"
+mutant_caught "continue-on-error: true on the Integration step" "$tmp/m1.yml"
+
+# M2: the checksum verification is softened with `|| true`.
+sed '/\.ci-bin\/jq" | sha256sum -c -$/ s/-c -$/-c - || true/' "$real" > "$tmp/m2.yml"
+mutant_caught "|| true on the sha256sum -c line" "$tmp/m2.yml"
+
+# M3: the checksum verification is removed from the shard step; the later job still
+# has a sha256sum -c line. Leaked content from that job would hide the removal.
+sed -e '/\.ci-bin\/jq" | sha256sum -c -$/ s/ | sha256sum -c -$//' \
+  -e '/jq --version || true/d' "$base" > "$tmp/m3.yml"
+mutant_caught "sha256sum -c removed from the step, kept in a later job" "$tmp/m3.yml"
+
+# M4: the curl download is softened with `|| true` (a guard that already holds).
+sed '/curl -fsSL/ s/$/ || true/' "$real" > "$tmp/m4.yml"
+mutant_caught "|| true on the curl download" "$tmp/m4.yml"
 
 exit "$fail"
