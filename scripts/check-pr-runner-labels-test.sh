@@ -106,6 +106,15 @@ expect_red "agy8: '0x1' == 1 is not decided: the clean-room job lands on pull_re
 expect_red "agy8: with.runs_on as a number is refused (fail closed)" "$fx/bad-agy8-with-runs-on-number"
 expect_red "agy8: with.runs_on as a map is refused (fail closed)" "$fx/bad-agy8-with-runs-on-map"
 expect_red "agy8: with.runs_on left empty (null) is refused (fail closed)" "$fx/bad-agy8-with-runs-on-null"
+expect_red "agy9: workflow_call release job routes on release, a caller event (every caller event judged)" "$fx/bad-agy9-workflow-call-release-caller-event"
+expect_red "agy9: workflow_call publish job routes on push, a caller event (every caller event judged)" "$fx/bad-agy9-workflow-call-push-caller"
+expect_red "agy9: reusable with.runs_on literal routing tier2 on a workflow_call push path" "$fx/bad-agy9-reusable-workflow-call-push"
+expect_red "agy9: fromJSON clean-room label padded with blanks is trimmed and judged" "$fx/bad-agy9-pr-padded-clean-room"
+expect_red "agy9: matrix JSON row clean-room label padded with blanks is trimmed and judged" "$fx/bad-agy9-pr-padded-matrix-row"
+expect_red "agy9: a blank JSON label is refused (fail closed)" "$fx/bad-agy9-pr-blank-json-label"
+expect_red "agy9: with.runs_on sequence with an expression element is shape-refused" "$fx/bad-agy9-uses-sequence-expression"
+expect_red "agy9: with.runs_on empty sequence is shape-refused" "$fx/bad-agy9-uses-empty-sequence"
+expect_red "agy9: with.runs_on blank string is shape-refused" "$fx/bad-agy9-uses-blank-string"
 expect_pass "real .github/workflows" "$here/../.github/workflows"
 
 # Release workflows must exist in the real tree: a missing one passed silently before (review of #7781).

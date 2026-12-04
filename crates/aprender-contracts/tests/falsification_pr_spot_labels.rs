@@ -1313,8 +1313,15 @@ fn event_split(ro: &Value) -> Result<(), String> {
     ro.as_str().ok_or("runs-on is not an expression string")?;
     let lower = |b: &[&str]| b.iter().map(|l| l.to_lowercase()).collect::<Vec<_>>();
     let (pr, other) = (lower(&PR_BRANCH), lower(&OTHER_BRANCH));
-    for ev in judged_events() {
-        let outs = runs_on_outcomes(ro, ev, &Ok(None))
+    // the known events and the unlisted default, plus every event the expression compares by name (an arm for
+    // `github.event_name == 'sponsorship'` is judged too)
+    let compared = judged_for("", ro)?;
+    let events = judged_events()
+        .into_iter()
+        .map(str::to_string)
+        .chain(compared);
+    for ev in events {
+        let outs = runs_on_outcomes(ro, &ev, &Ok(None))
             .map_err(|e| format!("runs-on cannot be decoded on {ev}: {e}"))?;
         let (want, name) = if ev == "pull_request" {
             (&pr, "pull_request branch")
@@ -2497,6 +2504,46 @@ fn agy7_list_opaque_element_on_push_is_red() {
         "opaque_list_push",
         "on: [push, pull_request, merge_group]\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, tier2, \"${{ github.event_name == 'pull_request' && 'tier2' || '' && 'matrix.' }}\"]\n    steps: []\n",
         "runs-on shape refused",
+    );
+}
+
+// ORDER 146 round 9 (aprender#7781): the spot judge's lane examples, verbatim. Each must be refused by name.
+#[test]
+fn agy9_startswith_on_event_name_is_an_unknown_atom_on_the_unlisted_event() {
+    red_probe(
+        "startswith_unlisted",
+        "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: ${{ startsWith(github.event_name, 'sponsorship') && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}\n    steps: []\n",
+        "can land on a spot seat",
+    );
+}
+
+#[test]
+fn agy9_conjunctive_string_functions_on_event_name_cannot_exclude_an_unlisted_event() {
+    // true for `workflow_job` (a real event no KNOWN_EVENTS entry names), false for every literal the lib lists
+    red_probe(
+        "conjunctive_string_fns",
+        "on: [workflow_call, push]\njobs:\n  t:\n    runs-on: ${{ startsWith(github.event_name, 'workflow_') && endsWith(github.event_name, '_job') && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}\n    steps: []\n",
+        "can land on a spot seat",
+    );
+}
+
+#[test]
+fn agy9_event_split_judges_a_compared_event_that_no_known_event_names() {
+    // `sponsorship` is compared by the expression but is not in KNOWN_EVENTS: event_split must judge its arm
+    let ro = Value::String(
+        "${{ github.event_name == 'sponsorship' && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"pr-x64\",\"aprender\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\",\"intel\"]') }}"
+            .to_string(),
+    );
+    let err = event_split(&ro).expect_err("event_split stayed green on an unlisted compared arm");
+    assert!(err.contains("sponsorship"), "{err}");
+}
+
+#[test]
+fn agy9_padded_spot_label_in_a_json_array_is_refused_on_pull_request() {
+    red_probe(
+        "padded_spot_label",
+        "on: pull_request\njobs:\n  t:\n    runs-on: ${{ fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\",\" burst-x64 \"]') }}\n    steps: []\n",
+        "can land on a spot seat",
     );
 }
 

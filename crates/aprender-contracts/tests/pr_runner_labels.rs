@@ -270,3 +270,62 @@ fn f5_release_job_with_no_outcomes_is_red() {
     let out = judge_text("release.yml", wf);
     assert!(out.iter().any(|l| l.starts_with("FAIL ")), "{out:?}");
 }
+
+// --- agy round 9 (aprender#7781): the lane examples, each a fixture under scripts/tests/runner-labels. ---
+
+/// The judge must refuse `name` with a shape refusal (the `job_shape` allowlist), not merely with some FAIL.
+fn shape_red(name: &str) {
+    match judge_dir(&fixture(name)) {
+        Ok(n) => panic!("{name}: expected RED, judged {n} file(s) PASS"),
+        Err(lines) => assert!(
+            lines.iter().any(|l| l.contains("shape refused")),
+            "{name}: expected a shape refusal: {lines:#?}"
+        ),
+    }
+}
+
+#[test]
+fn agy9_workflow_call_release_job_is_judged_under_every_caller_event() {
+    // the callee's github.event_name is the caller's event: `release` must be judged, not only `workflow_call`
+    assert_red("bad-agy9-workflow-call-release-caller-event");
+}
+
+#[test]
+fn agy9_workflow_call_publish_job_is_judged_under_a_push_caller() {
+    assert_red("bad-agy9-workflow-call-push-caller");
+}
+
+#[test]
+fn agy9_reusable_literal_on_a_workflow_call_push_path_is_red() {
+    assert_red("bad-agy9-reusable-workflow-call-push");
+}
+
+#[test]
+fn agy9_padded_json_clean_room_label_is_trimmed_and_judged() {
+    assert_red("bad-agy9-pr-padded-clean-room");
+}
+
+#[test]
+fn agy9_padded_matrix_row_clean_room_label_is_trimmed_and_judged() {
+    assert_red("bad-agy9-pr-padded-matrix-row");
+}
+
+#[test]
+fn agy9_blank_json_label_is_red() {
+    assert_red("bad-agy9-pr-blank-json-label");
+}
+
+#[test]
+fn agy9_uses_sequence_with_expression_element_is_shape_refused() {
+    shape_red("bad-agy9-uses-sequence-expression");
+}
+
+#[test]
+fn agy9_uses_empty_sequence_is_shape_refused() {
+    shape_red("bad-agy9-uses-empty-sequence");
+}
+
+#[test]
+fn agy9_uses_blank_string_is_shape_refused() {
+    shape_red("bad-agy9-uses-blank-string");
+}

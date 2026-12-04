@@ -342,6 +342,18 @@ impl FileCtx<'_> {
     }
 }
 
+/// The events a release job is judged on. A workflow_call callee runs under its caller's event, which may be any
+/// known event, the unlisted default, or any event the callee compares by name: all of them are judged.
+fn release_events_of(cx: &FileCtx, if_text: &str, ro: &Value) -> Result<Vec<String>, String> {
+    if !cx.has("workflow_call") {
+        return Ok(cx.release_events());
+    }
+    let mut ev: Vec<String> = KNOWN_EVENTS.iter().map(|e| e.to_string()).collect();
+    ev.push(ANY_OTHER_EVENT.to_string());
+    ev.extend(compared_events(if_text, ro)?);
+    Ok(ev)
+}
+
 fn file_fail(wf: &str, why: &str) -> String {
     format!("FAIL {wf}: job (file): {why}")
 }
@@ -476,7 +488,17 @@ fn reusable_literal_fail(cx: &FileCtx, id: &str, input: &JobIn) -> Option<String
     let (None, Some(w)) = (&input.runs_on, &input.with_runs_on) else {
         return None;
     };
-    for ev in PUSH_OR_TAG_TRIGGERS.iter().filter(|t| cx.has(t)) {
+    // a workflow_call callee runs under the caller's event, which may be any push or tag path: judge them all
+    let evs: Vec<&str> = if cx.has("workflow_call") {
+        PUSH_OR_TAG_TRIGGERS.to_vec()
+    } else {
+        PUSH_OR_TAG_TRIGGERS
+            .iter()
+            .copied()
+            .filter(|t| cx.has(t))
+            .collect()
+    };
+    for ev in evs {
         if !can_run_on(&input.if_text, ev) {
             continue;
         }
@@ -532,7 +554,8 @@ fn judge_job(cx: &FileCtx, id: &str, job: &Mapping) -> Result<(Vec<String>, bool
     }
     let mut clean = false;
     if cx.release_file || rel {
-        let (f, all_clean) = release_fails(cx, id, &ro, &matrix_model(job), delegated);
+        let (f, all_clean) =
+            release_fails(cx, id, &input.if_text, &ro, &matrix_model(job), delegated);
         fails.extend(f);
         clean = all_clean && cx.release_file;
     }
@@ -653,7 +676,11 @@ fn string_labels(s: &str) -> Result<Labels, String> {
         // A JSON string scalar: the callee's fromJSON decodes it, so the escapes must decode too.
         let one: String = serde_json::from_str(t)
             .map_err(|e| format!("label string is not a JSON string (fail closed): {e}"))?;
-        return Ok(vec![one.trim().to_lowercase()]);
+        let one = one.trim().to_lowercase();
+        if one.is_empty() {
+            return Err("label string is blank (fail closed)".to_string());
+        }
+        return Ok(vec![one]);
     }
     if !t.starts_with('[') {
         return Ok(tokens(s));
@@ -715,6 +742,7 @@ fn pr_clean_room_reason(ro: &Value, mx: &Mx, events: &[&str]) -> Option<String> 
 fn release_fails(
     cx: &FileCtx,
     id: &str,
+    if_text: &str,
     ro: &Value,
     mx: &Mx,
     delegated: bool,
@@ -723,7 +751,14 @@ fn release_fails(
     let mut all_clean = true;
     let mut any_outcome = false;
     let from_matrix = reads_matrix(ro);
-    for ev in cx.release_events() {
+    let events = match release_events_of(cx, if_text, ro) {
+        Ok(ev) => ev,
+        Err(why) => {
+            let msg = format!("release job runs-on cannot be judged, refused: {why}");
+            return (vec![job_fail(cx.wf, id, &msg)], false);
+        }
+    };
+    for ev in events {
         match runs_on_outcomes(ro, &ev, mx) {
             Err(why) => {
                 all_clean = false;
@@ -1000,6 +1035,10 @@ impl Parser {
             } else if ref_literal_pair(&l, &r) {
                 // a ref against a literal is decided by the event and the other terms; its truth is an atom
                 self.fresh()
+            } else if let Some(atom) = bare_atom(&l).or_else(|| bare_atom(&r)) {
+                // the bare operand atom is consumed by this comparison (it occurs nowhere else): reuse it, so one
+                // comparison is one atom
+                atom
             } else {
                 self.opaque()
             };
@@ -1112,6 +1151,11 @@ impl Parser {
         if !args.iter().all(is_string_operand) {
             return Ok(self.opaque());
         }
+        // over `github.event_name` the call is not decided by the grammar: one undecided atom, so every path it
+        // can take is enumerated (the event literal is not compared, so no event is excluded by it)
+        if args.iter().any(|a| matches!(a, Ex::Event)) {
+            return Ok(self.fresh());
+        }
         Ok(Ex::Call(name, args))
     }
 
@@ -1161,6 +1205,11 @@ impl Parser {
 /// An operand the allowlist can compare or pass to a call: `github.event_name` or a string literal.
 fn is_string_operand(e: &Ex) -> bool {
     matches!(e, Ex::Event | Ex::Str(_))
+}
+
+/// An operand that is itself one unknown atom (a bare `needs.x.result` or a status function), with no structure.
+fn bare_atom(e: &Ex) -> Option<Ex> {
+    matches!(e, Ex::Opaque(_) | Ex::Unknown(_)).then(|| e.clone())
 }
 
 /// A ref operand (`github.ref` and kin) with a string literal, on either side: the allowlist's only ref form.
@@ -1270,7 +1319,7 @@ fn labels_of(v: &V) -> Result<Labels, String> {
         V::J(serde_json::Value::Array(items)) if !items.is_empty() => items
             .iter()
             .map(|i| match i {
-                serde_json::Value::String(s) if !s.trim().is_empty() => Ok(s.to_lowercase()),
+                serde_json::Value::String(s) if !s.trim().is_empty() => Ok(s.trim().to_lowercase()),
                 _ => Err("runs-on array holds a non-label item (fail closed)".to_string()),
             })
             .collect(),
@@ -1410,7 +1459,6 @@ fn event_literals_of(e: &Ex) -> Vec<String> {
             _ => Vec::new(),
         },
         Ex::Not(a) => event_literals_of(a),
-        Ex::Call(_, args) => args.iter().flat_map(event_literals_of).collect(),
         Ex::And(a, b) | Ex::Or(a, b) => {
             let mut v = event_literals_of(a);
             v.extend(event_literals_of(b));
@@ -1618,7 +1666,7 @@ fn json_labels(v: &serde_json::Value) -> Result<Labels, String> {
         serde_json::Value::Array(items) if !items.is_empty() => items
             .iter()
             .map(|i| match i {
-                serde_json::Value::String(s) if !s.trim().is_empty() => Ok(s.to_lowercase()),
+                serde_json::Value::String(s) if !s.trim().is_empty() => Ok(s.trim().to_lowercase()),
                 _ => Err("matrix row array holds a non-label item (fail closed)".to_string()),
             })
             .collect(),
@@ -1749,7 +1797,18 @@ pub fn runs_on_shape_refusals(top: &Mapping) -> Vec<(String, String)> {
 fn job_shape(job: &Mapping, dispatch_only: bool) -> Result<(), String> {
     if let Some(Value::Mapping(with)) = key(job, "with") {
         match key(&with, "runs_on") {
-            None | Some(Value::Sequence(_)) => {}
+            None => {}
+            Some(Value::Sequence(q)) if q.is_empty() => {
+                return Err("with.runs_on is an empty list (fail closed)".into())
+            }
+            Some(Value::Sequence(q)) => {
+                q.iter()
+                    .try_for_each(|x| element_shape(x, dispatch_only))
+                    .map_err(|e| format!("with.runs_on: {e}"))?;
+            }
+            Some(Value::String(s)) if s.trim().is_empty() => {
+                return Err("with.runs_on is blank (fail closed)".into())
+            }
             Some(Value::String(s)) => {
                 if s.contains("${{") {
                     expr_shape(&s, job)?;
@@ -2315,12 +2374,21 @@ mod tests {
 
     #[test]
     fn string_functions_are_modelled() {
+        // literal-only calls are decided
         let all = all_paths("contains('Pull_Request', 'request')", "push").expect("parses");
         assert!(all.iter().all(truthy), "{all:?}");
-        let all = all_paths("startsWith(github.event_name, 'PUSH')", "push").expect("parses");
-        assert!(all.iter().all(truthy), "{all:?}");
-        let all = all_paths("endsWith('release', github.event_name)", "release").expect("parses");
-        assert!(all.iter().all(truthy), "{all:?}");
+        // over github.event_name the call is one undecided atom (agy9): both truth values are enumerated, so no
+        // event can be excluded by a string function the judge does not model
+        for (src, ev) in [
+            ("startsWith(github.event_name, 'PUSH')", "push"),
+            ("endsWith('release', github.event_name)", "release"),
+        ] {
+            let all = all_paths(src, ev).expect("parses");
+            assert!(
+                all.iter().any(truthy) && all.iter().any(|v| !truthy(v)),
+                "{src}: {all:?}"
+            );
+        }
     }
 }
 
@@ -2554,5 +2622,19 @@ jobs:
     steps: []
 "#,
         );
+    }
+}
+
+#[cfg(test)]
+mod agy9_tests {
+    use super::*;
+
+    #[test]
+    fn comparing_an_opaque_operand_takes_one_atom() {
+        // each `needs.x.result == 'success'` is one undecided atom; a second, discarded atom doubled the count
+        let src = "needs.a.result == 'success' && needs.b.result == 'success' && needs.c.result == 'success' \
+                   && needs.d.result == 'success' && needs.e.result == 'success'";
+        let (_, n) = parse(src).expect("five opaque comparisons parse within MAX_ATOMS");
+        assert_eq!(n, 5);
     }
 }
