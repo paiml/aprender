@@ -263,18 +263,62 @@ impl AccessibilityAudit {
 }
 
 /// Value of an HTML attribute (empty string when valueless), if present.
+///
+/// Scans the attribute list as tokens (name, optional `=` value that is
+/// double-quoted, single-quoted or unquoted up to whitespace, `>` or `/`),
+/// so a name appearing inside another attribute's quoted value never matches.
 fn markup_attr(attrs: &str, name: &str) -> Option<String> {
-    let re = regex::Regex::new(&format!(
-        r#"(?i)(?:^|\s){name}(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>/]+)))?(?:\s|/|>|$)"#
-    ))
-    .ok()?;
-    let c = re.captures(attrs)?;
-    Some(
-        (1..=3)
-            .find_map(|i| c.get(i))
-            .map_or("", |m| m.as_str())
-            .to_string(),
-    )
+    let mut it = attrs.char_indices().peekable();
+    loop {
+        skip_while(&mut it, |c| c.is_whitespace() || c == '/' || c == '>');
+        let start = it.peek()?.0;
+        let tok = read_attr_name(attrs, start, &mut it);
+        if tok.is_empty() {
+            it.next(); // stray `=`: guarantee progress
+            continue;
+        }
+        let value = read_attr_value(&mut it);
+        if tok.eq_ignore_ascii_case(name) {
+            return Some(value);
+        }
+    }
+}
+
+type CharIt<'a> = std::iter::Peekable<std::str::CharIndices<'a>>;
+
+fn skip_while(it: &mut CharIt<'_>, f: impl Fn(char) -> bool) {
+    while it.next_if(|&(_, c)| f(c)).is_some() {}
+}
+
+fn read_attr_name<'a>(attrs: &'a str, start: usize, it: &mut CharIt<'_>) -> &'a str {
+    let mut end = start;
+    while let Some((i, c)) = it.next_if(|&(_, c)| !c.is_whitespace() && !"=/>".contains(c)) {
+        end = i + c.len_utf8();
+    }
+    &attrs[start..end]
+}
+
+/// Optional `= value` after a name; empty when valueless.
+fn read_attr_value(it: &mut CharIt<'_>) -> String {
+    skip_while(it, char::is_whitespace);
+    if it.next_if(|&(_, c)| c == '=').is_none() {
+        return String::new();
+    }
+    skip_while(it, char::is_whitespace);
+    let mut value = String::new();
+    if let Some((_, q)) = it.next_if(|&(_, c)| c == '"' || c == '\'') {
+        for (_, c) in it.by_ref() {
+            if c == q {
+                break;
+            }
+            value.push(c);
+        }
+    } else {
+        while let Some((_, c)) = it.next_if(|&(_, c)| !c.is_whitespace() && c != '>' && c != '/') {
+            value.push(c);
+        }
+    }
+    value
 }
 
 /// True when aria-label, aria-labelledby or title gives a non-empty name.
@@ -815,6 +859,25 @@ mod tests {
             a.check_markup("<input type=image/>");
             assert_eq!(a.issues.len(), 1);
             assert!(a.issues[0].description.contains("Image button"));
+        }
+
+        #[test]
+        fn markup_attr_name_inside_quoted_value_is_not_an_attribute() {
+            // Mutation: restore the optional-value regex -> `type` matches the
+            // bare word inside the placeholder, hidden input is flagged.
+            let mut hidden = AccessibilityAudit::new();
+            hidden.check_markup(r#"<input placeholder="Filter by type or name" type="hidden">"#);
+            assert!(hidden.issues.is_empty(), "{:?}", hidden.issues);
+            // Same mutation: `alt` inside title matches as valueless alt,
+            // hiding the missing-alt finding.
+            let mut img = AccessibilityAudit::new();
+            img.check_markup(r#"<img title="see alt text" src="a.png">"#);
+            assert_eq!(img.issues.len(), 1, "{:?}", img.issues);
+            assert_eq!(
+                markup_attr(r#"<x title='a alt b' alt>"#, "alt").as_deref(),
+                Some("")
+            );
+            assert_eq!(markup_attr(r#"alt src"#, "alt").as_deref(), Some(""));
         }
 
         #[test]
