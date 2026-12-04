@@ -673,6 +673,7 @@ fn tokens(text: &str) -> Labels {
 /// escapes become the label they spell, and a non-array or an empty label fails closed); any other string is
 /// split like a literal runs-on.
 fn string_labels(s: &str) -> Result<Labels, String> {
+    ascii_label(s)?;
     let t = s.trim();
     if t.starts_with('"') {
         // A JSON string scalar: the callee's fromJSON decodes it, so the escapes must decode too.
@@ -1033,7 +1034,13 @@ impl Parser {
             // the allowlist compares `github.event_name` (or a string literal) with a string literal, and nothing
             // else: any other operand (a number, `0x0`, `true`, a comparison, an input) is an opaque atom
             l = if is_string_operand(&l) && is_string_operand(&r) {
-                Ex::Eq(Box::new(l), Box::new(r), eq)
+                // GitHub folds Unicode case here and this judge folds ASCII only: a non-ASCII operand is one undecided
+                // atom, enumerated both ways, never a decided equality
+                if non_ascii_operand(&l) || non_ascii_operand(&r) {
+                    self.fresh()
+                } else {
+                    Ex::Eq(Box::new(l), Box::new(r), eq)
+                }
             } else if ref_literal_pair(&l, &r) {
                 // a ref against a literal is decided by the event and the other terms; its truth is an atom
                 self.fresh()
@@ -1153,6 +1160,10 @@ impl Parser {
         if !args.iter().all(is_string_operand) {
             return Ok(self.opaque());
         }
+        // GitHub's contains/startsWith/endsWith fold Unicode case; this judge folds ASCII only: one undecided atom
+        if args.iter().any(non_ascii_operand) {
+            return Ok(self.fresh());
+        }
         // over `github.event_name` the call is not decided by the grammar: one undecided atom, so every path it
         // can take is enumerated (the event literal is not compared, so no event is excluded by it)
         if args.iter().any(|a| matches!(a, Ex::Event)) {
@@ -1207,6 +1218,24 @@ impl Parser {
 /// An operand the allowlist can compare or pass to a call: `github.event_name` or a string literal.
 fn is_string_operand(e: &Ex) -> bool {
     matches!(e, Ex::Event | Ex::Str(_))
+}
+
+/// A string literal holding a non-ASCII char. GitHub folds Unicode case in comparisons and string functions; this
+/// judge folds ASCII only, so such an operand is never read as a decided value (see `Parser::cmp`, `Parser::call`).
+fn non_ascii_operand(e: &Ex) -> bool {
+    matches!(e, Ex::Str(s) if !s.is_ascii())
+}
+
+/// A runner label with a non-ASCII char is refused where it is read: GitHub matches labels with Unicode case folding,
+/// which this judge does not model, so no such label is taken as a runner.
+fn ascii_label(s: &str) -> Result<(), String> {
+    if s.is_ascii() {
+        Ok(())
+    } else {
+        Err(format!(
+            "runner label holds a non-ASCII char (fail closed): {s}"
+        ))
+    }
 }
 
 /// An operand that is itself one unknown atom (a bare `needs.x.result` or a status function), with no structure.
@@ -1309,6 +1338,7 @@ fn truthy(v: &V) -> bool {
 /// pair fails closed. No numeric coercion: `'0x0' == 0` is not read here (its `0` is an opaque atom).
 fn loose_eq(a: &V, b: &V) -> Result<bool, String> {
     match (a, b) {
+        // ASCII folding only: a non-ASCII string operand is refused at the parser, so it never reaches this comparison
         (V::S(x), V::S(y)) => Ok(x.eq_ignore_ascii_case(y)),
         _ => Err("comparison of a non-string operand (fail closed)".to_string()),
     }
@@ -1321,7 +1351,9 @@ fn labels_of(v: &V) -> Result<Labels, String> {
         V::J(serde_json::Value::Array(items)) if !items.is_empty() => items
             .iter()
             .map(|i| match i {
-                serde_json::Value::String(s) if !s.trim().is_empty() => Ok(s.trim().to_lowercase()),
+                serde_json::Value::String(s) if !s.trim().is_empty() => {
+                    ascii_label(s).map(|()| s.trim().to_lowercase())
+                }
                 _ => Err("runs-on array holds a non-label item (fail closed)".to_string()),
             })
             .collect(),
@@ -1362,12 +1394,12 @@ fn eval(e: &Ex, event: &str, pick: &[bool]) -> Result<V, String> {
     })
 }
 
-/// `contains`, `startsWith`, `endsWith` on two strings, case-insensitively.
+/// `contains`, `startsWith`, `endsWith` on two strings, ASCII case-insensitively (a non-ASCII operand never reaches here).
 fn eval_call(name: &str, args: &[Ex], event: &str, pick: &[bool]) -> Result<V, String> {
     let mut strs = Vec::with_capacity(args.len());
     for a in args {
         match eval(a, event, pick)? {
-            V::S(s) => strs.push(s.to_lowercase()),
+            V::S(s) => strs.push(s.to_ascii_lowercase()),
             _ => return Err(format!("{name} argument is not a string (fail closed)")),
         }
     }
@@ -1666,7 +1698,9 @@ fn json_labels(v: &serde_json::Value) -> Result<Labels, String> {
                 format!("fromJSON of a matrix row that is not JSON (fail closed): {e}")
             })?;
             match decoded {
-                serde_json::Value::String(d) if !d.trim().is_empty() => Ok(tokens(&d)),
+                serde_json::Value::String(d) if !d.trim().is_empty() => {
+                    ascii_label(&d).map(|()| tokens(&d))
+                }
                 serde_json::Value::Array(_) => json_labels(&decoded),
                 _ => {
                     Err("fromJSON of a matrix row names no runner label (fail closed)".to_string())
@@ -1676,7 +1710,9 @@ fn json_labels(v: &serde_json::Value) -> Result<Labels, String> {
         serde_json::Value::Array(items) if !items.is_empty() => items
             .iter()
             .map(|i| match i {
-                serde_json::Value::String(s) if !s.trim().is_empty() => Ok(s.trim().to_lowercase()),
+                serde_json::Value::String(s) if !s.trim().is_empty() => {
+                    ascii_label(s).map(|()| s.trim().to_lowercase())
+                }
                 _ => Err("matrix row array holds a non-label item (fail closed)".to_string()),
             })
             .collect(),
@@ -1707,6 +1743,7 @@ fn scalar_labels(v: &Value) -> Result<Labels, String> {
         }
         _ => return Err("matrix row is not a literal (fail closed)".to_string()),
     };
+    ascii_label(&text)?;
     Ok(tokens(&text))
 }
 
@@ -1938,6 +1975,7 @@ fn value(ex: &Ex) -> Result<(), String> {
 
 fn literal_labels(v: &serde_json::Value) -> Result<(), String> {
     let one = |s: &str| -> Result<(), String> {
+        ascii_label(s)?;
         if s.trim().is_empty() || s.contains("${{") {
             Err("a label that is empty or an expression".into())
         } else {
@@ -2716,5 +2754,107 @@ mod agy11_tests {
         let evs = compared_events("", &ro).expect("expression parses");
         assert!(!evs.iter().any(|e| e == "tags"), "{evs:?}");
         assert!(evs.iter().any(|e| e == "push"), "{evs:?}");
+    }
+}
+
+/// ORDER 146 round 12 (aprender#7781), lane 1: GitHub compares and searches strings with OrdinalIgnoreCase, which
+/// folds Unicode; this judge folds ASCII only. A comparison or a contains/startsWith/endsWith over a non-ASCII
+/// operand is one undecided atom, enumerated both ways, and a runner label holding a non-ASCII char is refused.
+/// Each example is a lane example verbatim.
+#[cfg(test)]
+mod agy12_tests {
+    use super::*;
+
+    // lane example A: `'é' == 'É'` routes a release job to a burst label when GitHub folds it equal
+    const RELEASE_EQ: &str = "on: release\njobs:\n  publish:\n    runs-on: ${{ 'é' == 'É' && fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}\n    steps: []\n";
+
+    // lane example B: `if: "'é' == 'É'"` on a PR job skipped the clean-room check (push_only read it as true)
+    const PR_IF_EQ: &str = "on: pull_request\njobs:\n  t:\n    if: \"'é' == 'É'\"\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n";
+
+    // lane example C: `startsWith('İ', 'i')` is true to this judge, false to GitHub
+    const RELEASE_STARTS: &str = "on: release\njobs:\n  publish:\n    runs-on: ${{ startsWith('İ', 'i') && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') || fromJSON('[\"self-hosted\",\"burst-x64\",\"burst-public\"]') }}\n    steps: []\n";
+
+    // lane example D: `if: "!startsWith('İ', 'i')"` on a PR job
+    const PR_IF_STARTS: &str = "on: pull_request\njobs:\n  t:\n    if: \"!startsWith('İ', 'i')\"\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n";
+
+    #[test]
+    fn lane_a_release_non_ascii_equality_is_not_a_decided_clean_room_route() {
+        assert!(
+            !judge_text("release.yml", RELEASE_EQ).is_empty(),
+            "judged PASS"
+        );
+    }
+
+    #[test]
+    fn lane_b_pr_non_ascii_equality_if_is_not_push_only() {
+        assert!(!push_only("'é' == 'É'"), "read as push-only");
+        assert!(can_run_on("'é' == 'É'", "pull_request"));
+    }
+
+    #[test]
+    fn lane_b_pr_non_ascii_equality_if_is_judged_on_a_pr_runner() {
+        assert!(!judge_text("ci.yml", PR_IF_EQ).is_empty(), "judged PASS");
+    }
+
+    #[test]
+    fn lane_c_release_non_ascii_starts_with_is_not_a_decided_clean_room_route() {
+        assert!(
+            !judge_text("release.yml", RELEASE_STARTS).is_empty(),
+            "judged PASS"
+        );
+    }
+
+    #[test]
+    fn lane_d_pr_non_ascii_starts_with_if_is_not_push_only() {
+        assert!(!push_only("!startsWith('İ', 'i')"), "read as push-only");
+        assert!(can_run_on("!startsWith('İ', 'i')", "pull_request"));
+        assert!(
+            !judge_text("ci.yml", PR_IF_STARTS).is_empty(),
+            "judged PASS"
+        );
+    }
+
+    // a non-ASCII label is refused where it is read: a literal, a JSON array item, a bare text, a matrix row
+    #[test]
+    fn non_ascii_runner_label_literal_is_refused() {
+        assert!(
+            string_labels("[\"clean-room\", \"tier2é\"]").is_err(),
+            "array item"
+        );
+        assert!(string_labels("tier2é clean-room").is_err(), "bare text");
+        assert!(string_labels("\"clean-róom\"").is_err(), "JSON string");
+    }
+
+    #[test]
+    fn non_ascii_runner_label_from_fromjson_is_refused() {
+        let arr = V::J(serde_json::json!(["self-hosted", "clean-room", "tier2é"]));
+        assert!(labels_of(&arr).is_err(), "fromJSON array item");
+        assert!(
+            labels_of(&V::S("tier2é".to_string())).is_err(),
+            "fromJSON string"
+        );
+        assert!(
+            json_labels(&serde_json::json!(["clean-room", "tier2é"])).is_err(),
+            "matrix row"
+        );
+        assert!(
+            literal_labels(&serde_json::json!("tier2é")).is_err(),
+            "selector value"
+        );
+    }
+
+    #[test]
+    fn ascii_folding_still_decides_equality_and_calls() {
+        assert!(
+            push_only("'ABC' == 'abc' && github.event_name == 'push'"),
+            "ASCII folding must still decide"
+        );
+        let all = all_paths("contains('Pull_Request', 'request')", "push").expect("parses");
+        assert!(all.iter().all(truthy), "{all:?}");
+    }
+
+    fn all_paths(src: &str, event: &str) -> Result<Vec<V>, String> {
+        let (ast, n) = parse(src)?;
+        picks(n).iter().map(|p| eval(&ast, event, p)).collect()
     }
 }
