@@ -237,6 +237,20 @@ if [ "${1:-}" = "--self-test" ]; then
   rm -f "$t/dlog"; dk "$t/c16e" img:x >/dev/null 2>&1 || true
   if grep -qF -- "--user $(id -u):$(id -g) -v $t/c16e:/sccache img:x" "$t/dlog"; then echo "ok    row 16e probe runs as the build container user with the cache at /sccache"
   else echo "FAIL  row 16e probe argv does not match the build container: $(cat "$t/dlog" 2>/dev/null)"; fails=1; fi
+  # row 16f: the container probe checks the same shard dirs as the host probe. Stub docker17 runs the probe
+  # command on the host with /sccache mapped to the mount, so a regular file where shard 0 must be is seen
+  # (mode-independent). The top dir is writable, so only a shard-level check can reject it.
+  printf '%s\n' '#!/usr/bin/env bash' 'h=${6%:/sccache}; c=${!#}; exec sh -c "${c//\/sccache/$h}"' > "$t/docker17"
+  chmod 755 "$t/docker17"
+  mkdir -p "$t/c16f"; : > "$t/c16f/0"
+  got=$(SCCACHE_PROBE_DOCKER="$t/docker17" RUNNER_TEMP="$t/c16f-rt" bash "${BASH_SOURCE[0]}" --in-container "$t/c16f" img:x 2>"$t/err16f") || got=""
+  if [ -n "$got" ] && [ "$got" != "$t/c16f" ] && [ -d "$got" ]; then echo "ok    row 16f container probe rejects a shard the container cannot write, falls back"
+  else echo "FAIL  row 16f container probe must check shard dirs, got=$got"; fails=1; fi
+  # row 16g: when the fallback also fails the container probe, the temp fallback dir is removed (no leftover dir)
+  mkdir -p "$t/c16g-rt"
+  got=$(SCCACHE_PROBE_DOCKER=false RUNNER_TEMP="$t/c16g-rt" bash "${BASH_SOURCE[0]}" --in-container "$t/c16g" img:x 2>"$t/err16g") && rc=0 || rc=$?
+  if [ "$rc" != 0 ] && [ -z "$(ls -A "$t/c16g-rt")" ]; then echo "ok    row 16g failed fallback leaves no temp dir behind"
+  else echo "FAIL  row 16g failed fallback left a temp dir: $(ls -A "$t/c16g-rt" | tr '\n' ' ')"; fails=1; fi
   exit "$fails"
 fi
 
