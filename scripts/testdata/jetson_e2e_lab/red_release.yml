@@ -1,0 +1,11 @@
+name: x
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  release:
+    types: [published]
+jobs:
+  e2e:
+    runs-on: [self-hosted]
+    steps:
+      - run: echo ok

@@ -1,0 +1,10 @@
+name: jetson-e2e-nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+jobs:
+  e2e:
+    runs-on: [self-hosted, Linux, ARM64, jetson]
+    steps:
+      - run: echo ok

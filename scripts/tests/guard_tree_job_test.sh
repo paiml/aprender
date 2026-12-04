@@ -319,6 +319,61 @@ awk '
 ' "$CI_YML" > "$m7"
 mutant_row "x86-main off clean-room" "$m7" "$SECT_YML" differs "$CI_YML" "$m7"
 
+# ---------------------------------------------------------------------------
+# 8. Helper-build row. CARGO_RE reads only the text of a step, so a step that
+#    SOURCES scripts/ci_tools_bin.sh passes leg 3 while the sourced file runs
+#    `cargo build` whenever CI_TOOLS_BIN is unset. A guard-tree step may source
+#    that helper only when its run text also sets CI_TOOLS_BIN.
+#    (scripts/apr_bin.sh does not build on source; it is not in the list.)
+# ---------------------------------------------------------------------------
+HELPER_RE='(^|[[:space:];&|(])(\.|source)[[:space:]]+(\./)?scripts/ci_tools_bin\.sh'
+# helper_builds TEXT -- exit 0 when TEXT sources the building helper with
+# CI_TOOLS_BIN not set in the same text.
+helper_builds() {
+    grep -qE "$HELPER_RE" <<<"$1" || return 1
+    grep -qE 'CI_TOOLS_BIN=' <<<"$1" && return 1
+    return 0
+}
+gt_guard_run="$({ job_block "guard-tree" "$SECT_YML" | run_text_of_job_block; job_block "guard-tree-steps" "$SECT_YML" | run_text_of_job_block; } || true)"
+if helper_builds "$gt_guard_run"; then
+    fail_row "guard-tree: no step sources the building helper without CI_TOOLS_BIN" \
+        "scripts/ci_tools_bin.sh sourced with CI_TOOLS_BIN unset: its cargo build runs inside guard-tree"
+else
+    pass_row "guard-tree: no step sources the building helper without CI_TOOLS_BIN"
+fi
+if helper_builds $'run: |\n  . scripts/ci_tools_bin.sh || exit 1'; then
+    pass_row "mutant: sourcing ci_tools_bin.sh with no CI_TOOLS_BIN turns the row RED"
+else
+    fail_row "mutant: sourcing ci_tools_bin.sh with no CI_TOOLS_BIN turns the row RED" "helper_builds=false (expected true)"
+fi
+if helper_builds $'run: |\n  CI_TOOLS_BIN=/x/aprender-ci-tools . scripts/ci_tools_bin.sh'; then
+    fail_row "mutant: a pre-set CI_TOOLS_BIN keeps the row GREEN" "helper_builds=true (expected false)"
+else
+    pass_row "mutant: a pre-set CI_TOOLS_BIN keeps the row GREEN"
+fi
+
+# ---------------------------------------------------------------------------
+# 9. Reachability row. workspace-test-shard runs on push/schedule only (ci.yml
+#    `if:`), so a building step reachable only from it never blocks a PR or a
+#    merge-queue entry. The baseline check must sit in guard-cargo-steps.
+#    Live-tree check only (no mutant row): the second check turns RED if the step text appears in workspace-test-shard.
+# ---------------------------------------------------------------------------
+BASELINE_STEP='Dogfood baselines must re-derive from the ledger'
+guard_blk=$(job_block "guard-cargo-steps" "$SECT_YML")
+if grep -qF "$BASELINE_STEP" <<<"$guard_blk"; then
+    pass_row "baseline check is in guard-cargo-steps (merge_group guards job only; not on pull_request)"
+else
+    fail_row "baseline check is in guard-cargo-steps (merge_group guards job only; not on pull_request)" \
+        "step '$BASELINE_STEP' missing from guard-cargo-steps"
+fi
+shard_blk=$(job_block "workspace-test-shard" "$SECT_YML")
+if grep -qF "$BASELINE_STEP" <<<"$shard_blk"; then
+    fail_row "baseline check is not only in push-only workspace-test-shard" \
+        "step present in workspace-test-shard, which never runs on pull_request"
+else
+    pass_row "baseline check is not only in push-only workspace-test-shard"
+fi
+
 printf '%d checks, %d failed\n' "$total" "$failed"
 if [ "$failed" -gt 0 ]; then
     exit 1

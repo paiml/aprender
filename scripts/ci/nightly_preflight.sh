@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nightly_preflight.sh -- the nightly's PREFLIGHT, run on a PR before merge (APR-GREEN-001 item 3). No train run.
+# nightly_preflight.sh -- the nightly's PREFLIGHT, run on a schedule (APR-GREEN-001 item 3). No train run.
 #
 # Runs on the spot pr-x64 pool on pull_request and on the intel clean-room `train` pool on every other event (ORDER 238; pr-x64 is
 # never merge_group), then:
@@ -10,7 +10,7 @@
 #
 #   nightly_preflight.sh                       run the checks; prints PREFLIGHT OK or PREFLIGHT FAIL: <step>
 #   nightly_preflight.sh --verdict SCOPE APPLICABLE PREFLIGHT   the aggregator's decision from the three job facts
-#   nightly_preflight.sh --check-workflow F    wiring of nightly-preflight.yml (no paths filter, no continue-on-error, ...)
+#   nightly_preflight.sh --check-workflow F    wiring of nightly-preflight.yml (schedule only, no PR trigger, no paths filter, ...)
 #   nightly_preflight.sh --self-test | --mutants
 # Overrides (tests only): NPF_ROOT, NPF_TOOLS_CMD, NPF_PROBE_CMD, NPF_POOL_CMD, NPF_RUSTC.
 # Exit 0 green, 1 red, 2 environment.
@@ -95,8 +95,8 @@ check_workflow() {
   [ -r "$f" ] || { echo "unreadable $f"; return 2; }
   t="$(awk '{sub(/(^|[[:space:]]+)#.*$/, ""); sub(/[[:space:]]+$/, ""); if ($0 != "") print}' "$f")"
   chk() { if bash -c "$2" <<< "$t" > /dev/null 2>&1; then echo "  ok    $1"; else echo "  BAD   $1"; bad=1; fi; }
-  chk on_pull_request "grep -Eq '^  pull_request:'"
-  chk on_merge_group "grep -Eq '^  merge_group:'"
+  chk on_schedule "grep -Eq '^  schedule:'"
+  chk not_on_pull_request "! grep -Eq '^  (pull_request|pull_request_target|merge_group):'"
   chk no_paths_filter "! grep -Eq '^[[:space:]]+paths(-ignore)?:'"
   chk no_continue_on_error "! grep -Eq 'continue-on-error'"
   chk aggregator_named "grep -Eq '^    name: nightly-preflight\$'"
@@ -172,9 +172,10 @@ self_test() {
     if cmp -s "$d/wf$n.yml" "$f"; then echo "  BAD   wiring defect $n changed nothing: $pat"; bad=$((bad + 1)); continue; fi
     t "wiring_defect_${n}[$pat]" 1 bash "$SELF" --check-workflow "$d/wf$n.yml"
   done <<'W'
-  merge_group:	  merge_groupx:
-  pull_request:	  pull_requestx:
-    types:	    paths: [src/**]
+  schedule:	  schedulex:
+  schedule:	  pull_request:\n  schedule:
+  schedule:	  merge_group:\n  schedule:
+    timeout-minutes: 10	    timeout-minutes: 10\n    paths: [src/**]
     timeout-minutes: 5	    continue-on-error: true
     name: nightly-preflight	    name: nightly-preflight-x
     if: always()	    if: success()
@@ -191,8 +192,8 @@ W
   fill() { awk -v r="$PRE_RUNS_ON" '{ i = index($0, "@RO@"); if (i) { $0 = substr($0, 1, i - 1) r substr($0, i + 4) } print }' "$1" > "$1.x" && mv "$1.x" "$1"; }
   cat > "$d/wf_boundary_verdict.yml" <<'WF'
 on:
-  pull_request:
-  merge_group:
+  schedule:
+    - cron: '0 3 * * *'
 jobs:
   scope:
     runs-on: ubuntu-latest
@@ -218,8 +219,8 @@ WF
   t wf_job_boundary_verdict_red 1 bash "$SELF" --check-workflow "$d/wf_boundary_verdict.yml"
   cat > "$d/wf_boundary_pool.yml" <<'WF'
 on:
-  pull_request:
-  merge_group:
+  schedule:
+    - cron: '0 3 * * *'
 jobs:
   scope:
     runs-on: ubuntu-latest
@@ -244,8 +245,8 @@ WF
   t wf_job_boundary_preflight_pool_red 1 bash "$SELF" --check-workflow "$d/wf_boundary_pool.yml"
   cat > "$d/wf_boundary_gate.yml" <<'WF'
 on:
-  pull_request:
-  merge_group:
+  schedule:
+    - cron: '0 3 * * *'
 jobs:
   scope:
     runs-on: ubuntu-latest

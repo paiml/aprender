@@ -224,6 +224,7 @@ apr,apr kv-timeline-lint,1,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cli/
 apr,apr lint,2,x86_64-linux;nvidia-cuda,safetensors,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:502,high
 apr,apr list,6,x86_64-linux;nvidia-cuda,llama.cpp,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:684,medium
 apr,apr manifest,9,x86_64-linux,NONE,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:527,medium
+apr,apr map bundle,6,x86_64-linux,NONE,no,0,entrypoint-and-mcp,crates/apr-cli/src/commands_enum.rs:1038,high
 apr,apr mcp,1,x86_64-linux,claude-code,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:864,high
 apr,apr merge,6,x86_64-linux,llama.cpp,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:798,high
 apr,apr modelfile parse,6,x86_64-linux,NONE,no,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1639,low
@@ -923,6 +924,7 @@ aprender-ci-tools,aprender-ci-tools git-patch-id,6,x86_64-linux,NONE,no,12,test-
 aprender-ci-tools,aprender-ci-tools llama-fit-verdict,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:142,high
 aprender-ci-tools,aprender-ci-tools ladder-cells-produce,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:151,high
 aprender-ci-tools,aprender-ci-tools --version,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:17,high
+aprender-ci-tools,aprender-ci-tools dogfood-baseline,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:173,high
 aprender-rollup,aprender-rollup plan,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:180,high
 aprender-rollup,aprender-rollup build,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:180,high
 aprender-rollup,aprender-rollup --version,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:171,high
