@@ -210,6 +210,7 @@ aprender-orchestrate	--lib	stack::quality_format
 aprender-present-cli	--bins
 aprender-present-cli	--test	present_cli_surface_gate
 aprender-present-lib	--lib	browser::shell_autocomplete
+aprender-present-lib	--test	map_lab_controls
 aprender-present-terminal	--lib	<root>
 aprender-present-terminal	--lib	ptop
 aprender-profile	--lib	cluster::registry
