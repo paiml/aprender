@@ -242,7 +242,7 @@ if [ "${1:-}" = "--self-test" ]; then
   # (mode-independent). The top dir is writable, so only a shard-level check can reject it.
   printf '%s\n' '#!/usr/bin/env bash' 'h=${6%:/sccache}; c=${!#}; exec sh -c "${c//\/sccache/$h}"' > "$t/docker17"
   chmod 755 "$t/docker17"
-  mkdir -p "$t/c16f"; : > "$t/c16f/0"
+  mkdir -p "$t/c16f" "$t/c16f-rt"; : > "$t/c16f/0"
   got=$(SCCACHE_PROBE_DOCKER="$t/docker17" RUNNER_TEMP="$t/c16f-rt" bash "${BASH_SOURCE[0]}" --in-container "$t/c16f" img:x 2>"$t/err16f") || got=""
   if [ -n "$got" ] && [ "$got" != "$t/c16f" ] && [ -d "$got" ]; then echo "ok    row 16f container probe rejects a shard the container cannot write, falls back"
   else echo "FAIL  row 16f container probe must check shard dirs, got=$got"; fails=1; fi
