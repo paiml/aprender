@@ -285,17 +285,23 @@ fn parse_segment(toks: &[Tok]) -> Option<(Ex, usize)> {
 
 /// The job-level pull_request judgement for the spot judge: a job that runs on pull_request and whose
 /// runs-on lands on clean-room (any path, any matrix row) is named. `None` when it does not.
-pub fn pr_matrix_clean_room(j: &Mapping, on_pr: bool) -> Option<String> {
+pub fn pr_matrix_clean_room(j: &Mapping, pr_events: &[&str]) -> Option<String> {
     let if_text = match key(j, "if") {
         Some(Value::String(s)) => s,
         Some(Value::Bool(b)) => b.to_string(),
         _ => String::new(),
     };
-    if !on_pr || push_only(&if_text) {
+    if pr_events.is_empty() || push_only(&if_text) {
         return None;
     }
     let ro = key(j, "runs-on")?;
-    pr_clean_room_reason(&ro, &matrix_model(j), &PR_EVENTS)
+    pr_clean_room_reason(&ro, &matrix_model(j), pr_events)
+}
+
+/// The PR events the workflow triggers on (`pull_request`, `pull_request_target`); empty when none.
+pub fn pr_events_of(top: &Mapping) -> Vec<&'static str> {
+    let t = triggers(top).unwrap_or_default();
+    PR_EVENTS.iter().copied().filter(|e| has(&t, e)).collect()
 }
 
 /// Judges every job. Returns the FAIL lines and whether any release job is on clean-room.
@@ -540,7 +546,7 @@ fn judge_job(cx: &FileCtx, id: &str, job: &Mapping) -> Result<(Vec<String>, bool
     let input = job_in(job)?;
     let excl = push_only(&input.if_text);
     let pr = (cx.pr_trig || cx.callee_only) && !excl;
-    let rel = release_job(id, &input.name_text);
+    let rel = release_job(id, &expand_matrix_name(&input.name_text, job));
     let delegated = input.runs_on.is_none();
     let Some(ro) = input.runs_on.clone().or_else(|| input.with_runs_on.clone()) else {
         return Ok((no_target_fails(cx, id, &input, pr, rel), false));
@@ -583,6 +589,31 @@ fn runs_on_text(v: &Value) -> Result<String, String> {
         }
         _ => Err("runs-on is not a scalar or a list, cannot judge".to_string()),
     }
+}
+
+/// Replaces each `${{ matrix.K }}` in a job name by every row value of K (joined), so a probe leg named
+/// from a literal matrix is read, not refused. An unmodelled key leaves the `${{` in place (fail closed).
+fn expand_matrix_name(name: &str, job: &Mapping) -> String {
+    if !name.contains("${{") {
+        return name.to_string();
+    }
+    let Ok(Some(mx)) = matrix_model(job) else {
+        return name.to_string();
+    };
+    let mut out = String::new();
+    let mut rest = name;
+    while let Some(i) = rest.find("${{") {
+        let Some(j) = rest[i..].find("}}") else { break };
+        let expr = rest[i + 3..i + j].trim();
+        out.push_str(&rest[..i]);
+        match expr.strip_prefix("matrix.").map(|k| mx.rows_of(k)) {
+            Some(Ok(rows)) => out.push_str(&rows.concat().join(" ")),
+            _ => out.push_str(&rest[i..i + j + 2]),
+        }
+        rest = &rest[i + j + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A release job by id (a release word, outside the exempt ids) or by display name (exempt words removed first).

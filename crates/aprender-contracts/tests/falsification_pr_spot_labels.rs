@@ -22,7 +22,7 @@
 //!      pull_request, merge_group AND push, and that job is a need of `gate`.
 
 use provable_contracts::pr_runner_labels::{
-    key, only_pull_request, pr_matrix_clean_room, triggers_pull_request,
+    key, only_pull_request, pr_events_of, pr_matrix_clean_room,
 };
 use serde_yaml::{Mapping, Value};
 use std::fs;
@@ -1149,10 +1149,10 @@ fn judge_file(path: &Path, why: &mut Vec<String>) {
     let is_ci = base == "ci.yml";
     let pr_only = only_pull_request(top);
     let dir = path.parent().unwrap_or(Path::new("."));
-    let on_pr = triggers_pull_request(top);
+    let on_pr = pr_events_of(top);
     for (n, j) in &jobs {
         if let Value::Mapping(jm) = j {
-            if let Some(w) = pr_matrix_clean_room(jm, on_pr) {
+            if let Some(w) = pr_matrix_clean_room(jm, &on_pr) {
                 why.push(format!("{base}: job {}: {w}", n.as_str().unwrap_or("?")));
             }
         }
@@ -2110,6 +2110,20 @@ fn pr_matrix_clean_room_row_is_red() {
     red_in(&d, "pr.yml", "matrix row names clean-room");
     let ok = dir_with(&[("pr.yml", &y("", r#"["self-hosted","Linux","X64","tier2"]"#))]);
     assert!(judge(ok.path()).is_ok());
+}
+
+#[test]
+fn tier2_split_is_green_on_pull_request_and_red_on_pull_request_target() {
+    // ORDER 146 split: `event_name == 'pull_request' && tier2 || clean-room`. Under pull_request_target the left side is
+    // false, so the job lands on clean-room. Mutation: pass PR_EVENTS (both events) to pr_clean_room_reason in
+    // pr_matrix_clean_room -> the pull_request-only assert goes red; ignore pull_request_target -> the second goes red.
+    let y = |on: &str| {
+        format!("on:\n{on}jobs:\n  lint:\n    runs-on: ${{{{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}}}\n    steps: []\n")
+    };
+    let ok = dir_with(&[("pr.yml", &y("  pull_request:\n"))]);
+    assert!(judge(ok.path()).is_ok(), "{:?}", judge(ok.path()));
+    let bad = dir_with(&[("pr.yml", &y("  pull_request:\n  pull_request_target:\n"))]);
+    red_in(&bad, "pr.yml", "clean-room");
 }
 
 #[test]
