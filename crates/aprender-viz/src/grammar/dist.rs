@@ -640,6 +640,21 @@ mod tests {
         assert!(run(plot(small(), Aes::new().x("x"), own)).is_ok());
     }
 
+    /// `check_scope` refuses `coord_geo` for a distribution layer, before any stat is built.
+    #[cfg(feature = "geo")]
+    #[test]
+    fn geo_coord_is_refused_for_distribution_layers() {
+        let mercator = crate::geo::projection::Mercator::new(0.0, 1.0).expect("valid mercator");
+        let p = plot(small(), Aes::new().x("x"), Geom::gg_histogram()).coord(Coord::geo(mercator));
+        let r = run(p);
+        assert!(matches!(r, Err(Error::UnsupportedCoord(m)) if m.contains("coord_geo")), "{r:?}");
+        let geo = Coord::geo(crate::geo::projection::Mercator::new(0.0, 1.0).expect("valid"));
+        let r = check_scope(&geo, &Facet::None);
+        assert!(
+            matches!(r, Err(Error::UnsupportedCoord(m)) if m == "coord_geo with distribution layers")
+        );
+    }
+
     /// `geom_density` through `layout()`: missing values are dropped as ggplot2 does, and input
     /// with no bandwidth (fewer than two values) or with groups is refused with a typed error.
     #[test]

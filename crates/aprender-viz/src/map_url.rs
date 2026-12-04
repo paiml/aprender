@@ -504,4 +504,13 @@ mod tests {
             prop_assert_eq!(MapUrlState::decode(&once).encode(), once);
         }
     }
+
+    #[test]
+    fn map_url_camera_getters_return_the_components() {
+        let camera = Camera::new(1.5, -2.0, 4.0).expect("finite camera");
+        assert_eq!(camera.cx(), 1.5);
+        assert_eq!(camera.cy(), -2.0);
+        assert_eq!(camera.z(), 4.0);
+        assert!(Camera::new(f64::NAN, 0.0, 1.0).is_none());
+    }
 }
