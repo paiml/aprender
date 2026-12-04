@@ -9,6 +9,8 @@ use crate::result::{ProbarError, ProbarResult};
 #[derive(Debug, Clone, Default)]
 pub struct InteractionTimings {
     interactions: Vec<(String, f64)>,
+    /// Count of non-finite or negative durations refused by `record`.
+    rejected: usize,
 }
 
 impl InteractionTimings {
@@ -19,8 +21,15 @@ impl InteractionTimings {
     }
 
     /// Record one interaction's duration (input delay + handler + next paint).
+    ///
+    /// A non-finite or negative duration is not a measurement: it is not
+    /// stored, and it makes [`Self::check_inp`] fail for the whole run.
     pub fn record(&mut self, name: &str, duration_ms: f64) {
-        self.interactions.push((name.to_string(), duration_ms));
+        if duration_ms.is_finite() && duration_ms >= 0.0 {
+            self.interactions.push((name.to_string(), duration_ms));
+        } else {
+            self.rejected += 1;
+        }
     }
 
     /// INP in ms: worst duration, skipping one outlier per 50 interactions.
@@ -44,6 +53,14 @@ impl InteractionTimings {
 
     /// Fail when INP exceeds `limit_ms`, or when INP was not measured.
     pub fn check_inp(&self, limit_ms: f64) -> ProbarResult<()> {
+        if self.rejected > 0 {
+            return Err(ProbarError::AssertionError {
+                message: format!(
+                    "inp: {} invalid duration(s) (non-finite or negative); run not trusted",
+                    self.rejected
+                ),
+            });
+        }
         match self.inp_ms() {
             None => Err(ProbarError::AssertionError {
                 message: "inp: not measured (no interactions recorded)".to_string(),
@@ -106,7 +123,7 @@ mod tests {
         let mut d = vec![20.0; 99];
         d.push(900.0);
         let t = fixture(&d);
-        // 100 interactions: p98 skips the single worst. Mutation: plain max (900) turns this red.
+        // 100 interactions: len/50 = 2, so the two worst are skipped (900 and one 20). Mutation: plain max (900) turns this red.
         assert_eq!(t.inp_ms(), Some(20.0));
     }
 
