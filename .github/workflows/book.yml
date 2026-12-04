@@ -206,7 +206,7 @@ jobs:
 
   deploy:
     name: Deploy to GitHub Pages
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
     timeout-minutes: 60
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
