@@ -397,12 +397,22 @@ record_timing() {
     cpu="$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo)"
     chrome_ver="$(google-chrome --version)"
     sha="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
-    ts="$(date -u +%Y%m%dT%H%M%SZ)"
-    out_dir="${REPO_ROOT}/evidence/map5-timing"
-    mkdir -p "${out_dir}"
+    # DET002: the stamp is the commit's time (or SOURCE_DATE_EPOCH when set), not the wall clock, so the receipt name and
+    # body are a function of the measured commit. The receipt's run index and host fields still tell repeated runs apart.
+    ts_epoch=${SOURCE_DATE_EPOCH:-$(git -C "${REPO_ROOT}" log -1 --format=%ct HEAD)}
+    ts=$(jq -rn --argjson e "${ts_epoch}" '$e | strftime("%Y%m%dT%H%M%SZ")') \
+        || fail "cannot format the receipt stamp from epoch '${ts_epoch}'"
+    # SEC010: the repo root is resolved to a real, existing path before it becomes a write target (as dogfood.sh does).
+    out_dir="$(realpath -e -- "${REPO_ROOT}")/evidence/map5-timing"
     out_file="${out_dir}/${ts}-run${TIMING_RUN:-1}.json"
+    mkdir -p -- "${out_dir}"
+    # SEC010: the receipt is written only inside the evidence directory; anything else fails closed, nothing is written.
+    case "${out_file}" in
+        "${out_dir}"/*.json) ;;
+        *) fail "receipt path outside ${out_dir}: ${out_file}" ;;
+    esac
 
-    cat > "${out_file}" << EOF
+    body="$(cat << EOF
 {
   "ticket": "PMAT-7783",
   "grid_cells": 10530,
@@ -422,6 +432,8 @@ record_timing() {
   }
 }
 EOF
+    )"
+    printf '%s\n' "${body}" > "${out_file}"
     echo "RECEIPT: ${out_file}"
 }
 
