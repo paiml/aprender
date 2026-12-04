@@ -19,12 +19,16 @@ writable_dir() { # dir -> 0 when a file can be created and removed in it
   return 0
 }
 
-probe_writable() { # dir -> 0 when dir AND the preprocessor/ subdir sccache writes into are writable
+probe_writable() { # dir -> 0 when dir and every entry sccache writes into below it is usable
   writable_dir "${1:?}" || return 1
-  # sccache dies with "fatal error" when it cannot create preprocessor/ (guard-cargo#m5 rc=101), so a
-  # top-level probe alone is not enough: an existing root-owned preprocessor/ must also fall back.
-  if [ -e "$1/preprocessor" ]; then writable_dir "$1/preprocessor" || return 1; fi
-  return 0
+  # sccache dies with "fatal error" when it cannot create preprocessor/ (guard-cargo#m5 rc=101), and the
+  # 0-f shard dirs (top level and nested, incl. preprocessor/x/y) must be usable too. One bounded find,
+  # depth 3, stops at the first blocker: an unwritable or untraversable dir, a broken symlink, or a
+  # non-directory at a hex shard name. Files are never stat'ed (-name and -type filter first), and an
+  # unreadable subtree makes find fail, which is a blocker, not a pass.
+  local bad=""
+  bad=$(find "$1" -mindepth 1 -maxdepth 3 \( -type d \( ! -writable -o ! -executable \) -o -type l -xtype l -o \( \( -name '[0-9a-f]' -o -name preprocessor \) ! -type d \) \) -print -quit 2>/dev/null) || return 1
+  [ -z "$bad" ]
 }
 
 choose() { # dir -> chosen dir on stdout, one log line on stderr when it fell back
@@ -63,7 +67,7 @@ if [ "${1:-}" = "--self-test" ]; then
   # row 3: an existing dir without write permission falls back (mode-based: skipped when uid 0 ignores modes)
   if [ "$(id -u)" = 0 ]; then echo "skip  row 3 read-only dir: uid 0 ignores directory modes"
   else
-    mkdir "$t/ro"; chmod 555 "$t/ro"
+    mkdir -p "$t/ro"; chmod 555 "$t/ro"
     check "row 3 read-only dir falls back" "$t/ro" fallback
     chmod 755 "$t/ro"
   fi
@@ -98,7 +102,7 @@ if [ "${1:-}" = "--self-test" ]; then
     chmod 755 "$t/nq6b/preprocessor/0/0"
   fi
   # row 7: a dangling symlink at preprocessor/ is a blocker (-e follows links and hides it)
-  mkdir -p "$t/dl7"; ln -s "$t/nowhere" "$t/dl7/preprocessor"
+  mkdir -p "$t/dl7"; ln -sfn "$t/nowhere" "$t/dl7/preprocessor"
   check "row 7 dangling symlink at preprocessor/ falls back (any uid)" "$t/dl7" fallback
   # row 8: positive control: a cache tree whose shard and nested dirs are all writable is kept, no log
   mkdir -p "$t/good8/preprocessor/0/0" "$t/good8/0/0"
