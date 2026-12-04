@@ -5,18 +5,18 @@
 [![CI](https://github.com/paiml/aprender/actions/workflows/ci.yml/badge.svg)](https://github.com/paiml/aprender/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-The core ML library for the [Aprender](https://github.com/paiml/aprender) framework — pure Rust, zero unsafe, 13,026 tests.
+The core ML library for the [Aprender](https://github.com/paiml/aprender) framework — pure Rust, zero unsafe.
 
-Published as `aprender-core` on crates.io; import as `use aprender::*`. Part of a 70-crate monorepo that ships the `apr` CLI (`cargo install aprender`).
+Published as `aprender-core` on crates.io; import as `use aprender::*`. It is part of the Aprender monorepo, which ships the `apr` CLI (`cargo install aprender`).
 
 ## Install
 
 ```toml
 [dependencies]
-aprender-core = "0.29"
+aprender-core = "0.76"
 
 # Optional features
-aprender-core = { version = "0.29", features = ["format-compression", "format-quantize"] }
+aprender-core = { version = "0.76", features = ["format-compression", "format-quantize"] }
 ```
 
 Or with cargo-add:
@@ -28,33 +28,38 @@ cargo add aprender-core
 ## Quick Start
 
 ```rust
-use aprender::linear_regression::LinearRegression;
+use aprender::linear_model::LinearRegression;
 use aprender::traits::Estimator;
+use aprender::{Matrix, Vector};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> aprender::Result<()> {
     // Training data: y = 2x + 1
-    let x = vec![vec![1.0], vec![2.0], vec![3.0], vec![4.0]];
-    let y = vec![3.0, 5.0, 7.0, 9.0];
+    let x = Matrix::from_vec(4, 1, vec![1.0, 2.0, 3.0, 4.0])?;
+    let y = Vector::from_slice(&[3.0, 5.0, 7.0, 9.0]);
 
     let mut model = LinearRegression::new();
     model.fit(&x, &y)?;
 
-    let predictions = model.predict(&vec![vec![5.0], vec![6.0]])?;
-    println!("{predictions:?}"); // [11.0, 13.0]
+    // Expected approximately [11.0, 13.0]
+    let test = Matrix::from_vec(2, 1, vec![5.0, 6.0])?;
+    let predictions = model.predict(&test);
+    println!("{predictions:?}");
     Ok(())
 }
 ```
 
 ```rust
-use aprender::kmeans::KMeans;
+use aprender::cluster::KMeans;
 use aprender::traits::UnsupervisedEstimator;
+use aprender::Matrix;
 
-let data = vec![
-    vec![1.0, 2.0], vec![1.5, 1.8], vec![5.0, 8.0], vec![8.0, 8.0],
-];
-let mut model = KMeans::new(2, 100);
-model.fit(&data)?;
-let labels = model.predict(&data)?;
+fn main() -> aprender::Result<()> {
+    let data = Matrix::from_vec(4, 2, vec![1.0, 2.0, 1.5, 1.8, 5.0, 8.0, 8.0, 8.0])?;
+    let mut model = KMeans::new(2).with_max_iter(100);
+    model.fit(&data)?;
+    let _labels = model.predict(&data);
+    Ok(())
+}
 ```
 
 ## Features
