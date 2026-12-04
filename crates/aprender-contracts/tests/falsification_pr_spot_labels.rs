@@ -1073,17 +1073,20 @@ fn pr_x64_jobs_are_split_by_event() {
 /// `on:` or put `pr-x64` in the job's runs-on -> red.
 fn preflight_schedule_only(text: &str) -> Result<(), String> {
     let doc: Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
-    let on = doc.get("on").or_else(|| doc.get(true)).ok_or("no `on`")?;
+    let on = doc
+        .get("on")
+        .or_else(|| doc.as_mapping().and_then(|m| m.get(&Value::Bool(true))))
+        .ok_or("no `on`")?;
     for t in ["pull_request", "pull_request_target", "merge_group"] {
         if on.get(t).is_some() {
             return Err(format!("trigger {t} present"));
         }
     }
-    let ro =
-        serde_yaml::to_string(&doc["jobs"]["preflight"]["runs-on"]).map_err(|e| e.to_string())?;
-    if ro.contains("pr-x64") || !ro.contains("intel") {
+    let ro: Vec<String> = serde_yaml::from_value(doc["jobs"]["preflight"]["runs-on"].clone())
+        .map_err(|e| e.to_string())?;
+    if ro != OTHER_BRANCH {
         return Err(format!(
-            "preflight runs-on is not the intel clean-room pool: {ro}"
+            "preflight runs-on is not exactly {OTHER_BRANCH:?}: {ro:?}"
         ));
     }
     Ok(())
