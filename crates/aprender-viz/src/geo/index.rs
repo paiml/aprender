@@ -439,3 +439,14 @@ fn crossings_right(ring: &[(f64, f64)], p: (f64, f64)) -> usize {
         })
         .count()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nan_offset_lands_in_the_first_cell() {
+        assert_eq!(index_of(f64::NAN, 0.0, 1.0, 4), 0);
+        assert_eq!(index_of(9.0, 0.0, 1.0, 4), 3);
+    }
+}

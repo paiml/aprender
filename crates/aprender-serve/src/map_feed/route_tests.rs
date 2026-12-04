@@ -475,3 +475,168 @@ async fn map_feed_route_snapshot_carries_the_nonzero_server_epoch() {
         other => panic!("a fresh client gets one snapshot, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn map_feed_route_closes_an_undecodable_hello_with_a_policy_close() {
+    let addr = spawn(shared(EPOCH, 8)).await;
+    let mut ws = connect_silent(addr).await;
+    // A Hello is exactly 16 bytes. Three bytes are refused with a close, never a panic.
+    ws.send(Message::Binary(vec![1, 2, 3]))
+        .await
+        .expect("bad hello sent");
+    let closing = timeout(FRAME_WAIT, ws.next())
+        .await
+        .expect("the server answers the bad hello")
+        .expect("a close frame, not an open stream")
+        .expect("no websocket error");
+    match closing {
+        Message::Close(Some(frame)) => {
+            assert_eq!(u16::from(frame.code), 1008, "a policy close");
+            assert_eq!(frame.reason, "bad hello");
+        },
+        other => panic!("expected a close frame, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn map_feed_route_ends_quietly_when_the_client_closes_before_hello() {
+    let addr = spawn(shared(EPOCH, 8)).await;
+    let mut ws = connect_silent(addr).await;
+    ws.send(Message::Close(None)).await.expect("close sent");
+    // Nothing is owed before a Hello, so the session ends with no data frame: either the
+    // stream ends, or the server's Close reply arrives. Anything else is a failure.
+    let next = timeout(FRAME_WAIT, ws.next())
+        .await
+        .expect("the server ends the session");
+    match next {
+        None | Some(Ok(Message::Close(_))) => {},
+        other => panic!(
+            "expected a quiet end (stream end or a close reply) before a hello, got {other:?}"
+        ),
+    }
+}
+
+#[tokio::test]
+async fn map_feed_route_ignores_pings_and_other_column_batches_while_live() {
+    let shared = shared(EPOCH, 64);
+    shared
+        .register("other", CELLS)
+        .expect("register second column");
+    apply_steps(&shared, 0, 3, 1);
+    let addr = spawn(shared.clone()).await;
+
+    let mut client = Client::new();
+    let mut ws = connect(addr, client.hello()).await;
+    read_until(&mut ws, &mut client, 3).await;
+
+    // A client ping is a non-close message the live loop ignores.
+    ws.send(Message::Ping(Vec::new())).await.expect("ping sent");
+    // The Pong proves the Ping was read and ignored before the batches below are sent.
+    loop {
+        let msg = timeout(FRAME_WAIT, ws.next())
+            .await
+            .expect("the pong arrives")
+            .expect("stream still open")
+            .expect("no websocket error");
+        if matches!(msg, Message::Pong(_)) {
+            break;
+        }
+    }
+    // A batch for another column arrives on the same channel and must not be forwarded.
+    shared.apply("other", &changes(0, 9)).expect("apply other");
+    apply_steps(&shared, 3, 4, 1);
+    let live = read_until(&mut ws, &mut client, 4).await;
+    assert!(
+        matches!(live.as_slice(), [ServerFrame::Batch(batch)] if batch.seq == 4),
+        "only the column's batch 4 is forwarded, got {live:?}"
+    );
+    assert_eq!(
+        (client.mirror.seq, client.mirror.hash()),
+        server_state(&shared)
+    );
+}
+
+#[tokio::test]
+async fn map_feed_route_ignores_client_data_after_the_resume() {
+    let shared = shared(EPOCH, 64);
+    apply_steps(&shared, 0, 3, 1);
+    let addr = spawn(shared.clone()).await;
+
+    let mut client = Client::new();
+    let mut ws = connect(addr, client.hello()).await;
+    read_until(&mut ws, &mut client, 3).await;
+
+    // Binary data after the Hello is not a control message: the server reads it and goes on.
+    // The Ping behind it is answered in order, so its Pong proves the data was read first.
+    ws.send(Message::Binary(vec![1, 2, 3]))
+        .await
+        .expect("client data sent");
+    ws.send(Message::Ping(Vec::new())).await.expect("ping sent");
+    loop {
+        let msg = timeout(FRAME_WAIT, ws.next())
+            .await
+            .expect("the pong arrives")
+            .expect("stream still open")
+            .expect("no websocket error");
+        if matches!(msg, Message::Pong(_)) {
+            break;
+        }
+    }
+
+    apply_steps(&shared, 3, 4, 1);
+    let live = read_until(&mut ws, &mut client, 4).await;
+    assert!(
+        matches!(live.as_slice(), [ServerFrame::Batch(batch)] if batch.seq == 4),
+        "the connection still forwards live batches after ignoring client data, got {live:?}"
+    );
+    assert_eq!(
+        (client.mirror.seq, client.mirror.hash()),
+        server_state(&shared)
+    );
+}
+
+/// Poll until `shared` has exactly `want` live receivers; fail if that does not happen in time.
+async fn wait_for_live_receivers(shared: &SharedFeed, want: usize) {
+    timeout(FRAME_WAIT, async {
+        while shared.live_receivers() != want {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("live receivers never reached {want}"));
+}
+
+#[tokio::test]
+async fn map_feed_route_survives_a_client_that_vanishes_during_the_resume() {
+    // A snapshot of 2^21 cells is about 8 MiB, far more than the socket buffers hold. The
+    // client drops the connection without reading, so the server's send fails mid-resume.
+    let shared = SharedFeed::new(FeedHub::new(8), nonzero(EPOCH), 16);
+    shared
+        .register(COLUMN, 1 << 21)
+        .expect("register a large column");
+    apply_steps(&shared, 0, 1, 1);
+    let addr = spawn(shared.clone()).await;
+
+    // Epoch 0 is not this server's epoch, so the resume is a full snapshot.
+    let gone = connect(addr, Client::new().hello()).await;
+    // The session is past its Hello once it holds a live receiver; then the client vanishes.
+    wait_for_live_receivers(&shared, 1).await;
+    drop(gone);
+    // The first session ends on its own (its send fails): its live receiver is released.
+    wait_for_live_receivers(&shared, 0).await;
+    // It ended through the send-failure path, not a panic (a panic also frees the receiver).
+    assert_eq!(
+        shared.resume_send_failures(),
+        1,
+        "the session must end by the failed resume send"
+    );
+
+    // The server outlived the broken send: a second client still syncs to the server's state.
+    let mut client = Client::new();
+    let mut ws = connect(addr, client.hello()).await;
+    read_until(&mut ws, &mut client, 1).await;
+    assert_eq!(
+        (client.mirror.seq, client.mirror.hash()),
+        server_state(&shared)
+    );
+}

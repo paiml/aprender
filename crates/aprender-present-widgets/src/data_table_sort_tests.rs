@@ -357,3 +357,25 @@ fn deserialized_table_with_sort_set_is_drawn_sorted() {
     let body: Vec<&str> = texts.iter().skip(2).map(String::as_str).collect();
     assert_eq!(body, vec!["b", "1", "a", "2"]);
 }
+
+#[test]
+fn compare_keys_orders_a_missing_value_after_a_present_one() {
+    use std::cmp::Ordering;
+    assert_eq!(
+        compare_keys(None, None, SortDirection::Ascending),
+        Ordering::Equal
+    );
+    assert_eq!(
+        compare_keys(None, Some(SortKey::Number(1.0)), SortDirection::Ascending),
+        Ordering::Greater
+    );
+    assert_eq!(
+        compare_keys(Some(SortKey::Number(1.0)), None, SortDirection::Ascending),
+        Ordering::Less
+    );
+}
+
+#[test]
+fn get_columns_returns_the_declared_columns() {
+    assert_eq!(table_with(vec![]).get_columns().len(), 2);
+}

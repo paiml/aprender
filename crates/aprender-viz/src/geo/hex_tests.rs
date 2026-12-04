@@ -457,3 +457,47 @@ fn window_refuses_coordinates_beyond_the_coordinate_bound() {
     assert!(matches!(AxialWindow::new(0, beyond, 0, 0), Err(HexError::InvalidWindow { .. })));
     assert!(AxialWindow::new(beyond - 2, beyond - 1, 0, 0).is_ok());
 }
+
+#[test]
+fn hex_layout_origin_and_radius_report_the_validated_fields() {
+    let layout = super::hex::HexLayout::new((3.0, -4.0), 2.5).expect("valid layout");
+    assert_eq!(layout.origin(), (3.0, -4.0));
+    assert_eq!(layout.radius(), 2.5);
+}
+
+#[test]
+fn hex_window_is_never_empty_and_column_exposes_its_window() {
+    use super::hex::{AxialWindow, CellColumn};
+    let window = AxialWindow::new(-1, 1, -1, 1).expect("valid window");
+    assert!(!window.is_empty(), "a validated window has cells");
+    assert_eq!(window.len(), 9);
+    let column = CellColumn::zeros(AxialWindow::new(-1, 1, -1, 1).expect("valid window"));
+    assert_eq!(column.window().len(), 9);
+    assert_eq!(column.window(), &window);
+}
+
+#[test]
+fn hex_window_over_the_cell_cap_is_an_invalid_window() {
+    use super::hex::{AxialWindow, HexError};
+    // 8193 x 8193 cells is over MAX_WINDOW_CELLS, though each bound is well inside range.
+    assert!(matches!(AxialWindow::new(0, 8192, 0, 8192), Err(HexError::InvalidWindow { .. })));
+}
+
+#[test]
+fn hex_polygon_area_that_overflows_is_refused_not_a_number() {
+    use super::hex::{polygon_area, HexError};
+    let big = 1e200;
+    let ring = vec![(0.0, 0.0), (big, 0.0), (big, big), (0.0, big)];
+    assert_eq!(polygon_area(&[ring]), Err(HexError::NonFinite { what: "polygon area" }));
+}
+
+#[test]
+fn hex_spread_whose_total_overflows_is_refused() {
+    use super::hex::{spread, Cell, HexError};
+    let a = Cell { q: 0, r: 0 };
+    let b = Cell { q: 1, r: 0 };
+    assert_eq!(
+        spread(1.0, &[(a, 1e308), (b, 1e308)]),
+        Err(HexError::NonFinite { what: "area sum" })
+    );
+}
