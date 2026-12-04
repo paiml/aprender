@@ -266,6 +266,24 @@ if [ "${1:-}" = "--self-test" ]; then
   got=$(SCCACHE_PROBE_DOCKER=false RUNNER_TEMP="$t/c16g-rt" bash "${BASH_SOURCE[0]}" --in-container "$t/c16g" img:x 2>"$t/err16g") && rc=0 || rc=$?
   if [ "$rc" != 0 ] && [ -z "$(ls -A "$t/c16g-rt")" ]; then echo "ok    row 16g failed fallback leaves no temp dir behind"
   else echo "FAIL  row 16g failed fallback left a temp dir: $(ls -A "$t/c16g-rt" | tr '\n' ' ')"; fails=1; fi
+  # row 16h: in a container, sh is PID 1, so $$ is always 1. Stub docker18 runs the probe with $$ forced to 1
+  # and a leftover .sccache-probe.1 (a dir here) in the cache dir. The probe must pick a unique name, not collide.
+  mkdir -p "$t/c16h/.sccache-probe.1"; chmod 777 "$t/c16h"; : > "$t/c16h/.accept"
+  cat > "$t/docker18" <<'STUB'
+#!/bin/bash
+for a; do case $a in *:/sccache) h=${a%:/sccache} ;; esac; done
+for last; do :; done
+s=${last//\$\$/1}; s=${s//\/sccache/$h}
+exec sh -c "$s"
+STUB
+  chmod 755 "$t/docker18"
+  got=$(SCCACHE_PROBE_DOCKER="$t/docker18" RUNNER_TEMP="$t/c16h-rt" bash "${BASH_SOURCE[0]}" --in-container "$t/c16h" img:x 2>"$t/err16h") || got=""
+  if [ "$got" = "$t/c16h" ]; then echo "ok    row 16h probe file name is unique when sh is PID 1 (\$\$ = 1)"
+  else echo "FAIL  row 16h probe collides on .sccache-probe.1 when \$\$ = 1, got=$got"; fails=1; fi
+  # row 16i: sections.yml runs the host mkdir of the sccache dir under set -e; it must not abort before the fallback
+  sec="$(dirname "${BASH_SOURCE[0]}")/../../ci/sections.yml"
+  if grep -qF 'mkdir -p "$sc" 2>/dev/null || true' "$sec"; then echo "ok    row 16i sccache host mkdir cannot abort the step under set -e"
+  else echo "FAIL  row 16i ci/sections.yml host mkdir of \$sc is unguarded under set -e"; fails=1; fi
   exit "$fails"
 fi
 
