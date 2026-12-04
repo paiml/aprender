@@ -1,7 +1,7 @@
 //! Published-docs Contract Enforcement — README.md, docs/BEATS.md, CLAUDE.md
 //!
 //! Enforces: contracts/apr-docs-v1.yaml
-//! FALSIFY-README-001..007 + 012..013 + FALSIFY-SVG-002/003
+//! FALSIFY-README-001..004 + 006 + 013..014 + FALSIFY-SVG-002/003
 //! FALSIFY-DOCS-BEATS-001..003, FALSIFY-DOCS-CLAUDE-001
 //!
 //! These tests prevent our *published* claims from drifting away from the tree
@@ -77,129 +77,186 @@ fn test_readme_no_stale_install_refs() {
     }
 }
 
-/// FALSIFY-README-005: the README's workspace-crate count matches CARGO.
+/// A bold number (`**86**`, `**1,825**`) or a generated count block in `text`.
 ///
-/// PREVIOUSLY THIS GATE PROVED THE WRONG PROPOSITION. It counted directory
-/// entries under `crates/` (82) and asserted the README contained `**82**`.
-/// The README duly said "82 workspace crates" and the gate went green — while
-/// `cargo metadata --no-deps` reports **78** packages. Four `crates/` entries
-/// are `exclude`d in the root Cargo.toml (old workspace-root shells
-/// aprender-viz-ttop / aprender-present / aprender-test, plus the dev-only
-/// aprender-train-canary), and a fifth (aprender-contracts-staging) has no
-/// Cargo.toml at all. A directory is not a workspace crate.
-///
-/// The old comment justified the choice as "not `cargo metadata`, which returns
-/// MORE packages than directories" — the opposite of the truth.
-///
-/// Hand-rolled counting cannot be made to agree with cargo. Four methods, four
-/// answers, measured 2026-07-27:
-///     ls crates/                    -> 82   (directories, incl. a non-crate)
-///     members + root                -> 84
-///     members - exclude + root      -> 81
-///     cargo metadata --no-deps      -> 78   <- the only authoritative one
-/// So this asks cargo, via the $CARGO the harness already sets for us.
-///
-/// It also now asserts the SPECIFIC claims-table row rather than a bare
-/// `**78**` occurring anywhere in the file: the old form would have been
-/// satisfied by any unrelated bold number.
-#[test]
-fn test_readme_crate_count_matches_workspace() {
-    let readme = read_readme();
-
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let out = std::process::Command::new(cargo)
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .current_dir(workspace_root())
-        .output()
-        .expect("run cargo metadata");
-    assert!(
-        out.status.success(),
-        "FALSIFY-README-005: `cargo metadata` failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let json = String::from_utf8_lossy(&out.stdout);
-
-    // Count `"name":` keys inside the top-level "packages" array. --no-deps
-    // means packages == workspace members exactly.
-    let packages_start = json.find("\"packages\":").expect("metadata has packages");
-    let crate_count = json[packages_start..].matches("\"manifest_path\":").count();
-    assert!(
-        crate_count > 1,
-        "FALSIFY-README-005: parsed {crate_count} packages from cargo metadata — parser is wrong"
-    );
-
-    // G-11 (PMAT-1062): the README's counts are a RATCHET, not an equality. A row PR
-    // that adds a crate may leave the README LAGGING (claimed < measured); it may never
-    // OVERSTATE. The orchestrator docs commit regenerates the counts after each merge
-    // and verifies them exactly with `scripts/check_readme_claims.sh --exact`.
-    let claimed = number_before(&readme, "** workspace crates |")
-        .expect("FALSIFY-README-005: README claims-table row `| Workspace crates | **N** workspace crates |` is missing");
-    assert!(
-        claimed <= crate_count,
-        "FALSIFY-README-005: README claims {claimed} workspace crates but `cargo metadata --no-deps`\n\
-         reports {crate_count} — the README may lag, never overstate. Note that `ls crates/` is NOT\n\
-         the same number — some crates/ entries are `exclude`d in the root Cargo.toml and one has\n\
-         no Cargo.toml at all. A directory is not a crate."
-    );
-}
-
-/// The number immediately before `suffix` in `text` (digits only; markdown bold `**`
-/// between the digits and the suffix is part of the suffix the caller passes).
-fn number_before(text: &str, suffix: &str) -> Option<usize> {
-    let idx = text.find(suffix)?;
-    let digits: String = text[..idx]
-        .chars()
-        .rev()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    digits.chars().rev().collect::<String>().parse().ok()
-}
-
-/// FALSIFY-README-007: Contract count in README matches `find contracts/ -name '*.yaml'`.
-///
-/// The "**M** provable contracts" claim was previously checked ONLY by
-/// `scripts/check_readme_claims.sh`, which is executable but wired into NO
-/// workflow (`grep -rn check_readme_claims .github/workflows` = 0 hits). So the
-/// count drifted freely: README said **1331** while the tree held **1766**
-/// (Fable rank-7, PMAT-DRIFT-GATES-001). This test rides the already-wired
-/// `cargo test` job, so the claim can no longer drift without failing a PR.
-/// Counts `*.yaml` recursively to match the canonical script method.
-#[test]
-fn test_readme_contract_count_matches_workspace() {
-    let readme = read_readme();
-    let contracts_dir = workspace_root().join("contracts");
-
-    fn count_yaml(dir: &Path) -> usize {
-        let mut n = 0;
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    n += count_yaml(&path);
-                } else if path.extension().is_some_and(|ext| ext == "yaml") {
-                    n += 1;
-                }
-            }
+/// The README states no counts (FALSIFY-README-014). A count on the page is a
+/// second copy of a number the tree already holds, and it drifts with every
+/// merge; the six count gates this replaces existed only to chase that drift.
+fn stated_counts(text: &str) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.contains("CONTRACT_COUNT_START") || has_bold_count(line) || has_plain_count(line) {
+            found.push((i + 1, line.to_string()));
         }
-        n
     }
+    found
+}
 
-    let contract_count = count_yaml(&contracts_dir);
-    // G-11 (PMAT-1062): lag allowed, overstatement RED (see FALSIFY-README-005 above).
-    // BSE-03 phase A (PMAT-1068): the number is DERIVED and sits inside the
-    // generated CONTRACT_COUNT block, so the claim reads
-    // `**<!-- CONTRACT_COUNT_START -->N<!-- CONTRACT_COUNT_END -->** provable contracts`.
-    // Strip the markers before parsing; the universe below is the generator's
-    // (`find contracts/ -name '*.yaml'`), unchanged.
-    let readme = readme
-        .replace("<!-- CONTRACT_COUNT_START -->", "")
-        .replace("<!-- CONTRACT_COUNT_END -->", "");
-    let claimed = number_before(&readme, "** provable contracts")
-        .expect("FALSIFY-README-007: README lacks a `**M** provable contracts` claim");
+/// The countable nouns a plain-text count can be followed by. Mirrors the NOUNS list in
+/// `scripts/check_readme_claims.sh` and `scripts/check_readme_numeric_claims.sh`; the three
+/// lists are compared by `test_nouns_lists_agree`.
+const NOUNS: &[&str] = &[
+    "workspace crates",
+    "workspace crate",
+    "crates",
+    "crate",
+    "directories",
+    "directory",
+    "provable contracts",
+    "provable contract",
+    "contracts",
+    "contract",
+    "CLI commands",
+    "CLI command",
+    "commands",
+    "command",
+    "chapters",
+    "chapter",
+    "worked examples",
+    "worked example",
+    "examples",
+    "example",
+    "recipes",
+    "recipe",
+    "rungs",
+    "rung",
+    "model rungs",
+    "model rung",
+    "subcommands",
+    "subcommand",
+];
+
+/// A bold number (`**86**`, `**1,825**`) in `line`.
+fn has_bold_count(line: &str) -> bool {
+    let mut rest = line;
+    while let Some(open) = rest.find("**") {
+        let after = &rest[open + 2..];
+        let Some(close) = after.find("**") else { break };
+        if is_count_token(&after[..close]) {
+            return true;
+        }
+        rest = &after[close + 2..];
+    }
+    false
+}
+
+/// A count in plain text: a digit token (optionally bold) followed by one space or hyphen, up to two
+/// plain filler words (`86 monorepo crates`), then one of `NOUNS` (case-insensitive, optionally bold)
+/// at a word boundary; or a table cell pair `| Crates | 86 |`.
+fn has_plain_count(line: &str) -> bool {
+    let after_count = line
+        .match_indices(|c| c == ' ' || c == '-')
+        .filter(|(sp, _)| {
+            let token = line[..*sp].rsplit(' ').next().unwrap_or("");
+            is_count_token(token.trim_start_matches("**").trim_end_matches("**"))
+        })
+        .any(|(sp, _)| noun_within_two_words(&line[sp + 1..]));
+    after_count || has_table_count(line)
+}
+
+/// A `NOUNS` entry at the start of `rest`, or after at most two plain alphabetic words.
+fn noun_within_two_words(rest: &str) -> bool {
+    let mut words = rest.splitn(3, ' ');
+    let (w1, w2, tail) = (words.next(), words.next(), words.next());
+    noun_at(rest)
+        || (w1.is_some_and(is_plain_word)
+            && rest
+                .get(w1.map_or(0, |w| w.len() + 1)..)
+                .is_some_and(noun_at))
+        || (w1.is_some_and(is_plain_word)
+            && w2.is_some_and(is_plain_word)
+            && tail.is_some_and(noun_at))
+}
+
+fn is_plain_word(w: &str) -> bool {
+    !w.is_empty() && w.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+/// A table row cell that is exactly a noun, followed by a cell that starts with a digit.
+fn has_table_count(line: &str) -> bool {
+    line.split('|').collect::<Vec<_>>().windows(2).any(|w| {
+        let digit = w[1]
+            .trim()
+            .trim_start_matches("**")
+            .starts_with(|c: char| c.is_ascii_digit());
+        digit && noun_exact(w[0].trim())
+    })
+}
+
+/// `s` starts with a `NOUNS` entry (case-insensitive, optional `**`) ending at a word boundary.
+fn noun_at(s: &str) -> bool {
+    let s = s.trim_start_matches("**").to_ascii_lowercase();
+    NOUNS.iter().any(|noun| {
+        s.strip_prefix(noun.to_ascii_lowercase().as_str())
+            .is_some_and(|tail| !tail.starts_with(|c: char| c.is_alphanumeric()))
+    })
+}
+
+/// The whole cell is one `NOUNS` entry (so `| Crates | 86 |` fires, `| Notes | 86 |` does not).
+fn noun_exact(cell: &str) -> bool {
+    let c = cell.trim_matches('*').to_ascii_lowercase();
+    NOUNS.iter().any(|n| n.to_ascii_lowercase() == c)
+}
+
+/// A non-empty token of ASCII digits and commas, optionally ending in `+` (`1,400+`), with at least one digit (`86`, `1,825`).
+fn is_count_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().any(|c| c.is_ascii_digit())
+        && s.trim_end_matches('+')
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ',')
+}
+
+/// FALSIFY-README-014 (detector): every form the README used to state a count
+/// in is caught, and ordinary bold text is not.
+#[test]
+fn test_stated_count_detector_fires_on_planted_counts() {
+    for planted in [
+        "| Workspace crates | **86** workspace crates |",
+        "has **1,825** worked examples",
+        "**<!-- CONTRACT_COUNT_START -->1747<!-- CONTRACT_COUNT_END -->** contracts",
+        "a **bold** word, then **116** CLI commands",
+        "It ships 42 recipes.",
+        "across 86 workspace crates",
+        "Aprender has 1,400+ provable contracts.",
+        "an 86-crate monorepo",
+        "a 104-subcommand CLI",
+        "It has **1,400+** contracts.",
+        "It has 86 crate.",
+        "The repo has 86 monorepo crates.",
+        "86 Crates are in the tree.",
+        "It has 86 **crates**.",
+        "| Crates | 86 |",
+        "| CLI commands | 116 |",
+        "It has 116 CLI commands.",
+        "Aprender has 86 different crates.",
+    ] {
+        assert_eq!(
+            stated_counts(planted).len(),
+            1,
+            "FALSIFY-README-014: detector missed a planted count: {planted}"
+        );
+    }
+    for clean in [
+        "a **bold** word and `aprender = \"0.75\"`",
+        "listens on port 8080",
+        "Rust 1.89 or newer",
+        "an unclosed ** marker",
+    ] {
+        assert!(
+            stated_counts(clean).is_empty(),
+            "FALSIFY-README-014: detector fired on text with no count: {clean}"
+        );
+    }
+}
+
+/// FALSIFY-README-014: the README states no counts.
+#[test]
+fn test_readme_states_no_counts() {
+    let found = stated_counts(&read_readme());
     assert!(
-        claimed <= contract_count,
-        "FALSIFY-README-007: README claims {claimed} provable contracts but `find contracts/ -name '*.yaml'` \
-         counts {contract_count} — the README may lag, never overstate; the orchestrator docs commit regenerates it"
+        found.is_empty(),
+        "FALSIFY-README-014: README.md states a count; counts live in the tree, not on the page: {found:?}"
     );
 }
 
@@ -681,69 +738,6 @@ fn ladder_doc_copies_carry_the_enum_block() {
     }
 }
 
-/// Pull the integer in the README claims-table row whose text contains `needle`
-/// (after stripping the generated-block markers and `**`).
-fn claims_row_number(readme: &str, needle: &str) -> usize {
-    let clean = readme
-        .replace("<!-- CONTRACT_COUNT_START -->", "")
-        .replace("<!-- CONTRACT_COUNT_END -->", "");
-    let idx = clean
-        .find(needle)
-        .unwrap_or_else(|| panic!("README claims row `{needle}` missing"));
-    let digits: String = clean[..idx]
-        .trim_end()
-        .chars()
-        .rev()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    digits
-        .chars()
-        .rev()
-        .collect::<String>()
-        .parse()
-        .unwrap_or_else(|_| panic!("no number before `{needle}`"))
-}
-
-fn count_md(rel: &str) -> usize {
-    std::fs::read_dir(workspace_root().join(rel))
-        .unwrap_or_else(|e| panic!("{rel}: {e}"))
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
-        .count()
-}
-
-/// FALSIFY-README-012: the CLI-command and book-chapter rows EQUAL what the tree
-/// holds (the contract count is gated by `scripts/check_readme_claims.sh`;
-/// `contracts/census.json` is a stale release snapshot, #3569, so it is not used).
-#[test]
-fn test_readme_claims_table_equals_derived_counts() {
-    let readme = read_readme();
-    let root = workspace_root();
-
-    let yaml = std::fs::read_to_string(root.join("contracts/apr-cli-commands-v1.yaml"))
-        .expect("apr-cli-commands-v1.yaml");
-    let section = yaml
-        .split("\ncommands:\n")
-        .nth(1)
-        .and_then(|s| s.split("\nfalsification:").next())
-        .expect("commands section");
-    let cmds = section
-        .lines()
-        .filter(|l| l.starts_with("  - name:"))
-        .count();
-    assert_eq!(
-        claims_row_number(&readme, "** CLI commands"),
-        cmds,
-        "FALSIFY-README-012: CLI commands row != commands registry"
-    );
-
-    assert_eq!(
-        claims_row_number(&readme, "** chapters | `ls book/src/cli"),
-        count_md("book/src/cli"),
-        "FALSIFY-README-012: Book CLI chapters row != book/src/cli/*.md"
-    );
-}
-
 /// `major.minor[.patch]` at the start of `s` (a missing patch reads as 0).
 /// `None` when `s` does not start with a dotted version.
 fn leading_version(s: &str) -> Option<(u32, u32, u32)> {
@@ -908,4 +902,26 @@ fn readme_library_usage_snippet_compiles() {
     );
     // Run the snippet, not only compile it: its own assertions must hold.
     readme_library_snippet_witness::readme_library_snippet();
+}
+
+/// The three NOUNS lists (this file, the two scripts) are one list. Mutation: drop or add a
+/// noun in any one of them and this goes red.
+#[test]
+fn test_nouns_lists_agree() {
+    let mut mine: Vec<&str> = NOUNS.to_vec();
+    mine.sort_unstable();
+    for script in ["check_readme_numeric_claims.sh", "check_readme_claims.sh"] {
+        let text = std::fs::read_to_string(workspace_root().join("scripts").join(script))
+            .expect("script must exist");
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("NOUNS='"))
+            .unwrap_or_else(|| panic!("{script}: no NOUNS= line"));
+        let mut theirs: Vec<&str> = line["NOUNS='".len()..line.len() - 1].split('|').collect();
+        theirs.sort_unstable();
+        assert_eq!(
+            mine, theirs,
+            "{script}: NOUNS differs from readme_contract.rs"
+        );
+    }
 }

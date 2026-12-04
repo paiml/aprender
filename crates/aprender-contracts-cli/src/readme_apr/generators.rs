@@ -135,10 +135,7 @@ impl<'a> Inputs<'a> {
             .collect();
         rows.sort_unstable();
         let versions = b.versions == Some(true);
-        let mut out = format!(
-            "| Metric | Count |\n|---|---|\n| Workspace crates | **{}** workspace crates |\n\n",
-            rows.len()
-        );
+        let mut out = String::from("Workspace crates:\n\n");
         out.push_str(if versions {
             "| Crate | Version | Description |\n|---|---|---|"
         } else {
@@ -198,7 +195,7 @@ impl<'a> Inputs<'a> {
         Ok(out)
     }
 
-    /// The walked count, inside the markers `scripts/readme_sync.sh` and `pv-readme` maintain.
+    /// The walked count, inside the markers `apr readme` and `pv-readme` maintain.
     fn contracts_count(&self) -> Result<String, String> {
         let n = readme_cmd::walked_count(&self.root.join("contracts")).map_err(|r| r.what)?;
         Ok(format!(
@@ -252,15 +249,11 @@ impl<'a> Inputs<'a> {
         if all.is_empty() {
             return Err(format!("{rel} lists no commands"));
         }
-        let total = all.len();
         let verbs: Vec<(String, String)> = all.into_iter().filter(|(v, _)| v != "help").collect();
         if verbs.is_empty() {
             return Err(format!("{rel} lists no commands besides `help`"));
         }
-        let mut out = format!(
-            "`{bin} --help` lists **{total}** commands (**{}** excluding `help`).\n\n| Command | What it does |\n|---|---|",
-            verbs.len()
-        );
+        let mut out = format!("The `{bin}` commands:\n\n| Command | What it does |\n|---|---|");
         for (v, d) in verbs {
             out.push_str(&format!("\n| `{bin} {v}` | {} |", cell(&d)));
         }

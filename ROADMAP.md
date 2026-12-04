@@ -14,9 +14,9 @@ Next Generation Machine Learning in Pure Rust
 Aprender is now an **86-crate monorepo** spanning model **training**, **inference**
 (realizar), **SIMD/GPU compute** (trueno), and a **104-subcommand `apr` CLI** — well
 beyond the single-algorithm releases this file originally tracked. 25,300+ tests,
-1,400+ provable contracts. *(Live counts drift; the enforced source of truth is
-[`contracts/readme-claims-v1.yaml`](contracts/readme-claims-v1.yaml), which gates the
-README's counts against `find contracts/ -name '*.yaml'` at HEAD.)*
+1,400+ provable contracts. *(Live counts drift; read them from the tree. The README
+states none, and [`contracts/readme-claims-v1.yaml`](contracts/readme-claims-v1.yaml)
+keeps it that way.)*
 
 **This file is a high-level version overview, not the working backlog.** The
 canonical, issue-linked roadmap is
