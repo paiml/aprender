@@ -3,6 +3,8 @@
 
 use super::*;
 use presentar_core::{BoxStyle, DrawCommand, RecordingCanvas};
+use proptest::prelude::*;
+use std::cmp::Ordering;
 
 /// Row with an id and a keyed value (column `k`).
 fn keyed(id: &str, value: impl Into<CellValue>) -> TableRow {
@@ -378,4 +380,100 @@ fn compare_keys_orders_a_missing_value_after_a_present_one() {
 #[test]
 fn get_columns_returns_the_declared_columns() {
     assert_eq!(table_with(vec![]).get_columns().len(), 2);
+}
+
+/// Random cell for the sort column: numbers (including both zeros and NaN),
+/// text, bool, empty, or no cell at all.
+fn sort_cell() -> impl Strategy<Value = Option<CellValue>> {
+    prop_oneof![
+        Just(None),
+        Just(Some(CellValue::Empty)),
+        prop_oneof![
+            Just(-0.0f64),
+            Just(0.0),
+            Just(-2.0),
+            Just(1.5),
+            Just(3.0),
+            Just(f64::NAN),
+            Just(f64::INFINITY),
+        ]
+        .prop_map(|n| Some(CellValue::Number(n))),
+        prop_oneof![Just("a"), Just("B"), Just(""), Just("10"), Just("9")]
+            .prop_map(|s| Some(CellValue::Text(s.to_string()))),
+        any::<bool>().prop_map(|b| Some(CellValue::Bool(b))),
+    ]
+}
+
+/// Reference rule, written independently of `compare_keys`: a missing value
+/// (no cell, empty, or NaN) sorts last in both directions; present values sort
+/// bool < number < text; numbers compare numerically (-0.0 ties with 0.0); text
+/// compares bytewise; descending reverses only present-vs-present order.
+fn reference_cmp(a: &Option<CellValue>, b: &Option<CellValue>, descending: bool) -> Ordering {
+    fn present(c: &Option<CellValue>) -> Option<&CellValue> {
+        match c {
+            None | Some(CellValue::Empty) => None,
+            Some(CellValue::Number(n)) if n.is_nan() => None,
+            Some(v) => Some(v),
+        }
+    }
+    fn rank(v: &CellValue) -> u8 {
+        match v {
+            CellValue::Bool(_) => 0,
+            CellValue::Number(_) => 1,
+            _ => 2,
+        }
+    }
+    match (present(a), present(b)) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(x), Some(y)) => {
+            let ord = match (x, y) {
+                (CellValue::Bool(p), CellValue::Bool(q)) => p.cmp(q),
+                // NaN is filtered out above, so partial_cmp always answers.
+                (CellValue::Number(p), CellValue::Number(q)) => {
+                    p.partial_cmp(q).unwrap_or(Ordering::Equal)
+                }
+                (CellValue::Text(p), CellValue::Text(q)) => p.cmp(q),
+                _ => rank(x).cmp(&rank(y)),
+            };
+            if descending {
+                ord.reverse()
+            } else {
+                ord
+            }
+        }
+    }
+}
+
+proptest! {
+    #[test]
+    fn sort_reorders_rows_like_a_stable_reference_sort(
+        cells in prop::collection::vec(sort_cell(), 0..40),
+        descending in any::<bool>(),
+    ) {
+        let rows: Vec<TableRow> = cells
+            .iter()
+            .enumerate()
+            .map(|(i, cell)| {
+                let row = TableRow::new().cell("id", format!("r{i}"));
+                match cell {
+                    Some(value) => row.cell("k", value.clone()),
+                    None => row,
+                }
+            })
+            .collect();
+        let mut table = table_with(rows);
+        let direction = if descending {
+            SortDirection::Descending
+        } else {
+            SortDirection::Ascending
+        };
+        table.set_sort("k", direction);
+
+        let mut reference: Vec<usize> = (0..cells.len()).collect();
+        reference.sort_by(|&a, &b| reference_cmp(&cells[a], &cells[b], descending));
+        let expected: Vec<String> = reference.iter().map(|i| format!("r{i}")).collect();
+        prop_assert_eq!(ids(&table), expected);
+    }
 }
