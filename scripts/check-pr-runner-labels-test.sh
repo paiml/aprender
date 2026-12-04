@@ -101,6 +101,11 @@ expect_red "release job runs-on clean-room array plus a generic extra label" "$f
 expect_pass "release job on the sanctioned release row (clean-room, release; RUNNER-LABELS-PLAN step 3)" "$fx/good-release-label"
 expect_pass "release job on the clean-room release set without X64 (ruling 2; main rc-cut.yml shape)" "$fx/good-release-no-x64"
 expect_red "release job with an unknown label beyond the release set (fail closed)" "$fx/bad-release-unknown-label"
+expect_red "agy8: '0x0' is not a decided zero: the if is undecided, so the clean-room job lands on pull_request" "$fx/bad-agy8-hex-0x0"
+expect_red "agy8: '0x1' == 1 is not decided: the clean-room job lands on pull_request" "$fx/bad-agy8-hex-0x1"
+expect_red "agy8: with.runs_on as a number is refused (fail closed)" "$fx/bad-agy8-with-runs-on-number"
+expect_red "agy8: with.runs_on as a map is refused (fail closed)" "$fx/bad-agy8-with-runs-on-map"
+expect_red "agy8: with.runs_on left empty (null) is refused (fail closed)" "$fx/bad-agy8-with-runs-on-null"
 expect_pass "real .github/workflows" "$here/../.github/workflows"
 
 # Release workflows must exist in the real tree: a missing one passed silently before (review of #7781).

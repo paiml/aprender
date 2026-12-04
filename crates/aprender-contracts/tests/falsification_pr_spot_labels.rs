@@ -22,8 +22,9 @@
 //!      pull_request, merge_group AND push, and that job is a need of `gate`.
 
 use provable_contracts::pr_runner_labels::{
-    can_run_on, key, matrix_model, only_pull_request, pr_events_of, pr_matrix_clean_room,
-    runs_on_outcomes, runs_on_shape_refusals, Mx, KNOWN_EVENTS,
+    can_run_on, compared_events, key, matrix_model, only_pull_request, pr_events_of,
+    pr_matrix_clean_room, runs_on_outcomes, runs_on_shape_refusals, Mx, ANY_OTHER_EVENT,
+    KNOWN_EVENTS,
 };
 use serde_yaml::{Mapping, Value};
 use std::fs;
@@ -67,9 +68,6 @@ fn release_named(job: &str) -> bool {
 
 /// The events a GitHub workflow can be triggered by, as this judge models them. Pull-request events first.
 const PR_EVENT_NAMES: [&str; 2] = ["pull_request", "pull_request_target"];
-/// An event name no GitHub event carries: every event not in `KNOWN_EVENTS` is judged as this one (default-deny).
-const ANY_OTHER_EVENT: &str = "unlisted-event";
-
 /// Every event the judges walk: all GitHub events the lib models, plus one that is none of them. Only the
 /// `PR_EVENT_NAMES` can reach the PR pool; every other event is a non-PR event.
 fn judged_events() -> Vec<&'static str> {
@@ -97,7 +95,8 @@ fn pool_verdict(job: &str, mx: &Mx, ro: &Value, if_text: &str, pr_only: bool) ->
     }
     let mut names_pool = false;
     let mut decided = false;
-    let evs = judged_for(if_text, ro);
+    // an events list the lib cannot give (an `if:` or runs-on it does not parse) decides nothing: undecided
+    let evs = judged_for(if_text, ro).ok()?;
     for ev in evs
         .iter()
         .map(String::as_str)
@@ -150,51 +149,11 @@ fn event_outcomes(ro: &Value, ev: &str, mx: &Mx) -> Option<Vec<Vec<String>>> {
     }
 }
 
-/// Every event the spot judges walk for this job: the modelled events, plus each event name the job's `if:` or
-/// runs-on compares `github.event_name` against. A name outside `KNOWN_EVENTS` is a branch `ANY_OTHER_EVENT` alone
-/// never takes, so it is judged as its own event (fail closed: an extra event can only add a judgement).
-fn judged_for(if_text: &str, ro: &Value) -> Vec<String> {
-    let mut out: Vec<String> = judged_events().into_iter().map(str::to_string).collect();
-    let mut why = Vec::new();
-    let ro_text = all_scalars(ro, &mut why).join("\n");
-    for lit in event_literals(&format!("{if_text}\n{ro_text}")) {
-        if !out.contains(&lit) {
-            out.push(lit);
-        }
-    }
-    out
-}
-
-/// The string literals compared with `github.event_name` by `==` or `!=`, on either side of the operator.
-fn event_literals(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for (i, _) in text.match_indices("event_name") {
-        let after = text[i + "event_name".len()..].trim_start();
-        if let Some(rest) = after
-            .strip_prefix("==")
-            .or_else(|| after.strip_prefix("!="))
-        {
-            out.extend(quoted_start(rest.trim_start()));
-        }
-        let before = text[..i].trim_end();
-        if let Some(lhs) = before
-            .strip_suffix("==")
-            .or_else(|| before.strip_suffix("!="))
-        {
-            out.extend(quoted_end(lhs.trim_end()));
-        }
-    }
-    out
-}
-
-fn quoted_start(s: &str) -> Option<String> {
-    let body = s.strip_prefix('\'')?;
-    Some(body[..body.find('\'')?].to_string())
-}
-
-fn quoted_end(s: &str) -> Option<String> {
-    let body = s.strip_suffix('\'')?;
-    Some(body[body.rfind('\'')? + 1..].to_string())
+/// Every event the spot judges walk for this job. The lib reads the events from the parsed `if:` and runs-on
+/// expressions: the modelled events, each event name they compare `github.event_name` with, and `ANY_OTHER_EVENT`.
+/// An expression the lib does not parse gives an error, which the caller refuses (fail closed).
+fn judged_for(if_text: &str, ro: &Value) -> Result<Vec<String>, String> {
+    compared_events(if_text, ro)
 }
 
 /// One outcome's verdict: `None` refuses it; `Some(names_pool)` accepts it, where `names_pool` says it
@@ -456,7 +415,7 @@ fn decoded_reach(j: &Mapping, ro: &Value, if_text: &str, pr_only: bool) -> Resul
     }
     let ro = &Value::Sequence(fixed);
     let mx = matrix_model(j);
-    let evs = judged_for(if_text, ro);
+    let evs = judged_for(if_text, ro)?;
     let mut decided = false;
     for ev in evs
         .iter()

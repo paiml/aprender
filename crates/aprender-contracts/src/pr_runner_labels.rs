@@ -125,6 +125,8 @@ const PR_EVENTS: [&str; 2] = ["pull_request", "pull_request_target"];
 const MAX_ATOMS: usize = 8;
 /// Label sets a single runs-on may expand to. Past this the runs-on fails closed.
 const MAX_OUTCOMES: usize = 256;
+/// An event name no GitHub event carries. Every event no compared literal names takes the same branches as this one.
+pub const ANY_OTHER_EVENT: &str = "unlisted-event";
 
 /// One runner label set, lowercased tokens in order.
 pub type Labels = Vec<String>;
@@ -227,13 +229,11 @@ pub fn push_only(if_text: &str) -> bool {
         None if t.contains("${{") || t.contains("}}") => return false,
         None => t,
     };
-    // A whole `if:` this judge cannot parse may still be decided by one of its top-level `&&` operands:
-    // `A && B` is falsy whenever `A` is, whatever `B` is. Only when the whole expression has no top-level `||`.
+    // The job skips every PR event only when the expression is falsy for every assignment of its outside atoms.
+    // One that does not parse proves nothing: the job is judged as a PR job (fail closed).
     match parse(src) {
         Ok((ast, n)) => falsy_on_every_pr_event(&ast, n),
-        Err(_) => conjuncts(src)
-            .iter()
-            .any(|(ast, n)| falsy_on_every_pr_event(ast, *n)),
+        Err(_) => false,
     }
 }
 
@@ -244,51 +244,6 @@ fn falsy_on_every_pr_event(ast: &Ex, n: usize) -> bool {
             .iter()
             .all(|p| matches!(eval(ast, ev, p), Ok(v) if !truthy(&v)))
     })
-}
-
-/// Each top-level `&&` operand of `src` that parses on its own. Empty when there is a top-level `||`
-/// (an operand then cannot decide the whole) or `src` does not lex.
-fn conjuncts(src: &str) -> Vec<(Ex, usize)> {
-    let Ok(toks) = lex(src) else {
-        return Vec::new();
-    };
-    let Some(cuts) = top_level_and_cuts(&toks) else {
-        return Vec::new();
-    };
-    cuts.windows(2)
-        .filter(|w| w[0] < w[1] - 1)
-        .filter_map(|w| parse_segment(&toks[w[0]..w[1] - 1]))
-        .collect()
-}
-
-/// Token indexes that bound the top-level `&&` operands: `0`, each index after a top-level `&&`, and
-/// `len + 1`. `None` when a top-level `||` is present.
-fn top_level_and_cuts(toks: &[Tok]) -> Option<Vec<usize>> {
-    let mut depth = 0i32;
-    let mut cuts = vec![0usize];
-    for (i, t) in toks.iter().enumerate() {
-        match t {
-            Tok::Op("(") => depth += 1,
-            Tok::Op(")") => depth -= 1,
-            Tok::Op("||") if depth == 0 => return None,
-            Tok::Op("&&") if depth == 0 => cuts.push(i + 1),
-            _ => {}
-        }
-    }
-    cuts.push(toks.len() + 1);
-    Some(cuts)
-}
-
-/// One operand, parsed on its own: it must consume all its tokens and stay within the matrix rules.
-fn parse_segment(toks: &[Tok]) -> Option<(Ex, usize)> {
-    let mut p = Parser {
-        toks: toks.to_vec(),
-        pos: 0,
-        atoms: 0,
-    };
-    let e = p.or().ok()?;
-    let ok = p.pos == p.toks.len() && p.atoms <= MAX_ATOMS && check_matrix(&e, false).is_ok();
-    ok.then_some((e, p.atoms))
 }
 
 /// The job-level pull_request judgement for the spot judge: a job that runs on pull_request and whose
@@ -308,8 +263,11 @@ pub fn pr_matrix_clean_room(j: &Mapping, pr_events: &[&str]) -> Option<String> {
 
 /// The PR events the workflow triggers on (`pull_request`, `pull_request_target`); empty when none.
 pub fn pr_events_of(top: &Mapping) -> Vec<&'static str> {
-    let t = triggers(top).unwrap_or_default();
-    PR_EVENTS.iter().copied().filter(|e| has(&t, e)).collect()
+    // an `on:` this judge cannot read may carry any PR event: every PR event is judged (fail closed)
+    match triggers(top) {
+        Ok(t) => PR_EVENTS.iter().copied().filter(|e| has(&t, e)).collect(),
+        Err(_) => PR_EVENTS.to_vec(),
+    }
 }
 
 /// Judges every job. Returns the FAIL lines and whether any release job is on clean-room.
@@ -583,6 +541,33 @@ fn judge_job(cx: &FileCtx, id: &str, job: &Mapping) -> Result<(Vec<String>, bool
 
 /// `runs-on` as one judgeable text: a scalar as is, a list as its items joined by spaces.
 /// A mapping or a non-string item is a shape this judge cannot model.
+/// Whether a runs-on reads a matrix row, decided on the parsed AST. A text match would see `matrix.` inside a
+/// quoted label; an expression that does not parse reads no matrix row (the stricter reading, since a matrix row
+/// is the only thing that widens what a release accepts).
+fn reads_matrix(ro: &Value) -> bool {
+    let texts: Vec<&str> = match ro {
+        Value::String(s) => vec![s.as_str()],
+        Value::Sequence(items) => items.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    texts.into_iter().any(|t| {
+        single_expr(t.trim())
+            .and_then(|src| parse(src).ok())
+            .is_some_and(|(ast, _)| has_matrix(&ast))
+    })
+}
+
+/// Whether a `matrix.K` or `fromJSON(matrix.K)` operand sits anywhere under `e`.
+fn has_matrix(e: &Ex) -> bool {
+    match e {
+        Ex::Matrix(_) | Ex::MatrixJson(_) => true,
+        Ex::Not(a) => has_matrix(a),
+        Ex::Call(_, args) => args.iter().any(has_matrix),
+        Ex::And(a, b) | Ex::Or(a, b) | Ex::Eq(a, b, _) => has_matrix(a) || has_matrix(b),
+        _ => false,
+    }
+}
+
 fn runs_on_text(v: &Value) -> Result<String, String> {
     match v {
         Value::String(s) => Ok(s.clone()),
@@ -699,7 +684,7 @@ fn labels_eq(got: &Labels, want: &[&str]) -> bool {
 /// Lands on clean-room on a pull_request run: the first path that names clean-room without intel, or a path
 /// this judge cannot evaluate (fail closed). `None` when every path is clear.
 fn pr_clean_room_reason(ro: &Value, mx: &Mx, events: &[&str]) -> Option<String> {
-    let from_matrix = runs_on_text(ro).is_ok_and(|t| t.to_lowercase().contains("matrix."));
+    let from_matrix = reads_matrix(ro);
     let subject = if from_matrix {
         "matrix row names clean-room"
     } else {
@@ -737,7 +722,7 @@ fn release_fails(
     let mut fails = Vec::new();
     let mut all_clean = true;
     let mut any_outcome = false;
-    let from_matrix = runs_on_text(ro).is_ok_and(|t| t.to_lowercase().contains("matrix."));
+    let from_matrix = reads_matrix(ro);
     for ev in cx.release_events() {
         match runs_on_outcomes(ro, &ev, mx) {
             Err(why) => {
@@ -821,22 +806,25 @@ fn release_outcome_fail(
 enum Ex {
     /// A single-quoted string literal.
     Str(String),
-    /// A number literal.
-    Num(f64),
-    /// The `null` literal.
-    Null,
     /// `fromJSON('…')` of a literal: the decoded JSON value.
     Json(serde_json::Value),
     Bool(bool),
     /// `github.event_name`
     Event,
+    /// `github.ref`, `github.ref_type`, `github.base_ref`, `github.head_ref`: an allowlisted string operand whose
+    /// value is unknown at judge time. Only a comparison or call with a string literal is decided (as an atom).
+    Ref,
     /// `matrix.K`, or `fromJSON(matrix.K)`. Valid only as the whole runs-on expression.
     Matrix(String),
     /// `fromJSON(matrix.K)`: each row is decoded as JSON, then read as labels. Valid only as the whole runs-on.
     MatrixJson(String),
-    /// An input the judge cannot read (`vars.*`, `needs.*`, `inputs.*`, or a comparison with one).
+    /// A runtime status function (`always()`, `success()`, ...): in the allowlist, value unknown at judge time.
     /// Enumerated: each occurrence is true on some paths and false on others.
     Unknown(usize),
+    /// An operand outside the allowlist (a number, `vars.*`/`needs.*`/`inputs.*`, `github.event.*`, a comparison
+    /// that is not event-or-string against event-or-string, an unknown function). It is ONE atom, enumerated like
+    /// `Unknown`: true on some paths and false on others. Only the atoms the grammar decides fix a value.
+    Opaque(usize),
     /// `contains`, `startsWith`, `endsWith` over two arguments.
     Call(&'static str, Vec<Ex>),
     Not(Box<Ex>),
@@ -956,6 +944,12 @@ impl Parser {
         Ex::Unknown(id)
     }
 
+    fn opaque(&mut self) -> Ex {
+        let id = self.atoms;
+        self.atoms += 1;
+        Ex::Opaque(id)
+    }
+
     fn or(&mut self) -> Result<Ex, String> {
         let mut e = self.and()?;
         while self.peek_op("||") {
@@ -967,13 +961,24 @@ impl Parser {
     }
 
     fn and(&mut self) -> Result<Ex, String> {
-        let mut e = self.cmp()?;
+        let first = self.cmp()?;
+        let mut e = self.boolean(first);
         while self.peek_op("&&") {
             self.pos += 1;
             let r = self.cmp()?;
+            let r = self.boolean(r);
             e = Ex::And(Box::new(e), Box::new(r));
         }
         Ok(e)
+    }
+
+    /// A bare ref read as a boolean (no comparison consumed it): one enumerated atom, like any outside input.
+    fn boolean(&mut self, e: Ex) -> Ex {
+        if matches!(e, Ex::Ref) {
+            self.fresh()
+        } else {
+            e
+        }
     }
 
     fn cmp(&mut self) -> Result<Ex, String> {
@@ -988,12 +993,15 @@ impl Parser {
             };
             self.pos += 1;
             let r = self.not()?;
-            // a comparison over any unknown input (even under `||`/`&&`/`!`) is itself unknown: a fresh atom that
-            // every path tries both ways, never a concrete boolean that hides the other branch
-            l = if has_unknown(&l) || has_unknown(&r) {
+            // the allowlist compares `github.event_name` (or a string literal) with a string literal, and nothing
+            // else: any other operand (a number, `0x0`, `true`, a comparison, an input) is an opaque atom
+            l = if is_string_operand(&l) && is_string_operand(&r) {
+                Ex::Eq(Box::new(l), Box::new(r), eq)
+            } else if ref_literal_pair(&l, &r) {
+                // a ref against a literal is decided by the event and the other terms; its truth is an atom
                 self.fresh()
             } else {
-                Ex::Eq(Box::new(l), Box::new(r), eq)
+                self.opaque()
             };
         }
     }
@@ -1002,7 +1010,9 @@ impl Parser {
     fn not(&mut self) -> Result<Ex, String> {
         if self.peek_op("!") {
             self.pos += 1;
-            return Ok(Ex::Not(Box::new(self.not()?)));
+            let inner = self.not()?;
+            let inner = self.boolean(inner);
+            return Ok(Ex::Not(Box::new(inner)));
         }
         self.prim()
     }
@@ -1017,7 +1027,8 @@ impl Parser {
         match t {
             Tok::Op("(") => self.group(),
             Tok::Str(s) => Ok(Ex::Str(s)),
-            Tok::Num(n) => Ok(Ex::Num(n)),
+            // a number is outside the allowlist: its value is not read (no numeric coercion on the decision path)
+            Tok::Num(_) => Ok(self.opaque()),
             Tok::Ident(name) => self.ident_atom(&name.to_lowercase()),
             _ => Err("unexpected token in expression (fail closed)".to_string()),
         }
@@ -1042,6 +1053,8 @@ impl Parser {
             "endswith" => self.call("endsWith"),
             // a niladic status function is a boolean this judge cannot read: enumerated like any unknown input
             _ if niladic_status(l) && self.consume_empty_call() => Ok(self.fresh()),
+            // any other function is outside the allowlist: its arguments are read, and the call is one atom
+            _ if self.peek_op("(") => self.unknown_call(),
             _ => self.named(l),
         }
     }
@@ -1053,7 +1066,7 @@ impl Parser {
             return Err("fromJSON without arguments (fail closed)".to_string());
         }
         self.pos += 1;
-        let arg = self.prim()?;
+        let arg = self.cmp()?;
         if !self.peek_op(")") {
             return Err("fromJSON argument is not closed (fail closed)".to_string());
         }
@@ -1062,9 +1075,15 @@ impl Parser {
             Ex::Str(s) => {
                 let v: serde_json::Value = serde_json::from_str(&s)
                     .map_err(|e| format!("fromJSON literal is not JSON (fail closed): {e}"))?;
+                // a number or null is an operand outside the allowlist: undecided, never coerced
+                if matches!(v, serde_json::Value::Number(_) | serde_json::Value::Null) {
+                    return Ok(self.opaque());
+                }
                 Ok(Ex::Json(v))
             }
             Ex::Matrix(k) => Ok(Ex::MatrixJson(k)),
+            // the decoded value IS a runner label set: an outside argument names labels the judge cannot read, so
+            // it stays fail closed (a whole-expression refusal). Per-atom enumeration covers conditions, not labels.
             _ => Err("fromJSON of an unmodelled input (fail closed)".to_string()),
         }
     }
@@ -1075,10 +1094,10 @@ impl Parser {
             return Err(format!("{name} without arguments (fail closed)"));
         }
         self.pos += 1;
-        let mut args = vec![self.or()?];
+        let mut args = vec![self.cmp()?];
         while self.peek_op(",") {
             self.pos += 1;
-            args.push(self.or()?);
+            args.push(self.cmp()?);
         }
         if !self.peek_op(")") {
             return Err(format!("{name} is not closed (fail closed)"));
@@ -1087,10 +1106,30 @@ impl Parser {
         if args.len() != 2 {
             return Err(format!("{name} takes two arguments (fail closed)"));
         }
-        if args.iter().any(has_unknown) {
+        if ref_literal_pair(&args[0], &args[1]) {
             return Ok(self.fresh());
         }
+        if !args.iter().all(is_string_operand) {
+            return Ok(self.opaque());
+        }
         Ok(Ex::Call(name, args))
+    }
+
+    /// An unknown function call, after its name: the arguments must parse, and the whole call is one atom.
+    fn unknown_call(&mut self) -> Result<Ex, String> {
+        self.pos += 1;
+        if !self.peek_op(")") {
+            self.cmp()?;
+            while self.peek_op(",") {
+                self.pos += 1;
+                self.cmp()?;
+            }
+        }
+        if !self.peek_op(")") {
+            return Err("function call is not closed (fail closed)".to_string());
+        }
+        self.pos += 1;
+        Ok(self.opaque())
     }
 
     /// Consumes an empty `()` call that follows a niladic function name. `false` leaves the position unchanged.
@@ -1102,37 +1141,43 @@ impl Parser {
         false
     }
 
-    /// A bare identifier: a literal word, `github.event_name`, a `matrix.K`, or a `vars.`/`needs.`/`inputs.`
-    /// input the judge enumerates. Any other property access fails closed.
+    /// A bare identifier: a literal word, `github.event_name`, a ref, a `matrix.K`, or any other property
+    /// (`vars.*`, `needs.*`, `github.event.*`, ...). Every property outside the allowlist is one atom.
     fn named(&mut self, l: &str) -> Result<Ex, String> {
         Ok(match l {
             "true" => Ex::Bool(true),
             "false" => Ex::Bool(false),
-            "null" => Ex::Null,
             "github.event_name" => Ex::Event,
-            _ => {
-                if let Some(k) = l.strip_prefix("matrix.").filter(|k| !k.is_empty()) {
-                    Ex::Matrix(k.to_string())
-                } else if ["vars.", "needs.", "inputs.", "github.event.schedule"]
-                    .iter()
-                    .any(|p| l.starts_with(p))
-                {
-                    self.fresh()
-                } else {
-                    return Err(format!("property {l} is not modelled (fail closed)"));
-                }
-            }
+            "github.ref" | "github.ref_type" | "github.base_ref" | "github.head_ref" => Ex::Ref,
+            _ => match l.strip_prefix("matrix.").filter(|k| !k.is_empty()) {
+                Some(k) => Ex::Matrix(k.to_string()),
+                // `null`, a number-valued input, and every other property: outside the allowlist, one atom
+                None => self.opaque(),
+            },
         })
     }
 }
 
-/// Whether any unknown input (`vars.`, `needs.`, `inputs.`) sits anywhere under `e`.
-fn has_unknown(e: &Ex) -> bool {
+/// An operand the allowlist can compare or pass to a call: `github.event_name` or a string literal.
+fn is_string_operand(e: &Ex) -> bool {
+    matches!(e, Ex::Event | Ex::Str(_))
+}
+
+/// A ref operand (`github.ref` and kin) with a string literal, on either side: the allowlist's only ref form.
+fn ref_literal_pair(l: &Ex, r: &Ex) -> bool {
+    matches!((l, r), (Ex::Ref, Ex::Str(_)) | (Ex::Str(_), Ex::Ref))
+}
+
+/// Whether an operand outside the allowlist sits anywhere under `e`. Used by the tests: the judge itself enumerates
+/// each such atom and never reads the whole expression as undecided.
+#[cfg(test)]
+fn has_opaque(e: &Ex) -> bool {
     match e {
-        Ex::Unknown(_) => true,
-        Ex::Not(a) => has_unknown(a),
-        Ex::Call(_, args) => args.iter().any(has_unknown),
-        Ex::And(a, b) | Ex::Or(a, b) | Ex::Eq(a, b, _) => has_unknown(a) || has_unknown(b),
+        // a bare ref that no comparison consumed is a value the judge cannot read: undecided
+        Ex::Opaque(_) | Ex::Ref => true,
+        Ex::Not(a) => has_opaque(a),
+        Ex::Call(_, args) => args.iter().any(has_opaque),
+        Ex::And(a, b) | Ex::Or(a, b) | Ex::Eq(a, b, _) => has_opaque(a) || has_opaque(b),
         _ => false,
     }
 }
@@ -1184,69 +1229,38 @@ fn check_matrix(e: &Ex, root: bool) -> Result<(), String> {
 /// A runtime value, with GitHub Actions' types. `J` is an array or object from `fromJSON`.
 #[derive(Debug, Clone, PartialEq)]
 enum V {
-    Null,
     B(bool),
-    N(f64),
     S(String),
     J(serde_json::Value),
 }
 
-/// A `fromJSON` value as a runtime value: scalars keep their type; arrays and objects are `J`.
-fn from_json_value(j: &serde_json::Value) -> V {
+/// A `fromJSON` value as a runtime value: a string is a string, a boolean is a boolean, an array or object is `J`.
+/// A `null` or a number is not modelled here (fails closed): no label set or truthiness is read from it.
+fn from_json_value(j: &serde_json::Value) -> Result<V, String> {
     match j {
-        serde_json::Value::Null => V::Null,
-        serde_json::Value::Bool(b) => V::B(*b),
-        serde_json::Value::Number(n) => V::N(n.as_f64().unwrap_or(f64::NAN)),
-        serde_json::Value::String(s) => V::S(s.clone()),
-        other => V::J(other.clone()),
+        serde_json::Value::Bool(b) => Ok(V::B(*b)),
+        serde_json::Value::String(s) => Ok(V::S(s.clone())),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => Ok(V::J(j.clone())),
+        _ => Err("fromJSON null or number is not modelled (fail closed)".to_string()),
     }
 }
 
-/// GitHub truthiness: `false`, `0`, `NaN`, `''` and `null` are falsy; every other value is truthy.
+/// GitHub truthiness: `false`, `''` are falsy; every other value is truthy.
 fn truthy(v: &V) -> bool {
     match v {
-        V::Null => false,
         V::B(b) => *b,
-        V::N(n) => *n != 0.0 && !n.is_nan(),
         V::S(s) => !s.is_empty(),
         V::J(_) => true,
     }
 }
 
-/// GitHub's number coercion for a comparison: `null` is 0, a boolean is 1 or 0, a string is its number
-/// (empty is 0, anything unparseable is NaN). An array or object cannot be compared: fails closed.
-fn to_number(v: &V) -> Result<f64, String> {
-    Ok(match v {
-        V::Null => 0.0,
-        V::B(b) => {
-            if *b {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        V::N(n) => *n,
-        V::S(s) => {
-            let t = s.trim();
-            if t.is_empty() {
-                0.0
-            } else {
-                t.parse::<f64>().unwrap_or(f64::NAN)
-            }
-        }
-        V::J(_) => return Err("array or object in a comparison (fail closed)".to_string()),
-    })
-}
-
-/// GitHub's loose equality: strings compare case-insensitively; same-typed values compare directly;
-/// mixed types are compared as numbers.
+/// Equality of the two operands the allowlist admits: both strings, compared case-insensitively. Any other
+/// pair fails closed. No numeric coercion: `'0x0' == 0` is not read here (its `0` is an opaque atom).
 fn loose_eq(a: &V, b: &V) -> Result<bool, String> {
-    Ok(match (a, b) {
-        (V::S(x), V::S(y)) => x.eq_ignore_ascii_case(y),
-        (V::B(x), V::B(y)) => x == y,
-        (V::Null, V::Null) => true,
-        _ => to_number(a)? == to_number(b)?,
-    })
+    match (a, b) {
+        (V::S(x), V::S(y)) => Ok(x.eq_ignore_ascii_case(y)),
+        _ => Err("comparison of a non-string operand (fail closed)".to_string()),
+    }
 }
 
 /// The label set a runs-on value names: a string is split like a literal; a JSON array is one label per item.
@@ -1269,12 +1283,11 @@ fn labels_of(v: &V) -> Result<Labels, String> {
 fn eval(e: &Ex, event: &str, pick: &[bool]) -> Result<V, String> {
     Ok(match e {
         Ex::Str(s) => V::S(s.clone()),
-        Ex::Num(n) => V::N(*n),
-        Ex::Null => V::Null,
-        Ex::Json(j) => from_json_value(j),
+        Ex::Json(j) => from_json_value(j)?,
         Ex::Bool(b) => V::B(*b),
         Ex::Event => V::S(event.to_string()),
-        Ex::Unknown(i) => V::B(pick[*i]),
+        Ex::Unknown(i) | Ex::Opaque(i) => V::B(pick[*i]),
+        Ex::Ref => return Err("github.ref used as a value (fail closed)".to_string()),
         Ex::Matrix(_) | Ex::MatrixJson(_) => {
             return Err("matrix reference outside a runs-on value (fail closed)".to_string())
         }
@@ -1336,23 +1349,75 @@ pub fn can_run_on(if_text: &str, event: &str) -> bool {
         None if t.contains("${{") || t.contains("}}") => return true,
         None => t,
     };
+    // An `if:` that does not parse is undecided: it can run on every event. Otherwise every outside-the-allowlist
+    // atom is enumerated, so an event is ruled out only when the expression is falsy for every assignment of them.
     let Ok((ast, n)) = parse(src) else {
-        // a whole `if:` this judge cannot parse (`github.event.pull_request.draft != true`) still cannot run on
-        // `event` when one of its top-level `&&` operands is falsy there: `A && B` is falsy whenever `A` is
-        return !conjuncts(src)
-            .iter()
-            .any(|(ast, n)| falsy_on_event(ast, *n, event));
+        return true;
     };
     picks(n)
         .iter()
         .any(|p| !matches!(eval(&ast, event, p), Ok(v) if !truthy(&v)))
 }
 
-/// True when the expression is falsy for every assignment of its unknown inputs on `event`.
-fn falsy_on_event(ast: &Ex, n: usize, event: &str) -> bool {
-    picks(n)
-        .iter()
-        .all(|p| matches!(eval(ast, event, p), Ok(v) if !truthy(&v)))
+/// The events the judge walks for an `if:` and the runs-on expressions in `runs_on`: every event the lib models
+/// (`KNOWN_EVENTS`), every event name the parsed expressions compare `github.event_name` with, and
+/// `ANY_OTHER_EVENT`, which stands for every event no literal names. Fails only when a `${{ }}` text is not a
+/// single expression; an expression that does not parse is undecided and is judged on every event.
+pub fn compared_events(if_text: &str, runs_on: &Value) -> Result<Vec<String>, String> {
+    // the `if:` is an expression; a runs-on text is one only when it carries `${{ }}` (a plain label is not read)
+    let mut texts: Vec<&str> = Vec::new();
+    if !if_text.trim().is_empty() {
+        texts.push(if_text);
+    }
+    match runs_on {
+        Value::String(s) if s.contains("${{") => texts.push(s),
+        Value::Sequence(items) => texts.extend(
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| s.contains("${{")),
+        ),
+        _ => {}
+    }
+    let mut out: Vec<String> = KNOWN_EVENTS.iter().map(|e| (*e).to_string()).collect();
+    for t in texts {
+        let t = t.trim();
+        let src = if t.contains("${{") {
+            single_expr(t).ok_or_else(|| format!("cannot list the events of {t} (fail closed)"))?
+        } else {
+            t
+        };
+        // an expression outside the grammar is undecided: `can_run_on` takes it on every event, `ANY_OTHER_EVENT`
+        // included, so the literals it might name add no judgement and are not listed
+        let Ok((ast, _)) = parse(src) else {
+            continue;
+        };
+        for lit in event_literals_of(&ast) {
+            if !out.contains(&lit) {
+                out.push(lit);
+            }
+        }
+    }
+    out.push(ANY_OTHER_EVENT.to_string());
+    Ok(out)
+}
+
+/// The string literals an `github.event_name` comparison names, in the parsed expression.
+fn event_literals_of(e: &Ex) -> Vec<String> {
+    match e {
+        Ex::Eq(a, b, _) => match (a.as_ref(), b.as_ref()) {
+            (Ex::Event, Ex::Str(s)) | (Ex::Str(s), Ex::Event) => vec![s.to_lowercase()],
+            _ => Vec::new(),
+        },
+        Ex::Not(a) => event_literals_of(a),
+        Ex::Call(_, args) => args.iter().flat_map(event_literals_of).collect(),
+        Ex::And(a, b) | Ex::Or(a, b) => {
+            let mut v = event_literals_of(a);
+            v.extend(event_literals_of(b));
+            v
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Every assignment of the unknown inputs: 2^n paths.
@@ -1405,13 +1470,17 @@ fn matrix_outcomes(ast: &Ex, mx: &Mx) -> Option<Result<Vec<Labels>, String>> {
     })
 }
 
-/// Every label set an expression lands on across the paths of its unknown inputs; none at all fails closed.
+/// Every label set an expression lands on across the assignments of its outside-the-allowlist atoms. The grammar's
+/// own atoms are fixed by the event, so a falsy outcome that every assignment shares names no runner: the job is
+/// not run on this event, and nothing is dropped from a path that is taken. A falsy outcome that one assignment
+/// reaches while another reaches a label is a path with no runner label the grammar cannot rule out: fail closed.
 fn expr_outcomes(ast: &Ex, n: usize, event: &str, t: &str) -> Result<Vec<Labels>, String> {
     let mut out: Vec<Labels> = Vec::new();
+    let mut falsy = false;
     for pick in picks(n) {
         let v = eval(ast, event, &pick)?;
-        // a falsy value on this path names no runner: the job does not run there (`cond && fromJSON(A)`, `cond` false)
         if !truthy(&v) {
+            falsy = true;
             continue;
         }
         let l = labels_of(&v).map_err(|e| format!("{e}: {t}"))?;
@@ -1419,9 +1488,9 @@ fn expr_outcomes(ast: &Ex, n: usize, event: &str, t: &str) -> Result<Vec<Labels>
             out.push(l);
         }
     }
-    if out.is_empty() {
+    if falsy && !out.is_empty() {
         return Err(format!(
-            "runs-on names no runner on any path (a judge passes only on positive evidence, fail closed): {t}"
+            "a path with no runner label is reachable and cannot be proven not taken (fail closed): {t}"
         ));
     }
     Ok(out)
@@ -1431,34 +1500,51 @@ fn expr_outcomes(ast: &Ex, n: usize, event: &str, t: &str) -> Result<Vec<Labels>
 /// elements' outcomes, so a clean-room value in any element (any matrix row) is seen.
 pub fn runs_on_outcomes(v: &Value, event: &str, mx: &Mx) -> Result<Vec<Labels>, String> {
     match v {
-        Value::String(s) => element_outcomes(s, event, mx),
-        Value::Sequence(items) => {
-            let mut acc: Vec<Labels> = vec![Vec::new()];
-            for it in items {
-                let Value::String(s) = it else {
-                    return Err("runs-on list holds a non-string item (fail closed)".to_string());
-                };
-                let opts = element_outcomes(s, event, mx)?;
-                let mut next = Vec::new();
-                for a in &acc {
-                    for o in &opts {
-                        let mut c = a.clone();
-                        c.extend(o.iter().cloned());
-                        next.push(c);
-                    }
-                }
-                if next.len() > MAX_OUTCOMES {
-                    return Err("runs-on expands to too many label sets (fail closed)".to_string());
-                }
-                acc = next;
+        Value::String(s) => {
+            let outs = element_outcomes(s, event, mx)?;
+            if outs.is_empty() {
+                return Err(format!(
+                    "runs-on names no runner on any path (a judge passes only on positive evidence, fail closed): {s}"
+                ));
             }
-            if acc.is_empty() {
-                return Err("runs-on names no runner on any path (fail closed)".to_string());
-            }
-            Ok(acc)
+            Ok(outs)
         }
+        Value::Sequence(items) => sequence_outcomes(items, event, mx),
         _ => Err("runs-on is not a scalar or a list (fail closed)".to_string()),
     }
+}
+
+/// The cartesian product of a runs-on list's elements' outcomes on `event`. A falsy element adds no label set.
+fn sequence_outcomes(items: &[Value], event: &str, mx: &Mx) -> Result<Vec<Labels>, String> {
+    let mut acc: Vec<Labels> = vec![Vec::new()];
+    let mut named = false;
+    for it in items {
+        let Value::String(s) = it else {
+            return Err("runs-on list holds a non-string item (fail closed)".to_string());
+        };
+        let opts = element_outcomes(s, event, mx)?;
+        // a falsy element on this event adds no label set: the job runs on the labels that remain
+        if opts.is_empty() {
+            continue;
+        }
+        named = true;
+        let mut next = Vec::new();
+        for a in &acc {
+            for o in &opts {
+                let mut c = a.clone();
+                c.extend(o.iter().cloned());
+                next.push(c);
+            }
+        }
+        if next.len() > MAX_OUTCOMES {
+            return Err("runs-on expands to too many label sets (fail closed)".to_string());
+        }
+        acc = next;
+    }
+    if !named || acc.is_empty() {
+        return Err("runs-on names no runner on any path (fail closed)".to_string());
+    }
+    Ok(acc)
 }
 
 /// The modelled `strategy.matrix`: each dimension's rows and each literal `include` row, keyed by lowercase name.
@@ -1640,8 +1726,9 @@ pub fn matrix_model(job: &Mapping) -> Mx {
 ///      sole trigger is workflow_dispatch.
 /// Returns `(job id, why)` for each refused job. A trigger this judge cannot read is refused by `judge_text`.
 pub fn runs_on_shape_refusals(top: &Mapping) -> Vec<(String, String)> {
-    let Ok(names) = triggers(top) else {
-        return Vec::new();
+    let names = match triggers(top) {
+        Ok(n) => n,
+        Err(why) => return vec![("on".to_string(), why)],
     };
     let dispatch_only = names.len() == 1 && names[0] == "workflow_dispatch";
     let Some(Value::Mapping(jobs)) = get(top, "jobs") else {
@@ -1661,14 +1748,21 @@ pub fn runs_on_shape_refusals(top: &Mapping) -> Vec<(String, String)> {
 
 fn job_shape(job: &Mapping, dispatch_only: bool) -> Result<(), String> {
     if let Some(Value::Mapping(with)) = key(job, "with") {
-        if let Some(Value::String(s)) = key(&with, "runs_on") {
-            if s.contains("${{") {
-                expr_shape(&s, job)?;
-            } else if s.trim_start().starts_with(['[', '"']) {
-                // A literal JSON label list or string, decoded by the callee's fromJSON.
-                let v: serde_json::Value = serde_json::from_str(s.trim())
-                    .map_err(|_| "a with.runs_on JSON text that does not decode".to_string())?;
-                literal_labels(&v).map_err(|e| format!("with.runs_on: {e}"))?;
+        match key(&with, "runs_on") {
+            None | Some(Value::Sequence(_)) => {}
+            Some(Value::String(s)) => {
+                if s.contains("${{") {
+                    expr_shape(&s, job)?;
+                } else if s.trim_start().starts_with(['[', '"']) {
+                    // A literal JSON label list or string, decoded by the callee's fromJSON.
+                    let v: serde_json::Value = serde_json::from_str(s.trim())
+                        .map_err(|_| "a with.runs_on JSON text that does not decode".to_string())?;
+                    literal_labels(&v).map_err(|e| format!("with.runs_on: {e}"))?;
+                }
+            }
+            // a number, null, bool or map is not a runner label set the judge can read (fail closed)
+            Some(_) => {
+                return Err("with.runs_on is neither a string nor a sequence (fail closed)".into())
             }
         }
     }
@@ -1966,8 +2060,13 @@ mod tests {
     #[test]
     fn not_binds_tighter_than_equality() {
         assert!(!push_only("!github.event_name != 'push'"));
-        let all = all_paths("!'a' == 'b'", "push").expect("parses");
-        assert!(all.iter().all(|v| !truthy(v)), "{all:?}");
+        // `!'a'` is a non-literal operand of `==`: outside the allowlist, so undecided (never coerced)
+        assert!(undecided("!'a' == 'b'"));
+    }
+
+    /// The expression lies partly outside the allowlist, so no event is ruled out and no path is dropped.
+    fn undecided(src: &str) -> bool {
+        has_opaque(&parse(src).expect("parses").0)
     }
 
     #[test]
@@ -1980,28 +2079,23 @@ mod tests {
         );
     }
 
-    // agy-0 item 3: a boolean compared with a string coerces to a number (false == '' is 0 == 0)
+    // agy8: no coercion. A boolean compared with a string is outside the allowlist: undecided, not `0 == 0`
     #[test]
-    fn boolean_equals_empty_string_coerces_to_zero() {
+    fn boolean_equals_empty_string_is_undecided() {
         assert!(!push_only("(github.event_name == 'push') == ''"));
-        let all = all_paths("false == ''", "pull_request").expect("parses");
-        assert!(all.iter().all(truthy), "{all:?}");
+        assert!(undecided("false == ''"));
     }
 
     #[test]
-    fn null_equals_zero_and_empty_string() {
-        let all = all_paths("null == 0", "push").expect("parses");
-        assert!(all.iter().all(truthy), "{all:?}");
-        let all = all_paths("null == ''", "push").expect("parses");
-        assert!(all.iter().all(truthy), "{all:?}");
+    fn null_equals_zero_and_empty_string_are_undecided() {
+        assert!(undecided("null == 0"));
+        assert!(undecided("null == ''"));
     }
 
     #[test]
-    fn numbers_and_bools_compare_numerically() {
-        let all = all_paths("1 == true", "push").expect("parses");
-        assert!(all.iter().all(truthy), "{all:?}");
-        let all = all_paths("'true' == true", "push").expect("parses");
-        assert!(all.iter().all(|v| !truthy(v)), "{all:?}");
+    fn numbers_and_bools_are_undecided() {
+        assert!(undecided("1 == true"));
+        assert!(undecided("'true' == true"));
     }
 
     #[test]
@@ -2013,26 +2107,55 @@ mod tests {
     // agy-0 item 3: fromJSON of a falsy scalar is falsy; fromJSON('[]') is an array, which is truthy
     #[test]
     fn fromjson_falsy_scalars_are_falsy() {
-        for src in [
-            "fromJSON('false')",
-            "fromJSON('0')",
-            "fromJSON('null')",
-            "fromJSON('\"\"')",
-        ] {
+        for src in ["fromJSON('false')", "fromJSON('\"\"')"] {
             let all = all_paths(src, "push").expect("parses");
             assert!(all.iter().all(|v| !truthy(v)), "{src}: {all:?}");
+        }
+        // a number or null decoded from fromJSON is outside the allowlist: undecided, never a falsy value
+        for src in ["fromJSON('0')", "fromJSON('null')"] {
+            assert!(undecided(src), "{src}");
         }
         let all = all_paths("fromJSON('[]')", "push").expect("parses");
         assert!(all.iter().all(truthy), "{all:?}");
     }
 
     #[test]
-    fn fromjson_null_is_falsy_in_a_runs_on_ternary() {
+    fn fromjson_null_in_a_runs_on_ternary_fails_closed() {
+        // `fromJSON('null')` is undecided, so the ternary can yield a boolean: no label set, the runs-on is refused
         let ro = "${{ fromJSON('null') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}";
-        let sets = label_sets(ro, "pull_request");
+        assert!(outs(ro, "pull_request").is_err());
+    }
+
+    // agy8 item 1: the events the judge walks come from the parsed AST, on either side of the comparison
+    #[test]
+    fn compared_events_read_the_parsed_ast_on_both_sides() {
+        let evs = compared_events(
+            "${{ 'quirky-event'==github.event_name || github.event_name != 'other-event' }}",
+            &serde_yaml::Value::Null,
+        )
+        .expect("lists");
+        assert!(evs.iter().any(|e| e == "quirky-event"), "{evs:?}");
+        assert!(evs.iter().any(|e| e == "other-event"), "{evs:?}");
+        assert!(evs.iter().any(|e| e == ANY_OTHER_EVENT), "{evs:?}");
+    }
+
+    // agy8 item 2: a path not taken is dropped only when the grammar proves it; an empty-label path is a FAIL
+    #[test]
+    fn decided_falsy_path_is_dropped_and_an_undecided_one_fails() {
+        let decided = "${{ github.event_name == 'push' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') }}";
         assert!(
-            sets.iter().all(|o| o.iter().any(|t| t == "clean-room")),
-            "{sets:?}"
+            outs(decided, "pull_request").is_err(),
+            "no runner on any path"
+        );
+        assert!(
+            outs(decided, "push").is_ok(),
+            "the taken path keeps its labels"
+        );
+        let undecided =
+            "${{ vars.X == 'a' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') }}";
+        assert!(
+            outs(undecided, "pull_request").is_err(),
+            "a falsy path the grammar cannot prove not taken is a FAIL"
         );
     }
 
@@ -2126,10 +2249,52 @@ mod tests {
 
     // agy-1 item 4 / agy-0 item 3: the evaluator's constructs and the fail-closed boundary
     #[test]
-    fn unmodelled_property_fails_closed() {
-        assert!(parse("github.event.pull_request.draft").is_err());
-        assert!(parse("github.ref == 'refs/heads/main'").is_err());
+    fn outside_property_is_one_atom() {
+        // agy8 refinement: a property outside the allowlist is ONE enumerated atom, never a parse failure
+        assert!(parse("github.event.pull_request.draft").is_ok());
+        assert!(undecided("github.event.pull_request.draft != true"));
         assert!(parse("vars.PR_SPOT_OPTIN == '1'").is_ok());
+        // the ref family is in the allowlist: a comparison with a literal is an in-grammar atom, not an outside one
+        assert!(!undecided("github.ref == 'refs/heads/main'"));
+        assert!(!undecided("startsWith(github.ref, 'refs/tags/')"));
+    }
+
+    // agy8 refinement: per-atom, not per-expression. A falsy grammar atom makes the `&&` falsy whatever the outside atom.
+    #[test]
+    fn falsy_grammar_conjunct_rules_out_an_event_despite_an_outside_atom() {
+        assert!(push_only(
+            "github.event_name == 'push' && needs.x.outputs.y != '1'"
+        ));
+        assert!(push_only(
+            "github.event_name == 'push' && github.event.pull_request.draft != true"
+        ));
+        assert!(!can_run_on(
+            "github.event_name == 'push' && needs.x.result == 'success'",
+            "pull_request"
+        ));
+        assert!(can_run_on(
+            "github.event_name == 'push' && needs.x.result == 'success'",
+            "push"
+        ));
+    }
+
+    // agy8 refinement: a comparison over a number or a hex string is one outside atom, never coerced
+    #[test]
+    fn number_comparison_is_one_undecided_atom() {
+        assert!(undecided("'0x0' == 0"));
+        assert!(!push_only("'0x0' == 0"));
+        assert!(can_run_on(
+            "'0x1' == 1 || github.event_name == 'push'",
+            "pull_request"
+        ));
+    }
+
+    // agy8 refinement: an unknown function is one atom, and its arguments must still parse
+    #[test]
+    fn unknown_function_is_one_atom() {
+        assert!(undecided("hashFiles('a') == 'x'"));
+        assert!(!push_only("hashFiles('a') == 'x'"));
+        assert!(parse("hashFiles('a' || 'b') == 'x'").is_err());
     }
 
     #[test]
