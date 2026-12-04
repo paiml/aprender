@@ -197,7 +197,8 @@ impl MapLab {
         self.after(out)
     }
 
-    /// Performs a full base layer paint of all cells.
+    /// Performs one full repaint of every cell with the ACTIVE lens's values (the same path
+    /// `lens_render` uses; the lab has no separate base-only paint), then refills the pan cache.
     ///
     /// # Errors
     ///
