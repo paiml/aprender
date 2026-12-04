@@ -19,21 +19,25 @@ writable_dir() { # dir -> 0 when a file can be created and removed in it
   return 0
 }
 
-probe_writable() { # dir -> 0 when dir and every entry sccache writes into below it is usable
+shard_ok() { # path -> 0 when path is absent, or a directory sccache can read, write and traverse
+  if [ -L "$1" ] && [ ! -e "$1" ]; then return 1; fi # dangling symlink: -e follows the link and hides it
+  [ -e "$1" ] || return 0                             # absent, or gone since the glob: sccache creates it
+  [ -d "$1" ] && [ -r "$1" ] && [ -w "$1" ] && [ -x "$1" ]
+}
+
+probe_writable() { # dir -> 0 when dir and every shard dir sccache writes into below it is usable
   writable_dir "${1:?}" || return 1
   # sccache dies with "fatal error" when it cannot create preprocessor/ (guard-cargo#m5 rc=101), and the
-  # 0-f shard dirs (top level and nested, incl. preprocessor/x/y) must be usable too. Only sccache's own
-  # subtrees are walked: hex dirs and preprocessor/, so lost+found or a stray entry cannot force a fallback.
-  # -H follows a symlinked DIR itself. Cache objects at hex/hex/<hash> are pruned unseen, never stat'ed.
-  # The name tests come before -type. A mode-300 shard dir fails -readable, so it is a blocker too.
-  # An unreadable subtree makes find fail, which is a blocker, not a pass. One bounded find, first hit wins.
-  local bad=""
-  bad=$(find -H "$1" -mindepth 1 -maxdepth 3 \
-    \( ! -path "$1/*/*" ! -name '[0-9a-f]' ! -name preprocessor \) -prune -o \
-    \( -path "$1/*/*/*" ! -path "$1/preprocessor/*" \) -prune -o \
-    \( \( -name '[0-9a-f]' -o -name preprocessor \) ! -type d -o -type d \( ! -readable -o ! -writable -o ! -executable \) -o -type l -xtype l \) \
-    -print -quit 2>/dev/null) || return 1
-  [ -z "$bad" ]
+  # 0-f shard dirs (top level and nested, incl. preprocessor/x/y) must be usable too. Only these names are
+  # checked: <dir>/h, <dir>/h/h, preprocessor, preprocessor/h, preprocessor/h/h (h = 0-f). Globs list shard
+  # names; no cache object is opened, read or stat'ed, so a concurrent create or unlink cannot fail the
+  # probe, and lost+found or a stray entry cannot force a fallback. Checks run top-down and stop at the first
+  # blocker, so a shard that cannot be read is never globbed into.
+  local p
+  for p in "$1"/[0-9a-f] "$1"/preprocessor; do shard_ok "$p" || return 1; done
+  for p in "$1"/[0-9a-f]/[0-9a-f] "$1"/preprocessor/[0-9a-f]; do shard_ok "$p" || return 1; done
+  for p in "$1"/preprocessor/[0-9a-f]/[0-9a-f]; do shard_ok "$p" || return 1; done
+  return 0
 }
 
 choose() { # dir -> chosen dir on stdout, one log line on stderr when it fell back
