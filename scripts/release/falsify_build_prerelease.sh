@@ -107,6 +107,18 @@ expect_rc short_sha 2
 run --sha "$SHA" --ci-state success --remote-tags "$WORK/tags-empty" --now 202612042012 --bogus
 expect_rc unknown_flag 2
 
+# 6b. a value flag given last with no value must be a usage error, not a hang (timeout guards the row)
+for flag in --sha --ci-state --remote-tags --now; do
+	out="$(timeout 5 bash "$SCRIPT" --sha "$SHA" --ci-state success --remote-tags "$WORK/tags-empty" --now 202612042012 "$flag" 2>&1)"
+	rc=$?
+	expect_rc "last_${flag#--}_no_value" 2
+done
+
+# 6c. the tag list must be a regular file: a directory is refused, never read as "no tags"
+run --sha "$SHA" --ci-state success --remote-tags "$WORK" --now 202612042012
+expect_rc remote_tags_dir 2
+expect_lacks remote_tags_dir_no_plan "gh release create"
+
 # 7. no row may have called gh
 if [ -e "$WORK/gh-called" ]; then
 	fail=$((fail + 1))
