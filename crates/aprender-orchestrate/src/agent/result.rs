@@ -99,7 +99,7 @@ pub enum AgentError {
         /// Tokens available.
         available: usize,
     },
-    /// #4600: the request handed to the driver carried less than the prompt sent.
+    /// #4600: the request handed to the driver does not carry the prompt sent; its bytes differ.
     #[error("input not consumed: {consumed} of {sent} prompt bytes reached the request")]
     InputNotConsumed {
         /// Prompt bytes the caller passed.

@@ -235,6 +235,20 @@ fn falsify_4600_008_oversized_input_is_refused() {
     );
 }
 
+/// FALSIFY-4600-010: the cap is checked on the raw prompt before the context window truncates
+/// anything. A 1 MiB + 1 byte prompt through the loop, in a 262144-token window, is
+/// `input_too_large`, not `context_overflow`.
+#[tokio::test]
+async fn falsify_4600_010_loop_refuses_over_cap_before_truncation() {
+    let prompt = "a".repeat(MAX_RECORDED_INPUT_BYTES + 1);
+    let err = run(&prompt, 262_144).await.expect_err("a 1 MiB + 1 byte prompt was recorded");
+    assert!(
+        matches!(err, AgentError::InputTooLarge { bytes, max }
+            if bytes == MAX_RECORDED_INPUT_BYTES + 1 && max == MAX_RECORDED_INPUT_BYTES),
+        "got {err:?}"
+    );
+}
+
 /// FALSIFY-4600-009: a request that carries more bytes than the prompt is not an exact match and
 /// is refused, not recorded as consumed.
 #[test]

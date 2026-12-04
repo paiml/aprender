@@ -237,6 +237,9 @@ async fn reason_step(
     system: &str,
     context: &ContextManager,
 ) -> Result<(CompletionResponse, InputRecord), AgentError> {
+    // The cap is checked on the raw prompt before truncation, so an oversized prompt is refused as
+    // `input_too_large` rather than as a context overflow the truncation would raise first.
+    InputRecord::check_cap(prompt)?;
     let truncated_messages = truncate_messages(messages, context)?;
     let input = InputRecord::measure(prompt, &truncated_messages, context)?;
 

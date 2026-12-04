@@ -28,20 +28,35 @@ pub struct InputRecord {
 }
 
 impl InputRecord {
+    /// Refuse a raw prompt over [`MAX_RECORDED_INPUT_BYTES`]. Called on the prompt as the caller
+    /// passed it, before the context window truncates anything, so an oversized prompt is
+    /// `input_too_large` whatever the window size.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentError::InputTooLarge`] when `prompt` is larger than the cap.
+    pub(super) fn check_cap(prompt: &str) -> Result<(), AgentError> {
+        let sent = prompt.len();
+        if sent > MAX_RECORDED_INPUT_BYTES {
+            return Err(AgentError::InputTooLarge { bytes: sent, max: MAX_RECORDED_INPUT_BYTES });
+        }
+        Ok(())
+    }
+
     /// Measure `prompt` against `request`, whose last `User` message is the current turn's.
     ///
     /// # Errors
     ///
-    /// [`AgentError::InputNotConsumed`] when fewer bytes are in the request than were sent.
+    /// [`AgentError::InputTooLarge`] when `prompt` is over the cap;
+    /// [`AgentError::InputNotConsumed`] when the request's current-turn message bytes differ from
+    /// the prompt.
     pub(super) fn measure(
         prompt: &str,
         request: &[Message],
         context: &ContextManager,
     ) -> Result<Self, AgentError> {
+        Self::check_cap(prompt)?;
         let sent = prompt.len();
-        if sent > MAX_RECORDED_INPUT_BYTES {
-            return Err(AgentError::InputTooLarge { bytes: sent, max: MAX_RECORDED_INPUT_BYTES });
-        }
         let message = request.iter().rev().find(|m| matches!(m, Message::User(_)));
         let carried = match message {
             Some(Message::User(text)) => text.as_bytes(),
