@@ -3,7 +3,7 @@
 #
 #   scripts/ci/pr_fast_plan.sh BASE HEAD OUTDIR
 #
-# Writes OUTDIR/mode.txt and OUTDIR/crates.txt.
+# Writes OUTDIR/mode.txt, OUTDIR/crates.txt and OUTDIR/tests.txt (SOME: the non-gated test targets of direct crates).
 #   ALL   the whole workspace (pr_fast_cargo.sh states the commands). Root Cargo.toml, Cargo.lock, toolchain,
 #         .cargo/, .github/, ci/, scripts/, a crate manifest, build.rs or non-.rs crate file, a CORE crate, a
 #         build-input contract or doc, an empty diff, and ANY path that cannot be mapped to a package.
@@ -28,6 +28,9 @@ root="${AFFECTED_ROOT:-$(git rev-parse --show-toplevel)}"
 git -c core.quotepath=off diff --no-renames --name-only "$base...$head" > "$out/changed.txt" \
   || { echo "::error::git diff $base...$head failed; pr-fast cannot compute its crate set" >&2; exit 1; }
 : > "$out/crates.txt"
+# SOME only: "<crate> <test target>" for each direct crate's test target WITHOUT required-features (a target with
+# features that are off makes `cargo test --test <name>` fail). Made here because the sovereign-ci image has no jq.
+: > "$out/tests.txt"
 finish() { # mode reason
   echo "$1" > "$out/mode.txt"
   [ "$1" = SOME ] || : > "$out/crates.txt"
@@ -102,5 +105,13 @@ while IFS= read -r c; do
         elif . == "bin" or . == "test" then . else empty end] | unique | join(",")' "$meta_file")"
   [ -n "$kinds" ] || { echo "::error::no lib, bin or test target known for package $c" >&2; exit 1; }
   echo "$c $role $kinds" >> "$out/crates.txt"
+  if [ "$role" = direct ] && case ",$kinds," in *,test,*) true ;; *) false ;; esac; then
+    tl="$(jq -r --arg n "$c" '.packages[] | select(.name == $n) | .targets[] | select(.kind == ["test"])
+      | select((.["required-features"] // []) | length == 0) | .name' "$meta_file")" \
+      || { echo "::error::cannot list the test targets of $c; pr-fast cannot plan them" >&2; exit 1; }
+    while IFS= read -r tn; do
+      if [ -n "$tn" ]; then echo "$c $tn" >> "$out/tests.txt"; fi
+    done <<< "$tl"
+  fi
 done < "$out/names.txt"
 finish SOME "changed packages and their reverse dependencies"

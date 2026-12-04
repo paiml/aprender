@@ -175,16 +175,41 @@ fn h027_cpu_device_temperature_value() {
     // Temperature may or may not be available depending on hardware/permissions
     match cpu.compute_temperature_c() {
         Ok(temp) => {
-            // Sensors on some hosts report below 0 (offset/unwired zones), so only
-            // reject physically impossible values: -60 to 150 Celsius.
-            assert!(temp >= -60.0, "Temperature should be at least -60C");
-            assert!(temp <= 150.0, "Temperature should be at most 150C");
+            // read_temperature drops readings outside -60..=150 C, so any reading that
+            // gets through is inside that window on every host.
+            assert!(
+                (-60.0..=150.0).contains(&temp),
+                "Temperature should be in plausible range, got {temp}"
+            );
         }
         Err(GpuError::NotSupported(_)) => {
             // Expected on systems without temperature sensors
         }
         Err(e) => panic!("Unexpected error: {:?}", e),
     }
+}
+
+#[test]
+fn h027_parse_millidegrees_accepts_physical_readings() {
+    use super::super::cpu::parse_millidegrees;
+    assert_eq!(parse_millidegrees("45000\n"), Some(45.0));
+    assert_eq!(parse_millidegrees("150000"), Some(150.0));
+    assert_eq!(parse_millidegrees("-60000"), Some(-60.0));
+}
+
+#[test]
+fn h027_parse_millidegrees_rejects_sentinels_and_garbage() {
+    use super::super::cpu::parse_millidegrees;
+    // Mutation check: widening the -60..=150 C window in `parse_millidegrees` (e.g. to accept
+    // everything above absolute zero) turns the 999999 / 150001 / -60001 asserts red, because
+    // they would then return Some. Sentinels (-273150, -300000) fall outside the window too.
+    assert_eq!(parse_millidegrees("-273150"), None);
+    assert_eq!(parse_millidegrees("-300000"), None);
+    // Plausibility window: garbage non-sentinel readings are rejected too.
+    assert_eq!(parse_millidegrees("999999"), None);
+    assert_eq!(parse_millidegrees("150001"), None);
+    assert_eq!(parse_millidegrees("-60001"), None);
+    assert_eq!(parse_millidegrees("not-a-number"), None);
 }
 
 // =========================================================================

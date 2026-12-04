@@ -5,7 +5,7 @@
 [![CI](https://github.com/paiml/aprender/actions/workflows/ci.yml/badge.svg)](https://github.com/paiml/aprender/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Procedural macros for compile-time contract enforcement in the [Aprender](https://github.com/paiml/aprender) ML framework. Bind Rust functions to YAML contracts and express pre/post-conditions that are verified at compile time.
+Procedural macros for compile-time contract enforcement in the [Aprender](https://github.com/paiml/aprender) ML framework. Bind Rust functions to YAML contracts and express pre/post-conditions that are checked at runtime in debug builds.
 
 > Previously published as `provable-contracts-macros`.
 
@@ -13,7 +13,7 @@ Procedural macros for compile-time contract enforcement in the [Aprender](https:
 
 ```toml
 [dependencies]
-aprender-contracts-macros = "0.29"
+aprender-contracts-macros = "0.76"
 ```
 
 Or with cargo-add:
@@ -22,36 +22,29 @@ Or with cargo-add:
 cargo add aprender-contracts-macros
 ```
 
+The crate's library name is `provable_contracts_macros`, so import from that path.
+
 ## Quick Start
 
 ```rust
-use aprender_contracts_macros::{contract, ensures, invariant, requires};
+use provable_contracts_macros::{ensures, requires};
 
-// Bind to a YAML contract file and document the governing equation.
-// The macro verifies the contract YAML exists at compile time.
-#[contract("linear-regression-v1", equation = "y_hat = X * w + b")]
-pub fn predict(weights: &[f64], bias: f64, x: &[f64]) -> Vec<f64> {
-    x.iter().map(|xi| xi * weights[0] + bias).collect()
+// Enforce a precondition: checked with debug_assert! in debug builds, elided in release.
+#[requires(!xs.is_empty())]
+pub fn mean(xs: &[f64]) -> f64 {
+    xs.iter().sum::<f64>() / xs.len() as f64
 }
 
-// Enforce preconditions — checked in debug builds, elided in release.
-#[requires(xs.len() == ys.len(), "input slices must have equal length")]
-#[requires(!xs.is_empty(), "cannot fit on empty data")]
-pub fn fit(xs: &[f64], ys: &[f64]) -> (f64, f64) {
-    // ...
-}
-
-// Enforce postconditions on the return value.
-#[ensures(ret >= 0.0, "MSE is always non-negative")]
+// Enforce a postcondition on the return value, bound as `ret`.
+#[ensures(ret >= 0.0)]
 pub fn mean_squared_error(predictions: &[f64], targets: &[f64]) -> f64 {
-    // ...
+    let n = predictions.len() as f64;
+    predictions.iter().zip(targets).map(|(p, t)| (p - t).powi(2)).sum::<f64>() / n
 }
 
-// Enforce struct invariants checked at entry and exit of every method.
-#[invariant(self.n_clusters > 0)]
-impl KMeans {
-    pub fn fit(&mut self, data: &[Vec<f64>]) { /* ... */ }
-    pub fn predict(&self, x: &[Vec<f64>]) -> Vec<usize> { /* ... */ }
+fn main() {
+    assert_eq!(mean(&[1.0, 3.0]), 2.0);
+    assert!(mean_squared_error(&[1.0, 2.0], &[1.0, 2.0]) >= 0.0);
 }
 ```
 
@@ -59,11 +52,11 @@ impl KMeans {
 
 | Macro | Description |
 |---|---|
-| `#[contract("name")]` | Bind a function to a named YAML contract; fails at compile time if the contract file is missing |
-| `#[contract("name", equation = "...")]` | Same, plus embed the governing mathematical equation in generated docs |
-| `#[requires(expr, "msg")]` | Assert a precondition before the function body executes |
-| `#[ensures(ret > 0.0, "msg")]` | Assert a postcondition on the return value (bound as `ret`) |
-| `#[invariant(self.valid())]` | Assert a struct invariant on entry and exit of every annotated `impl` block method |
+| `#[contract("name")]` | Bind a function to a named YAML contract. Reads the pre/post assertions from env vars that the consuming crate's `build.rs` sets, so it needs that build step and is not exercised by this crate's doctests |
+| `#[contract("name", equation = "...")]` | Same, with the governing equation named in the binding |
+| `#[requires(expr)]` | Assert a precondition with `debug_assert!` before the function body runs |
+| `#[ensures(expr)]` | Assert a postcondition with `debug_assert!` on the return value (bound as `ret`) |
+| `#[invariant(expr)]` | Assert a predicate with `debug_assert!` before and after the annotated function |
 
 ## Documentation
 
