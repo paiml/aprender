@@ -145,7 +145,6 @@ fn gate_errors_for_list(text: &str) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "MAP-only: needs the map_lab.rs wasm_only.txt entry; un-ignore when the stacked MAP PR lands it (PMAT-7771)"]
 fn list_with_one_line_removed_fails() {
     let text = fs::read_to_string(list_path()).expect("list readable");
     let trimmed: String = text
@@ -162,14 +161,21 @@ fn list_with_one_line_removed_fails() {
 }
 
 #[test]
-#[ignore = "MAP-only: needs the BRUSH_SCATTER_TO_MAP wasm_only.txt entry; un-ignore when the stacked MAP PR lands it (PMAT-7771)"]
 fn case_not_on_page_or_none_fails() {
     let text = fs::read_to_string(list_path()).expect("list readable");
+    // Swap the case named on the map_lab line, whichever lab case that is.
+    let case = text
+        .lines()
+        .find(|l| l.contains("map_lab.rs"))
+        .and_then(|l| l.split_once(" -> "))
+        .map(|(_, c)| format!("-> {}", c.trim()))
+        .expect("the map_lab line names a case");
     for (replacement, needle) in [
         ("-> NO_SUCH_LAB_CASE", "NO_SUCH_LAB_CASE"),
         ("-> NONE", "NONE is not an accepted case"),
     ] {
-        let swapped = text.replacen("-> BRUSH_SCATTER_TO_MAP", replacement, 1);
+        let swapped = text.replacen(&case, replacement, 1);
+        assert_ne!(swapped, text, "{replacement}: the swap changed nothing");
         let errors = gate_errors_for_list(&swapped);
         assert!(
             errors.iter().any(|e| e.contains(needle)),

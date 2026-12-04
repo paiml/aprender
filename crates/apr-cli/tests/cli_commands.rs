@@ -156,6 +156,8 @@ fn registered_commands() -> Vec<&'static str> {
         "plot",
         // README-001: README.md rendered from docs/readme/
         "readme",
+        // APR-MAP-001 MAP-4 S5: `apr map bundle` (trueno_viz::bundle::cli)
+        "map",
     ]
 }
 
@@ -1597,6 +1599,184 @@ fn readme_comply_without_a_spec_exits_two() {
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("README.spec.yaml"), "{err}");
+}
+
+/// APR-MAP-001 MAP-4 S5: `apr map bundle --help` is a real verb with its flags, so it exits 0.
+#[test]
+fn apr_map_bundle_help_exits_zero() {
+    let out = apr_binary()
+        .args(["map", "bundle", "--help"])
+        .output()
+        .expect("failed to run apr map bundle --help");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("--shapes") && stdout.contains("--hex-radius"),
+        "{stdout}"
+    );
+}
+
+/// APR-MAP-001 MAP-4 S5: a missing `--shapes` is a usage error: non-zero, and clap names the flag.
+#[test]
+fn apr_map_bundle_without_shapes_exits_non_zero() {
+    let out = apr_binary()
+        .args([
+            "map",
+            "bundle",
+            "--join",
+            "iso_a3",
+            "--csv",
+            "values.csv",
+            "--key",
+            "iso_a3",
+            "--values",
+            "pop",
+            "--hex-radius",
+            "0.01",
+            "--out",
+            "bundle",
+        ])
+        .output()
+        .expect("failed to run apr map bundle");
+    assert!(!out.status.success(), "a run without --shapes must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--shapes"), "{stderr}");
+}
+
+/// APR-MAP-001 MAP-4 S5 review N4/N5: a scratch directory with a two-square shapes file and its CSV,
+/// removed when the test ends, including when an assert fails.
+struct MapScratch(std::path::PathBuf);
+
+const MAP_SQUARES: &str = r#"{"type":"FeatureCollection","features":[
+ {"type":"Feature","properties":{"iso_a3":"AAA"},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}},
+ {"type":"Feature","properties":{"iso_a3":"BBB"},"geometry":{"type":"Polygon","coordinates":[[[2,0],[3,0],[3,1],[2,1],[2,0]]]}}
+]}"#;
+
+impl MapScratch {
+    fn new(tag: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "apr-map-bundle-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        std::fs::write(dir.join("shapes.geojson"), MAP_SQUARES).expect("shapes");
+        std::fs::write(dir.join("values.csv"), "iso_a3,pop\nAAA,10.0\nBBB,2.5\n").expect("csv");
+        Self(dir)
+    }
+}
+
+impl Drop for MapScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `apr [global] map bundle` over the scratch fixture, writing into `<scratch>/bundle`.
+fn map_bundle(scratch: &MapScratch, global: &[&str], extra: &[&str]) -> std::process::Output {
+    let dir = &scratch.0;
+    let mut cmd = apr_binary();
+    cmd.args(global)
+        .args(["map", "bundle", "--shapes"])
+        .arg(dir.join("shapes.geojson"));
+    cmd.args(["--join", "iso_a3", "--csv"])
+        .arg(dir.join("values.csv"));
+    cmd.args([
+        "--key",
+        "iso_a3",
+        "--values",
+        "pop",
+        "--hex-radius",
+        "0.01",
+        "--out",
+    ]);
+    cmd.arg(dir.join("bundle")).args(extra);
+    cmd.output().expect("failed to run apr map bundle")
+}
+
+/// `--quiet` prints nothing when the bundle is written.
+#[test]
+fn apr_map_bundle_quiet_prints_nothing_on_success() {
+    let scratch = MapScratch::new("quiet");
+    let out = map_bundle(&scratch, &["--quiet"], &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        out.stdout.is_empty(),
+        "--quiet prints nothing: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        scratch.0.join("bundle").join("manifest.json").exists(),
+        "the bundle is written"
+    );
+}
+
+/// `--json` prints the summary as one JSON object: the parts, each with name, kind, bytes and rows,
+/// and the eager gzip total.
+#[test]
+fn apr_map_bundle_json_prints_one_summary_object() {
+    let scratch = MapScratch::new("json");
+    let out = map_bundle(&scratch, &["--json"], &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout.lines().count(),
+        1,
+        "one JSON object on one line: {stdout}"
+    );
+    let summary: serde_json::Value = serde_json::from_str(stdout.trim()).expect("stdout is JSON");
+    let parts = summary["parts"].as_array().expect("parts is an array");
+    let names: Vec<&str> = parts.iter().filter_map(|p| p["name"].as_str()).collect();
+    assert!(
+        names.contains(&"shapes.parquet") && names.contains(&"values.parquet"),
+        "{names:?}"
+    );
+    for part in parts {
+        assert!(
+            matches!(part["kind"].as_str(), Some("eager" | "lazy")),
+            "{part}"
+        );
+        assert!(
+            part["bytes"].as_u64().is_some() && part["rows"].as_u64().is_some(),
+            "{part}"
+        );
+    }
+    assert!(
+        summary["eager_gzip_bytes"].as_u64().is_some_and(|n| n > 0),
+        "{summary}"
+    );
+}
+
+/// `--quiet` never suppresses `--json` (contracts/apr-global-verbosity-wiring-v1.yaml): the
+/// summary object still prints, alone.
+#[test]
+fn apr_map_bundle_json_survives_quiet() {
+    let scratch = MapScratch::new("jsonquiet");
+    let out = map_bundle(&scratch, &["--json", "--quiet"], &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.lines().count(), 1, "one JSON object: {stdout}");
+    let summary: serde_json::Value = serde_json::from_str(stdout.trim()).expect("stdout is JSON");
+    assert!(summary["parts"].is_array(), "{summary}");
+}
+
+/// A part that cannot be written is an I/O failure (exit 7) that names the file, not an input error.
+#[test]
+fn apr_map_bundle_write_failure_exits_seven_naming_the_file() {
+    let scratch = MapScratch::new("io");
+    std::fs::create_dir_all(scratch.0.join("bundle").join("shapes.parquet"))
+        .expect("a directory where a part goes");
+    let out = map_bundle(&scratch, &[], &["--force"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(7), "{stderr}");
+    assert!(stderr.contains("shapes.parquet"), "{stderr}");
 }
 
 /// README-001: the README's verbs table is rendered from `docs/readme/help/apr.txt`; this pins its
