@@ -5,12 +5,8 @@
 /// `hidden_dim / num_heads = 1024 / 16 = 64`. Deriving them from `hidden / heads`
 /// halves both caches and the GPU and CPU forwards then read a different function.
 fn parity_gate_cache_dims(config: &crate::gguf::GGUFConfig) -> (usize, usize) {
-    let head_dim = if config.num_heads > 0 {
-        config.hidden_dim / config.num_heads
-    } else {
-        0
-    };
-    (head_dim, config.num_kv_heads * head_dim)
+    let head_dim = config.head_dim();
+    (head_dim, config.kv_dim())
 }
 
 #[cfg(test)]
@@ -77,12 +73,8 @@ fn parity_gate(cuda_model: &mut OwnedQuantizedModelCuda) -> Result<f32> {
     let hidden_dim = cuda_model.model.config.hidden_dim;
     let num_heads = cuda_model.model.config.num_heads;
     let num_kv_heads = cuda_model.model.config.num_kv_heads;
-    let head_dim = if num_heads > 0 {
-        hidden_dim / num_heads
-    } else {
-        0
-    };
-    let kv_dim = num_kv_heads * head_dim;
+    // #7285: KV cache width comes from the config (head_dim may differ from hidden/heads).
+    let (_head_dim, kv_dim) = parity_gate_cache_dims(&cuda_model.model.config);
     let num_layers = cuda_model.model.config.num_layers;
 
     // Use architecture-aware BOS token from GGUFConfig (which applies
