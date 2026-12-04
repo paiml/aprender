@@ -102,7 +102,7 @@ jobs:
           python3 scripts/ci/fail_fast.py self-test
           python3 scripts/ci/fail_fast.py ids --base origin/main
           docker run --rm -v "$GITHUB_WORKSPACE:/w:ro" -w /w \
-            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            localhost:5000/sovereign-ci:stable@sha256:66f37b022e44927592f61679156c2db569ae299a5e6fdd43ac342eaff63c441d \
             cargo fmt --all -- --check
           bash scripts/tests/guard_tree_test.sh
           bash scripts/bump-version.sh --self-test
