@@ -125,6 +125,28 @@ mod tests {
     }
 
     #[test]
+    fn measured_zero_mean_contract_score_scores_zero() {
+        // #7912: a measured zero mean_contract_score is not "not measured".
+        // Nine dimensions at 100 and D3 = Some(0.0) must score 0, not 100.
+        let mut score = make_score([1.0; 10]);
+        score.mean_contract_score = Some(0.0);
+        let pv = pvscore_10dim(&score);
+        assert!(pv.abs() < 1e-9, "measured zero must give 0.0, got {pv}");
+    }
+
+    #[test]
+    fn unmeasured_mean_contract_score_is_excluded() {
+        // #7912: None is not measured; nine dimensions at 100 give 100.
+        let mut score = make_score([1.0; 10]);
+        score.mean_contract_score = None;
+        let pv = pvscore_10dim(&score);
+        assert!(
+            (pv - 100.0).abs() < 1e-6,
+            "unmeasured D3 excluded, got {pv}"
+        );
+    }
+
+    #[test]
     fn mixed_values_geometric_mean() {
         // All dimensions at 0.80 => geometric mean of (80^10)^(1/10) = 80.0
         let score = make_score([0.80; 10]);
