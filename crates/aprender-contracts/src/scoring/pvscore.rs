@@ -95,9 +95,43 @@ pub fn pvscore_measured(dims: &[Option<f64>; 10]) -> MeasuredPvScore {
     }
 }
 
+/// `PVScore` for a [`CodebaseScore`], with D6-D10 zero read as "not measured" (#7912).
+///
+/// STUB (red commit): still uses the legacy f64 path, so it cannot report
+/// measured zeros or not-measured dimensions yet.
+#[must_use]
+pub fn pvscore_codebase(score: &CodebaseScore) -> MeasuredPvScore {
+    MeasuredPvScore {
+        score: pvscore_10dim(score),
+        not_measured: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codebase_measured_zero_in_d1_to_d5_zeroes_score() {
+        // D1 (contract_coverage) measured as 0.0 is a real zero, not "not measured".
+        let score = make_score([0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+        let pv = pvscore_codebase(&score);
+        assert!(
+            pv.score.abs() < 1e-6,
+            "measured zero must score 0, got {}",
+            pv.score
+        );
+        assert!(pv.not_measured.is_empty());
+    }
+
+    #[test]
+    fn codebase_unpopulated_d6_to_d10_reported_not_measured() {
+        // D6-D10 default to 0.0 when unpopulated: excluded and listed, score stays 100.
+        let score = make_score([1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let pv = pvscore_codebase(&score);
+        assert!((pv.score - 100.0).abs() < 1e-6, "got {}", pv.score);
+        assert_eq!(pv.not_measured, vec![5, 6, 7, 8, 9]);
+    }
     use crate::scoring::types::{CodebaseScore, Grade};
 
     fn make_score(dims: [f64; 10]) -> CodebaseScore {
