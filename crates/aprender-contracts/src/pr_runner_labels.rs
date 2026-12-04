@@ -546,7 +546,7 @@ fn judge_job(cx: &FileCtx, id: &str, job: &Mapping) -> Result<(Vec<String>, bool
     let input = job_in(job)?;
     let excl = push_only(&input.if_text);
     let pr = (cx.pr_trig || cx.callee_only) && !excl;
-    let rel = release_job(id, &expand_matrix_name(&input.name_text, job));
+    let rel = release_job(id, &release_name(id, &input.name_text, job));
     let delegated = input.runs_on.is_none();
     let Some(ro) = input.runs_on.clone().or_else(|| input.with_runs_on.clone()) else {
         return Ok((no_target_fails(cx, id, &input, pr, rel), false));
@@ -614,6 +614,16 @@ fn expand_matrix_name(name: &str, job: &Mapping) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The name judged for release words. The `probe` measurement job (mini-probe.yml) names one leg per ci.yml job
+/// (`probe / ${{ matrix.job }}`, row `pr-review-sign`): its legs only measure, so its rows are not read as release
+/// words; its static name text still is. Every other job has its matrix rows expanded and read (fail closed).
+fn release_name(id: &str, name: &str, job: &Mapping) -> String {
+    if id == "probe" && name.starts_with("probe / ${{") {
+        return "probe".to_string();
+    }
+    expand_matrix_name(name, job)
 }
 
 /// A release job by id (a release word, outside the exempt ids) or by display name (exempt words removed first).
@@ -1469,6 +1479,17 @@ mod tests {
     }
 
     #[test]
+    fn probe_leg_row_is_not_a_release_word_but_other_jobs_rows_are() {
+        let j: Mapping =
+            serde_yaml::from_str("strategy:\n  matrix:\n    job: [guard-tree, pr-review-sign]\n")
+                .expect("yaml");
+        let n = "probe / ${{ matrix.job }}";
+        assert!(!release_job("probe", &release_name("probe", n, &j)));
+        // mutation: drop the id check in release_name and the first assert goes red; the second pins fail-closed
+        assert!(release_job("legs", &release_name("legs", n, &j)));
+    }
+
+    #[test]
     fn expression_job_name_is_a_release_job() {
         assert!(release_job("build", "${{ matrix.x }}"));
         assert!(!release_job("build", "plain build"));
@@ -1635,7 +1656,8 @@ mod tests {
 "#,
         )
         .expect("yaml");
-        assert!(pr_matrix_clean_room(&j, true).is_some());
+        assert!(pr_matrix_clean_room(&j, &["pull_request_target"]).is_some());
+        assert!(pr_matrix_clean_room(&j, &[]).is_none());
     }
 
     // agy-0 item 1: the reusable literal guard had an inverted excl polarity
