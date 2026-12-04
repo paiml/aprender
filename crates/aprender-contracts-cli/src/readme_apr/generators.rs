@@ -248,15 +248,17 @@ impl<'a> Inputs<'a> {
     fn cli_help(&self, b: &Block) -> Result<String, String> {
         let bin = need(b.bin.as_ref(), "bin")?;
         let rel = format!("docs/readme/help/{bin}.txt");
-        let verbs: Vec<(String, String)> = help_verbs(&read(self.root, &rel)?)
-            .into_iter()
-            .filter(|(v, _)| v != "help")
-            .collect();
-        if verbs.is_empty() {
+        let all = help_verbs(&read(self.root, &rel)?);
+        if all.is_empty() {
             return Err(format!("{rel} lists no commands"));
         }
+        let total = all.len();
+        let verbs: Vec<(String, String)> = all.into_iter().filter(|(v, _)| v != "help").collect();
+        if verbs.is_empty() {
+            return Err(format!("{rel} lists no commands besides `help`"));
+        }
         let mut out = format!(
-            "`{bin} --help` lists **{}** commands.\n\n| Command | What it does |\n|---|---|",
+            "`{bin} --help` lists **{total}** commands (**{}** excluding `help`).\n\n| Command | What it does |\n|---|---|",
             verbs.len()
         );
         for (v, d) in verbs {

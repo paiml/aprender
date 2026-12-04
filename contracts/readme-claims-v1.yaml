@@ -59,6 +59,15 @@ equations:
     - "parsing zero claims is an instrument failure, never a pass"
     preconditions: []
     claims:
+      "`apr --help` lists **N** commands (**N** excluding `help`).":
+        exempt_because: "written by `apr readme render` from docs/readme/help/apr.txt, which an apr-cli test pins to the binary's --help; `apr readme comply` is red on any drift"
+        readme_line_when_written: 44
+      "| Workspace crates | **N** workspace crates |":
+        gated_by: crate_count
+        readme_line_when_written: 189
+      "| Crate directories | **N** directories | `ls crates/` (not the crate count: see Workspace) |":
+        gated_by: crates_directory_count
+        readme_line_when_written: 362
       "| Workspace crates | **N** workspace crates | `cargo metadata --no-deps` (NOT `ls crates/` — N are":
         gated_by: crate_count
         readme_line_when_written: 43

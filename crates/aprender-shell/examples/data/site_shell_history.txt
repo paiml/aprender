@@ -1,0 +1,147 @@
+help
+help
+help
+help
+help
+help
+help
+help
+ls
+ls
+ls
+ls
+ls
+ls
+ls
+ls
+ls courses
+ls courses
+ls courses
+ls courses
+ls courses
+ls courses
+ls books
+ls books
+ls books
+ls books
+ls links
+ls links
+ls links
+ls -l courses
+ls -l courses
+whoami
+whoami
+whoami
+whoami
+whoami
+cat about.txt
+cat about.txt
+cat about.txt
+cat about.txt
+cat about.txt
+pwd
+pwd
+pwd
+cd courses
+cd courses
+cd courses
+cd books
+cd books
+cd ..
+cd ..
+cd links
+cd links
+cat courses/rust-from-zero
+cat courses/rust-from-zero
+cat courses/rust-from-zero
+cat courses/claude-from-zero
+cat courses/claude-from-zero
+cat courses/agentic-data-science-with-rust
+cat courses/agentic-data-science-with-rust
+cat courses/github-from-zero-to-pull-request
+cat courses/ai-debugging-and-test-driven-fixes
+cat courses/machine-learning-with-databricks-and-mlflow
+cat books/practical-mlops
+cat books/practical-mlops
+cat books/python-for-devops
+cat books/python-for-devops
+cat books/pragmatic-ai
+cat books/implementing-mlops-in-the-enterprise
+cat books/developing-on-aws-with-csharp
+cat books/cloud-computing-for-data-analysis
+cat links/github
+cat links/github
+cat links/coursera
+ls courses | grep -i rust
+ls courses | grep -i rust
+ls courses | grep -i rust
+ls courses | grep -i rust
+ls courses | wc -l
+ls courses | wc -l
+ls courses | wc -l
+ls courses | grep -i rust | wc -l
+ls courses | grep -i rust | wc -l
+ls courses | grep -i rust | wc -l
+ls books | wc -l
+ls books | wc -l
+ls books | grep -i mlops
+ls books | grep -i mlops
+ls courses | head -3
+ls courses | head -3
+ls courses | tail -2
+cat about.txt | wc -w
+cat about.txt | wc -w
+cat about.txt | grep -i rust
+cat about.txt | grep -i rust
+cat about.txt | head -2
+cat about.txt | head -2
+grep -i rust about.txt
+grep -i rust about.txt
+grep -i mlops about.txt
+head -2 about.txt
+tail -1 about.txt
+wc -w about.txt
+echo hello
+echo hello
+echo hello | wc -c
+open courses/rust-from-zero
+open courses/rust-from-zero
+open courses/rust-from-zero
+open courses/claude-from-zero
+open courses/claude-from-zero
+open books/practical-mlops
+open links/github
+open links/github
+history
+history
+history
+history | tail -5
+clear
+clear
+clear
+apr run sentiment "I love Rust"
+apr run sentiment "I love Rust"
+apr run sentiment "I love Rust"
+apr run sentiment "I love Rust"
+apr run sentiment "I love Rust"
+apr run sentiment "I love Rust"
+apr run sentiment "This was a waste of time"
+apr run sentiment "This was a waste of time"
+apr run sentiment "This was a waste of time"
+apr run sentiment "Great book, highly recommend it"
+apr run sentiment "Great book, highly recommend it"
+apr inspect sentiment
+apr inspect sentiment
+apr inspect sentiment
+apr inspect sentiment
+apr inspect shell
+apr inspect shell
+apr inspect shell
+apr suggest ls
+apr suggest ls
+apr suggest ls
+apr suggest apr
+apr suggest apr
+apr suggest cat
+apr help
+apr help

@@ -1,0 +1,160 @@
+CLI tool for APR model inspection, debugging, and operations
+
+Usage: apr [OPTIONS] <COMMAND>
+
+Commands:
+  run                      Run model directly (auto-download, cache, execute)
+  serve                    Inference server (plan/run)
+  inspect                  Inspect model metadata, vocab, and structure
+  debug                    Simple debugging output ("drama" mode available), or a debug subcommand
+  validate                 Validate model integrity and quality
+  validate-manifest        Validate a publish manifest (FALSIFY-PM-001..006)
+  diff                     Compare two models
+  tensors                  List tensor names and shapes
+  trace                    Layer-by-layer trace analysis
+  lint                     Check for best practices and conventions
+  beat-run                 Evaluate a BeatBenchmark contract against a measured value (PMAT-741)
+  manifest                 Emit a SHA-256 manifest of input files (CRUX-G-05)
+  explain                  Explain errors, architecture, tensors, and kernel dispatch
+  canary                   Manage canary tests for regression
+  export                   Export model to other formats
+  import                   Import from external formats (hf://org/repo, local files, URLs)
+  pull                     Download and cache model OR HuggingFace dataset (Ollama-like UX)
+  registry                 Registry operations (CRUX-A-01): inspect alias map, etc
+  list                     List cached models
+  rm                       Remove model from cache
+  convert                  Convert/optimize model
+  stamp                    Stamp provenance fields (license, data_source, data_license) onto an
+                           existing .apr file
+  compile                  Compile model into standalone executable (APR-SPEC §4.16)
+  merge                    Merge multiple models
+  quantize                 Quantize model weights (GH-243)
+  finetune                 Fine-tune model with LoRA/QLoRA (GH-244)
+  prune                    Prune model (structured/unstructured pruning) (GH-247)
+  distill                  Knowledge distillation (teacher -> student) (GH-247, ALB-011)
+  mcp                      Start the MCP (Model Context Protocol) server over stdio
+  tui                      Interactive terminal UI
+  check                    Model self-test: 10-stage pipeline integrity check (APR-TRACE-001)
+  gpu                      GPU status and VRAM reservation management (GPU-SHARE-001)
+  code                     Sovereign AI coding assistant — all inference local via realizar
+                           (PMAT-182)
+  chat                     Interactive chat with language model
+  bench                    Benchmark throughput (spec H12: >= 10 tok/s)
+  eval                     Evaluate model perplexity (spec H13: PPL <= 20) or classification metrics
+  profile                  Deep profiling with Roofline analysis
+  qa                       Falsifiable QA checklist for model releases
+  parity                   GPU/CPU parity check (PMAT-232: genchi genbutsu — see where GPU diverges)
+  ptx-map                  Model-to-PTX source mapping (Mieruka: make GPU kernel dispatch visible)
+  ptx                      PTX analysis and bug detection [unavailable in this build: cargo install
+                           aprender --features ptx; `apr ptx-debug` is always built]
+  tune                     ML tuning: LoRA/QLoRA configuration, memory planning, and HPO (GH-176,
+                           SPEC-TUNE-2026-001)
+  monitor                  Attach live TUI to a running training session
+  runs                     List, show, and compare training experiment runs
+  experiment               Interactive experiment browser (TUI with loss curves)
+  cbtop                    ComputeBrick pipeline monitor (cbtop)
+  test                     Test harness for web, LLM, media and replay — powered by probador
+  compare-hf               Compare APR model against HuggingFace source
+  modelfile                CRUX-K-11: parse Ollama-style Modelfile DSL into apr config
+  hex                      Format-aware binary forensics (10X better than xxd)
+  capability               What this build can and cannot do, and why — read from the capability
+                           contract (#3856)
+  devices                  Backend discovery: probe, enumerate, print — every kind is a line (PP-066
+                           R-0)
+  tree                     Model architecture tree view
+  flow                     Data flow visualization
+  qualify                  Cross-subcommand smoke test (does every tool handle this model?)
+  train                    Training pipeline (plan/apply) — forjar-style pre-flight validation
+  pretrain                 Pretraining loop driver (SHIP-TWO-001 MODEL-2)
+  tokenize                 Tokenizer training pipeline (plan/apply) — BPE vocabulary learning
+  data                     Data quality pipeline (audit, split, balance) — powered by alimentar
+  pipeline                 Pipeline orchestration (plan/apply/status) — wraps forjar DAG engine
+  diagnose                 Automated Five Whys diagnosis on a training checkpoint
+  ollama-chat-lint         Lint an Ollama /api/chat response for schema + NDJSON invariants
+                           (CRUX-C-04)
+  ollama-tools-lint        Lint an Ollama /api/chat function-calling response (CRUX-I-04)
+  dry-sampling-lint        Lint a captured DRY-sampling observation (CRUX-C-23)
+  awq-lint                 Lint a captured AWQ quality/compression/flags observation (CRUX-B-08)
+  fp8-lint                 Lint a captured FP8 (E4M3) round-trip + SM-capability observation
+                           (CRUX-B-11)
+  nf4-lint                 Lint a captured NF4 codebook/roundtrip/storage/parity observation
+                           (CRUX-B-10)
+  gptq-lint                Lint a captured GPTQ compression/cosine/flags observation (CRUX-B-09)
+  oom-lint                 Lint a captured CUDA OOM postmortem report (CRUX-F-13)
+  nccl-diag-lint           Lint a captured NCCL failure-diagnostics JSON from stderr (CRUX-F-15)
+  react-trace-lint         Lint an externally captured ReAct loop trace JSON (CRUX-I-06 — no apr
+                           producer yet)
+  hang-trace-lint          Lint a captured `$APR_TRACE_DIR` hang stack-dump directory (CRUX-F-14)
+  ddp-metrics-lint         Lint two externally captured DDP metrics JSONs, N=1 and N=k (CRUX-D-11 —
+                           no apr producer yet)
+  dataset                  Dataset inspection tools (CRUX-H-13)
+  kernel                   Kernel-level parity measurements (CRUX-L-02)
+  audio-inspect-lint       Lint an audio-inspect JSON body, e.g. from `apr dataset audio-inspect
+                           clip.wav --format json -o audio.json` (CRUX-H-13)
+  attn-parity-lint         Lint attention parity + provenance JSON, e.g. from `apr kernel parity
+                           --impl tiled --ref naive --json -o parity.json` (CRUX-L-02)
+  attn-viz-lint            Lint an externally captured attention dump (CRUX-F-17 — no apr producer
+                           yet)
+  check-finite-lint        Lint an externally captured check-finite error and/or coverage JSON
+                           (CRUX-F-11 — no apr producer yet)
+  embed-viz-lint           Lint an embedding-projection CSV, e.g. from `apr debug embed-viz --model
+                           model.apr --seed 42 -o emb.csv` (CRUX-F-18)
+  explain-token-lint       Lint an externally captured token-selection JSONL trace (CRUX-F-19 — no
+                           apr producer yet)
+  gpu-memtrace-lint        Lint a captured GPU memory Chrome Trace Event Format JSON (CRUX-F-07)
+  kv-timeline-lint         Lint a captured KV-cache utilization timeline (CRUX-F-06)
+  otlp-lint                Lint a captured OTLP/JSON ExportTraceServiceRequest body (CRUX-K-08)
+  prometheus-lint          Lint a captured Prometheus /metrics response (CRUX-K-07)
+  tool-use-lint            Lint a captured OpenAI tool-use response (CRUX-C-11)
+  gbnf-lint                Lint a GBNF grammar-constrained observation (CRUX-C-10)
+  typical-p-lint           Lint a typical-p sampling observation (CRUX-C-22)
+  grad-norm                Gradient-norm telemetry analysis (CRUX-F-09)
+  registry-quota-lint      Lint a captured registry byte-quota observation (CRUX-A-22)
+  imatrix-lint             Lint a captured imatrix calibration observation (CRUX-B-07)
+  embeddings-lint          Lint a captured /v1/embeddings observation (CRUX-C-13)
+  unified-search-lint      Lint a captured Hub+local unified-search merge observation (CRUX-A-23)
+  rm-gc-lint               Lint a captured `apr rm` / externally captured gc blob-GC observation
+                           (CRUX-A-25)
+  shared-cache-lint        Lint a captured APR_MODELS shared-cache observation (CRUX-A-21)
+  ppl                      Perplexity classifier (CRUX-E-02)
+  quant-preservation-lint  Validate dequant→requant metadata preservation (CRUX-B-19)
+  shard                    Split a safetensors file into shards + weight-map index (CRUX-B-05)
+  unshard                  Reconstruct a single safetensors file from a sharded directory
+                           (CRUX-B-05)
+  showcase                 Qwen2.5-Coder showcase demo
+  rosetta                  Rosetta Stone - Universal model format converter (PMAT-ROSETTA-001)
+  publish                  Publish model to HuggingFace Hub (APR-PUB-001)
+  oracle                   Model Oracle: identify family, size, constraints, and contract compliance
+  encrypt                  Encrypt model weights at rest using BLAKE3-derived keystream + MAC
+  decrypt                  Decrypt model weights encrypted with `apr encrypt`
+  rerank                   Score a query/passage pair (or rank multiple passages) with a BERT
+                           cross-encoder loaded from an APR v2 file (GH-326 Phase 3)
+  embed                    Produce sentence embeddings from a BERT APR file or an EmbeddingGemma 2
+                           GGUF file
+  rag                      RAG pipeline: index, query, transcribe (was the `trueno-rag` binary)
+  zram                     zram device management (was the `trueno-zram` binary)
+  sim                      Discrete-event simulation: run, render, validate, verify, emc-check (was
+                           the `simular` binary)
+  cgp                      Compute-graph profiling: profile, bench, roofline, doctor (was the
+                           `aprender-cgp` binary)
+  ptx-debug                PTX falsification analysis and FKR test generation: analyze, gen-fkr (was
+                           the `aprender-ptx-debug` binary; pure Rust, so unlike `apr ptx` it needs
+                           no build feature)
+  pv                       Provable-contracts: validate, lint, score, kani, proof-status (the `pv`
+                           binary keeps shipping under its own name; this is the in-apr route to the
+                           same commands)
+  plot                     Draw a plot from CSV data (terminal or SVG), limited to the grammar the
+                           ggplot2 conformance rows prove. Proven-only: refuses by name whatever no
+                           ggplot2 row proves
+  readme                   README.md rendered from docs/readme/: render, comply, score
+  help                     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json           Output as JSON
+  -v, --verbose        Verbose output: dispatch resolution, plus per-command detail where there is
+                       more to show
+  -q, --quiet          Quiet mode: suppress stdout (errors still go to stderr; --json still prints)
+      --offline        Disable network access (Sovereign AI compliance, Section 9)
+      --skip-contract  Skip tensor contract validation (PMAT-237: use with diagnostic tooling)
+  -h, --help           Print help
+  -V, --version        Print version
