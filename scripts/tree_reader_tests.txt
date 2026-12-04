@@ -102,6 +102,7 @@ aprender-contracts	--lib	tree
 aprender-contracts	--test	apr_serve_api_key_auth_contract
 aprender-contracts	--test	falsification_pr_spot_labels
 aprender-contracts	--test	kani_harness_generation
+aprender-contracts	--test	pr_runner_labels
 aprender-contracts	--test	probar_test_generation
 aprender-contracts	--test	validate_contracts
 aprender-contracts-cli	--lib	commands::certify
