@@ -285,27 +285,23 @@ fn parse_segment(toks: &[Tok]) -> Option<(Ex, usize)> {
 
 /// The job-level pull_request judgement for the spot judge: a job that runs on pull_request and whose
 /// runs-on lands on clean-room (any path, any matrix row) is named. `None` when it does not.
-/// Only the PR events the file itself triggers on are evaluated, as `judge_job` does: a file that
-/// triggers on pull_request alone never reaches a pull_request_target branch.
-pub fn pr_matrix_clean_room(top: &Mapping, j: &Mapping) -> Option<String> {
+pub fn pr_matrix_clean_room(j: &Mapping, pr_events: &[&str]) -> Option<String> {
     let if_text = match key(j, "if") {
         Some(Value::String(s)) => s,
         Some(Value::Bool(b)) => b.to_string(),
         _ => String::new(),
     };
-    let events: Vec<&str> = match triggers(top) {
-        Ok(t) => PR_EVENTS
-            .iter()
-            .copied()
-            .filter(|e| t.iter().any(|x| x.as_str() == *e))
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    if events.is_empty() || push_only(&if_text) {
+    if pr_events.is_empty() || push_only(&if_text) {
         return None;
     }
     let ro = key(j, "runs-on")?;
-    pr_clean_room_reason(&ro, &matrix_model(j), &events)
+    pr_clean_room_reason(&ro, &matrix_model(j), pr_events)
+}
+
+/// The PR events the workflow triggers on (`pull_request`, `pull_request_target`); empty when none.
+pub fn pr_events_of(top: &Mapping) -> Vec<&'static str> {
+    let t = triggers(top).unwrap_or_default();
+    PR_EVENTS.iter().copied().filter(|e| has(&t, e)).collect()
 }
 
 /// Judges every job. Returns the FAIL lines and whether any release job is on clean-room.
@@ -550,7 +546,7 @@ fn judge_job(cx: &FileCtx, id: &str, job: &Mapping) -> Result<(Vec<String>, bool
     let input = job_in(job)?;
     let excl = push_only(&input.if_text);
     let pr = (cx.pr_trig || cx.callee_only) && !excl;
-    let rel = release_job(id, &input.name_text);
+    let rel = release_job(id, &release_name(id, &input.name_text, job));
     let delegated = input.runs_on.is_none();
     let Some(ro) = input.runs_on.clone().or_else(|| input.with_runs_on.clone()) else {
         return Ok((no_target_fails(cx, id, &input, pr, rel), false));
@@ -595,6 +591,41 @@ fn runs_on_text(v: &Value) -> Result<String, String> {
     }
 }
 
+/// Replaces each `${{ matrix.K }}` in a job name by every row value of K (joined), so a probe leg named
+/// from a literal matrix is read, not refused. An unmodelled key leaves the `${{` in place (fail closed).
+fn expand_matrix_name(name: &str, job: &Mapping) -> String {
+    if !name.contains("${{") {
+        return name.to_string();
+    }
+    let Ok(Some(mx)) = matrix_model(job) else {
+        return name.to_string();
+    };
+    let mut out = String::new();
+    let mut rest = name;
+    while let Some(i) = rest.find("${{") {
+        let Some(j) = rest[i..].find("}}") else { break };
+        let expr = rest[i + 3..i + j].trim();
+        out.push_str(&rest[..i]);
+        match expr.strip_prefix("matrix.").map(|k| mx.rows_of(k)) {
+            Some(Ok(rows)) => out.push_str(&rows.concat().join(" ")),
+            _ => out.push_str(&rest[i..i + j + 2]),
+        }
+        rest = &rest[i + j + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The name judged for release words. The `probe` measurement job (mini-probe.yml) names one leg per ci.yml job
+/// (`probe / ${{ matrix.job }}`, row `pr-review-sign`): its legs only measure, so its rows are not read as release
+/// words; its static name text still is. Every other job has its matrix rows expanded and read (fail closed).
+fn release_name(id: &str, name: &str, job: &Mapping) -> String {
+    if id == "probe" && name.starts_with("probe / ${{") {
+        return "probe".to_string();
+    }
+    expand_matrix_name(name, job)
+}
+
 /// A release job by id (a release word, outside the exempt ids) or by display name (exempt words removed first).
 fn release_job(id: &str, name: &str) -> bool {
     let lid = id.to_lowercase();
@@ -604,7 +635,9 @@ fn release_job(id: &str, name: &str) -> bool {
     for noise in NAME_NOISE {
         nm = nm.replace(noise, " ");
     }
-    by_id || RELEASE_WORDS.iter().any(|w| nm.contains(w))
+    // a name built from an expression cannot be read: fail closed, treat it as a release job
+    let unresolvable = name.contains("${{");
+    by_id || unresolvable || RELEASE_WORDS.iter().any(|w| nm.contains(w))
 }
 
 /// Lowercase tokens: blanks, quotes, commas, brackets and braces separate them.
@@ -1446,6 +1479,30 @@ mod tests {
     }
 
     #[test]
+    fn probe_leg_row_is_not_a_release_word_but_other_jobs_rows_are() {
+        let j: Mapping =
+            serde_yaml::from_str("strategy:\n  matrix:\n    job: [guard-tree, pr-review-sign]\n")
+                .expect("yaml");
+        let n = "probe / ${{ matrix.job }}";
+        assert!(!release_job("probe", &release_name("probe", n, &j)));
+        // mutation: drop the id check in release_name and the first assert goes red; the second pins fail-closed
+        assert!(release_job("legs", &release_name("legs", n, &j)));
+    }
+
+    #[test]
+    fn expression_job_name_is_a_release_job() {
+        assert!(release_job("build", "${{ matrix.x }}"));
+        assert!(!release_job("build", "plain build"));
+    }
+
+    #[test]
+    fn tag_push_publish_with_expression_name_on_tier2_fails() {
+        let wf = "on:\n  pull_request:\n  push:\n    tags: ['v*']\njobs:\n  ship:\n    name: ${{ matrix.x }}\n    runs-on: [self-hosted, Linux, X64, tier2]\n    steps:\n      - run: echo hi\n";
+        let out = judge_text("ci.yml", wf);
+        assert!(out.iter().any(|l| l.contains("ship")), "{out:?}");
+    }
+
+    #[test]
     fn ternary_routes_pull_request_to_tier2() {
         let ro = "${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}";
         let pr = outs(ro, "pull_request").expect("judged");
@@ -1599,8 +1656,8 @@ mod tests {
 "#,
         )
         .expect("yaml");
-        let top: Mapping = serde_yaml::from_str("on:\n  pull_request_target:\n").expect("yaml");
-        assert!(pr_matrix_clean_room(&top, &j).is_some());
+        assert!(pr_matrix_clean_room(&j, &["pull_request_target"]).is_some());
+        assert!(pr_matrix_clean_room(&j, &[]).is_none());
     }
 
     // agy-0 item 1: the reusable literal guard had an inverted excl polarity
