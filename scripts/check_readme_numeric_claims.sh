@@ -30,7 +30,9 @@ NOUNS='workspace crates|workspace crate|crates|crate|directories|directory|prova
 
 # A count: number (optionally bold, `1,400+`), up to two plain words ("86 monorepo crates"),
 # then a noun (case-insensitive, optionally bold); OR a table cell pair `| Crates | 86 |`.
-COUNT_RE="(\*\*)?[0-9][0-9,]*\+?(\*\*)?[ -]([A-Za-z]+ ){0,2}(\*\*)?(${NOUNS})(\*\*)?([^A-Za-z0-9]|$)|\|[ ]*(\*\*)?(${NOUNS})(\*\*)?[ ]*\|[ ]*(\*\*)?[0-9]"
+WRAP_OPEN='(\*\*|<b>|<strong>|`|_|\[)?'
+WRAP_CLOSE='(\*\*|</b>|</strong>|`|_|\])?'
+COUNT_RE="~?${WRAP_OPEN}[0-9][0-9,]*\+?${WRAP_CLOSE}[ "$'\t'"-]([A-Za-z]+ ){0,2}${WRAP_OPEN}(${NOUNS})${WRAP_CLOSE}([^A-Za-z0-9]|$)|\|[ ]*${WRAP_OPEN}(${NOUNS})${WRAP_CLOSE}[ ]*\|[ ]*~?${WRAP_OPEN}[0-9]"
 
 # Emit "line<TAB>text" for every line of stdin that states a count.
 enumerate_claims() {
@@ -81,7 +83,7 @@ if [[ "$mode" = selftest ]]; then
   printf '# apr\n\n```\n999 recipes\n```\n' > "$TD/README.md"
   row 1 "a count INSIDE a fence: RED (fences are scanned, not skipped)"
 
-  for planted in "Aprender has 1,400+ provable contracts." "an 86-crate monorepo" "a 104-subcommand CLI" "It has **1,400+** contracts." "It has 86 crate." "The repo has 86 monorepo crates." "86 Crates are in the tree." "It has 86 **crates**." "| Crates | 86 |" "Aprender has 86 different crates."; do
+  for planted in "Aprender has 1,400+ provable contracts." "an 86-crate monorepo" "a 104-subcommand CLI" "It has **1,400+** contracts." "It has 86 crate." "The repo has 86 monorepo crates." "86 Crates are in the tree." "It has 86 **crates**." "| Crates | 86 |" "Aprender has 86 different crates." "| Crates | ~86 |" "| Crates | \`86\` |" "<b>86</b> crates" "<strong>86</strong> crates" "86 _crates_" "86 \`crates\`" "\`86\` crates" "86 [crates](https://x.y)" "$(printf 'Aprender has 86\tcrates.')"; do
     printf '# apr\n\n%s\n' "$planted" > "$TD/README.md"
     row 1 "measured form: $planted"
   done
