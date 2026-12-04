@@ -265,7 +265,7 @@ impl AccessibilityAudit {
 /// Value of an HTML attribute (empty string when valueless), if present.
 fn markup_attr(attrs: &str, name: &str) -> Option<String> {
     let re = regex::Regex::new(&format!(
-        r#"(?i)(?:^|\s){name}\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))"#
+        r#"(?i)(?:^|\s){name}(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>/]+)))?(?:\s|/|>|$)"#
     ))
     .ok()?;
     let c = re.captures(attrs)?;
@@ -795,6 +795,26 @@ mod tests {
                 <button aria-label="Ok"></button><a href="/y" title="Y"></a>"#,
             );
             assert!(audit.passes(), "{:?}", audit.issues);
+        }
+
+        #[test]
+        fn markup_valueless_alt_is_decorative_pass() {
+            for html in [r#"<img alt src="d.png">"#, r#"<img src="d.png" alt>"#] {
+                let mut a = AccessibilityAudit::new();
+                a.check_markup(html);
+                assert!(a.issues.is_empty(), "{html}");
+            }
+            let mut bad = AccessibilityAudit::new();
+            bad.check_markup(r#"<img src="d.png">"#);
+            assert_eq!(bad.issues.len(), 1);
+        }
+
+        #[test]
+        fn markup_unquoted_type_stops_at_slash() {
+            let mut a = AccessibilityAudit::new();
+            a.check_markup("<input type=image/>");
+            assert_eq!(a.issues.len(), 1);
+            assert!(a.issues[0].description.contains("Image button"));
         }
 
         #[test]
