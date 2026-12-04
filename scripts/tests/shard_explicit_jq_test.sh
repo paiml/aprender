@@ -55,7 +55,9 @@ verify_file() {
     in_sec && /^      - name: Integration tests$/ { in_step = 1; print; next }
     in_step && /^      - / { in_step = 0 }
     in_step { print }
-  ' "$sections")
+  ' "$sections" | sed -E '/^[[:space:]]*#/d')
+  # Whole comment lines are dropped above, before any check reads the block: a comment
+  # that names a check (say, `sha256sum -c`) is not the check.
 
   if [ -z "$block" ]; then
     row "workspace-test-shard has an 'Integration tests' step" 0
