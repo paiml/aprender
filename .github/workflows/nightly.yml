@@ -339,7 +339,7 @@ jobs:
   publish:
     needs: [gate, build]
     if: always() && needs.gate.result == 'success'
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
     timeout-minutes: 120
     env:
       NIGHTLY_SHA: ${{ needs.gate.outputs.sha }}
@@ -402,7 +402,7 @@ jobs:
   publish-darwin:
     needs: [gate, build-darwin, publish]
     if: always() && needs.gate.outputs.decision == 'build' && needs.build-darwin.result == 'success'
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
     timeout-minutes: 120
     steps:
       - name: Download darwin artifact
