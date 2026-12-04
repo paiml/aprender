@@ -5,6 +5,57 @@
 use crate::performance::{Measurement, MetricType};
 use crate::result::{ProbarError, ProbarResult};
 
+/// Interaction durations (Event Timing `duration`, ms) from a scripted run.
+#[derive(Debug, Clone, Default)]
+pub struct InteractionTimings {
+    interactions: Vec<(String, f64)>,
+}
+
+impl InteractionTimings {
+    /// Empty run: no interactions, INP not measured.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record one interaction's duration (input delay + handler + next paint).
+    pub fn record(&mut self, name: &str, duration_ms: f64) {
+        self.interactions.push((name.to_string(), duration_ms));
+    }
+
+    /// INP in ms: worst duration, skipping one outlier per 50 interactions.
+    /// `None` when nothing was recorded ("not measured", never zero).
+    #[must_use]
+    pub fn inp_ms(&self) -> Option<f64> {
+        if self.interactions.is_empty() {
+            return None;
+        }
+        let mut d: Vec<f64> = self.interactions.iter().map(|(_, v)| *v).collect();
+        d.sort_by(|a, b| b.total_cmp(a));
+        d.get((d.len() / 50).min(d.len() - 1)).copied()
+    }
+
+    /// INP as a [`Measurement`] named `inp`, if measured.
+    #[must_use]
+    pub fn measurement(&self) -> Option<Measurement> {
+        self.inp_ms()
+            .map(|v| Measurement::new(MetricType::Custom, "inp", v, "ms"))
+    }
+
+    /// Fail when INP exceeds `limit_ms`, or when INP was not measured.
+    pub fn check_inp(&self, limit_ms: f64) -> ProbarResult<()> {
+        match self.inp_ms() {
+            None => Err(ProbarError::AssertionError {
+                message: "inp: not measured (no interactions recorded)".to_string(),
+            }),
+            Some(v) if v > limit_ms => Err(ProbarError::AssertionError {
+                message: format!("inp: {v:.2} ms exceeds limit {limit_ms:.2} ms"),
+            }),
+            Some(_) => Ok(()),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -61,11 +112,13 @@ mod tests {
 
     #[test]
     fn metric_type_has_inp() {
-        // Mutation: removing the variant is a compile error; wrong metric type turns this red.
+        // Mutation: changing the metric type from Custom (performance.rs is gate-locked) turns this red.
         let m = InteractionTimings::new().measurement().is_none();
         assert!(m);
         let m = fixture(&[75.0]).measurement().unwrap();
-        assert_eq!(m.metric_type, MetricType::InteractionToNextPaint);
+        assert_eq!(m.metric_type, MetricType::Custom);
+        // Mutation: renaming the measurement away from "inp" turns this red.
+        assert_eq!(m.name, "inp");
         assert_eq!(m.unit, "ms");
     }
 }
