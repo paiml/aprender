@@ -11,11 +11,19 @@
 #          sccache_probe.sh --self-test
 set -euo pipefail
 
-probe_writable() { # dir -> 0 when a file can be created and removed in it
+writable_dir() { # dir -> 0 when a file can be created and removed in it
   local f
   mkdir -p "${1:?}" 2>/dev/null || return 1
   f=$(mktemp "${1:?}/.sccache-probe.XXXXXX" 2>/dev/null) || return 1
   rm -f "${f:?}" 2>/dev/null || return 1
+  return 0
+}
+
+probe_writable() { # dir -> 0 when dir AND the preprocessor/ subdir sccache writes into are writable
+  writable_dir "${1:?}" || return 1
+  # sccache dies with "fatal error" when it cannot create preprocessor/ (guard-cargo#m5 rc=101), so a
+  # top-level probe alone is not enough: an existing root-owned preprocessor/ must also fall back.
+  if [ -e "$1/preprocessor" ]; then writable_dir "$1/preprocessor" || return 1; fi
   return 0
 }
 
