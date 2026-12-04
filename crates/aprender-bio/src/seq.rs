@@ -1,4 +1,116 @@
 //! Exact round-trip 2-bit packing of nucleotide sequences (`BIO-PACK-001`).
+//!
+//! Uppercase `A`, `C`, `G`, `T` take two bits each. Every other accepted
+//! byte (`N`, the IUPAC ambiguity codes, and lowercase `acgtn`) sets a bit in
+//! `non_acgt_mask`, stores `00` in `bases_2bit`, and keeps its raw byte in
+//! `aux_bytes`. Unpacking therefore restores the input exactly.
+
+use std::fmt;
+
+const ACGT: [u8; 4] = *b"ACGT";
+
+/// A nucleotide sequence in the packed layout. Only [`pack`] builds one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackedSeq {
+    len: usize,
+    bases_2bit: Vec<u8>,
+    non_acgt_mask: Vec<u8>,
+    aux_bytes: Vec<u8>,
+}
+
+impl PackedSeq {
+    /// Number of bases in the original sequence.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// True when the original sequence is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Packed 2-bit codes, four bases per byte, base 0 in the low bits.
+    pub fn bases_2bit(&self) -> &[u8] {
+        &self.bases_2bit
+    }
+
+    /// One bit per base; a set bit marks a base outside `ACGT`.
+    pub fn non_acgt_mask(&self) -> &[u8] {
+        &self.non_acgt_mask
+    }
+
+    /// The raw original byte of every masked position, in order.
+    pub fn aux_bytes(&self) -> &[u8] {
+        &self.aux_bytes
+    }
+}
+
+/// Refusal raised by [`pack`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeqError {
+    /// A byte outside the accepted grammar, at its zero-based offset.
+    NotInGrammar { offset: usize, byte: u8 },
+}
+
+impl fmt::Display for SeqError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotInGrammar { offset, byte } => write!(
+                f,
+                "BIO_ERR_NOT_IN_GRAMMAR: byte 0x{byte:02x} at offset {offset} is not an accepted nucleotide code"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SeqError {}
+
+/// Packs a nucleotide sequence. Fails on the first byte outside the grammar.
+pub fn pack(seq: &[u8]) -> Result<PackedSeq, SeqError> {
+    let mut bases_2bit = vec![0u8; seq.len().div_ceil(4)];
+    let mut non_acgt_mask = vec![0u8; seq.len().div_ceil(8)];
+    let mut aux_bytes = Vec::new();
+    for (offset, &byte) in seq.iter().enumerate() {
+        let code: u8 = match byte {
+            b'A' => 0,
+            b'C' => 1,
+            b'G' => 2,
+            b'T' => 3,
+            // Lowercase soft-masked bases are masked too: a 1-bit mask cannot
+            // tell them from uppercase, and unpacking must restore the case.
+            b'N' | b'R' | b'Y' | b'S' | b'W' | b'K' | b'M' | b'B' | b'D' | b'H' | b'V' | b'a'
+            | b'c' | b'g' | b't' | b'n' => {
+                non_acgt_mask[offset / 8] |= 1 << (offset % 8);
+                aux_bytes.push(byte);
+                continue;
+            }
+            _ => return Err(SeqError::NotInGrammar { offset, byte }),
+        };
+        bases_2bit[offset / 4] |= code << ((offset % 4) * 2);
+    }
+    Ok(PackedSeq {
+        len: seq.len(),
+        bases_2bit,
+        non_acgt_mask,
+        aux_bytes,
+    })
+}
+
+/// Restores the exact bytes that [`pack`] was given.
+pub fn unpack(packed: &PackedSeq) -> Vec<u8> {
+    let mut out = Vec::with_capacity(packed.len);
+    let mut aux = packed.aux_bytes.iter();
+    for offset in 0..packed.len {
+        if packed.non_acgt_mask[offset / 8] & (1 << (offset % 8)) != 0 {
+            // Invariant: `pack` stores exactly one aux byte per masked position.
+            out.push(*aux.next().expect("one aux byte per masked position"));
+        } else {
+            let code = (packed.bases_2bit[offset / 4] >> ((offset % 4) * 2)) & 0b11;
+            out.push(ACGT[usize::from(code)]);
+        }
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
