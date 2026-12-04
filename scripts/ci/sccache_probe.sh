@@ -51,6 +51,30 @@ choose() { # dir -> chosen dir on stdout, one log line on stderr when it fell ba
   printf '%s\n' "$alt"
 }
 
+# container_writable DIR IMAGE -> 0 when the container user can create preprocessor/ in the mount. This is the
+# identity sccache runs as; the host probe above checks the host uid, which can differ (guard-cargo#m5).
+container_writable() {
+  "${SCCACHE_PROBE_DOCKER:-docker}" run --rm --user "$(id -u):$(id -g)" -v "$1:/sccache" "$2" \
+    sh -c 'mkdir -p /sccache/preprocessor && test -w /sccache/preprocessor' >/dev/null 2>&1
+}
+
+choose_in_container() { # dir image -> dir on stdout; a fresh temp dir (cold cache) when the container cannot write it
+  local want=$1 alt
+  if container_writable "$want" "$2"; then
+    printf '%s\n' "$want"
+    return 0
+  fi
+  alt=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sccache.XXXXXX")
+  printf 'sccache_probe: %s is not writable by the container uid %s in %s; using %s (cold cache, sccache still works)\n' "$want" "$(id -u)" "$2" "$alt" >&2
+  printf '%s\n' "$alt"
+}
+
+if [ "${1:-}" = "--in-container" ]; then
+  [ "$#" -eq 3 ] || { echo "usage: sccache_probe.sh --in-container DIR IMAGE" >&2; exit 2; }
+  choose_in_container "$2" "$3"
+  exit 0
+fi
+
 if [ "${1:-}" = "--self-test" ]; then
   fails=0
   t=$(mktemp -d)
