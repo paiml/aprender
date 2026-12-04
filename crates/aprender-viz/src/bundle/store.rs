@@ -16,6 +16,17 @@ use super::manifest::{Manifest, PartKind};
 use super::source::PartSource;
 use super::verify::Bundle;
 
+/// What a caller that wants a lazy part should do next. See [`SharedStore::lazy_step`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LazyStep {
+    /// The part is in the store: read it.
+    Ready,
+    /// This caller is the first to ask: fetch the part, then finish the fetch.
+    Fetch,
+    /// Another fetch of this part is in flight: do not fetch.
+    Loading,
+}
+
 #[derive(Debug, Default)]
 struct Inner {
     parts: BTreeMap<String, Vec<u8>>,
@@ -60,6 +71,41 @@ impl SharedStore {
     /// Release the claim of a fetch that failed, so a later [`SharedStore::begin_fetch`] may retry.
     pub fn fail_fetch(&self, name: &str) {
         self.inner.borrow_mut().in_flight.remove(name);
+    }
+
+    /// Decide what a caller that wants a lazy part should do. [`LazyStep::Ready`] when the part
+    /// is in the store; [`LazyStep::Fetch`] when this caller is the first to ask and must fetch
+    /// it, then call [`SharedStore::finish_fetch`]; [`LazyStep::Loading`] when another fetch of
+    /// the same part is already in flight, so this caller must not fetch.
+    #[must_use]
+    pub fn lazy_step(&self, name: &str) -> LazyStep {
+        if self.contains(name) {
+            LazyStep::Ready
+        } else if self.begin_fetch(name) {
+            LazyStep::Fetch
+        } else {
+            LazyStep::Loading
+        }
+    }
+
+    /// Finish the fetch that [`SharedStore::lazy_step`] sent the caller to make. Fetched bytes
+    /// are stored, which also clears the in-flight mark. A failed fetch releases the mark so a
+    /// later call may retry, and its error is returned unchanged.
+    ///
+    /// # Errors
+    ///
+    /// The fetch's own error `E`, returned unchanged.
+    pub fn finish_fetch<E>(&self, name: &str, fetched: Result<Vec<u8>, E>) -> Result<(), E> {
+        match fetched {
+            Ok(bytes) => {
+                self.insert(name, bytes);
+                Ok(())
+            }
+            Err(e) => {
+                self.fail_fetch(name);
+                Err(e)
+            }
+        }
     }
 
     /// Whether the store holds bytes under this part name.

@@ -12,7 +12,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{Response, Window};
 
 use crate::bundle::decode::BundleError;
-use crate::bundle::store::{Loader, OpenBundle, SharedStore};
+use crate::bundle::store::{LazyStep, Loader, OpenBundle, SharedStore};
 
 fn js_err(e: BundleError) -> JsValue {
     JsValue::from_str(&e.to_string())
@@ -98,18 +98,16 @@ impl MapBundle {
     /// error for the table.
     pub async fn lazy_rows(&self, table: String) -> Result<u32, JsValue> {
         if let (Some(name), Some(base)) = (self.open.lazy_name(&table), self.base.as_ref()) {
-            if !self.store.contains(&name) {
-                if !self.store.begin_fetch(&name) {
+            match self.store.lazy_step(&name) {
+                LazyStep::Ready => {}
+                LazyStep::Loading => {
                     return Err(JsValue::from_str(&format!(
                         "lazy part `{name}` is already loading"
                     )));
                 }
-                match fetch_bytes(&format!("{base}/{name}")).await {
-                    Ok(bytes) => self.store.insert(&name, bytes),
-                    Err(e) => {
-                        self.store.fail_fetch(&name);
-                        return Err(e);
-                    }
+                LazyStep::Fetch => {
+                    let fetched = fetch_bytes(&format!("{base}/{name}")).await;
+                    self.store.finish_fetch(&name, fetched)?;
                 }
             }
         }

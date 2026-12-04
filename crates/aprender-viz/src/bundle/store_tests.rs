@@ -14,7 +14,7 @@ use crate::bundle::decode::{BundleError, Mismatch};
 use crate::bundle::manifest::{Manifest, PartKind};
 use crate::bundle::write::BundleWriter;
 
-use super::{Loader, OpenBundle, SharedStore, SupplyError};
+use super::{LazyStep, Loader, OpenBundle, SharedStore, SupplyError};
 
 /// Three rows of Int64 `n`, one record batch.
 fn fixture(values: Vec<i64>) -> Vec<RecordBatch> {
@@ -269,4 +269,38 @@ fn check_supplied_accepts_each_manifest_name_once_even_when_partial() {
         "a missing part is open's refusal"
     );
     assert_eq!(loader.check_supplied(&[]), Ok(()));
+}
+
+#[test]
+fn lazy_overlap_is_refused_while_the_first_fetch_is_in_flight() {
+    let store = SharedStore::new();
+    assert_eq!(store.lazy_step("notes"), LazyStep::Fetch, "the first caller fetches");
+    assert_eq!(store.lazy_step("notes"), LazyStep::Loading, "an overlapping call is refused");
+    assert_eq!(store.lazy_step("notes"), LazyStep::Loading, "and so is a third");
+    assert!(!store.contains("notes"), "nothing is stored while the fetch is in flight");
+}
+
+#[test]
+fn lazy_failed_fetch_releases_the_part_for_a_retry() {
+    let store = SharedStore::new();
+    assert_eq!(store.lazy_step("notes"), LazyStep::Fetch);
+    assert_eq!(store.finish_fetch("notes", Err::<Vec<u8>, &str>("404")), Err("404"));
+    assert_eq!(store.lazy_step("notes"), LazyStep::Fetch, "a retry is a fetch, not Loading");
+    assert!(!store.contains("notes"), "a failed fetch stores nothing");
+}
+
+#[test]
+fn lazy_loaded_part_is_not_fetched_again() {
+    let (_, parts) = written();
+    let bytes = part(&parts, "notes");
+    let store = SharedStore::new();
+    assert_eq!(store.lazy_step("notes"), LazyStep::Fetch);
+    assert_eq!(store.finish_fetch("notes", Ok::<Vec<u8>, &str>(bytes.clone())), Ok(()));
+    assert_eq!(store.lazy_step("notes"), LazyStep::Ready, "a loaded part is ready, not refetched");
+    assert!(store.contains("notes"));
+    assert_eq!(
+        crate::bundle::source::PartSource::fetch(&store, "notes").expect("stored"),
+        bytes,
+        "the stored bytes are the ones given"
+    );
 }
