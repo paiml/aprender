@@ -3,19 +3,45 @@
 
 use std::process::Command;
 
+/// True when `unshare -rn` can create a user+network namespace on this host.
+fn netns_available() -> bool {
+    Command::new("unshare")
+        .args(["-rn", "true"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
 fn run(bin: &str, args: &[&str]) -> String {
-    // C2: run inside a fresh network namespace when the host allows it, so any
-    // socket attempt fails; fall back to a plain run where unshare is denied.
-    let sandboxed = Command::new("unshare")
-        .args(["-rn", bin])
-        .args(args)
-        .output();
-    let out = match sandboxed {
-        Ok(o) if o.status.success() => o,
-        _ => Command::new(bin).args(args).output().expect("spawn binary"),
-    };
+    // C2: inside a fresh network namespace whenever the host allows it, so any
+    // socket attempt fails. Where it does not, the run is plain and C2 is NOT
+    // verified: `c2_no_network_is_verified_or_visibly_skipped` says so out loud.
+    let out = if netns_available() {
+        Command::new("unshare")
+            .args(["-rn", bin])
+            .args(args)
+            .output()
+    } else {
+        Command::new(bin).args(args).output()
+    }
+    .expect("spawn binary");
     assert!(out.status.success(), "{bin} {args:?} failed");
     String::from_utf8(out.stdout).expect("utf8 stdout")
+}
+
+#[test]
+fn c2_no_network_is_verified_or_visibly_skipped() {
+    if !netns_available() {
+        eprintln!(
+            "SKIPPED C2-NO-NETWORK: `unshare -rn` unavailable; C2 is NOT verified on this host"
+        );
+        return;
+    }
+    let out = run(env!("CARGO_BIN_EXE_apr"), &["--version"]);
+    assert!(
+        out.trim_end().ends_with("paiml.com"),
+        "C2 verified in netns"
+    );
 }
 
 fn assert_ends(text: &str, what: &str) {
@@ -42,6 +68,7 @@ fn apr_help_and_version() {
 fn corpus_ingest_help_and_version() {
     let bin = env!("CARGO_BIN_EXE_aprender-corpus-ingest");
     assert_ends(&run(bin, &["--help"]), "ingest --help");
+    assert_ends(&run(bin, &["-h"]), "ingest -h");
     assert_ends(&run(bin, &["--version"]), "ingest --version");
 }
 
@@ -49,4 +76,19 @@ fn corpus_ingest_help_and_version() {
 fn version_json_is_untouched() {
     let out = run(env!("CARGO_BIN_EXE_apr"), &["--version", "--json"]);
     assert!(!out.contains("paiml.com"));
+}
+
+#[test]
+fn corpus_ingest_subcommand_help() {
+    let bin = env!("CARGO_BIN_EXE_aprender-corpus-ingest");
+    let top = run(bin, &["--help"]);
+    // First subcommand listed under `Commands:` (skip clap's own `help`).
+    let sub = top
+        .lines()
+        .skip_while(|l| *l != "Commands:")
+        .skip(1)
+        .map_while(|l| l.split_whitespace().next().filter(|_| l.starts_with("  ")))
+        .find(|c| *c != "help")
+        .expect("ingest declares a subcommand");
+    assert_ends(&run(bin, &[sub, "--help"]), "ingest <sub> --help");
 }
