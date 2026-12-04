@@ -27,7 +27,7 @@ models:
   size: 1.5b
   cited_by_count: 1
   cited_by:
-  - README.md:320
+  - README.md:321
 - name: qwen2-7b
   family: qwen2
   size: 7b
@@ -45,9 +45,9 @@ models:
   size: 0.5b
   cited_by_count: 6
   cited_by:
-  - README.md:337
   - README.md:338
   - README.md:339
+  - README.md:340
   - book/src/tools/mcp-server.md:131
   - book/src/tools/mcp-server.md:214
   - book/src/tools/mcp-server.md:342
@@ -76,8 +76,8 @@ models:
   cited_by_count: 8
   cited_by:
   - README.md:39
-  - README.md:330
-  - README.md:344
+  - README.md:331
+  - README.md:345
   - book/src/cli/pull.md:17
   - book/src/cli/pull.md:19
   - book/src/examples/apr-cli-commands.md:221
@@ -88,7 +88,7 @@ models:
   size: 1.5b
   cited_by_count: 42
   cited_by:
-  - README.md:347
+  - README.md:348
   - docs/BEATS.md:131
   - docs/BEATS.md:138
   - book/src/cli/chat.md:17
@@ -106,12 +106,12 @@ models:
   size: 1.5b
   cited_by_count: 125
   cited_by:
-  - README.md:331
   - README.md:332
   - README.md:333
   - README.md:334
-  - README.md:345
+  - README.md:335
   - README.md:346
+  - README.md:347
   - docs/BEATS.md:185
   - book/src/cli/bench.md:17
   - book/src/cli/bench.md:19
@@ -130,7 +130,7 @@ models:
   size: 32b
   cited_by_count: 1
   cited_by:
-  - README.md:335
+  - README.md:336
 - name: qwen2.5-coder-7b
   family: qwen2.5
   size: 7b
@@ -142,20 +142,20 @@ models:
   size: 7b
   cited_by_count: 2
   cited_by:
-  - README.md:336
+  - README.md:337
   - book/src/lib/text.md:48
 - name: qwen3-1.7b
   family: qwen3
   size: 1.7b
   cited_by_count: 1
   cited_by:
-  - README.md:321
+  - README.md:322
 - name: qwen3-30b
   family: qwen3
   size: 30b
   cited_by_count: 2
   cited_by:
-  - README.md:328
+  - README.md:329
   - docs/BEATS.md:201
 - name: qwen3-4b
   family: qwen3
@@ -169,20 +169,20 @@ models:
   size: 8b
   cited_by_count: 1
   cited_by:
-  - README.md:322
+  - README.md:323
 - name: qwen3-coder-30b
   family: qwen3
   size: 30b
   cited_by_count: 1
   cited_by:
-  - README.md:329
+  - README.md:330
 - name: qwen3.5-0.8b
   family: qwen3.5
   size: 0.8b
   cited_by_count: 8
   cited_by:
-  - README.md:340
   - README.md:341
+  - README.md:342
   - book/src/cli/embed-viz.md:46
   - book/src/cli/embed-viz.md:69
   - book/src/cli/embed-viz.md:71
@@ -194,13 +194,13 @@ models:
   size: 35b
   cited_by_count: 1
   cited_by:
-  - README.md:342
+  - README.md:343
 - name: qwen3.5-4b
   family: qwen3.5
   size: 4b
   cited_by_count: 1
   cited_by:
-  - README.md:343
+  - README.md:344
 - name: qwen3.5-9b
   family: qwen3.5
   size: 9b
