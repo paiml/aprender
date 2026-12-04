@@ -185,6 +185,12 @@ fn check_part_name(index: usize, name: &str) -> Result<(), BundleError> {
     if name.contains(':') {
         return Err(refuse(field, "must not contain `:`"));
     }
+    // The browser loader fetches `{base}/{name}` as a URL: `%` smuggles percent-encoded dot
+    // segments (`%2e%2e`), `?` and `#` change which resource is fetched. Refuse them so the
+    // native file path and the URL always name the same bytes.
+    if let Some(c) = name.chars().find(|c| matches!(c, '%' | '?' | '#')) {
+        return Err(refuse(field, format!("must not contain `{c}` (URL-significant)")));
+    }
     check_segments(&field, name)
 }
 

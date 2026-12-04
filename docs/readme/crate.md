@@ -34,7 +34,7 @@ apr run hf://Qwen/Qwen2.5-Coder-0.5B-Instruct "Explain quicksort." --temperature
 
 ## Usage
 
-`apr --help` lists **116** commands (**115** excluding `help`).
+`apr --help` lists **117** commands (**116** excluding `help`).
 
 | Command | What it does |
 |---|---|
@@ -153,6 +153,7 @@ apr run hf://Qwen/Qwen2.5-Coder-0.5B-Instruct "Explain quicksort." --temperature
 | `apr pv` | Provable-contracts: validate, lint, score, kani, proof-status (the `pv` binary keeps shipping under its own name; this is the in-apr route to the same commands) |
 | `apr plot` | Draw a plot from CSV data (terminal or SVG), limited to the grammar the ggplot2 conformance rows prove. Proven-only: refuses by name whatever no ggplot2 row proves |
 | `apr readme` | README.md rendered from docs/readme/: render, comply, score |
+| `apr map` | Map artefacts (APR-MAP-001 MAP-4): `bundle` writes a parquet bundle from shapes and a CSV |
 
 ## Library usage
 
@@ -349,8 +350,8 @@ A non-`pass` cell names the gates the receipt records, which is not always the c
 
 | Metric | Count | Source of truth |
 |-------:|------:|---|
-| CLI commands | **116** CLI commands | `contracts/apr-cli-commands-v1.yaml` §`commands` (parse the list; includes hidden verbs `apr --help` leaves out) |
-| Book CLI chapters | **117** chapters | `ls book/src/cli/*.md` |
+| CLI commands | **117** CLI commands | `contracts/apr-cli-commands-v1.yaml` §`commands` (parse the list; includes hidden verbs `apr --help` leaves out) |
+| Book CLI chapters | **118** chapters | `ls book/src/cli/*.md` |
 | Book lib chapters | **75** chapters | `ls book/src/lib/*.md` (parity with `pub mod`) |
 | Crate directories | **91** directories | `ls crates/` (not the crate count: see Workspace) |
 

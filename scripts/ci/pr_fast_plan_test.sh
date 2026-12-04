@@ -27,6 +27,7 @@ pk() { # name dir kinds(space separated) deps...
   pk mid crates/mid "lib" leaf
   pk top crates/top "bin" mid
   pk rootdep crates/rootdep "lib" aprender
+  jq -cn --arg m "$R/crates/leafg/Cargo.toml" '{name:"leafg", manifest_path:$m, dependencies:[], targets:[{name:"lib", kind:["lib"]}, {name:"plain", kind:["test"]}, {name:"gated", kind:["test"], "required-features":["bench-gates"]}]}'
 } | jq -s '{packages:.}' > "$t/meta.json"
 G() { git -C "$R" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
 G init -q
@@ -103,9 +104,11 @@ cargo_run() { # mode failpattern rows...
   rm -rf -- "${t:?}/p"; mkdir -p "$t/p"; echo "$1" > "$t/p/mode.txt"; local f="$2"; shift 2
   : > "$t/p/crates.txt"; [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$t/p/crates.txt"
   : > "$t/cargo.log"; : > "$t/cargo.log.ci"
+  printf '%s\n' "${TESTS-leaf plain}" > "$t/p/tests.txt" # the plan's list: non-gated test targets per crate
   env -u CI PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL="$f" bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1
 }
 has() { if grep -qE -- "$2" "$t/cargo.log"; then ok; else no "$1: no cargo call matching [$2]"; fi; }
+hasnot() { if grep -qE -- "$2" "$t/cargo.log"; then no "$1: cargo call matching [$2]"; else ok; fi; }
 X='--exclude aprender-gpu --exclude aprender-cuda-edge'
 if cargo_run ALL @never@; then ok; else no "ALL run"; fi
 # `docker run` does not inherit the runner's CI; tests that need a host-installed binary read it
@@ -122,18 +125,34 @@ has "SOME lib+bin tests" "^nextest run --profile ci -p leaf -p top --lib --bins 
 has "SOME compute" "^test -p aprender-compute --lib --locked"
 has "SOME compiles all test targets" "^test -p leaf -p top -p aprender-compute --tests --no-run --locked"
 has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
-has "SOME runs changed crate integration tests" "^test -p leaf --test \* --locked"
+has "SOME runs the non-gated test targets of changed crates" "^test -p leaf --test plain --locked$"
+hasnot "SOME never uses a --test glob" "--test \*"
 if cargo_run SOME @never@ "top direct bin"; then ok; else no "bin-only run"; fi
 has "bin-only lint has no --lib" "^clippy -p top --bins --locked"
+# a crate whose test targets all need features that are off: no test call, and a skip line
+if TESTS='' cargo_run SOME @never@ "gonly direct test"; then ok; else no "gonly run"; fi
+hasnot "gonly: no per-target test run" "^test -p gonly --test "
+if grep -qxF "skip gonly: every test target needs features that are off" "$t/cargo.out"; then ok; else no "gonly: no skip line: $(tail -n 2 "$t/cargo.out")"; fi
+# two plain targets of one crate: exactly ONE cargo test call holds both, in list order
+if TESTS=$'leaf plain\nleaf second' cargo_run SOME @never@ "leaf direct test"; then ok; else no "two-target run"; fi
+n="$(grep -c '^test -p leaf --test ' "$t/cargo.log" || true)"
+if [ "$n" = 1 ]; then ok; else no "two targets: want 1 test call holding --test, got $n: $(grep '^test -p leaf' "$t/cargo.log" | tr '\n' ';')"; fi
+has "two targets: one call with both, in order" "^test -p leaf --test plain --test second --locked$"
 if cargo_run NONE @never@ && [ ! -s "$t/cargo.log" ]; then ok; else no "NONE must run no cargo"; fi
 for f in clippy nextest "-p aprender-compute" "-p aprender --tests"; do
   if cargo_run ALL "$f"; then no "ALL swallowed a failing [$f]"; else ok; fi
 done
-for f in clippy nextest "-p aprender-compute --lib" --no-run "--test *" "--all-targets"; do
+for f in clippy nextest "-p aprender-compute --lib" --no-run "--test plain" "--all-targets"; do
   if cargo_run SOME "$f" "${rows[@]}"; then no "SOME swallowed a failing [$f]"; else ok; fi
 done
 if cargo_run BOGUS @never@; then no "unknown mode must fail"; else ok; fi
 if cargo_run SOME @never@; then no "SOME with no crates must fail"; else ok; fi
+
+# the plan writes the list the container script reads (jq is not in the sovereign-ci image): non-gated targets only
+mkdir -p "$R/crates/leafg/tests"; echo x > "$R/crates/leafg/tests/x.rs"; G add -A -f; G commit -qm leafg
+if plan "$BASE" HEAD && grep -qx 'leafg plain' "$t/out/tests.txt"; then ok; else no "plan tests.txt holds the non-gated target: $(cat "$t/out/tests.txt" 2>/dev/null) $(tail -n 2 "$t/plan.log")"; fi
+if plan "$BASE" HEAD && ! grep -q gated "$t/out/tests.txt"; then ok; else no "plan tests.txt must not hold the gated target: $(cat "$t/out/tests.txt" 2>/dev/null)"; fi
+G reset -q --hard "$BASE"; G clean -qfdx
 
 # --- ci.yml: every run block of the touched jobs parses, and no job reads a needs.X it does not need
 Y="$repo/.github/workflows/ci.yml"

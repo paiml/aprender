@@ -183,8 +183,11 @@ jobs:
   # its own PR, not first in the queue. gate requires it.
   mg-reuse-self-test:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    # intel: the guard step pulls from localhost:5000, which burst-* seats (also clean-room) do not serve.
-    runs-on: [self-hosted, Linux, X64, clean-room, intel]
+    # ORDER 238 + Noah 12:36Z (see pr-light below): pr-x64 is for pull_request only, never merge_group, push or release. This job also
+    # runs on merge_group and push, so the label list is split by event: pull_request -> spot pr-x64 seats (no intel label); every other
+    # event stays on the intel clean-room seats. UNMEASURED RISK: the guard step pulls localhost:5000/sovereign-ci, which burst seats
+    # did not serve (run 47095478075); if a pr-x64 seat serves no registry the PR run goes red, not silent.
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","pr-x64","aprender"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -223,10 +226,12 @@ jobs:
   # GATE-CUT (ORDER 222): the PR build, lint and changed-crate test set. Required with pr-light on every pull_request.
   # scripts/ci/pr_fast_plan.sh plans from the diff (scripts/affected_set.sh closure: reverse dependencies; ALL on any
   # root/CI/lockfile or unmapped path); scripts/ci/pr_fast_cargo.sh states and runs the cargo commands.
-  # clean-room is the X64 general pool; burst-* is excluded (no /__e, no unshare, no rustc visibility on spot seats).
+  # ORDER 238: pull_request only, on the spot pr-x64 seats. Unlike pr-light, which is on pr-x64 only while vars.PR_LIGHT_POOL == 'pr-x64',
+  # this job has no variable switch. infra#6170 fixed unshare on those seats; /__e, rustc visibility and the localhost:5000 registry
+  # are not asserted by this repo; a seat lacking them fails this job red.
   pr-fast:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
-    runs-on: [self-hosted, Linux, X64, clean-room, intel]
+    runs-on: [self-hosted, Linux, X64, pr-x64, aprender]
     # 180: the same wall as workspace-test-shard on a pull_request. ALL has not been timed yet.
     timeout-minutes: 180
     permissions:
@@ -252,8 +257,8 @@ jobs:
           # The checkout is mounted read-only and copied inside the container, so root writes nothing into the runner's workspace.
           reg="/mnt/nvme-raid0/cargo-ci/registry/${PR_OR_REF}"
           tgt="/mnt/nvme-raid0/targets/aprender-ci/${PR_OR_REF}/run-${GITHUB_RUN_ID}"
-          # The warm sccache dir is the runner user's data dir on the intel seats, derived from $HOME
-          # (never a literal: check_hardcoded_paths.sh ratchets `/home/<user>/...`).
+          # sccache dir: $HOME/data/sccache of whichever seat runs this (a pr-x64 seat now; warm only if that seat kept one, else it
+          # starts cold and the job is slower, not wrong). Derived from $HOME, never a literal: check_hardcoded_paths.sh ratchets `/home/<user>/...`.
           SCCACHE_HOST_DIR="$HOME/data/sccache"
           mkdir -p "$reg" "$tgt" "$SCCACHE_HOST_DIR"
           cname="pr-fast-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -673,6 +678,46 @@ jobs:
     with:
       runs_on: '["self-hosted","Linux","X64","clean-room"]'
       scanner_ref: d768b8ac5abfa7d0038470fd38023a15323ac0aa
+
+  # PR GATE, folded in from pr-gate.yml (CRUSH item 2: one workflow on the PR path). Both jobs keep their old
+  # bodies. They run on every pull_request event, not only opened/reopened: this workflow's concurrency group cancels the opening run when a push follows, and a job limited to opened/reopened would then never run. Neither is in `gate`'s needs, and
+  # neither was ever a required context, so the required set (ci / gate, gate, workspace-test) is unchanged.
+  pr-authorize:
+    # Fork PRs never run privileged steps (paiml accepts no fork contributions).
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      pull-requests: write
+    uses: paiml/.github/.github/workflows/pr-gate.yml@8289382dfd2852714a7fa14868a7545c91cd98e6
+
+  no-pull-request-target:
+    # P0 guard: a workflow that reintroduces the pull_request_target trigger fails here.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pin yq v4.52.2 for the pull_request_target guard (sha256-verified, fail closed)
+        env:
+          YQ_BASE: https://github.com/mikefarah/yq/releases/download/v4.52.2
+          YQ_SHA256_AMD64: a74bd266990339e0c48a2103534aef692abf99f19390d12c2b0ce6830385c459
+          YQ_SHA256_ARM64: c82856ac30da522f50dcdd4f53065487b5a2927e9b87ff637956900986f1f7c2
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64) YQ_URL="$YQ_BASE/yq_linux_amd64"; YQ_SHA256="$YQ_SHA256_AMD64" ;;
+            aarch64 | arm64) YQ_URL="$YQ_BASE/yq_linux_arm64"; YQ_SHA256="$YQ_SHA256_ARM64" ;;
+            *) echo "::error::no pinned yq for arch $(uname -m)"; exit 1 ;;
+          esac
+          d="$RUNNER_TEMP/yq-4.52.2"
+          mkdir -p "$d"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$d/yq" "$YQ_URL"
+          printf '%s  %s\n' "$YQ_SHA256" "$d/yq" | sha256sum -c -
+          chmod +x "$d/yq"
+          echo "$d" >> "$GITHUB_PATH"
+      - name: guard and its fixture test
+        run: sh scripts/guards/test-no-pull-request-target-guard.sh && sh scripts/guards/no-pull-request-target-guard.sh
 
   x86-main-advisories:
     needs: [mg-reuse]

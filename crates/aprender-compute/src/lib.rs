@@ -631,13 +631,15 @@ mod readme_pin_tests {
     #[test]
     fn test_readme_install_pins_are_current() {
         let readme = include_str!("../README.md");
+        // Derived from the crate version, so a bump moves the expectation with the README pins.
+        let v = env!("CARGO_PKG_VERSION");
         assert!(
-            readme.contains("aprender-compute = \"0.76.0\""),
-            "README install pin must be the workspace version 0.76.0"
+            readme.contains(&format!("aprender-compute = \"{v}\"")),
+            "README install pin must be the crate version {v}"
         );
         assert!(
-            readme.contains("aprender-gpu = \"0.76.0\""),
-            "README aprender-gpu pin must be the workspace version 0.76.0"
+            readme.contains(&format!("aprender-gpu = \"{v}\"")),
+            "README aprender-gpu pin must be the crate version {v}"
         );
         assert!(!readme.contains("\"0.71\""), "README must not pin the stale 0.71 version");
     }

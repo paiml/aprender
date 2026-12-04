@@ -1,0 +1,5 @@
+commands:
+  - name: alpha
+    category: diag
+  - name: beta
+    category: diag

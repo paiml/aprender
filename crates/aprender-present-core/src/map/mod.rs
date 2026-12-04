@@ -10,6 +10,7 @@ use std::fmt;
 pub mod aggregate;
 pub mod brush;
 pub mod camera;
+pub mod column_histogram;
 pub mod cull;
 pub mod dock_layout;
 pub mod dock_switch;

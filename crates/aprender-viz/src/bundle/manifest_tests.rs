@@ -214,6 +214,15 @@ fn backslash_in_part_name_is_refused() {
 }
 
 #[test]
+fn url_significant_characters_in_part_name_are_refused() {
+    for name in ["%2e%2e/x", ".%2E/x", "%2e./x", "a?b", "a#b", "a%20b"] {
+        let (field, reason) = name_refused(name);
+        assert_eq!(field, "parts[0].name", "{name}");
+        assert!(reason.contains("URL-significant"), "{name}: {reason}");
+    }
+}
+
+#[test]
 fn colon_in_part_name_is_refused() {
     let (field, _) = name_refused("c:x");
     assert_eq!(field, "parts[0].name");

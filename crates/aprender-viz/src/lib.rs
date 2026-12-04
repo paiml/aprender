@@ -219,6 +219,9 @@ pub mod wasm_map2;
 /// MAP-8 browser lab export: the active-lens delta check as JSON (PMAT-7782).
 #[cfg(feature = "wasm")]
 pub mod wasm_map2_lens;
+/// MAP-4 browser bundle loader (PMAT-7512 S6a): `MapBundle` over `bundle::store`.
+#[cfg(all(feature = "bundle", feature = "wasm"))]
+pub mod wasm_map4;
 /// Dashboard widgets for experiment tracking and visualization.
 pub mod widgets;
 // ============================================================================
@@ -270,7 +273,9 @@ mod readme_pin_tests {
     #[test]
     fn readme_pins_current_version_not_stale_0_71() {
         let readme = include_str!("../README.md");
+        // Derived from the crate version, so a bump moves the expectation with the README pins.
+        let v = env!("CARGO_PKG_VERSION");
         assert!(!readme.contains("\"0.71\""), "README pins a stale version");
-        assert!(readme.contains("version = \"0.76.0\""));
+        assert!(readme.contains(&format!("version = \"{v}\"")));
     }
 }
