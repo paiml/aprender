@@ -1,0 +1,9 @@
+name: bad-agy8-hex-0x0
+on:
+  push:
+  pull_request:
+jobs:
+  probe:
+    if: ${{ '0x0' == 0 }}
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    steps: []

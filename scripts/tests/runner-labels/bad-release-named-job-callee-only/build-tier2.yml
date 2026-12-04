@@ -1,0 +1,8 @@
+name: bad-release-named-job-callee-only
+on:
+  workflow_call:
+jobs:
+  publish:
+    runs-on: [self-hosted, tier2]
+    steps:
+      - run: true

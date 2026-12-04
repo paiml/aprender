@@ -42,6 +42,7 @@ thiserror = { workspace = true }
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_yaml = { package = "serde_norway", version = "0.9" }
+aprender-build-sha = { workspace = true }  # APR_GIT_SHA for the aprender-pr-runner-labels --version line
 
 [dev-dependencies]
 tempfile = "3"
