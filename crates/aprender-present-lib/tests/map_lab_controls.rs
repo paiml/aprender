@@ -140,7 +140,8 @@ fn strip_non_markup(html: &str) -> String {
             rest = after_open.find("-->").map_or("", |e| &after_open[e + 3..]);
             continue;
         }
-        let open_end = rest.find('>').map_or(rest.len(), |e| e + 1);
+        // Quote-aware: a `>` inside an attribute value does not end the start tag.
+        let open_end = (tag_end(&rest[1..]) + 2).min(rest.len());
         let name = tag_name(&rest[1..]).to_ascii_lowercase();
         out.push_str(&rest[..open_end]);
         rest = &rest[open_end..];
@@ -313,6 +314,16 @@ fn comments_and_script_strings_are_not_controls() {
     );
     assert_ne!(planted, html, "plant must change the page");
     check(&planted, &list).expect("ids inside comments and scripts are not page controls");
+}
+
+#[test]
+fn gt_inside_attribute_does_not_hide_a_control() {
+    // A `>` inside a quoted attribute must not end the start tag early: the button after it is
+    // still an element and must still be listed.
+    let html =
+        "<script data-x=\">\">var a = 1;</script><button id=\"ghost\" data-x=\"a>b\">x</button>";
+    let controls = page_controls(html).expect("page parses");
+    assert_eq!(controls.get("ghost").map(String::as_str), Some("button"));
 }
 
 #[test]
