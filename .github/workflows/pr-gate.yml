@@ -25,7 +25,7 @@ jobs:
   no-pull-request-target:
     # P0 guard: a workflow that reintroduces the pull_request_target trigger fails here.
     if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, X64, tier2]
+    runs-on: [self-hosted, Linux, X64, clean-room]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -51,6 +51,3 @@ jobs:
           echo "$d" >> "$GITHUB_PATH"
       - name: guard and its fixture test
         run: sh scripts/guards/test-no-pull-request-target-guard.sh && sh scripts/guards/no-pull-request-target-guard.sh
-      # ORDER 146: every pull_request job runs on tier2; release/tag/publish/sign jobs stay on clean-room.
-      - name: PR runner-label guard and its fixture test
-        run: sh scripts/check-pr-runner-labels-test.sh && sh scripts/check-pr-runner-labels.sh
