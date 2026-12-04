@@ -1,53 +1,4 @@
-//! # Trueno-Viz
-//!
-//! SIMD/GPU/WASM-accelerated visualization library for data science and machine learning.
-//!
-//! Built on the [trueno](https://crates.io/crates/trueno) core library, trueno-viz provides
-//! hardware-accelerated rendering of statistical and scientific visualizations with zero
-//! JavaScript/HTML dependencies.
-//!
-//! ## Features
-//!
-//! - **Pure Rust**: No JavaScript, HTML, or browser dependencies
-//! - **Hardware Acceleration**: Automatic dispatch to SIMD (SSE2/AVX2/AVX512/NEON), GPU, or WASM
-//! - **Grammar of Graphics**: Declarative, composable visualization API
-//! - **Multiple Outputs**: PNG, SVG, and terminal (ASCII/Unicode) rendering
-//!
-//! ## Quick Start
-//!
-//! ```rust,ignore
-//! use trueno_viz::prelude::*;
-//!
-//! // Create a scatter plot
-//! let plot = ScatterPlot::new()
-//!     .x(&[1.0, 2.0, 3.0, 4.0, 5.0])
-//!     .y(&[2.0, 4.0, 1.0, 5.0, 3.0])
-//!     .color(Rgba::BLUE)
-//!     .build();
-//!
-//! // Render to PNG
-//! plot.render_to_file("scatter.png")?;
-//! ```
-//!
-//! ## Feature Flags
-//!
-//! - `gpu`: Enable GPU compute acceleration
-//! - `parallel`: Enable parallel processing with rayon
-//! - `ml`: Integration with aprender/entrenar ML libraries
-//! - `graph`: Integration with trueno-graph
-//! - `db`: Integration with trueno-db
-//! - `terminal`: Terminal output support
-//! - `svg`: SVG output support
-//! - `full`: All features enabled
-//!
-//! ## Academic References
-//!
-//! This library implements algorithms from peer-reviewed research:
-//!
-//! - Wilkinson, L. (2005). *The Grammar of Graphics*. Springer.
-//! - Wu, X. (1991). "An Efficient Antialiasing Technique." SIGGRAPH '91.
-//! - Douglas, D. H., & Peucker, T. K. (1973). Line simplification algorithm.
-//! - Fruchterman, T. M. J., & Reingold, E. M. (1991). Force-directed graph layout.
+#![doc = include_str!("../README.md")]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 // APEX-001 EV-2a rule 5. The ban list lives in `crates/aprender-viz/.clippy.toml`, NOT the
@@ -74,6 +25,9 @@
 #[allow(unused_macros, unused_variables)]
 mod generated_contracts;
 pub mod breaks;
+/// Parquet bundle decode (`bundle` feature): synchronous and in-memory (APR-MAP-001 MAP-4).
+#[cfg(feature = "bundle")]
+pub mod bundle;
 pub mod color;
 /// Core framebuffer for pixel rendering.
 pub mod framebuffer;
@@ -248,12 +202,23 @@ pub mod interop;
 // NOTE: the `monitor` module (ttop-2.0 btop-like TUI) and its `monitor` feature were
 // removed in #1979. The module was deleted in the ttop-2.0 refactor; the feature and its
 // gated tests/examples that still imported it could no longer compile.
+/// MAP-2 smoke frame: one Mercator-projected polygon, target-neutral (PMAT-7510).
+#[cfg(feature = "geo")]
+pub mod map2_frame;
+/// MAP-8 active-lens delta pixel check: paint a lens column, compare before and after (PMAT-7782).
+pub mod map2_lens;
 /// Text prompt interface for declarative visualization DSL.
 pub mod prompt;
 /// WebAssembly bindings for browser usage.
 #[cfg(feature = "wasm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 pub mod wasm;
+/// MAP-2 browser smoke export: one Mercator-projected polygon on a canvas (PMAT-7510).
+#[cfg(all(feature = "wasm", feature = "geo"))]
+pub mod wasm_map2;
+/// MAP-8 browser lab export: the active-lens delta check as JSON (PMAT-7782).
+#[cfg(feature = "wasm")]
+pub mod wasm_map2_lens;
 /// Dashboard widgets for experiment tracking and visualization.
 pub mod widgets;
 // ============================================================================
@@ -297,5 +262,17 @@ mod tests {
     fn test_library_compiles() {
         // Smoke test to ensure the library compiles
         assert!(true);
+    }
+}
+
+#[cfg(test)]
+mod readme_pin_tests {
+    #[test]
+    fn readme_pins_current_version_not_stale_0_71() {
+        let readme = include_str!("../README.md");
+        // Derived from the crate version, so a bump moves the expectation with the README pins.
+        let v = env!("CARGO_PKG_VERSION");
+        assert!(!readme.contains("\"0.71\""), "README pins a stale version");
+        assert!(readme.contains(&format!("version = \"{v}\"")));
     }
 }

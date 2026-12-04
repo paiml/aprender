@@ -44,8 +44,10 @@ aprender-cgp	--lib	analysis::contracts
 aprender-ci-tools	--lib	<root>
 aprender-ci-tools	--lib	nextest_fail_fast
 aprender-ci-tools	--lib	spec_conformance_andon
+aprender-ci-tools	--lib	spec_conformance_sec6
 aprender-ci-tools	--lib	spec_conformance_dag
 aprender-ci-tools	--test	rollup_fold
+aprender-ci-tools	--test	spec_conformance_cli
 aprender-compute-xtask	--bins
 aprender-contracts	--lib	binding
 aprender-contracts	--lib	build_helper
@@ -107,6 +109,7 @@ aprender-contracts-cli	--lib	commands::lint
 aprender-contracts-cli	--lib	commands::obligations
 aprender-contracts-cli	--lib	commands::verify_pipeline
 aprender-contracts-cli	--lib	contract_walk
+aprender-contracts-cli	--lib	readme_apr
 aprender-contracts-cli	--lib	readme_cmd
 aprender-contracts-cli	--test	check_symbolic_simular
 aprender-contracts-cli	--test	cli_integration
@@ -176,6 +179,7 @@ aprender-core	--test	falsification_spec_v10_tests
 aprender-core	--test	monorepo_invariants
 aprender-core	--test	readme_contract
 aprender-core	--test	setfit_conformance
+aprender-data	--lib	<root>
 aprender-decide	--lib	<root>
 aprender-decide	--lib	test_support
 aprender-decide	--test	demo_run
@@ -214,6 +218,7 @@ aprender-review-experiment	--lib	build_corpus
 aprender-review-experiment	--lib	contamination
 aprender-review-experiment	--lib	prereg
 aprender-rollup	--lib	<root>
+aprender-serve	--lib	<root>
 aprender-serve	--lib	capability
 aprender-serve	--lib	cli::cli_tests
 aprender-serve	--lib	gguf::inference::matmul
@@ -225,6 +230,7 @@ aprender-serve	--test	qwen4_exp_attn_parity
 aprender-serve	--test	qwen4_exp_embed_parity
 aprender-serve	--test	qwen4_exp_refusal
 aprender-shell	--lib	model
+aprender-simulate	--lib	<root>
 aprender-simulate	--lib	demos::tsp_grasp
 aprender-simulate	--lib	edd::runner
 aprender-simulate	--lib	edd::v2
@@ -235,6 +241,7 @@ aprender-test-cli	--lib	dev_server
 aprender-test-cli	--lib	handlers::llm
 aprender-test-cli	--lib	score
 aprender-test-cli	--lib	tree
+aprender-test-lib	--lib	<root>
 aprender-test-lib	--lib	file_ops
 aprender-test-lib	--lib	llm::prompts
 aprender-test-lib	--lib	perf_gate
@@ -242,9 +249,12 @@ aprender-test-lib	--lib	perf_gate::drain
 aprender-test-lib	--lib	perf_gate::protocol
 aprender-test-lib	--lib	perf_gate::ttft_verdict
 aprender-test-lib	--lib	perf_gate::witness
+aprender-train	--lib	<root>
 aprender-train	--lib	hf_pipeline::export::pipeline
 aprender-train	--lib	models::llama_370m
 aprender-train	--lib	research::archive::tests
+aprender-verify-ml	--lib	<root>
+aprender-viz	--lib	<root>
 aprender-viz	--lib	grammar::ggplot2_oracle
 aprender-viz	--lib	plot_cli
 aprender-viz	--test	raster_determinism

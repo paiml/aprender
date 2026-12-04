@@ -82,7 +82,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aprender-serve = "0.71"
+aprender-serve = "0.76.0"
 ```
 
 ## Usage
@@ -125,6 +125,7 @@ curl -X POST http://localhost:8080/v1/chat/completions \
 ### Library API
 
 ```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use realizar::chat_template::{auto_detect_template, ChatMessage};
 
 let template = auto_detect_template("Qwen2-0.5B-Instruct");
@@ -133,6 +134,8 @@ let messages = vec![
     ChatMessage::user("Hello!"),
 ];
 let formatted = template.format_conversation(&messages)?;
+# Ok(())
+# }
 ```
 
 ### Tracing
@@ -230,7 +233,7 @@ iterations discarded).
 
 ## Quality
 
-- **15,000+ tests** across unit, integration, and property-based suites
+- Test counts: derive with `cargo test -p aprender-serve`; no hand-typed total
 - **95%+ line coverage** via cargo-llvm-cov
 - **Zero clippy warnings** with `-D warnings`
 - **Mutation testing** via cargo-mutants
@@ -268,3 +271,63 @@ MIT -- [Pragmatic AI Labs](https://paiml.com)
 ---
 
 Part of the [Aprender monorepo](https://github.com/paiml/aprender) — 70 workspace crates.
+
+## Crate Documentation
+
+# Realizar
+
+Pure Rust, portable, high-performance ML library with unified CPU/GPU/WASM support.
+
+Realizar (Spanish: "to accomplish, to achieve") provides a unified API for machine learning
+operations that automatically dispatches to the optimal backend based on data size,
+operation complexity, and available hardware.
+
+## Features
+
+- **Unified API**: Single interface for CPU SIMD, GPU, and WASM execution
+- **Native Integration**: First-class support for `trueno` and `aprender`
+- **Memory Safe**: Zero unsafe code in public API, leveraging Rust's type system
+- **Production Ready**: EXTREME TDD, 85%+ coverage, zero tolerance for defects
+
+## Example
+
+```rust
+use realizar::Tensor;
+
+// Create tensors
+let a = Tensor::from_vec(vec![3, 3], vec![
+    1.0, 2.0, 3.0,
+    4.0, 5.0, 6.0,
+    7.0, 8.0, 9.0,
+]).expect("test");
+
+// Check tensor properties
+assert_eq!(a.shape(), &[3, 3]);
+assert_eq!(a.ndim(), 2);
+assert_eq!(a.size(), 9);
+```
+
+## Future Operations (Phase 1+)
+
+```rust,ignore
+// Element-wise operations (SIMD-accelerated) - Coming in Phase 1
+let sum = a.add(&b).expect("test");
+
+// Matrix multiplication (GPU-accelerated for large matrices) - Coming in Phase 2
+let product = a.matmul(&b).expect("test");
+```
+
+## Architecture
+
+Realizar is built on top of:
+- **Trueno**: Low-level compute primitives with SIMD/GPU/WASM backends
+- **Aprender**: High-level ML algorithms (will be refactored to use Realizar)
+
+## Quality Standards
+
+Following EXTREME TDD methodology:
+- Test Coverage: ≥85%
+- Mutation Score: ≥80%
+- TDG Score: ≥90/100
+- Clippy Warnings: 0 (enforced)
+- Cyclomatic Complexity: ≤10 per function

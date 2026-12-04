@@ -864,3 +864,48 @@ fn test_readme_has_no_overdue_release_promise() {
         overdue
     );
 }
+
+/// Compiled witness for the README "## Library usage" snippet (F-FR-U00-010).
+/// The mirror file is compiled into this test target, so the snippet is
+/// type-checked here, and the test below calls `readme_library_snippet`, so its
+/// runtime assertions run too.
+#[allow(dead_code)]
+mod readme_library_snippet_witness {
+    include!("readme_snippets/library_usage.rs");
+}
+
+/// F-FR-U00-010: the README library snippet compiles and runs. The mirror file
+/// must contain the README's `## Library usage` rust block as a run of whole,
+/// identical lines (a raw substring match can pass inside a comment), and the
+/// mirror's `readme_library_snippet` must then execute. A planted wrong module
+/// path in the README (or in the witness) turns this RED.
+#[test]
+fn readme_library_usage_snippet_compiles() {
+    let readme = read_readme();
+    let heading = readme
+        .find("\n## Library usage")
+        .expect("README must have a '## Library usage' section");
+    let after = &readme[heading..];
+    let open = after
+        .find("\n```rust\n")
+        .expect("'## Library usage' must contain a ```rust block");
+    let body_start = open + "\n```rust\n".len();
+    let body_len = after[body_start..]
+        .find("\n```\n")
+        .expect("```rust block must be closed");
+    let block = &after[body_start..body_start + body_len];
+    let witness = include_str!("readme_snippets/library_usage.rs");
+    let block_lines: Vec<&str> = block.lines().collect();
+    let witness_lines: Vec<&str> = witness.lines().collect();
+    let verbatim = !block_lines.is_empty()
+        && witness_lines
+            .windows(block_lines.len())
+            .any(|run| run == block_lines.as_slice());
+    assert!(
+        verbatim,
+        "F-FR-U00-010: README '## Library usage' rust block is not a run of whole lines in \
+         the compiled witness (crates/aprender-core/tests/readme_snippets/library_usage.rs)"
+    );
+    // Run the snippet, not only compile it: its own assertions must hold.
+    readme_library_snippet_witness::readme_library_snippet();
+}

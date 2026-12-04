@@ -141,6 +141,7 @@ pub mod models;
 pub mod monte_carlo;
 /// SIMD-native model format for zero-copy Trueno inference (spec §5)
 pub mod native;
+pub mod neighbors;
 pub mod nn;
 /// Online learning and dynamic retraining infrastructure
 pub mod online;
@@ -153,6 +154,8 @@ pub mod primitives;
 pub mod pruning;
 /// Model Quality Assurance module (spec §7.9)
 pub mod qa;
+/// Random projection helpers (CRUX-N-13).
+pub mod random_projection;
 pub mod recommend;
 pub mod regularization;
 /// #3769: the README's release matrix, rendered from the ladder receipts (never typed).
@@ -202,3 +205,9 @@ pub mod zoo;
 pub use error::{AprenderError, Result};
 pub use primitives::{Matrix, Vector};
 pub use traits::{Estimator, Transformer, UnsupervisedEstimator};
+
+// Compile and run every Rust block in the README as a doctest, so the
+// Quick Start cannot name items that do not exist (#7599).
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

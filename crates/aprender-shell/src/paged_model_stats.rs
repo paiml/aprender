@@ -174,7 +174,7 @@ impl PagedMarkovModel {
 
         // Strategy 1: Trie prefix match for exact commands
         if let Some(ref trie) = self.trie {
-            for cmd in trie.find_prefix(prefix, count * 4) {
+            for cmd in trie.find_prefix(prefix, count.saturating_mul(4)) {
                 let freq = self.metadata.command_freq.get(&cmd).copied().unwrap_or(1);
                 let score = freq as f32 / self.metadata.total_commands.max(1) as f32;
                 suggestions.push((cmd, score));

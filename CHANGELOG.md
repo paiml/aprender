@@ -7,6 +7,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.76.0] - 2026-12-02
+
+Release 0.76.0: version bump and changelog. The entries below are the commits on `main` since v0.75.4, grouped by conventional-commit prefix.
+
+### Added
+
+- GT-aprender gate-truth classifier PASS/DEFECT/INFRA (Refs #5792) (#7779)
+- MQ4 batch merge train, bisect on red (CRUSH 3) (#7646)
+- JL minimum dimension, kd-tree query, FTRL-Proximal, negative sampling (Refs #6730) (#7675)
+- dock layout, dock switcher, two-way brush through Store (MAP-7) (#7758)
+- MAP-6 two-finger pinch on Camera2D (PMAT-7652) (#7745)
+- first-run harness as a pv contract (U-00) (#7494)
+- MAP-6 headless place search (PMAT-7732) (#7742)
+- DataTable sort reorders rows (PMAT-7647) (#7756)
+- MAP-6 headless hex grid and pixel-to-cell picking (PMAT-7731) (#7741)
+- per-region sum and LiveColumns client delta mirror (MAP-8) (#7761)
+- m15 spec-conformance runs the Rust checker; retire the Python scanner (PMAT-7534 slice 2d) (#7541)
+- apr readme render | comply | score (README-001, tool) (#7589)
+- ship examples/recipes/edge-lora.yaml (#7635) (#7682)
+- --verbose names the backend that ran (U-05, #7483) (#7594)
+- MAP-8 WebSocket feed route and frame codec (PMAT-7553) (#7596)
+- MAP-3 spatial queries, hex grid and polygon index (PMAT-7511) (#7593)
+- MAP-1b polygon fill, geo plot and coord_geo (PMAT-7509) (#7588)
+- map URL state codec and history policy (MAP-6a) (#7573)
+- headless map column feed hub, resume and hash (Refs #7516) (#7574)
+- geo core, readers, projections and simplification (PMAT-7579) (#7580)
+- opt-in midnight theme and categorical palette (PMAT-7575) (#7576)
+- Rust D6 andon with LAB exemption, D5 compare, parity fixtures (PMAT-7534) (#7536)
+- shape-validate judges an N-Triples data graph against YAML shapes (#7564)
+- MAP-5 slice 1, headless map runtime core (PMAT-7524) (#7525)
+- MAP-0 map kernel contracts (APR-MAP-001) (Refs PMAT-7508) (#7520)
+- one model store for run, pull, list, rm, serve run (#7491) (#7492)
+
+### Changed
+
+- pv shapes: or, not, qualified value shapes and sequence paths (#7577)
+- pv shapes: targetSubjectsOf, hasValue, equals and pattern flags (#7568)
+- docs(pp-llama)+ci: retire PP-29 rows by spec amendment (PMAT-5305) (#7560)
+
+### Fixed
+
+- train monitor refuses instead of computing PSI from literal vectors (#7705) (#7786)
+- train privacy and security audit refuse instead of printing a fixed PASS (#7703) (#7785)
+- no early-exit awk after printf (pipefail race refused a fresh pv) (#7586)
+- MAP-8 harden the column feed hub (PMAT-7552) (#7587)
+- default BrowserConfig launches headless, not headed (Refs #7554) (#7570)
+- containers emit children, text/button/image HTML-escaped (#7538 part 1-2) (#7572)
+- ed25519-dalek and x25519-dalek 3 to clear RUSTSEC-2026-0620 (#7566)
+- MAP-0 fix-forward, bind the anchored-zoom scale and scope the pole cases (PMAT-7526) (#7527)
+- verify dogfood evidence_path cites (#7370) (#7469)
+- stop pull and run overwriting the model store manifest (Closes #7500) (#7501)
+- retry the GraphQL lane read once (#7473) (#7474)
+- apr run default max-tokens is the context bound; JSON stop_reason end-of-turn (#7482) (#7581)
+
+### CI and tooling
+
+- MAP-9 cfg-form scanner and planted fixtures (PMAT-7771, slice A) (#7776)
+- pin yq and mount it into the explicit-commands container (unblocks #7419) (#7425)
+- nightly reconcile names the previous tag by ancestry (#7537) (#7654)
+- W3C cases for equals and sequence paths (#7590)
+- vendor W3C cases for or, not, hasValue and targetSubjectsOf (#7583)
+- pin the 10,530-cell headless baseline for MAP-5 (#7571)
+- pick the last green main commit when HEAD is red (Refs #7462) (#7543)
+- non-JSON gh api read is not_measured (#7446) (#7475)
+- shard explicit-commands takes the pinned yq from PATH, not the fat section RUNNER_TEMP (PMAT-7791) (#7792)
+- ORDER 222 gate cut, PR gates pr-light and pr-fast; heavy rows main-only and nightly (#7810)
+
+### Docs
+
+- CRUX-C-01 and CRUX-A-02 read partial (U-12, #7485) (#7637)
+- APR-MAP-001 CRUX review and epic plan for realtime WASM maps and dashboards (#7518) (#7519)
+- re-measure http-apr-serve router.rs cites (child of 7477, slice of 7484) (#7506)
+- README and book match the binary (U-10, Closes #7480) (#7493)
+- 0.78.0 FIRST-RUN plan, 0.77.0 re-baseline, first-run UX analysis (#7489)
+- front matter contract_count is census n_files (1837); body walked (1741) (#7465)
+- trim CLAUDE.md, first slice (#7471, part of #7444) (#7472)
+- mark 0.69.1 release claims as history (#7450) (#7466)
+- APR-BIO-001 bioinformatics core and APR-NB-001 declarative notebook spec (#7815)
+- fold 10 crate-README doctest slices of #3863 (#7721)
+
 ## [0.75.0] - 2026-11-18
 
 Qwen 4: preview architecture; 6/7 ops at parity; decode and KV-cache land in 0.75.x.
@@ -4734,6 +4814,7 @@ Major feature release adding tree-based models, ensemble methods, cross-validati
 ---
 
 [Unreleased]: https://github.com/paiml/aprender/compare/v0.2.0...HEAD
+[0.76.0]: https://github.com/paiml/aprender/releases/tag/v0.76.0
 [0.2.0]: https://github.com/paiml/aprender/releases/tag/v0.2.0
 [0.1.0]: https://github.com/paiml/aprender/releases/tag/v0.1.0
 - Implement Content-Based Recommender with HNSW (Phase 1) (#71)

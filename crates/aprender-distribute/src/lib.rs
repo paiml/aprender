@@ -296,6 +296,16 @@ impl PoolBuilder {
     }
 }
 
+// Compile the README's Rust blocks as doctests (#7603). Blocks fenced `text` in the README
+// are not compiled: each is a multi-process / network / GPU / hardware-dependent or illustrative
+// snippet (remote workers, TLS certs, ports, cargo feature gates) that cannot run in a doctest sandbox.
+// Exception: the in-process Scheduler data-locality block (README "Locality-Aware Scheduling") and the
+// in-process PubSubChannel block (README "Publish-Subscribe") are `text` only because their API calls
+// were corrected by reading the source, not by compiling; follow-up: fence them `rust,no_run`.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)]
 mod tests {

@@ -1,0 +1,12 @@
+A tool.
+
+Usage: gold <COMMAND>
+
+Commands:
+  run      Run it
+  stamp    Stamp a file with a very long
+           description
+  help     Print this message
+
+Options:
+  -h, --help  Print help

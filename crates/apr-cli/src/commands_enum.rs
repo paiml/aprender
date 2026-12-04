@@ -170,8 +170,8 @@ pub enum Commands {
         /// Text prompt for generation (for LLM models)
         #[arg(short, long)]
         prompt: Option<PromptText>,
-        /// Maximum tokens to generate (default: 32)
-        #[arg(short = 'n', long, default_value = "32")]
+        /// Maximum tokens to generate (default: generate to end of turn, bounded by the context window)
+        #[arg(short = 'n', long, default_value_t = crate::commands::run::DEFAULT_MAX_TOKENS)]
         max_tokens: usize,
         /// Enable streaming output
         #[arg(long)]
@@ -1031,6 +1031,55 @@ pub enum Commands {
     /// Proven-only: refuses by name whatever no ggplot2 row proves.
     #[cfg(feature = "visualization")]
     Plot(trueno_viz::plot_cli::cli::PlotFlags),
+
+    /// README.md rendered from docs/readme/: render, comply, score
+    #[command(subcommand)]
+    Readme(aprender_contracts_cli::readme_apr::Action),
+    /// Map artefacts (APR-MAP-001 MAP-4): `bundle` writes a parquet bundle from shapes and a CSV.
+    #[cfg(feature = "visualization")]
+    #[command(subcommand)]
+    Map(MapCommand),
+}
+
+/// Subcommands for `apr map` (APR-MAP-001 MAP-4).
+#[cfg(feature = "visualization")]
+#[derive(clap::Subcommand, Debug, Clone)]
+pub enum MapCommand {
+    /// Build a map bundle: shapes and a CSV in, `manifest.json` and parquet parts out.
+    Bundle(MapBundleFlags),
+}
+
+/// The flags of `apr map bundle`. The logic is `trueno_viz::bundle::cli`; this only parses.
+#[cfg(feature = "visualization")]
+#[derive(clap::Args, Debug, Clone)]
+pub struct MapBundleFlags {
+    /// Shapes file: GeoJSON, or TopoJSON with `--topojson`.
+    #[arg(long, value_name = "PATH")]
+    pub shapes: InputFile,
+    /// Read `--shapes` as TopoJSON.
+    #[arg(long)]
+    pub topojson: bool,
+    /// The shape property that joins a shape to a CSV key.
+    #[arg(long, value_name = "PROPERTY")]
+    pub join: FreeText,
+    /// The CSV file that holds the values.
+    #[arg(long, value_name = "PATH")]
+    pub csv: InputFile,
+    /// The CSV column that holds the join key.
+    #[arg(long, value_name = "COLUMN")]
+    pub key: FreeText,
+    /// The CSV columns to carry as values, comma-separated.
+    #[arg(long, value_name = "COLUMNS", value_delimiter = ',', required = true)]
+    pub values: Vec<FreeText>,
+    /// Hex circumradius, in projected units.
+    #[arg(long, value_name = "RADIUS")]
+    pub hex_radius: f64,
+    /// Output directory; created when missing.
+    #[arg(long, value_name = "DIR")]
+    pub out: DirPath,
+    /// Overwrite a `manifest.json` already in the output directory.
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// Subcommands for `apr debug` (aprender#2377 finding 3).

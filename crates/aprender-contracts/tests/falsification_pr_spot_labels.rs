@@ -588,11 +588,11 @@ const GATE_PRE_MST_LINES: [&str; 4] = [
     "set -euo pipefail",
     "[ \"${DRAFT:-}\" != true ] || { echo \"gate: draft PR, full CI is not owed until ready_for_review\"; exit 0; }",
     "res() { printf '%s' \"${1:-null}\" | SEC=\"$2\" jq -r '(. // {})[env.SEC].result // \"missing\"'; }",
-    "[ \"$WT\" = success ] || { echo \"workspace-test failed: $WT\"; exit 1; }",
+    "[ \"${EVT:-}\" = pull_request ] || [ \"$WT\" = success ] || { echo \"workspace-test failed: $WT\"; exit 1; }",
 ];
 /// `gate`'s step env, EXACT: these names bound to exactly these expressions, nothing else (a different `DRAFT`, an
 /// extra `PATH`, a constant `MST` are all red).
-const GATE_STEP_ENV: [(&str, &str); 14] = [
+const GATE_STEP_ENV: [(&str, &str); 15] = [
     ("X86", "${{ needs.x86-main.outputs.results }}"),
     ("GRD", "${{ needs.guards.outputs.results }}"),
     ("GRDR", "${{ needs.guards.result }}"),
@@ -606,6 +606,7 @@ const GATE_STEP_ENV: [(&str, &str); 14] = [
     ("ADV", "${{ needs.x86-main-advisories.result }}"),
     ("MST", "${{ needs.mg-reuse-self-test.result }}"),
     ("PRL", "${{ needs.pr-light.result }}"),
+    ("PRF", "${{ needs.pr-fast.result }}"),
     ("DRAFT", "${{ github.event.pull_request.draft }}"),
 ];
 const GATE_STEP_KEYS: [&str; 4] = ["name", "env", "run", "timeout-minutes"];
@@ -700,6 +701,8 @@ pull_request:
   branches: [main, master]
   types: [opened, synchronize, reopened, ready_for_review]
 merge_group:
+schedule:
+  - cron: '17 3 * * *'
 workflow_dispatch:
 ";
 
@@ -994,9 +997,10 @@ fn real_tree_passes() {
 #[test]
 fn trailing_slash_is_the_same_directory() {
     let p = format!("{}/", repo().join(".github/workflows").display());
+    let verdict = judge(Path::new(&p));
     assert!(
-        judge(Path::new(&p)).is_ok(),
-        "trailing slash changed the verdict"
+        verdict.is_ok(),
+        "trailing slash changed the verdict: {verdict:#?}"
     );
     let d = dir_with(&[(
         "ci.yml",
@@ -1017,6 +1021,113 @@ fn empty_and_missing_dir_fail() {
     let d = tempfile::tempdir().unwrap();
     assert!(judge(d.path()).is_err());
     assert!(judge(&d.path().join("absent")).is_err());
+}
+
+// ORDER 238 + Noah 12:36Z: pr-x64 is for pull_request only, never merge_group, push or release. mg-reuse-self-test and
+// nightly-preflight's `preflight` also run on merge_group (and push), so each runs-on is an event split: pull_request goes to the
+// spot pr-x64 seats (no intel label), every other event stays on the intel clean-room seats. pr-x64 is NOT added to
+// SPOT_SEAT_LABELS: rule (a) would then turn pr-light's `[..., pr-x64]` branch red (it carries no label past pr-x64).
+const PR_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "pr-x64", "aprender"];
+const OTHER_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "clean-room", "intel"];
+
+/// `github.event_name == 'pull_request' && fromJSON('A') || fromJSON('B')` -> Ok when A is exactly PR_BRANCH
+/// and B exactly OTHER_BRANCH (so no intel on the pr-x64 branch, no pr-x64 on any other event).
+fn event_split(ro: &Value) -> Result<(), String> {
+    let s = ro.as_str().ok_or("runs-on is not an expression string")?;
+    let inner = s
+        .trim()
+        .strip_prefix("${{")
+        .and_then(|r| r.strip_suffix("}}"))
+        .map(str::trim)
+        .ok_or("runs-on is not a ${{ }} expression")?;
+    let (a, b) = ternary(inner).ok_or("runs-on is not `cond && fromJSON(A) || fromJSON(B)`")?;
+    let (cond, _) = inner.rsplit_once(" && fromJSON('").ok_or("no && branch")?;
+    if cond.trim() != "github.event_name == 'pull_request'" {
+        return Err(format!("condition is not the pull_request test: {cond}"));
+    }
+    let labels = |t: &str| serde_yaml::from_str::<Vec<String>>(t).map_err(|e| e.to_string());
+    if labels(a)? != PR_BRANCH {
+        return Err(format!("pull_request branch is not {PR_BRANCH:?}: {a}"));
+    }
+    if labels(b)? != OTHER_BRANCH {
+        return Err(format!(
+            "non-pull_request branch is not {OTHER_BRANCH:?}: {b}"
+        ));
+    }
+    Ok(())
+}
+
+fn real_runs_on(file: &str, job: &str) -> Value {
+    let text = fs::read_to_string(repo().join(".github/workflows").join(file)).unwrap();
+    let doc: Value = serde_yaml::from_str(&text).unwrap();
+    doc["jobs"][job]["runs-on"].clone()
+}
+
+#[test]
+fn pr_x64_jobs_are_split_by_event() {
+    for (f, j) in [
+        ("ci.yml", "mg-reuse-self-test"),
+        ("nightly-preflight.yml", "preflight"),
+    ] {
+        let ro = real_runs_on(f, j);
+        assert_eq!(event_split(&ro), Ok(()), "{f} job {j}: {ro:?}");
+    }
+}
+
+// Each row turns the real guard red. Mutations: intel on the pr-x64 branch; pr-x64 on the merge_group branch; a plain label list
+// (no split, so pr-x64 serves merge_group); the wrong condition; the branches swapped.
+#[test]
+fn event_split_must_fail_rows() {
+    let good = real_runs_on("ci.yml", "mg-reuse-self-test");
+    let g = good.as_str().unwrap().to_string();
+    let rows = [
+        (
+            "intel-on-pr-branch",
+            g.replace("\"aprender\"", "\"aprender\",\"intel\""),
+        ),
+        (
+            "pr-x64-on-merge-group",
+            g.replace("\"clean-room\",\"intel\"", "\"pr-x64\",\"aprender\""),
+        ),
+        (
+            "wrong-condition",
+            g.replace("== 'pull_request'", "!= 'merge_group'"),
+        ),
+        (
+            "always-pr-x64",
+            "[self-hosted, Linux, X64, pr-x64, aprender]".to_string(),
+        ),
+        (
+            "always-intel",
+            "[self-hosted, Linux, X64, clean-room, intel]".to_string(),
+        ),
+    ];
+    for (name, ro) in rows {
+        assert_ne!(ro, g, "row {name} changed nothing");
+        assert!(
+            event_split(&Value::String(ro)).is_err(),
+            "row {name} stayed green"
+        );
+    }
+    let swapped = format!(
+        "${{{{ github.event_name == 'pull_request' && fromJSON('{}') || fromJSON('{}') }}}}",
+        serde_json_labels(&OTHER_BRANCH),
+        serde_json_labels(&PR_BRANCH)
+    );
+    assert!(
+        event_split(&Value::String(swapped)).is_err(),
+        "swapped branches stayed green"
+    );
+}
+
+fn serde_json_labels(l: &[&str]) -> String {
+    format!(
+        "[{}]",
+        l.iter()
+            .map(|x| format!("\"{x}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
 }
 
 // label SUBSET routing, on the real x86-main job and on scratch workflows
@@ -1389,7 +1500,7 @@ fn guard_is_wired_unmasked_into_every_event() {
         ("gate-continue-on-error", job_mut("gate", "    runs-on:", "    continue-on-error: true\n    runs-on:"), "does not enforce"),
         ("gate-mst-no-exit", real_mut("echo \"mg-reuse-self-test failed: $MST\"; exit 1; }", "echo \"mg-reuse-self-test failed: $MST\"; }"), "does not enforce"),
         ("gate-mst-assigned", real_mut("          [ \"$MST\" = success ] ||", "          MST=success\n          [ \"$MST\" = success ] ||"), "does not enforce"),
-        ("not-a-need-of-gate", real_mut("needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, mg-reuse-self-test, pr-light]", "needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, pr-light]"), "does not need"),
+        ("not-a-need-of-gate", real_mut("needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, mg-reuse-self-test, pr-light, pr-fast]", "needs: [x86-main, guards, workspace-test, determinism, mg-reuse, x86-main-advisories, pr-light, pr-fast]"), "does not need"),
         ("duplicate-image", job_mut(job, "docker run --rm --init --name \"$cname\"", &format!("docker run --rm --init --name \"$cname\" localhost:5000/sovereign-ci:stable@sha256:{DIGEST} true")), "no unmasked step"),
         ("detach-flag", job_mut(job, "docker run --rm --init --name \"$cname\"", "docker run --rm --init --name \"$cname\" -d"), "no unmasked step"),
         ("quoted-entrypoint", job_mut(job, "docker run --rm --init --name \"$cname\"", "docker run --rm --init --name \"$cname\" --entry\"\"point true"), "no unmasked step"),
@@ -1445,7 +1556,7 @@ fn guard_is_wired_unmasked_into_every_event() {
         ("on-pr-types-narrowed", real_mut("types: [opened, synchronize, reopened, ready_for_review]", "types: [ready_for_review]"), "`on` lacks"),
         ("on-pr-branches-ignore", real_mut("  pull_request:\n    branches: [main, master]", "  pull_request:\n    branches-ignore: ['**']"), "`on` lacks"),
         ("on-merge-group-types-empty", real_mut("  merge_group:\n", "  merge_group:\n    types: []\n"), "`on` lacks"),
-        ("on-extra-trigger", real_mut("  workflow_dispatch:\n", "  workflow_dispatch:\n  schedule:\n    - cron: '0 0 * * *'\n"), "`on` lacks"),
+        ("on-extra-trigger", real_mut("  workflow_dispatch:\n", "  workflow_dispatch:\n  issues:\n    types: [opened]\n"), "`on` lacks"),
         ("no-checkout-before-guard", job_mut(job, "      - uses: actions/checkout@v7\n", ""), "actions/checkout@v7"),
         ("gate-step-if-false", job_mut("gate", "      - name: Check required sections", "      - if: false\n        name: Check required sections"), "does not enforce"),
     ];
