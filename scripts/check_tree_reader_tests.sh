@@ -353,7 +353,7 @@ wired_targets() { # wired_targets <root> -- the derived set, wired half only. rc
         [ -n "$c" ] || continue
         if [ "$kind" = "--lib" ] || [ "$kind" = "--bins" ]; then
             # excluded from --workspace --lib by the full tier (hardware, own step)?
-            # A case match, not a grep: no producer to fail, and no printf | grep -q
+            # A case match, not a grep: no producer to fail, and no printf piped into grep -q
             # SIGPIPE under pipefail (run 34634920736, aprender-gpu not skipped on CI).
             case $'\n'"$ex"$'\n' in *$'\n'"$c"$'\n'*) continue ;; esac
             if [ -n "$name" ]; then printf -v line '%s\t%s\t%s' "$c" "$kind" "$name"
@@ -658,7 +658,7 @@ CASES
     row 1 "MUTANT: an unreadable ledger (registry_body grep rc 2) -> --check-unwired says 'could not be read', not drift" \
         'could not be read' env PATH="$shg2:$PATH" bash "$T" --check-unwired "$td" "$td/ledger.txt"
     # This script's own comments must not spell a pipe into grep -q: the repo ratchet counts them.
-    row 0 "the pipe-into-grep-q ratchet holds on this tree (no new producer | grep -q site, this file included)" '  PASS' bash scripts/check_no_pipe_into_grep_q.sh
+    row 0 "the pipe-into-grep-q ratchet holds on this tree (no new producer-into-grep-q site, this file included)" '  PASS' bash scripts/check_no_pipe_into_grep_q.sh
     # The real tree: every lib row carries a module, or its 2-column fallback was warned about.
     n=$((n + 1))
     bash "$T" --derive . > "$td/real.out" 2> "$td/real.warn" || true
