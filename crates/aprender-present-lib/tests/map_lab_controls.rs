@@ -330,10 +330,10 @@ fn comments_and_script_strings_are_not_controls() {
 
 #[test]
 fn gt_inside_attribute_does_not_hide_a_control() {
-    // A `>` inside a quoted attribute must not end the start tag early: the button after it is
-    // still an element and must still be listed.
-    let html =
-        "<script data-x=\">\">var a = 1;</script><button id=\"ghost\" data-x=\"a>b\">x</button>";
+    // A `>` inside a quoted attribute must not end the start tag early. Here the early end would
+    // leave `<!--` as a real comment, which runs to the end of the page and hides `ghost`. Fails on
+    // first-`>` tag ends, passes on quote-aware ones.
+    let html = "<div title=\"><!--\"></div><button id=\"ghost\"></button>";
     let controls = page_controls(html).expect("page parses");
     assert_eq!(controls.get("ghost").map(String::as_str), Some("button"));
 }
