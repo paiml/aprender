@@ -358,7 +358,7 @@ A non-`pass` cell names the gates the receipt records, which is not always the c
 | Metric | Count | Source of truth |
 |-------:|------:|---|
 | CLI commands | **117** CLI commands | `contracts/apr-cli-commands-v1.yaml` §`commands` (parse the list; includes hidden verbs `apr --help` leaves out) |
-| Book CLI chapters | **117** chapters | `ls book/src/cli/*.md` |
+| Book CLI chapters | **118** chapters | `ls book/src/cli/*.md` |
 | Book lib chapters | **75** chapters | `ls book/src/lib/*.md` (parity with `pub mod`) |
 | Crate directories | **91** directories | `ls crates/` (not the crate count: see Workspace) |
 
