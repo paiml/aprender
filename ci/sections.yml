@@ -2077,7 +2077,7 @@ jobs:
           # a /sccache mount this user cannot write fails the cc-rs build script (main run 44583965968): probe, else a temp dir
           sc=$(bash "$root/scripts/ci/sccache_probe.sh" "${SCCACHE_HOST_DIR:-$HOME/.cache/sccache}")
           # pinned by digest, never :stable (pace condition 7); bump with the image
-          img=localhost:5000/sovereign-ci@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36
+          img=localhost:5000/sovereign-ci@sha256:66f37b022e44927592f61679156c2db569ae299a5e6fdd43ac342eaff63c441d
           # the digest is the amd64 manifest; any other arch keeps the host build it had before
           if [ "$(uname -m)" != x86_64 ]; then
             echo "m5: $(uname -m) runner, no pinned image for it; pv builds on the host"
