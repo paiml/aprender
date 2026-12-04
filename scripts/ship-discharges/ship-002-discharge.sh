@@ -148,7 +148,7 @@ fi
 
 # --- Step 4: emit evidence JSON -----------------------------------------
 HOSTNAME_VAL="$(hostname)"
-APR_VERSION="$( "$APR_BINARY" --version 2>/dev/null || echo "unknown" )"
+APR_VERSION="$( "$APR_BINARY" --version 2>/dev/null | head -n 1 )"; APR_VERSION="${APR_VERSION:-unknown}"
 # discharge_date is the real calendar date the discharge ran on -- it MUST
 # vary run to run, so a SOURCE_DATE_EPOCH derivation would be dishonest here.
 # Routed through the append-only $DATE_LOG (cleaned up by the trap above)
