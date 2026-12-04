@@ -2069,3 +2069,51 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod contrast_rule_tests {
+    use super::*;
+
+    // Planted fixtures for the text-contrast rule (WCAG 1.4.3, #7889).
+    // #999999 on white is about 2.85:1, below the 4.5:1 normal-text floor.
+    const LIGHT_GREY: Color = Color::new(0x99, 0x99, 0x99);
+    const WHITE: Color = Color::new(255, 255, 255);
+    const BLACK: Color = Color::new(0, 0, 0);
+
+    #[test]
+    fn contrast_clean_fixture_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_contrast(&[(BLACK, WHITE, "body text")]);
+        assert!(audit.passes());
+        assert!(audit.issues.is_empty());
+        assert_eq!(audit.score, 100);
+    }
+
+    #[test]
+    fn contrast_planted_low_ratio_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_contrast(&[(LIGHT_GREY, WHITE, "footer link")]);
+        assert!(!audit.passes());
+        assert_eq!(audit.issues.len(), 1);
+        let issue = &audit.issues[0];
+        assert_eq!(issue.wcag_code, "1.4.3");
+        assert_eq!(issue.severity, Severity::Major);
+        assert_eq!(issue.context.as_deref(), Some("footer link"));
+        assert!(!audit.contrast.passes_wcag_aa);
+        assert_eq!(audit.contrast.failing_pairs.len(), 1);
+    }
+
+    #[test]
+    fn contrast_refuses_each_failing_pair_and_keeps_clean_ones() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_contrast(&[
+            (BLACK, WHITE, "heading"),
+            (LIGHT_GREY, WHITE, "caption"),
+            (LIGHT_GREY, WHITE, "hint"),
+        ]);
+        assert_eq!(audit.issues.len(), 2);
+        assert_eq!(audit.contrast.pairs_analyzed, 3);
+        assert_eq!(audit.score, 60);
+    }
+}
