@@ -179,6 +179,13 @@ mutant_caught "|| true on the sha256sum -c line" "$tmp/m2.yml"
 sed -e '/\.ci-bin\/jq" | sha256sum -c -$/ s/ | sha256sum -c -$//' \
   -e '/jq --version || true/d' "$base" > "$tmp/m3.yml"
 mutant_caught "sha256sum -c removed from the step, kept in a later job" "$tmp/m3.yml"
+# M3 must be caught on its own row: the later job must carry no continue-on-error, or a
+# leaking extractor would turn M3 red for the softening row instead of the checksum row.
+if sed -n '/^  later-job:$/,$p' "$tmp/m3.yml" | grep -Fq 'continue-on-error'; then
+  row "M3 fixture: the later job has no continue-on-error (M3 is caught on the checksum row)" 0
+else
+  row "M3 fixture: the later job has no continue-on-error (M3 is caught on the checksum row)" 1
+fi
 
 # M4: the curl download is softened with `|| true` (a guard that already holds).
 sed '/curl -fsSL/ s/$/ || true/' "$real" > "$tmp/m4.yml"
