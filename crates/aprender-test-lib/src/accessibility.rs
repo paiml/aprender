@@ -2069,3 +2069,61 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod target_size_tests {
+    use super::*;
+
+    // Planted fixtures for the target-size rule (WCAG 2.5.8 AA, #7904).
+    // The minimum interactive target is 24x24 CSS px.
+
+    #[test]
+    fn target_clean_fixture_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(44.0, 44.0, "submit button")]);
+        assert!(audit.passes());
+        assert!(audit.issues.is_empty());
+        assert_eq!(audit.score, 100);
+    }
+
+    #[test]
+    fn target_planted_small_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(16.0, 16.0, "close icon")]);
+        assert!(!audit.passes());
+        assert_eq!(audit.issues.len(), 1);
+        let issue = &audit.issues[0];
+        assert_eq!(issue.wcag_code, "2.5.8");
+        assert_eq!(issue.severity, Severity::Major);
+        assert_eq!(issue.context.as_deref(), Some("close icon"));
+    }
+
+    #[test]
+    fn target_one_short_dimension_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(80.0, 12.0, "tab strip link")]);
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].context.as_deref(), Some("tab strip link"));
+    }
+
+    #[test]
+    fn target_exact_minimum_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(24.0, 24.0, "edge target")]);
+        assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn target_refuses_each_small_and_keeps_clean_ones() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[
+            (48.0, 48.0, "play"),
+            (10.0, 10.0, "dot one"),
+            (24.0, 24.0, "menu"),
+            (8.0, 30.0, "dot two"),
+        ]);
+        assert_eq!(audit.issues.len(), 2);
+        assert_eq!(audit.score, 60);
+    }
+}
