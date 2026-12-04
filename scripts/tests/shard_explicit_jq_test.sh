@@ -182,7 +182,8 @@ sed -e '/\.ci-bin\/jq" | sha256sum -c -$/ s/ | sha256sum -c -$//' \
 mutant_caught "sha256sum -c removed from the step, kept in a later job" "$tmp/m3.yml"
 # M3 must be caught on its own row: the later job must carry no continue-on-error, or a
 # leaking extractor would turn M3 red for the softening row instead of the checksum row.
-if sed -n '/^  later-job:$/,$p' "$tmp/m3.yml" | grep -Fq 'continue-on-error'; then
+later_job=$(sed -n '/^  later-job:$/,$p' "$tmp/m3.yml")
+if grep -Fq 'continue-on-error' <<<"$later_job"; then
   row "M3 fixture: the later job has no continue-on-error (M3 is caught on the checksum row)" 0
 else
   row "M3 fixture: the later job has no continue-on-error (M3 is caught on the checksum row)" 1
