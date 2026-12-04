@@ -163,6 +163,16 @@ if [ "${1:-}" = "--self-test" ]; then
   wait "$churn" 2>/dev/null || true
   if [ "$miss" = 0 ]; then echo "ok    row 15 churn in a leaf shard dir keeps the cache (20 runs)"
   else echo "FAIL  row 15 churn in a leaf shard dir fell back $miss of 20 runs"; fails=1; fi
+  # row 16: the host probe above runs as the host uid, but sccache writes as the container uid inside the
+  # mount (guard-cargo#m5: "failed to create directory /sccache/preprocessor"). A mount the container cannot
+  # write is replaced by a temp dir with one log line. Stub docker: false = cannot write, true = can write.
+  mkdir -p "$t/c16"
+  got=$(RUNNER_TEMP="$t" SCCACHE_PROBE_DOCKER=false bash "${BASH_SOURCE[0]}" --in-container "$t/c16" img:x 2>"$t/err16") || got=""
+  if [ -n "$got" ] && [ "$got" != "$t/c16" ] && [ -d "$got" ] && [ "$(wc -l < "$t/err16")" = 1 ]; then echo "ok    row 16 cache the container cannot write falls back, one log line"
+  else echo "FAIL  row 16 cache the container cannot write falls back, got=$got"; fails=1; fi
+  got=$(RUNNER_TEMP="$t" SCCACHE_PROBE_DOCKER=true bash "${BASH_SOURCE[0]}" --in-container "$t/c16" img:x 2>"$t/err16b") || got=""
+  if [ "$got" = "$t/c16" ] && [ ! -s "$t/err16b" ]; then echo "ok    row 16b cache the container can write is kept, no log"
+  else echo "FAIL  row 16b cache the container can write is kept, got=$got"; fails=1; fi
   exit "$fails"
   exit "$fails"
 fi
