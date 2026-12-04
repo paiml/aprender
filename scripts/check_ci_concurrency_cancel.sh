@@ -34,7 +34,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CI_YML="${CI_YML:-$ROOT/.github/workflows/ci.yml}"
-WANT_GROUP='ci-${{ github.event.pull_request.number || github.ref }}'
+WANT_GROUP="ci-\${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && format('main-{0}', github.sha)) || github.ref }}"
 
 Q='refs/heads/gh-readonly-queue/main'
 B1='8f601caff2eeef7224c3aa58ac3382bb3ab688f0'
@@ -51,9 +51,10 @@ M3|merge_group||$Q/pr-5370-$B2|merge_group||$Q/pr-5371-$B3|INDEPENDENT
 M4|merge_group||$Q/pr-5369-$B1|merge_group||$Q/pr-5369-$B3|INDEPENDENT
 X1|pull_request|5369|refs/pull/5369/merge|merge_group||$Q/pr-5369-$B1|INDEPENDENT
 X2|merge_group||$Q/pr-5369-$B1|pull_request|5369|refs/pull/5369/merge|INDEPENDENT
-H1|push||refs/heads/main|push||refs/heads/main|QUEUES
-H2|push||refs/heads/main|workflow_dispatch||refs/heads/main|QUEUES
-H3|workflow_dispatch||refs/heads/main|push||refs/heads/main|QUEUES
+H1|push||refs/heads/main#$B1|push||refs/heads/main#$B2|INDEPENDENT
+H2|push||refs/heads/main#$B1|workflow_dispatch||refs/heads/main|INDEPENDENT
+H3|workflow_dispatch||refs/heads/main|workflow_dispatch||refs/heads/main|QUEUES
+H4|push||refs/heads/main#$B1|push||refs/heads/main#$B1|QUEUES
 T1|push||refs/tags/v0.72.0|push||refs/tags/v0.72.0|QUEUES
 EOF
 )"
@@ -96,6 +97,9 @@ cancel_events() {
 group() {
     if [[ "$1" == pull_request && -n "$2" ]]; then
         echo "ci-$2"
+    elif [[ "$1" == push && "$3" == refs/heads/main#* ]]; then
+        # ORDER 257: push-to-main is one group per commit; `#SHA` models github.sha.
+        echo "ci-main-${3#*#}"
     else
         echo "ci-$3"
     fi
