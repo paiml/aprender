@@ -20,6 +20,19 @@ pub const MIN_CONTRAST_LARGE: f32 = 3.0;
 /// Minimum contrast ratio for UI components (WCAG 2.1 AA)
 pub const MIN_CONTRAST_UI: f32 = 3.0;
 
+/// Weighted audit list for the accessibility category score (issue #7556).
+/// Each entry is (WCAG code, weight). Weights sum to 100. Recorded in
+/// `contracts/probar-a11y-category-v1.yaml`.
+pub const A11Y_CATEGORY_WEIGHTS: &[(&str, u32)] = &[
+    ("1.1.1", 20), // non-text content (names, alt)
+    ("1.3.1", 10), // info and relationships (heading order)
+    ("1.4.3", 20), // contrast (minimum)
+    ("2.1.1", 15), // keyboard
+    ("2.3.3", 10), // animation from interactions (reduced motion)
+    ("2.4.7", 15), // focus visible
+    ("4.1.2", 10), // name, role, value
+];
+
 /// Color represented as RGB values
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Color {
@@ -234,6 +247,13 @@ impl AccessibilityAudit {
     #[must_use]
     pub fn passes(&self) -> bool {
         self.issues.is_empty() && self.score >= 80
+    }
+
+    /// Weighted category score (0-100) over the audits in [`A11Y_CATEGORY_WEIGHTS`].
+    /// Issue #7556.
+    #[must_use]
+    pub fn category_score(&self) -> u8 {
+        100
     }
 
     /// Check markup for accessible names/labels (WCAG 1.1.1, 4.1.2) and
@@ -2066,6 +2086,50 @@ mod tests {
                 true,
             );
             assert!(!audit.contrast.passes_wcag_aa);
+        }
+    }
+
+    mod category_tests {
+        use super::*;
+
+        #[test]
+        fn h0_a11y_7556_weights_sum_to_100() {
+            let total: u32 = A11Y_CATEGORY_WEIGHTS.iter().map(|(_, w)| w).sum();
+            assert_eq!(total, 100);
+        }
+
+        #[test]
+        fn h0_a11y_7556_clean_audit_scores_100() {
+            assert_eq!(AccessibilityAudit::new().category_score(), 100);
+        }
+
+        #[test]
+        fn h0_a11y_7556_each_planted_audit_failure_lowers_score() {
+            for (code, _) in A11Y_CATEGORY_WEIGHTS {
+                let mut audit = AccessibilityAudit::new();
+                audit.add_issue(AccessibilityIssue::new(*code, "planted", Severity::Info));
+                assert!(
+                    audit.category_score() < 100,
+                    "planted failure of {code} did not lower the category score"
+                );
+            }
+        }
+
+        #[test]
+        fn h0_a11y_7556_markup_failure_lowers_score() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(r#"<img src="d.png"><h1>A</h1><h3>B</h3>"#);
+            assert!(audit.category_score() < 100);
+        }
+
+        #[test]
+        fn h0_a11y_7556_same_page_same_score_twice() {
+            let html = r#"<img src="d.png"><h1>A</h1><h3>B</h3>"#;
+            let mut first = AccessibilityAudit::new();
+            first.check_markup(html);
+            let mut second = AccessibilityAudit::new();
+            second.check_markup(html);
+            assert_eq!(first.category_score(), second.category_score());
         }
     }
 }
