@@ -66,7 +66,7 @@ choose() { # dir -> chosen dir on stdout, one log line on stderr when it fell ba
 CONTAINER_PROBE='chk() {
   if [ -L "$1" ] && [ ! -e "$1" ]; then exit 1; fi
   [ -e "$1" ] || return 0
-  f="$1/.sccache-probe.$$"; : > "$f" && rm -f "$f" || exit 1
+  f=$(mktemp "$1/.sccache-probe.XXXXXX" 2>/dev/null) || exit 1; rm -f "$f" || exit 1
 }
 chk /sccache
 for p in /sccache/[0-9a-f] /sccache/preprocessor; do chk "$p"; done

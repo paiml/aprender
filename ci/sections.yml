@@ -2101,7 +2101,7 @@ jobs:
           bash "$root/scripts/ci/sccache_probe.sh" --self-test
           # the host probe above checks the host uid; sccache writes as the container uid, so check the mount from inside the image (else a temp dir)
           # created on the host first: a missing bind source is made root-owned by the docker daemon
-          mkdir -p "$sc"
+          mkdir -p "$sc" 2>/dev/null || true
           sc=$(bash "$root/scripts/ci/sccache_probe.sh" --in-container "$sc" "$img")
           mkdir -p "$ch" "$sc"
           # one mount when CARGO_HOME is ~/.cargo (a second -v of the same target is a docker error)
