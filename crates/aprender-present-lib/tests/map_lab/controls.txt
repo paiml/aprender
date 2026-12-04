@@ -1,5 +1,0 @@
-# Committed control list for tests/map_lab/index.html (APR-MAP-001 MAP-6 static half, PMAT-7917).
-# One control per line: `<id> <kind>`. kind = the element tag that carries the id.
-# Checked by tests/map_lab_controls.rs: an interactive id in the page but absent here fails, and so
-# does a line here with no such id in the page. Blank lines and `#` comments are ignored.
-lab canvas
