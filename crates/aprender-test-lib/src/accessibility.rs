@@ -254,10 +254,10 @@ impl AccessibilityAudit {
     /// Check interactive target sizes against the WCAG 2.5.8 AA minimum
     /// (24x24 CSS px, `MIN_TARGET_SIZE_CSS_PX`). Each entry is
     /// `(width, height, context)`. One Major issue is recorded per target
-    /// that is below the minimum in either dimension. Slice of #7904.
+    /// that is below the minimum in either dimension. A NaN size is refused. Slice of #7904.
     pub fn check_target_size(&mut self, targets: &[(f32, f32, &str)]) {
         for (width, height, context) in targets {
-            if *width < MIN_TARGET_SIZE_CSS_PX || *height < MIN_TARGET_SIZE_CSS_PX {
+            if !(*width >= MIN_TARGET_SIZE_CSS_PX && *height >= MIN_TARGET_SIZE_CSS_PX) {
                 self.add_issue(
                     AccessibilityIssue::new(
                         "2.5.8",
@@ -2168,6 +2168,20 @@ mod target_size_tests {
         ]);
         assert_eq!(audit.issues.len(), 2);
         assert_eq!(audit.score, 60);
+    }
+
+    #[test]
+    fn target_nan_width_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(f32::NAN, 48.0, "nan-w")]);
+        assert_eq!(audit.issues.len(), 1);
+    }
+
+    #[test]
+    fn target_nan_height_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(48.0, f32::NAN, "nan-h")]);
+        assert_eq!(audit.issues.len(), 1);
     }
 }
 
