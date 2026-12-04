@@ -3,9 +3,11 @@
 //! Which event handlers a WebSocket is wired with, and on which connect path.
 //!
 //! The browser `websocket` module is wasm32-only because it touches web-sys
-//! types. The wiring decision lives here, free of web-sys, so native
-//! `cargo test` can prove that the reconnect path gets the same handlers as the
-//! first connection.
+//! types. The handler list lives here, free of web-sys. Native `cargo test`
+//! checks that `handler_plan` returns the same four handlers for both connect
+//! paths, and that `websocket.rs` calls `wire` with each path's `ConnectPath`.
+//! It does not run the live wasm wiring, so it cannot prove that a socket
+//! gets its handlers at runtime.
 
 /// Event handler attached to a socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
