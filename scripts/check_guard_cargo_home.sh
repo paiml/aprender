@@ -36,13 +36,13 @@ expect_fail() { # label args...: must return non-zero and print nothing
 
 # 1. the case table: which cargo home a guard build gets
 check /mnt/cargo-ci/home/main \
-    "$(guard_cargo_home /mnt/cargo-ci/home/main /usr/local/cargo /home/r)" \
+    "$(guard_cargo_home /mnt/cargo-ci/home/main /usr/local/cargo fake-home)" \
     "job cargo home beats a runner CARGO_HOME"
 check /usr/local/cargo \
-    "$(guard_cargo_home '' /usr/local/cargo /home/r)" \
+    "$(guard_cargo_home '' /usr/local/cargo fake-home)" \
     "no job cargo home: CARGO_HOME is used"
-check /home/r/.cargo \
-    "$(guard_cargo_home '' '' /home/r)" \
+check fake-home/.cargo \
+    "$(guard_cargo_home '' '' fake-home)" \
     "neither set: HOME/.cargo"
 
 # 2. empty or missing inputs fail loudly, never a made-up path
