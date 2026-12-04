@@ -398,7 +398,8 @@ record_timing() {
     chrome_ver="$(google-chrome --version)"
     sha="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
     # Deterministic: the receipt is named and stamped by the commit it measures, not by the wall clock.
-    ts="$(TZ=UTC git -C "${REPO_ROOT}" log -1 --format=%cd --date=format-local:%Y%m%dT%H%M%SZ)"
+    ts="$(TZ=UTC git -C "${REPO_ROOT}" log -1 --format=%cd --date=format-local:%Y%m%dT%H%M%SZ)" \
+        || fail "commit timestamp unreadable: git log failed"
     [[ "${ts}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || fail "commit timestamp unreadable: '${ts}'"
     [[ "${TIMING_RUN:-1}" =~ ^[0-9]+$ ]] || fail "TIMING_RUN must be digits: '${TIMING_RUN}'"
     [[ "${PWD}" == "${REPO_ROOT}" ]] || fail "run from the repo root (${REPO_ROOT}), not ${PWD}: the receipt path is relative"
@@ -406,6 +407,8 @@ record_timing() {
     out_file="evidence/map5-timing/${ts}-${sha:0:12}-run${TIMING_RUN:-1}.json"
     # -L too: a dangling symlink passes -e as absent, and `>` would write through it.
     [[ ! -e "${out_file}" && ! -L "${out_file}" ]] || fail "receipt already exists for this commit: ${out_file} (never overwrite evidence)"
+    # A symlinked evidence dir would send the receipt outside evidence/map5-timing.
+    [[ ! -L evidence && ! -L evidence/map5-timing ]] || fail "evidence path is a symlink: refusing to write a receipt through it"
     mkdir -p "evidence/map5-timing"
     {
     cat << EOF
