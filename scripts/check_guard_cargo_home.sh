@@ -92,22 +92,43 @@ else
     fail=1
 fi
 
-# 4. wiring falsifier: the guard build and the host probe both run under the job's $ch
+# 4. wiring falsifier: the guard build, the host probe and the host pinning step all run
+#    under the job's $ch. Only LIVE lines count: a commented-out copy is not wiring.
 sections="$root/ci/sections.yml"
-wired() { # label literal-line
-    if grep -qF -- "$2" "$sections"; then
+has_line() { # file literal-line: 0 if the file contains the literal
+    grep -qF -- "$2" "$1"
+}
+wired_in() { # label file literal-line
+    if has_line "$2" "$3"; then
         echo "ok    $1"
     else
-        echo "FAIL  $1: ci/sections.yml lacks: $2"
+        echo "FAIL  $1: $2 lacks a live line: $3"
         fail=1
     fi
 }
+wired() { wired_in "$1" "$sections" "$2"; }
+
+# 4a. the falsifier itself: a commented-out line must NOT satisfy it
+commented=$(mktemp)
+trap 'rm -rf "${fakes:?}" "${commented:?}"' EXIT
+printf '%s\n' '      # export CARGO_HOME="$ch"' >"$commented"
+if has_line "$commented" 'export CARGO_HOME="$ch"'; then
+    echo "FAIL  a commented-out export counts as wiring"
+    fail=1
+else
+    echo "ok    a commented-out export does not count as wiring"
+fi
+
 wired "job cargo home is the first choice" \
     'ch=$(guard_cargo_home "${GUARD_CARGO_HOME:-}" "${CARGO_HOME:-}" "${HOME:-}")'
 wired "container build runs under the job cargo home" \
     '-e HOME="$HOME" -e CARGO_HOME="$ch"'
 wired "host probe runs under the job cargo home" \
     'n=$(bash scripts/guard_host_rebuild.sh "$ch" "$td") || exit 1'
+wired "host pinning step runs under the job cargo home (exported)" \
+    'export CARGO_HOME="$ch"'
+wired "this guard runs isolated (setsid --wait, #4133)" \
+    'setsid --wait bash scripts/check_guard_cargo_home.sh'
 
 if [ "$fail" = 0 ]; then
     echo "PASS: guard cargo home is the job's own, never a runner-owned CARGO_HOME"
