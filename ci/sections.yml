@@ -718,6 +718,19 @@ jobs:
           yq_ver="$("$yq_src" --version)" || true
           grep -Eq 'version v4\.52\.2$' <<<"$yq_ver" || { echo "::error::yq at $yq_src is not v4.52.2"; exit 1; }
           cp "$yq_src" "${GITHUB_WORKSPACE}/.ci-bin/yq"
+          # jq 1.8.2 for the one-gate parity self-test (scripts/check_one_gate_parity.sh --live).
+          # The sovereign-ci image ships no jq, so stage the same pinned, sha256-verified asset
+          # ci.yml's x86-main pin step uses, under .ci-bin where the container's PATH prefix reads it.
+          case "$(uname -m)" in
+            x86_64) jq_url="https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64"; jq_sha256=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f ;;
+            aarch64 | arm64) jq_url="https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64"; jq_sha256=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309 ;;
+            *) echo "::error::no pinned jq for arch $(uname -m)"; exit 1 ;;
+          esac
+          curl -fsSL --retry 3 --retry-delay 5 -o "${GITHUB_WORKSPACE}/.ci-bin/jq" "$jq_url"
+          printf '%s  %s\n' "$jq_sha256" "${GITHUB_WORKSPACE}/.ci-bin/jq" | sha256sum -c -
+          chmod +x "${GITHUB_WORKSPACE}/.ci-bin/jq"
+          jq_ver=$("${GITHUB_WORKSPACE}/.ci-bin/jq" --version)
+          [ "$jq_ver" = "jq-1.8.2" ] || { echo "::error::the pinned jq reports '$jq_ver', not jq-1.8.2"; exit 1; }
           docker run --rm \
           -e CI -e GITHUB_ACTIONS -e GITHUB_REF -e GITHUB_SHA -e GITHUB_REPOSITORY -e GITHUB_RUN_ID -e GITHUB_EVENT_NAME -e GITHUB_WORKFLOW \
             -v "${GITHUB_WORKSPACE}:/workspace" \
