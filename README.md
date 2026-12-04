@@ -41,7 +41,7 @@ apr run hf://Qwen/Qwen2.5-Coder-0.5B-Instruct "Explain quicksort." --temperature
 
 ## Usage
 
-`apr --help` lists **116** commands (**115** excluding `help`).
+`apr --help` lists **117** commands (**116** excluding `help`).
 
 | Command | What it does |
 |---|---|
