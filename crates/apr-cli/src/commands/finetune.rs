@@ -536,8 +536,6 @@ pub(crate) fn instruct_training_config(
 pub(crate) fn load_instruct_corpus(
     data_path: &Path,
 ) -> Result<Vec<entrenar::finetune::instruct_corpus::InstructSample>> {
-    use entrenar::finetune::instruct_corpus::InstructSample;
-
     let file = std::fs::File::open(data_path)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to open data: {e}")))?;
     let reader = std::io::BufReader::new(file);
@@ -548,7 +546,7 @@ pub(crate) fn load_instruct_corpus(
         if line.is_empty() {
             continue;
         }
-        let sample: InstructSample = serde_json::from_str(&line)
+        let sample = entrenar::finetune::instruct_corpus::parse_instruct_line(&line)
             .map_err(|e| CliError::ValidationFailed(format!("Invalid JSONL: {e}")))?;
         samples.push(sample);
     }
