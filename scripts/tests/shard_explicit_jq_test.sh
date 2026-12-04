@@ -165,4 +165,10 @@ mutant_caught "sha256sum -c removed from the step, kept in a later job" "$tmp/m3
 sed '/curl -fsSL/ s/$/ || true/' "$real" > "$tmp/m4.yml"
 mutant_caught "|| true on the curl download" "$tmp/m4.yml"
 
+# M5: the real sha256sum -c line is deleted from the step, and a comment in the same step
+# still names `sha256sum -c`. A comment is not a check: the mutant must turn red.
+sed -e '/ci-bin\/jq" | sha256sum -c -$/d' \
+  -e '/^          chmod +x/i\          # the download is checked with sha256sum -c below' "$real" > "$tmp/m5.yml"
+mutant_caught "real sha256sum -c deleted, a comment in the step still names it" "$tmp/m5.yml"
+
 exit "$fail"
