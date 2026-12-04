@@ -388,7 +388,7 @@ record_timing() {
     [ -n "${browser_ua}" ] || fail "missing BROWSER line"
     [[ "${done_n}" == '3' ]] || fail "missing or wrong DONE line (got '${done_n}')"
 
-    local host cpu chrome_ver sha ts out_dir out_file load1_after
+    local host cpu chrome_ver sha ts out_file load1_after
     load1_after="$(awk '{print $1}' /proc/loadavg)"
     [[ "${load1_after}" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "load1_after unreadable: '${load1_after}': receipt not written"
     awk -v l="${load1_after}" -v n="${NPROC_N}" 'BEGIN{exit !(l <= n/4)}' \
@@ -397,12 +397,14 @@ record_timing() {
     cpu="$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo)"
     chrome_ver="$(google-chrome --version)"
     sha="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
-    ts="$(date -u +%Y%m%dT%H%M%SZ)"
-    out_dir="${REPO_ROOT}/evidence/map5-timing"
-    mkdir -p "${out_dir}"
-    out_file="${out_dir}/${ts}-run${TIMING_RUN:-1}.json"
-
-    cat > "${out_file}" << EOF
+    # Deterministic: the receipt is named and stamped by the commit it measures, not by the wall clock.
+    ts="$(git -C "${REPO_ROOT}" log -1 --format=%cd --date=format:%Y%m%dT%H%M%SZ)"
+    [[ "${ts}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || fail "commit timestamp unreadable: '${ts}'"
+    [[ "${TIMING_RUN:-1}" =~ ^[0-9]+$ ]] || fail "TIMING_RUN must be digits: '${TIMING_RUN}'"
+    out_file="evidence/map5-timing/${ts}-run${TIMING_RUN:-1}.json"
+    mkdir -p "evidence/map5-timing"
+    {
+    cat << EOF
 {
   "ticket": "PMAT-7783",
   "grid_cells": 10530,
@@ -422,6 +424,7 @@ record_timing() {
   }
 }
 EOF
+    } > "evidence/map5-timing/${ts}-run${TIMING_RUN:-1}.json"
     echo "RECEIPT: ${out_file}"
 }
 
