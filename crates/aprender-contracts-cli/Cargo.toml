@@ -27,6 +27,12 @@ path = "src/bin/pv-readme/main.rs"
 name = "aprender-roadmap"
 path = "src/bin/aprender-roadmap/main.rs"
 
+# ORDER 146 (#7781): the PR runner-label judge behind scripts/check-pr-runner-labels.sh. Moved from
+# aprender-contracts (FALSIFY-MONO-011 allows [[bin]] only in allowlisted packages).
+[[bin]]
+name = "aprender-pr-runner-labels"
+path = "src/bin/aprender-pr-runner-labels.rs"
+
 [dependencies]
 aprender-contracts = { path = "../aprender-contracts", version = "0.76.0" }
 # #3745 S1: `--model` is declared through the shared role type `ModelPath`, so
@@ -52,6 +58,8 @@ build-sha = ["dep:aprender-build-sha"]
 
 [dev-dependencies]
 tempfile = "3"
+# pr_runner_labels integration target builds serde_yaml::Value (same fork as aprender-contracts).
+serde_yaml = { package = "serde_norway", version = "0.9" }
 
 [lints]
 workspace = true
