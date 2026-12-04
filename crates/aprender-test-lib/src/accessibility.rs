@@ -9,6 +9,7 @@
 //! - Screen reader compatibility
 
 use crate::result::{ProbarError, ProbarResult};
+use std::sync::OnceLock;
 
 /// Minimum contrast ratio for normal text (WCAG 2.1 AA)
 pub const MIN_CONTRAST_NORMAL: f32 = 4.5;
@@ -235,6 +236,18 @@ impl AccessibilityAudit {
         self.issues.is_empty() && self.score >= 80
     }
 
+    /// Check markup for accessible names/labels (WCAG 1.1.1, 4.1.2) and
+    /// heading order (WCAG 1.3.1). Slice 1 of the axe-parity rules (#7555).
+    pub fn check_markup(&mut self, html: &str) {
+        let mut found = Vec::new();
+        markup_void_issues(html, &mut found);
+        markup_name_issues(html, &mut found);
+        markup_heading_issues(html, &mut found);
+        for issue in found {
+            self.add_issue(issue);
+        }
+    }
+
     /// Add an issue
     pub fn add_issue(&mut self, issue: AccessibilityIssue) {
         // Deduct points based on severity
@@ -246,6 +259,245 @@ impl AccessibilityAudit {
         };
         self.score = self.score.saturating_sub(deduction);
         self.issues.push(issue);
+    }
+}
+
+/// Value of an HTML attribute (empty string when valueless), if present.
+///
+/// Scans the attribute list as tokens (name, optional `=` value that is
+/// double-quoted, single-quoted or unquoted up to whitespace, `>` or a self-closing `/`),
+/// so a name appearing inside another attribute's quoted value never matches.
+fn markup_attr(attrs: &str, name: &str) -> Option<String> {
+    let mut it = attrs.char_indices().peekable();
+    loop {
+        skip_while(&mut it, |c| c.is_whitespace() || c == '/' || c == '>');
+        let start = it.peek()?.0;
+        let tok = read_attr_name(attrs, start, &mut it);
+        if tok.is_empty() {
+            it.next(); // stray `=`: guarantee progress
+            continue;
+        }
+        let value = read_attr_value(&mut it);
+        if tok.eq_ignore_ascii_case(name) {
+            return Some(value);
+        }
+    }
+}
+
+type CharIt<'a> = std::iter::Peekable<std::str::CharIndices<'a>>;
+
+fn skip_while(it: &mut CharIt<'_>, f: impl Fn(char) -> bool) {
+    while it.next_if(|&(_, c)| f(c)).is_some() {}
+}
+
+fn read_attr_name<'a>(attrs: &'a str, start: usize, it: &mut CharIt<'_>) -> &'a str {
+    let mut end = start;
+    while let Some((i, c)) = it.next_if(|&(_, c)| !c.is_whitespace() && !"=/>".contains(c)) {
+        end = i + c.len_utf8();
+    }
+    &attrs[start..end]
+}
+
+/// Optional `= value` after a name; empty when valueless.
+fn read_attr_value(it: &mut CharIt<'_>) -> String {
+    skip_while(it, char::is_whitespace);
+    if it.next_if(|&(_, c)| c == '=').is_none() {
+        return String::new();
+    }
+    skip_while(it, char::is_whitespace);
+    let mut value = String::new();
+    if let Some((_, q)) = it.next_if(|&(_, c)| c == '"' || c == '\'') {
+        for (_, c) in it.by_ref() {
+            if c == q {
+                break;
+            }
+            value.push(c);
+        }
+    } else {
+        read_unquoted(it, &mut value);
+    }
+    value
+}
+
+/// Unquoted value: runs to whitespace or `>`; `/` ends it only when it is the
+/// self-closing slash (followed by `>` or end of the tag text).
+fn read_unquoted(it: &mut CharIt<'_>, value: &mut String) {
+    while let Some(&(_, c)) = it.peek() {
+        let mut ahead = it.clone();
+        ahead.next();
+        let self_close = c == '/' && ahead.peek().is_none_or(|&(_, n)| n == '>');
+        if c.is_whitespace() || c == '>' || self_close {
+            break;
+        }
+        value.push(c);
+        it.next();
+    }
+}
+
+/// True when aria-label, aria-labelledby or title gives a non-empty name.
+fn markup_named(attrs: &str) -> bool {
+    ["aria-label", "aria-labelledby", "title"]
+        .iter()
+        .any(|a| markup_attr(attrs, a).is_some_and(|v| !v.trim().is_empty()))
+}
+
+fn markup_re(pattern: &str) -> Option<regex::Regex> {
+    regex::Regex::new(pattern).ok()
+}
+
+/// Compile a fixed pattern once per process.
+fn cached(
+    cell: &'static OnceLock<Option<regex::Regex>>,
+    pattern: &str,
+) -> Option<&'static regex::Regex> {
+    cell.get_or_init(|| markup_re(pattern)).as_ref()
+}
+
+fn void_re() -> Option<&'static regex::Regex> {
+    static C: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    cached(&C, r"(?is)<(img|input|select|textarea)\b([^>]*)>")
+}
+
+fn tag_re() -> Option<&'static regex::Regex> {
+    static C: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    cached(&C, r"(?s)<[^>]*>")
+}
+
+/// Decode character references; whitespace-like ones become a space.
+fn markup_decode(text: &str) -> String {
+    static C: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    let Some(re) = cached(&C, r"&(#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]*);") else {
+        return text.to_string();
+    };
+    re.replace_all(text, |c: &regex::Captures| {
+        let body = &c[1];
+        let ch = if let Some(h) = body.strip_prefix(['#']) {
+            let n = h.strip_prefix(['x', 'X']).map_or_else(
+                || h.parse::<u32>().ok(),
+                |x| u32::from_str_radix(x, 16).ok(),
+            );
+            n.and_then(char::from_u32).unwrap_or('\u{FFFD}')
+        } else if ["nbsp", "ensp", "emsp", "thinsp"].contains(&body) {
+            ' '
+        } else {
+            'x'
+        };
+        ch.to_string()
+    })
+    .into_owned()
+}
+
+/// True when a descendant tag carries a name (aria-label, title, non-empty alt).
+fn markup_inner_named(inner: &str) -> bool {
+    let Some(tags) = tag_re() else {
+        return false;
+    };
+    tags.find_iter(inner).any(|t| {
+        let t = t.as_str();
+        markup_named(t) || markup_attr(t, "alt").is_some_and(|v| !v.trim().is_empty())
+    })
+}
+
+/// True when the control at byte offset `at` is labelled by `<label for>` or wraps.
+fn markup_labelled(html: &str, attrs: &str, at: usize) -> bool {
+    let before = html[..at].to_lowercase();
+    if before.rfind("<label") > before.rfind("</label") {
+        return true;
+    }
+    markup_attr(attrs, "id").is_some_and(|id| {
+        markup_re(&format!(
+            r#"(?i)<label\b[^>]*\bfor\s*=\s*["']?{}["'\s>]"#,
+            regex::escape(&id)
+        ))
+        .is_some_and(|re| re.is_match(html))
+    })
+}
+
+fn markup_void_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
+    let Some(void) = void_re() else {
+        return;
+    };
+    for c in void.captures_iter(html) {
+        let (tag, attrs) = (c[1].to_lowercase(), &c[2]);
+        let kind = markup_attr(attrs, "type")
+            .unwrap_or_default()
+            .to_lowercase();
+        let skip = ["hidden", "submit", "reset", "button", "image"].contains(&kind.as_str());
+        let at = c.get(0).map_or(0, |m| m.start());
+        let issue = if tag == "input" && kind == "image" {
+            let alt = markup_attr(attrs, "alt").is_some_and(|v| !v.trim().is_empty());
+            (!alt && !markup_named(attrs)).then(|| {
+                AccessibilityIssue::new("1.1.1", "Image button has no alt text", Severity::Critical)
+                    .with_fix("Add alt, aria-label or title")
+            })
+        } else if tag == "img" {
+            (markup_attr(attrs, "alt").is_none() && !markup_named(attrs)).then(|| {
+                AccessibilityIssue::new("1.1.1", "Image has no alt text", Severity::Critical)
+                    .with_fix("Add an alt attribute (alt=\"\" if decorative)")
+            })
+        } else {
+            (!(skip && tag == "input") && !markup_named(attrs) && !markup_labelled(html, attrs, at))
+                .then(|| {
+                    AccessibilityIssue::new(
+                        "4.1.2",
+                        "Form control has no label",
+                        Severity::Critical,
+                    )
+                    .with_fix("Add a <label for>, aria-label or aria-labelledby")
+                })
+        };
+        out.extend(issue.map(|i| i.with_context(c[0].to_string())));
+    }
+}
+
+fn markup_name_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
+    static PAIR: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    let (Some(pair), Some(tags)) = (
+        cached(&PAIR, r"(?is)<(button|a)\b([^>]*)>(.*?)</(?:button|a)\s*>"),
+        tag_re(),
+    ) else {
+        return;
+    };
+    for c in pair.captures_iter(html) {
+        // link-name applies to a[href] only (an <a name> anchor is not a link).
+        if c[1].eq_ignore_ascii_case("a") && markup_attr(&c[2], "href").is_none() {
+            continue;
+        }
+        let text = markup_decode(&tags.replace_all(&c[3], ""));
+        let has_text = !text.trim().is_empty();
+        if !(markup_named(&c[2]) || markup_inner_named(&c[3]) || has_text) {
+            out.push(
+                AccessibilityIssue::new(
+                    "4.1.2",
+                    "Button or link has no accessible name",
+                    Severity::Critical,
+                )
+                .with_context(c[0].to_string())
+                .with_fix("Add text content or aria-label"),
+            );
+        }
+    }
+}
+
+fn markup_heading_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
+    static HEAD: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    let Some(head) = cached(&HEAD, r"(?i)<h([1-6])\b") else {
+        return;
+    };
+    let mut prev = 0u8;
+    for c in head.captures_iter(html) {
+        let level = c[1].parse::<u8>().unwrap_or(0);
+        if prev != 0 && level > prev + 1 {
+            out.push(
+                AccessibilityIssue::new(
+                    "1.3.1",
+                    format!("Heading level skipped: h{prev} to h{level}"),
+                    Severity::Major,
+                )
+                .with_fix("Do not skip heading levels"),
+            );
+        }
+        prev = level;
     }
 }
 
@@ -552,6 +804,147 @@ mod tests {
     // ========================================================================
     // EXTREME TDD: Tests for Accessibility validation per Section 6.3
     // ========================================================================
+
+    mod markup_tests {
+        use super::*;
+
+        const CLEAN: &str = r#"<h1>T</h1><h2>S</h2><img src="a.png" alt="logo">
+            <label for="n">Name</label><input id="n" type="text">
+            <label>Mail <input type="email"></label>
+            <button>Go</button><a href="/x"><img src="i.png" alt="Home"></a>"#;
+
+        #[test]
+        fn markup_clean_fixture_passes() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(CLEAN);
+            assert!(audit.passes(), "{:?}", audit.issues);
+        }
+
+        #[test]
+        fn markup_img_without_alt_refused() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(r#"<h1>T</h1><img src="a.png">"#);
+            assert!(!audit.passes());
+            assert!(audit.issues.iter().any(|i| i.wcag_code == "1.1.1"));
+        }
+
+        #[test]
+        fn markup_unlabelled_control_refused() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(r#"<input type="text" id="q">"#);
+            assert!(audit.issues.iter().any(|i| i.wcag_code == "4.1.2"));
+        }
+
+        #[test]
+        fn markup_nameless_button_and_link_refused() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(r#"<button> </button><a href="/x"></a>"#);
+            assert_eq!(audit.issues.len(), 2);
+        }
+
+        #[test]
+        fn markup_descendant_name_accepted() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(
+                r#"<button><svg aria-label="Close"></svg></button>
+                <a href="/x"><span aria-label="Home"></span></a>
+                <button><img alt="Go"></button>
+                <button aria-label="Ok"></button><a href="/y" title="Y"></a>"#,
+            );
+            assert!(audit.passes(), "{:?}", audit.issues);
+        }
+
+        #[test]
+        fn markup_valueless_alt_is_decorative_pass() {
+            for html in [r#"<img alt src="d.png">"#, r#"<img src="d.png" alt>"#] {
+                let mut a = AccessibilityAudit::new();
+                a.check_markup(html);
+                assert!(a.issues.is_empty(), "{html}");
+            }
+            let mut bad = AccessibilityAudit::new();
+            bad.check_markup(r#"<img src="d.png">"#);
+            assert_eq!(bad.issues.len(), 1);
+        }
+
+        #[test]
+        fn markup_unquoted_type_stops_at_slash() {
+            let mut a = AccessibilityAudit::new();
+            a.check_markup("<input type=image/>");
+            assert_eq!(a.issues.len(), 1);
+            assert!(a.issues[0].description.contains("Image button"));
+        }
+
+        #[test]
+        fn markup_unquoted_value_may_contain_slash() {
+            // Mutation: stop unquoted values at any `/` -> `alt` is read as a
+            // bare attribute, the missing-alt finding disappears.
+            let mut a = AccessibilityAudit::new();
+            a.check_markup("<img src=/alt>");
+            assert_eq!(a.issues.len(), 1, "{:?}", a.issues);
+            assert_eq!(markup_attr("src=/a/b alt=x", "alt").as_deref(), Some("x"));
+        }
+
+        #[test]
+        fn markup_attr_name_inside_quoted_value_is_not_an_attribute() {
+            // Mutation: restore the optional-value regex -> `type` matches the
+            // bare word inside the placeholder, hidden input is flagged.
+            let mut hidden = AccessibilityAudit::new();
+            hidden.check_markup(r#"<input placeholder="Filter by type or name" type="hidden">"#);
+            assert!(hidden.issues.is_empty(), "{:?}", hidden.issues);
+            // Same mutation: `alt` inside title matches as valueless alt,
+            // hiding the missing-alt finding.
+            let mut img = AccessibilityAudit::new();
+            img.check_markup(r#"<img data-x="see alt text" src="a.png">"#);
+            assert_eq!(img.issues.len(), 1, "{:?}", img.issues);
+            assert_eq!(
+                markup_attr(r#"<x title='a alt b' alt>"#, "alt").as_deref(),
+                Some("")
+            );
+            assert_eq!(markup_attr(r#"alt src"#, "alt").as_deref(), Some(""));
+        }
+
+        #[test]
+        fn markup_image_input_without_alt_refused() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(r#"<input type="image" src="go.png">"#);
+            assert_eq!(audit.issues.len(), 1);
+            let mut ok = AccessibilityAudit::new();
+            ok.check_markup(r#"<input type="image" src="go.png" alt="Go">"#);
+            assert!(ok.passes(), "{:?}", ok.issues);
+        }
+
+        #[test]
+        fn markup_entity_whitespace_is_not_a_name() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(r#"<button>&nbsp;</button><a href="/x">&#160;&#x20;</a>"#);
+            assert_eq!(audit.issues.len(), 2);
+            let mut ok = AccessibilityAudit::new();
+            ok.check_markup("<button>Tom &amp; Jerry</button>");
+            assert!(ok.passes(), "{:?}", ok.issues);
+        }
+
+        #[test]
+        fn markup_anchor_without_href_not_a_link() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup(r#"<a name="top"></a>"#);
+            assert!(audit.passes(), "{:?}", audit.issues);
+        }
+
+        #[test]
+        fn markup_descending_headings_accepted() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup("<h1>A</h1><h2>B</h2><h3>C</h3><h2>D</h2><h1>E</h1>");
+            assert!(audit.passes(), "{:?}", audit.issues);
+        }
+
+        #[test]
+        fn markup_skipped_heading_level_refused() {
+            let mut audit = AccessibilityAudit::new();
+            audit.check_markup("<h1>A</h1><h3>B</h3>");
+            assert_eq!(audit.issues.len(), 1);
+            assert_eq!(audit.issues[0].wcag_code, "1.3.1");
+        }
+    }
 
     mod color_tests {
         use super::*;
