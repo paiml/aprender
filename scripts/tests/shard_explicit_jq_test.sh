@@ -31,7 +31,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 real="$root/ci/sections.yml"
 ci_yml="$root/.github/workflows/ci.yml"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "${tmp:?}"' EXIT
 
 fail=0
 row() { # $1 = label, $2 = 0|1 (1 = holds)
@@ -46,11 +46,14 @@ verify_file() {
 
   # Extract the run/env text of the "Integration tests" step inside the
   # workspace-test-shard section (from its header line up to the next top-level job).
+  # A step ends at the next step item (six-space indent) and the section ends at the
+  # next job header or column-0 key; both clear in_step, so a later job's lines
+  # (job-level keys, unnamed steps) never leak into this block.
   block=$(awk '
     /^  workspace-test-shard:$/ { in_sec = 1; next }
-    in_sec && /^  [A-Za-z0-9_-]+:$/ { in_sec = 0 }
-    in_sec && /- name: Integration tests$/ { in_step = 1; print; next }
-    in_step && /- name:/ { in_step = 0 }
+    in_sec && (/^  [A-Za-z0-9_-]+:$/ || /^[^ \t#]/) { in_sec = 0; in_step = 0; next }
+    in_sec && /^      - name: Integration tests$/ { in_step = 1; print; next }
+    in_step && /^      - / { in_step = 0 }
     in_step { print }
   ' "$sections")
 
@@ -80,12 +83,29 @@ verify_file() {
   has 'sha256sum -c' && row "verifies the download with sha256sum -c" 1 || row "verifies the download with sha256sum -c" 0
   has '${GITHUB_WORKSPACE}/.ci-bin/jq' && row "stages jq at \${GITHUB_WORKSPACE}/.ci-bin/jq" 1 || row "stages jq at \${GITHUB_WORKSPACE}/.ci-bin/jq" 0
 
-  if grep -E 'jq' <<<"$block" | grep -Eq '\|\| *true|continue-on-error'; then
-    row "the jq step does not soften its failure (no '|| true', no continue-on-error)" 0
-  else
+  # continue-on-error is a step-level key with no 'jq' on its line, so it is checked on
+  # the whole block (any value other than false softens the step). `|| true` is checked
+  # only on jq lines: the yq version probe in this step legitimately ends in `|| true`.
+  local cont jqs softened=0
+  cont=$(grep -E '^[[:space:]]*continue-on-error:' <<<"$block") || cont=""
+  jqs=$(grep -E 'jq' <<<"$block") || jqs=""
+  if [ -n "$cont" ] && grep -Eqv ':[[:space:]]*false[[:space:]]*$' <<<"$cont"; then softened=1; fi
+  if grep -Eq '\|\| *true' <<<"$jqs"; then softened=1; fi
+  if [ "$softened" = 0 ]; then
     row "the jq step does not soften its failure (no '|| true', no continue-on-error)" 1
+  else
+    row "the jq step does not soften its failure (no '|| true', no continue-on-error)" 0
   fi
   return "$fail"
+}
+
+# quiet_verify FILE: verify_file's status for FILE, without its rows, and with the
+# caller's `fail` restored (a mutant's red rows must not turn the whole run red).
+quiet_verify() {
+  local saved="$fail" rc=0
+  verify_file "$1" >/dev/null 2>&1 || rc=$?
+  fail="$saved"
+  return "$rc"
 }
 
 # Baseline: the real file must hold every row.
@@ -96,8 +116,10 @@ if verify_file "$real"; then :; else fail=1; fi
 # into the shard step: a job-level continue-on-error and an unnamed jq `|| true`.
 base="$tmp/base.yml"
 awk '
+  # The name appears twice in sections.yml (a pins block, then the job): every header
+  # line opens a span, and a job header closes it without ending the whole scan.
   /^  workspace-test-shard:$/ { s = 1 }
-  s && /^  [A-Za-z0-9_-]+:$/ && !/^  workspace-test-shard:$/ { exit }
+  s && /^  [A-Za-z0-9_-]+:$/ && !/^  workspace-test-shard:$/ { s = 0 }
   s && /^      - name: / { if (seen) exit; if (/Integration tests$/) seen = 1 }
   s { print }
 ' "$real" > "$base"
@@ -110,7 +132,7 @@ cat >> "$base" <<'EOF'
       - run: echo later | sha256sum -c -
 EOF
 
-if ( verify_file "$base" ) >/dev/null 2>&1; then
+if quiet_verify "$base"; then
   row "clean fixture: a later job's continue-on-error and unnamed jq '|| true' do not leak into the step" 1
 else
   row "clean fixture: a later job's continue-on-error and unnamed jq '|| true' do not leak into the step" 0
@@ -118,7 +140,7 @@ fi
 
 # mutant_caught LABEL FILE: the mutant must turn verify_file red.
 mutant_caught() {
-  if ( verify_file "$2" ) >/dev/null 2>&1; then
+  if quiet_verify "$2"; then
     row "mutant survived (must be red): $1" 0
   else
     row "mutant caught: $1" 1
