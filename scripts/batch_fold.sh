@@ -141,8 +141,8 @@ regen() { # regenerate the generated set once, assert the fixed points, commit i
         git add -- docs/roadmaps/roadmap.yaml contracts/contracts.nt contracts/shapes.ttl README.md 2>/dev/null
         git -c commit.gpgsign=false commit -q -m "batch: regenerate the generated set once (batch_fold.sh --regen)
 
-roadmap aggregate and pv extract (contracts.nt + shapes.ttl), regenerated with the
-built from this tree; fixed points asserted: make roadmap-aggregate-check, and the extract fixed point (--check)." >/dev/null 2>&1 || die "regen: commit failed"
+roadmap aggregate and pv extract (contracts.nt + shapes.ttl), regenerated with the pv
+built from this tree; fixed points asserted: make roadmap-aggregate-check, pv extract --check." >/dev/null 2>&1 || die "regen: commit failed"
         printf 'regenerated the generated set and committed it (fixed points asserted)\n'
     else
         printf 'regenerated the generated set: already consistent (fixed points asserted)\n'
