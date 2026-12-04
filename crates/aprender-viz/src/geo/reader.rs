@@ -404,3 +404,15 @@ fn quantized_pair(v: &Value) -> Result<(i64, i64), GeoReadError> {
 fn checked_sum(a: i64, b: i64) -> Result<i64, GeoReadError> {
     a.checked_add(b).ok_or(GeoReadError::Malformed("quantized position overflows"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quantized_position_is_two_integers() {
+        assert_eq!(quantized_pair(&serde_json::json!([3, -4])).expect("pair"), (3, -4));
+        assert!(quantized_pair(&Value::Array(vec![Value::from(1)])).is_err());
+        assert!(quantized_pair(&Value::from(1)).is_err());
+    }
+}

@@ -420,28 +420,19 @@ mod tests {
     #[test]
     fn test_geom_point() {
         let g = Geom::point().shape(PointShape::Square);
-        match g.geom_type {
-            GeomType::Point { shape } => assert_eq!(shape, PointShape::Square),
-            _ => panic!("Expected point geom"),
-        }
+        assert!(matches!(g.geom_type, GeomType::Point { shape } if shape == PointShape::Square));
     }
 
     #[test]
     fn test_geom_line_width() {
         let g = Geom::line().width(2.5);
-        match g.geom_type {
-            GeomType::Line { width } => assert!((width - 2.5).abs() < 0.01),
-            _ => panic!("Expected line geom"),
-        }
+        assert!(matches!(g.geom_type, GeomType::Line { width } if (width - 2.5).abs() < 0.01));
     }
 
     #[test]
     fn test_geom_histogram_bins() {
         let g = Geom::histogram().bins(50);
-        match g.geom_type {
-            GeomType::Histogram { bins } => assert_eq!(bins, 50),
-            _ => panic!("Expected histogram geom"),
-        }
+        assert!(matches!(g.geom_type, GeomType::Histogram { bins } if bins == 50));
     }
 
     #[test]
@@ -454,19 +445,13 @@ mod tests {
     #[test]
     fn test_geom_area() {
         let g = Geom::area();
-        match g.geom_type {
-            GeomType::Area { alpha } => assert!((alpha - 0.3).abs() < 0.01),
-            _ => panic!("Expected area geom"),
-        }
+        assert!(matches!(g.geom_type, GeomType::Area { alpha } if (alpha - 0.3).abs() < 0.01));
     }
 
     #[test]
     fn test_geom_area_alpha() {
         let g = Geom::area().alpha(0.7);
-        match g.geom_type {
-            GeomType::Area { alpha } => assert!((alpha - 0.7).abs() < 0.01),
-            _ => panic!("Expected area geom"),
-        }
+        assert!(matches!(g.geom_type, GeomType::Area { alpha } if (alpha - 0.7).abs() < 0.01));
     }
 
     #[test]
@@ -474,33 +459,21 @@ mod tests {
         // Test clamping at bounds
         let g1 = Geom::area().alpha(1.5);
         let g2 = Geom::area().alpha(-0.5);
-        match g1.geom_type {
-            GeomType::Area { alpha } => assert!((alpha - 1.0).abs() < 0.01),
-            _ => panic!("Expected area geom"),
-        }
-        match g2.geom_type {
-            GeomType::Area { alpha } => assert!(alpha.abs() < 0.01),
-            _ => panic!("Expected area geom"),
-        }
+        assert!(matches!(g1.geom_type, GeomType::Area { alpha } if (alpha - 1.0).abs() < 0.01));
+        assert!(matches!(g2.geom_type, GeomType::Area { alpha } if alpha.abs() < 0.01));
     }
 
     #[test]
     fn test_geom_bar() {
         let g = Geom::bar();
-        match g.geom_type {
-            GeomType::Bar { width } => assert!((width - 0.8).abs() < 0.01),
-            _ => panic!("Expected bar geom"),
-        }
+        assert!(matches!(g.geom_type, GeomType::Bar { width } if (width - 0.8).abs() < 0.01));
         assert!(g.stat.is_some());
     }
 
     #[test]
     fn test_geom_bar_width() {
         let g = Geom::bar().width(0.5);
-        match g.geom_type {
-            GeomType::Bar { width } => assert!((width - 0.5).abs() < 0.01),
-            _ => panic!("Expected bar geom"),
-        }
+        assert!(matches!(g.geom_type, GeomType::Bar { width } if (width - 0.5).abs() < 0.01));
     }
 
     #[test]
@@ -533,28 +506,25 @@ mod tests {
     #[test]
     fn test_geom_hline() {
         let g = Geom::hline(5.0);
-        match g.geom_type {
-            GeomType::Hline { yintercept } => assert!((yintercept - 5.0).abs() < 0.01),
-            _ => panic!("Expected hline geom"),
-        }
+        assert!(
+            matches!(g.geom_type, GeomType::Hline { yintercept } if (yintercept - 5.0).abs() < 0.01)
+        );
     }
 
     #[test]
     fn test_geom_vline() {
         let g = Geom::vline(3.0);
-        match g.geom_type {
-            GeomType::Vline { xintercept } => assert!((xintercept - 3.0).abs() < 0.01),
-            _ => panic!("Expected vline geom"),
-        }
+        assert!(
+            matches!(g.geom_type, GeomType::Vline { xintercept } if (xintercept - 3.0).abs() < 0.01)
+        );
     }
 
     #[test]
     fn test_geom_smooth() {
         let g = Geom::smooth();
-        match g.geom_type {
-            GeomType::Smooth { method } => assert_eq!(method, SmoothMethod::Loess),
-            _ => panic!("Expected smooth geom"),
-        }
+        assert!(
+            matches!(g.geom_type, GeomType::Smooth { method } if method == SmoothMethod::Loess)
+        );
         assert!(g.stat.is_some());
     }
 
@@ -577,10 +547,7 @@ mod tests {
         ];
         for shape in shapes {
             let g = Geom::point().shape(shape);
-            match g.geom_type {
-                GeomType::Point { shape: s } => assert_eq!(s, shape),
-                _ => panic!("Expected point geom"),
-            }
+            assert!(matches!(g.geom_type, GeomType::Point { shape: s } if s == shape));
         }
     }
 
@@ -647,10 +614,7 @@ mod tests {
     fn test_geom_clone() {
         let g1 = Geom::histogram().bins(25);
         let g2 = g1.clone();
-        match g2.geom_type {
-            GeomType::Histogram { bins } => assert_eq!(bins, 25),
-            _ => panic!("Clone failed"),
-        }
+        assert!(matches!(g2.geom_type, GeomType::Histogram { bins } if bins == 25));
     }
 
     #[test]
@@ -701,5 +665,15 @@ mod tests {
             let cloned = shape;
             assert_eq!(shape, cloned);
         }
+    }
+
+    #[test]
+    fn test_point_shape_pch_codes_cover_every_shape() {
+        assert_eq!(PointShape::Circle.pch(), 19);
+        assert_eq!(PointShape::Square.pch(), 15);
+        assert_eq!(PointShape::Triangle.pch(), 17);
+        assert_eq!(PointShape::Diamond.pch(), 18);
+        assert_eq!(PointShape::Cross.pch(), 3);
+        assert_eq!(PointShape::X.pch(), 4);
     }
 }

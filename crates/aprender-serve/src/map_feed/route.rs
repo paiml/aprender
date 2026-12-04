@@ -56,6 +56,9 @@ pub struct SharedFeed {
     epoch: NonZeroU64,
     live: broadcast::Sender<LiveBatch>,
     limits: RouteLimits,
+    /// Test-only: resume-frame sends that returned an error (the client vanished mid-resume).
+    #[cfg(test)]
+    resume_send_failures: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl SharedFeed {
@@ -71,6 +74,8 @@ impl SharedFeed {
             epoch,
             live,
             limits: RouteLimits::default(),
+            #[cfg(test)]
+            resume_send_failures: Arc::default(),
         }
     }
 
@@ -117,6 +122,19 @@ impl SharedFeed {
     /// Run `f` against the feed under its lock.
     pub fn with_feed<T>(&self, f: impl FnOnce(&FeedHub) -> T) -> T {
         f(&self.lock())
+    }
+
+    /// Connections currently subscribed to the live channel: one per session past its Hello.
+    #[cfg(test)]
+    pub(super) fn live_receivers(&self) -> usize {
+        self.live.receiver_count()
+    }
+
+    /// Resume-frame sends that failed because the client was gone.
+    #[cfg(test)]
+    pub(super) fn resume_send_failures(&self) -> usize {
+        self.resume_send_failures
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn subscribe(&self) -> broadcast::Receiver<LiveBatch> {
@@ -183,7 +201,9 @@ enum HelloStep {
     Hello(Hello),
     /// Close with this code and reason.
     Refuse(u16, &'static str),
-    /// The client closed before sending a Hello.
+    /// The client sent a Close before a Hello; its reply is still queued and must be flushed.
+    ClosedByClient,
+    /// The connection ended before a Hello with no Close frame.
     Gone,
 }
 
@@ -209,7 +229,8 @@ async fn next_hello(socket: &mut WebSocket) -> HelloStep {
             Some(Ok(Message::Text(_))) => {
                 return HelloStep::Refuse(close_code::UNSUPPORTED, "unsupported data");
             },
-            Some(Ok(Message::Close(_))) | None => return HelloStep::Gone,
+            Some(Ok(Message::Close(_))) => return HelloStep::ClosedByClient,
+            None => return HelloStep::Gone,
             // Before a Hello, the only receive error the limits can produce is a frame over
             // `max_frame_bytes` (tungstenite's capacity error).
             Some(Err(_)) => return HelloStep::Refuse(close_code::SIZE, "too large"),
@@ -217,14 +238,33 @@ async fn next_hello(socket: &mut WebSocket) -> HelloStep {
     }
 }
 
+/// How long `close_with` waits for the client's Close reply before dropping the socket.
+/// A bounded wait lets the close handshake finish, so the client does not see a reset.
+const CLOSE_GRACE: Duration = Duration::from_millis(500);
+
 /// End the session with a close frame carrying `code` and a reason that names the cause.
+///
+/// After sending the frame, waits up to [`CLOSE_GRACE`] for the client's Close reply. The
+/// wait ends early on a Close, a receive error or end of stream. The timeout only bounds the wait; it is not an error.
 async fn close_with(socket: &mut WebSocket, code: u16, reason: &'static str) {
-    let _ = socket
+    let sent = socket
         .send(Message::Close(Some(CloseFrame {
             code,
             reason: reason.into(),
         })))
         .await;
+    if sent.is_err() {
+        return;
+    }
+    let _ = tokio::time::timeout(CLOSE_GRACE, async {
+        loop {
+            match socket.recv().await {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                Some(Ok(_)) => {},
+            }
+        }
+    })
+    .await;
 }
 
 async fn serve_socket(mut socket: WebSocket, feed: SharedFeed, column: String) {
@@ -232,6 +272,10 @@ async fn serve_socket(mut socket: WebSocket, feed: SharedFeed, column: String) {
         HelloStep::Hello(hello) => hello,
         HelloStep::Refuse(code, reason) => {
             close_with(&mut socket, code, reason).await;
+            return;
+        },
+        HelloStep::ClosedByClient => {
+            let _ = futures::SinkExt::close(&mut socket).await;
             return;
         },
         HelloStep::Gone => return,
@@ -246,13 +290,20 @@ async fn serve_socket(mut socket: WebSocket, feed: SharedFeed, column: String) {
     };
     for frame in frames {
         if socket.send(Message::Binary(frame)).await.is_err() {
+            #[cfg(test)]
+            feed.resume_send_failures
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             return;
         }
     }
     loop {
         tokio::select! {
             incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                Some(Ok(Message::Close(_))) => {
+                    let _ = futures::SinkExt::close(&mut socket).await;
+                    return;
+                },
+                Some(Err(_)) | None => return,
                 Some(Ok(_)) => {},
             },
             received = live.recv() => match received {

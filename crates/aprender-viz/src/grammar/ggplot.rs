@@ -2174,4 +2174,124 @@ mod tests {
         let fb = plot.to_framebuffer().expect("operation should succeed");
         assert!(fb.width() > 0);
     }
+
+    /// A line under `coord_flip()` is refused by the SVG: the layout does not flip the strokes.
+    #[test]
+    fn line_under_coord_flip_is_refused_in_svg() {
+        let plot = GGPlot::new()
+            .data_xy(&[1.0, 2.0, 3.0], &[1.0, 2.0, 3.0])
+            .geom(Geom::line())
+            .coord(Coord::cartesian().flip())
+            .build()
+            .expect("operation should succeed");
+        assert!(matches!(plot.to_svg(), Err(Error::Rendering(m)) if m.contains("coord_flip")));
+    }
+
+    /// A tick whose pixel is not finite (a domain wider than `f32`) is skipped, never written.
+    #[test]
+    fn ticks_beyond_the_f32_domain_are_skipped() {
+        let big = 3.0e38_f32;
+        let plot = GGPlot::new()
+            .data_xy(&[-big, big], &[-big, big])
+            .geom(Geom::point())
+            .build()
+            .expect("operation should succeed");
+        let svg = plot.to_svg().expect("operation should succeed");
+        assert!(!svg.contains("NaN") && !svg.contains("inf"));
+    }
+
+    /// A row whose `y` cell is missing (the column is shorter than the frame) is dropped, not drawn.
+    #[test]
+    fn point_row_with_missing_y_is_dropped() {
+        let mut d = DataFrame::from_xy(&[1.0, 2.0, 3.0], &[1.0, 2.0, 3.0]);
+        d.add_column_f32("y", &[1.0, 2.0]);
+        let plot = GGPlot::new()
+            .data(d)
+            .aes(Aes::new().x("x").y("y"))
+            .geom(Geom::point())
+            .build()
+            .expect("operation should succeed");
+        assert_eq!(plot.layout().expect("layout").layers[0].x.len(), 2);
+        assert!(plot.to_svg().is_ok());
+    }
+
+    /// A map whose margins leave no plot area is refused by the SVG, not drawn empty.
+    #[cfg(feature = "geo")]
+    #[test]
+    fn map_without_a_plot_area_is_refused_in_svg() {
+        let mercator = crate::geo::projection::Mercator::new(0.0, 1.0).expect("valid mercator");
+        let plot = GGPlot::new()
+            .data_xy(&[0.0, 1.0], &[0.0, 1.0])
+            .geom(Geom::point())
+            .coord(Coord::geo(mercator))
+            .dimensions(1, 1)
+            .build()
+            .expect("operation should succeed");
+        assert!(matches!(plot.to_svg(), Err(Error::Rendering(m)) if m.contains("no plot area")));
+    }
+
+    /// A geom with no framebuffer drawing (text) is passed over: nothing is drawn, no error.
+    #[test]
+    fn text_layer_is_passed_over_by_the_framebuffer() {
+        let plot = GGPlot::new()
+            .data_xy(&[1.0, 2.0], &[1.0, 2.0])
+            .geom(Geom::text())
+            .build()
+            .expect("operation should succeed");
+        let fb = plot.to_framebuffer().expect("the text layer is passed over, not refused");
+        // A drawn mark takes the default layer colour (blue); the text layer draws none of it.
+        assert_eq!(pixel_count(&fb, Rgba::new(66, 133, 244, 255)), 0, "text layer drew marks");
+    }
+
+    /// The point-drawing helpers draw nothing for fewer than two points, a missing baseline or a
+    /// point with no pixel, and `render_area` fills a slice only for a point whose x is on the canvas.
+    #[test]
+    fn line_bar_and_area_helpers_skip_what_has_no_pixel() {
+        let red = Rgba::new(255, 0, 0, 255);
+        let id = LinearScale::new((0.0, 1.0), (0.0, 100.0)).expect("scale");
+        let no_baseline = LinearScale::new((f32::NAN, 1.0), (0.0, 100.0)).expect("scale");
+        let mut fb = Framebuffer::new(100, 100).expect("framebuffer");
+
+        // Line: one point has nothing to join; a NaN point has no pixel.
+        BuiltGGPlot::render_line(&mut fb, &[0.5], &[0.5], &id, &id, red, 1.0);
+        BuiltGGPlot::render_line(&mut fb, &[f32::NAN, 0.5], &[0.5, 0.5], &id, &id, red, 1.0);
+
+        // Bar: no rows; no baseline; a NaN x has no pixel.
+        BuiltGGPlot::render_bars(&mut fb, &[], &[], &id, &id, red, 0.8);
+        BuiltGGPlot::render_bars(&mut fb, &[0.5], &[0.5], &id, &no_baseline, red, 0.8);
+        BuiltGGPlot::render_bars(&mut fb, &[f32::NAN], &[0.5], &id, &id, red, 0.8);
+
+        // Area: one point; no baseline.
+        BuiltGGPlot::render_area(&mut fb, &[0.5], &[0.5], &id, &id, red);
+        BuiltGGPlot::render_area(&mut fb, &[0.2, 0.5], &[0.5, 0.5], &id, &no_baseline, red);
+        assert_eq!(pixel_count(&fb, red), 0, "draw-nothing calls should paint no pixels");
+
+        // A NaN x: its surviving point at x = 0.5 is one vertical slice.
+        BuiltGGPlot::render_area(&mut fb, &[f32::NAN, 0.5], &[0.5, 0.5], &id, &id, red);
+        assert!(pixel_count(&fb, red) > 0);
+
+        // On a 10x10 canvas, x in 0..1 maps to -5..5 and y in 0..1 maps to 0..10: the point at
+        // x = 0.0 is off canvas, the point at x = 0.5 is column 0, baseline row 0, y row 5.
+        let wide = LinearScale::new((0.0, 1.0), (-5.0, 5.0)).expect("scale");
+        let tall = LinearScale::new((0.0, 1.0), (0.0, 10.0)).expect("scale");
+        let mut area = Framebuffer::new(10, 10).expect("framebuffer");
+        BuiltGGPlot::render_area(&mut area, &[0.0, 0.5], &[0.5, 0.5], &wide, &tall, red);
+        let mut line = Framebuffer::new(10, 10).expect("framebuffer");
+        BuiltGGPlot::render_line(&mut line, &[0.0, 0.5], &[0.5, 0.5], &wide, &tall, red, 1.0);
+        // The on-canvas column is filled from the baseline to the point: row 2 is no part of the line.
+        assert_eq!(area.get_pixel(0, 2), Some(red), "area slice missing on the on-canvas column");
+        assert_ne!(line.get_pixel(0, 2), Some(red), "row 2 must be area-only, not line");
+        // The off-canvas x paints no slice: with only that x, nothing is painted at all.
+        let mut off = Framebuffer::new(10, 10).expect("framebuffer");
+        BuiltGGPlot::render_area(&mut off, &[0.0, 0.0], &[0.5, 0.5], &wide, &tall, red);
+        assert_eq!(pixel_count(&off, red), 0, "off-canvas x painted an area slice");
+    }
+
+    /// A column that is absent contributes nothing to a range: the accumulator is returned as is.
+    #[test]
+    fn extend_range_ignores_an_absent_column() {
+        let d = DataFrame::from_xy(&[1.0], &[1.0]);
+        let missing = "nope".to_string();
+        assert_eq!(BuiltGGPlot::extend_range((0.0, 1.0), &d, Some(&missing)), (0.0, 1.0));
+    }
 }
