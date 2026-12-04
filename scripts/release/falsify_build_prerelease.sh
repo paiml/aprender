@@ -10,7 +10,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)" || exit 2
 SCRIPT="$ROOT/scripts/release/build_prerelease.sh"
 SHA=0123456789abcdef0123456789abcdef01234567
 WORK="$(mktemp -d)" || exit 2
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf -- "${WORK:?}"' EXIT
 mkdir -p "$WORK/bin"
 printf '#!/bin/sh\necho called >> "%s/gh-called"\nexit 0\n' "$WORK" >"$WORK/bin/gh"
 chmod +x "$WORK/bin/gh"
