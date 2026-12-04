@@ -13,6 +13,8 @@ publish = false
 
 [dependencies]
 aprender-rollup = { workspace = true }
+# The PR runner-label judge (aprender-pr-runner-labels) calls the provable_contracts judge.
+provable-contracts = { workspace = true }
 clap = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
@@ -38,3 +40,9 @@ path = "src/main.rs"
 [[bin]]
 name = "aprender-rollup"
 path = "src/bin/aprender-rollup.rs"
+
+# The PR runner-label judge (ORDER 146). Moved here from aprender-contracts: that package is not
+# on the [[bin]] allowlist (FALSIFY-MONO-011), this one is. Gated by scripts/check-pr-runner-labels.sh.
+[[bin]]
+name = "aprender-pr-runner-labels"
+path = "src/bin/aprender-pr-runner-labels.rs"
