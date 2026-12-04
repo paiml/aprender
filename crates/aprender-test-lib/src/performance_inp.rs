@@ -33,10 +33,11 @@ impl InteractionTimings {
     }
 
     /// INP in ms: worst duration, skipping one outlier per 50 interactions.
-    /// `None` when nothing was recorded ("not measured", never zero).
+    /// `None` when nothing was recorded ("not measured", never zero) or when
+    /// any duration was rejected (the run is not trusted).
     #[must_use]
     pub fn inp_ms(&self) -> Option<f64> {
-        if self.interactions.is_empty() {
+        if self.rejected > 0 || self.interactions.is_empty() {
             return None;
         }
         let mut d: Vec<f64> = self.interactions.iter().map(|(_, v)| *v).collect();
@@ -130,6 +131,16 @@ mod tests {
         let t = fixture(&d);
         // 100 interactions: len/50 = 2, so the two worst are skipped (900 and one 20). Mutation: plain max (900) turns this red.
         assert_eq!(t.inp_ms(), Some(20.0));
+    }
+
+    #[test]
+    fn rejected_run_has_no_measurement() {
+        let t = fixture(&[f64::NAN, 10.0]);
+        // Mutation: inp_ms/measurement ignoring `rejected` (returns 10.0) turns this red.
+        assert_eq!(t.inp_ms(), None);
+        assert!(t.measurement().is_none());
+        let err = t.check_inp(200.0).unwrap_err().to_string();
+        assert!(err.contains("invalid duration"), "{err}");
     }
 
     #[test]
