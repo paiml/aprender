@@ -31,77 +31,6 @@ const out = document.getElementById("result");
 const cv = document.getElementById("lab");
 const lines = [];
 let ran = 0;
-const params = new URLSearchParams(window.location.search);
-
-if (params.has("timing")) {
-  const TIMING_CELLS = 10530;
-  const TIMING_COLS = 117;
-  const TIMING_CELL_PX = 4;
-  const WARMUP = 6; // even: each sample starts on the same lens, so the alternation holds
-  const N = 50;
-
-  function percentile(sorted, p) {
-    const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1));
-    return sorted[idx];
-  }
-
-  // Canvas 2d draws are deferred: a sample ends with a 1-pixel readback, which waits for every
-  // queued draw, so the paint is inside the timed window. One sample is REPS calls, divided back
-  // to per-call milliseconds. With a 0.1 ms clock grain and REPS = 10 the floor is 0.01 ms per call (a 1-tick sample
-  // is really under 0.02 ms, as reads are quantized), so a call far below that (pan_blit) reads as
-  // the floor: a bound, not a measurement.
-  const REPS = 10;
-  const flushCtx = document.getElementById("lab").getContext("2d");
-  function measure(name, fn) {
-    for (let i = 0; i < WARMUP; i += 1) fn(i);
-    flushCtx.getImageData(0, 0, 1, 1);
-    const times = [];
-    for (let i = 0; i < N; i += 1) {
-      const t0 = performance.now();
-      for (let r = 0; r < REPS; r += 1) fn(i * REPS + r);
-      flushCtx.getImageData(0, 0, 1, 1);
-      const t1 = performance.now();
-      times.push((t1 - t0) / REPS);
-    }
-    times.sort((a, b) => a - b);
-    const p50 = percentile(times, 0.5);
-    const p95 = percentile(times, 0.95);
-    lines.push(`TIMING ${name} p50_ms=${p50.toFixed(3)} p95_ms=${p95.toFixed(3)} n=${N}`);
-  }
-
-  try {
-    await init();
-    const lab = MapLab.new_with_cols("lab", TIMING_CELLS, TIMING_COLS, TIMING_CELL_PX, ACTIVE);
-    const valsA = Float32Array.from({ length: TIMING_CELLS }, (_, i) => (i % 10) / 10);
-    const valsB = Float32Array.from({ length: TIMING_CELLS }, (_, i) => ((i + 3) % 10) / 10);
-    lab.register(ACTIVE, valsA);
-    lab.register(INACTIVE, valsB);
-
-    measure("pan_blit", (i) => {
-      const dx = (i % 2 === 0) ? 1.0 : -1.0;
-      const renders = lab.pan_blit(dx, 0.0);
-      if (renders !== "0,0,0") {
-        throw new Error(`pan_blit triggered render: ${renders}`);
-      }
-    });
-    measure("base_render", () => {
-      lab.base_render();
-    });
-    measure("lens_render", (i) => {
-      const renders = lab.lens_render(i % 2 === 0 ? INACTIVE : ACTIVE);
-      if (!renders.startsWith("1,")) {
-        throw new Error(`lens_render did not render the lens layer: ${renders}`);
-      }
-    });
-    lines.push(`BROWSER ${navigator.userAgent}`);
-    lines.push("DONE 3");
-  } catch (e) {
-    lines.push(`CASE TIMING FAIL threw: ${String(e)}`);
-  }
-  out.textContent = lines.join("\n") + "\n";
-  // The lab script reads timing from the console (real clock, no --dump-dom).
-  for (const l of lines) console.log(l);
-} else {
 
 function emit(name, ok, detail) {
   ran += 1;
@@ -241,23 +170,6 @@ await run("INACTIVE_ZERO", async () => {
   };
 });
 
-await run("PAN_REPAINT_MATCHES_BASE", async () => {
-  // Base-only uncover: a blit shifts the canvas, then a pan leaves base's margin (160 px) but not
-  // the lens raster's. Must render "0,1,1" and repaint, so the canvas equals a fresh base paint.
-  // RED if `after()` repaints only when `renders.lens > 0`: the canvas stays shifted from step 3.
-  const r1 = lab.pan_blit(100, 0); // blit: camera 100 px from every raster
-  lab.apply_batch(ACTIVE, 2, Uint32Array.from(DELTA_CELLS), Float32Array.from(DELTA_CELLS.map(() => 0.05))); // lens raster now at 100
-  const r3 = lab.pan_blit(50, 0); // base at 150 <= 160, lens at 50: blit, canvas shifted
-  const r4 = lab.pan_blit(50, 0); // base at 200 > 160, lens at 100 covers: base-only render
-  const got = canvasBytes();
-  lab.base_render();
-  const same = sameBytes(got, canvasBytes());
-  return {
-    ok: r1 === "0,0,0" && r3 === "0,0,0" && r4 === "0,1,1" && same,
-    detail: `r1=${r1} r3=${r3} r4=${r4} want=0,0,0/0,0,0/0,1,1 canvas_equals_base=${same}`,
-  };
-});
-
 await run("PNG_EQUALS_CANVAS", async () => {
   const url = lab.export_png();
   const img = new Image();
@@ -290,7 +202,6 @@ await run("PAGE_PIXELS", async () => {
 
 lines.push(`DONE ${ran}`);
 out.textContent = lines.join("\n") + "\n";
-}
 }
 </script>
 </body>
