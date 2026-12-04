@@ -398,10 +398,12 @@ record_timing() {
     chrome_ver="$(google-chrome --version)"
     sha="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
     # Deterministic: the receipt is named and stamped by the commit it measures, not by the wall clock.
-    ts="$(git -C "${REPO_ROOT}" log -1 --format=%cd --date=format:%Y%m%dT%H%M%SZ)"
+    ts="$(TZ=UTC git -C "${REPO_ROOT}" log -1 --format=%cd --date=format-local:%Y%m%dT%H%M%SZ)"
     [[ "${ts}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || fail "commit timestamp unreadable: '${ts}'"
     [[ "${TIMING_RUN:-1}" =~ ^[0-9]+$ ]] || fail "TIMING_RUN must be digits: '${TIMING_RUN}'"
+    [[ "${PWD}" == "${REPO_ROOT}" ]] || fail "run from the repo root (${REPO_ROOT}), not ${PWD}: the receipt path is relative"
     out_file="evidence/map5-timing/${ts}-run${TIMING_RUN:-1}.json"
+    [[ ! -e "${out_file}" ]] || fail "receipt already exists for this commit: ${out_file} (never overwrite evidence)"
     mkdir -p "evidence/map5-timing"
     {
     cat << EOF
