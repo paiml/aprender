@@ -547,6 +547,32 @@ CASES
         'discovery producer failed' env PATH="$shf:$PATH" bash "$T" --print "$td"
     row 1 "MUTANT: a partial wired_targets (cfg(test) producer fails after tests/) -> --check-derived RED, never PASS" \
         '^FAIL' env PATH="$shg:$PATH" bash "$T" --check-derived "$td"
+    # PR 7960: every remaining producer fails closed too. Each shim fails (rc 2) on ONE
+    # producer only, so the other producers and the rest of the pipeline stay real.
+    local real_awk shn sha shi shx
+    real_awk=$(command -v awk)
+    shim() { # shim NAME CASE-BODY REAL -> a dir holding one fake NAME on PATH
+        local d="$td/shim-$1"
+        mkdir -p "$d"
+        printf '#!/bin/bash\n%s\nexec "%s" "$@"\n' "$2" "$3" > "$d/$1"
+        chmod +x "$d/$1"
+        printf '%s' "$d"
+    }
+    shn=$(shim grep 'case "$*" in "-E -- --test") exit 2 ;; esac' "$real_grep")
+    sha=$(shim awk 'case "$*" in *explicit-test-commands*) exit 2 ;; esac' "$real_awk")
+    shi=$(shim grep 'case "$*" in *include!*) exit 2 ;; esac' "$real_grep")
+    shx=$(shim grep 'case "$*" in *nextest*) exit 2 ;; esac' "$real_grep")
+    row 1 "MUTANT: a grep error naming --test (names_test producer, rc 2) -> --check-derived RED, never a short list" \
+        '^FAIL' env PATH="$shn:$PATH" bash "$T" --check-derived "$td"
+    row 1 "MUTANT: an awk error reading ci/explicit-test-commands.d (names_test producer) -> --check-derived RED" \
+        '^FAIL' env PATH="$sha:$PATH" bash "$T" --check-derived "$td"
+    row 1 "MUTANT: a grep error building the module index (index_of producer) -> --print RED, no lib row without its module" \
+        'discovery producer failed' env PATH="$shi:$PATH" bash "$T" --print "$td"
+    row 1 "MUTANT: a grep error reading the workflow excludes (full_tier_excludes) -> --check-derived RED" \
+        '^FAIL' env PATH="$shx:$PATH" bash "$T" --check-derived "$td"
+    # The wired-partial self-test hook was read by wired_targets but set by NO row (dead).
+    row 1 "MUTANT: wired_targets emits its rows then rc 1 (TREE_READER_MUTATE_WIRED_PARTIAL) -> --check-derived RED" \
+        '^FAIL' env TREE_READER_MUTATE_WIRED_PARTIAL=1 bash "$T" --check-derived "$td"
     # The real tree: every lib row carries a module, or its 2-column fallback was warned about.
     n=$((n + 1))
     bash "$T" --derive . > "$td/real.out" 2> "$td/real.warn" || true
