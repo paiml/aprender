@@ -14,6 +14,9 @@ use std::sync::OnceLock;
 /// Minimum contrast ratio for normal text (WCAG 2.1 AA)
 pub const MIN_CONTRAST_NORMAL: f32 = 4.5;
 
+/// WCAG 2.5.8 (AA) minimum size of an interactive target, in CSS px.
+pub const MIN_TARGET_SIZE_PX: f32 = 24.0;
+
 /// Minimum contrast ratio for large text (WCAG 2.1 AA)
 pub const MIN_CONTRAST_LARGE: f32 = 3.0;
 
@@ -246,6 +249,25 @@ impl AccessibilityAudit {
         markup_heading_issues(&tags, &mut found);
         for issue in found {
             self.add_issue(issue);
+        }
+    }
+
+    /// Check interactive target sizes against the WCAG 2.5.8 AA minimum
+    /// (`MIN_TARGET_SIZE_PX`, CSS px). One Major issue per target that is below
+    /// the minimum in either dimension, carrying that target's context. Slice of #7889.
+    pub fn check_target_size(&mut self, targets: &[(f32, f32, &str)]) {
+        for (width, height, context) in targets {
+            if *width < MIN_TARGET_SIZE_PX || *height < MIN_TARGET_SIZE_PX {
+                self.add_issue(
+                    AccessibilityIssue::new(
+                        "2.5.8",
+                        "Interactive target is smaller than the WCAG AA minimum",
+                        Severity::Major,
+                    )
+                    .with_context(*context)
+                    .with_fix("Make the target at least 24x24 CSS px"),
+                );
+            }
         }
     }
 
@@ -2067,5 +2089,63 @@ mod tests {
             );
             assert!(!audit.contrast.passes_wcag_aa);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod target_size_rule_tests {
+    use super::*;
+
+    // Planted fixtures for the target-size rule (WCAG 2.5.8, AA minimum 24 CSS px, #7889).
+    #[test]
+    fn target_size_clean_fixture_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(44.0, 44.0, "primary button")]);
+        assert!(audit.passes());
+        assert!(audit.issues.is_empty());
+        assert_eq!(audit.score, 100);
+    }
+
+    #[test]
+    fn target_size_planted_small_target_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(16.0, 16.0, "close icon")]);
+        assert!(!audit.passes());
+        assert_eq!(audit.issues.len(), 1);
+        let issue = &audit.issues[0];
+        assert_eq!(issue.wcag_code, "2.5.8");
+        assert_eq!(issue.severity, Severity::Major);
+        assert_eq!(issue.context.as_deref(), Some("close icon"));
+    }
+
+    #[test]
+    fn target_size_refused_when_one_dimension_is_small() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(120.0, 12.0, "thin tab")]);
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].context.as_deref(), Some("thin tab"));
+    }
+
+    #[test]
+    fn target_size_boundary_is_24_css_px() {
+        let mut at_floor = AccessibilityAudit::new();
+        at_floor.check_target_size(&[(24.0, 24.0, "floor")]);
+        assert!(at_floor.issues.is_empty());
+        let mut below = AccessibilityAudit::new();
+        below.check_target_size(&[(23.9, 24.0, "just below")]);
+        assert_eq!(below.issues.len(), 1);
+    }
+
+    #[test]
+    fn target_size_refuses_each_small_target_and_keeps_clean_ones() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[
+            (44.0, 44.0, "heading link"),
+            (16.0, 16.0, "close icon"),
+            (8.0, 8.0, "dot pager"),
+        ]);
+        assert_eq!(audit.issues.len(), 2);
+        assert_eq!(audit.score, 60);
     }
 }
