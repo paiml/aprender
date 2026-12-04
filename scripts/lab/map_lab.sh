@@ -400,6 +400,7 @@ record_timing() {
     # DET002: the stamp is the commit's time (or SOURCE_DATE_EPOCH when set), not the wall clock. The body field
     # timestamp_utc keeps its name for schema continuity with the existing receipts, but its value is the commit time.
     # It is not a measurement time: this receipt records no wall-clock time at all.
+    local ts_epoch
     ts_epoch=${SOURCE_DATE_EPOCH:-$(git -C "${REPO_ROOT}" log -1 --format=%ct HEAD)}
     ts=$(jq -rn --argjson e "${ts_epoch}" '$e | strftime("%Y%m%dT%H%M%SZ")') \
         || fail "cannot format the receipt stamp from epoch '${ts_epoch}'"
@@ -424,6 +425,7 @@ record_timing() {
   "grid_cells": 10530,
   "commit_sha": "${sha}",
   "timestamp_utc": "${ts}",
+  "receipt_time_basis": "commit",
   "host": "${host}",
   "cpu": "${cpu}",
   "load1_before": ${LOAD1_BEFORE},
