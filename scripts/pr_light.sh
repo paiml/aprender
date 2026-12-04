@@ -21,6 +21,7 @@ falsification ids|python3 scripts/ci/fail_fast.py ids --base origin/main
 guard-tree case table|bash scripts/tests/guard_tree_test.sh
 guard-tree (cargo-free)|bash scripts/guard_tree.sh --no-cargo
 readme contract count|bash scripts/check_readme_claims.sh --claim contract_count
+readme states no count|bash scripts/check_readme_claims.sh --claim no_counts
 STEPS
 }
 
