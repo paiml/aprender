@@ -397,8 +397,9 @@ record_timing() {
     cpu="$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo)"
     chrome_ver="$(google-chrome --version)"
     sha="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
-    # DET002: the stamp is the commit's time (or SOURCE_DATE_EPOCH when set), not the wall clock. The body labels it
-    # commit_time_utc. It is not a measurement time: this receipt records no wall-clock time at all.
+    # DET002: the stamp is the commit's time (or SOURCE_DATE_EPOCH when set), not the wall clock. The body field
+    # timestamp_utc keeps its name for schema continuity with the existing receipts, but its value is the commit time.
+    # It is not a measurement time: this receipt records no wall-clock time at all.
     ts_epoch=${SOURCE_DATE_EPOCH:-$(git -C "${REPO_ROOT}" log -1 --format=%ct HEAD)}
     ts=$(jq -rn --argjson e "${ts_epoch}" '$e | strftime("%Y%m%dT%H%M%SZ")') \
         || fail "cannot format the receipt stamp from epoch '${ts_epoch}'"
@@ -422,7 +423,7 @@ record_timing() {
   "ticket": "PMAT-7783",
   "grid_cells": 10530,
   "commit_sha": "${sha}",
-  "commit_time_utc": "${ts}",
+  "timestamp_utc": "${ts}",
   "host": "${host}",
   "cpu": "${cpu}",
   "load1_before": ${LOAD1_BEFORE},
