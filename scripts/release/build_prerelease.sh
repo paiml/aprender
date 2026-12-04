@@ -46,7 +46,7 @@ done
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "--sha must be 40 lowercase hex characters" 2
 [ "$ci_state" != "__unset__" ] || die "--ci-state is required" 2
 [ -n "$remote_tags" ] || die "--remote-tags FILE is required" 2
-[ -f "$remote_tags" ] || die "--remote-tags: not a regular file: $remote_tags" 2
+[ ! -e "$remote_tags" ] || [ -f "$remote_tags" ] || die "--remote-tags: not a regular file: $remote_tags" 2 # missing: line 50 (exit 5)
 [ -r "$remote_tags" ] || die "--remote-tags: cannot read $remote_tags" 5
 [ -n "$now" ] || die "--now YYYYMMDDHHMM is required (the planner reads no clock)" 2
 [[ "$now" =~ ^[0-9]{12}$ ]] || die "--now must be YYYYMMDDHHMM" 2
@@ -56,9 +56,11 @@ if [ "$ci_state" != "success" ]; then
 fi
 
 tag="build-${now}-${sha:0:7}"
+# CRLF line endings are stripped so a tag list written on another platform still matches.
+tags="$(tr -d '\r' <"$remote_tags")" || die "refused: cannot read the remote tag list $remote_tags" 5
 # grep: 0 = found (refuse), 1 = not found (proceed). Any other status is a read failure: fail closed.
 grep_status=0
-grep -qxF -- "$tag" "$remote_tags" || grep_status=$?
+grep -qxF -- "$tag" <<<"$tags" || grep_status=$?
 if [ "$grep_status" -eq 0 ]; then
 	die "refused: tag $tag already exists on the remote; tags are never re-tagged" 4
 elif [ "$grep_status" -ne 1 ]; then
