@@ -1,0 +1,9 @@
+name: jetson-e2e-nightly
+on:
+  workflow_dispatch:
+  merge_group:
+jobs:
+  e2e:
+    runs-on: [self-hosted, Linux, ARM64, jetson]
+    steps:
+      - run: echo ok

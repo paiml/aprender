@@ -1,0 +1,7 @@
+name: x
+on:
+jobs:
+  e2e:
+    runs-on: [self-hosted]
+    steps:
+      - run: echo ok
