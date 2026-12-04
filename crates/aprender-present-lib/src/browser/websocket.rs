@@ -15,11 +15,11 @@
 //! });
 //! ```
 
-use super::socket_wiring::{handler_plan, ConnectPath, SocketHandler};
+use super::socket_wiring::{close_outcome, handler_plan, CloseOutcome, ConnectPath, SocketHandler};
 use presentar_core::streaming::{
     ConnectionState, DataStream, RateLimiter, StreamConfig, StreamMessage, StreamSubscription,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -47,6 +47,9 @@ pub struct WebSocketClient {
     reconnect_handle: Rc<RefCell<Option<i32>>>,
     /// Heartbeat timer handle
     heartbeat_handle: Rc<RefCell<Option<i32>>>,
+    /// Set by `disconnect()` (and so `Drop`). Read by the close handler and the
+    /// reconnect timer, so an intentional close never schedules a reconnect.
+    intentional_close: Rc<Cell<bool>>,
     /// Configuration
     config: StreamConfig,
 }
@@ -57,24 +60,17 @@ impl WebSocketClient {
     pub fn new(url: impl Into<String>) -> Self {
         let url = url.into();
         let config = StreamConfig::new(&url);
-        Self {
-            socket: Rc::new(RefCell::new(None)),
-            url,
-            stream: Rc::new(RefCell::new(DataStream::new(config.clone()))),
-            rate_limiter: Rc::new(RefCell::new(RateLimiter::new(100, Duration::from_secs(1)))),
-            handlers: Rc::new(RefCell::new(HashMap::new())),
-            error_handlers: Rc::new(RefCell::new(Vec::new())),
-            state_handlers: Rc::new(RefCell::new(Vec::new())),
-            reconnect_handle: Rc::new(RefCell::new(None)),
-            heartbeat_handle: Rc::new(RefCell::new(None)),
-            config,
-        }
+        Self::from_parts(url, config)
     }
 
     /// Create with custom config.
     #[must_use]
     pub fn with_config(config: StreamConfig) -> Self {
         let url = config.url.clone();
+        Self::from_parts(url, config)
+    }
+
+    fn from_parts(url: String, config: StreamConfig) -> Self {
         Self {
             socket: Rc::new(RefCell::new(None)),
             url,
@@ -85,6 +81,7 @@ impl WebSocketClient {
             state_handlers: Rc::new(RefCell::new(Vec::new())),
             reconnect_handle: Rc::new(RefCell::new(None)),
             heartbeat_handle: Rc::new(RefCell::new(None)),
+            intentional_close: Rc::new(Cell::new(false)),
             config,
         }
     }
@@ -112,6 +109,7 @@ impl WebSocketClient {
         }
 
         self.set_state(ConnectionState::Connecting);
+        self.intentional_close.set(false);
 
         let ws = WebSocket::new(&self.url)
             .map_err(|e| WebSocketError::ConnectionFailed(format!("{:?}", e)))?;
@@ -127,6 +125,8 @@ impl WebSocketClient {
 
     /// Disconnect from the server.
     pub fn disconnect(&self) {
+        // Set before close(): a CONNECTING socket fires onclose with wasClean=false.
+        self.intentional_close.set(true);
         self.cancel_timers();
 
         if let Some(ws) = self.socket.borrow().as_ref() {
@@ -252,6 +252,7 @@ impl WebSocketClient {
             state_handlers: self.state_handlers.clone(),
             reconnect_handle: self.reconnect_handle.clone(),
             heartbeat_handle: self.heartbeat_handle.clone(),
+            intentional_close: self.intentional_close.clone(),
             config: self.config.clone(),
         }
     }
@@ -345,6 +346,7 @@ struct SocketWiring {
     state_handlers: Rc<RefCell<Vec<Box<dyn Fn(ConnectionState)>>>>,
     reconnect_handle: Rc<RefCell<Option<i32>>>,
     heartbeat_handle: Rc<RefCell<Option<i32>>>,
+    intentional_close: Rc<Cell<bool>>,
     config: StreamConfig,
 }
 
@@ -467,6 +469,7 @@ impl SocketWiring {
         let state_handlers = self.state_handlers.clone();
         let reconnect_handle = self.reconnect_handle.clone();
         let heartbeat_handle = self.heartbeat_handle.clone();
+        let intentional_close = self.intentional_close.clone();
 
         let onclose = Closure::<dyn FnMut(CloseEvent)>::new(move |e: CloseEvent| {
             // Cancel heartbeat
@@ -476,14 +479,18 @@ impl SocketWiring {
                 }
             }
 
-            let was_clean = e.was_clean();
+            let outcome = close_outcome(
+                e.was_clean(),
+                intentional_close.get(),
+                stream.borrow().should_reconnect(),
+            );
 
-            if was_clean {
+            if outcome == CloseOutcome::Disconnected {
                 stream.borrow().set_state(ConnectionState::Disconnected);
                 for handler in state_handlers.borrow().iter() {
                     handler(ConnectionState::Disconnected);
                 }
-            } else if stream.borrow().should_reconnect() {
+            } else if outcome == CloseOutcome::Reconnect {
                 stream.borrow().set_state(ConnectionState::Reconnecting);
                 for handler in state_handlers.borrow().iter() {
                     handler(ConnectionState::Reconnecting);
@@ -495,6 +502,10 @@ impl SocketWiring {
 
                 let wiring_clone = wiring.clone();
                 let reconnect_cb = Closure::<dyn FnMut()>::new(move || {
+                    // disconnect() may have run after this timer was scheduled.
+                    if wiring_clone.intentional_close.get() {
+                        return;
+                    }
                     // Try to reconnect; the new socket gets the same handlers as the first.
                     if let Ok(new_ws) = WebSocket::new(&wiring_clone.url) {
                         new_ws.set_binary_type(web_sys::BinaryType::Arraybuffer);

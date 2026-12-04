@@ -55,10 +55,10 @@ pub(crate) enum CloseOutcome {
 /// intentional disconnect would schedule another reconnect.
 pub(crate) fn close_outcome(
     was_clean: bool,
-    _intentional: bool,
+    intentional: bool,
     should_reconnect: bool,
 ) -> CloseOutcome {
-    if was_clean {
+    if was_clean || intentional {
         CloseOutcome::Disconnected
     } else if should_reconnect {
         CloseOutcome::Reconnect
