@@ -1,0 +1,9 @@
+name: x
+"on":
+  schedule:
+    - cron: "0 3 * * *"
+jobs:
+  e2e:
+    runs-on: [self-hosted]
+    steps:
+      - run: echo ok

@@ -1,0 +1,8 @@
+commands:
+  - name: alpha
+    category: diag
+  - name: beta
+    category: diag
+falsification:
+  - name: FALSIFY-X-001
+    test: t
