@@ -55,6 +55,9 @@ EXPECT_N=7
 
 LOCAL_TMP=""
 SERVER_PID=""
+# Line-protocol regexes live in variables: an inline `=~ ...$ ]]` trips SC1020 in bashrs.
+MAP_RE_DONE='^DONE ([0-9]+)$'
+MAP_RE_TIMING='^TIMING ([a-z_]+) p50_ms=([0-9]+\.[0-9]+) p95_ms=([0-9]+\.[0-9]+) n=([0-9]+)$'
 REPO_ROOT=""
 
 cleanup() {
@@ -223,7 +226,7 @@ check_results() {
             seen["${cname}"]=$((${seen["${cname}"]:-0} + 1))
             case "${cstatus}" in PASS) passed["${cname}"]=1 ;; esac
             echo "${line}"
-        elif [[ "${line}" =~ ^DONE\ ([0-9]+)$ ]]; then
+        elif [[ "${line}" =~ ${MAP_RE_DONE} ]]; then
             done_n="${BASH_REMATCH[1]}"
         else
             echo "UNEXPECTED: ${line}"
@@ -360,7 +363,7 @@ record_timing() {
     all="$(cat "${file}")"
     while IFS= read -r -t 5 line; do
         [ -n "${line}" ] || continue
-        if [[ "${line}" =~ ^TIMING\ ([a-z_]+)\ p50_ms=([0-9]+\.[0-9]+)\ p95_ms=([0-9]+\.[0-9]+)\ n=([0-9]+)$ ]]; then
+        if [[ "${line}" =~ ${MAP_RE_TIMING} ]]; then
             tname="${BASH_REMATCH[1]}"
             tp50="${BASH_REMATCH[2]}"
             tp95="${BASH_REMATCH[3]}"
@@ -374,7 +377,7 @@ record_timing() {
         elif [[ "${line}" =~ ^BROWSER\ (.+)$ ]]; then
             browser_ua="${BASH_REMATCH[1]}"
             echo "${line}"
-        elif [[ "${line}" =~ ^DONE\ ([0-9]+)$ ]]; then
+        elif [[ "${line}" =~ ${MAP_RE_DONE} ]]; then
             done_n="${BASH_REMATCH[1]}"
         else
             fail "unexpected timing output: ${line}"
