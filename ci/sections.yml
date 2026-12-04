@@ -718,7 +718,7 @@ jobs:
           yq_ver="$("$yq_src" --version)" || true
           grep -Eq 'version v4\.52\.2$' <<<"$yq_ver" || { echo "::error::yq at $yq_src is not v4.52.2"; exit 1; }
           cp "$yq_src" "${GITHUB_WORKSPACE}/.ci-bin/yq"
-          # jq 1.8.2 for the one-gate parity self-test (scripts/check_one_gate_parity.sh --live).
+          # jq 1.8.2 for the one-gate parity self-test (its --live mode).
           # The sovereign-ci image ships no jq, so stage the same pinned, sha256-verified asset
           # ci.yml's x86-main pin step uses, under .ci-bin where the container's PATH prefix reads it.
           case "$(uname -m)" in
