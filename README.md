@@ -160,6 +160,7 @@ apr run hf://Qwen/Qwen2.5-Coder-0.5B-Instruct "Explain quicksort." --temperature
 | `apr pv` | Provable-contracts: validate, lint, score, kani, proof-status (the `pv` binary keeps shipping under its own name; this is the in-apr route to the same commands) |
 | `apr plot` | Draw a plot from CSV data (terminal or SVG), limited to the grammar the ggplot2 conformance rows prove. Proven-only: refuses by name whatever no ggplot2 row proves |
 | `apr readme` | README.md rendered from docs/readme/: render, comply, score |
+| `apr map` | Map artefacts (APR-MAP-001 MAP-4): `bundle` writes a parquet bundle from shapes and a CSV |
 
 ## Library usage
 
