@@ -8,9 +8,9 @@
 # aprender-core's readme_contract.rs (reading README.md). Neither PR touched
 # those crates. A quick test tier selected by touched crate alone would have
 # run nothing and passed. So the quick tier always runs these targets, and the
-# set is DERIVED here from an oracle over the test sources and diffed against
-# the committed registry on every run — a registry maintained by hand is the
-# two-lists defect (bashrs#266's root cause).
+# set is DERIVED here from an oracle over the test sources on every run, with no
+# committed registry to diff against — a hand-kept list is the two-lists defect
+# (bashrs#266's root cause). A discovery that fails is RED, never a short list.
 #
 # GRANULARITY (PMAT-3120, measured: issue #3120). Naming the CRATE when one
 # test FILE in it reads the tree cost 88.08 % of ALL test-seconds — the 18
@@ -164,22 +164,55 @@ module_of() { # module_of <root> <crate> <file> [depth] -> the module path; rc 1
 }
 
 derive() { # derive <repo root> -> sorted rows: crate\t--test\tname | crate\t--lib[\tmodule] | crate\t--bins
-    local root=$1 f c t m
+    # FAIL-CLOSED. Every discovery producer writes to a file and ITS exit status decides.
+    # A `done < <(find | xargs grep)` discards that status: with a failing find the
+    # lib/bins readers vanished and rc was 0 (70 rows where 226 were derived). Here:
+    # grep 0 = matched, 1 = no match (legitimate), 2+ = error; find: any nonzero is an
+    # error. On any error: a named message, rc 1, and NO rows (rows go out only at the end).
+    local root=$1 f c m rc t
+    local -a sdirs=() tfiles=() srcs=() hits=() tests=()
     INDEX_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tree-reader-idx.XXXXXX")
     trap 'rm -rf "${INDEX_DIR:?}"' RETURN
-    (
-        # #5427: ONE grep over all the candidates, not one fork per file. The old per-file
-        # `grep -q` pair (8,000 files, 2 forks each) was 42 s of system time per call, and
-        # ci_test_tier.sh calls this once per tier decision (the push_reuse table: 30 times).
-        # The same files are selected: a file is kept iff it matches ORACLE (tests/) or both
-        # `#[cfg(test)]` and ORACLE (src/); module_of still decides each src file's module.
-        while IFS= read -r -d '' f; do
+    # A glob that matches NOTHING is an empty tree (vacuity, reported by check_derived),
+    # not an error: nullglob makes it an empty array, never the literal pattern.
+    shopt -s nullglob
+    sdirs=("$root"/crates/*/src)
+    tfiles=("$root"/crates/*/tests/*.rs)
+    shopt -u nullglob
+    : > "$INDEX_DIR/tests.nul"
+    if [ "${#tfiles[@]}" -gt 0 ]; then
+        rc=0; grep -lZE -- "$ORACLE" "${tfiles[@]}" > "$INDEX_DIR/tests.nul" || rc=$?
+        if [ "$rc" -gt 1 ]; then printf 'FAIL  discovery producer failed (rc=%s): grep over crates/*/tests under %s — no partial list\n' "$rc" "$root" >&2; return 1; fi
+    fi
+    : > "$INDEX_DIR/src.nul"
+    if [ "${#sdirs[@]}" -gt 0 ] && ! find "${sdirs[@]}" -name '*.rs' -print0 > "$INDEX_DIR/src.nul"; then
+        printf 'FAIL  discovery producer failed: find over crates/*/src under %s — no partial list\n' "$root" >&2; return 1
+    fi
+    # #5427: ONE grep over all the candidates, not one fork per file (the per-file pair was
+    # 42 s of system time per call; ci_test_tier.sh calls this once per tier decision).
+    # The same files are selected: a file is kept iff it matches ORACLE (tests/) or both
+    # `#[cfg(test)]` and ORACLE (src/); module_of still decides each src file's module.
+    mapfile -d '' -t srcs < "$INDEX_DIR/src.nul"
+    : > "$INDEX_DIR/hits.nul"
+    if [ "${#srcs[@]}" -gt 0 ]; then
+        rc=0; grep -lZ -- '#\[cfg(test)\]' "${srcs[@]}" > "$INDEX_DIR/cfg.nul" || rc=$?
+        if [ "$rc" -gt 1 ]; then printf 'FAIL  discovery producer failed (rc=%s): grep for cfg(test) under %s — no partial list\n' "$rc" "$root" >&2; return 1; fi
+        mapfile -d '' -t srcs < "$INDEX_DIR/cfg.nul"
+        if [ "${#srcs[@]}" -gt 0 ]; then
+            rc=0; grep -lZE -- "$ORACLE" "${srcs[@]}" > "$INDEX_DIR/hits.nul" || rc=$?
+            if [ "$rc" -gt 1 ]; then printf 'FAIL  discovery producer failed (rc=%s): grep for ORACLE over cfg(test) files under %s — no partial list\n' "$rc" "$root" >&2; return 1; fi
+        fi
+    fi
+    {
+        mapfile -d '' -t tests < "$INDEX_DIR/tests.nul"
+        for f in ${tests[@]+"${tests[@]}"}; do
             [ -f "$f" ] || continue
             # parameter expansion, not 4 forks per file: crates/<c>/tests/<t>.rs -> c, t
             c=${f%/*}; c=${c%/*}; c=${c##*/}; t=${f##*/}; t=${t%.rs}
             printf '%s\t--test\t%s\n' "$c" "$t"
-        done < <(grep -lZE -- "$ORACLE" "$root"/crates/*/tests/*.rs 2>/dev/null)
-        while IFS= read -r -d '' f; do
+        done
+        mapfile -d '' -t hits < "$INDEX_DIR/hits.nul"
+        for f in ${hits[@]+"${hits[@]}"}; do
             c=${f#"$root"/crates/}; c=${c%%/*}
             # `--lib` on a crate with NO library target is a hard error, never a
             # passable gate: `error: no library targets found in package X`.
@@ -194,8 +227,9 @@ derive() { # derive <repo root> -> sorted rows: crate\t--test\tname | crate\t--l
             else
                 printf '%s\t--lib\n' "$c"
             fi
-        done < <(find "$root"/crates/*/src -name '*.rs' -print0 2>/dev/null | xargs -0 -r grep -lZ '#\[cfg(test)\]' | xargs -0 -r grep -lZE -- "$ORACLE")
-    ) | LC_ALL=C sort -u
+        done
+    } > "$INDEX_DIR/rows"
+    LC_ALL=C sort -u "$INDEX_DIR/rows" || { printf 'FAIL  discovery producer failed: sort of the derived rows\n' >&2; return 1; }
 }
 
 
@@ -263,12 +297,16 @@ names_test() { # names_test ROOT NAME CRATE
     grep -qE -- "$pk" <<< "$lines"
 }
 
-wired_targets() { # wired_targets <root> -- the derived set, wired half only
-    local root=$1 ex c kind name
+wired_targets() { # wired_targets <root> -- the derived set, wired half only. rc 1 = a producer failed
+    local root=$1 ex c kind name rows
     # `|| true`: the excludes grep legitimately finds nothing (a tree with no
     # workflows), and under errexit that killed --print with rc=1 and no output.
     ex=$(full_tier_excludes "$root" || true)
-    derive "$root" | while IFS=$'\t' read -r c kind name; do
+    # A status-carrying capture, never `derive | while`: that pipeline's status is the
+    # loop's, so a failed derivation looked like a shorter list. derive names the producer.
+    rows=$(derive "$root") || return 1
+    while IFS=$'\t' read -r c kind name; do
+        [ -n "$c" ] || continue
         if [ "$kind" = "--lib" ] || [ "$kind" = "--bins" ]; then
             # excluded from --workspace --lib by the full tier (hardware, own step)?
             # A here-string, never `printf | grep -q`: under pipefail, grep -q exiting on
@@ -283,21 +321,32 @@ wired_targets() { # wired_targets <root> -- the derived set, wired half only
         elif names_test "$root" "$name" "$c"; then
             printf '%s\t--test\t%s\n' "$c" "$name"
         fi
-    done
+    done <<< "$rows"
+    # Self-test only: a wired_targets that emits its rows AND then fails. The caller
+    # must read that as RED (rc 1), never as a shorter list that passes.
+    if [ -n "${TREE_READER_SELF_TEST:-}" ] && [ -n "${TREE_READER_MUTATE_WIRED_PARTIAL:-}" ]; then
+        printf 'FAIL  discovery producer failed (self-test mutant): wired_targets returned rc 1 after its rows\n' >&2
+        return 1
+    fi
+    return 0
 }
 
-unwired_targets() { # unwired_targets <root> -- reads the tree, no lane runs it
-    local root=$1 c kind name
-    derive "$root" | while IFS=$'\t' read -r c kind name; do
+unwired_targets() { # unwired_targets <root> -- reads the tree, no lane runs it. rc 1 = a producer failed
+    local root=$1 c kind name rows
+    rows=$(derive "$root") || return 1
+    while IFS=$'\t' read -r c kind name; do
+        [ -n "$c" ] || continue
         [ "$kind" = "--test" ] || continue
         names_test "$root" "$name" "$c" || printf '%s\t--test\t%s\n' "$c" "$name"
-    done
+    done <<< "$rows"
+    return 0
 }
 
-check_unwired() { # check_unwired <root> <ledger> -> 0 same, 1 drift, 2 env
+check_unwired() { # check_unwired <root> <ledger> -> 0 same, 1 drift or a failed producer, 2 env
     local root=$1 ledger=$2 want have
     [ -f "$ledger" ] || { printf 'ENV   %s missing — run --update to derive it\n' "$ledger"; return 2; }
-    want=$(unwired_targets "$root"); have=$(registry_body "$ledger")
+    want=$(unwired_targets "$root") || { printf 'FAIL  the unwired derivation failed under %s — no verdict from a partial list\n' "$root"; return 1; }
+    have=$(registry_body "$ledger")
     if [ "$want" != "$have" ]; then
         printf 'FAIL  %s drifted (<: ledgered but now wired — delete the line, >: new unwired tree-reader — wire it into a lane or ledger it):\n' "$ledger"
         diff <(printf '%s\n' "$have") <(printf '%s\n' "$want") | grep '^[<>]' | sed 's/^/        /' | head -30
@@ -313,9 +362,11 @@ check_unwired() { # check_unwired <root> <ledger> -> 0 same, 1 drift, 2 env
 # pipefail, so the vacuity row passed for the wrong reason.)
 registry_body() { { grep -v '^#' "$1" || true; } | { grep -v '^[[:space:]]*$' || true; } | LC_ALL=C sort -u; }
 
-check_derived() { # check_derived <root> -> 0 non-empty, 1 vacuous. No registry: the sources ARE the list.
+check_derived() { # check_derived <root> -> 0 non-empty, 1 vacuous or a failed producer. No registry: the sources ARE the list.
     local root=$1 want
-    want=$(wired_targets "$root")
+    # Explicit status, not `want=$(...)` read under `&&` where errexit is off: a producer
+    # that failed after printing rows must be RED, not a passable short list.
+    want=$(wired_targets "$root") || { printf 'FAIL  the tree-reader derivation failed under %s — no verdict from a partial list\n' "$root"; return 1; }
     [ -n "$want" ] || { printf 'FAIL  the oracle derived ZERO tree-reader targets under %s — a detector that finds nothing over a real tree is broken, not a pass\n' "$root"; return 1; }
     printf 'PASS  the sources: %s tree-reader target(s) (derived on every run; no second list)\n' "$(printf '%s\n' "$want" | wc -l | tr -d ' ')"
 }
@@ -518,7 +569,7 @@ case "${1:-}" in
     --print-unwired) unwired_targets "${2:-.}" ;;
     --check-derived) check_derived "${2:-.}" ;;
     --check-unwired) check_unwired "${2:-.}" "${3:-$UNWIRED_LEDGER_DEFAULT}" ;;
-    --update) { printf '# tool_version=none (derived by scripts/check_tree_reader_tests.sh --print-unwired; regenerate with --update, never edit)\n'; printf '# Test targets that READ THE TREE and that no workflow runs. Not in the quick\n# tier (it must never be stricter than the full tier), and each line is a\n# finding: a test nothing executes (BSE-17, PMAT-1077).\n'; unwired_targets "${2:-.}"; } > "${3:-$UNWIRED_LEDGER_DEFAULT}"; printf 'ok    wrote %s (%s unwired target(s))\n' "${3:-$UNWIRED_LEDGER_DEFAULT}" "$(unwired_targets "${2:-.}" | grep -c .)" ;;
-    "") check_derived . && check_unwired . "$UNWIRED_LEDGER_DEFAULT" ;;
+    --update) body=$(unwired_targets "${2:-.}") || exit 1; { printf '# tool_version=none (derived by scripts/check_tree_reader_tests.sh --print-unwired; regenerate with --update, never edit)\n'; printf '# Test targets that READ THE TREE and that no workflow runs. Not in the quick\n# tier (it must never be stricter than the full tier), and each line is a\n# finding: a test nothing executes (BSE-17, PMAT-1077).\n'; if [ -n "$body" ]; then printf '%s\n' "$body"; fi; } > "${3:-$UNWIRED_LEDGER_DEFAULT}"; printf 'ok    wrote %s (%s unwired target(s))\n' "${3:-$UNWIRED_LEDGER_DEFAULT}" "$(printf '%s' "$body" | grep -c . || true)" ;;
+    "") check_derived . || exit 1; check_unwired . "$UNWIRED_LEDGER_DEFAULT" ;;
     *) printf 'usage: %s [--print [ROOT] | --derive [ROOT] | --check-derived [ROOT] | --check-unwired [ROOT [LEDGER]] | --update [ROOT [LEDGER]] | --self-test]\n' "$0" >&2; exit 2 ;;
 esac
