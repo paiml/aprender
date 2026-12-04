@@ -403,7 +403,7 @@ fn no_root_file_declines() {
 
 /// PVL-001 EV-6a's probe, on the REAL tree: the escapes are all allowlisted, Axioms.lean is its regeneration, no
 /// new unresolved label, no MISSING-ROOT — and `check` leaves the label set's bytes alone. Reading the tree is
-/// also what puts this target in scripts/tree_reader_tests.txt, i.e. in CI's quick tier, with no workflow edit.
+/// also what puts this target in the derived tree-reader list, i.e. in CI's quick tier, with no workflow edit.
 #[test]
 fn the_real_lean_tree_passes_the_ev_6a_probe() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");

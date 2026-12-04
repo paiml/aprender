@@ -3,9 +3,9 @@
 #
 #   quick  pull_request: the touched crates + direct reverse dependents
 #          (scripts/gate_touched_crates.sh) PLUS every test target that reads
-#          the tree (scripts/tree_reader_tests.txt, derived and checked by
-#          scripts/check_tree_reader_tests.sh — drift is ENV, exit 2, never a
-#          quick tier over a stale registry). ALSO merge_group and push: see
+#          the tree (derived from the sources by
+#          scripts/check_tree_reader_tests.sh --print on every decision; there is no
+#          registry file to drift). ALSO merge_group and push: see
 #          THE QUEUE MIRRORS THE PR below.
 #   full   schedule, workflow_dispatch — that is where FULL lives now
 #          (coverage-nightly, full-nightly, the pre-publish dogfood; PMAT-1098
@@ -80,7 +80,7 @@
 # the crate's WHOLE lib suite for the sake of one reader: measured 88.08% of all
 # quick-tier test-seconds for a single reader FILE. The registry therefore
 # carries a third column, the module that holds the reader
-# (scripts/tree_reader_tests.txt, derived by scripts/check_tree_reader_tests.sh):
+# (derived by scripts/check_tree_reader_tests.sh --print):
 #   crate<TAB>--lib<TAB>module::path   a lib MODULE     -> crate:--lib:module::path
 #   crate<TAB>--lib<TAB><root>         the crate root   -> crate:--lib
 #   crate<TAB>--lib                    the WHOLE lib (the module was unresolvable;
@@ -114,7 +114,7 @@ SCRATCH=(); trap 'rm -rf -- "${SCRATCH[@]}"' EXIT  # PMAT-6647: scratch dies wit
 # `unset` also drops the export attribute, so no child can inherit them.
 unset SELF_TEST FILTERSET FS_TARGETS
 SELF_TEST=0; FILTERSET=0
-EVENT=""; COMPARAND=""; DIFF_FROM=""; PR_HEAD=""; PR_CONCLUSION=""; MG_RUN=""; MG_SHA=""; MG_CONCLUSION=""; MG_GIVEN=0; REGISTRY="scripts/tree_reader_tests.txt"; ROOT="."
+EVENT=""; COMPARAND=""; DIFF_FROM=""; PR_HEAD=""; PR_CONCLUSION=""; MG_RUN=""; MG_SHA=""; MG_CONCLUSION=""; MG_GIVEN=0; REGISTRY=""; DERIVED_LIST=""; ROOT="."
 # The sibling scripts and the registry always come from the checkout this script
 # runs in (cwd = repo root, in ci.yml and in the case table alike); --repo-root
 # re-points only the GIT queries — HEAD, its parents, their trees — which is how
@@ -199,7 +199,7 @@ filterset_from_targets() { # <space list of crate:--lib|crate:--bins|crate:--tes
             *:--test:*) clause="binary_id(${t%%:--test:*}::${t#*:--test:})" ;;
             # Never a silent drop: a token this does not understand is a
             # tree-reader target that would stop running while the step stayed
-            # green — exactly the darkness scripts/tree_reader_tests.txt exists
+            # green — exactly the darkness the derived tree-reader list exists
             # to end. ENV, exit 2, name the token.
             *) printf 'ENV: unrecognised target token "%s" — expected crate:--lib, crate:--bins or crate:--test:NAME\n' "$t" >&2; return 2 ;;
         esac
@@ -230,6 +230,10 @@ docs_only() { # $1 = diff file -> 0 iff every non-empty path is docs/roadmaps/**
     [ "$any" = 1 ]
 }
 
+tree_targets() { # the tree-reader tokens: a --registry FILE (self-test fixture), else the list selection() derived
+    if [ -n "$REGISTRY" ]; then targets_from_registry "$TREE/$REGISTRY"; else targets_from_registry - <<< "$DERIVED_LIST"; fi
+}
+
 selection() { # $1 = reason prefix (names the event and how the diff was derived), $2 = diff file ("" -> gate_touched_crates' own git diff)
     local prefix=$1 diff=$2 chk sel crates rule touched nreg
     # #3658 EMPTY DIFF: the change lands no path at all (its tree equals its
@@ -254,11 +258,17 @@ selection() { # $1 = reason prefix (names the event and how the diff was derived
         return 0
     fi
     if ! chk=$(bash "$TREE/scripts/check_tree_reader_tests.sh" 2>&1); then printf 'ENV: %s\n' "$chk" >&2; return 2; fi
+    # The tree-reader list is DERIVED from the sources once per decision — there is no
+    # file to drift. --registry FILE (a self-test fixture) is the only override.
+    if [ -z "$REGISTRY" ]; then
+        DERIVED_LIST=$(bash "$TREE/scripts/check_tree_reader_tests.sh" --print "$TREE" 2>/dev/null) \
+            || { printf 'ENV: check_tree_reader_tests.sh --print failed; no quick tier over an underived list\n' >&2; return 2; }
+    fi
     sel=$(bash "$TREE/scripts/gate_touched_crates.sh" --print-selection ${COMPARAND:+--comparand "$COMPARAND"} ${diff:+--diff-from "$diff"} 2>/dev/null | tail -1)
     crates=$(printf '%s' "$sel" | sed -n 's/^selection=[a-z]* crates=\(.*\) rule=.*$/\1/p'); rule=${sel#*rule=}
     # Tokens, not lines: since PMAT-3120 a crate's module rows can collapse into
     # one whole-lib token, so a line count would over-report what actually runs.
-    nreg=$(targets_from_registry "$TREE/$REGISTRY" | wc -w | tr -d ' ')
+    nreg=$(tree_targets | wc -w | tr -d ' ')
     case "$sel" in
         selection=full*)
             # gate_touched_crates.sh prints `selection=full` for BOTH fail-closed
@@ -276,13 +286,13 @@ selection() { # $1 = reason prefix (names the event and how the diff was derived
                     touched=$(bash "$TREE/scripts/gate_touched_crates.sh" --dry-run ${diff:+--diff-from "$diff"} 2>/dev/null | sed -n 's/^gate_touched_crates: touched crate(s): //p')
                     if [ "$touched" = "(none)" ]; then touched=""; fi
                     printf 'tier=quick\ncrates=%s\ntargets=%s\ncheck_workspace=1\nreason=%s: %s -- rule (i): the touched crate(s) run their tests and ONE cargo check --workspace --all-targets covers every reverse dependent at compile level; plus %s tree-reader target(s) from %s\n' \
-                        "$touched" "$(targets_from_registry "$TREE/$REGISTRY")" "$prefix" "$rule" "$nreg" "$REGISTRY" ;;
+                        "$touched" "$(tree_targets)" "$prefix" "$rule" "$nreg" "${REGISTRY:-the sources}" ;;
                 # Rule (ii): a ROOT manifest stays full at the PR, in the queue and
                 # on push alike — a dependency bump is exactly where compile-level
                 # integration breaks, and its blast radius is the whole workspace.
                 *) printf 'tier=full\nreason=%s: %s\n' "$prefix" "$rule" ;;
             esac ;;
-        selection=quick*|selection=none*) printf 'tier=quick\ncrates=%s\ntargets=%s\nreason=%s: %s; plus %s tree-reader target(s) from %s\n' "$crates" "$(targets_from_registry "$TREE/$REGISTRY")" "$prefix" "$rule" "$nreg" "$REGISTRY" ;;
+        selection=quick*|selection=none*) printf 'tier=quick\ncrates=%s\ntargets=%s\nreason=%s: %s; plus %s tree-reader target(s) from %s\n' "$crates" "$(tree_targets)" "$prefix" "$rule" "$nreg" "${REGISTRY:-the sources}" ;;
         *) printf 'ENV: gate_touched_crates --print-selection gave "%s"\n' "$sel" >&2; return 2 ;;
     esac
 }
@@ -502,10 +512,9 @@ self_test() {
     leaf=$(cargo metadata --no-deps --format-version 1 2>/dev/null | jq -r '[.packages[]|select(.manifest_path|test("/crates/"))] | (map(.name) - (map(.dependencies[]?.name)|unique)) | sort | .[0]')
     printf 'crates/%s/src/lib.rs\n' "$leaf" > "$td/d-leaf.txt"
     row 0 "pull_request, a leaf crate ($leaf) touched -> quick with that crate" "^crates=.*$leaf" bash "$T" --event pull_request --diff-from "$td/d-leaf.txt"
-    # registry drift is ENV for the quick tier
-    cp scripts/tree_reader_tests.txt "$td/reg.bak"; printf 'zeta\t--lib\n' >> scripts/tree_reader_tests.txt
-    row 2 "pull_request with a drifted registry -> ENV (exit 2): no quick tier over a stale list" 'drifted' bash "$T" --event pull_request --diff-from "$td/d-scripts.txt"
-    cp "$td/reg.bak" scripts/tree_reader_tests.txt
+    # The quick tier's list is derived from the sources on every decision (no
+    # registry file to drift): the derived list is what the tier names.
+    row 0 "pull_request: the quick tier names the DERIVED tree readers (readme_contract) with no registry file present" 'aprender-core:--test:readme_contract' bash "$T" --event pull_request --diff-from "$td/d-scripts.txt"
     # merge_group (operator 2026-10-17: the queue runs the QUICK tier, full only on tag/release).
     # The queue runs the PR's own selection over the entry's diff, MG_BASE_SHA..HEAD.
     mkqueue() { # $1 dir, $2 touched path -> HEAD = merge(main tip, PR head), a queue ref's shape
@@ -735,7 +744,7 @@ self_test() {
     # that runs.
     row 0 "--filterset over the registry: one clause per TOKEN (nothing dropped, nothing invented)" '^EQUAL$' clauses_vs_tokens "$td/pr-scripts.out"
     # MUTANT: a copy that drops the tree-reader targets from the quick tier must lose readme_contract — the falsifier discriminates
-    sed 's/targets=%s\\n/targets=\\n/; s/"\$(targets_from_registry "\$TREE\/\$REGISTRY")" //' "$T" > "$td/mutant.sh"
+    sed 's/targets=%s\\n/targets=\\n/; s/"\$(tree_targets)" //' "$T" > "$td/mutant.sh"
     row 0 "mutant without tree-reader targets loses readme_contract (proves the inclusion is load-bearing)" 'MUTANT-LOST' bash -c "if bash '$td/mutant.sh' --event pull_request --diff-from '$td/d-scripts.txt' | grep -q readme_contract; then echo MUTANT-KEPT; else echo MUTANT-LOST; fi"
     # --- PMAT-3119: the tier of record as a filterset. Hermetic: committed fixture + temp copies, no cargo.
     local FX GOLD tor_expr realn
