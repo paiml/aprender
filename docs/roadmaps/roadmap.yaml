@@ -27987,6 +27987,25 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   - kind:code
   notes: null
   epic: 3863
+- id: PMAT-7497
+  github_issue: 7497
+  item_type: task
+  title: 'models_t1.sh: host set from config, not LOCAL_HOST=lambda'
+  status: planned
+  priority: high
+  assigned_to: null
+  created: 2026-11-27T13:47:24Z
+  updated: 2026-11-27T13:47:24Z
+  spec: null
+  acceptance_criteria:
+  - Host set from scripts/release/models_t1_hosts.conf (operator 2026-11-27 1336Z).
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:code
+  notes: null
+  epic: 6532
 - id: PMAT-7508
   github_issue: 7508
   item_type: task
@@ -28024,6 +28043,28 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   - '[ ] each simplifier keeps the two end points, never adds a point, at tolerance 0 returns its input, and at a stated tolerance above 0 turns a committed fixture polyline into a committed reference polyline with fewer points (one reference per algorithm)'
   - '[ ] a polygon with a hole leaves a pixel inside the hole unfilled and a pixel in the ring filled, in the framebuffer and in the SVG path'
   - '[ ] a three-shape golden SVG matches a committed file, and changing one coordinate of the fixture changes it'
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:code
+  notes: null
+  epic: 7507
+- id: PMAT-7510
+  github_issue: 7510
+  item_type: task
+  title: 'APR-MAP-001 MAP-2: viz, present and db build for wasm32, with recorded .wasm sizes (LAB)'
+  status: inprogress
+  priority: medium
+  assigned_to: null
+  created: 2026-11-28T00:00:00+00:00
+  updated: 2026-11-28T00:00:00+00:00
+  spec: null
+  acceptance_criteria:
+  - '[ ] planted unix import: check_wasm32_viz_builds.sh --self-test fails the build of a present crate for that reason'
+  - '[ ] size file: committed, rewritten only by the script, and a stale or missing file fails'
+  - '[ ] one non-blocking nightly job, with one ticket and one owner on red'
+  - '[ ] smoke page: draws one projected polygon; a one-colour change fails it'
   phases: []
   subtasks: []
   estimated_effort: null

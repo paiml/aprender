@@ -1570,9 +1570,11 @@ mod readme_pin_tests {
     #[test]
     fn test_readme_install_pin_is_current() {
         let readme = include_str!("../README.md");
+        // Derived from the crate version, so a bump moves the expectation with the README pins.
+        let v = env!("CARGO_PKG_VERSION");
         assert!(
-            readme.contains("aprender-test-lib = \"0.76.0\""),
-            "README install pin must be the workspace version 0.76.0"
+            readme.contains(&format!("aprender-test-lib = \"{v}\"")),
+            "README install pin must be the crate version {v}"
         );
         assert!(
             !readme.contains("\"0.71\""),

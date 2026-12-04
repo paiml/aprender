@@ -335,6 +335,8 @@ pub mod route;
 pub mod session;
 
 #[cfg(test)]
+mod codec_prop_tests;
+#[cfg(test)]
 mod codec_tests;
 #[cfg(all(test, feature = "server"))]
 mod route_tests;

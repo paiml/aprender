@@ -51,7 +51,7 @@ jobs:
   cut:
     # Operator rule (2026-09-10): self-hosted fleet only. The job needs bash, curl
     # and python3, which clean-room carries (binary-release.yml's verify job).
-    runs-on: [self-hosted, Linux, clean-room]
+    runs-on: [self-hosted, Linux, clean-room, release]
     # the package walk is ~65 s warm on lambda; a cold registry index is the rest
     timeout-minutes: 30
     # Cheap pre-filter only; rc_cut.sh re-judges every condition itself.

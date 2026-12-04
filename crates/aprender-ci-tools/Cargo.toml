@@ -7,6 +7,7 @@ description = "CI and build helpers ported from scripts/**/*.py (C301: no Python
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/paiml/aprender"
 authors = ["PAIML Engineering"]
+default-run = "aprender-ci-tools"
 # Build tooling, never installed or published (contracts/binary-debt-v1.yaml: KEEP).
 publish = false
 
