@@ -151,7 +151,7 @@ jobs:
   mg-reuse-wt:
     if: github.event_name == 'merge_group'
     # same plain clean-room lane as the shards it gates (AC-1352-SEL); the job only runs on merge_group
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, spot]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -187,7 +187,7 @@ jobs:
     # runs on merge_group and push, so the label list is split by event: pull_request -> spot pr-x64 seats (no intel label); every other
     # event stays on the intel clean-room seats. UNMEASURED RISK: the guard step pulls localhost:5000/sovereign-ci, which burst seats
     # did not serve (run 47095478075); if a pr-x64 seat serves no registry the PR run goes red, not silent.
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","pr-x64","aprender"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') || fromJSON('["self-hosted","Linux","X64","spot"]') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -231,7 +231,7 @@ jobs:
   # are not asserted by this repo; a seat lacking them fails this job red.
   pr-fast:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
-    runs-on: [self-hosted, Linux, X64, pr-x64, aprender]
+    runs-on: [self-hosted, Linux, X64, spot]
     # 180: the same wall as workspace-test-shard on a pull_request. ALL has not been timed yet.
     timeout-minutes: 180
     permissions:
@@ -283,7 +283,7 @@ jobs:
     # "either pool" is not expressible; the option is a repo variable instead. Unset (the default) or anything but 'pr-x64' keeps the
     # X64 clean-room pool; PR_LIGHT_POOL=pr-x64 (and unsetting it) is the reversible switch. NO fallback: with the variable set and
     # both pr-x64 runners offline, pr-light queues until it is unset. pull_request only, so no merge_group or release path reads it.
-    runs-on: ${{ vars.PR_LIGHT_POOL == 'pr-x64' && fromJSON('["self-hosted","Linux","X64","pr-x64"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: [self-hosted, Linux, X64, spot]
     timeout-minutes: 60
     # The PR-only sections (guard-tree, pr-review-sign) carry their own permissions blocks; one job token covers all.
     permissions: write-all
@@ -615,7 +615,7 @@ jobs:
     needs: [mg-reuse]
     # merge_group-only (a draft never reaches the queue); skipped with x86-main when mg-reuse reuses the cited run.
     if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.mg-reuse.outputs.x86 != '1' }}
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, spot]
     # merge_group: 2 x p95 (22.5 min, 30 green queue runs, 2026-10-24) + 20 min for a cold image pull; the 240 stays for push.
     timeout-minutes: ${{ github.event_name == 'merge_group' && 65 || 240 }}
     permissions: write-all
@@ -692,7 +692,7 @@ jobs:
   no-pull-request-target:
     # P0 guard: a workflow that reintroduces the pull_request_target trigger fails here.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: [self-hosted, Linux, X64, spot]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -722,7 +722,7 @@ jobs:
   x86-main-advisories:
     needs: [mg-reuse]
     if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 == '1' && github.event.pull_request.draft != true }}
-    runs-on: [self-hosted, Linux, X64, clean-room]
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && fromJSON('["self-hosted","Linux","X64","clean-room"]') || fromJSON('["self-hosted","Linux","X64","spot"]') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -887,7 +887,7 @@ jobs:
   workspace-test-ran:
     needs: [workspace-test-shard]
     if: ${{ !cancelled() && needs.workspace-test-shard.result == 'success' && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
-    runs-on: [self-hosted, Linux, clean-room]
+    runs-on: [self-hosted, Linux, X64, spot]
     timeout-minutes: 5
     steps:
       - run: echo "this run owes and runs the test suite"
@@ -1064,7 +1064,7 @@ jobs:
     name: ci / gate
     # PR_SPOT_OPTIN=1 (unset by default) sends a pull_request run of this aggregator to the shared spot pool; it only reads needs.* results
     # there. merge_group, push and every other event keep the clean-room labels. Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
-    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && fromJSON('["self-hosted","Linux","X64","clean-room"]') || fromJSON('["self-hosted","Linux","X64","spot"]') }}
     permissions:
       contents: read
     timeout-minutes: 10
@@ -1123,7 +1123,7 @@ jobs:
   gate:
     # PR_SPOT_OPTIN=1 (unset by default) sends a pull_request run of this aggregator to the shared spot pool; it only reads needs.* results
     # there. merge_group, push and every other event keep the clean-room labels. Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
-    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && fromJSON('["self-hosted","Linux","X64","clean-room"]') || fromJSON('["self-hosted","Linux","X64","spot"]') }}
     permissions:
       contents: read
     timeout-minutes: 22
