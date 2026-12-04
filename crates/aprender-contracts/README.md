@@ -5,7 +5,7 @@
 [![CI](https://github.com/paiml/aprender/actions/workflows/ci.yml/badge.svg)](https://github.com/paiml/aprender/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Provable contracts for the [Aprender](https://github.com/paiml/aprender) ML framework — YAML contract parsing, validation, lint reporting, and falsification scaffolding. 968 contract files validated, 1,371 tests.
+Provable contracts for the [Aprender](https://github.com/paiml/aprender) ML framework — YAML contract parsing, validation, lint reporting, and falsification scaffolding.
 
 > Previously published as `provable-contracts`.
 
@@ -13,7 +13,7 @@ Provable contracts for the [Aprender](https://github.com/paiml/aprender) ML fram
 
 ```toml
 [dependencies]
-aprender-contracts = "0.29"
+aprender-contracts = "0.76"
 ```
 
 Or with cargo-add:
@@ -22,53 +22,41 @@ Or with cargo-add:
 cargo add aprender-contracts
 ```
 
+The package is `aprender-contracts`, but its library name is `provable_contracts`: import from `provable_contracts`, not `aprender_contracts`.
+
 ## Quick Start
 
-```rust
-use aprender_contracts::{ContractLoader, LintReport};
+```rust,no_run
+use provable_contracts::error::Violation;
+use provable_contracts::schema::{parse_contract, validate_contract};
+use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Load and validate all contracts in a directory
-    let loader = ContractLoader::from_dir("contracts/")?;
-    let report: LintReport = loader.lint()?;
+    // Parse one YAML contract, then run the schema validator over it
+    let contract = parse_contract(Path::new("contracts/linear-bias-init-v1.yaml"))?;
+    let violations: Vec<Violation> = validate_contract(&contract);
 
-    if report.has_errors() {
-        eprintln!("{report}");
-        std::process::exit(1);
+    for v in &violations {
+        println!("{}: {}", v.rule, v.message);
     }
-
-    println!("All {} contracts valid.", report.contract_count());
     Ok(())
 }
 ```
 
-```rust
-use aprender_contracts::FalsificationTest;
+## Key Items
 
-// Generate falsification scaffold for a contract
-let contract = loader.get("linear-regression-v1")?;
-let tests: Vec<FalsificationTest> = contract.falsification_tests();
-for test in &tests {
-    println!("Precondition: {}", test.precondition);
-    println!("Postcondition: {}", test.postcondition);
-}
-```
-
-## Key Types
-
-| Type | Description |
-|---|---|
-| `ContractLoader` | Loads and indexes YAML contracts from a directory tree |
-| `LintReport` | Aggregated lint results: errors, warnings, contract count |
-| `FalsificationTest` | A single (precondition, postcondition) pair for Kani harness generation |
-| `ContractSchema` | Parsed representation of one YAML contract file |
+| Item | Module | Description |
+|---|---|---|
+| `parse_contract` / `parse_contract_str` | `schema` | Parse one YAML contract from a file or string into a `Contract` |
+| `validate_contract` | `schema` | Check a `Contract` and return its `Violation`s |
+| `Violation` | `error` | One finding: severity, rule id, message, optional location |
+| `LintReport` | `lint` | Aggregated lint result: per-gate results, findings, and a `passed` flag |
 
 ## Features
 
-- YAML contract parsing with JSON Schema validation
-- Lint rules: missing falsification conditions, placeholder preconditions, schema conformance
+- YAML contract parsing and schema validation, kind-aware (kernel contracts get the full provability checks)
+- Lint rules for missing falsification conditions, placeholder preconditions, and schema conformance
 - Falsification test scaffolding for [Kani](https://github.com/model-checking/kani) harness generation
-- Used by `apr qa` to enforce 405 provable contracts across all 70 crates
 
 ## Documentation
 
