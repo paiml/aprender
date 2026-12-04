@@ -402,7 +402,8 @@ record_timing() {
         || fail "commit timestamp unreadable: git log failed"
     [[ "${ts}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || fail "commit timestamp unreadable: '${ts}'"
     [[ "${TIMING_RUN:-1}" =~ ^[0-9]+$ ]] || fail "TIMING_RUN must be digits: '${TIMING_RUN}'"
-    [[ "${PWD}" == "${REPO_ROOT}" ]] || fail "run from the repo root (${REPO_ROOT}), not ${PWD}: the receipt path is relative"
+    # Physical paths on both sides: git's toplevel is physical, PWD may be a symlinked checkout.
+    [[ "$(pwd -P)" == "${REPO_ROOT}" ]] || fail "run from the repo root (${REPO_ROOT}), not ${PWD}: the receipt path is relative"
     # Keyed on the commit SHA as well as its time: two commits in one second must not collide.
     out_file="evidence/map5-timing/${ts}-${sha:0:12}-run${TIMING_RUN:-1}.json"
     # -L too: a dangling symlink passes -e as absent, and `>` would write through it.
