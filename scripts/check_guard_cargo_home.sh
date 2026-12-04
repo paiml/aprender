@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# check_guard_cargo_home.sh — case table for scripts/guard_cargo_home.sh.
+# check_guard_cargo_home.sh — case table for scripts/guard_cargo_home.sh, for the
+# host-only rebuild probe (scripts/guard_host_rebuild.sh), and a wiring falsifier
+# that the guard build runs under the job's own CARGO_HOME (ci/sections.yml).
 #
 # guard-cargo#m5 (main 35ccdafa1c, run 47346134311, rc=101) built pv in a container
 # whose CARGO_HOME was the runner's root-owned /usr/local/cargo: the job's own
@@ -8,6 +10,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd "$here/.." && pwd)
 . "$here/guard_cargo_home.sh" || exit 1
 
 fail=0
@@ -19,7 +22,19 @@ check() { # want got label
         fail=1
     fi
 }
+expect_fail() { # label args...: must return non-zero and print nothing
+    local label=$1 rc=0 out
+    shift
+    out=$(guard_cargo_home "$@" 2>/dev/null) || rc=$?
+    if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+        echo "ok    $label -> rc=$rc, no path"
+    else
+        echo "FAIL  $label: want rc!=0 and no path, got rc=$rc path=[$out]"
+        fail=1
+    fi
+}
 
+# 1. the case table: which cargo home a guard build gets
 check /mnt/cargo-ci/home/main \
     "$(guard_cargo_home /mnt/cargo-ci/home/main /usr/local/cargo /home/r)" \
     "job cargo home beats a runner CARGO_HOME"
@@ -29,9 +44,70 @@ check /usr/local/cargo \
 check /home/r/.cargo \
     "$(guard_cargo_home '' '' /home/r)" \
     "neither set: HOME/.cargo"
-check /home/r/.cargo \
-    "$(guard_cargo_home '' '' /home/r)" \
-    "empty CARGO_HOME reads as unset (cargo does too)"
+
+# 2. empty or missing inputs fail loudly, never a made-up path
+expect_fail "empty HOME (all empty)" '' '' ''
+expect_fail "empty HOME, job home set (HOME still required)" /mnt/job '' ''
+expect_fail "HOME argument missing" '' ''
+expect_fail "only one argument" ''
+expect_fail "no arguments"
+
+# 3. host-only rebuild probe: a failed build fails the probe, it never reads as 0 units
+fakes=$(mktemp -d)
+trap 'rm -rf "$fakes"' EXIT
+mkdir "$fakes/fail" "$fakes/ok"
+cat >"$fakes/fail/cargo" <<'EOF'
+#!/usr/bin/env bash
+echo " Running \`rustc --crate-name stub\`"
+echo "error: could not compile" >&2
+exit 101
+EOF
+cat >"$fakes/ok/cargo" <<'EOF'
+#!/usr/bin/env bash
+echo " Running \`rustc --crate-name a\`"
+echo " Running \`rustc --crate-name b\`"
+echo " Running \`rustc --crate-name c\`"
+exit 0
+EOF
+chmod +x "$fakes/fail/cargo" "$fakes/ok/cargo"
+probe="$root/scripts/guard_host_rebuild.sh"
+
+rc=0
+out=$(PATH="$fakes/fail:$PATH" bash "$probe" /tmp/ch /tmp/td 2>/dev/null) || rc=$?
+if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+    echo "ok    failed host build -> probe fails (rc=$rc), no count"
+else
+    echo "FAIL  failed host build: want rc!=0 and no count, got rc=$rc count=[$out]"
+    fail=1
+fi
+rc=0
+out=$(PATH="$fakes/ok:$PATH" bash "$probe" /tmp/ch /tmp/td 2>/dev/null) || rc=$?
+check 3 "$out" "clean host build counts its compile commands (rc=$rc)"
+rc=0
+out=$(bash "$probe" 2>/dev/null) || rc=$?
+if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+    echo "ok    probe with no arguments -> rc=$rc"
+else
+    echo "FAIL  probe with no arguments: want rc!=0, got rc=$rc count=[$out]"
+    fail=1
+fi
+
+# 4. wiring falsifier: the guard build and the host probe both run under the job's $ch
+sections="$root/ci/sections.yml"
+wired() { # label literal-line
+    if grep -qF -- "$2" "$sections"; then
+        echo "ok    $1"
+    else
+        echo "FAIL  $1: ci/sections.yml lacks: $2"
+        fail=1
+    fi
+}
+wired "job cargo home is the first choice" \
+    'ch=$(guard_cargo_home "${GUARD_CARGO_HOME:-}" "${CARGO_HOME:-}" "${HOME:-}")'
+wired "container build runs under the job cargo home" \
+    '-e HOME="$HOME" -e CARGO_HOME="$ch"'
+wired "host probe runs under the job cargo home" \
+    'n=$(bash scripts/guard_host_rebuild.sh "$ch" "$td") || exit 1'
 
 if [ "$fail" = 0 ]; then
     echo "PASS: guard cargo home is the job's own, never a runner-owned CARGO_HOME"
