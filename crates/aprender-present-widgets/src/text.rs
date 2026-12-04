@@ -28,6 +28,9 @@ pub struct Text {
     max_width: Option<f32>,
     /// Test ID
     test_id_value: Option<String>,
+    /// Heading level (1 to 6) for HTML prerender; None emits a span
+    #[serde(default)]
+    heading_level: Option<u8>,
     /// Cached bounds
     #[serde(skip)]
     bounds: Rect,
@@ -46,8 +49,19 @@ impl Text {
             line_height: 1.2,
             max_width: None,
             test_id_value: None,
+            heading_level: None,
             bounds: Rect::default(),
         }
+    }
+
+    /// Prerender as `<h1>` to `<h6>` in `to_html`. A level outside 1 to 6
+    /// is refused: the heading level is left unchanged (span by default).
+    #[must_use]
+    pub const fn with_heading_level(mut self, level: u8) -> Self {
+        if matches!(level, 1..=6) {
+            self.heading_level = Some(level);
+        }
+        self
     }
 
     /// Set text color.
@@ -215,8 +229,12 @@ impl Brick for Text {
     fn to_html(&self) -> String {
         let test_id =
             presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("text"));
+        let tag = match self.heading_level {
+            Some(l @ 1..=6) => format!("h{l}"),
+            _ => "span".to_string(),
+        };
         format!(
-            r#"<span class="brick-text" data-testid="{}">{}</span>"#,
+            r#"<{tag} class="brick-text" data-testid="{}">{}</{tag}>"#,
             test_id,
             presentar_core::html::escape_html(&self.content)
         )
@@ -546,6 +564,31 @@ mod tests {
         assert!(html.contains("brick-text"));
         assert!(html.contains("data-testid=\"greeting\""));
         assert!(html.contains("Hello World"));
+    }
+
+    #[test]
+    fn test_text_heading_level_emits_h1_to_h6() {
+        for level in 1u8..=6 {
+            let html = Text::new("x").with_heading_level(level).to_html();
+            assert!(html.starts_with(&format!("<h{level}")), "{html}");
+            assert!(html.ends_with(&format!("</h{level}>")), "{html}");
+            assert!(html.contains("brick-text"));
+        }
+    }
+
+    #[test]
+    fn test_text_heading_level_out_of_range_refused() {
+        for level in [0u8, 7, 255] {
+            let html = Text::new("x").with_heading_level(level).to_html();
+            assert!(html.starts_with("<span"), "{html}");
+            assert!(html.ends_with("</span>"), "{html}");
+        }
+    }
+
+    #[test]
+    fn test_text_heading_level_still_escapes() {
+        let html = Text::new("<b>").with_heading_level(2).to_html();
+        assert!(html.contains("&lt;b&gt;"), "{html}");
     }
 
     #[test]
