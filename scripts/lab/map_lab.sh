@@ -353,7 +353,7 @@ timing_browser() {
     [ -s "${out}" ] || fail "headless Chrome logged no timing lines in 120 s (see ${log})"
 }
 
-# Parse timing lines from dumped DOM, validate fail-closed, and write evidence/map5-timing/<ts>.json.
+# Parse timing lines from dumped DOM, validate fail-closed, and write evidence/map5-timing/<ts>-<sha12>-run<N>.json.
 record_timing() {
     local file="$1" all line tname tp50 tp95 tn browser_ua="" done_n=""
     local -A p50=() p95=() n_iter=()
@@ -404,7 +404,8 @@ record_timing() {
     [[ "${PWD}" == "${REPO_ROOT}" ]] || fail "run from the repo root (${REPO_ROOT}), not ${PWD}: the receipt path is relative"
     # Keyed on the commit SHA as well as its time: two commits in one second must not collide.
     out_file="evidence/map5-timing/${ts}-${sha:0:12}-run${TIMING_RUN:-1}.json"
-    [[ ! -e "${out_file}" ]] || fail "receipt already exists for this commit: ${out_file} (never overwrite evidence)"
+    # -L too: a dangling symlink passes -e as absent, and `>` would write through it.
+    [[ ! -e "${out_file}" && ! -L "${out_file}" ]] || fail "receipt already exists for this commit: ${out_file} (never overwrite evidence)"
     mkdir -p "evidence/map5-timing"
     {
     cat << EOF
@@ -427,7 +428,7 @@ record_timing() {
   }
 }
 EOF
-    } > "evidence/map5-timing/${ts}-${sha:0:12}-run${TIMING_RUN:-1}.json"
+    } > "${out_file}"
     [[ -s "${out_file}" ]] || fail "receipt not written at the path RECEIPT names: ${out_file}"
     echo "RECEIPT: ${out_file}"
 }
