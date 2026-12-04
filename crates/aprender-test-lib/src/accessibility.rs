@@ -19,6 +19,8 @@ pub const MIN_CONTRAST_LARGE: f32 = 3.0;
 
 /// Minimum contrast ratio for UI components (WCAG 2.1 AA)
 pub const MIN_CONTRAST_UI: f32 = 3.0;
+/// Minimum interactive target size in CSS px (WCAG 2.5.8 AA).
+pub const MIN_TARGET_SIZE_CSS_PX: f32 = 24.0;
 
 /// Color represented as RGB values
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +248,26 @@ impl AccessibilityAudit {
         markup_heading_issues(&tags, &mut found);
         for issue in found {
             self.add_issue(issue);
+        }
+    }
+
+    /// Check interactive target sizes against the WCAG 2.5.8 AA minimum
+    /// (24x24 CSS px, `MIN_TARGET_SIZE_CSS_PX`). Each entry is
+    /// `(width, height, context)`. One Major issue is recorded per target
+    /// that is below the minimum in either dimension. Slice of #7904.
+    pub fn check_target_size(&mut self, targets: &[(f32, f32, &str)]) {
+        for (width, height, context) in targets {
+            if *width < MIN_TARGET_SIZE_CSS_PX || *height < MIN_TARGET_SIZE_CSS_PX {
+                self.add_issue(
+                    AccessibilityIssue::new(
+                        "2.5.8",
+                        format!("Target size {width}x{height} CSS px is below the 24x24 minimum"),
+                        Severity::Major,
+                    )
+                    .with_context(*context)
+                    .with_fix("Make the interactive target at least 24x24 CSS px"),
+                );
+            }
         }
     }
 
