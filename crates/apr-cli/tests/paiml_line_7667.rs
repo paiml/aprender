@@ -32,8 +32,13 @@ fn run(bin: &str, args: &[&str]) -> String {
 #[test]
 fn c2_no_network_is_verified_or_visibly_skipped() {
     if !netns_available() {
+        // A hidden pass is not allowed: fail unless the host is explicitly opted out.
+        assert!(
+            std::env::var_os("APR_TEST_ALLOW_NO_UNSHARE").is_some(),
+            "C2-NO-NETWORK unverified: `unshare -rn` unavailable; set APR_TEST_ALLOW_NO_UNSHARE=1 to opt out"
+        );
         eprintln!(
-            "SKIPPED C2-NO-NETWORK: `unshare -rn` unavailable; C2 is NOT verified on this host"
+            "SKIPPED C2-NO-NETWORK: opted out via APR_TEST_ALLOW_NO_UNSHARE; C2 NOT verified"
         );
         return;
     }
