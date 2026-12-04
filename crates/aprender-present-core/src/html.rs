@@ -19,6 +19,19 @@ pub fn escape_html(input: &str) -> String {
     out
 }
 
+/// Prerenders a brick as a complete static HTML document (#7888).
+///
+/// The body is the brick's `to_html` (each widget escapes its own text), the style block is
+/// its `to_css`. The WASM runtime attaches to the body after load.
+#[must_use]
+pub fn prerender(root: &dyn crate::brick_types::Brick) -> String {
+    format!(
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<style>{}</style>\n</head>\n<body>{}</body>\n</html>",
+        root.to_css(),
+        root.to_html()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::escape_html;
