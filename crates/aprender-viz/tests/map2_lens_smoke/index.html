@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- APR-MAP-001 MAP-8 lens smoke page (PMAT-7782). Served by scripts/lab/map2_lens_smoke.sh next
+     to the wasm-bindgen output (map2_lens.js, map2_lens_bg.wasm). `?plant=1` runs the planted
+     no-op repaint, which must come back red. The verdict goes into <pre id="verdict"> and the
+     script reads it from the dumped DOM. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MAP-8 lens smoke: active-lens delta</title>
+</head>
+<body style="margin:0">
+<pre id="verdict">pending</pre>
+<script type="module">
+import init, { map2_lens_check } from "./map2_lens.js";
+await init();
+const planted = new URLSearchParams(location.search).get("plant") === "1";
+document.getElementById("verdict").textContent = map2_lens_check(planted);
+</script>
+</body>
+</html>

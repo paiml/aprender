@@ -356,6 +356,7 @@
 - [apr profile](./cli/profile.md)
 - [apr prometheus-lint](./cli/prometheus-lint.md)
 - [apr prune](./cli/prune.md)
+- [apr map](./cli/map.md)
 - [apr ptx-map](./cli/ptx-map.md)
 - [apr ptx](./cli/ptx.md)
 - [apr ptx-debug](./cli/ptx-debug.md)
