@@ -595,6 +595,17 @@ async fn map_feed_route_ignores_client_data_after_the_resume() {
     );
 }
 
+/// Poll until `shared` has exactly `want` live receivers; fail if that does not happen in time.
+async fn wait_for_live_receivers(shared: &SharedFeed, want: usize) {
+    timeout(FRAME_WAIT, async {
+        while shared.live_receivers() != want {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("live receivers never reached {want}"));
+}
+
 #[tokio::test]
 async fn map_feed_route_survives_a_client_that_vanishes_during_the_resume() {
     // A snapshot of 2^21 cells is about 8 MiB, far more than the socket buffers hold. The
@@ -608,7 +619,11 @@ async fn map_feed_route_survives_a_client_that_vanishes_during_the_resume() {
 
     // Epoch 0 is not this server's epoch, so the resume is a full snapshot.
     let gone = connect(addr, Client::new().hello()).await;
+    // The session is past its Hello once it holds a live receiver; then the client vanishes.
+    wait_for_live_receivers(&shared, 1).await;
     drop(gone);
+    // The first session ends on its own (its send fails): its live receiver is released.
+    wait_for_live_receivers(&shared, 0).await;
 
     // The server outlived the broken send: a second client still syncs to the server's state.
     let mut client = Client::new();

@@ -119,6 +119,12 @@ impl SharedFeed {
         f(&self.lock())
     }
 
+    /// Connections currently subscribed to the live channel: one per session past its Hello.
+    #[cfg(test)]
+    pub(super) fn live_receivers(&self) -> usize {
+        self.live.receiver_count()
+    }
+
     fn subscribe(&self) -> broadcast::Receiver<LiveBatch> {
         self.live.subscribe()
     }
@@ -227,7 +233,7 @@ const CLOSE_GRACE: Duration = Duration::from_millis(500);
 /// End the session with a close frame carrying `code` and a reason that names the cause.
 ///
 /// After sending the frame, waits up to [`CLOSE_GRACE`] for the client's Close reply. The
-/// wait ends early on a Close, a receive error or end of stream. The timeout is ignored.
+/// wait ends early on a Close, a receive error or end of stream. The timeout only bounds the wait; it is not an error.
 async fn close_with(socket: &mut WebSocket, code: u16, reason: &'static str) {
     let sent = socket
         .send(Message::Close(Some(CloseFrame {

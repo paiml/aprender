@@ -2244,8 +2244,7 @@ mod tests {
     }
 
     /// The point-drawing helpers draw nothing for fewer than two points, a missing baseline or a
-    /// point with no pixel, and `render_area` paints no vertical slice for points whose x lies off
-    /// the canvas (matching `render_line` alone pixel-for-pixel).
+    /// point with no pixel, and `render_area` fills a slice only for a point whose x is on the canvas.
     #[test]
     fn line_bar_and_area_helpers_skip_what_has_no_pixel() {
         let red = Rgba::new(255, 0, 0, 255);
@@ -2271,17 +2270,21 @@ mod tests {
         BuiltGGPlot::render_area(&mut fb, &[f32::NAN, 0.5], &[0.5, 0.5], &id, &id, red);
         assert!(pixel_count(&fb, red) > 0);
 
-        // A column off the canvas on either side paints no area slice, matching `render_line`.
-        let wide = LinearScale::new((0.0, 1.0), (-100.0, 1000.0)).expect("scale");
-        let mut small = Framebuffer::new(10, 10).expect("framebuffer");
-        BuiltGGPlot::render_area(&mut small, &[0.0, 0.5], &[0.5, 0.5], &wide, &id, red);
-        let mut line_only = Framebuffer::new(10, 10).expect("framebuffer");
-        BuiltGGPlot::render_line(&mut line_only, &[0.0, 0.5], &[0.5, 0.5], &wide, &id, red, 1.5);
-        assert_eq!(
-            small.pixels(),
-            line_only.pixels(),
-            "off-canvas area points should paint no slice beyond render_line"
-        );
+        // On a 10x10 canvas, x in 0..1 maps to -5..5 and y in 0..1 maps to 0..10: the point at
+        // x = 0.0 is off canvas, the point at x = 0.5 is column 0, baseline row 0, y row 5.
+        let wide = LinearScale::new((0.0, 1.0), (-5.0, 5.0)).expect("scale");
+        let tall = LinearScale::new((0.0, 1.0), (0.0, 10.0)).expect("scale");
+        let mut area = Framebuffer::new(10, 10).expect("framebuffer");
+        BuiltGGPlot::render_area(&mut area, &[0.0, 0.5], &[0.5, 0.5], &wide, &tall, red);
+        let mut line = Framebuffer::new(10, 10).expect("framebuffer");
+        BuiltGGPlot::render_line(&mut line, &[0.0, 0.5], &[0.5, 0.5], &wide, &tall, red, 1.0);
+        // The on-canvas column is filled from the baseline to the point: row 2 is no part of the line.
+        assert_eq!(area.get_pixel(0, 2), Some(red), "area slice missing on the on-canvas column");
+        assert_ne!(line.get_pixel(0, 2), Some(red), "row 2 must be area-only, not line");
+        // The off-canvas x paints no slice: with only that x, nothing is painted at all.
+        let mut off = Framebuffer::new(10, 10).expect("framebuffer");
+        BuiltGGPlot::render_area(&mut off, &[0.0, 0.0], &[0.5, 0.5], &wide, &tall, red);
+        assert_eq!(pixel_count(&off, red), 0, "off-canvas x painted an area slice");
     }
 
     /// A column that is absent contributes nothing to a range: the accumulator is returned as is.
