@@ -360,7 +360,7 @@ fn void_re() -> Option<&'static regex::Regex> {
     static C: OnceLock<Option<regex::Regex>> = OnceLock::new();
     cached(
         &C,
-        &format!(r"(?is)<(img|input|select|textarea)\b({ATTRS})>"),
+        &format!(r"(?is)<(img|input|select|textarea)((?:[\s/]{ATTRS})?)>"),
     )
 }
 
@@ -412,7 +412,7 @@ fn markup_labelled(html: &str, attrs: &str, at: usize) -> bool {
     }
     markup_attr(attrs, "id").is_some_and(|id| {
         markup_re(&format!(
-            r#"(?i)<label\b{}\bfor\s*=\s*["']?{}["'\s>]"#,
+            r#"(?i)<label(?:[\s/]{})?\sfor\s*=\s*["']?(?-i:{})["'\s>]"#,
             ATTRS,
             regex::escape(&id)
         ))
@@ -471,7 +471,7 @@ fn markup_name_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
     let (Some(pair), Some(tags)) = (
         cached(
             &PAIR,
-            &format!(r"(?is)<(button|a)\b({ATTRS})>(.*?)</(?:button|a)\s*>"),
+            &format!(r"(?is)<(button|a)((?:[\s/]{ATTRS})?)>(.*?)</(?:button|a)\s*>"),
         ),
         tag_re(),
     ) else {
@@ -500,7 +500,7 @@ fn markup_name_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
 
 fn markup_heading_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
     static HEAD: OnceLock<Option<regex::Regex>> = OnceLock::new();
-    let Some(head) = cached(&HEAD, r"(?i)<h([1-6])\b") else {
+    let Some(head) = cached(&HEAD, r"(?i)<h([1-6])[\s/>]") else {
         return;
     };
     let mut prev = 0u8;
@@ -959,20 +959,64 @@ mod tests {
         #[test]
         fn markup_gt_inside_quoted_value_is_not_tag_end() {
             // Mutation: restore `[^>]*` captures -> attrs truncate at the `>`
-            // inside the value and the first three rows are falsely refused.
+            // inside the value. Rows 1, 2 and 4 are falsely refused (void and
+            // label regexes); the refuse rows below pass falsely under the
+            // pair-regex mutation (the truncated inner text `b">` counts as a name).
             for html in [
                 r#"<img data-expr="a>b" alt="Logo">"#,
                 r#"<input data-x="a>b" aria-label="Search">"#,
                 r#"<a data-x="a>b" href="/x">Home</a>"#,
-                r#"<label for="n" data-x="a>b">N</label><input id="n">"#,
+                r#"<label data-x="a>b" for="n">N</label><input id="n">"#,
+            ] {
+                let mut a = AccessibilityAudit::new();
+                a.check_markup(html);
+                assert!(a.issues.is_empty(), "{html}: {:?}", a.issues);
+            }
+            for html in [
+                r#"<img data-x="a>b" src="y">"#,
+                r#"<a href="/x" data-x="a>b"></a>"#,
+                r#"<button data-x="a>b"></button>"#,
+            ] {
+                let mut bad = AccessibilityAudit::new();
+                bad.check_markup(html);
+                assert_eq!(bad.issues.len(), 1, "{html}: {:?}", bad.issues);
+            }
+        }
+
+        #[test]
+        fn markup_hyphenated_custom_elements_are_not_builtin_tags() {
+            // Mutation: `\b` after the tag name -> `-` is a word boundary and
+            // these custom elements are read as img/button/select/textarea.
+            for html in [
+                r#"<img-comparison-slider class="x"><img slot="first" src="a.jpg" alt="A"></img-comparison-slider>"#,
+                r#"<textarea-autosize name="t"></textarea-autosize>"#,
+                r#"<select-search name="s"></select-search>"#,
+                r#"<button-group class="g"></button-group>"#,
             ] {
                 let mut a = AccessibilityAudit::new();
                 a.check_markup(html);
                 assert!(a.issues.is_empty(), "{html}: {:?}", a.issues);
             }
             let mut bad = AccessibilityAudit::new();
-            bad.check_markup(r#"<img data-x="a>b" src="y">"#);
+            bad.check_markup(r#"<img-x><img src="y">"#);
             assert_eq!(bad.issues.len(), 1, "{:?}", bad.issues);
+        }
+
+        #[test]
+        fn markup_label_for_needs_a_real_for_attribute() {
+            // Mutation: `\b` before `for` -> `data-for` labels the control;
+            // dropping `(?-i:` -> `for="N"` labels `id="n"`.
+            for html in [
+                r#"<label data-for="n">N</label><input id="n">"#,
+                r#"<label for="N">N</label><input id="n">"#,
+            ] {
+                let mut a = AccessibilityAudit::new();
+                a.check_markup(html);
+                assert_eq!(a.issues.len(), 1, "{html}: {:?}", a.issues);
+            }
+            let mut ok = AccessibilityAudit::new();
+            ok.check_markup(r#"<label class="c" for="n">N</label><input id="n">"#);
+            assert!(ok.issues.is_empty(), "{:?}", ok.issues);
         }
 
         #[test]
