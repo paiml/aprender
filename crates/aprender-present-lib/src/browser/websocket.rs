@@ -15,6 +15,7 @@
 //! });
 //! ```
 
+use super::socket_wiring::{handler_plan, ConnectPath, SocketHandler};
 use presentar_core::streaming::{
     ConnectionState, DataStream, RateLimiter, StreamConfig, StreamMessage, StreamSubscription,
 };
@@ -117,11 +118,7 @@ impl WebSocketClient {
 
         ws.set_binary_type(web_sys::BinaryType::Arraybuffer);
 
-        // Set up event handlers
-        self.setup_open_handler(&ws);
-        self.setup_message_handler(&ws);
-        self.setup_error_handler(&ws);
-        self.setup_close_handler(&ws);
+        self.wiring().wire(&ws, ConnectPath::Initial);
 
         *self.socket.borrow_mut() = Some(ws);
 
@@ -244,6 +241,126 @@ impl WebSocketClient {
         }
     }
 
+    /// Shared handles used to wire a socket's event handlers.
+    fn wiring(&self) -> SocketWiring {
+        SocketWiring {
+            socket: self.socket.clone(),
+            url: self.url.clone(),
+            stream: self.stream.clone(),
+            handlers: self.handlers.clone(),
+            error_handlers: self.error_handlers.clone(),
+            state_handlers: self.state_handlers.clone(),
+            reconnect_handle: self.reconnect_handle.clone(),
+            heartbeat_handle: self.heartbeat_handle.clone(),
+            config: self.config.clone(),
+        }
+    }
+
+    fn flush_outbox(&self) {
+        if !self.is_connected() {
+            return;
+        }
+
+        let messages = self.stream.borrow().take_outbox();
+        if let Some(ws) = self.socket.borrow().as_ref() {
+            for msg in messages {
+                if let Ok(json) = serde_json::to_string(&msg) {
+                    let _ = ws.send_with_str(&json);
+                }
+            }
+        }
+    }
+
+    fn send_internal(&self, msg: &StreamMessage) -> Result<(), WebSocketError> {
+        let json = serde_json::to_string(msg)
+            .map_err(|e| WebSocketError::SerializationFailed(e.to_string()))?;
+
+        if let Some(ws) = self.socket.borrow().as_ref() {
+            ws.send_with_str(&json)
+                .map_err(|e| WebSocketError::SendFailed(format!("{:?}", e)))?;
+        } else {
+            return Err(WebSocketError::NotConnected);
+        }
+
+        Ok(())
+    }
+
+    fn cancel_timers(&self) {
+        if let Some(window) = web_sys::window() {
+            if let Some(id) = self.reconnect_handle.borrow_mut().take() {
+                window.clear_timeout_with_handle(id);
+            }
+            if let Some(id) = self.heartbeat_handle.borrow_mut().take() {
+                window.clear_interval_with_handle(id);
+            }
+        }
+    }
+}
+
+impl Drop for WebSocketClient {
+    fn drop(&mut self) {
+        self.disconnect();
+    }
+}
+
+/// WebSocket errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebSocketError {
+    /// Failed to create connection
+    ConnectionFailed(String),
+    /// Not connected
+    NotConnected,
+    /// Rate limited
+    RateLimited,
+    /// Failed to serialize message
+    SerializationFailed(String),
+    /// Failed to send message
+    SendFailed(String),
+}
+
+impl std::fmt::Display for WebSocketError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ConnectionFailed(msg) => write!(f, "connection failed: {msg}"),
+            Self::NotConnected => write!(f, "not connected"),
+            Self::RateLimited => write!(f, "rate limited"),
+            Self::SerializationFailed(msg) => write!(f, "serialization failed: {msg}"),
+            Self::SendFailed(msg) => write!(f, "send failed: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for WebSocketError {}
+
+/// Shared handles that every socket's event handlers need.
+///
+/// Cloning is cheap: every field is an `Rc` or a small value.
+#[derive(Clone)]
+struct SocketWiring {
+    socket: Rc<RefCell<Option<WebSocket>>>,
+    url: String,
+    stream: Rc<RefCell<DataStream>>,
+    handlers: Rc<RefCell<HashMap<String, Box<dyn Fn(serde_json::Value)>>>>,
+    error_handlers: Rc<RefCell<Vec<Box<dyn Fn(&str)>>>>,
+    state_handlers: Rc<RefCell<Vec<Box<dyn Fn(ConnectionState)>>>>,
+    reconnect_handle: Rc<RefCell<Option<i32>>>,
+    heartbeat_handle: Rc<RefCell<Option<i32>>>,
+    config: StreamConfig,
+}
+
+impl SocketWiring {
+    /// Attach all handlers in `handler_plan(path)` to `ws`.
+    fn wire(&self, ws: &WebSocket, path: ConnectPath) {
+        for handler in handler_plan(path) {
+            match handler {
+                SocketHandler::Open => self.setup_open_handler(ws),
+                SocketHandler::Message => self.setup_message_handler(ws),
+                SocketHandler::Error => self.setup_error_handler(ws),
+                SocketHandler::Close => self.setup_close_handler(ws),
+            }
+        }
+    }
+
     fn setup_open_handler(&self, ws: &WebSocket) {
         let stream = self.stream.clone();
         let socket = self.socket.clone();
@@ -345,13 +462,11 @@ impl WebSocketClient {
     }
 
     fn setup_close_handler(&self, ws: &WebSocket) {
+        let wiring = self.clone();
         let stream = self.stream.clone();
-        let socket = self.socket.clone();
         let state_handlers = self.state_handlers.clone();
         let reconnect_handle = self.reconnect_handle.clone();
         let heartbeat_handle = self.heartbeat_handle.clone();
-        let url = self.url.clone();
-        let config = self.config.clone();
 
         let onclose = Closure::<dyn FnMut(CloseEvent)>::new(move |e: CloseEvent| {
             // Cancel heartbeat
@@ -378,74 +493,13 @@ impl WebSocketClient {
                 let delay = stream.borrow().reconnect_delay();
                 stream.borrow().increment_reconnect_attempts();
 
-                let stream_clone = stream.clone();
-                let socket_clone = socket.clone();
-                let state_handlers_clone = state_handlers.clone();
-                let url_clone = url.clone();
-                let config_clone = config.clone();
-                let heartbeat_handle_clone = heartbeat_handle.clone();
-
+                let wiring_clone = wiring.clone();
                 let reconnect_cb = Closure::<dyn FnMut()>::new(move || {
-                    // Try to reconnect
-                    if let Ok(new_ws) = WebSocket::new(&url_clone) {
+                    // Try to reconnect; the new socket gets the same handlers as the first.
+                    if let Ok(new_ws) = WebSocket::new(&wiring_clone.url) {
                         new_ws.set_binary_type(web_sys::BinaryType::Arraybuffer);
-
-                        // Setup handlers for new socket (simplified - in real code would share logic)
-                        let stream_inner = stream_clone.clone();
-                        let state_handlers_inner = state_handlers_clone.clone();
-                        let socket_inner = socket_clone.clone();
-                        let config_inner = config_clone.clone();
-                        let heartbeat_inner = heartbeat_handle_clone.clone();
-
-                        let onopen = Closure::<dyn FnMut()>::new(move || {
-                            stream_inner.borrow().set_state(ConnectionState::Connected);
-                            stream_inner.borrow().reset_reconnect_attempts();
-                            stream_inner.borrow().resubscribe_all();
-
-                            for handler in state_handlers_inner.borrow().iter() {
-                                handler(ConnectionState::Connected);
-                            }
-
-                            // Flush pending
-                            let messages = stream_inner.borrow().take_outbox();
-                            if let Some(ws) = socket_inner.borrow().as_ref() {
-                                for msg in messages {
-                                    if let Ok(json) = serde_json::to_string(&msg) {
-                                        let _ = ws.send_with_str(&json);
-                                    }
-                                }
-                            }
-
-                            // Restart heartbeat
-                            let heartbeat_interval =
-                                config_inner.heartbeat_interval.as_millis() as i32;
-                            let socket_hb = socket_inner.clone();
-                            let heartbeat_fn = Closure::<dyn FnMut()>::new(move || {
-                                if let Some(ws) = socket_hb.borrow().as_ref() {
-                                    let ping = StreamMessage::ping(js_sys::Date::now() as u64);
-                                    if let Ok(json) = serde_json::to_string(&ping) {
-                                        let _ = ws.send_with_str(&json);
-                                    }
-                                }
-                            });
-
-                            if let Some(window) = web_sys::window() {
-                                if let Ok(id) = window
-                                    .set_interval_with_callback_and_timeout_and_arguments_0(
-                                        heartbeat_fn.as_ref().unchecked_ref(),
-                                        heartbeat_interval,
-                                    )
-                                {
-                                    *heartbeat_inner.borrow_mut() = Some(id);
-                                }
-                            }
-                            heartbeat_fn.forget();
-                        });
-
-                        new_ws.set_onopen(Some(onopen.as_ref().unchecked_ref()));
-                        onopen.forget();
-
-                        *socket_clone.borrow_mut() = Some(new_ws);
+                        wiring_clone.wire(&new_ws, ConnectPath::Reconnect);
+                        *wiring_clone.socket.borrow_mut() = Some(new_ws);
                     }
                 });
 
@@ -469,82 +523,7 @@ impl WebSocketClient {
         ws.set_onclose(Some(onclose.as_ref().unchecked_ref()));
         onclose.forget();
     }
-
-    fn flush_outbox(&self) {
-        if !self.is_connected() {
-            return;
-        }
-
-        let messages = self.stream.borrow().take_outbox();
-        if let Some(ws) = self.socket.borrow().as_ref() {
-            for msg in messages {
-                if let Ok(json) = serde_json::to_string(&msg) {
-                    let _ = ws.send_with_str(&json);
-                }
-            }
-        }
-    }
-
-    fn send_internal(&self, msg: &StreamMessage) -> Result<(), WebSocketError> {
-        let json = serde_json::to_string(msg)
-            .map_err(|e| WebSocketError::SerializationFailed(e.to_string()))?;
-
-        if let Some(ws) = self.socket.borrow().as_ref() {
-            ws.send_with_str(&json)
-                .map_err(|e| WebSocketError::SendFailed(format!("{:?}", e)))?;
-        } else {
-            return Err(WebSocketError::NotConnected);
-        }
-
-        Ok(())
-    }
-
-    fn cancel_timers(&self) {
-        if let Some(window) = web_sys::window() {
-            if let Some(id) = self.reconnect_handle.borrow_mut().take() {
-                window.clear_timeout_with_handle(id);
-            }
-            if let Some(id) = self.heartbeat_handle.borrow_mut().take() {
-                window.clear_interval_with_handle(id);
-            }
-        }
-    }
 }
-
-impl Drop for WebSocketClient {
-    fn drop(&mut self) {
-        self.disconnect();
-    }
-}
-
-/// WebSocket errors.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WebSocketError {
-    /// Failed to create connection
-    ConnectionFailed(String),
-    /// Not connected
-    NotConnected,
-    /// Rate limited
-    RateLimited,
-    /// Failed to serialize message
-    SerializationFailed(String),
-    /// Failed to send message
-    SendFailed(String),
-}
-
-impl std::fmt::Display for WebSocketError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::ConnectionFailed(msg) => write!(f, "connection failed: {msg}"),
-            Self::NotConnected => write!(f, "not connected"),
-            Self::RateLimited => write!(f, "rate limited"),
-            Self::SerializationFailed(msg) => write!(f, "serialization failed: {msg}"),
-            Self::SendFailed(msg) => write!(f, "send failed: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for WebSocketError {}
 
 // ============================================================================
 // Tests (non-WASM only since we can't run browser tests in regular cargo test)
