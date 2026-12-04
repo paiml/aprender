@@ -8,6 +8,15 @@ guard="$here/check-pr-runner-labels.sh"
 fx="$here/tests/runner-labels"
 fail=0
 
+# Build the judge once; every guard call below runs the prebuilt binary, not cargo (ORDER 146 CI cost).
+if [ -z "${PR_RUNNER_LABELS_BIN:-}" ]; then
+    if ! PR_RUNNER_LABELS_BIN=$(sh "$guard" --bin-path); then
+        echo "FAIL  judge binary did not build"
+        exit 1
+    fi
+    export PR_RUNNER_LABELS_BIN
+fi
+
 expect_pass() {
     if sh "$guard" "$2" >/dev/null 2>&1; then
         echo "ok    pass: $1"

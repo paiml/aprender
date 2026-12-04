@@ -4,7 +4,6 @@ jobs:
     strategy:
       matrix:
         include:
-          - tier2: yes
-            pool: clean-room
-    runs-on: ${{ matrix.tier2 }}
+          - tier2_pool: [self-hosted, Linux, X64, clean-room]
+    runs-on: ${{ matrix.tier2_pool }}
     steps: []

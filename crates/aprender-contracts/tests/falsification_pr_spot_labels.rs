@@ -21,6 +21,9 @@
 //!  (f) the guard is wired, unmasked, into `mg-reuse-self-test`, the ci.yml job that runs on
 //!      pull_request, merge_group AND push, and that job is a need of `gate`.
 
+use provable_contracts::pr_runner_labels::{
+    key, only_pull_request, pr_matrix_clean_room, triggers_pull_request,
+};
 use serde_yaml::{Mapping, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -303,13 +306,6 @@ const EXTERNAL_CALLS: [&str; 3] = [
 /// The one `with.runs_on` an external call may pass is the PR-only expression (`smells_pr_expr_ok`); a bare
 /// unconditional tier2 literal is refused, it would scan tier2 on push.
 
-/// Workflow keys are matched case-insensitively, as Actions does (`If:` is `if:`). Job ids use `Mapping::get`.
-fn key(m: &Mapping, k: &str) -> Option<Value> {
-    m.iter()
-        .find(|(n, _)| n.as_str().is_some_and(|n| n.eq_ignore_ascii_case(k)))
-        .map(|(_, v)| v.clone())
-}
-
 /// Every scalar (keys and values) under `v`; a merge key or a tag cannot be judged.
 fn scalars(v: &Value, out: &mut Vec<String>, why: &mut Vec<String>) {
     match v {
@@ -337,16 +333,6 @@ fn all_scalars(v: &Value, why: &mut Vec<String>) -> Vec<String> {
     out
 }
 
-/// A JSON-looking string is the list or map it spells; anything else stays a string.
-fn as_json(v: &Value) -> Value {
-    match v {
-        Value::String(s) if matches!(s.trim_start().chars().next(), Some('[' | '{')) => {
-            serde_yaml::from_str(s).unwrap_or_else(|_| v.clone())
-        }
-        other => other.clone(),
-    }
-}
-
 /// Ok when this label list holds one literal label no spot seat carries (a job runs only on a seat
 /// whose labels include ALL of the job's labels). An unresolved `${{` element proves nothing.
 fn leaves_spot(v: &Value) -> Result<(), String> {
@@ -369,6 +355,16 @@ fn leaves_spot(v: &Value) -> Result<(), String> {
         Err(format!(
             "labels {ls:?} are a subset of the spot seat labels, or unresolved"
         ))
+    }
+}
+
+/// A JSON-looking string is the list or map it spells; anything else stays a string.
+fn as_json(v: &Value) -> Value {
+    match v {
+        Value::String(s) if matches!(s.trim_start().chars().next(), Some('[' | '{')) => {
+            serde_yaml::from_str(s).unwrap_or_else(|_| v.clone())
+        }
+        other => other.clone(),
     }
 }
 
@@ -973,32 +969,6 @@ fn earlier_step_ok(s: &Mapping) -> bool {
         }
 }
 
-/// The `on:` key (`on` is a string here, but a YAML 1.1 reader makes it `true`, so accept both).
-/// `on:` names exactly `pull_request` and nothing else (merge_group would reach a tier2 list).
-fn only_pull_request(m: &Mapping) -> bool {
-    !m.is_empty() && m.keys().all(|k| k.as_str() == Some("pull_request"))
-}
-
-/// True when the workflow triggers on a pull request. `on:` is a scalar (`on: pull_request`), a list
-/// (`on: [push, pull_request]`) or a mapping; only the mapping form is a block `on_block` can read, so every
-/// form is read here. A scalar or list trigger that is missed would skip every PR-event check on the workflow.
-fn triggers_pull_request(top: &Mapping) -> bool {
-    let Some((_, on)) = top.iter().find(|(k, _)| {
-        k.as_bool() == Some(true) || k.as_str().is_some_and(|k| k.eq_ignore_ascii_case("on"))
-    }) else {
-        return false;
-    };
-    let names: Vec<&str> = match on {
-        Value::String(s) => vec![s.as_str()],
-        Value::Sequence(items) => items.iter().filter_map(Value::as_str).collect(),
-        Value::Mapping(m) => m.keys().filter_map(Value::as_str).collect(),
-        _ => Vec::new(),
-    };
-    names
-        .iter()
-        .any(|n| matches!(*n, "pull_request" | "pull_request_target"))
-}
-
 fn on_block(top: &Mapping) -> Option<Mapping> {
     top.iter()
         .find(|(k, _)| {
@@ -1163,61 +1133,6 @@ fn parse_file(path: &Path, base: &str, why: &mut Vec<String>) -> Option<Value> {
     Some(doc)
 }
 
-/// Round 12 (awk parity): a job that runs on pull_request and whose runs-on is a matrix expression with a clean-room
-/// row lands on clean-room for the PR event. `if:` is push-only only when EVERY `||` term is a non-PR event test.
-fn pr_matrix_clean_room(j: &Mapping, on_pr: bool) -> Option<String> {
-    let t = key(j, "if")
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default();
-    let ev = |x: &str| {
-        ["push", "merge_group", "schedule", "workflow_dispatch"]
-            .iter()
-            .any(|e| x.contains(&format!("event_name == '{e}'")))
-    };
-    let push_only = ev(&t) && !t.contains("event_name == 'pull_request'") && t.split("||").all(ev);
-    // a string runs-on, or a list runs-on with a matrix element (`[self-hosted, Linux, X64, "${{ matrix.pool }}"]`)
-    let ro_owned: String = match key(j, "runs-on") {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Sequence(items)) => {
-            let elem = items
-                .iter()
-                .filter_map(Value::as_str)
-                .find(|s| s.contains("${{") && s.contains("matrix"));
-            elem?.to_string()
-        }
-        _ => return None,
-    };
-    let ro = ro_owned.trim();
-    // a runs-on that is not a `${{ … }}` expression, or names no matrix, is not this judge's concern
-    let expr = ro
-        .strip_prefix("${{")
-        .and_then(|s| s.strip_suffix("}}"))?
-        .trim();
-    // no `tier2` short-circuit: a substring of the matrix key (`${{ matrix.tier2 }}`) is not a PR-pool label, so a
-    // clean-room row behind it is judged like any other matrix row. The PR-pool exemption is matrix_pr_pool's, only.
-    if !expr.contains("matrix") || !on_pr || push_only {
-        return None;
-    }
-    // fail closed: the optional fromJSON( ) wrapper is stripped WITHOUT `?` (a bare `matrix.x` is a valid form), and any
-    // matrix form this judge cannot model is refused on a pull_request job rather than waved through
-    let refuse = format!("matrix runs-on on a pull_request job cannot be judged, refused: {ro}");
-    let inner = expr
-        .strip_prefix("fromJSON(")
-        .and_then(|s| s.strip_suffix(')'))
-        .unwrap_or(expr)
-        .trim();
-    let Some(name) = inner.strip_prefix("matrix.").filter(|n| ident(n)) else {
-        return Some(refuse);
-    };
-    let Ok(opts) = matrix_options(j, name) else {
-        return Some(refuse);
-    };
-    opts.iter()
-        // case-insensitive: GitHub runner labels are (`CLEAN-ROOM` names the same pool)
-        .any(|o| format!("{:?}", as_json(o)).to_lowercase().contains("clean-room"))
-        .then(|| format!("matrix row names clean-room on a pull_request job: {ro}"))
-}
-
 fn judge_file(path: &Path, why: &mut Vec<String>) {
     let base = path.file_name().unwrap().to_string_lossy().to_string();
     let Some(doc) = parse_file(path, &base, why) else {
@@ -1232,7 +1147,7 @@ fn judge_file(path: &Path, why: &mut Vec<String>) {
         ));
     };
     let is_ci = base == "ci.yml";
-    let pr_only = on_block(top).is_some_and(|m| only_pull_request(&m));
+    let pr_only = only_pull_request(top);
     let dir = path.parent().unwrap_or(Path::new("."));
     let on_pr = triggers_pull_request(top);
     for (n, j) in &jobs {
@@ -1953,8 +1868,8 @@ fn pr_light_shape_is_exempt_and_its_neighbours_are_not() {
 #[test]
 fn pr_only_refuses_merge_group() {
     // mutation: put merge_group back in only_pull_request -> the second assert goes red
-    let pr: Mapping = serde_yaml::from_str("pull_request: {}").unwrap();
-    let mg: Mapping = serde_yaml::from_str("pull_request: {}\nmerge_group: {}").unwrap();
+    let pr: Mapping = serde_yaml::from_str("on:\n  pull_request: {}").unwrap();
+    let mg: Mapping = serde_yaml::from_str("on:\n  pull_request: {}\n  merge_group: {}").unwrap();
     assert!(only_pull_request(&pr));
     assert!(!only_pull_request(&mg));
 }

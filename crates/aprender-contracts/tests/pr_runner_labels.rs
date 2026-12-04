@@ -6,7 +6,6 @@
 //! judge (git HEAD:scripts/check-pr-runner-labels.awk) and is GREEN against `pr_runner_labels`.
 
 use provable_contracts::pr_runner_labels::{judge_dir, judge_text};
-use std::fs;
 use std::path::PathBuf;
 
 fn fixture(name: &str) -> PathBuf {
