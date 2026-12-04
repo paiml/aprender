@@ -1791,6 +1791,7 @@ jobs:
       - name: "README states no contract count (FALSIFY-README-002, #7343)"
         run: |
           setsid --wait bash scripts/check_readme_claims.sh --claim contract_count
+          setsid --wait bash scripts/check_readme_claims.sh --claim no_counts
       - name: "Guard jobs run all: no fail-fast step over baseline, every guard script reachable (#4415)"
         run: |
           setsid --wait bash scripts/check_guard_steps_run_all.sh --self-test
