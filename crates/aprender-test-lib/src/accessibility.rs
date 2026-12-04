@@ -353,14 +353,20 @@ fn cached(
     cell.get_or_init(|| markup_re(pattern)).as_ref()
 }
 
+/// Attribute text of a tag: quoted values may contain `>`.
+const ATTRS: &str = r#"(?:"[^"]*"|'[^']*'|[^'">])*"#;
+
 fn void_re() -> Option<&'static regex::Regex> {
     static C: OnceLock<Option<regex::Regex>> = OnceLock::new();
-    cached(&C, r"(?is)<(img|input|select|textarea)\b([^>]*)>")
+    cached(
+        &C,
+        &format!(r"(?is)<(img|input|select|textarea)\b({ATTRS})>"),
+    )
 }
 
 fn tag_re() -> Option<&'static regex::Regex> {
     static C: OnceLock<Option<regex::Regex>> = OnceLock::new();
-    cached(&C, r"(?s)<[^>]*>")
+    cached(&C, &format!(r"(?s)<{ATTRS}>"))
 }
 
 /// Decode character references; whitespace-like ones become a space.
@@ -406,11 +412,20 @@ fn markup_labelled(html: &str, attrs: &str, at: usize) -> bool {
     }
     markup_attr(attrs, "id").is_some_and(|id| {
         markup_re(&format!(
-            r#"(?i)<label\b[^>]*\bfor\s*=\s*["']?{}["'\s>]"#,
+            r#"(?i)<label\b{}\bfor\s*=\s*["']?{}["'\s>]"#,
+            ATTRS,
             regex::escape(&id)
         ))
         .is_some_and(|re| re.is_match(html))
     })
+}
+
+/// axe image-alt exemptions: role=presentation|none, aria-hidden=true.
+fn img_exempt(attrs: &str) -> bool {
+    let is = |n: &str, vals: &[&str]| {
+        markup_attr(attrs, n).is_some_and(|v| vals.contains(&v.trim().to_lowercase().as_str()))
+    };
+    is("role", &["presentation", "none"]) || is("aria-hidden", &["true"])
 }
 
 fn markup_void_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
@@ -431,10 +446,11 @@ fn markup_void_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
                     .with_fix("Add alt, aria-label or title")
             })
         } else if tag == "img" {
-            (markup_attr(attrs, "alt").is_none() && !markup_named(attrs)).then(|| {
-                AccessibilityIssue::new("1.1.1", "Image has no alt text", Severity::Critical)
-                    .with_fix("Add an alt attribute (alt=\"\" if decorative)")
-            })
+            (markup_attr(attrs, "alt").is_none() && !markup_named(attrs) && !img_exempt(attrs))
+                .then(|| {
+                    AccessibilityIssue::new("1.1.1", "Image has no alt text", Severity::Critical)
+                        .with_fix("Add an alt attribute (alt=\"\" if decorative)")
+                })
         } else {
             (!(skip && tag == "input") && !markup_named(attrs) && !markup_labelled(html, attrs, at))
                 .then(|| {
@@ -453,7 +469,10 @@ fn markup_void_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
 fn markup_name_issues(html: &str, out: &mut Vec<AccessibilityIssue>) {
     static PAIR: OnceLock<Option<regex::Regex>> = OnceLock::new();
     let (Some(pair), Some(tags)) = (
-        cached(&PAIR, r"(?is)<(button|a)\b([^>]*)>(.*?)</(?:button|a)\s*>"),
+        cached(
+            &PAIR,
+            &format!(r"(?is)<(button|a)\b({ATTRS})>(.*?)</(?:button|a)\s*>"),
+        ),
         tag_re(),
     ) else {
         return;
@@ -935,6 +954,42 @@ mod tests {
             let mut audit = AccessibilityAudit::new();
             audit.check_markup("<h1>A</h1><h2>B</h2><h3>C</h3><h2>D</h2><h1>E</h1>");
             assert!(audit.passes(), "{:?}", audit.issues);
+        }
+
+        #[test]
+        fn markup_gt_inside_quoted_value_is_not_tag_end() {
+            // Mutation: restore `[^>]*` captures -> attrs truncate at the `>`
+            // inside the value and the first three rows are falsely refused.
+            for html in [
+                r#"<img data-expr="a>b" alt="Logo">"#,
+                r#"<input data-x="a>b" aria-label="Search">"#,
+                r#"<a data-x="a>b" href="/x">Home</a>"#,
+                r#"<label for="n" data-x="a>b">N</label><input id="n">"#,
+            ] {
+                let mut a = AccessibilityAudit::new();
+                a.check_markup(html);
+                assert!(a.issues.is_empty(), "{html}: {:?}", a.issues);
+            }
+            let mut bad = AccessibilityAudit::new();
+            bad.check_markup(r#"<img data-x="a>b" src="y">"#);
+            assert_eq!(bad.issues.len(), 1, "{:?}", bad.issues);
+        }
+
+        #[test]
+        fn markup_decorative_images_exempt() {
+            // Mutation: drop img_exempt -> the first three rows are refused.
+            for html in [
+                r#"<img src="d.png" role="presentation">"#,
+                r#"<img src="d.png" role='none'>"#,
+                r#"<img src="d.png" aria-hidden="true">"#,
+            ] {
+                let mut a = AccessibilityAudit::new();
+                a.check_markup(html);
+                assert!(a.issues.is_empty(), "{html}: {:?}", a.issues);
+            }
+            let mut bad = AccessibilityAudit::new();
+            bad.check_markup(r#"<img src="d.png" aria-hidden="false">"#);
+            assert_eq!(bad.issues.len(), 1);
         }
 
         #[test]
