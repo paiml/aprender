@@ -917,6 +917,18 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> "spec-conformance-dag"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "d9d673a97b1f90a65e96b88bf07e2f385cec24265b7a407cbe62a6e0a1333989"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-ci-tools> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-ci-tools 0.76.0 (9c1607c39)"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-pr-runner-labels> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-pr-runner-labels> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-pr-runner-labels> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-ci-tools/aprender-pr-runner-labels> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "661f72ab3284ac5a139f550c74dc8da277659978"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "1ad2820d3f3c2a9d3c508898c5ab6e10c7a39897a63642fd5bbc8914daa7536d"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-pr-runner-labels"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/package> "aprender-ci-tools"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/sha256> "a6dfff16e5f934402f7acac24e99f30b924358ba1acc88579edac324e4eb6fcb"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/srcPath> "crates/aprender-ci-tools/src/bin/aprender-pr-runner-labels.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/target> "aprender-pr-runner-labels"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/versionSha256> "2dfe7b2af573bf539c04cf7830e7e58fbe9a83f36a8cbe489e6a2899863d338b"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/versionString> "aprender-pr-runner-labels 0.76.0 (661f72ab3)"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-ci-tools/aprender-rollup> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-ci-tools/aprender-rollup> .
