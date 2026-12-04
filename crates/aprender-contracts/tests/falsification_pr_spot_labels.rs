@@ -586,7 +586,7 @@ fn check_moved(ctx: &str, j: &Mapping, canon: &str, all: &[String], why: &mut Ve
             "{ctx}: runs-on is not its one canonical value: {other:?}"
         )),
     }
-    let want: Value = serde_yaml::from_str("contents: read").unwrap();
+    let want: Value = serde_yaml::from_str("contents: read").expect("fixture YAML parses");
     if key(j, "permissions").as_ref() != Some(&want) {
         why.push(format!("{ctx}: permissions are not exactly contents: read"));
     }
@@ -1312,7 +1312,7 @@ fn event_split(ro: &Value) -> Result<(), String> {
 
 fn real_runs_on(file: &str, job: &str) -> Value {
     let text = fs::read_to_string(repo().join(".github/workflows").join(file)).unwrap();
-    let doc: Value = serde_yaml::from_str(&text).unwrap();
+    let doc: Value = serde_yaml::from_str(&text).expect("fixture YAML parses");
     doc["jobs"][job]["runs-on"].clone()
 }
 
@@ -1912,15 +1912,17 @@ fn pr_light_shape_is_exempt_and_its_neighbours_are_not() {
     let trailing_if = "${{ github.event_name == 'pull_request' && true }} x";
     let c = Value::String(r#"${{ fromJSON('["self-hosted","tier2"]') }}"#.to_string());
     assert!(!on_pr_pool("build", &c, trailing_if, false));
-    let list: Value = serde_yaml::from_str(r#"[self-hosted, Linux, X64, tier2]"#).unwrap();
+    let list: Value =
+        serde_yaml::from_str(r#"[self-hosted, Linux, X64, tier2]"#).expect("fixture YAML parses");
     assert!(!on_pr_pool("deploy", &list, trailing_if, false));
 }
 
 #[test]
 fn pr_only_refuses_merge_group() {
     // mutation: put merge_group back in only_pull_request -> the second assert goes red
-    let pr: Mapping = serde_yaml::from_str("on:\n  pull_request: {}").unwrap();
-    let mg: Mapping = serde_yaml::from_str("on:\n  pull_request: {}\n  merge_group: {}").unwrap();
+    let pr: Mapping = serde_yaml::from_str("on:\n  pull_request: {}").expect("fixture YAML parses");
+    let mg: Mapping = serde_yaml::from_str("on:\n  pull_request: {}\n  merge_group: {}")
+        .expect("fixture YAML parses");
     assert!(only_pull_request(&pr));
     assert!(!only_pull_request(&mg));
 }
@@ -1928,7 +1930,8 @@ fn pr_only_refuses_merge_group() {
 #[test]
 fn pr_pool_plain_list_needs_pr_only_workflow_or_pr_if() {
     // book.yml `deploy` shape: push-capable workflow, plain tier2 list, no PR `if:` -> judged (red)
-    let list: Value = serde_yaml::from_str(r#"[self-hosted, Linux, X64, tier2]"#).unwrap();
+    let list: Value =
+        serde_yaml::from_str(r#"[self-hosted, Linux, X64, tier2]"#).expect("fixture YAML parses");
     assert!(!on_pr_pool("deploy", &list, "", false));
     assert!(on_pr_pool("deploy", &list, "", true));
     assert!(on_pr_pool(
@@ -1944,10 +1947,12 @@ fn judge_job_refuses_pr_only_plain_list_with_spot_label() {
     // Haiku 5d707109 finding 1: a plain list naming tier2 AND a spot label must be refused even when the workflow is
     // pull_request-only. Mutation: drop `!q.iter().any(..spot_only_label)` from the Sequence arm of on_pr_pool -> the
     // on_pr_pool assert and the judge_job assert both go red (judge_job accepts the job with no finding).
-    let list: Value = serde_yaml::from_str(r#"[self-hosted, Linux, burst-x64, tier2]"#).unwrap();
+    let list: Value = serde_yaml::from_str(r#"[self-hosted, Linux, burst-x64, tier2]"#)
+        .expect("fixture YAML parses");
     assert!(!on_pr_pool("build", &list, "", true));
     let job: Value =
-        serde_yaml::from_str("runs-on: [self-hosted, Linux, burst-x64, tier2]\nsteps: []").unwrap();
+        serde_yaml::from_str("runs-on: [self-hosted, Linux, burst-x64, tier2]\nsteps: []")
+            .expect("fixture YAML parses");
     let mut why = Vec::new();
     judge_job(
         "pr-gate.yml",
@@ -1969,8 +1974,8 @@ fn judge_job_refuses_push_tier2_plain_list() {
     // The assert below pins the MESSAGE text "plain tier2 list" only. Mutation: delete the plain-tier2 message arm in
     // judge_job -> the list falls through to reaches_spot, which refuses it with a different message, and this
     // assert goes red. The refusal itself does not depend on the arm: seat_carried refuses the same list.
-    let job: Value =
-        serde_yaml::from_str("runs-on: [self-hosted, Linux, X64, tier2]\nsteps: []").unwrap();
+    let job: Value = serde_yaml::from_str("runs-on: [self-hosted, Linux, X64, tier2]\nsteps: []")
+        .expect("fixture YAML parses");
     let mut why = Vec::new();
     judge_job(
         "book.yml",
@@ -2000,7 +2005,7 @@ fn judge_job_refuses_push_tier2_plain_list() {
     let ran: Value = serde_yaml::from_str(
         "if: ${{ !cancelled() && github.event_name == 'pull_request' }}\nruns-on: [self-hosted, Linux, tier2]\nsteps: []",
     )
-    .unwrap();
+    .expect("fixture YAML parses");
     let mut r = Vec::new();
     judge_job("ci.yml", Path::new("."), "x", &ran, false, false, &mut r);
     assert!(r.is_empty(), "{r:?}");
@@ -2008,7 +2013,7 @@ fn judge_job_refuses_push_tier2_plain_list() {
     let real: Value = serde_yaml::from_str(
         "if: ${{ !cancelled() && needs.workspace-test-shard.result == 'success' && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}\nruns-on: [self-hosted, Linux, tier2]\nsteps: []",
     )
-    .unwrap();
+    .expect("fixture YAML parses");
     let mut rr = Vec::new();
     judge_job("ci.yml", Path::new("."), "x", &real, false, false, &mut rr);
     assert!(rr.is_empty(), "{rr:?}");
@@ -2026,7 +2031,7 @@ fn judge_job_refuses_push_tier2_plain_list() {
         let neg: Value = serde_yaml::from_str(&format!(
             "if: ${{{{ {cond} }}}}\nruns-on: [self-hosted, Linux, tier2]\nsteps: []"
         ))
-        .unwrap();
+        .expect("fixture YAML parses");
         let mut n = Vec::new();
         judge_job("ci.yml", Path::new("."), "x", &neg, false, false, &mut n);
         assert!(!n.is_empty(), "{cond}: accepted");

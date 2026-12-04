@@ -1,6 +1,6 @@
 #!/bin/sh
 # ORDER 146: every job of every workflow is judged by its effective runner label per event.
-# The decision is the Rust judge `pr-runner-labels` (crates/aprender-contracts/src/pr_runner_labels.rs,
+# The decision is the Rust judge `aprender-pr-runner-labels` (crates/aprender-contracts/src/pr_runner_labels.rs,
 # serde_yaml). This script is a thin wrapper that keeps the Makefile/CI interface unchanged:
 # RED when a job that runs on pull_request still lands on clean-room (intel-labelled jobs are host-state and
 # stay), or when a release/tag job is not on clean-room. Unparseable or unmodelled input fails closed.
@@ -17,9 +17,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 # Build the judge and print its path. Runs from the repository root, where cargo resolves the workspace.
 bin_path() {
     cd "$here/.."
-    cargo build -q -p aprender-contracts --bin pr-runner-labels || return 1
+    cargo build -q -p aprender-contracts --bin aprender-pr-runner-labels || return 1
     tdir=$(cargo metadata --format-version 1 --no-deps | grep -o '"target_directory":"[^"]*"' | head -n 1 | sed 's/^"target_directory":"//; s/"$//')
-    printf '%s/debug/pr-runner-labels\n' "$tdir"
+    printf '%s/debug/aprender-pr-runner-labels\n' "$tdir"
 }
 
 if [ "${1:-}" = "--bin-path" ]; then

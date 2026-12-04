@@ -1,4 +1,4 @@
-//! `pr-runner-labels <workflows-dir>`: the Rust judge behind scripts/check-pr-runner-labels.sh.
+//! `aprender-pr-runner-labels <workflows-dir>`: the Rust judge behind scripts/check-pr-runner-labels.sh.
 //! Prints one `PASS` line or one `FAIL` line per violation; exits 1 on any FAIL.
 
 use provable_contracts::pr_runner_labels::judge_dir;
