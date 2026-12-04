@@ -22,9 +22,9 @@
 //!      pull_request, merge_group AND push, and that job is a need of `gate`.
 
 use provable_contracts::pr_runner_labels::{
-    can_run_on, case_variant_key, compared_events, key, local_use, matrix_model, only_pull_request,
-    pr_matrix_clean_room, row_is_literal, runs_on_outcomes, runs_on_shape_refusals, LocalUse, Mx,
-    PrReach, KNOWN_EVENTS,
+    ascii_key, can_run_on, case_variant_key, compared_events, key, local_use, matrix_model,
+    only_pull_request, pr_matrix_clean_room, row_is_literal, runs_on_outcomes,
+    runs_on_shape_refusals, LocalUse, Mx, PrReach, KNOWN_EVENTS,
 };
 use serde_yaml::{Mapping, Value};
 use std::fs;
@@ -47,7 +47,8 @@ const PR_POOL_LABEL: &str = "tier2";
 
 /// A label that only a spot seat can carry, so a PR-routed job naming it reaches spot. Compared lower-case.
 fn spot_only_label(l: &str) -> bool {
-    let l = l.to_lowercase();
+    // fail closed: a non-ASCII label reads as a spot label (ORDER 146 r16 item A)
+    let Some(l) = ascii_key(l) else { return true };
     l.starts_with("burst")
         || (SPOT_SEAT_LABELS.contains(&l.as_str())
             && !["self-hosted", "linux", "x64"].contains(&l.as_str()))
@@ -58,7 +59,10 @@ fn spot_only_label(l: &str) -> bool {
 /// A release job by id: release, publish, sign, tag or attest in the id, except the exact ids that contain
 /// 'sign'/'tag' but are not release jobs. Release-named jobs are never exempt from the clean-room rule.
 fn release_named(job: &str) -> bool {
-    let name = job.to_lowercase();
+    // fail closed: a non-ASCII job name is release-named (ORDER 146 r16 item A)
+    let Some(name) = ascii_key(job) else {
+        return true;
+    };
     let exempt = ["design", "assign", "stage", "staging", "vintage"].contains(&name.as_str());
     !exempt
         && ["release", "publish", "sign", "tag", "attest"]
@@ -199,7 +203,8 @@ const SPOT_SEAT_LABELS: [&str; 6] = [
 ];
 
 fn seat_carried(l: &str) -> bool {
-    let l = l.trim().to_lowercase();
+    // fail closed: a non-ASCII label is carried by a seat (ORDER 146 r16 item A)
+    let Some(l) = ascii_key(l) else { return true };
     let digits = l.trim_start_matches(|c: char| c.is_ascii_lowercase());
     let class_label =
         digits.len() < l.len() && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
@@ -496,7 +501,11 @@ fn judge_external(ctx: &str, u: &str, j: &Mapping, why: &mut Vec<String>) {
     if let Some(Value::Mapping(w)) = key(j, "with") {
         for (k, x) in &w {
             let k = k.as_str().unwrap_or("");
-            let l = k.to_lowercase();
+            // a non-ASCII `with` key is refused, never folded (ORDER 146 r16 item A)
+            let Some(l) = ascii_key(k) else {
+                why.push(format!("{ctx}: non-ASCII `with` key refused: {k:?}"));
+                continue;
+            };
             let routing = ["runs", "label", "runner", "group", "pool"]
                 .iter()
                 .any(|n| l.contains(n));
@@ -640,9 +649,11 @@ fn judge_call(
 /// A step that touches the repo, a cache or an artifact needs a token: on a moved job it must be
 /// skipped on `pull_request`.
 fn step_needs_pr_skip(step: &Mapping) -> bool {
-    let uses = key(step, "uses")
-        .and_then(|u| u.as_str().map(str::to_lowercase))
-        .unwrap_or_default();
+    // a non-ASCII `uses:` is treated as a repo-touching step (fail closed, ORDER 146 r16 item A)
+    let raw = key(step, "uses").and_then(|u| u.as_str().map(str::to_owned));
+    let Some(uses) = raw.as_deref().map_or(Some(String::new()), ascii_key) else {
+        return true;
+    };
     [
         "actions/checkout",
         "actions/cache",
@@ -665,6 +676,9 @@ fn check_moved(ctx: &str, j: &Mapping, canon: &str, all: &[String], why: &mut Ve
         why.push(format!("{ctx}: permissions are not exactly contents: read"));
     }
     for s in all {
+        // a detection scan over free text, not a label, job name or uses: it keeps the Unicode fold, because folding
+        // more (KELVIN SIGN reads as 'k' in "token") flags more, the fail-closed direction. Refusing every non-ASCII
+        // run script instead turns the real tree red (ci.yml has a Σ in its run text). (ORDER 146 r16 item A)
         let l = s.to_lowercase();
         if ["secrets", "id-token", "token", "write"]
             .iter()
@@ -1383,7 +1397,7 @@ const OTHER_BRANCH: [&str; 5] = ["self-hosted", "Linux", "X64", "clean-room", "i
 /// any other event).
 fn event_split(ro: &Value) -> Result<(), String> {
     ro.as_str().ok_or("runs-on is not an expression string")?;
-    let lower = |b: &[&str]| b.iter().map(|l| l.to_lowercase()).collect::<Vec<_>>();
+    let lower = |b: &[&str]| b.iter().map(|l| l.to_ascii_lowercase()).collect::<Vec<_>>();
     let (pr, other) = (lower(&PR_BRANCH), lower(&OTHER_BRANCH));
     // the one event list the lib gives: the known events, the unlisted default, and every event the expression
     // compares by name (an arm for `github.event_name == 'sponsorship'` is judged too)
@@ -2760,4 +2774,37 @@ fn agy16_spot_judge_reports_lib_refusal_of_release_reached_callee() {
     let callee = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
     let d = dir_with(&[("ci.yml", ci), ("callee.yml", callee)]);
     red_in(&d, "agy16-release-named-pr-file-callee", "callee.yml");
+}
+
+// ORDER 146 round 16, item A (AGY16B): one lib key for every label, job-name and uses comparison. U+212A KELVIN SIGN
+// lower-cases to 'k' under Unicode folding (GitHub folds that way; this judge folds ASCII only), so a non-ASCII
+// spelling must be refused, never folded into a known name. Fail closed: each helper answers as if it were the
+// dangerous name.
+#[test]
+fn agy16b_non_ascii_labels_are_refused_not_folded() {
+    assert_eq!(ascii_key("tier2\u{212A}"), None);
+    assert_eq!(ascii_key(" Clean-Room "), Some("clean-room".to_string()));
+    assert_eq!(ascii_key("tier2"), Some("tier2".to_string()));
+    for lab in ["clean-room\u{212A}", "tier\u{212A}2", "ff\u{212A}mpeg"] {
+        let text = format!(
+            "on: push\njobs:\n  t:\n    runs-on: [self-hosted, Linux, {lab}]\n    steps: []\n"
+        );
+        let d = dir_with(&[("a.yml", &text)]);
+        assert!(
+            judge(d.path()).is_err(),
+            "non-ASCII label {lab:?} must be refused, not folded"
+        );
+    }
+    assert!(
+        spot_only_label("ffmpeg\u{212A}"),
+        "fail closed: non-ASCII reads as spot-only"
+    );
+    assert!(
+        seat_carried("x64\u{212A}"),
+        "fail closed: non-ASCII reads as a seat label"
+    );
+    assert!(
+        release_named("sig\u{212A}"),
+        "fail closed: non-ASCII job name reads as release-named"
+    );
 }

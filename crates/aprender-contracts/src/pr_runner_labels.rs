@@ -1680,6 +1680,13 @@ fn non_ascii_operand(e: &Ex) -> bool {
     matches!(e, Ex::Str(s) if !s.is_ascii())
 }
 
+/// The one comparison key for a runner label, job name or `uses:` text: trimmed and ASCII-lowercased. `None` for a
+/// non-ASCII string: GitHub folds Unicode case (U+212A KELVIN SIGN lower-cases to 'k'), this judge folds ASCII only,
+/// so the caller must treat `None` as unknown and fail closed.
+pub fn ascii_key(s: &str) -> Option<String> {
+    s.is_ascii().then(|| s.trim().to_ascii_lowercase())
+}
+
 /// A runner label with a non-ASCII char is refused where it is read: GitHub matches labels with Unicode case folding,
 /// which this judge does not model, so no such label is taken as a runner.
 fn ascii_label(s: &str) -> Result<(), String> {
