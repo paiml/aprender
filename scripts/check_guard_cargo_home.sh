@@ -54,7 +54,7 @@ expect_fail "no arguments"
 
 # 3. host-only rebuild probe: a failed build fails the probe, it never reads as 0 units
 fakes=$(mktemp -d)
-trap 'rm -rf "$fakes"' EXIT
+trap 'rm -rf "${fakes:?}"' EXIT
 mkdir "$fakes/fail" "$fakes/ok"
 cat >"$fakes/fail/cargo" <<'EOF'
 #!/usr/bin/env bash
@@ -73,7 +73,7 @@ chmod +x "$fakes/fail/cargo" "$fakes/ok/cargo"
 probe="$root/scripts/guard_host_rebuild.sh"
 
 rc=0
-out=$(PATH="$fakes/fail:$PATH" bash "$probe" /tmp/ch /tmp/td 2>/dev/null) || rc=$?
+out=$(PATH="$fakes/fail:$PATH" bash "$probe" "$fakes/ch" "$fakes/td" 2>/dev/null) || rc=$?
 if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
     echo "ok    failed host build -> probe fails (rc=$rc), no count"
 else
@@ -81,7 +81,7 @@ else
     fail=1
 fi
 rc=0
-out=$(PATH="$fakes/ok:$PATH" bash "$probe" /tmp/ch /tmp/td 2>/dev/null) || rc=$?
+out=$(PATH="$fakes/ok:$PATH" bash "$probe" "$fakes/ch" "$fakes/td" 2>/dev/null) || rc=$?
 check 3 "$out" "clean host build counts its compile commands (rc=$rc)"
 rc=0
 out=$(bash "$probe" 2>/dev/null) || rc=$?
