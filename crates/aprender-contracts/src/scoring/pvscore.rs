@@ -180,4 +180,20 @@ mod tests {
         let pv = pvscore_10dim_opt(&[None; 10]);
         assert!(pv.abs() < 1e-9, "nothing measured gives 0.0, got {pv}");
     }
+
+    #[test]
+    fn negative_measurement_scores_zero_not_nan() {
+        // A negative measurement is out of domain: ln() of it is NaN. Fail closed to 0.0.
+        let mut dims = [Some(1.0); 10];
+        dims[2] = Some(-0.5);
+        let pv = pvscore_10dim_opt(&dims);
+        assert!(
+            pv.is_finite(),
+            "negative measurement must not give NaN, got {pv}"
+        );
+        assert!(
+            pv.abs() < 1e-9,
+            "negative measurement must score 0.0, got {pv}"
+        );
+    }
 }
