@@ -342,3 +342,29 @@ fn snapshot_renders_once_when_active_and_never_when_inactive() {
     assert_eq!(inactive.renders, Renders::default());
     assert!(!inactive.frame_requested);
 }
+
+#[test]
+fn write_to_an_out_of_range_cell_is_ignored() {
+    // Mutation: removing the bounds guard indexes past the end and panics.
+    let mut col = Column {
+        seq: 0,
+        values: vec![0.0; 2],
+        hist: None,
+    };
+    col.write(9, 1.0);
+    assert_eq!(col.values, vec![0.0, 0.0]);
+}
+
+#[test]
+fn snapshot_leaves_unchanged_cells_out_of_the_histogram_update() {
+    // Mutation: updating the histogram for unchanged bits moves a cell that did not change.
+    let (mut live, mut cache) = setup();
+    live.attach_histogram(ACTIVE, Bins::new(-50.0, 150.0, 16).expect("valid bins"))
+        .expect("attach");
+    let snap = vec![0.0f32, 1.0, 0.0, 0.0];
+    let hash = hash_values(&snap);
+    live.apply_snapshot(&mut cache, ACTIVE, 1, snap, hash)
+        .expect("snapshot at seq 1");
+    assert_eq!(live.histogram(ACTIVE).expect("attached").total(), 4);
+    assert_eq!(live.seq(ACTIVE), Some(1));
+}

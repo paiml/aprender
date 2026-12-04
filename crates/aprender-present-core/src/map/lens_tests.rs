@@ -132,3 +132,11 @@ fn registry_refuses_a_duplicate_id_and_returns_registered_lenses() {
     assert_eq!(reg.get(1).map(Lens::name), Some("lin"));
     assert!(reg.get(9).is_none());
 }
+
+#[test]
+fn color_t_is_none_when_the_scaled_position_overflows_to_nan() {
+    // Mutation: dropping the `is_nan` guard returns NaN for a finite value whose difference
+    // from the domain overflows (inf / inf), breaking the never-NaN rule.
+    let wide = Lens::new(3, "wide", Scale::Linear, (-1e308, 1e308), vec![]).expect("valid lens");
+    assert_eq!(wide.color_t(1e308), None);
+}

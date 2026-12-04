@@ -314,3 +314,21 @@ fn attach_counts_existing_values_and_refuses_a_second_attach() {
         Err(MapError::UnknownLens(99))
     );
 }
+
+#[test]
+fn accessors_nan_index_and_no_data_removal_are_covered() {
+    // Mutation: `count()` returning a constant breaks the first check; `index` treating NaN as
+    // the last bin breaks the NaN check; `remove` skipping the no-data counter breaks the move.
+    let b = bins();
+    assert_eq!(b.count(), 16);
+    assert_eq!(b.index(f64::NAN), 0);
+
+    let mut h = ColumnHistogram::empty(bins());
+    assert_eq!(h.bins().count(), 16);
+    h.insert(None);
+    assert_eq!(h.no_data(), 1);
+    assert!(h.replace(None, Some(10.0)));
+    assert_eq!(h.no_data(), 0);
+    assert_eq!(h.total(), 1);
+    assert!(!h.replace(None, Some(10.0)));
+}
