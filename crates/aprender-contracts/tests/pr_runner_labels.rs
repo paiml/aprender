@@ -585,3 +585,67 @@ fn agy15_release_called_callee_is_judged_as_a_release_job() {
         "release reach did not reach the callee: {w:?}"
     );
 }
+
+// ORDER 146 round 16 (aprender#7781), defect (B): release reach is per job. A release-named job in a file that is
+// not a release file (here ci.yml's `publish`, on pull_request) makes its local callee release-reached, and release
+// reach is transitive through local callees.
+#[test]
+fn agy16_release_named_job_in_a_pr_file_reaches_its_callee() {
+    let ci = "on: pull_request\njobs:\n  publish:\n    uses: ./.github/workflows/callee.yml\n";
+    let callee = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    let w = refused_dir(&[("ci.yml", ci), ("callee.yml", callee)]);
+    assert!(w.iter().any(|x| x.starts_with("FAIL callee.yml")), "{w:?}");
+}
+
+#[test]
+fn agy16_release_reach_is_transitive_through_local_callees() {
+    let ci = "on: pull_request\njobs:\n  publish:\n    uses: ./.github/workflows/mid.yml\n";
+    let mid = "on: workflow_call\njobs:\n  m:\n    uses: ./.github/workflows/leaf.yml\n";
+    let leaf = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    let w = refused_dir(&[("ci.yml", ci), ("mid.yml", mid), ("leaf.yml", leaf)]);
+    assert!(w.iter().any(|x| x.starts_with("FAIL leaf.yml")), "{w:?}");
+}
+
+// ORDER 146 round 16, defect (C): a delegating caller's with.runs_on is discriminated like any runs-on.
+#[test]
+fn agy16_delegated_with_runs_on_without_discriminating_label_is_red() {
+    let caller = "on: pull_request\njobs:\n  c:\n    uses: ./.github/workflows/callee.yml\n    with:\n      runs_on: [self-hosted, Linux, X64]\n";
+    let callee = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, tier2]\n    steps: []\n";
+    let w = refused_dir(&[("ci.yml", caller), ("callee.yml", callee)]);
+    assert!(
+        w.iter()
+            .any(|x| x.starts_with("FAIL ci.yml") && x.contains("discriminating")),
+        "{w:?}"
+    );
+}
+
+// ORDER 146 round 16, defect (C): an operator input satisfies discrimination only as a workflow_dispatch choice
+// whose every option is a discriminating label. A choice with a non-discriminating option is red.
+#[test]
+fn agy16_dispatch_choice_with_non_discriminating_option_is_red() {
+    let dispatch = "on:\n  workflow_dispatch:\n    inputs:\n      pool:\n        type: choice\n        options: [self-hosted, Linux]\njobs:\n  t:\n    runs-on: [self-hosted, \"${{ inputs.pool }}\"]\n    steps: []\n";
+    let w = refused_dir(&[("dispatch.yml", dispatch)]);
+    assert!(w.iter().any(|x| x.contains("dispatch.yml")), "{w:?}");
+}
+
+#[test]
+fn agy16_dispatch_choice_with_only_discriminating_options_passes() {
+    let dispatch = "on:\n  workflow_dispatch:\n    inputs:\n      pool:\n        type: choice\n        options: [clean-room, tier2]\njobs:\n  t:\n    runs-on: [self-hosted, \"${{ inputs.pool }}\"]\n    steps: []\n";
+    let d = tempfile::tempdir().expect("tempdir");
+    std::fs::write(d.path().join("dispatch.yml"), dispatch).expect("write");
+    if let Err(w) = judge_dir(d.path()) {
+        panic!("discriminating dispatch choice refused: {w:#?}");
+    }
+}
+
+// ORDER 146 round 16, defect (E-class, fail closed): a workflow_call file with no known caller is judged as a
+// release job and under every PR event by judge_text too (no reach supplied).
+#[test]
+fn agy16_judge_text_uncalled_workflow_call_is_release_and_pr_judged() {
+    let callee = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    let w = judge_text("callee.yml", callee);
+    assert!(
+        !w.is_empty(),
+        "uncalled workflow_call accepted by judge_text"
+    );
+}

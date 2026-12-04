@@ -20,6 +20,7 @@
 //!  - a reusable caller's literal `runs_on` on a push or tag path is refused.
 
 use serde_yaml::{Mapping, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -250,7 +251,42 @@ struct ReachNode {
     own_pr: Vec<&'static str>,
     static_release: bool,
     workflow_call: bool,
+    /// every local callee of the file (release and plain)
     callees: Vec<String>,
+    /// callees named by a release job: a release-named job, or any job of a release file (ORDER 146 r16)
+    release_callees: Vec<String>,
+    /// callees named by a job that is not a release job
+    plain_callees: Vec<String>,
+}
+
+/// A job's local callee `uses:` (`./.github/workflows/<name>`) split by whether the job is a release job.
+/// Release is per job: a release-named job of any file, and every job of a release file, is a release source.
+fn split_callees(wf: &str, top: &Mapping, static_release: bool) -> (Vec<String>, Vec<String>) {
+    let Some(Value::Mapping(jobs)) = key(top, "jobs") else {
+        return (Vec::new(), Vec::new());
+    };
+    let (mut release, mut plain) = (Vec::new(), Vec::new());
+    for (id, j) in &jobs {
+        let (Some(id), Value::Mapping(m)) = (id.as_str(), j) else {
+            continue;
+        };
+        let Some(Value::String(u)) = key(m, "uses") else {
+            continue;
+        };
+        let LocalUse::Plain(name) = local_use(&u) else {
+            continue;
+        };
+        let name_text = key(m, "name")
+            .and_then(|n| n.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let rel = static_release || release_job(id, &release_name(wf, id, &name_text, m));
+        if rel {
+            release.push(name);
+        } else {
+            plain.push(name);
+        }
+    }
+    (release, plain)
 }
 
 /// A file a release trigger or a release file name makes a release file. Unreadable triggers fail closed.
@@ -289,24 +325,32 @@ fn reach_nodes(texts: &[(String, String)]) -> Vec<ReachNode> {
             let Ok(Value::Mapping(top)) = serde_yaml::from_str::<Value>(text) else {
                 return None;
             };
+            let static_release = file_is_release(wf, &top);
+            let (release_callees, plain_callees) = split_callees(wf, &top, static_release);
             Some(ReachNode {
                 wf: wf.clone(),
                 own_pr: pr_events_of(&top),
-                static_release: file_is_release(wf, &top),
+                static_release,
                 workflow_call: triggers(&top).is_ok_and(|t| has(&t, "workflow_call")),
                 callees: local_callees(&top),
+                release_callees,
+                plain_callees,
             })
         })
         .collect()
 }
 
-/// The files release reaches through `uses:` edges, to a fixed point (release only grows).
+/// The files release reaches through `uses:` edges, to a fixed point (release only grows). A release job's callee
+/// is release-reached; a release-reached file's every callee is release-reached (its jobs are release jobs).
 fn release_reach(nodes: &[ReachNode]) -> std::collections::BTreeSet<String> {
     let mut release: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     loop {
         let mut changed = false;
         for n in nodes {
-            if n.static_release || release.contains(&n.wf) {
+            for c in &n.release_callees {
+                changed |= release.insert(c.clone());
+            }
+            if release.contains(&n.wf) {
                 for c in &n.callees {
                     changed |= release.insert(c.clone());
                 }
@@ -327,7 +371,7 @@ fn uncalled_set(
     let called_outside_release: std::collections::BTreeSet<String> = nodes
         .iter()
         .filter(|n| !(n.static_release || release.contains(&n.wf)))
-        .flat_map(|n| n.callees.iter().cloned())
+        .flat_map(|n| n.plain_callees.iter().cloned())
         .collect();
     nodes
         .iter()
@@ -379,6 +423,10 @@ impl PrReach {
     pub fn events_for(&self, wf: &str, top: &Mapping) -> Vec<&'static str> {
         let ev: std::collections::BTreeSet<&'static str> = match self.events.get(wf) {
             Some(e) => e.clone(),
+            // a workflow_call file no caller in this reach names is judged under every PR event (ORDER 146 r16)
+            None if triggers(top).is_ok_and(|t| has(&t, "workflow_call")) => {
+                PR_EVENTS.iter().copied().collect()
+            }
             None => pr_events_of(top).into_iter().collect(),
         };
         PR_EVENTS
@@ -391,6 +439,11 @@ impl PrReach {
     /// Whether a release file reaches `wf` through `uses:` edges: its jobs are judged as release jobs.
     pub fn is_release(&self, wf: &str) -> bool {
         self.release.contains(wf)
+    }
+
+    /// Whether this reach names `wf` at all (a file the directory holds and this reach computed).
+    pub fn knows(&self, wf: &str) -> bool {
+        self.events.contains_key(wf)
     }
 }
 
@@ -420,8 +473,11 @@ fn judge_text_reached(wf: &str, text: &str, reach: &PrReach) -> Vec<String> {
         Err(why) => return vec![file_fail(wf, &why)],
     };
     let mut cx = file_ctx(wf, &triggers, reach.events_for(wf, top));
-    // A file a release file reaches through uses: is judged as a release job (ORDER 146 r15).
-    cx.release_file |= reach.is_release(wf);
+    // A file a release file reaches through uses: is judged as a release job (ORDER 146 r15). A workflow_call file
+    // no caller in this reach names is release-judged too (ORDER 146 r16): nothing proves it is not a release job.
+    cx.release_file |=
+        reach.is_release(wf) || (!reach.knows(wf) && has(&triggers, "workflow_call"));
+    cx.choices = dispatch_choices(top);
     let jobs = match get(top, "jobs") {
         Some(Value::Mapping(j)) if !j.is_empty() => j,
         _ => return vec![file_fail(wf, "no parseable jobs: block (fail closed)")],
@@ -554,6 +610,7 @@ fn file_ctx<'a>(wf: &'a str, triggers: &'a [String], pr_events: Vec<&'static str
         triggers,
         pr_events,
         release_file,
+        choices: BTreeMap::new(),
     }
 }
 
@@ -564,6 +621,8 @@ struct FileCtx<'a> {
     /// every PR event for an uncalled workflow_call file). Empty: the file is not PR-judged.
     pr_events: Vec<&'static str>,
     release_file: bool,
+    /// the workflow_dispatch choice inputs of this file: name -> its lower-cased options (ORDER 146 r16)
+    choices: BTreeMap<String, Vec<String>>,
 }
 
 impl FileCtx<'_> {
@@ -788,15 +847,14 @@ fn judge_job(cx: &FileCtx, id: &str, job: &Mapping) -> Result<(Vec<String>, bool
         return Ok((no_target_fails(cx, id, &input, pr, rel), false));
     };
     let mut fails: Vec<String> = reusable_literal_fail(cx, id, &input).into_iter().collect();
-    if !delegated {
-        fails.extend(discrim_fails(
-            cx,
-            id,
-            &input.if_text,
-            &ro,
-            &matrix_model(job),
-        ));
-    }
+    // a delegating job's with.runs_on is discriminated like any runs-on (ORDER 146 r16)
+    fails.extend(discrim_fails(
+        cx,
+        id,
+        &input.if_text,
+        &ro,
+        &matrix_model(job),
+    ));
     if pr {
         // the PR events this job is judged under: its file's own triggers plus every event a caller reaches it with
         let events: Vec<&str> = cx.pr_events.clone();
@@ -809,7 +867,9 @@ fn judge_job(cx: &FileCtx, id: &str, job: &Mapping) -> Result<(Vec<String>, bool
         let (f, all_clean) =
             release_fails(cx, id, &input.if_text, &ro, &matrix_model(job), delegated);
         fails.extend(f);
-        clean = all_clean && cx.release_file;
+        // a delegating job is never clean proof on its own: its with.runs_on is not its callee's runner (ORDER 146 r16);
+        // the callee is judged as its own file
+        clean = all_clean && cx.release_file && !delegated;
     }
     Ok((fails, clean))
 }
@@ -974,23 +1034,105 @@ const DISCRIM: [&str; 18] = [
     "burst-public",
 ];
 
-/// A runs-on that is an operator input (`${{ inputs.K }}` as a list element) is judged by the human who dispatches
-/// the run; `element_shape` already allows it only in a workflow_dispatch-only file.
-fn has_operator_input(ro: &Value) -> bool {
-    match ro {
-        Value::Sequence(items) => items.iter().any(|i| {
-            i.as_str()
-                .is_some_and(|s| s.contains("${{") && s.contains("inputs."))
-        }),
-        _ => false,
+/// The workflow_dispatch choice inputs of a file: input name -> its lower-cased options. Only `type: choice` inputs
+/// with a literal options list are listed; any other input is not a choice.
+fn dispatch_choices(top: &Mapping) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    let on = top
+        .iter()
+        .find(|(k, _)| {
+            k.as_bool() == Some(true) || k.as_str().is_some_and(|k| k.eq_ignore_ascii_case("on"))
+        })
+        .map(|(_, v)| v);
+    let Some(Value::Mapping(on)) = on else {
+        return out;
+    };
+    let Some(Value::Mapping(wd)) = get(on, "workflow_dispatch") else {
+        return out;
+    };
+    let Some(Value::Mapping(inputs)) = get(wd, "inputs") else {
+        return out;
+    };
+    for (k, v) in inputs {
+        let (Some(name), Value::Mapping(im)) = (k.as_str(), v) else {
+            continue;
+        };
+        if get(im, "type").and_then(Value::as_str) != Some("choice") {
+            continue;
+        }
+        if let Some(Value::Sequence(opts)) = get(im, "options") {
+            let opts: Vec<String> = opts
+                .iter()
+                .map(|o| o.as_str().map_or_else(String::new, |s| s.to_lowercase()))
+                .collect();
+            out.insert(name.to_string(), opts);
+        }
+    }
+    out
+}
+
+impl FileCtx<'_> {
+    /// Whether `${{ inputs.K }}` is a workflow_dispatch choice whose every option is a discriminating label.
+    fn choice_discrim(&self, k: &str) -> bool {
+        self.choices
+            .get(k)
+            .is_some_and(|o| !o.is_empty() && o.iter().all(|x| DISCRIM.contains(&x.as_str())))
     }
 }
 
+/// The K of a runs-on item that is exactly `${{ inputs.K }}`; `None` for any other expression that reads an input.
+fn operator_input(item: &str) -> Option<String> {
+    let k = item.trim().strip_prefix("${{")?.strip_suffix("}}")?.trim();
+    let k = k.strip_prefix("inputs.")?;
+    (!k.is_empty()
+        && k.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+    .then(|| k.to_string())
+}
+
+/// `None` when no item is an operator input. Otherwise the failures: none when a static item already discriminates
+/// (a runs-on list is an AND of its labels), else one per operator input that is not a discriminating choice.
+fn operator_discrim_fails(cx: &FileCtx, id: &str, items: &[&str]) -> Option<Vec<String>> {
+    let operator: Vec<&str> = items
+        .iter()
+        .copied()
+        .filter(|s| s.contains("inputs."))
+        .collect();
+    if operator.is_empty() {
+        return None;
+    }
+    let static_discrim = items
+        .iter()
+        .any(|s| !s.contains("inputs.") && DISCRIM.contains(&s.trim().to_lowercase().as_str()));
+    if static_discrim {
+        return Some(Vec::new());
+    }
+    Some(
+        operator
+            .iter()
+            .filter(|s| !operator_input(s).is_some_and(|k| cx.choice_discrim(&k)))
+            .map(|s| {
+                job_fail(
+                    cx.wf,
+                    id,
+                    &format!("operator input runs-on {s:?} is not a workflow_dispatch choice whose every option is a discriminating label"),
+                )
+            })
+            .collect(),
+    )
+}
+
 /// Every self-hosted runs-on names a discriminating label on every path of every event it is judged on. An
-/// unjudgeable runs-on is refused here too (fail closed). An operator-input runs-on is exempt (see above).
+/// unjudgeable runs-on is refused here too (fail closed). An operator input satisfies discrimination only as a
+/// workflow_dispatch choice whose every option is a discriminating label (ORDER 146 r16); any other one is refused.
 fn discrim_fails(cx: &FileCtx, id: &str, if_text: &str, ro: &Value, mx: &Mx) -> Vec<String> {
-    if has_operator_input(ro) {
-        return Vec::new();
+    let items: Vec<&str> = match ro {
+        Value::String(s) => vec![s.as_str()],
+        Value::Sequence(v) => v.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    if let Some(fails) = operator_discrim_fails(cx, id, &items) {
+        return fails;
     }
     let events = match compared_events(if_text, ro) {
         Ok(evs) => evs,
@@ -2111,8 +2253,14 @@ pub fn matrix_model(job: &Mapping) -> Mx {
                             .to_lowercase();
                         // an unreadable value is an unreadable row (None), refused only where a runs-on reads it,
                         // as the dimension rows below do; a non-label key such as `preflight` must not refuse the matrix
-                        mx.rows
-                            .push((rn, scalar_labels(rv).ok(), serde_json::to_value(rv).ok()));
+                        // a row holding an expression is modelled as unreadable in both representations (ORDER 146 r16),
+                        // as the dimension rows below do
+                        let literal = row_is_literal(rv);
+                        mx.rows.push((
+                            rn,
+                            literal.then(|| scalar_labels(rv).ok()).flatten(),
+                            literal.then(|| serde_json::to_value(rv).ok()).flatten(),
+                        ));
                     }
                 }
             }

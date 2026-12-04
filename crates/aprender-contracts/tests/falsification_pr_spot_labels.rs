@@ -550,46 +550,8 @@ fn judge_local(
     };
     for (n, cj) in &jobs {
         let cctx = format!("{ctx}: job {}", n.as_str().unwrap_or("?"));
-        if reach.is_release(name) {
-            release_reached_job(&cctx, cj, why);
-        }
+        // release reach and release labels are the lib's (`judge` reports its verdict): not re-judged here (ORDER 146 r16)
         judge_callee_job(&cctx, dir, cj, &with, depth, &pr_events, reach, why);
-    }
-}
-
-/// A callee a release file reaches runs as a release job (ORDER 146 r15): its literal runs-on must name the
-/// clean-room pool and no PR-pool or spot label. A runs-on that is not a literal list is refused (fail closed);
-/// a job that only delegates with `uses:` is judged through its callee.
-fn release_reached_job(cctx: &str, cj: &Value, why: &mut Vec<String>) {
-    let Value::Mapping(cm) = cj else {
-        return;
-    };
-    let Some(ro) = key(cm, "runs-on") else {
-        return;
-    };
-    let Value::Sequence(seq) = ro else {
-        return why.push(format!(
-            "{cctx}: release-reached runs-on is not a literal list, cannot judge"
-        ));
-    };
-    let labels: Option<Vec<&str>> = seq.iter().map(Value::as_str).collect();
-    let Some(labels) = labels else {
-        return why.push(format!(
-            "{cctx}: release-reached runs-on is not a literal list, cannot judge"
-        ));
-    };
-    if !labels.contains(&"clean-room") {
-        why.push(format!(
-            "{cctx}: release-reached job does not name clean-room: {labels:?}"
-        ));
-    }
-    if labels
-        .iter()
-        .any(|l| *l == PR_POOL_LABEL || SPOT_SEAT_LABELS.contains(l))
-    {
-        why.push(format!(
-            "{cctx}: release-reached job names a PR-pool or spot label: {labels:?}"
-        ));
     }
 }
 
@@ -1276,6 +1238,11 @@ fn judge(dir: &Path) -> Result<usize, Vec<String>> {
     let reach = PrReach::of(&texts);
     let mut why = Vec::new();
     files.iter().for_each(|f| judge_file(f, &reach, &mut why));
+    // the lib's verdict on the same directory is part of this judge (ORDER 146 r16): release reach and release
+    // labels are judged once, there
+    if let Err(lib) = provable_contracts::pr_runner_labels::judge_dir(dir) {
+        why.extend(lib);
+    }
     if why.is_empty() {
         Ok(files.len())
     } else {
@@ -1541,11 +1508,18 @@ fn subset_label_lists_are_red() {
         );
     }
     // a group on the non-spot list, and a label no seat carries, are fine
-    for ok in [
-        "{group: Default}",
-        "[self-hosted, Linux, clean-room]",
-        "[self-hosted, other-pool]",
-    ] {
+    // a group with no labels is unreadable for labels: the lib refuses it (fail closed), and this judge reports that
+    red_in(
+        &dir_with(&[("a.yml", &wf("{group: Default}"))]),
+        "group-only-unjudgeable",
+        "is not a scalar or a list",
+    );
+    // a self-hosted list with no discriminating label is refused by the lib on a PR path (ORDER 146 r16)
+    assert!(
+        judge(dir_with(&[("a.yml", &wf("[self-hosted, other-pool]"))]).path()).is_err(),
+        "self-hosted list without a discriminating label must be refused"
+    );
+    for ok in ["[self-hosted, Linux, clean-room]"] {
         assert!(
             judge(dir_with(&[("a.yml", &wf(ok))]).path()).is_ok(),
             "false red: {ok}"
@@ -1708,7 +1682,11 @@ fn reusable_calls_are_judged() {
     );
     let ok = call("    uses: ./.github/workflows/callee.yml\n    with:\n      ro: '[\"self-hosted\",\"Linux\",\"clean-room\"]'\n");
     let w = judge(dir_with(&[("a.yml", &ok), ("callee.yml", by_input)]).path()).unwrap_err();
-    assert!(w.iter().all(|x| x.starts_with("callee.yml")), "{w:?}");
+    assert!(
+        w.iter()
+            .all(|x| x.trim_start_matches("FAIL ").starts_with("callee.yml")),
+        "{w:?}"
+    );
 }
 
 // the three moved jobs: canonical expression only, and nowhere else
@@ -2755,4 +2733,31 @@ fn agy15_release_reached_callee_on_pr_pool_label_is_red() {
         judge(dir_with(&[("release.yml", release_caller), ("callee.yml", callee)]).path()).is_err(),
         "a release-reached callee ran on a PR-pool label"
     );
+}
+
+// ORDER 146 round 16 (aprender#7781), defect (A): the spot judge takes release reach and label judgement from the
+// lib alone. A release-reached callee on the exact clean-room array (never reached by a PR event) is green here;
+// the old spot-side check, which named `self-hosted` as a spot label, made it red.
+#[test]
+fn agy16_release_reached_clean_room_callee_is_green_in_spot_judge() {
+    let release_caller = "on:\n  push:\n    tags: ['v*']\njobs:\n  ship:\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n  c:\n    uses: ./.github/workflows/callee.yml\n";
+    let callee = "on: workflow_call\njobs:\n  t:\n    if: github.event_name == 'push'\n    runs-on: [self-hosted, Linux, X64, clean-room]\n    steps: []\n";
+    let d = dir_with(&[("release.yml", release_caller), ("callee.yml", callee)]);
+    // the release caller's own delegating job is refused by its own rule; the claim here is about the callee only
+    if let Err(w) = judge(d.path()) {
+        assert!(
+            !w.iter().any(|x| x.contains("callee.yml")),
+            "release-reached exact clean-room callee refused by spot judge: {w:#?}"
+        );
+    }
+}
+
+// ORDER 146 round 16, defect (B) in the spot judge: a release-named job of a PR file reaches its callee, and the
+// spot judge reports the lib's refusal of that callee (the lib judgement is part of this judge).
+#[test]
+fn agy16_spot_judge_reports_lib_refusal_of_release_reached_callee() {
+    let ci = "on: pull_request\njobs:\n  publish:\n    uses: ./.github/workflows/callee.yml\n";
+    let callee = "on: workflow_call\njobs:\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
+    let d = dir_with(&[("ci.yml", ci), ("callee.yml", callee)]);
+    red_in(&d, "agy16-release-named-pr-file-callee", "callee.yml");
 }
