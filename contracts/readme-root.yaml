@@ -1,7 +1,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # readme-root — the repository README as a graded document (ONT-001 §5 ONT-4c, Appendix B.4; #3847, PMAT-3847)
 #
-# WHAT IS GRADED. `extract:readme` reads README.md's frontmatter (hand-written; no generator writes it), its headings and its CLAIM fences. A claim fence is a CommonMark
+# WHAT IS GRADED. `extract:readme` reads README.md's frontmatter (hand-written except the `contract_count:` line, which `apr readme` render rewrites), its headings and its CLAIM fences. A claim fence is a CommonMark
 # backtick or tilde fence whose first info token, lower-cased with `{` and `.` stripped, is bash, sh or shell.
 # Every command in one must equal a `run:` line of a merge-path workflow step (push, pull_request,
 # pull_request_target, merge_group; not `if: false`) — `resolves: ci-step`. One no workflow runs is refused by

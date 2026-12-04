@@ -195,7 +195,7 @@ impl<'a> Inputs<'a> {
         Ok(out)
     }
 
-    /// The walked count, inside the markers `scripts/readme_sync.sh` and `pv-readme` maintain.
+    /// The walked count, inside the markers `apr readme` and `pv-readme` maintain.
     fn contracts_count(&self) -> Result<String, String> {
         let n = readme_cmd::walked_count(&self.root.join("contracts")).map_err(|r| r.what)?;
         Ok(format!(

@@ -108,7 +108,7 @@ When run with `PMAT_HUNT=1` (default), each beat emits a manifest of high-risk u
 
 ## Cookbook
 
-End-to-end recipes (data preparation, training, quantization, publishing, serving) live in [`paiml/apr-cookbook`](https://github.com/paiml/apr-cookbook). The examples are pinned and gated by [`contracts/readme-claims-v1.yaml`](../contracts/readme-claims-v1.yaml); the repository is separate, so its counts are not stated here.
+End-to-end recipes (data preparation, training, quantization, publishing, serving) live in [`paiml/apr-cookbook`](https://github.com/paiml/apr-cookbook). The repository is separate; its examples are not pinned in `contracts/readme-claims-v1.yaml`, so its counts are not stated here.
 
 ```text
 git clone https://github.com/paiml/apr-cookbook

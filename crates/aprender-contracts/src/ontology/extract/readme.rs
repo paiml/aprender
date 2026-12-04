@@ -1,6 +1,6 @@
 //! ONT-001 §5 ONT-4c, B.4 — `extract:readme`: a `README.md` becomes a `readme:Readme` node.
 //!
-//! The frontmatter (emitted by `readme_gen` / `scripts/readme_sync.sh`, never hand-written) maps key by key:
+//! The frontmatter (its `contract_count:` line is rewritten by `apr readme` render; the rest is hand-written) maps key by key:
 //! `schema_version` → `readme:schemaVersion`, `kind` → `readme:kind`, each of `entrypoints` → `readme:entrypoint`
 //! (`resolves: path` — it must exist under the repo root), `contract_count` → `readme:contractCount`
 //! (`resolves: census` — it must equal `<contract_dir>/census.json` `n_files`); any other key becomes
