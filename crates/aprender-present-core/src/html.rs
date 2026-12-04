@@ -19,6 +19,19 @@ pub fn escape_html(input: &str) -> String {
     out
 }
 
+/// Prerenders a brick as a complete static HTML document (#7888).
+///
+/// The body is the brick's `to_html` (each widget escapes its own text), the style block is
+/// its `to_css`. The WASM runtime attaches to the body after load.
+#[must_use]
+pub fn prerender(root: &dyn crate::brick_types::Brick) -> String {
+    format!(
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<style>{}</style>\n</head>\n<body>{}</body>\n</html>",
+        root.to_css(),
+        root.to_html()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::escape_html;
@@ -39,5 +52,51 @@ mod tests {
     #[test]
     fn ampersand_is_escaped_once() {
         assert_eq!(escape_html("&amp;"), "&amp;amp;");
+    }
+}
+
+#[cfg(test)]
+mod prerender_tests {
+    use super::prerender;
+    use crate::brick_types::{Brick, BrickAssertion, BrickBudget, BrickVerification};
+    use std::time::Duration;
+
+    struct Stub;
+
+    impl Brick for Stub {
+        fn brick_name(&self) -> &'static str {
+            "stub"
+        }
+        fn assertions(&self) -> &[BrickAssertion] {
+            &[]
+        }
+        fn budget(&self) -> BrickBudget {
+            BrickBudget::default()
+        }
+        fn verify(&self) -> BrickVerification {
+            BrickVerification {
+                passed: vec![],
+                failed: vec![],
+                verification_time: Duration::ZERO,
+            }
+        }
+        fn to_html(&self) -> String {
+            "<h2>Hi</h2>".to_string()
+        }
+        fn to_css(&self) -> String {
+            ".brick-stub { display: block; }".to_string()
+        }
+    }
+
+    #[test]
+    fn prerender_wraps_brick_in_static_document() {
+        let doc = prerender(&Stub);
+        assert!(doc.starts_with("<!DOCTYPE html>"), "{doc}");
+        assert!(
+            doc.contains("<style>.brick-stub { display: block; }</style>"),
+            "{doc}"
+        );
+        assert!(doc.contains("<body><h2>Hi</h2></body>"), "{doc}");
+        assert!(doc.ends_with("</html>"), "{doc}");
     }
 }

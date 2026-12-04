@@ -1,0 +1,13 @@
+name: bad-release
+on:
+  push:
+    tags: ['v*']
+jobs:
+  verify:
+    runs-on: [self-hosted, Linux, clean-room]
+    steps:
+      - run: true
+  publish:
+    runs-on: [self-hosted, Linux, tier2]
+    steps:
+      - run: true

@@ -1,0 +1,8 @@
+on:
+  push:
+    tags-ignore:
+      - 'rc-*'
+jobs:
+  ship:
+    runs-on: [self-hosted, Linux, X64, tier2]
+    steps: []

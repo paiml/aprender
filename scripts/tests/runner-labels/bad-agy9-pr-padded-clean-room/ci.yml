@@ -1,0 +1,5 @@
+on: pull_request
+jobs:
+  t:
+    runs-on: ${{ fromJSON('["self-hosted","Linux","X64"," clean-room "]') }}
+    steps: []

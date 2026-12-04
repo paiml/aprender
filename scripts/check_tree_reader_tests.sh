@@ -40,16 +40,16 @@
 # not excluded: an extra target costs seconds, a missing one costs a red main.
 #
 # Usage:
-#   scripts/check_tree_reader_tests.sh            # derive, diff vs registry; exit 1 on drift
-#   scripts/check_tree_reader_tests.sh --print    # print the derived set (wired half)
+#   scripts/check_tree_reader_tests.sh            # vacuity + unwired ledger; exit 1 on drift
+#   scripts/check_tree_reader_tests.sh --print    # print the derived set (wired half) — the quick tier's list
 #   scripts/check_tree_reader_tests.sh --derive [ROOT]        # the raw derived set
-#   scripts/check_tree_reader_tests.sh --check [ROOT [REG]]   # one registry only
-#   scripts/check_tree_reader_tests.sh --update   # rewrite the registry
+#   scripts/check_tree_reader_tests.sh --check-derived [ROOT] # the derived set is non-empty
+#   scripts/check_tree_reader_tests.sh --update   # rewrite the unwired ledger
 #   scripts/check_tree_reader_tests.sh --self-test
+# There is NO second list: the wired set is derived from the sources on every run.
 set -euo pipefail
 
 ORACLE=${ORACLE:-'"scripts/|"docs/|"README|"contracts/|"\.\./\.\./|"\.\./\.\.|CARGO_MANIFEST_DIR|workspace_root\(|project_root\(|workspace_(path|file)_or_skip!\('}
-REGISTRY_DEFAULT="scripts/tree_reader_tests.txt"
 export ORACLE
 
 # The three mutation switches the --self-test falsifier rows need. They are read
@@ -313,32 +313,11 @@ check_unwired() { # check_unwired <root> <ledger> -> 0 same, 1 drift, 2 env
 # pipefail, so the vacuity row passed for the wrong reason.)
 registry_body() { { grep -v '^#' "$1" || true; } | { grep -v '^[[:space:]]*$' || true; } | LC_ALL=C sort -u; }
 
-check() { # check <root> <registry> -> 0 same, 1 drift, 2 env
-    local root=$1 reg=$2 want have
-    [ -f "$reg" ] || { printf 'ENV   %s missing — run --update to derive it; the quick tier refuses to run without it\n' "$reg"; return 2; }
-    want=$(wired_targets "$root"); have=$(registry_body "$reg")
+check_derived() { # check_derived <root> -> 0 non-empty, 1 vacuous. No registry: the sources ARE the list.
+    local root=$1 want
+    want=$(wired_targets "$root")
     [ -n "$want" ] || { printf 'FAIL  the oracle derived ZERO tree-reader targets under %s — a detector that finds nothing over a real tree is broken, not a pass\n' "$root"; return 1; }
-    if [ "$want" != "$have" ]; then
-        printf 'FAIL  %s drifted from the sources (<: registry only, >: derived only):\n' "$reg"
-        diff <(printf '%s\n' "$have") <(printf '%s\n' "$want") | grep '^[<>]' | sed 's/^/        /' | head -40
-        printf '        run: bash scripts/check_tree_reader_tests.sh --update\n'
-        return 1
-    fi
-    printf 'PASS  %s: %s tree-reader target(s), registry equals the derived set\n' "$reg" "$(printf '%s\n' "$want" | wc -l | tr -d ' ')"
-}
-
-update() { # update <root> <registry>
-    local root=$1 reg=$2
-    { printf '# tool_version=none (derived by scripts/check_tree_reader_tests.sh from the test sources; regenerate with --update, never edit)\n'
-      printf '# Every test target that reads the tree (BSE-17); the quick tier always runs these.\n'
-      printf '# COLUMNS (PMAT-3120): crate<TAB>--lib<TAB>module::path — the module that holds\n'
-      printf '#   the reader (src/a/b.rs -> a::b, src/a/mod.rs -> a, src/lib.rs -> <root>, an\n'
-      printf '#   include!()-pulled file -> the INCLUDING file'"'"'s module). A 2-column\n'
-      printf '#   crate<TAB>--lib is the WHOLE crate: the module was unresolvable and the\n'
-      printf '#   derivation said so on stderr (WARN unresolved-include).\n'
-      printf '# Also: crate<TAB>--test<TAB>name (integration binary) and crate<TAB>--bins.\n'
-      wired_targets "$root"; } > "$reg"
-    printf 'ok    wrote %s (%s target(s))\n' "$reg" "$(registry_body "$reg" | wc -l | tr -d ' ')"
+    printf 'PASS  the sources: %s tree-reader target(s) (derived on every run; no second list)\n' "$(printf '%s\n' "$want" | wc -l | tr -d ' ')"
 }
 
 self_test() {
@@ -449,15 +428,11 @@ unwired|cargo test -p other --test manifest_dir|same test name, ANOTHER package
 unwired|cargo test -p gamma-extra --test manifest_dir|a package that only PREFIXES gamma
 unwired|cargo test -p gamma\ncargo test -p other --test manifest_dir|package and test on DIFFERENT commands
 CASES
-    update "$td" "$td/registry.txt" > /dev/null 2>&1
-    row 0 "registry equals derived -> PASS" '^PASS' bash "$T" --check "$td" "$td/registry.txt"
-    printf 'zeta\t--lib\n' >> "$td/registry.txt"
-    row 1 "a stale registry line -> RED (drift, registry only)" '^FAIL .*drifted' bash "$T" --check "$td" "$td/registry.txt"
-    update "$td" "$td/registry.txt" > /dev/null 2>&1; sed -i '/^beta/d' "$td/registry.txt"
-    row 1 "a missing registry line -> RED (drift, derived only)" '> beta' bash "$T" --check "$td" "$td/registry.txt"
-    row 2 "registry file absent -> ENV (exit 2), never a pass" '^ENV' bash "$T" --check "$td" "$td/absent.txt"
-    mkdir -p "$td/empty/crates/x/tests"; printf '#[test] fn t() {}\n' > "$td/empty/crates/x/tests/t.rs"; printf '# h\n' > "$td/empty/reg.txt"
-    row 1 "a tree with ZERO readers -> RED (vacuity), never a pass" 'derived ZERO' bash "$T" --check "$td/empty" "$td/empty/reg.txt"
+    # THE LIST IS THE SOURCES: no hand-kept registry exists, so the derived check
+    # needs no file. The tree $td has none, and must still pass.
+    row 0 "derived check on a tree with NO registry file -> PASS (no hand-kept list to drift)" '^PASS' bash "$T" --check-derived "$td"
+    mkdir -p "$td/empty/crates/x/tests"; printf '#[test] fn t() {}\n' > "$td/empty/crates/x/tests/t.rs"
+    row 1 "a tree with ZERO readers -> RED (vacuity), never a pass" 'derived ZERO' bash "$T" --check-derived "$td/empty"
     # MUTANT: drop the scripts/ pattern from the oracle -> beta vanishes from the derived set (the falsifier discriminates)
     row 0 "mutant oracle without the scripts/ pattern loses beta --lib lint — this row proves the oracle is load-bearing" 'MUTANT-LOST-BETA' \
         env ORACLE="${ORACLE/\"scripts\/|/}" bash -c "if bash '$T' --derive '$td' 2>/dev/null | grep -q '^beta'; then echo MUTANT-KEPT-BETA; else echo MUTANT-LOST-BETA; fi"
@@ -527,9 +502,9 @@ case "${1:-}" in
     --derive) derive "${2:-.}" ;;
     --print) wired_targets "${2:-.}" ;;
     --print-unwired) unwired_targets "${2:-.}" ;;
-    --check) check "${2:-.}" "${3:-$REGISTRY_DEFAULT}" ;;
+    --check-derived) check_derived "${2:-.}" ;;
     --check-unwired) check_unwired "${2:-.}" "${3:-$UNWIRED_LEDGER_DEFAULT}" ;;
-    --update) update "${2:-.}" "${3:-$REGISTRY_DEFAULT}"; { printf '# tool_version=none (derived by scripts/check_tree_reader_tests.sh --print-unwired; regenerate with --update, never edit)\n'; printf '# Test targets that READ THE TREE and that no workflow runs. Not in the quick\n# tier (it must never be stricter than the full tier), and each line is a\n# finding: a test nothing executes (BSE-17, PMAT-1077).\n'; unwired_targets "${2:-.}"; } > "${4:-$UNWIRED_LEDGER_DEFAULT}"; printf 'ok    wrote %s (%s unwired target(s))\n' "${4:-$UNWIRED_LEDGER_DEFAULT}" "$(unwired_targets "${2:-.}" | grep -c .)" ;;
-    "") check . "$REGISTRY_DEFAULT" && check_unwired . "$UNWIRED_LEDGER_DEFAULT" ;;
-    *) printf 'usage: %s [--print [ROOT] | --derive [ROOT] | --check [ROOT [REG]] | --update [ROOT [REGISTRY]] | --self-test]\n' "$0" >&2; exit 2 ;;
+    --update) { printf '# tool_version=none (derived by scripts/check_tree_reader_tests.sh --print-unwired; regenerate with --update, never edit)\n'; printf '# Test targets that READ THE TREE and that no workflow runs. Not in the quick\n# tier (it must never be stricter than the full tier), and each line is a\n# finding: a test nothing executes (BSE-17, PMAT-1077).\n'; unwired_targets "${2:-.}"; } > "${3:-$UNWIRED_LEDGER_DEFAULT}"; printf 'ok    wrote %s (%s unwired target(s))\n' "${3:-$UNWIRED_LEDGER_DEFAULT}" "$(unwired_targets "${2:-.}" | grep -c .)" ;;
+    "") check_derived . && check_unwired . "$UNWIRED_LEDGER_DEFAULT" ;;
+    *) printf 'usage: %s [--print [ROOT] | --derive [ROOT] | --check-derived [ROOT] | --check-unwired [ROOT [LEDGER]] | --update [ROOT [LEDGER]] | --self-test]\n' "$0" >&2; exit 2 ;;
 esac

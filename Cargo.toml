@@ -24,6 +24,8 @@ members = [
     "crates/aprender-cgp",
     "crates/aprender-quant",
     "crates/aprender-sparse",
+    # --- APR-BIO-001 Phase 1: first-party genomic formats and sequence kernels ---
+    "crates/aprender-bio",
     "crates/aprender-fft",
     "crates/aprender-solve",
     "crates/aprender-rand",

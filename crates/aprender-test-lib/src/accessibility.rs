@@ -19,6 +19,8 @@ pub const MIN_CONTRAST_LARGE: f32 = 3.0;
 
 /// Minimum contrast ratio for UI components (WCAG 2.1 AA)
 pub const MIN_CONTRAST_UI: f32 = 3.0;
+/// Minimum interactive target size in CSS px (WCAG 2.5.8 AA).
+pub const MIN_TARGET_SIZE_CSS_PX: f32 = 24.0;
 
 /// Color represented as RGB values
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +248,106 @@ impl AccessibilityAudit {
         markup_heading_issues(&tags, &mut found);
         for issue in found {
             self.add_issue(issue);
+        }
+    }
+
+    /// Check interactive target sizes against the WCAG 2.5.8 AA minimum
+    /// (24x24 CSS px, `MIN_TARGET_SIZE_CSS_PX`). Each entry is
+    /// `(width, height, context)`. One Major issue is recorded per target
+    /// that is below the minimum in either dimension. A NaN size is refused. Slice of #7904.
+    pub fn check_target_size(&mut self, targets: &[(f32, f32, &str)]) {
+        for (width, height, context) in targets {
+            if !(*width >= MIN_TARGET_SIZE_CSS_PX && *height >= MIN_TARGET_SIZE_CSS_PX) {
+                self.add_issue(
+                    AccessibilityIssue::new(
+                        "2.5.8",
+                        format!("Target size {width}x{height} CSS px is below the 24x24 minimum"),
+                        Severity::Major,
+                    )
+                    .with_context(*context)
+                    .with_fix("Make the interactive target at least 24x24 CSS px"),
+                );
+            }
+        }
+    }
+
+    /// Check a page for exactly one `main` landmark (`<main>` or
+    /// `role="main"`). No main landmark is a WCAG 2.4.1 bypass-blocks failure;
+    /// more than one is a WCAG 1.3.1 structure failure. Slice of #7889.
+    pub fn check_landmarks(&mut self, html: &str) {
+        let tags = scan_tags(html);
+        let mains = tags
+            .iter()
+            .filter(|t| !t.closing)
+            .filter(|t| {
+                t.name.eq_ignore_ascii_case("main")
+                    || markup_attr(t.attrs, "role")
+                        .is_some_and(|r| r.trim().eq_ignore_ascii_case("main"))
+            })
+            .count();
+        match mains {
+            0 => self.add_issue(
+                AccessibilityIssue::new("2.4.1", "Page has no main landmark", Severity::Major)
+                    .with_fix("Wrap the primary content in a <main> element"),
+            ),
+            1 => {}
+            n => self.add_issue(
+                AccessibilityIssue::new(
+                    "1.3.1",
+                    format!("Page has {n} main landmarks; expected one"),
+                    Severity::Major,
+                )
+                .with_fix("Keep a single <main> element per page"),
+            ),
+        }
+    }
+
+    /// Check that no element sets a positive `tabindex`. A positive value
+    /// reorders the tab sequence away from document order (WCAG 2.4.3 focus
+    /// order). `0` and `-1` are allowed. One Major issue per offending element.
+    /// Slice of #7889.
+    pub fn check_focus_order(&mut self, html: &str) {
+        let tags = scan_tags(html);
+        let mut found = Vec::new();
+        for t in tags.iter().filter(|t| !t.closing) {
+            let Some(raw) = markup_attr(t.attrs, "tabindex") else {
+                continue;
+            };
+            if raw.trim().parse::<i32>().is_ok_and(|v| v > 0) {
+                found.push(
+                    AccessibilityIssue::new(
+                        "2.4.3",
+                        format!("Positive tabindex=\"{}\" breaks focus order", raw.trim()),
+                        Severity::Major,
+                    )
+                    .with_context(format!("<{}>", t.name))
+                    .with_fix("Use tabindex=\"0\" or rely on document order"),
+                );
+            }
+        }
+        for issue in found {
+            self.add_issue(issue);
+        }
+    }
+
+    /// Check foreground/background pairs against the WCAG 1.4.3 normal-text
+    /// floor (`MIN_CONTRAST_NORMAL`). One Major issue is recorded per failing
+    /// pair, carrying that pair's context. Slice of #7889.
+    pub fn check_contrast(&mut self, pairs: &[(Color, Color, &str)]) {
+        for (fg, bg, context) in pairs {
+            let before = self.contrast.failing_pairs.len();
+            self.contrast.add_pair(*fg, *bg, *context);
+            if self.contrast.failing_pairs.len() > before {
+                self.add_issue(
+                    AccessibilityIssue::new(
+                        "1.4.3",
+                        "Text contrast is below the WCAG AA minimum",
+                        Severity::Major,
+                    )
+                    .with_context(*context)
+                    .with_fix("Increase contrast ratio to at least 4.5:1 for normal text"),
+                );
+            }
         }
     }
 
@@ -2067,5 +2169,239 @@ mod tests {
             );
             assert!(!audit.contrast.passes_wcag_aa);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod target_size_tests {
+    use super::*;
+
+    // Planted fixtures for the target-size rule (WCAG 2.5.8 AA, #7904).
+    // The minimum interactive target is 24x24 CSS px.
+
+    #[test]
+    fn target_clean_fixture_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(44.0, 44.0, "submit button")]);
+        assert!(audit.passes());
+        assert!(audit.issues.is_empty());
+        assert_eq!(audit.score, 100);
+    }
+
+    #[test]
+    fn target_planted_small_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(16.0, 16.0, "close icon")]);
+        assert!(!audit.passes());
+        assert_eq!(audit.issues.len(), 1);
+        let issue = &audit.issues[0];
+        assert_eq!(issue.wcag_code, "2.5.8");
+        assert_eq!(issue.severity, Severity::Major);
+        assert_eq!(issue.context.as_deref(), Some("close icon"));
+    }
+
+    #[test]
+    fn target_one_short_dimension_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(80.0, 12.0, "tab strip link")]);
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].context.as_deref(), Some("tab strip link"));
+    }
+
+    #[test]
+    fn target_exact_minimum_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(24.0, 24.0, "edge target")]);
+        assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn target_refuses_each_small_and_keeps_clean_ones() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[
+            (48.0, 48.0, "play"),
+            (10.0, 10.0, "dot one"),
+            (24.0, 24.0, "menu"),
+            (8.0, 30.0, "dot two"),
+        ]);
+        assert_eq!(audit.issues.len(), 2);
+        assert_eq!(audit.score, 60);
+    }
+
+    #[test]
+    fn target_nan_width_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(f32::NAN, 48.0, "nan-w")]);
+        assert_eq!(audit.issues.len(), 1);
+    }
+
+    #[test]
+    fn target_nan_height_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(48.0, f32::NAN, "nan-h")]);
+        assert_eq!(audit.issues.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod landmark_rule_tests {
+    use super::*;
+
+    // Planted fixtures for the main-landmark rule (WCAG 2.4.1 / 1.3.1, #7889).
+
+    #[test]
+    fn landmark_clean_fixture_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_landmarks("<header>H</header><main><h1>T</h1></main><footer>F</footer>");
+        assert!(audit.passes(), "{:?}", audit.issues);
+        assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn landmark_role_main_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_landmarks(r#"<div role="main"><p>body</p></div>"#);
+        assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn landmark_missing_main_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_landmarks("<div><p>no landmark here</p></div>");
+        assert!(!audit.passes());
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].wcag_code, "2.4.1");
+        assert_eq!(audit.issues[0].severity, Severity::Major);
+    }
+
+    #[test]
+    fn landmark_closing_main_does_not_count() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_landmarks("<p>x</p></main>");
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].wcag_code, "2.4.1");
+    }
+
+    #[test]
+    fn landmark_two_mains_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_landmarks(r#"<main>a</main><div role="main">b</div>"#);
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].wcag_code, "1.3.1");
+        assert!(audit.issues[0].description.contains("2 main landmarks"));
+    }
+
+    #[test]
+    fn landmark_same_page_same_result() {
+        let html = "<div>no main</div>";
+        let mut a = AccessibilityAudit::new();
+        let mut b = AccessibilityAudit::new();
+        a.check_landmarks(html);
+        b.check_landmarks(html);
+        assert_eq!(a.score, b.score);
+        assert_eq!(a.issues.len(), b.issues.len());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod contrast_rule_tests {
+    use super::*;
+
+    // Planted fixtures for the text-contrast rule (WCAG 1.4.3, #7889).
+    // #999999 on white is about 2.85:1, below the 4.5:1 normal-text floor.
+    const LIGHT_GREY: Color = Color::new(0x99, 0x99, 0x99);
+    const WHITE: Color = Color::new(255, 255, 255);
+    const BLACK: Color = Color::new(0, 0, 0);
+
+    #[test]
+    fn contrast_clean_fixture_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_contrast(&[(BLACK, WHITE, "body text")]);
+        assert!(audit.passes());
+        assert!(audit.issues.is_empty());
+        assert_eq!(audit.score, 100);
+    }
+
+    #[test]
+    fn contrast_planted_low_ratio_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_contrast(&[(LIGHT_GREY, WHITE, "footer link")]);
+        assert!(!audit.passes());
+        assert_eq!(audit.issues.len(), 1);
+        let issue = &audit.issues[0];
+        assert_eq!(issue.wcag_code, "1.4.3");
+        assert_eq!(issue.severity, Severity::Major);
+        assert_eq!(issue.context.as_deref(), Some("footer link"));
+        assert!(!audit.contrast.passes_wcag_aa);
+        assert_eq!(audit.contrast.failing_pairs.len(), 1);
+    }
+
+    #[test]
+    fn contrast_refuses_each_failing_pair_and_keeps_clean_ones() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_contrast(&[
+            (BLACK, WHITE, "heading"),
+            (LIGHT_GREY, WHITE, "caption"),
+            (LIGHT_GREY, WHITE, "hint"),
+        ]);
+        assert_eq!(audit.issues.len(), 2);
+        assert_eq!(audit.contrast.pairs_analyzed, 3);
+        assert_eq!(audit.score, 60);
+    }
+}
+
+#[cfg(test)]
+mod focus_order_rule_tests {
+    use super::*;
+
+    // Planted fixtures for the focus-order rule (WCAG 2.4.3, #7889).
+
+    #[test]
+    fn focus_clean_fixture_passes() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_focus_order(
+            r#"<a href="/x">x</a><div tabindex="0">d</div><p tabindex="-1">p</p>"#,
+        );
+        assert!(audit.passes(), "{:?}", audit.issues);
+        assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn focus_positive_tabindex_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_focus_order(r#"<button tabindex="3">go</button>"#);
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].wcag_code, "2.4.3");
+        assert_eq!(audit.issues[0].severity, Severity::Major);
+        assert_eq!(audit.issues[0].context.as_deref(), Some("<button>"));
+    }
+
+    #[test]
+    fn focus_each_positive_element_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_focus_order(
+            r#"<a tabindex="2">a</a><input tabindex="1"><b tabindex="0">ok</b>"#,
+        );
+        assert_eq!(audit.issues.len(), 2);
+    }
+
+    #[test]
+    fn focus_non_numeric_tabindex_ignored() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_focus_order(r#"<div tabindex="abc">x</div>"#);
+        assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn focus_same_page_same_result() {
+        let html = r#"<a tabindex="5">a</a>"#;
+        let mut a = AccessibilityAudit::new();
+        let mut b = AccessibilityAudit::new();
+        a.check_focus_order(html);
+        b.check_focus_order(html);
+        assert_eq!(a.score, b.score);
+        assert_eq!(a.issues.len(), b.issues.len());
     }
 }

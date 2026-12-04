@@ -718,6 +718,19 @@ jobs:
           yq_ver="$("$yq_src" --version)" || true
           grep -Eq 'version v4\.52\.2$' <<<"$yq_ver" || { echo "::error::yq at $yq_src is not v4.52.2"; exit 1; }
           cp "$yq_src" "${GITHUB_WORKSPACE}/.ci-bin/yq"
+          # jq 1.8.2 for the one-gate parity self-test (its --live mode).
+          # The sovereign-ci image ships no jq, so stage the same pinned, sha256-verified asset
+          # ci.yml's x86-main pin step uses, under .ci-bin where the container's PATH prefix reads it.
+          case "$(uname -m)" in
+            x86_64) jq_url="https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64"; jq_sha256=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f ;;
+            aarch64 | arm64) jq_url="https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64"; jq_sha256=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309 ;;
+            *) echo "::error::no pinned jq for arch $(uname -m)"; exit 1 ;;
+          esac
+          curl -fsSL --retry 3 --retry-delay 5 -o "${GITHUB_WORKSPACE}/.ci-bin/jq" "$jq_url"
+          printf '%s  %s\n' "$jq_sha256" "${GITHUB_WORKSPACE}/.ci-bin/jq" | sha256sum -c -
+          chmod +x "${GITHUB_WORKSPACE}/.ci-bin/jq"
+          jq_ver=$("${GITHUB_WORKSPACE}/.ci-bin/jq" --version)
+          [ "$jq_ver" = "jq-1.8.2" ] || { echo "::error::the pinned jq reports '$jq_ver', not jq-1.8.2"; exit 1; }
           docker run --rm \
           -e CI -e GITHUB_ACTIONS -e GITHUB_REF -e GITHUB_SHA -e GITHUB_REPOSITORY -e GITHUB_RUN_ID -e GITHUB_EVENT_NAME -e GITHUB_WORKFLOW \
             -v "${GITHUB_WORKSPACE}:/workspace" \
@@ -918,8 +931,8 @@ jobs:
           done
           exit "$rc"
       # BSE-17 quick tier, part 2: every test target that reads the tree, from
-      # scripts/tree_reader_tests.txt (derived; the guard has already proved the
-      # registry equals the sources in this run).
+      # `scripts/check_tree_reader_tests.sh --print` (derived from the sources on this run; there is no
+      # list file to drift).
       #
       # PMAT-1098 (#3084) — ONE BUILD GRAPH. This step used to expand `targets`
       # into a `&&` chain of one `cargo nextest run -p CRATE ...` per crate: 26
@@ -942,7 +955,7 @@ jobs:
       # `--exclude` crates are held verbatim from the full tier's `--workspace
       # --lib` line above and for the same reason stated there — under --workspace
       # feature unification pulls the cuda driver in, and those crates have their
-      # own steps. None of them appears in the registry (check_tree_reader_tests.sh
+      # own steps. None of them appears in the derived list (check_tree_reader_tests.sh
       # reads this exclude list out of this file and drops their targets), so the
       # exclusion removes nothing the filterset asks for.
       - name: "Σ-executed: keep the quick selected-crates junit (the next nextest run overwrites it)"
@@ -977,7 +990,7 @@ jobs:
           # on 17 min of tests. A token is crate:--lib[:MOD] | crate:--bins |
           # crate:--test:NAME, so the package is the first field. The three
           # GPU/SIMD crates are excluded by the registry guard already
-          # (check_tree_reader_tests.sh); filtered here again so a registry
+          # (check_tree_reader_tests.sh); filtered here again so a derived
           # drift can never pull them into a clean-room run.
           pkgs="$(printf '%s\n' "${targets[@]}" | cut -d: -f1 | sort -u \
                   | grep -vxE 'aprender-(gpu|cuda-edge|compute)' | sed 's/^/-p /' | tr '\n' ' ')"
@@ -2068,7 +2081,12 @@ jobs:
           set -euo pipefail
           root=$(git rev-parse --show-toplevel)
           ru=${RUSTUP_HOME:-$HOME/.rustup}; ca=$HOME/.cargo; tc=$(readlink -f "$(dirname "$(dirname "$(rustup which rustc --toolchain 1.93.0)")")")
-          ch=${CARGO_HOME:-$HOME/.cargo}
+          # the job's own cargo home (GUARD_CARGO_HOME), never a runner-wide CARGO_HOME: the runner's is root-owned (m5 rc=101, 35ccdafa1c)
+          . scripts/guard_cargo_home.sh || exit 1
+          setsid --wait bash scripts/check_guard_cargo_home.sh
+          ch=$(guard_cargo_home "${GUARD_CARGO_HOME:-}" "${CARGO_HOME:-}" "${HOME:-}") || exit 1
+          # exported so the host-only pinning step (check_verifier_pinning.sh -> pv_bin.sh) builds under the job's cargo home too
+          export CARGO_HOME="$ch"
           # a /sccache mount this user cannot write fails the cc-rs build script (main run 44583965968): probe, else a temp dir
           sc=$(bash "$root/scripts/ci/sccache_probe.sh" "${SCCACHE_HOST_DIR:-$HOME/.cache/sccache}")
           # pinned by digest, never :stable (pace condition 7); bump with the image
@@ -2110,7 +2128,8 @@ jobs:
           fi
           # the proof that the split costs the guard nothing: the host build equals a host-only second build (12)
           t0=$(date +%s)
-          n=$(CARGO_TARGET_DIR="$td" cargo build -v -p aprender-contracts-cli --bin pv --bin pv-sat --features update-check,build-sha 2>&1 | grep -c ' Running `' || true)
+          # the probe fails on a failed build (rc read before the count), so it never reads as 0 units
+          n=$(bash scripts/guard_host_rebuild.sh "$ch" "$td") || exit 1
           printf 'host cargo build after the container build: %s compile commands, %s s\n' "$n" "$(( $(date +%s) - t0 ))"
           if [ "$n" -gt 12 ]; then
             echo "FAIL  the host rebuilt $n units after the container build (host-only second build is 12): env/toolchain mismatch"
