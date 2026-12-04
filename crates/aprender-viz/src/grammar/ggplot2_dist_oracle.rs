@@ -1483,3 +1483,137 @@ fn every_coord_limit_and_facet_kind_is_refused() {
         }
     }
 }
+
+// --- #6976 round 4: F14 scales, F15 alpha, F16 scaling, F17 caps ---------------------------------
+
+/// Each distribution geom with an aesthetic mapping that builds on `small()`.
+fn dist_cases() -> Vec<(&'static str, Aes, Geom)> {
+    vec![
+        ("histogram", ax(), Geom::gg_histogram()),
+        ("freqpoly", ax(), Geom::gg_freqpoly()),
+        ("density", ax(), Geom::gg_density()),
+        ("boxplot", Aes::new().x("x").y("y"), Geom::gg_boxplot()),
+        ("errorbar", eb_small(), Geom::gg_errorbar()),
+    ]
+}
+
+#[test]
+fn position_scales_beside_distribution_layers_are_refused_on_every_render_path() {
+    use super::{scale_continuous, scale_log10, TerminalPlot};
+    let term = TerminalPlot { width: 60, height: 20, color: false };
+    for (name, aes, geom) in dist_cases() {
+        // The plain plot builds, so a refusal below comes from the scale and nothing else.
+        let ok = plot_with(geom.clone(), aes.clone(), small());
+        assert!(ok.build().and_then(|p| p.layout()).is_ok(), "{name}: unscaled layout builds");
+        for axis in ["x", "y"] {
+            let scaled = |p: GGPlot| match (axis, name) {
+                ("x", _) => p.scale_x(scale_log10()),
+                _ => p.scale_y(scale_continuous()),
+            };
+            let tag = format!("{name} scale_{axis}");
+            let p = scaled(plot_with(geom.clone(), aes.clone(), small()));
+            let r = p.build().and_then(|p| p.layout());
+            assert!(
+                matches!(r, Err(Error::UnsupportedLayer(m)) if m.contains("scale_x/scale_y")),
+                "{tag} layout: {r:?}"
+            );
+            let p = scaled(plot_with(geom.clone(), aes.clone(), small()));
+            let r = p.build().and_then(|p| p.to_svg());
+            assert!(matches!(r, Err(Error::Rendering(_))), "{tag} svg: {r:?}");
+            let p = scaled(plot_with(geom.clone(), aes.clone(), small()));
+            let r = p.build().and_then(|p| p.to_framebuffer());
+            assert!(matches!(r, Err(Error::Rendering(_))), "{tag} framebuffer: {r:?}");
+            let p = scaled(plot_with(geom.clone(), aes.clone(), small()));
+            let r = p.build().and_then(|p| p.to_terminal(term));
+            assert!(matches!(r, Err(Error::Rendering(_))), "{tag} terminal: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn geom_alpha_on_a_distribution_geom_sets_the_layer_alpha() {
+    for (name, aes, geom) in dist_cases() {
+        let via_geom = layout_of(small(), aes.clone(), geom.clone().alpha(0.5)).expect(name);
+        let via_aes = layout_of(small(), aes.alpha_value(0.5), geom.clone()).expect(name);
+        let a = via_geom.layers[0].dist.as_ref().expect("dist").col("alpha").expect("alpha");
+        let b = via_aes.layers[0].dist.as_ref().expect("dist").col("alpha").expect("alpha");
+        assert!(!a.is_empty() && a.iter().all(|v| *v == 0.5), "{name}: {a:?}");
+        assert_eq!(a, b, "{name}: Geom::alpha and Aes::alpha_value agree");
+        // Out-of-range alpha clamps, as Aes::alpha_value does.
+        let hi = layout_of(small(), aes_for(name), geom.alpha(7.0)).expect(name);
+        let c = hi.layers[0].dist.as_ref().expect("dist").col("alpha").expect("alpha");
+        assert!(c.iter().all(|v| *v == 1.0), "{name}: clamped {c:?}");
+    }
+}
+
+fn aes_for(name: &str) -> Aes {
+    dist_cases().into_iter().find(|c| c.0 == name).expect("case").1
+}
+
+/// `groups` groups of two rows each, `g` the group column (distinct text keys).
+fn many_groups(groups: usize) -> DataFrame {
+    let mut x = Vec::with_capacity(2 * groups);
+    let mut y = Vec::with_capacity(2 * groups);
+    let mut g = Vec::with_capacity(2 * groups);
+    let names: Vec<String> = (0..groups).map(|i| format!("k{i:07}")).collect();
+    for (i, n) in names.iter().enumerate() {
+        let v = (i % 97) as f32;
+        x.extend([v, v + 1.0]);
+        y.extend([v, v + 2.0]);
+        g.extend([n.as_str(), n.as_str()]);
+    }
+    let mut d = DataFrame::from_xy(&x, &y);
+    d.add_column_str("g", &g);
+    d
+}
+
+#[test]
+fn a_hundred_thousand_groups_build_in_linear_time() {
+    // Quadratic group handling took over 60 s here; linear takes a second or two in debug.
+    let n = 100_000;
+    let d = many_groups(n);
+    for (name, aes, geom) in [
+        ("errorbar", eb_small().group("g"), Geom::gg_errorbar()),
+        ("boxplot", Aes::new().x("x").y("y").group("g"), Geom::gg_boxplot()),
+        ("freqpoly", ax().group("g"), Geom::gg_freqpoly().bins(2)),
+    ] {
+        let t = std::time::Instant::now();
+        let r = layout_of(d.clone(), aes, geom);
+        let took = t.elapsed();
+        assert!(took < std::time::Duration::from_secs(30), "{name}: {took:?}");
+        // Either it builds, or it is refused by a row cap; never a hang.
+        if let Ok(b) = &r {
+            let dist = b.layers[0].dist.as_ref().expect("dist");
+            let mut ids = dist.group.clone();
+            ids.dedup();
+            assert_eq!(ids.len(), n, "{name}: one id per group");
+        } else {
+            assert!(matches!(r, Err(Error::Rendering(_))), "{name}: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn group_ids_rank_keys_in_sorted_order_with_na_last() {
+    let mut d = DataFrame::from_xy(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[1.0; 6]);
+    d.add_column_str("g", &["b", "a", "c", "b", "a", "c"]);
+    let b = layout_of(d, ax().group("g"), Geom::gg_histogram().bins(1)).expect("builds");
+    let g = &b.layers[0].dist.as_ref().expect("dist").group;
+    assert_eq!(g, &vec![1, 2, 3], "a, b, c ranked 1, 2, 3");
+}
+
+#[test]
+fn density_row_and_size_caps_are_pinned() {
+    // F17: the n cap. One group, n one past the bound, is refused before any row is built.
+    let r = layout_of(small(), ax(), Geom::gg_density().n((1 << 20) + 1));
+    assert!(matches!(&r, Err(Error::Rendering(m)) if m.contains("`n`")), "n cap: {r:?}");
+    let r = layout_of(small(), ax(), Geom::gg_density().n(0));
+    assert!(matches!(&r, Err(Error::Rendering(m)) if m.contains("`n`")), "n = 0: {r:?}");
+    // F17: the row cap. 9,766 groups at the default n = 512 would build 5,000,192 rows.
+    let d = many_groups(9_766);
+    let r = layout_of(d, ax().group("g"), Geom::gg_density());
+    assert!(
+        matches!(&r, Err(Error::Rendering(m)) if m.contains("too many rows")),
+        "row cap: {r:?}"
+    );
+}

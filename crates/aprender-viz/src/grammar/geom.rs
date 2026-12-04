@@ -280,11 +280,14 @@ impl Geom {
         self
     }
 
-    /// Set the area alpha.
+    /// Set the area alpha. On a distribution geom (`gg_histogram`, `gg_freqpoly`, `gg_density`,
+    /// `gg_boxplot`, `gg_errorbar`) it sets the layer's fixed alpha, as `geom_*(alpha = a)` does.
     #[must_use]
     pub fn alpha(mut self, alpha: f32) -> Self {
         if let GeomType::Area { alpha: ref mut a } = self.geom_type {
             *a = alpha.clamp(0.0, 1.0);
+        } else if matches!(self.geom_type, GeomType::Dist(_)) {
+            self.aes = Some(self.aes.take().unwrap_or_default().alpha_value(alpha));
         }
         self
     }

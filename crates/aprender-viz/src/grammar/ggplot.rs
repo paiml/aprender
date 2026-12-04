@@ -691,6 +691,13 @@ impl BuiltGGPlot {
     /// no finite value to train on (ggplot2 would return an infinite range there).
     pub fn layout(&self) -> Result<BuiltLayout> {
         if self.layers.iter().any(dist::is_dist) {
+            // `dist::layout` takes no scale spec: a `scale_x`/`scale_y` would be dropped silently.
+            if self.x_scale.is_some() || self.y_scale.is_some() {
+                return Err(Error::UnsupportedLayer(
+                    "scale_x/scale_y with distribution layers: layout() does not apply position \
+                     scales to them",
+                ));
+            }
             return dist::layout(&self.data, &self.aes, &self.layers, &self.coord, &self.facet);
         }
         path::require_default_coord(&self.layers, &self.coord)?;

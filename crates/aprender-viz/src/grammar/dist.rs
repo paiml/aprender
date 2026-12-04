@@ -15,6 +15,7 @@
 
 use crate::color::Rgba;
 use crate::error::{Error, Result};
+use std::collections::BTreeMap;
 
 use super::aes::Aes;
 use super::build::{BuiltLayer, BuiltLayout, PositionScale};
@@ -396,12 +397,12 @@ fn group_ids(data: &DataFrame, aes: &Aes) -> Result<Vec<i64>> {
     let mut distinct = ks.clone();
     distinct.sort_by(key_order);
     distinct.dedup_by(|a, b| key_order(a, b).is_eq());
+    // `distinct` is sorted by `key_order`, so a binary search finds each key's rank in O(log g).
     Ok(ks
         .iter()
         .map(|k| {
             distinct
-                .iter()
-                .position(|d| key_order(d, k).is_eq())
+                .binary_search_by(|d| key_order(d, k))
                 .map_or(-1, |p| i64::try_from(p + 1).unwrap_or(i64::MAX))
         })
         .collect())
@@ -460,16 +461,15 @@ fn paint_fill(aes: &Aes, default: Paint) -> Paint {
     }
 }
 
-/// Distinct group ids of `rows`, ascending.
-fn groups_of(gid: &[i64], rows: &[usize]) -> Vec<i64> {
-    let mut g: Vec<i64> = rows.iter().filter_map(|i| gid.get(*i).copied()).collect();
-    g.sort_unstable();
-    g.dedup();
-    g
-}
-
-fn rows_in(gid: &[i64], rows: &[usize], g: i64) -> Vec<usize> {
-    rows.iter().copied().filter(|i| gid.get(*i) == Some(&g)).collect()
+/// `rows` split by group id in one pass: group id to its rows, each in input order, keys ascending.
+fn rows_by_group(gid: &[i64], rows: &[usize]) -> BTreeMap<i64, Vec<usize>> {
+    let mut by: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for &i in rows {
+        if let Some(g) = gid.get(i) {
+            by.entry(*g).or_default().push(i);
+        }
+    }
+    by
 }
 
 fn pick(v: &[f64], rows: &[usize]) -> Vec<f64> {
@@ -523,17 +523,18 @@ fn stat_bin(inp: &Input<'_>, range: (f64, f64), freqpoly: bool) -> Result<(Table
         return Err(Error::EmptyData);
     }
     let bins = bins_for(inp.spec, range)?;
-    let groups = groups_of(&inp.gid, &rows);
+    let by_group = rows_by_group(&inp.gid, &rows);
     let nbin = bins.breaks.len().saturating_sub(1)
         + if freqpoly || inp.spec.pad.unwrap_or(false) { 2 } else { 0 };
-    if nbin.saturating_mul(groups.len()) > MAX_OUTPUT_ROWS {
+    if nbin.saturating_mul(by_group.len()) > MAX_OUTPUT_ROWS {
         return Err(refuse("the layer would build too many rows"));
     }
+    let ngroups = by_group.len();
     let pad = freqpoly || inp.spec.pad.unwrap_or(false);
     let mut t = Table::default();
     let mut out_groups = Vec::new();
-    for g in &groups {
-        let gx = pick(&xs, &rows_in(&inp.gid, &rows, *g));
+    for g in by_group.keys() {
+        let gx = pick(&xs, &by_group[g]);
         let b = bin_vector(&gx, &bins, pad);
         t.extend("count", &b.count);
         t.extend("x", &b.x);
@@ -551,12 +552,12 @@ fn stat_bin(inp: &Input<'_>, range: (f64, f64), freqpoly: bool) -> Result<(Table
     t.set("y", count.clone());
     if !freqpoly {
         // position_stack(): per bin, the highest group id sits at the bottom.
-        let per = count.len() / groups.len().max(1);
+        let per = count.len() / ngroups.max(1);
         let mut ymin = vec![0.0; count.len()];
         let mut ymax = vec![0.0; count.len()];
         for b in 0..per {
             let mut cum = 0.0;
-            for gi in (0..groups.len()).rev() {
+            for gi in (0..ngroups).rev() {
                 let idx = gi * per + b;
                 ymin[idx] = cum;
                 cum += count[idx];
@@ -622,14 +623,14 @@ fn stat_density(inp: &Input<'_>, range: (f64, f64)) -> Result<(Table, Vec<i64>)>
     if rows.is_empty() {
         return Err(Error::EmptyData);
     }
-    let groups = groups_of(&inp.gid, &rows);
-    if spec.n.saturating_mul(groups.len()) > MAX_OUTPUT_ROWS {
+    let by_group = rows_by_group(&inp.gid, &rows);
+    if spec.n.saturating_mul(by_group.len()) > MAX_OUTPUT_ROWS {
         return Err(refuse("the layer would build too many rows"));
     }
     let mut t = Table::default();
     let mut out_groups = Vec::new();
-    for g in &groups {
-        let gx = pick(&xs, &rows_in(&inp.gid, &rows, *g));
+    for (g, grows) in &by_group {
+        let gx = pick(&xs, grows);
         let len = density_group(spec, &gx, *g, range, &mut t)?;
         out_groups.extend(std::iter::repeat(*g).take(len));
     }
@@ -743,10 +744,9 @@ fn stat_boxplot(inp: &Input<'_>) -> Result<(Table, Vec<i64>, Vec<Vec<f64>>)> {
         return Err(Error::EmptyData);
     }
     let mut stats: Vec<(BoxStat, f64, f64)> = Vec::new();
-    for g in groups_of(&inp.gid, &rows) {
-        let grows = rows_in(&inp.gid, &rows, g);
-        let gy = pick(&ys, &grows);
-        let gx = pick(&xs, &grows);
+    for (&g, grows) in &rows_by_group(&inp.gid, &rows) {
+        let gy = pick(&ys, grows);
+        let gx = pick(&xs, grows);
         stats.push(box_stat(&gy, &gx, g, spec, width));
     }
     let boxes: Vec<Box2> = stats
