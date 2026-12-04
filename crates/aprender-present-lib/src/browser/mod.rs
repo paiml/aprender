@@ -15,6 +15,8 @@ pub mod entry;
 #[cfg(target_arch = "wasm32")]
 pub mod events;
 #[cfg(target_arch = "wasm32")]
+pub mod map_lab;
+#[cfg(target_arch = "wasm32")]
 pub mod showcase;
 #[cfg(target_arch = "wasm32")]
 pub mod video_dom;
