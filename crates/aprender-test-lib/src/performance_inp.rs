@@ -53,6 +53,11 @@ impl InteractionTimings {
 
     /// Fail when INP exceeds `limit_ms`, or when INP was not measured.
     pub fn check_inp(&self, limit_ms: f64) -> ProbarResult<()> {
+        if !limit_ms.is_finite() || limit_ms < 0.0 {
+            return Err(ProbarError::AssertionError {
+                message: "inp: limit must be finite and >= 0".to_string(),
+            });
+        }
         if self.rejected > 0 {
             return Err(ProbarError::AssertionError {
                 message: format!(
@@ -138,6 +143,25 @@ mod tests {
         // Mutation: record() accepting a negative duration (a slow run reads green) turns this red.
         assert!(fixture(&[450.0, -1.0]).check_inp(200.0).is_err());
         assert!(fixture(&[10.0, -5.0]).check_inp(200.0).is_err());
+    }
+
+    #[test]
+    fn nan_limit_fails_closed() {
+        // Mutation: dropping the limit guard (`v > NaN` is false => Ok) turns this red.
+        let err = fixture(&[450.0])
+            .check_inp(f64::NAN)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("limit must be finite"), "{err}");
+        assert!(fixture(&[10.0]).check_inp(f64::NAN).is_err());
+    }
+
+    #[test]
+    fn infinite_limit_fails_closed() {
+        // Mutation: accepting an infinite limit (everything passes) turns this red.
+        assert!(fixture(&[450.0]).check_inp(f64::INFINITY).is_err());
+        assert!(fixture(&[10.0]).check_inp(f64::NEG_INFINITY).is_err());
+        assert!(fixture(&[10.0]).check_inp(-1.0).is_err());
     }
 
     #[test]
