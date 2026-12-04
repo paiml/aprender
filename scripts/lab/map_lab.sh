@@ -402,7 +402,8 @@ record_timing() {
     [[ "${ts}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || fail "commit timestamp unreadable: '${ts}'"
     [[ "${TIMING_RUN:-1}" =~ ^[0-9]+$ ]] || fail "TIMING_RUN must be digits: '${TIMING_RUN}'"
     [[ "${PWD}" == "${REPO_ROOT}" ]] || fail "run from the repo root (${REPO_ROOT}), not ${PWD}: the receipt path is relative"
-    out_file="evidence/map5-timing/${ts}-run${TIMING_RUN:-1}.json"
+    # Keyed on the commit SHA as well as its time: two commits in one second must not collide.
+    out_file="evidence/map5-timing/${ts}-${sha:0:12}-run${TIMING_RUN:-1}.json"
     [[ ! -e "${out_file}" ]] || fail "receipt already exists for this commit: ${out_file} (never overwrite evidence)"
     mkdir -p "evidence/map5-timing"
     {
