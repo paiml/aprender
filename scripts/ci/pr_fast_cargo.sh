@@ -59,15 +59,16 @@ case "$mode" in
     [ "$compute" = 0 ] || run test -p aprender-compute --lib --locked
     run check "${all[@]}" --all-targets --locked
     run test "${all[@]}" --tests --no-run --locked
-    # one --test per target WITHOUT required-features (the plan's list; `--test '*'` also matches gated targets, which
-    # cargo refuses while their features are off). A crate with no such target gets a skip line, never a silent pass.
+    # The plan's list (targets WITHOUT required-features; `--test '*'` also matches gated targets, which cargo refuses
+    # while their features are off). Per crate, ONE cargo call holds every listed target as --test <name>; a crate with
+    # none gets a skip line, never a silent pass. A missing list is an error.
     if [ "${#integ[@]}" -gt 0 ] && [ ! -f "$plan/tests.txt" ]; then echo "::error::no test list in $plan" >&2; exit 1; fi
     for c in "${integ[@]+"${integ[@]}"}"; do
-      n=0
+      targs=()
       while read -r pc tn; do
-        if [ "$pc" = "$c" ]; then run test -p "$c" --test "$tn" --locked; n=$((n + 1)); fi
+        if [ "$pc" = "$c" ]; then targs+=(--test "$tn"); fi
       done < "$plan/tests.txt"
-      [ "$n" -gt 0 ] || echo "skip $c: every test target needs features that are off"
+      if [ "${#targs[@]}" -eq 0 ]; then echo "skip $c: every test target needs features that are off"; else run test -p "$c" "${targs[@]}" --locked; fi
     done
     ;;
   *) echo "::error::unknown plan mode '$mode'" >&2; exit 1 ;;

@@ -134,6 +134,11 @@ has "bin-only lint has no --lib" "^clippy -p top --bins --locked"
 if TESTS='' cargo_run SOME @never@ "gonly direct test"; then ok; else no "gonly run"; fi
 hasnot "gonly: no per-target test run" "^test -p gonly --test "
 if grep -qxF "skip gonly: every test target needs features that are off" "$t/cargo.out"; then ok; else no "gonly: no skip line: $(tail -n 2 "$t/cargo.out")"; fi
+# two plain targets of one crate: exactly ONE cargo test call holds both, in list order
+if TESTS=$'leaf plain\nleaf second' cargo_run SOME @never@ "leaf direct test"; then ok; else no "two-target run"; fi
+n="$(grep -c '^test -p leaf --test ' "$t/cargo.log" || true)"
+if [ "$n" = 1 ]; then ok; else no "two targets: want 1 test call holding --test, got $n: $(grep '^test -p leaf' "$t/cargo.log" | tr '\n' ';')"; fi
+has "two targets: one call with both, in order" "^test -p leaf --test plain --test second --locked$"
 if cargo_run NONE @never@ && [ ! -s "$t/cargo.log" ]; then ok; else no "NONE must run no cargo"; fi
 for f in clippy nextest "-p aprender-compute" "-p aprender --tests"; do
   if cargo_run ALL "$f"; then no "ALL swallowed a failing [$f]"; else ok; fi
