@@ -37,15 +37,22 @@ pub fn pvscore_10dim(score: &CodebaseScore) -> f64 {
         score.defect_patterns,
     ];
 
-    // Only include measured dimensions (> 0). D6-D10 default to 0 when
-    // not populated; excluding them avoids zeroing the entire score.
-    let measured: Vec<f64> = dims
-        .iter()
-        .filter(|&&d| d > 0.0)
-        .map(|d| d * 100.0)
-        .collect();
+    // CodebaseScore still encodes "not measured" as 0.0 (see #7912 for the wiring follow-up).
+    let opt = dims.map(|d| if d > 0.0 { Some(d) } else { None });
+    pvscore_from_dims(&opt)
+}
+
+/// Geometric mean over the measured dimensions. `None` = not measured (excluded);
+/// `Some(0.0)` = measured zero, which drives the score to 0 (#7912).
+#[allow(clippy::cast_precision_loss)]
+#[must_use]
+pub fn pvscore_from_dims(dims: &[Option<f64>; 10]) -> f64 {
+    let measured: Vec<f64> = dims.iter().flatten().map(|d| d * 100.0).collect();
 
     if measured.is_empty() {
+        return 0.0;
+    }
+    if measured.iter().any(|d| *d <= 0.0) {
         return 0.0;
     }
 
@@ -136,5 +143,25 @@ mod tests {
         let score = make_score([0.0; 10]);
         let pv = pvscore_10dim(&score);
         assert!(pv.abs() < 1e-9, "All zeros should give 0.0, got {pv}");
+    }
+}
+
+#[cfg(test)]
+mod not_measured_tests {
+    use super::pvscore_from_dims;
+
+    // #7912: "not measured" must be distinct from a measured zero.
+    #[test]
+    fn measured_zero_makes_score_zero() {
+        let mut dims = [Some(1.0); 10];
+        dims[2] = Some(0.0);
+        assert!(pvscore_from_dims(&dims).abs() < 1e-9);
+    }
+
+    #[test]
+    fn unmeasured_dimension_is_excluded() {
+        let mut dims = [Some(1.0); 10];
+        dims[2] = None;
+        assert!((pvscore_from_dims(&dims) - 100.0).abs() < 1e-6);
     }
 }
