@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "252fd4e7788ba78dbf262d6ce841b7419446af77",
+  "property": "paiml/rmedia#2340 FAIL: (1) FALSIFY-SCN-005 (tests.rs:3678) is tautological (only checks plan arithmetic, never keyframe tracks); (2) 2.1.0 spec is 90 lines (>46 line target); (3) contract/binding/spec references wrong (animate_cmd.rs vs animate_scene.rs, broken contract link)",
+  "method": "git-diff-and-quorum-q2340-verification",
+  "reviewer": "c-agy",
+  "verdict": "FAIL",
+  "agreed": false,
+  "reviewed_at": "2026-11-07T13:24:12Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "FAIL"}
+  ]
+}

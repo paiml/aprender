@@ -1,0 +1,18 @@
+- id: PMAT-7534
+  github_issue: 7534
+  item_type: task
+  title: 'fix red main: PP-LLAMA-001 s12 rows 13,15-21 expired (D6) fail guard-tree#m15'
+  status: planned
+  priority: critical
+  assigned_to: null
+  created: 2026-11-28T03:32:24Z
+  updated: 2026-11-28T03:32:24Z
+  spec: null
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:code
+  notes: null
+  epic: 6809

@@ -1,0 +1,18 @@
+- id: PMAT-7532
+  github_issue: 7532
+  item_type: task
+  title: 'MAP-0 spec for aprender-viz realtime WASM maps: fix findings F1-F5 and pv contracts (PR #7519)'
+  status: planned
+  priority: high
+  assigned_to: null
+  created: 2026-11-28T01:21:17Z
+  updated: 2026-11-28T01:21:17Z
+  spec: null
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:docs
+  notes: null
+  epic: 6809

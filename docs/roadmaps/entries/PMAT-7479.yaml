@@ -1,0 +1,19 @@
+- id: PMAT-7479
+  github_issue: 7479
+  item_type: task
+  title: 'First-run U-00: first-run harness as a pv contract (GH #7479, PR #7494)'
+  status: planned
+  priority: medium
+  assigned_to: null
+  created: 2026-11-27T20:49:07Z
+  updated: 2026-11-27T20:49:07Z
+  spec: null
+  acceptance_criteria:
+  - one PR adding contracts/first-run-ux-v1.yaml, pv validate green, its tests red on apr 0.75.4, not wired as a required check.
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:code
+  notes: null
+  epic: 7477

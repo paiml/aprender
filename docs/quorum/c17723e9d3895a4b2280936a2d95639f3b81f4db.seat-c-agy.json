@@ -1,0 +1,16 @@
+{
+  "pr": 3272,
+  "repo": "paiml/infra",
+  "head": "c17723e9d3895a4b2280936a2d95639f3b81f4db",
+  "head_sha": "c17723e9d3895a4b2280936a2d95639f3b81f4db",
+  "seat": "seat-c-agy",
+  "reviewer": "agy",
+  "model": "gemini-3.1-pro",
+  "verdict": "PASS",
+  "agreed": true,
+  "timestamp": "2026-11-07T14:04:00Z",
+  "property": "PMAT-3271: declare mem64 label on the 7 gx10 seats in fleet/routing.yaml (NOAH 11:42 CET ruling 1)",
+  "method": "git -C /home/noah/cop/infra-sink show c17723e9d3895a4b2280936a2d95639f3b81f4db && python3 YAML validation on fleet/routing.yaml and docs/roadmaps/entries/PMAT-3271.yaml && gh pr view 3272 -R paiml/infra --json statusCheckRollup",
+  "BlockingFindings": [],
+  "notes": "Verified mem64 label added to all 7 gx10 seats (gx10-blackwell, gx10-build, gx10-eph, gx10-pool1..4) in fleet/routing.yaml + PMAT-3271 roadmap entry; all required CI checks green."
+}

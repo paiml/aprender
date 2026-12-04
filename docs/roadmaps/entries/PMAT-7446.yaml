@@ -1,0 +1,18 @@
+- id: PMAT-7446
+  github_issue: 7446
+  item_type: task
+  title: 'PR-body guard: non-JSON gh api read as not_measured'
+  status: planned
+  priority: high
+  assigned_to: null
+  created: 2026-11-25T18:32:42Z
+  updated: 2026-11-25T18:32:42Z
+  spec: null
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:code
+  notes: null
+  epic: 3863

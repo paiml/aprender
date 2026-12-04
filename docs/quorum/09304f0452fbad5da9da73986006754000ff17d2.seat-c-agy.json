@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "09304f0452fbad5da9da73986006754000ff17d2",
+  "property": "paiml/rmedia#2340 FAIL: 2.1.0 spec length fixed (45 <= 46 lines), but 3 Opus findings from q2340 remain unaddressed: (1) FALSIFY-SCN-005 (crates/rmedia-core/src/scene_spec/tests.rs:124) only checks c.plan frame=round(secs*30), never inspecting c.keyframes.elements; (2) scene-spec-v1.yaml:20 and binding.yaml:3549 cite animate_cmd.rs instead of animate_scene.rs; (3) docs/specifications/scene-spec.md:3 contract link ../../contracts/scene-spec-v1.yaml is broken",
+  "method": "git-diff-and-test-inspection",
+  "reviewer": "c-agy",
+  "verdict": "FAIL",
+  "agreed": false,
+  "reviewed_at": "2026-11-07T13:24:12Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "FAIL"}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "56419c85efb3a3fa11b98cba9a9b23f77209eac9",
+  "property": "paiml/rmedia#2357 FAIL: RMV-001 v0.9.9 s15:315,324 CB-3 falsifier ('Change "variance of four" to "five": build fails', also quoted in claims.rs:6) is unmet: tokens() in crates/rmedia-terminal/src/claims.rs:26 uses Regex v?\d+(?:\.\d+)* which ignores spelled-out English number words ('four' -> 'five' returns 0 unresolved claims), and claims::unresolved has 0 call sites outside unit tests",
+  "method": "git-diff-and-rmv-001-cb3-verification",
+  "reviewer": "c-agy",
+  "verdict": "FAIL",
+  "agreed": false,
+  "reviewed_at": "2026-11-07T13:24:12Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "FAIL"}
+  ]
+}

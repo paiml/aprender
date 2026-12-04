@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "9f39d90edcae05d851225d785d458c34ca841452",
+  "property": "paiml/agentic-data-science#195 D46/D48: make lab-preview + labs/c05-final/tests/readme-run.sh + readme-falsify.sh (21/21 CI checks green incl. lab-image)",
+  "method": "git-diff-and-ci-21-of-21-check-verification",
+  "reviewer": "c-agy",
+  "verdict": "PASS",
+  "agreed": true,
+  "reviewed_at": "2026-11-07T13:37:20Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "PASS"}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "7ae2c7839f9894f59b3eefef66cf1f91772a008d",
+  "property": "paiml/rmedia#2355 rmedia-terminal A-5 type wall: terminal text only via demo.json handle + 100% line coverage (6/6 demo::tests pass)",
+  "method": "git-diff-and-cargo-test-rmedia-terminal-demo-tests",
+  "reviewer": "c-agy",
+  "verdict": "PASS",
+  "agreed": true,
+  "reviewed_at": "2026-11-07T13:24:12Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "PASS"}
+  ]
+}

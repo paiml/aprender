@@ -235,6 +235,12 @@ getenv() { # getenv <name> -- ENV override, else the process environment
     fi
 }
 
+# shard_target_dir <I> <K> <GUARD_TARGET_DIR> -- sets REPLY to this shard's own cargo target dir; rc 1 when not sharded or no base dir
+shard_target_dir() {
+    [ -n "$2" ] && [ -n "$3" ] || return 1
+    REPLY="${3}/pv-shard-${1}of${2}"
+}
+
 # resolve <value> -- ${{ e }} -> its runtime value; rc 1 when one cannot be resolved
 resolve() {
     local v=$1 out="" e name val hit
@@ -389,6 +395,10 @@ cmd_run() {
                 esac
             done < <(jqj -j --arg j "$job" '(.[$j + (if has($j + "-shard") then "-shard" else "" end)].env // {}) | to_entries[] | "\(.key)\u0000\(.value | tostring)\u0000"')
         fi
+        # #7017 child 8: guard shards that run at once on one runner shared ONE cargo target dir, so pv_bin.sh refused
+        # the other shard's binary ("WRONG-TREE pv BINARY", guard-cargo m30 rc=3, main run 43430038433). Each shard builds
+        # into its own dir under its own GUARD_TARGET_DIR. An unsharded run keeps the target dir it had.
+        if shard_target_dir "$shard_i" "$shard_k" "$(getenv GUARD_TARGET_DIR)"; then ENV[CARGO_TARGET_DIR]="$REPLY"; fi
         [ "$ci" = true ] || job_steps_ok "$job"
         # jq writes the records to a file first: a jq that dies mid-stream behind <(...)
         # would end the loop early with no error, and the unread steps would vanish.

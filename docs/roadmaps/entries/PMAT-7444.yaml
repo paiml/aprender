@@ -1,0 +1,19 @@
+- id: PMAT-7444
+  github_issue: 7444
+  item_type: task
+  title: 'docs: trim CLAUDE.md under half, move history to docs/agent-rules-history.md (#7444)'
+  status: planned
+  priority: medium
+  assigned_to: null
+  created: 2026-11-28T03:14:50Z
+  updated: 2026-11-28T03:14:50Z
+  spec: null
+  acceptance_criteria:
+  - one PR brings CLAUDE.md under half of 37459 bytes with every rule and quoted instruction kept verbatim (moved history in docs/agent-rules-history.md); the PR states before and after byte counts.
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:docs
+  notes: null
+  epic: 3998

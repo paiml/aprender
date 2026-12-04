@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "c83ec12d70e1c628d777147d14d0c407ccc614cc",
+  "property": "paiml/agentic-data-science#197 D50 P1c: gate-lean.sh bans user-declared axioms via lean-axiom-scan.sh + 6-arm planted-axiom falsifier (20/20 CI checks green)",
+  "method": "git-diff-and-ci-20-of-20-check-verification",
+  "reviewer": "c-agy",
+  "verdict": "PASS",
+  "agreed": true,
+  "reviewed_at": "2026-11-07T13:37:20Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "PASS"}
+  ]
+}

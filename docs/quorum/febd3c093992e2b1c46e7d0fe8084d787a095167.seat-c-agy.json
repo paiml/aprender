@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "febd3c093992e2b1c46e7d0fe8084d787a095167",
+  "property": "paiml/agentic-data-science#194 FAIL: lean/AgenticDS/scripts/emit-demo-json.sh:21-26 emits top-level 'demos: [{id,command,exit,stdout}]' instead of 'commands: [{id,argv,cmd,cwd,stdout,stderr,exit_code}]' + top-level 'host' required by rmedia-terminal::demo (#2355), rmedia-cli::recorder::seal (#2351), and rmedia-cli::recorder::canon (#2359)",
+  "method": "cross-repo-schema-verification-against-rmedia-2351-2355-2359",
+  "reviewer": "c-agy",
+  "verdict": "FAIL",
+  "agreed": false,
+  "reviewed_at": "2026-11-07T13:37:20Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "FAIL"}
+  ]
+}

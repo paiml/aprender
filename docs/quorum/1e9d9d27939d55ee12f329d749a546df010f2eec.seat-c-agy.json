@@ -1,0 +1,20 @@
+{
+  "pr": 198,
+  "repo": "paiml/agentic-data-science",
+  "head": "1e9d9d27939d55ee12f329d749a546df010f2eec",
+  "head_sha": "1e9d9d27939d55ee12f329d749a546df010f2eec",
+  "seat": "seat-c-agy",
+  "reviewer": "agy",
+  "model": "gemini-3.1-pro",
+  "verdict": "FAIL",
+  "agreed": false,
+  "timestamp": "2026-11-07T14:17:30Z",
+  "property": "D50 P1c: gate-lean.sh refuses any user-declared axiom and parity CI passes",
+  "method": "gh pr view 198 -R paiml/agentic-data-science --json statusCheckRollup && git -C /home/noah/src/agentic-data-science show 1e9d9d27939d55ee12f329d749a546df010f2eec",
+  "BlockingFindings": [
+    "CI check parity fails on 1e9d9d27939d55ee12f329d749a546df010f2eec (mergeStateStatus: UNSTABLE).",
+    "lean/AgenticDS/scripts/scan-axiom-decls.sh:4 regex ^[[:space:]]*(@\\[[^]]*\\][[:space:]]*)?((private|protected|unsafe)[[:space:]]+)*axiom[[:space:]] misses noncomputable axiom, scoped axiom, local axiom, multiple @[...] attributes, and inline/after-semicolon declarations.",
+    "Duplicates paiml/agentic-data-science#197 @ c83ec12d70e1c628d777147d14d0c407ccc614cc (already 20/20 CI green and CLEAN with comment/string stripping + 6-arm planted-axiom falsifier)."
+  ],
+  "notes": "FAIL: parity CI check fails, regex misses noncomputable/scoped/local/multi-attr axiom declarations, and PR duplicates already-green PR #197."
+}

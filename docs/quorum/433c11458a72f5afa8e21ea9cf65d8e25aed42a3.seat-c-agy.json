@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "433c11458a72f5afa8e21ea9cf65d8e25aed42a3",
+  "property": "paiml/rmedia#2358 web publish-preview: accept AXLE drill-card kind (RMV-001 v0.9.9 s16, D43/D50, 11/11 publish::tests pass)",
+  "method": "git-diff-and-cargo-test-rmedia-web-publish-tests",
+  "reviewer": "c-agy",
+  "verdict": "PASS",
+  "agreed": true,
+  "reviewed_at": "2026-11-07T13:24:12Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "PASS"}
+  ]
+}

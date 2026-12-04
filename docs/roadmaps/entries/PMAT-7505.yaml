@@ -1,0 +1,20 @@
+- id: PMAT-7505
+  github_issue: 7505
+  item_type: task
+  title: 'Re-parent-safe: re-verify audit cites (GH #7505, PR #7506)'
+  status: planned
+  priority: medium
+  assigned_to: null
+  created: 2026-11-27T20:48:59Z
+  updated: 2026-11-27T20:48:59Z
+  spec: null
+  acceptance_criteria:
+  - every serve-router row's cited line on main names its route (checked by grep);
+  - '`scripts/check_dogfood_coverage.sh` PASSES on the branch `audit/7484-router-rows` (measured: PASS, b897d9843).'
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:code
+  notes: null
+  epic: 7477

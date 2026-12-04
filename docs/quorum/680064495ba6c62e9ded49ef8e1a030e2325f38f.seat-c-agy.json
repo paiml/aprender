@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "680064495ba6c62e9ded49ef8e1a030e2325f38f",
+  "property": "paiml/rmedia#2359 recorder canon: one canonical host+cwd for c05 recordings, prompt rewrite refused (D50 P1a-wall, 5/5 recorder::canon::tests pass)",
+  "method": "git-diff-and-cargo-test-rmedia-cli-recorder-canon-tests",
+  "reviewer": "c-agy",
+  "verdict": "PASS",
+  "agreed": true,
+  "reviewed_at": "2026-11-07T13:24:12Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "PASS"}
+  ]
+}

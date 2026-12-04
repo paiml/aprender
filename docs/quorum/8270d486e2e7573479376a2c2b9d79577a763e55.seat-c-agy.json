@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "8270d486e2e7573479376a2c2b9d79577a763e55",
+  "property": "paiml/rmedia#2354 FAIL: adding R7 transformations and updating NOT-RUN in crates/rmedia-cli/src/image_cmd/audit.rs broke verbs::human_parity::image_audit_through_the_derived_tree_matches_the_shipped_golden (crates/rmedia-cli/src/verbs/human_parity.rs:735, CI job 128411452967)",
+  "method": "cargo-test-and-ci-job-128411452967-verification",
+  "reviewer": "c-agy",
+  "verdict": "FAIL",
+  "agreed": false,
+  "reviewed_at": "2026-11-07T13:24:12Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "FAIL"}
+  ]
+}

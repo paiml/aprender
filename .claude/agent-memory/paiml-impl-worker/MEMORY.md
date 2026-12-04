@@ -1,4 +1,62 @@
 # paiml-impl-worker Memory
 
+- [contracts gate regen with PV_BIN override (PMAT-7510)](project_contracts_gate_regen_pv_bin.md) — no `check` mode; regen is one step; PV_BIN skips cargo; detached-HEAD commits
+
+- [minimap viewport rect + click-to-world (PMAT-7651, MAP-6)](project_minimap_viewport_mapb6.md) — visible box uses viewport/2 half-extent; per-corner clamp; fully-outside collapses to edge
+- [geo reader (GeoJSON/TopoJSON) in aprender-viz](project_geo_reader_topojson.md) — reader.rs layout, exact dyadic TopoJSON fixtures, single-file rustfmt fix
+
 - [pmat cognitive-complexity gate: decompose via helper extraction](project_pmat_cognitive_gate_decomposition.md) — comprehensions/ternaries/sums drive cognitive score; pre-commit hook only runs complexity/SATD/doc/task-id, not repo shell guards
-- [spec_conformance.py strips ** / * from every cell before any regex sees it](project_spec_conformance_strip_md_quirk.md) — write cell regexes post-strip_md; --selftest fixtures are bash mk_root trees; SPEC_CONFORMANCE_TODAY overrides "today" for D6
+- [spec-conformance scanner strips ** / * from every cell before any regex sees it](project_spec_conformance_strip_md_quirk.md) — scanner is the Rust driver (Python removed PMAT-7534 2d); write cell regexes post-strip_md
+- [present-widgets build/test patterns](project_present_widgets_build.md) — remote acceptance script, Widget/Brick pattern, Modal/RecordingCanvas test idioms
+- [pv CLI subcommand patterns](project_pv_cli_patterns.md) — how to add a pv verb, stale bin:command pin, RED-commit stub trick
+- [contracts gate on a remote build host without .git](project_contracts_gate_remote.md) — throwaway git repo trick, witness json, shapes pre-existing FAIL, pv pin list tracks the snapshot
+- [Quick-tier selection + shared-target trap](project_quick_tier_selection.md) — ci_test_tier.sh owns path->crate mapping; planted-defect copy reuses stale binary
+- [t2fw13 load gate](project_remote_host_load_gate.md) — host can sit at load 80+/12 threads; write code, do not commit unbuilt, return partial
+- [fmt gate on new viz files](project_fmt_gate_new_files.md) — fmt --check exit 1 is the signal (nightly-only warnings are noise); fix with rustfmt on the new files, re-run acceptance
+- [pv contract YAML colon pitfall](project_pv_contract_yaml_colon_pitfall.md) — `: ` inside a plain scalar fails pv validate; pv extract then drops that contract's triples
+- [viz polygon fill + SVG golden traps](project_viz_polygon_fill_svg_golden.md) — geo/fill.rs, path_even_odd hook; golden needs background(None); fmt warnings flood output
+- [hex grid (geo/hex.rs) + hand-derived cut-cell fixture](project_hex_grid_geo_map3.md) — pointy-top layout, cube rounding, cap-area trick for reference areas (MAP-3)
+- [geo spatial index (PolygonIndex / PointIndex) in aprender-viz](project_geo_spatial_index.md) — uniform grid, ring-search stop bound + slack, oracle shares rings_contain
+- [cargo-memcap wrapper refuses cargo build on noah-Lambda-Vector](project_cargo_memcap_wrapper.md) — LD1 argv form only; clippy refused too; do not route around
+- [#4600 input_not_consumed unreachable via run_agent_loop](project_4600_loop_refusal_reachability.md) — loop refusal is context_overflow; the record measures the same query
+- [pmat query first call in a fresh worktree can time out at 120 s](project_pmat_query_fresh_worktree_timeout.md) — Read the cited lines instead; retry pmat only with explicit timeout
+- [quorum-review Claude lane seating](project_quorum_review_claude_lane_seating.md) — author ids excluded from lanes; agy falls back to gemini dupes; lint fails without a claude-code lane
+- [dogfood evidence_path cite verification (#7370)](project_dogfood_cite_verification.md) — row 76 quoted commas break awk; ~167 rows drift on name check; self-test fixtures need named items
+- [gh-comply-hook refuses gh pr create with Refs-only bodies and heredocs](project_gh_comply_hook_pr_create.md) — use -R + --body-file; R5 needs Closes #N even for draft
+- [d6 port: §12 DAG rules D1-D4 in aprender-ci-tools](project_d6_port_dag_rules_ci_tools.md) — D4 unreachable from text path; hook skips tests; e2e flake under load
+- [d6 ledger port L0-L3 in aprender-ci-tools (PMAT-7534)](project_d6_ledger_port_rust.md) — Cf table hand-written (Unicode 13), casefold approx, bash selftest = cross-check
+- [spec_conformance §6 Rust port: hand surface scanner, untick rs: surfaces, alias needs the long name in-row](project_spec_conformance_sec6_port.md) — PMAT-7534; live parity via SEC6_PARITY_OUT
+- [qwen4_exp tool tests: sorted fixture keys vs serde_json preserve_order (#7459, fixed #7463)](project_qwen4exp_key_order_7459.md) — workspace shards red on insertion order; RED repro with -p aprender-core -p aprender-ci-tools
+- [ci-tools guard under cargo-memcap](project_ci_tools_guard_under_memcap.md) — build the ci-tools binary in the LD1 form, point CI_TOOLS_BIN at it; partial copies fake C3
+- [map-url codec layout + proptest persistence off + zsh rustfmt glob trap](project_map_url_codec_layout.md) — src/map_url/ (PMAT-7547); mutations via sed then git checkout
+- [roadmap.yaml regen = aprender-rollup fold](project_roadmap_fold_regen.md) — make roadmap-aggregate still calls python3; refold with the Rust binary, never hand-edit
+- [MAP-7 slice 1: lens registry, histogram brush, lens switch](project_map7_lens_histogram.md) — switch/brush entry points, history-guard and oracle traps
+- [geo branch split (PMAT-7509 ph1): fixtures travel with the slice that compiles them](project_geo_branch_split_7509.md) — stacked slices via git apply --3way; reduced mod.rs per slice
+- [MAP-3 restack onto split geo branch: test-file conflicts, pub(super) trap, polygon-coord clash](project_geo_restack_conflicts_7511.md) — rebuilding a conflicted file from HEAD drops auto-merged visibility; diff test NAMES not lines
+- [geo review fixes (PMAT-7509 MAP-1a)](project_geo_review_fixes_7509.md) — outputs include R; AlbersUsa contiguous min y -0.2358 R; fragment 895 enables geo; underflow fixture
+- [map1b scale refusal ordering in draw_frame](project_map1b_scale_refusal_order.md) — coord_geo scale check must precede geo draw; scope to Geo, not whole check
+- [hex map scale refusal (PMAT-7511 review)](project_hex_map_scale_refusal.md) — geom_hex skips anything after geo_plot::draw; refusal keys on is_map; Polar on hex gives UnsupportedLayer
+- [viz theme renderer colour audit (PMAT-7507)](project_viz_theme_renderer_colour_audit.md) — which Theme fields to_framebuffer/to_svg honour; text_color ignored; facet strip hardcoded grey
+- [midnight palette on maps (PMAT-7507)](project_midnight_map_palette.md) — polygon palette index, hex midnight ramp, geo_midnight_tests.rs
+- [midnight theme contract + registry files a new contract touches (PMAT-7507)](project_midnight_theme_contract_registry.md) — real test names cited; contracts.nt/census/README not auto-regenerated
+- [midnight map outlines (PMAT-7507 map_border)](project_midnight_map_outline_border.md) — Theme::map_border ring outlines in geo_plot.rs; `$VAR` env-prefix trap; pmat index ANDON
+- [geo_plot unreachable error closures (PMAT-7507)](project_geo_plot_unreachable_closures.md) — flat hex scale fold; to_svg runs draw_frame first so svg_path_d error is pre-empted; fill_error
+- [area fill panel clip traps (PMAT-7507)](project_area_fill_panel_clip_7507.md) — 5% x expansion puts last point at col 250; right margin is theme bg; facet overpaint; contract apostrophe needs ''
+- [render_area_row no-baseline return is an equivalent mutant (PMAT-7507)](project_render_area_row_baseline_equivalent.md) — no output-visible RED; reach-check via ylim(-inf); zsh $VAR env-prefix 127 trap
+- [aprender-viz geo lib test build can exceed 10-min Bash limit](project_viz_geo_test_build_detached.md) — run detached with EXIT marker, bounded wait
+- [map_feed resume: client ahead of server is a snapshot (PMAT-7552)](project_map_feed_resume_ahead.md) — FutureSeq removed; ring capacity 0 is correct, no clamp
+- [map polygon layer colour + one fit over all layers (PMAT-7509 map1b)](project_map_polygon_layer_colour.md) — effective colour per layer, single fit across layers, zero-area refusal; cargo check refused by memcap
+- [FNV literal via bash arithmetic (PMAT-7552)](project_fnv_literal_bash_check.md) — offset basis saturates as hex in bash; use signed decimal; check the "a" vector first
+- [bundle nested test paths (PMAT-7512 S2)](project_bundle_nested_test_paths.md) — #[path] test modules under a submodule need crate::bundle:: imports; geo gate skips bundle tests
+- [bundle builder (PMAT-7512 S4)](project_bundle_builder_s4.md) — bundle-build feature; BundleError::Build needs decode.rs in scope; rustfmt before commit
+- [apr map bundle CLI wiring (PMAT-7512 S5)](project_map_bundle_cli_s5.md) — Commands::Map wiring, FALSIFY-CLI-006 needs subcommands key, csv strips BOM
+- [bundle store + loader (PMAT-7512 S6a)](project_bundle_store_s6a.md) — SharedStore/Loader; lazy missing-part check precedes the OnceCell; fixture digest collisions
+- [map4 browser smoke fixture + page + lab script (PMAT-7512 S6b)](project_map4_browser_smoke_s6b.md) — fixture regen env, CASE/DONE page protocol, zsh env-assignment trap
+- [map4 store in-flight claim + supplied-name check (PMAT-7512 S6c)](project_map4_store_inflight_supply.md) — begin_fetch/fail_fetch, SupplyError is store-local, wasm refuses overlap
+- [map copy_link + urlstate '#' convention (PMAT-7734)](project_map_copy_link_pmat7734.md) — encode has no leading '#'; UrlState is in map::urlstate; encode Err unreachable publicly
+- [map tooltip model (PMAT-7735, MAP-6)](project_map_tooltip_model_7735.md) — Tooltip::for_cell refusals; stub-body RED so the failure is an assertion
+- [map overlay set (PMAT-7736)](project_map_overlays_set_7736.md) — OverlaySet refusals reuse Malformed labels; check_point enforces MAX_COORD
+- [map drag pan sign + history refusal reach (PMAT-7737)](project_map_drag_pan_7737.md) — drag = pan(next-prev); centre moves -d/scale; apply refusal unreachable for camera events
+- [map9 cfg-form scanner (PMAT-7771)](project_map9_cfg_form_scanner.md) — syn target-gate scanner; span-locations for lines; browser/ pre-MAP violations keep repo_is_clean red
+- [cli-roles surface guard (apr-cli, PMAT-7512 S6)](project_cli_roles_surface_guard.md) — role types live in crates/aprender-common; as_path/as_str convert back; guard RED shows 7 failures
+- [ratchet gate "sibling diff empty" clause vs a later cherry-pick (PMAT-7510 m17)](project_ratchet_gate_sibling_diff_clause.md) — the clause is unsatisfiable when a later step changes a file it diffs; flag, do not edit

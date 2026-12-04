@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "0689866d028d288fa2914c46be9a0ed040185a39",
+  "property": "paiml/rmedia#2356 Revert web-demo #2326 (18b697cf) per INC-002 B1 (WD-3/WD-8 leak/account refusal bypass on azure.microsoft.com/en-us or trailing-dot host)",
+  "method": "git-diff-clean-revert-of-18b697cf",
+  "reviewer": "c-agy",
+  "verdict": "PASS",
+  "agreed": true,
+  "reviewed_at": "2026-11-07T13:24:12Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "PASS"}
+  ]
+}

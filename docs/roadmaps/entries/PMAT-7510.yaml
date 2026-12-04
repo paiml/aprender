@@ -1,0 +1,21 @@
+- id: PMAT-7510
+  github_issue: 7510
+  item_type: task
+  title: 'MAP-2 (APR-MAP-001): wasm32 build guard and nightly LAB job for the viz browser harness (PR #7529)'
+  status: planned
+  priority: medium
+  assigned_to: null
+  created: 2026-11-28T01:29:05Z
+  updated: 2026-11-28T01:29:05Z
+  spec: null
+  acceptance_criteria:
+  - '[ ] The build fails on a planted `use std::os::unix::fs::PermissionsExt;` in a present crate'
+  - '[ ] the smoke test fails on a planted one-colour change'
+  - '[ ] the size record is a committed file that the script rewrites and a stale file fails the script'
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:code
+  notes: null
+  epic: 7507

@@ -1,0 +1,18 @@
+{
+  "pr": 196,
+  "repo": "paiml/agentic-data-science",
+  "head": "9161923ba8cf5614316213e1cd643a0537c4b0d6",
+  "head_sha": "9161923ba8cf5614316213e1cd643a0537c4b0d6",
+  "seat": "seat-c-agy",
+  "reviewer": "agy",
+  "model": "gemini-3.1-pro",
+  "verdict": "FAIL",
+  "agreed": false,
+  "timestamp": "2026-11-07T13:48:30Z",
+  "property": "D50 P1b: M1V02.lean same-sum 1/10+2/10=3/10 in Q vs Float false and contract alignment",
+  "method": "git -C /home/noah/src/agentic-data-science show 9161923ba8cf5614316213e1cd643a0537c4b0d6:contracts/ads-lean-examples-m1-v1.yaml",
+  "BlockingFindings": [
+    "contracts/ads-lean-examples-m1-v1.yaml:18 still specifies 1/3 + 1/3 + 1/3 = 1 in Q in equations.m1_example_facts.formula whereas M1V02.lean now computes (1/10 + 2/10 : Q) = 3/10; update contracts/ads-lean-examples-m1-v1.yaml:18 so the contract formula matches M1V02.lean."
+  ],
+  "notes": "FAIL: contracts/ads-lean-examples-m1-v1.yaml:18 formula still says 1/3 + 1/3 + 1/3 = 1 in Q instead of 1/10 + 2/10 = 3/10 in Q."
+}

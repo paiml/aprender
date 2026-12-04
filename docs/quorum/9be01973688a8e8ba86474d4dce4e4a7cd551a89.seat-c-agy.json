@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "9be01973688a8e8ba86474d4dce4e4a7cd551a89",
+  "property": "paiml/rmedia#2344 web preview-board + make preview + D50 P1e LAB learner view + P1g build-header & Cache-Control: no-store (note: merge conflict with #2326 clears once revert #2356 merges)",
+  "method": "git-diff-and-cargo-test-rmedia-web-board-tests",
+  "reviewer": "c-agy",
+  "verdict": "PASS",
+  "agreed": true,
+  "reviewed_at": "2026-11-07T13:24:12Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "PASS"}
+  ]
+}

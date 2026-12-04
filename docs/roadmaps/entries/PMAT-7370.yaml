@@ -1,0 +1,19 @@
+- id: PMAT-7370
+  github_issue: 7370
+  item_type: task
+  title: 'Verify dogfood evidence_path cites (GH #7370; PR #7469)'
+  status: planned
+  priority: medium
+  assigned_to: null
+  created: 2026-11-27T18:46:12Z
+  updated: 2026-11-27T18:46:12Z
+  spec: null
+  acceptance_criteria:
+  - 'Tracks paiml/aprender#7370 (dogfood coverage gate: evidence_path cites not verified). Covered by PR #7469 (fix/7370-evidence-path, head ab5fc365e). Gate content: requires non-author quorum bound to the head.'
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:code
+  notes: null
+  epic: 3863

@@ -1,0 +1,13 @@
+{
+  "schema": "reviews-v1",
+  "head": "08d2da66b70e42f10f56e5b67a7977bd42769cf2",
+  "property": "paiml/rmedia#2351 recorder seal: A-6 frames-vs-demo.json diff reading real demo.json schema (argv/stdout/stderr, 6/6 recorder::seal::tests pass)",
+  "method": "git-diff-and-cargo-test-rmedia-cli-recorder-seal-tests",
+  "reviewer": "c-agy",
+  "verdict": "PASS",
+  "agreed": true,
+  "reviewed_at": "2026-11-07T13:24:12Z",
+  "lanes": [
+    {"seat": "c-agy", "family": "gemini", "model": "gemini-4-argon-high", "verdict": "PASS"}
+  ]
+}

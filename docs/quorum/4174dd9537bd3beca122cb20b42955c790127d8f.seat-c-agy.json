@@ -1,0 +1,18 @@
+{
+  "pr": 2344,
+  "repo": "paiml/rmedia",
+  "head": "4174dd9537bd3beca122cb20b42955c790127d8f",
+  "head_sha": "4174dd9537bd3beca122cb20b42955c790127d8f",
+  "seat": "seat-c-agy",
+  "reviewer": "agy",
+  "model": "gemini-3.1-pro",
+  "verdict": "FAIL",
+  "agreed": false,
+  "timestamp": "2026-11-07T14:04:00Z",
+  "property": "D44/D45/D46/P1g: rmedia-web preview-board merge with origin/main compiles across all feature sets",
+  "method": "gh api repos/paiml/rmedia/actions/jobs/128422593116/logs | grep error\\[E0599\\]",
+  "BlockingFindings": [
+    "crates/rmedia-cli/src/web_cmd.rs fails to compile without feature \"web\" (CI job 128422593116 workspace-test-shard min/minimal and lint): error[E0599]: no variant named PublishPreview found for enum web_cmd::WebCommand and error[E0599]: no variant named Lineage found for enum web_cmd::WebCommand, because the merge resolution in crates/rmedia-cli/src/web_cmd.rs dropped PublishPreview/Lineage variants (or gated them on #[cfg(feature = \"web\")]) while keeping their unit tests ungated in mod tests."
+  ],
+  "notes": "FAIL: merge resolution in crates/rmedia-cli/src/web_cmd.rs broke minimal/no-default-features build with E0599 missing PublishPreview and Lineage variants on WebCommand."
+}
