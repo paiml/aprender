@@ -32,9 +32,19 @@ const CLEAN_ROOM_ARRAYS: [&[&str]; 3] = [
     &["self-hosted", "linux", "clean-room"],
     &["self-hosted", "macos", "arm64", "mini-builder"],
 ];
-/// The release runner label (RUNNER-LABELS-PLAN step 3, #7832): the clean-room release pool with the `release` label.
-/// Exactly this set is an allowed direct release-job row; any other extra label stays refused.
-const RELEASE_RUNNER_ROW: &[&str] = &["self-hosted", "linux", "x64", "clean-room", "release"];
+/// Labels a direct release job may land on (ruling 2, RUNNER-LABELS-PLAN step 3, #7832): the clean-room release pool,
+/// with or without `x64`, with or without the `release` label. A release job's label set must contain `self-hosted`
+/// and `clean-room`, and every label must come from this list. Any other label (tier2, burst-*, spot-*, pr-only, an
+/// unknown) is refused, and so is an empty set.
+const RELEASE_LABELS: [&str; 5] = ["self-hosted", "linux", "x64", "clean-room", "release"];
+
+/// True when a decoded release label set is the clean-room release pool: it names `self-hosted` and `clean-room`,
+/// and every label is in [`RELEASE_LABELS`]. Labels are compared lowercased (they are lowercased upstream).
+fn release_set_ok(o: &Labels) -> bool {
+    o.iter().any(|l| l == "self-hosted")
+        && o.iter().any(|l| l == "clean-room")
+        && o.iter().all(|l| RELEASE_LABELS.contains(&l.as_str()))
+}
 const ALLOWED_MATRIX_ROWS: [&[&str]; 5] = [
     &["self-hosted", "linux", "x64", "clean-room"],
     &["self-hosted", "linux", "x64", "cuda", "yoga"],
@@ -592,7 +602,7 @@ fn release_fails(
             Ok(outs) => {
                 for o in outs {
                     let exact = CLEAN_ROOM_ARRAYS.iter().any(|a| labels_eq(&o, a));
-                    all_clean &= exact || labels_eq(&o, RELEASE_RUNNER_ROW);
+                    all_clean &= exact || release_set_ok(&o);
                     fails.extend(release_outcome_fail(
                         cx.wf,
                         id,
@@ -630,8 +640,8 @@ fn release_outcome_fail(
             )
         });
     }
-    let allowed = labels_eq(o, RELEASE_RUNNER_ROW)
-        || (from_matrix && ALLOWED_MATRIX_ROWS.iter().any(|a| labels_eq(o, a)));
+    let allowed =
+        release_set_ok(o) || (from_matrix && ALLOWED_MATRIX_ROWS.iter().any(|a| labels_eq(o, a)));
     (!(exact || allowed)).then(|| {
         job_fail(
             wf,

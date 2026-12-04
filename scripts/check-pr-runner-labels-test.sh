@@ -99,6 +99,8 @@ expect_red "matrix flow-map row spot+cuda" "$fx/bad-release-matrix-spot-cuda-flo
 expect_red "release job with job-level uses: and no runs-on (unjudged callee)" "$fx/bad-release-uses-delegate"
 expect_red "release job runs-on clean-room array plus a generic extra label" "$fx/bad-release-extra-generic-label"
 expect_pass "release job on the sanctioned release row (clean-room, release; RUNNER-LABELS-PLAN step 3)" "$fx/good-release-label"
+expect_pass "release job on the clean-room release set without X64 (ruling 2; main rc-cut.yml shape)" "$fx/good-release-no-x64"
+expect_red "release job with an unknown label beyond the release set (fail closed)" "$fx/bad-release-unknown-label"
 expect_pass "real .github/workflows" "$here/../.github/workflows"
 
 # Release workflows must exist in the real tree: a missing one passed silently before (review of #7781).

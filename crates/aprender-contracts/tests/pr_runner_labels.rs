@@ -84,6 +84,8 @@ const FIXTURES: &[(&str, bool)] = &[
     ("bad-release-uses-delegate", false),
     ("bad-release-extra-generic-label", false),
     ("good-release-label", true),
+    ("good-release-no-x64", true),
+    ("bad-release-unknown-label", false),
 ];
 
 #[test]
