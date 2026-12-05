@@ -107,6 +107,8 @@ ${{ (vars.CUSTOM == 'true' && vars.X64) || '["self-hosted","Linux","X64"]' }}
 [self-hosted, not.X64]
 [self-hosted, arm/X64]
 [self-hosted, "not X64"]
+[self-hosted, ARM64, "X64 "]
+[self-hosted, ARM64, " X64"]
 { group: burst-x64, labels: [self-hosted, ARM64] }
 ${{ fromJSON('["self-hosted","X64","tag#1"]') || fromJSON('["self-hosted","ARM64"]') }}
 EOF
