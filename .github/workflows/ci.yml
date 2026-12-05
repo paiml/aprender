@@ -1165,7 +1165,6 @@ jobs:
           # (gpu-lab-nightly.yml), so no job of this workflow runs them.
           # workspace-test is its own job now (three shard jobs + the sum fan-in).
           # workspace-test runs on pull_request and merge_group (#7073), so a pull_request requires a success result, like every other event.
-          # Guard: scripts/check_workspace_test_runs_on_pr.sh (ci/explicit-test-commands.d/866).
           [ "$WT" = success ] || { echo "workspace-test failed: $WT"; exit 1; }
           [ "$MST" = success ] || { echo "mg-reuse-self-test failed: $MST"; exit 1; }
           # GATE-CUT (ORDER 222): a pull_request owes pr-light, pr-fast and workspace-test (checked above), and the guard self-tests above (MST) on every event.
