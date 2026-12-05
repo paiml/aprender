@@ -13,8 +13,23 @@ WRAP="$ROOT/scripts/git-wrap"
 fails=0
 rows=0
 
+# scratch_cleanup DIR removes DIR only when DIR is a non-empty absolute path
+# other than /. Anything else returns 2 and removes nothing, so an empty or
+# mistaken variable can never reach rm -rf.
+scratch_cleanup() {
+  local dir="$1"
+  if [[ -z "$dir" || "$dir" == / || "$dir" != /* || "$dir" == *..* ]]; then
+    return 2
+  fi
+  rm -rf -- "$dir"
+}
+
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/git-wrap-test.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
+if [[ -z "$tmp" || "$tmp" != /* || "$tmp" == *..* ]]; then
+  echo "FAIL: mktemp gave an unusable scratch dir: '$tmp'"
+  exit 1
+fi
+trap 'scratch_cleanup "$tmp"' EXIT
 
 if [[ ! -x "$WRAP/git" ]]; then
   echo "FAIL: $WRAP/git is missing or not executable"
@@ -24,7 +39,7 @@ fi
 SHARED="$tmp/src"
 OTHER="$tmp/src-other"
 OUT="$tmp/outside"
-mkdir -p "$SHARED" "$OTHER" "$OUT" "$tmp/none"
+mkdir -p -- "$SHARED" "$OTHER" "$OUT" "$tmp/none"
 
 # A repo with one commit, so `reset --hard` has a HEAD to reset to. It also
 # tracks f, so a dirty f shows whether a reset --hard ran.
@@ -36,7 +51,7 @@ mkrepo() {
   git -C "$1" -c user.name=t -c user.email=t@t commit -q -m f
 }
 mkrepo "$SHARED/r1"
-mkdir -p "$SHARED/r1/sub"
+mkdir -p -- "$SHARED/r1/sub"
 mkrepo "$OTHER/r3"
 mkrepo "$OUT/r2"
 
@@ -45,7 +60,7 @@ row() {
   local name="$1" cwd="$2" want="$3" rc=0
   shift 3
   rows=$((rows + 1))
-  (cd "$cwd" && PATH="$WRAP:$PATH" GIT_WRAP_SHARED_ROOT="${RUNROOT:-$SHARED}" git "$@") \
+  (cd -- "$cwd" && PATH="$WRAP:$PATH" GIT_WRAP_SHARED_ROOT="${RUNROOT:-$SHARED}" git "$@") \
     >"$tmp/out" 2>"$tmp/err" || rc=$?
   if [[ "$rc" != "$want" ]]; then
     echo "FAIL: $name: want rc $want, got $rc"
@@ -65,10 +80,10 @@ real_vs_wrap() {
   shift 3
   rows=$((rows + 1))
   echo dirty >"$repo/f"
-  (cd "$cwd" && git "$@") >/dev/null 2>&1 || rc_real=$?
+  (cd -- "$cwd" && git "$@") >/dev/null 2>&1 || rc_real=$?
   st_real="$(cat "$repo/f")"
   echo dirty >"$repo/f"
-  (cd "$cwd" && PATH="$WRAP:$PATH" GIT_WRAP_SHARED_ROOT="$SHARED" git "$@") \
+  (cd -- "$cwd" && PATH="$WRAP:$PATH" GIT_WRAP_SHARED_ROOT="$SHARED" git "$@") \
     >/dev/null 2>&1 || rc_wrap=$?
   st_wrap="$(cat "$repo/f")"
   if [[ "$rc_real" != "$rc_wrap" || "$st_real" != "$st_wrap" ]]; then
@@ -136,7 +151,7 @@ for bad in "" "/" "relative/dir"; do
 done
 rows=$((rows + 1))
 probe="$tmp/scratch-probe"
-mkdir -p "$probe"
+mkdir -p -- "$probe"
 rc=0
 scratch_cleanup "$probe" || rc=$?
 if [[ "$rc" != 0 || -e "$probe" ]]; then
