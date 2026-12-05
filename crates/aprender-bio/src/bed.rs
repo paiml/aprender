@@ -440,6 +440,23 @@ mod tests {
     }
 
     #[test]
+    fn tab_delimited_line_with_header_prefix_is_data_not_header() {
+        // `browser ` and `track ` followed by a tab-delimited body must not
+        // be skipped as a header: a line that contains a tab is data.
+        for text in ["browser 1\t5\t10\n", "track 1\t5\t10\n"] {
+            let err = parse(text).expect_err("a line containing a tab is data");
+            assert_eq!(
+                err,
+                BedError::Malformed {
+                    line: 1,
+                    rule: "BED_FIELD_WHITESPACE",
+                },
+                "input {text:?}"
+            );
+        }
+    }
+
+    #[test]
     fn leading_whitespace_before_track_is_not_a_header() {
         let err = parse(" track\t1\t2\n").expect_err("leading space makes a bad chrom");
         assert_eq!(
