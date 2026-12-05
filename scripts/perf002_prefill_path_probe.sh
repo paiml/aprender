@@ -175,8 +175,7 @@ fi
 [ -f "$MODEL" ] || fail_unmeasured "model not found: $MODEL"
 command -v curl >/dev/null 2>&1 || fail_unmeasured "curl is not on PATH"
 
-PERF002_VER="$("$BIN" --version 2>&1 || true)"
-printf 'perf002-prefill: %s\n' "${PERF002_VER%%$'\n'*}"
+printf 'perf002-prefill: %s\n' "$("$BIN" --version 2>&1)"
 printf 'perf002-prefill: model %s\n' "$MODEL"
 printf 'perf002-prefill: cc %s\n' "${PERF002_CC:-unknown}"
 printf 'perf002-prefill: ladder %s x%s\n' "$PERF002_TOKENS" "$PERF002_REPEATS"

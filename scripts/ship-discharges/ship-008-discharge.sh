@@ -150,7 +150,7 @@ fi
 
 # --- Step 5: emit evidence JSON -----------------------------------------
 HOSTNAME_VAL="$(hostname)"
-APR_VERSION="$("$APR_BINARY" --version 2>/dev/null)" || APR_VERSION=""; APR_VERSION="${APR_VERSION%%$'\n'*}"; APR_VERSION="${APR_VERSION:-unknown}"
+APR_VERSION="$( "$APR_BINARY" --version 2>/dev/null || echo "unknown" )"
 DATE_UTC="$(date -u -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d)"
 
 # JSON-encode the diff details (single-line excerpt).

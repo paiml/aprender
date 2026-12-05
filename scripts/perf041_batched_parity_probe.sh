@@ -153,8 +153,7 @@ if [ "$i" -ge 300 ]; then
     fail_unmeasured "server never became healthy after 300s"
 fi
 
-PERF041_VER="$("$BIN" --version 2>&1 || true)"
-printf 'perf041-parity: %s\n' "${PERF041_VER%%$'\n'*}"
+printf 'perf041-parity: %s\n' "$("$BIN" --version 2>&1)"
 printf 'perf041-parity: model %s\n' "$MODEL"
 printf 'perf041-parity: CUDA_BATCH_WINDOW_MS=%s\n' "$CUDA_BATCH_WINDOW_MS"
 
