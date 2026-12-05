@@ -59,6 +59,7 @@ pub fn parse(text: &str) -> Result<Vec<BedRecord>, BedError> {
         if raw.contains('\r') {
             return Err(malformed(line, "BED_FIELD_WHITESPACE"));
         }
+        refuse_bom_and_control_in_header(line, raw)?;
         if is_header(raw) {
             continue;
         }
@@ -80,6 +81,18 @@ pub fn parse(text: &str) -> Result<Vec<BedRecord>, BedError> {
         width = Some(fields.len());
     }
     Ok(records)
+}
+
+/// Header and comment lines are not fields, but they still get the BOM and
+/// control-byte refusals. Tab-delimited lines are data and are checked per field.
+fn refuse_bom_and_control_in_header(line: usize, raw: &str) -> Result<(), BedError> {
+    if raw.contains('\u{feff}') {
+        return Err(malformed(line, "BED_FIELD_BOM"));
+    }
+    if is_header(raw) && raw.chars().any(char::is_control) {
+        return Err(malformed(line, "BED_FIELD_CONTROL"));
+    }
+    Ok(())
 }
 
 fn malformed(line: usize, rule: &'static str) -> BedError {
