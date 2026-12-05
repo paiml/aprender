@@ -205,10 +205,13 @@ build_streak() {
             if (NF != 3 || $1 !~ /^build-[A-Za-z0-9._-]+$/ || $2 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/) {
                 bad = "row " NR; exit
             }
+            # Every row, also those after the first non-green one: a tag appears once, and a state is known.
+            if (($1) in seen) { bad = "duplicate tag " $1; exit }
+            seen[$1] = 1
+            if ($3 != "" && $3 !~ /^(success|failure|timed_out|startup_failure|cancelled|skipped|neutral|stale|action_required)$/) { bad = "row " NR; exit }
             if (stop != "") next
             if ($3 == "success") { if (streak == 0) newest = $1; streak++; next }
             if ($3 == "failure" || $3 == "timed_out" || $3 == "startup_failure") { stop = "red"; stoptag = $1; stopst = $3; next }
-            if ($3 != "" && $3 !~ /^(cancelled|skipped|neutral|stale|action_required)$/) { bad = "row " NR; exit }
             stop = "unmeasured"; stoptag = $1
         }
         END {
@@ -448,6 +451,7 @@ selftest() {
     printf 'tag\tcreated\tclean\n' > "$tmp/bhdr"
     bs a_wrong_header_is_a_caller_error 3 "the build history header is not tag, created_at, clean_room" bhdr
     bs a_missing_history_is_a_caller_error 3 "is not a readable file" bnone
+    row a_build_streak_without_history_flag_is_a_usage_error 3 "usage: nightly_greens.sh --build-streak --history FILE" -- --build-streak --bogus "$tmp/bgreen"
     printf -- '--- %s/%s rows ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]
 }
@@ -521,6 +525,11 @@ lab_not_keyed               /^need_of() /s/elif is_lab "\$1"/elif false/
 lab_any_name_keyed          /^is_lab() /s/lab-edge|lab-edge-opt|lab-wasm|lab-box/lab-*/
 lab_notgreen_off_by_one     /^judge() {$/,/^}$/s/{ ng++; k-- }/{ ng++; k-- } ng++/
 lab_notgreen_not_printed    /^judge() {$/,/^}$/s/if (lab == 1) lc = /if (0) lc = /
+streak_state_checked_only_before_stop /^build_streak() {$/,/^}$/s/if (\$3 != "" && \$3 !~/if (stop == "" \&\& \$3 != "" \&\& \$3 !~/
+streak_dup_tag_not_checked  /^build_streak() {$/,/^}$/s/(\$1) in seen/(0) in seen/
+streak_timed_out_not_red    /^build_streak() {$/,/^}$/s/ || \$3 == "timed_out"//
+cli_history_file_not_checked /^case "\${1:-}" in$/,/^esac$/s/{ \[ -f "\$3" \] && \[ -r "\$3" \]; } || caller_error/true || caller_error/
+cli_build_streak_arity_not_checked /^case "\${1:-}" in$/,/^esac$/s/\[ "\$#" -eq 3 \] && \[ "\$2" = --history \]/[ "$#" -eq 3 ]/
 MUTANTS
     printf -- '--- %s/%s mutants killed ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]
