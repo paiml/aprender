@@ -63,8 +63,9 @@ bad_jobs() {
   local f=$1 j line name kind val
   for j in $JOBS; do
     line=$(awk -v j="$j" '
-      $0 ~ "^  "j":[[:space:]]*$" { in_j=1; found=1; cont=0; next }
-      in_j && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { in_j=0 }
+      # a job header may carry a trailing YAML comment ("  gate: # note"); it still starts or ends a job
+      $0 ~ "^  "j":([[:space:]]+#.*)?[[:space:]]*$" { in_j=1; found=1; cont=0; next }
+      in_j && /^  [A-Za-z0-9_-]+:([[:space:]]+#.*)?[[:space:]]*$/ { in_j=0 }
       in_j && cont {
         if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
         # the next content line must be a sibling job key (4 spaces, then a name and ":")
