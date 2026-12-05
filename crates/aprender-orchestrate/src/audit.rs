@@ -611,6 +611,62 @@ mod tests {
         }
     }
 
+    /// Build a trace whose metadata maps are filled in forward or reverse
+    /// order. Each `HashMap` gets its own random seed, so iteration order is
+    /// not a property of the logical content.
+    fn trace_with_maps(reverse: bool) -> PipelineTrace {
+        let keys: Vec<String> = (0..12).map(|i| format!("key{i:02}")).collect();
+        let ordered: Vec<&String> =
+            if reverse { keys.iter().rev().collect() } else { keys.iter().collect() };
+        let mut nested = serde_json::Map::new();
+        for k in &ordered {
+            nested.insert((*k).clone(), serde_json::json!(k.len()));
+        }
+        let mut path = PipelinePath::new("Stage1");
+        for k in &ordered {
+            path.metadata.insert((*k).clone(), serde_json::json!(1));
+        }
+        path = path.with_metadata("nested", serde_json::Value::Object(nested));
+        PipelineTrace { sequence: 0, timestamp_ns: 7, path, context_snapshot: None }
+    }
+
+    /// Falsifier (#7969 review): the chain hash must not depend on map
+    /// iteration order. `PipelinePath.metadata` is a `HashMap`, and when
+    /// serde_json's `preserve_order` is unified in (the root `aprender`
+    /// facade enables it), `to_value` keeps that iteration order. The same
+    /// logical trace then hashes differently. Covers a nested object too.
+    #[test]
+    fn test_chain_hash_independent_of_map_order() {
+        let collector = PipelineAuditCollector::new("order");
+        let prev = [0u8; 32];
+        let first = collector.compute_hash(0, &trace_with_maps(false), &prev);
+        for trial in 0..32 {
+            let hash = collector.compute_hash(0, &trace_with_maps(trial % 2 == 1), &prev);
+            assert_eq!(hash, first, "trial {trial}: hash depends on map iteration order");
+        }
+    }
+
+    /// Falsifier (#7969 review): export to JSON, reload the entries into a
+    /// fresh collector, and the chain must still verify.
+    #[test]
+    fn test_export_reload_verifies_with_map_metadata() {
+        let mut collector = PipelineAuditCollector::new("reload").without_snapshots();
+        for _ in 0..2 {
+            collector.record_stage(trace_with_maps(false).path, None);
+        }
+        let json = collector.to_json().expect("export");
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("parse export");
+        let entries: Vec<HashChainEntry> =
+            serde_json::from_value(parsed["entries"].clone()).expect("entries");
+        let reloaded = PipelineAuditCollector {
+            entries,
+            next_sequence: 2,
+            run_id: "reload".into(),
+            capture_snapshots: false,
+        };
+        assert!(reloaded.verify_chain().valid, "reloaded chain must verify");
+    }
+
     pub(crate) fn make_validation(stage: &str, passed: bool) -> ValidationResult {
         ValidationResult {
             stage: stage.to_string(),
