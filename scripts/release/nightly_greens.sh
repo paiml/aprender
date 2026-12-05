@@ -428,6 +428,23 @@ selftest() {
     bs a_non_build_tag_is_unreadable 2 "not_measured: unreadable build history, row 1" bbadtag
     fb bbadtime "build-0.76.0 2026-12-01 success"
     bs a_date_without_a_time_is_unreadable 2 "not_measured: unreadable build history, row 1" bbadtime
+    # Every row is validated, also the rows after the first non-green one (review of #8012).
+    fb bred_then_bogus "build-0.76.0 2026-12-01T10:00:00Z failure" "build-0.75.1 2026-11-28T10:00:00Z bogus"
+    bs a_bogus_state_after_a_red_is_unreadable 2 "not_measured: unreadable build history, row 2" bred_then_bogus
+    fb bgreen_then_bogus "build-0.76.0 2026-12-01T10:00:00Z success" "build-0.75.1 2026-11-28T10:00:00Z bogus"
+    bs a_bogus_state_after_a_green_is_unreadable 2 "not_measured: unreadable build history, row 2" bgreen_then_bogus
+    # A build tag appears once: a duplicate is unreadable, never a second green (review of #8012).
+    fb bdup "build-0.76.0 2026-12-01T10:00:00Z success" "build-0.76.0 2026-12-01T10:00:00Z success"
+    bs a_duplicate_build_tag_is_unreadable 2 "not_measured: unreadable build history, duplicate tag build-0.76.0" bdup
+    fb bdup_after_red "build-0.76.0 2026-12-01T10:00:00Z failure" "build-0.76.0 2026-12-01T10:00:00Z success"
+    bs a_duplicate_after_a_red_is_unreadable 2 "unreadable build history, duplicate tag build-0.76.0" bdup_after_red
+    # The clean-room states that are not success: timed_out and startup_failure are red, cancelled is unmeasured.
+    fb btimed "build-0.76.0 2026-12-01T10:00:00Z timed_out" "build-0.75.1 2026-11-28T10:00:00Z success"
+    bs a_timed_out_clean_room_is_not_ready 1 "clean-room was timed_out (streak=0 need=1)" btimed
+    fb bstartup "build-0.76.0 2026-12-01T10:00:00Z startup_failure" "build-0.75.1 2026-11-28T10:00:00Z success"
+    bs a_startup_failure_clean_room_is_not_ready 1 "clean-room was startup_failure (streak=0 need=1)" bstartup
+    fb bcancelled "build-0.76.0 2026-12-01T10:00:00Z cancelled" "build-0.75.1 2026-11-28T10:00:00Z success"
+    bs a_cancelled_clean_room_is_not_measured 2 "not_measured: build-0.76.0 clean-room" bcancelled
     printf 'tag\tcreated\tclean\n' > "$tmp/bhdr"
     bs a_wrong_header_is_a_caller_error 3 "the build history header is not tag, created_at, clean_room" bhdr
     bs a_missing_history_is_a_caller_error 3 "is not a readable file" bnone
