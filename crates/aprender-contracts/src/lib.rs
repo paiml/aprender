@@ -48,3 +48,6 @@ pub mod scoring;
 pub mod tla_gen;
 pub mod traits;
 pub mod tree;
+
+#[cfg(test)]
+mod release_train_tests;
