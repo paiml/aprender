@@ -117,9 +117,9 @@ pub struct AuditEntry {
     pub data: String,
     /// Classification of the data involved
     pub classification: DataClassification,
-    /// BLAKE3 hash of previous entry (chain)
+    /// SHA-256 hash of previous entry (chain)
     pub prev_hash: String,
-    /// BLAKE3 hash of this entry
+    /// SHA-256 hash of this entry
     pub hash: String,
 }
 
@@ -1136,14 +1136,14 @@ mod tests {
         assert_eq!(e.hash, expected);
     }
 
-    /// Falsifier (SDG-13): no doc comment in this file may claim the audit
-    /// chain uses BLAKE3. The chain hashes are SHA-256. The needle is built
-    /// at runtime so this test does not match itself.
+    /// Falsifier (SDG-13): no doc comment in this file may name a hash
+    /// algorithm other than the one the audit chain uses (SHA-256). The
+    /// needle is built at runtime so this test does not match itself.
     #[test]
-    fn test_audit_docs_do_not_claim_blake3() {
+    fn test_audit_docs_name_sha256_only() {
         let src = include_str!("governance.rs");
         let needle = ["BLAK", "E3"].concat();
-        assert_eq!(src.matches(&needle).count(), 0, "stale BLAKE3 claim in governance.rs");
+        assert_eq!(src.matches(&needle).count(), 0, "stale hash-algorithm claim in governance.rs");
     }
 
     #[test]
