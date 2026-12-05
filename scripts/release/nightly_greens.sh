@@ -60,6 +60,10 @@ REHEARSAL_NEED=1
 # Epic #7149 R3 (#7158): a lab lane's workflow is a check that needs LAB_NEED = 7 nights, and prints notgreen=, the nights
 # in a row not green ending at --as-of. An exact-name list, never a glob and never an option.
 LAB_NEED=7
+# NIGHTLY-001 (ruling 20261205T102211Z, option B). PROPOSED names, not landed: the build-* tag workflow is
+# build-release.yml (R56, owned by release-cop), and its check is clean-room. Defined once, here.
+BUILD_WORKFLOW="build-release.yml"
+CLEANROOM_CHECK="clean-room"
 is_lab() { case "$1" in lab-edge|lab-edge-opt|lab-wasm|lab-box) return 0 ;; *) return 1 ;; esac; }
 need_of() { if [ "$1" = release-rehearsal ]; then printf '%s\n' "$REHEARSAL_NEED"; elif is_lab "$1"; then printf '%s\n' "$LAB_NEED"; else printf '%s\n' "$NEED"; fi; }
 
@@ -180,6 +184,43 @@ judge() {
         printf "FAIL  NIGHTLY %s not_measured: night %s has no completed run on main (%s); a night with no run is never green (%s)\n", check, civil(k), why, counts
         print info; exit 2
     }' "$2"
+}
+
+# build_streak HISTORY -> the consecutive build-* tags, newest first by created_at, whose clean-room check passed.
+#   HISTORY: a TSV, header `tag<TAB>created_at<TAB>clean_room`, then one build tag per line. clean_room is success,
+#   failure, timed_out or startup_failure, or empty while the check runs. A row that is not a build tag, a bad
+#   created_at, or any other clean_room state is unreadable: not_measured.
+#   A cold start (no build tag yet) is streak 0: not ready, exit 1. Fail closed, never green by default.
+# EXIT  0 ready (streak >= REHEARSAL_NEED) · 1 not ready (a red clean-room, or the streak ran out short) · 2 not_measured
+build_streak() {
+    local f="$1" out rc=0
+    [ "$(head -n 1 "$f")" = "$(printf 'tag\tcreated_at\tclean_room')" ] \
+        || caller_error "the build history header is not tag, created_at, clean_room"
+    out=$(tail -n +2 "$f" | sort -t $'\t' -k2,2r -k1,1r \
+        | awk -F'\t' -v need="$REHEARSAL_NEED" -v check="$CLEANROOM_CHECK" '
+        BEGIN { streak = 0; rows = 0 }
+        NF == 0 { next }
+        {
+            rows++
+            if (NF != 3 || $1 !~ /^build-[A-Za-z0-9._-]+$/ || $2 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/) {
+                bad = "row " NR; exit
+            }
+            if (stop != "") next
+            if ($3 == "success") { if (streak == 0) newest = $1; streak++; next }
+            if ($3 == "failure" || $3 == "timed_out" || $3 == "startup_failure") { stop = "red"; stoptag = $1; stopst = $3; next }
+            if ($3 != "" && $3 !~ /^(cancelled|skipped|neutral|stale|action_required)$/) { bad = "row " NR; exit }
+            stop = "unmeasured"; stoptag = $1
+        }
+        END {
+            if (bad != "") { printf "FAIL  NIGHTLY build-streak not_measured: unreadable build history, %s\n", bad; exit 2 }
+            if (streak >= need) { printf "ok    NIGHTLY build-streak ready: streak=%d need=%d newest %s (check %s)\n", streak, need, newest, check; exit 0 }
+            if (stop == "red") { printf "FAIL  NIGHTLY build-streak not ready: %s clean-room was %s (streak=%d need=%d)\n", stoptag, stopst, streak, need; exit 1 }
+            if (stop == "unmeasured") { printf "FAIL  NIGHTLY build-streak not_measured: %s clean-room has no result yet (streak=%d need=%d)\n", stoptag, streak, need; exit 2 }
+            if (rows == 0) { printf "FAIL  NIGHTLY build-streak not ready: cold start, no build-* tag has a passed clean-room (streak=0 need=%d)\n", need; exit 1 }
+            printf "FAIL  NIGHTLY build-streak not ready: the build-* tags run out at streak=%d, need=%d\n", streak, need; exit 1
+        }') || rc=$?
+    printf '%s\n' "$out"
+    return "$rc"
 }
 
 main() {
@@ -471,6 +512,10 @@ MUTANTS
 case "${1:-}" in
     --selftest) selftest ;;
     --mutants) mutants ;;
+    --build-streak)
+        [ "$#" -eq 3 ] && [ "$2" = --history ] || caller_error "usage: $PROG --build-streak --history FILE"
+        { [ -f "$3" ] && [ -r "$3" ]; } || caller_error "--history '$3' is not a readable file"
+        build_streak "$3" ;;
     -h|--help) awk 'NR > 1 && /^set -uo pipefail$/ { exit } NR > 1' "$0" ;;
     *) main "$@" ;;
 esac
