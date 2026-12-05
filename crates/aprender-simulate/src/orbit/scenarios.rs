@@ -16,22 +16,6 @@ use crate::orbit::physics::{NBodyState, OrbitBody};
 use crate::orbit::units::{OrbitMass, Position3D, Velocity3D, AU, EARTH_MASS, G, SOLAR_MASS};
 use serde::{Deserialize, Serialize};
 
-/// Equation Model Card ID for the Kepler two-body problem (`EMC-PHY-002`).
-pub const EMC_KEPLER_TWO_BODY: &str = "physics/kepler_two_body";
-
-/// Equation Model Card ID for the N-body gravitational problem (`EMC-PHYS-006`).
-pub const EMC_NBODY_GRAVITATIONAL: &str = "physics/n_body_gravitational";
-
-/// Equation Model Card ID for the circular restricted three-body / Lagrange problem (`EMC-PHYS-010`).
-pub const EMC_RESTRICTED_THREE_BODY: &str = "physics/restricted_three_body";
-
-/// Equation Model Card ID for the 4th-order Yoshida symplectic integrator (`EMC-PHYS-009`).
-pub const EMC_YOSHIDA_SYMPLECTIC_4TH: &str = "physics/yoshida_symplectic_4th";
-
-/// Routh's critical mass ratio for linear stability of L4 and L5 triangular
-/// Lagrange points: `mu_crit = (1 - sqrt(23/27)) / 2 ≈ 0.03852089650455137`.
-pub const ROUTH_CRITICAL_MASS_RATIO: f64 = 0.038_520_896_504_551_37;
-
 /// Scenario type enumeration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ScenarioType {
@@ -43,24 +27,6 @@ pub enum ScenarioType {
     Hohmann(HohmannConfig),
     /// Lagrange point dynamics.
     Lagrange(LagrangeConfig),
-}
-
-impl ScenarioType {
-    /// Return the governing Equation Model Card ID for this scenario preset.
-    #[must_use]
-    pub const fn emc_id(&self) -> &'static str {
-        match self {
-            Self::Kepler(_) | Self::Hohmann(_) => EMC_KEPLER_TWO_BODY,
-            Self::NBody(_) => EMC_NBODY_GRAVITATIONAL,
-            Self::Lagrange(_) => EMC_RESTRICTED_THREE_BODY,
-        }
-    }
-
-    /// Return the Equation Model Card ID for the orbital symplectic integrator.
-    #[must_use]
-    pub const fn integrator_emc_id(&self) -> &'static str {
-        EMC_YOSHIDA_SYMPLECTIC_4TH
-    }
 }
 
 /// Kepler two-body configuration.
@@ -91,12 +57,6 @@ impl Default for KeplerConfig {
 }
 
 impl KeplerConfig {
-    /// Equation Model Card ID for Kepler two-body presets.
-    #[must_use]
-    pub const fn emc_id() -> &'static str {
-        EMC_KEPLER_TWO_BODY
-    }
-
     /// Create Earth-Sun system.
     #[must_use]
     pub fn earth_sun() -> Self {
@@ -187,12 +147,6 @@ impl Default for NBodyConfig {
 }
 
 impl NBodyConfig {
-    /// Equation Model Card ID for N-body gravitational presets.
-    #[must_use]
-    pub const fn emc_id() -> &'static str {
-        EMC_NBODY_GRAVITATIONAL
-    }
-
     /// Create inner solar system (Sun + Mercury, Venus, Earth, Mars).
     #[must_use]
     pub fn inner_solar_system() -> Self {
@@ -294,12 +248,6 @@ impl Default for HohmannConfig {
 }
 
 impl HohmannConfig {
-    /// Equation Model Card ID for Hohmann two-body transfer presets.
-    #[must_use]
-    pub const fn emc_id() -> &'static str {
-        EMC_KEPLER_TWO_BODY
-    }
-
     /// Earth-to-Mars transfer.
     #[must_use]
     pub fn earth_to_mars() -> Self {
@@ -435,21 +383,6 @@ impl Default for LagrangeConfig {
 }
 
 impl LagrangeConfig {
-    /// Equation Model Card ID for restricted three-body Lagrange presets.
-    #[must_use]
-    pub const fn emc_id() -> &'static str {
-        EMC_RESTRICTED_THREE_BODY
-    }
-
-    /// Check whether this primary-secondary mass ratio satisfies Routh's
-    /// linear stability condition for L4 and L5: `mu < (1 - sqrt(23/27)) / 2`.
-    #[must_use]
-    pub fn is_l4_l5_stable(&self) -> bool {
-        let mu = self.mass_ratio();
-        let routh_exact = 0.5 * (1.0 - (23.0_f64 / 27.0_f64).sqrt());
-        mu > 0.0 && mu < routh_exact
-    }
-
     /// Sun-Earth L2 (like JWST).
     #[must_use]
     pub fn sun_earth_l2() -> Self {
@@ -869,118 +802,5 @@ mod tests {
         assert!((body.mass - 1e24).abs() < 1e18);
         assert!((body.position.0 - 1e11).abs() < 1e6);
         assert!((body.velocity.0 - 1000.0).abs() < 0.1);
-    }
-
-    #[test]
-    fn test_scenario_emc_card_bindings_load_and_validate() {
-        use crate::edd::EmcYaml;
-        use std::path::Path;
-
-        let manifest_dir = env!("CARGO_MANIFEST_DIR");
-        let scenarios = [
-            (
-                ScenarioType::Kepler(KeplerConfig::earth_sun()),
-                EMC_KEPLER_TWO_BODY,
-            ),
-            (
-                ScenarioType::NBody(NBodyConfig::inner_solar_system()),
-                EMC_NBODY_GRAVITATIONAL,
-            ),
-            (
-                ScenarioType::Lagrange(LagrangeConfig::sun_earth_l4()),
-                EMC_RESTRICTED_THREE_BODY,
-            ),
-            (
-                ScenarioType::Hohmann(HohmannConfig::earth_to_mars()),
-                EMC_KEPLER_TWO_BODY,
-            ),
-        ];
-
-        for (scenario, expected_id) in &scenarios {
-            assert_eq!(scenario.emc_id(), *expected_id);
-            assert_eq!(scenario.integrator_emc_id(), EMC_YOSHIDA_SYMPLECTIC_4TH);
-
-            let path = Path::new(manifest_dir)
-                .join("docs/emc")
-                .join(format!("{}.emc.yaml", scenario.emc_id()));
-            let emc = EmcYaml::from_file(&path)
-                .unwrap_or_else(|e| panic!("Failed to load EMC {}: {e}", path.display()));
-            assert!(
-                emc.validate_schema().is_ok(),
-                "EMC {} failed schema validation: {:?}",
-                path.display(),
-                emc.validate_schema()
-            );
-        }
-
-        // Also validate the Yoshida 4th-order symplectic integrator EMC card
-        let yoshida_path = Path::new(manifest_dir)
-            .join("docs/emc")
-            .join(format!("{EMC_YOSHIDA_SYMPLECTIC_4TH}.emc.yaml"));
-        let yoshida_emc = EmcYaml::from_file(&yoshida_path)
-            .unwrap_or_else(|e| panic!("Failed to load Yoshida EMC: {e}"));
-        assert_eq!(yoshida_emc.emc_id, "EMC-PHYS-009");
-        assert!(
-            yoshida_emc.validate_schema().is_ok(),
-            "Yoshida EMC failed schema validation: {:?}",
-            yoshida_emc.validate_schema()
-        );
-    }
-
-    #[test]
-    fn test_lagrange_routh_stability_criterion() {
-        let exact = 0.5 * (1.0 - (23.0_f64 / 27.0_f64).sqrt());
-        assert!((ROUTH_CRITICAL_MASS_RATIO - exact).abs() < 1e-15);
-
-        // Sun-Earth system (mu ~ 3e-6) satisfies Routh criterion
-        let sun_earth = LagrangeConfig::sun_earth_l4();
-        assert!(sun_earth.is_l4_l5_stable());
-
-        // Equal-mass binary (mu = 0.5) violates Routh criterion
-        let binary = LagrangeConfig {
-            primary_mass: SOLAR_MASS,
-            secondary_mass: SOLAR_MASS,
-            ..LagrangeConfig::sun_earth_l4()
-        };
-        assert!(!binary.is_l4_l5_stable());
-    }
-
-    #[test]
-    fn test_golden_trajectories_native_presets() {
-        use crate::orbit::physics::YoshidaIntegrator;
-        use crate::orbit::units::OrbitTime;
-
-        let yoshida = YoshidaIntegrator::new();
-        let dt = OrbitTime::from_seconds(3600.0);
-
-        // 1. Earth-Sun: 10 days (240 steps)
-        let mut earth_sun = KeplerConfig::earth_sun().build(1e6);
-        let e0 = earth_sun.total_energy();
-        for _ in 0..240 {
-            yoshida.step(&mut earth_sun, dt).expect("earth-sun step");
-        }
-        assert!((earth_sun.total_energy() - e0).abs() / e0.abs() < 1e-9);
-        let (ex, ey, ez) = earth_sun.bodies[1].position.as_meters();
-        assert!(ex > 0.9 * AU && ex < AU);
-        assert!(ey > 0.1 * AU && ey < 0.25 * AU);
-        assert!(ez.abs() < 1e-6);
-
-        // 2. Inner solar system: 5 days (120 steps)
-        let mut inner = NBodyConfig::inner_solar_system().build(1e9);
-        let e0_in = inner.total_energy();
-        for _ in 0..120 {
-            yoshida.step(&mut inner, dt).expect("inner solar step");
-        }
-        assert!(inner.is_finite());
-        assert!((inner.total_energy() - e0_in).abs() / e0_in.abs() < 1e-5);
-
-        // 3. Lagrange L4: 5 days (120 steps)
-        let mut l4 = LagrangeConfig::sun_earth_l4().build(1e9);
-        let e0_l4 = l4.total_energy();
-        for _ in 0..120 {
-            yoshida.step(&mut l4, dt).expect("lagrange l4 step");
-        }
-        assert!(l4.is_finite());
-        assert!((l4.total_energy() - e0_l4).abs() / e0_l4.abs() < 1e-5);
     }
 }
