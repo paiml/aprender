@@ -1125,6 +1125,23 @@ mod tests {
         assert_eq!(hash, 0xcbf29ce484222325);
     }
 
+    /// Falsifier (SDG-13): the audit chain must be a SHA-256 chain, as its
+    /// docs claim. A 64-bit FNV hash is not tamper-evident against a
+    /// deliberate forgery, so every entry hash must equal the SHA-256 of
+    /// its canonical input, rendered as 64 lowercase hex digits.
+    #[test]
+    fn test_audit_trail_entry_hash_is_sha256() {
+        use sha2::{Digest, Sha256};
+        let mut trail = AuditTrail::new();
+        trail.append("evt", "payload", DataClassification::Public);
+        let e = &trail.entries()[0];
+        let input = format!("{}:{}:{}:{}", e.sequence, e.event_type, e.data, e.prev_hash);
+        let expected: String =
+            Sha256::digest(input.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(e.hash.len(), 64, "hash must be 64 hex digits, got {}", e.hash);
+        assert_eq!(e.hash, expected);
+    }
+
     #[test]
     fn test_consent_record_fields() {
         let record = ConsentRecord {
