@@ -331,20 +331,28 @@ impl OrbitWebController {
     }
 
     /// Start or resume playback (clears any reduced-motion initial pause).
-    pub fn play(&mut self) {
-        if self.guard_ok && !matches!(self.context_state, ContextState::ContextLost { .. }) {
+    ///
+    /// No-op while the Jidoka guard is tripped or the WebGL context is lost or
+    /// permanently in poster fallback mode.
+    pub const fn play(&mut self) {
+        if self.guard_ok
+            && !matches!(
+                self.context_state,
+                ContextState::ContextLost { .. } | ContextState::FallbackPoster
+            )
+        {
             self.playing = true;
             self.dirty = true;
         }
     }
 
     /// Pause playback.
-    pub fn pause(&mut self) {
+    pub const fn pause(&mut self) {
         self.playing = false;
     }
 
     /// Toggle play/pause state and return the new `is_playing` value.
-    pub fn toggle_play(&mut self) -> bool {
+    pub const fn toggle_play(&mut self) -> bool {
         if self.playing {
             self.pause();
         } else {
@@ -365,7 +373,18 @@ impl OrbitWebController {
         self.sim_time_seconds = 0.0;
         self.guard_ok = true;
         self.camera = self.preset.default_camera();
-        self.playing = !self.reduced_motion;
+        match &mut self.context_state {
+            ContextState::ContextLost { was_playing, .. } => {
+                *was_playing = !self.reduced_motion;
+                self.playing = false;
+            }
+            ContextState::FallbackPoster => {
+                self.playing = false;
+            }
+            ContextState::Uninitialized | ContextState::Active => {
+                self.playing = !self.reduced_motion;
+            }
+        }
         self.dirty = true;
     }
 
@@ -392,7 +411,7 @@ impl OrbitWebController {
     ///
     /// Enabling reduced motion pauses active playback while preserving the
     /// rendered frame.
-    pub fn set_reduced_motion(&mut self, reduced: bool) {
+    pub const fn set_reduced_motion(&mut self, reduced: bool) {
         self.reduced_motion = reduced;
         if reduced {
             self.playing = false;
@@ -449,19 +468,19 @@ impl OrbitWebController {
     }
 
     /// Mark the WebGL2 context as initialized and ready to draw.
-    pub fn on_gl_ready(&mut self) {
+    pub const fn on_gl_ready(&mut self) {
         self.context_state = ContextState::Active;
         self.dirty = true;
     }
 
     /// Mark WebGL2 as unavailable; keep the static poster visible.
-    pub fn on_gl_unavailable(&mut self) {
+    pub const fn on_gl_unavailable(&mut self) {
         self.context_state = ContextState::FallbackPoster;
         self.playing = false;
     }
 
     /// Handle `webglcontextlost`: pause simulation and record loss timestamp.
-    pub fn on_context_lost(&mut self, now_ms: f64) {
+    pub const fn on_context_lost(&mut self, now_ms: f64) {
         let was_playing = self.playing;
         self.playing = false;
         self.context_state = ContextState::ContextLost {
@@ -472,7 +491,7 @@ impl OrbitWebController {
 
     /// Handle `webglcontextrestored`: return to `Active`, resume if previously
     /// playing (and guard is healthy), and mark dirty for immediate redraw.
-    pub fn on_context_restored(&mut self) {
+    pub const fn on_context_restored(&mut self) {
         let should_resume = match self.context_state {
             ContextState::ContextLost { was_playing, .. } => was_playing && self.guard_ok,
             _ => false,
@@ -565,7 +584,7 @@ impl OrbitWebController {
     }
 
     /// Record that a frame has been drawn and clear the dirty flag.
-    pub fn mark_frame_rendered(&mut self) {
+    pub const fn mark_frame_rendered(&mut self) {
         self.frames_rendered = self.frames_rendered.saturating_add(1);
         self.dirty = false;
     }
@@ -641,13 +660,13 @@ impl OrbitWebController {
 
     /// Elapsed simulated time in Earth days.
     #[must_use]
-    pub fn sim_time_days(&self) -> f64 {
+    pub const fn sim_time_days(&self) -> f64 {
         self.sim_time_seconds / 86_400.0
     }
 
     /// Number of celestial bodies in the active preset.
     #[must_use]
-    pub fn body_count(&self) -> usize {
+    pub const fn body_count(&self) -> usize {
         self.state.bodies.len()
     }
 
@@ -896,5 +915,106 @@ mod tests {
         assert_eq!(ctrl.preset(), Preset::InnerPlanets);
         assert_eq!(ctrl.body_count(), 5);
         assert_eq!(ctrl.emc_id(), "physics/n_body_gravitational");
+    }
+
+    #[test]
+    fn preset_as_str_roundtrips_with_from_name() {
+        for preset in [Preset::EarthSun, Preset::InnerPlanets, Preset::Lagrange] {
+            assert_eq!(Preset::from_name(preset.as_str()), Some(preset));
+        }
+    }
+
+    #[test]
+    fn play_pause_toggle_and_reduced_motion_controls() {
+        let mut ctrl = OrbitWebController::new(Preset::EarthSun, false);
+        ctrl.on_gl_ready();
+        assert!(ctrl.is_playing());
+
+        ctrl.pause();
+        assert!(!ctrl.is_playing());
+
+        assert!(ctrl.toggle_play());
+        assert!(ctrl.is_playing());
+        assert!(!ctrl.toggle_play());
+        assert!(!ctrl.is_playing());
+
+        ctrl.play();
+        assert!(ctrl.is_playing());
+
+        ctrl.set_reduced_motion(true);
+        assert!(ctrl.is_reduced_motion());
+        assert!(!ctrl.is_playing());
+
+        ctrl.set_reduced_motion(false);
+        assert!(!ctrl.is_reduced_motion());
+    }
+
+    #[test]
+    fn camera_zoom_sun_pos_and_frame_budget_clamp() {
+        let mut ctrl = OrbitWebController::new(Preset::EarthSun, false);
+        ctrl.on_gl_ready();
+
+        let d0 = ctrl.camera().distance_au;
+        ctrl.zoom_camera(0.5);
+        assert!(ctrl.camera().distance_au < d0);
+
+        let sun_rel = ctrl.sun_camera_relative_f32();
+        assert!(sun_rel.iter().all(|v| v.is_finite()));
+
+        ctrl.set_frame_budget_ms(0.5);
+        ctrl.set_speed_substeps(10);
+        let ran = ctrl.advance_frame(|| 0.6);
+        assert_eq!(ran, 1);
+
+        // Non-finite budget is ignored.
+        ctrl.set_frame_budget_ms(f64::NAN);
+        assert_eq!(ctrl.speed_substeps(), 10);
+    }
+
+    #[test]
+    fn play_and_reset_blocked_under_context_lost_and_fallback_poster() {
+        // FallbackPoster via on_gl_unavailable blocks play() and reset().
+        let mut ctrl = OrbitWebController::new(Preset::EarthSun, false);
+        ctrl.on_gl_unavailable();
+        assert_eq!(ctrl.context_state(), ContextState::FallbackPoster);
+        assert!(!ctrl.is_playing());
+
+        ctrl.play();
+        assert!(!ctrl.is_playing());
+
+        ctrl.reset();
+        assert!(!ctrl.is_playing());
+        assert_eq!(ctrl.context_state(), ContextState::FallbackPoster);
+
+        // ContextLost blocks play() and reset() keeps playing == false while updating was_playing.
+        let mut ctrl2 = OrbitWebController::new(Preset::Lagrange, false);
+        ctrl2.on_gl_ready();
+        ctrl2.pause();
+        ctrl2.on_context_lost(500.0);
+        assert!(!ctrl2.is_playing());
+
+        ctrl2.play();
+        assert!(!ctrl2.is_playing());
+
+        // Reset while ContextLost updates was_playing = !reduced_motion (true), keeps playing = false.
+        ctrl2.reset();
+        assert!(!ctrl2.is_playing());
+        assert_eq!(
+            ctrl2.context_state(),
+            ContextState::ContextLost {
+                lost_at_ms: 500.0,
+                was_playing: true,
+            }
+        );
+
+        // Restoring context resumes playback because reset updated was_playing to true.
+        ctrl2.on_context_restored();
+        assert_eq!(ctrl2.context_state(), ContextState::Active);
+        assert!(ctrl2.is_playing());
+
+        // Restoring when already Active sets playing to false (no ContextLost state).
+        ctrl2.on_context_restored();
+        assert_eq!(ctrl2.context_state(), ContextState::Active);
+        assert!(!ctrl2.is_playing());
     }
 }

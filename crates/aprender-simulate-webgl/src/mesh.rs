@@ -28,13 +28,13 @@ pub struct SphereMesh {
 impl SphereMesh {
     /// Number of vertices in the mesh.
     #[must_use]
-    pub fn vertex_count(&self) -> usize {
+    pub const fn vertex_count(&self) -> usize {
         self.vertices.len() / SPHERE_VERTEX_FLOATS
     }
 
     /// Number of triangles in the mesh.
     #[must_use]
-    pub fn triangle_count(&self) -> usize {
+    pub const fn triangle_count(&self) -> usize {
         self.indices.len() / 3
     }
 }
@@ -86,7 +86,7 @@ pub fn generate_uv_sphere(rings: u16, sectors: u16) -> SphereMesh {
             let i3 = i1 + 1;
 
             // Counter-clockwise outward winding.
-            indices.extend_from_slice(&[i0, i1, i2, i2, i1, i3]);
+            indices.extend_from_slice(&[i0, i2, i1, i2, i3, i1]);
         }
     }
 
@@ -131,7 +131,7 @@ impl TrailRing {
     }
 
     /// Clear all recorded trail points.
-    pub fn clear(&mut self) {
+    pub const fn clear(&mut self) {
         self.head = 0;
         self.len = 0;
     }
@@ -173,13 +173,13 @@ pub struct TrailMesh {
 impl TrailMesh {
     /// Number of vertices in the triangle strip.
     #[must_use]
-    pub fn vertex_count(&self) -> usize {
+    pub const fn vertex_count(&self) -> usize {
         self.vertices.len() / TRAIL_VERTEX_FLOATS
     }
 
     /// Whether the trail has enough vertices to draw at least one triangle.
     #[must_use]
-    pub fn is_drawable(&self) -> bool {
+    pub const fn is_drawable(&self) -> bool {
         self.vertex_count() >= 4
     }
 }
@@ -292,17 +292,17 @@ pub fn build_trail_ribbon(
 }
 
 #[inline]
-fn sub_f32(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+const fn sub_f32(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 #[inline]
-fn dot_f32(a: [f32; 3], b: [f32; 3]) -> f32 {
+const fn dot_f32(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 #[inline]
-fn cross_f32(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+const fn cross_f32(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -408,5 +408,94 @@ mod tests {
         );
         assert!(parallel.is_drawable());
         assert!(parallel.vertices.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn uv_sphere_triangles_have_outward_ccw_winding() {
+        let mesh = generate_uv_sphere(12, 18);
+        let mut checked = 0_usize;
+
+        for tri in mesh.indices.chunks_exact(3) {
+            let v = |idx: u16| -> [f32; 3] {
+                let base = usize::from(idx) * SPHERE_VERTEX_FLOATS;
+                [
+                    mesh.vertices[base],
+                    mesh.vertices[base + 1],
+                    mesh.vertices[base + 2],
+                ]
+            };
+            let p0 = v(tri[0]);
+            let p1 = v(tri[1]);
+            let p2 = v(tri[2]);
+            let face_normal = cross_f32(sub_f32(p1, p0), sub_f32(p2, p0));
+            let area_sq = dot_f32(face_normal, face_normal);
+            if area_sq <= 1e-12 {
+                // Skip degenerate pole cap triangles.
+                continue;
+            }
+            let centroid = [
+                (p0[0] + p1[0] + p2[0]) / 3.0,
+                (p0[1] + p1[1] + p2[1]) / 3.0,
+                (p0[2] + p1[2] + p2[2]) / 3.0,
+            ];
+            let outward = dot_f32(face_normal, centroid);
+            assert!(
+                outward > 0.0,
+                "triangle {tri:?} wound inward: dot(face_normal, centroid) = {outward}"
+            );
+            checked += 1;
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn trail_ring_capacity_and_clear() {
+        let tiny = TrailRing::new(0);
+        assert_eq!(tiny.capacity(), 2);
+
+        let mut ring = TrailRing::new(4);
+        assert_eq!(ring.capacity(), 4);
+        ring.push((1.0, 2.0, 3.0));
+        ring.push((4.0, 5.0, 6.0));
+        assert_eq!(ring.len(), 2);
+
+        ring.clear();
+        assert!(ring.is_empty());
+        assert_eq!(ring.len(), 0);
+        assert_eq!(ring.iter_oldest_to_newest().count(), 0);
+    }
+
+    #[test]
+    fn trail_ribbon_handles_vertical_fwd_last_side_and_bad_half_width() {
+        // Vertical camera forward (|fwd.y| >= 0.9) exercises the [1, 0, 0] fallback axis.
+        let vertical = build_trail_ribbon(
+            &[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            [0.4, 0.8, 1.0],
+            0.02,
+            [0.0, 1.0, 0.0],
+        );
+        assert!(vertical.is_drawable());
+        assert!(vertical.vertices.iter().all(|v| v.is_finite()));
+
+        // Zero-length tangent falls back to `last_side`.
+        let fallback_side = compute_ribbon_side(
+            &[[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            0,
+            [0.0, 0.0, -1.0],
+            [0.0, 1.0, 0.0],
+        );
+        assert_eq!(fallback_side, [0.0, 1.0, 0.0]);
+
+        // Small, negative, and NaN half_width clamp safely to 1e-5.
+        for bad_hw in [0.0_f32, -1.0, f32::NAN, f32::INFINITY] {
+            let mesh = build_trail_ribbon(
+                &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                [1.0, 1.0, 1.0],
+                bad_hw,
+                [0.0, 0.0, -1.0],
+            );
+            assert!(mesh.is_drawable());
+            assert!(mesh.vertices.iter().all(|v| v.is_finite()));
+        }
     }
 }

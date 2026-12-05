@@ -61,19 +61,29 @@ in vec4 v_color;
 
 out vec4 frag_color;
 
+vec3 safe_normalize(vec3 v, vec3 fallback) {
+    float len = length(v);
+    return len > 1e-6 ? (v / len) : fallback;
+}
+
 void main() {
-    vec3 n = normalize(v_normal);
-    vec3 to_sun = normalize(u_sun_cam_rel - v_cam_rel_pos);
-    vec3 view_dir = normalize(-v_cam_rel_pos);
+    if (v_color.a >= 1.0) {
+        frag_color = vec4(v_color.rgb, 1.0);
+        return;
+    }
+
+    vec3 n = safe_normalize(v_normal, vec3(0.0, 1.0, 0.0));
+    vec3 to_sun = safe_normalize(u_sun_cam_rel - v_cam_rel_pos, vec3(0.0, 1.0, 0.0));
+    vec3 view_dir = safe_normalize(-v_cam_rel_pos, vec3(0.0, 0.0, 1.0));
 
     float ndotl = max(dot(n, to_sun), 0.0);
     float ambient = 0.18;
     float diffuse = 0.82 * ndotl;
 
-    vec3 half_vec = normalize(to_sun + view_dir);
-    float spec = pow(max(dot(n, half_vec), 0.0), 24.0) * 0.25 * (1.0 - v_color.a);
+    vec3 half_vec = safe_normalize(to_sun + view_dir, n);
+    float spec = pow(max(dot(n, half_vec), 0.0), 24.0) * 0.25 * (1.0 - clamp(v_color.a, 0.0, 1.0));
 
-    float rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.0) * 0.15;
+    float rim = pow(clamp(1.0 - max(dot(n, view_dir), 0.0), 0.0, 1.0), 3.0) * 0.15;
 
     vec3 lit = v_color.rgb * (ambient + diffuse) + vec3(spec + rim);
     vec3 final_rgb = mix(lit, v_color.rgb, clamp(v_color.a, 0.0, 1.0));
@@ -152,6 +162,11 @@ mod tests {
         assert!(SPHERE_VERTEX_SHADER.contains("a_inst_color"));
         assert!(SPHERE_VERTEX_SHADER.contains("uniform mat4 u_view_proj;"));
         assert!(SPHERE_FRAGMENT_SHADER.contains("uniform vec3 u_sun_cam_rel;"));
+        assert!(SPHERE_FRAGMENT_SHADER.contains("safe_normalize"));
+        assert!(SPHERE_FRAGMENT_SHADER.contains("v_color.a >= 1.0"));
+        assert!(
+            SPHERE_FRAGMENT_SHADER.contains("clamp(1.0 - max(dot(n, view_dir), 0.0), 0.0, 1.0)")
+        );
     }
 
     #[test]
