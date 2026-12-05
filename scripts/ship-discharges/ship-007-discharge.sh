@@ -148,7 +148,7 @@ fi
 
 # --- Step 4: emit evidence JSON -----------------------------------------
 HOSTNAME_VAL="$(hostname)"
-APR_VERSION="$( "$APR_BINARY" --version 2>/dev/null || echo "unknown" )"
+APR_VERSION="$("$APR_BINARY" --version 2>/dev/null)" || APR_VERSION=""; APR_VERSION="${APR_VERSION%%$'\n'*}"; APR_VERSION="${APR_VERSION:-unknown}"
 DATE_UTC="$(_date_utc_today)"
 
 cat > "$EVIDENCE_FILE" <<JSON

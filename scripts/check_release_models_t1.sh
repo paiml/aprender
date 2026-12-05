@@ -356,7 +356,8 @@ apr="${CARGO_TARGET_DIR:-$PWD/target}/release/apr"
 v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 red=0; [ "${FX_RED_HOST:-}" = "$h" ] && red=1
 mkdir -p "$o"
-printf '{"host":"%s","version":"%s","apr_version":"%s","executed":2,"red":%s}\n' "$h" "$v" "$("$apr" --version)" "$red" > "$o/$h.json"
+apr_v=$("$apr" --version || true); apr_v=${apr_v%%$'\n'*}
+printf '{"host":"%s","version":"%s","apr_version":"%s","executed":2,"red":%s}\n' "$h" "$v" "$apr_v" "$red" > "$o/$h.json"
 [ "$red" = 0 ]
 STUB
     # crux_sweep_shards.sh stub (crux mode): measures by the apr it is HANDED (--apr) and writes
