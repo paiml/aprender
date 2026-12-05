@@ -799,6 +799,123 @@ mod tests {
         }
     }
 
+    /// Known answer computed outside Rust:
+    /// `{ head -c 32 /dev/zero; printf <u64 LE of 226>; printf '%s' "$json"; } | sha256sum`
+    /// where `$json` is the canonical (sorted-key) JSON of the trace below.
+    #[test]
+    fn test_audit_hash_known_answer_matches_external_sha256() {
+        let trace = AuditTrace {
+            sequence: 0,
+            timestamp_ns: 0,
+            path: VerificationPath::new("t1").with_verdict(Verdict::Pass),
+        };
+        let collector = AuditCollector::new("suite");
+        let hash = collector.compute_hash(&trace, &[0u8; 32]);
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex, "919b6e4c38976ca57d346cf3d37e6ad7ec34f1ac5f9548beaaa75737f1233a67",
+            "entry hash must equal the externally computed SHA-256 known answer"
+        );
+    }
+
+    /// Every field of the record must be covered: editing any one of them in a
+    /// recorded entry has to break `verify_chain`.
+    #[test]
+    fn test_audit_chain_detects_edit_to_every_record_field() {
+        let base = || {
+            let mut c = AuditCollector::new("suite");
+            c.record(
+                VerificationPath::new("t1")
+                    .with_verdict(Verdict::Pass)
+                    .with_languages(Language::Python, Language::Rust)
+                    .with_contributions(vec![0.25]),
+            );
+            c
+        };
+        let edits: Vec<(&str, fn(&mut AuditTrace))> = vec![
+            ("verdict", |t| {
+                t.path.verdict = Some(Verdict::OutputMismatch {
+                    expected: "a".into(),
+                    actual: "b".into(),
+                });
+            }),
+            ("confidence", |t| t.path.confidence = 0.5),
+            ("contributions", |t| t.path.contributions = vec![0.75]),
+            ("source_language", |t| {
+                t.path.source_language = Some(Language::C)
+            }),
+            ("target_language", |t| {
+                t.path.target_language = Some(Language::Bash)
+            }),
+            ("source_result", |t| {
+                t.path.source_result = Some(ExecutionSummary {
+                    exit_code: 0,
+                    stdout_len: 1,
+                    stderr_len: 0,
+                    duration_ms: 3,
+                    stdout_hash: 7,
+                });
+            }),
+            ("target_result", |t| {
+                t.path.target_result = Some(ExecutionSummary {
+                    exit_code: 2,
+                    stdout_len: 1,
+                    stderr_len: 0,
+                    duration_ms: 3,
+                    stdout_hash: 7,
+                });
+            }),
+            ("metadata", |t| {
+                t.path.metadata.insert("k".into(), serde_json::json!(1));
+            }),
+            ("duration_ns", |t| t.path.duration_ns += 1),
+            ("test_id", |t| t.path.test_id.push('x')),
+        ];
+        // Sanity: the unedited chain verifies, so each failure below is caused by its edit.
+        assert!(base().verify_chain().valid);
+        for (name, edit) in edits {
+            let mut c = base();
+            edit(&mut c.entries[0].trace);
+            assert!(
+                !c.verify_chain().valid,
+                "editing `{name}` in a recorded entry must break verify_chain"
+            );
+        }
+    }
+
+    /// Metadata is a HashMap: insertion order must not change the hash, and a
+    /// nested value change must.
+    #[test]
+    fn test_audit_hash_metadata_is_key_order_independent_and_covered() {
+        let make = |order_ab: bool, inner: i64| {
+            let mut p = VerificationPath::new("t1");
+            let nested = serde_json::json!({ "z": inner, "y": 2 });
+            if order_ab {
+                p = p
+                    .with_metadata("a", nested.clone())
+                    .with_metadata("b", serde_json::json!(1));
+            } else {
+                p = p
+                    .with_metadata("b", serde_json::json!(1))
+                    .with_metadata("a", nested);
+            }
+            AuditTrace {
+                sequence: 0,
+                timestamp_ns: 0,
+                path: p,
+            }
+        };
+        let c = AuditCollector::new("suite");
+        let h1 = c.compute_hash(&make(true, 1), &[0u8; 32]);
+        let h2 = c.compute_hash(&make(false, 1), &[0u8; 32]);
+        let h3 = c.compute_hash(&make(true, 9), &[0u8; 32]);
+        assert_eq!(h1, h2, "metadata insertion order must not affect the hash");
+        assert_ne!(
+            h1, h3,
+            "a nested metadata value change must change the hash"
+        );
+    }
+
     #[test]
     fn test_audit_collector_verify_chain() {
         let mut collector = AuditCollector::new("suite");
