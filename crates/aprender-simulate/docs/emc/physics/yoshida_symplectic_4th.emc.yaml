@@ -1,0 +1,184 @@
+# Equation Model Card (EMC) Schema v1.0
+# Yoshida 4th-Order Symplectic Integrator
+
+emc_version: "1.0"
+emc_id: "EMC-PHYS-009"
+
+identity:
+  name: "Yoshida 4th-Order Symplectic Integrator"
+  version: "1.0.0"
+  authors:
+    - name: "PAIML Engineering"
+      affiliation: "Sovereign AI Stack"
+  status: "production"
+  description: |
+    Explicit 4th-order time-reversible symplectic integrator constructed by
+    triple composition of the 2nd-order Störmer-Verlet / leapfrog map for
+    separable Hamiltonian systems H(q, p) = T(p) + V(q).
+
+governing_equation:
+  latex: |
+    \Phi_{\Delta t}^{(4)} = \Phi_{w_1 \Delta t}^{(2)} \circ \Phi_{w_0 \Delta t}^{(2)} \circ \Phi_{w_1 \Delta t}^{(2)},
+    \quad w_1 = \frac{1}{2 - 2^{1/3}}, \quad w_0 = -\frac{2^{1/3}}{2 - 2^{1/3}}
+  plain_text: "Phi_4(dt) = Phi_2(w1*dt) o Phi_2(w0*dt) o Phi_2(w1*dt), c = [w1/2, (w0+w1)/2, (w0+w1)/2, w1/2], d = [w1, w0, w1]"
+  description: |
+    Fourth-order explicit symplectic composition method (Yoshida 1990; Forest & Ruth 1990)
+    for separable Hamiltonians H(q, p) = T(p) + V(q). Each step performs four position
+    drifts (c_1..c_4) interleaved with three momentum kicks (d_1..d_3). Preserves the
+    canonical symplectic 2-form dq ^ dp exactly and conserves a nearby shadow Hamiltonian
+    H_tilde = H + O(dt^4) with bounded energy oscillation over exponentially long times.
+  equation_type: "Symplectic ODE Integrator"
+  variables:
+    - symbol: "q"
+      description: "Generalized position coordinates (m)"
+      units: "m"
+      type: "dependent"
+    - symbol: "p"
+      description: "Generalized momentum coordinates (kg*m/s)"
+      units: "kg*m/s"
+      type: "dependent"
+    - symbol: "dt"
+      description: "Fixed integration timestep"
+      units: "s"
+      type: "parameter"
+    - symbol: "w_1"
+      description: "Outer Verlet substep weight 1 / (2 - 2^(1/3)) ≈ 1.3512071919596578"
+      units: "dimensionless"
+      type: "constant"
+    - symbol: "w_0"
+      description: "Inner negative Verlet substep weight -2^(1/3) / (2 - 2^(1/3)) ≈ -1.7024143839193153"
+      units: "dimensionless"
+      type: "constant"
+
+analytical_derivation:
+  primary_citation:
+    authors: ["Yoshida, H."]
+    title: "Construction of higher order symplectic integrators"
+    year: 1990
+    journal: "Physics Letters A"
+    volume: 150
+    issue: 5
+    pages: "262-268"
+    doi: "10.1016/0375-9601(90)90092-3"
+  supporting_citations:
+    - authors: ["Forest, E.", "Ruth, R. D."]
+      title: "Fourth-order symplectic integration"
+      year: 1990
+      journal: "Physica D: Nonlinear Phenomena"
+      volume: 43
+      issue: 1
+      pages: "105-117"
+      doi: "10.1016/0167-2789(90)90019-L"
+    - authors: ["Hairer, E.", "Lubich, C.", "Wanner, G."]
+      title: "Geometric Numerical Integration: Structure-Preserving Algorithms for Ordinary Differential Equations"
+      year: 2006
+      publisher: "Springer"
+      edition: "2nd"
+      pages: "179-214"
+      doi: "10.1007/3-540-30666-8"
+  derivation_method: "Baker-Campbell-Hausdorff (BCH) symmetric composition"
+  derivation_summary: |
+    For a separable Hamiltonian H(q,p) = T(p) + V(q), the 2nd-order symmetric
+    Störmer-Verlet map satisfies Phi_2(dt) = exp(dt*L_H + dt^3*R_3 + dt^5*R_5 + ...).
+    Composing three Verlet maps with weights (w_1, w_0, w_1) enforces:
+      1. First-order consistency: 2*w_1 + w_0 = 1
+      2. Third-order error cancellation: 2*w_1^3 + w_0^3 = 0
+    Solving uniquely yields w_1 = 1 / (2 - 2^(1/3)) and w_0 = -2^(1/3) / (2 - 2^(1/3)).
+    Because each substep is symplectic and the composition is palindrome-symmetric,
+    Phi_4 is both symplectic and time-reversible with global truncation error O(dt^4).
+
+domain_of_validity:
+  parameters:
+    dt:
+      min: 0.0
+      max: null
+      units: "s"
+      physical_constraint: "0 < dt << T_pericentre = sqrt(r_min^3 / mu) (fixed timestep well below shortest pericentre passage)"
+    min_separation:
+      min: 1.0e-10
+      max: null
+      units: "m"
+      physical_constraint: "r_ij > r_softening > 0 (no close encounters or singular collisions)"
+  assumptions:
+    - "Separable Hamiltonian H(q, p) = T(p) + V(q) with velocity-independent potential V(q)"
+    - "Fixed timestep dt well below the shortest pericentre passage timescale (dt << sqrt(r_min^3 / mu))"
+    - "No close encounters or singular collisions (r_ij >> softening length); close approaches break fixed-step accuracy"
+    - "Smooth potential derivatives (C^5) along the trajectory"
+    - "No dissipative or velocity-dependent forces (drag, radiation pressure)"
+  limitations:
+    - description: "Non-separable Hamiltonians (e.g., velocity-dependent forces or magnetic fields) lose explicit symplecticity"
+    - description: "Variable/adaptive dt destroys symplecticity and reintroduces secular energy drift unless time-transformed"
+    - description: "Close encounters introduce stiffness where fixed dt violates dt << T_pericentre; requires regularization or fallback"
+    - description: "IEEE-754 floating-point rounding causes slow random-walk energy drift O(eps_mach * sqrt(N)) over very long integrations"
+
+analytical_solution:
+  general_solution:
+    latex: "c_1 = c_4 = \\frac{w_1}{2}, \\; c_2 = c_3 = \\frac{w_0 + w_1}{2}, \\; d_1 = d_3 = w_1, \\; d_2 = w_0"
+    parameters:
+      w1: "1 / (2 - 2^(1/3)) ≈ 1.3512071919596578"
+      w0: "-2^(1/3) / (2 - 2^(1/3)) ≈ -1.7024143839193153"
+  conserved_quantities:
+    - name: "Symplectic 2-form"
+      expression: "omega = sum_i dq_i ^ dp_i (exact)"
+    - name: "Shadow Hamiltonian (modified energy)"
+      expression: "H_tilde = H + O(dt^4) (bounded oscillation)"
+    - name: "Total angular momentum (central potentials)"
+      expression: "L = sum_i r_i x p_i (exact to machine precision)"
+
+numerical_stability:
+  stability_conditions:
+    - condition: "dt << T_pericentre"
+      description: "Fixed timestep must be well below shortest pericentre passage timescale"
+    - condition: "2*w_1 + w_0 = 1 and 2*w_1^3 + w_0^3 = 0"
+      description: "Yoshida order conditions for 4th-order accuracy"
+    - condition: "r_ij > r_softening"
+      description: "No close encounters; monitored at runtime by OrbitJidokaGuard"
+  conserved_quantities:
+    - name: "Relative energy error"
+      expression: "|E(t) - E(0)| / |E(0)|"
+      tolerance: 1.0e-9
+    - name: "Relative angular momentum error"
+      expression: "|L(t) - L(0)| / |L(0)|"
+      tolerance: 1.0e-12
+
+verification_tests:
+  tests:
+    - id: "YOSH-VT-001"
+      name: "4th-order convergence slope"
+      type: "convergence"
+      description: "Halving dt reduces global position error by factor ~16 (log2 slope in [3.8, 4.2])"
+      tolerance: 0.2
+    - id: "YOSH-VT-002"
+      name: "Symplectic energy conservation"
+      type: "conservation_law"
+      conserved_quantity: "total_energy"
+      description: "Bounded energy error < 1e-9 over multi-orbit Earth-Sun integration"
+      tolerance: 1.0e-9
+    - id: "YOSH-VT-003"
+      name: "Time-reversal symmetry"
+      type: "metamorphic"
+      description: "Forward N steps then backward N steps recovers initial state"
+      tolerance: 1.0e-6
+    - id: "YOSH-VT-004"
+      name: "Mass-velocity-time scaling invariance"
+      type: "metamorphic"
+      description: "Scaling m -> k*m, v -> sqrt(k)*v, dt -> dt/sqrt(k) preserves trajectory r(t)"
+      tolerance: 1.0e-10
+
+falsification_criteria:
+  criteria:
+    - id: "YOSH-FC-001"
+      name: "Convergence order drop"
+      condition: "observed_order < 3.8 || observed_order > 4.2"
+      threshold: 0.2
+      severity: "critical"
+    - id: "YOSH-FC-002"
+      name: "Secular energy drift"
+      condition: "|E(t) - E(0)| / |E(0)| > tolerance"
+      threshold: 1.0e-9
+      severity: "critical"
+    - id: "YOSH-FC-003"
+      name: "Non-finite state"
+      condition: "!state.is_finite()"
+      threshold: 0.0
+      severity: "critical"

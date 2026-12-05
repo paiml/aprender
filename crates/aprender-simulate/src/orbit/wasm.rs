@@ -3,6 +3,20 @@
 //! Provides JavaScript-callable functions for orbital mechanics simulation
 //! with the same physics as the native implementation (AC-6: epsilon-identical).
 //!
+//! # Contract & Runtime Verification Policy
+//!
+//! Provable-contracts (`pv`) precondition/postcondition macros
+//! (`contract_pre_*!` / `contract_post_*!`) expand to `debug_assert!` and are
+//! active in `cargo test` and debug builds only (zero cost in release).
+//! Release WASM builds run only the lightweight runtime [`OrbitJidokaGuard`]
+//! anomaly monitor (energy drift, angular momentum drift, and finiteness).
+//!
+//! Each preset constructor binds its governing Equation Model Card ID:
+//! - [`OrbitSimulation::earth_sun`] / [`OrbitSimulation::circular_orbit`] -> `"physics/kepler_two_body"`
+//! - [`OrbitSimulation::inner_solar_system`] -> `"physics/n_body_gravitational"`
+//! - [`OrbitSimulation::lagrange_l4`] / [`OrbitSimulation::lagrange_l2`] -> `"physics/restricted_three_body"`
+//! - Integrator (all presets) -> `"physics/yoshida_symplectic_4th"`
+//!
 //! # Example (JavaScript)
 //!
 //! ```javascript
@@ -28,7 +42,10 @@ use wasm_bindgen::prelude::*;
 use crate::demos::{DemoEngine, OrbitalEngine};
 use crate::orbit::jidoka::{JidokaResponse, OrbitJidokaConfig, OrbitJidokaGuard};
 use crate::orbit::physics::{NBodyState, YoshidaIntegrator};
-use crate::orbit::scenarios::KeplerConfig;
+use crate::orbit::scenarios::{
+    KeplerConfig, LagrangeConfig, NBodyConfig, EMC_KEPLER_TWO_BODY, EMC_NBODY_GRAVITATIONAL,
+    EMC_RESTRICTED_THREE_BODY, EMC_YOSHIDA_SYMPLECTIC_4TH,
+};
 use crate::orbit::units::{OrbitTime, AU};
 
 /// Embedded default Earth-Sun YAML configuration.
@@ -40,6 +57,7 @@ pub struct OrbitSimulation {
     state: NBodyState,
     integrator: YoshidaIntegrator,
     jidoka: OrbitJidokaGuard,
+    emc_id: &'static str,
     sim_time_seconds: f64,
     paused: bool,
 }
@@ -66,10 +84,8 @@ impl OrbitSimulation {
             .unwrap_or_default()
     }
 
-    /// Create from a specific configuration.
-    fn from_config(config: &KeplerConfig) -> Self {
-        let state = config.build(1e6);
-
+    /// Create from an initial `NBodyState` and governing EMC card ID.
+    fn from_state(state: NBodyState, emc_id: &'static str) -> Self {
         let mut jidoka = OrbitJidokaGuard::new(OrbitJidokaConfig::default());
         jidoka.initialize(&state);
 
@@ -77,27 +93,59 @@ impl OrbitSimulation {
             state,
             integrator: YoshidaIntegrator::new(),
             jidoka,
+            emc_id,
             sim_time_seconds: 0.0,
             paused: false,
         }
     }
 
-    /// Create a circular orbit with custom parameters.
+    /// Create from a specific Kepler configuration.
+    fn from_config(config: &KeplerConfig) -> Self {
+        Self::from_state(config.build(1e6), EMC_KEPLER_TWO_BODY)
+    }
+
+    /// Create the inner solar system preset (Sun + Mercury, Venus, Earth, Mars),
+    /// bound to `"physics/n_body_gravitational"`.
+    #[wasm_bindgen]
+    pub fn inner_solar_system() -> Self {
+        let config = NBodyConfig::inner_solar_system();
+        Self::from_state(config.build(1e9), EMC_NBODY_GRAVITATIONAL)
+    }
+
+    /// Create the Sun-Earth L4 (Trojan) Lagrange preset,
+    /// bound to `"physics/restricted_three_body"`.
+    #[wasm_bindgen]
+    pub fn lagrange_l4() -> Self {
+        let config = LagrangeConfig::sun_earth_l4();
+        Self::from_state(config.build(1e9), EMC_RESTRICTED_THREE_BODY)
+    }
+
+    /// Create the Sun-Earth L2 (JWST) Lagrange preset,
+    /// bound to `"physics/restricted_three_body"`.
+    #[wasm_bindgen]
+    pub fn lagrange_l2() -> Self {
+        let config = LagrangeConfig::sun_earth_l2();
+        Self::from_state(config.build(1e9), EMC_RESTRICTED_THREE_BODY)
+    }
+
+    /// Create a circular orbit with custom parameters,
+    /// bound to `"physics/kepler_two_body"`.
     #[wasm_bindgen]
     pub fn circular_orbit(central_mass_kg: f64, orbiter_mass_kg: f64, radius_m: f64) -> Self {
         let config = KeplerConfig::circular(central_mass_kg, orbiter_mass_kg, radius_m);
-        let state = config.build(radius_m * 1e-6);
+        Self::from_state(config.build(radius_m * 1e-6), EMC_KEPLER_TWO_BODY)
+    }
 
-        let mut jidoka = OrbitJidokaGuard::new(OrbitJidokaConfig::default());
-        jidoka.initialize(&state);
+    /// Return the governing Equation Model Card ID for the active preset.
+    #[wasm_bindgen(getter)]
+    pub fn emc_id(&self) -> String {
+        self.emc_id.to_string()
+    }
 
-        Self {
-            state,
-            integrator: YoshidaIntegrator::new(),
-            jidoka,
-            sim_time_seconds: 0.0,
-            paused: false,
-        }
+    /// Return the Equation Model Card ID for the Yoshida 4th-order integrator.
+    #[wasm_bindgen(getter)]
+    pub fn integrator_emc_id(&self) -> String {
+        EMC_YOSHIDA_SYMPLECTIC_4TH.to_string()
     }
 
     /// Step the simulation forward by the given time in seconds.
@@ -129,21 +177,27 @@ impl OrbitSimulation {
     /// Step the simulation forward by days.
     #[wasm_bindgen]
     pub fn step_days(&mut self, days: f64) -> bool {
-        contract_pre_iterator!(days);
+        contract_pre_iterator!(self.state.bodies);
+        debug_assert!(days.is_finite(), "step_days requires finite days");
         self.step(days * 86400.0)
     }
 
     /// Step the simulation forward by hours.
     #[wasm_bindgen]
     pub fn step_hours(&mut self, hours: f64) -> bool {
-        contract_pre_iterator!(hours);
+        contract_pre_iterator!(self.state.bodies);
+        debug_assert!(hours.is_finite(), "step_hours requires finite hours");
         self.step(hours * 3600.0)
     }
 
     /// Run multiple steps with a given dt (for performance).
     #[wasm_bindgen]
     pub fn run_steps(&mut self, num_steps: u32, dt_seconds: f64) -> u32 {
-        contract_pre_iterator!(num_steps);
+        contract_pre_iterator!(self.state.bodies);
+        debug_assert!(
+            dt_seconds.is_finite(),
+            "run_steps requires finite dt_seconds"
+        );
         let mut completed = 0;
         for _ in 0..num_steps {
             if !self.step(dt_seconds) {
@@ -250,6 +304,12 @@ impl OrbitSimulation {
     #[wasm_bindgen]
     pub fn body_y_au(&self, index: usize) -> f64 {
         self.body_y(index) / AU
+    }
+
+    /// Get body position Z in AU.
+    #[wasm_bindgen]
+    pub fn body_z_au(&self, index: usize) -> f64 {
+        self.body_z(index) / AU
     }
 
     /// Get body velocity X in m/s.
@@ -602,5 +662,77 @@ mod tests {
         let mut sim = OrbitSimulation::new();
         sim.step_days(10.5);
         assert!((sim.sim_time_days() - 10.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_wasm_preset_emc_card_bindings() {
+        let earth_sun = OrbitSimulation::earth_sun();
+        assert_eq!(earth_sun.emc_id(), EMC_KEPLER_TWO_BODY);
+        assert_eq!(earth_sun.integrator_emc_id(), EMC_YOSHIDA_SYMPLECTIC_4TH);
+
+        let inner = OrbitSimulation::inner_solar_system();
+        assert_eq!(inner.num_bodies(), 5);
+        assert_eq!(inner.emc_id(), EMC_NBODY_GRAVITATIONAL);
+        assert_eq!(inner.integrator_emc_id(), EMC_YOSHIDA_SYMPLECTIC_4TH);
+
+        let l4 = OrbitSimulation::lagrange_l4();
+        assert_eq!(l4.num_bodies(), 3);
+        assert_eq!(l4.emc_id(), EMC_RESTRICTED_THREE_BODY);
+        assert_eq!(l4.integrator_emc_id(), EMC_YOSHIDA_SYMPLECTIC_4TH);
+
+        let l2 = OrbitSimulation::lagrange_l2();
+        assert_eq!(l2.num_bodies(), 3);
+        assert_eq!(l2.emc_id(), EMC_RESTRICTED_THREE_BODY);
+    }
+
+    #[test]
+    fn test_wasm_golden_trajectory_parity_with_native() {
+        let yoshida = YoshidaIntegrator::new();
+        let dt = OrbitTime::from_seconds(3600.0);
+
+        // 1. Earth-Sun preset (loaded from DEFAULT_ORBIT_YAML) matches native step-for-step
+        let mut wasm_earth = OrbitSimulation::earth_sun();
+        assert_eq!(wasm_earth.run_steps(240, 3600.0), 240);
+        let mut native_earth = OrbitSimulation::load_default_config().build(1e6);
+        for _ in 0..240 {
+            yoshida
+                .step(&mut native_earth, dt)
+                .expect("native earth step");
+        }
+        let (nx, ny, nz) = native_earth.bodies[1].position.as_meters();
+        assert!((wasm_earth.body_x(1) - nx).abs() < 1e-6);
+        assert!((wasm_earth.body_y(1) - ny).abs() < 1e-6);
+        assert!((wasm_earth.body_z(1) - nz).abs() < 1e-6);
+        assert!((wasm_earth.body_z_au(1) - nz / AU).abs() < 1e-15);
+
+        // 2. Inner solar system preset matches native NBodyConfig step-for-step
+        let mut wasm_inner = OrbitSimulation::inner_solar_system();
+        assert_eq!(wasm_inner.run_steps(120, 3600.0), 120);
+        let mut native_inner = NBodyConfig::inner_solar_system().build(1e9);
+        for _ in 0..120 {
+            yoshida
+                .step(&mut native_inner, dt)
+                .expect("native inner step");
+        }
+        for i in 0..native_inner.num_bodies() {
+            let (x, y, z) = native_inner.bodies[i].position.as_meters();
+            assert!((wasm_inner.body_x(i) - x).abs() < 1e-6);
+            assert!((wasm_inner.body_y(i) - y).abs() < 1e-6);
+            assert!((wasm_inner.body_z(i) - z).abs() < 1e-6);
+        }
+
+        // 3. Lagrange L4 preset matches native LagrangeConfig step-for-step
+        let mut wasm_l4 = OrbitSimulation::lagrange_l4();
+        assert_eq!(wasm_l4.run_steps(120, 3600.0), 120);
+        let mut native_l4 = LagrangeConfig::sun_earth_l4().build(1e9);
+        for _ in 0..120 {
+            yoshida.step(&mut native_l4, dt).expect("native l4 step");
+        }
+        for i in 0..native_l4.num_bodies() {
+            let (x, y, z) = native_l4.bodies[i].position.as_meters();
+            assert!((wasm_l4.body_x(i) - x).abs() < 1e-6);
+            assert!((wasm_l4.body_y(i) - y).abs() < 1e-6);
+            assert!((wasm_l4.body_z(i) - z).abs() < 1e-6);
+        }
     }
 }

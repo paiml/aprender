@@ -18,6 +18,13 @@
 //!
 //! Follows Power of 10 rules for mission-critical software [1].
 //!
+//! # Contract & Release Runtime Policy
+//!
+//! Provable-contracts (`pv`) assertions (`contract_pre_*!` / `contract_post_*!`)
+//! compile to `debug_assert!` in test and debug builds (zero cost in release).
+//! Release WASM builds run only the lightweight runtime [`jidoka::OrbitJidokaGuard`]
+//! monitor.
+//!
 //! # Example
 //!
 //! ```rust
@@ -45,6 +52,7 @@
 //! }
 //! ```
 
+pub mod camera3d;
 pub mod heijunka;
 pub mod jidoka;
 pub mod metamorphic;
@@ -58,6 +66,7 @@ pub mod wasm;
 
 /// Prelude for convenient imports.
 pub mod prelude {
+    pub use super::camera3d::{Mat4, OrbitCamera3D};
     pub use super::heijunka::{
         FrameResult, HeijunkaConfig, HeijunkaScheduler, HeijunkaStatus, QualityLevel,
     };
@@ -66,12 +75,14 @@ pub mod prelude {
     };
     pub use super::metamorphic::{
         run_all_metamorphic_tests, test_angular_momentum_conservation, test_deterministic_replay,
-        test_energy_conservation, test_rotation_invariance, test_time_reversal, MetamorphicResult,
+        test_energy_conservation, test_mass_scaling, test_rotation_invariance, test_time_reversal,
+        MetamorphicResult,
     };
     pub use super::physics::{AdaptiveIntegrator, NBodyState, OrbitBody, YoshidaIntegrator};
     pub use super::scenarios::{
         BodyConfig, HohmannConfig, KeplerConfig, LagrangeConfig, LagrangePoint, NBodyConfig,
-        ScenarioType,
+        ScenarioType, EMC_KEPLER_TWO_BODY, EMC_NBODY_GRAVITATIONAL, EMC_RESTRICTED_THREE_BODY,
+        EMC_YOSHIDA_SYMPLECTIC_4TH, ROUTH_CRITICAL_MASS_RATIO,
     };
     pub use super::units::{
         Acceleration3D, OrbitMass, OrbitTime, Position3D, Velocity3D, AU, EARTH_MASS, G, SOLAR_MASS,
