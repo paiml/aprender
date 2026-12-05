@@ -28,8 +28,8 @@ pub use controller::{
 };
 pub use e2e::{
     analyze_rgba_pixels, build_e2e_html, check_bundle_budget, has_non_blank_pixels,
-    BundleBudgetReport, BundleFileMetric, PixelStats, NO_WEBGL_CHROME_ARGS, REQUIRED_BUNDLE_FILES,
-    SIM_ENVELOPE_GZ_BYTES, SWIFTSHADER_CHROME_ARGS,
+    BundleBudgetReport, BundleFileMetric, PixelStats, MIN_NON_BACKGROUND_PIXELS,
+    NO_WEBGL_CHROME_ARGS, REQUIRED_BUNDLE_FILES, SIM_ENVELOPE_GZ_BYTES, SWIFTSHADER_CHROME_ARGS,
 };
 pub use mesh::{
     build_trail_ribbon, generate_uv_sphere, SphereMesh, TrailMesh, TrailRing, SPHERE_VERTEX_FLOATS,
