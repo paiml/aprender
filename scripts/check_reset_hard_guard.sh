@@ -3,6 +3,10 @@
 # positively resolved as NOT a shared checkout directly under $RESET_GUARD_SHARED_ROOT (default
 # /home/noah/src). Exit 0 = allow, 2 = refuse. Hook mode reads PreToolUse JSON on stdin;
 # test mode is `--decide <absolute-cwd> <command>`. Fail-closed: any unresolvable case refuses.
+#
+# Scope: this guards against ACCIDENTS (an agent typing a reset --hard in the wrong checkout).
+# It is not a sandbox and does not defend against deliberate obfuscation. Backslash escapes,
+# quotes, substitutions, cd chains, GIT_* env and git -c config are refused, not parsed in full.
 set -uo pipefail
 unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 trap 'rc=$?; if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then echo "refuse: guard error (rc=$rc)" >&2; exit 2; fi' EXIT
@@ -15,6 +19,8 @@ SHARED_ROOT=""
 
 refuse() { echo "refuse: $1" >&2; }
 in_list() { local w="$1" x; shift; for x in "$@"; do [ "$w" = "$x" ] && return 0; done; return 1; }
+# cfg_ok <key=value>: only user.* config is known not to move the repo or its aliases.
+cfg_ok() { [[ "$1" == user.* ]]; }
 
 # phys <path>: physical path of an existing directory, or nothing.
 phys() { [ -n "$1" ] || return 0; (cd -- "$1" 2>/dev/null && pwd -P) || true; }
@@ -70,15 +76,33 @@ protect() {
 
 # decide <cwd> <command>: 0 allow, 2 refuse.
 decide() {
-    local cwd="$1" cmd="$2" norm dir seg w0 sub gdir tok a k j rs hard spaced
+    local cwd="$1" cmd="$2" flat dir seg w0 sub gdir tok a k j rs hard spaced
     local -a segs words
-    norm="${cmd//[\"\'\\]/}"
-    if [[ "$norm" != *reset* && "$norm" != *hard* && "$cmd" != *'$'* && "$cmd" != *"$BT"* ]]; then
+    # flat: quotes, backslashes and newlines removed (a backslash-newline splices two words into
+    # one). Used for the fast path and for escape detection. Escapes are refused, not parsed.
+    flat="${cmd//[\"\'\\]/}"
+    flat="${flat//$'\n'/}"
+    if [[ "$flat" != *reset* && "$flat" != *hard* && "$cmd" != *'$'* && "$cmd" != *"$BT"* ]]; then
         return 0
     fi
     if [[ "$cmd" == *[\(\)\{\}]* ]]; then refuse "subshell or group cannot be resolved; run it directly"; return 2; fi
+    if [[ "$cmd" == *\\* && "$flat" == *reset* && ( "$flat" == *hard* || "$flat" == *--h* ) ]]; then
+        refuse "backslash-escaped reset/hard cannot be parsed positively; run it directly"; return 2
+    fi
+    # Substitution near git: the subcommand or flags cannot be resolved statically.
+    if [[ "$cmd" == *git* && ( "$cmd" == *'$'* || "$cmd" == *"$BT"* ) ]]; then
+        refuse "substitution near git cannot be resolved; run it directly"; return 2
+    fi
+    # GIT_* environment can point git at another repo or worktree.
+    if [[ "$flat" == *reset* && "$cmd" == *GIT_* ]]; then
+        refuse "GIT_* environment with reset cannot be resolved; run it directly"; return 2
+    fi
     dir="$cwd"
-    if [[ "$cmd" == *'||'* && "$cmd" =~ (^|[^[:alnum:]_])(cd|pushd|popd)([[:space:]]|$) ]]; then dir=UNKNOWN; fi
+    # A cd, pushd or popd joined by anything but && may or may not run before the git command.
+    local chain="${cmd//&&/}"
+    if [[ "$cmd" =~ (^|[^[:alnum:]_])(cd|pushd|popd)([[:space:]]|$) && ( "$chain" == *[';&|']* || "$chain" == *$'\n'* ) ]]; then
+        dir=UNKNOWN
+    fi
     mapfile -t segs <<< "${cmd//[;&|]/$'\n'}"
     for seg in "${segs[@]}"; do
         protect "$seg"; seg="$REPLY"
@@ -98,8 +122,8 @@ decide() {
                 case "$tok" in
                     -C) gdir="$(resolve "$gdir" "${words[j + 1]:-}")"; j=$((j + 2)) ;;
                     -C?*) gdir="$(resolve "$gdir" "${tok:2}")"; j=$((j + 1)) ;;
-                    -c) j=$((j + 2)) ;;
-                    -c?*) j=$((j + 1)) ;;
+                    -c) cfg_ok "${words[j + 1]:-}" || { refuse "git -c other than user.* cannot be resolved; run it directly"; return 2; }; j=$((j + 2)) ;;
+                    -c?*) cfg_ok "${tok:2}" || { refuse "git -c other than user.* cannot be resolved; run it directly"; return 2; }; j=$((j + 1)) ;;
                     -p | -P | --no-pager | --paginate | --no-replace-objects | --bare | --literal-pathspecs | --glob-pathspecs | --noglob-pathspecs | --icase-pathspecs | --no-optional-locks) j=$((j + 1)) ;;
                     -*) gdir=UNKNOWN; j=$((j + 1)) ;;
                     *) break ;;
@@ -146,6 +170,7 @@ if [ "${1:-}" = --decide ]; then
 fi
 
 input="$(cat)"
+[ -n "$input" ] || { refuse "empty hook input"; exit 2; }
 tool="$(jq -r '.tool_name // empty' <<< "$input")" || { refuse "unreadable hook input"; exit 2; }
 [ "$tool" = Bash ] || exit 0
 cmd="$(jq -r '.tool_input.command // empty' <<< "$input")" || { refuse "unreadable hook input"; exit 2; }
