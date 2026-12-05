@@ -359,6 +359,37 @@ selftest() {
     else
         printf '  BROKE %-50s LAB_NEED=%s, epic #7149 R3 says seven\n' committed_lab_need_is_seven "$LAB_NEED"; fail=$((fail + 1))
     fi
+    # NIGHTLY-001 (ruling 20261205T102211Z, option B): the release streak is consecutive build-* tags whose clean-room
+    # check passed, newest first. Cold start (no build tag yet) is 0 and fails closed.
+    fb() { # fb NAME, then rows "tag created_at clean_room" (clean_room '-' = still running); none = header only
+        local f="$tmp/$1" r t d c; shift
+        printf 'tag\tcreated_at\tclean_room\n' > "$f"
+        for r in "$@"; do
+            read -r t d c <<< "$r"
+            [ "$c" = - ] && c=""
+            printf '%s\t%s\t%s\n' "$t" "$d" "$c" >> "$f"
+        done
+    }
+    bs() { row "$1" "$2" "$3" -- --build-streak --history "$tmp/$4"; }
+    fb bgreen "build-0.76.0 2026-12-01T10:00:00Z success" "build-0.75.1 2026-11-28T10:00:00Z success"
+    bs build_streak_counts_consecutive_clean_room_greens 0 "ok    NIGHTLY build-streak ready: streak=2 need=1 newest build-0.76.0 (check clean-room)" bgreen
+    fb bshuffled "build-0.75.1 2026-11-28T10:00:00Z success" "build-0.76.0 2026-12-01T10:00:00Z success"
+    bs build_streak_row_order_does_not_matter 0 "newest build-0.76.0 (check clean-room)" bshuffled
+    fb bcold
+    bs cold_start_streak_zero_fails_closed 1 "FAIL  NIGHTLY build-streak not ready: cold start, no build-* tag has a passed clean-room (streak=0 need=1)" bcold
+    fb bred "build-0.76.0 2026-12-01T10:00:00Z failure" "build-0.75.1 2026-11-28T10:00:00Z success"
+    bs a_red_newest_clean_room_is_not_ready 1 "FAIL  NIGHTLY build-streak not ready: build-0.76.0 clean-room was failure (streak=0 need=1)" bred
+    fb bgreen_over_red "build-0.76.0 2026-12-01T10:00:00Z success" "build-0.75.1 2026-11-28T10:00:00Z failure"
+    bs an_older_red_does_not_cut_a_newer_green_streak 0 "ok    NIGHTLY build-streak ready: streak=1 need=1 newest build-0.76.0" bgreen_over_red
+    fb bpending "build-0.76.0 2026-12-01T10:00:00Z -" "build-0.75.1 2026-11-28T10:00:00Z success"
+    bs a_running_clean_room_is_not_measured 2 "not_measured: build-0.76.0 clean-room has no result yet (streak=0 need=1)" bpending
+    fb bbadtag "v0.76.0 2026-12-01T10:00:00Z success"
+    bs a_non_build_tag_is_unreadable 2 "not_measured: unreadable build history, row 1" bbadtag
+    fb bbadtime "build-0.76.0 2026-12-01 success"
+    bs a_date_without_a_time_is_unreadable 2 "not_measured: unreadable build history, row 1" bbadtime
+    printf 'tag\tcreated\tclean\n' > "$tmp/bhdr"
+    bs a_wrong_header_is_a_caller_error 3 "the build history header is not tag, created_at, clean_room" bhdr
+    bs a_missing_history_is_a_caller_error 3 "is not a readable file" bnone
     printf -- '--- %s/%s rows ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]
 }
