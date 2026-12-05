@@ -12,8 +12,10 @@ SET="${AFFECTED_SET_SH:-scripts/affected_set.sh}"
 # the exact file:line exemptions (a crate-wide exemption hides a later reader in the same crate)
 ALLOW="${AFFECTED_READERS_ALLOW:-crates/aprender-bench-tokenizer/src/lib.rs:50}"   # joins ../.. only for <root>/tokenizer.json and <root>/models/
 PAT='"\.\."|"[^"]*(\.\./|/\.\.)[^"]*"|\bparent\(\)|ancestors\(\)|current_dir|"[^"]*crates/|"crates"|CARGO_WORKSPACE_DIR|workspace_path_or_skip|read_dir\([^)]*(MANIFEST|crates|root|workspace)|format!\([^)]*(MANIFEST_DIR|crates/)'
+EVIDENCE_PAT='"[^"]*evidence/|(join|Path::new|PathBuf::from|rel|read_dir|read_to_string|read|open|metadata)\([^)]*"evidence"|=[[:space:]]*"evidence"'
 g() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }   # rc 1 (no match) is empty; rc>=2 (unreadable dir, bad regex) is an error and must fail closed (PMAT-6069)
 listed() { sed -n 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
+evidence_listed() { sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
 excluded() { # the root Cargo.toml exclude = [...] entries: separate workspaces, not members; a diff there is unplaceable, so affected_set.sh answers ALL
   [ -f "${AFFECTED_ROOT_MANIFEST:-Cargo.toml}" ] || return 0   # no root manifest = no excludes
   sed -n '/^exclude *= *\[/,/^\]/p' "${AFFECTED_ROOT_MANIFEST:-Cargo.toml}" | g -v '^[[:space:]]*#' | g -oE "[\"'][^\"']+[\"']" | tr -d "\"'"
@@ -35,11 +37,27 @@ hits() { # $1 = crates dir; prints package names
     | awk -F: -v allow=" $ALLOW " '{ k = $1 ":" $2; if (index(allow, " " k " ")) next; d = $1; sub("/[^/]*$", "", d); print d }' | sort -u \
     | while IFS= read -r d; do pkg_of "$d" "$1"; done | sort -u
 }
-build_listed() { # full repo-relative paths: contracts/<BUILD_CONTRACTS entry>, docs/<BUILD_DOCS entry>
+evidence_hits() { # $1 = crates dir; prints package names reading evidence/ (crates/* plus root src/, tests/)
+  local r="${AFFECTED_ROOT_DIR:-.}" sub m
+  {
+    g -rEn --include='*.rs' "$EVIDENCE_PAT" "$1" \
+      | g -vE '^[^:]*/target/' | g -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
+      | awk -F: '{ d = $1; sub("/[^/]*$", "", d); print d }' | sort -u \
+      | while IFS= read -r d; do pkg_of "$d" "$1"; done
+    for sub in src tests; do
+      if [ -d "$r/$sub" ]; then
+        m="$(g -rEn --include='*.rs' "$EVIDENCE_PAT" "$r/$sub" | g -vE '^[^:]+:[0-9]+:[[:space:]]*//')" || return 2
+        [ -z "$m" ] || echo aprender
+      fi
+    done
+  } | sort -u
+}
+build_listed() { # full repo-relative paths: contracts/<BUILD_CONTRACTS>, docs/<BUILD_DOCS>, evidence/<BUILD_EVIDENCE>
   sed -n 's/^BUILD_CONTRACTS="\${AFFECTED_BUILD_CONTRACTS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sed 's#^#contracts/#'
   sed -n 's/^BUILD_DOCS="\${AFFECTED_BUILD_DOCS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sed 's#^#docs/#'
+  sed -n 's/^BUILD_EVIDENCE="\${AFFECTED_BUILD_EVIDENCE:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sed 's#^#evidence/#'
 }
-# Any contracts/** or docs/** file (nested too) that a build.rs names or an include*! macro embeds (the macro may span lines): compiled into a crate, so ALL.
+# Any contracts/**, docs/** or evidence/** file (nested too) that a build.rs names or an include*! macro embeds (the macro may span lines): compiled into a crate, so ALL.
 # Over-approximates on purpose (a path anywhere in the 300 chars after the macro name); a file that does not exist is dropped. Paths relative to the repo root = ${AFFECTED_ROOT_DIR:-.}.
 existing_only() { # keep the listed paths that exist under AFFECTED_ROOT_DIR
   local f
@@ -49,22 +67,28 @@ existing_only() { # keep the listed paths that exist under AFFECTED_ROOT_DIR
   return 0
 }
 build_inputs() { # $1 = crates dir
-  local p='(contracts|docs)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+' f
+  local p='(contracts|docs|evidence)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+' f r="${AFFECTED_ROOT_DIR:-.}" sub
+  local dirs=("$1")
+  for sub in src tests; do [ -d "$r/$sub" ] && dirs+=("$r/$sub"); done
   {
-    g -rzohE --include='*.rs' 'include(_str|_bytes)?![^;]{0,300}' "$1" | tr '\0' '\n' | g -oE "$p"   # -z: one record per file, so a macro split over lines still matches
-    { g -rlE --include=build.rs '(contracts|docs)/|[A-Za-z0-9_-]+\.yaml"' "$1"; } | while IFS= read -r f; do
+    g -rzohE --include='*.rs' 'include(_str|_bytes)?![^;]{0,300}' "${dirs[@]}" | tr '\0' '\n' | g -oE "$p"   # -z: one record per file, so a macro split over lines still matches
+    { g -rlE --include=build.rs '(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml"' "$1"; } | while IFS= read -r f; do
       g -vE '^\s*//' "$f" | g -oE "$p"
       g -vE '^\s*//' "$f" | g -oE '[A-Za-z0-9_-]+\.yaml"' | tr -d '"' | sed 's#^#contracts/#'; done
   } | sort -u | existing_only | g -vE '(^|/)binding\.yaml$|/model-families/'
 }
 check() {
-  local bad="" l c h bl bi; [ -d "$1" ] || { echo "RED: crates dir '$1' is missing or not a directory (fail closed)"; return 2; }
+  local bad="" l c h bl bi el eh; [ -d "$1" ] || { echo "RED: crates dir '$1' is missing or not a directory (fail closed)"; return 2; }
   l="$(listed)" || { echo "RED: cannot read READERS from $SET (fail closed)"; return 2; }
   h="$(hits "$1")" || { echo "RED: reader scan of '$1' failed, grep rc>=2 (fail closed)"; return 2; }
   for c in $h; do grep -qx "$c" <<<"$l" || bad="$bad $c"; done
-  bl="$(build_listed)" || { echo "RED: cannot read BUILD_CONTRACTS/BUILD_DOCS from $SET (fail closed)"; return 2; }
+  el="$(evidence_listed)" || { echo "RED: cannot read EVIDENCE_READERS from $SET (fail closed)"; return 2; }
+  [ -n "$el" ] || { echo "RED: EVIDENCE_READERS is empty in $SET (fail closed)"; return 2; }
+  eh="$(evidence_hits "$1")" || { echo "RED: evidence reader scan of '$1' failed, grep rc>=2 (fail closed)"; return 2; }
+  for c in $eh; do grep -qx "$c" <<<"$el" || bad="$bad $c(EVIDENCE_READERS)"; done
+  bl="$(build_listed)" || { echo "RED: cannot read BUILD_CONTRACTS/BUILD_DOCS/BUILD_EVIDENCE from $SET (fail closed)"; return 2; }
   bi="$(build_inputs "$1")" || { echo "RED: build-input scan of '$1' failed, grep rc>=2 (fail closed)"; return 2; }
-  for c in $bi; do grep -qx "$c" <<<"$bl" || bad="$bad $c(BUILD_CONTRACTS/BUILD_DOCS)"; done
+  for c in $bi; do grep -qx "$c" <<<"$bl" || bad="$bad $c(BUILD_CONTRACTS/BUILD_DOCS/BUILD_EVIDENCE)"; done
   if [ -n "$bad" ]; then echo "RED: crates can reach other crates' files but are not in READERS (scripts/affected_set.sh):$bad"; return 1; fi
   echo "ok: every crate with a path-escape form is in READERS"
 }

@@ -16,8 +16,9 @@
 #   Cargo.toml of a crate   ALL (a manifest edit changes features/deps, which no path can bound)
 #   ci/ (sections.yml, explicit-test-commands.d/, ...), Cargo.lock, root Cargo.toml, rust-toolchain.toml, .cargo/, .github/, Makefile,
 #   any other path outside a crate            ALL
-#   docs/, contracts/, root *.md              READERS only (#6042): their run-time readers are all in READERS. Exceptions, ALL:
-#                           contracts binding.yaml, contracts model-families, the BUILD_CONTRACTS and BUILD_DOCS files (nested too; compiled into a crate)
+#   docs/, contracts/, evidence/, root *.md   READERS only (#6042): their run-time readers are all in READERS (evidence/ readers
+#                           are also guarded in EVIDENCE_READERS and included even when READERS is narrowed). Exceptions, ALL:
+#                           contracts binding.yaml, contracts model-families, the BUILD_CONTRACTS, BUILD_DOCS and BUILD_EVIDENCE files (nested too; compiled into a crate)
 #   .claude/
 #                           NO-READER list (#5809): the only run-time readers of these paths (grep of crates/**/*.rs: contracts-cli,
 #                           orchestrate, core, mcp, apr-cli) are all in READERS, so the set is READERS alone. Alone or
@@ -39,6 +40,9 @@ CORE="${AFFECTED_CORE:-aprender-core aprender-compute aprender-contracts apr-cli
 # READERS = crates whose tests read OTHER crates' files at run time (CARGO_MANIFEST_DIR/.., crates/, ../<crate>). CORE ones are ALL on touch, but that does not put them in a non-ALL set; every non-ALL set includes them, because the touched crate may be what they read. scripts/check_affected_readers.sh
 # goes RED on a reader this list (or CORE) lacks.
 READERS="${AFFECTED_READERS:-apr-cli apr-format aprender-build-sha aprender-cbtop aprender-cgp aprender-ci-tools aprender-compute aprender-compute-xtask aprender-contracts aprender-contracts-cli aprender-contracts-macros aprender-contrastive-data aprender-core aprender-data aprender-db aprender-decide aprender-distribute aprender-explain aprender-gpu aprender-graph aprender-mcp aprender-orchestrate aprender-present-cli aprender-present-core aprender-present-layout aprender-present-lib aprender-present-terminal aprender-present-widgets aprender-present-yaml aprender-profile aprender-ptx-debug aprender-qa-certify aprender-qa-cli aprender-qa-gen aprender-qa-report aprender-qa-runner aprender-quant aprender-rag aprender-rag-cli aprender-registry aprender-review-experiment aprender-rollup aprender-serve aprender-shell aprender-simulate aprender-test-cli aprender-test-lib aprender-train aprender-train-bench aprender-train-distill aprender-train-inspect aprender-train-lora aprender-train-shell aprender-tsp aprender-update aprender-verify-ml aprender-viz aprender-viz-ttop aprender-zram aprender-zram-cli aprender-zram-generator}"
+# EVIDENCE_READERS = crates whose Rust reads evidence/ at run/test time. check_affected_readers.sh
+# goes RED on a crate reading evidence/ that this list lacks. Always added on evidence/* diffs even when READERS is narrowed.
+EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-apr-cli aprender-ci-tools aprender-contracts aprender-contracts-cli aprender-core aprender-review-experiment aprender-serve aprender-test-lib}"
 filter=0 from="" bad=0 self_test=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -103,15 +107,19 @@ dirs="$(jq -r --arg root "$root/" '.packages[] | [.name, (.manifest_path | sub($
 BUILD_CONTRACTS="${AFFECTED_BUILD_CONTRACTS:-apr-mcp-tool-schemas-v1.yaml apr-model-capability-v1.yaml arch-constraints-v1.yaml architecture-requirements-v1.yaml kernel-fusion-v1.yaml kernel-registry-v1.yaml layer-parity-v1.yaml softmax-kernel-v1.yaml tensor-names-v1.yaml thinking-budgets-v1.yaml}"
 # docs/ files embedded the same way (include_str!/include_bytes!, also nested ones): a change reaches the compiling crate's dependents, so ALL. Same RED guard.
 BUILD_DOCS="${AFFECTED_BUILD_DOCS:-audits/prm-001/analysis-plan.md audits/prm-001/prereg.lock audits/rex-001/prereg.lock audits/review-corpus/prompts/v1.txt audits/review-corpus/test-manifest-v1.txt audits/rex-001/analysis-plan.md specifications/PRM-001-prometheus.md specifications/review-experiment-protocol.md}"
-touched="" skipped=0
+# evidence/ files embedded at compile time (include_str!/include_bytes!/build.rs): a change reaches the compiling crate's dependents, so ALL. Same RED guard.
+BUILD_EVIDENCE="${AFFECTED_BUILD_EVIDENCE:-verbs/refusals.json}"
+touched="" skipped=0 evidence=0
 while IFS= read -r f; do
   case "$f" in */*) ;; *.md) skipped=1; continue ;; esac   # root *.md: its run-time readers are in READERS
   case "$f" in contracts/*) case " $BUILD_CONTRACTS " in *" ${f#contracts/} "*) emit ALL; exit 0 ;; esac ;; esac
   case "$f" in docs/*) case " $BUILD_DOCS " in *" ${f#docs/} "*) emit ALL; exit 0 ;; esac ;; esac
+  case "$f" in evidence/*) case " $BUILD_EVIDENCE " in *" ${f#evidence/} "*) emit ALL; exit 0 ;; esac ;; esac
   case "$f" in
     '') continue ;;
     contracts/binding.yaml | contracts/*/binding.yaml | contracts/model-families/* | contracts/*/model-families/*) emit ALL; exit 0 ;;   # build inputs of core/compute/contracts/simulate/train: their generated code reaches dependents
     contracts/* | docs/*) skipped=1; continue ;;   # #6042: run-time readers are in READERS
+    evidence/*) skipped=1; evidence=1; continue ;;   # run-time readers are in EVIDENCE_READERS (and READERS); BUILD_EVIDENCE above is ALL
     .claude/*) skipped=1; continue ;;
     crates/*/build.rs) emit ALL; exit 0 ;;
     crates/*.rs) ;;
@@ -125,8 +133,10 @@ while IFS= read -r f; do
 done <<<"$files"
 touched="$(printf '%s\n' "$touched" | grep -v '^$' | sort -u || true)"
 [ -n "$touched" ] || [ "$skipped" = 1 ] || { emit ALL; exit 0; }   # nothing placed in a package and nothing on the no-reader list: nothing may be skipped
+rd="$READERS"
+[ "$evidence" = 0 ] || rd="$rd $EVIDENCE_READERS"
 # The closure, then aprender-core: its falsification_spec_v10 test scans every crate's src, so ANY non-ALL set includes it (and the READERS).
-res="$(jq -r --argjson t "$(printf '%s\n' "$touched" | jq -R . | jq -s .)" --arg rd "$READERS" '
+res="$(jq -r --argjson t "$(printf '%s\n' "$touched" | jq -R . | jq -s .)" --arg rd "$rd" '
   (.packages | map({name, deps: [.dependencies[].name]})) as $p
   | def grow($s): ($s + [$p|.[] | select(any(.deps[]; . as $d | $s | index($d))) | .name] | unique);
     (.packages | map(.name)) as $m
