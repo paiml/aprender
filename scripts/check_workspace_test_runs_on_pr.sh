@@ -105,14 +105,18 @@ gate_case() {
 }
 
 self_test() {
-  local good="$1" tmp st_fail=0
+  local good="$1" tmp st_fail=0 leaked=0 d
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/wt-guard.XXXXXX")"
+  # every guard run below uses this scratch dir, so a run that aborts mid-way shows up as a leftover entry
+  mkdir "$tmp/scratch"
+  export TMPDIR="$tmp/scratch"
 
-  # expect NAME pass|fail: runs the guard on $tmp/NAME.yml and compares its verdict with the expectation
+  # expect NAME pass|fail: runs the guard on $tmp/NAME.yml and compares its verdict with the expectation.
+  # fail means exit 1 exactly: a crash (141 from SIGPIPE, 2 from a syntax error, 127) is not a refusal.
   expect() {
     local got=0 want="$2"
     bash "$0" "$tmp/$1.yml" >/dev/null 2>&1 || got=$?
-    if { [ "$got" -eq 0 ] && [ "$want" = pass ]; } || { [ "$got" -ne 0 ] && [ "$want" = fail ]; }; then
+    if { [ "$got" -eq 0 ] && [ "$want" = pass ]; } || { [ "$got" -eq 1 ] && [ "$want" = fail ]; }; then
       echo "self-test PASS: $1 (want $want)"
     else
       echo "self-test FAIL: $1 (rc=$got, want $want)"
@@ -164,6 +168,44 @@ self_test() {
     $0 == "  gate:" { ingate = 1 }
     /^  [a-z0-9_-]+:$/ && $0 != "  gate:" { ingate = 0 }'
   expect big-gate fail
+
+  # Valid workflows the guard must accept. Each has a job block larger than a pipe buffer, so a reader that
+  # quits early (awk `exit` behind a pipe) kills its producer with SIGPIPE (141) and the guard aborts.
+  mutated big-job-valid '
+    $0 == "  workspace-test:" { inj = 1; print; next }
+    /^  [a-z0-9_-]+:$/ && $0 != "  workspace-test:" { inj = 0 }
+    inj && /^    if:/ && !done {
+      print; for (i = 0; i < 4000; i++) print "    # padding padding padding padding padding padding padding"; done = 1; next }
+    { print }'
+  expect big-job-valid pass
+
+  mutated big-gate-valid '
+    function pad(  i) { for (i = 0; i < 4000; i++) print "    # padding padding padding padding padding padding padding" }
+    $0 == "  gate:" { ingate = 1; print; next }
+    ingate && /^  [a-z0-9_-]+:$/ { pad(); ingate = 0 }
+    { print }
+    END { if (ingate) pad() }'
+  expect big-gate-valid pass
+
+  # A YAML block scalar with a chomping indicator (`run: |-`) is the same script.
+  mutated gate-chomp '
+    $0 == "  gate:" { ingate = 1; print; next }
+    /^  [a-z0-9_-]+:$/ && $0 != "  gate:" { ingate = 0 }
+    ingate && !done && $0 == "        run: |" { print "        run: |-"; done = 1; next }
+    { print }'
+  expect gate-chomp pass
+
+  # The gate reads workspace-test from its env binding. A hardcoded WT: success there must be refused.
+  mutated gate-wt-hardcoded '
+    $0 == "  gate:" { ingate = 1; print; next }
+    /^  [a-z0-9_-]+:$/ && $0 != "  gate:" { ingate = 0 }
+    ingate && $0 == "          WT: ${{ needs.workspace-test.result }}" { print "          WT: success"; next }
+    { print }'
+  expect gate-wt-hardcoded fail
+
+  # The guard must remove its own scratch dirs even when a run aborts (the big-* cases above exercise that)
+  for d in "$tmp/scratch"/*; do [ -e "$d" ] && leaked=1; done
+  if [ "$leaked" -eq 0 ]; then echo "self-test PASS: no scratch leak"; else echo "self-test FAIL: guard leaked scratch dirs"; st_fail=1; fi
 
   rm -rf -- "${tmp:?}"
   if [ "$st_fail" -eq 0 ]; then echo "self-test: PASS"; else echo "self-test: FAIL"; fi
