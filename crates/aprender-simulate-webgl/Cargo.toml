@@ -1,0 +1,78 @@
+[package]
+name = "aprender-simulate-webgl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "WebGL2 + WASM 3D orbital mechanics renderer for aprender-simulate"
+keywords = ["simulation", "webgl2", "wasm", "orbit", "visualization"]
+categories = ["simulation", "wasm", "rendering"]
+
+[lib]
+# cdylib -> `wasm-bindgen --target web` produces the browser loader + wasm.
+# rlib   -> native `cargo test` exercises all pure-Rust logic without a browser.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Pure-Rust physics, Yoshida 4th-order integrator, Jidoka guards, EMCs, and OrbitCamera3D.
+# default-features = false avoids native-only zstd so wasm32-unknown-unknown compiles cleanly.
+simular = { path = "../aprender-simulate", version = "0.76.0", package = "aprender-simulate", default-features = false }
+
+# Browser WebGL2 + DOM glue: gated on wasm32 so native `cargo test` compiles with zero web-sys deps.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+web-sys = { version = "0.3", features = [
+    "console",
+    "CssStyleDeclaration",
+    "Document",
+    "DomRect",
+    "DomTokenList",
+    "Element",
+    "Event",
+    "EventTarget",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlSelectElement",
+    "IntersectionObserver",
+    "IntersectionObserverEntry",
+    "IntersectionObserverInit",
+    "MediaQueryList",
+    "Node",
+    "NodeList",
+    "Performance",
+    "PointerEvent",
+    "WebGl2RenderingContext",
+    "WebGlBuffer",
+    "WebGlContextEvent",
+    "WebGlProgram",
+    "WebGlShader",
+    "WebGlUniformLocation",
+    "WebGlVertexArrayObject",
+    "WheelEvent",
+    "Window",
+] }
+
+[[example]]
+name = "sim_boot"
+path = "examples/sim_boot.rs"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cast_precision_loss = { level = "allow", priority = 1 }
+cast_possible_truncation = { level = "allow", priority = 1 }
+cast_sign_loss = { level = "allow", priority = 1 }
+module_name_repetitions = { level = "allow", priority = 1 }
+missing_errors_doc = { level = "allow", priority = 1 }
+missing_panics_doc = { level = "allow", priority = 1 }
