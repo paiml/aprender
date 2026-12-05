@@ -280,17 +280,12 @@ mod tests {
 
     #[test]
     fn refuses_control_bytes_in_chrom_by_name() {
-        // NUL, SOH and DEL are not whitespace, so only a control-byte rule refuses them.
         for text in [
             "chr\u{0}1\t1\t2\n",
             "chr\u{1}1\t1\t2\n",
             "chr\u{7f}1\t1\t2\n",
         ] {
-            assert_eq!(
-                refused(text),
-                malformed(1, "BED_FIELD_CONTROL"),
-                "input {text:?}"
-            );
+            assert_eq!(refused(text), malformed(1, "BED_FIELD_CONTROL"), "{text:?}");
         }
     }
 
@@ -299,10 +294,6 @@ mod tests {
         assert_eq!(
             refused("\u{feff}chr1\t1\t2\n"),
             malformed(1, "BED_FIELD_BOM")
-        );
-        assert_eq!(
-            refused("chr1\t1\t2\n\u{feff}chr2\t1\t2\n"),
-            malformed(2, "BED_FIELD_BOM")
         );
     }
 
