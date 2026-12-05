@@ -33,8 +33,16 @@ pub struct WebGl2Renderer {
 impl WebGl2Renderer {
     /// Acquire a WebGL2 context from `canvas` and compile all shaders/VAOs.
     pub fn new(canvas: &HtmlCanvasElement) -> Result<Self, String> {
+        let opts = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&opts, &"antialias".into(), &wasm_bindgen::JsValue::TRUE);
+        let _ = js_sys::Reflect::set(&opts, &"alpha".into(), &wasm_bindgen::JsValue::FALSE);
+        let _ = js_sys::Reflect::set(
+            &opts,
+            &"preserveDrawingBuffer".into(),
+            &wasm_bindgen::JsValue::TRUE,
+        );
         let context = canvas
-            .get_context("webgl2")
+            .get_context_with_context_options("webgl2", &opts)
             .map_err(|e| format!("getContext('webgl2') threw: {e:?}"))?
             .ok_or_else(|| "WebGL2 context unavailable".to_string())?;
         let gl = context
