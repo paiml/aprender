@@ -253,8 +253,16 @@ mod cdp {
             builder = builder.chrome_executable(path);
         }
 
-        for arg in extra_args {
-            builder = builder.arg(*arg);
+        let mut seen = std::collections::HashSet::new();
+        for &arg in extra_args {
+            if arg.trim().is_empty() {
+                return Err(ProbarError::BrowserLaunchError {
+                    message: "extra Chrome CLI argument must not be empty".to_string(),
+                });
+            }
+            if seen.insert(arg) {
+                builder = builder.arg(arg);
+            }
         }
 
         builder
@@ -1291,6 +1299,22 @@ mod mock {
             Ok(Self { config })
         }
 
+        /// Launch a new browser instance (mock) with extra CLI arguments.
+        ///
+        /// # Errors
+        ///
+        /// Returns error if any extra argument is empty or whitespace-only.
+        pub fn launch_with_args(config: BrowserConfig, extra_args: &[&str]) -> ProbarResult<Self> {
+            for &arg in extra_args {
+                if arg.trim().is_empty() {
+                    return Err(ProbarError::BrowserLaunchError {
+                        message: "extra Chrome CLI argument must not be empty".to_string(),
+                    });
+                }
+            }
+            Ok(Self { config })
+        }
+
         /// Create a new page
         ///
         /// # Errors
@@ -1795,6 +1819,17 @@ mod tests {
             let browser = Browser::launch(config).unwrap();
             let debug = format!("{:?}", browser);
             assert!(debug.contains("Browser"));
+        }
+
+        #[test]
+        fn test_browser_launch_with_args() {
+            let config = BrowserConfig::default();
+            let browser =
+                Browser::launch_with_args(config.clone(), &["--use-gl=angle", "--disable-webgl"])
+                    .unwrap();
+            assert_eq!(browser.config().viewport_width, 800);
+            assert!(Browser::launch_with_args(config.clone(), &[""]).is_err());
+            assert!(Browser::launch_with_args(config, &["   "]).is_err());
         }
     }
 
@@ -5180,6 +5215,40 @@ mod headless_mode_tests {
         assert!(
             dbg.contains("headless: False"),
             "headless=false must be headed: {dbg}"
+        );
+    }
+
+    #[test]
+    fn build_cdp_config_with_args_passes_deduped_args_and_rejects_empty() {
+        let config = BrowserConfig::default().with_chromium_path("/nonexistent/chromium-probe");
+        let cdp = cdp::build_cdp_config_with_args(
+            &config,
+            &[
+                "--use-gl=angle",
+                "--use-angle=swiftshader",
+                "--use-gl=angle",
+            ],
+        )
+        .expect("cdp config builds with extra args");
+        let dbg = format!("{cdp:?}");
+        assert!(dbg.contains("--use-gl=angle"), "missing flag: {dbg}");
+        assert!(
+            dbg.contains("--use-angle=swiftshader"),
+            "missing flag: {dbg}"
+        );
+        assert_eq!(
+            dbg.matches("--use-gl=angle").count(),
+            1,
+            "duplicate flag should be deduplicated: {dbg}"
+        );
+
+        assert!(
+            cdp::build_cdp_config_with_args(&config, &[""]).is_err(),
+            "empty arg must be rejected"
+        );
+        assert!(
+            cdp::build_cdp_config_with_args(&config, &["   "]).is_err(),
+            "whitespace-only arg must be rejected"
         );
     }
 }

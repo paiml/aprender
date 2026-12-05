@@ -4,38 +4,53 @@
 //! Run with:
 //! ```sh
 //! SIM_WASM_DIST=crates/aprender-simulate-webgl/dist \
-//!   cargo test -p aprender-simulate-webgl --features browser-e2e --test probar_webgl_e2e
+//!   cargo test -p aprender-simulate-webgl --features browser-e2e --test probar_webgl_e2e -- --ignored
 //! ```
 //!
-//! Behavior:
-//! - When `SIM_WASM_DIST` is unset, tests skip cleanly with a stderr note.
-//! - When `SIM_WASM_DIST` IS set, any missing bundle artifact, Chrome launch
-//!   failure, uncaught page error, blank canvas, failed context-restore, or
-//!   missing no-WebGL poster fallback fails loudly.
+//! All tests are marked `#[ignore]` so `cargo test --features browser-e2e` does
+//! not vacuously pass without a built bundle + Chromium; when explicitly run
+//! with `--ignored`, any missing `SIM_WASM_DIST`, missing artifact, Chrome
+//! launch failure, uncaught page error, blank canvas, failed context-restore,
+//! or missing no-WebGL poster fallback fails loudly.
 
 #![cfg(all(not(target_arch = "wasm32"), feature = "browser-e2e"))]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aprender_simulate_webgl::e2e::{
     analyze_rgba_pixels, build_e2e_html, has_non_blank_pixels, NO_WEBGL_CHROME_ARGS,
     REQUIRED_BUNDLE_FILES, SWIFTSHADER_CHROME_ARGS,
 };
 use aprender_simulate_webgl::Preset;
-use jugar_probar::{Browser, BrowserConfig};
+use jugar_probar::{Browser, BrowserConfig, Page};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 
-/// Resolve `SIM_WASM_DIST`, returning `None` if unset, or failing loudly if
-/// set to a directory missing any required bundle artifact.
-fn resolve_dist_dir() -> Option<PathBuf> {
-    let raw = std::env::var("SIM_WASM_DIST").ok()?;
+const MAX_HTTP_REQ_BYTES: usize = 16_384;
+const READY_TIMEOUT: Duration = Duration::from_secs(10);
+
+const ERROR_TRAP_SCRIPT: &str = r#"(() => {
+    window.__simE2eErrors = [];
+    window.addEventListener('error', (e) => {
+        window.__simE2eErrors.push(String((e && e.message) || e));
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+        window.__simE2eErrors.push(String((e && e.reason) || e));
+    });
+})()"#;
+
+/// Resolve `SIM_WASM_DIST`, failing loudly if unset or missing any required
+/// bundle artifact.
+fn require_dist_dir() -> PathBuf {
+    let raw = std::env::var("SIM_WASM_DIST")
+        .expect("SIM_WASM_DIST must be set to the built WASM dist directory");
     let dir = PathBuf::from(&raw);
     assert!(
         dir.is_dir(),
-        "SIM_WASM_DIST={raw:?} is set but is not an existing directory"
+        "SIM_WASM_DIST={raw:?} is not an existing directory"
     );
     for file in REQUIRED_BUNDLE_FILES {
         let p = dir.join(file);
@@ -44,54 +59,94 @@ fn resolve_dist_dir() -> Option<PathBuf> {
             "SIM_WASM_DIST={raw:?} is missing required bundle artifact {file:?}"
         );
     }
-    Some(dir)
+    dir
 }
 
-/// Minimal async HTTP/1.1 static file server serving `index.html` + `dist_dir`.
-async fn start_static_server(
-    dist_dir: PathBuf,
-    index_html: String,
-) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind local ephemeral TCP port");
-    let port = listener.local_addr().expect("local addr").port();
-    let base_url = format!("http://127.0.0.1:{port}");
+struct StaticServer {
+    base_url: String,
+    shutdown: Option<oneshot::Sender<()>>,
+    handle: tokio::task::JoinHandle<()>,
+}
 
-    let dist = Arc::new(dist_dir);
-    let html = Arc::new(index_html);
+impl StaticServer {
+    async fn start(dist_dir: PathBuf, index_html: String) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local ephemeral TCP port");
+        let port = listener.local_addr().expect("local addr").port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let (tx, mut rx) = oneshot::channel::<()>();
 
-    let handle = tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let dist = Arc::clone(&dist);
-            let html = Arc::clone(&html);
-            tokio::spawn(async move {
-                let mut buf = [0_u8; 4096];
-                let Ok(n) = stream.read(&mut buf).await else {
-                    return;
-                };
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let path = req
-                    .lines()
-                    .next()
-                    .and_then(|line| line.split_whitespace().nth(1))
-                    .unwrap_or("/");
+        let dist = Arc::new(dist_dir);
+        let html = Arc::new(index_html);
 
-                let (status, content_type, body) = serve_route(path, &dist, &html);
-                let header = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(header.as_bytes()).await;
-                let _ = stream.write_all(&body).await;
-            });
+        let handle = tokio::spawn(async move {
+            let mut active = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = &mut rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else {
+                            break;
+                        };
+                        let dist = Arc::clone(&dist);
+                        let html = Arc::clone(&html);
+                        active.spawn(handle_http_connection(stream, dist, html));
+                    }
+                }
+            }
+            active.abort_all();
+        });
+
+        Self {
+            base_url,
+            shutdown: Some(tx),
+            handle,
         }
-    });
+    }
 
-    (base_url, handle)
+    async fn stop(mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.handle.await;
+    }
+}
+
+async fn handle_http_connection(
+    mut stream: tokio::net::TcpStream,
+    dist: Arc<PathBuf>,
+    html: Arc<String>,
+) {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0_u8; 1024];
+    while buf.len() < MAX_HTTP_REQ_BYTES {
+        let Ok(n) = stream.read(&mut chunk).await else {
+            return;
+        };
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+
+    let req = String::from_utf8_lossy(&buf);
+    let path = req
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or("/");
+
+    let (status, content_type, body) = serve_route(path, &dist, &html);
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes()).await;
+    let _ = stream.write_all(&body).await;
 }
 
 fn serve_route(path: &str, dist: &Path, index_html: &str) -> (&'static str, &'static str, Vec<u8>) {
@@ -114,9 +169,13 @@ fn serve_route(path: &str, dist: &Path, index_html: &str) -> (&'static str, &'st
         return ("404 Not Found", "text/plain", b"not found".to_vec());
     };
 
-    let mime = if filename.ends_with(".wasm") {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let mime = if ext.eq_ignore_ascii_case("wasm") {
         "application/wasm"
-    } else if filename.ends_with(".js") || filename.ends_with(".mjs") {
+    } else if ext.eq_ignore_ascii_case("js") || ext.eq_ignore_ascii_case("mjs") {
         "application/javascript; charset=utf-8"
     } else {
         "application/octet-stream"
@@ -134,9 +193,61 @@ async fn launch_chrome_with_args(args: &[&str]) -> Browser {
         .expect("headless Chrome launch failed under SIM_WASM_DIST")
 }
 
-/// Sample RGBA8 pixels from the `[data-sim-canvas]` WebGL2 framebuffer inside
-/// `requestAnimationFrame` (before the compositor clears the drawing buffer).
-async fn read_webgl_canvas_rgba(page: &jugar_probar::Page) -> Vec<u8> {
+/// Register the page error trap via CDP `Page.addScriptToEvaluateOnNewDocument`
+/// BEFORE `page.goto` so boot-time JS errors, 404s, MIME mismatches, and WASM
+/// panics are captured from the very first tick.
+async fn install_pre_navigation_error_trap(page: &Page) {
+    let cdp = page
+        .cdp_page()
+        .await
+        .expect("real CDP page required for pre-navigation error trap");
+    cdp.evaluate_on_new_document(ERROR_TRAP_SCRIPT)
+        .await
+        .expect("Page.addScriptToEvaluateOnNewDocument failed");
+}
+
+async fn poll_until(page: &Page, js_predicate: &str, timeout: Duration, label: &str) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let ok = page
+            .evaluate(js_predicate)
+            .await
+            .ok()
+            .and_then(|res| res.into_value::<bool>().ok())
+            .unwrap_or(false);
+        if ok {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out after {timeout:?} waiting for: {label}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn wait_for_webgl_ready(page: &Page) {
+    poll_until(
+        page,
+        r#"(() => {
+            const canvas = document.querySelector('[data-sim-canvas]');
+            const poster = document.querySelector('[data-sim-poster]');
+            if (!canvas || !poster) return false;
+            const roleOk = canvas.getAttribute('role') === 'img';
+            const posterHidden = getComputedStyle(poster).display === 'none';
+            const canvasVisible = getComputedStyle(canvas).visibility !== 'hidden';
+            return roleOk && posterHidden && canvasVisible && canvas.width > 0 && canvas.height > 0;
+        })()"#,
+        READY_TIMEOUT,
+        "WASM WebGL2 canvas ready and poster hidden",
+    )
+    .await;
+}
+
+/// Sample the full WebGL2 drawing buffer `(0, 0, canvas.width, canvas.height)`
+/// after a double-`requestAnimationFrame` cycle so the sim's rAF render pass
+/// has populated the framebuffer before compositing.
+async fn read_webgl_canvas_rgba(page: &Page) -> Vec<u8> {
     let expr = r#"(async () => {
         const canvas = document.querySelector('[data-sim-canvas]');
         if (!canvas) throw new Error('missing [data-sim-canvas]');
@@ -144,11 +255,13 @@ async fn read_webgl_canvas_rgba(page: &jugar_probar::Page) -> Vec<u8> {
         if (!gl) throw new Error('webgl2 context unavailable');
         return await new Promise((resolve) => {
             requestAnimationFrame(() => {
-                const w = Math.min(canvas.width || 64, 64);
-                const h = Math.min(canvas.height || 64, 64);
-                const buf = new Uint8Array(w * h * 4);
-                gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
-                resolve(Array.from(buf));
+                requestAnimationFrame(() => {
+                    const w = canvas.width;
+                    const h = canvas.height;
+                    const buf = new Uint8Array(w * h * 4);
+                    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+                    resolve(Array.from(buf));
+                });
             });
         });
     })()"#;
@@ -161,19 +274,7 @@ async fn read_webgl_canvas_rgba(page: &jugar_probar::Page) -> Vec<u8> {
         .expect("readPixels did not return RGBA byte array")
 }
 
-async fn install_error_trap(page: &jugar_probar::Page) {
-    let _ = page
-        .evaluate(
-            r#"(() => {
-                window.__simE2eErrors = [];
-                window.addEventListener('error', (e) => window.__simE2eErrors.push(String(e.message || e)));
-                window.addEventListener('unhandledrejection', (e) => window.__simE2eErrors.push(String(e.reason || e)));
-            })()"#,
-        )
-        .await;
-}
-
-async fn assert_zero_page_errors(page: &jugar_probar::Page) {
+async fn assert_zero_page_errors(page: &Page) {
     let res = page
         .evaluate("window.__simE2eErrors || []")
         .await
@@ -188,50 +289,42 @@ async fn assert_zero_page_errors(page: &jugar_probar::Page) {
 }
 
 #[tokio::test]
+#[ignore = "requires SIM_WASM_DIST and Chromium"]
 async fn webgl2_renders_non_blank_pixels() {
-    let Some(dist) = resolve_dist_dir() else {
-        eprintln!("[probar_webgl_e2e] SIM_WASM_DIST unset; skipping SwiftShader render test");
-        return;
-    };
-
+    let dist = require_dist_dir();
     let html = build_e2e_html("sim_boot.js", Preset::EarthSun).expect("valid e2e HTML");
-    let (base_url, server) = start_static_server(dist, html).await;
+    let server = StaticServer::start(dist, html).await;
 
     let browser = launch_chrome_with_args(&SWIFTSHADER_CHROME_ARGS).await;
     let mut page = browser.new_page().await.expect("new_page");
-    page.goto(&base_url).await.expect("goto index");
-    install_error_trap(&page).await;
-
-    // Allow WASM init + IntersectionObserver + initial WebGL2 frames.
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    install_pre_navigation_error_trap(&page).await;
+    page.goto(&server.base_url).await.expect("goto index");
+    wait_for_webgl_ready(&page).await;
 
     let rgba = read_webgl_canvas_rgba(&page).await;
     let stats = analyze_rgba_pixels(&rgba).expect("valid RGBA8 buffer");
     assert!(
         has_non_blank_pixels(&rgba),
-        "expected non-blank WebGL2 canvas under SwiftShader, got {stats:?}"
+        "expected non-blank full-canvas WebGL2 output under SwiftShader, got {stats:?}"
     );
     assert_zero_page_errors(&page).await;
 
     let _ = browser.close().await;
-    server.abort();
+    server.stop().await;
 }
 
 #[tokio::test]
+#[ignore = "requires SIM_WASM_DIST and Chromium"]
 async fn webgl_context_loss_and_restore_recovers() {
-    let Some(dist) = resolve_dist_dir() else {
-        eprintln!("[probar_webgl_e2e] SIM_WASM_DIST unset; skipping context loss/restore test");
-        return;
-    };
-
+    let dist = require_dist_dir();
     let html = build_e2e_html("sim_boot.js", Preset::EarthSun).expect("valid e2e HTML");
-    let (base_url, server) = start_static_server(dist, html).await;
+    let server = StaticServer::start(dist, html).await;
 
     let browser = launch_chrome_with_args(&SWIFTSHADER_CHROME_ARGS).await;
     let mut page = browser.new_page().await.expect("new_page");
-    page.goto(&base_url).await.expect("goto index");
-    install_error_trap(&page).await;
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    install_pre_navigation_error_trap(&page).await;
+    page.goto(&server.base_url).await.expect("goto index");
+    wait_for_webgl_ready(&page).await;
 
     // Trigger WEBGL_lose_context -> loseContext().
     let lost_ok = page
@@ -251,29 +344,29 @@ async fn webgl_context_loss_and_restore_recovers() {
         .expect("loseContext bool");
     assert!(lost_ok, "WEBGL_lose_context extension unavailable");
 
-    tokio::time::sleep(Duration::from_millis(250)).await;
-
-    // Poster fallback must be visible while context is lost.
-    let poster_shown = page
-        .evaluate(
-            r#"(() => {
-                const p = document.querySelector('[data-sim-poster]');
-                return p !== null && getComputedStyle(p).display !== 'none';
-            })()"#,
-        )
-        .await
-        .expect("poster check")
-        .into_value::<bool>()
-        .expect("poster bool");
-    assert!(poster_shown, "poster should be visible during context loss");
+    // Context loss must hide canvas and show poster fallback with zero errors.
+    poll_until(
+        &page,
+        r#"(() => {
+            const canvas = document.querySelector('[data-sim-canvas]');
+            const poster = document.querySelector('[data-sim-poster]');
+            return canvas !== null
+                && poster !== null
+                && getComputedStyle(canvas).visibility === 'hidden'
+                && getComputedStyle(poster).display !== 'none';
+        })()"#,
+        READY_TIMEOUT,
+        "canvas hidden and poster visible after webglcontextlost",
+    )
+    .await;
     assert_zero_page_errors(&page).await;
 
-    // Restore context and verify non-blank rendering resumes.
+    // Restore context, wait for active state, and verify non-blank full-canvas render.
     let _ = page
         .evaluate("window.__simLoseExt.restoreContext(); true")
         .await
         .expect("restoreContext evaluate");
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    wait_for_webgl_ready(&page).await;
 
     let rgba = read_webgl_canvas_rgba(&page).await;
     let stats = analyze_rgba_pixels(&rgba).expect("valid RGBA8 after restore");
@@ -284,51 +377,44 @@ async fn webgl_context_loss_and_restore_recovers() {
     assert_zero_page_errors(&page).await;
 
     let _ = browser.close().await;
-    server.abort();
+    server.stop().await;
 }
 
 #[tokio::test]
+#[ignore = "requires SIM_WASM_DIST and Chromium"]
 async fn no_webgl_fallback_shows_accessible_poster() {
-    let Some(dist) = resolve_dist_dir() else {
-        eprintln!("[probar_webgl_e2e] SIM_WASM_DIST unset; skipping no-WebGL fallback test");
-        return;
-    };
-
+    let dist = require_dist_dir();
     let html = build_e2e_html("sim_boot.js", Preset::Lagrange).expect("valid e2e HTML");
-    let (base_url, server) = start_static_server(dist, html).await;
+    let server = StaticServer::start(dist, html).await;
 
     let browser = launch_chrome_with_args(&NO_WEBGL_CHROME_ARGS).await;
     let mut page = browser.new_page().await.expect("new_page");
-    page.goto(&base_url).await.expect("goto index");
-    install_error_trap(&page).await;
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    install_pre_navigation_error_trap(&page).await;
+    page.goto(&server.base_url).await.expect("goto index");
 
-    let fallback_ok = page
-        .evaluate(
-            r#"(() => {
-                const canvas = document.querySelector('[data-sim-canvas]');
-                const poster = document.querySelector('[data-sim-poster]');
-                if (!canvas || !poster) return false;
-                const posterVisible = getComputedStyle(poster).display !== 'none';
-                const canvasRole = canvas.getAttribute('role') === 'img';
-                const hasAria = Boolean(
-                    (canvas.getAttribute('aria-label') || '').trim() &&
-                    (poster.getAttribute('aria-label') || '').trim()
-                );
-                return posterVisible && canvasRole && hasAria;
-            })()"#,
-        )
-        .await
-        .expect("fallback evaluate")
-        .into_value::<bool>()
-        .expect("fallback bool");
-
-    assert!(
-        fallback_ok,
-        "expected visible accessible poster fallback when WebGL2 is disabled"
-    );
+    // Wait until on_gl_unavailable() runs: canvas becomes visibility:hidden,
+    // role="img" is set, and poster remains visible with accessible aria-label.
+    poll_until(
+        &page,
+        r#"(() => {
+            const canvas = document.querySelector('[data-sim-canvas]');
+            const poster = document.querySelector('[data-sim-poster]');
+            if (!canvas || !poster) return false;
+            const posterVisible = getComputedStyle(poster).display !== 'none';
+            const canvasHidden = getComputedStyle(canvas).visibility === 'hidden';
+            const canvasRole = canvas.getAttribute('role') === 'img';
+            const hasAria = Boolean(
+                (canvas.getAttribute('aria-label') || '').trim() &&
+                (poster.getAttribute('aria-label') || '').trim()
+            );
+            return posterVisible && canvasHidden && canvasRole && hasAria;
+        })()"#,
+        READY_TIMEOUT,
+        "accessible poster fallback with hidden canvas when WebGL2 is disabled",
+    )
+    .await;
     assert_zero_page_errors(&page).await;
 
     let _ = browser.close().await;
-    server.abort();
+    server.stop().await;
 }
