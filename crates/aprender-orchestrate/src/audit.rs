@@ -571,24 +571,28 @@ mod tests {
         collector
     }
 
-    /// Falsifier (#7969): the chain hash is SHA-256 over prev_hash, the entry
-    /// sequence (u64 little-endian) and the trace JSON. Checked against sha2
-    /// directly, on a trace with no metadata so its JSON is unambiguous.
+    /// Known-answer falsifier (#7969). The chain hash is SHA-256 over
+    /// prev_hash (32 bytes), sequence (u64 little-endian) and the canonical
+    /// trace JSON (object keys sorted at every depth). The trace is fixed:
+    /// no wall-clock time, two metadata keys inserted out of order. The digest
+    /// below is pinned and was computed outside this crate from the same bytes
+    /// (`sha256sum` over 32 zero bytes, 8 zero bytes, then the JSON). A change
+    /// to the hashed layout fails here. Update the digest only as a deliberate,
+    /// reviewed change to that layout.
     #[test]
     fn test_chain_hash_is_sha256_known_answer() {
-        use sha2::{Digest, Sha256};
-        let mut collector = PipelineAuditCollector::new("kat");
-        let entry = collector.record_stage(PipelinePath::new("Stage1"), None).clone();
-        let json = serde_json::to_string(&canonicalize_json(
-            serde_json::to_value(&entry.trace).expect("trace"),
-        ))
-        .expect("json");
-        let mut hasher = Sha256::new();
-        hasher.update(entry.prev_hash);
-        hasher.update(entry.sequence.to_le_bytes());
-        hasher.update(json.as_bytes());
-        let expected: [u8; 32] = hasher.finalize().into();
-        assert_eq!(entry.hash, expected);
+        const KAT_JSON: &str = r#"{"context_snapshot":null,"path":{"confidence":1.0,"contributions":[],"duration_ns":0,"error":null,"input_files":0,"language":null,"metadata":{"alpha":1,"zeta":2},"optimizations":[],"output_files":0,"stage_name":"Stage1","success":true,"validation":null},"sequence":0,"timestamp_ns":7}"#;
+        let path = PipelinePath::new("Stage1")
+            .with_metadata("zeta", serde_json::json!(2))
+            .with_metadata("alpha", serde_json::json!(1));
+        let trace = PipelineTrace { sequence: 0, timestamp_ns: 7, path, context_snapshot: None };
+        let json =
+            serde_json::to_string(&canonicalize_json(serde_json::to_value(&trace).expect("trace")))
+                .expect("json");
+        let hash = PipelineAuditCollector::new("kat").compute_hash(0, &trace, &[0u8; 32]);
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(json, KAT_JSON, "canonical trace JSON layout changed");
+        assert_eq!(hex, "d6e449de28e4a26fceb6c7f694dc77390eaa17429d719442a30f3b1fc346f3b3");
     }
 
     /// Falsifier (#7969): every record field is covered by the chain hash.
@@ -651,10 +655,17 @@ mod tests {
     }
 
     /// Falsifier (#7969 review): the chain hash must not depend on map
-    /// iteration order. `PipelinePath.metadata` is a `HashMap`, and when
-    /// serde_json's `preserve_order` is unified in (the root `aprender`
-    /// facade enables it), `to_value` keeps that iteration order. The same
-    /// logical trace then hashes differently. Covers a nested object too.
+    /// iteration order. `PipelinePath.metadata` is a `HashMap`. Without
+    /// `canonicalize_json`, a build where serde_json's `preserve_order` is
+    /// unified in keeps that iteration order, and the same logical trace hashes
+    /// differently. Covers a nested object too.
+    ///
+    /// Feature scope: with default features `Value` is BTreeMap-backed, so this
+    /// passes with or without the canonicalization. `preserve_order` is on
+    /// only when a crate that enables it is in the same build. The root
+    /// `aprender` facade does, so `cargo test --workspace --lib` (the CI
+    /// `workspace-test` job) builds this test with it. `-p aprender-orchestrate`
+    /// alone does not.
     #[test]
     fn test_chain_hash_independent_of_map_order() {
         let collector = PipelineAuditCollector::new("order");
