@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Case table for the PreToolUse guard that refuses `git reset --hard` in a shared
-# checkout directly under /home/noah/src (paiml/aprender#7073).
-# Fixtures live in a throwaway tree; @SRC@ and @WT@ are replaced with its paths.
+# Case table for the PreToolUse guard that refuses `git reset --hard` unless the repo it
+# runs in is positively resolved as NOT a shared checkout directly under /home/noah/src
+# (paiml/aprender#7073). Fixtures live in a throwaway tree; @SRC@ and @WT@ are replaced.
 # Each row: expect<TAB>cwd<TAB>command. expect is allow or refuse.
+# Exit 2 is the only refusal code; any other non-zero exit is a guard error and fails the row.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,26 +13,36 @@ ROOT="$(mktemp -d)"
 trap 'rm -rf "${ROOT:?}"' EXIT
 SRC="$ROOT/src"
 WT="$ROOT/wt"
-mkdir -p "$SRC/shared/sub" "$WT/feat"
+mkdir -p "$SRC/shared/sub" "$SRC/my repo" "$WT/feat"
 git -C "$SRC/shared" init -q
+git -C "$SRC/my repo" init -q
 git -C "$WT/feat" init -q
 
 fail=0
 total=0
 
+# classify <rc>: map a guard exit code to allow | refuse | error(rc).
+classify() {
+    case "$1" in
+        0) echo allow ;;
+        2) echo refuse ;;
+        *) echo "error($1)" ;;
+    esac
+}
+
+# check <expect> <cwd> <command>: decide mode.
 check() {
-    local expect="$1" cwd="$2" cmd="$3" got rc
+    local expect="$1" cwd="$2" cmd="$3" got rc=0
     total=$((total + 1))
-    rc=0
     RESET_GUARD_SHARED_ROOT="$SRC" bash "$GUARD" --decide "$cwd" "$cmd" >/dev/null 2>&1 || rc=$?
-    if [ "$rc" -eq 0 ]; then got=allow; else got=refuse; fi
+    got="$(classify "$rc")"
     if [ "$got" != "$expect" ]; then
         fail=$((fail + 1))
         printf 'FAIL expect=%s got=%s cwd=%s cmd=%s\n' "$expect" "$got" "$cwd" "$cmd"
     fi
 }
 
-sub() { printf '%s' "${1//@SRC@/$SRC}" | sed "s#@WT@#$WT#g"; }
+sub() { local s="${1//@SRC@/$SRC}"; printf '%s' "${s//@WT@/$WT}"; }
 
 while IFS=$'\t' read -r expect cwd cmd; do
     [ -z "${expect:-}" ] && continue
@@ -51,24 +62,49 @@ refuse	@WT@/feat	git -C ../../src/shared reset --hard
 refuse	@WT@/feat	cd "@SRC@/shared" && git reset --hard
 allow	@SRC@/shared	git reset --soft HEAD~1
 allow	@SRC@/shared	git status && git log -1
-allow	@WT@/feat	echo "git reset --hard is refused in shared checkouts"
+refuse	@WT@/feat	echo "git reset --hard is refused in shared checkouts"
 allow	@WT@/feat	git reset --hard && cd @SRC@/shared && git status
 refuse	@WT@/feat	(cd @SRC@/shared && git reset --hard)
 refuse	@WT@/feat	bash -c "git -C @SRC@/shared reset --hard"
 refuse	@WT@/feat	cd $HOME/x && git reset --hard
 refuse	@WT@/feat	git -C @SRC@/shared/sub reset --hard
 allow	@WT@/feat	git -c user.name=x reset --hard
+allow	@WT@/feat	git commit -m "fix reset logic"
+refuse	@WT@/feat	cd -P @SRC@/shared && git reset --hard
+refuse	@WT@/feat	pushd @SRC@/shared && git reset --hard
+refuse	@WT@/feat	git --git-dir=@SRC@/shared/.git --work-tree=@SRC@/shared reset --hard
+refuse	@WT@/feat	git --git-dir @SRC@/shared/.git reset --hard
+refuse	@WT@/feat	git -C@SRC@/shared reset --hard
+refuse	@WT@/feat	git -c user.name=x -C @SRC@/shared reset --hard
+refuse	@WT@/feat	/usr/bin/git -C @SRC@/shared reset --hard
+refuse	@WT@/feat	command git -C @SRC@/shared reset --hard
+refuse	@WT@/feat	bash -lc "cd @SRC@/shared && git reset --hard"
+refuse	@WT@/feat	sh -e -c "git -C @SRC@/shared reset --hard"
+refuse	@SRC@/shared	cd @WT@/feat || git reset --hard
+refuse	@SRC@/shared	false && cd @WT@/feat || git reset --hard
+refuse	@WT@/feat	cd "@SRC@/my repo" && git reset --hard
+refuse	@WT@/feat	cd ~noah/src/shared && git reset --hard
+refuse	@WT@/feat	G=git; $G -C @SRC@/shared reset --hard
+refuse	@WT@/feat	G=git; $G r$Z --h$Y
+refuse	@WT@/feat	echo git reset --hard | sh
+refuse	@SRC@/shared	git reset --ha
+refuse	@WT@/feat	X='git reset'; eval "$X --hard"
 TABLE
 
 # Stdin mode: the hook receives the Claude Code PreToolUse JSON on stdin.
-total=$((total + 1))
 json_in() { printf '{"tool_name":"Bash","tool_input":{"command":"%s"},"cwd":"%s"}' "$1" "$2"; }
-rc=0
-json_in 'git reset --hard' "$SRC/shared" | RESET_GUARD_SHARED_ROOT="$SRC" bash "$GUARD" >/dev/null 2>&1 || rc=$?
-[ "$rc" -eq 2 ] || { fail=$((fail + 1)); echo "FAIL stdin refuse rc=$rc"; }
-rc=0
-json_in 'git reset --hard' "$WT/feat" | RESET_GUARD_SHARED_ROOT="$SRC" bash "$GUARD" >/dev/null 2>&1 || rc=$?
-[ "$rc" -eq 0 ] || { fail=$((fail + 1)); echo "FAIL stdin allow rc=$rc"; }
+stdin_check() {
+    local expect="$1" cwd="$2" cmd="$3" got rc=0
+    total=$((total + 1))
+    RESET_GUARD_SHARED_ROOT="$SRC" bash "$GUARD" <<< "$(json_in "$cmd" "$cwd")" >/dev/null 2>&1 || rc=$?
+    got="$(classify "$rc")"
+    if [ "$got" != "$expect" ]; then
+        fail=$((fail + 1))
+        printf 'FAIL stdin expect=%s got=%s cwd=%s\n' "$expect" "$got" "$cwd"
+    fi
+}
+stdin_check refuse "$SRC/shared" 'git reset --hard'
+stdin_check allow "$WT/feat" 'git reset --hard'
 
 echo "reset-hard guard: $((total - fail))/$total passed"
 [ "$fail" -eq 0 ]
