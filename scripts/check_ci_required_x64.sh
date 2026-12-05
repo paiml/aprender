@@ -7,51 +7,83 @@ cd "$(dirname "$0")/.."
 JOBS="mg-reuse-self-test ci-gate gate"
 
 # Print each job in $JOBS whose runs-on lacks an x86 arm, or that is missing.
-# runs-on is one line: a continuation line is refused. A "#" outside quotes that starts or follows whitespace
-# is a YAML comment; quoted "#" is kept. The value is split on "||" into arms; each arm's condition (text
-# before the last "&&") is dropped. The arm must name X64 or burst-x64 as a whole list element: a quoted or
-# bracketed element, or a bare one between commas/brackets. Dotted, slashed or spaced forms are refused.
-# One arm without it fails the job, even when another arm has X64.
+# runs-on must be one line with no "#" and no backslash (a refused shape fails the job, fail closed). The value
+# is split on "||" into arms; each arm's condition (text before the last "&&") is dropped. Every arm must be
+# a whole x86 list (see arm_ok). One arm without X64 or burst-x64, or with an ARM label, fails the job.
 # burst-x64 counts as x86 (#7933, gate-content change, needs non-author sign-off). Evidence in the repo: the
 # spot-seat label snapshot (crates/aprender-contracts/tests/falsification_pr_spot_labels.rs, SPOT_SEAT_LABELS,
 # 2026-11-19) lists x64 on a burst seat. It is a label snapshot, not a runner-config read.
+#
+# awk only reads the job's runs-on line and refuses shapes it cannot judge (a "#" or a backslash on the
+# line, an empty value, a continuation line). Each arm is then matched whole in bash against a fixed grammar:
+# fromJSON('[LIST]') or [LIST], optionally followed by "}}". LIST is comma-separated bare or double-quoted
+# tokens of [A-Za-z0-9_.-] only, so quotes, spaces, brackets inside a token, dotted or indexed expressions,
+# and group: maps all fail the match. The arm must hold the token X64 or burst-x64 exactly, and no token
+# containing ARM (any case): a label list is an AND, so a mixed arm can never run on an x86 runner.
+SQ="'"
+DQ='"'
+TOK="${DQ}?[A-Za-z0-9_.-]+${DQ}?"
+LIST="${TOK}([[:space:]]*,[[:space:]]*${TOK})*"
+OPEN="([$][{][{][[:space:]]*)?"
+FJ_RE="^[[:space:]]*${OPEN}fromJSON[(]${SQ}[[][[:space:]]*(${LIST})[[:space:]]*[]]${SQ}[)][[:space:]]*([}][}])?[[:space:]]*\$"
+BR_RE="^[[:space:]]*${OPEN}[[][[:space:]]*(${LIST})[[:space:]]*[]][[:space:]]*([}][}])?[[:space:]]*\$"
+
+# Succeed if arm $1 (one "||" branch of runs-on) is a whole x86 list per the grammar above.
+arm_ok() {
+  local a=$1 list t has=0
+  a=${a##*&&}
+  # group 1 is the optional "${{" prefix, group 2 is the list
+  if [[ $a =~ $FJ_RE ]]; then list=${BASH_REMATCH[2]}
+  elif [[ $a =~ $BR_RE ]]; then list=${BASH_REMATCH[2]}
+  else return 1
+  fi
+  local toks
+  IFS=',' read -ra toks <<< "$list"
+  for t in "${toks[@]}"; do
+    t=${t//[[:space:]]/}
+    t=${t//${DQ}/}
+    case $t in
+      X64|burst-x64) has=1 ;;
+      *[Aa][Rr][Mm]*) return 1 ;;
+    esac
+  done
+  [ "$has" = 1 ]
+}
+
+# Succeed if every "||" arm of the runs-on value $1 is an x86 arm.
+value_ok() {
+  local arm
+  [ -n "$1" ] || return 1
+  while IFS= read -r arm; do
+    arm_ok "$arm" || return 1
+  done <<< "${1//\|\|/$'\n'}"
+}
+
 bad_jobs() {
-  local f=$1 j
+  local f=$1 j line name kind val
   for j in $JOBS; do
-    awk -v j="$j" '
-      BEGIN {
-        SQ = sprintf("%c", 39)
-        el = "(^|[][,][[:space:]]*|[\"" SQ "])(X64|burst-x64)([]\"" SQ ",]|[[:space:]]*$)"
-      }
-      function strip(s,   i, c, q, out) {
-        q = ""; out = ""
-        for (i = 1; i <= length(s); i++) {
-          c = substr(s, i, 1)
-          if (q == "") {
-            if (c == "\"" || c == SQ) q = c
-            else if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/)) break
-          } else if (c == q) q = ""
-          out = out c
-        }
-        return out
-      }
+    line=$(awk -v j="$j" '
       $0 ~ "^  "j":[[:space:]]*$" { in_j=1; found=1; cont=0; next }
       in_j && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { in_j=0 }
       in_j && cont {
         if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
-        if ($0 ~ /^     /) bad=1
+        # the next content line must be a sibling job key (4 spaces, then a name and ":")
+        if ($0 !~ /^    [A-Za-z_][A-Za-z0-9_-]*:/) bad=1
         cont=0
       }
       in_j && /^    runs-on:/ {
         seen=1; cont=1
-        v=strip($0); sub(/^    runs-on:/,"",v)
-        n=split(v, arms, /\|\|/)
-        for (i=1; i<=n; i++) {
-          a=arms[i]; sub(/^.*&&/,"",a)
-          if (a !~ el) bad=1
-        }
+        v=$0; sub(/^    runs-on:/,"",v)
+        if (v ~ /#/ || v ~ /\\/ || v ~ /^[[:space:]]*$/) bad=1
+        val=v
       }
-      END { if (!found || !seen || bad) print j }' "$f"
+      END {
+        if (!found || !seen) print j "\tMISSING"
+        else if (bad) print j "\tREFUSE"
+        else print j "\tVALUE\t" val
+      }' "$f")
+    IFS=$'\t' read -r name kind val <<< "$line"
+    if [ "$kind" != VALUE ] || ! value_ok "$val"; then echo "$j"; fi
   done
 }
 
