@@ -14,6 +14,7 @@ check_rows() {
 }
 
 if [ "${1:-}" = "--check" ]; then
+    [ -n "${2:-}" ] || { echo "usage: $0 --check FILE"; exit 2; }
     check_rows "$2"
     echo "apr_embed_probe_check: PASS"
     exit 0
@@ -31,13 +32,14 @@ grep -qx 'FAIL: no data rows in '"$W"'/hdr.tsv' "$W/hdr.out" || { echo "FAIL: he
 
 printf 'x' > "$W/m.gguf"
 printf 'explain\tE001\n' > "$W/table.tsv"
-APR_EMBED_PROBE_TABLE="$W/table.tsv" bash scripts/apr_embed_probe.sh "$W/m.gguf" "$W/m.gguf" "$W/out.tsv" > /dev/null
+APR_EMBED_PROBE_TABLE="$W/table.tsv" bash scripts/apr_embed_probe.sh "$W/m.gguf" "$W/m.gguf" "$W/out.tsv" > /dev/null || { echo "FAIL: probe run failed"; exit 1; }
 n_hdr=$(grep -c '^# apr=' "$W/out.tsv" || true)
 [ "$n_hdr" -eq 1 ] || { echo "FAIL: want one '# apr=' header, got $n_hdr"; exit 1; }
 grep -qE '^# apr=.+ model_sha256=' "$W/out.tsv" || { echo "FAIL: '# apr=' header carries no version"; exit 1; }
 # The probe must read line 1 of a binary whose --version really ends in the trailer.
 . scripts/apr_bin.sh
-last=$("$APR" --version | tail -n 1)
+ver="$("$APR" --version 2>/dev/null)" || { echo "FAIL: apr --version exited non-zero"; exit 1; }
+last=$(printf '%s\n' "$ver" | tail -n 1)
 [ "$last" = "paiml.com" ] || { echo "FAIL: apr --version does not end with paiml.com: $last"; exit 1; }
 if grep -qxF 'paiml.com' "$W/out.tsv"; then echo "FAIL: bare paiml.com row in the TSV"; exit 1; fi
 check_rows "$W/out.tsv"
