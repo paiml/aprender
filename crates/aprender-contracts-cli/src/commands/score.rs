@@ -194,7 +194,12 @@ fn run_directory(
                     "| Binding | {:.0}% |",
                     codebase.binding_completeness * 100.0
                 );
-                println!("| Mean Score | {:.2} |", codebase.mean_contract_score);
+                println!(
+                    "| Mean Score | {} |",
+                    codebase
+                        .mean_contract_score
+                        .map_or_else(|| "not measured".to_string(), |v| format!("{v:.2}"))
+                );
                 println!("| Proof Depth | {:.2} |", codebase.proof_depth_dist);
                 println!("| Drift | {:.2} |", codebase.drift);
                 println!(
@@ -346,8 +351,11 @@ fn print_pvscore(codebase: &CodebaseScore) {
         codebase.binding_completeness * 100.0
     );
     println!(
-        "  D3  Mean Score:        {:.1}",
-        codebase.mean_contract_score * 100.0
+        "  D3  Mean Score:        {}",
+        codebase.mean_contract_score.map_or_else(
+            || "not measured".to_string(),
+            |v| format!("{:.1}", v * 100.0)
+        )
     );
     println!(
         "  D4  Proof Depth:       {:.1}",
