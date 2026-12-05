@@ -36,12 +36,7 @@ PROG=asset_version_check
 # Pure. Prints `ok <version> at <sha>` or `bad <reason>`.
 avc_decide() {
     local tag=$1 commit=$2 line=$3 bin=${4:-apr} want got sha rest
-    local promoted="" nl=$'\n'
-    # #7667: bins that end --version with one bare `paiml.com` line (apr, aprender-corpus-ingest); accept exactly that
-    # trailer after the version line, nothing else (any other extra line is still refused).
-    if [[ $line == *"${nl}paiml.com" && ${line%"${nl}paiml.com"} != *"$nl"* ]]; then
-        line=${line%"${nl}paiml.com"}
-    fi
+    local promoted=""
     if [[ ! $bin =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
         echo "bad bin name '$bin'"; return
     fi
@@ -124,11 +119,6 @@ bad	v0.70.0-rc.1	$c	pv 0.70.0-rc.1 (7ff50ec2a) trailing	unparenthesised text aft
 bad	v0.70.0-rc.1	$c	cgp 0.70.0-rc.1 (7ff50ec2a)	the bin must print its own [[bin]] name (aprender-cgp printed cgp)	aprender-cgp
 bad	v0.70.0-rc.1	$c	a.b 0.70.0-rc.1 (7ff50ec2a)	a bin name that is not [A-Za-z0-9_-]	a.b
 EOF
-    # multi-line input (#7667): the table is line-based, so these are direct calls
-    local nl=$'\n' v="apr 0.69.3 (7ff50ec2a)"
-    got=$(avc_decide v0.69.3 "$c" "$v${nl}paiml.com"); [ "${got%% *}" = ok ] && echo "  ok   a bare paiml.com trailer is accepted" || { echo "  FAIL paiml.com trailer: '$got'"; fail=1; }
-    got=$(avc_decide v0.69.3 "$c" "$v${nl}paiml.com${nl}paiml.com"); [ "${got%% *}" = bad ] && echo "  ok   two trailers are refused" || { echo "  FAIL two trailers: '$got'"; fail=1; }
-    got=$(avc_decide v0.69.3 "$c" "$v${nl}other"); [ "${got%% *}" = bad ] && echo "  ok   any other trailer is refused" || { echo "  FAIL other trailer: '$got'"; fail=1; }
     if [ "$fail" -eq 0 ]; then echo "$PROG self-test: PASS"; return 0; fi
     echo "$PROG self-test: FAIL"; return 1
 }
