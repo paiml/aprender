@@ -435,6 +435,29 @@ mod tests {
     }
 
     #[test]
+    fn accepts_crlf_line_endings() {
+        // `str::lines` strips a `\r\n` ending, so a CRLF file parses like an LF file.
+        let got = parse("chr1\t1\t2\r\nchr1\t3\t4\tn\t5\t+\r\n").expect("CRLF lines are valid");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], bed3("chr1", 1, 2));
+        assert_eq!(got[1].bed6.as_ref().map(|b| b.strand), Some(Strand::Plus));
+    }
+
+    #[test]
+    fn refuses_bare_cr_on_a_final_line_without_newline() {
+        // `str::lines` strips only `\r\n`. A final line ending in a bare `\r` keeps the `\r`,
+        // which is whitespace, so the end column is refused by name.
+        let err = parse("chr1\t1\t2\r").expect_err("bare CR is whitespace in the last column");
+        assert_eq!(
+            err,
+            BedError::Malformed {
+                line: 1,
+                rule: "BED_FIELD_WHITESPACE",
+            }
+        );
+    }
+
+    #[test]
     fn write_refuses_end_before_start() {
         let err = write(&[bed3("chr1", 5, 2)]).expect_err("end < start");
         assert_eq!(
