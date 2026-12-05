@@ -298,6 +298,20 @@ mod tests {
     }
 
     #[test]
+    fn refuses_bom_on_header_and_comment_lines_by_name() {
+        assert_eq!(refused("\u{feff}#comment\n"), malformed(1, "BED_FIELD_BOM"));
+        assert_eq!(
+            refused("\u{feff}track name=x\n"),
+            malformed(1, "BED_FIELD_BOM")
+        );
+    }
+
+    #[test]
+    fn refuses_control_bytes_on_header_lines_by_name() {
+        assert_eq!(refused("#note\u{0}x\n"), malformed(1, "BED_FIELD_CONTROL"));
+    }
+
+    #[test]
     fn valid_edges_and_empty_inputs_parse() {
         assert!(parse("chr1\t1\t2\tp\t0\t+\n").is_ok());
         assert!(parse("chr1\t1\t2\tp\t1000\t+\n").is_ok());
