@@ -346,7 +346,7 @@ impl PipelineAuditCollector {
         let prev_hash = self.entries.last().map(|e| e.hash).unwrap_or([0u8; 32]);
 
         // Compute hash of this entry
-        let hash = self.compute_hash(&trace, &prev_hash);
+        let hash = self.compute_hash(self.next_sequence, &trace, &prev_hash);
 
         let entry = HashChainEntry { sequence: self.next_sequence, prev_hash, hash, trace };
 
@@ -356,33 +356,22 @@ impl PipelineAuditCollector {
         self.entries.last().expect("just pushed")
     }
 
-    /// Compute SHA-256 hash for an entry.
-    fn compute_hash(&self, trace: &PipelineTrace, prev_hash: &[u8; 32]) -> [u8; 32] {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
+    /// SHA-256 hash of one entry: `prev_hash || sequence (u64 LE) || trace JSON`.
+    /// The trace JSON covers every field of the trace; the layout is pinned by
+    /// `test_chain_hash_is_sha256_known_answer`.
+    fn compute_hash(&self, sequence: u64, trace: &PipelineTrace, prev_hash: &[u8; 32]) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
 
-        // Simple hash computation (in production, use SHA-256)
-        let mut hasher = DefaultHasher::new();
+        let trace_json = serde_json::to_string(
+            &serde_json::to_value(trace).expect("pipeline trace serializes to a JSON value"),
+        )
+        .expect("JSON value serializes to a string");
 
-        // Hash previous hash
-        prev_hash.hash(&mut hasher);
-
-        // Hash trace data
-        trace.sequence.hash(&mut hasher);
-        trace.timestamp_ns.hash(&mut hasher);
-        trace.path.stage_name.hash(&mut hasher);
-        trace.path.duration_ns.hash(&mut hasher);
-        trace.path.success.hash(&mut hasher);
-
-        let hash_value = hasher.finish();
-
-        // Convert u64 hash to [u8; 32] by repeating
-        let mut result = [0u8; 32];
-        for i in 0..4 {
-            result[i * 8..(i + 1) * 8].copy_from_slice(&hash_value.to_le_bytes());
-        }
-
-        result
+        let mut hasher = Sha256::new();
+        hasher.update(prev_hash);
+        hasher.update(sequence.to_le_bytes());
+        hasher.update(trace_json.as_bytes());
+        hasher.finalize().into()
     }
 
     /// Get all entries.
@@ -418,7 +407,7 @@ impl PipelineAuditCollector {
             }
 
             // Verify entry hash
-            let computed_hash = self.compute_hash(&entry.trace, &entry.prev_hash);
+            let computed_hash = self.compute_hash(entry.sequence, &entry.trace, &entry.prev_hash);
             if entry.hash != computed_hash {
                 return ChainVerification::invalid_at(entries_verified, i);
             }
