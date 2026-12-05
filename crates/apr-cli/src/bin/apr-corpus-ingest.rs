@@ -60,7 +60,7 @@ const REQUIRED_TOP_KEYS: &[&str] = &[
 #[derive(Parser)]
 #[command(
     name = "aprender-corpus-ingest",
-    version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("APR_GIT_SHA"), ")\npaiml.com"),
+    version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("APR_GIT_SHA"), ")"),
     about = "Dry-run scaffold for SHIP-TWO-001 MODEL-2 corpus ingest (C-DATA-THESTACK-PYTHON)"
 )]
 struct Cli {
@@ -152,7 +152,7 @@ struct ValidationReport {
 }
 
 fn main() -> Result<()> {
-    let cli: Cli = apr_cli::paiml_line::parse_with_paiml_line();
+    let cli = Cli::parse();
     match cli.cmd {
         Command::Plan {
             contract,

@@ -83,19 +83,6 @@ metadata:
     # gpu_completions_handler.rs (+1 at 317). The 2 rows that cite them (POST /v1/chat/completions
     # stream, POST /v1/completions stream) were re-derived: all 18 cited lines moved, and each
     # new line was read back text-identical to its old line on main.
-    # RE-AUDIT, PR #7895 / #7667 (G2.1), 2026-12-04. `measured_commit` does not move (rule above).
-    # Cited file crates/apr-cli/src/bin/apr-corpus-ingest.rs changed in place: line 63 (version attr
-    # gains `\npaiml.com`), line 155 (`Cli::parse()` -> `apr_cli::paiml_line::parse_with_paiml_line()`).
-    # Re-derived the 3 rows that cite it (lines 63, 75, 87) by building the binary from the PR head
-    # (`cargo build -p apr-cli --bin aprender-corpus-ingest`, 20.7 s) and running it:
-    #   --version        -> "aprender-corpus-ingest 0.76.0 (<sha>)" then "paiml.com", rc 0
-    #   --version --json -> same two lines, rc 0 (this binary has no --json flag; clap short-circuits)
-    #   --help / plan --help / validate-contract --help -> ends with "paiml.com", rc 0
-    #   validate-contract <default contract> -> VALIDATION: PASS, rc 0;  plan --contract <default> -> rc 0
-    #   bogus subcommand -> rc 2
-    # Cited lines 63/75/87 read back: `version = concat!(...)`, `Plan {`, `ValidateContract {`. Line
-    # numbers unchanged for the Plan and ValidateContract rows. Quality, hardware, competitor and
-    # cluster columns re-checked against the observations above: no change.
     ledger: docs/audits/surface_audit.csv
 
     overall:
