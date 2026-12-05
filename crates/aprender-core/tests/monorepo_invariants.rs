@@ -1330,7 +1330,7 @@ fn falsify_lab_001_git_wrap_table_is_not_a_gate() {
     let mut offenders = Vec::new();
     for entry in entries {
         let path = entry.expect("readable dir entry").path();
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let text = std::fs::read_to_string(&path).expect("readable explicit-test fragment");
         if text.contains("git_wrap_test") {
             offenders.push(path.display().to_string());
         }
@@ -1338,5 +1338,17 @@ fn falsify_lab_001_git_wrap_table_is_not_a_gate() {
     assert!(
         offenders.is_empty(),
         "git-wrap table wired as a GATE (needs operator yes): {offenders:?}"
+    );
+}
+
+/// #8004 (revert of #7996): a new GATE row needs the operator's yes (C324).
+/// The git-wrap table was wired into the explicit test commands without it,
+/// so no `899-git-wrap.cmd` fragment may exist until that yes is recorded.
+#[test]
+fn falsify_no_git_wrap_gate_row_without_approval() {
+    let frag = workspace_root().join("ci/explicit-test-commands.d/899-git-wrap.cmd");
+    assert!(
+        !frag.exists(),
+        "ci/explicit-test-commands.d/899-git-wrap.cmd makes the git-wrap table a merge gate without operator approval (C324, #8004)"
     );
 }

@@ -11,7 +11,7 @@ MODEL="${1:?model file}"
 BF16="${2:?bf16 sibling}"
 OUT="${3:?output tsv}"
 case "${OUT}" in *..*) echo "apr_embed_probe: output path may not contain '..': ${OUT}" >&2; exit 2 ;; esac
-TABLE="docs/audits/APR-EMBED-001/EG-0/probe-verbs.tsv"
+TABLE="${APR_EMBED_PROBE_TABLE:-docs/audits/APR-EMBED-001/EG-0/probe-verbs.tsv}"
 TIMEOUT_S="${APR_EMBED_PROBE_TIMEOUT:-120}"
 
 . scripts/apr_bin.sh || exit 1
@@ -21,8 +21,9 @@ mkdir -p "${LOGS}"
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "${SCRATCH}"' EXIT
 
+APR_VERSION_FULL="$("${APR}" --version || true)"
 printf '# apr=%s model_sha256=%s timeout_s=%s\n' \
-    "$("${APR}" --version)" "$(sha256sum "${MODEL}" | cut -d' ' -f1)" "${TIMEOUT_S}" > "${OUT}"
+    "${APR_VERSION_FULL%%$'\n'*}" "$(sha256sum "${MODEL}" | cut -d' ' -f1)" "${TIMEOUT_S}" > "${OUT}"
 printf 'verb\texit\tfirst_line\n' >> "${OUT}"
 
 n=0

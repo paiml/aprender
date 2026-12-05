@@ -490,6 +490,15 @@ jobs:
                   ;;
               esac
               ;;
+            schedule)
+              # #8029: a scheduled run is on main and carries no event base. HEAD IS the origin/main
+              # tip there, so the tip comparand compares HEAD with itself (vacuous). Its base is the
+              # first parent, the commit the last change landed on: the same rule as a tag push (#5172).
+              git rev-parse -q --verify 'HEAD^1' >/dev/null 2>&1 \
+                || bash scripts/ci/fetch_p6.sh --no-tags --depth=2 origin "${GITHUB_SHA}"
+              base="$(git rev-parse -q --verify 'HEAD^1^{commit}' || true)"
+              printf 'refinement base: scheduled run %s has no event base; using its first parent %s\n' "${GITHUB_SHA}" "${base:-<none>}"
+              ;;
             workflow_dispatch)
               bash scripts/ci/fetch_p6.sh --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
               printf 'refinement base: origin/main tip %s (workflow_dispatch has no event base)\n' "$(git rev-parse origin/main)"
