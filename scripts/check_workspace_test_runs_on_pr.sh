@@ -75,12 +75,16 @@ gate_refusals() {
     !job && /^  gate:[ \t]*(#.*)?$/ { job = 1; next }
     job && (/^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/ || /^[^ #]/) { exit }
     job && /^ *#/ { next }
-    job && /^    if:/ && $0 != "    if: always()" { print "gate job if: is not always(): " $0 }
-    job && /^      - / { sif = 0 }
+    # a step ends at the next `- ` item; an if: and an inline script in one step are refused whatever their order
+    job && /^      - / { if (sif && srun) print "gate step with an inline script carries an if: " stepname; sif = 0; srun = 0; stepname = $0 }
+    job && /^      - +if:/ { sif = 1 }
     job && /^        if:/ { sif = 1 }
+    job && /^ *run: \|-?[ \t]*$/ { srun = 1 }
+    job && /^    if:/ && $0 != "    if: always()" { print "gate job if: is not always(): " $0 }
     job && /continue-on-error/ { print "continue-on-error in gate job: " $0 }
-    job && /(^|[ -])run:/ && !/^ *run: \|-?[ \t]*$/ && !/^ *run: sh scripts\/ci\/gate_truth_test\.sh[ \t]*$/ { print "unaccepted run: shape in gate job: " $0 }
-    job && /^ *run: \|-?[ \t]*$/ && sif { print "gate step with an inline script carries an if: " $0 }
+    job && /(^|[^A-Za-z0-9_-])shell["'"'"']?[ \t]*:/ { print "shell: override in gate job: " $0 }
+    job && /(^|[^A-Za-z0-9_-])run["'"'"']?[ \t]*:/ && !/^ *run: \|-?[ \t]*$/ && !/^ *run: sh scripts\/ci\/gate_truth_test\.sh[ \t]*$/ { print "unaccepted run: shape in gate job: " $0 }
+    END { if (job && sif && srun) print "gate step with an inline script carries an if: " stepname }
   ' "$1"
 }
 
