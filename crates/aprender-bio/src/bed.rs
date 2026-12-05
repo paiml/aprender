@@ -1,9 +1,6 @@
 //! BED3 and BED6 read (`BIO-BED-001`, slice 1: parse; write follows).
 //!
-//! Fields are tab-separated. A line starting with `#` at column 0 is a comment;
-//! a line that is exactly `track`/`browser`, or starts with `track `/`browser `,
-//! is a header. A line containing a tab is never a header. Columns 4, 5 and
-//! 7 to 12 are refused by name, never loaded. CRLF parses; a bare `\r` is refused.
+//! Columns 4, 5 and 7 to 12 are refused by name. Tab-delimited lines are data.
 
 use std::fmt;
 
@@ -19,7 +16,6 @@ pub enum Strand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bed6 {
     pub name: String,
-    /// Score in `0..=1000`.
     pub score: u32,
     pub strand: Strand,
 }
@@ -30,16 +26,12 @@ pub struct BedRecord {
     pub chrom: String,
     pub start: u64,
     pub end: u64,
-    /// `Some` for BED6, `None` for BED3.
     pub bed6: Option<Bed6>,
 }
 
-/// Refusal raised by [`parse`]. `line` is 1-based.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BedError {
-    /// A line the grammar rejects, with its rule name.
     Malformed { line: usize, rule: &'static str },
-    /// A column count this slice refuses by name.
     UnsupportedColumns { line: usize, columns: usize },
 }
 
@@ -59,13 +51,113 @@ impl fmt::Display for BedError {
 
 impl std::error::Error for BedError {}
 
-/// Parse BED3 and BED6 text into records, in file order.
 pub fn parse(text: &str) -> Result<Vec<BedRecord>, BedError> {
-    todo!("BIO-BED-001 parse: {text:?}")
+    let mut records = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = index + 1;
+        if raw.contains('\r') {
+            return Err(malformed(line, "BED_FIELD_WHITESPACE"));
+        }
+        if is_header(raw) {
+            continue;
+        }
+        let fields: Vec<&str> = raw.split('\t').collect();
+        match fields.len() {
+            3 => records.push(parse_bed3(line, &fields)?),
+            6 => records.push(parse_bed6(line, &fields)?),
+            4 | 5 | 7..=12 => {
+                return Err(BedError::UnsupportedColumns {
+                    line,
+                    columns: fields.len(),
+                })
+            }
+            _ => return Err(malformed(line, "BED_COLUMN_COUNT")),
+        }
+    }
+    Ok(records)
 }
 
 fn malformed(line: usize, rule: &'static str) -> BedError {
     BedError::Malformed { line, rule }
+}
+
+fn is_header(raw: &str) -> bool {
+    if raw.starts_with('#') {
+        return true;
+    }
+    !raw.contains('\t')
+        && ["track", "browser"].iter().any(|kw| {
+            raw == *kw
+                || raw
+                    .strip_prefix(kw)
+                    .is_some_and(|rest| rest.starts_with(' '))
+        })
+}
+
+fn parse_bed3(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
+    let chrom = name_field(line, fields[0])?;
+    let start = coordinate(line, fields[1])?;
+    let end = coordinate(line, fields[2])?;
+    if end < start {
+        return Err(malformed(line, "BED_END_BEFORE_START"));
+    }
+    Ok(BedRecord {
+        chrom: chrom.to_string(),
+        start,
+        end,
+        bed6: None,
+    })
+}
+
+fn parse_bed6(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
+    let mut record = parse_bed3(line, &fields[..3])?;
+    let name = name_field(line, fields[3])?;
+    let score = score(line, fields[4])?;
+    let strand = match fields[5] {
+        "+" => Strand::Plus,
+        "-" => Strand::Minus,
+        "." => Strand::Unstranded,
+        _ => return Err(malformed(line, "BED_STRAND")),
+    };
+    record.bed6 = Some(Bed6 {
+        name: name.to_string(),
+        score,
+        strand,
+    });
+    Ok(record)
+}
+
+fn name_field(line: usize, field: &str) -> Result<&str, BedError> {
+    if field.is_empty() {
+        return Err(malformed(line, "BED_EMPTY_FIELD"));
+    }
+    if field.chars().any(char::is_whitespace) {
+        return Err(malformed(line, "BED_FIELD_WHITESPACE"));
+    }
+    Ok(field)
+}
+
+/// ASCII digits only: `str::parse` would also accept a leading `+`.
+fn all_digits(field: &str) -> bool {
+    !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn coordinate(line: usize, field: &str) -> Result<u64, BedError> {
+    name_field(line, field)?;
+    if !all_digits(field) {
+        return Err(malformed(line, "BED_COORD_NOT_INTEGER"));
+    }
+    field
+        .parse()
+        .map_err(|_| malformed(line, "BED_COORD_NOT_INTEGER"))
+}
+
+fn score(line: usize, field: &str) -> Result<u32, BedError> {
+    name_field(line, field)?;
+    match field.parse::<u32>() {
+        Ok(value) if all_digits(field) && value <= 1000 => Ok(value),
+        _ => Err(malformed(line, "BED_SCORE_RANGE")),
+    }
 }
 
 #[cfg(test)]
