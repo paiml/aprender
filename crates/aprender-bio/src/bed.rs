@@ -53,6 +53,7 @@ impl std::error::Error for BedError {}
 
 pub fn parse(text: &str) -> Result<Vec<BedRecord>, BedError> {
     let mut records = Vec::new();
+    let mut width = None;
     for (index, raw) in text.lines().enumerate() {
         let line = index + 1;
         if raw.contains('\r') {
@@ -63,6 +64,9 @@ pub fn parse(text: &str) -> Result<Vec<BedRecord>, BedError> {
         }
         let fields: Vec<&str> = raw.split('\t').collect();
         match fields.len() {
+            3 | 6 if width.is_some_and(|w| w != fields.len()) => {
+                return Err(malformed(line, "BED_COLUMN_COUNT"))
+            }
             3 => records.push(parse_bed3(line, &fields)?),
             6 => records.push(parse_bed6(line, &fields)?),
             4 | 5 | 7..=12 => {
@@ -73,6 +77,7 @@ pub fn parse(text: &str) -> Result<Vec<BedRecord>, BedError> {
             }
             _ => return Err(malformed(line, "BED_COLUMN_COUNT")),
         }
+        width = Some(fields.len());
     }
     Ok(records)
 }
@@ -82,11 +87,11 @@ fn malformed(line: usize, rule: &'static str) -> BedError {
 }
 
 fn is_header(raw: &str) -> bool {
-    if raw.starts_with('#') {
-        return true;
+    if raw.contains('\t') {
+        return false;
     }
-    !raw.contains('\t')
-        && ["track", "browser"].iter().any(|kw| {
+    raw.starts_with('#')
+        || ["track", "browser"].iter().any(|kw| {
             raw == *kw
                 || raw
                     .strip_prefix(kw)
@@ -113,7 +118,7 @@ fn parse_bed6(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
     let mut record = parse_bed3(line, &fields[..3])?;
     let name = name_field(line, fields[3])?;
     let score = score(line, fields[4])?;
-    let strand = match fields[5] {
+    let strand = match name_field(line, fields[5])? {
         "+" => Strand::Plus,
         "-" => Strand::Minus,
         "." => Strand::Unstranded,
@@ -169,41 +174,29 @@ mod tests {
     }
 
     #[test]
-    fn parses_bed3_lines_with_lf_and_crlf() {
+    fn parses_bed3_and_bed6() {
         let got = parse("chr1\t100\t200\nchr2\t0\t5\r\n").expect("valid BED3");
-        let spans: Vec<_> = got
-            .iter()
-            .map(|r| (r.chrom.as_str(), r.start, r.end))
-            .collect();
+        let spans: Vec<_> = got.iter().map(|r| (&r.chrom[..], r.start, r.end)).collect();
         assert_eq!(spans, [("chr1", 100, 200), ("chr2", 0, 5)]);
-    }
-
-    #[test]
-    fn parses_bed6_with_each_strand() {
         let text = "chr1\t1\t2\tp\t500\t+\nchr1\t3\t4\tp\t500\t-\nchr1\t5\t6\tp\t500\t.\n";
-        let strands: Vec<Strand> = parse(text)
+        let strands: Vec<_> = parse(text)
             .expect("valid BED6")
             .iter()
-            .map(|r| r.bed6.as_ref().expect("bed6").strand)
+            .filter_map(|r| r.bed6.as_ref().map(|b| b.strand))
             .collect();
         assert_eq!(strands, [Strand::Plus, Strand::Minus, Strand::Unstranded]);
     }
 
     #[test]
-    fn skips_track_and_browser_lines_and_counts_them_in_line_numbers() {
+    fn headers_skip_only_without_a_tab_and_count_in_line_numbers() {
         let text = "track name=x\n#comment\nbrowser position chr1\nchr1\t1\t2\nchr1\t5\t2\n";
         assert_eq!(refused(text), malformed(5, "BED_END_BEFORE_START"));
         assert_eq!(
             refused("browser 1\t5\t10\n"),
             malformed(1, "BED_FIELD_WHITESPACE")
         );
-    }
-
-    #[test]
-    fn hash_and_track_lines_are_headers_only_without_a_tab() {
-        assert_eq!(parse("#comment\n").expect("comment").len(), 0);
-        assert_eq!(parse("#chr1\t1\t2\n").expect("tab").len(), 1);
-        assert_eq!(parse("track\t1\t2\n").expect("tab").len(), 1);
+        assert_eq!(parse("#chr1\t1\t2\n").expect("tab is data").len(), 1);
+        assert_eq!(parse("track\t1\t2\n").expect("tab is data").len(), 1);
         assert_eq!(
             refused("#chrom\tstart\tend\n"),
             malformed(1, "BED_COORD_NOT_INTEGER")
@@ -212,12 +205,12 @@ mod tests {
 
     #[test]
     fn refuses_each_rule_by_name() {
-        let thirteen = format!("chr1\t1\t2{}\n", "\tx".repeat(10));
+        let thirteen = "chr1\t1\t2\tx\tx\tx\tx\tx\tx\tx\tx\tx\tx\n";
         let cases = [
             ("chr1\n", malformed(1, "BED_COLUMN_COUNT")),
             ("\n", malformed(1, "BED_COLUMN_COUNT")),
             ("chr1\t1\n", malformed(1, "BED_COLUMN_COUNT")),
-            (thirteen.as_str(), malformed(1, "BED_COLUMN_COUNT")),
+            (thirteen, malformed(1, "BED_COLUMN_COUNT")),
             (
                 "chr1\t1\t2\nchr1\t1\t2\tp\t5\t+\n",
                 malformed(2, "BED_COLUMN_COUNT"),
@@ -280,26 +273,18 @@ mod tests {
     }
 
     #[test]
-    fn score_bounds_and_zero_length_intervals_are_valid() {
-        for score in ["0", "1000"] {
-            assert!(parse(&format!("chr1\t1\t2\tp\t{score}\t+\n")).is_ok());
-        }
+    fn valid_edges_and_empty_inputs_parse() {
+        assert!(parse("chr1\t1\t2\tp\t0\t+\n").is_ok());
+        assert!(parse("chr1\t1\t2\tp\t1000\t+\n").is_ok());
         assert_eq!(parse("chr1\t4\t4\n").expect("zero-length").len(), 1);
-    }
-
-    #[test]
-    fn empty_and_header_only_inputs_yield_no_records() {
         assert_eq!(parse("").expect("empty").len(), 0);
         assert_eq!(parse("track name=x\n").expect("header only").len(), 0);
     }
 
     #[test]
     fn display_names_the_rule_code_and_line() {
-        let strand = malformed(3, "BED_STRAND");
-        assert_eq!(
-            strand.to_string(),
-            "BIO_ERR_BED_STRAND: line 3 is not valid BED"
-        );
+        let e = malformed(3, "BED_ROW");
+        assert_eq!(e.to_string(), "BIO_ERR_BED_ROW: line 3 is not valid BED");
         let cols = BedError::UnsupportedColumns {
             line: 1,
             columns: 4,
