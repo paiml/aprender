@@ -139,10 +139,12 @@ fn is_header(raw: &str) -> bool {
     if raw.starts_with('#') {
         return true;
     }
-    matches!(
-        raw.split_ascii_whitespace().next(),
-        Some("track" | "browser")
-    )
+    ["track", "browser"].iter().any(|keyword| {
+        raw == *keyword
+            || raw
+                .strip_prefix(keyword)
+                .is_some_and(|rest| rest.starts_with(' '))
+    })
 }
 
 fn parse_bed3(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
