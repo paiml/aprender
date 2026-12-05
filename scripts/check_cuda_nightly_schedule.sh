@@ -3,9 +3,11 @@
 # serve regression, #3596 / #4214). The lane stays runnable by workflow_dispatch.
 # Usage: check_cuda_nightly_schedule.sh [WORKFLOW]
 #
-# Fails closed. Only whole-line comments (a line whose first non-blank character
-# is '#') are ignored, so a trigger written in flow style, quoted, or after an
-# inline '#' is still seen. A commented-out trigger still passes.
+# Fails closed. This is a line guard, not a YAML parser, so it refuses broadly:
+# only whole-line comments (first non-blank character '#') are ignored. On the
+# remaining text it fails on the words schedule or cron in any form (bare,
+# quoted, flow, spaced, explicit '?' key, inline) and on any \x \u \U escape,
+# which could hide the words inside a key. A commented-out trigger passes.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,14 +21,12 @@ fi
 # Active text: the workflow with whole-line comments removed.
 active="$(sed -e '/^[[:space:]]*#/d' -- "$wf")"
 
-# A trigger key is schedule: or cron: (bare or quoted, block or flow style).
-key='(^|[^[:alnum:]_-])["'\'']?'
-if printf '%s\n' "$active" | grep -Eq "${key}(schedule|cron)[\"']?[[:space:]]*:"; then
-    echo "FAIL cuda-nightly schedule guard: an active schedule trigger is present in $wf"
+if printf '%s\n' "$active" | grep -Eiq 'schedule|cron|\\[xuU]'; then
+    echo "FAIL cuda-nightly schedule guard: an active schedule trigger (or an escape that could hide one) is present in $wf"
     exit 1
 fi
 
-if ! printf '%s\n' "$active" | grep -Eq "${key}workflow_dispatch[\"']?[[:space:]]*:"; then
+if ! printf '%s\n' "$active" | grep -Eq '(^|[^[:alnum:]_-])["'\'']?workflow_dispatch["'\'']?[[:space:]]*:'; then
     echo "FAIL cuda-nightly schedule guard: workflow_dispatch trigger is missing in $wf"
     exit 1
 fi
