@@ -39,7 +39,7 @@ fn codebase_display_format() {
         path: "test".into(),
         contract_coverage: 0.5,
         binding_completeness: 0.8,
-        mean_contract_score: 0.6,
+        mean_contract_score: Some(0.6),
         proof_depth_dist: 0.4,
         drift: 1.0,
         reverse_coverage: 0.0,
@@ -385,7 +385,7 @@ fn critical_path_declared_scores_matched_fraction() {
     assert!((s.drift - 1.0).abs() < 1e-12, "no override => no drift");
     let expected = s.contract_coverage * 0.25
         + s.binding_completeness * 0.20
-        + s.mean_contract_score * 0.20
+        + s.mean_contract_score.unwrap_or(0.0) * 0.20
         + s.proof_depth_dist * 0.15
         + s.drift * 0.20;
     assert!((s.composite - expected).abs() < 1e-12);
