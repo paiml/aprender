@@ -103,6 +103,9 @@ refuse	@SRC@/shared	A=ha; git reset --@D@A
 refuse	@WT@/feat	export GIT_DIR=@SRC@/shared/.git GIT_WORK_TREE=@SRC@/shared; git reset --hard
 refuse	@WT@/feat	git -c core.worktree=@SRC@/shared reset --hard
 refuse	@WT@/feat	git -c "alias.r=reset --hard" r
+allow	@SRC@/shared	make reset
+allow	@SRC@/shared	cargo test reset_state
+allow	@SRC@/shared	cargo test -p x test_reset_hard_guard
 TABLE
 
 # Line continuation: a backslash-newline splices two words into `reset`.
