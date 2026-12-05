@@ -116,6 +116,7 @@ check_guard() {
     gate_case "$tmp/gate.sh" pull_request success pass || fail=1
     gate_case "$tmp/gate.sh" merge_group skipped fail || fail=1
     gate_case "$tmp/gate.sh" merge_group failure fail || fail=1
+    gate_case "$tmp/gate.sh" merge_group success pass || fail=1
   fi
   rm -rf -- "${tmp:?}"
   GUARD_TMP=""
@@ -255,13 +256,43 @@ self_test() {
     { print }'
   expect gate-wt-comment pass
 
-  # On a merge_group, a skipped workspace-test must not pass either: this gate exempts merge_group.
-  mutated gate-merge-skip '
+  # On a merge_group, a skipped workspace-test must not pass either. The WT line itself is exempted for merge_group.
+  mutated merge-exempt-wt '
+    index($0, "[ \"$WT\" = success ] || { echo \"workspace-test failed") {
+      print "          [ \"${EVT:-}\" = merge_group ] || [ \"$WT\" = success ] || { echo \"workspace-test failed: $WT\"; exit 1; }"; next }
+    { print }'
+  expect merge-exempt-wt fail
+
+  # A second run: block in the gate job, in the `- run: |` shape, carries an exemption. The guard must refuse it.
+  mutated dash-run-exempt '
+    index($0, "      # GATE-TRUTH-001 A") == 1 {
+      print "      - run: |"; print "          if [ \"${EVT:-}\" = pull_request ]; then exit 0; fi" }
+    { print }'
+  expect dash-run-exempt fail
+
+  # The gate step itself is skipped on pull_request by an `if:`: the job would be green without running the gate.
+  mutated gate-step-if '
     $0 == "  gate:" { ingate = 1; print; next }
     /^  [a-z0-9_-]+:$/ && $0 != "  gate:" { ingate = 0 }
-    ingate && !done && $0 == "          set -euo pipefail" { print; print "          [ \"${EVT:-}\" = merge_group ] && [ \"$WT\" != success ] && exit 0"; done = 1; next }
+    ingate && !done && $0 == "        run: |" { print "        if: github.event_name != '"'"'pull_request'"'"'"; done = 1 }
     { print }'
-  expect gate-merge-skip fail
+  expect gate-step-if fail
+
+  # The gate step may fail without failing the job.
+  mutated gate-continue-error '
+    $0 == "  gate:" { ingate = 1; print; next }
+    /^  [a-z0-9_-]+:$/ && $0 != "  gate:" { ingate = 0 }
+    ingate && !done && $0 == "        run: |" { print "        continue-on-error: true"; done = 1 }
+    { print }'
+  expect gate-continue-error fail
+
+  # The gate job itself is disabled: a skipped aggregator can satisfy a required check name.
+  mutated gate-job-if '
+    $0 == "  gate:" { ingate = 1; print; next }
+    /^  [a-z0-9_-]+:$/ && $0 != "  gate:" { ingate = 0 }
+    ingate && !done && $0 == "    if: always()" { print "    if: false"; done = 1; next }
+    { print }'
+  expect gate-job-if fail
 
   # Every guard run above, refusals included, must leave no scratch dir in $tmp/scratch (cleanup on EXIT)
   for d in "$tmp/scratch"/*; do [ -e "$d" ] && leaked=1; done
