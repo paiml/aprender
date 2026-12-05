@@ -93,6 +93,9 @@ fn apr_help_and_version() {
     assert_ends(&run(bin, &["-h"]), "apr -h");
     assert_ends(&run(bin, &["--version"]), "apr --version");
     assert_ends(&run(bin, &["inspect", "--help"]), "apr inspect --help");
+    // `update` is dispatched before clap; its own help screen must carry the line too.
+    assert_ends(&run(bin, &["update", "--help"]), "apr update --help");
+    assert_ends(&run(bin, &["update", "-h"]), "apr update -h");
     // clap's own `help` subcommand: the top-level and a subcommand screen.
     assert_ends(&run(bin, &["help"]), "apr help");
     assert_ends(&run(bin, &["help", "inspect"]), "apr help inspect");

@@ -141,7 +141,12 @@ const UPDATE_PRODUCT: sovereign_update::Product = sovereign_update::Product {
 #[must_use]
 pub fn update_or_check(args: &[String]) -> Option<std::process::ExitCode> {
     if args.get(1).is_some_and(|a| a == "update") {
-        let rc = sovereign_update::update_main(&UPDATE_PRODUCT, &args[2..]);
+        let rest = &args[2..];
+        let rc = sovereign_update::update_main(&UPDATE_PRODUCT, rest);
+        // `update --help` is printed outside clap, so it gets the trailer here.
+        if matches!(rest, [a] if a == "--help" || a == "-h") && rc == 0 {
+            println!("{}", paiml_line::PAIML_LINE);
+        }
         return Some(std::process::ExitCode::from(u8::try_from(rc).unwrap_or(1)));
     }
     sovereign_update::startup(&UPDATE_PRODUCT, args);
