@@ -44,7 +44,10 @@ if [ -z "${BIN:-}" ] || [ ! -x "${BIN:-}" ]; then
     fi
 fi
 
-VERSION_FULL=$("$BIN" --version 2>&1) || true
+if ! VERSION_FULL=$("$BIN" --version 2>&1); then
+    printf 'FATAL: %s --version exited non-zero: %s\n' "$BIN" "$VERSION_FULL" >&2
+    exit 1
+fi
 # Line 1 in shell: under pipefail, `| head -n 1` can SIGPIPE the binary when the trailer line follows.
 VERSION_LINE=${VERSION_FULL%%$'\n'*}
 printf 'dogfood-use: %s\n  %s\n' "$BIN" "$VERSION_LINE"
