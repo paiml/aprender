@@ -31,8 +31,80 @@ impl fmt::Display for FastqError {
 impl std::error::Error for FastqError {}
 
 /// Parses FASTQ text. Empty input is zero records.
-pub fn parse(_text: &str) -> Result<Vec<FastqRecord>, FastqError> {
-    todo!("BIO-FASTQ-001: parse is not implemented yet")
+///
+/// Lines are split on `\n` by hand: `str::lines` would silently strip a CR.
+pub fn parse(text: &str) -> Result<Vec<FastqRecord>, FastqError> {
+    if text.starts_with('\u{FEFF}') {
+        return Err(refuse(1, "FASTQ_BOM"));
+    }
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if text.is_empty() || text.ends_with('\n') {
+        lines.pop();
+    }
+    let mut records = Vec::with_capacity(lines.len() / 4);
+    for (index, chunk) in lines.chunks(4).enumerate() {
+        let start = index * 4 + 1;
+        match chunk {
+            [h, s, p, q] => records.push(record(start, h, s, p, q)?),
+            _ => return Err(refuse(start, "FASTQ_RECORD_LINES")),
+        }
+    }
+    Ok(records)
+}
+
+fn refuse(line: usize, rule: &'static str) -> FastqError {
+    FastqError::Refused { line, rule }
+}
+
+/// Only the header may carry a space, and only an interior one: a trailing
+/// space in a header is refused. Tab and CR are refused everywhere.
+fn check_line(line: usize, raw: &str, allow_space: bool) -> Result<(), FastqError> {
+    for b in raw.bytes() {
+        match b {
+            b'\t' | b'\r' => return Err(refuse(line, "FASTQ_WHITESPACE")),
+            b' ' if !allow_space => return Err(refuse(line, "FASTQ_WHITESPACE")),
+            0..=0x1F | 0x7F => return Err(refuse(line, "FASTQ_CONTROL_BYTE")),
+            0x80..=0xFF => return Err(refuse(line, "FASTQ_NON_ASCII")),
+            _ => {}
+        }
+    }
+    if allow_space && raw.ends_with(' ') {
+        return Err(refuse(line, "FASTQ_WHITESPACE"));
+    }
+    Ok(())
+}
+
+fn record(start: usize, h: &str, s: &str, p: &str, q: &str) -> Result<FastqRecord, FastqError> {
+    let (seq_line, plus_line, qual_line) = (start + 1, start + 2, start + 3);
+    check_line(start, h, true)?;
+    let Some(name) = h.strip_prefix('@') else {
+        return Err(refuse(start, "FASTQ_HEADER"));
+    };
+    if name.is_empty() {
+        return Err(refuse(start, "FASTQ_EMPTY_FIELD"));
+    }
+    check_line(seq_line, s, false)?;
+    if s.is_empty() {
+        return Err(refuse(seq_line, "FASTQ_EMPTY_FIELD"));
+    }
+    if !s.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Err(refuse(seq_line, "FASTQ_SEQUENCE_BYTE"));
+    }
+    if !(p == "+" || p.strip_prefix('+') == Some(name)) {
+        return Err(refuse(plus_line, "FASTQ_SEPARATOR"));
+    }
+    check_line(qual_line, q, false)?;
+    if q.is_empty() {
+        return Err(refuse(qual_line, "FASTQ_EMPTY_FIELD"));
+    }
+    if q.len() != s.len() {
+        return Err(refuse(qual_line, "FASTQ_LENGTH_MISMATCH"));
+    }
+    Ok(FastqRecord {
+        name: name.to_owned(),
+        seq: s.as_bytes().to_vec(),
+        qual: q.as_bytes().to_vec(),
+    })
 }
 
 #[cfg(test)]
