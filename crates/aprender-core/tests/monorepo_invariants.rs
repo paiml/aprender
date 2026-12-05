@@ -1318,3 +1318,15 @@ fn falsify_ci_draft_gate_every_planted_mutant_is_red() {
         );
     }
 }
+
+/// #8004 (revert of #7996): a new GATE row needs the operator's yes (C324).
+/// The git-wrap table was wired into the explicit test commands without it,
+/// so no `899-git-wrap.cmd` fragment may exist until that yes is recorded.
+#[test]
+fn falsify_no_git_wrap_gate_row_without_approval() {
+    let frag = workspace_root().join("ci/explicit-test-commands.d/899-git-wrap.cmd");
+    assert!(
+        !frag.exists(),
+        "ci/explicit-test-commands.d/899-git-wrap.cmd makes the git-wrap table a merge gate without operator approval (C324, #8004)"
+    );
+}
