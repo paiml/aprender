@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# git -- PATH wrapper that refuses `reset --hard` inside the shared source root.
+#
+# Put this directory first on PATH. It reads the real argv, skips git's global
+# options (-C, -c, --git-dir, --work-tree, --namespace, -P, ...), and when the
+# subcommand is `reset` with `--hard` before any `--`, asks the REAL git for
+# `rev-parse --show-toplevel` with the same global options. If that toplevel is a
+# directory under GIT_WRAP_SHARED_ROOT (default /home/noah/src), it refuses with
+# exit 2. Every other invocation is exec'd unchanged.
+#
+# Scope: this stops accidents (an agent typing reset --hard in the wrong
+# checkout). It is not a security boundary.
+set -euo pipefail
+
+SHARED_ROOT="${GIT_WRAP_SHARED_ROOT:-/home/noah/src}"
+SHARED_ROOT="${SHARED_ROOT%/}"
+
+# The first git on PATH that is not this wrapper.
+find_real_git() {
+  local self_dir d
+  self_dir="$(cd "$(dirname "$0")" && pwd -P)"
+  local IFS=:
+  for d in $PATH; do
+    [[ -n "$d" ]] || continue
+    d="$(cd "$d" 2>/dev/null && pwd -P)" || continue
+    [[ "$d" == "$self_dir" ]] && continue
+    if [[ -x "$d/git" && ! -d "$d/git" ]]; then
+      printf '%s\n' "$d/git"
+      return 0
+    fi
+  done
+  return 1
+}
+
+REAL_GIT="$(find_real_git)" || {
+  echo "git-wrap: no real git found on PATH" >&2
+  exit 127
+}
+
+# Collect global options; they are passed to rev-parse unchanged.
+globals=()
+while (($# > 0)); do
+  case "$1" in
+    -C | -c | --git-dir | --work-tree | --namespace | --config-env)
+      (($# >= 2)) || break
+      globals+=("$1" "$2")
+      shift 2
+      ;;
+    --git-dir=* | --work-tree=* | --namespace=* | --exec-path=* | --config-env=*)
+      globals+=("$1")
+      shift
+      ;;
+    -P | -p | --paginate | --no-pager | --bare | --no-replace-objects | \
+      --literal-pathspecs | --glob-pathspecs | --noglob-pathspecs | \
+      --icase-pathspecs | --no-optional-locks)
+      globals+=("$1")
+      shift
+      ;;
+    *) break ;;
+  esac
+done
+
+if [[ "${1:-}" == reset ]]; then
+  hard=0
+  for arg in "${@:2}"; do
+    [[ "$arg" == -- ]] && break
+    [[ "$arg" == --hard ]] && hard=1
+  done
+  if ((hard)); then
+    top="$("$REAL_GIT" ${globals[@]+"${globals[@]}"} rev-parse --show-toplevel 2>/dev/null || true)"
+    if [[ -n "$top" && -d "$top" && "$top" == "$SHARED_ROOT"/* ]]; then
+      echo "git-wrap: refused reset --hard in $top (under $SHARED_ROOT)" >&2
+      exit 2
+    fi
+  fi
+fi
+
+exec "$REAL_GIT" ${globals[@]+"${globals[@]}"} "$@"

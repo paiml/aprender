@@ -28,7 +28,7 @@ mkdir -p "$SHARED" "$OTHER" "$OUT" "$tmp/none"
 
 # A repo with one commit, so `reset --hard` has a HEAD to reset to.
 mkrepo() {
-  git init -q "$1"
+  git init -q --template= "$1"
   git -C "$1" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 }
 mkrepo "$SHARED/r1"
