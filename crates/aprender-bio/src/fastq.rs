@@ -219,5 +219,12 @@ mod tests {
         );
         assert_eq!(refused("@r\nACGT\n+\n"), (1, "FASTQ_RECORD_LINES"));
         assert_eq!(refused("@r\nA\n+\nI\n\n"), (5, "FASTQ_RECORD_LINES"));
+        assert_eq!(refused("@a\nA\n+\nI\n@b\n"), (5, "FASTQ_RECORD_LINES"));
+        assert_eq!(refused("\n"), (1, "FASTQ_RECORD_LINES"));
+    }
+
+    #[test]
+    fn refuses_cr_on_last_line_without_final_newline() {
+        assert_eq!(refused("@r\nA\n+\nI\r"), (4, "FASTQ_WHITESPACE"));
     }
 }
