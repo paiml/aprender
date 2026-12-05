@@ -3,14 +3,11 @@
 # serve regression, #3596 / #4214). The lane stays runnable by workflow_dispatch.
 # Usage: check_cuda_nightly_schedule.sh [WORKFLOW]
 #
-# Only the top-level on: block decides triggers, so only that block is judged.
-# This is a line guard, not a YAML parser, so it refuses broadly inside the block:
-#   - the words schedule or cron in any form (bare, quoted, flow, spaced, inline);
-#   - any \x \u \U escape, and any backslash at end of line (a double-quoted key
-#     can be split across lines with a trailing backslash);
-#   - an explicit '?' key or a '!' tag, which hide keys from the line match.
-# workflow_dispatch must be a two-space-indented key line in that block.
-# Whole-line comments are ignored, so a commented-out trigger passes.
+# The workflow is parsed as YAML with yq (the same parser CI's pr-gate uses), so
+# flow style, quoted or explicit keys, anchors, aliases, merge keys, tags and
+# CR line breaks are resolved the way GitHub reads them. Only the parsed top-level
+# on: value is judged. Any key named schedule or cron anywhere under it fails,
+# and so does a parse error or a missing workflow_dispatch trigger (fail closed).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,27 +18,28 @@ if [ ! -f "$wf" ] || [ ! -r "$wf" ]; then
     exit 1
 fi
 
-# Active text: the workflow with whole-line comments removed.
-active="$(sed -e '/^[[:space:]]*#/d' -- "$wf")"
-
-# The top-level on: block: from the on: line to the next unindented key.
-block="$(printf '%s\n' "$active" | awk '
-    /^["'\'']?on["'\'']?[[:space:]]*:/ { f = 1; print; next }
-    f && /^[^[:space:]]/ { f = 0 }
-    f { print }
-')"
-
-if [ -z "$block" ]; then
-    echo "FAIL cuda-nightly schedule guard: no top-level on: block in $wf"
+if ! on_json="$(yq -o=json '.on' "$wf" 2>/dev/null)"; then
+    echo "FAIL cuda-nightly schedule guard: $wf does not parse as YAML"
     exit 1
 fi
 
-if printf '%s\n' "$block" | grep -Eiq 'schedule|cron|\\[xuU]|\\[[:space:]]*$|(^|[[:space:]{,[-])[?!]'; then
-    echo "FAIL cuda-nightly schedule guard: an active schedule trigger (or a construct that could hide one) is in the on: block of $wf"
+if [ -z "$on_json" ] || [ "$on_json" = "null" ]; then
+    echo "FAIL cuda-nightly schedule guard: no top-level on: trigger block in $wf"
     exit 1
 fi
 
-if ! printf '%s\n' "$block" | grep -Eq '^[[:space:]]{2}workflow_dispatch:'; then
+if ! jq -e 'type == "object"' <<<"$on_json" >/dev/null; then
+    echo "FAIL cuda-nightly schedule guard: on: in $wf is not a mapping of triggers"
+    exit 1
+fi
+
+if jq -e '[.. | objects | keys[] | select(test("schedule|cron"; "i"))] | length > 0' \
+    <<<"$on_json" >/dev/null; then
+    echo "FAIL cuda-nightly schedule guard: an active schedule trigger is in the on: block of $wf"
+    exit 1
+fi
+
+if ! jq -e 'has("workflow_dispatch")' <<<"$on_json" >/dev/null; then
     echo "FAIL cuda-nightly schedule guard: workflow_dispatch trigger is missing from the on: block of $wf"
     exit 1
 fi
