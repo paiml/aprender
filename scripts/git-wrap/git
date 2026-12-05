@@ -13,7 +13,15 @@
 set -euo pipefail
 
 SHARED_ROOT="${GIT_WRAP_SHARED_ROOT:-/home/noah/src}"
-SHARED_ROOT="${SHARED_ROOT%/}"
+# git reports the physical toplevel, so the root must be canonical too: resolve
+# symlinks, relative paths and trailing slashes. A root that does not exist is
+# left as given (nothing can be under it).
+if [[ -d "$SHARED_ROOT" ]]; then
+  SHARED_ROOT="$(cd -P -- "$SHARED_ROOT" && pwd -P)"
+fi
+while [[ "$SHARED_ROOT" == */ ]]; do
+  SHARED_ROOT="${SHARED_ROOT%/}"
+done
 
 # The first git on PATH that is not this wrapper.
 find_real_git() {
@@ -64,11 +72,17 @@ if [[ "${1:-}" == reset ]]; then
   hard=0
   for arg in "${@:2}"; do
     [[ "$arg" == -- ]] && break
-    [[ "$arg" == --hard ]] && hard=1
+    # git accepts any unambiguous prefix of --hard (--h, --ha, --har).
+    case "$arg" in
+      --h | --ha | --har | --hard) hard=1 ;;
+    esac
   done
   if ((hard)); then
     top="$("$REAL_GIT" ${globals[@]+"${globals[@]}"} rev-parse --show-toplevel 2>/dev/null || true)"
-    if [[ -n "$top" && -d "$top" && "$top" == "$SHARED_ROOT"/* ]]; then
+    # The root itself, or any directory under it. An empty SHARED_ROOT (the
+    # filesystem root) makes the pattern "/*", which every toplevel matches.
+    if [[ -n "$top" && -d "$top" ]] &&
+      [[ "$top" == "$SHARED_ROOT" || "$top" == "$SHARED_ROOT"/* ]]; then
       echo "git-wrap: refused reset --hard in $top (under $SHARED_ROOT)" >&2
       exit 2
     fi
