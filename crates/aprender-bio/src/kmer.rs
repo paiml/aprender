@@ -40,12 +40,35 @@ impl std::error::Error for KmerError {}
 
 /// Extracts the canonical k-mer of every unmasked window of `seq`.
 pub fn canonical_kmers(seq: &[u8], k: u32) -> Result<CanonicalKmers, KmerError> {
-    // RED stub: real extraction lands in the next commit.
-    let _ = (seq, k);
-    Ok(CanonicalKmers {
-        values: Vec::new(),
-        skipped: 0,
-    })
+    if !(1..=31).contains(&k) {
+        return Err(KmerError::WidthUnsupported { k });
+    }
+    let packed = pack(seq).map_err(KmerError::Seq)?;
+    let k = k as usize;
+    let code = |i: usize| (packed.bases_2bit()[i / 4] >> ((i % 4) * 2)) & 0b11;
+    let masked = |i: usize| packed.non_acgt_mask()[i / 8] & (1 << (i % 8)) != 0;
+
+    let mut values = Vec::new();
+    let mut skipped = 0u64;
+    if seq.len() < k {
+        return Ok(CanonicalKmers { values, skipped });
+    }
+    for start in 0..=seq.len() - k {
+        if (start..start + k).any(masked) {
+            skipped += 1;
+            continue;
+        }
+        let mut forward = 0u64;
+        let mut reverse = 0u64;
+        for i in start..start + k {
+            let c = u64::from(code(i));
+            forward = (forward << 2) | c;
+            // Complement of a 2-bit base is 3 - c (A<->T, C<->G).
+            reverse = (reverse >> 2) | ((3 - c) << (2 * (k - 1)));
+        }
+        values.push(forward.min(reverse));
+    }
+    Ok(CanonicalKmers { values, skipped })
 }
 
 #[cfg(test)]
