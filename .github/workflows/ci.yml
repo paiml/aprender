@@ -1164,11 +1164,12 @@ jobs:
           # cuda-unit were never in the gate; Q6 quorum, C324 moved them to LAB
           # (gpu-lab-nightly.yml), so no job of this workflow runs them.
           # workspace-test is its own job now (three shard jobs + the sum fan-in).
-          # GATE-CUT (ORDER 222): workspace-test is skipped on a pull_request by design, so only that event skips its result.
+          # workspace-test runs on pull_request and merge_group (#7073), so a pull_request requires a success result, like every other event.
+          # Guard: scripts/check_workspace_test_runs_on_pr.sh (ci/explicit-test-commands.d/866).
           [ "$WT" = success ] || { echo "workspace-test failed: $WT"; exit 1; }
           [ "$MST" = success ] || { echo "mg-reuse-self-test failed: $MST"; exit 1; }
-          # GATE-CUT (ORDER 222): a pull_request owes pr-light and pr-fast, and the guard self-tests above (MST) on every event.
-          # Heavy rows run on push to main and nightly, never block a PR.
+          # GATE-CUT (ORDER 222): a pull_request owes pr-light, pr-fast and workspace-test (checked above), and the guard self-tests above (MST) on every event.
+          # The other heavy rows run on push to main and nightly, never block a PR.
           if [ "${EVT:-}" = pull_request ]; then
             [ "${PRL:-}" = success ] || { echo "::error::pull_request: pr-light is '${PRL:-}', not success"; exit 1; }
             [ "${PRF:-}" = success ] || { echo "::error::pull_request: pr-fast is '${PRF:-}', not success"; exit 1; }
