@@ -83,6 +83,9 @@ fn record(start: usize, h: &str, s: &str, p: &str, q: &str) -> Result<FastqRecor
     if name.is_empty() {
         return Err(refuse(start, "FASTQ_EMPTY_FIELD"));
     }
+    if name.starts_with(' ') {
+        return Err(refuse(start, "FASTQ_WHITESPACE"));
+    }
     check_line(seq_line, s, false)?;
     if s.is_empty() {
         return Err(refuse(seq_line, "FASTQ_EMPTY_FIELD"));
@@ -90,6 +93,7 @@ fn record(start: usize, h: &str, s: &str, p: &str, q: &str) -> Result<FastqRecor
     if !s.bytes().all(|b| b.is_ascii_alphabetic()) {
         return Err(refuse(seq_line, "FASTQ_SEQUENCE_BYTE"));
     }
+    check_line(plus_line, p, true)?;
     if !(p == "+" || p.strip_prefix('+') == Some(name)) {
         return Err(refuse(plus_line, "FASTQ_SEPARATOR"));
     }
