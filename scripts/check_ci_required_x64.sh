@@ -6,14 +6,24 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 JOBS="mg-reuse-self-test ci-gate gate"
 
-# Print each job in $JOBS whose runs-on line lacks X64 or that is missing.
+# Print each job in $JOBS with a runs-on arm that lacks an x86 label, or that is missing.
+# runs-on is split on "||" into arms; each arm's condition (text before the last "&&") is dropped, and the
+# arm itself must carry the X64 label token. burst-x64 counts as x86 (decided for #7933; gate-content change,
+# needs non-author sign-off). One arm without it fails the job, even when another arm has X64.
 bad_jobs() {
   local f=$1 j
   for j in $JOBS; do
     awk -v j="$j" '
       $0 ~ "^  "j":[[:space:]]*$" { in_j=1; found=1; next }
       in_j && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { in_j=0 }
-      in_j && /^    runs-on:/ { seen=1; l=$0; sub(/#.*/,"",l); if (l !~ /X64/) bad=1 }
+      in_j && /^    runs-on:/ {
+        seen=1; l=$0; sub(/#.*/,"",l)
+        n=split(l, arms, /\|\|/)
+        for (i=1; i<=n; i++) {
+          a=arms[i]; sub(/^.*&&/,"",a)
+          if (a !~ /(^|[^A-Za-z0-9_-])(X64|burst-x64)([^A-Za-z0-9_-]|$)/) bad=1
+        }
+      }
       END { if (!found || !seen || bad) print j }' "$f"
   done
 }
