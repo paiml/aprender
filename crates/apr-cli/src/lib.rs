@@ -59,6 +59,7 @@ mod accel;
 mod commands;
 pub mod error;
 mod output;
+pub mod paiml_line;
 pub mod pipe;
 // #3745 S1: the surface the binary actually has, emitted by the binary.
 pub mod surface;
@@ -140,7 +141,12 @@ const UPDATE_PRODUCT: sovereign_update::Product = sovereign_update::Product {
 #[must_use]
 pub fn update_or_check(args: &[String]) -> Option<std::process::ExitCode> {
     if args.get(1).is_some_and(|a| a == "update") {
-        let rc = sovereign_update::update_main(&UPDATE_PRODUCT, &args[2..]);
+        let rest = &args[2..];
+        let rc = sovereign_update::update_main(&UPDATE_PRODUCT, rest);
+        // `update --help` is printed outside clap, so it gets the trailer here.
+        if matches!(rest, [a] if a == "--help" || a == "-h") && rc == 0 {
+            println!("{}", paiml_line::PAIML_LINE);
+        }
         return Some(std::process::ExitCode::from(u8::try_from(rc).unwrap_or(1)));
     }
     sovereign_update::startup(&UPDATE_PRODUCT, args);
@@ -153,7 +159,7 @@ pub fn update_or_check(args: &[String]) -> Option<std::process::ExitCode> {
 /// Toyota Way: Genchi Genbutsu - Go and see the actual data.
 #[derive(Parser, Debug)]
 #[command(name = "apr")]
-#[command(author, version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("APR_GIT_SHA"), ")"), about, long_about = None)]
+#[command(author, version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("APR_GIT_SHA"), ")\npaiml.com"), about, long_about = None)]
 #[command(propagate_version = true)]
 pub struct Cli {
     #[command(subcommand)]
@@ -258,7 +264,7 @@ pub fn cli_main() -> std::process::ExitCode {
         return rc;
     }
 
-    let cli = Cli::parse();
+    let cli: Cli = paiml_line::parse_with_paiml_line();
     match execute_command(&cli) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

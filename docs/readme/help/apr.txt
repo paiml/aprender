@@ -160,3 +160,5 @@ Options:
       --skip-contract  Skip tensor contract validation (PMAT-237: use with diagnostic tooling)
   -h, --help           Print help
   -V, --version        Print version
+
+paiml.com
