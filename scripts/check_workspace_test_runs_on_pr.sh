@@ -20,8 +20,13 @@ job_block() {
 }
 
 # if_line FILE JOB: the job's `if:` expression, without the key and without a trailing YAML comment.
+# One awk pass over the file, no producer pipe: an early exit cannot SIGPIPE a reader under pipefail.
 if_line() {
-  job_block "$1" "$2" | awk '/^    if:/ { sub(/^    if: */, ""); sub(/ #.*$/, ""); print; exit }'
+  awk -v j="$2" '
+    !on && $0 ~ ("^  " j ":[ \t]*(#.*)?$") { on = 1; next }
+    on && (/^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/ || /^[^ #]/) { exit }
+    on && /^    if:/ { sub(/^    if: */, ""); sub(/ #.*$/, ""); print; exit }
+  ' "$1"
 }
 
 # eval_if EVENT EXPR: 0 when EXPR is true for EVENT, 1 when false, 2 when EXPR is outside the grammar.
@@ -37,7 +42,8 @@ eval_if() {
     -e 's/needs\.[A-Za-z0-9_.-]+ != .1./1/g' \
     -e 's/github\.event\.pull_request\.draft != true/1/g' \
     -e 's/always\(\)/1/g' -e 's/!cancelled\(\)/1/g' \
-    -e 's/\btrue\b/1/g' -e 's/\bfalse\b/0/g')"
+    -e 's/true/1/g' -e 's/false/0/g')"
+  # A leftover letter (a token this sed does not know, or `trueish`) fails the grammar below: fail closed.
   local re='^[01 &|()!]+$'
   [[ "$e" =~ $re ]] || return 2
   if v="$(echo $(( e )) 2>/dev/null)"; then :; else return 2; fi
@@ -45,17 +51,39 @@ eval_if() {
   return 1
 }
 
-# gate_script FILE: the first `run: |` script of the gate job, dedented; empty when there is none.
+# gate_script FILE: the first block-scalar `run:` script of the gate job, dedented to its first line's indent;
+# empty when there is none. Accepts `run: |`, `- run: |`, and chomping indicators (`|-`, `|+`). One awk pass.
 gate_script() {
-  job_block "$1" gate | awk '
+  awk '
     function lead(s) { match(s, /^ */); return RLENGTH }
-    !on && /^ *run: \|[ \t]*$/ { k = lead($0); on = 1; next }
+    !job && /^  gate:[ \t]*(#.*)?$/ { job = 1; next }
+    job && (/^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/ || /^[^ #]/) { exit }
+    job && !on && /^ *(- )?run: \|[-+]?[ \t]*$/ { k = lead($0); on = 1; next }
     on {
       if ($0 ~ /^[ \t]*$/) { print ""; next }
       if (lead($0) <= k) exit
-      print substr($0, k + 3)
-    }'
+      if (!ind) ind = lead($0)
+      if (lead($0) >= ind) print substr($0, ind + 1)
+      else { s = $0; sub(/^ +/, "", s); print s }
+    }' "$1"
 }
+
+# gate_wt_binding FILE: the value the gate job's env gives WT, without a trailing YAML comment. One awk pass.
+gate_wt_binding() {
+  awk '
+    !job && /^  gate:[ \t]*(#.*)?$/ { job = 1; next }
+    job && (/^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/ || /^[^ #]/) { exit }
+    job && /^ *WT: / { sub(/^ *WT: */, ""); sub(/ #.*$/, ""); print; exit }
+  ' "$1"
+}
+
+# Temp dirs live in globals so the EXIT trap removes them even when set -e aborts a run.
+cleanup() {
+  if [ -n "${GUARD_TMP:-}" ]; then rm -rf -- "${GUARD_TMP:?}"; fi
+  if [ -n "${ST_TMP:-}" ]; then rm -rf -- "${ST_TMP:?}"; fi
+  return 0
+}
+trap cleanup EXIT
 
 check_guard() {
   local wf="$1" fail=0 job line ev rc body tmp
@@ -73,7 +101,15 @@ check_guard() {
     done
   done
 
-  tmp="$(mktemp -d "${TMPDIR:-/tmp}/wt-guard.XXXXXX")"
+  # gate_case injects WT itself, so the gate's own env binding must be the real workspace-test result
+  binding="$(gate_wt_binding "$wf")"
+  if [ "$binding" != '${{ needs.workspace-test.result }}' ]; then
+    echo "FAIL: gate job WT is not bound to needs.workspace-test.result (got: ${binding:-<none>})"
+    fail=1
+  fi
+
+  GUARD_TMP="$(mktemp -d "${TMPDIR:-/tmp}/wt-guard.XXXXXX")"
+  tmp="$GUARD_TMP"
   body="$(gate_script "$wf")"
   if [ -z "$body" ]; then
     echo "FAIL: no gate job run script in $wf"
@@ -85,6 +121,7 @@ check_guard() {
     gate_case "$tmp/gate.sh" success pass || fail=1
   fi
   rm -rf -- "${tmp:?}"
+  GUARD_TMP=""
 
   if [ "$fail" -eq 0 ]; then
     echo "OK: workspace-test and workspace-test-shard run on pull_request and merge_group; gate requires workspace-test on pull_request"
@@ -107,6 +144,7 @@ gate_case() {
 self_test() {
   local good="$1" tmp st_fail=0 leaked=0 d
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/wt-guard.XXXXXX")"
+  ST_TMP="$tmp"
   # every guard run below uses this scratch dir, so a run that aborts mid-way shows up as a leftover entry
   mkdir "$tmp/scratch"
   export TMPDIR="$tmp/scratch"
@@ -157,8 +195,7 @@ self_test() {
   expect disabled-if fail
 
   # A real exemption (a pull_request that exits 0 whatever workspace-test says) sits at the top of a gate
-  # script larger than a pipe buffer. A `grep -q` reading that script through a pipe quits at the match,
-  # the producer dies of SIGPIPE, and pipefail reports the check as failed.
+  # script larger than a pipe buffer. The guard must still refuse it: the script is read whole, not cut short.
   mutated big-gate '
     { print }
     $0 == "          set -euo pipefail" && !done && ingate {
