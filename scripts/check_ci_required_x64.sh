@@ -6,22 +6,49 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 JOBS="mg-reuse-self-test ci-gate gate"
 
-# Print each job in $JOBS with a runs-on arm that lacks an x86 label, or that is missing.
-# runs-on is split on "||" into arms; each arm's condition (text before the last "&&") is dropped, and the
-# arm itself must carry the X64 label token. burst-x64 counts as x86 (decided for #7933; gate-content change,
-# needs non-author sign-off). One arm without it fails the job, even when another arm has X64.
+# Print each job in $JOBS whose runs-on lacks an x86 arm, or that is missing.
+# runs-on is one line: a continuation line is refused. A "#" outside quotes that starts or follows whitespace
+# is a YAML comment; quoted "#" is kept. The value is split on "||" into arms; each arm's condition (text
+# before the last "&&") is dropped. The arm must name X64 or burst-x64 as a whole list element: a quoted or
+# bracketed element, or a bare one between commas/brackets. Dotted, slashed or spaced forms are refused.
+# One arm without it fails the job, even when another arm has X64.
+# burst-x64 counts as x86 (#7933, gate-content change, needs non-author sign-off). Evidence in the repo: the
+# spot-seat label snapshot (crates/aprender-contracts/tests/falsification_pr_spot_labels.rs, SPOT_SEAT_LABELS,
+# 2026-11-19) lists x64 on a burst seat. It is a label snapshot, not a runner-config read.
 bad_jobs() {
   local f=$1 j
   for j in $JOBS; do
     awk -v j="$j" '
-      $0 ~ "^  "j":[[:space:]]*$" { in_j=1; found=1; next }
+      BEGIN {
+        SQ = sprintf("%c", 39)
+        el = "(^|[][,][[:space:]]*|[\"" SQ "])(X64|burst-x64)([]\"" SQ ",]|[[:space:]]*$)"
+      }
+      function strip(s,   i, c, q, out) {
+        q = ""; out = ""
+        for (i = 1; i <= length(s); i++) {
+          c = substr(s, i, 1)
+          if (q == "") {
+            if (c == "\"" || c == SQ) q = c
+            else if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/)) break
+          } else if (c == q) q = ""
+          out = out c
+        }
+        return out
+      }
+      $0 ~ "^  "j":[[:space:]]*$" { in_j=1; found=1; cont=0; next }
       in_j && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { in_j=0 }
+      in_j && cont {
+        if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
+        if ($0 ~ /^     /) bad=1
+        cont=0
+      }
       in_j && /^    runs-on:/ {
-        seen=1; l=$0; sub(/#.*/,"",l)
-        n=split(l, arms, /\|\|/)
+        seen=1; cont=1
+        v=strip($0); sub(/^    runs-on:/,"",v)
+        n=split(v, arms, /\|\|/)
         for (i=1; i<=n; i++) {
           a=arms[i]; sub(/^.*&&/,"",a)
-          if (a !~ /(^|[^A-Za-z0-9_-])(X64|burst-x64)([^A-Za-z0-9_-]|$)/) bad=1
+          if (a !~ el) bad=1
         }
       }
       END { if (!found || !seen || bad) print j }' "$f"
