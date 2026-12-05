@@ -324,7 +324,7 @@ fn start_raf_loop(mount: Rc<RefCell<CanvasMount>>) {
     let win = mount.borrow().window.clone();
     if let Some(cb) = slot.borrow().as_ref() {
         let _ = win.request_animation_frame(cb.as_ref().unchecked_ref());
-    }
+    };
 }
 
 fn wire_context_events(canvas: &HtmlCanvasElement, mount: Rc<RefCell<CanvasMount>>) {

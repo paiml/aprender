@@ -196,6 +196,8 @@ build_encoded_rustflags() {
     else
         encoded="${remap_repo}"
     fi
+    # Required by getrandom 0.3 on wasm32-unknown-unknown (matches check_wasm32_viz_builds.sh).
+    encoded="${encoded}${sep}--cfg${sep}getrandom_backend=\"custom\""
 
     printf '%s' "${encoded}"
 }
