@@ -140,6 +140,17 @@ bad_jobs() {
 }
 
 # Print file $1 with the k-th literal X64 on job $2's runs-on line renamed to Y64 (self-test mutant).
+# refuses_job FILE JOB: 0 when bad_jobs reports JOB as a whole line. A here-string/case match, never a pipe
+# into grep -q (check_no_pipe_into_grep_q.sh: a pipe into grep -q can false-RED under pipefail).
+refuses_job() {
+  local out
+  out=$(bad_jobs "$1")
+  case $'\n'"$out"$'\n' in
+    *$'\n'"$2"$'\n'*) return 0 ;;
+  esac
+  return 1
+}
+
 mutate_arm() {
   awk -v j="$2" -v k="$3" '
     $0 ~ "^  "j":[[:space:]]*$" { m=1 }
@@ -248,7 +259,7 @@ EOF
   for j in $JOBS; do
     awk -v j="$j" '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print; print "    - self-hosted"; next} {print}' "$base" > "$t/m.yml"
     # a non-plain line in jobs refuses the whole file, so every job is reported; $j must be among them
-    bad_jobs "$t/m.yml" | grep -qx "$j" || { echo "FAIL: indentless runs-on sequence in $j accepted"; exit 1; }
+    refuses_job "$t/m.yml" "$j" || { echo "FAIL: indentless runs-on sequence in $j accepted"; exit 1; }
   done
   # empty runs-on value must be refused
   set_runs_on "$base" gate "" > "$t/m.yml"
@@ -277,48 +288,48 @@ EOF
   [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: duplicate gate job header accepted"; exit 1; }
   # agy/neon lane 1 on 84be4b1: a fake header in a block scalar plus a quoted real key must not pass
   { printf 'name: |\n  CI\n  gate:\n    runs-on: [self-hosted, Linux, X64]\n'; sed 's/^  gate:/  "gate":/' "$base"; } > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: quoted gate key with fake header in block scalar accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: quoted gate key with fake header in block scalar accepted"; exit 1; }
   # a CRLF file is refused: a CR on a blank line must not end a job early
   sed 's/$/\r/' "$base" > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: CRLF file accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: CRLF file accepted"; exit 1; }
   # a second runs-on spelled as a quoted key is refused (YAML reads it as the same key)
   awk -v j=gate '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print; print "    \"runs-on\": [self-hosted, Linux, ARM64]"; next} {print}' "$base" > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: quoted runs-on key accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: quoted runs-on key accepted"; exit 1; }
   # c73b796 coordinator repros: a second top-level jobs key in a non-plain form must refuse the file
   { cat "$base"; printf '"jobs":\n  x:\n    runs-on: [self-hosted, Linux, ARM64]\n'; } > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: quoted second jobs key accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: quoted second jobs key accepted"; exit 1; }
   { cat "$base"; printf 'jobs :\n  x:\n    runs-on: [self-hosted, Linux, ARM64]\n'; } > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: spaced second jobs key accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: spaced second jobs key accepted"; exit 1; }
   { cat "$base"; printf '? jobs\n: x:\n    runs-on: [self-hosted, Linux, ARM64]\n'; } > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: explicit-key second jobs accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: explicit-key second jobs accepted"; exit 1; }
   # allowlist: tabs, document markers and a repeated plain top-level key are refused
   { cat "$base"; printf '# \ttab\n'; } > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: tab accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: tab accepted"; exit 1; }
   { printf -- '---\n'; cat "$base"; } > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: document marker accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: document marker accepted"; exit 1; }
   { cat "$base"; printf 'name: again\n'; } > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: repeated top-level key accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: repeated top-level key accepted"; exit 1; }
   # f893f33 neon ruling: odd indents under jobs are refused (1 and 3 spaces), and the first content line
   # after a job header must sit at column 4 (a 6-space body is not read as a runs-on)
   awk '{print} /^  gate:/ {print "   name: x"}' "$base" > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: 3-space line under jobs accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: 3-space line under jobs accepted"; exit 1; }
   awk '{print} /^  gate:/ {print " name: x"}' "$base" > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: 1-space line under jobs accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: 1-space line under jobs accepted"; exit 1; }
   awk '{print} /^  gate:/ {print "      name: x"}' "$base" > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: 6-space first content line accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: 6-space first content line accepted"; exit 1; }
   # 4218854 neon ruling: indented content before the first col-0 line is refused, and jobs: takes no inline value
   { printf '  name: "foo\n'; cat "$base"; } > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: indented content before first col-0 line accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: indented content before first col-0 line accepted"; exit 1; }
   { printf '    name: "foo\n'; cat "$base"; } > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: 4-space content before first col-0 line accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: 4-space content before first col-0 line accepted"; exit 1; }
   sed 's/^jobs:/jobs: x/' "$base" > "$t/m.yml"
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: inline value after jobs: accepted"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: inline value after jobs: accepted"; exit 1; }
   # positive control: a valid x64 arm with a plain label stays clean
   set_runs_on "$base" gate "\${{ fromJSON('[\"self-hosted\",\"X64\",\"pr-x64\"]') }}" > "$t/m.yml"
   [ -z "$(bad_jobs "$t/m.yml")" ] || { echo "FAIL: valid x64 arm reported bad"; exit 1; }
   grep -v '^  gate:' "$base" > "$t/m.yml"   # mutation: job renamed/removed
   # ci-gate may also be flagged (it absorbs gate's orphaned body, two runs-on lines); gate must be named
-  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: missing gate job not caught"; exit 1; }
+  refuses_job "$t/m.yml" gate || { echo "FAIL: missing gate job not caught"; exit 1; }
   echo "ok: self-test ($arms per-arm mutations + 3 per-job mutations + 1 missing job)"; exit 0
 fi
 
