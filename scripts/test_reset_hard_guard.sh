@@ -43,7 +43,8 @@ check() {
     fi
 }
 
-sub() { local s="${1//@SRC@/$SRC}"; printf '%s' "${s//@WT@/$WT}"; }
+# @D@ stands for a literal dollar sign, so table rows never hold a bare $ (bashrs flags those).
+sub() { local s="${1//@SRC@/$SRC}"; s="${s//@WT@/$WT}"; printf '%s' "${s//@D@/\$}"; }
 
 while IFS=$'\t' read -r expect cwd cmd; do
     [ -z "${expect:-}" ] && continue
@@ -97,8 +98,8 @@ refuse	@SRC@/shared	echo "\"; cd @WT@/feat; \"" && git reset --hard
 refuse	@SRC@/shared	false && cd @WT@/feat; git reset --hard
 refuse	@SRC@/shared	cd @WT@/feat & git reset --hard
 refuse	@SRC@/shared	cd @WT@/feat | git reset --hard
-refuse	@SRC@/shared	H=--ha; git reset $H
-refuse	@SRC@/shared	A=ha; git reset --$A
+refuse	@SRC@/shared	H=--ha; git reset @D@H
+refuse	@SRC@/shared	A=ha; git reset --@D@A
 refuse	@WT@/feat	export GIT_DIR=@SRC@/shared/.git GIT_WORK_TREE=@SRC@/shared; git reset --hard
 refuse	@WT@/feat	git -c core.worktree=@SRC@/shared reset --hard
 refuse	@WT@/feat	git -c "alias.r=reset --hard" r
