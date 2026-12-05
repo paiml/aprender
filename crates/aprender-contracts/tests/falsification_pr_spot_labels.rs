@@ -2892,3 +2892,24 @@ fn agy18_two_file_workflow_call_cycle_is_red_in_all_three_judges() {
     let b = "on: workflow_call\njobs:\n  call:\n    uses: ./.github/workflows/a.yml\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
     agy18_all_judges_refuse(&[("a.yml", a), ("b.yml", b)]);
 }
+
+/// The actionlint allowlist names no `spot` label while no spot seat exists: a workflow that routed a job to `spot`
+/// would pass actionlint, and no seat would take the job. Re-adding the entry turns this red.
+#[test]
+fn actionlint_allowlist_does_not_name_spot_before_a_seat_exists() {
+    let text = fs::read_to_string(repo().join(".github/actionlint.yaml"))
+        .expect("actionlint.yaml is readable");
+    let doc: Value = serde_yaml::from_str(&text).expect("actionlint.yaml parses");
+    let labels = doc["self-hosted-runner"]["labels"]
+        .as_sequence()
+        .expect("self-hosted-runner.labels is a list");
+    let named: Vec<&str> = labels
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|l| l.eq_ignore_ascii_case("spot"))
+        .collect();
+    assert!(
+        named.is_empty(),
+        "actionlint allowlists {named:?} before any spot seat exists"
+    );
+}
