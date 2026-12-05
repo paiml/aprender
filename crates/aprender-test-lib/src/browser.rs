@@ -238,6 +238,7 @@ mod cdp {
         std::env::temp_dir().join(format!("probar-browser-{}-{n}", std::process::id()))
     }
 
+    #[cfg(test)]
     pub(super) fn build_cdp_config(config: &BrowserConfig) -> ProbarResult<CdpConfig> {
         build_cdp_config_with_args(config, &[]).map(|(cfg, _)| cfg)
     }
