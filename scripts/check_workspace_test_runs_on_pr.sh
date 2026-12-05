@@ -320,6 +320,26 @@ self_test() {
     { print }'
   expect gate-continue-error fail
 
+  # A run key in flow style (`{run: ...}`) is a run the guard must see and refuse, not skip.
+  mutated flow-run '
+    index($0, "      # GATE-TRUTH-001 A") == 1 { print "      - {run: \"if [ \\\"${EVT:-}\\\" = pull_request ]; then exit 0; fi\"}" }
+    { print }'
+  expect flow-run fail
+
+  # An `if:` written after the run key is still an `if:` on the gate step: YAML key order is free.
+  mutated if-after-run '
+    $0 == "          echo \"All required sections passed\"" { print; print "        if: github.event_name != '"'"'pull_request'"'"'"; next }
+    { print }'
+  expect if-after-run fail
+
+  # A `shell:` override can replace the gate script interpreter (`/bin/true {0}` exits 0 whatever WT is).
+  mutated gate-shell '
+    $0 == "  gate:" { ingate = 1; print; next }
+    /^  [a-z0-9_-]+:$/ && $0 != "  gate:" { ingate = 0 }
+    ingate && !done && $0 == "        run: |" { print "        shell: /bin/true {0}"; done = 1 }
+    { print }'
+  expect gate-shell fail
+
   # The gate job itself is disabled: a skipped aggregator can satisfy a required check name.
   mutated gate-job-if '
     $0 == "  gate:" { ingate = 1; print; next }
