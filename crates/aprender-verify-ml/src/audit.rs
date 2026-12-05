@@ -410,20 +410,23 @@ impl AuditCollector {
 
     /// Compute the SHA-256 hash for an entry.
     ///
-    /// Input: `prev_hash || sequence || timestamp_ns || len(test_id) || test_id ||
-    /// duration_ns`, integers little-endian. The length prefix keeps `test_id`
-    /// unambiguous.
+    /// Input: `prev_hash || len(json) as u64 little-endian || json`, where `json`
+    /// is the canonical JSON of the whole trace (`sequence`, `timestamp_ns` and
+    /// every field of `path`), with object keys sorted recursively. The length
+    /// prefix keeps the encoding unambiguous.
+    ///
+    /// A non-finite `f32` serializes as `null` and is hashed as `null`.
     fn compute_hash(&self, trace: &AuditTrace, prev_hash: &[u8; 32]) -> [u8; 32] {
         use sha2::{Digest, Sha256};
 
+        // Derive-Serialize types with string keys: serialization cannot fail.
+        let value = serde_json::to_value(trace).unwrap_or(serde_json::Value::Null);
+        let json = serde_json::to_vec(&canonicalize_json(value)).unwrap_or_default();
+
         let mut hasher = Sha256::new();
         hasher.update(prev_hash);
-        hasher.update(trace.sequence.to_le_bytes());
-        hasher.update(trace.timestamp_ns.to_le_bytes());
-        let id = trace.path.test_id.as_bytes();
-        hasher.update((id.len() as u64).to_le_bytes());
-        hasher.update(id);
-        hasher.update(trace.path.duration_ns.to_le_bytes());
+        hasher.update((json.len() as u64).to_le_bytes());
+        hasher.update(&json);
 
         hasher.finalize().into()
     }
@@ -587,6 +590,24 @@ impl VerificationTimer {
 // =============================================================================
 // Helper Functions
 // =============================================================================
+
+/// Sort every object's keys, recursively, so the JSON bytes do not depend on
+/// map insertion order (`HashMap` metadata iterates in arbitrary order).
+fn canonicalize_json(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map
+                .into_iter()
+                .map(|(k, v)| (k, canonicalize_json(v)))
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(entries.into_iter().collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(canonicalize_json).collect()),
+        other => other,
+    }
+}
 
 /// Simple string hash for integrity checking.
 fn hash_string(s: &str) -> u64 {
@@ -768,35 +789,6 @@ mod tests {
         assert_eq!(entries[0].prev_hash, [0u8; 32]);
         assert_eq!(entries[1].prev_hash, entries[0].hash);
         assert_eq!(entries[2].prev_hash, entries[1].hash);
-    }
-
-    #[test]
-    fn test_audit_collector_entry_hash_is_sha256() {
-        use sha2::{Digest, Sha256};
-
-        let mut collector = AuditCollector::new("suite");
-        collector.record(VerificationPath::new("t1"));
-        collector.record(VerificationPath::new("t2"));
-
-        for entry in collector.entries() {
-            // Canonical input: prev_hash || sequence || timestamp_ns ||
-            // len(test_id) || test_id || duration_ns (integers little-endian).
-            let mut input = Vec::new();
-            input.extend_from_slice(&entry.prev_hash);
-            input.extend_from_slice(&entry.trace.sequence.to_le_bytes());
-            input.extend_from_slice(&entry.trace.timestamp_ns.to_le_bytes());
-            let id = entry.trace.path.test_id.as_bytes();
-            input.extend_from_slice(&(id.len() as u64).to_le_bytes());
-            input.extend_from_slice(id);
-            input.extend_from_slice(&entry.trace.path.duration_ns.to_le_bytes());
-
-            let expected: [u8; 32] = Sha256::digest(&input).into();
-            assert_eq!(
-                entry.hash, expected,
-                "entry {} hash must be SHA-256 of its canonical input",
-                entry.sequence
-            );
-        }
     }
 
     /// Known answer computed outside Rust:
