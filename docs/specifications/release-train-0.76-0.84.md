@@ -7,13 +7,13 @@ Dates are not fixed here. Each release is cut when its exit gate is met.
 
 - Every release gate is main CI, downstream CI and clean-room-p1, green on the release commit.
 - The gate set is closed: no CRUX certification is a gate.
-- Speed work: a speed gap ships red with a receipt. The receipt names the gap and is committed under evidence/.
+- Speed work is not a release gate. A speed cell below its bar stays open on its issue, with a receipt that names the gap, committed under evidence/.
 
-The release gate column of each row states the three gates first, then the release's own exit bar.
+The exit gate column of each row states the three gates first, then the release's own exit bar.
 
 ## Plan
 
-| Release | Theme | Issues | Exit gate | Ships red |
+| Release | Theme | Issues | Exit gate | Open at ship |
 |---|---|---|---|---|
 | 0.76.1 | main green, RustSec | #8014 #7949 #7976 #7939 | main CI, downstream CI, clean-room-p1; audit reports 0 | none |
 | 0.76.2 | PR throughput, test gate | #7843 #7827 #7983 #7933 | main CI, downstream CI, clean-room-p1; workspace-test runs on PRs | #7933 |

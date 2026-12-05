@@ -25,7 +25,11 @@ fn release_rows(doc: &str) -> Vec<(String, String)> {
         .filter(|line| line.starts_with("| 0."))
         .map(|line| {
             let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-            (cells[1].to_string(), cells[4].to_string())
+            let exit_gate = cells.get(4).copied().unwrap_or_default();
+            (
+                cells.get(1).copied().unwrap_or_default().to_string(),
+                exit_gate.to_string(),
+            )
         })
         .collect()
 }
@@ -33,12 +37,17 @@ fn release_rows(doc: &str) -> Vec<(String, String)> {
 #[test]
 fn plan_table_has_one_row_per_release() {
     let rows = release_rows(&doc_text());
+    assert!(!rows.is_empty(), "plan table has no release rows");
     let names: Vec<&str> = rows.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, RELEASES);
 }
 
 #[test]
 fn every_exit_gate_names_the_three_release_gates() {
+    assert!(
+        !release_rows(&doc_text()).is_empty(),
+        "plan table has no release rows"
+    );
     for (release, gate) in release_rows(&doc_text()) {
         for required in ["main CI", "downstream CI", "clean-room-p1"] {
             assert!(
@@ -51,9 +60,13 @@ fn every_exit_gate_names_the_three_release_gates() {
 
 #[test]
 fn no_exit_gate_names_crux_certification() {
+    assert!(
+        !release_rows(&doc_text()).is_empty(),
+        "plan table has no release rows"
+    );
     for (release, gate) in release_rows(&doc_text()) {
         assert!(
-            !gate.contains("CRUX"),
+            !gate.to_ascii_uppercase().contains("CRUX"),
             "{release}: CRUX certification is not a release gate: {gate}"
         );
     }
@@ -65,7 +78,7 @@ fn rule_section_states_the_gate_rule() {
     for phrase in [
         "main CI, downstream CI and clean-room-p1",
         "no CRUX certification",
-        "a speed gap ships red with a receipt",
+        "Speed work is not a release gate",
     ] {
         assert!(doc.contains(phrase), "gate rule missing phrase: {phrase}");
     }
