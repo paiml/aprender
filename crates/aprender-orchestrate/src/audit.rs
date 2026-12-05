@@ -564,6 +564,64 @@ mod tests {
         collector
     }
 
+    /// Falsifier (#7969): the chain hash is SHA-256 over prev_hash, the entry
+    /// sequence (u64 little-endian) and the trace JSON. Checked against sha2
+    /// directly, on a trace with no metadata so its JSON is unambiguous.
+    #[test]
+    fn test_chain_hash_is_sha256_known_answer() {
+        use sha2::{Digest, Sha256};
+        let mut collector = PipelineAuditCollector::new("kat");
+        let entry = collector.record_stage(PipelinePath::new("Stage1"), None).clone();
+        let json = serde_json::to_string(&serde_json::to_value(&entry.trace).expect("trace"))
+            .expect("json");
+        let mut hasher = Sha256::new();
+        hasher.update(entry.prev_hash);
+        hasher.update(entry.sequence.to_le_bytes());
+        hasher.update(json.as_bytes());
+        let expected: [u8; 32] = hasher.finalize().into();
+        assert_eq!(entry.hash, expected);
+    }
+
+    /// Falsifier (#7969): every record field is covered by the chain hash.
+    /// Changing any one stored field must make verify_chain fail.
+    #[test]
+    fn test_chain_covers_every_record_field() {
+        type Mutate = fn(&mut HashChainEntry);
+        let mutations: Vec<(&str, Mutate)> = vec![
+            ("entry.sequence", |e| e.sequence += 1),
+            ("trace.timestamp_ns", |e| e.trace.timestamp_ns += 1),
+            ("path.stage_name", |e| e.trace.path.stage_name.push('x')),
+            ("path.duration_ns", |e| e.trace.path.duration_ns += 1),
+            ("path.success", |e| e.trace.path.success = !e.trace.path.success),
+            ("path.error", |e| e.trace.path.error = Some("boom".into())),
+            ("path.input_files", |e| e.trace.path.input_files += 1),
+            ("path.output_files", |e| e.trace.path.output_files += 1),
+            ("path.language", |e| e.trace.path.language = Some(Language::Python)),
+            ("path.optimizations", |e| e.trace.path.optimizations.push("SIMD".into())),
+            ("path.validation", |e| e.trace.path.validation = Some(make_validation("s", false))),
+            ("path.metadata", |e| {
+                e.trace.path.metadata.insert("k".into(), serde_json::json!(1));
+            }),
+            ("path.contributions", |e| e.trace.path.contributions = vec![0.5]),
+            ("path.confidence", |e| e.trace.path.confidence = 0.5),
+            ("context_snapshot", |e| {
+                e.trace.context_snapshot = Some(ContextSnapshot {
+                    input_path: PathBuf::from("in"),
+                    output_path: PathBuf::from("out"),
+                    language: None,
+                    file_mapping_count: 1,
+                    metadata_keys: vec!["k".into()],
+                });
+            }),
+        ];
+        for (field, mutate) in mutations {
+            let mut collector = new_collector_with_stages("cov", &["Stage1", "Stage2"]);
+            assert!(collector.verify_chain().valid, "fresh chain must verify");
+            mutate(&mut collector.entries[0]);
+            assert!(!collector.verify_chain().valid, "tampering {field} went undetected");
+        }
+    }
+
     pub(crate) fn make_validation(stage: &str, passed: bool) -> ValidationResult {
         ValidationResult {
             stage: stage.to_string(),
