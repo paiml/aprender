@@ -74,14 +74,30 @@ value_ok() {
   done <<< "${v//\|\|/$'\n'}"
 }
 
+# Succeed (refuse the whole file) when the jobs section cannot be read exactly: a CR byte anywhere, not exactly one
+# top-level "jobs:", or a key in jobs that is not a plain name (quoted, spaced, anchored, flow, or odd indent).
+file_refused() {
+  local f=$1
+  grep -q $'\r' "$f" && return 0
+  [ "$(grep -c '^jobs:' "$f")" = 1 ] || return 0
+  awk '
+    /^jobs:/ { injobs=1; next }
+    /^[^ #]/ { injobs=0 }
+    injobs && /^  [^ #]/ && !/^  [A-Za-z0-9_-]+:([[:space:]]+#.*)?[[:space:]]*$/ { bad=1 }
+    injobs && /^    [^ #]/ && !/^    [A-Za-z_][A-Za-z0-9_-]*:/ { bad=1 }
+    END { exit !bad }' "$f"
+}
+
 bad_jobs() {
   local f=$1 j line name kind val
+  if file_refused "$f"; then for j in $JOBS; do echo "$j"; done; return 0; fi
   for j in $JOBS; do
     line=$(awk -v j="$j" '
-      # a job header may carry a trailing YAML comment ("  gate: # note"); it still starts or ends a job
-      # a second header for the same job is refused (duplicate keys are ambiguous)
-      $0 ~ "^  "j":([[:space:]]+#.*)?[[:space:]]*$" { if (found) bad=1; in_j=1; found=1; cont=0; next }
-      # any other key at column 0 or 2 ends the job, quoted, anchored or spaced keys included
+      /^jobs:/ { injobs=1; next }
+      /^[^ #]/ { injobs=0 }
+      # a job header may carry a trailing YAML comment ("  gate: # note"); it starts or ends a job. Only inside jobs.
+      injobs && $0 ~ "^  "j":([[:space:]]+#.*)?[[:space:]]*$" { if (found) bad=1; in_j=1; found=1; cont=0; next }
+      # any other key at column 0 or 2 ends the job
       in_j && /^[^ #]|^  [^ #]/ { in_j=0 }
       in_j && cont {
         if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
@@ -214,7 +230,8 @@ EOF
   # indentless YAML sequence after runs-on (4-space "- item" lines are a continuation) must be refused
   for j in $JOBS; do
     awk -v j="$j" '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print; print "    - self-hosted"; next} {print}' "$base" > "$t/m.yml"
-    [ "$(bad_jobs "$t/m.yml")" = "$j" ] || { echo "FAIL: indentless runs-on sequence in $j accepted"; exit 1; }
+    # a non-plain line in jobs refuses the whole file, so every job is reported; $j must be among them
+    bad_jobs "$t/m.yml" | grep -qx "$j" || { echo "FAIL: indentless runs-on sequence in $j accepted"; exit 1; }
   done
   # empty runs-on value must be refused
   set_runs_on "$base" gate "" > "$t/m.yml"
@@ -241,6 +258,15 @@ EOF
   [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: duplicate runs-on accepted"; exit 1; }
   { cat "$base"; printf '  gate:\n    runs-on: [self-hosted, Linux, X64]\n'; } > "$t/m.yml"
   [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: duplicate gate job header accepted"; exit 1; }
+  # agy/neon lane 1 on 84be4b1: a fake header in a block scalar plus a quoted real key must not pass
+  { printf 'name: |\n  CI\n  gate:\n    runs-on: [self-hosted, Linux, X64]\n'; sed 's/^  gate:/  "gate":/' "$base"; } > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: quoted gate key with fake header in block scalar accepted"; exit 1; }
+  # a CRLF file is refused: a CR on a blank line must not end a job early
+  sed 's/$/\r/' "$base" > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: CRLF file accepted"; exit 1; }
+  # a second runs-on spelled as a quoted key is refused (YAML reads it as the same key)
+  awk -v j=gate '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print; print "    \"runs-on\": [self-hosted, Linux, ARM64]"; next} {print}' "$base" > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: quoted runs-on key accepted"; exit 1; }
   # positive control: a valid x64 arm with a plain label stays clean
   set_runs_on "$base" gate "\${{ fromJSON('[\"self-hosted\",\"X64\",\"pr-x64\"]') }}" > "$t/m.yml"
   [ -z "$(bad_jobs "$t/m.yml")" ] || { echo "FAIL: valid x64 arm reported bad"; exit 1; }
