@@ -1318,3 +1318,25 @@ fn falsify_ci_draft_gate_every_planted_mutant_is_red() {
         );
     }
 }
+
+/// FALSIFY-LAB-001 (C324): the git-wrap case table is a LAB check, not a GATE.
+/// No explicit-test fragment may run it, because a new GATE needs the operator's
+/// yes and three green nights on main first. The table stays in-tree and runnable
+/// by hand (`scripts/tests/git_wrap_test.sh`).
+#[test]
+fn falsify_lab_001_git_wrap_table_is_not_a_gate() {
+    let dir = workspace_root().join("ci/explicit-test-commands.d");
+    let entries = std::fs::read_dir(&dir).expect("explicit-test-commands.d must exist");
+    let mut offenders = Vec::new();
+    for entry in entries {
+        let path = entry.expect("readable dir entry").path();
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        if text.contains("git_wrap_test") {
+            offenders.push(path.display().to_string());
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "git-wrap table wired as a GATE (needs operator yes): {offenders:?}"
+    );
+}
