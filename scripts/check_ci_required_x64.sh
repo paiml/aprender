@@ -10,9 +10,10 @@ JOBS="mg-reuse-self-test ci-gate gate"
 # runs-on must be one line with no "#" and no backslash (a refused shape fails the job, fail closed). The value
 # is split on "||" into arms; each arm's condition (text before the last "&&") is dropped. Every arm must be
 # a whole x86 list (see arm_ok). One arm without X64 or burst-x64, or with an ARM label, fails the job.
-# burst-x64 counts as x86 (#7933, gate-content change, needs non-author sign-off). Evidence in the repo: the
-# spot-seat label snapshot (crates/aprender-contracts/tests/falsification_pr_spot_labels.rs, SPOT_SEAT_LABELS,
-# 2026-11-19) lists x64 on a burst seat. It is a label snapshot, not a runner-config read.
+# burst-x64 counts as x86 (#7933, gate-content change, needs non-author sign-off). Evidence in paiml/infra:
+# machines/burst/tier2/mint-seats.sh:45 says every spot seat is an x86_64 box; machines/burst/ami/ami-check.sh:26,52
+# refuses any seat AMI or instance that is not x86_64; machines/burst/ami/ami-bake.sh:27 pins the x86_64 base AMI.
+# The spot-seat label snapshot in crates/aprender-contracts/tests/falsification_pr_spot_labels.rs is not relied on.
 #
 # awk only reads the job's runs-on line and refuses shapes it cannot judge (a "#" or a backslash on the
 # line, an empty value, a continuation line). Each arm is then matched whole in bash against a fixed grammar:
@@ -26,11 +27,17 @@ TOK="([A-Za-z0-9_.-]+|${DQ}[A-Za-z0-9_.-]+${DQ})"
 LIST="${TOK}([[:space:]]*,[[:space:]]*${TOK})*"
 FJ_RE="^[[:space:]]*fromJSON[(]${SQ}[[][[:space:]]*(${LIST})[[:space:]]*[]]${SQ}[)][[:space:]]*\$"
 BR_RE="^[[:space:]]*[[][[:space:]]*(${LIST})[[:space:]]*[]][[:space:]]*\$"
+# a dropped condition must be string equality on github.* or vars.* (the only shape ci.yml uses)
+CMP="[(]?[[:space:]]*(github|vars)[.][A-Za-z_.]+[[:space:]]*==[[:space:]]*${SQ}[A-Za-z0-9_.-]*${SQ}[[:space:]]*[)]?"
+COND_RE="^[[:space:]]*${CMP}([[:space:]]*&&[[:space:]]*${CMP})*[[:space:]]*\$"
 
 # Succeed if arm $1 (one "||" branch of the expression body) is a whole x86 list per the grammar above.
 # A branch that still holds "&&" after the condition is dropped is checked as its last part only.
 arm_ok() {
   local a=$1 list t has=0
+  if [[ $a == *'&&'* ]]; then
+    [[ ${a%&&*} =~ $COND_RE ]] || return 1
+  fi
   a=${a##*&&}
   if [[ $a =~ $FJ_RE ]]; then list=${BASH_REMATCH[1]}
   elif [[ $a =~ $BR_RE ]]; then list=${BASH_REMATCH[1]}
@@ -222,6 +229,8 @@ EOF
     [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: refused runs-on accepted: $v"; exit 1; }
   done <<'EOF'
 ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","X64"]') }}
+${{ vars.ARM && [X64] || [X64] }}
+${{ vars.ARM && fromJSON('["self-hosted","X64"]') || fromJSON('["self-hosted","X64"]') }}
 [self-hosted, Linux, X64, aarch64]
 [self-hosted, "X64]
 fromJSON('["self-hosted","X64"]')
