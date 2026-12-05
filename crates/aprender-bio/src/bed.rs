@@ -8,6 +8,10 @@
 //! `track` line, is data and goes through the strict checks. Columns 4 and 5
 //! and columns 7 to 12 are refused by name; they are never loaded and run
 //! wrong.
+//!
+//! A `\n` or a `\r\n` ends a line, so CRLF files parse. A final line that
+//! ends in a bare `\r` with no `\n` keeps the `\r`, which is whitespace, and
+//! is refused as `BED_FIELD_WHITESPACE`.
 
 use std::fmt;
 
