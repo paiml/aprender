@@ -428,8 +428,123 @@ mod tests {
         assert_eq!(parse(&text).expect("own output parses"), records);
     }
 
+    #[test]
+    fn parse_refuses_wrong_column_counts_and_blank_lines() {
+        for text in ["chr1\n", "chr1\t1\n", "\n"] {
+            assert_eq!(
+                parse(text).expect_err("one or two columns is refused"),
+                BedError::Malformed {
+                    line: 1,
+                    rule: "BED_COLUMN_COUNT",
+                }
+            );
+        }
+        let err = parse("chr1\t1\t2\ta\t1\t+\t1\t2\t0\t1\t1\t0\t9\n")
+            .expect_err("13 columns is not BED12");
+        assert_eq!(
+            err,
+            BedError::Malformed {
+                line: 1,
+                rule: "BED_COLUMN_COUNT",
+            }
+        );
+    }
+
+    #[test]
+    fn write_refuses_reserved_chrom_names() {
+        for chrom in ["#x", "track", "browser"] {
+            let err = write(&[bed3(chrom, 0, 1)]).expect_err("reader would take it as a header");
+            assert_eq!(
+                err,
+                BedError::Malformed {
+                    line: 1,
+                    rule: "BED_RESERVED_CHROM",
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn write_refuses_empty_and_whitespace_fields() {
+        let empty_chrom = write(&[bed3("", 0, 1)]).expect_err("empty chrom");
+        assert_eq!(
+            empty_chrom,
+            BedError::Malformed {
+                line: 1,
+                rule: "BED_EMPTY_FIELD",
+            }
+        );
+        let spaced_chrom = write(&[bed3("a b", 0, 1)]).expect_err("whitespace chrom");
+        assert_eq!(
+            spaced_chrom,
+            BedError::Malformed {
+                line: 1,
+                rule: "BED_FIELD_WHITESPACE",
+            }
+        );
+        let empty_name = write(&[BedRecord {
+            chrom: "chr1".to_string(),
+            start: 0,
+            end: 1,
+            bed6: Some(Bed6 {
+                name: String::new(),
+                score: 0,
+                strand: Strand::Plus,
+            }),
+        }])
+        .expect_err("empty name");
+        assert_eq!(
+            empty_name,
+            BedError::Malformed {
+                line: 1,
+                rule: "BED_EMPTY_FIELD",
+            }
+        );
+    }
+
+    #[test]
+    fn write_refuses_score_above_1000() {
+        let record = BedRecord {
+            chrom: "chr1".to_string(),
+            start: 0,
+            end: 1,
+            bed6: Some(Bed6 {
+                name: "n".to_string(),
+                score: 1001,
+                strand: Strand::Plus,
+            }),
+        };
+        assert_eq!(
+            write(&[record]).expect_err("score is 0..=1000"),
+            BedError::Malformed {
+                line: 1,
+                rule: "BED_SCORE_RANGE",
+            }
+        );
+    }
+
+    #[test]
+    fn errors_display_their_bio_err_code() {
+        let unsupported = BedError::UnsupportedColumns {
+            line: 2,
+            columns: 4,
+        };
+        assert!(unsupported
+            .to_string()
+            .starts_with("BIO_ERR_BED_UNSUPPORTED_COLUMNS: line 2"));
+        let malformed = BedError::Malformed {
+            line: 3,
+            rule: "BED_STRAND",
+        };
+        assert!(malformed
+            .to_string()
+            .starts_with("BIO_ERR_BED_STRAND: line 3"));
+    }
+
     fn arb_record() -> impl Strategy<Value = BedRecord> {
-        let chrom = "[A-Za-z0-9_]{1,8}";
+        let chrom = "[A-Za-z0-9_]{1,8}".prop_filter("reserved header keyword", |c| {
+            c != "track" && c != "browser"
+        });
         let name = "[A-Za-z0-9_.-]{1,8}";
         (
             chrom,
