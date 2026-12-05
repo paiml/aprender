@@ -1,9 +1,13 @@
 //! BED read and write for BED3 and BED6 (`BIO-BED-001`).
 //!
 //! A line is tab-separated: `chrom start end`, and for BED6 also
-//! `name score strand`. Lines beginning with `#`, `track` or `browser` are
-//! header lines and are skipped. Columns 4 and 5 and columns 7 to 12 are
-//! refused by name; they are never loaded and run wrong.
+//! `name score strand`. A line beginning with `#` at column 0 is a comment,
+//! and a line that is exactly `track` or `browser`, or begins with `track `
+//! or `browser ` (a space, not a tab), is a header; both kinds are skipped.
+//! Any other line that begins with those words, including a tab-delimited
+//! `track` line, is data and goes through the strict checks. Columns 4 and 5
+//! and columns 7 to 12 are refused by name; they are never loaded and run
+//! wrong.
 
 use std::fmt;
 
@@ -14,6 +18,8 @@ pub enum Strand {
     Plus,
     /// `-`
     Minus,
+    /// `.`, no strand (UCSC BED6)
+    Unstranded,
 }
 
 /// The BED6 columns, present on a record only when it has six columns.
@@ -127,6 +133,7 @@ pub fn write(records: &[BedRecord]) -> Result<String, BedError> {
             let strand = match bed6.strand {
                 Strand::Plus => '+',
                 Strand::Minus => '-',
+                Strand::Unstranded => '.',
             };
             out.push_str(&format!("\t{}\t{}\t{}", bed6.name, bed6.score, strand));
         }
@@ -170,6 +177,7 @@ fn parse_bed6(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
     let mut record = parse_bed3(line, &fields[..3])?;
     let name = fields[3];
     check_name(line, name)?;
+    check_name(line, fields[4])?;
     let score: u32 = fields[4].parse().map_err(|_| BedError::Malformed {
         line,
         rule: "BED_SCORE_RANGE",
@@ -180,9 +188,11 @@ fn parse_bed6(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
             rule: "BED_SCORE_RANGE",
         });
     }
+    check_name(line, fields[5])?;
     let strand = match fields[5] {
         "+" => Strand::Plus,
         "-" => Strand::Minus,
+        "." => Strand::Unstranded,
         _ => {
             return Err(BedError::Malformed {
                 line,
@@ -199,6 +209,7 @@ fn parse_bed6(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
 }
 
 fn coordinate(line: usize, field: &str) -> Result<u64, BedError> {
+    check_name(line, field)?;
     field.parse().map_err(|_| BedError::Malformed {
         line,
         rule: "BED_COORD_NOT_INTEGER",
@@ -577,16 +588,20 @@ mod tests {
             chrom,
             0u64..1_000_000,
             0u64..1_000,
-            proptest::option::of((name, 0u32..=1000, any::<bool>())),
+            proptest::option::of((name, 0u32..=1000, 0u8..3)),
         )
             .prop_map(|(chrom, start, len, six)| BedRecord {
                 chrom,
                 start,
                 end: start + len,
-                bed6: six.map(|(name, score, plus)| Bed6 {
+                bed6: six.map(|(name, score, strand)| Bed6 {
                     name,
                     score,
-                    strand: if plus { Strand::Plus } else { Strand::Minus },
+                    strand: match strand {
+                        0 => Strand::Plus,
+                        1 => Strand::Minus,
+                        _ => Strand::Unstranded,
+                    },
                 }),
             })
     }
