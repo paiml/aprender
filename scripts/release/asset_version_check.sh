@@ -37,7 +37,7 @@ PROG=asset_version_check
 avc_decide() {
     local tag=$1 commit=$2 line=$3 bin=${4:-apr} want got sha rest
     local promoted="" nl=$'\n'
-    # #7667: every bin ends --version with one bare `paiml.com` line; accept exactly that
+    # #7667: bins that end --version with one bare `paiml.com` line (apr, aprender-corpus-ingest); accept exactly that
     # trailer after the version line, nothing else (any other extra line is still refused).
     if [[ $line == *"${nl}paiml.com" && ${line%"${nl}paiml.com"} != *"$nl"* ]]; then
         line=${line%"${nl}paiml.com"}
