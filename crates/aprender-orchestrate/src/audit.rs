@@ -357,15 +357,16 @@ impl PipelineAuditCollector {
     }
 
     /// SHA-256 hash of one entry: `prev_hash || sequence (u64 LE) || trace JSON`.
-    /// The trace JSON covers every field of the trace; the layout is pinned by
-    /// `test_chain_hash_is_sha256_known_answer`.
+    /// The trace JSON covers every field of the trace, with object keys sorted
+    /// at every depth so the bytes do not depend on map iteration order. The
+    /// layout is pinned by `test_chain_hash_is_sha256_known_answer`.
     fn compute_hash(&self, sequence: u64, trace: &PipelineTrace, prev_hash: &[u8; 32]) -> [u8; 32] {
         use sha2::{Digest, Sha256};
 
-        let trace_json = serde_json::to_string(
-            &serde_json::to_value(trace).expect("pipeline trace serializes to a JSON value"),
-        )
-        .expect("JSON value serializes to a string");
+        let value = canonicalize_json(
+            serde_json::to_value(trace).expect("pipeline trace serializes to a JSON value"),
+        );
+        let trace_json = serde_json::to_string(&value).expect("JSON value serializes to a string");
 
         let mut hasher = Sha256::new();
         hasher.update(prev_hash);
@@ -443,6 +444,23 @@ impl PipelineAuditCollector {
         };
 
         serde_json::to_string_pretty(&export)
+    }
+}
+
+/// Recursively sort object keys. serde_json's `preserve_order` feature keeps
+/// insertion order, and `PipelinePath.metadata` is a `HashMap`, so without this
+/// the hashed bytes would depend on iteration order (#7971 review).
+fn canonicalize_json(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> =
+                map.into_iter().map(|(k, v)| (k, canonicalize_json(v))).collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(entries.into_iter().collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(canonicalize_json).collect()),
+        other => other,
     }
 }
 
@@ -561,8 +579,10 @@ mod tests {
         use sha2::{Digest, Sha256};
         let mut collector = PipelineAuditCollector::new("kat");
         let entry = collector.record_stage(PipelinePath::new("Stage1"), None).clone();
-        let json = serde_json::to_string(&serde_json::to_value(&entry.trace).expect("trace"))
-            .expect("json");
+        let json = serde_json::to_string(&canonicalize_json(
+            serde_json::to_value(&entry.trace).expect("trace"),
+        ))
+        .expect("json");
         let mut hasher = Sha256::new();
         hasher.update(entry.prev_hash);
         hasher.update(entry.sequence.to_le_bytes());
