@@ -409,8 +409,8 @@ jobs:
 
   x86-main:
     needs: [mg-reuse]
-    # One check set per repo (decision: #7272 issuecomment-7007305270): every job that runs on a push to main also runs on a pull_request,
-    # on the same runner pool, matrix and features. A draft owes nothing until ready_for_review.
+    # Heavy job (ORDER 222, #7810): runs on push to main and schedule only, never on a pull_request.
+    # A draft owes nothing until ready_for_review.
     if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
     # every event, merge_group included, takes the certified clean-room seats: [self-hosted, Linux, X64, clean-room]
     runs-on: [self-hosted, Linux, X64, clean-room]
@@ -806,9 +806,8 @@ jobs:
 
   determinism:
     needs: [mg-reuse, x86-main]
-    # One check set per repo (decision: #7272 issuecomment-7007305270): determinism runs on a pull_request exactly
-    # as on a push to main, so a red determinism-compare is found before the merge. This reverses the 2026-10-17 rule that
-    # kept it off PR heads; the gate reads DET:determinism-compare on every event (scripts/check_determinism_wait.sh W10).
+    # Heavy job (ORDER 222, #7810): determinism runs on push to main and schedule only, never on a pull_request.
+    # The gate reads DET:determinism-compare on every event (scripts/check_determinism_wait.sh W10).
     if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
     runs-on: [self-hosted, Linux, clean-room, ARM64]
     timeout-minutes: 120

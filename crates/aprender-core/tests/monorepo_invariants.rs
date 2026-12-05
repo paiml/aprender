@@ -1134,8 +1134,9 @@ fn falsify_mono_014_path_pins_name_their_target_version() {
 // contract tests use; `serde_yaml` is frozen to the modernbert test, #5208) and compared by
 // equality: each job's `if:` scalar equals ONE canonical string, the job set equals JOBS, and
 // `on.pull_request.types` equals the canonical list. A new job is RED until added here on purpose.
-// The three aggregators stay `always()` so the required check names exist and FAIL on a draft
-// (a skipped required check counts as passing on GitHub).
+// `ci-gate` and `gate` stay `always()` so the required check names exist and FAIL on a draft
+// (a skipped required check counts as passing on GitHub). `workspace-test` is `always() && (push || schedule)`:
+// per ORDER 222 it is skipped on a pull_request, so it is not a draft gate.
 // ---------------------------------------------------------------------------
 
 /// The one draft form the PR-only jobs use (main already has it on `x86-main` and the shard).
