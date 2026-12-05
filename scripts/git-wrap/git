@@ -45,7 +45,11 @@ REAL_GIT="$(find_real_git)" || {
   exit 127
 }
 
-# Collect global options; they are passed to rev-parse unchanged.
+# Real git always gets this original argv, unchanged. The parse below only
+# decides whether to refuse; it never rewrites what real git runs.
+orig=("$@")
+
+# Collect global options for the refusal decision (rev-parse) only.
 globals=()
 while (($# > 0)); do
   case "$1" in
@@ -59,8 +63,8 @@ while (($# > 0)); do
       shift
       ;;
     -C?* | -c?*)
-      # Attached form -C<path> / -c<name>=<value>. Real git rejects it, so split
-      # it into the two-word form that git accepts.
+      # Attached form -C<path> / -c<name>=<value>: split only so the refusal
+      # check can find the toplevel. Real git still gets the original argv.
       globals+=("${1:0:2}" "${1:2}")
       shift
       ;;
@@ -95,4 +99,4 @@ if [[ "${1:-}" == reset ]]; then
   fi
 fi
 
-exec "$REAL_GIT" ${globals[@]+"${globals[@]}"} "$@"
+exec "$REAL_GIT" ${orig[@]+"${orig[@]}"}
