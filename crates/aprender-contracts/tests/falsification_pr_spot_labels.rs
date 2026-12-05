@@ -34,7 +34,7 @@ fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-const SPOT: &str = r#"["self-hosted","burst-x64","burst-public"]"#;
+const SPOT: &str = r#"["self-hosted","X64","burst-x64","burst-public"]"#;
 const WT: &str = r#"["self-hosted","Linux","clean-room"]"#;
 const X64: &str = r#"["self-hosted","Linux","X64","clean-room"]"#;
 // ORDER 146: a pull_request run without the spot opt-in lands on tier2; push and merge_group keep clean-room.

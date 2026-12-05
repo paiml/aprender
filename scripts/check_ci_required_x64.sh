@@ -9,17 +9,17 @@ JOBS="mg-reuse-self-test ci-gate gate"
 # Print each job in $JOBS whose runs-on lacks an x86 arm, or that is missing.
 # runs-on must be one line with no "#" and no backslash (a refused shape fails the job, fail closed). The value
 # is split on "||" into arms; each arm's condition (text before the last "&&") is dropped. Every arm must be
-# a whole x86 list (see arm_ok). One arm without X64 or burst-x64, or with an ARM label, fails the job.
-# burst-x64 counts as x86 (#7933, gate-content change, needs non-author sign-off). Evidence in paiml/infra:
-# machines/burst/tier2/mint-seats.sh:45 says every spot seat is an x86_64 box; machines/burst/ami/ami-check.sh:26,52
-# refuses any seat AMI or instance that is not x86_64; machines/burst/ami/ami-bake.sh:27 pins the x86_64 base AMI.
-# The spot-seat label snapshot in crates/aprender-contracts/tests/falsification_pr_spot_labels.rs is not relied on.
+# a whole x86 list (see arm_ok). One arm without X64, or with an ARM label, fails the job.
+# Only literal X64 counts (#7933, Neon ruling 20261205T162923Z, Option A). A spot seat's burst-x64 label is not
+# trusted as x86: each burst arm in ci.yml also requires X64. Labels are an AND, so the arm can only match a seat
+# that carries X64. paiml/infra minting puts X64 on every seat: machines/burst/tier2/genseat-seats.sh:19,
+# machines/burst/tier2/spot-jit.sh:12 (BASE_LABELS), machines/burst/tier2/mint-seats.sh:45-48 (x64_label).
 #
 # awk only reads the job's runs-on line and refuses shapes it cannot judge (a "#" or a backslash on the
 # line, an empty value, a continuation line). Each arm is then matched whole in bash against a fixed grammar:
 # fromJSON('[LIST]') or [LIST], optionally followed by "}}". LIST is comma-separated bare or double-quoted
 # tokens of [A-Za-z0-9_.-] only, so quotes, spaces, brackets inside a token, dotted or indexed expressions,
-# and group: maps all fail the match. The arm must hold the token X64 or burst-x64 exactly, and no token
+# and group: maps all fail the match. The arm must hold the token X64 exactly, and no token
 # containing ARM (any case): a label list is an AND, so a mixed arm can never run on an x86 runner.
 SQ="'"
 DQ='"'
@@ -49,7 +49,7 @@ arm_ok() {
     t=${t//[[:space:]]/}
     t=${t//${DQ}/}
     case $t in
-      X64|burst-x64) has=1 ;;
+      X64) has=1 ;;
       *[Aa][Rr][Mm]*|*[Aa][Rr][Cc][Hh]*) return 1 ;;
     esac
   done
@@ -167,17 +167,17 @@ if [ "${1:-}" = "--self-test" ]; then
     done
   done
   [ "$arms" -ge 5 ] || { echo "FAIL: per-arm mutations found only $arms arms"; exit 1; }
-  # burst-x64 arms (the spot label on ci-gate and gate): dropping its k-th occurrence must be caught too
+  # burst arms (spot seats, label burst-x64 with a literal X64 in front): dropping the X64 of the k-th burst arm must be caught
   bx=0
   for j in $JOBS; do
     for k in 1 2; do
-      mutate_tok "$base" "$j" "$k" burst-x64 burst-y64 > "$t/m.yml"
+      mutate_tok "$base" "$j" "$k" '"X64","burst-x64"' '"burst-x64"' > "$t/m.yml"
       cmp -s "$base" "$t/m.yml" && continue
       bx=$((bx + 1))
-      [ "$(bad_jobs "$t/m.yml")" = "$j" ] || { echo "FAIL: burst-x64 arm $k of $j not caught"; exit 1; }
+      [ "$(bad_jobs "$t/m.yml")" = "$j" ] || { echo "FAIL: burst arm $k of $j without X64 not caught"; exit 1; }
     done
   done
-  # anti-vacuity: ci.yml has burst-x64 on ci-gate and gate, so at least two mutants must have run
+  # anti-vacuity: ci.yml has a burst arm on ci-gate and gate, so at least two mutants must have run
   [ "$bx" -ge 2 ] || { echo "FAIL: burst-x64 self-test ran only $bx mutations (vacuous)"; exit 1; }
   # runs-on forms that must be refused: each replaces gate's runs-on value, and gate must be named
   while IFS= read -r v; do
@@ -232,6 +232,8 @@ ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","X64"]') }}
 ${{ vars.ARM && [X64] || [X64] }}
 ${{ vars.ARM && fromJSON('["self-hosted","X64"]') || fromJSON('["self-hosted","X64"]') }}
 [self-hosted, Linux, X64, aarch64]
+[self-hosted, Linux, burst-x64]
+[self-hosted, burst-x64, burst-public]
 [self-hosted, "X64]
 fromJSON('["self-hosted","X64"]')
 EOF
