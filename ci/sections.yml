@@ -490,9 +490,11 @@ jobs:
                   ;;
               esac
               ;;
-            workflow_dispatch)
+            workflow_dispatch|schedule)
+              # GH-2060: the nightly `schedule` run carries no base sha either, so it takes
+              # the same origin/main tip path as workflow_dispatch (was: "no base rule", red main).
               bash scripts/ci/fetch_p6.sh --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
-              printf 'refinement base: origin/main tip %s (workflow_dispatch has no event base)\n' "$(git rev-parse origin/main)"
+              printf 'refinement base: origin/main tip %s (%s has no event base)\n' "$(git rev-parse origin/main)" "${GITHUB_EVENT_NAME}"
               exit 0
               ;;
             *) printf '::error::refinement base: event %s has no base rule\n' "${GITHUB_EVENT_NAME}"; exit 1 ;;
