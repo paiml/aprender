@@ -19,6 +19,35 @@ pub fn escape_html(input: &str) -> String {
     out
 }
 
+/// URL schemes an `<a href>` may use. Anything else (`javascript:`, `data:`, `vbscript:`, `file:`)
+/// is refused.
+const ALLOWED_HREF_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
+
+/// Renders `<a href=...>label</a>` with both values escaped, or `None` when the URL uses a scheme
+/// that is not allowed. Browsers ignore ASCII whitespace and control characters inside a scheme,
+/// so those are removed before the scheme is read.
+#[must_use]
+pub fn anchor_html(href: &str, label: &str) -> Option<String> {
+    let normalized: String = href
+        .chars()
+        .filter(|c| !c.is_ascii_control() && !c.is_whitespace())
+        .collect();
+    if let Some(colon) = normalized.find(':') {
+        let prefix = &normalized[..colon];
+        if !prefix.contains(['/', '?', '#']) {
+            let scheme = prefix.to_ascii_lowercase();
+            if !ALLOWED_HREF_SCHEMES.contains(&scheme.as_str()) {
+                return None;
+            }
+        }
+    }
+    Some(format!(
+        "<a href=\"{}\">{}</a>",
+        escape_html(href),
+        escape_html(label)
+    ))
+}
+
 /// Prerenders a brick as a complete static HTML document (#7888).
 ///
 /// The body is the brick's `to_html` (each widget escapes its own text), the style block is
@@ -98,5 +127,53 @@ mod prerender_tests {
         );
         assert!(doc.contains("<body><h2>Hi</h2></body>"), "{doc}");
         assert!(doc.ends_with("</html>"), "{doc}");
+    }
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::anchor_html;
+
+    #[test]
+    fn anchor_escapes_href_and_label() {
+        assert_eq!(
+            anchor_html("https://example.com/?a=1&b=\"2\"", "<Go>").as_deref(),
+            Some("<a href=\"https://example.com/?a=1&amp;b=&quot;2&quot;\">&lt;Go&gt;</a>")
+        );
+    }
+
+    #[test]
+    fn anchor_allows_http_https_mailto_and_relative() {
+        for href in [
+            "http://a.test/",
+            "HTTPS://a.test/",
+            "mailto:team@example.com",
+            "/docs/intro",
+            "#top",
+            "page.html?x=1",
+        ] {
+            assert!(anchor_html(href, "x").is_some(), "refused {href}");
+        }
+    }
+
+    #[test]
+    fn anchor_refuses_script_and_data_schemes() {
+        for href in [
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            "java\tscript:alert(1)",
+            " javascript:alert(1)",
+            "data:text/html,<script>x</script>",
+            "vbscript:msgbox(1)",
+            "file:///etc/passwd",
+        ] {
+            assert_eq!(anchor_html(href, "x"), None, "allowed {href}");
+        }
+    }
+
+    #[test]
+    fn anchor_colon_after_path_is_not_a_scheme() {
+        // A colon after '/', '?' or '#' belongs to the path, not to a scheme.
+        assert!(anchor_html("docs/a:b", "x").is_some());
     }
 }
