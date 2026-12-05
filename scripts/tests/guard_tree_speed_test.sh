@@ -85,10 +85,10 @@ fi
 # 4. check_ladder_cells_producer.sh: planted survivor MUST fail, AND wrong-hint mutant MUST still be killed
 if grep -q 'run_named_case' scripts/check_ladder_cells_producer.sh; then
     # 4a: planted survivor (comment mutation in model_ladder_cells_produce.py)
-    sed 's|^mutant needle .*|mutant needle '\''s/"""The PRODUCER/"""MUTATED PRODUCER/'\'' noneedle|' \
-        scripts/check_ladder_cells_producer.sh > "$TMP/ladder_surv.sh"
-    # Keep only the planted mutant so this anti-swallow test runs quickly
-    awk '/^mutant / && !/^mutant needle / { next } { print }' "$TMP/ladder_surv.sh" > "$TMP/ladder_surv_1.sh"
+    sed -e "s|^ROOT=.*|ROOT=\"$REPO_ROOT\"|" \
+        -e 's|^mutant needle .*|mutant needle '\''s/"""The PRODUCER/"""MUTATED PRODUCER/'\'' noneedle|' \
+        scripts/check_ladder_cells_producer.sh \
+        | awk '/^mutant / && !/^mutant needle / { next } { print }' > "$TMP/ladder_surv_1.sh"
     ls_out="$(MUTANT_JOBS=4 bash "$TMP/ladder_surv_1.sh" 2>&1)"
     ls_rc=$?
     if [ "$ls_rc" -ne 0 ] && grep -q 'FAIL  mutant needle SURVIVED every case' <<<"$ls_out"; then
@@ -98,9 +98,10 @@ if grep -q 'run_named_case' scripts/check_ladder_cells_producer.sh; then
     fi
 
     # 4b: wrong-hint test: point `needle` mutant's hint at `enrich` (which PASSES on needle!) -> must fall through and still be killed by `noneedle`
-    sed 's|^mutant needle \(.*\) noneedle$|mutant needle \1 enrich|' \
-        scripts/check_ladder_cells_producer.sh > "$TMP/ladder_wronghint.sh"
-    awk '/^mutant / && !/^mutant needle / { next } { print }' "$TMP/ladder_wronghint.sh" > "$TMP/ladder_wronghint_1.sh"
+    sed -e "s|^ROOT=.*|ROOT=\"$REPO_ROOT\"|" \
+        -e 's|^mutant needle \(.*\) noneedle$|mutant needle \1 enrich|' \
+        scripts/check_ladder_cells_producer.sh \
+        | awk '/^mutant / && !/^mutant needle / { next } { print }' > "$TMP/ladder_wronghint_1.sh"
     lh_out="$(MUTANT_JOBS=4 bash "$TMP/ladder_wronghint_1.sh" 2>&1)"
     lh_rc=$?
     if [ "$lh_rc" -eq 0 ] && grep -q 'ok    mutant needle killed by: noneedle:' <<<"$lh_out"; then

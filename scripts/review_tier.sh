@@ -125,6 +125,7 @@ self_test() {
   local d fail=0 pass=0 base
   d=$(mktemp -d); trap 'rm -rf "${d:?}"' RETURN
   git -C "$d" init -q; git -C "$d" config user.email t@t; git -C "$d" config user.name t
+  git -C "$d" config core.hooksPath /dev/null; git -C "$d" config commit.gpgsign false; git -C "$d" config gc.auto 0; git -C "$d" config maintenance.auto false
   mkdir -p "$d/.pmat" "$d/tools" "$d/.github/workflows" "$d/crates/x/src" "$d/docs" "$d/scripts" "$d/bin"
   cp "$TABLE" "$d/tools/review-tiers.yaml"
   unset REVIEW_TIER_TABLE   # the rows run children that must read the table from the scratch repo
@@ -137,7 +138,7 @@ self_test() {
   expect() { # NAME WANT -- mutation commands run in $d
     local name=$1 want=$2 got
     git -C "$d" add -A; git -C "$d" commit -qm "$name" --allow-empty
-    got=$(cd "$d" && TABLE=tools/review-tiers.yaml bash "$SELF" "$base" HEAD 2>&1) || true
+    got=$(cd "$d" && TABLE=tools/review-tiers.yaml TABLE_FILE= derive "$base" HEAD 2>&1) || true
     if [[ $got == "$want" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL $name: want $want, got $got"; fi
     git -C "$d" reset -q --hard "$base"
   }
@@ -235,10 +236,17 @@ PMAT-Tier: light"
 # Not a guard: its proof is check_review_tier.sh. A `--self-test)` case arm here would make
 # check_guards_are_wired.sh count this helper as a guard that no workflow names.
 [[ ${1:-} == --self-test ]] && { self_test; exit $?; }
-# --classify PATH: is PATH sensitive in the working-tree table (used by check_review_tier.sh to scan CI surfaces).
+# --classify PATH|-: is PATH sensitive in the working-tree table (used by check_review_tier.sh to scan CI surfaces).
 if [[ ${1:-} == --classify ]]; then
   SENS=$(list_of sensitive "${REVIEW_TIER_TABLE:-tools/review-tiers.yaml}") || die "table is malformed"; [[ -n $SENS ]] || die "table lists no sensitive paths"
-  if matches_any "${2:?usage: review_tier.sh --classify PATH}" <<< "$SENS"; then echo sensitive; else echo other; fi
+  if [[ ${2:-} == - ]]; then
+    while IFS= read -r _p; do
+      [[ -n $_p ]] || continue
+      if matches_any "$_p" <<< "$SENS"; then printf 'sensitive\t%s\n' "$_p"; else printf 'other\t%s\n' "$_p"; fi
+    done
+  else
+    if matches_any "${2:?usage: review_tier.sh --classify PATH}" <<< "$SENS"; then echo sensitive; else echo other; fi
+  fi
   exit 0
 fi
 case ${1:-} in
