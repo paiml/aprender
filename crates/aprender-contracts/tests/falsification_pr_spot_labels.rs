@@ -190,16 +190,18 @@ fn canonical(job: &str) -> Option<String> {
 
 /// Labels a spot seat carries, as a committed dated snapshot (2026-11-19), not a live read: re-measure
 /// before trusting it for a new seat family. `x64` and `burst-public` are added on purpose (an arch
-/// label may appear on a seat, and `burst-public` is the PR-only spot label). Compared lower-case.
+/// label may appear on a seat, and `burst-public` is the PR-only spot label; `spot` is added per review of #7883,
+/// not from a live read: no spot seat was online when this was written). Compared lower-case.
 /// Any label of the generic pool-class form (letters then digits, e.g. `pool2`) also counts as seat-carried, so a
 /// class label never makes a job look safe.
-const SPOT_SEAT_LABELS: [&str; 6] = [
+const SPOT_SEAT_LABELS: [&str; 7] = [
     "self-hosted",
     "linux",
     "x64",
     "ffmpeg",
     "burst-x64",
     "burst-public",
+    "spot",
 ];
 
 fn seat_carried(l: &str) -> bool {
