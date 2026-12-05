@@ -774,6 +774,35 @@ mod tests {
     }
 
     #[test]
+    fn test_audit_collector_entry_hash_is_sha256() {
+        use sha2::{Digest, Sha256};
+
+        let mut collector = AuditCollector::new("suite");
+        collector.record(VerificationPath::new("t1"));
+        collector.record(VerificationPath::new("t2"));
+
+        for entry in collector.entries() {
+            // Canonical input: prev_hash || sequence || timestamp_ns ||
+            // len(test_id) || test_id || duration_ns (integers little-endian).
+            let mut input = Vec::new();
+            input.extend_from_slice(&entry.prev_hash);
+            input.extend_from_slice(&entry.trace.sequence.to_le_bytes());
+            input.extend_from_slice(&entry.trace.timestamp_ns.to_le_bytes());
+            let id = entry.trace.path.test_id.as_bytes();
+            input.extend_from_slice(&(id.len() as u64).to_le_bytes());
+            input.extend_from_slice(id);
+            input.extend_from_slice(&entry.trace.path.duration_ns.to_le_bytes());
+
+            let expected: [u8; 32] = Sha256::digest(&input).into();
+            assert_eq!(
+                entry.hash, expected,
+                "entry {} hash must be SHA-256 of its canonical input",
+                entry.sequence
+            );
+        }
+    }
+
+    #[test]
     fn test_audit_collector_verify_chain() {
         let mut collector = AuditCollector::new("suite");
 
