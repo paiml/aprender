@@ -139,6 +139,12 @@ fn name_field(line: usize, field: &str) -> Result<&str, BedError> {
     if field.chars().any(char::is_whitespace) {
         return Err(malformed(line, "BED_FIELD_WHITESPACE"));
     }
+    if field.chars().any(char::is_control) {
+        return Err(malformed(line, "BED_FIELD_CONTROL"));
+    }
+    if field.contains('\u{feff}') {
+        return Err(malformed(line, "BED_FIELD_BOM"));
+    }
     Ok(field)
 }
 
