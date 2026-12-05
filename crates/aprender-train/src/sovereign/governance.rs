@@ -1136,6 +1136,16 @@ mod tests {
         assert_eq!(e.hash, expected);
     }
 
+    /// Falsifier (SDG-13): no doc comment in this file may claim the audit
+    /// chain uses BLAKE3. The chain hashes are SHA-256. The needle is built
+    /// at runtime so this test does not match itself.
+    #[test]
+    fn test_audit_docs_do_not_claim_blake3() {
+        let src = include_str!("governance.rs");
+        let needle = ["BLAK", "E3"].concat();
+        assert_eq!(src.matches(&needle).count(), 0, "stale BLAKE3 claim in governance.rs");
+    }
+
     #[test]
     fn test_consent_record_fields() {
         let record = ConsentRecord {
