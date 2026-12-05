@@ -90,3 +90,8 @@ cast_sign_loss = { level = "allow", priority = 1 }
 module_name_repetitions = { level = "allow", priority = 1 }
 missing_errors_doc = { level = "allow", priority = 1 }
 missing_panics_doc = { level = "allow", priority = 1 }
+suboptimal_flops = { level = "allow", priority = 1 }
+many_single_char_names = { level = "allow", priority = 1 }
+struct_excessive_bools = { level = "allow", priority = 1 }
+missing_const_for_fn = { level = "allow", priority = 1 }
+doc_markdown = { level = "allow", priority = 1 }
