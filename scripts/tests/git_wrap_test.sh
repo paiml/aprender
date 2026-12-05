@@ -122,5 +122,27 @@ row "-C shared repo, status" "$OUT" 0 -C "$SHARED/r1" status
 row "not a repository: git's own error" "$tmp/none" 128 reset --hard
 row "no arguments" "$SHARED/r1" 1
 
+# --- scratch cleanup removes only a real non-root path (SEC011) -----------
+# scratch_cleanup DIR must refuse an empty, relative or root DIR with rc 2 and
+# remove a real scratch DIR with rc 0.
+rows=$((rows + 1))
+for bad in "" "/" "relative/dir"; do
+  rc=0
+  scratch_cleanup "$bad" 2>/dev/null || rc=$?
+  if [[ "$rc" != 2 ]]; then
+    echo "FAIL: scratch_cleanup '$bad': want rc 2, got $rc"
+    fails=$((fails + 1))
+  fi
+done
+rows=$((rows + 1))
+probe="$tmp/scratch-probe"
+mkdir -p "$probe"
+rc=0
+scratch_cleanup "$probe" || rc=$?
+if [[ "$rc" != 0 || -e "$probe" ]]; then
+  echo "FAIL: scratch_cleanup on a real scratch dir: rc $rc, still present: $([[ -e $probe ]] && echo yes || echo no)"
+  fails=$((fails + 1))
+fi
+
 echo "git-wrap: $rows rows, $fails failed"
 [[ "$fails" == 0 ]]
