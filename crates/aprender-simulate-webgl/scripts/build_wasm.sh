@@ -352,6 +352,11 @@ build_bundle() {
     local opt_tmp="${stage_dir}/sim_web_bg.opt.wasm"
     wasm-opt \
         -Oz \
+        --enable-bulk-memory \
+        --enable-nontrapping-float-to-int \
+        --enable-sign-ext \
+        --enable-mutable-globals \
+        --enable-reference-types \
         --strip-debug \
         --strip-producers \
         -o "${opt_tmp}" \
