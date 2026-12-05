@@ -1,0 +1,297 @@
+//! BED3 and BED6 read (`BIO-BED-001`, slice 1: parse; write follows).
+//!
+//! Columns 4, 5 and 7 to 12 are refused by name. Tab-delimited lines are data.
+
+use std::fmt;
+
+/// Strand of a BED6 feature: `+`, `-`, or `.` (no strand, UCSC BED6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strand {
+    Plus,
+    Minus,
+    Unstranded,
+}
+
+/// The BED6 columns, present only on a six-column record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bed6 {
+    pub name: String,
+    pub score: u32,
+    pub strand: Strand,
+}
+
+/// One BED3 or BED6 record. `start` is 0-based, `end` is exclusive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BedRecord {
+    pub chrom: String,
+    pub start: u64,
+    pub end: u64,
+    pub bed6: Option<Bed6>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BedError {
+    Malformed { line: usize, rule: &'static str },
+    UnsupportedColumns { line: usize, columns: usize },
+}
+
+impl fmt::Display for BedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Malformed { line, rule } => {
+                write!(f, "BIO_ERR_{rule}: line {line} is not valid BED")
+            }
+            Self::UnsupportedColumns { line, columns } => write!(
+                f,
+                "BIO_ERR_BED_UNSUPPORTED_COLUMNS: line {line} has {columns} columns"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BedError {}
+
+pub fn parse(text: &str) -> Result<Vec<BedRecord>, BedError> {
+    let mut records = Vec::new();
+    let mut width = None;
+    for (index, raw) in text.lines().enumerate() {
+        let line = index + 1;
+        if raw.contains('\r') {
+            return Err(malformed(line, "BED_FIELD_WHITESPACE"));
+        }
+        if is_header(raw) {
+            continue;
+        }
+        let fields: Vec<&str> = raw.split('\t').collect();
+        match fields.len() {
+            3 | 6 if width.is_some_and(|w| w != fields.len()) => {
+                return Err(malformed(line, "BED_COLUMN_COUNT"))
+            }
+            3 => records.push(parse_bed3(line, &fields)?),
+            6 => records.push(parse_bed6(line, &fields)?),
+            4 | 5 | 7..=12 => {
+                return Err(BedError::UnsupportedColumns {
+                    line,
+                    columns: fields.len(),
+                })
+            }
+            _ => return Err(malformed(line, "BED_COLUMN_COUNT")),
+        }
+        width = Some(fields.len());
+    }
+    Ok(records)
+}
+
+fn malformed(line: usize, rule: &'static str) -> BedError {
+    BedError::Malformed { line, rule }
+}
+
+fn is_header(raw: &str) -> bool {
+    if raw.contains('\t') {
+        return false;
+    }
+    raw.starts_with('#')
+        || ["track", "browser"].iter().any(|kw| {
+            raw == *kw
+                || raw
+                    .strip_prefix(kw)
+                    .is_some_and(|rest| rest.starts_with(' '))
+        })
+}
+
+fn parse_bed3(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
+    let chrom = name_field(line, fields[0])?;
+    let start = coordinate(line, fields[1])?;
+    let end = coordinate(line, fields[2])?;
+    if end < start {
+        return Err(malformed(line, "BED_END_BEFORE_START"));
+    }
+    Ok(BedRecord {
+        chrom: chrom.to_string(),
+        start,
+        end,
+        bed6: None,
+    })
+}
+
+fn parse_bed6(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
+    let mut record = parse_bed3(line, &fields[..3])?;
+    let name = name_field(line, fields[3])?;
+    let score = score(line, fields[4])?;
+    let strand = match name_field(line, fields[5])? {
+        "+" => Strand::Plus,
+        "-" => Strand::Minus,
+        "." => Strand::Unstranded,
+        _ => return Err(malformed(line, "BED_STRAND")),
+    };
+    record.bed6 = Some(Bed6 {
+        name: name.to_string(),
+        score,
+        strand,
+    });
+    Ok(record)
+}
+
+fn name_field(line: usize, field: &str) -> Result<&str, BedError> {
+    if field.is_empty() {
+        return Err(malformed(line, "BED_EMPTY_FIELD"));
+    }
+    if field.chars().any(char::is_whitespace) {
+        return Err(malformed(line, "BED_FIELD_WHITESPACE"));
+    }
+    Ok(field)
+}
+
+/// ASCII digits only: `str::parse` would also accept a leading `+`.
+fn all_digits(field: &str) -> bool {
+    !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn coordinate(line: usize, field: &str) -> Result<u64, BedError> {
+    name_field(line, field)?;
+    if !all_digits(field) {
+        return Err(malformed(line, "BED_COORD_NOT_INTEGER"));
+    }
+    field
+        .parse()
+        .map_err(|_| malformed(line, "BED_COORD_NOT_INTEGER"))
+}
+
+fn score(line: usize, field: &str) -> Result<u32, BedError> {
+    name_field(line, field)?;
+    match field.parse::<u32>() {
+        Ok(value) if all_digits(field) && value <= 1000 => Ok(value),
+        _ => Err(malformed(line, "BED_SCORE_RANGE")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(text: &str) -> BedError {
+        parse(text).expect_err("expected a refusal")
+    }
+
+    #[test]
+    fn parses_bed3_and_bed6() {
+        let got = parse("chr1\t100\t200\nchr2\t0\t5\r\n").expect("valid BED3");
+        let spans: Vec<_> = got.iter().map(|r| (&r.chrom[..], r.start, r.end)).collect();
+        assert_eq!(spans, [("chr1", 100, 200), ("chr2", 0, 5)]);
+        let text = "chr1\t1\t2\tp\t500\t+\nchr1\t3\t4\tp\t500\t-\nchr1\t5\t6\tp\t500\t.\n";
+        let strands: Vec<_> = parse(text)
+            .expect("valid BED6")
+            .iter()
+            .filter_map(|r| r.bed6.as_ref().map(|b| b.strand))
+            .collect();
+        assert_eq!(strands, [Strand::Plus, Strand::Minus, Strand::Unstranded]);
+    }
+
+    #[test]
+    fn headers_skip_only_without_a_tab_and_count_in_line_numbers() {
+        let text = "track name=x\n#comment\nbrowser position chr1\nchr1\t1\t2\nchr1\t5\t2\n";
+        assert_eq!(refused(text), malformed(5, "BED_END_BEFORE_START"));
+        assert_eq!(
+            refused("browser 1\t5\t10\n"),
+            malformed(1, "BED_FIELD_WHITESPACE")
+        );
+        assert_eq!(parse("#chr1\t1\t2\n").expect("tab is data").len(), 1);
+        assert_eq!(parse("track\t1\t2\n").expect("tab is data").len(), 1);
+        assert_eq!(
+            refused("#chrom\tstart\tend\n"),
+            malformed(1, "BED_COORD_NOT_INTEGER")
+        );
+    }
+
+    #[test]
+    fn refuses_each_rule_by_name() {
+        let thirteen = "chr1\t1\t2\tx\tx\tx\tx\tx\tx\tx\tx\tx\tx\n";
+        let cases = [
+            ("chr1\n", malformed(1, "BED_COLUMN_COUNT")),
+            ("\n", malformed(1, "BED_COLUMN_COUNT")),
+            ("chr1\t1\n", malformed(1, "BED_COLUMN_COUNT")),
+            (thirteen, malformed(1, "BED_COLUMN_COUNT")),
+            (
+                "chr1\t1\t2\nchr1\t1\t2\tp\t5\t+\n",
+                malformed(2, "BED_COLUMN_COUNT"),
+            ),
+            (
+                "chr1\t1\t2\tp\t5\t+\nchr1\t1\t2\n",
+                malformed(2, "BED_COLUMN_COUNT"),
+            ),
+            (
+                "chr1\t1\t2\tn\n",
+                BedError::UnsupportedColumns {
+                    line: 1,
+                    columns: 4,
+                },
+            ),
+            (
+                "chr1\t1\t2\tn\t5\n",
+                BedError::UnsupportedColumns {
+                    line: 1,
+                    columns: 5,
+                },
+            ),
+            (
+                "chr1\t1\t2\ta\t1\t+\t1\n",
+                BedError::UnsupportedColumns {
+                    line: 1,
+                    columns: 7,
+                },
+            ),
+            ("chr1\t+1\t2\n", malformed(1, "BED_COORD_NOT_INTEGER")),
+            ("chr1\t-1\t2\n", malformed(1, "BED_COORD_NOT_INTEGER")),
+            ("chr1\t1\t2.5\n", malformed(1, "BED_COORD_NOT_INTEGER")),
+            (
+                "chr1\t18446744073709551616\t1\n",
+                malformed(1, "BED_COORD_NOT_INTEGER"),
+            ),
+            ("chr1\t9\t3\n", malformed(1, "BED_END_BEFORE_START")),
+            ("\t1\t2\n", malformed(1, "BED_EMPTY_FIELD")),
+            ("chr1\t \t2\n", malformed(1, "BED_FIELD_WHITESPACE")),
+            ("chr1\t1\t2\tp\t\t+\n", malformed(1, "BED_EMPTY_FIELD")),
+            ("chr1\t1\t2\tp\t5\tx\n", malformed(1, "BED_STRAND")),
+            ("chr1\t1\t2\tp\t5\t\n", malformed(1, "BED_EMPTY_FIELD")),
+            (
+                "chr1\t1\t2\tp\t5\t+ \n",
+                malformed(1, "BED_FIELD_WHITESPACE"),
+            ),
+            (
+                "chr1\t1\t2\tp\t5\t \n",
+                malformed(1, "BED_FIELD_WHITESPACE"),
+            ),
+            ("chr1\t1\t2\tp\t1001\t+\n", malformed(1, "BED_SCORE_RANGE")),
+            ("chr1\t1\t2\tp\t-1\t+\n", malformed(1, "BED_SCORE_RANGE")),
+            ("chr1\t1\t2\tp\t+5\t+\n", malformed(1, "BED_SCORE_RANGE")),
+            ("chr1\t1\t2\tp\tabc\t+\n", malformed(1, "BED_SCORE_RANGE")),
+            ("chr1\t1\t2\rx\n", malformed(1, "BED_FIELD_WHITESPACE")),
+        ];
+        for (text, want) in cases {
+            assert_eq!(refused(text), want, "input {text:?}");
+        }
+    }
+
+    #[test]
+    fn valid_edges_and_empty_inputs_parse() {
+        assert!(parse("chr1\t1\t2\tp\t0\t+\n").is_ok());
+        assert!(parse("chr1\t1\t2\tp\t1000\t+\n").is_ok());
+        assert_eq!(parse("chr1\t4\t4\n").expect("zero-length").len(), 1);
+        assert_eq!(parse("").expect("empty").len(), 0);
+        assert_eq!(parse("track name=x\n").expect("header only").len(), 0);
+    }
+
+    #[test]
+    fn display_names_the_rule_code_and_line() {
+        let e = malformed(3, "BED_ROW");
+        assert_eq!(e.to_string(), "BIO_ERR_BED_ROW: line 3 is not valid BED");
+        let cols = BedError::UnsupportedColumns {
+            line: 1,
+            columns: 4,
+        };
+        assert_eq!(
+            cols.to_string(),
+            "BIO_ERR_BED_UNSUPPORTED_COLUMNS: line 1 has 4 columns"
+        );
+    }
+}
