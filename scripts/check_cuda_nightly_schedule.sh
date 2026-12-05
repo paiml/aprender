@@ -3,11 +3,14 @@
 # serve regression, #3596 / #4214). The lane stays runnable by workflow_dispatch.
 # Usage: check_cuda_nightly_schedule.sh [WORKFLOW]
 #
-# Fails closed. This is a line guard, not a YAML parser, so it refuses broadly:
-# only whole-line comments (first non-blank character '#') are ignored. On the
-# remaining text it fails on the words schedule or cron in any form (bare,
-# quoted, flow, spaced, explicit '?' key, inline) and on any \x \u \U escape,
-# which could hide the words inside a key. A commented-out trigger passes.
+# Only the top-level on: block decides triggers, so only that block is judged.
+# This is a line guard, not a YAML parser, so it refuses broadly inside the block:
+#   - the words schedule or cron in any form (bare, quoted, flow, spaced, inline);
+#   - any \x \u \U escape, and any backslash at end of line (a double-quoted key
+#     can be split across lines with a trailing backslash);
+#   - an explicit '?' key or a '!' tag, which hide keys from the line match.
+# workflow_dispatch must be a two-space-indented key line in that block.
+# Whole-line comments are ignored, so a commented-out trigger passes.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,13 +24,25 @@ fi
 # Active text: the workflow with whole-line comments removed.
 active="$(sed -e '/^[[:space:]]*#/d' -- "$wf")"
 
-if printf '%s\n' "$active" | grep -Eiq 'schedule|cron|\\[xuU]'; then
-    echo "FAIL cuda-nightly schedule guard: an active schedule trigger (or an escape that could hide one) is present in $wf"
+# The top-level on: block: from the on: line to the next unindented key.
+block="$(printf '%s\n' "$active" | awk '
+    /^["'\'']?on["'\'']?[[:space:]]*:/ { f = 1; print; next }
+    f && /^[^[:space:]]/ { f = 0 }
+    f { print }
+')"
+
+if [ -z "$block" ]; then
+    echo "FAIL cuda-nightly schedule guard: no top-level on: block in $wf"
     exit 1
 fi
 
-if ! printf '%s\n' "$active" | grep -Eq '(^|[^[:alnum:]_-])["'\'']?workflow_dispatch["'\'']?[[:space:]]*:'; then
-    echo "FAIL cuda-nightly schedule guard: workflow_dispatch trigger is missing in $wf"
+if printf '%s\n' "$block" | grep -Eiq 'schedule|cron|\\[xuU]|\\[[:space:]]*$|(^|[[:space:]{,[-])[?!]'; then
+    echo "FAIL cuda-nightly schedule guard: an active schedule trigger (or a construct that could hide one) is in the on: block of $wf"
+    exit 1
+fi
+
+if ! printf '%s\n' "$block" | grep -Eq '^[[:space:]]{2}workflow_dispatch:'; then
+    echo "FAIL cuda-nightly schedule guard: workflow_dispatch trigger is missing from the on: block of $wf"
     exit 1
 fi
 
