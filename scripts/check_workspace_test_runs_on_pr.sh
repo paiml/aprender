@@ -10,6 +10,11 @@
 #        bash scripts/check_workspace_test_runs_on_pr.sh --self-test   (known-bad fixtures must be refused)
 set -euo pipefail
 
+# The reuse and guard results a merge_group run of the gate reads (the shape `res` expects: a JSON object per needs key).
+GATE_GRD='{"guard-tree":{"result":"success"},"guard-cargo":{"result":"success"}}'
+GATE_X86='{"sov.gate":{"result":"success"}}'
+GATE_DET='{"determinism-compare":{"result":"success"}}'
+
 # if_line FILE JOB: the job's `if:` expression, without the key and without a trailing YAML comment.
 # One awk pass over the file, no producer pipe: an early exit cannot SIGPIPE a reader under pipefail.
 if_line() {
@@ -43,22 +48,40 @@ eval_if() {
   return 1
 }
 
-# gate_script FILE: the first block-scalar `run:` script of the gate job, dedented to its first line's indent;
-# empty when there is none. Accepts only the key form `run: |` or `run: |-` (the shape ci.yml uses); any other
-# shape, such as `- run: |`, yields no script and is refused. One awk pass.
+# gate_script FILE: EVERY block-scalar `run:` script of the gate job, each dedented to its first line's indent and
+# separated by a blank line, in file order. Accepts only the key form `run: |` or `run: |-`; any other run shape is
+# refused by gate_refusals, so nothing here is silently skipped. One awk pass.
 gate_script() {
   awk '
     function lead(s) { match(s, /^ */); return RLENGTH }
     !job && /^  gate:[ \t]*(#.*)?$/ { job = 1; next }
     job && (/^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/ || /^[^ #]/) { exit }
-    job && !on && /^ *run: \|-?[ \t]*$/ { k = lead($0); on = 1; next }
+    job && on && $0 !~ /^[ \t]*$/ && lead($0) <= k { on = 0 }
+    job && !on && /^ *run: \|-?[ \t]*$/ { k = lead($0); on = 1; ind = 0; if (n++) print ""; next }
     on {
       if ($0 ~ /^[ \t]*$/) { print ""; next }
-      if (lead($0) <= k) exit
       if (!ind) ind = lead($0)
       if (lead($0) >= ind) print substr($0, ind + 1)
       else { s = $0; sub(/^ +/, "", s); print s }
     }' "$1"
+}
+
+# gate_refusals FILE: one line per gate-job shape the guard cannot read, empty when every run is understood.
+# Refused: a run: key that is not `run: |`/`run: |-` (or the one known single-line gate_truth step, which only
+# runs off pull_request); an `if:` on the step that holds an inline script; continue-on-error anywhere in the
+# gate job; a gate job `if:` other than always(). Comment lines are skipped. One awk pass.
+gate_refusals() {
+  awk '
+    !job && /^  gate:[ \t]*(#.*)?$/ { job = 1; next }
+    job && (/^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/ || /^[^ #]/) { exit }
+    job && /^ *#/ { next }
+    job && /^    if:/ && $0 != "    if: always()" { print "gate job if: is not always(): " $0 }
+    job && /^      - / { sif = 0 }
+    job && /^        if:/ { sif = 1 }
+    job && /continue-on-error/ { print "continue-on-error in gate job: " $0 }
+    job && /(^|[ -])run:/ && !/^ *run: \|-?[ \t]*$/ && !/^ *run: sh scripts\/ci\/gate_truth_test\.sh[ \t]*$/ { print "unaccepted run: shape in gate job: " $0 }
+    job && /^ *run: \|-?[ \t]*$/ && sif { print "gate step with an inline script carries an if: " $0 }
+  ' "$1"
 }
 
 # gate_wt_binding FILE: every `WT:` value in the gate job, one per line, without a trailing YAML comment.
@@ -103,6 +126,14 @@ check_guard() {
     fail=1
   fi
 
+  local refusals line_out
+  refusals="$(gate_refusals "$wf")"
+  while IFS= read -r line_out; do
+    [ -n "$line_out" ] || continue
+    echo "FAIL: $line_out"
+    fail=1
+  done <<< "$refusals"
+
   GUARD_TMP="$(mktemp -d "${TMPDIR:-/tmp}/wt-guard.XXXXXX")"
   tmp="$GUARD_TMP"
   body="$(gate_script "$wf")"
@@ -128,10 +159,13 @@ check_guard() {
 }
 
 # gate_case SCRIPT EVENT RESULT pass|fail: runs the gate script for EVENT whose workspace-test is RESULT.
-# Only pull_request + success can pass: on merge_group the script has no other path to success in this harness.
+# The harness gives every input the gate reads a value that a real run of that event would produce (a merge_group
+# run has its guard and reuse results and no advisories job; a pull_request run has pr-light and pr-fast). So a pass
+# is the gate's own verdict on WT, not a missing variable, and a fail on the WT line is the one that counts.
 gate_case() {
   local rc=0 want="$4"
   env -i PATH="$PATH" EVT="$2" WT="$3" MST=success PRL=success PRF=success DRAFT=false \
+    GRDR=success GRD="$GATE_GRD" X86="$GATE_X86" DET="$GATE_DET" MG=skipped ADV=skipped MG_X86= MG_DET= \
     bash "$1" >/dev/null 2>&1 || rc=$?
   if { [ "$rc" -eq 0 ] && [ "$want" = pass ]; } || { [ "$rc" -ne 0 ] && [ "$want" = fail ]; }; then
     return 0
