@@ -30,6 +30,7 @@ pub mod mount;
 pub mod notebook;
 pub mod router;
 pub mod shell_autocomplete;
+pub(crate) mod socket_wiring;
 pub mod storage;
 pub mod video_ops;
 

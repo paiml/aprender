@@ -490,6 +490,15 @@ jobs:
                   ;;
               esac
               ;;
+            schedule)
+              # #8029: a scheduled run is on main and carries no event base. HEAD IS the origin/main
+              # tip there, so the tip comparand compares HEAD with itself (vacuous). Its base is the
+              # first parent, the commit the last change landed on: the same rule as a tag push (#5172).
+              git rev-parse -q --verify 'HEAD^1' >/dev/null 2>&1 \
+                || bash scripts/ci/fetch_p6.sh --no-tags --depth=2 origin "${GITHUB_SHA}"
+              base="$(git rev-parse -q --verify 'HEAD^1^{commit}' || true)"
+              printf 'refinement base: scheduled run %s has no event base; using its first parent %s\n' "${GITHUB_SHA}" "${base:-<none>}"
+              ;;
             workflow_dispatch)
               bash scripts/ci/fetch_p6.sh --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
               printf 'refinement base: origin/main tip %s (workflow_dispatch has no event base)\n' "$(git rev-parse origin/main)"
@@ -718,6 +727,19 @@ jobs:
           yq_ver="$("$yq_src" --version)" || true
           grep -Eq 'version v4\.52\.2$' <<<"$yq_ver" || { echo "::error::yq at $yq_src is not v4.52.2"; exit 1; }
           cp "$yq_src" "${GITHUB_WORKSPACE}/.ci-bin/yq"
+          # jq 1.8.2 for the one-gate parity self-test (its --live mode).
+          # The sovereign-ci image ships no jq, so stage the same pinned, sha256-verified asset
+          # ci.yml's x86-main pin step uses, under .ci-bin where the container's PATH prefix reads it.
+          case "$(uname -m)" in
+            x86_64) jq_url="https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64"; jq_sha256=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f ;;
+            aarch64 | arm64) jq_url="https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64"; jq_sha256=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309 ;;
+            *) echo "::error::no pinned jq for arch $(uname -m)"; exit 1 ;;
+          esac
+          curl -fsSL --retry 3 --retry-delay 5 -o "${GITHUB_WORKSPACE}/.ci-bin/jq" "$jq_url"
+          printf '%s  %s\n' "$jq_sha256" "${GITHUB_WORKSPACE}/.ci-bin/jq" | sha256sum -c -
+          chmod +x "${GITHUB_WORKSPACE}/.ci-bin/jq"
+          jq_ver=$("${GITHUB_WORKSPACE}/.ci-bin/jq" --version)
+          [ "$jq_ver" = "jq-1.8.2" ] || { echo "::error::the pinned jq reports '$jq_ver', not jq-1.8.2"; exit 1; }
           docker run --rm \
           -e CI -e GITHUB_ACTIONS -e GITHUB_REF -e GITHUB_SHA -e GITHUB_REPOSITORY -e GITHUB_RUN_ID -e GITHUB_EVENT_NAME -e GITHUB_WORKFLOW \
             -v "${GITHUB_WORKSPACE}:/workspace" \
@@ -918,8 +940,8 @@ jobs:
           done
           exit "$rc"
       # BSE-17 quick tier, part 2: every test target that reads the tree, from
-      # scripts/tree_reader_tests.txt (derived; the guard has already proved the
-      # registry equals the sources in this run).
+      # `scripts/check_tree_reader_tests.sh --print` (derived from the sources on this run; there is no
+      # list file to drift).
       #
       # PMAT-1098 (#3084) — ONE BUILD GRAPH. This step used to expand `targets`
       # into a `&&` chain of one `cargo nextest run -p CRATE ...` per crate: 26
@@ -942,7 +964,7 @@ jobs:
       # `--exclude` crates are held verbatim from the full tier's `--workspace
       # --lib` line above and for the same reason stated there — under --workspace
       # feature unification pulls the cuda driver in, and those crates have their
-      # own steps. None of them appears in the registry (check_tree_reader_tests.sh
+      # own steps. None of them appears in the derived list (check_tree_reader_tests.sh
       # reads this exclude list out of this file and drops their targets), so the
       # exclusion removes nothing the filterset asks for.
       - name: "Σ-executed: keep the quick selected-crates junit (the next nextest run overwrites it)"
@@ -977,7 +999,7 @@ jobs:
           # on 17 min of tests. A token is crate:--lib[:MOD] | crate:--bins |
           # crate:--test:NAME, so the package is the first field. The three
           # GPU/SIMD crates are excluded by the registry guard already
-          # (check_tree_reader_tests.sh); filtered here again so a registry
+          # (check_tree_reader_tests.sh); filtered here again so a derived
           # drift can never pull them into a clean-room run.
           pkgs="$(printf '%s\n' "${targets[@]}" | cut -d: -f1 | sort -u \
                   | grep -vxE 'aprender-(gpu|cuda-edge|compute)' | sed 's/^/-p /' | tr '\n' ' ')"
@@ -2084,6 +2106,12 @@ jobs:
             exec setsid --wait bash scripts/check_verifier_pinning.sh
           fi
           printf "host build env: RUSTFLAGS=[%s] CARGO_INCREMENTAL=[%s] CARGO_PROFILE=[%s]\n" "${RUSTFLAGS:-}" "${CARGO_INCREMENTAL:-}" "$(env | grep -c ^CARGO_PROFILE_ || true)"
+          # the probe rows 16a-16e must hold before the mount is trusted (a failing row fails this step)
+          bash "$root/scripts/ci/sccache_probe.sh" --self-test
+          # the host probe above checks the host uid; sccache writes as the container uid, so check the mount from inside the image (else a temp dir)
+          # created on the host first: a missing bind source is made root-owned by the docker daemon
+          mkdir -p "$sc" 2>/dev/null || true
+          sc=$(bash "$root/scripts/ci/sccache_probe.sh" --in-container "$sc" "$img")
           mkdir -p "$ch" "$sc"
           # one mount when CARGO_HOME is ~/.cargo (a second -v of the same target is a docker error)
           if [ "$ch" = "$ca" ]; then mounts=(-v "$ca:$ca"); else mounts=(-v "$ca:$ca:ro" -v "$ch:$ch"); fi

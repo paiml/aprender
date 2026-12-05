@@ -82,7 +82,9 @@ pub struct CodebaseScore {
     pub path: String,
     pub contract_coverage: f64,
     pub binding_completeness: f64,
-    pub mean_contract_score: f64,
+    /// D3: mean composite of bound contracts (0.0-1.0). `None` means not measured
+    /// (no bound contracts); `Some(0.0)` is a measured zero (#7912).
+    pub mean_contract_score: Option<f64>,
     pub proof_depth_dist: f64,
     pub drift: f64,
     /// D6: Reverse coverage (0.0-1.0) — fraction of pub fns with bindings.
@@ -171,10 +173,11 @@ impl fmt::Display for CodebaseScore {
         )?;
         writeln!(
             f,
-            "  Coverage: {:.0}% | Binding: {:.0}% | MeanScore: {:.2} | ProofDepth: {:.2} | Drift: {:.2}",
+            "  Coverage: {:.0}% | Binding: {:.0}% | MeanScore: {} | ProofDepth: {:.2} | Drift: {:.2}",
             self.contract_coverage * 100.0,
             self.binding_completeness * 100.0,
-            self.mean_contract_score,
+            self.mean_contract_score
+                .map_or_else(|| "not measured".to_string(), |v| format!("{v:.2}")),
             self.proof_depth_dist,
             self.drift,
         )?;
