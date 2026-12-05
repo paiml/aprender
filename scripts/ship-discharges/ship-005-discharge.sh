@@ -147,7 +147,7 @@ fi
 
 # --- Step 4: emit evidence JSON -----------------------------------------
 HOSTNAME_VAL="$(hostname)"
-APR_VERSION="$( { "$APR_BINARY" --version 2>/dev/null || true; } | head -n 1 )"; APR_VERSION="${APR_VERSION:-unknown}"
+APR_VERSION="$("$APR_BINARY" --version 2>/dev/null)" || APR_VERSION=""; APR_VERSION="${APR_VERSION%%$'\n'*}"; APR_VERSION="${APR_VERSION:-unknown}"
 # Records the real day the discharge ran (audit trail). SOURCE_DATE_EPOCH,
 # when a caller sets it (e.g. to reproduce byte-identical evidence in a
 # test), pins the date instead of reading the live clock.

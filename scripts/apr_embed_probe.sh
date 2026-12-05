@@ -21,8 +21,9 @@ mkdir -p "${LOGS}"
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "${SCRATCH}"' EXIT
 
+APR_VERSION_FULL="$("${APR}" --version || true)"
 printf '# apr=%s model_sha256=%s timeout_s=%s\n' \
-    "$("${APR}" --version | head -n 1)" "$(sha256sum "${MODEL}" | cut -d' ' -f1)" "${TIMEOUT_S}" > "${OUT}"
+    "${APR_VERSION_FULL%%$'\n'*}" "$(sha256sum "${MODEL}" | cut -d' ' -f1)" "${TIMEOUT_S}" > "${OUT}"
 printf 'verb\texit\tfirst_line\n' >> "${OUT}"
 
 n=0

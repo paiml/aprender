@@ -7,8 +7,13 @@ W="$(mktemp -d)"; trap 'rm -rf "${W:?}"' EXIT
 printf 'x' > "$W/m.gguf"
 printf 'explain\tE001\n' > "$W/table.tsv"
 APR_EMBED_PROBE_TABLE="$W/table.tsv" bash scripts/apr_embed_probe.sh "$W/m.gguf" "$W/m.gguf" "$W/out.tsv" > /dev/null
-n_hdr=$(grep -c '^# apr=' "$W/out.tsv")
+n_hdr=$(grep -c '^# apr=' "$W/out.tsv" || true)
 [ "$n_hdr" -eq 1 ] || { echo "FAIL: want one '# apr=' header, got $n_hdr"; exit 1; }
+grep -qE '^# apr=.+ model_sha256=' "$W/out.tsv" || { echo "FAIL: '# apr=' header carries no version"; exit 1; }
+# The probe must read line 1 of a binary whose --version really ends in the trailer.
+. scripts/apr_bin.sh
+last=$("$APR" --version | tail -n 1)
+[ "$last" = "paiml.com" ] || { echo "FAIL: apr --version does not end with paiml.com: $last"; exit 1; }
 if grep -qxF 'paiml.com' "$W/out.tsv"; then echo "FAIL: bare paiml.com row in the TSV"; exit 1; fi
 bad=$(grep -vE '^#|^verb	' "$W/out.tsv" | awk -F'\t' 'NF!=3' | wc -l)
 [ "$bad" -eq 0 ] || { echo "FAIL: $bad malformed rows"; exit 1; }
