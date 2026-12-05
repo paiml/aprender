@@ -83,6 +83,9 @@ fn record(start: usize, h: &str, s: &str, p: &str, q: &str) -> Result<FastqRecor
     if name.is_empty() {
         return Err(refuse(start, "FASTQ_EMPTY_FIELD"));
     }
+    if name.starts_with(' ') {
+        return Err(refuse(start, "FASTQ_WHITESPACE"));
+    }
     check_line(seq_line, s, false)?;
     if s.is_empty() {
         return Err(refuse(seq_line, "FASTQ_EMPTY_FIELD"));
@@ -90,6 +93,7 @@ fn record(start: usize, h: &str, s: &str, p: &str, q: &str) -> Result<FastqRecor
     if !s.bytes().all(|b| b.is_ascii_alphabetic()) {
         return Err(refuse(seq_line, "FASTQ_SEQUENCE_BYTE"));
     }
+    check_line(plus_line, p, true)?;
     if !(p == "+" || p.strip_prefix('+') == Some(name)) {
         return Err(refuse(plus_line, "FASTQ_SEPARATOR"));
     }
@@ -148,6 +152,29 @@ mod tests {
         assert_eq!(refused("@r\nAC GT\n+\nIIII\n"), (2, "FASTQ_WHITESPACE"));
         assert_eq!(refused("@r\nACGT\n+\nII II\n"), (4, "FASTQ_WHITESPACE"));
         assert_eq!(refused("@r \nACGT\n+\nIIII\n"), (1, "FASTQ_WHITESPACE"));
+    }
+
+    #[test]
+    fn refuses_leading_space_in_header() {
+        assert_eq!(refused("@ desc\nACGT\n+\nIIII\n"), (1, "FASTQ_WHITESPACE"));
+        assert_eq!(refused("@ \nACGT\n+\nIIII\n"), (1, "FASTQ_WHITESPACE"));
+    }
+
+    #[test]
+    fn checks_separator_line_bytes_before_matching() {
+        assert_eq!(refused("@r\nACGT\n+\r\nIIII\n"), (3, "FASTQ_WHITESPACE"));
+        assert_eq!(refused("@r\nACGT\n+\t\nIIII\n"), (3, "FASTQ_WHITESPACE"));
+        assert_eq!(
+            refused("@r\nACGT\n+\x01\nIIII\n"),
+            (3, "FASTQ_CONTROL_BYTE")
+        );
+        assert_eq!(refused("@r\nACGT\n+\u{e9}\nIIII\n"), (3, "FASTQ_NON_ASCII"));
+    }
+
+    #[test]
+    fn accepts_interior_space_in_separator_name_matching_header() {
+        let recs = parse("@r1 lane=2\nACGT\n+r1 lane=2\nIIII\n").unwrap();
+        assert_eq!(recs[0].name, "r1 lane=2");
     }
 
     #[test]
