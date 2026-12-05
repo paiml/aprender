@@ -22,19 +22,18 @@ JOBS="mg-reuse-self-test ci-gate gate"
 # containing ARM (any case): a label list is an AND, so a mixed arm can never run on an x86 runner.
 SQ="'"
 DQ='"'
-TOK="${DQ}?[A-Za-z0-9_.-]+${DQ}?"
+TOK="([A-Za-z0-9_.-]+|${DQ}[A-Za-z0-9_.-]+${DQ})"
 LIST="${TOK}([[:space:]]*,[[:space:]]*${TOK})*"
-OPEN="([$][{][{][[:space:]]*)?"
-FJ_RE="^[[:space:]]*${OPEN}fromJSON[(]${SQ}[[][[:space:]]*(${LIST})[[:space:]]*[]]${SQ}[)][[:space:]]*([}][}])?[[:space:]]*\$"
-BR_RE="^[[:space:]]*${OPEN}[[][[:space:]]*(${LIST})[[:space:]]*[]][[:space:]]*([}][}])?[[:space:]]*\$"
+FJ_RE="^[[:space:]]*fromJSON[(]${SQ}[[][[:space:]]*(${LIST})[[:space:]]*[]]${SQ}[)][[:space:]]*\$"
+BR_RE="^[[:space:]]*[[][[:space:]]*(${LIST})[[:space:]]*[]][[:space:]]*\$"
 
-# Succeed if arm $1 (one "||" branch of runs-on) is a whole x86 list per the grammar above.
+# Succeed if arm $1 (one "||" branch of the expression body) is a whole x86 list per the grammar above.
+# A branch that still holds "&&" after the condition is dropped is checked as its last part only.
 arm_ok() {
   local a=$1 list t has=0
   a=${a##*&&}
-  # group 1 is the optional "${{" prefix, group 2 is the list
-  if [[ $a =~ $FJ_RE ]]; then list=${BASH_REMATCH[2]}
-  elif [[ $a =~ $BR_RE ]]; then list=${BASH_REMATCH[2]}
+  if [[ $a =~ $FJ_RE ]]; then list=${BASH_REMATCH[1]}
+  elif [[ $a =~ $BR_RE ]]; then list=${BASH_REMATCH[1]}
   else return 1
   fi
   local toks
@@ -44,7 +43,7 @@ arm_ok() {
     t=${t//${DQ}/}
     case $t in
       X64|burst-x64) has=1 ;;
-      *[Aa][Rr][Mm]*) return 1 ;;
+      *[Aa][Rr][Mm]*|*[Aa][Rr][Cc][Hh]*) return 1 ;;
     esac
   done
   [ "$has" = 1 ]
@@ -52,11 +51,20 @@ arm_ok() {
 
 # Succeed if every "||" arm of the runs-on value $1 is an x86 arm.
 value_ok() {
-  local arm
-  [ -n "$1" ] || return 1
+  local v=$1 arm last
+  [ -n "$v" ] || return 1
+  if [[ $v =~ ^[[:space:]]*[$][{][{](.*)[}][}][[:space:]]*$ ]]; then
+    v=${BASH_REMATCH[1]}
+  else
+    # bare form: one flow list, no expression and no "||"
+    [[ $v =~ ^[[:space:]]*[[] && $v != *'||'* ]] || return 1
+  fi
+  # the last "||" branch must be unconditional, or the expression can evaluate to false
+  last=${v##*'||'}
+  [[ $last != *'&&'* ]] || return 1
   while IFS= read -r arm; do
     arm_ok "$arm" || return 1
-  done <<< "${1//\|\|/$'\n'}"
+  done <<< "${v//\|\|/$'\n'}"
 }
 
 bad_jobs() {
@@ -64,15 +72,18 @@ bad_jobs() {
   for j in $JOBS; do
     line=$(awk -v j="$j" '
       # a job header may carry a trailing YAML comment ("  gate: # note"); it still starts or ends a job
-      $0 ~ "^  "j":([[:space:]]+#.*)?[[:space:]]*$" { in_j=1; found=1; cont=0; next }
-      in_j && /^  [A-Za-z0-9_-]+:([[:space:]]+#.*)?[[:space:]]*$/ { in_j=0 }
+      # a second header for the same job is refused (duplicate keys are ambiguous)
+      $0 ~ "^  "j":([[:space:]]+#.*)?[[:space:]]*$" { if (found) bad=1; in_j=1; found=1; cont=0; next }
+      # any other key at column 0 or 2 ends the job, quoted, anchored or spaced keys included
+      in_j && /^[^ #]|^  [^ #]/ { in_j=0 }
       in_j && cont {
         if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
         # the next content line must be a sibling job key (4 spaces, then a name and ":")
-        if ($0 !~ /^    [A-Za-z_][A-Za-z0-9_-]*:/) bad=1
+        if ($0 !~ /^    [A-Za-z_][A-Za-z0-9_-]*:([[:space:]]|$)/) bad=1
         cont=0
       }
       in_j && /^    runs-on:/ {
+        if (seen) bad=1
         seen=1; cont=1
         v=$0; sub(/^    runs-on:/,"",v)
         if (v ~ /#/ || v ~ /\\/ || v ~ /^[[:space:]]*$/) bad=1
@@ -204,11 +215,27 @@ EOF
   # a sibling job header with a trailing YAML comment ends the job: its X64 runs-on must not overwrite gate's ARM value
   awk -v j=gate '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print "    runs-on: [self-hosted, Linux, ARM64]"; print "    timeout-minutes: 5"; print "  other-job: # note"; print "    runs-on: [self-hosted, Linux, X64]"; next} {print}' "$base" > "$t/m.yml"
   [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: trailing-comment job header did not end gate's job"; exit 1; }
+  # fail-closed cases found in review: conditional-only arm, aarch64 label, unbalanced quote, bare fromJSON,
+  # duplicate runs-on (ARM first, X64 second: last-wins must not hide the ARM), duplicate job header
+  while IFS= read -r v; do
+    set_runs_on "$base" gate "$v" > "$t/m.yml"
+    [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: refused runs-on accepted: $v"; exit 1; }
+  done <<'EOF'
+${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","X64"]') }}
+[self-hosted, Linux, X64, aarch64]
+[self-hosted, "X64]
+fromJSON('["self-hosted","X64"]')
+EOF
+  awk -v j=gate '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print "    runs-on: [self-hosted, Linux, ARM64]"; print "    runs-on: [self-hosted, Linux, X64]"; next} {print}' "$base" > "$t/m.yml"
+  [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: duplicate runs-on accepted"; exit 1; }
+  { cat "$base"; printf '  gate:\n    runs-on: [self-hosted, Linux, X64]\n'; } > "$t/m.yml"
+  [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: duplicate gate job header accepted"; exit 1; }
   # positive control: a valid x64 arm with a plain label stays clean
   set_runs_on "$base" gate "\${{ fromJSON('[\"self-hosted\",\"X64\",\"pr-x64\"]') }}" > "$t/m.yml"
   [ -z "$(bad_jobs "$t/m.yml")" ] || { echo "FAIL: valid x64 arm reported bad"; exit 1; }
   grep -v '^  gate:' "$base" > "$t/m.yml"   # mutation: job renamed/removed
-  [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: missing gate job not caught"; exit 1; }
+  # ci-gate may also be flagged (it absorbs gate's orphaned body, two runs-on lines); gate must be named
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: missing gate job not caught"; exit 1; }
   echo "ok: self-test ($arms per-arm mutations + 3 per-job mutations + 1 missing job)"; exit 0
 fi
 
