@@ -408,27 +408,24 @@ impl AuditCollector {
         &self.entries[self.entries.len() - 1]
     }
 
-    /// Compute hash for an entry.
+    /// Compute the SHA-256 hash for an entry.
+    ///
+    /// Input: `prev_hash || sequence || timestamp_ns || len(test_id) || test_id ||
+    /// duration_ns`, integers little-endian. The length prefix keeps `test_id`
+    /// unambiguous.
     fn compute_hash(&self, trace: &AuditTrace, prev_hash: &[u8; 32]) -> [u8; 32] {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
+        use sha2::{Digest, Sha256};
 
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = Sha256::new();
+        hasher.update(prev_hash);
+        hasher.update(trace.sequence.to_le_bytes());
+        hasher.update(trace.timestamp_ns.to_le_bytes());
+        let id = trace.path.test_id.as_bytes();
+        hasher.update((id.len() as u64).to_le_bytes());
+        hasher.update(id);
+        hasher.update(trace.path.duration_ns.to_le_bytes());
 
-        prev_hash.hash(&mut hasher);
-        trace.sequence.hash(&mut hasher);
-        trace.timestamp_ns.hash(&mut hasher);
-        trace.path.test_id.hash(&mut hasher);
-        trace.path.duration_ns.hash(&mut hasher);
-
-        let hash_value = hasher.finish();
-
-        let mut result = [0u8; 32];
-        for i in 0..4 {
-            result[i * 8..(i + 1) * 8].copy_from_slice(&hash_value.to_le_bytes());
-        }
-
-        result
+        hasher.finalize().into()
     }
 
     /// Get all entries.
@@ -771,6 +768,35 @@ mod tests {
         assert_eq!(entries[0].prev_hash, [0u8; 32]);
         assert_eq!(entries[1].prev_hash, entries[0].hash);
         assert_eq!(entries[2].prev_hash, entries[1].hash);
+    }
+
+    #[test]
+    fn test_audit_collector_entry_hash_is_sha256() {
+        use sha2::{Digest, Sha256};
+
+        let mut collector = AuditCollector::new("suite");
+        collector.record(VerificationPath::new("t1"));
+        collector.record(VerificationPath::new("t2"));
+
+        for entry in collector.entries() {
+            // Canonical input: prev_hash || sequence || timestamp_ns ||
+            // len(test_id) || test_id || duration_ns (integers little-endian).
+            let mut input = Vec::new();
+            input.extend_from_slice(&entry.prev_hash);
+            input.extend_from_slice(&entry.trace.sequence.to_le_bytes());
+            input.extend_from_slice(&entry.trace.timestamp_ns.to_le_bytes());
+            let id = entry.trace.path.test_id.as_bytes();
+            input.extend_from_slice(&(id.len() as u64).to_le_bytes());
+            input.extend_from_slice(id);
+            input.extend_from_slice(&entry.trace.path.duration_ns.to_le_bytes());
+
+            let expected: [u8; 32] = Sha256::digest(&input).into();
+            assert_eq!(
+                entry.hash, expected,
+                "entry {} hash must be SHA-256 of its canonical input",
+                entry.sequence
+            );
+        }
     }
 
     #[test]

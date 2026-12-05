@@ -117,9 +117,9 @@ pub struct AuditEntry {
     pub data: String,
     /// Classification of the data involved
     pub classification: DataClassification,
-    /// BLAKE3 hash of previous entry (chain)
+    /// SHA-256 hash of previous entry (chain)
     pub prev_hash: String,
-    /// BLAKE3 hash of this entry
+    /// SHA-256 hash of this entry
     pub hash: String,
 }
 
@@ -154,7 +154,7 @@ impl AuditTrail {
 
         // Compute hash of this entry
         let hash_input = format!("{sequence}:{event_type}:{data}:{prev_hash}");
-        let hash = format!("{:x}", simple_hash(hash_input.as_bytes()));
+        let hash = chain_hash(hash_input.as_bytes());
 
         let entry = AuditEntry {
             sequence,
@@ -186,7 +186,7 @@ impl AuditTrail {
                 "{}:{}:{}:{}",
                 entry.sequence, entry.event_type, entry.data, entry.prev_hash
             );
-            let expected_hash = format!("{:x}", simple_hash(hash_input.as_bytes()));
+            let expected_hash = chain_hash(hash_input.as_bytes());
             if entry.hash != expected_hash {
                 return false;
             }
@@ -216,14 +216,10 @@ impl Default for AuditTrail {
     }
 }
 
-/// Simple FNV-1a hash for audit chain (lightweight, no crypto dependency needed)
-fn simple_hash(data: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for &byte in data {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
+/// SHA-256 of `data` as 64 lowercase hex digits (the audit chain's entry hash).
+fn chain_hash(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Model weight sovereignty controls (SDG-11)
@@ -1104,25 +1100,50 @@ mod tests {
     }
 
     #[test]
-    fn test_simple_hash_deterministic() {
+    fn test_chain_hash_deterministic() {
         let data = b"test data for hashing";
-        let hash1 = simple_hash(data);
-        let hash2 = simple_hash(data);
-        assert_eq!(hash1, hash2);
+        assert_eq!(chain_hash(data), chain_hash(data));
     }
 
     #[test]
-    fn test_simple_hash_different_inputs() {
-        let hash1 = simple_hash(b"input_a");
-        let hash2 = simple_hash(b"input_b");
-        assert_ne!(hash1, hash2);
+    fn test_chain_hash_different_inputs() {
+        assert_ne!(chain_hash(b"input_a"), chain_hash(b"input_b"));
     }
 
     #[test]
-    fn test_simple_hash_empty_input() {
-        let hash = simple_hash(b"");
-        // FNV-1a basis value
-        assert_eq!(hash, 0xcbf29ce484222325);
+    fn test_chain_hash_empty_input() {
+        // NIST FIPS 180-4 vector for the empty message
+        assert_eq!(
+            chain_hash(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    /// Falsifier (SDG-13): the audit chain must be a SHA-256 chain, as its
+    /// docs claim. A 64-bit FNV hash is not tamper-evident against a
+    /// deliberate forgery, so every entry hash must equal the SHA-256 of
+    /// its canonical input, rendered as 64 lowercase hex digits.
+    #[test]
+    fn test_audit_trail_entry_hash_is_sha256() {
+        use sha2::{Digest, Sha256};
+        let mut trail = AuditTrail::new();
+        trail.append("evt", "payload", DataClassification::Public);
+        let e = &trail.entries()[0];
+        let input = format!("{}:{}:{}:{}", e.sequence, e.event_type, e.data, e.prev_hash);
+        let expected: String =
+            Sha256::digest(input.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(e.hash.len(), 64, "hash must be 64 hex digits, got {}", e.hash);
+        assert_eq!(e.hash, expected);
+    }
+
+    /// Falsifier (SDG-13): no doc comment in this file may name a hash
+    /// algorithm other than the one the audit chain uses (SHA-256). The
+    /// needle is built at runtime so this test does not match itself.
+    #[test]
+    fn test_audit_docs_name_sha256_only() {
+        let src = include_str!("governance.rs");
+        let needle = ["BLAK", "E3"].concat();
+        assert_eq!(src.matches(&needle).count(), 0, "stale hash-algorithm claim in governance.rs");
     }
 
     #[test]
