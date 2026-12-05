@@ -57,9 +57,22 @@ web-sys = { version = "0.3", features = [
     "Window",
 ] }
 
+# Browser E2E harness deps: native-only and gated behind `browser-e2e` so
+# default `cargo test` stays fast and avoids pulling chromiumoxide into pr-light.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+jugar-probar = { path = "../aprender-test-lib", version = "0.76.0", package = "aprender-test-lib", default-features = false, features = ["browser"], optional = true }
+tokio = { workspace = true, optional = true }
+
+[features]
+browser-e2e = ["dep:jugar-probar", "dep:tokio"]
+
 [[example]]
 name = "sim_boot"
 path = "examples/sim_boot.rs"
+
+[[test]]
+name = "probar_webgl_e2e"
+required-features = ["browser-e2e"]
 
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false

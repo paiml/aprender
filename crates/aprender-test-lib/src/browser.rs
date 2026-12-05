@@ -232,6 +232,13 @@ mod cdp {
     /// OFF. So `with_head()` is called only when the caller asks for a visible
     /// window (`headless == false`).
     pub(super) fn build_cdp_config(config: &BrowserConfig) -> ProbarResult<CdpConfig> {
+        build_cdp_config_with_args(config, &[])
+    }
+
+    pub(super) fn build_cdp_config_with_args(
+        config: &BrowserConfig,
+        extra_args: &[&str],
+    ) -> ProbarResult<CdpConfig> {
         let mut builder = CdpConfig::builder();
 
         if !config.headless {
@@ -244,6 +251,10 @@ mod cdp {
 
         if let Some(ref path) = config.chromium_path {
             builder = builder.chrome_executable(path);
+        }
+
+        for arg in extra_args {
+            builder = builder.arg(*arg);
         }
 
         builder
@@ -269,7 +280,20 @@ mod cdp {
         ///
         /// Returns error if browser cannot be launched
         pub async fn launch(config: BrowserConfig) -> ProbarResult<Self> {
-            let cdp_config = build_cdp_config(&config)?;
+            Self::launch_with_args(config, &[]).await
+        }
+
+        /// Launch a new browser instance with real CDP and extra Chrome CLI flags
+        /// (for example SwiftShader WebGL flags or `--disable-webgl`).
+        ///
+        /// # Errors
+        ///
+        /// Returns error if browser cannot be launched
+        pub async fn launch_with_args(
+            config: BrowserConfig,
+            extra_args: &[&str],
+        ) -> ProbarResult<Self> {
+            let cdp_config = build_cdp_config_with_args(&config, extra_args)?;
 
             let (browser, mut handler) = CdpBrowser::launch(cdp_config).await.map_err(|e| {
                 ProbarError::BrowserLaunchError {
