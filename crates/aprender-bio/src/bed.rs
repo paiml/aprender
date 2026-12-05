@@ -359,6 +359,42 @@ mod tests {
     }
 
     #[test]
+    fn tab_delimited_track_line_is_data_not_header() {
+        let err = parse("track\t1\t2\n").expect_err("a tab after track is a data line");
+        assert_eq!(
+            err,
+            BedError::Malformed {
+                line: 1,
+                rule: "BED_RESERVED_CHROM",
+            }
+        );
+    }
+
+    #[test]
+    fn leading_whitespace_before_track_is_not_a_header() {
+        let err = parse(" track\t1\t2\n").expect_err("leading space makes a bad chrom");
+        assert_eq!(
+            err,
+            BedError::Malformed {
+                line: 1,
+                rule: "BED_FIELD_WHITESPACE",
+            }
+        );
+    }
+
+    #[test]
+    fn leading_tab_before_browser_is_not_a_header() {
+        let err = parse("\tbrowser\n").expect_err("leading tab leaves an empty chrom");
+        assert_eq!(
+            err,
+            BedError::Malformed {
+                line: 1,
+                rule: "BED_COLUMN_COUNT",
+            }
+        );
+    }
+
+    #[test]
     fn write_refuses_end_before_start() {
         let err = write(&[bed3("chr1", 5, 2)]).expect_err("end < start");
         assert_eq!(
