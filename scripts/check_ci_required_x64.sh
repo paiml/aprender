@@ -89,7 +89,13 @@ file_refused() {
       injobs = ($0 ~ /^jobs:/)
       next
     }
+    injobs && /^ [^ #]/ || injobs && /^   [^ #]/ { bad=1 }
     injobs && /^  [^ #]/ && !/^  [A-Za-z0-9_-]+:([[:space:]]+#.*)?[[:space:]]*$/ { bad=1 }
+    # the first content line after a job header must be a column-4 key
+    injobs && /^  [^ #]/ { want=1; next }
+    injobs && want && /^[[:space:]]*$/ { next }
+    injobs && want && /^[[:space:]]*#/ { next }
+    injobs && want { if ($0 !~ /^    [A-Za-z_][A-Za-z0-9_-]*:/) bad=1; want=0 }
     injobs && /^    [^ #]/ && !/^    [A-Za-z_][A-Za-z0-9_-]*:/ { bad=1 }
     END { exit !bad }' "$f"
 }
@@ -287,6 +293,14 @@ EOF
   bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: document marker accepted"; exit 1; }
   { cat "$base"; printf 'name: again\n'; } > "$t/m.yml"
   bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: repeated top-level key accepted"; exit 1; }
+  # f893f33 neon ruling: odd indents under jobs are refused (1 and 3 spaces), and the first content line
+  # after a job header must sit at column 4 (a 6-space body is not read as a runs-on)
+  awk '{print} /^  gate:/ {print "   name: x"}' "$base" > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: 3-space line under jobs accepted"; exit 1; }
+  awk '{print} /^  gate:/ {print " name: x"}' "$base" > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: 1-space line under jobs accepted"; exit 1; }
+  awk '{print} /^  gate:/ {print "      name: x"}' "$base" > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: 6-space first content line accepted"; exit 1; }
   # positive control: a valid x64 arm with a plain label stays clean
   set_runs_on "$base" gate "\${{ fromJSON('[\"self-hosted\",\"X64\",\"pr-x64\"]') }}" > "$t/m.yml"
   [ -z "$(bad_jobs "$t/m.yml")" ] || { echo "FAIL: valid x64 arm reported bad"; exit 1; }
