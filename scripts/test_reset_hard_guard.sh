@@ -9,7 +9,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GUARD="$HERE/check_reset_hard_guard.sh"
 
 ROOT="$(mktemp -d)"
-trap 'rm -rf "$ROOT"' EXIT
+trap 'rm -rf "${ROOT:?}"' EXIT
 SRC="$ROOT/src"
 WT="$ROOT/wt"
 mkdir -p "$SRC/shared/sub" "$WT/feat"
