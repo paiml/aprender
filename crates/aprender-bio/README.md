@@ -6,5 +6,6 @@ Current surface (`src/seq.rs`):
 
 - `pack` / `unpack`: 2-bit packing of nucleotide sequences, with a side mask for non-ACGT bytes.
 - `PackedSeq`: the packed representation, with `len`, `is_empty`, `bases_2bit`, `non_acgt_mask` and `aux_bytes`.
+- `kmer::canonical_kmers`: canonical k-mer values (`min(w, revcomp(w))`, `1 <= k <= 31`) per unmasked window, with a count of skipped masked windows (`BIO-KMER-001`).
 
 This crate is not published (`publish = false`). It is part of the monorepo: https://github.com/paiml/aprender
