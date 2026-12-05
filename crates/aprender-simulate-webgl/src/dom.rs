@@ -196,6 +196,11 @@ fn mount_canvas(window: &Window, canvas: HtmlCanvasElement, reduced_motion: bool
     // Enforce accessible non-focusable canvas semantics (`role="img"`).
     let _ = canvas.set_attribute("role", "img");
     let _ = canvas.remove_attribute("tabindex");
+    if canvas.get_attribute("aria-label").is_none()
+        && canvas.get_attribute("aria-labelledby").is_none()
+    {
+        let _ = canvas.set_attribute("aria-label", "Interactive 3D orbital mechanics simulation");
+    }
 
     let preset = canvas
         .get_attribute("data-sim-preset")
@@ -221,10 +226,25 @@ fn mount_canvas(window: &Window, canvas: HtmlCanvasElement, reduced_motion: bool
         raf_running: false,
     }));
 
+    wire_reduced_motion_listener(window, Rc::clone(&mount));
     wire_context_events(&canvas, Rc::clone(&mount));
     wire_pointer_and_wheel(&canvas, Rc::clone(&mount));
     wire_sibling_controls(&root, Rc::clone(&mount));
     observe_intersection(&canvas, mount);
+}
+
+fn wire_reduced_motion_listener(window: &Window, mount: Rc<RefCell<CanvasMount>>) {
+    let Ok(Some(mql)) = window.match_media("(prefers-reduced-motion: reduce)") else {
+        return;
+    };
+    let mql_cb = mql.clone();
+    let cb = Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
+        let mut inner = mount.borrow_mut();
+        inner.controller.set_reduced_motion(mql_cb.matches());
+        inner.sync_play_button();
+    });
+    let _ = mql.add_event_listener_with_callback("change", cb.as_ref().unchecked_ref());
+    cb.forget();
 }
 
 fn observe_intersection(canvas: &HtmlCanvasElement, mount: Rc<RefCell<CanvasMount>>) {
@@ -308,7 +328,7 @@ fn start_raf_loop(mount: Rc<RefCell<CanvasMount>>) {
 }
 
 fn wire_context_events(canvas: &HtmlCanvasElement, mount: Rc<RefCell<CanvasMount>>) {
-    // webglcontextlost -> preventDefault, pause simulation, record loss timestamp.
+    // webglcontextlost -> preventDefault, pause simulation, show poster, record loss timestamp.
     let mount_lost = Rc::clone(&mount);
     let on_lost = Closure::<dyn FnMut(WebGlContextEvent)>::new(move |ev: WebGlContextEvent| {
         ev.prevent_default();
@@ -316,6 +336,7 @@ fn wire_context_events(canvas: &HtmlCanvasElement, mount: Rc<RefCell<CanvasMount
         let now = m.now_ms();
         m.controller.on_context_lost(now);
         m.renderer = None;
+        m.set_poster_visible(true);
         m.sync_play_button();
     });
     let _ = canvas

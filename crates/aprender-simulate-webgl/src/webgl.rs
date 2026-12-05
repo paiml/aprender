@@ -206,38 +206,12 @@ impl WebGl2Renderer {
         self.gl.clear_color(0.03, 0.04, 0.08, 1.0);
         self.gl.clear(Gl::COLOR_BUFFER_BIT | Gl::DEPTH_BUFFER_BIT);
 
-        // 1. Draw orbital trails as triangle strips (depth-write off for clean alpha blend).
-        let trails = controller.build_trail_meshes();
-        if !trails.is_empty() {
-            self.gl.use_program(Some(&self.trail_program));
-            self.gl
-                .uniform_matrix4fv_with_f32_array(self.u_trail_vp.as_ref(), false, &vp);
-            self.gl.bind_vertex_array(Some(&self.trail_vao));
-            self.gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&self.trail_vbo));
-            self.gl.depth_mask(false);
-
-            for trail in &trails {
-                if !trail.is_drawable() {
-                    continue;
-                }
-                let arr = js_sys::Float32Array::from(trail.vertices.as_slice());
-                self.gl.buffer_data_with_array_buffer_view(
-                    Gl::ARRAY_BUFFER,
-                    &arr,
-                    Gl::DYNAMIC_DRAW,
-                );
-                self.gl
-                    .draw_arrays(Gl::TRIANGLE_STRIP, 0, trail.vertex_count() as i32);
-            }
-
-            self.gl.depth_mask(true);
-            self.gl.bind_vertex_array(None);
-        }
-
-        // 2. Draw instanced spheres.
+        // 1. Draw opaque instanced spheres FIRST (depth write on, blending off).
         let instances = controller.build_instance_data();
         let instance_count = (instances.len() / INSTANCE_FLOATS) as i32;
         if instance_count > 0 {
+            self.gl.depth_mask(true);
+            self.gl.disable(Gl::BLEND);
             self.gl.use_program(Some(&self.sphere_program));
             self.gl
                 .uniform_matrix4fv_with_f32_array(self.u_sphere_vp.as_ref(), false, &vp);
@@ -265,6 +239,41 @@ impl WebGl2Renderer {
                 0,
                 instance_count,
             );
+            self.gl.bind_vertex_array(None);
+        }
+
+        // 2. Draw translucent orbital trails SECOND (depth write off, alpha blend on).
+        let trails = controller.build_trail_meshes();
+        if !trails.is_empty() {
+            self.gl.depth_mask(false);
+            self.gl.enable(Gl::BLEND);
+            self.gl.blend_func_separate(
+                Gl::SRC_ALPHA,
+                Gl::ONE_MINUS_SRC_ALPHA,
+                Gl::ONE,
+                Gl::ONE_MINUS_SRC_ALPHA,
+            );
+            self.gl.use_program(Some(&self.trail_program));
+            self.gl
+                .uniform_matrix4fv_with_f32_array(self.u_trail_vp.as_ref(), false, &vp);
+            self.gl.bind_vertex_array(Some(&self.trail_vao));
+            self.gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&self.trail_vbo));
+
+            for trail in &trails {
+                if !trail.is_drawable() {
+                    continue;
+                }
+                let arr = js_sys::Float32Array::from(trail.vertices.as_slice());
+                self.gl.buffer_data_with_array_buffer_view(
+                    Gl::ARRAY_BUFFER,
+                    &arr,
+                    Gl::DYNAMIC_DRAW,
+                );
+                self.gl
+                    .draw_arrays(Gl::TRIANGLE_STRIP, 0, trail.vertex_count() as i32);
+            }
+
+            self.gl.depth_mask(true);
             self.gl.bind_vertex_array(None);
         }
     }
