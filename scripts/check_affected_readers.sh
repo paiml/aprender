@@ -125,6 +125,20 @@ if [ "${1:-}" = "--self-test" ]; then
   mkdir -p "$t/docs/d"; : >"$t/docs/d/second.lock"
   fresh zz-s; { printf 'const A: &str = include_str!("docs/d/m.md");\n//%*s\n' 246 ''; printf 'const B: &str = include_str!("docs/d/second.lock");\n'; } >"$t/crates/zz-s/src/x.rs"
   out=$(SET="$t/set-listed.sh" check crates 2>&1 || true); grep -q 'second.lock' <<<"$out" || { echo "FAIL self-test: an include_str! path cut by the previous match's window was not read"; fail=1; }
+  # evidence/: both compile-time embeds (BUILD_EVIDENCE) and run/test-time readers (EVIDENCE_READERS) must be listed
+  mkdir -p "$t/evidence/e"; : >"$t/evidence/e/r.json"
+  fresh aprender-serve; printf 'const E: &str = include_str!("../../../evidence/e/r.json");\n' >"$t/crates/aprender-serve/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: an include_str!ed evidence/ file was passed unlisted"; fail=1; }
+  sed 's#^BUILD_EVIDENCE="${AFFECTED_BUILD_EVIDENCE:-#&e/r.json #' "$SET" >"$t/set-ev.sh"
+  (SET="$t/set-ev.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: a listed evidence build input was flagged"; fail=1; }
+  fresh aprender-viz; printf 'fn f() { let _ = root.join("evidence/crux/x.json"); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: a crate reading evidence/ without EVIDENCE_READERS entry was passed"; fail=1; }
+  fresh aprender-serve; printf 'fn f() { let _ = root.join("evidence/crux/x.json"); }\n' >"$t/crates/aprender-serve/src/x.rs"
+  (check crates >/dev/null 2>&1) || { echo "FAIL self-test: a listed EVIDENCE_READERS crate was flagged"; fail=1; }
+  fresh zz-ev-root; echo 'fn f() {}' >"$t/crates/zz-ev-root/src/x.rs"
+  mkdir -p "$t/tests"; printf 'fn f() { let _ = std::fs::read_to_string("evidence/crux/x.json"); }\n' >"$t/tests/ev.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: a root tests/ evidence/ reader was passed unlisted"; fail=1; }
+  rm -rf -- "${t:?}/tests"
   # PMAT-6069: grep rc>=2 / a missing crates dir fail CLOSED (rc 2), never "no readers"
   rm -rf -- "${t:?}/crates"; rc=0; (check crates >/dev/null 2>&1) || rc=$?
   [ "$rc" -eq 2 ] || { echo "FAIL self-test: a missing crates dir did not fail closed (rc=$rc)"; fail=1; }

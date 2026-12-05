@@ -68,12 +68,19 @@ if [ "$self_test" = 1 ]; then # case table: synthetic graph c(core) <- a <- b ; 
   row 'build.rs is ALL' ALL crates/d/build.rs
   row 'unplaced path is ALL' ALL scripts/foo.sh
   row 'docs is READERS only (#6042)' r docs/x.md
+  printf 'evidence/crux/0.76.0/a.json\n' > "$t/diff"
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS=d bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  [ "$got" = 'd r' ] || { echo "FAIL evidence is EVIDENCE_READERS + READERS: want [d r] got [$got]"; fail=1; }
+  row 'evidence build input is ALL' ALL evidence/verbs/refusals.json
+  printf 'evidence/sub/x.json\n' > "$t/diff"
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_BUILD_EVIDENCE='sub/x.json' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  [ "$got" = ALL ] || { echo "FAIL nested BUILD_EVIDENCE is ALL: want [ALL] got [$got]"; fail=1; }
   row 'ALL wins over a placed path' ALL crates/d/src/x.rs Cargo.lock
   printf 'crates/d/src/x.rs\nCargo.lock\n' > "$t/diff"
   [ "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w bash "$0" --filter --diff-from "$t/diff")" = 'all()' ] || { echo "FAIL --filter ALL is all()"; fail=1; }
   echo 'crates/d/src/x.rs' > "$t/diff"
   [ "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --filter --diff-from "$t/diff")" = 'package(d) | package(r)' ] || { echo "FAIL --filter set"; fail=1; }
-  [ "$fail" -eq 0 ] && echo "ok: affected_set self-test (12 rows)"; exit "$fail"
+  [ "$fail" -eq 0 ] && echo "ok: affected_set self-test (15 rows)"; exit "$fail"
 fi
 emit() { # $@ = package names, or ALL
   if [ "${1:-}" = ALL ]; then [ "$filter" = 1 ] && echo 'all()' || echo ALL; return; fi
