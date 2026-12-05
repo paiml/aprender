@@ -19,7 +19,7 @@ fn doc_text() -> String {
 }
 
 /// (release, exit gate cell) for every row of the plan table.
-/// Columns: | Release | Theme | Issues | Exit gate | Ships red |
+/// Columns: | Release | Theme | Issues | Exit gate | Bars (not gates) | Open at ship |
 fn release_rows(doc: &str) -> Vec<(String, String)> {
     doc.lines()
         .filter(|line| line.starts_with("| 0."))
@@ -60,6 +60,10 @@ fn every_exit_gate_names_the_three_release_gates() {
 
 #[test]
 fn exit_gate_cell_is_exactly_the_three_gates() {
+    assert!(
+        !release_rows(&doc_text()).is_empty(),
+        "plan table has no release rows"
+    );
     for (release, gate) in release_rows(&doc_text()) {
         assert_eq!(
             gate, "main CI, downstream CI, clean-room-p1",
