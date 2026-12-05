@@ -59,6 +59,16 @@ fn every_exit_gate_names_the_three_release_gates() {
 }
 
 #[test]
+fn exit_gate_cell_is_exactly_the_three_gates() {
+    for (release, gate) in release_rows(&doc_text()) {
+        assert_eq!(
+            gate, "main CI, downstream CI, clean-room-p1",
+            "{release}: exit gate cell must hold exactly the three gates, bars go in the bars column"
+        );
+    }
+}
+
+#[test]
 fn no_exit_gate_names_crux_certification() {
     assert!(
         !release_rows(&doc_text()).is_empty(),
