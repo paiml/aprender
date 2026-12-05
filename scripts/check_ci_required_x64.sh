@@ -79,10 +79,16 @@ value_ok() {
 file_refused() {
   local f=$1
   grep -q $'\r' "$f" && return 0
+  grep -q $'\t' "$f" && return 0
   [ "$(grep -c '^jobs:' "$f")" = 1 ] || return 0
   awk '
-    /^jobs:/ { injobs=1; next }
-    /^[^ #]/ { injobs=0 }
+    # allowlist: every column-0 line is blank, a comment, or a plain unquoted "key:"; each key appears once
+    /^[^ #]/ {
+      if ($0 !~ /^[A-Za-z_][A-Za-z0-9_-]*:([[:space:]]|$)/) { bad=1 }
+      else { k=$0; sub(/:.*/, "", k); if (k in seen) bad=1; seen[k]=1 }
+      injobs = ($0 ~ /^jobs:/)
+      next
+    }
     injobs && /^  [^ #]/ && !/^  [A-Za-z0-9_-]+:([[:space:]]+#.*)?[[:space:]]*$/ { bad=1 }
     injobs && /^    [^ #]/ && !/^    [A-Za-z_][A-Za-z0-9_-]*:/ { bad=1 }
     END { exit !bad }' "$f"
@@ -267,6 +273,20 @@ EOF
   # a second runs-on spelled as a quoted key is refused (YAML reads it as the same key)
   awk -v j=gate '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print; print "    \"runs-on\": [self-hosted, Linux, ARM64]"; next} {print}' "$base" > "$t/m.yml"
   bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: quoted runs-on key accepted"; exit 1; }
+  # c73b796 coordinator repros: a second top-level jobs key in a non-plain form must refuse the file
+  { cat "$base"; printf '"jobs":\n  x:\n    runs-on: [self-hosted, Linux, ARM64]\n'; } > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: quoted second jobs key accepted"; exit 1; }
+  { cat "$base"; printf 'jobs :\n  x:\n    runs-on: [self-hosted, Linux, ARM64]\n'; } > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: spaced second jobs key accepted"; exit 1; }
+  { cat "$base"; printf '? jobs\n: x:\n    runs-on: [self-hosted, Linux, ARM64]\n'; } > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: explicit-key second jobs accepted"; exit 1; }
+  # allowlist: tabs, document markers and a repeated plain top-level key are refused
+  { cat "$base"; printf '# \ttab\n'; } > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: tab accepted"; exit 1; }
+  { printf -- '---\n'; cat "$base"; } > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: document marker accepted"; exit 1; }
+  { cat "$base"; printf 'name: again\n'; } > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: repeated top-level key accepted"; exit 1; }
   # positive control: a valid x64 arm with a plain label stays clean
   set_runs_on "$base" gate "\${{ fromJSON('[\"self-hosted\",\"X64\",\"pr-x64\"]') }}" > "$t/m.yml"
   [ -z "$(bad_jobs "$t/m.yml")" ] || { echo "FAIL: valid x64 arm reported bad"; exit 1; }
