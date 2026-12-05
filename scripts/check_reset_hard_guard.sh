@@ -155,8 +155,10 @@ decide() {
         spaced="${seg//$SP/ }"
         if [[ " $spaced " =~ [[:space:]/]git[[:space:]] ]]; then refuse "git is not the first word; run it directly"; return 2; fi
         in_list "$w0" "${SAFE[@]}" && continue
-        if in_list "$w0" "${LAUNCHERS[@]}" || [[ "${words[0]}" == *'$'* || "${words[0]}" == *"$BT"* ]] || [[ "$seg" == *reset* || "$seg" == *hard* ]]; then
-            refuse "reset/hard text or an indirect command; run the git command directly"; return 2
+        # Only a launcher (sh -c, eval, xargs, ...) or an indirect command word can hide a git
+        # invocation. Ordinary tools whose arguments merely contain "reset" or "hard" are allowed.
+        if in_list "$w0" "${LAUNCHERS[@]}" || [[ "${words[0]}" == *'$'* || "${words[0]}" == *"$BT"* ]]; then
+            refuse "indirect command (launcher or substitution); run the git command directly"; return 2
         fi
     done
     return 0
