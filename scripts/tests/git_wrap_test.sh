@@ -14,7 +14,9 @@ fails=0
 rows=0
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/git-wrap-test.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "${tmp:?}"' EXIT
+case "$tmp" in /*) ;; *) echo "FAIL: tmp is not absolute: $tmp"; exit 1 ;; esac
+if [[ "$tmp" == *..* ]]; then echo "FAIL: tmp has '..': $tmp"; exit 1; fi
 
 if [[ ! -x "$WRAP/git" ]]; then
   echo "FAIL: $WRAP/git is missing or not executable"
@@ -24,6 +26,7 @@ fi
 SHARED="$tmp/src"
 OTHER="$tmp/src-other"
 OUT="$tmp/outside"
+if [[ "$SHARED" == *..* || "$OTHER" == *..* || "$OUT" == *..* ]]; then echo "FAIL: bad test path"; exit 1; fi
 mkdir -p "$SHARED" "$OTHER" "$OUT" "$tmp/none"
 
 # A repo with one commit, so `reset --hard` has a HEAD to reset to. It also
@@ -36,6 +39,7 @@ mkrepo() {
   git -C "$1" -c user.name=t -c user.email=t@t commit -q -m f
 }
 mkrepo "$SHARED/r1"
+if [[ "$SHARED" == *..* ]]; then echo "FAIL: bad test path"; exit 1; fi
 mkdir -p "$SHARED/r1/sub"
 mkrepo "$OTHER/r3"
 mkrepo "$OUT/r2"
