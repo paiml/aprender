@@ -67,21 +67,166 @@ impl std::error::Error for BedError {}
 
 /// Parse BED3 and BED6 text into records, in file order.
 pub fn parse(text: &str) -> Result<Vec<BedRecord>, BedError> {
-    unimplemented!(
-        "BIO-BED-001: parse is not implemented yet; text was {} bytes",
-        text.len()
-    )
+    let mut records = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = index + 1;
+        if is_header(raw) {
+            continue;
+        }
+        let fields: Vec<&str> = raw.split('\t').collect();
+        match fields.len() {
+            3 => records.push(parse_bed3(line, &fields)?),
+            6 => records.push(parse_bed6(line, &fields)?),
+            4 | 5 | 7..=12 => {
+                return Err(BedError::UnsupportedColumns {
+                    line,
+                    columns: fields.len(),
+                });
+            }
+            _ => {
+                return Err(BedError::Malformed {
+                    line,
+                    rule: "BED_COLUMN_COUNT",
+                });
+            }
+        }
+    }
+    Ok(records)
 }
 
 /// Write records as BED text, one line per record, each ending in `\n`.
 ///
 /// Refuses a record whose `end` is less than its `start`, or whose `chrom`
-/// or BED6 `name` is empty or contains whitespace.
+/// or BED6 `name` is empty or contains whitespace. `line` in the error is
+/// the 1-based record number. A `chrom` beginning with `#`, or equal to
+/// `track` or `browser`, is refused because a reader would take it for a
+/// header line.
 pub fn write(records: &[BedRecord]) -> Result<String, BedError> {
-    unimplemented!(
-        "BIO-BED-001: write is not implemented yet; {} records",
-        records.len()
+    let mut out = String::new();
+    for (index, record) in records.iter().enumerate() {
+        let line = index + 1;
+        check_chrom(line, &record.chrom)?;
+        if record.end < record.start {
+            return Err(BedError::Malformed {
+                line,
+                rule: "BED_END_BEFORE_START",
+            });
+        }
+        out.push_str(&format!(
+            "{}\t{}\t{}",
+            record.chrom, record.start, record.end
+        ));
+        if let Some(bed6) = &record.bed6 {
+            check_name(line, &bed6.name)?;
+            if bed6.score > 1000 {
+                return Err(BedError::Malformed {
+                    line,
+                    rule: "BED_SCORE_RANGE",
+                });
+            }
+            let strand = match bed6.strand {
+                Strand::Plus => '+',
+                Strand::Minus => '-',
+            };
+            out.push_str(&format!("\t{}\t{}\t{}", bed6.name, bed6.score, strand));
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn is_header(raw: &str) -> bool {
+    if raw.starts_with('#') {
+        return true;
+    }
+    matches!(
+        raw.split_ascii_whitespace().next(),
+        Some("track" | "browser")
     )
+}
+
+fn parse_bed3(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
+    let chrom = fields[0];
+    check_chrom(line, chrom)?;
+    let start = coordinate(line, fields[1])?;
+    let end = coordinate(line, fields[2])?;
+    if end < start {
+        return Err(BedError::Malformed {
+            line,
+            rule: "BED_END_BEFORE_START",
+        });
+    }
+    Ok(BedRecord {
+        chrom: chrom.to_string(),
+        start,
+        end,
+        bed6: None,
+    })
+}
+
+fn parse_bed6(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
+    let mut record = parse_bed3(line, &fields[..3])?;
+    let name = fields[3];
+    check_name(line, name)?;
+    let score: u32 = fields[4].parse().map_err(|_| BedError::Malformed {
+        line,
+        rule: "BED_SCORE_RANGE",
+    })?;
+    if score > 1000 {
+        return Err(BedError::Malformed {
+            line,
+            rule: "BED_SCORE_RANGE",
+        });
+    }
+    let strand = match fields[5] {
+        "+" => Strand::Plus,
+        "-" => Strand::Minus,
+        _ => {
+            return Err(BedError::Malformed {
+                line,
+                rule: "BED_STRAND",
+            });
+        }
+    };
+    record.bed6 = Some(Bed6 {
+        name: name.to_string(),
+        score,
+        strand,
+    });
+    Ok(record)
+}
+
+fn coordinate(line: usize, field: &str) -> Result<u64, BedError> {
+    field.parse().map_err(|_| BedError::Malformed {
+        line,
+        rule: "BED_COORD_NOT_INTEGER",
+    })
+}
+
+fn check_chrom(line: usize, chrom: &str) -> Result<(), BedError> {
+    if chrom.starts_with('#') || chrom == "track" || chrom == "browser" {
+        return Err(BedError::Malformed {
+            line,
+            rule: "BED_RESERVED_CHROM",
+        });
+    }
+    check_name(line, chrom)
+}
+
+fn check_name(line: usize, name: &str) -> Result<(), BedError> {
+    if name.is_empty() {
+        return Err(BedError::Malformed {
+            line,
+            rule: "BED_EMPTY_FIELD",
+        });
+    }
+    if name.chars().any(char::is_whitespace) {
+        return Err(BedError::Malformed {
+            line,
+            rule: "BED_FIELD_WHITESPACE",
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
