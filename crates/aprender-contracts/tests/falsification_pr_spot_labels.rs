@@ -2909,3 +2909,183 @@ fn agy18_two_file_workflow_call_cycle_is_red_in_all_three_judges() {
     let b = "on: workflow_call\njobs:\n  call:\n    uses: ./.github/workflows/a.yml\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
     agy18_all_judges_refuse(&[("a.yml", a), ("b.yml", b)]);
 }
+
+// ---- Required x86 runs-on, judged on the PARSED ci.yml (#7933; Neon rulings 20261205T173656Z, T174751Z). ----
+// The shell checker (scripts/check_ci_required_x64.sh) line-parses YAML and is not the judge of record; this is the
+// parsed-document judge for the same three jobs. Refuses: an unparsed document (serde_yaml rejects duplicate keys),
+// a required job missing or without runs-on, a runs-on that is not one ${{ }} expression, and any arm that is not a
+// literal label list holding exactly the token X64 with no ARM/arch token. Extra labels beside X64 are not refused.
+
+const REQUIRED_X64_JOBS: [&str; 3] = ["mg-reuse-self-test", "ci-gate", "gate"];
+
+/// Refusals for the three required jobs of a workflow text. Empty means every arm of every required job holds X64.
+fn x64_refusals(text: &str) -> Vec<String> {
+    let doc: Value = match serde_yaml::from_str(text) {
+        Ok(d) => d,
+        Err(e) => return vec![format!("workflow does not parse (cannot judge): {e}")],
+    };
+    let Some(jobs) = doc.get("jobs").and_then(Value::as_mapping) else {
+        return vec!["no jobs mapping".into()];
+    };
+    let mut out = Vec::new();
+    for j in REQUIRED_X64_JOBS {
+        let Some(job) = jobs.get(j).and_then(Value::as_mapping) else {
+            out.push(format!("{j}: missing or not a mapping"));
+            continue;
+        };
+        match job.get("runs-on") {
+            Some(Value::String(s)) => {
+                if let Err(w) = arms_ok(s) {
+                    out.push(format!("{j}: {w}"));
+                }
+            }
+            Some(Value::Sequence(seq)) => {
+                let toks: Vec<String> = seq
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect();
+                if toks.len() != seq.len() {
+                    out.push(format!("{j}: runs-on list holds a non-scalar label"));
+                } else if let Err(w) = list_ok(&toks) {
+                    out.push(format!("{j}: {w}"));
+                }
+            }
+            _ => out.push(format!(
+                "{j}: runs-on is neither one ${{{{ }}}} expression nor a label list"
+            )),
+        }
+    }
+    out
+}
+
+/// Every `||` arm of one ${{ }} expression must be a literal label list holding X64 and no ARM/arch token.
+fn arms_ok(expr: &str) -> Result<(), String> {
+    let body = expr
+        .trim()
+        .strip_prefix("${{")
+        .and_then(|b| b.strip_suffix("}}"))
+        .ok_or("runs-on is not a single ${{ }} expression")?
+        .trim();
+    if body.contains("${{") || body.contains("}}") {
+        return Err("nested expression".into());
+    }
+    let arms: Vec<&str> = body.split("||").collect();
+    for (i, arm) in arms.iter().enumerate() {
+        if i + 1 == arms.len() && arm.contains("&&") {
+            return Err("last arm is conditional, so the expression can evaluate to false".into());
+        }
+        let seg = arm.rsplit("&&").next().unwrap_or("").trim();
+        let lst = seg
+            .strip_prefix("fromJSON('")
+            .and_then(|s| s.strip_suffix("')"))
+            .unwrap_or(seg);
+        let inner = lst
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .ok_or_else(|| format!("arm is not a literal label list: {seg}"))?;
+        let toks: Vec<String> = inner
+            .split(',')
+            .map(|r| r.trim().trim_matches('"').to_string())
+            .collect();
+        list_ok(&toks).map_err(|w| format!("{w} in arm {seg}"))?;
+    }
+    Ok(())
+}
+
+/// One label list: every token judgeable, no ARM/arch token, literal X64 present. Extra labels are not refused.
+fn list_ok(toks: &[String]) -> Result<(), String> {
+    let mut has_x64 = false;
+    for tok in toks {
+        if !tok
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        {
+            return Err(format!("unjudgeable label {tok:?}"));
+        }
+        let up = tok.to_ascii_uppercase();
+        if up.contains("ARM") || up.contains("ARCH") {
+            return Err(format!("arm carries {tok}, not x86"));
+        }
+        has_x64 |= tok == "X64";
+    }
+    if has_x64 {
+        Ok(())
+    } else {
+        Err("list without literal X64".into())
+    }
+}
+
+/// A ci.yml with the three required jobs; `gate_runs_on` is the YAML value for gate's runs-on line.
+fn required_wf(gate_runs_on: &str) -> String {
+    format!(
+        "name: t\non: push\njobs:\n  mg-reuse-self-test:\n    runs-on: [self-hosted, Linux, X64]\n    steps: []\n  ci-gate:\n    runs-on: [self-hosted, Linux, X64]\n    steps: []\n  gate:\n    runs-on: {gate_runs_on}\n    steps: []\n"
+    )
+}
+
+#[test]
+fn real_ci_yml_requires_literal_x64_on_every_arm() {
+    let w = x64_refusals(&ci_text());
+    assert!(w.is_empty(), "real ci.yml refused: {w:#?}");
+}
+
+#[test]
+fn x64_repro_quoted_gate_key_after_fake_block_scalar_header_is_red() {
+    // 84be4b1 repro: a fake `gate:` header inside a block scalar, and the real gate spelled as a quoted key.
+    let t = "name: |\n  CI\n  gate:\n    runs-on: [self-hosted, Linux, X64]\njobs:\n  mg-reuse-self-test:\n    runs-on: [self-hosted, Linux, X64]\n    steps: []\n  ci-gate:\n    runs-on: [self-hosted, Linux, X64]\n    steps: []\n  \"gate\":\n    runs-on: [self-hosted, Linux, ARM64]\n    steps: []\n";
+    let w = x64_refusals(t);
+    assert!(w.iter().any(|x| x.starts_with("gate:")), "{w:#?}");
+}
+
+#[test]
+fn x64_repro_multiline_quote_hides_fake_jobs_and_runs_on_is_red() {
+    // 6ee6ea6 repro: a gate job whose name quote spans lines, closing after a fake key; the real runs-on is ARM64.
+    let gate = "\n    name: \"hello\n    runs-on: [self-hosted, Linux, X64]\n  fake-end:\n    foo: bar\n      \"\n    runs-on: [self-hosted, Linux, ARM64]\n    steps: []";
+    let t = format!(
+        "name: t\non: push\njobs:\n  mg-reuse-self-test:\n    runs-on: [self-hosted, Linux, X64]\n    steps: []\n  ci-gate:\n    runs-on: [self-hosted, Linux, X64]\n    steps: []\n  gate:{gate}\n"
+    );
+    let w = x64_refusals(&t);
+    assert!(w.iter().any(|x| x.starts_with("gate:")), "{w:#?}");
+}
+
+#[test]
+fn x64_repro_duplicate_runs_on_key_is_red() {
+    let t = required_wf("[self-hosted, Linux, X64]").replacen(
+        "    steps: []\n",
+        "    \"runs-on\": [self-hosted, Linux, ARM64]\n    steps: []\n",
+        3,
+    );
+    let w = x64_refusals(&t);
+    assert!(!w.is_empty(), "duplicate runs-on key accepted: {w:#?}");
+}
+
+#[test]
+fn x64_arm_without_x64_in_a_later_arm_is_red() {
+    let g = "\"${{ (github.event_name == 'pull_request' && vars.X == '1') && fromJSON('[\\\"self-hosted\\\",\\\"X64\\\",\\\"burst-x64\\\"]') || fromJSON('[\\\"self-hosted\\\",\\\"Linux\\\",\\\"ARM64\\\"]') }}\"";
+    let w = x64_refusals(&required_wf(g));
+    assert!(w.iter().any(|x| x.starts_with("gate:")), "{w:#?}");
+}
+
+#[test]
+fn x64_unconditional_last_arm_without_x64_is_red() {
+    let g = "\"${{ (github.event_name == 'pull_request') && fromJSON('[\\\"self-hosted\\\",\\\"X64\\\"]') || fromJSON('[\\\"self-hosted\\\",\\\"Linux\\\",\\\"clean-room\\\"]') }}\"";
+    let w = x64_refusals(&required_wf(g));
+    assert!(w.iter().any(|x| x.starts_with("gate:")), "{w:#?}");
+}
+
+#[test]
+fn x64_conditional_last_arm_is_red() {
+    let g = "\"${{ fromJSON('[\\\"self-hosted\\\",\\\"X64\\\"]') || (vars.A == '1') && fromJSON('[\\\"self-hosted\\\",\\\"X64\\\"]') }}\"";
+    let w = x64_refusals(&required_wf(g));
+    assert!(w.iter().any(|x| x.starts_with("gate:")), "{w:#?}");
+}
+
+#[test]
+fn x64_bare_list_and_extra_labels_beside_x64() {
+    // A plain label list with X64 is judged as one arm; extra labels beside X64 are not a defect.
+    assert!(x64_refusals(&required_wf("[self-hosted, Linux, X64]")).is_empty());
+    assert!(x64_refusals(&required_wf("[self-hosted, Linux, ARM64]"))
+        .iter()
+        .any(|x| x.starts_with("gate:")));
+    let ok = "\"${{ fromJSON('[\\\"self-hosted\\\",\\\"Linux\\\",\\\"X64\\\",\\\"gx10\\\"]') }}\"";
+    assert!(x64_refusals(&required_wf(ok)).is_empty());
+}
