@@ -12,7 +12,7 @@ SET="${AFFECTED_SET_SH:-scripts/affected_set.sh}"
 # the exact file:line exemptions (a crate-wide exemption hides a later reader in the same crate)
 ALLOW="${AFFECTED_READERS_ALLOW:-crates/aprender-bench-tokenizer/src/lib.rs:50}"   # joins ../.. only for <root>/tokenizer.json and <root>/models/
 PAT='"\.\."|"[^"]*(\.\./|/\.\.)[^"]*"|\bparent\(\)|ancestors\(\)|current_dir|"[^"]*crates/|"crates"|CARGO_WORKSPACE_DIR|workspace_path_or_skip|read_dir\([^)]*(MANIFEST|crates|root|workspace)|format!\([^)]*(MANIFEST_DIR|crates/)'
-EVIDENCE_PAT='"[^"]*evidence/|(join|Path::new|PathBuf::from|rel|read_dir|read_to_string|read|open|metadata)\([^)]*"evidence"|=[[:space:]]*"evidence"'
+EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|Path::new|PathBuf::from|rel|read_dir|read_to_string|read|open|metadata)\([^)]*"evidence"|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"'
 g() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }   # rc 1 (no match) is empty; rc>=2 (unreadable dir, bad regex) is an error and must fail closed (PMAT-6069)
 listed() { sed -n 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
 evidence_listed() { sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
@@ -72,7 +72,12 @@ build_inputs() { # $1 = crates dir
   for sub in src tests; do [ -d "$r/$sub" ] && dirs+=("$r/$sub"); done
   {
     g -rzohE --include='*.rs' 'include(_str|_bytes)?![^;]{0,300}' "${dirs[@]}" | tr '\0' '\n' | g -oE "$p"   # -z: one record per file, so a macro split over lines still matches
-    { g -rlE --include=build.rs '(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml"' "$1"; } | while IFS= read -r f; do
+    {
+      g -rlE --include=build.rs '(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml"' "$1"
+      if [ -f "$r/build.rs" ]; then
+        g -lE '(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml"' "$r/build.rs"
+      fi
+    } | while IFS= read -r f; do
       g -vE '^\s*//' "$f" | g -oE "$p"
       g -vE '^\s*//' "$f" | g -oE '[A-Za-z0-9_-]+\.yaml"' | tr -d '"' | sed 's#^#contracts/#'; done
   } | sort -u | existing_only | g -vE '(^|/)binding\.yaml$|/model-families/'
@@ -163,6 +168,15 @@ if [ "${1:-}" = "--self-test" ]; then
   mkdir -p "$t/tests"; printf 'fn f() { let _ = std::fs::read_to_string("evidence/crux/x.json"); }\n' >"$t/tests/ev.rs"
   (check crates >/dev/null 2>&1) && { echo "FAIL self-test: a root tests/ evidence/ reader was passed unlisted"; fail=1; }
   rm -rf -- "${t:?}/tests"
+  # multi-line join("evidence"), format!("{}/evidence"), and root build.rs
+  fresh aprender-viz; printf 'fn f() { let _ = root.join(\n    "evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: multi-line join(\"evidence\") was passed unlisted"; fail=1; }
+  fresh aprender-viz; printf 'fn f() { let _ = format!("{}/evidence", root); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: format!(\"../evidence\") was passed unlisted"; fail=1; }
+  fresh aprender-serve; echo 'fn f() {}' >"$t/crates/aprender-serve/src/x.rs"
+  printf 'fn main() { let _ = std::fs::read_to_string("evidence/e/r.json"); }\n' >"$t/build.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root build.rs evidence/ input was passed unlisted"; fail=1; }
+  rm -f -- "${t:?}/build.rs"
   # PMAT-6069: grep rc>=2 / a missing crates dir fail CLOSED (rc 2), never "no readers"
   rm -rf -- "${t:?}/crates"; rc=0; (check crates >/dev/null 2>&1) || rc=$?
   [ "$rc" -eq 2 ] || { echo "FAIL self-test: a missing crates dir did not fail closed (rc=$rc)"; fail=1; }
