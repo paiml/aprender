@@ -83,9 +83,14 @@ file_refused() {
   [ "$(grep -c '^jobs:' "$f")" = 1 ] || return 0
   awk '
     # allowlist: every column-0 line is blank, a comment, or a plain unquoted "key:"; each key appears once
+    # indented content before the first column-0 line means the root is indented: refuse
+    !started && /^[ ]+[^ #]/ { bad=1 }
     /^[^ #]/ {
+      started=1
       if ($0 !~ /^[A-Za-z_][A-Za-z0-9_-]*:([[:space:]]|$)/) { bad=1 }
       else { k=$0; sub(/:.*/, "", k); if (k in seen) bad=1; seen[k]=1 }
+      # jobs: takes no inline value; only an optional comment
+      if ($0 ~ /^jobs:/ && $0 !~ /^jobs:([[:space:]]+#.*)?[[:space:]]*$/) bad=1
       injobs = ($0 ~ /^jobs:/)
       next
     }
@@ -301,6 +306,13 @@ EOF
   bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: 1-space line under jobs accepted"; exit 1; }
   awk '{print} /^  gate:/ {print "      name: x"}' "$base" > "$t/m.yml"
   bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: 6-space first content line accepted"; exit 1; }
+  # 4218854 neon ruling: indented content before the first col-0 line is refused, and jobs: takes no inline value
+  { printf '  name: "foo\n'; cat "$base"; } > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: indented content before first col-0 line accepted"; exit 1; }
+  { printf '    name: "foo\n'; cat "$base"; } > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: 4-space content before first col-0 line accepted"; exit 1; }
+  sed 's/^jobs:/jobs: x/' "$base" > "$t/m.yml"
+  bad_jobs "$t/m.yml" | grep -qx gate || { echo "FAIL: inline value after jobs: accepted"; exit 1; }
   # positive control: a valid x64 arm with a plain label stays clean
   set_runs_on "$base" gate "\${{ fromJSON('[\"self-hosted\",\"X64\",\"pr-x64\"]') }}" > "$t/m.yml"
   [ -z "$(bad_jobs "$t/m.yml")" ] || { echo "FAIL: valid x64 arm reported bad"; exit 1; }
