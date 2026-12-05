@@ -18,6 +18,22 @@ bad_jobs() {
   done
 }
 
+# Print file $1 with the k-th literal X64 on job $2's runs-on line renamed to Y64 (self-test mutant).
+mutate_arm() {
+  awk -v j="$2" -v k="$3" '
+    $0 ~ "^  "j":[[:space:]]*$" { m=1 }
+    m && /^    runs-on:/ {
+      m=0; rest=$0; res=""; c=0
+      while ((p = index(rest, "X64")) > 0) {
+        c++
+        if (c == k) { res = res substr(rest, 1, p - 1) "Y64"; rest = substr(rest, p + 3); break }
+        res = res substr(rest, 1, p + 2); rest = substr(rest, p + 3)
+      }
+      $0 = res rest
+    }
+    { print }' "$1"
+}
+
 if [ "${1:-}" = "--self-test" ]; then
   t=$(mktemp -d); trap 'rm -rf "${t:?}"' EXIT
   base=.github/workflows/ci.yml
@@ -27,9 +43,20 @@ if [ "${1:-}" = "--self-test" ]; then
     awk -v j="$j" '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ { gsub(/"?X64"?, ?/,""); m=0 } {print}' "$base" > "$t/m.yml"
     [ "$(bad_jobs "$t/m.yml")" = "$j" ] || { echo "FAIL: dropping X64 from $j not caught"; exit 1; }
   done
+  # per-arm mutation: drop the k-th X64 on a job's runs-on line (one arm of the fromJSON expression, the others intact)
+  arms=0
+  for j in $JOBS; do
+    for k in 1 2 3 4; do
+      mutate_arm "$base" "$j" "$k" > "$t/m.yml"
+      cmp -s "$base" "$t/m.yml" && continue   # no k-th X64 in this job: nothing to drop
+      arms=$((arms + 1))
+      [ "$(bad_jobs "$t/m.yml")" = "$j" ] || { echo "FAIL: dropping X64 from arm $k of $j not caught"; exit 1; }
+    done
+  done
+  [ "$arms" -ge 5 ] || { echo "FAIL: per-arm mutations found only $arms arms"; exit 1; }
   grep -v '^  gate:' "$base" > "$t/m.yml"   # mutation: job renamed/removed
   [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: missing gate job not caught"; exit 1; }
-  echo "ok: self-test (3 per-job mutations + 1 missing job)"; exit 0
+  echo "ok: self-test ($arms per-arm mutations + 3 per-job mutations + 1 missing job)"; exit 0
 fi
 
 out=$(bad_jobs "${1:-.github/workflows/ci.yml}")
