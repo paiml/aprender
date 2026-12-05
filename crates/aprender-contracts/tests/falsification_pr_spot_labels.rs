@@ -1705,6 +1705,21 @@ fn reusable_calls_are_judged() {
     );
 }
 
+// review of #7883 (noahgift, ef8ce69830): `spot` was not a seat label, so leaves_spot read a spot runs-on as a
+// label no seat carries and the spot guard passed vacuously. A runs-on that names spot must be judged as spot.
+#[test]
+fn spot_label_is_a_spot_seat_label() {
+    assert!(
+        seat_carried("spot"),
+        "spot must be a spot seat label, or the guard cannot see a spot route"
+    );
+    let v: Value = serde_yaml::from_str("[self-hosted, Linux, X64, spot]").unwrap();
+    assert!(
+        leaves_spot(&v).is_err(),
+        "a runs-on naming spot can land on a spot seat"
+    );
+}
+
 // the three moved jobs: canonical expression only, and nowhere else
 #[test]
 fn only_the_three_aggregators_may_take_the_spot_expression() {
