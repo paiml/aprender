@@ -34,13 +34,17 @@
 # run two extracted lines, one more STRUCTURE row judges both files whole: nothing in either clears
 # the environment or unsets, exports, declares or assigns MODEL_LADDER_CRUX_DIR or CRUX_CERT.
 #
-# MODE. guard_tree runs every scripts/check_*.sh, this one included. REPORT by default (L31: a new
-# check blocks only after three green nights): a wrong row or a surviving mutant prints a REPORT line
-# and exits 0. RELEASE_DRAFT_GATED_ENFORCE=1 makes it exit 1. ENV (rc 2) is rc 2 in both modes.
-# Exit 0 = every row as expected and every mutant killed (or report mode) · 1 = a row or a mutant
-# landed wrong under ENFORCE · 2 = the autopilot has none of the step bodies this table runs, or jq
-# is absent.
+# MODE. guard_tree runs every scripts/check_*.sh, this one included. ENFORCE always (no report-only
+# downgrade; L19 forbids silent report-only gates): a wrong row or a surviving mutant prints FAIL
+# and exits 1. Setting RELEASE_DRAFT_GATED_ENFORCE to anything other than empty or 1 is refused
+# (exit 1). ENV (rc 2) is rc 2.
+# Exit 0 = every row as expected and every mutant killed · 1 = a row or a mutant landed wrong
+# · 2 = the autopilot has none of the step bodies this table runs, or jq is absent.
 set -uo pipefail
+case "${RELEASE_DRAFT_GATED_ENFORCE:-}" in
+  ''|1) ;;
+  *) printf 'FAIL: RELEASE_DRAFT_GATED_ENFORCE=%s refused -- report-only downgrade is not allowed; always enforcing, #4690\n' "$RELEASE_DRAFT_GATED_ENFORCE" >&2; exit 1 ;;
+esac
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 AUTOPILOT="${1:-$HERE/release/autopilot.sh}"
 DRAIN="$HERE/cascade-drain.sh" CASCADE="$HERE/cascade-publish.sh"
@@ -48,12 +52,11 @@ command -v jq > /dev/null || { printf 'ENV   jq is not on PATH: the stub cannot 
 T=$(mktemp -d) || exit 2
 trap 'rm -rf "${T:?}"' EXIT
 
-# finish BAD: the verdict in the current mode (see MODE above).
+# finish BAD: fail-closed verdict (see MODE above).
 finish() {
   [ "$1" = 0 ] && exit 0
-  [ "${RELEASE_DRAFT_GATED_ENFORCE:-0}" = 1 ] && exit 1
-  printf 'REPORT: a row or a mutant landed wrong -- report mode (L31: blocks only after three green nights; RELEASE_DRAFT_GATED_ENFORCE=1 enforces), #4690\n'
-  exit 0
+  printf 'FAIL: a row or a mutant landed wrong (#4690)\n' >&2
+  exit 1
 }
 mkdir -p "$T/bin"
 

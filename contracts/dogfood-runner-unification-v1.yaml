@@ -8,7 +8,7 @@ metadata:
   - 'scripts/verifier_pin.sh — THE verifier-pinning rule, stated once, plus the two pins'
   - 'scripts/check_verifier_pinning.sh — the gate: static scan + behavioural probe of both pins'
   - 'scripts/check_dogfood_shim.sh — the gate: one runner, one prose, and the user-scope copy stays a gated shim'
-  - 'scripts/check_dogfood_row_order.sh — the guard (report mode until three green nights): long rows last, no early stop, a red cheap row keeps the verdict red, row times (aprender#4672)'
+  - 'scripts/check_dogfood_row_order.sh — the guard (enforcing by default; no report-only downgrade): long rows last, no early stop, a red cheap row keeps the verdict red, row times (aprender#4672)'
   - 'scripts/check_dogfood_reads_ci.sh + scripts/release/sha_checks.sh — pre-publish reads fmt and test from the CI of the same commit and coverage from the receipt cut_tag requires (tag_coverage_gate.sh --resolve); no green receipt for that sha is red; clippy stays measured (aprender#4672)'
   - 'scripts/.dogfood-shim-reference.sh — the reviewed text of the user-scope shim'
   - '.claude/skills/dogfood/SKILL.md — the one canonical prose, with an explicit `name:` (#2332)'
@@ -173,7 +173,7 @@ equations:
     - 'Cheap first is NOT stop early. A red cheap row still lets the long rows run, so the receipt carries every row and the verdict stays NO-GO (O4).'
     - 'The guard is a lint against an ACCIDENTAL reorder or early stop, not a proof against an adversarial author: a row reached through a computed name inside a helper, or a signal sent to the runner by a child process, is out of scope. Each spelling it does catch has a planted mutant.'
     - 'A runner without the long-row declaration cannot be judged: not_measured (rc 2), never a pass (L25).'
-    - 'The order guard and the row times are REPORT mode (L31): they block nothing until three green nights. Nothing new is on the release path.'
+    - 'The order guard and the row times enforce by default (exit 1 on findings; no report-only downgrade). Nothing new is on the release path.'
 
 falsification_tests:
 - id: F-DOG1-001
@@ -679,7 +679,7 @@ verification_summary:
     these two numbers in the same commit.
 
     All obligations are TESTED by committed guards wired into CI (DRU-INV-028..DRU-BND-030 by
-    scripts/check_dogfood_row_order.sh, report mode until three green nights). The first two
+    scripts/check_dogfood_row_order.sh, enforcing by default). The first two
     guards are also declared in [package.metadata.dogfood] so the release runner itself runs
     them; the row-order guard is deliberately NOT (nothing new on the release path). Each carries a named mutation that was OBSERVED turning it RED on
     2026-08-23, with the unmutated tree observed GREEN first (discrimination).

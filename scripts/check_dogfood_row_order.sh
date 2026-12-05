@@ -29,9 +29,9 @@
 # tier over N seconds. A missing sidecar, or a row with no numeric time, is not_measured
 # (rc 2), never a pass.
 #
-# MODE. REPORT by default (L31: a new check blocks only after three green nights): a
-# finding prints a REPORT line and exits 0. DOGFOOD_ROW_ORDER_ENFORCE=1 makes a finding
-# exit 1. ENV (the guard cannot judge) is rc 2 in both modes.
+# MODE. ENFORCE always (no report-only downgrade; L19 forbids silent report-only gates):
+# a finding prints FAIL and exits 1. Setting DOGFOOD_ROW_ORDER_ENFORCE to anything other
+# than empty or 1 is refused (exit 1). ENV (the guard cannot judge) is rc 2.
 #
 #   check_dogfood_row_order.sh [--file F]                       O1-O4 over the runner
 #   check_dogfood_row_order.sh --timing T [--cheap-budget-s N]  the row-time report
@@ -49,6 +49,11 @@ while [ $# -gt 0 ]; do
         *) printf 'check_dogfood_row_order.sh: unknown argument: %s\n' "$1" >&2; exit 2 ;;
     esac
 done
+
+case "${DOGFOOD_ROW_ORDER_ENFORCE:-}" in
+    ''|1) ;;
+    *) printf 'FAIL: DOGFOOD_ROW_ORDER_ENFORCE=%s refused -- report-only downgrade is not allowed; always enforcing, #4672\n' "$DOGFOOD_ROW_ORDER_ENFORCE" >&2; exit 1 ;;
+esac
 
 # long_rows <src> -> the long set, one line
 long_rows() {
@@ -224,9 +229,7 @@ finish() { # finish <rc> <what>
     case "$1" in
         0) echo PASS; exit 0 ;;
         2) echo "not_measured (rc=2): $2" >&2; exit 2 ;;
-        *) if [ "${DOGFOOD_ROW_ORDER_ENFORCE:-0}" = 1 ]; then echo "FAIL: $2" >&2; exit 1; fi
-           echo "REPORT: $2 -- report mode (L31: blocks only after three green nights; DOGFOOD_ROW_ORDER_ENFORCE=1 enforces), #4672"
-           exit 0 ;;
+        *) echo "FAIL: $2" >&2; exit 1 ;;
     esac
 }
 
