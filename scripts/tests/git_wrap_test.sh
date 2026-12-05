@@ -26,10 +26,14 @@ OTHER="$tmp/src-other"
 OUT="$tmp/outside"
 mkdir -p "$SHARED" "$OTHER" "$OUT" "$tmp/none"
 
-# A repo with one commit, so `reset --hard` has a HEAD to reset to.
+# A repo with one commit, so `reset --hard` has a HEAD to reset to. It also
+# tracks f, so a dirty f shows whether a reset --hard ran.
 mkrepo() {
   git init -q --template= "$1"
   git -C "$1" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+  echo a >"$1/f"
+  git -C "$1" add f
+  git -C "$1" -c user.name=t -c user.email=t@t commit -q -m f
 }
 mkrepo "$SHARED/r1"
 mkdir -p "$SHARED/r1/sub"
@@ -49,6 +53,26 @@ row() {
     fails=$((fails + 1))
   elif [[ "$want" == 2 ]] && ! grep -q refused "$tmp/err"; then
     echo "FAIL: $name: rc 2 without a refusal message"
+    fails=$((fails + 1))
+  fi
+}
+
+# real_vs_wrap NAME CWD REPO ARGS...  Runs ARGS with real git, then with the
+# wrapper, each on a freshly dirtied REPO. Both must agree on rc and on REPO/f.
+# Used for forms real git may reject: a rejected command must not touch the repo.
+real_vs_wrap() {
+  local name="$1" cwd="$2" repo="$3" rc_real=0 rc_wrap=0 st_real st_wrap
+  shift 3
+  rows=$((rows + 1))
+  echo dirty >"$repo/f"
+  (cd "$cwd" && git "$@") >/dev/null 2>&1 || rc_real=$?
+  st_real="$(cat "$repo/f")"
+  echo dirty >"$repo/f"
+  (cd "$cwd" && PATH="$WRAP:$PATH" GIT_WRAP_SHARED_ROOT="$SHARED" git "$@") \
+    >/dev/null 2>&1 || rc_wrap=$?
+  st_wrap="$(cat "$repo/f")"
+  if [[ "$rc_real" != "$rc_wrap" || "$st_real" != "$st_wrap" ]]; then
+    echo "FAIL: $name: real git rc $rc_real file '$st_real'; wrapper rc $rc_wrap file '$st_wrap'"
     fails=$((fails + 1))
   fi
 }
@@ -84,7 +108,8 @@ row "reset --har abbreviation" "$SHARED/r1" 2 reset --har
 # --- passed through unchanged ---------------------------------------------
 row "reset --hard outside the shared root" "$OUT/r2" 0 reset --hard
 row "reset --hard via -C to outside, cwd inside" "$SHARED/r1" 0 -C "$OUT/r2" reset --hard
-row "reset --hard via attached -C to outside" "$SHARED/r1" 0 -C"$OUT/r2" reset --hard
+real_vs_wrap "reset --hard via attached -C to outside" "$SHARED/r1" "$OUT/r2" -C"$OUT/r2" reset --hard
+real_vs_wrap "reset --hard after attached -c to outside" "$OUT/r2" "$OUT/r2" -cuser.name=x reset --hard
 row "sibling dir sharing the name prefix" "$OTHER/r3" 0 reset --hard
 RUNROOT="$LINK" row "outside repo, symlinked shared root" "$OUT/r2" 0 reset --hard
 RUNROOT="$LINK" row "sibling dir, symlinked shared root" "$OTHER/r3" 0 reset --hard
