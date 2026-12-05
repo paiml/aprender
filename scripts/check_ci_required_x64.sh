@@ -44,6 +44,30 @@ mutate_arm() {
     { print }' "$1"
 }
 
+# Print file $1 with the k-th occurrence of literal $4 on job $2's runs-on line replaced by $5 (self-test mutant).
+mutate_tok() {
+  awk -v j="$2" -v k="$3" -v f="$4" -v t="$5" '
+    $0 ~ "^  "j":[[:space:]]*$" { m=1 }
+    m && /^    runs-on:/ {
+      m=0; rest=$0; res=""; c=0
+      while ((p = index(rest, f)) > 0) {
+        c++
+        if (c == k) { res = res substr(rest, 1, p - 1) t; rest = substr(rest, p + length(f)); break }
+        res = res substr(rest, 1, p + length(f) - 1); rest = substr(rest, p + length(f))
+      }
+      $0 = res rest
+    }
+    { print }' "$1"
+}
+
+# Print file $1 with job $2's whole runs-on value replaced by $3 (self-test mutant; one line).
+set_runs_on() {
+  awk -v j="$2" -v v="$3" '
+    $0 ~ "^  "j":[[:space:]]*$" { m=1 }
+    m && /^    runs-on:/ { print "    runs-on: " v; m=0; next }
+    { print }' "$1"
+}
+
 if [ "${1:-}" = "--self-test" ]; then
   t=$(mktemp -d); trap 'rm -rf "${t:?}"' EXIT
   base=.github/workflows/ci.yml
@@ -64,6 +88,37 @@ if [ "${1:-}" = "--self-test" ]; then
     done
   done
   [ "$arms" -ge 5 ] || { echo "FAIL: per-arm mutations found only $arms arms"; exit 1; }
+  # burst-x64 arms (the spot label on ci-gate and gate): dropping its k-th occurrence must be caught too
+  for j in $JOBS; do
+    for k in 1 2; do
+      mutate_tok "$base" "$j" "$k" burst-x64 burst-y64 > "$t/m.yml"
+      cmp -s "$base" "$t/m.yml" && continue
+      [ "$(bad_jobs "$t/m.yml")" = "$j" ] || { echo "FAIL: burst-x64 arm $k of $j not caught"; exit 1; }
+    done
+  done
+  # runs-on forms that must be refused: each replaces gate's runs-on value, and gate must be named
+  while IFS= read -r v; do
+    set_runs_on "$base" gate "$v" > "$t/m.yml"
+    [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: refused runs-on accepted: $v"; exit 1; }
+  done <<'EOF'
+${{ inputs.burst-x64 }}
+${{ needs.setup.outputs.X64 }}
+${{ (vars.CUSTOM == 'true' && vars.X64) || '["self-hosted","Linux","X64"]' }}
+[self-hosted, not.X64]
+[self-hosted, arm/X64]
+[self-hosted, "not X64"]
+{ group: burst-x64, labels: [self-hosted, ARM64] }
+${{ fromJSON('["self-hosted","X64","tag#1"]') || fromJSON('["self-hosted","ARM64"]') }}
+EOF
+  # multi-line runs-on: a continuation line after the runs-on line must be refused, in every required job
+  cont="      || fromJSON('[\"self-hosted\",\"ARM64\"]') }}"
+  for j in $JOBS; do
+    awk -v j="$j" -v c="$cont" '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print; print c; next} {print}' "$base" > "$t/m.yml"
+    [ "$(bad_jobs "$t/m.yml")" = "$j" ] || { echo "FAIL: multi-line runs-on in $j accepted"; exit 1; }
+  done
+  # positive control: a quoted # inside a valid arm is not a comment, and the file stays clean
+  set_runs_on "$base" gate "\${{ fromJSON('[\"self-hosted\",\"X64\",\"tag#1\"]') }}" > "$t/m.yml"
+  [ -z "$(bad_jobs "$t/m.yml")" ] || { echo "FAIL: quoted # in a valid arm reported bad"; exit 1; }
   grep -v '^  gate:' "$base" > "$t/m.yml"   # mutation: job renamed/removed
   [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: missing gate job not caught"; exit 1; }
   echo "ok: self-test ($arms per-arm mutations + 3 per-job mutations + 1 missing job)"; exit 0
