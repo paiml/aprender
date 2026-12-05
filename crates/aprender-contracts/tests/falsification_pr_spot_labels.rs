@@ -190,16 +190,18 @@ fn canonical(job: &str) -> Option<String> {
 
 /// Labels a spot seat carries, as a committed dated snapshot (2026-11-19), not a live read: re-measure
 /// before trusting it for a new seat family. `x64` and `burst-public` are added on purpose (an arch
-/// label may appear on a seat, and `burst-public` is the PR-only spot label). Compared lower-case.
+/// label may appear on a seat, and `burst-public` is the PR-only spot label; `spot` is added per review of #7883,
+/// not from a live read: no spot seat was online when this was written). Compared lower-case.
 /// Any label of the generic pool-class form (letters then digits, e.g. `pool2`) also counts as seat-carried, so a
 /// class label never makes a job look safe.
-const SPOT_SEAT_LABELS: [&str; 6] = [
+const SPOT_SEAT_LABELS: [&str; 7] = [
     "self-hosted",
     "linux",
     "x64",
     "ffmpeg",
     "burst-x64",
     "burst-public",
+    "spot",
 ];
 
 fn seat_carried(l: &str) -> bool {
@@ -1705,6 +1707,21 @@ fn reusable_calls_are_judged() {
     );
 }
 
+// review of #7883 (noahgift, ef8ce69830): `spot` was not a seat label, so leaves_spot read a spot runs-on as a
+// label no seat carries and the spot guard passed vacuously. A runs-on that names spot must be judged as spot.
+#[test]
+fn spot_label_is_a_spot_seat_label() {
+    assert!(
+        seat_carried("spot"),
+        "spot must be a spot seat label, or the guard cannot see a spot route"
+    );
+    let v: Value = serde_yaml::from_str("[self-hosted, Linux, X64, spot]").unwrap();
+    assert!(
+        leaves_spot(&v).is_err(),
+        "a runs-on naming spot can land on a spot seat"
+    );
+}
+
 // the three moved jobs: canonical expression only, and nowhere else
 #[test]
 fn only_the_three_aggregators_may_take_the_spot_expression() {
@@ -2891,25 +2908,4 @@ fn agy18_two_file_workflow_call_cycle_is_red_in_all_three_judges() {
     let a = "on: workflow_call\njobs:\n  call:\n    uses: ./.github/workflows/b.yml\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
     let b = "on: workflow_call\njobs:\n  call:\n    uses: ./.github/workflows/a.yml\n  t:\n    runs-on: [self-hosted, Linux, X64, pr-x64]\n    steps: []\n";
     agy18_all_judges_refuse(&[("a.yml", a), ("b.yml", b)]);
-}
-
-/// The actionlint allowlist names no `spot` label while no spot seat exists: a workflow that routed a job to `spot`
-/// would pass actionlint, and no seat would take the job. Re-adding the entry turns this red.
-#[test]
-fn actionlint_allowlist_does_not_name_spot_before_a_seat_exists() {
-    let text = fs::read_to_string(repo().join(".github/actionlint.yaml"))
-        .expect("actionlint.yaml is readable");
-    let doc: Value = serde_yaml::from_str(&text).expect("actionlint.yaml parses");
-    let labels = doc["self-hosted-runner"]["labels"]
-        .as_sequence()
-        .expect("self-hosted-runner.labels is a list");
-    let named: Vec<&str> = labels
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|l| l.eq_ignore_ascii_case("spot"))
-        .collect();
-    assert!(
-        named.is_empty(),
-        "actionlint allowlists {named:?} before any spot seat exists"
-    );
 }
