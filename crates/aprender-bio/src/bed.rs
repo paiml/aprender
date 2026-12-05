@@ -3,8 +3,9 @@
 //! A line is tab-separated: `chrom start end`, and for BED6 also
 //! `name score strand`. A line beginning with `#` at column 0 is a comment,
 //! and a line that is exactly `track` or `browser`, or begins with `track `
-//! or `browser ` (a space, not a tab), is a header; both kinds are skipped.
-//! Any other line that begins with those words, including a tab-delimited
+//! or `browser ` (a space), is a header; both kinds are skipped. A line that
+//! contains a tab is never a keyword header: a tab-delimited line that begins
+//! with those words, such as `browser 1<TAB>5<TAB>10` or a tab-delimited
 //! `track` line, is data and goes through the strict checks. Columns 4 and 5
 //! and columns 7 to 12 are refused by name; they are never loaded and run
 //! wrong.
@@ -156,6 +157,11 @@ pub fn write(records: &[BedRecord]) -> Result<String, BedError> {
 fn is_header(raw: &str) -> bool {
     if raw.starts_with('#') {
         return true;
+    }
+    // A keyword line is a header only when it has no tab: a tab-delimited
+    // line that starts with `track ` or `browser ` is a record.
+    if raw.contains('\t') {
+        return false;
     }
     ["track", "browser"].iter().any(|keyword| {
         raw == *keyword
