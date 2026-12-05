@@ -78,6 +78,7 @@ members = [
     # future Lambda consumer.
     "crates/aprender-contrastive-data",
     "crates/aprender-simulate",
+    "crates/aprender-simulate-webgl",
     "crates/aprender-distribute",
     "crates/aprender-registry",
     "crates/aprender-db",
