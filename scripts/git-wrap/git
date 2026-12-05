@@ -58,6 +58,12 @@ while (($# > 0)); do
       globals+=("$1")
       shift
       ;;
+    -C?* | -c?*)
+      # Attached form -C<path> / -c<name>=<value>. Real git rejects it, so split
+      # it into the two-word form that git accepts.
+      globals+=("${1:0:2}" "${1:2}")
+      shift
+      ;;
     -P | -p | --paginate | --no-pager | --bare | --no-replace-objects | \
       --literal-pathspecs | --glob-pathspecs | --noglob-pathspecs | \
       --icase-pathspecs | --no-optional-locks)
