@@ -80,6 +80,13 @@ pub fn parse(text: &str) -> Result<Vec<BedRecord>, BedError> {
     let mut records = Vec::new();
     for (index, raw) in text.lines().enumerate() {
         let line = index + 1;
+        // A bare `\r` is refused before the header skip, so it cannot hide records behind a header.
+        if raw.contains('\r') {
+            return Err(BedError::Malformed {
+                line,
+                rule: "BED_FIELD_WHITESPACE",
+            });
+        }
         if is_header(raw) {
             continue;
         }
@@ -182,10 +189,17 @@ fn parse_bed6(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
     let name = fields[3];
     check_name(line, name)?;
     check_name(line, fields[4])?;
-    let score: u32 = fields[4].parse().map_err(|_| BedError::Malformed {
-        line,
-        rule: "BED_SCORE_RANGE",
-    })?;
+    let score: u32 = if all_digits(fields[4]) {
+        fields[4].parse().map_err(|_| BedError::Malformed {
+            line,
+            rule: "BED_SCORE_RANGE",
+        })?
+    } else {
+        return Err(BedError::Malformed {
+            line,
+            rule: "BED_SCORE_RANGE",
+        });
+    };
     if score > 1000 {
         return Err(BedError::Malformed {
             line,
@@ -212,8 +226,19 @@ fn parse_bed6(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
     Ok(record)
 }
 
+/// An unsigned decimal: ASCII digits only. `str::parse` also takes a leading `+`, which BED refuses.
+fn all_digits(field: &str) -> bool {
+    !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn coordinate(line: usize, field: &str) -> Result<u64, BedError> {
     check_name(line, field)?;
+    if !all_digits(field) {
+        return Err(BedError::Malformed {
+            line,
+            rule: "BED_COORD_NOT_INTEGER",
+        });
+    }
     field.parse().map_err(|_| BedError::Malformed {
         line,
         rule: "BED_COORD_NOT_INTEGER",
@@ -639,5 +664,33 @@ mod tests {
             let text = write(&records).expect("generated records are valid");
             prop_assert_eq!(parse(&text).expect("own output parses"), records);
         }
+    }
+
+    #[test]
+    fn bare_cr_after_a_header_is_refused_not_swallowed() {
+        // `str::lines` keeps a bare `\r`, so `is_header` used to skip the whole CR-joined run.
+        let err = parse("#comment\rchr1\t10\t20\n").expect_err("bare CR must be refused");
+        assert!(matches!(
+            err,
+            BedError::Malformed {
+                rule: "BED_FIELD_WHITESPACE",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn leading_plus_is_refused_in_coordinates_and_score() {
+        for text in ["chr1\t+10\t+20\n", "chr1\t10\t20\tp\t+500\t+\n"] {
+            assert!(parse(text).is_err(), "must refuse a leading '+': {text:?}");
+        }
+        let err = parse("chr1\t+10\t20\n").expect_err("+ start refused");
+        assert!(matches!(
+            err,
+            BedError::Malformed {
+                rule: "BED_COORD_NOT_INTEGER",
+                ..
+            }
+        ));
     }
 }
