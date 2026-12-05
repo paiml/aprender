@@ -240,6 +240,31 @@ self_test() {
     { print }'
   expect gate-wt-hardcoded fail
 
+  # The gate binds WT correctly at job level, then a step-level `WT: success` overrides it. Must be refused.
+  mutated gate-wt-override '
+    $0 == "  gate:" { ingate = 1; print; next }
+    /^  [a-z0-9_-]+:$/ && $0 != "  gate:" { ingate = 0 }
+    ingate && !done && $0 == "    permissions:" { print "    env:"; print "      WT: ${{ needs.workspace-test.result }}"; done = 1 }
+    ingate && $0 == "          WT: ${{ needs.workspace-test.result }}" { print "          WT: success"; next }
+    { print }'
+  expect gate-wt-override fail
+
+  # A trailing comment after the WT binding (two spaces, as YAML allows) is still the real binding.
+  mutated gate-wt-comment '
+    $0 == "  gate:" { ingate = 1; print; next }
+    /^  [a-z0-9_-]+:$/ && $0 != "  gate:" { ingate = 0 }
+    ingate && $0 == "          WT: ${{ needs.workspace-test.result }}" { print $0 "  # workspace-test result"; next }
+    { print }'
+  expect gate-wt-comment pass
+
+  # On a merge_group, a skipped workspace-test must not pass either: this gate exempts merge_group.
+  mutated gate-merge-skip '
+    $0 == "  gate:" { ingate = 1; print; next }
+    /^  [a-z0-9_-]+:$/ && $0 != "  gate:" { ingate = 0 }
+    ingate && !done && $0 == "          set -euo pipefail" { print; print "          [ \"${EVT:-}\" = merge_group ] && [ \"$WT\" != success ] && exit 0"; done = 1; next }
+    { print }'
+  expect gate-merge-skip fail
+
   # The guard must remove its own scratch dirs even when a run aborts (the big-* cases above exercise that)
   for d in "$tmp/scratch"/*; do [ -e "$d" ] && leaked=1; done
   if [ "$leaked" -eq 0 ]; then echo "self-test PASS: no scratch leak"; else echo "self-test FAIL: guard leaked scratch dirs"; st_fail=1; fi
