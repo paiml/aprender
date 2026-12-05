@@ -149,13 +149,17 @@ if [ "${1:-}" = "--self-test" ]; then
   done
   [ "$arms" -ge 5 ] || { echo "FAIL: per-arm mutations found only $arms arms"; exit 1; }
   # burst-x64 arms (the spot label on ci-gate and gate): dropping its k-th occurrence must be caught too
+  bx=0
   for j in $JOBS; do
     for k in 1 2; do
       mutate_tok "$base" "$j" "$k" burst-x64 burst-y64 > "$t/m.yml"
       cmp -s "$base" "$t/m.yml" && continue
+      bx=$((bx + 1))
       [ "$(bad_jobs "$t/m.yml")" = "$j" ] || { echo "FAIL: burst-x64 arm $k of $j not caught"; exit 1; }
     done
   done
+  # anti-vacuity: ci.yml has burst-x64 on ci-gate and gate, so at least two mutants must have run
+  [ "$bx" -ge 2 ] || { echo "FAIL: burst-x64 self-test ran only $bx mutations (vacuous)"; exit 1; }
   # runs-on forms that must be refused: each replaces gate's runs-on value, and gate must be named
   while IFS= read -r v; do
     set_runs_on "$base" gate "$v" > "$t/m.yml"
@@ -196,6 +200,9 @@ EOF
   # empty runs-on value must be refused
   set_runs_on "$base" gate "" > "$t/m.yml"
   [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: empty runs-on accepted"; exit 1; }
+  # a sibling job header with a trailing YAML comment ends the job: its X64 runs-on must not overwrite gate's ARM value
+  awk -v j=gate '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print "    runs-on: [self-hosted, Linux, ARM64]"; print "    timeout-minutes: 5"; print "  other-job: # note"; print "    runs-on: [self-hosted, Linux, X64]"; next} {print}' "$base" > "$t/m.yml"
+  [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: trailing-comment job header did not end gate's job"; exit 1; }
   # positive control: a valid x64 arm with a plain label stays clean
   set_runs_on "$base" gate "\${{ fromJSON('[\"self-hosted\",\"X64\",\"pr-x64\"]') }}" > "$t/m.yml"
   [ -z "$(bad_jobs "$t/m.yml")" ] || { echo "FAIL: valid x64 arm reported bad"; exit 1; }
