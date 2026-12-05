@@ -47,8 +47,8 @@ fail() {
 
 validate_budget() {
     local budget="$1"
-    if [[ ! "${budget}" =~ ^[0-9]+$ ]] || [[ "${budget}" -eq 0 ]]; then
-        fail "invalid budget (must be positive integer bytes): ${budget}" || return 1
+    if [[ ! "${budget}" =~ ^[1-9][0-9]*$ ]]; then
+        fail "invalid budget (must be positive decimal integer bytes without leading zero): ${budget}" || return 1
     fi
 }
 
@@ -172,19 +172,29 @@ build_encoded_rustflags() {
         done
     fi
 
+    # rustc applies the LAST matching --remap-path-prefix, so emit broader
+    # prefixes (${HOME}, ${CARGO_HOME}) BEFORE the more specific ${REPO_ROOT}.
+    if [[ -n "${HOME:-}" ]]; then
+        local cargo_dir="${CARGO_HOME_ENV:-${HOME}/.cargo}"
+        if [[ -n "${encoded}" ]]; then
+            encoded="${encoded}${sep}--remap-path-prefix=${HOME}=/home"
+        else
+            encoded="--remap-path-prefix=${HOME}=/home"
+        fi
+        encoded="${encoded}${sep}--remap-path-prefix=${cargo_dir}=/cargo"
+    elif [[ -n "${CARGO_HOME_ENV}" ]]; then
+        if [[ -n "${encoded}" ]]; then
+            encoded="${encoded}${sep}--remap-path-prefix=${CARGO_HOME_ENV}=/cargo"
+        else
+            encoded="--remap-path-prefix=${CARGO_HOME_ENV}=/cargo"
+        fi
+    fi
+
     local remap_repo="--remap-path-prefix=${REPO_ROOT}=/aprender"
     if [[ -n "${encoded}" ]]; then
         encoded="${encoded}${sep}${remap_repo}"
     else
         encoded="${remap_repo}"
-    fi
-
-    if [[ -n "${HOME:-}" ]]; then
-        encoded="${encoded}${sep}--remap-path-prefix=${HOME}=/home"
-        local cargo_dir="${CARGO_HOME_ENV:-${HOME}/.cargo}"
-        encoded="${encoded}${sep}--remap-path-prefix=${cargo_dir}=/cargo"
-    elif [[ -n "${CARGO_HOME_ENV}" ]]; then
-        encoded="${encoded}${sep}--remap-path-prefix=${CARGO_HOME_ENV}=/cargo"
     fi
 
     printf '%s' "${encoded}"
@@ -215,6 +225,9 @@ run_self_test() {
     printf 'import init from "./sim_web.js";\ninit();\n' > "${ok_dir}/sim_boot.js"
     if verify_bundle "${ok_dir}" '0' >/dev/null 2>&1; then
         fail 'self-test failed: verify_bundle accepted zero budget'
+    fi
+    if verify_bundle "${ok_dir}" '08' >/dev/null 2>&1; then
+        fail 'self-test failed: verify_bundle accepted leading-zero octal budget 08'
     fi
     if verify_bundle "${ok_dir}" 'not_a_number' >/dev/null 2>&1; then
         fail 'self-test failed: verify_bundle accepted non-numeric budget'
@@ -329,6 +342,10 @@ build_bundle() {
         --out-dir "${stage_dir}" \
         --out-name sim_web \
         "${wasm_in}"
+
+    if [[ -d "${stage_dir}/snippets" ]]; then
+        fail "unexpected wasm-bindgen snippets directory emitted at ${stage_dir}/snippets"
+    fi
 
     local opt_tmp="${stage_dir}/sim_web_bg.opt.wasm"
     wasm-opt \

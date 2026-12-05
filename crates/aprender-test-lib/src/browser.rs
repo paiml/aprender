@@ -231,15 +231,23 @@ mod cdp {
     /// chromiumoxide defaults to headless mode, and `with_head()` turns headless
     /// OFF. So `with_head()` is called only when the caller asks for a visible
     /// window (`headless == false`).
+    fn unique_profile_dir() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("probar-browser-{}-{n}", std::process::id()))
+    }
+
     pub(super) fn build_cdp_config(config: &BrowserConfig) -> ProbarResult<CdpConfig> {
-        build_cdp_config_with_args(config, &[])
+        build_cdp_config_with_args(config, &[]).map(|(cfg, _)| cfg)
     }
 
     pub(super) fn build_cdp_config_with_args(
         config: &BrowserConfig,
         extra_args: &[&str],
-    ) -> ProbarResult<CdpConfig> {
-        let mut builder = CdpConfig::builder();
+    ) -> ProbarResult<(CdpConfig, Option<std::path::PathBuf>)> {
+        let mut builder =
+            CdpConfig::builder().window_size(config.viewport_width, config.viewport_height);
 
         if !config.headless {
             builder = builder.with_head();
@@ -253,6 +261,7 @@ mod cdp {
             builder = builder.chrome_executable(path);
         }
 
+        let mut has_user_data_dir = false;
         let mut seen = std::collections::HashSet::new();
         for &arg in extra_args {
             if arg.trim().is_empty() {
@@ -260,16 +269,28 @@ mod cdp {
                     message: "extra Chrome CLI argument must not be empty".to_string(),
                 });
             }
+            if arg == "--user-data-dir" || arg.starts_with("--user-data-dir=") {
+                has_user_data_dir = true;
+            }
             if seen.insert(arg) {
                 builder = builder.arg(arg);
             }
         }
 
-        builder
+        let owned_profile_dir = if has_user_data_dir {
+            None
+        } else {
+            let dir = unique_profile_dir();
+            builder = builder.user_data_dir(&dir);
+            Some(dir)
+        };
+
+        let cfg = builder
             .build()
             .map_err(|e| ProbarError::BrowserLaunchError {
                 message: e.to_string(),
-            })
+            })?;
+        Ok((cfg, owned_profile_dir))
     }
     use tokio::sync::Mutex;
 
@@ -279,6 +300,16 @@ mod cdp {
         config: BrowserConfig,
         inner: Arc<Mutex<CdpBrowser>>,
         handle: tokio::task::JoinHandle<()>,
+        user_data_dir: Option<std::path::PathBuf>,
+    }
+
+    impl Drop for Browser {
+        fn drop(&mut self) {
+            self.handle.abort();
+            if let Some(ref dir) = self.user_data_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
     }
 
     impl Browser {
@@ -301,13 +332,19 @@ mod cdp {
             config: BrowserConfig,
             extra_args: &[&str],
         ) -> ProbarResult<Self> {
-            let cdp_config = build_cdp_config_with_args(&config, extra_args)?;
+            let (cdp_config, user_data_dir) = build_cdp_config_with_args(&config, extra_args)?;
 
-            let (browser, mut handler) = CdpBrowser::launch(cdp_config).await.map_err(|e| {
-                ProbarError::BrowserLaunchError {
-                    message: e.to_string(),
+            let (browser, mut handler) = match CdpBrowser::launch(cdp_config).await {
+                Ok(pair) => pair,
+                Err(e) => {
+                    if let Some(ref dir) = user_data_dir {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                    return Err(ProbarError::BrowserLaunchError {
+                        message: e.to_string(),
+                    });
                 }
-            })?;
+            };
 
             // Spawn handler task
             let handle = tokio::spawn(async move {
@@ -322,6 +359,7 @@ mod cdp {
                 config,
                 inner: Arc::new(Mutex::new(browser)),
                 handle,
+                user_data_dir,
             })
         }
 
@@ -1824,6 +1862,8 @@ mod tests {
         #[test]
         fn test_browser_launch_with_args() {
             let config = BrowserConfig::default();
+            let browser_empty = Browser::launch_with_args(config.clone(), &[]).unwrap();
+            assert_eq!(browser_empty.config().viewport_width, 800);
             let browser =
                 Browser::launch_with_args(config.clone(), &["--use-gl=angle", "--disable-webgl"])
                     .unwrap();
@@ -5220,8 +5260,10 @@ mod headless_mode_tests {
 
     #[test]
     fn build_cdp_config_with_args_passes_deduped_args_and_rejects_empty() {
-        let config = BrowserConfig::default().with_chromium_path("/nonexistent/chromium-probe");
-        let cdp = cdp::build_cdp_config_with_args(
+        let config = BrowserConfig::default()
+            .with_viewport(640, 480)
+            .with_chromium_path("/nonexistent/chromium-probe");
+        let (cdp, profile_dir) = cdp::build_cdp_config_with_args(
             &config,
             &[
                 "--use-gl=angle",
@@ -5230,6 +5272,10 @@ mod headless_mode_tests {
             ],
         )
         .expect("cdp config builds with extra args");
+        assert!(
+            profile_dir.is_some(),
+            "unique user_data_dir must be allocated when caller omits --user-data-dir"
+        );
         let dbg = format!("{cdp:?}");
         assert!(dbg.contains("--use-gl=angle"), "missing flag: {dbg}");
         assert!(
@@ -5240,6 +5286,14 @@ mod headless_mode_tests {
             dbg.matches("--use-gl=angle").count(),
             1,
             "duplicate flag should be deduplicated: {dbg}"
+        );
+
+        let (_, explicit_profile) =
+            cdp::build_cdp_config_with_args(&config, &["--user-data-dir=/tmp/custom"])
+                .expect("explicit --user-data-dir builds");
+        assert!(
+            explicit_profile.is_none(),
+            "caller-supplied --user-data-dir must not allocate a second temp profile"
         );
 
         assert!(

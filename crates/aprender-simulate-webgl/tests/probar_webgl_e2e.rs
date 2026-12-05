@@ -36,7 +36,7 @@ const ERROR_TRAP_SCRIPT: &str = r#"(() => {
     window.__simE2eErrors = [];
     window.addEventListener('error', (e) => {
         window.__simE2eErrors.push(String((e && e.message) || e));
-    });
+    }, true);
     window.addEventListener('unhandledrejection', (e) => {
         window.__simE2eErrors.push(String((e && e.reason) || e));
     });
