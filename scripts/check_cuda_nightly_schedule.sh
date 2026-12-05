@@ -18,10 +18,39 @@ if [ ! -f "$wf" ] || [ ! -r "$wf" ]; then
     exit 1
 fi
 
-if ! on_json="$(yq -o=json '.on' "$wf" 2>/dev/null)"; then
+# Every column-0 line must be a plain top-level key, a comment, blank, a document
+# marker or an indented line. A quoted, explicit (?) or continuation line at
+# column 0 is refused. The count of plain key lines must then equal the parsed
+# top-level key count: a duplicate on:, or a decoy inside a scalar, makes them
+# differ.
+if ! doc="$(yq -o=json 'explode(.)' "$wf" 2>/dev/null)"; then
     echo "FAIL cuda-nightly schedule guard: $wf does not parse as YAML"
     exit 1
 fi
+
+if [ "$(jq -s 'length' <<<"$doc")" != "1" ]; then
+    echo "FAIL cuda-nightly schedule guard: $wf must be exactly one YAML document"
+    exit 1
+fi
+
+if grep -vqE '^([[:space:]]|#|$|---([[:space:]]|$)|[A-Za-z_][A-Za-z0-9_-]*:([[:space:]]|$))' "$wf"; then
+    echo "FAIL cuda-nightly schedule guard: $wf has a column-0 line that is not a plain top-level key"
+    exit 1
+fi
+
+raw_keys="$(grep -cE '^[A-Za-z_][A-Za-z0-9_-]*:([[:space:]]|$)' "$wf" || true)"
+parsed_keys="$(jq 'keys | length' <<<"$doc")"
+if [ "$raw_keys" != "$parsed_keys" ]; then
+    echo "FAIL cuda-nightly schedule guard: top-level keys in $wf do not match the parsed document"
+    exit 1
+fi
+
+if ! jq -e '[keys[] | select(test("^(on|true)$"; "i"))] == ["on"]' <<<"$doc" >/dev/null; then
+    echo "FAIL cuda-nightly schedule guard: $wf has a duplicate or case-variant on: key"
+    exit 1
+fi
+
+on_json="$(jq -c '.on' <<<"$doc")"
 
 if [ -z "$on_json" ] || [ "$on_json" = "null" ]; then
     echo "FAIL cuda-nightly schedule guard: no top-level on: trigger block in $wf"
