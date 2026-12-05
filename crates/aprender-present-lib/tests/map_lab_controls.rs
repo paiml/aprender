@@ -113,13 +113,18 @@ fn elements(markup: &str) -> Vec<Element> {
     while let Some(lt) = rest.find('<') {
         let body = &rest[lt + 1..];
         let name = tag_name(body);
-        let end = tag_end(body);
-        if !name.is_empty() {
-            found.push(Element {
-                tag: name.to_ascii_lowercase(),
-                attrs: parse_attrs(&body[name.len()..end]),
-            });
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            // A start tag opens only when `<` is followed by an ASCII letter (HTML). Text such as
+            // `1 <2` or `a <- b`, and closing tags, are not start tags. Resume right after the `<`:
+            // skipping to a `>` here would hide the element that follows.
+            rest = body;
+            continue;
         }
+        let end = tag_end(body);
+        found.push(Element {
+            tag: name.to_ascii_lowercase(),
+            attrs: parse_attrs(&body[name.len()..end]),
+        });
         rest = &body[end..];
     }
     found
@@ -330,4 +335,30 @@ fn gt_inside_attribute_does_not_hide_a_control() {
 fn malformed_list_line_fails() {
     let err = list_controls("lab\n").expect_err("a line with no kind must fail");
     assert!(err.contains("want `<id> <kind>`"), "{err}");
+}
+
+#[test]
+fn bare_less_than_in_text_does_not_hide_the_next_control() {
+    // A `<` in text is not a tag. The scanner must resume right after it, so the button that
+    // follows is still an element and must still be listed.
+    let html = "<p>1 < 2 <button id=\"ghost\">x</button></p>";
+    let controls = page_controls(html).expect("page parses");
+    assert_eq!(controls.get("ghost").map(String::as_str), Some("button"));
+}
+
+#[test]
+fn less_than_before_a_digit_or_dash_does_not_hide_the_next_control() {
+    // HTML opens a start tag only for `<` then an ASCII letter. `<2` and `<-` are text.
+    let html = "<p>1 <2 and a <- b <button id=\"ghost3\">x</button></p>";
+    let controls = page_controls(html).expect("page parses");
+    assert_eq!(controls.get("ghost3").map(String::as_str), Some("button"));
+}
+
+#[test]
+fn bare_apostrophe_after_a_bare_less_than_does_not_hide_the_next_control() {
+    // An apostrophe in the text after a bare `<` must not open a quote that runs to the end of
+    // the page and swallows the button after it.
+    let html = "<p>a < b don't</p><button id=\"ghost2\">x</button>";
+    let controls = page_controls(html).expect("page parses");
+    assert_eq!(controls.get("ghost2").map(String::as_str), Some("button"));
 }
