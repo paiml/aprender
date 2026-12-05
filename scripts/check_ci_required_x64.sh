@@ -88,10 +88,11 @@ mutate_tok() {
 }
 
 # Print file $1 with job $2's whole runs-on value replaced by $3 (self-test mutant; one line).
+# The value goes through ENVIRON, not -v, so backslashes reach the checker unchanged.
 set_runs_on() {
-  awk -v j="$2" -v v="$3" '
+  V="$3" awk -v j="$2" '
     $0 ~ "^  "j":[[:space:]]*$" { m=1 }
-    m && /^    runs-on:/ { print "    runs-on: " v; m=0; next }
+    m && /^    runs-on:/ { print "    runs-on: " ENVIRON["V"]; m=0; next }
     { print }' "$1"
 }
 
@@ -138,6 +139,16 @@ ${{ (vars.CUSTOM == 'true' && vars.X64) || '["self-hosted","Linux","X64"]' }}
 [self-hosted, ARM64, " X64"]
 { group: burst-x64, labels: [self-hosted, ARM64] }
 ${{ fromJSON('["self-hosted","X64","tag#1"]') || fromJSON('["self-hosted","ARM64"]') }}
+${{ inputs['burst-x64'] }}
+${{ vars['X64'] }}
+[self-hosted, "X64, ARM64"]
+{ group: "burst-x64", labels: [self-hosted, ARM64] }
+{ group: 'X64', labels: [self-hosted, ARM64] }
+[self-hosted, X64, ARM64]
+${{ fromJSON('["self-hosted","X64","ARM64"]') }}
+${{ fromJSON('["self-hosted","X64"]') || fromJSON('["self-hosted","Linux","ARM64"]') }}
+"${{ format('{0}', 'burst-x64', '\" # ') || 'ARM64' }}"
+
 EOF
   # multi-line runs-on: a continuation line after the runs-on line must be refused, in every required job
   cont="      || fromJSON('[\"self-hosted\",\"ARM64\"]') }}"
@@ -145,9 +156,17 @@ EOF
     awk -v j="$j" -v c="$cont" '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print; print c; next} {print}' "$base" > "$t/m.yml"
     [ "$(bad_jobs "$t/m.yml")" = "$j" ] || { echo "FAIL: multi-line runs-on in $j accepted"; exit 1; }
   done
-  # positive control: a quoted # inside a valid arm is not a comment, and the file stays clean
-  set_runs_on "$base" gate "\${{ fromJSON('[\"self-hosted\",\"X64\",\"tag#1\"]') }}" > "$t/m.yml"
-  [ -z "$(bad_jobs "$t/m.yml")" ] || { echo "FAIL: quoted # in a valid arm reported bad"; exit 1; }
+  # indentless YAML sequence after runs-on (4-space "- item" lines are a continuation) must be refused
+  for j in $JOBS; do
+    awk -v j="$j" '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print; print "    - self-hosted"; next} {print}' "$base" > "$t/m.yml"
+    [ "$(bad_jobs "$t/m.yml")" = "$j" ] || { echo "FAIL: indentless runs-on sequence in $j accepted"; exit 1; }
+  done
+  # empty runs-on value must be refused
+  set_runs_on "$base" gate "" > "$t/m.yml"
+  [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: empty runs-on accepted"; exit 1; }
+  # positive control: a valid x64 arm with a plain label stays clean
+  set_runs_on "$base" gate "\${{ fromJSON('[\"self-hosted\",\"X64\",\"pr-x64\"]') }}" > "$t/m.yml"
+  [ -z "$(bad_jobs "$t/m.yml")" ] || { echo "FAIL: valid x64 arm reported bad"; exit 1; }
   grep -v '^  gate:' "$base" > "$t/m.yml"   # mutation: job renamed/removed
   [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: missing gate job not caught"; exit 1; }
   echo "ok: self-test ($arms per-arm mutations + 3 per-job mutations + 1 missing job)"; exit 0
