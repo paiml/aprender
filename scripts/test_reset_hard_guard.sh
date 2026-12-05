@@ -32,13 +32,14 @@ classify() {
 
 # check <expect> <cwd> <command>: decide mode.
 check() {
-    local expect="$1" cwd="$2" cmd="$3" got rc=0
+    local expect="$1" cwd="$2" cmd="$3" got rc=0 err
     total=$((total + 1))
-    RESET_GUARD_SHARED_ROOT="$SRC" bash "$GUARD" --decide "$cwd" "$cmd" >/dev/null 2>&1 || rc=$?
+    # stderr is captured: a refusal that is really a guard error (trap rewrites rc to 2) must fail.
+    err="$(RESET_GUARD_SHARED_ROOT="$SRC" bash "$GUARD" --decide "$cwd" "$cmd" 2>&1 >/dev/null)" || rc=$?
     got="$(classify "$rc")"
-    if [ "$got" != "$expect" ]; then
+    if [ "$got" != "$expect" ] || [[ "$err" == *"guard error"* ]]; then
         fail=$((fail + 1))
-        printf 'FAIL expect=%s got=%s cwd=%s cmd=%s\n' "$expect" "$got" "$cwd" "$cmd"
+        printf 'FAIL expect=%s got=%s cwd=%s cmd=%s err=%s\n' "$expect" "$got" "$cwd" "$cmd" "$err"
     fi
 }
 
@@ -89,7 +90,23 @@ refuse	@WT@/feat	G=git; $G r$Z --h$Y
 refuse	@WT@/feat	echo git reset --hard | sh
 refuse	@SRC@/shared	git reset --ha
 refuse	@WT@/feat	X='git reset'; eval "$X --hard"
+refuse	@SRC@/shared	git r\eset --hard
+refuse	@SRC@/shared	git reset --h\ard
+refuse	@SRC@/shared	\git r\eset --h\ard
+refuse	@SRC@/shared	echo "\"; cd @WT@/feat; \"" && git reset --hard
+refuse	@SRC@/shared	false && cd @WT@/feat; git reset --hard
+refuse	@SRC@/shared	cd @WT@/feat & git reset --hard
+refuse	@SRC@/shared	cd @WT@/feat | git reset --hard
+refuse	@SRC@/shared	H=--ha; git reset $H
+refuse	@SRC@/shared	A=ha; git reset --$A
+refuse	@WT@/feat	export GIT_DIR=@SRC@/shared/.git GIT_WORK_TREE=@SRC@/shared; git reset --hard
+refuse	@WT@/feat	git -c core.worktree=@SRC@/shared reset --hard
+refuse	@WT@/feat	git -c "alias.r=reset --hard" r
 TABLE
+
+# Line continuation: a backslash-newline splices two words into `reset`.
+nl=$'\n'
+check refuse "$SRC/shared" "git res\\${nl}et --ha"
 
 # Stdin mode: the hook receives the Claude Code PreToolUse JSON on stdin.
 json_in() { printf '{"tool_name":"Bash","tool_input":{"command":"%s"},"cwd":"%s"}' "$1" "$2"; }
@@ -105,6 +122,10 @@ stdin_check() {
 }
 stdin_check refuse "$SRC/shared" 'git reset --hard'
 stdin_check allow "$WT/feat" 'git reset --hard'
+# Empty hook input is not a Bash call we can read: it must refuse, not fail open.
+total=$((total + 1))
+rc=0; bash "$GUARD" </dev/null >/dev/null 2>&1 || rc=$?
+if [ "$rc" -ne 2 ]; then fail=$((fail + 1)); echo "FAIL stdin empty input rc=$rc"; fi
 
 echo "reset-hard guard: $((total - fail))/$total passed"
 [ "$fail" -eq 0 ]
