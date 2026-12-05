@@ -51,36 +51,10 @@ analytical_derivation:
 
   supporting_citations:
     - authors: ["Hairer, E.", "Lubich, C.", "Wanner, G."]
-      title: "Geometric Numerical Integration: Structure-Preserving Algorithms for Ordinary Differential Equations"
+      title: "Geometric Numerical Integration"
       year: 2006
       publisher: "Springer"
-      edition: "2nd"
-      pages: "179-214"
       doi: "10.1007/3-540-30666-8"
-    - authors: ["Yoshida, H."]
-      title: "Construction of higher order symplectic integrators"
-      year: 1990
-      journal: "Physics Letters A"
-      volume: 150
-      issue: 5
-      pages: "262-268"
-      doi: "10.1016/0375-9601(90)90092-3"
-    - authors: ["Forest, E.", "Ruth, R. D."]
-      title: "Fourth-order symplectic integration"
-      year: 1990
-      journal: "Physica D: Nonlinear Phenomena"
-      volume: 43
-      issue: 1
-      pages: "105-117"
-      doi: "10.1016/0167-2789(90)90019-L"
-    - authors: ["Murray, C. D.", "Dermott, S. F."]
-      title: "Solar System Dynamics"
-      year: 1999
-      publisher: "Cambridge University Press"
-      edition: "1st"
-      pages: "63-128"
-      doi: "10.1017/CBO9781139174817"
-      isbn: "978-0521575973"
 
   derivation_method: "Newton's laws"
   derivation_summary: |
@@ -115,7 +89,7 @@ domain_of_validity:
 
 analytical_solution:
   general_solution:
-    latex: "\\text{Special cases only for } N \\ge 3 \\text{ (no general closed-form solution: Euler/Lagrange equilibria, Moore figure-8)}"
+    latex: "No closed-form solution for N >= 3"
     parameters: {}
 
   test_cases:
@@ -140,10 +114,6 @@ analytical_solution:
 
 numerical_stability:
   recommended_integrators:
-    - name: "Yoshida 4th order"
-      order: 4
-      symplectic: true
-      energy_drift: "bounded"
     - name: "Wisdom-Holman"
       order: 2
       symplectic: true

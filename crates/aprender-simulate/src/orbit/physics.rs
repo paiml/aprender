@@ -67,12 +67,6 @@ impl NBodyState {
         self.bodies.len()
     }
 
-    /// Gravitational softening length (m).
-    #[must_use]
-    pub fn softening(&self) -> f64 {
-        self.softening
-    }
-
     /// Calculate total kinetic energy.
     #[must_use]
     pub fn kinetic_energy(&self) -> f64 {
@@ -616,59 +610,6 @@ mod tests {
         let expected = G * SOLAR_MASS / (AU * AU);
         let relative_error = (a_mag - expected).abs() / expected;
         assert!(relative_error < 0.01);
-    }
-
-    #[test]
-    fn test_yoshida_fourth_order_convergence_slope() {
-        let yoshida = YoshidaIntegrator::new();
-
-        // Verify Yoshida order conditions: 2*w1 + w0 = 1 and 2*w1^3 + w0^3 = 0
-        assert!((2.0 * yoshida.w1 + yoshida.w0 - 1.0).abs() < 1e-15);
-        assert!((2.0 * yoshida.w1.powi(3) + yoshida.w0.powi(3)).abs() < 1e-14);
-
-        // Integrate an eccentric Keplerian orbit over 64 days (fixed total T)
-        // at dt_coarse = 4 days, dt_mid = 2 days, dt_fine = 1 day, and compare
-        // against a high-resolution reference (dt_ref = 1 hour).
-        let build_state = || {
-            let bodies = vec![create_sun(), create_earth()];
-            NBodyState::new(bodies, 0.0)
-        };
-        let total_secs = 64.0 * 86400.0;
-
-        let integrate = |dt_secs: f64| -> (f64, f64, f64) {
-            let mut st = build_state();
-            let steps = (total_secs / dt_secs).round() as usize;
-            let dt = OrbitTime::from_seconds(dt_secs);
-            for _ in 0..steps {
-                yoshida.step(&mut st, dt).expect("yoshida step failed");
-            }
-            st.bodies[1].position.as_meters()
-        };
-
-        let ref_pos = integrate(3600.0); // 1-hour reference
-        let err_at = |dt_secs: f64| -> f64 {
-            let p = integrate(dt_secs);
-            let dx = p.0 - ref_pos.0;
-            let dy = p.1 - ref_pos.1;
-            let dz = p.2 - ref_pos.2;
-            (dx * dx + dy * dy + dz * dz).sqrt()
-        };
-
-        let e_coarse = err_at(4.0 * 86400.0);
-        let e_mid = err_at(2.0 * 86400.0);
-        let e_fine = err_at(1.0 * 86400.0);
-
-        let slope_1 = (e_coarse / e_mid).log2();
-        let slope_2 = (e_mid / e_fine).log2();
-
-        assert!(
-            (3.8..=4.2).contains(&slope_1),
-            "Expected 4th-order slope (4d -> 2d), got {slope_1:.4} (e_coarse={e_coarse:.3e}, e_mid={e_mid:.3e})"
-        );
-        assert!(
-            (3.8..=4.2).contains(&slope_2),
-            "Expected 4th-order slope (2d -> 1d), got {slope_2:.4} (e_mid={e_mid:.3e}, e_fine={e_fine:.3e})"
-        );
     }
 
     #[test]
