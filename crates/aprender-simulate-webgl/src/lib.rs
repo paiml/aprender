@@ -11,6 +11,7 @@
 
 pub mod boot;
 pub mod controller;
+pub mod e2e;
 pub mod mesh;
 pub mod shaders;
 
@@ -24,6 +25,11 @@ pub use controller::{
     capped_dpr, BodyVisual, ContextState, OrbitWebController, Preset, CONTEXT_RESTORE_TIMEOUT_MS,
     DEFAULT_FRAME_BUDGET_MS, DEFAULT_READOUT_INTERVAL_MS, DEFAULT_TRAIL_CAPACITY, INSTANCE_FLOATS,
     MAX_DPR, MAX_SPEED_SUBSTEPS, MIN_SPEED_SUBSTEPS,
+};
+pub use e2e::{
+    analyze_rgba_pixels, build_e2e_html, check_bundle_budget, has_non_blank_pixels,
+    BundleBudgetReport, BundleFileMetric, PixelStats, NO_WEBGL_CHROME_ARGS, REQUIRED_BUNDLE_FILES,
+    SIM_ENVELOPE_GZ_BYTES, SWIFTSHADER_CHROME_ARGS,
 };
 pub use mesh::{
     build_trail_ribbon, generate_uv_sphere, SphereMesh, TrailMesh, TrailRing, SPHERE_VERTEX_FLOATS,

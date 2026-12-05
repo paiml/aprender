@@ -1553,8 +1553,10 @@ name = "aprender-simulate-webgl"
 version = "0.76.0"
 dependencies = [
  "aprender-simulate",
+ "aprender-test-lib",
  "console_error_panic_hook",
  "js-sys",
+ "tokio",
  "wasm-bindgen",
  "web-sys",
 ]
