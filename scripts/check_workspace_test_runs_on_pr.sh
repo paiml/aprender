@@ -10,22 +10,13 @@
 #        bash scripts/check_workspace_test_runs_on_pr.sh --self-test   (known-bad fixtures must be refused)
 set -euo pipefail
 
-# job_block FILE NAME: the lines of one top-level job, from its key to the next job or top-level key.
-job_block() {
-  awk -v j="$2" '
-    !on && $0 ~ ("^  " j ":[ \t]*(#.*)?$") { on = 1; print; next }
-    on && (/^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/ || /^[^ #]/) { exit }
-    on { print }
-  ' "$1"
-}
-
 # if_line FILE JOB: the job's `if:` expression, without the key and without a trailing YAML comment.
 # One awk pass over the file, no producer pipe: an early exit cannot SIGPIPE a reader under pipefail.
 if_line() {
   awk -v j="$2" '
     !on && $0 ~ ("^  " j ":[ \t]*(#.*)?$") { on = 1; next }
     on && (/^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/ || /^[^ #]/) { exit }
-    on && /^    if:/ { sub(/^    if: */, ""); sub(/ #.*$/, ""); print; exit }
+    on && /^    if:/ { sub(/^    if: */, ""); sub(/[ \t]*#.*$/, ""); sub(/[ \t]+$/, ""); print; exit }
   ' "$1"
 }
 
@@ -46,19 +37,21 @@ eval_if() {
   # A leftover letter (a token this sed does not know, or `trueish`) fails the grammar below: fail closed.
   local re='^[01 &|()!]+$'
   [[ "$e" =~ $re ]] || return 2
-  if v="$(echo $(( e )) 2>/dev/null)"; then :; else return 2; fi
+  # Evaluated in a child bash, so a syntax error (`1 1`, `&&`) stays out of this shell and returns 2.
+  if v="$(bash -c "echo \$(( $e ))" 2>/dev/null)"; then :; else return 2; fi
   [ "$v" = 1 ] && return 0
   return 1
 }
 
 # gate_script FILE: the first block-scalar `run:` script of the gate job, dedented to its first line's indent;
-# empty when there is none. Accepts `run: |`, `- run: |`, and chomping indicators (`|-`, `|+`). One awk pass.
+# empty when there is none. Accepts only the key form `run: |` or `run: |-` (the shape ci.yml uses); any other
+# shape, such as `- run: |`, yields no script and is refused. One awk pass.
 gate_script() {
   awk '
     function lead(s) { match(s, /^ */); return RLENGTH }
     !job && /^  gate:[ \t]*(#.*)?$/ { job = 1; next }
     job && (/^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/ || /^[^ #]/) { exit }
-    job && !on && /^ *(- )?run: \|[-+]?[ \t]*$/ { k = lead($0); on = 1; next }
+    job && !on && /^ *run: \|-?[ \t]*$/ { k = lead($0); on = 1; next }
     on {
       if ($0 ~ /^[ \t]*$/) { print ""; next }
       if (lead($0) <= k) exit
@@ -68,12 +61,14 @@ gate_script() {
     }' "$1"
 }
 
-# gate_wt_binding FILE: the value the gate job's env gives WT, without a trailing YAML comment. One awk pass.
+# gate_wt_binding FILE: every `WT:` value in the gate job, one per line, without a trailing YAML comment.
+# check_guard accepts only when the whole output is the one correct binding, so a job-level and a step-level
+# WT, or a duplicate, comes out as two lines and is refused. One awk pass.
 gate_wt_binding() {
   awk '
     !job && /^  gate:[ \t]*(#.*)?$/ { job = 1; next }
     job && (/^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/ || /^[^ #]/) { exit }
-    job && /^ *WT: / { sub(/^ *WT: */, ""); sub(/ #.*$/, ""); print; exit }
+    job && /^ *WT:/ { v = $0; sub(/^ *WT:[ \t]*/, "", v); sub(/[ \t]*#.*$/, "", v); sub(/[ \t]+$/, "", v); print v }
   ' "$1"
 }
 
@@ -86,7 +81,7 @@ cleanup() {
 trap cleanup EXIT
 
 check_guard() {
-  local wf="$1" fail=0 job line ev rc body tmp
+  local wf="$1" fail=0 job line ev rc body tmp binding
   [ -f "$wf" ] || { echo "FAIL: no workflow file at $wf"; return 1; }
 
   for job in workspace-test workspace-test-shard; do
@@ -101,10 +96,10 @@ check_guard() {
     done
   done
 
-  # gate_case injects WT itself, so the gate's own env binding must be the real workspace-test result
+  # gate_case injects WT itself, so the gate's own env must bind WT, exactly once, to the real result
   binding="$(gate_wt_binding "$wf")"
   if [ "$binding" != '${{ needs.workspace-test.result }}' ]; then
-    echo "FAIL: gate job WT is not bound to needs.workspace-test.result (got: ${binding:-<none>})"
+    echo "FAIL: gate job WT is not the single binding to needs.workspace-test.result (got: ${binding:-<none>})"
     fail=1
   fi
 
@@ -112,13 +107,15 @@ check_guard() {
   tmp="$GUARD_TMP"
   body="$(gate_script "$wf")"
   if [ -z "$body" ]; then
-    echo "FAIL: no gate job run script in $wf"
+    echo "FAIL: no gate job run script in $wf (only the \`run: |\` key form is accepted)"
     fail=1
   else
     printf '%s\n' "$body" > "$tmp/gate.sh"
-    gate_case "$tmp/gate.sh" skipped fail || fail=1
-    gate_case "$tmp/gate.sh" failure fail || fail=1
-    gate_case "$tmp/gate.sh" success pass || fail=1
+    gate_case "$tmp/gate.sh" pull_request skipped fail || fail=1
+    gate_case "$tmp/gate.sh" pull_request failure fail || fail=1
+    gate_case "$tmp/gate.sh" pull_request success pass || fail=1
+    gate_case "$tmp/gate.sh" merge_group skipped fail || fail=1
+    gate_case "$tmp/gate.sh" merge_group failure fail || fail=1
   fi
   rm -rf -- "${tmp:?}"
   GUARD_TMP=""
@@ -129,15 +126,16 @@ check_guard() {
   return "$fail"
 }
 
-# gate_case SCRIPT RESULT pass|fail: runs the gate script for a pull_request whose workspace-test is RESULT
+# gate_case SCRIPT EVENT RESULT pass|fail: runs the gate script for EVENT whose workspace-test is RESULT.
+# Only pull_request + success can pass: on merge_group the script has no other path to success in this harness.
 gate_case() {
-  local rc=0 want="$3"
-  env -i PATH="$PATH" EVT=pull_request WT="$2" MST=success PRL=success PRF=success DRAFT=false \
+  local rc=0 want="$4"
+  env -i PATH="$PATH" EVT="$2" WT="$3" MST=success PRL=success PRF=success DRAFT=false \
     bash "$1" >/dev/null 2>&1 || rc=$?
   if { [ "$rc" -eq 0 ] && [ "$want" = pass ]; } || { [ "$rc" -ne 0 ] && [ "$want" = fail ]; }; then
     return 0
   fi
-  echo "FAIL: gate on pull_request with workspace-test=$2 exited $rc (want $want)"
+  echo "FAIL: gate on $2 with workspace-test=$3 exited $rc (want $want)"
   return 1
 }
 
@@ -265,7 +263,7 @@ self_test() {
     { print }'
   expect gate-merge-skip fail
 
-  # The guard must remove its own scratch dirs even when a run aborts (the big-* cases above exercise that)
+  # Every guard run above, refusals included, must leave no scratch dir in $tmp/scratch (cleanup on EXIT)
   for d in "$tmp/scratch"/*; do [ -e "$d" ] && leaked=1; done
   if [ "$leaked" -eq 0 ]; then echo "self-test PASS: no scratch leak"; else echo "self-test FAIL: guard leaked scratch dirs"; st_fail=1; fi
 
