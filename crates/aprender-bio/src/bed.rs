@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn refuses_unknown_strand() {
-        let err = parse("chr1\t1\t2\tn\t5\t.\n").expect_err("strand must be + or -");
+        let err = parse("chr1\t1\t2\tn\t5\tx\n").expect_err("strand must be +, - or .");
         assert_eq!(
             err,
             BedError::Malformed {
@@ -346,6 +346,33 @@ mod tests {
                 rule: "BED_STRAND",
             }
         );
+    }
+
+    #[test]
+    fn parses_and_writes_dot_strand_round_trip() {
+        let text = "chr1\t1\t2\tn\t5\t.\n";
+        let got = parse(text).expect("'.' is the UCSC no-strand value");
+        assert_eq!(write(&got).expect("own output writes"), text);
+    }
+
+    #[test]
+    fn refuses_empty_parse_fields_by_their_rule() {
+        let cases = [
+            ("\t1\t2\n", "BED_EMPTY_FIELD"),
+            ("chr1\t\t2\n", "BED_EMPTY_FIELD"),
+            ("chr1\t1\t\n", "BED_EMPTY_FIELD"),
+            ("chr1\t1\t2\t\t5\t+\n", "BED_EMPTY_FIELD"),
+            ("chr1\t1\t2\tn\t\t+\n", "BED_EMPTY_FIELD"),
+            ("chr1\t1\t2\tn\t5\t\n", "BED_EMPTY_FIELD"),
+            ("chr1\t1 \t2\n", "BED_FIELD_WHITESPACE"),
+        ];
+        for (text, rule) in cases {
+            assert_eq!(
+                parse(text).expect_err("empty or spaced field is refused"),
+                BedError::Malformed { line: 1, rule },
+                "input {text:?}"
+            );
+        }
     }
 
     #[test]
