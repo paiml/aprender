@@ -107,7 +107,12 @@ file_refused() {
 
 bad_jobs() {
   local f=$1 j line name kind val
-  if file_refused "$f"; then for j in $JOBS; do echo "$j"; done; return 0; fi
+  if file_refused "$f"; then
+    for j in $JOBS; do
+      echo "$j"
+    done
+    return 0
+  fi
   for j in $JOBS; do
     line=$(awk -v j="$j" '
       /^jobs:/ { injobs=1; next }
