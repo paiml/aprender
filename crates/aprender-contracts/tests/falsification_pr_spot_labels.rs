@@ -1853,7 +1853,7 @@ fn workflow_level_permissions_are_judged() {
 // the guard must run on pull_request, merge_group AND push, unmasked
 #[test]
 fn guard_is_wired_unmasked_into_every_event() {
-    const DIGEST: &str = "70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36";
+    const DIGEST: &str = "66f37b022e44927592f61679156c2db569ae299a5e6fdd43ac342eaff63c441d";
     let job = "mg-reuse-self-test";
     let step = "--test falsification_pr_spot_labels";
     let cases = [

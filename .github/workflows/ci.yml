@@ -218,7 +218,7 @@ jobs:
           base="/mnt/nvme-raid0/targets/aprender-ci/spot-labels/run-${GITHUB_RUN_ID}"
           mkdir -p "$base/registry" "$base/target"
           # one line on purpose: a backslash continuation joins differently in bash than in the guard test, so check_wiring refuses any
-          timeout --foreground -k 30 900 docker run --rm --init --name "$cname" --cpus 4 --memory 8g --memory-swap 8g --pids-limit 2048 -v "$GITHUB_WORKSPACE:/w:ro" -v "$base/registry:/usr/local/cargo/registry" -v "$base/target:/t" -e CARGO_TARGET_DIR=/t -e CARGO_BUILD_JOBS="${RUNNER_THREAD_CAP:-4}" -e RUST_TEST_THREADS="${RUNNER_THREAD_CAP:-4}" -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 -w /w localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 cargo test --locked -p aprender-contracts --test falsification_pr_spot_labels
+          timeout --foreground -k 30 900 docker run --rm --init --name "$cname" --cpus 4 --memory 8g --memory-swap 8g --pids-limit 2048 -v "$GITHUB_WORKSPACE:/w:ro" -v "$base/registry:/usr/local/cargo/registry" -v "$base/target:/t" -e CARGO_TARGET_DIR=/t -e CARGO_BUILD_JOBS="${RUNNER_THREAD_CAP:-4}" -e RUST_TEST_THREADS="${RUNNER_THREAD_CAP:-4}" -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 -w /w localhost:5000/sovereign-ci:stable@sha256:66f37b022e44927592f61679156c2db569ae299a5e6fdd43ac342eaff63c441d cargo test --locked -p aprender-contracts --test falsification_pr_spot_labels
       - name: reap the guard container and its per-run dir
         if: ${{ always() }}
         run: |
@@ -276,7 +276,7 @@ jobs:
             -e CARGO_BUILD_JOBS="$jobs" -e NEXTEST_TEST_THREADS="$jobs" -e RUST_TEST_THREADS="$jobs" \
             -e RUSTC_WRAPPER=/usr/local/cargo/bin/sccache -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=50G \
             -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf:ro" -v "$reg:/usr/local/cargo/registry" -v "$tgt:/target" -v "$SCCACHE_HOST_DIR:/sccache" \
-            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            localhost:5000/sovereign-ci:stable@sha256:66f37b022e44927592f61679156c2db569ae299a5e6fdd43ac342eaff63c441d \
             bash -c 'set -euo pipefail; mkdir -p /workspace; cp -a /w/. /workspace/; cd /workspace; exec bash scripts/ci/pr_fast_cargo.sh /pf'
       - name: Free this run's target dir (runs on cancel too)
         if: always()
@@ -346,7 +346,7 @@ jobs:
           python3 scripts/ci/fail_fast.py self-test
           python3 scripts/ci/fail_fast.py ids --base origin/main
           docker run --rm -v "$GITHUB_WORKSPACE:/w:ro" -w /w \
-            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            localhost:5000/sovereign-ci:stable@sha256:66f37b022e44927592f61679156c2db569ae299a5e6fdd43ac342eaff63c441d \
             cargo fmt --all -- --check
           bash scripts/tests/guard_tree_test.sh
           bash scripts/bump-version.sh --self-test
@@ -494,7 +494,7 @@ jobs:
           python3 scripts/ci/fail_fast.py self-test
           python3 scripts/ci/fail_fast.py ids --base origin/main
           docker run --rm -v "$GITHUB_WORKSPACE:/w:ro" -w /w \
-            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            localhost:5000/sovereign-ci:stable@sha256:66f37b022e44927592f61679156c2db569ae299a5e6fdd43ac342eaff63c441d \
             cargo fmt --all -- --check
           bash scripts/tests/guard_tree_test.sh
           bash scripts/bump-version.sh --self-test
