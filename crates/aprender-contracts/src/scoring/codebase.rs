@@ -124,10 +124,11 @@ pub fn score_codebase_full(
         .filter(|(stem, _)| bound_stems.contains(stem.as_str()))
         .map(|(stem, c)| score_contract(c, Some(binding), stem).composite)
         .collect();
+    // None when no contract is bound: not measured, not a zero (#7912).
     let mean_contract_score = if bound_scores.is_empty() {
-        0.0
+        None
     } else {
-        bound_scores.iter().sum::<f64>() / bound_scores.len() as f64
+        Some(bound_scores.iter().sum::<f64>() / bound_scores.len() as f64)
     };
 
     // CD4: Proof depth distribution (weighted L1-L5)
@@ -138,7 +139,7 @@ pub fn score_codebase_full(
 
     let composite = contract_coverage * 0.25
         + critical_path_coverage * 0.20
-        + mean_contract_score * 0.20
+        + mean_contract_score.unwrap_or(0.0) * 0.20
         + proof_depth_dist * 0.15
         + drift * 0.20;
 

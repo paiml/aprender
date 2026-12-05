@@ -24,36 +24,23 @@ use super::types::CodebaseScore;
 #[allow(clippy::cast_precision_loss)]
 #[must_use]
 pub fn pvscore_10dim(score: &CodebaseScore) -> f64 {
+    // D1-D2 and D4-D10 keep the old rule: a value of 0 means "not populated" (D6-D10
+    // default to 0) and is excluded. D3 is `Option`: `None` is not measured, and
+    // `Some(0.0)` is a measured zero that drives the score to 0 (#7912).
+    let populated = |d: f64| (d > 0.0).then_some(d);
     let dims = [
-        score.contract_coverage,
-        score.binding_completeness,
+        populated(score.contract_coverage),
+        populated(score.binding_completeness),
         score.mean_contract_score,
-        score.proof_depth_dist,
-        score.drift,
-        score.reverse_coverage,
-        score.mutation_testing,
-        score.ci_pipeline_depth,
-        score.proof_freshness,
-        score.defect_patterns,
+        populated(score.proof_depth_dist),
+        populated(score.drift),
+        populated(score.reverse_coverage),
+        populated(score.mutation_testing),
+        populated(score.ci_pipeline_depth),
+        populated(score.proof_freshness),
+        populated(score.defect_patterns),
     ];
-
-    // Only include measured dimensions (> 0). D6-D10 default to 0 when
-    // not populated; excluding them avoids zeroing the entire score.
-    let measured: Vec<f64> = dims
-        .iter()
-        .filter(|&&d| d > 0.0)
-        .map(|d| d * 100.0)
-        .collect();
-
-    if measured.is_empty() {
-        return 0.0;
-    }
-
-    // Geometric mean: exp( (1/N) * sum(ln(d_i)) )
-    #[allow(clippy::cast_precision_loss)]
-    let n = measured.len() as f64;
-    let log_sum: f64 = measured.iter().map(|d| d.ln()).sum();
-    (log_sum / n).exp()
+    pvscore_10dim_opt(&dims)
 }
 
 /// Compute `PVScore` from per-dimension measurements (#7912).
@@ -88,7 +75,7 @@ mod tests {
             path: "test".into(),
             contract_coverage: dims[0],
             binding_completeness: dims[1],
-            mean_contract_score: dims[2],
+            mean_contract_score: Some(dims[2]),
             proof_depth_dist: dims[3],
             drift: dims[4],
             reverse_coverage: dims[5],
@@ -114,13 +101,35 @@ mod tests {
 
     #[test]
     fn one_zero_excluded_from_mean() {
-        // D3 (mean_contract_score) is zero — excluded from geometric mean
-        let score = make_score([1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+        // D6 (reverse_coverage) is zero: "not populated", excluded from the mean.
+        let score = make_score([1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
         let pv = pvscore_10dim(&score);
         // 9 dimensions at 100 => geometric mean = 100
         assert!(
             (pv - 100.0).abs() < 1e-6,
             "Zero dimension excluded, rest = 100.0, got {pv}"
+        );
+    }
+
+    #[test]
+    fn measured_zero_mean_contract_score_scores_zero() {
+        // #7912: a measured zero mean_contract_score is not "not measured".
+        // Nine dimensions at 100 and D3 = Some(0.0) must score 0, not 100.
+        let mut score = make_score([1.0; 10]);
+        score.mean_contract_score = Some(0.0);
+        let pv = pvscore_10dim(&score);
+        assert!(pv.abs() < 1e-9, "measured zero must give 0.0, got {pv}");
+    }
+
+    #[test]
+    fn unmeasured_mean_contract_score_is_excluded() {
+        // #7912: None is not measured; nine dimensions at 100 give 100.
+        let mut score = make_score([1.0; 10]);
+        score.mean_contract_score = None;
+        let pv = pvscore_10dim(&score);
+        assert!(
+            (pv - 100.0).abs() < 1e-6,
+            "unmeasured D3 excluded, got {pv}"
         );
     }
 
