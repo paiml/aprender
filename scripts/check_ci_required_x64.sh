@@ -13,7 +13,7 @@ JOBS="mg-reuse-self-test ci-gate gate"
 # Only literal X64 counts (#7933, Neon ruling 20261205T162923Z, Option A). A spot seat's burst-x64 label is not
 # trusted as x86: each burst arm in ci.yml also requires X64. Labels are an AND, so the arm can only match a seat
 # that carries X64. paiml/infra minting puts X64 on every seat: machines/burst/tier2/genseat-seats.sh:19,
-# machines/burst/tier2/spot-jit.sh:12 (BASE_LABELS), machines/burst/tier2/mint-seats.sh:45-48 (x64_label).
+# machines/burst/tier2/spot-jit.sh:13 (BASE_LABELS), machines/burst/tier2/mint-seats.sh:45-48 (x64_label).
 #
 # awk only reads the job's runs-on line and refuses shapes it cannot judge (a "#" or a backslash on the
 # line, an empty value, a continuation line). Each arm is then matched whole in bash against a fixed grammar:
