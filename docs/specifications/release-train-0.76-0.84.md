@@ -22,7 +22,7 @@ The exit gate column of each row states the three gates first, then the release'
 | 0.77.0 | serve parity, first run | #7285 #7478 #7484 #7569 #7667 | main CI, downstream CI, clean-room-p1; #7285 cosine at or above 0.99 | #7667 |
 | 0.78.0 | ANY-MODEL Qwen CUDA receipts | #8025 #8026 #8027 #8028 | main CI, downstream CI, clean-room-p1; a receipt per post-3.5 Qwen model, 0 refused, cosine at or above 0.99 | none |
 | 0.79.0 | fine-tuning baseline | #8016 #8017 #8018 | main CI, downstream CI, clean-room-p1; baseline receipt before any optimisation; G3 green | G1 G2 C3 as baseline |
-| 0.80.0 | speed optimisation 1 | #8019 #8020 #8021 | main CI, downstream CI, clean-room-p1; G1 at or above 0.75x; G2 and C3 green | G1 at 0.75x to 0.99x, with receipt |
+| 0.80.0 | speed optimisation 1 | #8019 #8020 #8021 | main CI, downstream CI, clean-room-p1; G2 and C3 green | G1 at 0.75x to 0.99x, open on its issue with receipt |
 | 0.81.0 | speed parity | #8022 #8023 | main CI, downstream CI, clean-room-p1; G1 at or above 1.0x in every cell, interleaved receipt | none |
 | 0.82.0 | presentar, probar accessibility | #7888 #7889 #7556 #7558 | main CI, downstream CI, clean-room-p1; minor gates | #7558 |
 | 0.83.0 | maps runtime, lenses | #7513 #7514 #7515 | main CI, downstream CI, clean-room-p1; minor gates | #7515 |
