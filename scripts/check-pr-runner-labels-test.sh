@@ -127,7 +127,8 @@ expect_red "operator input runner label on a file that also runs on push is red"
 expect_pass "real .github/workflows" "$here/../.github/workflows"
 
 # Release workflows must exist in the real tree: a missing one passed silently before (review of #7781).
-for f in release.yml binary-release.yml rc-cut.yml; do
+# DEVOPS-001 folded rc-cut.yml into binary-release.yml (job `cut`), so verify both release files and the folded job.
+for f in release.yml binary-release.yml; do
     if [ -f "$here/../.github/workflows/$f" ]; then
         echo "ok    real tree has $f"
     else
@@ -135,5 +136,11 @@ for f in release.yml binary-release.yml rc-cut.yml; do
         fail=1
     fi
 done
+if grep -q '^  cut:$' "$here/../.github/workflows/binary-release.yml"; then
+    echo "ok    binary-release.yml has folded rc-cut job (cut)"
+else
+    echo "FAIL  binary-release.yml missing folded rc-cut job (cut)"
+    fail=1
+fi
 
 exit "$fail"

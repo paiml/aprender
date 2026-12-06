@@ -270,7 +270,7 @@ jobs:
           - pr-review-sign
           - mutants
           - workspace-test
-    runs-on: [self-hosted, macOS, ARM64, apple-silicon, '${{ inputs.runner_label }}']
+    runs-on: [self-hosted, macOS, ARM64, apple-silicon, mini]
     continue-on-error: true
     timeout-minutes: 90
     env:
@@ -606,7 +606,7 @@ jobs:
     needs:
       - probe
     if: always() && github.event_name == 'workflow_dispatch' && inputs.lane == 'mini-probe'
-    runs-on: [self-hosted, macOS, ARM64, apple-silicon, '${{ inputs.runner_label }}']
+    runs-on: [self-hosted, macOS, ARM64, apple-silicon, mini]
     continue-on-error: true
     timeout-minutes: 22
     steps:
@@ -673,7 +673,7 @@ jobs:
       - probe
       - probe-gate
     if: always() && github.event_name == 'workflow_dispatch' && inputs.lane == 'mini-probe'
-    runs-on: [self-hosted, macOS, ARM64, apple-silicon, '${{ inputs.runner_label }}']
+    runs-on: [self-hosted, macOS, ARM64, apple-silicon, mini]
     timeout-minutes: 20
     steps:
       - name: Checkout the dispatching branch (for the renderer)

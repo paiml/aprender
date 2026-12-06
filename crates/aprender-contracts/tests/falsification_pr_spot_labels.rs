@@ -1357,7 +1357,8 @@ fn wf(runs_on: &str) -> String {
 #[test]
 fn real_tree_passes() {
     let n = judge(&repo().join(".github/workflows")).unwrap_or_else(|w| panic!("{w:#?}"));
-    assert!(n >= 40, "guard measured only {n} workflow files");
+    // DEVOPS-001 consolidated the workflow directory from 48 to 8 files; keep anti-vacuity at >= 8.
+    assert!(n >= 8, "guard measured only {n} workflow files");
 }
 
 #[test]
@@ -1430,7 +1431,7 @@ fn real_runs_on(file: &str, job: &str) -> Value {
 fn pr_x64_jobs_are_split_by_event() {
     for (f, j) in [
         ("ci.yml", "mg-reuse-self-test"),
-        ("nightly-preflight.yml", "preflight"),
+        ("nightly.yml", "nightly-preflight"),
     ] {
         let ro = real_runs_on(f, j);
         assert_eq!(event_split(&ro), Ok(()), "{f} job {j}: {ro:?}");
