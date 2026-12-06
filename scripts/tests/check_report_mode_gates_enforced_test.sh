@@ -38,7 +38,7 @@ assert_rc() {
         fail_row "$label" "got rc=$rc, want rc=$want_rc; tail: $(printf '%s\n' "$out" | tail -n 3 | tr '\n' '|')"
         return
     fi
-    if [ "$forbid_report" = 1 ] && printf '%s\n' "$out" | grep -qE '^REPORT:|report mode'; then
+    if [ "$forbid_report" = 1 ] && grep -qE '^REPORT:|report mode' <<< "$out"; then
         fail_row "$label" "output still contains REPORT/report mode: $(printf '%s\n' "$out" | grep -m1 -E '^REPORT:|report mode')"
         return
     fi
