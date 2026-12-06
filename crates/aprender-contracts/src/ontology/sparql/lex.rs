@@ -100,20 +100,33 @@ pub fn lex(input: &str) -> Result<Vec<Token>, LexError> {
         src: input,
         pos: 0,
         span: Span { line: 1, col: 1 },
+        paren_depth: 0,
+        prev: None,
     };
     let mut tokens = Vec::new();
-    while let Some(c) = lx.skip_ws() {
+    while let Some((c, had_ws)) = lx.skip_ws() {
         let span = lx.span;
-        let kind = lx.next_kind(c, span)?;
+        let kind = lx.next_kind(c, span, had_ws)?;
+        lx.note_token(&kind);
         tokens.push(Token { kind, span });
     }
     Ok(tokens)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prev {
+    StringLit,
+    ExprOperand,
+    IriOrPname,
+    Other,
 }
 
 struct Lexer<'a> {
     src: &'a str,
     pos: usize,
     span: Span,
+    paren_depth: usize,
+    prev: Option<Prev>,
 }
 
 impl<'a> Lexer<'a> {
@@ -147,87 +160,178 @@ impl<'a> Lexer<'a> {
         &self.src[start..self.pos]
     }
 
-    fn skip_ws(&mut self) -> Option<char> {
+    fn skip_line(&mut self) {
+        while self.bump().is_some_and(|ch| ch != '\n') {}
+    }
+
+    fn skip_ws(&mut self) -> Option<(char, bool)> {
+        let start = self.pos;
         while let Some(c) = self.peek() {
-            if matches!(c, ' ' | '\t' | '\r' | '\n') {
-                self.bump();
-            } else if c == '#' {
-                while self.bump().is_some_and(|ch| ch != '\n') {}
-            } else {
-                return Some(c);
+            match c {
+                ' ' | '\t' | '\r' | '\n' => {
+                    self.bump();
+                }
+                '#' => self.skip_line(),
+                _ => return Some((c, self.pos > start)),
             }
         }
         None
     }
 
-    fn next_kind(&mut self, c: char, span: Span) -> Result<TokenKind, LexError> {
+    fn note_token(&mut self, kind: &TokenKind) {
+        match kind {
+            TokenKind::Punct(Punct::LParen) => {
+                self.paren_depth += 1;
+                self.prev = Some(Prev::Other);
+            }
+            TokenKind::Punct(Punct::RParen) => {
+                self.paren_depth = self.paren_depth.saturating_sub(1);
+                self.prev = Some(Prev::ExprOperand);
+            }
+            TokenKind::StringLit(_) => self.prev = Some(Prev::StringLit),
+            TokenKind::Var(_)
+            | TokenKind::Integer(_)
+            | TokenKind::Decimal(_)
+            | TokenKind::Bool(_)
+            | TokenKind::LangTag(_) => self.prev = Some(Prev::ExprOperand),
+            TokenKind::Iri(_) | TokenKind::PrefixedName(_, _) => {
+                self.prev = Some(Prev::IriOrPname);
+            }
+            TokenKind::Keyword(_) | TokenKind::Punct(_) | TokenKind::RdfType => {
+                self.prev = Some(Prev::Other);
+            }
+        }
+    }
+
+    fn starts_decimal_dot(&self) -> bool {
+        self.peek() == Some('.') && self.rest()[1..].starts_with(|c: char| c.is_ascii_digit())
+    }
+
+    fn lex_opt_eq(&mut self, one: Punct, eq: Punct) -> TokenKind {
+        self.bump();
+        TokenKind::Punct(if self.eat('=') { eq } else { one })
+    }
+
+    fn lex_double_punct(
+        &mut self,
+        c: char,
+        punct: Punct,
+        span: Span,
+    ) -> Result<TokenKind, LexError> {
+        self.bump();
+        self.eat(c)
+            .then_some(TokenKind::Punct(punct))
+            .ok_or_else(|| err(span, format!("expected `{c}{c}`")))
+    }
+
+    fn lex_dot_or_number(&mut self, span: Span) -> Result<TokenKind, LexError> {
+        if self.starts_decimal_dot() {
+            return self.lex_number(span);
+        }
+        self.bump();
+        Ok(TokenKind::Punct(Punct::Dot))
+    }
+
+    fn lex_var(&mut self, span: Span) -> Result<TokenKind, LexError> {
+        self.bump();
+        let name = self.take_while(|ch| ch.is_alphanumeric() || ch == '_');
+        (!name.is_empty())
+            .then(|| TokenKind::Var(name.to_string()))
+            .ok_or_else(|| err(span, "expected variable name"))
+    }
+
+    fn next_kind(&mut self, c: char, span: Span, had_ws: bool) -> Result<TokenKind, LexError> {
         use Punct::*;
         if let Some(p) = single_punct(c) {
             self.bump();
             return Ok(TokenKind::Punct(p));
         }
         match c {
-            '!' | '>' => {
-                self.bump();
-                let (eq, one) = if c == '!' { (NotEq, Bang) } else { (GtEq, Gt) };
-                Ok(TokenKind::Punct(if self.eat('=') { eq } else { one }))
-            }
-            '<' => self.lex_lt_or_iri(span),
-            '^' | '|' | '&' => {
-                self.bump();
-                let p = if c == '^' {
-                    CaretCaret
-                } else if c == '|' {
-                    Or
-                } else {
-                    And
-                };
-                self.eat(c)
-                    .then_some(TokenKind::Punct(p))
-                    .ok_or_else(|| err(span, format!("expected `{c}{c}`")))
-            }
-            '.' if !self.rest()[1..].starts_with(|ch: char| ch.is_ascii_digit()) => {
-                self.bump();
-                Ok(TokenKind::Punct(Dot))
-            }
-            '?' | '$' => {
-                self.bump();
-                let name = self.take_while(|ch| ch.is_alphanumeric() || ch == '_');
-                (!name.is_empty())
-                    .then(|| TokenKind::Var(name.to_string()))
-                    .ok_or_else(|| err(span, "expected variable name"))
-            }
+            '!' => Ok(self.lex_opt_eq(Bang, NotEq)),
+            '>' => Ok(self.lex_opt_eq(Gt, GtEq)),
+            '<' => self.lex_lt_or_iri(span, had_ws),
+            '^' => self.lex_double_punct(c, CaretCaret, span),
+            '|' => self.lex_double_punct(c, Or, span),
+            '&' => self.lex_double_punct(c, And, span),
+            '.' => self.lex_dot_or_number(span),
+            '?' | '$' => self.lex_var(span),
             '"' | '\'' => self.lex_string(span),
-            '@' => self.lex_lang_tag(span),
-            ':' => Ok(self.lex_pname(String::new())),
-            '.' | '0'..='9' => self.lex_number(span),
+            '@' => self.lex_lang_tag(span, had_ws),
+            ':' => self.lex_pname(String::new(), span),
+            '0'..='9' => self.lex_number(span),
             _ if c.is_alphabetic() => self.lex_word_or_pname(span),
             _ => Err(err(span, format!("unexpected character `{c}`"))),
         }
     }
 
-    fn lex_lt_or_iri(&mut self, span: Span) -> Result<TokenKind, LexError> {
+    fn lex_lt_immediate(&mut self, span: Span) -> Option<Result<TokenKind, LexError>> {
+        match self.peek() {
+            Some('=') => {
+                self.bump();
+                Some(Ok(TokenKind::Punct(Punct::LtEq)))
+            }
+            Some('>') => Some(Err(err(span, "empty IRI `<>`"))),
+            None | Some(' ' | '\t' | '\r' | '\n') => Some(Ok(TokenKind::Punct(Punct::Lt))),
+            _ => None,
+        }
+    }
+
+    fn lt_context(&self, had_ws: bool) -> LtContext {
+        let operand = matches!(self.prev, Some(Prev::ExprOperand | Prev::StringLit));
+        let expr_lhs = operand || self.prev == Some(Prev::IriOrPname);
+        let bare_tight = !had_ws && operand;
+        LtContext {
+            in_expr: self.paren_depth > 0 && expr_lhs,
+            tight_expr: self.paren_depth > 0 && bare_tight,
+            bare_tight,
+        }
+    }
+
+    fn consume_iri(&mut self) -> TokenKind {
+        let iri = self.take_while(is_iri_char).to_string();
+        let _ = self.bump();
+        TokenKind::Iri(iri)
+    }
+
+    fn finish_closed_lt_or_iri(&mut self, ctx: LtContext, content: &str) -> TokenKind {
+        if ctx.is_closed_lt(content) {
+            TokenKind::Punct(Punct::Lt)
+        } else {
+            self.consume_iri()
+        }
+    }
+
+    fn resolve_iri_candidate(
+        &mut self,
+        ctx: LtContext,
+        content: &str,
+        term: Option<char>,
+        span: Span,
+    ) -> Result<TokenKind, LexError> {
+        if term == Some('>') {
+            return Ok(self.finish_closed_lt_or_iri(ctx, content));
+        }
+        if ctx.must_be_iri(content) {
+            return Err(unclosed_iri_err(span, term));
+        }
+        Ok(TokenKind::Punct(Punct::Lt))
+    }
+
+    fn lex_lt_or_iri(&mut self, span: Span, had_ws: bool) -> Result<TokenKind, LexError> {
         self.bump();
-        if self.eat('=') {
-            return Ok(TokenKind::Punct(Punct::LtEq));
+        if let Some(res) = self.lex_lt_immediate(span) {
+            return res;
         }
-        if self.peek() == Some('>') {
-            return Err(err(span, "empty IRI `<>`"));
-        }
-        let s = self.rest();
-        let has_scheme = s.starts_with(|c: char| c.is_ascii_alphabetic())
-            && s.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-                .is_some_and(|i| s.as_bytes()[i] == b':');
-        if !has_scheme {
-            return Ok(TokenKind::Punct(Punct::Lt));
-        }
-        let iri = self
-            .take_while(|c| c != '>' && c > ' ' && !"<\"{}|^`\\".contains(c))
-            .to_string();
-        match self.bump() {
-            Some('>') => Ok(TokenKind::Iri(iri)),
-            Some(bad) => Err(err(span, format!("illegal character `{bad}` in IRI"))),
-            None => Err(err(span, "unterminated IRI")),
+        let (content, term) = split_iri_candidate(self.rest());
+        let ctx = self.lt_context(had_ws);
+        self.resolve_iri_candidate(ctx, content, term, span)
+    }
+
+    fn lex_string_char(&mut self, c: char, span: Span) -> Result<char, LexError> {
+        match c {
+            '\n' | '\r' => Err(err(span, "unescaped newline in string literal")),
+            '\\' => self.lex_escape(),
+            _ => Ok(c),
         }
     }
 
@@ -242,10 +346,7 @@ impl<'a> Lexer<'a> {
             if c == quote {
                 return Ok(TokenKind::StringLit(out));
             }
-            if matches!(c, '\n' | '\r') {
-                return Err(err(span, "unescaped newline in string literal"));
-            }
-            out.push(if c == '\\' { self.lex_escape()? } else { c });
+            out.push(self.lex_string_char(c, span)?);
         }
         Err(err(span, "unterminated string literal"))
     }
@@ -256,17 +357,17 @@ impl<'a> Lexer<'a> {
             col: self.span.col - 1,
         };
         let c = self.bump().ok_or_else(|| err(sp, "unterminated escape"))?;
-        let n = match c {
-            't' => return Ok('\t'),
-            'b' => return Ok('\u{8}'),
-            'n' => return Ok('\n'),
-            'r' => return Ok('\r'),
-            'f' => return Ok('\u{c}'),
-            '"' | '\'' | '\\' => return Ok(c),
-            'u' => 4,
-            'U' => 8,
-            _ => return Err(err(sp, format!("unknown escape `\\{c}`"))),
-        };
+        if let Some(ch) = simple_escape(c) {
+            return Ok(ch);
+        }
+        match c {
+            'u' => self.lex_unicode_escape(c, 4, sp),
+            'U' => self.lex_unicode_escape(c, 8, sp),
+            _ => Err(err(sp, format!("unknown escape `\\{c}`"))),
+        }
+    }
+
+    fn lex_unicode_escape(&mut self, kind: char, n: usize, sp: Span) -> Result<char, LexError> {
         let mut seen = 0;
         let hex = self.take_while(|h| {
             let ok = seen < n && h.is_ascii_hexdigit();
@@ -277,10 +378,16 @@ impl<'a> Lexer<'a> {
             .ok()
             .filter(|_| hex.len() == n)
             .and_then(char::from_u32)
-            .ok_or_else(|| err(sp, format!("invalid unicode escape `\\{c}{hex}`")))
+            .ok_or_else(|| err(sp, format!("invalid unicode escape `\\{kind}{hex}`")))
     }
 
-    fn lex_lang_tag(&mut self, span: Span) -> Result<TokenKind, LexError> {
+    fn lex_lang_tag(&mut self, span: Span, had_ws: bool) -> Result<TokenKind, LexError> {
+        if self.prev != Some(Prev::StringLit) || had_ws {
+            return Err(err(
+                span,
+                "language tag must directly follow a string literal",
+            ));
+        }
         self.bump();
         let start = self.pos;
         let mut ok = !self.take_while(|c| c.is_ascii_alphabetic()).is_empty();
@@ -295,8 +402,7 @@ impl<'a> Lexer<'a> {
     fn lex_number(&mut self, span: Span) -> Result<TokenKind, LexError> {
         let start = self.pos;
         self.take_while(|c| c.is_ascii_digit());
-        let dec =
-            self.peek() == Some('.') && self.rest()[1..].starts_with(|c: char| c.is_ascii_digit());
+        let dec = self.starts_decimal_dot();
         if dec {
             self.bump();
             self.take_while(|c| c.is_ascii_digit());
@@ -314,32 +420,111 @@ impl<'a> Lexer<'a> {
 
     fn lex_word_or_pname(&mut self, span: Span) -> Result<TokenKind, LexError> {
         let s = self.rest();
-        if let Some(len) = s
-            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
-            .filter(|&i| s.as_bytes()[i] == b':' && !s[..i].ends_with('.'))
-        {
+        if let Some(len) = find_pname_prefix_len(s) {
             let prefix = s[..len].to_string();
             (self.pos, self.span.col) = (self.pos + len, self.span.col + prefix.chars().count());
-            return Ok(self.lex_pname(prefix));
+            return self.lex_pname(prefix, span);
         }
-        match self.take_while(|c| c.is_alphanumeric() || c == '_') {
-            "a" => Ok(TokenKind::RdfType),
-            "true" => Ok(TokenKind::Bool(true)),
-            "false" => Ok(TokenKind::Bool(false)),
-            w => Keyword::from_word(w)
-                .map(TokenKind::Keyword)
-                .ok_or_else(|| err(span, format!("unsupported keyword `{w}`"))),
-        }
+        let w = self.take_while(|c| c.is_alphanumeric() || c == '_');
+        classify_word(w, span)
     }
 
-    fn lex_pname(&mut self, prefix: String) -> TokenKind {
+    fn lex_pname(&mut self, prefix: String, span: Span) -> Result<TokenKind, LexError> {
         self.bump();
         let raw = self.take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'));
         let local = raw.trim_end_matches('.');
+        if local.starts_with(['-', '.']) {
+            return Err(err(
+                span,
+                format!("invalid prefixed name `{prefix}:{local}`"),
+            ));
+        }
         let back = raw.len() - local.len();
         (self.pos, self.span.col) = (self.pos - back, self.span.col - back);
-        TokenKind::PrefixedName(prefix, local.to_string())
+        Ok(TokenKind::PrefixedName(prefix, local.to_string()))
     }
+}
+
+struct LtContext {
+    in_expr: bool,
+    tight_expr: bool,
+    bare_tight: bool,
+}
+
+impl LtContext {
+    fn is_closed_lt(&self, content: &str) -> bool {
+        self.tight_expr || ((self.in_expr || self.bare_tight) && content.contains("&&"))
+    }
+
+    fn must_be_iri(&self, content: &str) -> bool {
+        let iri_shape = content.starts_with('#') || has_authority_scheme(content);
+        iri_shape || (!self.in_expr && !self.bare_tight)
+    }
+}
+
+fn split_iri_candidate(after: &str) -> (&str, Option<char>) {
+    let iri_len = after
+        .char_indices()
+        .find(|&(_, c)| !is_iri_char(c))
+        .map_or(after.len(), |(i, _)| i);
+    (&after[..iri_len], after[iri_len..].chars().next())
+}
+
+fn unclosed_iri_err(span: Span, term: Option<char>) -> LexError {
+    match term {
+        Some(bad) => err(span, format!("illegal character `{bad}` in IRI")),
+        None => err(span, "unterminated IRI"),
+    }
+}
+
+fn simple_escape(c: char) -> Option<char> {
+    match c {
+        't' => Some('\t'),
+        'b' => Some('\u{8}'),
+        'n' => Some('\n'),
+        'r' => Some('\r'),
+        'f' => Some('\u{c}'),
+        '"' | '\'' | '\\' => Some(c),
+        _ => None,
+    }
+}
+
+fn is_prefix_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.')
+}
+
+fn find_pname_prefix_len(s: &str) -> Option<usize> {
+    s.find(|c: char| !is_prefix_char(c))
+        .filter(|&i| s.as_bytes()[i] == b':' && !s[..i].ends_with('.'))
+}
+
+fn classify_word(w: &str, span: Span) -> Result<TokenKind, LexError> {
+    if w == "a" {
+        return Ok(TokenKind::RdfType);
+    }
+    if w.eq_ignore_ascii_case("true") {
+        return Ok(TokenKind::Bool(true));
+    }
+    if w.eq_ignore_ascii_case("false") {
+        return Ok(TokenKind::Bool(false));
+    }
+    Keyword::from_word(w)
+        .map(TokenKind::Keyword)
+        .ok_or_else(|| err(span, format!("unsupported keyword `{w}`")))
+}
+
+fn is_iri_char(c: char) -> bool {
+    c > ' ' && !c.is_control() && !matches!(c, '<' | '>' | '"' | '{' | '}' | '|' | '^' | '`' | '\\')
+}
+
+fn has_scheme(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic())
+        && s.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .is_some_and(|i| s.as_bytes()[i] == b':')
+}
+
+fn has_authority_scheme(s: &str) -> bool {
+    has_scheme(s) && s.contains("://")
 }
 
 fn err(span: Span, msg: impl Into<String>) -> LexError {
@@ -351,17 +536,18 @@ fn err(span: Span, msg: impl Into<String>) -> LexError {
 
 #[cfg(test)]
 mod tests {
-    use super::{Punct::*, TokenKind::*, *};
+    use super::{Keyword::*, Punct::*, TokenKind::*, *};
+
+    fn kinds(s: &str) -> Vec<TokenKind> {
+        lex(s)
+            .unwrap_or_else(|e| panic!("expected ok for `{s}`, got {e}"))
+            .into_iter()
+            .map(|t| t.kind)
+            .collect()
+    }
 
     #[test]
     fn lexes_spans_keywords_operators_and_representative_fixtures() {
-        let kinds = |s| {
-            lex(s)
-                .expect("ok")
-                .into_iter()
-                .map(|t| t.kind)
-                .collect::<Vec<_>>()
-        };
         let t = lex(
             "PREFIX ex: <http://example.org/ns#>\n# cmt\nSELECT $this WHERE { $this ex:name ?v . } # eof",
         )
@@ -370,30 +556,308 @@ mod tests {
             (t[0].span, t[3].span),
             (Span { line: 1, col: 1 }, Span { line: 3, col: 1 })
         );
-        assert_eq!(t[1].kind, PrefixedName("ex".into(), String::new()));
-        assert_eq!(t[2].kind, Iri("http://example.org/ns#".into()));
-        assert_eq!(kinds("prefix select where filter optional union bind as values exists not in group by having count sample max if coalesce abs round concat bound str strends strlen regex replace lang datatype isLiteral lcase a true false").len(), 36);
-        let k = kinds(
-            r#"{ } ( ) . ; , ^^ || && ! = != < <= > >= + - * / :local ex:v1.2. 42 0.25 .5 "a\t\b\n\r\f\"\'\\\u00e9\U0001F600"@en-US 'sq' ''"#,
+        assert_eq!(
+            t.into_iter().map(|tok| tok.kind).collect::<Vec<_>>(),
+            vec![
+                Keyword(Prefix),
+                PrefixedName("ex".into(), String::new()),
+                Iri("http://example.org/ns#".into()),
+                Keyword(Select),
+                Var("this".into()),
+                Keyword(Where),
+                Punct(LBrace),
+                Var("this".into()),
+                PrefixedName("ex".into(), "name".into()),
+                Var("v".into()),
+                Punct(Dot),
+                Punct(RBrace),
+            ]
         );
-        assert!(
-            k.contains(&Punct(CaretCaret)) && k.contains(&Punct(LtEq)) && k.contains(&Punct(GtEq))
+
+        assert_eq!(
+            kinds(
+                "prefix select where filter optional union bind as values exists not in group by having count sample max if coalesce abs round concat bound str strends strlen regex replace lang datatype isLiteral lcase a true false TRUE True FALSE False",
+            ),
+            vec![
+                Keyword(Prefix),
+                Keyword(Select),
+                Keyword(Where),
+                Keyword(Filter),
+                Keyword(Optional),
+                Keyword(Union),
+                Keyword(Bind),
+                Keyword(As),
+                Keyword(Values),
+                Keyword(Exists),
+                Keyword(Not),
+                Keyword(In),
+                Keyword(Group),
+                Keyword(By),
+                Keyword(Having),
+                Keyword(Count),
+                Keyword(Sample),
+                Keyword(Max),
+                Keyword(If),
+                Keyword(Coalesce),
+                Keyword(Abs),
+                Keyword(Round),
+                Keyword(Concat),
+                Keyword(Bound),
+                Keyword(Str),
+                Keyword(Strends),
+                Keyword(Strlen),
+                Keyword(Regex),
+                Keyword(Replace),
+                Keyword(Lang),
+                Keyword(Datatype),
+                Keyword(IsLiteral),
+                Keyword(Lcase),
+                RdfType,
+                Bool(true),
+                Bool(false),
+                Bool(true),
+                Bool(true),
+                Bool(false),
+                Bool(false),
+            ]
         );
-        assert!(
-            k.contains(&PrefixedName("ex".into(), "v1.2".into()))
-                && k.contains(&Decimal(".5".into()))
+
+        assert_eq!(
+            kinds(
+                r#"{ } ( ) . ; , ^^ || && ! = != < <= > >= + - * / :local ex:v1.2. 42 0.25 .5 "a\t\b\n\r\f\"\'\\\u00e9\U0001F600"@en-US 'sq' ''"#,
+            ),
+            vec![
+                Punct(LBrace),
+                Punct(RBrace),
+                Punct(LParen),
+                Punct(RParen),
+                Punct(Dot),
+                Punct(Semi),
+                Punct(Comma),
+                Punct(CaretCaret),
+                Punct(Or),
+                Punct(And),
+                Punct(Bang),
+                Punct(Eq),
+                Punct(NotEq),
+                Punct(Lt),
+                Punct(LtEq),
+                Punct(Gt),
+                Punct(GtEq),
+                Punct(Plus),
+                Punct(Minus),
+                Punct(Star),
+                Punct(Slash),
+                PrefixedName(String::new(), "local".into()),
+                PrefixedName("ex".into(), "v1.2".into()),
+                Punct(Dot),
+                Integer("42".into()),
+                Decimal("0.25".into()),
+                Decimal(".5".into()),
+                StringLit("a\t\u{8}\n\r\u{c}\"'\\é😀".into()),
+                LangTag("en-US".into()),
+                StringLit("sq".into()),
+                StringLit(String::new()),
+            ]
         );
-        assert!(
-            k.contains(&StringLit("a\t\u{8}\n\r\u{c}\"'\\é😀".into()))
-                && k.contains(&LangTag("en-US".into()))
+
+        assert_eq!(
+            kinds("(?a<?b&&?c>1)"),
+            vec![
+                Punct(LParen),
+                Var("a".into()),
+                Punct(Lt),
+                Var("b".into()),
+                Punct(And),
+                Var("c".into()),
+                Punct(Gt),
+                Integer("1".into()),
+                Punct(RParen),
+            ]
         );
-        assert!(k.contains(&StringLit(String::new())));
-        assert_eq!(kinds("(?a<?b&&?c>1)").len(), 9);
+
+        assert_eq!(
+            kinds("?a < ?b"),
+            vec![Var("a".into()), Punct(Lt), Var("b".into())]
+        );
+        assert_eq!(
+            kinds("(?a<=?b&&?c>=1)"),
+            vec![
+                Punct(LParen),
+                Var("a".into()),
+                Punct(LtEq),
+                Var("b".into()),
+                Punct(And),
+                Var("c".into()),
+                Punct(GtEq),
+                Integer("1".into()),
+                Punct(RParen),
+            ]
+        );
+
+        assert_eq!(
+            kinds(
+                "SELECT $this WHERE { $this <a> ?v . $this <#x> <true> . FILTER (?v < 10 && ?v = </rel/path?k=1&m=2>) }",
+            ),
+            vec![
+                Keyword(Select),
+                Var("this".into()),
+                Keyword(Where),
+                Punct(LBrace),
+                Var("this".into()),
+                Iri("a".into()),
+                Var("v".into()),
+                Punct(Dot),
+                Var("this".into()),
+                Iri("#x".into()),
+                Iri("true".into()),
+                Punct(Dot),
+                Keyword(Filter),
+                Punct(LParen),
+                Var("v".into()),
+                Punct(Lt),
+                Integer("10".into()),
+                Punct(And),
+                Var("v".into()),
+                Punct(Eq),
+                Iri("/rel/path?k=1&m=2".into()),
+                Punct(RParen),
+                Punct(RBrace),
+            ]
+        );
+
+        assert_eq!(
+            kinds("VALUES (?x ?y) { (<a> <b>) (1 <c>) }"),
+            vec![
+                Keyword(Values),
+                Punct(LParen),
+                Var("x".into()),
+                Var("y".into()),
+                Punct(RParen),
+                Punct(LBrace),
+                Punct(LParen),
+                Iri("a".into()),
+                Iri("b".into()),
+                Punct(RParen),
+                Punct(LParen),
+                Integer("1".into()),
+                Iri("c".into()),
+                Punct(RParen),
+                Punct(RBrace),
+            ]
+        );
+
+        assert_eq!(
+            kinds("$this<a>?v"),
+            vec![Var("this".into()), Iri("a".into()), Var("v".into())]
+        );
+
+        assert_eq!(kinds("<a>"), vec![Iri("a".into())]);
+        assert_eq!(kinds("<true>"), vec![Iri("true".into())]);
+        assert_eq!(kinds("<#x>"), vec![Iri("#x".into())]);
+        assert_eq!(
+            kinds("(?a<1&&?c>1)"),
+            vec![
+                Punct(LParen),
+                Var("a".into()),
+                Punct(Lt),
+                Integer("1".into()),
+                Punct(And),
+                Var("c".into()),
+                Punct(Gt),
+                Integer("1".into()),
+                Punct(RParen),
+            ]
+        );
+        assert_eq!(
+            kinds("(?a<?b && ?c>1)"),
+            vec![
+                Punct(LParen),
+                Var("a".into()),
+                Punct(Lt),
+                Var("b".into()),
+                Punct(And),
+                Var("c".into()),
+                Punct(Gt),
+                Integer("1".into()),
+                Punct(RParen),
+            ]
+        );
+        assert_eq!(
+            kinds("(?a<?b||?c>1)"),
+            vec![
+                Punct(LParen),
+                Var("a".into()),
+                Punct(Lt),
+                Var("b".into()),
+                Punct(Or),
+                Var("c".into()),
+                Punct(Gt),
+                Integer("1".into()),
+                Punct(RParen),
+            ]
+        );
+        assert_eq!(
+            kinds("(?a<<b>)"),
+            vec![
+                Punct(LParen),
+                Var("a".into()),
+                Punct(Lt),
+                Iri("b".into()),
+                Punct(RParen),
+            ]
+        );
+        assert_eq!(
+            kinds("(?c<xsd:integer(?x))"),
+            vec![
+                Punct(LParen),
+                Var("c".into()),
+                Punct(Lt),
+                PrefixedName("xsd".into(), "integer".into()),
+                Punct(LParen),
+                Var("x".into()),
+                Punct(RParen),
+                Punct(RParen),
+            ]
+        );
+        assert_eq!(
+            kinds("?a < # comment\n?b"),
+            vec![Var("a".into()), Punct(Lt), Var("b".into())]
+        );
+        assert_eq!(
+            kinds("SELECT $this WHERE { $this a ex:. }"),
+            vec![
+                Keyword(Select),
+                Var("this".into()),
+                Keyword(Where),
+                Punct(LBrace),
+                Var("this".into()),
+                RdfType,
+                PrefixedName("ex".into(), String::new()),
+                Punct(Dot),
+                Punct(RBrace),
+            ]
+        );
+        assert_eq!(
+            kinds("ex:a-b ex:_0 ex:0a ex::k"),
+            vec![
+                PrefixedName("ex".into(), "a-b".into()),
+                PrefixedName("ex".into(), "_0".into()),
+                PrefixedName("ex".into(), "0a".into()),
+                PrefixedName("ex".into(), ":k".into()),
+            ]
+        );
+        let unicode_iri = lex("<http://example.org/café> ?v").expect("ok");
+        assert_eq!(
+            (unicode_iri[0].span, unicode_iri[1].span),
+            (Span { line: 1, col: 1 }, Span { line: 1, col: 27 })
+        );
+
         for q in [
             "PREFIX ex: <http://example.org/ns#>\r\nSELECT $this WHERE { $this ex:expectedKey ?k . FILTER NOT EXISTS { $this ex:member ?m . ?m ex:itemKey ?k } }",
             "SELECT $this ?label WHERE { VALUES ?cat { \"alpha\" \"beta\" } $this ex:category ?cat . { FILTER NOT EXISTS { $this ex:primaryRef ?r } BIND (\"missing\" AS ?label) } UNION { $this ex:targetRef ?ref . FILTER NOT EXISTS { ?ref a ex:Item } BIND (CONCAT(\"id:\", REPLACE(STR(?ref), \"^.*#\", \"\")) AS ?label) } }",
             "SELECT $this ?ratio WHERE { $this ex:usedSize ?u ; ex:totalSize ?tot . FILTER (?tot > 0 && ?u / ?tot > 0.50) BIND (ROUND(1000 * ?u / ?tot) / 10 AS ?ratio) }",
-            "SELECT $this ?val WHERE { $this <http://example.org/ns#size> ?base . OPTIONAL { $this <http://example.org/ns#limit> ?lim } BIND (COALESCE(?lim, -1) AS ?val) FILTER (IF(?val = -1, true, ?val != ?base)) }",
+            "SELECT $this ?val WHERE { $this <http://example.org/ns#size> ?base . OPTIONAL { $this <http://example.org/ns#limit> ?lim } BIND (COALESCE(?lim, -1) AS ?val) FILTER (IF(?val = -1, TRUE, ?val != ?base)) }",
             "SELECT $this WHERE { $this ex:group/ex:name ?n1 ; ex:parent/ex:title ?n2 . FILTER (LCASE(?n1) != LCASE(?n2) && ABS(?n1 - ?n2) >= 0) }",
             "SELECT $this WHERE { $this ex:count ?c . FILTER (?c != xsd:integer(?c * 60 / 1000)) }",
             r#"SELECT $this WHERE { $this ex:status ?s . FILTER (!isLiteral(?s) || LANG(?s) != "" || STR(?s) NOT IN ("active", "idle") || (DATATYPE(?s) IN (xsd:string, <http://www.w3.org/1999/02/22-rdf-syntax-ns#langString>) && STRLEN(REPLACE(STR(?s), "[\\s\\p{Z}]", "")) > 0 && REGEX(STR(?s), "^[0-9a-f]{64}$", "i") && !STRENDS(?s, ".tmp") && BOUND(?s))) }"#,
@@ -414,7 +878,7 @@ mod tests {
                 "{tail}: {s}"
             );
         };
-        for kw in "ASK MINUS CONSTRUCT SERVICE NOW A TRUE ex.:item".split_whitespace() {
+        for kw in "ASK MINUS CONSTRUCT SERVICE NOW A ex.:item".split_whitespace() {
             check(kw, 1, "unsupported keyword");
         }
         for (tail, col, want) in [
@@ -423,6 +887,22 @@ mod tests {
             ("<>", 1, "empty IRI"),
             ("<http://a b>", 1, "IRI"),
             ("<http://open", 1, "unterminated IRI"),
+            ("<#open", 1, "unterminated IRI"),
+            ("<a b>", 1, "IRI"),
+            ("<a true>", 1, "IRI"),
+            ("<a\x01b>", 1, "IRI"),
+            ("<a\x7fb>", 1, "IRI"),
+            ("<a{b}>", 1, "IRI"),
+            ("<a\"b>", 1, "IRI"),
+            ("<a|b>", 1, "IRI"),
+            ("<a^b>", 1, "IRI"),
+            ("<a`b>", 1, "IRI"),
+            ("<a\\b>", 1, "IRI"),
+            ("<a<b", 1, "IRI"),
+            ("ex:-x", 1, "prefixed"),
+            ("ex:.5", 1, "prefixed"),
+            (":-x", 1, "prefixed"),
+            (":.5", 1, "prefixed"),
             ("\"open", 1, "unterminated string"),
             ("\"a\nb\"", 1, "newline"),
             ("\"\\", 2, "unterminated escape"),
@@ -433,6 +913,10 @@ mod tests {
             ("\"a\"@en-", 4, "language tag"),
             ("\"a\"@en1", 4, "language tag"),
             ("\"a\"@en_US", 4, "language tag"),
+            ("@en", 1, "language tag"),
+            ("\"a\" @en", 5, "language tag"),
+            ("?x@en", 3, "language tag"),
+            ("\"a\"@en@fr", 7, "language tag"),
             ("\"\"\"long\"\"\"", 1, "long string"),
             ("'''long'''", 1, "long string"),
             ("1e5", 1, "numeric"),
