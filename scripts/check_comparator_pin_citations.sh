@@ -21,8 +21,10 @@
 #       that is how the ledger shrinks)
 #   R3  a historical entry carries the date of what it records: YYYY-MM-DD in the file, in its path,
 #       or in the ledger line's why
-#   R4  the ledger may not GROW against origin/main (shrink-only; scripts/check_baseline_ratchets.sh
-#       classifies it `set`)
+#   R4  the ledger may not GROW against origin/main within the CURRENT epoch (the superseded pin named last
+#       in superseded_commits; entries of older epochs are frozen history, added/removed/changed = RED). Epoch
+#       = the "[sha]" at the end of the entry's why; no bracket = current. scripts/check_baseline_ratchets.sh
+#       classifies it `set`. (FS-0422 / R280a: the cap re-baselines per pin epoch; no waiver, no bulk rewrite.)
 #   R5  superseded_commits is declared, non-empty, and never contains build_commit
 #   R6  the file's citing lines match their pin: a line APPENDED to a ledgered file, or a dated line
 #       EDITED in place into a live claim, is RED (#3741 quorum r3/r4) -- a ledgered file is not a
@@ -156,8 +158,24 @@ if main != "-":
         mled = entries(main)
     except SystemExit:
         mled = None
-    if mled is not None and len(led) > len(mled):
-        print(f"FAIL  R4 the ledger GREW against origin/main ({len(mled)} -> {len(led)}): it may only shrink"); bad = 1
+    # EPOCH CAP (FS-0422 / R280a). An entry's epoch is the superseded pin named in its why, as "[sha]" at the end
+    # (no bracket = the current epoch, the conservative reading). The CURRENT epoch is the most recently superseded
+    # pin, sup[-1]. Entries of an OLDER epoch are frozen history: they may not be added, removed or changed against
+    # main. The cap applies to growth of the current epoch only.
+    if mled is not None:
+        cur7 = sup[-1][:7]
+        def epoch(why):
+            m = re.search(r"\[([0-9a-f]{7,40})\]\s*$", why)
+            return m.group(1)[:7] if m and any(m.group(1)[:7] == s[:7] for s in sup) else cur7
+        def old(v): return epoch(v[1]) != cur7
+        old_b = {k: v for k, v in led.items() if old(v)}
+        old_m = {k: v for k, v in mled.items() if old(v)}
+        if old_b != old_m:
+            print(f"FAIL  R4 frozen: an entry of an older epoch was added, removed or changed against origin/main ({len(old_m)} -> {len(old_b)}): history is not rewritten"); bad = 1
+        cur_b = sum(1 for v in led.values() if not old(v))
+        cur_m = sum(1 for v in mled.values() if not old(v))
+        if cur_b > cur_m:
+            print(f"FAIL  R4 the ledger GREW against origin/main ({cur_m} -> {cur_b}): the cap applies to the current epoch ({cur7}); it may only shrink"); bad = 1
 if not bad:
     print(f"ok    build_commit {build}; superseded {' '.join(sup)}; {len(citing)} file(s) cite a superseded pin, every one ledgered "
           f"({sum(1 for v in led.values() if v[0]=='historical')} historical, {sum(1 for v in led.values() if v[0]=='fixture')} fixture), {sum(int(v[2].split(':')[0]) for v in led.values())} line(s) pinned; no stale entry")
@@ -246,6 +264,13 @@ if [ "${1:-}" = "--self-test" ]; then
     expect 'C5b the date on the ledger line satisfies R3' "$TMP/c5b" 0 'every one ledgered'
     fixture c6 && printf 'evidence/parity/old-ratio.md\thistorical\tdated 2026-08-24\t%s\n' "$(pin_line "$TMP/c6" evidence/parity/old-ratio.md)" > "$TMP/c6/main-ledger.txt"
     expect 'C6 a ledger that GREW against main (1 -> 2) -> R4' "$TMP/c6" 1 'R4 the ledger GREW against origin/main (1 -> 2)' "$TMP/c6/main-ledger.txt"
+    # epoch cap (FS-0422): an OLDER-epoch entry (bracketed with the superseded-before-last pin) is frozen history
+    fixture c6b && printf 'evidence/parity/old-ratio.md\thistorical\tdated 2026-08-24 [%s]\t%s\ntests/fx/case.json\tfixture\ta sample value in a self-test\t%s\n' "$OLD" "$(pin_line "$TMP/c6b" evidence/parity/old-ratio.md)" "$(pin_line "$TMP/c6b" tests/fx/case.json)" > "$TMP/c6b/scripts/comparator_pin_citations.txt" \
+        && cp "$TMP/c6b/scripts/comparator_pin_citations.txt" "$TMP/c6b-main.txt"
+    expect 'C6b an older-epoch entry unchanged against main -> green (frozen history passes)' "$TMP/c6b" 0 'every one ledgered' "$TMP/c6b-main.txt"
+    fixture c6c && printf 'tests/fx/case.json\tfixture\ta sample value in a self-test\t%s\n' "$(pin_line "$TMP/c6c" tests/fx/case.json)" > "$TMP/c6c-main.txt" \
+        && printf 'evidence/parity/old-ratio.md\thistorical\tdated 2026-08-24 [%s]\t%s\ntests/fx/case.json\tfixture\ta sample value in a self-test\t%s\n' "$OLD" "$(pin_line "$TMP/c6c" evidence/parity/old-ratio.md)" "$(pin_line "$TMP/c6c" tests/fx/case.json)" > "$TMP/c6c/scripts/comparator_pin_citations.txt"
+    expect 'C6c an older-epoch entry ADDED against main -> R4 frozen (history is not added)' "$TMP/c6c" 1 'R4 frozen: an entry of an older epoch' "$TMP/c6c-main.txt"
     fixture c7 && printf '[comparator]\nbuild_commit = "%s"\nsuperseded_commits = "%s %s"\n' "$CUR" "$OLD" "$CUR" > "$TMP/c7/scripts/llama_pin.toml"
     expect 'C7 build_commit listed as superseded -> R5' "$TMP/c7" 1 "R5 build_commit $CUR is listed as superseded by itself"
     fixture c8 && printf '[comparator]\nbuild_commit = "%s"\n' "$CUR" > "$TMP/c8/scripts/llama_pin.toml"
@@ -360,7 +385,8 @@ PY
     mutant nul-skip '    if text is None: continue' '    if text is None or b"\0" in raw[:4096]: continue' 1 'R1 evidence/parity/nul.md:1' "$TMP/c18"
     mutant utf8-only 'ENCS = ("utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be")' 'ENCS = ("utf-8",)' 1 'R1 evidence/parity/u16.md:1' "$TMP/c19"
     mutant count-only '    if pinned[rel] != pin:' '    if pinned[rel].split(":")[0] != pin.split(":")[0]:' 1 'EDITED in place' "$TMP/c17"
-    mutant drop-r4 '    if mled is not None and len(led) > len(mled):' '    if False:' 1 'R4 the ledger GREW' "$TMP/c6" "$TMP/c6/main-ledger.txt"
+    mutant drop-r4 '        if cur_b > cur_m:' '        if False:' 1 'R4 the ledger GREW' "$TMP/c6" "$TMP/c6/main-ledger.txt"
+    mutant drop-frozen '        if old_b != old_m:' '        if False:' 1 'R4 frozen' "$TMP/c6c" "$TMP/c6c-main.txt"
     mutant shape-exempt 'pin_rel):' 'pin_rel) or rel.startswith("docs/roadmaps/entries/PMAT-"):' 1 'R1 docs/roadmaps/entries/PMAT-9.yaml:1' "$TMP/c11"
     mutant prefix-exempt 'pin_rel):' 'pin_rel) or rel.startswith(("docs/roadmaps/", "docs/audits/quorum-")):' 1 'R1 docs/roadmaps/entries/PLANTED.yaml:1' "$TMP/c12"
     CLS='$1==p&&$2=="historical"{h=1}'
