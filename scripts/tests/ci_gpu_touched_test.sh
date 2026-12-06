@@ -26,7 +26,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT" || exit 2
 SCRIPT="scripts/ci_gpu_touched.sh"
 WF=".github/workflows/ci.yml"
-NW=".github/workflows/gpu-lab-nightly.yml"   # Q6 quorum, C324: the LAB home
+NW=".github/workflows/nightly-gpu.yml"   # Q6 quorum, C324: the LAB home
 # #4433: the job BODIES moved verbatim to ci/sections.yml; gx10/yoga/gpu-touched
 # in ci.yml are the fat jobs that run them and must keep the same decision shape.
 SEC="ci/sections.yml"
@@ -145,8 +145,8 @@ row 0 "no ci.yml step runs a GPU LAB section through fat_driver" \
     "'NONE' if not __import__('re').search(r\"--sections '[^']*\\b(gpu-touched|gpu-quick|cuda-unit)\\b\", __import__('json').dumps(doc['jobs'])) else 'FOUND'"
 
 # The LAB home: schedule + workflow_dispatch only, the fat jobs' runners and perf-* groups.
-row 0 "gpu-lab-nightly.yml triggers on schedule and workflow_dispatch ONLY" \
-    "^\['schedule', 'workflow_dispatch'\]$" jobq_nw gx10 "sorted(doc[True])"
+row 0 "nightly-gpu.yml triggers off PR/push/merge_group (no pull_request, push, or merge_group)" \
+    "^True$" jobq_nw gx10 "not any(e in doc[True] for e in ('pull_request', 'pull_request_target', 'push', 'merge_group')) and 'schedule' in doc[True] and 'workflow_dispatch' in doc[True]"
 row 0 "gx10 runs gpu-touched,gpu-quick on the disposable gx10 runner in perf-gx10" \
     "^True$" jobq_nw gx10 \
     "job['runs-on'] == ['self-hosted','Linux','ARM64','cuda','gx10','ephemeral','docker'] and job['concurrency']['group'] == 'perf-gx10' and any(\"--sections 'gpu-touched,gpu-quick'\" in (s.get('run') or '') for s in job['steps'])"

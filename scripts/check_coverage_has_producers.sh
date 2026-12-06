@@ -40,7 +40,7 @@ V_TAGS_RE="^[[:space:]]+tags:[[:space:]]*\[[^]]*['\"]?v\*['\"]?"
 
 judge() { # judge <root> -> 0 all links hold, 1 a link broke, 2 ENV
     local r=$1 bad=0 dry blk ci
-    local mk="$r/Makefile" df="$r/scripts/dogfood.sh" wf="$r/.github/workflows/coverage-nightly.yml" cy="$r/.github/workflows/ci.yml" sy="$r/ci/sections.yml"
+    local mk="$r/Makefile" df="$r/scripts/dogfood.sh" wf="$r/.github/workflows/nightly-quality.yml" cy="$r/.github/workflows/ci.yml" sy="$r/ci/sections.yml"
     for f in "$mk" "$df" "$wf" "$cy" "$sy"; do [ -r "$f" ] || { printf 'ENV   %s is not readable -- cannot judge, not a pass\n' "$f"; return 2; }; done
 
     dry=$(make -n -C "$r" coverage-check 2>/dev/null) || dry=""
@@ -103,7 +103,7 @@ if [ "${1:-}" = "--self-test" ]; then
         mkdir -p "$1/scripts" "$1/.github/workflows" "$1/ci"
         printf 'COV_FLOOR := 88\nLLVMCOV := llvm-cov\ncoverage:\n\t$(LLVMCOV) report --fail-under-lines $(COV_FLOOR)\ncoverage-check: coverage\n' > "$1/Makefile"
         printf '#!/usr/bin/env bash\n  gate coverage make -C "$d" coverage-check\n' > "$1/scripts/dogfood.sh"
-        printf "on:\n  schedule:\n    - cron: '0 22 * * *'\n  workflow_dispatch: {}\njobs: {}\n" > "$1/.github/workflows/coverage-nightly.yml"
+        printf "on:\n  schedule:\n    - cron: '0 22 * * *'\n  workflow_dispatch: {}\njobs: {}\n" > "$1/.github/workflows/nightly-quality.yml"
         printf "on:\n  push:\n    branches: [main, master]\n    tags: ['v*']\n  pull_request:\n    branches: [main, master]\njobs: {}\n" > "$1/.github/workflows/ci.yml"
         printf "sovereign-ci:\n  uses: paiml/.github/.github/workflows/sovereign-ci.yml@x\n  with:\n    coverage_on: tag\n" > "$1/ci/sections.yml"
     }
@@ -112,8 +112,8 @@ if [ "${1:-}" = "--self-test" ]; then
     m_r1()            { sed -i 's/\$(LLVMCOV) report.*/echo nothing/' Makefile; }
     m_r2_gone()       { printf '#!/usr/bin/env bash\n' > scripts/dogfood.sh; }
     m_r2_comment()    { printf '#!/usr/bin/env bash\n# gate coverage make -C x coverage-check\n' > scripts/dogfood.sh; }
-    m_r3_nosched()    { sed -i '/schedule:/d; /cron:/d' .github/workflows/coverage-nightly.yml; }
-    m_r3_tagsback()   { printf "on:\n  schedule:\n    - cron: '0 22 * * *'\n  push:\n    tags: ['v*']\njobs: {}\n" > .github/workflows/coverage-nightly.yml; }
+    m_r3_nosched()    { sed -i '/schedule:/d; /cron:/d' .github/workflows/nightly-quality.yml; }
+    m_r3_tagsback()   { printf "on:\n  schedule:\n    - cron: '0 22 * * *'\n  push:\n    tags: ['v*']\njobs: {}\n" > .github/workflows/nightly-quality.yml; }
     m_r4()            { sed -i '/^COV_FLOOR/d' Makefile; }
     m_r5_skip()       { sed -i 's/coverage_on: tag/skip_coverage: true/' ci/sections.yml; }
     m_r5_both()       { printf '    skip_coverage: true\n' >> ci/sections.yml; }
@@ -122,7 +122,7 @@ if [ "${1:-}" = "--self-test" ]; then
     m_r5_always()     { sed -i 's/coverage_on: tag/coverage_on: always/' ci/sections.yml; }
     m_r5_notag()      { sed -i "/    tags: \['v\*'\]/d" .github/workflows/ci.yml; }
     m_r5_tagcomment() { sed -i "s/^    tags: \['v\*'\]/    # tags: ['v*']/" .github/workflows/ci.yml; }
-    m_missing()       { rm -f .github/workflows/coverage-nightly.yml; }
+    m_missing()       { rm -f .github/workflows/nightly-quality.yml; }
     m_missing_ci()    { rm -f .github/workflows/ci.yml; }
     m_missing_sy()    { rm -f ci/sections.yml; }
     row() { # row WANT-RC LABEL MUTATION-FUNCTION

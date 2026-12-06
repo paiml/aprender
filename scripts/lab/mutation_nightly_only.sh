@@ -61,7 +61,29 @@ scan() { # root -> RED lines on stdout; rc 2 when it cannot measure
         t="$(triggers "$f" | sort -u | tr '\n' ' ')"
         bad="$(triggers "$f" | grep -vx 'schedule' | sort -u | tr '\n' ' ' || true)"
         if [ -z "$t" ]; then echo "RED MN2 ${f#"$root"/}: runs mutation and names no trigger"
-        elif [ -n "$bad" ]; then echo "RED MN2 ${f#"$root"/}: runs mutation on a non-schedule trigger: ${bad% }"
+        elif [ -n "$bad" ]; then
+            # A consolidated nightly workflow (schedule + workflow_dispatch only, never PR/push/merge_group/workflow_call)
+            # is schedule-only for mutation when every job invoking mutation carries a job-level schedule-only if:.
+            if [ "${bad% }" = "workflow_dispatch" ] && awk '
+                /^jobs:[[:space:]]*$/ { injobs = 1; next }
+                injobs && /^[^[:space:]#]/ { injobs = 0 }
+                !injobs { next }
+                /^  [A-Za-z0-9_-]+:/ {
+                    if (job != "" && has_mut && !sched_only) fail = 1
+                    job = $1; has_mut = 0; sched_only = 0; next
+                }
+                /^    if:[[:space:]]*github\.event_name == \047schedule\047/ { sched_only = 1; next }
+                /^[[:space:]]*#/ { next }
+                {
+                    l = $0; sub(/#.*$/, "", l)
+                    if (l ~ /(cargo[[:space:]]+mutants|mutants_diff_gate\.sh|mutants_table_shard\.sh)/ && l !~ /--(list|self-test|version|help|exempt-ref)/ && l !~ /cargo[[:space:]]+install/) has_mut = 1
+                }
+                END { if (job != "" && has_mut && !sched_only) fail = 1; exit fail }
+            ' "$f"; then
+                nightly=$((nightly + 1))
+            else
+                echo "RED MN2 ${f#"$root"/}: runs mutation on a non-schedule trigger: ${bad% }"
+            fi
         else nightly=$((nightly + 1)); fi
     done
     for f in "$root"/ci/sections.yml "$root"/ci/vendor/*.yml; do

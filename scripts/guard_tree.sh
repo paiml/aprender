@@ -392,10 +392,18 @@ workflow_invocations() {
         BEGIN { q = sprintf("%c", 39) }
         FNR == 1 {
             step_env = 0
+            cur_job = ""
             nf = split(FILENAME, fp, "/")
             wf = fp[nf]
-            if (FILENAME ~ /(^|\/)ci\/sections\.yml$/) wf = "ci.yml"
+            base_wf = wf
+            if (FILENAME ~ /(^|\/)ci\/sections\.yml$/) { wf = "ci.yml"; base_wf = "ci.yml" }
             re = "(^|[[:space:];&|(])((ba)?sh[[:space:]]+|\\./)?[^[:space:]\"" q "`]*check_[A-Za-z0-9_.-]+\\.sh"
+        }
+        base_wf == "ci.yml" && /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ {
+            cur_job = $1
+            sub(/:.*/, "", cur_job)
+            if (cur_job == "book-build") wf = "ci.yml(book-build)"
+            else wf = "ci.yml"
         }
         /^[[:space:]]*-[[:space:]]+(name|run|uses|if|shell|env|with|id):/ { step_env = 0 }
         /^[[:space:]]+env:[[:space:]]*$/ { step_env = 1 }

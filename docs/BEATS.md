@@ -287,7 +287,7 @@ The machinery every beat plugs into:
   (`aprender-contracts`); a malformed contract is an error, never a silent pass.
 - **`apr beat-run <contract> [--measured V]`** — CLI runner; reports the pinned
   baseline and exits non-zero on regression.
-- **`.github/workflows/beat-speed-nightly.yml`** — speed gates run nightly and time
+- **`.github/workflows/nightly-quality.yml`** — speed gates run nightly and time
   apr vs the incumbent **same-host / same-run**, gating the *relative ratio* so
   CI-host speed variance can't cause flakes.
 

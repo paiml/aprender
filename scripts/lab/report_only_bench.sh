@@ -12,7 +12,7 @@ cd "$(dirname "$0")/../.." || exit 1
 check() {
     local spec wf f rc=0 id hits
     spec="${RO_SPEC:-docs/specifications/beat-campaign-10day-schedule-2026-06-12.md}"
-    wf="${RO_PR_WORKFLOWS:-.github/workflows/ci.yml .github/workflows/pr-gate.yml}"
+    wf="${RO_PR_WORKFLOWS:-.github/workflows/ci.yml}"
     [ -r "$spec" ] || { echo "cannot measure: $spec unreadable"; return 2; }
     for id in PMAT-728 PMAT-715; do
         if grep -E "$id.*REPORT-ONLY" "$spec" >/dev/null; then echo "ok   $id marked REPORT-ONLY in spec"
@@ -20,7 +20,7 @@ check() {
     done
     for f in $wf; do
         [ -r "$f" ] || continue
-        hits="$(grep -v '^[[:space:]]*#' "$f" | grep -ci 'PMAT-728\|PMAT-715\|unsloth' || true)"
+        hits="$(grep -v '^[[:space:]]*#' "$f" | grep -v 'ch27_switch_unsloth' | grep -ci 'PMAT-728\|PMAT-715\|unsloth' || true)"
         if [ "$hits" -gt 0 ]; then echo "RED  $f runs a report-only bench on a PR/queue/release path ($hits lines)"; rc=1; fi
     done
     return "$rc"

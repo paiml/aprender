@@ -1,96 +1,39 @@
 name: Binary Release
-
-# Attaches `pv` binaries (provable-contracts CLI from
-# crates/aprender-contracts-cli) to a GitHub Release as tar.gz +
-# sha256. Decoupled from `cargo publish` — downstream consumers can
-# `curl` the prebuilt binary instead of `cargo install
-# aprender-contracts-cli --locked` (which compiles a large workspace
-# from source and is slow on cold caches).
-#
-# The aprender workspace ships dozens of crates; the `pv` lane scopes
-# itself to `aprender-contracts-cli`. The `apr-cuda` and `apr-cpu` lanes
-# below ship FOUR `apr` binaries per tag — {cuda, cpu} x {x86_64, aarch64} —
-# an operator HARD REQUIREMENT for every tag and every release (2026-09-10,
-# PMAT-1096/PMAT-1098, row 67-A1 of docs/specifications/06x-release-schedule.md,
-# Alfredo's #2869): a release without all four is not done, and
-# `verify-apr-assets` FAILS the workflow when any is missing. v0.66.0 shipped
-# ZERO apr binaries and nothing was red — the verify job asked about two
-# assets, and only after a build lane that had already died. The question is
-# now one script, `scripts/check_release_assets.sh`, shared by this workflow,
-# `scripts/release_criteria.sh` C13 and the post-publish dogfood.
-#
-# The CUDA lane runs on the SELF-HOSTED fleet only — operator rule
-# (2026-09-10): we do not use hosted GitHub runners; we use gx10, lambda
-# or yoga. aarch64 builds on gx10 (GB10 sm_121), x86_64 on yoga (RTX 4090
-# sm_89; lambda when it is registered). No CUDA toolkit is needed at build
-# time — aprender-gpu's `cuda` feature is `dep:libloading`, the driver
-# (libcuda.so) is loaded at RUNTIME.
-#
-# The build runs INSIDE `rust:1.93.0-bullseye` (glibc 2.31, rustc 1.93.0 =
-# rust-toolchain.toml's pin; the x86_64 image on yoga, the arm64 image on
-# gx10 — both measured 2026-09-10), because a gnu binary's glibc floor is
-# its BUILDER's glibc: the first v0.66.0 assets were built natively and
-# came out needing GLIBC_2.43 (yoga is Ubuntu 26.04) and 2.39 (gx10 is
-# 24.04) — the x86_64 one does not even start on lambda's 22.04
-# (`libm.so.6: version GLIBC_2.43 not found`). The floor recorded in the
-# job summary is the CONTAINER's `ldd --version`, never the host's. gx10's
-# runner user is not in the docker group but has passwordless sudo, hence
-# the `sudo -n docker` fallback (moot on the disposable runners, whose user
-# is in the docker group). The lane's runs-on carries `ephemeral,docker`: it
-# runs on the forjar-managed disposable runner containers (paiml/infra
-# machines/<box>/forjar-ephemeral.yaml — one container per job, --ephemeral,
-# nvidia runtime), never on the persistent actions.runner.* services.
-# What each check proves:
-# the loader string `libcuda.so` is in the artifact ONLY under `--features
-# cuda` (1 vs 0, measured on 0.66.0 builds of both kinds) — that proves
-# the feature is in the bytes; `apr gpu --json` on the yoga (sm_89) and
-# gx10 (sm_121) runners proves the asset runs and sees the device on a
-# real GPU host (it reads nvidia-smi, so it is a host proof, not a
-# feature proof). Together: the downloaded binary is a CUDA binary that
-# runs on both architectures.
-#
-# Triggered by:
-#   - `release: published` — fires automatically on each tagged release
-#   - `workflow_dispatch` — manual re-run / backfill, takes a tag input
-#
-# All the other workspace [[bin]]s (G5, #4189): `build-all-bins` ships each one, derived by
-# scripts/nightly_manifest.py bins exactly as nightly.yml does, as <bin>-<tag>-<target>.tar.gz for
-# x86_64/aarch64 gnu, each checked by asset_version_check.sh under its own name before upload.
-#
-# pv targets: 4 Linux (x86_64/aarch64 × musl/gnu), each built natively on
-# the box of its architecture (x86_64 on yoga, aarch64 on gx10): gnu inside
-# rust:1.93.0-bullseye, musl inside rust:1.93.0-bookworm. musl variants are static and ideal for Docker /
-# scratch / Alpine; gnu variants are smaller, match typical Linux
-# distributions, and import nothing above GLIBC_2.31. No GitHub-hosted
-# runner and no `cross` (#3073: the operator rule of 2026-09-10).
-
 on:
   release:
-    types: [published]
+    types:
+      - published
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to attach binaries to (e.g. v0.31.2)'
-        required: true
+        description: Release tag to attach binaries to (e.g. v0.31.2)
+        required: false
         type: string
-
+        default: ""
+      lane:
+        description: Release lane to run (all | binary-release | deploy-apr-install)
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - binary-release
+          - deploy-apr-install
+  workflow_run:
+    workflows:
+      - CI
+      - Nightly
+    types:
+      - completed
 permissions:
-  contents: write  # upload assets to the release
-
+  contents: write
+  actions: write
+  id-token: write
+  issues: write
 concurrency:
-  group: pv-binary-release-${{ github.event.release.tag_name || inputs.tag }}
+  group: pv-binary-release-${{ github.event.release.tag_name || inputs.tag || github.event.workflow_run.name || github.ref }}
   cancel-in-progress: false
-
-
 jobs:
-  # A release that already carries every asset is NOT rebuilt (#4286). A promoted final
-  # is its rc's exact bytes (scripts/release/promote_rc.sh); publishing it with a
-  # personal token fires `release: published` here, and the upload steps below delete
-  # and replace same-named assets, so an ungated rebuild would silently swap the bytes
-  # that were dogfooded for new ones. With all eighteen present the build jobs skip and
-  # verify + smoke still run, on the promoted bytes. A partial release (a lane died)
-  # still rebuilds. An unreadable release (exit 2) fails this job, so the builds skip:
-  # when in doubt, never overwrite.
   assets:
     name: Does the release already carry every asset?
     runs-on: [self-hosted, Linux, X64, clean-room]
@@ -103,9 +46,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        # `|| rc=$?`, never `; rc=$?`: the step shell is `bash -e`, so a bare exit 1 (assets
-        # missing -- every fresh release) killed the step before the case below, the job went
-        # red and every build lane skipped (v0.70.0-rc.1, run 37034899163: zero assets).
         run: |
           rc=0
           setsid --wait bash scripts/check_release_assets.sh "$TAG" || rc=$?
@@ -114,17 +54,12 @@ jobs:
             1) echo "present=false" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::could not read release $TAG (rc=$rc); refusing to build over assets that may exist"; exit 1 ;;
           esac
-
-  # The pv lane on the fleet (#3073; operator rule 2026-09-10: no GitHub-hosted runners). It ran on
-  # ubuntu-latest, with cross for aarch64. Each target now builds natively on the box of its architecture
-  # (x86_64 on yoga, aarch64 on gx10) in a sibling container, the pattern of build-apr-cpu: gnu targets
-  # inside rust:1.93.0-bullseye, whose glibc (2.31) is their floor (cross's aarch64 image was 2.31 as
-  # well, so no floor rises), musl targets inside rust:1.93.0-bookworm (static). Asset names unchanged.
+    if: (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install'))
   build:
     name: pv ${{ matrix.target }} on ${{ matrix.host }}
-    timeout-minutes: 120 # RS-02 (infra#3828): a hung job frees its runner; build-all-bins already carries 120
+    timeout-minutes: 120
     needs: assets
-    if: needs.assets.outputs.present == 'false'
+    if: (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install')) && needs.assets.outputs.present == 'false'
     runs-on: ${{ fromJSON(matrix.labels) }}
     strategy:
       fail-fast: false
@@ -157,17 +92,10 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Building pv for $TAG -> ${{ matrix.target }} on ${{ matrix.host }}"
-
       - name: Checkout at tag
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.tag.outputs.tag }}
-
-      # #4110/#4290: an rc asset's crate version IS its tag. The rc commit's Cargo.toml says
-      # X.Y.Z, so without this every vX.Y.Z-rc.N asset printed bare `X.Y.Z` (v0.69.3-rc.2:
-      # `apr 0.69.3 (v0.69.3+no-git)`). The stamper comes from THIS workflow's commit, not the
-      # tag's tree, which an rc cut from release/X.Y.Z predates. A final tag stamps nothing.
-      # verify-apr-assets then requires `apr --version` to equal the tag exactly.
       - name: Stamp the rc version into the tag tree (#4110)
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -176,18 +104,8 @@ jobs:
           git fetch --no-tags --depth 1 origin "$GITHUB_WORKFLOW_SHA"
           git show "FETCH_HEAD:scripts/release/stamp_rc_version.sh" > "$RUNNER_TEMP/stamp_rc_version.sh"
           bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
-
       - name: Preflight - this box has the tools this job assumes
         run: bash scripts/ci_self_hosted_preflight.sh --need docker objdump
-
-      # A sibling container through the mounted socket, exactly as build-apr-cpu: every bind-mount path
-      # must exist on the HOST at the same path (the work root is mirrored host<->container; $HOME is
-      # not), and the target mountpoint is pre-created as the runner so dockerd never creates it
-      # root-owned (#3098). musl-gcc is named as the C compiler for the musl targets, so a C dependency
-      # cannot silently compile against glibc headers. The musl targets build on bookworm: they need
-      # musl-tools from apt, and bullseye-security's Release file has expired (`apt-get update` exit 100
-      # on both musl lanes of rehearsal run 34543016302). A static musl binary carries no builder glibc,
-      # so the gnu lanes keep bullseye and the 2.31 floor.
       - name: Build pv inside ${{ matrix.image }} (gnu - glibc 2.31 floor; musl - static)
         run: |
           DOCKER=docker; docker ps >/dev/null 2>&1 || DOCKER="sudo -n docker"
@@ -226,10 +144,6 @@ jobs:
             echo "- builder glibc: $(cat "$CACHE/target/BUILDER_GLIBC")"
           } >> "$GITHUB_STEP_SUMMARY"
           ls -la "target/$T/release/pv" "target/$T/release/pv-readme"
-
-      # Checks that can fail. The asset runs on the box that built it (native arch), a musl asset has no
-      # dynamic dependency, and a gnu asset's floor -- what its BYTES import (objdump -T), not what the
-      # builder runs -- is at most GLIBC_2.31.
       - name: The asset runs, and its floor is what its bytes require
         run: |
           # #7013: every binary the archive ships is graded, not only pv.
@@ -254,7 +168,6 @@ jobs:
             echo "- glibc floor of $NAME (objdump): $FLOOR" >> "$GITHUB_STEP_SUMMARY"
             echo "$NAME glibc floor: $FLOOR"
           done
-
       - name: Package archive
         id: package
         run: |
@@ -271,9 +184,6 @@ jobs:
           echo "archive=${ARCHIVE}.tar.gz" >> "$GITHUB_OUTPUT"
           echo "sha=${ARCHIVE}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
           du -h "${ARCHIVE}.tar.gz"
-
-      # Same REST upload as the apr lanes, for the same measured reason: these
-      # boxes carry no `gh` (run 34448908554: `gh: command not found`).
       - name: Upload assets to release (REST, no gh)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -293,22 +203,10 @@ jobs:
               --data-binary @"$f" "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/$rid/assets?name=$f" \
               | python3 -c 'import json,sys; a=json.load(sys.stdin); print("uploaded", a["name"], a["size"], "bytes")'
           done
-
-  # G5 (#4189): every other workspace [[bin]] on every tag. The set is the nightly's, derived by
-  # `scripts/nightly_manifest.py bins` from `cargo metadata` of the TAG tree -- never a hand list, so a
-  # new [[bin]] ships on the next tag with no edit here. apr and pv are the only bins left out: their
-  # dedicated lanes above ship them (cuda/cpu/darwin apr, musl+gnu pv), and a second `pv-<tag>-<target>`
-  # from this lane would clobber the pv lane's asset of the same name. gnu only, inside
-  # rust:1.93.0-bullseye (the 2.31 floor), natively on the box of each architecture as the pv lane.
-  # Each bin must answer `--help`, and its `--version` must print `<bin> <tag version> (<sha>)` --
-  # asset_version_check.sh with the bin's own name, the check verify-apr-assets makes of apr --
-  # before anything is uploaded; nightly_manifest.py smoke then gives the nightly's verdicts on the
-  # same executables. Assets are `<bin>-<tag>-<target>.tar.gz` + .sha256: they carry the tag once, so
-  # promote_rc.sh renames them for a final like every other asset.
   build-all-bins:
     name: all [[bin]]s ${{ matrix.target }} on ${{ matrix.host }}
     needs: assets
-    if: needs.assets.outputs.present == 'false'
+    if: (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install')) && needs.assets.outputs.present == 'false'
     runs-on: ${{ fromJSON(matrix.labels) }}
     timeout-minutes: 120
     strategy:
@@ -331,13 +229,10 @@ jobs:
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
       - name: Checkout at tag
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.tag.outputs.tag }}
-
-      # As every lane: the stamper and the checker come from THIS workflow's commit, not the tag tree.
       - name: Stamp the rc version into the tag tree (#4110)
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -349,10 +244,8 @@ jobs:
           case "$TAG" in *-rc.*) ;; *) echo "final tag $TAG: nothing to stamp"; exit 0 ;; esac
           git show "FETCH_HEAD:scripts/release/stamp_rc_version.sh" > "$RUNNER_TEMP/stamp_rc_version.sh"
           bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
-
       - name: Preflight - this box has the tools this job assumes
         run: bash scripts/ci_self_hosted_preflight.sh --need docker objdump
-
       - name: Build every [[bin]] inside rust:1.93.0-bullseye (glibc 2.31 floor)
         run: |
           set -euo pipefail
@@ -391,10 +284,6 @@ jobs:
           mkdir -p "target/$T/release"
           # a bin that did not build fails this cp, which fails the step
           for b in ${BINS//,/ }; do cp "$CACHE/target/$T/release/$b" "target/$T/release/$b"; done
-
-      # Checks that can fail, on the box that built them (native arch): every bin answers --help, its
-      # --version belongs to the tag (stdout only: aprender-ptx-debug's deprecation notice is stderr),
-      # the nightly's verdicts hold, and no gnu asset imports above GLIBC_2.31.
       - name: Every bin runs, belongs to the tag, and keeps the 2.31 floor
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -418,7 +307,6 @@ jobs:
           { echo "### all [[bin]]s $T: $(echo "$BINS" | tr ',' '\n' | wc -l) bins at $TAG"
             echo '```json'; cat "$RUNNER_TEMP/smoke.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ "$bad" -ne 0 ]; then echo "::error::a [[bin]] does not belong to $TAG; nothing is uploaded"; exit 1; fi
-
       - name: Package archives
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -437,9 +325,6 @@ jobs:
             (cd dist && shasum -a 256 "$A.tar.gz" > "$A.tar.gz.sha256")
           done
           find dist -type f | wc -l
-
-      # The pv lane's REST upload (these boxes carry no `gh`), then a read-back: every packaged file
-      # must be on the release, or the lane is red.
       - name: Upload assets to release (REST, no gh)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -468,12 +353,11 @@ jobs:
           done
           [ "$missing" -eq 0 ]
           echo "- $(find . -type f | wc -l) assets on $TAG, read back" >> "$GITHUB_STEP_SUMMARY"
-
   build-apr-cuda:
     name: apr (cuda) ${{ matrix.target }} on ${{ matrix.host }}
-    timeout-minutes: 120 # RS-02 (infra#3828): a hung job frees its runner; build-all-bins already carries 120
+    timeout-minutes: 120
     needs: assets
-    if: needs.assets.outputs.present == 'false'
+    if: (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install')) && needs.assets.outputs.present == 'false'
     runs-on: ${{ fromJSON(matrix.labels) }}
     strategy:
       fail-fast: false
@@ -496,17 +380,10 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Building apr --features cuda for $TAG → ${{ matrix.target }}"
-
       - name: Checkout at tag
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.tag.outputs.tag }}
-
-      # #4110/#4290: an rc asset's crate version IS its tag. The rc commit's Cargo.toml says
-      # X.Y.Z, so without this every vX.Y.Z-rc.N asset printed bare `X.Y.Z` (v0.69.3-rc.2:
-      # `apr 0.69.3 (v0.69.3+no-git)`). The stamper comes from THIS workflow's commit, not the
-      # tag's tree, which an rc cut from release/X.Y.Z predates. A final tag stamps nothing.
-      # verify-apr-assets then requires `apr --version` to equal the tag exactly.
       - name: Stamp the rc version into the tag tree (#4110)
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -515,19 +392,8 @@ jobs:
           git fetch --no-tags --depth 1 origin "$GITHUB_WORKFLOW_SHA"
           git show "FETCH_HEAD:scripts/release/stamp_rc_version.sh" > "$RUNNER_TEMP/stamp_rc_version.sh"
           bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
-
-      # FIRST thing this box does after it has a working tree. Run 34448908554
-      # built a 21 MB CUDA asset here and then died on `gh: command not found`
-      # at the upload — forty minutes of GPU spent on a shell error a one-second
-      # check names at second zero. `docker` and `objdump` are named because
-      # this job's later steps use them; `gh` is NOT, because the upload below
-      # is REST (#3074).
       - name: Preflight — this box has the tools this job assumes
         run: bash scripts/ci_self_hosted_preflight.sh --cuda --need docker objdump
-
-      # Build inside rust:1.93.0-bullseye: the container's glibc (2.31) is the
-      # asset's floor, the image's rustc is the workspace pin, the target is the
-      # image's native one. Host caches for the registry and the target dir.
       - name: Build apr with --features cuda inside rust:1.93.0-bullseye (glibc 2.31 floor)
         run: |
           DOCKER=docker; docker ps >/dev/null 2>&1 || DOCKER="sudo -n docker"
@@ -570,9 +436,6 @@ jobs:
             echo "- glibc floor of this asset (the container's): $GLIBC"
             echo "- device present on the builder host: $(nvidia-smi -L | head -1)"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      # The feature must be in the BYTES, not in the intent: the driver loader
-      # string exists only under --features cuda (0.66.0: cuda=1, non-cuda=0).
       - name: Prove the cuda feature is in the artifact
         run: |
           BIN="target/${{ matrix.target }}/release/apr"
@@ -583,7 +446,6 @@ jobs:
             exit 1
           fi
           "$BIN" --version
-
       - name: Package archive
         id: package
         run: |
@@ -600,9 +462,6 @@ jobs:
           echo "archive=${ARCHIVE}.tar.gz" >> "$GITHUB_OUTPUT"
           echo "sha=${ARCHIVE}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
           du -h "${ARCHIVE}.tar.gz"
-
-      # Self-hosted boxes carry no `gh` (measured: `gh: command not found` on gx10, run
-      # 34448908554). The REST API with the job token needs only curl + python3.
       - name: Upload assets to release (REST, no gh)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -622,30 +481,11 @@ jobs:
               --data-binary @"$f" "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/$rid/assets?name=$f" \
               | python3 -c 'import json,sys; a=json.load(sys.stdin); print("uploaded", a["name"], a["size"], "bytes")'
           done
-
-  # The CPU half of the operator's four-asset rule (2026-09-10, row 67-A1 of
-  # docs/specifications/06x-release-schedule.md, #3082): {cuda, cpu} x {x86_64,
-  # aarch64}. v0.66.0 shipped ZERO apr binaries and nothing was red, because the
-  # verify job below only ever asked about the two CUDA ones.
-  #
-  # DEFAULT FEATURES ARE THE CPU BUILD, and that is a read of the manifest, not a
-  # belief: crates/apr-cli/Cargo.toml `default = ["hf-hub", "safetensors-compare",
-  # "inference", "training", "visualization", "zram"]` (line 75) does not contain
-  # `cuda`; `cuda = ["inference", "realizar/cuda", "entrenar/cuda", ...]` (line 89)
-  # is opt-in. So this lane is the cuda lane's build step with `--features cuda`
-  # dropped, and the loader-string check INVERTED: the same discriminator that
-  # proves the CUDA asset is a CUDA build (libcuda.so == 1) proves this one is not
-  # (== 0). Measured on the 0.66.0 builds of both kinds (#3072).
-  #
-  # Same two boxes as the cuda lane: an aarch64 asset must be built on aarch64.
-  # When #3086 lands, the cuda lane's build step moves inside
-  # `rust:1.93.0-bullseye` for a glibc 2.31 floor; this lane is written to be the
-  # same step, so the merge moves both or neither.
   build-apr-cpu:
     name: apr (cpu) ${{ matrix.target }} on ${{ matrix.host }}
-    timeout-minutes: 120 # RS-02 (infra#3828): a hung job frees its runner; build-all-bins already carries 120
+    timeout-minutes: 120
     needs: assets
-    if: needs.assets.outputs.present == 'false'
+    if: (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install')) && needs.assets.outputs.present == 'false'
     runs-on: ${{ fromJSON(matrix.labels) }}
     strategy:
       fail-fast: false
@@ -668,17 +508,10 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Building apr (default features, no cuda) for $TAG -> ${{ matrix.target }}"
-
       - name: Checkout at tag
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.tag.outputs.tag }}
-
-      # #4110/#4290: an rc asset's crate version IS its tag. The rc commit's Cargo.toml says
-      # X.Y.Z, so without this every vX.Y.Z-rc.N asset printed bare `X.Y.Z` (v0.69.3-rc.2:
-      # `apr 0.69.3 (v0.69.3+no-git)`). The stamper comes from THIS workflow's commit, not the
-      # tag's tree, which an rc cut from release/X.Y.Z predates. A final tag stamps nothing.
-      # verify-apr-assets then requires `apr --version` to equal the tag exactly.
       - name: Stamp the rc version into the tag tree (#4110)
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -687,18 +520,8 @@ jobs:
           git fetch --no-tags --depth 1 origin "$GITHUB_WORKFLOW_SHA"
           git show "FETCH_HEAD:scripts/release/stamp_rc_version.sh" > "$RUNNER_TEMP/stamp_rc_version.sh"
           bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
-
-      # 67-C2: the first thing this box does after it has a working tree. No
-      # `--cuda` here — a CPU asset must build on a box with no visible device,
-      # and asserting one would make this lane lie about what it needs. `docker`
-      # and `objdump` are named because the steps below use them (objdump reads
-      # the asset's glibc floor; docker is the label these boxes carry).
       - name: Preflight - this box has the tools this job assumes
         run: bash scripts/ci_self_hosted_preflight.sh --need docker objdump
-
-      # Build inside rust:1.93.0-bullseye: the container's glibc (2.31) is the
-      # asset's floor, the image's rustc is the workspace pin, the target is the
-      # image's native one. Host caches for the registry and the target dir.
       - name: Build apr on the default features (no cuda) inside rust:1.93.0-bullseye (glibc 2.31 floor)
         run: |
           DOCKER=docker; docker ps >/dev/null 2>&1 || DOCKER="sudo -n docker"
@@ -740,12 +563,6 @@ jobs:
             echo "- toolchain: $RUSTC"
             echo "- glibc floor of this asset (the container's): $GLIBC"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      # The INVERSE of the cuda lane's proof, on the same discriminator: the
-      # driver loader string is in the bytes ONLY under --features cuda (0.66.0:
-      # cuda=1, non-cuda=0, #3072). A CPU asset that carries it is a CUDA build
-      # mislabelled, and shipping it as `-cpu` would put a driver dependency on
-      # a box that has no driver. The job fails rather than upload it.
       - name: Prove the cuda feature is NOT in the artifact
         run: |
           BIN="target/${{ matrix.target }}/release/apr"
@@ -756,11 +573,6 @@ jobs:
             exit 1
           fi
           "$BIN" --version
-
-      # The asset's floor is what its BYTES require, not what the builder happens
-      # to run: objdump -T names every versioned glibc symbol it imports. Recorded
-      # on both lanes so the CPU tarball's portability is a measured number in the
-      # summary rather than an assumption about the builder image.
       - name: Record the asset's glibc floor (objdump, not ldd)
         id: floor
         run: |
@@ -770,13 +582,11 @@ jobs:
           echo "floor=$FLOOR" >> "$GITHUB_OUTPUT"
           echo "- glibc floor of this asset (objdump -T): $FLOOR" >> "$GITHUB_STEP_SUMMARY"
           echo "asset glibc floor: $FLOOR"
-
       - name: Strip binary
         run: |
           BIN="target/${{ matrix.target }}/release/apr"
           strip "$BIN"
           ls -la "$BIN"
-
       - name: Package archive
         id: package
         run: |
@@ -793,9 +603,6 @@ jobs:
           echo "archive=${ARCHIVE}.tar.gz" >> "$GITHUB_OUTPUT"
           echo "sha=${ARCHIVE}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
           du -h "${ARCHIVE}.tar.gz"
-
-      # Same REST upload as the cuda lane, for the same measured reason: these
-      # boxes carry no `gh` (run 34448908554: `gh: command not found`).
       - name: Upload assets to release (REST, no gh)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -815,22 +622,13 @@ jobs:
               --data-binary @"$f" "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/$rid/assets?name=$f" \
               | python3 -c 'import json,sys; a=json.load(sys.stdin); print("uploaded", a["name"], a["size"], "bytes")'
           done
-
-  # mini (Darwin arm64) is fleet hardware and could not take v0.69.3-rc.2: the release shipped
-  # no darwin asset, so mini was RED on every rc (#4327, infra-64 evidence/fleet-versions.md).
-  # Native build on the self-hosted mini-m4 runner (no hosted runners, #3073). No container:
-  # macOS has no glibc floor to pin, and the stamped version + the sha are checked below
-  # before anything is uploaded.
   build-apr-darwin:
     name: apr (cpu) aarch64-apple-darwin on mini
-    timeout-minutes: 120 # RS-02 (infra#3828): a hung job frees its runner; build-all-bins already carries 120
+    timeout-minutes: 120
     needs: assets
-    if: needs.assets.outputs.present == 'false'
-    # mini-builder (#4292, infra#1042): the mini's dedicated repo-level release runner, used
-    # only through this label so it never joins the general pool.
+    if: (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install')) && needs.assets.outputs.present == 'false'
     runs-on: [self-hosted, macOS, ARM64, mini-builder]
     env:
-      # The macOS floor, recorded in the Mach-O load command and read back below (#4292).
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - name: Resolve release tag
@@ -839,13 +637,20 @@ jobs:
           TAG="${{ github.event.release.tag_name || inputs.tag }}"
           [ -n "$TAG" ] || { echo "::error::No tag resolved"; exit 1; }
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
       - name: Checkout at tag
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.tag.outputs.tag }}
-
-      # The release scripts come from THIS workflow's commit: the tag tree predates them.
       - name: Stamp the rc version into the tag tree (#4110)
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -856,7 +661,6 @@ jobs:
           done
           case "$TAG" in *-rc.*) ;; *) echo "final tag $TAG: nothing to stamp"; exit 0 ;; esac
           bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
-
       - name: Build apr on the default features (no cuda)
         run: |
           # Every later step reads ./target. The mini's runner env redirects cargo's
@@ -865,14 +669,10 @@ jobs:
           APR_GIT_SHA_OVERRIDE="$(git rev-parse --short=9 HEAD)" \
             cargo build --release -p apr-cli --bin apr --target aarch64-apple-darwin --locked
           strip target/aarch64-apple-darwin/release/apr
-
       - name: The binary names its tag and commit (#4110)
         run: |
           line=$(target/aarch64-apple-darwin/release/apr --version)
           bash "$RUNNER_TEMP/asset_version_check.sh" "${{ steps.tag.outputs.tag }}" "$(git rev-parse HEAD)" "$line"
-
-      # The same discriminator as the linux cpu lane, plus the arch and the minimum
-      # macOS actually recorded in the binary (#4292).
       - name: Prove the asset is an arm64 CPU build
         run: |
           BIN=target/aarch64-apple-darwin/release/apr
@@ -884,7 +684,6 @@ jobs:
           file "$BIN" | grep -q 'arm64' || { echo "::error::$BIN is not arm64: $(file "$BIN")"; exit 1; }
           MINOS=$(otool -l "$BIN" | awk '/LC_BUILD_VERSION/{f=1} f&&$1=="minos"{print $2; exit}')
           echo "- minimum macOS (LC_BUILD_VERSION minos): ${MINOS:-unknown}" >> "$GITHUB_STEP_SUMMARY"
-
       - name: Package archive
         id: package
         run: |
@@ -896,7 +695,6 @@ jobs:
           shasum -a 256 "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
           echo "archive=${ARCHIVE}.tar.gz" >> "$GITHUB_OUTPUT"
           echo "sha=${ARCHIVE}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
-
       - name: Upload assets to release (REST, no gh)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -914,32 +712,20 @@ jobs:
               --data-binary @"$f" "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/$rid/assets?name=$f" \
               | python3 -c 'import json,sys; a=json.load(sys.stdin); print("uploaded", a["name"], a["size"], "bytes")'
           done
-
-  # The hard requirement, as a check that can fail: all FOUR apr assets (tarball +
-  # sha256) and the eight pv assets must be on the release. A missing one is a red
-  # workflow, never a partial summary.
-  #
-  # THE LOOP THAT USED TO LIVE HERE IS NOW A SCRIPT. Inline, it could only ever run
-  # inside this job: release day could not ask the question, the dogfood could not
-  # ask it, and the release-criteria table could not credit it. It also asked about
-  # two assets when the rule names four. scripts/check_release_assets.sh is the one
-  # checker all four callers share, and its own case table carries the removed-asset
-  # mutation (RED) that this job cannot demonstrate on a real release.
   verify-apr-assets:
     name: All four apr assets are on the release
-    timeout-minutes: 30 # RS-02 (infra#3828): a hung job frees its runner; build-all-bins already carries 120
-    needs: [build, build-apr-cuda, build-apr-cpu, build-apr-darwin]
+    timeout-minutes: 30
+    needs:
+      - build
+      - build-apr-cuda
+      - build-apr-cpu
+      - build-apr-darwin
     runs-on: [self-hosted, Linux, X64, clean-room]
-    if: always()
+    if: always() && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install'))
     steps:
-      # This job had no checkout: it curled the API and parsed with python3. The
-      # preflight needs the tree, and so does the checker — and the tree is one
-      # second on the clean-room pool.
       - uses: actions/checkout@v7
-
       - name: Preflight - this box has the tools this job assumes
         run: bash scripts/ci_self_hosted_preflight.sh
-
       - name: Require the four apr assets (+ sha256) and the eight pv assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -955,15 +741,11 @@ jobs:
             echo "::error::release $TAG does not carry the required asset set (rc=$rc) — CUDA and CPU binaries for arm and x86 are a hard requirement for every tag"
           fi
           exit "$rc"
-
-  # The downloaded asset runs and sees the device on a real GPU host of each
-  # architecture (host proof; the feature proof is the loader-string step above).
   smoke-cuda:
     name: smoke apr (cuda) on ${{ matrix.host }}
-    timeout-minutes: 60 # RS-02 (infra#3828): a hung job frees its runner; build-all-bins already carries 120
+    timeout-minutes: 60
     needs: verify-apr-assets
-    # verify runs under always(); a skipped build two levels up must not skip this
-    if: ${{ !cancelled() && needs.verify-apr-assets.result == 'success' }}
+    if: ${{ !cancelled() && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install')) && needs.verify-apr-assets.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -977,19 +759,8 @@ jobs:
     runs-on: ${{ fromJSON(matrix.labels) }}
     steps:
       - uses: actions/checkout@v7
-
-      # The smoke step below needs curl, python3, sha256sum, tar and a visible
-      # device. Each of those is a separate way for this job to fail late and
-      # ambiguously; the preflight fails early and by name.
-      #
-      # `docker` and `objdump` are asserted on both GPU rows even though this
-      # job runs neither: both boxes carry `docker` as a RUNNER LABEL, and the
-      # build job on the same pool needs objdump. A pool that has stopped
-      # matching its own labels is a finding worth one second on every GPU job,
-      # not a surprise for whichever lane needs it next.
       - name: Preflight — this box has the tools this job assumes
         run: bash scripts/ci_self_hosted_preflight.sh --cuda --need docker objdump
-
       - name: Download, verify checksum, run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1027,21 +798,12 @@ jobs:
           uuid=$(nvidia-smi --query-gpu=uuid --format=csv,noheader | head -1)
           grep -q "$uuid" gpu.json || { echo "::error::apr gpu reports a different device than nvidia-smi ($uuid)"; exit 1; }
           echo "smoke ok on ${{ matrix.host }}: $v sees $uuid"
-
-  # The CPU asset runs where it claims to run: on a GPU-LESS clean-room box (the
-  # case that matters — a CPU binary that silently needs a driver is exactly the
-  # defect the inverted loader-string check exists to catch), and on both GPU
-  # hosts for their own architecture (an aarch64 asset is only proven on aarch64).
   smoke-cpu:
     name: smoke apr (cpu) on ${{ matrix.host }}
-    timeout-minutes: 60 # RS-02 (infra#3828): a hung job frees its runner; build-all-bins already carries 120
+    timeout-minutes: 60
     needs: verify-apr-assets
-    # verify runs under always(); a skipped build two levels up must not skip this
-    if: ${{ !cancelled() && needs.verify-apr-assets.result == 'success' }}
+    if: ${{ !cancelled() && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install')) && needs.verify-apr-assets.result == 'success' }}
     env:
-      # The CPU assets build inside rust:1.93.0-bullseye (glibc 2.31) like the cuda lane, so the floor is
-      # declared and GATED: an asset whose bytes import a newer GLIBC_* symbol fails here. 0.66.0 shipped a
-      # native x86_64 asset needing GLIBC_2.43 that did not start on Ubuntu 22.04.
       APR_ASSET_GLIBC_FLOOR: GLIBC_2.31
     strategy:
       fail-fast: false
@@ -1050,25 +812,20 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             host: clean-room
             labels: '["self-hosted", "Linux", "X64", "clean-room"]'
-            preflight: ''
+            preflight: ""
           - target: x86_64-unknown-linux-gnu
             host: yoga
             labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
-            preflight: '--need docker objdump'
+            preflight: --need docker objdump
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
-            preflight: '--need docker objdump'
+            preflight: --need docker objdump
     runs-on: ${{ fromJSON(matrix.labels) }}
     steps:
       - uses: actions/checkout@v7
-
-      # No `--cuda` on any row, including the GPU ones: this job proves a CPU
-      # asset, and a device assertion here would make a green depend on hardware
-      # the asset must not need.
       - name: Preflight - this box has the tools this job assumes
         run: bash scripts/ci_self_hosted_preflight.sh ${{ matrix.preflight }}
-
       - name: Download, verify checksum, run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1115,19 +872,25 @@ jobs:
             fi
           fi
           echo "smoke ok on ${{ matrix.host }}: $v runs with no driver dependency"
-
   summary:
     name: Summary
-    timeout-minutes: 10 # RS-02 (infra#3828): a hung job frees its runner; build-all-bins already carries 120
-    needs: [assets, build, build-all-bins, build-apr-cuda, build-apr-cpu, build-apr-darwin, verify-apr-assets, smoke-cuda, smoke-cpu]
+    timeout-minutes: 10
+    needs:
+      - assets
+      - build
+      - build-all-bins
+      - build-apr-cuda
+      - build-apr-cpu
+      - build-apr-darwin
+      - verify-apr-assets
+      - smoke-cuda
+      - smoke-cpu
     runs-on: [self-hosted, Linux, X64, clean-room]
-    if: always()
+    if: always() && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.lane != 'deploy-apr-install'))
     steps:
       - uses: actions/checkout@v7
-
       - name: Preflight — this box has the tools this job assumes
         run: bash scripts/ci_self_hosted_preflight.sh
-
       - name: Write summary
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1160,3 +923,130 @@ jobs:
             echo "  - apr-$TAG-aarch64-unknown-linux-gnu-cpu.tar.gz (+ .sha256)"
             echo "  - apr-$TAG-aarch64-apple-darwin-cpu.tar.gz (+ .sha256)"
           } >> "$GITHUB_STEP_SUMMARY"
+  deploy:
+    name: publish install.sh
+    timeout-minutes: 30
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
+    environment: paiml-apr-deploy
+    steps:
+      - name: Resolve ref to publish from
+        id: ref
+        run: |
+          REF="${{ github.event.release.tag_name || inputs.tag }}"
+          echo "ref=${REF:-$GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Publishing scripts/install.sh from ${REF:-$GITHUB_SHA}"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+      - name: pmat/bashrs must match the pinned fleet versions (never install)
+        run: setsid --wait bash scripts/check_tool_versions.sh
+      - name: bashrs SEC/DET/IDEM (scripts/install.sh)
+        run: bashrs lint --level error scripts/install.sh
+      - name: Configure AWS credentials (OIDC, apr-install-deploy role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Upload to s3://paiml.com/apr/install.sh
+        run: |
+          aws s3 cp scripts/install.sh s3://paiml.com/apr/install.sh \
+            --content-type text/x-shellscript \
+            --cache-control "public, max-age=300"
+      - name: Invalidate CloudFront /apr/* (distribution E3GO2XPA298U37)
+        id: invalidate
+        run: |
+          ID=$(aws cloudfront create-invalidation \
+            --distribution-id E3GO2XPA298U37 \
+            --paths "/apr/*" \
+            --query 'Invalidation.Id' --output text)
+          echo "invalidation_id=$ID" >> "$GITHUB_OUTPUT"
+          echo "Invalidation $ID created for /apr/*"
+      - name: Wait for CloudFront invalidation to complete
+        run: |
+          aws cloudfront wait invalidation-completed \
+            --distribution-id E3GO2XPA298U37 \
+            --id "${{ steps.invalidate.outputs.invalidation_id }}"
+      - name: Verify paiml.com/apr/install.sh matches the published source
+        run: |
+          curl -fsSL https://paiml.com/apr/install.sh -o "$RUNNER_TEMP"/deployed-install.sh
+          diff scripts/install.sh "$RUNNER_TEMP"/deployed-install.sh
+          echo "OK: https://paiml.com/apr/install.sh matches ${{ steps.ref.outputs.ref }}:scripts/install.sh"
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'all' || inputs.lane == 'deploy-apr-install'))
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: deploy-apr-install-paiml-com
+      cancel-in-progress: false
+  cut:
+    runs-on: [self-hosted, Linux, clean-room, release]
+    timeout-minutes: 30
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'CI' && startsWith(github.event.workflow_run.head_branch, 'release/') && github.event.workflow_run.conclusion != 'cancelled'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Case tables (the decision and the gate must still be able to refuse)
+        run: |
+          bash scripts/release/rc_cut.sh --self-test
+          bash scripts/release/rc_publish_gate.sh --self-test
+      - name: Decide (writes nothing)
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: bash scripts/release/rc_cut.sh --run-id "$RUN_ID" --dry-run
+      - name: Publish gate on the rc commit (#4287)
+        if: steps.decide.outputs.tag != ''
+        env:
+          SHA: ${{ steps.decide.outputs.sha }}
+        run: |
+          git fetch --no-tags --depth 1 origin "$SHA"
+          git worktree prune && git worktree add --detach "$RUNNER_TEMP/rc-tree" "$SHA"
+          bash scripts/release/rc_publish_gate.sh "$RUNNER_TEMP/rc-tree"
+      - name: Cut the rc
+        if: success() && steps.decide.outputs.tag != ''
+        id: cut
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: bash scripts/release/rc_cut.sh --run-id "$RUN_ID"
+    permissions:
+      contents: write
+      actions: write
+    concurrency:
+      group: rc-cut-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+  ticket:
+    name: Open or update the rehearsal's ticket
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Nightly' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'neutral'
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - name: Open or update the ticket
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: setsid --wait bash scripts/release/assets_rehearsal.sh ticket "$CONCLUSION" "$RUN_SHA" "$RUN_URL"
+    concurrency:
+      group: assets-rehearsal-ticket
+      cancel-in-progress: false

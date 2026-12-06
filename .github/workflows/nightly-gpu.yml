@@ -1,0 +1,1255 @@
+# Consolidated GPU, Silicon & Edge Nightly workflows (DEVOPS-001: folds b2-gpu.yml,
+# cuda-nightly.yml [PR trigger removed], gpu-lab-nightly.yml, silicon-nightly.yml,
+# edge-fast-verbs-nightly.yml, qwen-story-daily.yml into 1 workflow).
+name: Nightly GPU
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "b2-gpu: Commit under test (tag or 40-hex sha)"
+        required: true
+        type: string
+      min_tests:
+        description: "b2-gpu: Vacuity floor (minimum passed tests)"
+        required: false
+        default: "2500"
+        type: string
+  schedule:
+    # gpu-lab-nightly
+    - cron: "0 21 * * *"
+    # silicon-nightly
+    - cron: "30 22 * * *"
+    # edge-fast-verbs-nightly
+    - cron: "30 0 * * *"
+  workflow_run:
+    workflows: ["Nightly Quality"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: "GPU lane to run"
+        required: false
+        default: "gpu-lab"
+        type: choice
+        options:
+          - b2-gpu
+          - cuda
+          - gpu-lab
+          - silicon
+          - edge
+          - qwen-story
+      ref:
+        description: "b2-gpu: Commit under test (tag or 40-hex sha)"
+        required: false
+        default: ""
+        type: string
+      min_tests:
+        description: "b2-gpu: Vacuity floor (minimum passed tests)"
+        required: false
+        default: "2500"
+        type: string
+      silicon:
+        description: "cuda: Which silicon to run (all | blackwell)"
+        required: false
+        default: "all"
+        type: string
+      force:
+        description: "cuda: Run even if the GPU is busy with training"
+        required: false
+        default: "false"
+        type: string
+      axis:
+        description: "silicon: Run a single axis, or all"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - x86_64-cpu
+          - aarch64-cuda-sm121
+      model:
+        description: "edge: GGUF file name under ~/models on the edge runner"
+        required: false
+        default: "Qwen3.5-2B-Q4_K_M.gguf"
+        type: string
+      pmat_hunt:
+        description: "qwen-story: Run pmat bug-hunt manifest (1 = yes, 0 = skip)"
+        required: false
+        default: "1"
+        type: string
+      file_issue:
+        description: "qwen-story: File a tracking issue if manifest grows"
+        required: false
+        default: "true"
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: nightly-gpu-${{ github.event.schedule || inputs.lane || github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  b2-gpu:
+    name: b2-gpu (aprender-gpu, yoga sm_89)
+    runs-on: [self-hosted, gpu, yoga, Linux, X64, cuda, ada]
+    timeout-minutes: 90
+    concurrency:
+      group: perf-yoga
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Assert the commit under test
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          if [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then
+            want="$REF"
+          else
+            # The tag as the REMOTE has it, not as this clone happens to.
+            want=$(git ls-remote origin "refs/tags/$REF^{}" | cut -f1)
+            [ -n "$want" ] || want=$(git ls-remote origin "refs/tags/$REF" | cut -f1)
+          fi
+          [ -n "$want" ] || { echo "::error::ref '$REF' resolves to no commit on origin"; exit 1; }
+          [ "$head" = "$want" ] || { echo "::error::HEAD $head is not $REF ($want)"; exit 1; }
+          echo "tested-sha: $head" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: A CUDA device is visible
+        run: |
+          set -euo pipefail
+          nvidia-smi -L || { echo "::error::ENV: no CUDA device visible on $(hostname)"; exit 1; }
+          nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: cargo test -p aprender-gpu --lib --features cuda
+        env:
+          MIN_TESTS: ${{ inputs.min_tests }}
+        run: |
+          set -uo pipefail
+          nice -n 19 cargo test -p aprender-gpu --lib --features cuda --no-fail-fast --locked 2>&1 | tee b2-gpu.log
+          rc=${PIPESTATUS[0]}
+          passed=$(sed -n 's/^test result: .* \([0-9][0-9]*\) passed;.*/\1/p' b2-gpu.log | awk '{t+=$1} END {print t+0}')
+          echo "b2-gpu: exit=$rc passed=$passed floor=$MIN_TESTS" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$rc" -eq 0 ] || { echo "::error::aprender-gpu lib tests failed on hardware (exit $rc)"; exit 1; }
+          [ "$passed" -ge "$MIN_TESTS" ] || { echo "::error::VACUOUS: $passed passed < floor $MIN_TESTS — wrong features?"; exit 1; }
+    if: github.event_name == 'workflow_call' || (github.event_name == 'workflow_dispatch' && inputs.lane == 'b2-gpu')
+    permissions:
+      contents: read
+  falsifiers:
+    concurrency:
+      group: perf-gx10
+      cancel-in-progress: false
+    if: ${{ vars.CUDA_RUNNER_READY == 'true' && github.event_name == 'workflow_dispatch' && inputs.lane == 'cuda' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: blackwell-gb10
+            arch: ARM64
+            select: blackwell
+    runs-on: [self-hosted, gpu, Linux, ARM64, cuda, blackwell, gx10]
+    timeout-minutes: 90
+    env:
+      APR_PARITY_MODEL: ${{ vars.APR_PARITY_MODEL || '/home/noah/models/qwen2.5-coder-1.5b-instruct-q4k.apr' }}
+      CARGO_TERM_COLOR: always
+      PERF041_OUT: ${{ github.workspace }}/perf041-witness
+    steps:
+      - name: Decide whether to run (silicon filter + yield-to-training)
+        id: decide
+        run: |
+          set -uo pipefail
+          want="${{ github.event.inputs.silicon || 'all' }}"
+          force="${{ github.event.inputs.force || 'false' }}"
+
+          # (a) silicon filter — a dispatch may target a single leg.
+          if [ "$want" != "all" ] && [ "$want" != "${{ matrix.select }}" ]; then
+            echo "::notice::${{ matrix.name }}: skipped (dispatch requested '$want')"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+
+          # (b) yield to training — falsifiers are LOW priority. If any compute
+          #     job is already on this GPU (or >2 GiB resident), skip tonight so
+          #     we never contend with overnight training. `force=true` on a
+          #     manual dispatch overrides.
+          # `procs` (compute contexts) is the primary, portable signal — it
+          # works on both sm_89 and GB10. `memory.used` is a secondary signal
+          # and is [N/A] on GB10's unified memory. GitHub runs `run:` as
+          # `bash -e -o pipefail`, so use `tr -cd` (never non-zero) to strip to
+          # digits — a `grep -oE` that finds no digit exits 1 and, under -e,
+          # would kill this step on GB10 (which is exactly what happened first).
+          used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -cd '0-9')
+          used=${used:-0}
+          procs=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | grep -c . || true)
+          procs=${procs:-0}
+          echo "${{ matrix.name }}: GPU memory.used=${used} MiB, existing compute procs=${procs}"
+          if [ "$force" = "true" ]; then
+            echo "::notice::${{ matrix.name }}: force=true — running regardless of GPU load"
+            echo "proceed=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "${used:-0}" -gt 2000 ] || [ "${procs:-0}" -gt 0 ]; then
+            echo "::notice::${{ matrix.name }}: GPU busy (${used:-?} MiB, ${procs:-?} procs) — yielding to training, skipping falsifiers tonight"
+            # A YIELDED NIGHT MUST BE VISIBLE. Every later step is skipped and
+            # the job goes GREEN, so without this line "the witness did not run"
+            # and "the witness passed" look identical from outside. The marker
+            # is what scripts/check_perf041_marker.sh reads at release, and
+            # NOT_RUN is not PASS.
+            mkdir -p "$PERF041_OUT"
+            printf '{"host":"%s","status":"NOT_RUN","reason":"yield to training (%s MiB, %s procs)","started_utc":"%s","commit":"%s","exit":null,"max_m":null,"cc":null,"sha256":null}\n' \
+              "${{ matrix.name }}" "${used:-?}" "${procs:-?}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${{ github.sha }}" \
+              > "$PERF041_OUT/marker.json"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.decide.outputs.proceed == 'true'
+      - name: Preflight — this box has the tools this job assumes
+        if: steps.decide.outputs.proceed == 'true'
+        run: bash scripts/ci_self_hosted_preflight.sh --cuda
+      - name: PP-26 marker gate can still go RED (case table, no GPU)
+        if: steps.decide.outputs.proceed == 'true'
+        run: setsid --wait bash scripts/check_perf041_marker.sh --selftest
+      - name: Preflight — CUDA device + parity model present
+        if: steps.decide.outputs.proceed == 'true'
+        run: |
+          set -euo pipefail
+          echo "runner: ${{ matrix.name }} ($(uname -m))"
+          nvidia-smi -L || { echo "::error::no CUDA device visible on ${{ matrix.name }}"; exit 1; }
+          nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+          if [ ! -f "$APR_PARITY_MODEL" ]; then
+            echo "::error::APR_PARITY_MODEL not found on ${{ matrix.name }}: $APR_PARITY_MODEL"
+            exit 1
+          fi
+          echo "parity model: $APR_PARITY_MODEL ($(du -h "$APR_PARITY_MODEL" | cut -f1))"
+      - name: GPU QLoRA training-correctness falsifiers (--features cuda)
+        if: steps.decide.outputs.proceed == 'true'
+        run: |
+          nice -n 19 cargo test -p aprender-train --features cuda --lib --release -- \
+            --include-ignored --nocapture --test-threads 1 \
+            falsify_cuda_fused_rmsnorm_distinct_residual_out_no_deadlock \
+            falsify_cuda_nf4_forward_nan_001 \
+            falsify_cuda_nf4_train_loss_parity_001 \
+            falsify_cuda_eval_adapter_sync_001 \
+            falsify_cuda_eval_gpu_forward_001
+      - name: Pre-warm covers runtime — zero JIT compiles on the pass (sm_121)
+        if: steps.decide.outputs.proceed == 'true'
+        run: |
+          nice -n 19 cargo test -p aprender-train --features cuda --lib --release -- \
+            --nocapture --include-ignored --exact \
+            autograd::cuda_forward::cache::prewarm_coverage_falsifier::falsify_cuda_prewarm_covers_runtime_no_jit_001
+      - name: CUDA loss-window falsifier suite
+        if: steps.decide.outputs.proceed == 'true'
+        run: |
+          nice -n 19 cargo test -p aprender-train --features cuda --lib --release cuda_loss_window
+      - name: PERF-053 - batched decode determinism falsifier (aprender#2767)
+        if: steps.decide.outputs.proceed == 'true'
+        env:
+          CUBLAS_GEMM_THRESHOLD: "32"
+        run: |
+          set -euo pipefail
+          gguf="${{ vars.APR_STREAM_FALSIFY_MODEL || '/home/noah/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf' }}"
+          if [ -f "$gguf" ]; then
+            model="$gguf"
+          elif [ -f "$APR_PARITY_MODEL" ]; then
+            model="$APR_PARITY_MODEL"
+          else
+            # ENV, not a code verdict -- but still exit 1. A probe that cannot run must not
+            # be silent.
+            echo "::error::PERF-053 UNMEASURABLE on ${{ matrix.name }} (provisioning, not a code defect): neither $gguf nor $APR_PARITY_MODEL is present"
+            exit 1
+          fi
+          echo "PERF-053 model: $model"
+          # Flag-level first: no GPU needed, but the module only exists under `cuda`, and
+          # ci.yml EXCLUDES aprender-gpu from the workspace --lib run. Without this line the
+          # three perf053_* unit tests never execute anywhere.
+          nice -n 19 cargo test -p aprender-gpu --features cuda --lib --release perf053
+          APR_FALSIFY_MODEL="$model" nice -n 19 cargo test -p aprender-serve --features cuda \
+            --release --test falsify_stream_ordering_2767 -- --nocapture
+      - name: FALSIFY-CB-008 - no frozen slots in batched decode (aprender#2753)
+        if: steps.decide.outputs.proceed == 'true'
+        run: |
+          set -euo pipefail
+          gguf="${{ vars.APR_STREAM_FALSIFY_MODEL || '/home/noah/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf' }}"
+          if [ -f "$gguf" ]; then
+            model="$gguf"
+          elif [ -f "$APR_PARITY_MODEL" ]; then
+            model="$APR_PARITY_MODEL"
+          else
+            echo "::error::CB-008 UNMEASURABLE on ${{ matrix.name }} (provisioning, not a code defect): neither $gguf nor $APR_PARITY_MODEL is present"
+            exit 1
+          fi
+          echo "CB-008 model: $model"
+          # The checker's OWN discrimination controls, which need no GPU. ci.yml's workspace
+          # --lib line already runs them on every PR; running them here too means a red GPU
+          # verdict can be attributed to the decode rather than to the checker.
+          nice -n 19 cargo test -p aprender-serve --lib --release cb008_checker_controls
+          APR_FALSIFY_MODEL="$model" nice -n 19 cargo test -p aprender-serve --features cuda \
+            --release --test falsify_cb008_no_frozen_slots_2753 -- --nocapture
+      - name: aprender#4251 - every serve route prefills through the batched prefill (Qwen3.5)
+        if: ${{ !cancelled() && steps.decide.outputs.proceed == 'true' }}
+        env:
+          APR_QWEN35_MODEL_VAR: ${{ vars.APR_QWEN35_MODEL }}
+        run: |
+          set -euo pipefail
+          export APR_QWEN35_MODEL="${APR_QWEN35_MODEL_VAR:-$HOME/models/Qwen3.5-0.8B-Q4_K_M.gguf}"
+          if [ ! -f "$APR_QWEN35_MODEL" ]; then
+            echo "::error::#4251 UNMEASURABLE on ${{ matrix.name }} (provisioning, not a code defect): $APR_QWEN35_MODEL is absent"
+            exit 1
+          fi
+          echo "#4251 model: $APR_QWEN35_MODEL"
+          log="$RUNNER_TEMP/serve-batched-prefill.log"
+          rc=0
+          nice -n 19 cargo test -p aprender-serve --features cuda --lib --release \
+            api::openai_handlers::qwen35_serve_tests::gpu_every_serve_route_prefills_through_the_batched_prefill \
+            -- --exact --nocapture \
+            >"$log" 2>&1 || rc=$?
+          cat "$log"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::#4251 serve batched-prefill test FAILED (exit $rc)"
+            exit "$rc"
+          fi
+          if grep -q '^SKIP:' "$log"; then
+            echo "::error::#4251 the test SKIPPED on a CUDA runner with the model named: $(grep -m1 '^SKIP:' "$log")"
+            exit 1
+          fi
+          if ! grep -q 'test result: ok\. 1 passed' "$log"; then
+            echo "::error::#4251 the filter did not run exactly one test"
+            exit 1
+          fi
+      - name: PP-26 - batch-invariance witness (perf041)
+        if: ${{ !cancelled() && steps.decide.outputs.proceed == 'true' }}
+        env:
+          PERF041_MODEL: qwen2.5-coder-1.5b-instruct-q4_k_m.gguf
+          CUDA_BATCH_WINDOW_MS: "200"
+        run: |
+          set -uo pipefail
+          # -e OFF, DELIBERATELY. GitHub runs `run:` blocks as `bash -e {0}`
+          # when no `shell:` key is given, and under -e the line
+          #   bash scripts/perf041_...sh > "$log" 2>&1; rc=$?
+          # ABORTS the step the moment the probe exits 1 or 2 — so the
+          # classification below would never run and the step would fail with no
+          # ::error:: at all, which is precisely the silence being removed here.
+          # Every command that must not fail silently is guarded explicitly.
+          set +e
+          mkdir -p "$PERF041_OUT"
+          # Built from the commit under test, like the neighbouring steps: a
+          # witness taken with a stale binary is a statement about other code.
+          nice -n 19 cargo build --release --features cuda --bin apr || {
+            echo "::error::PP-26 UNMEASURABLE (env/harness): the --features cuda build failed, so no witness could be taken"
+            exit 1
+          }
+          log="$PERF041_OUT/probe.log"
+          # Status read from the command, never through a pipe: `cmd | tee` hands
+          # back tee's status and has shipped two unreachable failure paths here.
+          bash scripts/perf041_batched_parity_probe.sh > "$log" 2>&1; rc=$?
+          cat "$log"
+          fail=0
+          # The marker is asserted INDEPENDENTLY of the exit code. A probe that
+          # exits 0 having printed nothing has witnessed nothing, and silence is
+          # the failure mode this lane exists to remove.
+          if grep -q '^PP-26-WITNESS: ' "$log"; then
+            echo "PP-26 markers: $(grep -c '^PP-26-WITNESS: ' "$log") band(s)"
+          else
+            echo "::error::PP-26 produced no '^PP-26-WITNESS: ' marker line — the witness said nothing about any band, which is INVALID-CORRECTNESS, not a pass"
+            fail=1
+          fi
+          # ENV-DEATH AND CODE-DEFECT ARE DIFFERENT REDS. Both exit 1 — an absent
+          # witness is INVALID-CORRECTNESS under PP-26 — but a guard that names a
+          # code cause for a box it could not evaluate has fired three times in
+          # this repo in one day, so the two are never merged into one message.
+          case "$rc" in
+            0) echo "PP-26 PASS: every band agreed with the m=1 reference to the declared point" ;;
+            1) echo "::error::PP-26 CODE DEFECT (#2753 / §9 #1a): a batched slot diverged from the m=1 reference before the declared point on identical greedy input"
+               fail=1 ;;
+            *) echo "::error::PP-26 UNMEASURABLE (env/harness): the probe could not decide (exit $rc) — no c>1 batch formed, the reference was not reproducible, or the model/server was absent. Not a code verdict, and not a pass."
+               fail=1 ;;
+          esac
+          exit "$fail"
+      - name: PP-26 - witness byte-compare against the previous run (BSE-11)
+        if: ${{ !cancelled() && steps.decide.outputs.proceed == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          observed="$PERF041_OUT/witness-line.observed.txt"
+          expected="$PERF041_OUT/witness-line.expected.txt"
+          # $log is a previous step's local variable, not inherited across
+          # `run:` blocks (each is its own shell) - recompute the same path
+          # the witness step above wrote it to ($PERF041_OUT/probe.log).
+          log="$PERF041_OUT/probe.log"
+          grep '^PP-26-WITNESS: ' "$log" > "$observed" || : > "$observed"
+
+          verdict=""
+          rm -rf "$RUNNER_TEMP"/pp26-prev-witness && mkdir -p "$RUNNER_TEMP"/pp26-prev-witness
+          # 67-F1 (PMAT-1098): the self-hosted CUDA boxes carry no `gh` (#3083 / 67-C2), so
+          # this step failed every night on gx10 as "gh run list failed (auth/API error)" —
+          # `gh: command not found` wearing an auth error's label. Read-only REST with the
+          # job token + python3 instead, the same shape binary-release.yml uses (#3074).
+          # The three outcomes stay distinct: a REST/auth error is exit 1 (never a silent
+          # NO-BASELINE); "no such artifact on the last green run" is NO-BASELINE; a
+          # download or unzip failure is exit 1 with the error on stderr.
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          hdr_auth="Authorization: Bearer ${GITHUB_TOKEN}"
+          hdr_acc="Accept: application/vnd.github+json"
+          if ! run_id="$(curl -sSf -H "$hdr_auth" -H "$hdr_acc" \
+                 "$api/actions/workflows/cuda-nightly.yml/runs?status=success&per_page=1" \
+                 | python3 -c 'import json,sys; r=json.load(sys.stdin)["workflow_runs"]; print(r[0]["id"] if r else "")')"; then
+            echo "::error::PP-26 witness: listing the last successful cuda-nightly run failed (REST/auth error) - not a NO-BASELINE condition"
+            exit 1
+          fi
+          if [ -z "$run_id" ]; then
+            verdict="NO-BASELINE"
+          else
+            if ! art_url="$(curl -sSf -H "$hdr_auth" -H "$hdr_acc" \
+                   "$api/actions/runs/$run_id/artifacts?per_page=100" \
+                   | python3 -c 'import json,sys; want=sys.argv[1]; a=[x for x in json.load(sys.stdin)["artifacts"] if x["name"]==want and not x["expired"]]; print(a[0]["archive_download_url"] if a else "")' \
+                       "pp26-witness-${{ matrix.name }}")"; then
+              echo "::error::PP-26 witness: listing artifacts of run $run_id failed (REST/auth error) - not a NO-BASELINE condition"
+              exit 1
+            fi
+            if [ -z "$art_url" ]; then
+              verdict="NO-BASELINE"
+            else
+              dl_err="$(mktemp)"
+              if curl -sSfL -H "$hdr_auth" -o "$RUNNER_TEMP"/pp26-prev-witness/witness.zip "$art_url" 2>"$dl_err" \
+                 && python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
+                      "$RUNNER_TEMP"/pp26-prev-witness/witness.zip "$RUNNER_TEMP"/pp26-prev-witness 2>>"$dl_err"; then
+                :
+              else
+                echo "::error::PP-26 witness: artifact download/unzip failed for run $run_id (pp26-witness-${{ matrix.name }})"
+                cat "$dl_err" >&2
+                rm -f "$dl_err"
+                exit 1
+              fi
+              rm -f "$dl_err"
+            fi
+          fi
+          if [ "$verdict" != "NO-BASELINE" ]; then
+            if [ -f "$RUNNER_TEMP"/pp26-prev-witness/probe.log ]; then
+              grep '^PP-26-WITNESS: ' "$RUNNER_TEMP"/pp26-prev-witness/probe.log > "$expected" || : > "$expected"
+            else
+              # Download succeeded but this run's artifact had no probe.log
+              # (e.g. a yielded night) - still nothing to compare against.
+              verdict="NO-BASELINE"
+            fi
+          fi
+
+          if [ "$verdict" != "NO-BASELINE" ]; then
+            # Fail closed and name which file is empty before handing off to
+            # witness_diff.sh, whose own "unexpected verdict: ''" message
+            # (below) does not say which side was the problem.
+            if [ ! -s "$expected" ]; then
+              echo "::error::PP-26 witness: expected witness line is empty (previous run's probe.log had no '^PP-26-WITNESS: ' line)"
+              exit 1
+            fi
+            if [ ! -s "$observed" ]; then
+              echo "::error::PP-26 witness: observed witness line is empty (this run's probe.log had no '^PP-26-WITNESS: ' line)"
+              exit 1
+            fi
+            verdict="$(bash scripts/witness_diff.sh "$expected" "$observed")"
+          fi
+
+          # Fail loudly instead of fail-open: an unexpected word here means
+          # witness_diff.sh errored (missing/unreadable script, empty
+          # witness, usage error) and must not read as a quiet no-op.
+          case "$verdict" in
+            UNCHANGED|CHANGED|NO-BASELINE) ;;
+            *)
+              echo "::error::PP-26 witness byte-compare produced an unexpected verdict: '$verdict'"
+              exit 1
+              ;;
+          esac
+
+          echo "PP-26 witness byte-compare: $verdict"
+          echo "PP-26 witness byte-compare: **$verdict**" >> "$GITHUB_STEP_SUMMARY"
+          # The release-day reader of this summary is a human process outside
+          # this repo (O12, docs/reports/work-history-delay-optimization-report.md)
+          # with no in-repo checklist document to carry this instead - so the
+          # three words are defined right here, where that reader looks.
+          echo "> UNCHANGED = same witness bytes as the last successful run (no action). CHANGED = witness bytes differ (investigate). NO-BASELINE = nothing to compare against yet (treat like CHANGED - look at it)." >> "$GITHUB_STEP_SUMMARY"
+      - name: PP-26 - upload the witness
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pp26-witness-${{ matrix.name }}
+          path: |
+            ${{ github.workspace }}/perf041-witness/witness.json
+            ${{ github.workspace }}/perf041-witness/marker.json
+            ${{ github.workspace }}/perf041-witness/probe.log
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Pillar-4 - apr vs ollama decode throughput beat
+        if: steps.decide.outputs.proceed == 'true'
+        env:
+          APR_BIN: ${{ github.workspace }}/target/release/apr
+          APR_GGUF: ${{ vars.APR_DECODE_GGUF || '/home/noah/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf' }}
+          OLLAMA_MODEL: ${{ vars.OLLAMA_DECODE_MODEL || 'qwen2.5-coder:1.5b-instruct-q4_K_M' }}
+        run: |
+          set -euo pipefail
+          # Fail loudly on a provisioning gap. Skipping here would restore the
+          # exact silence this whole change exists to remove: the incumbent being
+          # absent is a broken gate, not a passing one.
+          "$HOME/.local/bin/ollama" --version >/dev/null 2>&1 || {
+            echo "::error::ollama is not installed on gx10 - the Pillar-4 decode beat cannot measure its incumbent."
+            echo "::error::It is declared in paiml/infra machines/gx10/forjar.yaml under the beat-incumbent tag."
+            exit 1
+          }
+          if [ ! -f "$APR_GGUF" ]; then
+            echo "::error::APR_GGUF not found on gx10: $APR_GGUF"
+            exit 1
+          fi
+          grep -q "$OLLAMA_MODEL" <<< "$("$HOME/.local/bin/ollama" list)" || {
+            echo "::error::ollama model not pulled: $OLLAMA_MODEL"
+            exit 1
+          }
+          nice -n 19 cargo build --release --features cuda --bin apr
+          # `-- --ignored` is load-bearing. Without it this target compiles, runs
+          # 0 of its ignored tests, prints "ok. N passed; 0 failed; 1 ignored" and
+          # exits 0 forever - which is precisely what #2319 shipped and what
+          # check_beats_gated.sh rule 1b now makes a build failure.
+          nice -n 19 cargo test -p aprender-serve --release \
+            --test beat_ollama_decode_throughput_speed -- --ignored --nocapture
+      - name: F-QW3-MOE-C22214-001 - apr run emits on the Qwen3-Coder-30B MoE (aprender#4179)
+        if: ${{ !cancelled() && steps.decide.outputs.proceed == 'true' }}
+        env:
+          APR_QW3_MOE_GGUF_VAR: ${{ vars.APR_QW3_MOE_GGUF }}
+        run: |
+          set -euo pipefail
+          APR_QW3_MOE_REQUIRE_MODEL=1 \
+            APR_QW3_MOE_GGUF="${APR_QW3_MOE_GGUF_VAR:-$HOME/.cache/pacha/models/2b88b180a790988f.gguf}" \
+            nice -n 19 cargo test -p apr-cli --release --test qwen3_moe_apr_run_live_falsifier -- --nocapture
+      - name: G0 - serve routes prefill through the batched prefill (aprender#4250)
+        if: ${{ !cancelled() && steps.decide.outputs.proceed == 'true' }}
+        run: |
+          set -uo pipefail
+          # -e OFF, as in the perf041 step: the default shell is `bash -e {0}`, so the
+          # RED control's expected exit 101 aborted the step at `; r=$?` before its
+          # assertions ran (run 37161229337: GREEN passed, step failed 101, no ::error::).
+          # Every failure path below is guarded explicitly.
+          set +e
+          t=api::openai_handlers::qwen35_serve_tests::gpu_every_serve_route_prefills_through_the_batched_prefill
+          model="$HOME/models/Qwen3.5-0.8B-Q4_K_M.gguf"
+          [ -f "$model" ] || { echo "::error::#4250 UNMEASURABLE on ${{ matrix.name }} (provisioning): $model is absent"; exit 1; }
+          nice -n 19 cargo test -p aprender-serve --features cuda --lib --release --no-run || exit 1
+          nice -n 19 cargo test -p aprender-serve --features cuda --lib --release -- \
+            "$t" --exact --test-threads 1 --nocapture > g0-green.log 2>&1; g=$?
+          tail -n 20 g0-green.log
+          if [ "$g" -ne 0 ] || grep -q 'is absent' g0-green.log || ! grep -q '^test result: ok. 1 passed' g0-green.log; then
+            echo "::error::#4250 GREEN arm failed or skipped (rc=$g)"; exit 1
+          fi
+          APR_QWEN35_SESSION_PREFILL=per-token nice -n 19 cargo test -p aprender-serve --features cuda --lib --release -- \
+            "$t" --exact --test-threads 1 --nocapture > g0-red.log 2>&1; r=$?
+          tail -n 20 g0-red.log
+          if [ "$r" -eq 0 ] || ! grep -q 'prefilled its prompt one token at a time' g0-red.log; then
+            echo "::error::#4250 RED control did not fail on the batched-prefill assert (rc=$r): the test cannot see per-token prefill"; exit 1
+          fi
+          echo "#4250 G0: GREEN passed, per-token RED control failed as required (rc=$r)"
+      - name: qwen35 CUDA parity module on sm_121 (aprender#4523)
+        if: ${{ !cancelled() && steps.decide.outputs.proceed == 'true' }}
+        run: |
+          set -uo pipefail
+          # -e OFF, as in G0 above: under the default `bash -e {0}` a red cargo test
+          # ended the step at `; rc=$?` with no [e2e] reading and no ::error::.
+          set +e
+          m=gguf::cuda::forward_qwen35_cuda::qwen35_cuda_tests::
+          model="$HOME/models/Qwen3.5-0.8B-Q4_K_M.gguf"
+          [ -f "$model" ] || { echo "::error::#4523 UNMEASURABLE on ${{ matrix.name }} (provisioning): $model is absent"; exit 1; }
+          nice -n 19 cargo test -p aprender-serve --features cuda --lib --release -- \
+            "$m" --test-threads 1 --nocapture > q35-parity.log 2>&1; rc=$?
+          grep -E '^\[e2e\]|^test result' q35-parity.log | tail -n 20
+          if [ "$rc" -ne 0 ]; then echo "::error::#4523 qwen35 parity module failed on sm_121 (rc=$rc)"; exit 1; fi
+          if grep -qE 'is absent|SKIP' q35-parity.log; then
+            grep -E 'is absent|SKIP' q35-parity.log | head -5
+            echo "::error::#4523 a qwen35 parity test skipped on the host that holds the model"; exit 1
+          fi
+          # The libtest summary, not '... ok' lines: --nocapture output can split those.
+          n=$(sed -nE 's/^test result: ok\. ([0-9]+) passed.*/\1/p' q35-parity.log | tail -1)
+          if [ "${n:-0}" -eq 0 ]; then echo "::error::#4523 the module filter selected ZERO tests"; exit 1; fi
+          echo "#4523: ${n} qwen35 parity test(s) passed on sm_121, 0 skips"
+    permissions:
+      contents: read
+  ada-yoga:
+    name: ada-yoga (x86_64, sm_89)
+    if: ${{ vars.CUDA_RUNNER_READY == 'true' && github.event_name == 'workflow_dispatch' && inputs.lane == 'cuda' }}
+    concurrency:
+      group: perf-yoga
+      cancel-in-progress: false
+    runs-on: [self-hosted, gpu, yoga, Linux, X64, cuda, ada]
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: flock -E 175 -w 600 /run/lock/fleet-gpu/gpu.lock
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Put the runner's Rust toolchain on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Preflight — this must be sm_89, and it must not be gx10
+        run: |
+          set -euo pipefail
+          nvidia-smi -L || { echo "::error::no CUDA device visible"; exit 1; }
+          nvidia-smi --query-gpu=name,compute_cap,memory.total,driver_version \
+            --format=csv,noheader
+          cc=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d ' ')
+          if [ "$cc" != "8.9" ]; then
+            echo "::error::expected compute_cap 8.9 (Ada/sm_89), got '$cc'."
+            echo "::error::This job is the sm_89 axis. Running it elsewhere would"
+            echo "::error::report sm_89 coverage that was never measured."
+            exit 1
+          fi
+          test "$(uname -m)" = "x86_64" || { echo "::error::not x86_64"; exit 1; }
+      - name: Host GPU lock — present, root-owned, and the runner takes it
+        run: |
+          set -euo pipefail
+          l=/run/lock/fleet-gpu/gpu.lock
+          # flock creates a missing file; a file this job created would be a lock no
+          # other GPU user takes. The host provisions it root-owned (infra forjar).
+          if [ ! -f "$l" ] || [ "$(stat -c %U "$l")" != root ]; then
+            echo "::error::$l is not the host's root-owned lock (infra gpu-lock-tmpfiles)"; exit 1
+          fi
+          case "$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER" in
+            "flock "*" $l") ;;
+            *) echo "::error::cargo's target runner does not take $l"; exit 1 ;;
+          esac
+      - name: Pre-warm covers runtime — zero JIT compiles on the pass (sm_89)
+        run: |
+          set -euo pipefail
+          nice -n 19 cargo test -p aprender-train --features cuda --lib --release -- \
+            --nocapture --include-ignored --exact \
+            autograd::cuda_forward::cache::prewarm_coverage_falsifier::falsify_cuda_prewarm_covers_runtime_no_jit_001
+      - name: VRAM headroom on the tightest x86 CUDA budget in the fleet
+        if: always()
+        run: |
+          set -euo pipefail
+          used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)
+          total=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1)
+          printf 'VRAM after the pass: %s MiB used of %s MiB\n' "$used" "$total"
+          {
+            printf '### ada-yoga (x86_64, sm_89)\n\n'
+            printf -- '- compute_cap 8.9, %s MiB total, %s MiB used after the pass\n' "$total" "$used"
+            printf -- '- asserted: zero JIT compiles after pre-warm\n'
+            printf -- '- NOT asserted: throughput (SILICON_FLOORS is keyed on 8.9, see YOGA-NIGHTLY-001 §7)\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+    permissions:
+      contents: read
+  gx10:
+    runs-on: [self-hosted, Linux, ARM64, cuda, gx10, ephemeral, docker]
+    timeout-minutes: 30
+    concurrency:
+      group: perf-gx10
+      cancel-in-progress: false
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      FAT_VARS_JSON: ${{ toJSON(vars) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Sections
+        run: >-
+          python3 scripts/ci/fat_driver.py run --sections 'gpu-touched,gpu-quick' --results "$RUNNER_TEMP/fat/results.json"
+      - name: Remove this job's section containers (runs on cancel too)
+        if: always()
+        run: if [ -f scripts/ci/fat_teardown.sh ]; then bash scripts/ci/fat_teardown.sh "$GITHUB_RUN_ID" "$RUNNER_TEMP"; fi
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'gpu-lab')
+    permissions:
+      contents: read
+  yoga:
+    runs-on: [self-hosted, Linux, X64, cuda, yoga, ephemeral, docker]
+    timeout-minutes: 50
+    concurrency:
+      group: perf-yoga
+      cancel-in-progress: false
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      FAT_VARS_JSON: ${{ toJSON(vars) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Sections
+        run: >-
+          python3 scripts/ci/fat_driver.py run --sections 'gpu-touched,cuda-unit' --results "$RUNNER_TEMP/fat/results.json"
+      - name: Remove this job's section containers (runs on cancel too)
+        if: always()
+        run: if [ -f scripts/ci/fat_teardown.sh ]; then bash scripts/ci/fat_teardown.sh "$GITHUB_RUN_ID" "$RUNNER_TEMP"; fi
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'gpu-lab')
+    permissions:
+      contents: read
+  coverage:
+    runs-on: [self-hosted, clean-room, intel]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: The coverage guard's own matcher must be able to fail
+        run: setsid --wait bash scripts/check_silicon_coverage.sh --self-test
+      - name: Coverage is a RUN — six fixtures and the mutation that removes the probe
+        run: bash scripts/test_silicon_coverage_run_probe.sh
+      - name: A cuda-named axis must invoke CUDA (R-6)
+        run: |
+          setsid --wait bash scripts/check_silicon_cuda.sh --self-test
+          setsid --wait bash scripts/check_silicon_cuda.sh
+      - name: Put the runner's Rust toolchain on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Every cargo -p in a workflow names a real crate (R-8)
+        run: |
+          setsid --wait bash scripts/check_workflow_cargo_packages.sh --self-test
+          setsid --wait bash scripts/check_workflow_cargo_packages.sh
+      - name: Every required silicon axis must have RUN inside its cadence window
+        run: setsid --wait bash scripts/check_silicon_coverage.sh
+    if: ((github.event_name == 'schedule' && github.event.schedule == '30 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'silicon'))
+    permissions:
+      contents: read
+  x86_64-cpu:
+    if: ${{ ((github.event_name == 'schedule' && github.event.schedule == '30 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'silicon')) && (github.event_name != 'workflow_dispatch' || inputs.axis == 'all' || inputs.axis == 'x86_64-cpu') }}
+    runs-on: [self-hosted, clean-room, intel]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: cargo_step.sh falsifier (ENV-vs-CODE instrument)
+        run: bash scripts/cargo_step.sh --self-test
+      - name: Put the runner's Rust toolchain on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: SIMD and numeric paths (x86_64, widest vectors)
+        run: |
+          set -euo pipefail
+          bash scripts/cargo_step.sh 'x86_64 SIMD: aprender-compute' -- \
+              nice -n 19 cargo test -p aprender-compute --release --lib
+          # `aprender-primitives` does not exist and never has. It was invented by
+          # this file (#2772) and killed BOTH legs with `package ID specification
+          # ... did not match any packages`, exit 101, every night since
+          # 2026-08-29 — a lane asserting coverage while executing nothing.
+          # aprender-core is the second crate carrying arch-conditional code
+          # (10 files with target_arch/target_feature, after aprender-compute's
+          # 110). scripts/check_workflow_cargo_packages.sh makes the class
+          # unrepeatable. YOGA-NIGHTLY-001 R-8.
+          bash scripts/cargo_step.sh 'x86_64 SIMD: aprender-core' -- \
+              nice -n 19 cargo test -p aprender-core --release --lib
+    permissions:
+      contents: read
+  aarch64-cuda-sm121:
+    if: ${{ ((github.event_name == 'schedule' && github.event.schedule == '30 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'silicon')) && (github.event_name != 'workflow_dispatch' || inputs.axis == 'all' || inputs.axis == 'aarch64-cuda-sm121') }}
+    concurrency:
+      group: perf-gx10
+      cancel-in-progress: false
+    runs-on: [self-hosted, gpu, gx10, cuda, blackwell]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: cargo_step.sh falsifier (ENV-vs-CODE instrument)
+        run: bash scripts/cargo_step.sh --self-test
+      - name: Put the runner's Rust toolchain on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Preflight — this must be sm_121 on aarch64
+        run: |
+          set -euo pipefail
+          nvidia-smi -L || { echo "::error::no CUDA device visible"; exit 1; }
+          nvidia-smi --query-gpu=name,compute_cap,memory.total,driver_version \
+            --format=csv,noheader
+          cc=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d ' ')
+          if [ "$cc" != "12.1" ]; then
+            echo "::error::expected compute_cap 12.1 (Blackwell/sm_121), got '$cc'."
+            echo "::error::This job IS the sm_121 axis; running it elsewhere would"
+            echo "::error::report sm_121 coverage that was never measured."
+            exit 1
+          fi
+          test "$(uname -m)" = "aarch64" || { echo "::error::not aarch64"; exit 1; }
+      - name: NEON and numeric paths (aarch64)
+        run: |
+          set -euo pipefail
+          bash scripts/cargo_step.sh 'aarch64 SIMD: aprender-compute' -- \
+              nice -n 19 cargo test -p aprender-compute --release --lib
+          # `aprender-primitives` does not exist and never has. It was invented by
+          # this file (#2772) and killed BOTH legs with `package ID specification
+          # ... did not match any packages`, exit 101, every night since
+          # 2026-08-29 — a lane asserting coverage while executing nothing.
+          # aprender-core is the second crate carrying arch-conditional code
+          # (10 files with target_arch/target_feature, after aprender-compute's
+          # 110). scripts/check_workflow_cargo_packages.sh makes the class
+          # unrepeatable. YOGA-NIGHTLY-001 R-8.
+          bash scripts/cargo_step.sh 'aarch64 SIMD: aprender-core' -- \
+              nice -n 19 cargo test -p aprender-core --release --lib
+      - name: CUDA on sm_121 — pre-warm covers runtime, zero JIT compiles
+        run: |
+          set -euo pipefail
+          nice -n 19 cargo test -p aprender-train --features cuda --lib --release -- \
+            --nocapture --include-ignored --exact \
+            autograd::cuda_forward::cache::prewarm_coverage_falsifier::falsify_cuda_prewarm_covers_runtime_no_jit_001
+    permissions:
+      contents: read
+  summary:
+    needs:
+      - coverage
+      - x86_64-cpu
+      - aarch64-cuda-sm121
+    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '30 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'silicon'))
+    runs-on: [self-hosted, clean-room, intel]
+    timeout-minutes: 60
+    steps:
+      - name: Report per silicon
+        run: |
+          {
+            echo "### Silicon nightly"
+            echo
+            echo "| axis | result |"
+            echo "|---|---|"
+            echo "| coverage policy | ${{ needs.coverage.result }} |"
+            echo "| x86_64-cpu | ${{ needs.x86_64-cpu.result }} |"
+            echo "| aarch64-cuda-sm121 | ${{ needs['aarch64-cuda-sm121'].result }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # A deselected axis reports `skipped`; that is a scoped manual run, not
+          # a failure. Only failure/cancelled gate. `if: always()` WITHOUT this
+          # inspection is a job that is green whatever happened upstream — the
+          # exact shape this repo's beat guard exists to stamp out.
+          rc=0
+          for pair in \
+            "coverage:${{ needs.coverage.result }}" \
+            "x86_64-cpu:${{ needs.x86_64-cpu.result }}" \
+            "aarch64-cuda-sm121:${{ needs['aarch64-cuda-sm121'].result }}"; do
+            name="${pair%%:*}"; res="${pair#*:}"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "::error::silicon axis $name: $res"
+              rc=1
+            fi
+          done
+          exit $rc
+    permissions:
+      contents: read
+  edge:
+    runs-on: [self-hosted, Linux, ARM64, gpu, cuda, jetson]
+    timeout-minutes: 90
+    concurrency:
+      group: perf-jetson
+      cancel-in-progress: false
+    env:
+      MODEL_FILE: ${{ inputs.model || 'Qwen3.5-2B-Q4_K_M.gguf' }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Health (disk, GPU visible, model sha256)
+        id: health
+        timeout-minutes: 5
+        run: |
+          d="$RUNNER_TEMP/edge"; mkdir -p "$d"; date -u +%FT%TZ > "$d/started"; why=""
+          free=$(df -Pk "$HOME" | awk 'NR == 2 { print $4 }')
+          [ "${free:-0}" -ge 10485760 ] || why="disk: ${free:-?} KiB free, need 10485760"
+          [ -e /dev/nvhost-gpu ] || [ -e /dev/nvidiactl ] || why="$why; GPU not visible"
+          sha=$(sha256sum "$HOME/models/$MODEL_FILE") || why="$why; no model $MODEL_FILE"
+          st=MEASURED; rs=null; [ -z "$why" ] || { st=NOT_MEASURED; rs='"run_failed"'; echo "::error::health: $why"; }
+          printf '{"id":"edge.health","state":"%s","value":null,"unit":null,"n":1,"median":null,"spread":null,"baseline":null,"delta_pct":null,"reason":%s}\n' "$st" "$rs" > "$d/cell-h.json"
+          echo "model sha256 ${sha%% *}"; [ -z "$why" ]
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Pin jq 1.8.2 (sha256-verified, fail closed)
+        timeout-minutes: 2
+        env:
+          JQ_URL: https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64
+          JQ_SHA256: 8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/jq-1.8.2"
+          mkdir -p "$d"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$d/jq" "$JQ_URL"
+          printf '%s  %s\n' "$JQ_SHA256" "$d/jq" | sha256sum -c -
+          chmod +x "$d/jq"
+          v=$("$d/jq" --version)
+          [ "$v" = "jq-1.8.2" ] || { echo "::error::the pinned jq reports '$v', not jq-1.8.2"; exit 1; }
+          rc=0; "$d/jq" -e . < /dev/null > /dev/null || rc=$?
+          [ "$rc" = 4 ] || { echo "::error::the pinned jq exits $rc on empty input with -e, not 4"; exit 1; }
+          echo "$d" >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 3
+      - name: Build apr (cuda)
+        id: build
+        timeout-minutes: 25
+        run: |
+          export PATH="$HOME/.cargo/bin:/usr/local/cuda/bin:$PATH"
+          # A persistent target dir: the cold build takes ~18 min on this device.
+          export CARGO_TARGET_DIR="$HOME/data/edge-target"
+          cargo build --release --features cuda --bin apr
+          . scripts/apr_bin.sh || exit 1   # exports $APR, built from this tree at HEAD
+          { echo "APR=$APR"; echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR"; } >> "$GITHUB_ENV"
+          { echo "$HOME/.cargo/bin"; echo /usr/local/cuda/bin; } >> "$GITHUB_PATH"
+      - name: 'Measure 0: chat template'
+        if: '!cancelled() && steps.build.outcome == ''success'''
+        timeout-minutes: 3
+        run: bash scripts/edge_fast_verbs_nightly.sh --only 0 --step-timeout 120 --model "$HOME/models/$MODEL_FILE" --out "$RUNNER_TEMP/edge" --host jetson
+      - name: 'Measure 1: CRUX smoke'
+        if: '!cancelled() && steps.build.outcome == ''success'''
+        timeout-minutes: 22
+        run: bash scripts/edge_fast_verbs_nightly.sh --only 1 --step-timeout 600 --model "$HOME/models/$MODEL_FILE" --out "$RUNNER_TEMP/edge" --host jetson
+      - name: 'Measure 2: apr decode'
+        if: '!cancelled() && steps.build.outcome == ''success'''
+        timeout-minutes: 8
+        run: bash scripts/edge_fast_verbs_nightly.sh --only 2 --step-timeout 420 --model "$HOME/models/$MODEL_FILE" --out "$RUNNER_TEMP/edge" --host jetson
+      - name: 'Measure 3: ollama parity'
+        if: '!cancelled() && steps.build.outcome == ''success'''
+        timeout-minutes: 12
+        run: bash scripts/edge_fast_verbs_nightly.sh --only 3 --step-timeout 660 --model "$HOME/models/$MODEL_FILE" --out "$RUNNER_TEMP/edge" --host jetson
+      - name: 'Measure 4: apr CPU decode'
+        if: '!cancelled() && steps.build.outcome == ''success'''
+        timeout-minutes: 8
+        run: bash scripts/edge_fast_verbs_nightly.sh --only 4 --step-timeout 420 --model "$HOME/models/$MODEL_FILE" --out "$RUNNER_TEMP/edge" --host jetson
+      - name: 'Measure 5: apr profile'
+        if: '!cancelled() && steps.build.outcome == ''success'''
+        timeout-minutes: 5
+        run: bash scripts/edge_fast_verbs_nightly.sh --only 5 --step-timeout 240 --model "$HOME/models/$MODEL_FILE" --out "$RUNNER_TEMP/edge" --host jetson
+      - name: Receipt
+        if: always()
+        timeout-minutes: 3
+        env:
+          JOB: ${{ job.status }}
+          BUILD: ${{ steps.build.outcome }}
+        run: |
+          d="$RUNNER_TEMP/edge"; mkdir -p "$d"; why=run_failed; cells=""
+          [ "$JOB" != cancelled ] || why=step_timeout
+          [ "$BUILD" != failure ] || why=build_failed
+          for p in h:health 0:m0.template 1:m1.crux 2:m2.decode 3:m3.ollama 4:m4.cpu_decode 5:m5.profile; do
+            [ -s "$d/cell-${p%%:*}.json" ] || printf '{"id":"edge.%s","state":"NOT_MEASURED","value":null,"unit":null,"n":0,"median":null,"spread":null,"baseline":null,"delta_pct":null,"reason":"%s"}\n' "${p#*:}" "$why" > "$d/cell-${p%%:*}.json"
+            cells="${cells:+$cells,}$(cat "$d/cell-${p%%:*}.json")"
+          done
+          dev=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo unknown); mem=$(awk '/MemTotal/ { print int($2 / 1024) }' /proc/meminfo)
+          printf '{"schema_version":1,"lane":"edge","sha":"%s","runner_name":"%s","started":"%s","finished":"%s","device":{"model":"%s","mem_mb":%s,"temp_c_start":null,"temp_c_end":null},"cells":[%s]}\n' \
+            "$GITHUB_SHA" "$RUNNER_NAME" "$(cat "$d/started" 2>/dev/null || date -u +%FT%TZ)" "$(date -u +%FT%TZ)" "$dev" "$mem" "$cells" > "$d/receipt.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        timeout-minutes: 3
+        with:
+          name: edge-receipt
+          path: ${{ runner.temp }}/edge/receipt.json
+          if-no-files-found: error
+      - name: Post the gap list on
+        timeout-minutes: 3
+        if: always()
+        run: |
+          f="$RUNNER_TEMP/edge/gaps.md"
+          if [ ! -s "$f" ]; then
+            printf '**Edge nightly** · model %s · not_measured: no gap list (build or tooling failed)\n' "$MODEL_FILE" > "$RUNNER_TEMP/gaps-fallback.md"
+            f="$RUNNER_TEMP/gaps-fallback.md"
+          fi
+          printf '\nRun: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$f"
+          jq -Rs '{body: .}' "$f" > "$RUNNER_TEMP/comment.json"
+          curl -sSf -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/5254/comments" \
+            --data @"$RUNNER_TEMP/comment.json" > /dev/null
+      - name: Disable after 7 consecutive red nights
+        timeout-minutes: 2
+        if: failure()
+        run: |
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/edge-fast-verbs-nightly.yml"
+          curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$api/runs?status=completed&per_page=6" > "$RUNNER_TEMP/runs.json"
+          # This run is still in progress, so 6 completed failures plus this one is 7.
+          red=$(jq '[.workflow_runs[] | select(.conclusion == "failure")] | length' "$RUNNER_TEMP/runs.json")
+          if [ "$red" -eq 6 ]; then
+            curl -sSf -X PUT -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$api/disable"
+            echo "7 consecutive red nights: workflow disabled until its owner re-enables it"
+          fi
+      - name: Verdict (R2)
+        if: always()
+        timeout-minutes: 2
+        run: |
+          r="$RUNNER_TEMP/edge/receipt.json"
+          [ -s "$r" ] || { echo "::error::no receipt"; exit 1; }
+          if grep -E -o '"id":"[^"]*","state":"NOT_MEASURED"|"ok":false' "$r"; then echo "::error::cells not measured or checks false"; exit 1; fi
+    if: (github.event_name == 'schedule' && github.event.schedule == '30 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'edge')
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+  story:
+    name: Qwen story (apr-cli E2E)
+    runs-on: [self-hosted, gpu, gx10, cuda, blackwell]
+    concurrency:
+      group: perf-gx10
+      cancel-in-progress: false
+    timeout-minutes: 30
+    env:
+      PMAT_HUNT: ${{ github.event.inputs.pmat_hunt || '1' }}
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 1
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Install apr from HEAD
+        shell: bash
+        run: |
+          set -euo pipefail
+          # BUILD, never `cargo install`. This runner runs as the host user, so
+          # `cargo install` wrote the HOST's ~/.cargo/bin/apr - on gx10 that is
+          # the fleet-bins install dir, and every beat replaced the fleet's
+          # release binary with a CI dev build (measured 2026-09-25 01:30Z:
+          # v0.69.3 overwritten by `apr 0.69.0 (aa7c6ef0)`, .crates.toml naming
+          # this runner's _work checkout; fleet drift RED bytes-not-recorded).
+          # The story needs the binary on PATH, not installed; scripts/apr_bin.sh
+          # finds <target>/release/apr first and attributes it by dep-info.
+          cargo build --release -p apr-cli --bin apr --features cuda 2>&1 | tail -5
+          APR_BUILT_DIR="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/release"
+          [ -x "$APR_BUILT_DIR/apr" ] || { echo "::error::no apr at $APR_BUILT_DIR"; exit 1; }
+
+          # `cargo install` wrote to ~/.cargo/bin. On this runner ~/.local/bin
+          # comes FIRST in PATH and held a 24-day-old apr, so every previous run
+          # of this story installed a fresh binary and then executed a stale one:
+          #
+          #   /home/noah/.local/bin/apr   0.60.0             2026-07-06  <- won
+          #   /home/noah/.cargo/bin/apr   0.61.0 (e514cc5ed) 2026-07-30
+          #
+          # Detected because the format_parity gate reported its OLD result
+          # shape (value/threshold 17/17, a token id) on a commit whose source
+          # reports 64/64 decode steps. Put the freshly built binary first.
+          echo "$APR_BUILT_DIR" >> "$GITHUB_PATH"
+          export PATH="$APR_BUILT_DIR:$PATH"
+
+          # Fail closed on staleness. A path fix alone would silently rot again
+          # the next time PATH changes; this asserts that the apr the story is
+          # about to run IS the one just built from this checkout.
+          #
+          # This was hand-rolled as `GOT=$(apr --version)` compared against
+          # Cargo.toml's version, which is weaker than it looks in two ways
+          # (#2358): it read the version off a BARE `apr` - the exact defect the
+          # step exists to catch, six lines under a comment explaining it - and
+          # it compared only the VERSION, so any two builds of 0.63.0 matched,
+          # including a month-old one. scripts/apr_bin.sh asks cargo for the
+          # binary and compares the git SHA that build.rs embeds, so "fresh"
+          # means built from THIS commit rather than tagged with this number.
+          # APR_BIN_STRICT=1 makes "cannot prove" mean "refuse".
+          export APR_BIN_STRICT=1
+          . scripts/apr_bin.sh || {
+            echo "::error::STALE or missing apr - the story would validate code that is not this commit."
+            exit 1
+          }
+          echo "apr pinned to: $APR"
+          "$APR" --version
+      - name: Fetch coverage-nightly's coverage JSON for this commit
+        if: env.PMAT_HUNT == '1'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COV_RUN_ID: ${{ github.event.workflow_run.id }}
+          COV_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -uo pipefail
+          dir="$RUNNER_TEMP/coverage-json"
+          rm -rf "${dir:?}"
+          run_id="$COV_RUN_ID"
+          if [ -z "$run_id" ]; then
+            run_id=$(gh run list -R "$GITHUB_REPOSITORY" -w coverage-nightly.yml --commit "$COV_SHA" \
+              --limit 5 --json databaseId,status --jq '[.[] | select(.status == "completed")][0].databaseId // empty') || run_id=""
+          fi
+          if [ -z "$run_id" ]; then
+            echo "::warning::no completed coverage-nightly run for $COV_SHA - pmat hunt coverage gaps will be not_measured"
+            exit 0
+          fi
+          if ! gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n coverage-json -D "$dir"; then
+            echo "::warning::coverage-nightly run $run_id has no coverage-json artifact - pmat hunt coverage gaps will be not_measured"
+            exit 0
+          fi
+          echo "STORY_COVERAGE_FILE=$dir/coverage.json" >> "$GITHUB_ENV"
+          echo "STORY_COVERAGE_SHA=$(cat "$dir/coverage.sha" 2>/dev/null)" >> "$GITHUB_ENV"
+          echo "coverage JSON from coverage-nightly run $run_id, measured on $(cat "$dir/coverage.sha" 2>/dev/null || echo '(none recorded)')"
+      - name: Run scripts/qwen-story.sh
+        id: story
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          bash scripts/qwen-story.sh 2>&1 | tee "$RUNNER_TEMP"/story.log
+          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+      - name: Extract pmat bug-hunt manifest
+        id: manifest
+        shell: bash
+        run: |
+          # Pull the pmat hunt lines out of the log into a structured artifact.
+          #
+          # The pattern used to be '^(    gap|    churn|    fault)' - FOUR
+          # leading spaces - while qwen-story.sh emits these rows with EIGHT
+          # (see the pmat_rows filters). So it matched nothing, on every run:
+          # pmat-manifest.txt was 0 lines even on nights when the story log
+          # plainly contained `        churn ...` rows, which in turn pinned
+          # `growth` at 0 forever and made the "manifest grew by >5" alert
+          # branch below unreachable. Anchor on leading whitespace instead of a
+          # hardcoded indent so the two files cannot drift apart again.
+          mkdir -p "$RUNNER_TEMP"/qwen-story-artifacts
+          grep -E '^[[:space:]]+(gap|churn|fault)[[:space:]]' "$RUNNER_TEMP"/story.log \
+            > "$RUNNER_TEMP"/qwen-story-artifacts/pmat-manifest.txt || true
+          LINES=$(wc -l < "$RUNNER_TEMP"/qwen-story-artifacts/pmat-manifest.txt)
+          echo "manifest_lines=$LINES" >> "$GITHUB_OUTPUT"
+          # Compare against the last successful run's manifest (artifact from prior workflow).
+          # If the manifest grew by >5 lines, flag it.
+          PREV_LINES=$(gh run list --workflow=qwen-story-daily.yml --status=success --limit=1 \
+            --json databaseId --jq '.[0].databaseId' 2>/dev/null \
+            | xargs -I {} gh run download {} -n pmat-manifest -D "$RUNNER_TEMP"/prev 2>/dev/null \
+            && wc -l < "$RUNNER_TEMP"/prev/pmat-manifest.txt 2>/dev/null || echo 0)
+          GROWTH=$((LINES - PREV_LINES))
+          echo "growth=$GROWTH" >> "$GITHUB_OUTPUT"
+          echo "Previous manifest: $PREV_LINES lines, current: $LINES lines, growth: $GROWTH"
+      - name: Upload pmat manifest artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pmat-manifest
+          path: ${{ runner.temp }}/qwen-story-artifacts/pmat-manifest.txt
+          retention-days: 90
+      - name: Upload story log artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: story-log
+          path: ${{ runner.temp }}/story.log
+          retention-days: 30
+      - name: File / update tracking issue on failure
+        continue-on-error: true
+        if: |
+          (steps.story.outputs.exit_code != '0' ||
+           fromJson(steps.manifest.outputs.growth || '0') > 5) &&
+          (github.event.inputs.file_issue != 'false')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          # Neither `qwen-story-daily` nor `regression` existed in this repo, so
+          # `gh issue create --label qwen-story-daily,regression` had never once
+          # succeeded - the alerting path was dead from the day it was written.
+          # Create them idempotently rather than assuming a human did.
+          for L in qwen-story-daily regression; do
+            gh label create "$L" --description "Filed by qwen-story-daily" --force >/dev/null 2>&1 || true
+          done
+          TITLE="qwen-story-daily: story exit=${{ steps.story.outputs.exit_code }} manifest_growth=${{ steps.manifest.outputs.growth }}"
+          # Look for an existing open issue with the qwen-story-daily label.
+          EXISTING=$(gh issue list --label qwen-story-daily --state open --limit 1 \
+            --json number --jq '.[0].number // empty')
+          {
+            echo "## Qwen story daily run — $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo ""
+            echo "- Story exit code: \`${{ steps.story.outputs.exit_code }}\`"
+            echo "- Pmat manifest lines: \`${{ steps.manifest.outputs.manifest_lines }}\` (growth: ${{ steps.manifest.outputs.growth }})"
+            echo "- Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo ""
+            echo "### Story log (tail)"
+            echo '```'
+            tail -50 "$RUNNER_TEMP"/story.log
+            echo '```'
+            echo ""
+            echo "### Manifest (top 20 lines)"
+            echo '```'
+            head -20 "$RUNNER_TEMP"/qwen-story-artifacts/pmat-manifest.txt 2>/dev/null || echo "(empty)"
+            echo '```'
+          } > "$RUNNER_TEMP"/issue-body.md
+          if [ -n "$EXISTING" ]; then
+            echo "Commenting on existing issue #$EXISTING"
+            gh issue comment "$EXISTING" --body-file "$RUNNER_TEMP"/issue-body.md
+          else
+            echo "Filing new tracking issue"
+            gh issue create --title "$TITLE" \
+              --label qwen-story-daily,regression \
+              --body-file "$RUNNER_TEMP"/issue-body.md
+          fi
+      - name: Fail the job if the story failed
+        if: always() && steps.story.outputs.exit_code != '0'
+        run: |
+          echo "::error::Qwen story exited with code ${{ steps.story.outputs.exit_code }}. See artifact 'story-log' for details."
+          exit 1
+      - name: The story must have produced a verdict
+        if: always()
+        run: |
+          EC='${{ steps.story.outputs.exit_code }}'
+          if [ -z "$EC" ]; then
+            echo "::error::qwen-story.sh produced NO exit_code output - the run cannot be called green."
+            exit 1
+          fi
+          echo "story verdict: exit_code=$EC"
+    if: github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.lane == 'qwen-story')
+    permissions:
+      contents: read
+      issues: write
+      actions: read

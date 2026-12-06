@@ -19,7 +19,7 @@ set -uo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd -- "$HERE/.." && pwd)"
 PROD="$HERE/coverage_receipt.sh"
-WF="$ROOT/.github/workflows/coverage-nightly.yml"
+WF="$ROOT/.github/workflows/nightly-quality.yml"
 [ -r "$PROD" ] && [ -r "$WF" ] || { echo "ENV: cannot read $PROD or $WF" >&2; exit 2; }
 T=$(mktemp -d) || exit 2
 trap 'rm -rf "${T:?}"' EXIT
@@ -154,7 +154,7 @@ structure() {
   readers=$(awk '{ f = $0; sub(/:[0-9]+:.*/, "", f); c = $0; sub(/^[^:]*:[0-9]+:/, "", c)
       if (c !~ /^[[:space:]]*run: (setsid --wait )?bash scripts\/check_coverage_receipt\.sh[[:space:]]*$/) print f }' \
       <<< "$readers" | sort -u)
-  readers=$(grep -vxE '\.github/workflows/coverage-nightly\.yml|scripts/(check_)?coverage_receipt\.sh|scripts/release/tag_coverage_gate\.sh|scripts/check_tag_coverage_gated\.sh|scripts/release/falsify_runner_temp\.sh' <<< "$readers" | grep . | tr '\n' ' ')
+  readers=$(grep -vxE '\.github/workflows/nightly-quality\.yml|scripts/(check_)?coverage_receipt\.sh|scripts/release/tag_coverage_gate\.sh|scripts/check_tag_coverage_gated\.sh|scripts/release/falsify_runner_temp\.sh' <<< "$readers" | grep . | tr '\n' ' ')
   if [ -z "$readers" ]; then srow S4_known_readers_only ok; else srow S4_known_readers_only "read by ${readers% }"; fi
   return "$wrong"
 }
@@ -178,13 +178,13 @@ pmutant() {
 wmutant() {
   local r="$T/w-$1"
   mkdir -p "$r/.github/workflows" "$r/scripts"
-  sed "$2" "$WF" > "$r/.github/workflows/coverage-nightly.yml"
+  sed "$2" "$WF" > "$r/.github/workflows/nightly-quality.yml"
   [ -z "${3:-}" ] || mkdir -p "$(dirname "$r/$3")"
   [ -z "${3:-}" ] || printf 'gh run download -n coverage-receipt\n' > "$r/$3"
-  if [ -z "${3:-}" ] && cmp -s "$WF" "$r/.github/workflows/coverage-nightly.yml"; then
+  if [ -z "${3:-}" ] && cmp -s "$WF" "$r/.github/workflows/nightly-quality.yml"; then
     printf '  INCONCLUSIVE mutant %s changed nothing\n' "$1"; bad=1; return; fi
-  if structure "$r/.github/workflows/coverage-nightly.yml" "$r" > /dev/null; then printf '  SURVIVED mutant %s\n' "$1"; bad=1
-  else printf '  killed   mutant %s (%s)\n' "$1" "$(structure "$r/.github/workflows/coverage-nightly.yml" "$r" | grep -m1 -o 'WRONG S[0-9a-z_]*')"; fi
+  if structure "$r/.github/workflows/nightly-quality.yml" "$r" > /dev/null; then printf '  SURVIVED mutant %s\n' "$1"; bad=1
+  else printf '  killed   mutant %s (%s)\n' "$1" "$(structure "$r/.github/workflows/nightly-quality.yml" "$r" | grep -m1 -o 'WRONG S[0-9a-z_]*')"; fi
 }
 pmutant stale-log-trusted   's/^elif \[ ! -e "\$since" \] || ! \[ "\$log" -nt "\$since" \]; then/elif false; then/'
 pmutant did-not-measure-ok  "s/^elif grep -q 'DID NOT MEASURE' \"\$log\"; then/elif false; then/"
@@ -208,9 +208,9 @@ wmutant keyed-by-ref         's/"\$(git rev-parse HEAD)"/"$GITHUB_REF_NAME"/'
 wmutant stale-marker         's|"\$RUNNER_TEMP/cov-receipt" "\$RUNNER_TEMP/cov-start"|"$RUNNER_TEMP/cov-receipt" /dev/null|'
 wmutant upload-dropped       's/^          name: coverage-receipt$/          name: cov/'
 wmutant upload-optional      '/coverage-receipt-\*\.json/{n;s/error/warn/}'
-wmutant a-gate-reads-it      's/^name: Coverage Nightly$/name: Coverage Nightly/' scripts/release/read_cov.sh
-wmutant a-crate-reads-it     's/^name: Coverage Nightly$/name: Coverage Nightly/' crates/x/src/gate.rs
-wmutant a-ci-step-reads-it   's/^name: Coverage Nightly$/name: Coverage Nightly/' ci/sections.yml
+wmutant a-gate-reads-it      's/^name: Nightly Quality$/name: Nightly Quality/' scripts/release/read_cov.sh
+wmutant a-crate-reads-it     's/^name: Nightly Quality$/name: Nightly Quality/' crates/x/src/gate.rs
+wmutant a-ci-step-reads-it   's/^name: Nightly Quality$/name: Nightly Quality/' ci/sections.yml
 wmutant marker-in-a-comment  's|^        run: touch "\$RUNNER_TEMP/cov-start"$|        run: echo skip # touch "$RUNNER_TEMP/cov-start"|'
 wmutant floor-not-read       "s|^          floor=\"\$(make -s .*|          floor=unknown|"
 wmutant upload-glob-typo     's|coverage-receipt-\*\.json$|coverage-receipt-*.jsn|'
