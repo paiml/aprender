@@ -1,9 +1,20 @@
-//! PVSHACL-001 slice D0 (aprender#8039): verify consumer read-contract invariants
-//! against real Apache Jena 5.6.0 report fixtures and the committed D0 audit doc.
+//! Verify documented consumer read-contract models against captured Apache Jena
+//! SHACL 5.6.0 fixtures, verify fixture provenance (command, version output,
+//! date, and SHA-256 digests), and validate the Markdown tables in
+//! `docs/audits/pvshacl-d0-consumer-audit.md` (`aprender#8039`).
+//!
+//! **Scope caveat:** The helper functions in this file (`says_conforms_true`,
+//! `consumer_c_two_space_conforms`, `consumer_b_severity_judge`) **model** the
+//! documented read contracts of external consumers; they do **not** execute or
+//! test the real external consumer scripts. A change to an external consumer
+//! will not fail these tests, and helper return values do not exercise real
+//! process exit codes or stdout/stderr stream separation.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
+use sha2::{Digest, Sha256};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -13,27 +24,46 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pvshacl-d0")
+}
+
+fn fixture_bytes(name: &str) -> Vec<u8> {
+    let p = fixture_dir().join(name);
+    let bytes =
+        std::fs::read(&p).unwrap_or_else(|e| panic!("missing fixture {}: {e}", p.display()));
+    assert!(!bytes.is_empty(), "empty fixture {}", p.display());
+    bytes
+}
+
 fn fixture(name: &str) -> String {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/pvshacl-d0")
-        .join(name);
+    let p = fixture_dir().join(name);
     let content = std::fs::read_to_string(&p)
-        .unwrap_or_else(|e| panic!("missing D0 fixture {}: {e}", p.display()));
-    assert!(
-        !content.trim().is_empty(),
-        "empty D0 fixture {}",
-        p.display()
-    );
+        .unwrap_or_else(|e| panic!("missing fixture {}: {e}", p.display()));
+    assert!(!content.trim().is_empty(), "empty fixture {}", p.display());
     content
 }
 
-/// Mirrors `consumer-A` primary gate and `consumer-B` standard gate conforms check.
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Contract model for `consumer-A` primary gate and `consumer-B` standard gate
+/// conforms checks. Models the documented regex only; does not invoke real
+/// external consumer scripts.
 fn says_conforms_true(report: &str) -> bool {
     let re = Regex::new(r"sh:conforms  *true").expect("valid regex");
     re.is_match(report)
 }
 
-/// Mirrors `consumer-C` strict two-space conforms check (`sh:conforms  true`).
+/// Contract model for `consumer-C` strict two-space conforms check
+/// (`sh:conforms  true`). Models the documented contract only; does not invoke
+/// real external consumer scripts.
 fn consumer_c_two_space_conforms(report: &str) -> Result<bool, &'static str> {
     if !report.contains("sh:conforms") {
         return Err("no sh:conforms");
@@ -41,7 +71,9 @@ fn consumer_c_two_space_conforms(report: &str) -> Result<bool, &'static str> {
     Ok(report.contains("sh:conforms  true"))
 }
 
-/// Mirrors `consumer-B` line-oriented key extraction after predicate token.
+/// Contract model for `consumer-B` line-oriented key extraction after a
+/// predicate token. Models the documented parser only; does not invoke real
+/// external consumer scripts.
 fn after_key(line: &str, key: &str) -> Option<String> {
     let at = line
         .match_indices(key)
@@ -55,8 +87,10 @@ fn after_key(line: &str, key: &str) -> Option<String> {
     Some(rest.to_string())
 }
 
-/// Mirrors `consumer-B` advisory-warning gate (`--fail-on violation`).
-/// Returns `(exit_code, extracted_rows)`.
+/// Contract model for `consumer-B` advisory-warning gate (`--fail-on violation`).
+/// Returns `(modeled_exit_code, extracted_rows)`. This models the documented
+/// contract against static report strings and does not run the real consumer
+/// process or verify real exit codes / streams.
 fn consumer_b_severity_judge(report: &str) -> (i32, Vec<(String, String, String)>) {
     if report.is_empty() || !report.contains("sh:conforms") {
         return (2, Vec::new());
@@ -95,8 +129,313 @@ fn consumer_b_severity_judge(report: &str) -> (i32, Vec<(String, String, String)
     (1, rows)
 }
 
+/// Extract the Markdown body belonging to a level-2 section (`## <prefix>...`)
+/// up to the next `## ` heading or EOF.
+fn extract_section<'a>(doc: &'a str, heading_prefix: &str) -> Option<&'a str> {
+    let mut start = None;
+    let mut offset = 0usize;
+    for line in doc.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(body_start) = start {
+            if trimmed.starts_with("## ") {
+                return Some(&doc[body_start..offset]);
+            }
+        } else if trimmed.starts_with(heading_prefix) {
+            start = Some(offset + line.len());
+        }
+        offset += line.len();
+    }
+    start.map(|s| &doc[s..])
+}
+
+/// Split a Markdown pipe-delimited row (`| a | b |`) into trimmed cell strings,
+/// respecting escaped pipes (`\|`) inside cells.
+fn split_markdown_row(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('|') || !trimmed.ends_with('|') {
+        return None;
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek() == Some(&'|') {
+            current.push('|');
+            chars.next();
+        } else if c == '|' {
+            cells.push(current.trim().to_string());
+            current.clear();
+        } else {
+            current.push(c);
+        }
+    }
+    cells.push(current.trim().to_string());
+    Some(cells)
+}
+
+fn is_separator_row(cells: &[String]) -> bool {
+    !cells.is_empty()
+        && cells.iter().all(|c| {
+            let s = c.trim_matches(':');
+            s.len() >= 3 && s.chars().all(|ch| ch == '-')
+        })
+}
+
+/// Parse the first Markdown table in `section`, returning `(headers, rows)`.
+fn parse_first_table(section: &str) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+    let lines: Vec<&str> = section.lines().collect();
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        if let (Some(header), Some(sep)) = (
+            split_markdown_row(lines[i]),
+            split_markdown_row(lines[i + 1]),
+        ) {
+            if header.len() == sep.len() && is_separator_row(&sep) {
+                let mut rows = Vec::new();
+                let mut j = i + 2;
+                while j < lines.len() {
+                    let Some(row) = split_markdown_row(lines[j]) else {
+                        break;
+                    };
+                    if row.len() != header.len() {
+                        return Err(format!(
+                            "table row column count mismatch: expected {}, got {} in line: {}",
+                            header.len(),
+                            row.len(),
+                            lines[j]
+                        ));
+                    }
+                    rows.push(row);
+                    j += 1;
+                }
+                if rows.is_empty() {
+                    return Err("markdown table has header but zero data rows".to_string());
+                }
+                return Ok((header, rows));
+            }
+        }
+        i += 1;
+    }
+    Err("no valid markdown table found in section".to_string())
+}
+
+fn strip_md_code(cell: &str) -> &str {
+    cell.trim().trim_matches('*').trim_matches('`').trim()
+}
+
+fn validate_audit_doc(doc: &str) -> Result<(), String> {
+    // 1. Section 1: Consumer Read Contracts table
+    let sec1 =
+        extract_section(doc, "## 1.").ok_or_else(|| "missing Section 1 (## 1.)".to_string())?;
+    let (s1_headers, s1_rows) =
+        parse_first_table(sec1).map_err(|e| format!("Section 1 table error: {e}"))?;
+    if s1_headers.len() != 6 {
+        return Err(format!(
+            "Section 1 expected 6 columns, got {}",
+            s1_headers.len()
+        ));
+    }
+    if s1_headers[0] != "Consumer & Caller Pattern"
+        || !s1_headers[2].contains("Exit Code")
+        || !s1_headers[4].contains("--fail-on")
+    {
+        return Err(format!("Section 1 unexpected headers: {s1_headers:?}"));
+    }
+    if s1_rows.len() < 12 {
+        return Err(format!(
+            "Section 1 expected at least 12 consumer rows, got {}",
+            s1_rows.len()
+        ));
+    }
+
+    let mut saw_a = false;
+    let mut saw_b = false;
+    let mut saw_c = false;
+    let mut saw_version_smoke = false;
+    let mut saw_b_advisory_violation = false;
+    let mut saw_c_two_space = false;
+
+    for row in &s1_rows {
+        let consumer = &row[0];
+        let invocation = &row[1];
+        let exit_col = &row[2];
+        let parse_col = &row[3];
+        let fail_on = strip_md_code(&row[4]);
+
+        if consumer.contains("consumer-A") {
+            saw_a = true;
+        }
+        if consumer.contains("consumer-B") {
+            saw_b = true;
+        }
+        if consumer.contains("consumer-C") {
+            saw_c = true;
+        }
+        if invocation.is_empty() || exit_col.is_empty() || parse_col.is_empty() {
+            return Err(format!("Section 1 row has empty contract cell: {row:?}"));
+        }
+        if !matches!(fail_on, "any" | "violation" | "n/a") {
+            return Err(format!(
+                "Section 1 row has invalid Locked --fail-on value `{fail_on}`: {row:?}"
+            ));
+        }
+        if consumer.contains("consumer-A")
+            && parse_col.contains("Apache Jena SHACL version 5.6.0")
+            && parse_col.contains("sh:conforms[[:space:]]+false;")
+        {
+            saw_version_smoke = true;
+        }
+        if consumer.contains("consumer-B")
+            && fail_on == "violation"
+            && parse_col.contains("sh:resultSeverity")
+        {
+            saw_b_advisory_violation = true;
+        }
+        if consumer.contains("consumer-C") && parse_col.contains("sh:conforms  true") {
+            saw_c_two_space = true;
+        }
+    }
+    if !(saw_a && saw_b && saw_c) {
+        return Err(
+            "Section 1 table must include consumer-A, consumer-B, and consumer-C rows".into(),
+        );
+    }
+    if !saw_version_smoke {
+        return Err("Section 1 table missing consumer-A version/smoke-check row".into());
+    }
+    if !saw_b_advisory_violation {
+        return Err("Section 1 table missing consumer-B --fail-on violation advisory row".into());
+    }
+    if !saw_c_two_space {
+        return Err("Section 1 table missing consumer-C exact two-space sh:conforms row".into());
+    }
+
+    // 2. Section 3: Target Data-Graph Size Budget table (targets only, marked NM)
+    let sec3 =
+        extract_section(doc, "## 3.").ok_or_else(|| "missing Section 3 (## 3.)".to_string())?;
+    let (s3_headers, s3_rows) =
+        parse_first_table(sec3).map_err(|e| format!("Section 3 table error: {e}"))?;
+    if s3_headers.len() != 4 {
+        return Err(format!(
+            "Section 3 expected 4 columns, got {}",
+            s3_headers.len()
+        ));
+    }
+    let has_single_run_target = s3_rows.iter().any(|r| {
+        r[1].contains("500,000 triples")
+            && r[2].contains("100,000 blank nodes")
+            && r[3].contains("NM")
+    });
+    let has_stress_ceiling = s3_rows.iter().any(|r| {
+        r[1].contains("1,000,000 triples")
+            && r[2].contains("200,000 blank nodes")
+            && r[3].contains("NM")
+    });
+    if !has_single_run_target || !has_stress_ceiling {
+        return Err(
+            "Section 3 table must state 500k/100k and 1M/200k budgets as NM targets".into(),
+        );
+    }
+
+    // Forbid claims of observed private corpus sizes
+    for forbidden_claim in [
+        "largest observed",
+        "majority of triples",
+        "1,000–5,000",
+        "tens of blank nodes",
+        ">64 KiB report",
+        "Present in data graphs",
+    ] {
+        if doc.contains(forbidden_claim) {
+            return Err(format!(
+                "audit doc still contains private-corpus observation claim: `{forbidden_claim}`"
+            ));
+        }
+    }
+
+    // 3. Section 4: Target RDF/SHACL Feature Scope table (external counts NM)
+    let sec4 =
+        extract_section(doc, "## 4.").ok_or_else(|| "missing Section 4 (## 4.)".to_string())?;
+    let (s4_headers, s4_rows) =
+        parse_first_table(sec4).map_err(|e| format!("Section 4 table error: {e}"))?;
+    if s4_headers.len() != 4 {
+        return Err(format!(
+            "Section 4 expected 4 columns, got {}",
+            s4_headers.len()
+        ));
+    }
+    for required_feature in [
+        "owl:imports",
+        "sh:shapesGraph",
+        "rdfs:subClassOf",
+        "sh:prefixes",
+        "sh:Warning",
+    ] {
+        if !s4_rows.iter().any(|r| r[0].contains(required_feature)) {
+            return Err(format!(
+                "Section 4 table missing feature row `{required_feature}`"
+            ));
+        }
+    }
+    for row in &s4_rows {
+        if !row[1].contains("NM") {
+            return Err(format!(
+                "Section 4 row must mark external corpus counts as NM: {row:?}"
+            ));
+        }
+    }
+
+    // 4. Plain statement that consumer helpers model the contract and do not test real consumers
+    if !doc.contains("do **not** test the real external consumer")
+        && !doc.contains("do not test the real")
+    {
+        return Err(
+            "audit doc must state plainly that consumer helpers model the contract and do not test the real external consumers".into(),
+        );
+    }
+
+    // 5. No internal planning IDs (R-numbers, lane names, slice/milestone codes)
+    let internal_id_patterns = [
+        r"\bR\d{2,}[a-z]?\b",
+        r"\bR-\d+\b",
+        r"\bLane [A-Z]\b",
+        r"\bF7\b",
+        r"\bPVSHACL-\d+\b",
+        r"\bSlice D\d+\b",
+        r"\b(A1|B1|C1b|C2|D0|D2|D3|D4|D5a|D5b|E1|E2|E4|N3)\b",
+    ];
+    for pat in internal_id_patterns {
+        let re = Regex::new(pat).expect("valid regex");
+        if let Some(m) = re.find(doc) {
+            return Err(format!(
+                "audit doc contains internal planning ID `{}` (matched `{pat}`)",
+                m.as_str()
+            ));
+        }
+    }
+
+    // 6. No local filesystem paths
+    for forbidden_path in ["/mnt/", "/home/", "/Users/", "/tmp/"] {
+        if doc.contains(forbidden_path) {
+            return Err(format!(
+                "audit doc contains local path fragment `{forbidden_path}`"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 #[test]
-fn d0_all_fixtures_exist_and_satisfy_consumer_read_contracts() {
+fn all_fixtures_exist_and_satisfy_contract_models() {
+    let version = fixture("jena-5.6.0-version.txt");
+    assert_eq!(
+        version.trim(),
+        "Apache Jena SHACL version 5.6.0",
+        "version fixture must record exact Apache Jena SHACL 5.6.0 --version output"
+    );
+
     let conforms = fixture("jena-5.6.0-report-conforms.ttl");
     let violation = fixture("jena-5.6.0-report-violation.ttl");
     let warning_only = fixture("jena-5.6.0-report-warning-only.ttl");
@@ -104,7 +443,7 @@ fn d0_all_fixtures_exist_and_satisfy_consumer_read_contracts() {
     let bnode = fixture("jena-5.6.0-report-bnode.ttl");
     let multi_bad = fixture("jena-5.6.0-report-multi-bad.ttl");
 
-    // Ensure input shapes/data fixtures are tracked and non-empty.
+    // Ensure synthetic input shapes/data fixtures are tracked and non-empty.
     for input in [
         "shapes.ttl",
         "shapes-multi.ttl",
@@ -118,7 +457,7 @@ fn d0_all_fixtures_exist_and_satisfy_consumer_read_contracts() {
         let _ = fixture(input);
     }
 
-    // 1. `--fail-on any` consumers (`consumer-A`, `consumer-B` standard gates, `consumer-C`)
+    // 1. `--fail-on any` contract models (`consumer-A`, `consumer-B` standard gates, `consumer-C`)
     assert!(says_conforms_true(&conforms));
     assert_eq!(consumer_c_two_space_conforms(&conforms), Ok(true));
     for failing in [&violation, &warning_only, &mixed, &bnode, &multi_bad] {
@@ -127,13 +466,13 @@ fn d0_all_fixtures_exist_and_satisfy_consumer_read_contracts() {
         assert_eq!(consumer_c_two_space_conforms(failing), Ok(false));
     }
 
-    // 2. `consumer-A` smoke-check semicolon-tight contract
+    // 2. `consumer-A` smoke-check semicolon-tight contract model
     let smoke_false = Regex::new(r"sh:conforms[[:space:]]+false;").expect("valid regex");
     let smoke_focus = Regex::new(r"sh:focusNode[[:space:]]+ex:a;").expect("valid regex");
     assert!(smoke_false.is_match(&violation));
     assert!(smoke_focus.is_match(&violation));
 
-    // 3. `consumer-A` shape-check message extraction (plain and escaped quotes)
+    // 3. `consumer-A` shape-check message extraction model (plain and escaped quotes)
     let msg_re =
         Regex::new(r#"sh:resultMessage[[:space:]]*"(([^"\\]|\\.)*)""#).expect("valid regex");
     let cap = msg_re
@@ -149,13 +488,13 @@ fn d0_all_fixtures_exist_and_satisfy_consumer_read_contracts() {
     assert!(multi_bad.contains("sh:InConstraintComponent"));
     assert!(multi_bad.contains("sh:OrConstraintComponent"));
 
-    // 4. `consumer-B` advisory-warning severity matrix (`--fail-on violation`)
+    // 4. `consumer-B` advisory-warning severity contract model (`--fail-on violation`)
     assert_eq!(consumer_b_severity_judge(&conforms), (0, vec![]));
 
     let (warn_rc, warn_rows) = consumer_b_severity_judge(&warning_only);
     assert_eq!(
         warn_rc, 0,
-        "warning-only must exit 0 under consumer-B advisory-warning gate (--fail-on violation)"
+        "warning-only must return 0 under consumer-B advisory-warning contract model (--fail-on violation)"
     );
     assert_eq!(
         warn_rows,
@@ -195,13 +534,129 @@ fn d0_all_fixtures_exist_and_satisfy_consumer_read_contracts() {
 }
 
 #[test]
-fn d0_falsifiers_detect_read_contract_regressions() {
+fn provenance_records_version_command_date_and_matches_fixture_hashes() {
+    let prov = fixture("PROVENANCE.md");
+    assert!(
+        prov.contains("Apache Jena SHACL version 5.6.0"),
+        "PROVENANCE.md must record exact Jena 5.6.0 --version output"
+    );
+    for forbidden_path in ["/mnt/", "/home/", "/Users/", "/tmp/"] {
+        assert!(
+            !prov.contains(forbidden_path),
+            "PROVENANCE.md must not contain local path `{forbidden_path}`"
+        );
+    }
+
+    let date_re = Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("valid regex");
+
+    // Check Captured Output Fixtures table
+    let out_sec = extract_section(&prov, "## Captured Output Fixtures")
+        .expect("PROVENANCE.md missing `## Captured Output Fixtures`");
+    let (out_headers, out_rows) =
+        parse_first_table(out_sec).expect("valid Captured Output Fixtures table");
+    assert_eq!(out_headers.len(), 6);
+
+    let expected_outputs = [
+        "jena-5.6.0-version.txt",
+        "jena-5.6.0-report-conforms.ttl",
+        "jena-5.6.0-report-violation.ttl",
+        "jena-5.6.0-report-warning-only.ttl",
+        "jena-5.6.0-report-mixed.ttl",
+        "jena-5.6.0-report-bnode.ttl",
+        "jena-5.6.0-report-multi-bad.ttl",
+    ];
+    assert_eq!(
+        out_rows.len(),
+        expected_outputs.len(),
+        "PROVENANCE.md Captured Output Fixtures must cover every captured output fixture"
+    );
+
+    for row in &out_rows {
+        let name = strip_md_code(&row[0]);
+        let cmd = strip_md_code(&row[1]);
+        let stream = strip_md_code(&row[2]);
+        let exit_code = strip_md_code(&row[3]);
+        let date = strip_md_code(&row[4]);
+        let recorded_sha = strip_md_code(&row[5]);
+
+        assert!(
+            expected_outputs.contains(&name),
+            "unexpected output fixture in PROVENANCE.md: {name}"
+        );
+        assert!(
+            cmd.starts_with("shacl "),
+            "command for {name} must start with `shacl ` (no local path), got `{cmd}`"
+        );
+        assert!(
+            matches!(stream, "stdout" | "stderr"),
+            "unexpected stream `{stream}` for {name}"
+        );
+        assert_eq!(exit_code, "0", "unexpected exit code for {name}");
+        assert!(
+            date_re.is_match(date),
+            "capture date for {name} must be YYYY-MM-DD, got `{date}`"
+        );
+
+        let actual_sha = sha256_hex(&fixture_bytes(name));
+        assert_eq!(
+            recorded_sha, actual_sha,
+            "SHA-256 mismatch for captured output fixture {name}"
+        );
+    }
+
+    // Check Synthetic Input Fixtures table
+    let in_sec = extract_section(&prov, "## Synthetic Input Fixtures")
+        .expect("PROVENANCE.md missing `## Synthetic Input Fixtures`");
+    let (in_headers, in_rows) =
+        parse_first_table(in_sec).expect("valid Synthetic Input Fixtures table");
+    assert_eq!(in_headers.len(), 3);
+
+    let expected_inputs = [
+        "shapes.ttl",
+        "shapes-multi.ttl",
+        "data-conforms.ttl",
+        "data-violation.ttl",
+        "data-warning-only.ttl",
+        "data-mixed.ttl",
+        "data-bnode.ttl",
+        "data-multi-bad.ttl",
+    ];
+    assert_eq!(
+        in_rows.len(),
+        expected_inputs.len(),
+        "PROVENANCE.md Synthetic Input Fixtures must cover every input fixture"
+    );
+
+    for row in &in_rows {
+        let name = strip_md_code(&row[0]);
+        let recorded_sha = strip_md_code(&row[2]);
+        assert!(
+            expected_inputs.contains(&name),
+            "unexpected input fixture in PROVENANCE.md: {name}"
+        );
+        let content = fixture(name);
+        for forbidden_path in ["/mnt/", "/home/", "/Users/", "/tmp/"] {
+            assert!(
+                !content.contains(forbidden_path),
+                "fixture {name} must not contain local path `{forbidden_path}`"
+            );
+        }
+        let actual_sha = sha256_hex(content.as_bytes());
+        assert_eq!(
+            recorded_sha, actual_sha,
+            "SHA-256 mismatch for synthetic input fixture {name}"
+        );
+    }
+}
+
+#[test]
+fn falsifiers_detect_contract_model_regressions() {
     // Falsifier 1: single space breaks `consumer-C` strict two-space check (`sh:conforms  true`)
     let single_space = "[ rdf:type sh:ValidationReport;\n  sh:conforms true\n] .\n";
     assert_eq!(
         consumer_c_two_space_conforms(single_space),
         Ok(false),
-        "single-space sh:conforms true must be caught as breaking consumer-C"
+        "single-space sh:conforms true must be caught as breaking consumer-C model"
     );
 
     // Falsifier 2: emitting sh:resultSeverity BEFORE sh:focusNode breaks `consumer-B` extraction
@@ -211,7 +666,7 @@ fn d0_falsifiers_detect_read_contract_regressions() {
     assert_eq!(
         rows,
         vec![("Violation".to_string(), String::new(), String::new())],
-        "out-of-order sh:resultSeverity yields empty focus/message under consumer-B"
+        "out-of-order sh:resultSeverity yields empty focus/message under consumer-B model"
     );
 
     // Falsifier 3: empty or non-report output must yield exit 2 (did not run)
@@ -221,34 +676,32 @@ fn d0_falsifiers_detect_read_contract_regressions() {
         consumer_c_two_space_conforms("Java exception stacktrace"),
         Err("no sh:conforms")
     );
+
+    // Falsifier 4 (anti-vacuity): prose containing all keywords without Markdown tables must FAIL
+    let prose_only = "\
+## 1. Consumer Read Contracts
+consumer-A consumer-B consumer-C --fail-on violation sh:conforms  true sh:conforms  false;
+## 3. Target Data-Graph Size Budget
+500,000 triples 100,000 blank nodes 1,000,000 triples 200,000 blank nodes NM
+## 4. Target RDF/SHACL Feature Scope
+owl:imports sh:shapesGraph rdfs:subClassOf sh:prefixes sh:Warning NM
+do **not** test the real external consumer
+";
+    assert!(
+        validate_audit_doc(prose_only).is_err(),
+        "audit doc validator must reject prose without Markdown tables"
+    );
 }
 
 #[test]
-fn d0_audit_doc_covers_all_f7_consumers_and_budget() {
+fn audit_doc_tables_cover_consumers_targets_feature_scope_and_clean_vocabulary() {
     let audit_path = workspace_root().join("docs/audits/pvshacl-d0-consumer-audit.md");
     let doc = std::fs::read_to_string(&audit_path)
-        .unwrap_or_else(|e| panic!("missing D0 audit doc {}: {e}", audit_path.display()));
-    for required in [
-        "consumer-A",
-        "consumer-B",
-        "consumer-C",
-        "sh:conforms  true",
-        "sh:conforms  false;",
-        "--fail-on",
-        "violation",
-        "500,000 triples",
-        "100,000 blank nodes",
-        "1,000,000 triples",
-        "200,000 blank nodes",
-        "owl:imports",
-        "sh:shapesGraph",
-        "rdfs:subClassOf",
-        "NM",
-    ] {
-        assert!(
-            doc.contains(required),
-            "D0 audit doc {} missing required entry: {required}",
+        .unwrap_or_else(|e| panic!("missing audit doc {}: {e}", audit_path.display()));
+    validate_audit_doc(&doc).unwrap_or_else(|err| {
+        panic!(
+            "audit doc {} failed validation: {err}",
             audit_path.display()
-        );
-    }
+        )
+    });
 }
