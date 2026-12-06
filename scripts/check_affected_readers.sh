@@ -21,43 +21,72 @@ excluded() { # the root Cargo.toml exclude = [...] entries: separate workspaces,
   sed -n '/^exclude *= *\[/,/^\]/p' "${AFFECTED_ROOT_MANIFEST:-Cargo.toml}" | g -v '^[[:space:]]*#' | g -oE "[\"'][^\"']+[\"']" | tr -d "\"'"
 }
 pkg_of() { # $1 = a directory holding a flagged file, $2 = crates dir; prints the cargo PACKAGE name of the nearest Cargo.toml (affected_set.sh READERS holds package names, not directory names)
-  local d="$1" e
+  local d="$1" ex e pkg
   while [ "$d" != "$2" ] && [ "$d" != . ] && [ "$d" != / ]; do
     if [ -f "$d/Cargo.toml" ]; then
-      while IFS= read -r e; do case "$d/" in "$e"/*) return 0 ;; esac; done < <(excluded)
-      awk '/^\[package\]/{p=1;next} /^\[/{p=0} p && /^name *=/{gsub(/^name *= *"|".*$/,""); print; exit}' "$d/Cargo.toml"; return 0
+      ex="$(excluded)" || return 2
+      if [ -n "$ex" ]; then
+        while IFS= read -r e; do
+          [ -n "$e" ] || continue
+          case "$d/" in "$e"/*) return 0 ;; esac
+        done <<< "$ex"
+      fi
+      if [ ! -r "$d/Cargo.toml" ]; then
+        echo "RED: unreadable Cargo.toml at $d/Cargo.toml (fail closed)" >&2
+        return 2
+      fi
+      pkg="$(awk '/^[[:space:]]*\[package\]([[:space:]]|#|$)/{p=1;next} /^[[:space:]]*\[/{p=0} p && /^[[:space:]]*name[[:space:]]*=[[:space:]]*"[A-Za-z0-9_-]+"/{sub(/^[[:space:]]*name[[:space:]]*=[[:space:]]*"/,""); sub(/".*$/,""); print; exit}' "$d/Cargo.toml")" || {
+        echo "RED: failed to parse $d/Cargo.toml (fail closed)" >&2
+        return 2
+      }
+      if [ -z "$pkg" ]; then
+        echo "RED: $d/Cargo.toml has no valid [package] name = \"...\" (fail closed)" >&2
+        return 2
+      fi
+      printf '%s\n' "$pkg"
+      return 0
     fi
     d="${d%/*}"
   done
   local top="${1#"$2"/}"; echo "${top%%/*}"   # no manifest on the way up: the top directory under the crates dir
 }
 hits() { # $1 = crates dir; prints package names
-  local scan  # scan captured outside the pipeline so a grep rc>=2 reaches check() (same fail-open as evidence_hits)
+  local scan dirs d pkg out="" # scan and pkg_of run outside pipelines so grep rc>=2 and pkg_of rc=2 reach check()
   scan="$(g -rEn --include='*.rs' "$PAT" "$1")" || return 2
-  [ -n "$scan" ] && printf '%s\n' "$scan" \
+  [ -n "$scan" ] || return 0
+  dirs="$(printf '%s\n' "$scan" \
     | g -vE '^[^:]*/target/' | g -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
-    | awk -F: -v allow=" $ALLOW " '{ k = $1 ":" $2; if (index(allow, " " k " ")) next; d = $1; sub("/[^/]*$", "", d); print d }' | sort -u \
-    | while IFS= read -r d; do pkg_of "$d" "$1"; done | sort -u
+    | awk -F: -v allow=" $ALLOW " '{ k = $1 ":" $2; if (index(allow, " " k " ")) next; d = $1; sub("/[^/]*$", "", d); print d }' | sort -u)" || return 2
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    pkg="$(pkg_of "$d" "$1")" || return 2
+    [ -n "$pkg" ] && out="${out}${pkg}"$'\n'
+  done <<< "$dirs"
+  [ -n "$out" ] && printf '%s' "$out" | sort -u
   return 0
 }
 evidence_hits() { # $1 = crates dir; prints package names reading evidence/ (crates/* plus root src/, tests/)
-  # Every scan is captured OUTSIDE a pipeline: a pipeline's status is its last stage, so a `|| return 2` inside
-  # a `{ ...; } | sort -u` block never reached the caller (fail-open). Duplicate names are harmless to check().
-  local r="${AFFECTED_ROOT_DIR:-.}" sub m scan pk="" ext=""
+  # Every scan and pkg_of call runs OUTSIDE pipelines so grep rc>=2 and pkg_of rc=2 reach check() (fail-closed).
+  local r="${AFFECTED_ROOT_DIR:-.}" sub m scan dirs d pkg out=""
   scan="$(g -rEn --include='*.rs' "$EVIDENCE_PAT" "$1")" || return 2
   if [ -n "$scan" ]; then
-    pk="$(printf '%s\n' "$scan" \
+    dirs="$(printf '%s\n' "$scan" \
       | g -vE '^[^:]*/target/' | g -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
-      | awk -F: '{ d = $1; sub("/[^/]*$", "", d); print d }' | sort -u \
-      | while IFS= read -r d; do pkg_of "$d" "$1"; done)"
+      | awk -F: '{ d = $1; sub("/[^/]*$", "", d); print d }' | sort -u)" || return 2
+    while IFS= read -r d; do
+      [ -n "$d" ] || continue
+      pkg="$(pkg_of "$d" "$1")" || return 2
+      [ -n "$pkg" ] && out="${out}${pkg}"$'\n'
+    done <<< "$dirs"
   fi
   for sub in src tests; do
     if [ -d "$r/$sub" ]; then
       m="$(g -rEn --include='*.rs' "$EVIDENCE_PAT" "$r/$sub")" || return 2
-      [ -z "$(printf '%s\n' "$m" | g -vE '^[^:]+:[0-9]+:[[:space:]]*//')" ] || ext=aprender
+      [ -n "$m" ] && [ -n "$(printf '%s\n' "$m" | g -vE '^[^:]+:[0-9]+:[[:space:]]*//')" ] && out="${out}aprender"$'\n'
     fi
   done
-  printf '%s\n%s\n' "$pk" "$ext" | g -v '^$' | sort -u   # one deduplicated list, after every error return
+  [ -n "$out" ] && printf '%s' "$out" | sort -u   # one deduplicated list, after every error return
+  return 0
 }
 build_listed() { # full repo-relative paths: contracts/<BUILD_CONTRACTS>, docs/<BUILD_DOCS>, evidence/<BUILD_EVIDENCE>
   sed -n 's/^BUILD_CONTRACTS="\${AFFECTED_BUILD_CONTRACTS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sed 's#^#contracts/#'
@@ -75,28 +104,46 @@ existing_only() { # keep the listed paths that exist under AFFECTED_ROOT_DIR
 }
 build_inputs() { # $1 = crates dir
   local p='(contracts|docs|evidence)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+' f r="${AFFECTED_ROOT_DIR:-.}" sub
-  local dirs=("$1")
+  local dirs=("$1") tmp rc=0 inc="" bfiles="" b1="" b2="" body="" m1="" m2="" raw=""
   for sub in src tests; do [ -d "$r/$sub" ] && dirs+=("$r/$sub"); done
-  {
-    g -rzohE --include='*.rs' 'include(_str|_bytes)?![^;]{0,300}' "${dirs[@]}" | tr '\0' '\n' | g -oE "$p"   # -z: one record per file, so a macro split over lines still matches
-    {
-      g -rlE --include=build.rs '(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml"' "$1"
-      if [ -f "$r/build.rs" ]; then
-        g -lE '(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml"' "$r/build.rs"
+  # Capture grep -rzohE output OUTSIDE any pipeline with explicit rc check so grep rc>=2 (e.g. unreadable src/ or tests/) fails closed.
+  tmp="$(mktemp)" || return 2
+  grep -rzohE --include='*.rs' 'include(_str|_bytes)?![^;]{0,300}' "${dirs[@]}" >"$tmp" || rc=$?
+  if [ "$rc" -ge 2 ]; then rm -f -- "$tmp"; return 2; fi
+  inc="$(tr '\0' '\n' <"$tmp" | g -oE "$p")" || { rm -f -- "$tmp"; return 2; }
+  rm -f -- "$tmp"
+  [ -n "$inc" ] && raw="${raw}${inc}"$'\n'
+  b1="$(g -rlE --include=build.rs '(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml"' "$1")" || return 2
+  [ -n "$b1" ] && bfiles="${bfiles}${b1}"$'\n'
+  if [ -f "$r/build.rs" ]; then
+    b2="$(g -lE '(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml"' "$r/build.rs")" || return 2
+    [ -n "$b2" ] && bfiles="${bfiles}${b2}"$'\n'
+  fi
+  if [ -n "$bfiles" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      body="$(g -vE '^[[:space:]]*//' "$f")" || return 2
+      if [ -n "$body" ]; then
+        m1="$(printf '%s\n' "$body" | g -oE "$p")" || return 2
+        m2="$(printf '%s\n' "$body" | g -oE '[A-Za-z0-9_-]+\.yaml"' | tr -d '"' | sed 's#^#contracts/#')" || return 2
+        [ -n "$m1" ] && raw="${raw}${m1}"$'\n'
+        [ -n "$m2" ] && raw="${raw}${m2}"$'\n'
       fi
-    } | while IFS= read -r f; do
-      g -vE '^\s*//' "$f" | g -oE "$p"
-      g -vE '^\s*//' "$f" | g -oE '[A-Za-z0-9_-]+\.yaml"' | tr -d '"' | sed 's#^#contracts/#'; done
-  } | sort -u | existing_only | g -vE '(^|/)binding\.yaml$|/model-families/'
+    done <<< "$bfiles"
+  fi
+  if [ -n "$raw" ]; then
+    printf '%s' "$raw" | sort -u | existing_only | g -vE '(^|/)binding\.yaml$|/model-families/' || return 2
+  fi
+  return 0
 }
 check() {
   local bad="" l c h bl bi el eh; [ -d "$1" ] || { echo "RED: crates dir '$1' is missing or not a directory (fail closed)"; return 2; }
   l="$(listed)" || { echo "RED: cannot read READERS from $SET (fail closed)"; return 2; }
-  h="$(hits "$1")" || { echo "RED: reader scan of '$1' failed, grep rc>=2 (fail closed)"; return 2; }
+  h="$(hits "$1")" || { echo "RED: reader scan of '$1' failed (grep rc>=2 or invalid/unreadable Cargo.toml; fail closed)"; return 2; }
   for c in $h; do grep -qx "$c" <<<"$l" || bad="$bad $c"; done
   el="$(evidence_listed)" || { echo "RED: cannot read EVIDENCE_READERS from $SET (fail closed)"; return 2; }
   [ -n "$el" ] || { echo "RED: EVIDENCE_READERS is empty in $SET (fail closed)"; return 2; }
-  eh="$(evidence_hits "$1")" || { echo "RED: evidence reader scan of '$1' failed, grep rc>=2 (fail closed)"; return 2; }
+  eh="$(evidence_hits "$1")" || { echo "RED: evidence reader scan of '$1' failed (grep rc>=2 or invalid/unreadable Cargo.toml; fail closed)"; return 2; }
   for c in $eh; do grep -qx "$c" <<<"$el" || bad="$bad $c(EVIDENCE_READERS)"; done
   bl="$(build_listed)" || { echo "RED: cannot read BUILD_CONTRACTS/BUILD_DOCS/BUILD_EVIDENCE from $SET (fail closed)"; return 2; }
   bi="$(build_inputs "$1")" || { echo "RED: build-input scan of '$1' failed, grep rc>=2 (fail closed)"; return 2; }
@@ -193,6 +240,50 @@ if [ "${1:-}" = "--self-test" ]; then
     [ "$rc" -eq 2 ] || { echo "FAIL self-test: an unreadable crates subdir did not fail closed (rc=$rc)"; fail=1; }; fi
   rc=0; (PAT='(' check crates >/dev/null 2>&1) || rc=$?
   [ "$rc" -eq 2 ] || { echo "FAIL self-test: a grep error (bad regex, rc 2) did not fail closed (rc=$rc)"; fail=1; }
+  # pkg_of fail-closed: unreadable Cargo.toml, [workspace]-only, and name.workspace = true must all return rc=2 (never drop the crate)
+  if [ "$(id -u)" -ne 0 ]; then
+    fresh zz-unreadable; printf '[package]\nname = "zz-unreadable"\n' >"$t/crates/zz-unreadable/Cargo.toml"
+    echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-unreadable/src/x.rs"
+    chmod 000 "$t/crates/zz-unreadable/Cargo.toml"
+    rc=0; err_out=$(check crates 2>&1) || rc=$?
+    chmod 644 "$t/crates/zz-unreadable/Cargo.toml"
+    [ "$rc" -eq 2 ] || { echo "FAIL self-test: unreadable Cargo.toml did not fail closed (rc=$rc)"; fail=1; }
+    grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: unreadable Cargo.toml did not emit RED diagnostic"; fail=1; }
+  fi
+  fresh zz-ws; printf '[workspace]\nmembers = ["sub"]\n' >"$t/crates/zz-ws/Cargo.toml"
+  echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-ws/src/x.rs"
+  rc=0; err_out=$(check crates 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: [workspace]-only Cargo.toml did not fail closed (rc=$rc)"; fail=1; }
+  grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: [workspace]-only Cargo.toml did not emit RED diagnostic"; fail=1; }
+  fresh zz-wsname; printf '[package]\nname.workspace = true\n' >"$t/crates/zz-wsname/Cargo.toml"
+  echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-wsname/src/x.rs"
+  rc=0; err_out=$(check crates 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: name.workspace = true Cargo.toml did not fail closed (rc=$rc)"; fail=1; }
+  grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: name.workspace = true did not emit RED diagnostic"; fail=1; }
+  fresh zz-wsname-ev; printf '[package]\nname.workspace = true\n' >"$t/crates/zz-wsname-ev/Cargo.toml"
+  echo 'fn f() { let _ = root.join("evidence/crux/x.json"); }' >"$t/crates/zz-wsname-ev/src/x.rs"
+  rc=0; (check crates >/dev/null 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: name.workspace = true in evidence_hits did not fail closed (rc=$rc)"; fail=1; }
+  # build_inputs fail-closed: unreadable $AFFECTED_ROOT_DIR/src, tests, or build.rs must return rc=2 (never empty rc=0)
+  if [ "$(id -u)" -ne 0 ]; then
+    fresh zz-bi; echo 'fn f() {}' >"$t/crates/zz-bi/src/x.rs"
+    mkdir -p "$t/src"; echo 'fn f() {}' >"$t/src/lib.rs"; chmod 000 "$t/src"
+    rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
+    rc_chk=0; (check crates >/dev/null 2>&1) || rc_chk=$?
+    chmod 755 "$t/src"; rm -rf -- "${t:?}/src"
+    [ "$rc" -eq 2 ] || { echo "FAIL self-test: build_inputs with unreadable root src/ did not fail closed (rc=$rc)"; fail=1; }
+    [ "$rc_chk" -eq 2 ] || { echo "FAIL self-test: check with unreadable root src/ did not fail closed (rc=$rc_chk)"; fail=1; }
+    mkdir -p "$t/tests"; echo 'fn f() {}' >"$t/tests/t.rs"; chmod 000 "$t/tests"
+    rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
+    chmod 755 "$t/tests"; rm -rf -- "${t:?}/tests"
+    [ "$rc" -eq 2 ] || { echo "FAIL self-test: build_inputs with unreadable root tests/ did not fail closed (rc=$rc)"; fail=1; }
+    printf 'fn main() {}\n' >"$t/build.rs"; chmod 000 "$t/build.rs"
+    rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
+    rc_chk=0; (check crates >/dev/null 2>&1) || rc_chk=$?
+    chmod 644 "$t/build.rs"; rm -f -- "${t:?}/build.rs"
+    [ "$rc" -eq 2 ] || { echo "FAIL self-test: build_inputs with unreadable root build.rs did not fail closed (rc=$rc)"; fail=1; }
+    [ "$rc_chk" -eq 2 ] || { echo "FAIL self-test: check with unreadable root build.rs did not fail closed (rc=$rc_chk)"; fail=1; }
+  fi
   [ "$fail" -eq 0 ] && echo "ok: self-test"
   exit "$fail"
 fi
