@@ -376,7 +376,20 @@ impl Brick for Slider {
     }
 
     fn to_html(&self) -> String {
-        r#"<div class="brick-slider"></div>"#.to_string()
+        let test_id =
+            presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("slider"));
+        let aria_label =
+            presentar_core::html::escape_html(self.accessible_name_value.as_deref().unwrap_or(""));
+        let disabled = if self.disabled { " disabled" } else { "" };
+        let step = if self.step > 0.0 {
+            format!(r#" step="{}""#, self.step)
+        } else {
+            r#" step="any""#.to_string()
+        };
+        format!(
+            r#"<input id="{test_id}" type="range" class="brick-slider" data-testid="{test_id}" min="{}" max="{}" value="{}"{step} aria-label="{aria_label}"{disabled} />"#,
+            self.min, self.max, self.value
+        )
     }
 
     fn to_css(&self) -> String {

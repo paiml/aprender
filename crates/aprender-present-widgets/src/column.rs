@@ -818,4 +818,226 @@ mod html_contract_tests {
             assert!(!html.contains("<script"), "{name} leaked markup: {html}");
         }
     }
+
+    /// #7888 falsifier: heading emits h1-h6 in a container, escapes payload, and sets Heading role.
+    #[test]
+    fn heading_in_column_emits_level_escaped_and_heading_role() {
+        use presentar_core::widget::AccessibleRole;
+        let p = "\"><script>alert(1)</script>";
+        for level in 1u8..=6 {
+            let h = Text::new(p).with_heading_level(level).with_test_id(p);
+            assert_eq!(h.heading_level(), Some(level));
+            assert_eq!(h.accessible_role(), AccessibleRole::Heading);
+            let html = Column::new().child(h).to_html();
+            assert!(html.contains(&format!("<h{level} ")), "{html}");
+            assert!(html.contains(&format!("</h{level}>")), "{html}");
+            assert!(!html.contains("<script"), "{html}");
+            assert!(html.contains("&quot;&gt;&lt;script"), "{html}");
+        }
+        let invalid = Text::new("plain").with_heading_level(0);
+        assert_eq!(invalid.heading_level(), None);
+        assert_eq!(invalid.accessible_role(), AccessibleRole::Generic);
+        let html = Column::new().child(invalid).to_html();
+        assert!(html.contains("<span ") && html.contains("</span>"));
+    }
+
+    /// #7888 falsifier: TextInput with label emits matching `<label for>` + `<input id>`, escaped.
+    #[test]
+    fn text_input_with_label_emits_matching_label_and_input() {
+        use crate::TextInput;
+        let ti = TextInput::new()
+            .label("Email <addr>")
+            .with_test_id("email-field")
+            .placeholder("a@b");
+        assert_eq!(ti.get_label(), Some("Email <addr>"));
+        let html = Column::new().child(ti).to_html();
+        let lbl = html
+            .find(r#"<label for="email-field">Email &lt;addr&gt;</label>"#)
+            .expect("matching label missing");
+        let inp = html
+            .find(r#"<input id="email-field" type="text""#)
+            .expect("matching input missing");
+        assert!(lbl < inp, "label should precede input: {html}");
+        assert!(!TextInput::new().to_html().contains("<label"));
+
+        let p = "\"><script>alert(1)</script>";
+        let secret = Column::new()
+            .child(
+                TextInput::new()
+                    .label(p)
+                    .with_test_id(p)
+                    .value("s3cr3t")
+                    .obscure(true),
+            )
+            .to_html();
+        assert!(secret.contains("<label for="), "{secret}");
+        assert!(secret.contains(r#"type="password""#), "{secret}");
+        assert!(!secret.contains("<script"), "{secret}");
+        assert!(!secret.contains("s3cr3t") && !secret.contains("value="));
+    }
+
+    /// #7888 falsifier: Checkbox and Toggle emit matching `<input id>` and `<label for>` elements.
+    #[test]
+    fn checkbox_and_toggle_emit_matching_label_and_input() {
+        use crate::{Checkbox, Toggle};
+        let cb = Column::new()
+            .child(Checkbox::new().label("Accept <terms>").with_test_id("tos"))
+            .to_html();
+        assert!(cb.contains(r#"<input id="tos" type="checkbox""#), "{cb}");
+        assert!(cb.contains(r#"<label for="tos">Accept &lt;terms&gt;</label>"#));
+        assert!(!Checkbox::new().to_html().contains("<label"));
+
+        let tg = Column::new()
+            .child(Toggle::new().label("Dark & mode").test_id("theme"))
+            .to_html();
+        assert!(tg.contains(r#"<input id="theme" type="checkbox" role="switch""#));
+        assert!(tg.contains(r#"<label for="theme">Dark &amp; mode</label>"#));
+        assert!(!Toggle::new().to_html().contains("<label"));
+    }
+
+    /// #7888 falsifier: RadioGroup, Select, and Slider emit semantic form elements, escaped.
+    #[test]
+    fn radio_group_select_and_slider_emit_form_elements_escaped() {
+        use crate::{RadioGroup, RadioOption, Select, SelectOption, Slider};
+        let p = "\"><script>alert(1)</script>";
+
+        let radio = Column::new()
+            .child(
+                RadioGroup::new()
+                    .test_id("plan")
+                    .option(RadioOption::new("pro", "Pro <tier>"))
+                    .option(RadioOption::new(p, p).disabled())
+                    .selected("pro"),
+            )
+            .to_html();
+        assert!(radio.contains(r#"role="radiogroup""#), "{radio}");
+        assert!(
+            radio.contains(r#"<input id="plan-0" type="radio" name="plan" value="pro" checked"#)
+        );
+        assert!(radio.contains(r#"<label for="plan-0">Pro &lt;tier&gt;</label>"#));
+        assert!(!radio.contains("<script"), "{radio}");
+
+        let sel = Column::new()
+            .child(
+                Select::new()
+                    .with_test_id("country")
+                    .option(SelectOption::new("us", "U&S"))
+                    .option(SelectOption::new(p, p).disabled(true))
+                    .selected(Some(0)),
+            )
+            .to_html();
+        assert!(sel.contains(r#"<select id="country""#), "{sel}");
+        assert!(sel.contains(r#"<option value="us" selected>U&amp;S</option>"#));
+        assert!(sel.contains("</select>") && !sel.contains("<script"));
+
+        let sld = Column::new()
+            .child(
+                Slider::new()
+                    .with_test_id("vol")
+                    .min(0.0)
+                    .max(100.0)
+                    .value(42.0)
+                    .with_accessible_name(p),
+            )
+            .to_html();
+        assert!(sld.contains(r#"<input id="vol" type="range""#), "{sld}");
+        assert!(sld.contains(r#"min="0" max="100" value="42""#), "{sld}");
+        assert!(!sld.contains("<script"), "{sld}");
+        assert!(sld.contains("&quot;&gt;&lt;script"), "{sld}");
+    }
+
+    /// #7888 falsifier: Image emits `<img alt>` with escaped alt/src/test_id and accessible_name fallback.
+    #[test]
+    fn image_alt_emits_escaped_img_element() {
+        use crate::Image;
+        let p = "\"><script>alert(1)</script>";
+
+        let img = Column::new()
+            .child(
+                Image::new("https://example.com/a&b.png")
+                    .alt("Chart <1> & \"2\"")
+                    .test_id("hero-img"),
+            )
+            .to_html();
+        assert!(
+            img.contains(
+                r#"<img class="brick-image" data-testid="hero-img" src="https://example.com/a&amp;b.png" alt="Chart &lt;1&gt; &amp; &quot;2&quot;" />"#
+            ),
+            "{img}"
+        );
+
+        let fallback = Column::new()
+            .child(Image::new("banner.png").accessible_name("Hero <banner>"))
+            .to_html();
+        assert!(
+            fallback.contains(r#"alt="Hero &lt;banner&gt;""#),
+            "{fallback}"
+        );
+
+        let decorative = Image::new("spacer.png").to_html();
+        assert!(decorative.contains(r#"alt="""#), "{decorative}");
+
+        let xss = Column::new()
+            .child(Image::new(p).alt(p).test_id(p))
+            .to_html();
+        assert!(xss.contains("<img "), "{xss}");
+        assert!(!xss.contains("<script"), "{xss}");
+        assert!(
+            xss.contains(r#"alt="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;""#),
+            "{xss}"
+        );
+    }
+
+    /// #7888 falsifier: prerender(&dyn Widget) wraps widget to_html in a full static document with escaped title.
+    #[test]
+    fn prerender_wraps_widget_in_static_html_document_with_escaped_title() {
+        use crate::{prerender, prerender_with_title, Image};
+        let tree = Column::new()
+            .child(Text::new("Welcome <home>").with_heading_level(1))
+            .child(Image::new("hero.png").alt("Hero <photo>").test_id("hero"));
+        let root: &dyn Widget = &tree;
+        let doc = prerender(root);
+        let body_html = root.to_html();
+
+        assert!(doc.starts_with("<!DOCTYPE html>"), "{doc}");
+        assert!(doc.contains("<html"), "{doc}");
+        assert!(doc.contains("<head>"), "{doc}");
+        assert!(doc.contains("<title>Column</title>"), "{doc}");
+        assert!(doc.contains(".brick-column"), "{doc}");
+        assert!(doc.contains(".brick-image"), "{doc}");
+        assert!(doc.contains(&format!("<body>{body_html}</body>")), "{doc}");
+        assert!(doc.ends_with("</html>"), "{doc}");
+
+        let payload = "</title><script>alert(1)</script> & \"q\" 's'";
+        let titled = prerender_with_title(root, payload);
+        assert!(
+            titled.contains(
+                "<title>&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;q&quot; &#x27;s&#x27;</title>"
+            ),
+            "{titled}"
+        );
+        assert!(!titled.contains("<script"), "{titled}");
+    }
+
+    /// #7888 falsifier: prerender(&dyn Widget) uses and escapes root accessible_name as document title.
+    #[test]
+    fn prerender_escapes_root_accessible_name_in_title() {
+        use crate::{prerender, Image};
+        let payload = "</title><script>alert(1)</script>";
+        let img = Image::new("pic.png").alt(payload);
+        let root: &dyn Widget = &img;
+        let doc = prerender(root);
+
+        assert!(doc.starts_with("<!DOCTYPE html>"), "{doc}");
+        assert!(
+            doc.contains("<title>&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;</title>"),
+            "{doc}"
+        );
+        assert!(!doc.contains("<script"), "{doc}");
+        assert!(
+            doc.contains(&format!("<body>{}</body>", img.to_html())),
+            "{doc}"
+        );
+        assert!(doc.ends_with("</html>"), "{doc}");
+    }
 }

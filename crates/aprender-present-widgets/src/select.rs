@@ -526,7 +526,30 @@ impl Brick for Select {
     }
 
     fn to_html(&self) -> String {
-        r#"<div class="brick-select"></div>"#.to_string()
+        let test_id =
+            presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("select"));
+        let aria_label =
+            presentar_core::html::escape_html(self.accessible_name_value.as_deref().unwrap_or(""));
+        let disabled = if self.disabled { " disabled" } else { "" };
+        let opts: String = self
+            .options
+            .iter()
+            .enumerate()
+            .map(|(i, opt)| {
+                let val = presentar_core::html::escape_html(&opt.value);
+                let lbl = presentar_core::html::escape_html(&opt.label);
+                let selected = if self.selected == Some(i) {
+                    " selected"
+                } else {
+                    ""
+                };
+                let opt_disabled = if opt.disabled { " disabled" } else { "" };
+                format!(r#"<option value="{val}"{selected}{opt_disabled}>{lbl}</option>"#)
+            })
+            .collect();
+        format!(
+            r#"<select id="{test_id}" class="brick-select" data-testid="{test_id}" aria-label="{aria_label}"{disabled}>{opts}</select>"#
+        )
     }
 
     fn to_css(&self) -> String {
