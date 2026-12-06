@@ -26,12 +26,17 @@
 # that scripts/check_model_parity.sh runs every apr parity under the ladder's GPU lock (dogfood's C14
 # parity and the ladder now share the GPU).
 # Then it re-runs everything against mutants and requires each to turn it RED.
-# MODE. guard_tree runs every scripts/check_*.sh, this one included. REPORT by default (L31: a new
-# check blocks only after three green nights; the red, overlap and interrupt cases also read the wall
-# clock): a wrong case or a surviving mutant prints a REPORT line and exits 0.
-# RELEASE_T1_LANES_ENFORCE=1 makes it exit 1. ENV (rc 2) is rc 2 in both modes.
-# Exit 0 = PASS (or report mode), 1 = FAIL under ENFORCE, 2 = could not run.
+# MODE. guard_tree runs every scripts/check_*.sh, this one included. ENFORCE always (no report-only
+# downgrade; L19 forbids silent report-only gates): a wrong case or a surviving mutant prints FAIL
+# and exits 1. Setting RELEASE_T1_LANES_ENFORCE to anything other than empty or 1 is refused (exit 1).
+# ENV (rc 2) is rc 2.
+# Exit 0 = PASS, 1 = FAIL, 2 = could not run.
 set -uo pipefail
+
+case "${RELEASE_T1_LANES_ENFORCE:-}" in
+    ''|1) ;;
+    *) printf 'FAIL: RELEASE_T1_LANES_ENFORCE=%s refused -- report-only downgrade is not allowed; always enforcing\n' "$RELEASE_T1_LANES_ENFORCE" >&2; exit 1 ;;
+esac
 
 ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null) || { echo "ENV: not in a git checkout"; exit 2; }
 AUTOPILOT=${1:-$ROOT/scripts/release/autopilot.sh}
@@ -41,12 +46,11 @@ PARITY=$ROOT/scripts/check_model_parity.sh
 TMP=$(mktemp -d) || { echo "ENV: mktemp failed"; exit 2; }
 trap 'rm -rf -- "${TMP:?}"' EXIT
 
-# finish BAD: the verdict in the current mode (see MODE above).
+# finish BAD: fail-closed verdict (see MODE above).
 finish() {
     [ "$1" = 0 ] && exit 0
-    [ "${RELEASE_T1_LANES_ENFORCE:-0}" = 1 ] && exit 1
-    echo "REPORT: a case or a mutant landed wrong -- report mode (L31: blocks only after three green nights; RELEASE_T1_LANES_ENFORCE=1 enforces)"
-    exit 0
+    echo "FAIL: a case or a mutant landed wrong" >&2
+    exit 1
 }
 
 # The harness: say/die as the autopilot defines them, run_step from $SEL, and lanes that sleep then
@@ -175,7 +179,7 @@ bad=0
 if why=$(check "$AUTOPILOT" real); then echo "ok    the join holds (12 cases), the dogfood lane is not started under the policy and no line claims a dogfood GO then, dogfood's target dir is its own, parity takes the GPU lock"
 else echo "FAIL  the autopilot's T-1 lanes: $why"; bad=1; fi
 
-# The mutants run whatever the real tree did, so report mode prints every line before its verdict.
+# The mutants run whatever the real tree did, so every failure line prints before the verdict.
 fails=0; nm=0
 mutant() { # mutant NAME SED-EXPR
     nm=$((nm + 1))
