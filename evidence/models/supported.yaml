@@ -68,8 +68,8 @@ models:
   cited_by:
   - README.md:39
   - README.md:46
-  - README.md:194
-  - README.md:197
+  - README.md:196
+  - README.md:199
   - book/src/cli/pull.md:17
   - book/src/cli/pull.md:19
   - book/src/examples/apr-cli-commands.md:221
