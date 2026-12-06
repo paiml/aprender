@@ -544,6 +544,30 @@ fn all_fixtures_exist_and_satisfy_contract_models() {
     assert_eq!(multi_rows.len(), 2);
     assert_eq!(multi_rows[0].1, "<urn:example:record/001>");
     assert_eq!(multi_rows[1].1, "<urn:example:record/001>");
+
+    // 5. `consumer-A` parity-check whitespace-tolerant `rdf:type` patterns (fixtures use aligned spacing)
+    let report_type_re =
+        Regex::new(r"rdf:type[[:space:]]+sh:ValidationReport").expect("valid regex");
+    let result_type_re =
+        Regex::new(r"rdf:type[[:space:]]+sh:ValidationResult").expect("valid regex");
+    assert!(
+        report_type_re.is_match(&conforms),
+        "conforms fixture must match rdf:type[[:space:]]+sh:ValidationReport"
+    );
+    assert!(
+        !result_type_re.is_match(&conforms),
+        "conforms fixture must not contain a sh:ValidationResult"
+    );
+    for failing in [&violation, &warning_only, &mixed, &bnode, &multi_bad] {
+        assert!(
+            report_type_re.is_match(failing),
+            "non-conforming report fixture must match rdf:type[[:space:]]+sh:ValidationReport"
+        );
+        assert!(
+            result_type_re.is_match(failing),
+            "non-conforming report fixture must match rdf:type[[:space:]]+sh:ValidationResult"
+        );
+    }
 }
 
 /// Validate `PROVENANCE.md` metadata, per-case `--shapes`/`--data` command
