@@ -1,0 +1,973 @@
+#!/usr/bin/env bash
+# check_pvshacl_ci_boundary.sh -- PVSHACL-001 rev3 CI boundary guard.
+#
+# Enforces two invariants from PVSHACL-001 rev3 (sec 2 R-13, sec 4 F-JENA R251,
+# sec 5 D4, sec 8, sec 10 P2):
+#   1. Workspace lock has ZERO third-party RDF/SPARQL/SHACL crates
+#      (`cargo metadata --locked --format-version 1`, checked via jq), and
+#      `tests/oracle` is never in Cargo.toml `[workspace].members` (and must be
+#      in `[workspace].exclude` whenever `tests/oracle` exists on disk).
+#   2. The Jena parity harness stays on-demand and NEVER appears in non-comment
+#      lines of `.github/workflows/ci.yml` (or `ci/sections.yml` in live mode).
+#
+# Exit codes:
+#   0  clean (all checks ran non-vacuously and passed)
+#   1  boundary violation found
+#   2  error or vacuity (missing/empty input, invalid JSON, 0 packages, bad CLI)
+#
+# Usage:
+#   bash scripts/check_pvshacl_ci_boundary.sh
+#   bash scripts/check_pvshacl_ci_boundary.sh --static-only
+#   bash scripts/check_pvshacl_ci_boundary.sh --metadata-json F --cargo-toml F --ci-yml F [--sections-yml F] [--oracle-dir D]
+#   bash scripts/check_pvshacl_ci_boundary.sh --self-test
+#   bash scripts/check_pvshacl_ci_boundary.sh --mutants
+#   bash scripts/check_pvshacl_ci_boundary.sh --help
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELF_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
+DEFAULT_REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+usage() {
+  cat <<'USAGE'
+check_pvshacl_ci_boundary.sh -- PVSHACL-001 rev3 CI boundary guard.
+
+Usage:
+  bash scripts/check_pvshacl_ci_boundary.sh [OPTIONS]
+
+Modes:
+  (default)               Run live checks: cargo metadata --locked --format-version 1,
+                          Cargo.toml [workspace], and .github/workflows/ci.yml
+                          (+ ci/sections.yml when present).
+  --static-only           Cargo-free mode for PR guard-tree: check Cargo.lock,
+                          Cargo.toml [workspace], and .github/workflows/ci.yml
+                          (+ ci/sections.yml when present).
+  --self-test             Run hermetic case table (clean, planted violations,
+                          comment-only control, and anti-vacuity checks).
+  --mutants               Mutate key checks and assert --self-test kills every mutant.
+  -h, --help              Print this help text.
+
+Fixture overrides (for hermetic testing):
+  --metadata-json FILE    Read cargo metadata JSON from FILE instead of running cargo.
+  --cargo-lock FILE       Read Cargo.lock from FILE (used with --static-only).
+  --cargo-toml FILE       Read workspace Cargo.toml from FILE.
+  --ci-yml FILE           Read CI workflow YAML from FILE.
+  --sections-yml FILE     Also scan fat-job sections YAML FILE.
+  --oracle-dir DIR        Path to check for tests/oracle directory presence.
+USAGE
+}
+
+CLEANUP_DIRS=()
+
+_rm_tmp_dir() {
+  local target="${1:-}"
+  case "$target" in
+    /tmp/?*|/var/tmp/?*|/var/folders/?*|"${TMPDIR:-/tmp}"/?*) ;;
+    *) return 0 ;;
+  esac
+  if [ -n "$target" ] && [ "$target" != "/" ] && [ -d "$target" ]; then
+    rm -rf -- "$target" || true
+  fi
+}
+
+_cleanup_all() {
+  local d
+  for d in "${CLEANUP_DIRS[@]}"; do
+    _rm_tmp_dir "$d"
+  done
+}
+
+trap '_cleanup_all' EXIT
+
+# JQ filter: given a JSON array of package name strings on stdin, emit every
+# banned third-party RDF/SPARQL/SHACL crate name (one per line, sorted unique).
+# Covers exact ecosystem names plus normalized prefix/regex families.
+jq_banned_crates_filter() {
+  cat <<'JQ'
+def exact_banned:
+  [
+    "oxigraph",
+    "oxrdf",
+    "oxrdfio",
+    "oxrdfxml",
+    "oxiri",
+    "oxttl",
+    "oxsdatatypes",
+    "oxjsonld",
+    "oxjsonld_rs",
+    "spargebra",
+    "sparesults",
+    "spareval",
+    "spargeo",
+    "sparql_service",
+    "sophia",
+    "sophia_api",
+    "sophia_iri",
+    "sophia_term",
+    "sophia_turtle",
+    "sophia_inmem",
+    "sophia_sparql",
+    "rio_api",
+    "rio_turtle",
+    "rio_xml",
+    "rudof",
+    "rudof_lib",
+    "rudof_cli",
+    "shacl",
+    "shacl_ast",
+    "shacl_validation",
+    "shacl_rdf",
+    "shacl_ir",
+    "srdf",
+    "iref",
+    "rdf_types",
+    "json_ld",
+    "locspan",
+    "nquads_syntax",
+    "turtle_syntax",
+    "rdf_dynsyn",
+    "horned_owl",
+    "horned_pretty_rdf"
+  ];
+
+def is_banned($raw):
+  ($raw | ascii_downcase | gsub("-"; "_")) as $n
+  | (exact_banned | index($n) != null)
+    or ($n | test("^ox(rdf|iri|ttl|igraph|sdatatypes|jsonld)"))
+    or ($n | test("^sparg(ebra|eo)"))
+    or ($n | test("^spa(results|eval)"))
+    or ($n | test("^sparql(_|$)"))
+    or ($n | test("^sophia(_|$)"))
+    or ($n | test("^rio_(api|turtle|xml)"))
+    or ($n | test("^rudof(_|$)"))
+    or ($n | test("^shacl(_|$)"))
+    or ($n | test("^srdf$"))
+    or ($n | test("^iref(_|$)"))
+    or ($n | test("^rdf_(types|dynsyn)"))
+    or ($n | test("^json_ld(_|$)"))
+    or ($n | test("^locspan(_|$)"))
+    or ($n | test("^(nquads|turtle)_syntax$"));
+
+map(select(is_banned(.))) | unique | .[]
+JQ
+}
+
+# check_metadata_json FILE
+# Returns: 0 clean, 1 banned crate(s) found, 2 error/vacuity.
+check_metadata_json() {
+  local meta_file="$1" pkg_count banned oracle_pkgs jq_prog viol=0
+  if [ ! -r "$meta_file" ] || [ ! -s "$meta_file" ]; then
+    printf 'ERROR (vacuity): metadata JSON missing, unreadable, or empty: %s\n' "$meta_file" >&2
+    return 2
+  fi
+  if ! pkg_count="$(jq -er '
+    if (type == "object") and (.packages | type == "array")
+       and (.packages | all((type == "object") and (.name | type == "string") and ((.name | length) > 0)))
+    then (.packages | length)
+    else error("invalid packages array")
+    end
+  ' "$meta_file" 2>/dev/null)"; then
+    printf 'ERROR (vacuity): metadata JSON invalid: %s\n' "$meta_file" >&2
+    return 2
+  fi
+  case "$pkg_count" in
+    ''|*[!0-9]*|0)
+      printf 'ERROR (vacuity): metadata JSON reported 0 packages: %s\n' "$meta_file" >&2
+      return 2
+      ;;
+  esac
+
+  jq_prog="$(jq_banned_crates_filter)"
+  if ! banned="$(jq -r "[.packages[].name] | ${jq_prog}" "$meta_file" 2>/dev/null)"; then
+    printf 'ERROR: jq failed while scanning metadata JSON: %s\n' "$meta_file" >&2
+    return 2
+  fi
+  if [ -n "$banned" ]; then
+    while IFS= read -r crate; do
+      [ -n "$crate" ] || continue
+      printf 'FAIL: banned third-party RDF/SPARQL/SHACL crate in workspace lock: %s\n' "$crate"
+    done <<<"$banned"
+    viol=1
+  fi
+
+  if ! oracle_pkgs="$(jq -r '.packages[] | select((.manifest_path // "") | test("(^|/)tests/oracle(/|$)")) | "\(.name) (\(.manifest_path))"' "$meta_file" 2>/dev/null)"; then
+    printf 'ERROR: jq failed while checking oracle manifest paths: %s\n' "$meta_file" >&2
+    return 2
+  fi
+  if [ -n "$oracle_pkgs" ]; then
+    while IFS= read -r entry; do
+      [ -n "$entry" ] || continue
+      printf 'FAIL: tests/oracle package entered workspace graph: %s\n' "$entry"
+    done <<<"$oracle_pkgs"
+    viol=1
+  fi
+
+  if [ "$viol" -ne 0 ]; then
+    return 1
+  fi
+  printf 'OK: workspace metadata scanned (%s packages), 0 banned RDF/SPARQL/SHACL crates\n' "$pkg_count"
+  return 0
+}
+
+# check_cargo_lock FILE (cargo-free static mode using the exact same jq denylist)
+# Returns: 0 clean, 1 banned crate(s) found, 2 error/vacuity.
+check_cargo_lock() {
+  local lock_file="$1" names_json pkg_count banned jq_prog
+  if [ ! -r "$lock_file" ] || [ ! -s "$lock_file" ]; then
+    printf 'ERROR (vacuity): Cargo.lock missing, unreadable, or empty: %s\n' "$lock_file" >&2
+    return 2
+  fi
+  names_json="$(awk '
+    /^\[\[package\]\]/ { in_pkg = 1; next }
+    /^\[/ { in_pkg = 0; next }
+    in_pkg && /^name = "/ {
+      s = $0
+      sub(/^name = "/, "", s)
+      sub(/".*$/, "", s)
+      if (s != "") print s
+    }
+  ' "$lock_file" | jq -R -s 'split("\n") | map(select(length > 0))' 2>/dev/null)" || {
+    printf 'ERROR (vacuity): failed to parse Cargo.lock: %s\n' "$lock_file" >&2
+    return 2
+  }
+  pkg_count="$(jq -r 'length' <<<"$names_json" 2>/dev/null || echo 0)"
+  case "$pkg_count" in
+    ''|*[!0-9]*|0)
+      printf 'ERROR (vacuity): Cargo.lock parsed 0 packages: %s\n' "$lock_file" >&2
+      return 2
+      ;;
+  esac
+  jq_prog="$(jq_banned_crates_filter)"
+  if ! banned="$(jq -r "$jq_prog" <<<"$names_json" 2>/dev/null)"; then
+    printf 'ERROR: jq failed while scanning Cargo.lock: %s\n' "$lock_file" >&2
+    return 2
+  fi
+  if [ -n "$banned" ]; then
+    while IFS= read -r crate; do
+      [ -n "$crate" ] || continue
+      printf 'FAIL: banned third-party RDF/SPARQL/SHACL crate in Cargo.lock: %s\n' "$crate"
+    done <<<"$banned"
+    return 1
+  fi
+  printf 'OK: Cargo.lock scanned (%s package entries), 0 banned RDF/SPARQL/SHACL crates\n' "$pkg_count"
+  return 0
+}
+
+# parse_workspace_arrays FILE -> prints lines "M\t<entry>" or "E\t<entry>" or "WS\t1"
+# Strips TOML comments outside single/double quotes and reads [workspace] members/exclude.
+parse_workspace_arrays() {
+  local toml_file="$1"
+  awk '
+    function strip_toml_comment(s,    i, c, q, out) {
+      q = ""; out = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q == "") {
+          if (c == "\"" || c == "\047") { q = c; out = out c }
+          else if (c == "#") break
+          else out = out c
+        } else if (q == "\"") {
+          out = out c
+          if (c == "\\" && i < length(s)) {
+            i++
+            out = out substr(s, i, 1)
+          } else if (c == "\"") {
+            q = ""
+          }
+        } else {
+          out = out c
+          if (c == "\047") q = ""
+        }
+      }
+      return out
+    }
+    function emit_strings(kind, text,    s, tok) {
+      s = text
+      while (match(s, /"([^"\\]|\\.)*"|\047[^\047]*\047/)) {
+        tok = substr(s, RSTART + 1, RLENGTH - 2)
+        printf "%s\t%s\n", kind, tok
+        s = substr(s, RSTART + RLENGTH)
+      }
+    }
+    function consume_array(kind, rest,    pos, before) {
+      pos = index(rest, "]")
+      if (pos > 0) {
+        before = substr(rest, 1, pos - 1)
+        emit_strings(kind, before)
+        in_arr = ""
+      } else {
+        emit_strings(kind, rest)
+        in_arr = kind
+      }
+    }
+    {
+      line = strip_toml_comment($0)
+      if (line ~ /^[[:space:]]*\[workspace\][[:space:]]*$/) {
+        in_ws = 1
+        in_arr = ""
+        saw_ws = 1
+        next
+      }
+      if (line ~ /^[[:space:]]*\[/) {
+        in_ws = 0
+        in_arr = ""
+        next
+      }
+      if (!in_ws) next
+      if (in_arr != "") {
+        consume_array(in_arr, line)
+        next
+      }
+      if (line ~ /^[[:space:]]*members[[:space:]]*=[[:space:]]*\[/) {
+        sub(/^[[:space:]]*members[[:space:]]*=[[:space:]]*\[/, "", line)
+        consume_array("M", line)
+        next
+      }
+      if (line ~ /^[[:space:]]*exclude[[:space:]]*=[[:space:]]*\[/) {
+        sub(/^[[:space:]]*exclude[[:space:]]*=[[:space:]]*\[/, "", line)
+        consume_array("E", line)
+        next
+      }
+    }
+    END {
+      if (saw_ws) printf "WS\t1\n"
+    }
+  ' "$toml_file"
+}
+
+norm_ws_path() {
+  local p="$1"
+  p="${p#./}"
+  while [ "${p%/}" != "$p" ]; do
+    p="${p%/}"
+  done
+  printf '%s' "$p"
+}
+
+# check_cargo_toml FILE ORACLE_DIR
+# Returns: 0 clean, 1 violation, 2 error/vacuity.
+check_cargo_toml() {
+  local toml_file="$1" oracle_dir="$2" parsed saw_ws=0 m_count=0 e_count=0
+  local has_oracle_exclude=0 viol=0 kind val norm oracle_manifest
+  if [ ! -r "$toml_file" ] || [ ! -s "$toml_file" ]; then
+    printf 'ERROR (vacuity): Cargo.toml missing, unreadable, or empty: %s\n' "$toml_file" >&2
+    return 2
+  fi
+  parsed="$(parse_workspace_arrays "$toml_file")"
+  while IFS=$'\t' read -r kind val; do
+    case "$kind" in
+      WS) saw_ws=1 ;;
+      M)
+        m_count=$((m_count + 1))
+        norm="$(norm_ws_path "$val")"
+        case "$norm" in
+          tests/oracle|tests/oracle/*|'tests/*'|'tests/**'|'*'|'**')
+            printf 'FAIL: tests/oracle must NEVER be in [workspace].members (found "%s" in %s)\n' "$val" "$toml_file"
+            viol=1
+            ;;
+        esac
+        ;;
+      E)
+        e_count=$((e_count + 1))
+        norm="$(norm_ws_path "$val")"
+        case "$norm" in
+          tests/oracle) has_oracle_exclude=1 ;;
+        esac
+        ;;
+    esac
+  done <<<"$parsed"
+
+  if [ "$saw_ws" -ne 1 ] || [ "$m_count" -eq 0 ]; then
+    printf 'ERROR (vacuity): Cargo.toml has no [workspace] section or 0 workspace.members: %s\n' "$toml_file" >&2
+    return 2
+  fi
+
+  # When tests/oracle exists on disk with Cargo.toml manifest(s), every manifest
+  # under tests/oracle must be isolated from the root workspace: either
+  # "tests/oracle" is listed in root [workspace].exclude OR the nested manifest
+  # declares its own [workspace] table (detaching it with its own Cargo.lock).
+  if [ -d "$oracle_dir" ] && [ "$has_oracle_exclude" -ne 1 ]; then
+    while IFS= read -r oracle_manifest; do
+      [ -n "$oracle_manifest" ] || continue
+      if ! grep -Eq '^[[:space:]]*\[workspace\][[:space:]]*(#.*)?$' "$oracle_manifest"; then
+        printf 'FAIL: %s is neither in root [workspace].exclude nor detached by its own [workspace] table\n' "$oracle_manifest"
+        viol=1
+      fi
+    done < <(find "$oracle_dir" -name Cargo.toml -type f | LC_ALL=C sort)
+  fi
+
+  if [ "$viol" -ne 0 ]; then
+    return 1
+  fi
+  printf 'OK: Cargo.toml [workspace] clean (%s members, %s excludes, tests/oracle isolated)\n' "$m_count" "$e_count"
+  return 0
+}
+
+# strip_yaml_comments FILE -> prints "<line_no>\t<non_comment_code>" for every
+# line with non-whitespace code remaining after quote-aware comment stripping.
+strip_yaml_comments() {
+  local yml_file="$1"
+  awk '
+    function strip_comment(s,    i, c, prev, q, out) {
+      q = ""; out = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        prev = (i > 1) ? substr(s, i - 1, 1) : ""
+        if (q == "") {
+          if (c == "\"" || c == "\047") {
+            q = c
+            out = out c
+          } else if (c == "#" && (i == 1 || prev == " " || prev == "\t")) {
+            break
+          } else {
+            out = out c
+          }
+        } else if (q == "\"") {
+          out = out c
+          if (c == "\\" && i < length(s)) {
+            i++
+            out = out substr(s, i, 1)
+          } else if (c == "\"") {
+            q = ""
+          }
+        } else {
+          out = out c
+          if (c == "\047") {
+            if (substr(s, i + 1, 1) == "\047") {
+              i++
+              out = out "\047"
+            } else {
+              q = ""
+            }
+          }
+        }
+      }
+      return out
+    }
+    {
+      code = strip_comment($0)
+      if (code ~ /[^[:space:]]/) {
+        printf "%d\t%s\n", NR, code
+      }
+    }
+  ' "$yml_file"
+}
+
+# check_ci_workflow FILE
+# Returns: 0 clean, 1 violation, 2 error/vacuity.
+check_ci_workflow() {
+  local yml_file="$1" stripped code_lines hits loc pat snippet
+  if [ ! -r "$yml_file" ] || [ ! -s "$yml_file" ]; then
+    printf 'ERROR (vacuity): CI workflow missing, unreadable, or empty: %s\n' "$yml_file" >&2
+    return 2
+  fi
+  stripped="$(strip_yaml_comments "$yml_file")"
+  code_lines="$(printf '%s\n' "$stripped" | grep -c . || true)"
+  if [ -z "$stripped" ] || [ "${code_lines:-0}" -eq 0 ]; then
+    printf 'ERROR (vacuity): CI workflow has 0 non-comment lines: %s\n' "$yml_file" >&2
+    return 2
+  fi
+
+  hits="$(awk -F'\t' '
+    {
+      ln = $1
+      code = substr($0, length(ln) + 2)
+      if (code ~ /shacl-parity/) {
+        printf "%s:%s\tshacl-parity\t%s\n", f, ln, code
+      }
+      if (code ~ /jena-tee/) {
+        printf "%s:%s\tjena-tee\t%s\n", f, ln, code
+      }
+      if (code ~ /tests\/oracle(\/|[^A-Za-z0-9_.-]|$)/) {
+        printf "%s:%s\ttests/oracle\t%s\n", f, ln, code
+      }
+      if (code ~ /JENA_HOME/) {
+        printf "%s:%s\tJENA_HOME\t%s\n", f, ln, code
+      }
+      if (code ~ /apache-jena/) {
+        printf "%s:%s\tapache-jena\t%s\n", f, ln, code
+      }
+      if (code ~ /\/bin\/shacl([^A-Za-z0-9_.-]|$)/) {
+        printf "%s:%s\t/bin/shacl\t%s\n", f, ln, code
+      }
+    }
+  ' f="$yml_file" <<<"$stripped")"
+
+  if [ -n "$hits" ]; then
+    while IFS=$'\t' read -r loc pat snippet; do
+      [ -n "$loc" ] || continue
+      printf 'FAIL: forbidden parity harness reference (%s) in %s: %s\n' "$pat" "$loc" "$snippet"
+    done <<<"$hits"
+    return 1
+  fi
+  printf 'OK: %s scanned (%s non-comment lines), 0 parity harness references\n' "$yml_file" "$code_lines"
+  return 0
+}
+
+run_boundary_check() {
+  local mode_static="$1"
+  local meta_json="$2"
+  local cargo_lock="$3"
+  local cargo_toml="$4"
+  local ci_yml="$5"
+  local sections_yml="$6"
+  local oracle_dir="$7"
+  local err_rc=0 viol_rc=0 rc=0 tmp_dir="" live_meta="" err_log=""
+
+  if ! command -v jq >/dev/null 2>&1; then
+    printf 'ERROR (vacuity): jq is required on PATH\n' >&2
+    return 2
+  fi
+
+  # 1. Dependency / lockfile check
+  if [ -n "$meta_json" ]; then
+    check_metadata_json "$meta_json"
+    rc=$?
+  elif [ "$mode_static" -eq 1 ]; then
+    check_cargo_lock "$cargo_lock"
+    rc=$?
+  else
+    if ! command -v cargo >/dev/null 2>&1; then
+      printf 'ERROR (vacuity): cargo is required on PATH in live mode\n' >&2
+      return 2
+    fi
+    if [ ! -r "$cargo_toml" ]; then
+      printf 'ERROR (vacuity): Cargo.toml missing or unreadable: %s\n' "$cargo_toml" >&2
+      return 2
+    fi
+    tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/pvshacl-meta.XXXXXX")" || return 2
+    CLEANUP_DIRS+=("$tmp_dir")
+    live_meta="${tmp_dir}/metadata.json"
+    err_log="${tmp_dir}/cargo.err"
+    if ! cargo metadata --locked --format-version 1 --manifest-path "$cargo_toml" >"$live_meta" 2>"$err_log"; then
+      printf 'ERROR (vacuity): cargo metadata --locked --format-version 1 failed:\n' >&2
+      cat "$err_log" >&2
+      _rm_tmp_dir "$tmp_dir"
+      return 2
+    fi
+    check_metadata_json "$live_meta"
+    rc=$?
+    _rm_tmp_dir "$tmp_dir"
+  fi
+  if [ "$rc" -eq 2 ]; then err_rc=2; elif [ "$rc" -ne 0 ]; then viol_rc=1; fi
+
+  # 2. Cargo.toml [workspace] members/exclude check
+  check_cargo_toml "$cargo_toml" "$oracle_dir"
+  rc=$?
+  if [ "$rc" -eq 2 ]; then err_rc=2; elif [ "$rc" -ne 0 ]; then viol_rc=1; fi
+
+  # 3. CI workflow check (.github/workflows/ci.yml + optional ci/sections.yml)
+  check_ci_workflow "$ci_yml"
+  rc=$?
+  if [ "$rc" -eq 2 ]; then err_rc=2; elif [ "$rc" -ne 0 ]; then viol_rc=1; fi
+
+  if [ -n "$sections_yml" ]; then
+    check_ci_workflow "$sections_yml"
+    rc=$?
+    if [ "$rc" -eq 2 ]; then err_rc=2; elif [ "$rc" -ne 0 ]; then viol_rc=1; fi
+  fi
+
+  if [ "$err_rc" -ne 0 ]; then
+    return 2
+  fi
+  if [ "$viol_rc" -ne 0 ]; then
+    return 1
+  fi
+  return 0
+}
+
+self_test() {
+  local td fails=0 passed=0 rc out crate
+  td="$(mktemp -d "${TMPDIR:-/tmp}/pvshacl-selftest.XXXXXX")" || return 2
+  CLEANUP_DIRS+=("$td")
+
+  assert_case() {
+    local label="$1" want_rc="$2" want_substr="$3" got_rc="$4" got_out="$5"
+    if [ "$got_rc" -ne "$want_rc" ]; then
+      printf 'FAIL  %-64s want rc=%s got rc=%s\n' "$label" "$want_rc" "$got_rc"
+      printf '%s\n' "$got_out" | sed 's/^/      | /'
+      fails=$((fails + 1))
+      return 0
+    fi
+    if [ -n "$want_substr" ] && ! grep -Fq -- "$want_substr" <<<"$got_out"; then
+      printf 'FAIL  %-64s rc=%s missing output %s\n' "$label" "$got_rc" "$want_substr"
+      printf '%s\n' "$got_out" | sed 's/^/      | /'
+      fails=$((fails + 1))
+      return 0
+    fi
+    printf 'ok    %-64s rc=%s\n' "$label" "$got_rc"
+    passed=$((passed + 1))
+  }
+
+  # Clean baseline fixtures (including near-miss non-RDF crates)
+  cat >"${td}/clean_meta.json" <<'JSON'
+{"packages":[{"name":"aprender"},{"name":"approx"},{"name":"aprender-sparse"},{"name":"chromiumoxide"},{"name":"roxmltree"},{"name":"serde_spanned"}]}
+JSON
+  cat >"${td}/clean_cargo.toml" <<'TOML'
+[workspace]
+members = [
+    ".",
+    "crates/aprender-contracts",
+    # "tests/oracle" commented out is not a member
+]
+exclude = [
+    "fuzz",
+]
+TOML
+  cat >"${td}/clean_ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      # parity harness stays out of ci.yml (shacl-parity)
+      # jena-tee tests/oracle/ JENA_HOME apache-jena /bin/shacl
+      - name: Run unit tests
+        run: echo ok # shacl-parity comment only
+YML
+  cat >"${td}/clean_lock.toml" <<'LOCK'
+[[package]]
+name = "aprender"
+version = "0.76.0"
+
+[[package]]
+name = "serde"
+version = "1.0.219"
+LOCK
+
+  # 1. Clean metadata + clean Cargo.toml + clean ci.yml (with comment-only mentions) -> rc=0
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "clean workspace + comment-only ci.yml mentions" 0 "OK:" "$rc" "$out"
+
+  # 2. Planted RDF/SPARQL/SHACL crates in metadata JSON -> rc=1 naming offending crate
+  for crate in oxrdf oxrdf_custom spargebra oxigraph sophia_turtle rudof rio_turtle shacl shacl_validation iref json-ld srdf sparesults oxttl; do
+    printf '{"packages":[{"name":"aprender"},{"name":"%s"}]}\n' "$crate" >"${td}/bad_meta.json"
+    out="$(bash "$SELF_PATH" --metadata-json "${td}/bad_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+    rc=$?
+    assert_case "planted crate in metadata: ${crate}" 1 "$crate" "$rc" "$out"
+  done
+
+  printf '{"packages":[{"name":"aprender","manifest_path":"/repo/Cargo.toml"},{"name":"helper","manifest_path":"/repo/tests/oracle/Cargo.toml"}]}\n' >"${td}/oracle_path_meta.json"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/oracle_path_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "tests/oracle manifest_path pulled into workspace graph" 1 "tests/oracle" "$rc" "$out"
+
+  # 3. Cargo.toml tests/oracle workspace membership & isolation rules
+  cat >"${td}/oracle_member.toml" <<'TOML'
+[workspace]
+members = [
+    ".",
+    "tests/oracle",
+]
+TOML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_member.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "tests/oracle planted in workspace.members (double-quoted)" 1 "tests/oracle" "$rc" "$out"
+
+  cat >"${td}/oracle_member_sq.toml" <<'TOML'
+[workspace]
+members = ['.', 'tests/oracle/']
+TOML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_member_sq.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "tests/oracle/ planted in workspace.members (single-quoted)" 1 "tests/oracle" "$rc" "$out"
+
+  cat >"${td}/oracle_member_glob.toml" <<'TOML'
+[workspace]
+members = [".", "tests/*"]
+TOML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_member_glob.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "tests/* glob planted in workspace.members" 1 "tests/*" "$rc" "$out"
+
+  mkdir -p "${td}/oracle_unisolated"
+  printf '[package]\nname = "ont-oracle"\nversion = "0.0.0"\n' >"${td}/oracle_unisolated/Cargo.toml"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/oracle_unisolated" 2>&1)"
+  rc=$?
+  assert_case "tests/oracle Cargo.toml unisolated (no exclude, no [workspace])" 1 "detached" "$rc" "$out"
+
+  cat >"${td}/oracle_excluded.toml" <<'TOML'
+[workspace]
+members = ["."]
+exclude = ["tests/oracle"]
+TOML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_excluded.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/oracle_unisolated" 2>&1)"
+  rc=$?
+  assert_case "tests/oracle Cargo.toml isolated via root workspace.exclude" 0 "OK:" "$rc" "$out"
+
+  mkdir -p "${td}/oracle_detached"
+  printf '[package]\nname = "ont-oracle"\nversion = "0.0.0"\n\n[workspace]\n' >"${td}/oracle_detached/Cargo.toml"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/oracle_detached" 2>&1)"
+  rc=$?
+  assert_case "tests/oracle Cargo.toml isolated via own [workspace] table" 0 "OK:" "$rc" "$out"
+
+  # 4. Forbidden parity harness references in ci.yml -> rc=1
+  cat >"${td}/ci_shacl_parity.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_shacl_parity.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted make shacl-parity in ci.yml" 1 "shacl-parity" "$rc" "$out"
+
+  cat >"${td}/ci_jena_tee.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: bash scripts/jena-tee.sh
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_jena_tee.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted jena-tee in ci.yml" 1 "jena-tee" "$rc" "$out"
+
+  cat >"${td}/ci_jena_home.yml" <<'YML'
+jobs:
+  p:
+    env:
+      JENA_HOME: /opt/jena
+    steps:
+      - run: echo ok
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_jena_home.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted JENA_HOME in ci.yml" 1 "JENA_HOME" "$rc" "$out"
+
+  cat >"${td}/ci_oracle_path.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: cat tests/oracle/shacl-parity.jsonl
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_oracle_path.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted tests/oracle/ in ci.yml" 1 "tests/oracle" "$rc" "$out"
+
+  cat >"${td}/ci_apache_jena.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: curl -fsSL https://downloads.apache.org/jena/binaries/apache-jena-5.6.0.tar.gz
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_apache_jena.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted apache-jena in ci.yml" 1 "apache-jena" "$rc" "$out"
+
+  cat >"${td}/ci_bin_shacl.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: /opt/jena/bin/shacl validate --shapes a.ttl --data b.ttl
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_bin_shacl.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted /bin/shacl in ci.yml" 1 "/bin/shacl" "$rc" "$out"
+
+  # sections.yml also caught when passed
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --sections-yml "${td}/ci_shacl_parity.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted make shacl-parity in ci/sections.yml" 1 "shacl-parity" "$rc" "$out"
+
+  # 5. Static-only mode (Cargo.lock)
+  out="$(bash "$SELF_PATH" --static-only --cargo-lock "${td}/clean_lock.toml" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "static-only clean Cargo.lock" 0 "OK:" "$rc" "$out"
+
+  cat >"${td}/bad_lock.toml" <<'LOCK'
+[[package]]
+name = "aprender"
+version = "0.76.0"
+
+[[package]]
+name = "oxrdf"
+version = "0.2.0"
+LOCK
+  out="$(bash "$SELF_PATH" --static-only --cargo-lock "${td}/bad_lock.toml" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "static-only planted oxrdf in Cargo.lock" 1 "oxrdf" "$rc" "$out"
+
+  # 6. Anti-vacuity checks -> rc=2
+  : >"${td}/empty.json"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/empty.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "vacuity: empty metadata JSON" 2 "vacuity" "$rc" "$out"
+
+  printf '{"packages":[]}\n' >"${td}/zero_pkgs.json"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/zero_pkgs.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "vacuity: 0 packages in metadata JSON" 2 "vacuity" "$rc" "$out"
+
+  printf '{not valid json\n' >"${td}/bad_json.json"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/bad_json.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "vacuity: malformed metadata JSON" 2 "vacuity" "$rc" "$out"
+
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/missing_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "vacuity: missing ci.yml" 2 "vacuity" "$rc" "$out"
+
+  : >"${td}/empty_ci.yml"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/empty_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "vacuity: empty ci.yml" 2 "vacuity" "$rc" "$out"
+
+  printf '# only comments\n' >"${td}/comments_only_ci.yml"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/comments_only_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "vacuity: comments-only ci.yml" 2 "vacuity" "$rc" "$out"
+
+  printf '[workspace]\nmembers = []\n' >"${td}/empty_members.toml"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/empty_members.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "vacuity: Cargo.toml with 0 workspace.members" 2 "vacuity" "$rc" "$out"
+
+  : >"${td}/empty_lock.toml"
+  out="$(bash "$SELF_PATH" --static-only --cargo-lock "${td}/empty_lock.toml" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "vacuity: empty Cargo.lock in static-only mode" 2 "vacuity" "$rc" "$out"
+
+  _rm_tmp_dir "$td"
+
+  printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 30 ]
+}
+
+run_mutants() {
+  local td n=0 bad=0 name expr rc
+  td="$(mktemp -d "${TMPDIR:-/tmp}/pvshacl-mutants.XXXXXX")" || return 2
+  CLEANUP_DIRS+=("$td")
+  if ! bash "$SELF_PATH" --self-test >/dev/null 2>&1; then
+    printf 'BROKEN: baseline --self-test failed before mutation\n' >&2
+    _rm_tmp_dir "$td"
+    return 1
+  fi
+
+  while IFS=$'\t' read -r name expr; do
+    [ -n "$name" ] || continue
+    n=$((n + 1))
+    sed -E "$expr" "$SELF_PATH" >"${td}/${name}.sh"
+    if cmp -s "$SELF_PATH" "${td}/${name}.sh"; then
+      printf 'BROKEN: mutant %s changed nothing\n' "$name"
+      bad=$((bad + 1))
+      continue
+    fi
+    bash "${td}/${name}.sh" --self-test >/dev/null 2>&1
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      printf 'killed:   %s\n' "$name"
+    else
+      printf 'SURVIVED: %s\n' "$name"
+      bad=$((bad + 1))
+    fi
+  done <<'MUTANTS'
+m1_drop_ox_regex	s/\^ox\(rdf\|iri\|ttl\|igraph\|sdatatypes\|jsonld\)/^never_matches_ox/
+m2_drop_shacl_parity	s/code ~ \/shacl-parity\//code ~ \/never_matches_sp\//
+m3_drop_jena_tee	s/code ~ \/jena-tee\//code ~ \/never_matches_jt\//
+m4_drop_jena_home	s/code ~ \/JENA_HOME\//code ~ \/never_matches_jh\//
+m5_drop_oracle_member	s/tests\/oracle\|tests\/oracle\/\*/never_matches_oracle/
+m6_drop_oracle_isolation	s/if \[ -d "\$oracle_dir" \] && \[ "\$has_oracle_exclude" -ne 1 \]; then/if false; then/
+m7_drop_zero_pkg_vacuity	s/''\|\*\[!0-9\]\*\|0\)/''|*[!0-9]*)/
+m8_drop_comment_strip	s/else if \(c == "#" && \(i == 1 \|\| prev == " " \|\| prev == "\\t"\)\) \{/else if (0) {/
+m9_drop_bin_shacl	s/code ~ \/\\\/bin\\\/shacl/code ~ \/never_matches_shacl/
+m10_drop_apache_jena	s/code ~ \/apache-jena\//code ~ \/never_matches_aj\//
+m11_drop_oracle_path_meta	s/\(\^\|\/\)tests\/oracle\(\/\|\$\)/^never_matches_oracle_path$/
+MUTANTS
+
+  _rm_tmp_dir "$td"
+  printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
+  [ "$bad" -eq 0 ] && [ "$n" -ge 11 ]
+}
+
+main() {
+  local mode="check"
+  local mode_static=0
+  local meta_json=""
+  local cargo_lock="${DEFAULT_REPO_ROOT}/Cargo.lock"
+  local cargo_toml="${DEFAULT_REPO_ROOT}/Cargo.toml"
+  local ci_yml="${DEFAULT_REPO_ROOT}/.github/workflows/ci.yml"
+  local ci_yml_explicit=0
+  local sections_yml=""
+  local oracle_dir="${DEFAULT_REPO_ROOT}/tests/oracle"
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --self-test)
+        mode="self-test"
+        shift
+        ;;
+      --mutants)
+        mode="mutants"
+        shift
+        ;;
+      --static-only)
+        mode_static=1
+        shift
+        ;;
+      --metadata-json)
+        [ $# -ge 2 ] || { printf 'ERROR: --metadata-json requires a file argument\n' >&2; exit 2; }
+        meta_json="$2"
+        shift 2
+        ;;
+      --cargo-lock)
+        [ $# -ge 2 ] || { printf 'ERROR: --cargo-lock requires a file argument\n' >&2; exit 2; }
+        cargo_lock="$2"
+        shift 2
+        ;;
+      --cargo-toml)
+        [ $# -ge 2 ] || { printf 'ERROR: --cargo-toml requires a file argument\n' >&2; exit 2; }
+        cargo_toml="$2"
+        shift 2
+        ;;
+      --ci-yml)
+        [ $# -ge 2 ] || { printf 'ERROR: --ci-yml requires a file argument\n' >&2; exit 2; }
+        ci_yml="$2"
+        ci_yml_explicit=1
+        shift 2
+        ;;
+      --sections-yml)
+        [ $# -ge 2 ] || { printf 'ERROR: --sections-yml requires a file argument\n' >&2; exit 2; }
+        sections_yml="$2"
+        shift 2
+        ;;
+      --oracle-dir)
+        [ $# -ge 2 ] || { printf 'ERROR: --oracle-dir requires a directory argument\n' >&2; exit 2; }
+        oracle_dir="$2"
+        shift 2
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        printf 'ERROR: unknown argument: %s\n' "$1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  if [ "$mode" = "self-test" ]; then
+    self_test
+    exit $?
+  fi
+  if [ "$mode" = "mutants" ]; then
+    run_mutants
+    exit $?
+  fi
+
+  # In live default mode (when --ci-yml was not overridden), also scan ci/sections.yml
+  # if present so fat-job section definitions cannot bypass the ci.yml parity boundary.
+  if [ "$ci_yml_explicit" -eq 0 ] && [ -z "$sections_yml" ] && [ -f "${DEFAULT_REPO_ROOT}/ci/sections.yml" ]; then
+    sections_yml="${DEFAULT_REPO_ROOT}/ci/sections.yml"
+  fi
+
+  run_boundary_check "$mode_static" "$meta_json" "$cargo_lock" "$cargo_toml" "$ci_yml" "$sections_yml" "$oracle_dir"
+  exit $?
+}
+
+main "$@"

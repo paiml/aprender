@@ -1810,6 +1810,16 @@ jobs:
         run: |
           setsid --wait bash scripts/check_readme_claims.sh --claim contract_count
           setsid --wait bash scripts/check_readme_claims.sh --claim no_counts
+      # PVSHACL-001 rev3 (§2 R-13, §4 F-JENA R251, §5 D4, §8, §10 P2):
+      # check_pvshacl_ci_boundary.sh runs cargo metadata in live mode (classified
+      # --cargo-only by guard_tree.sh, wired in guard-cargo-steps). Run its
+      # cargo-free --self-test and --static-only checks (Cargo.lock, Cargo.toml
+      # workspace isolation, and ci.yml/sections.yml parity exclusion) on every
+      # pull_request here.
+      - name: "PVSHACL-001 CI boundary on PR (self-test, lockfile, manifest, ci.yml)"
+        run: |
+          setsid --wait bash scripts/check_pvshacl_ci_boundary.sh --self-test
+          setsid --wait bash scripts/check_pvshacl_ci_boundary.sh --static-only
       - name: "Guard jobs run all: no fail-fast step over baseline, every guard script reachable (#4415)"
         run: |
           setsid --wait bash scripts/check_guard_steps_run_all.sh --self-test
@@ -2908,6 +2918,16 @@ jobs:
           setsid --wait bash scripts/check_cascade_converges.sh
       - name: "GHSA guard must still turn RED (case table)"
         run: setsid --wait bash scripts/check_no_ghsa_banned_crates.sh --self-test
+      # PVSHACL-001 rev3 (§2 R-13, §4 F-JENA R251, §5 D4, §8, §10 P2):
+      # Workspace lock (`cargo metadata --locked --format-version 1`) carries 0
+      # third-party RDF/SPARQL/SHACL crates, oracle crates stay isolated from the
+      # workspace, and the parity harness stays on-demand (never in ci.yml).
+      # Wired here in guard-cargo-steps because the live check invokes cargo metadata
+      # (classified --cargo-only by guard_tree.sh).
+      - name: "PVSHACL-001 CI boundary: 0 RDF/SPARQL crates in workspace lock, parity harness out of ci.yml"
+        run: |
+          setsid --wait bash scripts/check_pvshacl_ci_boundary.sh --self-test
+          setsid --wait bash scripts/check_pvshacl_ci_boundary.sh
       # MOVED from guard-tree to guard-cargo (BSE-02, PMAT-1064): the guard
       # this step calls, check_nextest_config_keys.sh, invokes `cargo nextest
       # run` directly -- a bare `cargo ` token in its own source -- so it is
