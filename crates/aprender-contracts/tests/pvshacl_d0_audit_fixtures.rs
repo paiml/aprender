@@ -1,14 +1,22 @@
 //! Verify documented consumer read-contract models against captured Apache Jena
-//! SHACL 5.6.0 fixtures, verify fixture provenance (command, version output,
-//! date, and SHA-256 digests), and validate the Markdown tables in
+//! SHACL 5.6.0 fixtures, verify fixture provenance (recorded command, version
+//! output, date, per-case `--shapes`/`--data` pairing, and SHA-256 digests),
+//! and validate the Markdown table structure in
 //! `docs/audits/pvshacl-d0-consumer-audit.md` (`aprender#8039`).
 //!
-//! **Scope caveat:** The helper functions in this file (`says_conforms_true`,
-//! `consumer_c_two_space_conforms`, `consumer_b_severity_judge`) **model** the
-//! documented read contracts of external consumers; they do **not** execute or
-//! test the real external consumer scripts. A change to an external consumer
-//! will not fail these tests, and helper return values do not exercise real
-//! process exit codes or stdout/stderr stream separation.
+//! **Scope caveats:**
+//! - The helper functions in this file (`says_conforms_true`,
+//!   `consumer_c_two_space_conforms`, `consumer_b_severity_judge`) **model**
+//!   the documented read contracts of external consumers; they do **not**
+//!   execute or test the real external consumer scripts. A change to an
+//!   external consumer will not fail these tests, and helper return values do
+//!   not exercise real process exit codes or stdout/stderr stream separation.
+//! - `validate_audit_doc` checks only Markdown table structure, caveats,
+//!   absence of local path fragments, and the presence of documented literal
+//!   pattern strings in the audit doc; it does not prove that any external
+//!   consumer actually uses those patterns.
+//! - Exit-code and stream cells in `PROVENANCE.md` are recorded capture
+//!   metadata checked for format/consistency, not measured from a capture log.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -225,6 +233,14 @@ fn strip_md_code(cell: &str) -> &str {
     cell.trim().trim_matches('*').trim_matches('`').trim()
 }
 
+/// Validate the Markdown table structure, caveats, absence of local path
+/// fragments, and presence of documented literal contract strings in
+/// `docs/audits/pvshacl-d0-consumer-audit.md`.
+///
+/// Checking `parse_col` for literal strings (such as
+/// `sh:conforms[[:space:]]+false;`) verifies only that the document retains
+/// the documented text; it does not prove that an external consumer actually
+/// uses that pattern.
 fn validate_audit_doc(doc: &str) -> Result<(), String> {
     // 1. Section 1: Consumer Read Contracts table
     let sec1 =
@@ -294,6 +310,8 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
                 "Section 1 row has invalid Locked --fail-on value `{fail_on}`: {row:?}"
             ));
         }
+        // Document-presence checks only (verifies the doc retains these
+        // documented literal strings, not that external consumers run them).
         if consumer.contains("consumer-A")
             && parse_col.contains("Apache Jena SHACL version 5.6.0")
             && parse_col.contains("sh:conforms[[:space:]]+false;")
@@ -528,26 +546,30 @@ fn all_fixtures_exist_and_satisfy_contract_models() {
     assert_eq!(multi_rows[1].1, "<urn:example:record/001>");
 }
 
-#[test]
-fn provenance_records_version_command_date_and_matches_fixture_hashes() {
-    let prov = fixture("PROVENANCE.md");
-    assert!(
-        prov.contains("Apache Jena SHACL version 5.6.0"),
-        "PROVENANCE.md must record exact Jena 5.6.0 --version output"
-    );
-    assert!(
-        prov.contains("not reproducible from this repository"),
-        "PROVENANCE.md must state that the capture run is not reproducible from this repository"
-    );
-    assert!(
-        !prov.contains("shacl v "),
-        "PROVENANCE.md must not claim uncaptured `shacl v` equivalence"
-    );
-    for forbidden_path in ["/mnt/", "/home/", "/Users/", "/tmp/"] {
-        assert!(
-            !prov.contains(forbidden_path),
-            "PROVENANCE.md must not contain local path `{forbidden_path}`"
+/// Validate `PROVENANCE.md` metadata, per-case `--shapes`/`--data` command
+/// pairing, and fixture SHA-256 digests against the files in `fixture_dir()`.
+///
+/// Note: exit-code and stream cells are recorded metadata checked for
+/// format/consistency only; no fixture file records a process exit code.
+fn validate_provenance(prov: &str) -> Result<(), String> {
+    if !prov.contains("Apache Jena SHACL version 5.6.0") {
+        return Err("PROVENANCE.md must record exact Jena 5.6.0 --version output".into());
+    }
+    if !prov.contains("not reproducible from this repository") {
+        return Err(
+            "PROVENANCE.md must state that the capture run is not reproducible from this repository"
+                .into(),
         );
+    }
+    if prov.contains("shacl v ") {
+        return Err("PROVENANCE.md must not claim uncaptured `shacl v` equivalence".into());
+    }
+    for forbidden_path in ["/mnt/", "/home/", "/Users/", "/tmp/"] {
+        if prov.contains(forbidden_path) {
+            return Err(format!(
+                "PROVENANCE.md must not contain local path `{forbidden_path}`"
+            ));
+        }
     }
 
     let date_re = Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("valid regex");
@@ -573,16 +595,23 @@ fn provenance_records_version_command_date_and_matches_fixture_hashes() {
     ];
 
     // Check Captured Output Fixtures table
-    let out_sec = extract_section(&prov, "## Captured Output Fixtures")
-        .expect("PROVENANCE.md missing `## Captured Output Fixtures`");
-    let (out_headers, out_rows) =
-        parse_first_table(out_sec).expect("valid Captured Output Fixtures table");
-    assert_eq!(out_headers.len(), 6);
-    assert_eq!(
-        out_rows.len(),
-        expected_outputs.len(),
-        "PROVENANCE.md Captured Output Fixtures must cover every captured output fixture"
-    );
+    let out_sec = extract_section(prov, "## Captured Output Fixtures")
+        .ok_or_else(|| "PROVENANCE.md missing `## Captured Output Fixtures`".to_string())?;
+    let (out_headers, out_rows) = parse_first_table(out_sec)
+        .map_err(|e| format!("invalid Captured Output Fixtures table: {e}"))?;
+    if out_headers.len() != 6 {
+        return Err(format!(
+            "Captured Output Fixtures expected 6 columns, got {}",
+            out_headers.len()
+        ));
+    }
+    if out_rows.len() != expected_outputs.len() {
+        return Err(format!(
+            "PROVENANCE.md Captured Output Fixtures expected {} rows, got {}",
+            expected_outputs.len(),
+            out_rows.len()
+        ));
+    }
 
     let mut seen_outputs = HashSet::new();
     for row in &out_rows {
@@ -593,107 +622,164 @@ fn provenance_records_version_command_date_and_matches_fixture_hashes() {
         let date = strip_md_code(&row[4]);
         let recorded_sha = strip_md_code(&row[5]);
 
-        assert!(
-            expected_outputs.contains(&name),
-            "unexpected output fixture in PROVENANCE.md: {name}"
-        );
-        assert!(
-            seen_outputs.insert(name),
-            "duplicate output fixture row in PROVENANCE.md: {name}"
-        );
+        if !expected_outputs.contains(&name) {
+            return Err(format!(
+                "unexpected output fixture in PROVENANCE.md: {name}"
+            ));
+        }
+        if !seen_outputs.insert(name) {
+            return Err(format!(
+                "duplicate output fixture row in PROVENANCE.md: {name}"
+            ));
+        }
         if name == "jena-5.6.0-version.txt" {
-            assert_eq!(
-                cmd, "shacl --version",
-                "version fixture command must be `shacl --version`"
-            );
-            assert_eq!(stream, "stderr", "version fixture must be pinned to stderr");
+            if cmd != "shacl --version" {
+                return Err(format!(
+                    "version fixture command must be `shacl --version`, got `{cmd}`"
+                ));
+            }
+            if stream != "stderr" {
+                return Err(format!(
+                    "version fixture must be pinned to stderr, got `{stream}`"
+                ));
+            }
         } else {
-            assert_eq!(
-                stream, "stdout",
-                "report fixture {name} must be pinned to stdout"
-            );
+            if stream != "stdout" {
+                return Err(format!(
+                    "report fixture {name} must be pinned to stdout, got `{stream}`"
+                ));
+            }
             let tokens: Vec<&str> = cmd.split_whitespace().collect();
-            assert_eq!(
-                tokens.len(),
-                6,
-                "report command for {name} must have 6 tokens (`shacl validate --shapes <file> --data <file>`), got `{cmd}`"
-            );
-            assert_eq!(tokens[0], "shacl");
-            assert_eq!(tokens[1], "validate");
-            assert_eq!(tokens[2], "--shapes");
-            assert_eq!(tokens[4], "--data");
+            if tokens.len() != 6 {
+                return Err(format!(
+                    "report command for {name} must have 6 tokens (`shacl validate --shapes <file> --data <file>`), got `{cmd}`"
+                ));
+            }
+            if tokens[0] != "shacl"
+                || tokens[1] != "validate"
+                || tokens[2] != "--shapes"
+                || tokens[4] != "--data"
+            {
+                return Err(format!(
+                    "unexpected report command syntax for {name}: `{cmd}`"
+                ));
+            }
             let shapes_file = tokens[3];
             let data_file = tokens[5];
-            assert!(
-                expected_inputs.contains(&shapes_file) && fixture_dir().join(shapes_file).is_file(),
-                "command for {name} references missing shapes fixture `{shapes_file}`"
-            );
-            assert!(
-                expected_inputs.contains(&data_file) && fixture_dir().join(data_file).is_file(),
-                "command for {name} references missing data fixture `{data_file}`"
-            );
+            if !expected_inputs.contains(&shapes_file) || !fixture_dir().join(shapes_file).is_file()
+            {
+                return Err(format!(
+                    "command for {name} references missing shapes fixture `{shapes_file}`"
+                ));
+            }
+            if !expected_inputs.contains(&data_file) || !fixture_dir().join(data_file).is_file() {
+                return Err(format!(
+                    "command for {name} references missing data fixture `{data_file}`"
+                ));
+            }
             let case_stem = name
                 .strip_prefix("jena-5.6.0-report-")
                 .and_then(|s| s.strip_suffix(".ttl"))
-                .expect("report fixture matches jena-5.6.0-report-<case>.ttl");
-            assert_eq!(
-                data_file,
-                format!("data-{case_stem}.ttl"),
-                "command --data argument for {name} must match fixture stem"
-            );
+                .ok_or_else(|| {
+                    format!("report fixture does not match jena-5.6.0-report-<case>.ttl: {name}")
+                })?;
+            let expected_shapes = if case_stem == "multi-bad" {
+                "shapes-multi.ttl"
+            } else {
+                "shapes.ttl"
+            };
+            if shapes_file != expected_shapes {
+                return Err(format!(
+                    "command --shapes argument for {name} must be `{expected_shapes}`, got `{shapes_file}`"
+                ));
+            }
+            let expected_data = format!("data-{case_stem}.ttl");
+            if data_file != expected_data {
+                return Err(format!(
+                    "command --data argument for {name} must be `{expected_data}`, got `{data_file}`"
+                ));
+            }
         }
-        assert_eq!(exit_code, "0", "unexpected exit code for {name}");
-        assert!(
-            date_re.is_match(date),
-            "capture date for {name} must be YYYY-MM-DD, got `{date}`"
-        );
+        if exit_code != "0" {
+            return Err(format!(
+                "unexpected recorded exit code for {name}: `{exit_code}`"
+            ));
+        }
+        if !date_re.is_match(date) {
+            return Err(format!(
+                "capture date for {name} must be YYYY-MM-DD, got `{date}`"
+            ));
+        }
 
         let actual_sha = sha256_hex(&fixture_bytes(name));
-        assert_eq!(
-            recorded_sha, actual_sha,
-            "SHA-256 mismatch for captured output fixture {name}"
-        );
+        if recorded_sha != actual_sha {
+            return Err(format!(
+                "SHA-256 mismatch for captured output fixture {name}: recorded {recorded_sha}, actual {actual_sha}"
+            ));
+        }
     }
-    assert_eq!(seen_outputs.len(), expected_outputs.len());
+    if seen_outputs.len() != expected_outputs.len() {
+        return Err("PROVENANCE.md Captured Output Fixtures count mismatch".into());
+    }
 
     // Check Synthetic Input Fixtures table
-    let in_sec = extract_section(&prov, "## Synthetic Input Fixtures")
-        .expect("PROVENANCE.md missing `## Synthetic Input Fixtures`");
-    let (in_headers, in_rows) =
-        parse_first_table(in_sec).expect("valid Synthetic Input Fixtures table");
-    assert_eq!(in_headers.len(), 3);
-    assert_eq!(
-        in_rows.len(),
-        expected_inputs.len(),
-        "PROVENANCE.md Synthetic Input Fixtures must cover every input fixture"
-    );
+    let in_sec = extract_section(prov, "## Synthetic Input Fixtures")
+        .ok_or_else(|| "PROVENANCE.md missing `## Synthetic Input Fixtures`".to_string())?;
+    let (in_headers, in_rows) = parse_first_table(in_sec)
+        .map_err(|e| format!("invalid Synthetic Input Fixtures table: {e}"))?;
+    if in_headers.len() != 3 {
+        return Err(format!(
+            "Synthetic Input Fixtures expected 3 columns, got {}",
+            in_headers.len()
+        ));
+    }
+    if in_rows.len() != expected_inputs.len() {
+        return Err(format!(
+            "PROVENANCE.md Synthetic Input Fixtures expected {} rows, got {}",
+            expected_inputs.len(),
+            in_rows.len()
+        ));
+    }
 
     let mut seen_inputs = HashSet::new();
     for row in &in_rows {
         let name = strip_md_code(&row[0]);
         let recorded_sha = strip_md_code(&row[2]);
-        assert!(
-            expected_inputs.contains(&name),
-            "unexpected input fixture in PROVENANCE.md: {name}"
-        );
-        assert!(
-            seen_inputs.insert(name),
-            "duplicate input fixture row in PROVENANCE.md: {name}"
-        );
+        if !expected_inputs.contains(&name) {
+            return Err(format!("unexpected input fixture in PROVENANCE.md: {name}"));
+        }
+        if !seen_inputs.insert(name) {
+            return Err(format!(
+                "duplicate input fixture row in PROVENANCE.md: {name}"
+            ));
+        }
         let content = fixture(name);
         for forbidden_path in ["/mnt/", "/home/", "/Users/", "/tmp/"] {
-            assert!(
-                !content.contains(forbidden_path),
-                "fixture {name} must not contain local path `{forbidden_path}`"
-            );
+            if content.contains(forbidden_path) {
+                return Err(format!(
+                    "fixture {name} must not contain local path `{forbidden_path}`"
+                ));
+            }
         }
         let actual_sha = sha256_hex(content.as_bytes());
-        assert_eq!(
-            recorded_sha, actual_sha,
-            "SHA-256 mismatch for synthetic input fixture {name}"
-        );
+        if recorded_sha != actual_sha {
+            return Err(format!(
+                "SHA-256 mismatch for synthetic input fixture {name}: recorded {recorded_sha}, actual {actual_sha}"
+            ));
+        }
     }
-    assert_eq!(seen_inputs.len(), expected_inputs.len());
+    if seen_inputs.len() != expected_inputs.len() {
+        return Err("PROVENANCE.md Synthetic Input Fixtures count mismatch".into());
+    }
+
+    Ok(())
+}
+
+#[test]
+fn provenance_records_version_command_date_and_matches_fixture_hashes() {
+    let prov = fixture("PROVENANCE.md");
+    validate_provenance(&prov)
+        .unwrap_or_else(|err| panic!("PROVENANCE.md failed validation: {err}"));
 }
 
 #[test]
@@ -749,10 +835,38 @@ not reproducible from this repository
         validate_audit_doc(&bad_stream_doc).is_err(),
         "audit doc validator must reject Section 1 rows with invalid Stream values"
     );
+
+    // Falsifier 6: wrong --shapes fixture name in PROVENANCE.md must FAIL validation
+    let valid_prov = fixture("PROVENANCE.md");
+    let bad_multi_shapes = valid_prov.replacen(
+        "--shapes shapes-multi.ttl --data data-multi-bad.ttl",
+        "--shapes shapes.ttl --data data-multi-bad.ttl",
+        1,
+    );
+    assert_ne!(bad_multi_shapes, valid_prov);
+    let multi_err = validate_provenance(&bad_multi_shapes)
+        .expect_err("provenance validator must reject wrong --shapes name on multi-bad report");
+    assert!(
+        multi_err.contains("--shapes"),
+        "expected --shapes error on multi-bad, got: {multi_err}"
+    );
+
+    let bad_single_shapes = valid_prov.replacen(
+        "--shapes shapes.ttl --data data-conforms.ttl",
+        "--shapes shapes-multi.ttl --data data-conforms.ttl",
+        1,
+    );
+    assert_ne!(bad_single_shapes, valid_prov);
+    let single_err = validate_provenance(&bad_single_shapes)
+        .expect_err("provenance validator must reject wrong --shapes name on non-multi-bad report");
+    assert!(
+        single_err.contains("--shapes"),
+        "expected --shapes error on conforms, got: {single_err}"
+    );
 }
 
 #[test]
-fn audit_doc_tables_cover_consumers_targets_feature_scope_and_clean_vocabulary() {
+fn audit_doc_tables_cover_consumers_targets_feature_scope_and_no_local_paths() {
     let audit_path = workspace_root().join("docs/audits/pvshacl-d0-consumer-audit.md");
     let doc = std::fs::read_to_string(&audit_path)
         .unwrap_or_else(|e| panic!("missing audit doc {}: {e}", audit_path.display()));

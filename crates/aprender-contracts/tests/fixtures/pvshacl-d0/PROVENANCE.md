@@ -8,7 +8,7 @@ Apache Jena 5.6.0 `shacl` on `PATH` (no local paths or private inputs).
 - **Tool**: Apache Jena SHACL (`shacl`)
 - **Version output** (`shacl --version`, captured on stderr, exit `0`, stored in `jena-5.6.0-version.txt`): `Apache Jena SHACL version 5.6.0`
 - **Capture date (UTC)**: `2026-12-06`
-- **Reproducibility**: The capture run itself is not reproducible from this repository alone (Apache Jena 5.6.0 is not bundled or executed by this repo); tests verify the committed fixture SHA-256 digests, stream assignments, and input file references rather than re-running `shacl`.
+- **Reproducibility**: The capture run itself is not reproducible from this repository alone (Apache Jena 5.6.0 is not bundled or executed by this repo); stream and exit-code columns record the capture run metadata (no separate exit-code capture log is committed), while tests verify the committed fixture SHA-256 digests, recorded metadata format, and per-case input file references rather than re-running `shacl`.
 
 ## Captured Output Fixtures
 
