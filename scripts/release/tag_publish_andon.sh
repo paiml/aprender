@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # tag_publish_andon.sh -- a tag that is not on crates.io is not a release (PMAT-5306)
 #
-#   bash scripts/release/tag_publish_andon.sh --repo DIR --state DIR --inbox FILE --escalate FILE (--page-target T ... | --page-dry) [--window-min 120] [--max-gap-min 45] [--since ISO8601Z] [--trigger-cmd CMD] [--trigger-cooldown-min 30] [--trigger-dry]
+#   bash scripts/release/tag_publish_andon.sh --repo DIR --state DIR --inbox FILE --escalate FILE (--page-target T ... | --page-dry) [--window-min 120] [--max-gap-min 45] [--since ISO8601Z] [--trigger-cmd CMD] [--trigger-cooldown-min 30] [--trigger-timeout-sec 60] [--trigger-dry]
 #
 # Operator ruling 2026-10-30: "a release = the version is on crates.io and passed the clean-container smoke. A tag alone is
 # not a release. A tag not on crates.io within 2 h of push is an andon that pages Noah live."
 # For every v<semver> tag (no pre-release) pushed at or after --since and older than --window-min: crate `aprender` must show
 # that version on crates.io. Absent = ANDON: an inbox line EVERY run while open, an escalate line and a live page ONCE per tag.
 # When --trigger-cmd is configured (DP-8), an open andon ALSO invokes the release resource actuator (rate-limited by
-# --trigger-cooldown-min, default 30) with TAG_ANDON_{TAG,VERSION,CRATE,REPO,AGE_MIN} exported; stamp is written ONLY on rc=0.
+# --trigger-cooldown-min, default 30; bounded per tag by --trigger-timeout-sec, default 60) with TAG_ANDON_{TAG,VERSION,CRATE,REPO,AGE_MIN} exported; stamp is written ONLY on rc=0.
 # A crates.io read that fails is NOT_MEASURED: inbox line, exit 2, no page, no decision.
 # A page is stamped (once per tag) ONLY when at least one --page-target (verified with tmux has-session) accepted it; otherwise an inbox
 # line "PAGE UNDELIVERED <tag>" is written and the next run retries.
@@ -16,7 +16,7 @@
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 2
 CRATE=aprender
 repo="" state="" inbox="" esc="" win=120 gap=45 since=2026-10-30T00:00:00Z dry=0 targets=()
-trigger_cmd="" trigger_set=0 trigger_cooldown=30 trigger_dry=0 trigger_argv=()
+trigger_cmd="" trigger_set=0 trigger_cooldown=30 trigger_timeout=60 trigger_dry=0 trigger_argv=()
 usage() { printf 'tag_publish_andon: %s\n' "$*" >&2; exit 2; }
 say() { printf 'tag_publish_andon: %s\n' "$*"; }
 inbox_line() {
@@ -36,6 +36,7 @@ while [ $# -gt 0 ]; do
         --page-dry) dry=1; shift ;;
         --trigger-cmd) [ $# -ge 2 ] || usage "--trigger-cmd needs a value"; trigger_set=1; trigger_cmd=$2; shift 2 ;;
         --trigger-cooldown-min) [ $# -ge 2 ] || usage "--trigger-cooldown-min needs a value"; trigger_cooldown=$2; shift 2 ;;
+        --trigger-timeout-sec) [ $# -ge 2 ] || usage "--trigger-timeout-sec needs a value"; trigger_timeout=$2; shift 2 ;;
         --trigger-dry) trigger_dry=1; shift ;;
         *) usage "unknown argument: $1" ;;
     esac
@@ -47,6 +48,7 @@ tstamp=triggered-; [ "$trigger_dry" = 0 ] || tstamp=dry-triggered- # a --trigger
 [[ $win =~ ^[0-9]+$ ]] || usage "bad --window-min '$win'"
 [[ $gap =~ ^[0-9]+$ ]] || usage "bad --max-gap-min '$gap'"
 [[ $trigger_cooldown =~ ^[0-9]+$ ]] || usage "bad --trigger-cooldown-min '$trigger_cooldown'"
+[[ $trigger_timeout =~ ^[1-9][0-9]*$ ]] || usage "bad --trigger-timeout-sec '$trigger_timeout'"
 if [ "$trigger_set" = 1 ]; then
     [[ $trigger_cmd != *$'\n'* ]] || usage "bad --trigger-cmd: newline not allowed"
     if [[ $trigger_cmd == */* ]] && [ -f "$trigger_cmd" ] && [ -x "$trigger_cmd" ]; then
@@ -57,7 +59,7 @@ if [ "$trigger_set" = 1 ]; then
         t_exe=${trigger_argv[0]}
         case "$t_exe" in
             */*) [ -f "$t_exe" ] && [ -x "$t_exe" ] || usage "bad --trigger-cmd '$t_exe': not an executable file" ;;
-            *) type -P -- "$t_exe" > /dev/null 2>&1 || [ "$(type -t -- "$t_exe" 2> /dev/null)" = builtin ] || usage "bad --trigger-cmd '$t_exe': command not found" ;;
+            *) type -P -- "$t_exe" > /dev/null 2>&1 || usage "bad --trigger-cmd '$t_exe': command not found" ;;
         esac
     fi
 fi
@@ -113,13 +115,13 @@ trigger_due() { # trigger_due TAG: rc 0 when no valid stamp exists or --trigger-
     [[ $prev =~ ^[0-9]+$ ]] || return 0
     [ $((now - prev)) -ge $((trigger_cooldown * 60)) ]
 }
-run_trigger() { # run_trigger TAG VER AGE: invoke release resource actuator (or dry-print) with TAG_ANDON_* exported; stdin/lock-fd isolated
+run_trigger() { # run_trigger TAG VER AGE: invoke release resource actuator (or dry-print) with TAG_ANDON_* exported; stdin/lock-fd isolated, bounded by --trigger-timeout-sec
     local tag=$1 ver=$2 age=$3
     if [ "$trigger_dry" = 1 ]; then
         echo "TRIGGER (dry): ${trigger_cmd:-(no --trigger-cmd)} [TAG_ANDON_TAG=$tag TAG_ANDON_VERSION=$ver TAG_ANDON_CRATE=$CRATE TAG_ANDON_REPO=$repo TAG_ANDON_AGE_MIN=$age]"
         return 0
     fi
-    TAG_ANDON_TAG="$tag" TAG_ANDON_VERSION="$ver" TAG_ANDON_CRATE="$CRATE" TAG_ANDON_REPO="$repo" TAG_ANDON_AGE_MIN="$age" "${trigger_argv[@]}" < /dev/null 9>&-
+    TAG_ANDON_TAG="$tag" TAG_ANDON_VERSION="$ver" TAG_ANDON_CRATE="$CRATE" TAG_ANDON_REPO="$repo" TAG_ANDON_AGE_MIN="$age" timeout -k 5 -- "$trigger_timeout" "${trigger_argv[@]}" < /dev/null 9>&-
 }
 # blocking_step TAG: the first missing step visible from here
 blocking_step() {

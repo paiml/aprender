@@ -43,7 +43,7 @@ if [ "${1:-}" = --mutants ]; then
     mut gap-ignored tag_publish_andon.sh 's/-le \$((gap \* 60))/-ge 0/'
     mut lastrun-bound-dropped tag_publish_andon.sh 's/ && b=\$last$//'
     mut dry-stamps-live tag_publish_andon.sh 's/|| pstamp=dry-paged-/|| pstamp=paged-/'
-    mut undatable-is-silent tag_publish_andon.sh 's/^    \[\[ \$ts =~ \^\[0-9\]+\$ \]\] || {.*$/    [[ $ts =~ ^[0-9]+$ ]] || continue/'
+    mut undatable-is-silent tag_publish_andon.sh 's/|| { nm=1; inbox_line "NOT_MEASURED tag \$tag: cannot date it.*$/|| continue/'
     mut baseline-lightweight-zero tag_publish_andon.sh 's/b=$(G log -1 --format=%ct "refs\/tags\/$t" 2> \/dev\/null)/b=0/'
     mut push-dated-by-tagger tag_publish_andon.sh 's/^        if \[ "\$baseline" = 1 \]; then$/        if true; then/'
     mut lsremote-fail-is-absent tag_publish_andon.sh 's/^            \*) printf .origin unreadable.*$/            *) printf "tag not on origin"; return ;;/'
@@ -76,6 +76,9 @@ if [ "${1:-}" = --mutants ]; then
     mut trigger-dry-executes tag_publish_andon.sh 's/if \[ "\$trigger_dry" = 1 \]; then/if false; then/'
     mut trigger-cmd-unvalidated tag_publish_andon.sh 's/\*\/\*) \[ -f "\$t_exe" \] && \[ -x "\$t_exe" \] || usage.*$/\*\/*) ;;/'
     mut trigger-cooldown-unvalidated tag_publish_andon.sh 's/^\[\[ \$trigger_cooldown =~ .*$/:/'
+    mut trigger-timeout-dropped tag_publish_andon.sh 's/timeout -k 5 -- "\$trigger_timeout" //'
+    mut trigger-timeout-unvalidated tag_publish_andon.sh 's/^\[\[ \$trigger_timeout =~ .*$/:/'
+    mut trigger-timeout-zero-allowed tag_publish_andon.sh 's/\^\[1-9\]\[0-9\]\*\$/^[0-9]+$/'
     printf 'falsify_tag_publish_andon --mutants: %d mutants, %d not caught\n' "$n" "$miss"
     [ "$miss" = 0 ]; exit
 fi
@@ -497,7 +500,7 @@ has "multi-tag: v1.0.0 triggered" "$FX_TRIG_LOG" "TAG=v1.0.0"
 has "multi-tag: v1.0.1 triggered" "$FX_TRIG_LOG" "TAG=v1.0.1"
 g tag -d v1.0.1 > /dev/null
 
-# (g) Fail-closed usage validation for --trigger-cmd and --trigger-cooldown-min
+# (g) Fail-closed usage validation for --trigger-cmd, --trigger-cooldown-min, and --trigger-timeout-sec
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/nonexec.sh"; chmod -x "$TMP/nonexec.sh"
 bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd > /dev/null 2>&1; expect "--trigger-cmd missing value" 2 "$?"
 bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd "" > /dev/null 2>&1; expect "--trigger-cmd empty" 2 "$?"
@@ -506,6 +509,7 @@ bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/
 bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd "$TMP/nonexec.sh" > /dev/null 2>&1; expect "--trigger-cmd non-executable path" 2 "$?"
 bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd "$TMP/stub" > /dev/null 2>&1; expect "--trigger-cmd directory path" 2 "$?"
 bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd "no_such_actuator_cmd_dp8 --arg" > /dev/null 2>&1; expect "--trigger-cmd missing command on PATH" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd ":" > /dev/null 2>&1; expect "--trigger-cmd shell builtin rejected (timeout requires external exec)" 2 "$?"
 bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd $'true\necho x' > /dev/null 2>&1; expect "--trigger-cmd newline rejected" 2 "$?"
 : > "$FX_TRIG_LOG"
 andon trig-pathcmd "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "actuator.sh --from-path"
@@ -516,6 +520,49 @@ bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/
 bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cooldown-min nope > /dev/null 2>&1; expect "--trigger-cooldown-min non-numeric" 2 "$?"
 bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cooldown-min -5 > /dev/null 2>&1; expect "--trigger-cooldown-min negative" 2 "$?"
 bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cooldown-min "" > /dev/null 2>&1; expect "--trigger-cooldown-min empty" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-timeout-sec > /dev/null 2>&1; expect "--trigger-timeout-sec missing value" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-timeout-sec 0 > /dev/null 2>&1; expect "--trigger-timeout-sec zero rejected" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-timeout-sec 00 > /dev/null 2>&1; expect "--trigger-timeout-sec double-zero rejected" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-timeout-sec -1 > /dev/null 2>&1; expect "--trigger-timeout-sec negative rejected" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-timeout-sec abc > /dev/null 2>&1; expect "--trigger-timeout-sec non-numeric rejected" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-timeout-sec "" > /dev/null 2>&1; expect "--trigger-timeout-sec empty rejected" 2 "$?"
+
+# (h) Hanging actuator bounded by --trigger-timeout-sec: killed cleanly (rc=124), no cooldown stamp, subsequent tag + lastrun STILL complete
+HANG_ACT="$TMP/stub/hang_actuator.sh"
+cat > "$HANG_ACT" <<'SH'
+#!/usr/bin/env bash
+printf 'START=%s\n' "${TAG_ANDON_TAG:-}" >> "$FX_TRIG_LOG"
+if [ "${TAG_ANDON_TAG:-}" = v1.0.0 ]; then
+    sleep 5
+    printf 'FINISHED=%s\n' "${TAG_ANDON_TAG:-}" >> "$FX_TRIG_LOG"
+fi
+exit 0
+SH
+chmod +x "$HANG_ACT"
+mktag v1.0.1 35
+: > "$FX_TRIG_LOG"; : > "$FX_TMUX_LOG"
+ANDON_LIVE=1 andon trig-timeout "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$HANG_ACT" --trigger-timeout-sec 1
+expect "timeout: andon rc 1" 1 "$RC"
+has "timeout: v1.0.0 actuator started" "$FX_TRIG_LOG" "START=v1.0.0"
+hasnt "timeout: v1.0.0 hanging actuator killed before finishing sleep 5" "$FX_TRIG_LOG" "FINISHED=v1.0.0"
+has "timeout: inbox logs TRIGGER FAILED with rc=124" "$TMP/inb-trig-timeout" "TRIGGER FAILED v1.0.0 (rc=124): retrying next run"
+expect "timeout: v1.0.0 writes NO cooldown stamp" 0 "$(ls "$TMP/st-trig-timeout" | grep -c '^triggered-v1.0.0$')"
+expect "timeout: v1.0.0 still paged" 1 "$(ls "$TMP/st-trig-timeout" | grep -c '^paged-v1.0.0$')"
+expect "timeout: v1.0.0 still escalated" 1 "$(ls "$TMP/st-trig-timeout" | grep -c '^escalated-v1.0.0$')"
+has "timeout: subsequent tag v1.0.1 still got inbox line" "$TMP/inb-trig-timeout" "ANDON v1.0.1"
+expect "timeout: subsequent tag v1.0.1 still escalated" 1 "$(ls "$TMP/st-trig-timeout" | grep -c '^escalated-v1.0.1$')"
+expect "timeout: subsequent tag v1.0.1 still paged" 1 "$(ls "$TMP/st-trig-timeout" | grep -c '^paged-v1.0.1$')"
+has "timeout: subsequent tag v1.0.1 live page delivered" "$FX_TMUX_LOG" "v1.0.1"
+has "timeout: subsequent tag v1.0.1 actuator ran" "$FX_TRIG_LOG" "START=v1.0.1"
+expect "timeout: subsequent tag v1.0.1 stamped triggered" "$NOW" "$(cat "$TMP/st-trig-timeout/triggered-v1.0.1" 2> /dev/null || echo missing)"
+expect "timeout: lastrun STILL written" "$NOW" "$(cat "$TMP/st-trig-timeout/lastrun" 2> /dev/null || echo missing)"
+# Immediate retry on next tick: v1.0.0 retries because timeout did not stamp cooldown; v1.0.1 stays suppressed by cooldown
+: > "$FX_TRIG_LOG"
+ANDON_LIVE=1 andon trig-timeout "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT" --trigger-timeout-sec 5
+expect "timeout retry: only v1.0.0 retries (v1.0.1 in cooldown)" 1 "$(lines "$FX_TRIG_LOG")"
+has "timeout retry: v1.0.0 retried" "$FX_TRIG_LOG" "TAG=v1.0.0"
+expect "timeout retry: v1.0.0 now stamped" "$NOW" "$(cat "$TMP/st-trig-timeout/triggered-v1.0.0" 2> /dev/null || echo missing)"
+g tag -d v1.0.1 > /dev/null
 g tag -d v1.0.0 > /dev/null
 
 printf 'falsify_tag_publish_andon: %d passed, %d failed\n' "$pass" "$fail"
