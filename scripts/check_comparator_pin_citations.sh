@@ -512,9 +512,14 @@ PY
     expect 'R4-s build bump rolling back to 7-char prefix of a superseded pin -> RED' "$TMP/s" 1 "R4 build_commit ${OLD:0:7} matches superseded pin" "$TMP/s-main-ledger.txt" "$TMP/s-main-pin.toml"
     # R4-t (#8055 review, :170): the LIVE tree run, with no origin/main ledger, must FAIL CLOSED, not print BOOTSTRAP and pass.
     mkdir -p "$TMP/t/scripts" && cp "$ROOT/scripts/check_comparator_pin_citations.sh" "$TMP/t/scripts/check_comparator_pin_citations.sh" && cp "$ROOT/$PIN_REL" "$TMP/t/$PIN_REL" && cp "$ROOT/$LEDGER_REL" "$TMP/t/$LEDGER_REL" \
-        && git -C "$TMP/t" init -q 2> /dev/null && git -C "$TMP/t" add -A
-    tout=$(bash "$TMP/t/scripts/check_comparator_pin_citations.sh" 2>&1); trc=$?
+        && git -C "$TMP/t" init -q 2> /dev/null
+    # a CLEAN scratch tree (header-only ledger, so no R1/R2 noise): rc 1 can then come only from the missing origin/main ledger
+    grep '^#' "$ROOT/$LEDGER_REL" > "$TMP/t/$LEDGER_REL" && git -C "$TMP/t" add -A && git -C "$TMP/t" -c user.name=t -c user.email=t@t commit -q -m t 2> /dev/null
+    tout=$(LEDMISS=1 bash "$TMP/t/scripts/check_comparator_pin_citations.sh" 2>&1); trc=$?
     [ "$trc" != 0 ] && grep -qF -- 'FAIL  R4 no origin/main' <<< "$tout"; row 'R4-t live run with no origin/main ledger -> RED (fails closed, no BOOTSTRAP pass)' $? "rc=$trc: $(tr '\n' '|' <<< "$tout" | cut -c1-200)"
+    git -C "$TMP/t" update-ref refs/remotes/origin/main HEAD
+    tout=$(LEDMISS=1 bash "$TMP/t/scripts/check_comparator_pin_citations.sh" 2>&1); trc=$?
+    [ "$trc" = 0 ] && ! grep -qF -- 'FAIL  R4' <<< "$tout"; row 'R4-u control: the same clean scratch repo WITH origin/main carrying the ledger (inherited LEDMISS=1 ignored) -> green' $? "rc=$trc: $(tr '\n' '|' <<< "$tout" | cut -c1-200)"
     mutant drop-r1 '    if rel not in led:
         print(f"FAIL  R1' '    if False:
         print(f"FAIL  R1' 1 'R1 evidence/parity/new-receipt.json:1' "$TMP/c2"
@@ -585,9 +590,10 @@ fi
 
 # ---- the tree --------------------------------------------------------------------------------
 printf '=== one comparator pin is cited; every other is dated history or a fixture, by file (#3741) ===\n'
+LEDMISS=0
 MAINL=$(mktemp) || exit 2
-if git -C "$ROOT" cat-file -e "origin/main:$LEDGER_REL" 2> /dev/null; then
-    git -C "$ROOT" show "origin/main:$LEDGER_REL" > "$MAINL"
+if git -C "$ROOT" cat-file -e "origin/main:$LEDGER_REL" 2> /dev/null && git -C "$ROOT" show "origin/main:$LEDGER_REL" > "$MAINL" 2> /dev/null; then
+    :
 else
     printf 'FAIL  R4 no origin/main %s: the shrink-only floor has no comparand, so R4 fails closed (the ledger is on main; an unreadable one is not a bootstrap)\n' "$LEDGER_REL"
     rm -f -- "$MAINL"; MAINL=-; LEDMISS=1
