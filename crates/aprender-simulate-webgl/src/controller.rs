@@ -41,6 +41,29 @@ pub const MAX_SPEED_SUBSTEPS: u32 = 64;
 /// `[rel_x, rel_y, rel_z, radius_au, r, g, b, emissive]`.
 pub const INSTANCE_FLOATS: usize = 8;
 
+/// CSS selector for sibling preset `<select>` dropdowns.
+pub const PRESET_SELECT_SELECTOR: &str = "[data-sim-action=\"preset\"]";
+
+/// CSS selector for sibling speed `<select>` dropdowns.
+pub const SPEED_SELECT_SELECTOR: &str = "[data-sim-action=\"speed\"]";
+
+/// CSS selector for preset click buttons, explicitly excluding `<canvas>` so
+/// clicking or dragging `<canvas data-sim-preset="...">` never resets the sim.
+pub const PRESET_BUTTON_SELECTOR: &str = "[data-sim-preset]:not(canvas)";
+
+/// Resolve the initial preset from `<canvas data-sim-preset="...">`, defaulting
+/// to [`Preset::EarthSun`] when the attribute is absent or unrecognized.
+#[must_use]
+pub fn resolve_initial_preset(attr: Option<&str>) -> Preset {
+    attr.and_then(Preset::from_name).unwrap_or(Preset::EarthSun)
+}
+
+/// Canonical `<select>` option value corresponding to `preset`.
+#[must_use]
+pub const fn preset_select_value(preset: Preset) -> &'static str {
+    preset.as_str()
+}
+
 /// Cap the browser `devicePixelRatio` to `[1.0, MAX_DPR]` (`2.0`).
 #[must_use]
 pub fn capped_dpr(device_pixel_ratio: f64) -> f64 {
@@ -63,13 +86,14 @@ pub enum Preset {
 }
 
 impl Preset {
-    /// Parse a preset name from a DOM attribute or control value.
+    /// Parse a preset name from a DOM attribute or control value
+    /// (accepts both canonical snake_case and kebab-case aliases).
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim() {
-            "earth_sun" => Some(Self::EarthSun),
-            "inner_planets" => Some(Self::InnerPlanets),
-            "lagrange" => Some(Self::Lagrange),
+            "earth_sun" | "earth-sun" => Some(Self::EarthSun),
+            "inner_planets" | "inner-planets" => Some(Self::InnerPlanets),
+            "lagrange" | "lagrange_l4" | "lagrange-l4" => Some(Self::Lagrange),
             _ => None,
         }
     }
@@ -1016,5 +1040,40 @@ mod tests {
         ctrl2.on_context_restored();
         assert_eq!(ctrl2.context_state(), ContextState::Active);
         assert!(!ctrl2.is_playing());
+    }
+
+    #[test]
+    fn preset_button_selector_excludes_canvas() {
+        assert_eq!(PRESET_BUTTON_SELECTOR, "[data-sim-preset]:not(canvas)");
+        assert!(PRESET_BUTTON_SELECTOR.contains(":not(canvas)"));
+        assert_eq!(PRESET_SELECT_SELECTOR, "[data-sim-action=\"preset\"]");
+        assert_eq!(SPEED_SELECT_SELECTOR, "[data-sim-action=\"speed\"]");
+    }
+
+    #[test]
+    fn initial_preset_resolution_and_select_sync_value() {
+        assert_eq!(resolve_initial_preset(None), Preset::EarthSun);
+        assert_eq!(resolve_initial_preset(Some("")), Preset::EarthSun);
+        assert_eq!(resolve_initial_preset(Some("unknown")), Preset::EarthSun);
+        assert_eq!(
+            resolve_initial_preset(Some("inner_planets")),
+            Preset::InnerPlanets
+        );
+        assert_eq!(
+            resolve_initial_preset(Some("inner-planets")),
+            Preset::InnerPlanets
+        );
+        assert_eq!(resolve_initial_preset(Some("earth-sun")), Preset::EarthSun);
+        assert_eq!(resolve_initial_preset(Some("lagrange")), Preset::Lagrange);
+        assert_eq!(
+            resolve_initial_preset(Some("lagrange-l4")),
+            Preset::Lagrange
+        );
+
+        for preset in [Preset::EarthSun, Preset::InnerPlanets, Preset::Lagrange] {
+            let val = preset_select_value(preset);
+            assert_eq!(val, preset.as_str());
+            assert_eq!(Preset::from_name(val), Some(preset));
+        }
     }
 }

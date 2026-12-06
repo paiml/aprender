@@ -22,9 +22,11 @@ mod webgl;
 
 pub use boot::{boot_js, DEFAULT_LOADER_FILENAME};
 pub use controller::{
-    capped_dpr, BodyVisual, ContextState, OrbitWebController, Preset, CONTEXT_RESTORE_TIMEOUT_MS,
-    DEFAULT_FRAME_BUDGET_MS, DEFAULT_READOUT_INTERVAL_MS, DEFAULT_TRAIL_CAPACITY, INSTANCE_FLOATS,
-    MAX_DPR, MAX_SPEED_SUBSTEPS, MIN_SPEED_SUBSTEPS,
+    capped_dpr, preset_select_value, resolve_initial_preset, BodyVisual, ContextState,
+    OrbitWebController, Preset, CONTEXT_RESTORE_TIMEOUT_MS, DEFAULT_FRAME_BUDGET_MS,
+    DEFAULT_READOUT_INTERVAL_MS, DEFAULT_TRAIL_CAPACITY, INSTANCE_FLOATS, MAX_DPR,
+    MAX_SPEED_SUBSTEPS, MIN_SPEED_SUBSTEPS, PRESET_BUTTON_SELECTOR, PRESET_SELECT_SELECTOR,
+    SPEED_SELECT_SELECTOR,
 };
 pub use e2e::{
     analyze_rgba_pixels, build_e2e_html, check_bundle_budget, has_non_blank_pixels,

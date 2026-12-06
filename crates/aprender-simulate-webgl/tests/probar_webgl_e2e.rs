@@ -418,3 +418,87 @@ async fn no_webgl_fallback_shows_accessible_poster() {
     let _ = browser.close().await;
     server.stop().await;
 }
+
+#[tokio::test]
+#[ignore = "requires SIM_WASM_DIST and Chromium"]
+async fn canvas_preset_syncs_dropdown_and_ignores_canvas_click() {
+    let dist = require_dist_dir();
+    let html = build_e2e_html("sim_boot.js", Preset::InnerPlanets).expect("valid e2e HTML");
+    let server = StaticServer::start(dist, html).await;
+
+    let browser = launch_chrome_with_args(&SWIFTSHADER_CHROME_ARGS).await;
+    let mut page = browser.new_page().await.expect("new_page");
+    install_pre_navigation_error_trap(&page).await;
+    page.goto(&server.base_url).await.expect("goto index");
+    wait_for_webgl_ready(&page).await;
+
+    // On mount, <select data-sim-action="preset"> and <select data-sim-action="speed">
+    // must reflect the <canvas data-sim-preset="inner_planets"> initial preset.
+    let initial_sync_ok = page
+        .evaluate(
+            r#"(() => {
+                const presetSel = document.querySelector('[data-sim-action="preset"]');
+                const speedSel = document.querySelector('[data-sim-action="speed"]');
+                const emc = document.querySelector('[data-sim-readout="emc-id"]');
+                return presetSel !== null
+                    && speedSel !== null
+                    && emc !== null
+                    && presetSel.value === 'inner_planets'
+                    && speedSel.value === '24'
+                    && emc.textContent.trim() === 'physics/n_body_gravitational';
+            })()"#,
+        )
+        .await
+        .expect("initial preset sync evaluate")
+        .into_value::<bool>()
+        .expect("initial preset sync bool");
+    assert!(
+        initial_sync_ok,
+        "expected dropdowns and emc-id to sync with inner_planets preset on mount"
+    );
+
+    // Wait for sim-days readout to advance past 0.0 (2 Hz readout cadence).
+    poll_until(
+        &page,
+        r#"(() => {
+            const el = document.querySelector('[data-sim-readout="sim-days"]');
+            return el !== null && Number.parseFloat(el.textContent || '0') > 0.0;
+        })()"#,
+        READY_TIMEOUT,
+        "sim-days readout to advance > 0.0",
+    )
+    .await;
+
+    let before_days = page
+        .evaluate(
+            "Number.parseFloat((document.querySelector('[data-sim-readout=\"sim-days\"]') || {}).textContent || '0')",
+        )
+        .await
+        .expect("read sim-days before click")
+        .into_value::<f64>()
+        .expect("sim-days f64");
+
+    // Clicking <canvas data-sim-preset="inner_planets"> must NOT trigger a preset reset (#8061).
+    let _ = page
+        .evaluate("document.querySelector('[data-sim-canvas]').click(); true")
+        .await
+        .expect("canvas click evaluate");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    let after_days = page
+        .evaluate(
+            "Number.parseFloat((document.querySelector('[data-sim-readout=\"sim-days\"]') || {}).textContent || '0')",
+        )
+        .await
+        .expect("read sim-days after click")
+        .into_value::<f64>()
+        .expect("sim-days f64");
+    assert!(
+        after_days >= before_days,
+        "clicking <canvas data-sim-preset> reset simulation: before={before_days}, after={after_days}"
+    );
+    assert_zero_page_errors(&page).await;
+
+    let _ = browser.close().await;
+    server.stop().await;
+}

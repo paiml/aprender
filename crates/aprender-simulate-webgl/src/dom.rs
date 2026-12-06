@@ -26,7 +26,10 @@ use web_sys::{
     WheelEvent, Window,
 };
 
-use crate::controller::{OrbitWebController, Preset};
+use crate::controller::{
+    preset_select_value, resolve_initial_preset, OrbitWebController, Preset,
+    PRESET_BUTTON_SELECTOR, PRESET_SELECT_SELECTOR, SPEED_SELECT_SELECTOR,
+};
 use crate::webgl::WebGl2Renderer;
 
 /// Runtime state for a single mounted `[data-sim-canvas]` instance.
@@ -68,6 +71,36 @@ impl CanvasMount {
             let playing = self.controller.is_playing();
             let _ = btn.set_attribute("aria-pressed", if playing { "true" } else { "false" });
             btn.set_text_content(Some(if playing { "Pause" } else { "Play" }));
+        }
+    }
+
+    fn sync_preset_select(&self) {
+        let Ok(nodes) = self.root.query_selector_all(PRESET_SELECT_SELECTOR) else {
+            return;
+        };
+        let value = preset_select_value(self.controller.preset());
+        for i in 0..nodes.length() {
+            if let Some(select) = nodes
+                .item(i)
+                .and_then(|n| n.dyn_into::<HtmlSelectElement>().ok())
+            {
+                select.set_value(value);
+            }
+        }
+    }
+
+    fn sync_speed_select(&self) {
+        let Ok(nodes) = self.root.query_selector_all(SPEED_SELECT_SELECTOR) else {
+            return;
+        };
+        let value = self.controller.speed_substeps().to_string();
+        for i in 0..nodes.length() {
+            if let Some(select) = nodes
+                .item(i)
+                .and_then(|n| n.dyn_into::<HtmlSelectElement>().ok())
+            {
+                select.set_value(&value);
+            }
         }
     }
 
@@ -120,6 +153,7 @@ impl CanvasMount {
                 )));
                 self.controller.on_gl_unavailable();
                 self.set_poster_visible(true);
+                self.sync_play_button();
             }
         }
     }
@@ -202,11 +236,7 @@ fn mount_canvas(window: &Window, canvas: HtmlCanvasElement, reduced_motion: bool
         let _ = canvas.set_attribute("aria-label", "Interactive 3D orbital mechanics simulation");
     }
 
-    let preset = canvas
-        .get_attribute("data-sim-preset")
-        .as_deref()
-        .and_then(Preset::from_name)
-        .unwrap_or(Preset::EarthSun);
+    let preset = resolve_initial_preset(canvas.get_attribute("data-sim-preset").as_deref());
 
     let root = canvas
         .closest("[data-sim-root]")
@@ -225,6 +255,12 @@ fn mount_canvas(window: &Window, canvas: HtmlCanvasElement, reduced_motion: bool
         last_pointer: (0.0, 0.0),
         raf_running: false,
     }));
+
+    {
+        let m = mount.borrow();
+        m.sync_preset_select();
+        m.sync_speed_select();
+    }
 
     wire_reduced_motion_listener(window, Rc::clone(&mount));
     wire_context_events(&canvas, Rc::clone(&mount));
@@ -360,6 +396,7 @@ fn wire_context_events(canvas: &HtmlCanvasElement, mount: Rc<RefCell<CanvasMount
                 Err(_) => {
                     m.controller.on_gl_unavailable();
                     m.set_poster_visible(true);
+                    m.sync_play_button();
                     false
                 }
             }
@@ -469,7 +506,18 @@ fn wire_playback_and_zoom_buttons(root: &Element, mount: Rc<RefCell<CanvasMount>
 }
 
 fn wire_speed_controls(root: &Element, mount: Rc<RefCell<CanvasMount>>) {
-    if let Ok(Some(el)) = root.query_selector("[data-sim-action=\"speed\"]") {
+    wire_speed_selects(root, Rc::clone(&mount));
+    wire_speed_buttons(root, mount);
+}
+
+fn wire_speed_selects(root: &Element, mount: Rc<RefCell<CanvasMount>>) {
+    let Ok(selects) = root.query_selector_all(SPEED_SELECT_SELECTOR) else {
+        return;
+    };
+    for i in 0..selects.length() {
+        let Some(el) = selects.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+            continue;
+        };
         let m = Rc::clone(&mount);
         let cb = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
             let substeps = ev
@@ -477,13 +525,17 @@ fn wire_speed_controls(root: &Element, mount: Rc<RefCell<CanvasMount>>) {
                 .and_then(|t| t.dyn_into::<HtmlSelectElement>().ok())
                 .and_then(|s| s.value().parse::<u32>().ok());
             if let Some(steps) = substeps {
-                m.borrow_mut().controller.set_speed_substeps(steps);
+                let mut inner = m.borrow_mut();
+                inner.controller.set_speed_substeps(steps);
+                inner.sync_speed_select();
             }
         });
         let _ = el.add_event_listener_with_callback("change", cb.as_ref().unchecked_ref());
         cb.forget();
     }
+}
 
+fn wire_speed_buttons(root: &Element, mount: Rc<RefCell<CanvasMount>>) {
     let Ok(btns) = root.query_selector_all("[data-sim-speed]") else {
         return;
     };
@@ -499,7 +551,9 @@ fn wire_speed_controls(root: &Element, mount: Rc<RefCell<CanvasMount>>) {
         };
         let m = Rc::clone(&mount);
         let cb = Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
-            m.borrow_mut().controller.set_speed_substeps(substeps);
+            let mut inner = m.borrow_mut();
+            inner.controller.set_speed_substeps(substeps);
+            inner.sync_speed_select();
         });
         let _ = el.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref());
         cb.forget();
@@ -507,7 +561,18 @@ fn wire_speed_controls(root: &Element, mount: Rc<RefCell<CanvasMount>>) {
 }
 
 fn wire_preset_controls(root: &Element, mount: Rc<RefCell<CanvasMount>>) {
-    if let Ok(Some(el)) = root.query_selector("[data-sim-action=\"preset\"]") {
+    wire_preset_selects(root, Rc::clone(&mount));
+    wire_preset_buttons(root, mount);
+}
+
+fn wire_preset_selects(root: &Element, mount: Rc<RefCell<CanvasMount>>) {
+    let Ok(selects) = root.query_selector_all(PRESET_SELECT_SELECTOR) else {
+        return;
+    };
+    for i in 0..selects.length() {
+        let Some(el) = selects.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+            continue;
+        };
         let m = Rc::clone(&mount);
         let cb = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
             let preset = ev
@@ -517,6 +582,8 @@ fn wire_preset_controls(root: &Element, mount: Rc<RefCell<CanvasMount>>) {
             if let Some(p) = preset {
                 let mut inner = m.borrow_mut();
                 inner.controller.set_preset(p);
+                inner.sync_preset_select();
+                inner.sync_speed_select();
                 inner.sync_play_button();
                 inner.update_readouts();
             }
@@ -524,8 +591,10 @@ fn wire_preset_controls(root: &Element, mount: Rc<RefCell<CanvasMount>>) {
         let _ = el.add_event_listener_with_callback("change", cb.as_ref().unchecked_ref());
         cb.forget();
     }
+}
 
-    let Ok(btns) = root.query_selector_all("[data-sim-preset]") else {
+fn wire_preset_buttons(root: &Element, mount: Rc<RefCell<CanvasMount>>) {
+    let Ok(btns) = root.query_selector_all(PRESET_BUTTON_SELECTOR) else {
         return;
     };
     for i in 0..btns.length() {
@@ -542,6 +611,8 @@ fn wire_preset_controls(root: &Element, mount: Rc<RefCell<CanvasMount>>) {
         let cb = Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
             let mut inner = m.borrow_mut();
             inner.controller.set_preset(preset);
+            inner.sync_preset_select();
+            inner.sync_speed_select();
             inner.sync_play_button();
             inner.update_readouts();
         });
