@@ -843,6 +843,11 @@ v1-ttft-baseline:
 	@test -n "$(HOST)" -a -n "$(MODEL)" || { echo "usage: make v1-ttft-baseline HOST=<host> MODEL=<gguf> [V1_ARGS=...]"; exit 2; }
 	bash scripts/v1_ttft_baseline.sh --host "$(HOST)" --model "$(MODEL)" $(V1_ARGS)
 
+# QWEN4-001 P0-A (#8080): build pinned llama.cpp oracle (with eval-callback binary dump) on gx10
+.PHONY: qwen4-oracle-gx10
+qwen4-oracle-gx10:
+	forjar apply -f scripts/qwen4-oracle/forjar.yaml
+
 # Chaos engineering tests (from renacer, Issue #99)
 chaos-test: build ## Run chaos engineering tests with renacer
 	@echo "🔥 Running chaos engineering tests..."

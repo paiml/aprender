@@ -1,0 +1,53 @@
+version: '1.0'
+name: qwen4-oracle-gx10
+description: Build pinned ggml-org/llama.cpp (Qwen4 oracle) with CUDA and binary eval-callback dump on gx10
+
+machines:
+  gx10:
+    hostname: gx10
+    addr: gx10
+    user: noah
+    arch: aarch64
+
+resources:
+  qwen4-oracle-patch:
+    type: file
+    machine: gx10
+    path: /home/noah/src/llama.cpp-74e7f4465.patch
+    source: scripts/qwen4-oracle/eval-callback-bin-dump.patch
+    owner: noah
+    mode: '0644'
+    tags: [qwen4, oracle]
+
+  qwen4-oracle-build:
+    type: task
+    machine: gx10
+    depends_on: [qwen4-oracle-patch]
+    tags: [qwen4, oracle, cuda]
+    command: |
+      set -euo pipefail
+      SRC_DIR="/home/noah/src/llama.cpp-74e7f4465"
+      PATCH="/home/noah/src/llama.cpp-74e7f4465.patch"
+      COMMIT="74e7f44650e264c311e777cd894e24f9847dc050"
+      mkdir -p /home/noah/src
+      if [ ! -d "${SRC_DIR}/.git" ]; then
+        git clone --filter=blob:none https://github.com/ggml-org/llama.cpp.git "${SRC_DIR}"
+      fi
+      git -C "${SRC_DIR}" fetch --depth 1 origin "${COMMIT}"
+      git -C "${SRC_DIR}" checkout --detach "${COMMIT}"
+      test "$(git -C "${SRC_DIR}" rev-parse HEAD)" = "${COMMIT}"
+      if ! git -C "${SRC_DIR}" apply --reverse --check "${PATCH}" 2>/dev/null; then
+        git -C "${SRC_DIR}" apply "${PATCH}"
+      fi
+      cmake -S "${SRC_DIR}" -B "${SRC_DIR}/build" \
+        -DGGML_CUDA=ON \
+        -DCMAKE_CUDA_ARCHITECTURES=121 \
+        -DLLAMA_BUILD_EXAMPLES=ON
+      cmake --build "${SRC_DIR}/build" --target llama-eval-callback llama-debug -j "$(nproc)"
+      test -x "${SRC_DIR}/build/bin/llama-eval-callback"
+      test -x "${SRC_DIR}/build/bin/llama-debug"
+
+policy:
+  failure: stop_on_first
+  tripwire: false
+  lock_file: false

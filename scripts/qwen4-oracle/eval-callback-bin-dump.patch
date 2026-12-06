@@ -1,0 +1,108 @@
+diff --git a/common/debug.cpp b/common/debug.cpp
+index 102c692..27e26aa 100644
+--- a/common/debug.cpp
++++ b/common/debug.cpp
+@@ -3,7 +3,11 @@
+ #include "common.h"
+ #include "log.h"
+ 
++#include <cctype>
+ #include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <filesystem>
+ #include <regex>
+ #include <string>
+ #include <vector>
+@@ -12,6 +16,15 @@ struct common_debug_cb_user_data::impl {
+     std::vector<uint8_t>    data;
+     std::vector<std::regex> tensor_filters;
+     bool                    abort_on_nan{false};
++    size_t                  dump_seq{0};
++    std::string             dump_dir;
++
++    impl() {
++        if (const char * env = std::getenv("LLAMA_EVAL_DUMP_DIR"); env != nullptr && env[0] != '\0') {
++            dump_dir = env;
++            std::filesystem::create_directories(dump_dir);
++        }
++    }
+ };
+ 
+ common_debug_cb_user_data::common_debug_cb_user_data() : pimpl(std::make_unique<impl>()) {}
+@@ -130,6 +143,63 @@ static void common_debug_print_tensor(uint8_t * data, ggml_type type, const int6
+     }
+ }
+ 
++static bool common_debug_dump_tensor_bin(
++        const std::string & dump_dir,
++        size_t              seq,
++        const ggml_tensor * t,
++        const uint8_t *     data) {
++    std::string safe;
++    safe.reserve(64);
++    for (const char * p = t->name; *p != '\0'; ++p) {
++        unsigned char c = static_cast<unsigned char>(*p);
++        safe.push_back((std::isalnum(c) || c == '.' || c == '_' || c == '-') ? static_cast<char>(c) : '_');
++    }
++    if (safe.empty()) {
++        safe = "unnamed";
++    }
++    char fname[256];
++    std::snprintf(fname, sizeof(fname), "%06zu_%s.f32", seq, safe.c_str());
++
++    std::vector<float> buf;
++    buf.reserve(static_cast<size_t>(ggml_nelements(t)));
++    for (int64_t i3 = 0; i3 < t->ne[3]; ++i3) {
++        for (int64_t i2 = 0; i2 < t->ne[2]; ++i2) {
++            for (int64_t i1 = 0; i1 < t->ne[1]; ++i1) {
++                for (int64_t i0 = 0; i0 < t->ne[0]; ++i0) {
++                    buf.push_back(common_ggml_get_float_value(data, t->type, t->nb, i0, i1, i2, i3));
++                }
++            }
++        }
++    }
++
++    const std::string path = dump_dir + "/" + fname;
++    FILE * f = std::fopen(path.c_str(), "wb");
++    if (!f) {
++        LOG_ERR("%s: failed to open %s\n", __func__, path.c_str());
++        return false;
++    }
++    const bool ok = buf.empty() || std::fwrite(buf.data(), sizeof(float), buf.size(), f) == buf.size();
++    if (std::fclose(f) != 0 || !ok) {
++        LOG_ERR("%s: failed to write %s\n", __func__, path.c_str());
++        return false;
++    }
++
++    const std::string mpath = dump_dir + "/manifest.tsv";
++    FILE * mf = std::fopen(mpath.c_str(), "a");
++    if (!mf) {
++        LOG_ERR("%s: failed to open %s\n", __func__, mpath.c_str());
++        return false;
++    }
++    const int written = std::fprintf(mf, "%06zu\t%s\t%s\t%lld\t%lld\t%lld\t%lld\t%s\n",
++        seq, t->name, ggml_type_name(t->type),
++        (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3], fname);
++    if (std::fclose(mf) != 0 || written < 0) {
++        LOG_ERR("%s: failed to write %s\n", __func__, mpath.c_str());
++        return false;
++    }
++    return true;
++}
++
+ /**
+  * GGML operations callback during the graph execution.
+  *
+@@ -184,6 +254,11 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
+     if (!ggml_is_quantized(t->type) && matches_filter) {
+         uint8_t * data = is_host ? (uint8_t *) t->data : pimpl->data.data();
+         common_debug_print_tensor(data, t->type, t->ne, t->nb, 3, pimpl->abort_on_nan);
++        if (!pimpl->dump_dir.empty()) {
++            if (!common_debug_dump_tensor_bin(pimpl->dump_dir, pimpl->dump_seq++, t, data)) {
++                return false;
++            }
++        }
+     }
+ 
+     return true;
