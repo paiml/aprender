@@ -510,6 +510,11 @@ PY
     expect 'R4-r real pin bump with a UTF-16-BE record citing replaced build -> green' "$TMP/r" 0 'every one ledgered' "$TMP/r-main-ledger.txt" "$TMP/r-main-pin.toml"
     r4fix s && printf '[comparator]\nbuild_commit = "%s"\nsuperseded_commits = "%s %s %s"\n' "${OLD:0:7}" "$OLD" "$OLD2" "$CUR" > "$TMP/s/scripts/llama_pin.toml"
     expect 'R4-s build bump rolling back to 7-char prefix of a superseded pin -> RED' "$TMP/s" 1 "R4 build_commit ${OLD:0:7} matches superseded pin" "$TMP/s-main-ledger.txt" "$TMP/s-main-pin.toml"
+    # R4-t (#8055 review, :170): the LIVE tree run, with no origin/main ledger, must FAIL CLOSED, not print BOOTSTRAP and pass.
+    mkdir -p "$TMP/t/scripts" && cp "$ROOT/scripts/check_comparator_pin_citations.sh" "$TMP/t/scripts/check_comparator_pin_citations.sh" && cp "$ROOT/$PIN_REL" "$TMP/t/$PIN_REL" && cp "$ROOT/$LEDGER_REL" "$TMP/t/$LEDGER_REL" \
+        && git -C "$TMP/t" init -q 2> /dev/null && git -C "$TMP/t" add -A
+    tout=$(bash "$TMP/t/scripts/check_comparator_pin_citations.sh" 2>&1); trc=$?
+    [ "$trc" != 0 ] && grep -qF -- 'FAIL  R4 no origin/main' <<< "$tout"; row 'R4-t live run with no origin/main ledger -> RED (fails closed, no BOOTSTRAP pass)' $? "rc=$trc: $(tr '\n' '|' <<< "$tout" | cut -c1-200)"
     mutant drop-r1 '    if rel not in led:
         print(f"FAIL  R1' '    if False:
         print(f"FAIL  R1' 1 'R1 evidence/parity/new-receipt.json:1' "$TMP/c2"
@@ -584,8 +589,8 @@ MAINL=$(mktemp) || exit 2
 if git -C "$ROOT" cat-file -e "origin/main:$LEDGER_REL" 2> /dev/null; then
     git -C "$ROOT" show "origin/main:$LEDGER_REL" > "$MAINL"
 else
-    printf '!     BOOTSTRAP: %s is not on origin/main yet, so the shrink-only floor has no comparand this run\n' "$LEDGER_REL"
-    rm -f -- "$MAINL"; MAINL=-
+    printf 'FAIL  R4 no origin/main %s: the shrink-only floor has no comparand, so R4 fails closed (the ledger is on main; an unreadable one is not a bootstrap)\n' "$LEDGER_REL"
+    rm -f -- "$MAINL"; MAINL=-; LEDMISS=1
 fi
 MAINP=$(mktemp) || exit 2
 if git -C "$ROOT" cat-file -e "origin/main:$PIN_REL" 2> /dev/null; then
@@ -594,6 +599,7 @@ else
     MAINP=-
 fi
 judge "$ROOT" "$MAINL" "$MAINP"; rc=$?
+[ "${LEDMISS:-0}" = 1 ] && rc=1
 [ "$MAINL" = - ] || rm -f -- "$MAINL"
 [ "$MAINP" = - ] || rm -f -- "$MAINP"
 [ "$rc" -eq 0 ] && printf 'PASS\n' || printf 'FAIL  (rc=%s)\n' "$rc"
