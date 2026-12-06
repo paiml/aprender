@@ -1,8 +1,8 @@
 diff --git a/common/debug.cpp b/common/debug.cpp
-index 102c692..27e26aa 100644
+index 102c692..be41710 100644
 --- a/common/debug.cpp
 +++ b/common/debug.cpp
-@@ -3,7 +3,11 @@
+@@ -3,15 +3,43 @@
  #include "common.h"
  #include "log.h"
  
@@ -13,41 +13,51 @@ index 102c692..27e26aa 100644
 +#include <filesystem>
  #include <regex>
  #include <string>
++#include <system_error>
  #include <vector>
-@@ -12,6 +16,15 @@ struct common_debug_cb_user_data::impl {
+ 
+ struct common_debug_cb_user_data::impl {
      std::vector<uint8_t>    data;
      std::vector<std::regex> tensor_filters;
      bool                    abort_on_nan{false};
 +    size_t                  dump_seq{0};
++    bool                    dump_failed{false};
 +    std::string             dump_dir;
 +
 +    impl() {
 +        if (const char * env = std::getenv("LLAMA_EVAL_DUMP_DIR"); env != nullptr && env[0] != '\0') {
++            std::error_code ec;
++            std::filesystem::create_directories(env, ec);
++            if (ec) {
++                LOG_ERR("%s: failed to create LLAMA_EVAL_DUMP_DIR '%s': %s\n", __func__, env, ec.message().c_str());
++                dump_failed = true;
++                return;
++            }
++            const std::string mpath = std::string(env) + "/manifest.tsv";
++            if (std::filesystem::exists(mpath, ec) || ec) {
++                LOG_ERR("%s: cannot use LLAMA_EVAL_DUMP_DIR '%s': %s (%s)\n",
++                    __func__, env, mpath.c_str(), ec ? ec.message().c_str() : "already exists");
++                dump_failed = true;
++                return;
++            }
 +            dump_dir = env;
-+            std::filesystem::create_directories(dump_dir);
 +        }
 +    }
  };
  
  common_debug_cb_user_data::common_debug_cb_user_data() : pimpl(std::make_unique<impl>()) {}
-@@ -130,6 +143,63 @@ static void common_debug_print_tensor(uint8_t * data, ggml_type type, const int6
+@@ -130,6 +158,57 @@ static void common_debug_print_tensor(uint8_t * data, ggml_type type, const int6
      }
  }
  
-+static bool common_debug_dump_tensor_bin(
-+        const std::string & dump_dir,
-+        size_t              seq,
-+        const ggml_tensor * t,
-+        const uint8_t *     data) {
++static bool common_debug_dump_tensor_bin(const std::string & dump_dir, size_t seq, const ggml_tensor * t, const uint8_t * data) {
 +    std::string safe;
 +    safe.reserve(64);
 +    for (const char * p = t->name; *p != '\0'; ++p) {
 +        unsigned char c = static_cast<unsigned char>(*p);
 +        safe.push_back((std::isalnum(c) || c == '.' || c == '_' || c == '-') ? static_cast<char>(c) : '_');
 +    }
-+    if (safe.empty()) {
-+        safe = "unnamed";
-+    }
++    if (safe.empty()) { safe = "unnamed"; }
 +    char fname[256];
 +    std::snprintf(fname, sizeof(fname), "%06zu_%s.f32", seq, safe.c_str());
 +
@@ -94,7 +104,17 @@ index 102c692..27e26aa 100644
  /**
   * GGML operations callback during the graph execution.
   *
-@@ -184,6 +254,11 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
+@@ -150,6 +229,9 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
+     if (ask) {
+         return true;  // Always retrieve data
+     }
++    if (pimpl->dump_failed) {
++        return false;
++    }
+ 
+     bool matches_filter = pimpl->tensor_filters.empty();
+ 
+@@ -184,6 +266,11 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
      if (!ggml_is_quantized(t->type) && matches_filter) {
          uint8_t * data = is_host ? (uint8_t *) t->data : pimpl->data.data();
          common_debug_print_tensor(data, t->type, t->ne, t->nb, 3, pimpl->abort_on_nan);

@@ -45,6 +45,9 @@ check_bundle() {
     grep -Fq 'LLAMA_EVAL_DUMP_DIR' "$patch" || fail "patch missing LLAMA_EVAL_DUMP_DIR trigger"
     grep -Fq 'fwrite' "$patch" || fail "patch missing binary fwrite"
     grep -Fq 'manifest.tsv' "$patch" || fail "patch missing manifest.tsv writer"
+    grep -Fq 'std::error_code' "$patch" || fail "patch missing std::error_code for non-throwing create_directories"
+    grep -Eq 'create_directories\([^)]*ec\)' "$patch" || fail "patch must use error_code create_directories overload"
+    grep -Eq 'exists\(mpath|manifest\.tsv.*"w"' "$patch" || fail "patch must guard against mixing runs on existing manifest.tsv"
 
     # 5. forjar validate + lint (no remote connection)
     command -v forjar >/dev/null 2>&1 || fail "forjar binary not found on PATH"
@@ -57,66 +60,45 @@ check_bundle() {
 }
 
 expect_reject() {
-    local label="$1" c="$2" p="$3" m="$4"
-    if bash "$0" --check "$c" "$p" "$m" >/dev/null 2>&1; then
+    local label="$1" want="$2" c="$3" p="$4" m="$5" out
+    if out="$(bash "$0" --check "$c" "$p" "$m" 2>&1)"; then
         fail "self-test: $label mutant was not rejected"
     fi
+    printf '%s\n' "$out" | grep -Fq "$want" || fail "self-test: $label rejected for wrong reason: $out"
 }
 
 run_self_test() {
     TD="$(mktemp -d)"
     trap 'rm -rf "${TD:?}"' EXIT
-
-    # Copy valid bundle into temp dir
-    mkdir -p "$TD/scripts/qwen4-oracle"
-    cp "$FORJAR_FILE" "$TD/scripts/qwen4-oracle/forjar.yaml"
-    cp "$PATCH_FILE" "$TD/scripts/qwen4-oracle/eval-callback-bin-dump.patch"
-    cp "$MAKEFILE" "$TD/Makefile"
-    local c="$TD/scripts/qwen4-oracle/forjar.yaml"
-    local p="$TD/scripts/qwen4-oracle/eval-callback-bin-dump.patch"
-    local m="$TD/Makefile"
-
-    # Mutant 1: touching forbidden llama.cpp dir must FAIL
-    sed "s|$NEW_DIR|/home/noah/llama.cpp|g" "$FORJAR_FILE" > "$c"
-    expect_reject 'forbidden-llama-dir' "$c" "$p" "$m"
-    cp "$FORJAR_FILE" "$c"
-
-    # Mutant 2: wrong commit hash must FAIL
+    local c="$TD/forjar.yaml" p="$TD/eval-callback-bin-dump.patch" m="$TD/Makefile"
+    cp "$FORJAR_FILE" "$c"; cp "$PATCH_FILE" "$p"; cp "$MAKEFILE" "$m"
+    # Mutants 1-3: forjar.yaml rules (each keeps earlier checks passing so its own rule fires)
+    { cat "$FORJAR_FILE"; printf '# /home/noah/llama.cpp\n'; } > "$c"
+    expect_reject 'forbidden-llama-dir' 'touches forbidden ~/llama.cpp path' "$c" "$p" "$m"
     sed "s|$PIN_COMMIT|0000000000000000000000000000000000000000|g" "$FORJAR_FILE" > "$c"
-    expect_reject "wrong commit" "$c" "$p" "$m"
-    cp "$FORJAR_FILE" "$c"
-
-    # Mutant 3: missing llama-debug target must FAIL
+    expect_reject 'wrong-commit' 'missing pinned commit' "$c" "$p" "$m"
     sed 's/llama-debug/llama-other/g' "$FORJAR_FILE" > "$c"
-    expect_reject "missing llama-debug" "$c" "$p" "$m"
+    expect_reject 'missing-llama-debug' 'missing llama-debug target' "$c" "$p" "$m"
     cp "$FORJAR_FILE" "$c"
-
-    # Mutant 4: empty patch file must FAIL (anti-vacuity)
+    # Mutants 4-6: patch rules (anti-vacuity, non-throwing create_directories, rerun mix-runs guard)
     : > "$p"
-    expect_reject "empty patch" "$c" "$p" "$m"
+    expect_reject 'empty-patch' 'patch missing --- a/common/debug.cpp header' "$c" "$p" "$m"
+    sed 's/std::error_code/int/g' "$PATCH_FILE" > "$p"
+    expect_reject 'throwing-create-dirs' 'missing std::error_code' "$c" "$p" "$m"
+    sed 's/exists(mpath/exists(other/g' "$PATCH_FILE" > "$p"
+    expect_reject 'mix-runs-manifest' 'guard against mixing runs' "$c" "$p" "$m"
     cp "$PATCH_FILE" "$p"
-
-    # Mutant 5: missing Makefile target must FAIL
+    # Mutant 7: Makefile target rule
     : > "$m"
-    expect_reject "empty Makefile" "$c" "$p" "$m"
-
-    pass "self-test: all 5 known-bad mutants rejected"
+    expect_reject 'empty-Makefile' 'Makefile missing qwen4-oracle-gx10 target' "$c" "$p" "$m"
+    pass "self-test: all 7 known-bad mutants rejected by expected rules"
 }
 
 case "${1:-}" in
-    --check)
-        check_bundle "${2:?}" "${3:?}" "${4:?}"
-        ;;
-    --self-test)
-        run_self_test
-        ;;
-    "")
-        check_bundle "$FORJAR_FILE" "$PATCH_FILE" "$MAKEFILE"
-        pass "qwen4-oracle forjar config, patch, and Makefile verified"
-        run_self_test
-        ;;
-    *)
-        printf 'usage: %s [--self-test]\n' "$0" >&2
-        exit 2
-        ;;
+    --check)     check_bundle "${2:?}" "${3:?}" "${4:?}" ;;
+    --self-test) run_self_test ;;
+    "")          check_bundle "$FORJAR_FILE" "$PATCH_FILE" "$MAKEFILE"
+                 pass "qwen4-oracle forjar config, patch, and Makefile verified"
+                 run_self_test ;;
+    *)           printf 'usage: %s [--self-test]\n' "$0" >&2; exit 2 ;;
 esac
