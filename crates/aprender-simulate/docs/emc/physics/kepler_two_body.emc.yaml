@@ -42,10 +42,29 @@ analytical_derivation:
     pages: "70-102"
     isbn: "978-0201657029"
   supporting_citations:
-    - authors: ["Bate, R.R.", "Mueller, D.D.", "White, J.E."]
+    - authors: ["Bate, R. R.", "Mueller, D. D.", "White, J. E."]
       title: "Fundamentals of Astrodynamics"
       year: 1971
-      publisher: "Dover"
+      publisher: "Dover Publications"
+      edition: "1st"
+      pages: "1-50"
+      isbn: "978-0486600611"
+    - authors: ["Murray, C. D.", "Dermott, S. F."]
+      title: "Solar System Dynamics"
+      year: 1999
+      publisher: "Cambridge University Press"
+      edition: "1st"
+      pages: "22-62"
+      doi: "10.1017/CBO9781139174817"
+      isbn: "978-0521575973"
+    - authors: ["Yoshida, H."]
+      title: "Construction of higher order symplectic integrators"
+      year: 1990
+      journal: "Physics Letters A"
+      volume: 150
+      issue: 5
+      pages: "262-268"
+      doi: "10.1016/0375-9601(90)90092-3"
   derivation_method: "Conservation laws"
   derivation_summary: |
     From Newton's law of gravitation F = -GMm/r² and F = ma:

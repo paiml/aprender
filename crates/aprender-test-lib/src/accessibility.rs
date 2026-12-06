@@ -272,10 +272,15 @@ impl AccessibilityAudit {
     /// Check interactive target sizes against the WCAG 2.5.8 AA minimum
     /// (24x24 CSS px, `MIN_TARGET_SIZE_CSS_PX`). Each entry is
     /// `(width, height, context)`. One Major issue is recorded per target
-    /// that is below the minimum in either dimension. A NaN size is refused. Slice of #7904.
+    /// that is below the minimum in either dimension. Non-finite sizes
+    /// (`NaN`, `±inf`) are refused. Slice of #7889 / #7904.
     pub fn check_target_size(&mut self, targets: &[(f32, f32, &str)]) {
         for (width, height, context) in targets {
-            if !(*width >= MIN_TARGET_SIZE_CSS_PX && *height >= MIN_TARGET_SIZE_CSS_PX) {
+            let valid = width.is_finite()
+                && height.is_finite()
+                && *width >= MIN_TARGET_SIZE_CSS_PX
+                && *height >= MIN_TARGET_SIZE_CSS_PX;
+            if !valid {
                 self.add_issue(
                     AccessibilityIssue::new(
                         "2.5.8",
@@ -2374,6 +2379,53 @@ mod target_size_tests {
         let mut audit = AccessibilityAudit::new();
         audit.check_target_size(&[(48.0, f32::NAN, "nan-h")]);
         assert_eq!(audit.issues.len(), 1);
+    }
+
+    #[test]
+    fn target_infinity_width_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(f32::INFINITY, 48.0, "inf-w")]);
+        assert!(!audit.passes());
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].wcag_code, "2.5.8");
+        assert_eq!(audit.issues[0].severity, Severity::Major);
+        assert_eq!(audit.issues[0].context.as_deref(), Some("inf-w"));
+    }
+
+    #[test]
+    fn target_infinity_height_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(48.0, f32::INFINITY, "inf-h")]);
+        assert!(!audit.passes());
+        assert_eq!(audit.issues.len(), 1);
+        assert_eq!(audit.issues[0].wcag_code, "2.5.8");
+        assert_eq!(audit.issues[0].severity, Severity::Major);
+        assert_eq!(audit.issues[0].context.as_deref(), Some("inf-h"));
+    }
+
+    #[test]
+    fn target_negative_and_zero_refused() {
+        let mut audit = AccessibilityAudit::new();
+        audit.check_target_size(&[(0.0, 48.0, "zero-w"), (-30.0, 48.0, "neg-w")]);
+        assert!(!audit.passes());
+        assert_eq!(audit.issues.len(), 2);
+        assert!(audit.issues.iter().all(|i| i.wcag_code == "2.5.8"));
+    }
+
+    #[test]
+    fn target_same_input_same_result() {
+        let targets = &[(16.0, 16.0, "small"), (32.0, 32.0, "clean")];
+        let mut a = AccessibilityAudit::new();
+        let mut b = AccessibilityAudit::new();
+        a.check_target_size(targets);
+        b.check_target_size(targets);
+        assert_eq!(a.score, b.score);
+        assert_eq!(a.issues.len(), b.issues.len());
+    }
+
+    #[test]
+    fn target_min_constant_exported_at_crate_root() {
+        assert!((crate::MIN_TARGET_SIZE_CSS_PX - 24.0).abs() < f32::EPSILON);
     }
 }
 
