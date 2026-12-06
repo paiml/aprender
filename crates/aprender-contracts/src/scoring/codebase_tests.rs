@@ -28,8 +28,8 @@ fn score_codebase_with_binding() {
     let (parsed, binding) = load_contracts_and_binding();
     let contracts: Vec<_> = parsed.iter().map(|(s, c)| (s.clone(), c)).collect();
     let score = score_codebase(&contracts, &binding);
-    assert!(score.contract_coverage > 0.0);
-    assert!(score.binding_completeness > 0.0);
+    assert!(score.contract_coverage.unwrap_or(-1.0) > 0.0);
+    assert!(score.binding_completeness.unwrap_or(-1.0) > 0.0);
     assert!(score.composite > 0.10, "composite={}", score.composite);
 }
 
@@ -37,16 +37,16 @@ fn score_codebase_with_binding() {
 fn codebase_display_format() {
     let score = CodebaseScore {
         path: "test".into(),
-        contract_coverage: 0.5,
-        binding_completeness: 0.8,
+        contract_coverage: Some(0.5),
+        binding_completeness: Some(0.8),
         mean_contract_score: Some(0.6),
-        proof_depth_dist: 0.4,
-        drift: 1.0,
-        reverse_coverage: 0.0,
-        mutation_testing: 1.0,
-        ci_pipeline_depth: 1.0,
-        proof_freshness: 1.0,
-        defect_patterns: 1.0,
+        proof_depth_dist: Some(0.4),
+        drift: Some(1.0),
+        reverse_coverage: None,
+        mutation_testing: Some(1.0),
+        ci_pipeline_depth: Some(1.0),
+        proof_freshness: Some(1.0),
+        defect_patterns: Some(1.0),
         composite: 0.6,
         grade: Grade::C,
         top_gaps: vec![ScoringGap {
@@ -59,7 +59,7 @@ fn codebase_display_format() {
         }],
     };
     let text = score.to_string();
-    assert!(text.contains("Grade C"));
+    assert!(text.contains("Grade C") && text.contains("Not measured: reverse_coverage"));
     assert!(text.contains("softmax"));
     assert!(text.contains("kani::proof"));
 }
@@ -73,7 +73,7 @@ fn empty_binding_scores_low() {
         bindings: Vec::new(),
     };
     let score = score_codebase(&[], &binding);
-    assert!(score.contract_coverage.abs() < f64::EPSILON);
+    assert!(score.contract_coverage.unwrap_or(-1.0).abs() < f64::EPSILON);
     assert!((score.composite - 0.20).abs() < f64::EPSILON); // only drift=1.0 * 0.20
     assert_eq!(score.grade, Grade::F);
 }
@@ -147,8 +147,8 @@ fn drift_override_affects_composite() {
     let fresh = super::score_codebase_full(&contracts, &binding, None, Some(1.0));
     let stale = super::score_codebase_full(&contracts, &binding, None, Some(0.0));
 
-    assert!((fresh.drift - 1.0).abs() < 1e-9);
-    assert!((stale.drift - 0.0).abs() < 1e-9);
+    assert!((fresh.drift.unwrap_or(-1.0) - 1.0).abs() < 1e-9);
+    assert!((stale.drift.unwrap_or(-1.0) - 0.0).abs() < 1e-9);
     // Drift weight is 0.20, so composite should differ by 0.15
     let diff = fresh.composite - stale.composite;
     assert!((diff - 0.20).abs() < 0.01, "diff={diff}");
@@ -379,15 +379,15 @@ fn critical_path_declared_scores_matched_fraction() {
     };
     let s = score_codebase_full(&contracts, &binding, None, None);
     // Only `fast_path` matches a binding function: 1 of 2 declared.
-    assert!((s.binding_completeness - 0.5).abs() < 1e-12);
+    assert!((s.binding_completeness.unwrap_or(-1.0) - 0.5).abs() < 1e-12);
     // 1 of 2 declared contracts resolves to a loaded contract.
-    assert!((s.contract_coverage - 0.5).abs() < 1e-12);
-    assert!((s.drift - 1.0).abs() < 1e-12, "no override => no drift");
-    let expected = s.contract_coverage * 0.25
-        + s.binding_completeness * 0.20
+    assert!((s.contract_coverage.unwrap_or(-1.0) - 0.5).abs() < 1e-12);
+    assert!((s.drift.unwrap_or(-1.0) - 1.0).abs() < 1e-12);
+    let expected = s.contract_coverage.unwrap_or(0.0) * 0.25
+        + s.binding_completeness.unwrap_or(0.0) * 0.20
         + s.mean_contract_score.unwrap_or(0.0) * 0.20
-        + s.proof_depth_dist * 0.15
-        + s.drift * 0.20;
+        + s.proof_depth_dist.unwrap_or(0.0) * 0.15
+        + s.drift.unwrap_or(0.0) * 0.20;
     assert!((s.composite - expected).abs() < 1e-12);
 }
 
@@ -406,9 +406,9 @@ fn empty_critical_path_falls_back_to_binding_completeness() {
     };
     let s = score_codebase_full(&contracts, &binding, None, None);
     // (1.0 + 0.5) / 2 bindings; two bindings on one contract count once for CD1.
-    assert!((s.binding_completeness - 0.75).abs() < 1e-12);
-    assert!((s.contract_coverage - 1.0).abs() < 1e-12);
-    assert!(s.proof_depth_dist.abs() < 1e-12, "no obligations => 0");
+    assert!((s.binding_completeness.unwrap_or(-1.0) - 0.75).abs() < 1e-12);
+    assert!((s.contract_coverage.unwrap_or(-1.0) - 1.0).abs() < 1e-12);
+    assert!(s.proof_depth_dist.unwrap_or(-1.0).abs() < 1e-12);
 }
 
 #[test]
