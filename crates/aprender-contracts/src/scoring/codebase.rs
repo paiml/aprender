@@ -132,7 +132,12 @@ pub fn score_codebase_full(
     };
 
     // CD4: Proof depth distribution (weighted L1-L5)
-    let proof_depth_dist = compute_proof_depth(contracts, &bound_stems);
+    let proof_depth = compute_proof_depth(contracts, &bound_stems);
+    // No bound obligations means depth is not measured, not a measured zero (#7912).
+    let has_obligations = contracts
+        .iter()
+        .any(|(s, c)| bound_stems.contains(s.as_str()) && !c.proof_obligations.is_empty());
+    let proof_depth_dist = has_obligations.then_some(proof_depth);
 
     // CD5: Drift detection
     let drift = drift_override.unwrap_or(1.0);
@@ -140,7 +145,7 @@ pub fn score_codebase_full(
     let composite = contract_coverage * 0.25
         + critical_path_coverage * 0.20
         + mean_contract_score.unwrap_or(0.0) * 0.20
-        + proof_depth_dist * 0.15
+        + proof_depth * 0.15
         + drift * 0.20;
 
     let top_gaps = compute_gaps(contracts, binding, &bound_stems, pagerank);
@@ -150,7 +155,7 @@ pub fn score_codebase_full(
         contract_coverage: Some(contract_coverage),
         binding_completeness: Some(critical_path_coverage),
         mean_contract_score,
-        proof_depth_dist: Some(proof_depth_dist),
+        proof_depth_dist,
         drift: Some(drift),
         // Deferred (PMAT-940): reverse_coverage is not yet wired; None = unmeasured (#7912).
         reverse_coverage: None,

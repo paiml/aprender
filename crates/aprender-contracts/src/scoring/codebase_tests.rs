@@ -408,7 +408,8 @@ fn empty_critical_path_falls_back_to_binding_completeness() {
     // (1.0 + 0.5) / 2 bindings; two bindings on one contract count once for CD1.
     assert!((s.binding_completeness.unwrap_or(-1.0) - 0.75).abs() < 1e-12);
     assert!((s.contract_coverage.unwrap_or(-1.0) - 1.0).abs() < 1e-12);
-    assert!(s.proof_depth_dist.unwrap_or(-1.0).abs() < 1e-12);
+    // No bound obligations: depth is unmeasured, not a measured zero (#7912).
+    assert!(s.proof_depth_dist.is_none());
 }
 
 #[test]
