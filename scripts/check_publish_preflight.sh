@@ -36,12 +36,8 @@
 #       Under the STANDING RELEASE POLICY (as R8 below) R5 is not run (#5174): the pre-publish
 #       dogfood never went green on a release and takes ~55 min, so it is not a release gate; it is
 #       a nightly lane, ticketed on red. `--receipt-only` still judges every receipt it is given.
-#   R7  NOT A TAG GATE (R311, FS-1345): CRUX smoke + the model ladder are a main check; the row only prints ok.
-#       (history) the model matrix (#3717, #3712): the per-host receipts COMMITTED in this tree for this
-#       version (evidence/dogfood/models/<version>/, put there by the bump, #3708) are judged by
-#       scripts/check_model_ladder.sh -- the same judge autopilot's T-1 `models` step runs on its
-#       fresh measurement. Red, a missing receipt, a missing judge or a judge DECLINE (exit 2)
-#       refuses: a decline is not a pass.
+#   R7  NOT A TAG GATE (R311a, R319a): CRUX smoke + the model ladder are a main check. The row only
+#       prints ok; nothing about the model matrix or CRUX smoke is read or judged here.
 #   R8  the release's evidence graded by pv's `release-readiness-v1` SHACL shape (#3715 done_when 4),
 #       through scripts/release/release_readiness.sh -- the same wrapper autopilot's T-1 `models` step
 #       calls on its fresh receipts; here it reads the COMMITTED receipts at HEAD, with the dogfood
@@ -50,8 +46,8 @@
 #       refuses, and a decline, a caller error or a missing pv is a non-zero too.
 #       Under a RECORDED operator emergency scope (the ladder contract records exactly NAME for exactly
 #       this release; engaged by `--scope NAME`, or with no flag by that record itself -- C280.4, Q1,
-#       0.70.1) the wrapper still runs and its verdict and rc are printed as EVIDENCE, as the model
-#       matrix is under R7's scope: it is not the gate for that release. A missing wrapper still
+#       0.70.1) the wrapper still runs and its verdict and rc are printed as EVIDENCE: it is not the
+#       gate for that release. A missing wrapper still
 #       refuses. Without a recorded scope R8 is unchanged.
 #   R9  previous final tag (#7372): at least one final tag `vX.Y.Z` strictly
 #       below `<version>` exists and is an ancestor of HEAD (picking the newest
@@ -68,7 +64,6 @@
 #   PUBLISH_PREFLIGHT_RELEASE_REF  R4's release ref (default: origin/release/<R2 version>;
 #                                  the selftest leaves it unset so the derivation is tested)
 #   PUBLISH_PREFLIGHT_RECEIPT_DIR  the dogfood receipt dir (default: $ROOT/.dogfood)
-#   PUBLISH_PREFLIGHT_LADDER_JUDGE the R7 judge (default: $ROOT/scripts/check_model_ladder.sh)
 #   PUBLISH_PREFLIGHT_READINESS    the R8 wrapper (default: $ROOT/scripts/release/release_readiness.sh)
 #
 # USAGE
@@ -77,19 +72,13 @@
 #   bash scripts/check_publish_preflight.sh --receipt-only  # R2+R5 only: T-1, before the tag (#3708)
 #   bash scripts/check_publish_preflight.sh --graph-only    # R2+R6 only: the rc cut (#4287)
 #   bash scripts/check_publish_preflight.sh --scope crux-smoke [--cut-commit SHA]
-#       R7 under a RECORDED operator emergency scope (contracts/model-capability-ladder-v1.yaml
-#       `ladder.emergency_scopes`; only the release its entry names -- 0.69.1, 0.70.1): the judge's own `--scope` path
-#       (scripts/lib/crux_smoke_scope.py) decides R7 from CRUX smoke receipts bound to the CUT --
-#       the commit the release binary was built from -- instead of the model matrix. The cut
-#       defaults to HEAD; when HEAD is not the cut (receipts committed on top, or main's squash
-#       of it), every PUBLISHED path -- crates/ src/ Cargo.toml Cargo.lock, R4's set -- must be
-#       equal to the cut's, or the published source is not the smoked binary's. The
-#       model-matrix rows are still printed, as EVIDENCE, never as the verdict. When the contract
-#       records NAME for this release, R8's release-readiness verdict is printed as EVIDENCE too.
+#       Name a RECORDED operator emergency scope (contracts/model-capability-ladder-v1.yaml
+#       `ladder.emergency_scopes`). When the contract records NAME for this release, R8's
+#       release-readiness verdict is printed as EVIDENCE. R7 is not affected: it judges nothing.
+#       --cut-commit is still accepted, and no rule reads it.
 #       With NO --scope (cascade-publish.sh and autopilot's T-4 run this gate bare), a scope the
-#       contract RECORDS for this release engages by itself, as the judge's own auto-scope does for
-#       the dogfood (#4086; Q1): it is printed `SCOPED:` and the cut is HEAD. No record = the full
-#       gate. An unusable record (two for one release, no name, an unreadable contract) refuses.
+#       contract RECORDS for this release engages by itself: it is printed `SCOPED:`. No record =
+#       R8 enforced. An unusable record (two for one release, no name, an unreadable contract) refuses.
 set -uo pipefail
 
 PROG=${0##*/}
@@ -147,7 +136,7 @@ rule_r5() {
     # The STANDING RELEASE POLICY covers this version: R5 is not run at all and no receipt is read (#5174).
     # The pre-publish dogfood is a nightly lane; it returns here only as a GATE the operator rules in.
     if [ "${POL_APPLIES:-0}" = 1 ]; then
-        echo "ok    R5 STANDING RELEASE POLICY covers $version: the pre-publish dogfood was not run and no receipt was read; CRUX smoke (R7) is the release gate"
+        echo "ok    R5 STANDING RELEASE POLICY covers $version: the pre-publish dogfood was not run and no receipt was read"
         R5_SCOPED=1
         return 0
     fi
@@ -213,31 +202,12 @@ print(d.get("verdict") or "-", d.get("commit") or "-", d.get("version") or "-",
     return 0
 }
 
-# R7, the T-4 end of the model matrix (#3717): the committed receipts, the T-1 judge.
-# rule_r7 root version -> prints its row; 0 accepted, 1 refused
+# R7 is NOT A TAG GATE (R311a, R319a): CRUX smoke and the model ladder are a main check. The row
+# stays so the release log says so.
+# rule_r7 root version -> prints its row; always 0
 rule_r7() {
-    local root="$1" version="$2" judge out rc
-    # R311 (FS-1345): CRUX smoke and the model ladder are a main check (a check-run on the main SHA),
-    # NOT a tag blocker. The tag-time receipt judgement is gone; the row stays so the release log shows it.
+    local version="$2"
     echo "ok    R7 not a tag gate for $version: CRUX smoke and the model ladder are a main check, not judged at the tag"
-    return 0
-    judge="${PUBLISH_PREFLIGHT_LADDER_JUDGE:-$root/scripts/check_model_ladder.sh}"
-    if [ ! -f "$judge" ]; then
-        echo "FAIL  R7 no model-matrix judge at $judge: the committed receipts cannot be judged"
-        return 1
-    fi
-    if [ -n "${SCOPE:-}" ]; then
-        rule_r7_scope "$root" "$version" "$judge"
-        return $?
-    fi
-    out="$(cd "$root" && bash "$judge" --version "$version" 2>&1)"; rc=$?
-    case "$rc" in
-        0) echo "ok    R7 model matrix green for $version (committed receipts, $(basename "$judge"))"; return 0 ;;
-        2) echo "FAIL  R7 the model-matrix judge DECLINED (rc 2), and a decline is not a pass: $(tail -n 1 <<< "$out")" ;;
-        *) printf 'FAIL  R7 model matrix NOT green for %s (rc %s):\n%s\n' "$version" "$rc" \
-               "$(grep -E '^FAIL' <<< "$out" | head -n 10 | sed 's/^/        /')" ;;
-    esac
-    return 1
 }
 
 # R6, ONE function for both ends (#4287): the full gate at T-4, and --graph-only at the
@@ -297,47 +267,6 @@ for n, t, req in sorted(vdev):
         echo "ok    R6 no sibling dev-dependency carries a version (path-only, stripped at publish)"
     fi
     return 0
-}
-
-# R7 under a recorded operator emergency scope (0.69.1: CRUX smoke only). The scope is READ by the
-# judge (`--scope`, scripts/lib/crux_smoke_scope.py), never re-implemented here: it refuses another
-# release, receipts from another binary, and a missing host. This rule adds the one binding the judge
-# cannot see: the source being PUBLISHED (crates/ src/ Cargo.toml Cargo.lock, the paths R4 judges) is
-# the source the smoked binary was built from. Scripts, contracts and evidence may differ: the scope's
-# own contract entry and reader arrive after the cut.
-# rule_r7_scope root version judge -> prints its rows; 0 accepted, 1 refused
-rule_r7_scope() {
-    local root="$1" version="$2" judge="$3" cut head out rc ev evrc
-    head="$(git -C "$root" rev-parse HEAD 2>/dev/null)"
-    cut="$(git -C "$root" rev-parse --verify --quiet "${CUT_COMMIT:-HEAD}^{commit}" 2>/dev/null)"
-    if [ -z "$cut" ]; then
-        echo "FAIL  R7 OPERATOR EMERGENCY SCOPE $SCOPE: the cut ${CUT_COMMIT:-HEAD} does not resolve in this tree"
-        return 1
-    fi
-    if [ "$cut" != "$head" ] && ! git -C "$root" diff --quiet "$cut" "$head" -- crates src Cargo.toml Cargo.lock 2>/dev/null; then
-        printf 'FAIL  R7 OPERATOR EMERGENCY SCOPE %s: HEAD %s differs from the cut %s in PUBLISHED paths -- the published source is not the smoked binary'"'"'s:\n%s\n' \
-            "$SCOPE" "${head:0:12}" "${cut:0:12}" \
-            "$(git -C "$root" diff --name-only "$cut" "$head" -- crates src Cargo.toml Cargo.lock | head -n 10 | sed 's/^/        /')"
-        return 1
-    fi
-    out="$(cd "$root" && bash "$judge" --version "$version" --scope "$SCOPE" --cut-commit "$cut" 2>&1)"; rc=$?
-    grep -E '^OPERATOR EMERGENCY SCOPE' <<< "$out" | head -n 1 | sed 's/^/        /'
-    # The model matrix, reported as EVIDENCE only: under the scope it is not the verdict, and a
-    # stale or red row must still be visible.
-    # `--scope none`: since #4086 a bare call on a release with a RECORDED scope judges the scope again,
-    # and the matrix rows (the old failures, C280.6) would never be printed.
-    ev="$(cd "$root" && bash "$judge" --version "$version" --scope none 2>&1)"; evrc=$?
-    if [ "$evrc" != 0 ]; then
-        printf '        evidence only (NOT the verdict under the emergency scope): model matrix rc %s\n%s\n' "$evrc" \
-            "$(grep -E '^FAIL' <<< "$ev" | head -n 10 | sed 's/^/          evidence /')"
-    fi
-    case "$rc" in
-        0) echo "ok    R7 OPERATOR EMERGENCY SCOPE $SCOPE: CRUX smoke satisfied at the cut ${cut:0:12} ($(basename "$judge") --scope); the model matrix was NOT the gate for $version"; return 0 ;;
-        2) echo "FAIL  R7 OPERATOR EMERGENCY SCOPE $SCOPE: the judge DECLINED (rc 2), and a decline is not a pass: $(tail -n 1 <<< "$out")" ;;
-        *) printf 'FAIL  R7 OPERATOR EMERGENCY SCOPE %s NOT satisfied for %s (rc %s):\n%s\n' "$SCOPE" "$version" "$rc" \
-               "$(grep -E '^FAIL' <<< "$out" | head -n 10 | sed 's/^/        /')" ;;
-    esac
-    return 1
 }
 
 # C280 (operator, 2026-10-03, 0.70.1): a scope is RECORDED only when the ladder contract names exactly
@@ -417,7 +346,7 @@ rm_pol_ladder() {
 
 # R8, release-readiness-v1 (#3715): the committed receipts at HEAD, graded by the shape.
 # Under a RECORDED operator emergency scope (C280.4) the wrapper still runs and its verdict is printed
-# as EVIDENCE, exactly as the model matrix is under R7's scope: it is not the gate for that release.
+# as EVIDENCE: it is not the gate for that release.
 # Without a recorded scope R8 is unchanged: ENFORCE PASS or refuse.
 # rule_r8 root version head -> prints its rows; 0 accepted, 1 refused
 rule_r8() {
@@ -428,9 +357,9 @@ rule_r8() {
         return 1
     fi
     # The STANDING RELEASE POLICY covers this version: R8 is not run at all (no evidence state on the
-    # release path). CRUX smoke under R7 is the gate; the larger rows are the nightly's, ticketed on red.
+    # release path). The larger rows are the nightly's, ticketed on red.
     if [ "${POL_APPLIES:-0}" = 1 ]; then
-        echo "ok    R8 STANDING RELEASE POLICY covers $version: release-readiness was not run; CRUX smoke (R7) is the release gate"
+        echo "ok    R8 STANDING RELEASE POLICY covers $version: release-readiness was not run"
         R8_SCOPED=1
         return 0
     fi
@@ -564,20 +493,20 @@ gate() {
         local prc=0
         policy_ladder "$root" "$version" || prc=$?
         case "$prc" in
-            0) [ "$POL_APPLIES" != 1 ] || echo "POLICY: crux-smoke -- the standing release policy in contracts/model-capability-ladder-v1.yaml covers $version: CRUX smoke under R7 is the release gate, R5 and R8 are not run, the larger ladder rows are nightly" ;;
+            0) [ "$POL_APPLIES" != 1 ] || echo "POLICY: crux-smoke -- the standing release policy in contracts/model-capability-ladder-v1.yaml covers $version: R5 and R8 are not run, R7 is not a tag gate, the larger ladder rows are nightly" ;;
             *) echo "FAIL  R7/R8 the standing release policy cannot be applied to $version, so neither the scope nor the full gate can be chosen: $POL_WHY"
                fails=1; pol_bad=1 ;;
         esac
     fi
 
-    # Q1: no --scope on a release whose contract RECORDS one -> that scope, for R7 and R8, at the cut
-    # HEAD -- as the judge's own auto-scope (#4086) does. An unusable record refuses.
+    # Q1: no --scope on a release whose contract RECORDS one -> that scope, for R8,
+    # as the judge's own auto-scope (#4086) does. An unusable record refuses.
     if [ -z "${SCOPE:-}" ] && [ -n "$version" ] && [ "$pol_bad" = 0 ]; then
         local rrc
         recorded_scope_name "$root" "$version"; rrc=$?
         case "$rrc" in
             0) SCOPE="$REC_NAME"
-               echo "SCOPED: $SCOPE -- the operator emergency scope recorded for release $version in contracts/model-capability-ladder-v1.yaml applies (no --scope given): R7 and R8 judge under it, at the cut HEAD" ;;
+               echo "SCOPED: $SCOPE -- the operator emergency scope recorded for release $version in contracts/model-capability-ladder-v1.yaml applies (no --scope given): R8 reports under it; R7 is not a tag gate" ;;
             1) : ;;
             *) echo "FAIL  R7/R8 the emergency scope recorded for $version is unusable, so neither the scope nor the full gate can be chosen: $REC_WHY"
                fails=1 ;;
@@ -635,7 +564,7 @@ gate() {
 
     rule_r6 "$root" || fails=1
 
-    # R7 the model matrix, re-read at T-4 through the T-1 judge (#3717)
+    # R7 is a printed row only (R311a, R319a)
     rule_r7 "$root" "$version" || fails=1
 
     # R8 release-readiness-v1 over the committed evidence (#3715)
@@ -649,16 +578,12 @@ gate() {
         echo "REFUSE $PROG: publishing is not allowed from this tree (see the FAIL rows)."
         return 1
     fi
-    if [ -n "${SCOPE:-}" ]; then
-        echo "PASS  $PROG: clean, versioned, tagged, on $release_ref, $([ -n "${R5_SCOPED:-}" ] && echo "the dogfood was NOT the gate" || echo "dogfood GO"), OPERATOR EMERGENCY SCOPE $SCOPE satisfied (the model matrix was NOT the gate${R8_SCOPED:+; release-readiness was NOT the gate})"
-    else
-        echo "PASS  $PROG: clean, versioned, tagged, on $release_ref, $([ -n "${R5_SCOPED:-}" ] && echo "the dogfood was NOT the gate" || echo "dogfood GO"), model matrix green"
-    fi
+    echo "PASS  $PROG: clean, versioned, tagged, on $release_ref, $([ -n "${R5_SCOPED:-}" ] && echo "the dogfood was NOT the gate" || echo "dogfood GO"), R7 is not a tag gate: model matrix and CRUX smoke not judged${SCOPE:+; scope $SCOPE}${R8_SCOPED:+; release-readiness was NOT the gate}"
     return 0
 }
 
 # --graph-only (#4287): R2 + R6 on PUBLISH_PREFLIGHT_ROOT, the rc cut's end of the
-# publish graph. R1/R3/R4/R5/R7 describe the upload (a tag, main or the release branch,
+# publish graph. R1/R3/R4/R5 describe the upload (a tag, main or the release branch,
 # receipts) and are judged at T-4 as before.
 graph_gate() {
     local root="${PUBLISH_PREFLIGHT_ROOT:-}" version
@@ -680,7 +605,7 @@ graph_gate() {
         echo "REFUSE $PROG --graph-only: the publish graph of $version cannot be uploaded (R6)."
         return 1
     fi
-    echo "PASS  $PROG --graph-only: R6 holds at $version (R1/R3/R4/R5/R7 are judged at publish)"
+    echo "PASS  $PROG --graph-only: R6 holds at $version (R1/R3/R4/R5 are judged at publish)"
 }
 
 # --receipt-only (#3708): R2 + R5 and nothing else. R1/R3/R4/R6 describe the tree
@@ -755,11 +680,8 @@ selftest() {
         mkdir -p "$d/.dogfood"
         write_receipt "$d" GO "$(git -C "$d" rev-parse HEAD)" 1.2.3
     }
-    # R7's judge, committed in every fixture: it must be asked about THIS version (1.2.3), and it
-    # answers FX_LADDER_RC (default 0). A judge asked about anything else is red.
-    # Under `--scope` (0.69.1 emergency scope) it must be called `--version 1.2.3 --scope crux-smoke
-    # --cut-commit <the cut, full sha>` and answers FX_SCOPE_RC; the cut it expects is FX_EXPECT_CUT
-    # (default HEAD), so a preflight that passes HEAD when the cut is below it goes red.
+    # A stub model-ladder judge, committed in every fixture. R7 never runs it (R311a); FX_LADDER_RC and
+    # FX_SCOPE_RC make it red, so the R7 and verdict rows are asked on a tree whose judge would refuse.
     write_judge() { # dir
         mkdir -p "$1/scripts"
         cat > "$1/scripts/check_model_ladder.sh" <<'FXJUDGE'
@@ -843,6 +765,19 @@ FXREADY
             *"$needle"*) printf '  ok    %-36s exit=%s said %s\n' "$name" "$expect" "$needle"; pass=$((pass + 1)) ;;
             *) printf '  BROKE %-36s exit %s but never said %s\n' "$name" "$expect" "$needle"; fail=$((fail + 1)) ;;
         esac
+    }
+    # R7 judges nothing, so no line may claim the model matrix or CRUX smoke was judged, passed or gated.
+    claims_row() { # name, dir
+        local name="$1" d="$2" out rc=0 verdict claim unjudged="model matrix and CRUX smoke not judged"
+        out="$( FX_LADDER_RC=1 FX_SCOPE_RC=1 PUBLISH_PREFLIGHT_ROOT="$d" gate 2>&1 )" || rc=$?
+        verdict="$(grep '^PASS  ' <<< "$out")"
+        claim="$(grep -E 'is the release gate|R7 and R8 judge|CRUX smoke under R7' <<< "$out")"
+        claim+="$(grep -Ei 'model matrix|CRUX smoke|satisfied' <<< "${verdict//"$unjudged"/}")"
+        if [ "$rc" = 0 ] && [[ "$verdict" == *"$unjudged"* ]] && [ -z "$claim" ]; then
+            printf '  ok    %-36s exit=0 claims no unrun check\n' "$name"; pass=$((pass + 1))
+        else
+            printf '  BROKE %-36s exit %s, claims: %s\n' "$name" "$rc" "${claim:-verdict never said $unjudged}"; fail=$((fail + 1))
+        fi
     }
 
     local d
@@ -991,8 +926,7 @@ FXREADY
     row graph_only_acyclic_untagged_passes 0 "PASS  $PROG --graph-only" "$d" graph_gate
     row graph_only_control_full_gate_refuses 1 "FAIL  R3" "$d"
 
-    # R7 (#3717): the committed model-matrix receipts, judged by the T-1 judge. all_rules_hold above
-    # is the green row (the stub refuses any version but 1.2.3, so it also proves the argument).
+    # R7 (R311a, R319a): a red or declining judge never refuses the tag.
     d="$tmp/r7-red"; build_repo "$d"
     FX_LADDER_RC=1 row r7_model_matrix_red_not_a_gate      0 "ok    R7 not a tag gate" "$d"
     d="$tmp/r7-decline"; build_repo "$d"
@@ -1013,7 +947,7 @@ FXREADY
     git -C "$d" tag -f v1.2.3 >/dev/null; write_receipt "$d" GO "$(git -C "$d" rev-parse HEAD)" 1.2.3
     row r8_wrapper_absent_refuses      1 "FAIL  R8 no release-readiness wrapper" "$d"
     # R8 under a RECORDED operator emergency scope (C280.4, 0.70.1): the wrapper still runs, its verdict
-    # and rc are printed as EVIDENCE (as R7's model matrix is), and it is not the gate. "Recorded" = the
+    # and rc are printed as EVIDENCE, and it is not the gate. "Recorded" = the
     # ladder contract names exactly this scope for exactly this release, read by the judge's OWN reader
     # (copied from this checkout). `--scope` alone is not a record, and a record alone relaxes nothing.
     record_scope() { # dir, release... -- one crux-smoke entry per release given, committed on top
@@ -1059,12 +993,12 @@ FXREADY
     row auto_scope_is_printed 0 "SCOPED: crux-smoke -- the operator emergency scope recorded for release 1.2.3" "$d"
     FX_READINESS_RC=1 row auto_scope_r8_readiness_is_evidence 0 "ok    R8 OPERATOR EMERGENCY SCOPE crux-smoke recorded for 1.2.3: release-readiness ran (rc 1)" "$d"
     FX_READINESS_WARN=1 row auto_scope_r8_warn_is_evidence 0 "evidence WARN  R8 REPORT-ONLY release-readiness-v1 for 1.2.3: Fail" "$d"
-    FX_SCOPE_RC=1 row auto_scope_red_refuses 0 "ok    R7 not a tag gate" "$d"
+    FX_SCOPE_RC=1 row auto_scope_r7_not_a_gate 0 "ok    R7 not a tag gate" "$d"
     FX_READINESS_RC=1 row auto_scope_pass_names_both 0 "release-readiness was NOT the gate" "$d"
     # ... and the other way: no record for THIS release, or a record that cannot be used, never relaxes
     d="$tmp/auto-other-release"; build_repo "$d"; record_scope "$d" 0.69.1
     FX_READINESS_RC=1 row auto_scope_other_release_r8_enforced 1 "FAIL  R8 the release-readiness wrapper exited 1" "$d"
-    FX_LADDER_RC=1 row auto_scope_other_release_r7_is_matrix 0 "ok    R7 not a tag gate" "$d"
+    FX_LADDER_RC=1 row auto_scope_other_release_r7_not_a_gate 0 "ok    R7 not a tag gate" "$d"
     FX_READINESS_RC=1 row auto_scope_no_contract_r8_enforced 1 "FAIL  R8 the release-readiness wrapper exited 1" "$tmp/r8"
     d="$tmp/auto-two"; build_repo "$d"; record_scope "$d" 1.2.3 1.2.3
     row auto_scope_two_records_refuse 1 "FAIL  R7/R8 the emergency scope recorded for 1.2.3 is unusable" "$d"
@@ -1105,7 +1039,7 @@ FXREADY
     row policy_covers_engages_the_scope 0 "SCOPED: crux-smoke -- the operator emergency scope recorded for release 1.2.3" "$d"
     # policy_ladder writes the granted copy with mktemp; a failed mktemp is an unreadable policy, never "no policy".
     TMPDIR="$tmp/no-such-dir" row policy_mktemp_failed_refuses 1 "mktemp failed, so the policy ladder could not be written" "$d"
-    FX_SCOPE_RC=1 row policy_scope_red_refuses 0 "ok    R7 not a tag gate" "$d"
+    FX_SCOPE_RC=1 row policy_scope_r7_not_a_gate 0 "ok    R7 not a tag gate" "$d"
     FX_READINESS_RC=1 row policy_r8_is_not_the_gate 0 "release-readiness was NOT the gate" "$d"
     FX_READINESS_RC=1 row policy_r8_is_not_run 0 "ok    R8 STANDING RELEASE POLICY covers 1.2.3: release-readiness was not run" "$d"
     # #5174: under the policy R5 reads no receipt -- a NO-GO one, or none at all, does not refuse --
@@ -1118,7 +1052,7 @@ FXREADY
     row policy_since_equal_covers 0 "POLICY: crux-smoke" "$d"
     d="$tmp/pol-later"; build_repo "$d"; record_policy "$d" 1.2.4
     FX_READINESS_RC=1 row policy_later_r8_enforced 1 "FAIL  R8 the release-readiness wrapper exited 1" "$d"
-    FX_LADDER_RC=1 row policy_later_r7_is_matrix 0 "ok    R7 not a tag gate" "$d"
+    FX_LADDER_RC=1 row policy_later_r7_not_a_gate 0 "ok    R7 not a tag gate" "$d"
     write_receipt "$d" NO-GO "$(git -C "$d" rev-parse HEAD)" 1.2.3
     row policy_later_r5_enforced 1 "FAIL  R5 dogfood receipt" "$d"
     d="$tmp/pol-dup"; build_repo "$d"; record_policy "$d" 1.2.0 1.2.3
@@ -1126,8 +1060,9 @@ FXREADY
     FX_READINESS_RC=1 row policy_and_record_no_scope 1 "FAIL  R8 the release-readiness wrapper exited 1" "$d"
     d="$tmp/pol-nolib"; build_repo "$d"; record_policy "$d" 1.2.0 nolib
     row policy_without_reader_refuses 1 "has no scripts/lib/release_policy.sh to read it" "$d"
-    # the model matrix is still EVIDENCE on a recorded release, scope engaged by the record or by the flag
-    d="$tmp/auto-scoped"
+    claims_row verdict_plain_claims_no_matrix "$tmp/ok"
+    claims_row verdict_auto_scope_claims_no_matrix "$tmp/auto-scoped"
+    claims_row verdict_policy_claims_no_matrix "$tmp/pol-cov"
     # the wrapper's own table: modes, exit mapping, the receipts-commit rule (runs wherever this selftest runs)
     if ( TMPDIR="${TMPDIR:-/tmp}" bash "$SCRIPT_DIR/release/release_readiness.sh" --selftest >/dev/null 2>&1 ); then
         printf '  ok    %-36s release_readiness.sh --selftest green\n' r8_wrapper_selftest; pass=$((pass + 1))
@@ -1135,36 +1070,12 @@ FXREADY
         printf '  BROKE %-36s release_readiness.sh --selftest RED\n' r8_wrapper_selftest; fail=$((fail + 1))
     fi
 
-    # R7 under the recorded operator EMERGENCY SCOPE (--scope crux-smoke). The scope's own must-REDs
-    # (another release, receipts from another binary, a host missing) live in the judge's reader,
-    # scripts/lib/crux_smoke_scope.py, and its table; these rows prove the preflight ASKS it, with the
-    # cut, takes its verdict, keeps the model matrix as evidence only, and binds published == smoked.
+    # R7 is not a tag gate with a scope or without one (R311a, R319a).
     d="$tmp/sc-green"; build_repo "$d"
-    FX_LADDER_RC=1 SCOPE=crux-smoke row scope_green_over_a_red_matrix_passes 0 "OPERATOR EMERGENCY SCOPE crux-smoke satisfied" "$d"
-    FX_SCOPE_RC=1 SCOPE=crux-smoke row scope_red_refuses 0 "ok    R7 not a tag gate" "$d"
-    FX_LADDER_RC=1 row no_scope_matrix_still_gates 0 "ok    R7 not a tag gate" "$d"
-    # the receipts committed on top of the cut: HEAD differs from the cut ONLY under evidence/
-    d="$tmp/sc-evidence"; build_repo "$d"; cut="$(git -C "$d" rev-parse HEAD)"
-    # bashrs SEC010: self-test fixture: $d is under this script's own mktemp -d dir.
-    # bashrs disable-next-line=SEC010
-    mkdir -p "$d/evidence/crux/1.2.3"; printf '{}\n' > "$d/evidence/crux/1.2.3/lambda-gpu.json"
-    git -C "$d" add -A; git -C "$d" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@t commit -qm 'receipts' >/dev/null
-    git -C "$d" update-ref refs/remotes/origin/release/1.2.3 HEAD  # R4 (#4286): the release branch carries the commit
-    git -C "$d" tag -f v1.2.3 >/dev/null; write_receipt "$d" GO "$(git -C "$d" rev-parse HEAD)" 1.2.3
-    # a SOURCE change on top of the cut: what would be published is not what was smoked
-    d="$tmp/sc-source"; build_repo "$d"; cut="$(git -C "$d" rev-parse HEAD)"
-    printf 'pub fn g() {}\n' >> "$d/src/lib.rs"
-    git -C "$d" add -A; git -C "$d" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@t commit -qm 'src' >/dev/null
-    git -C "$d" tag -f v1.2.3 >/dev/null; write_receipt "$d" GO "$(git -C "$d" rev-parse HEAD)" 1.2.3
-    # scripts/contracts arriving after the cut (the scope's own reader and entry do) are not published
-    d="$tmp/sc-tooling"; build_repo "$d"; cut="$(git -C "$d" rev-parse HEAD)"
-    # bashrs SEC010: self-test fixture: $d is under this script's own mktemp -d dir.
-    # bashrs disable-next-line=SEC010
-    printf '# tooling\n' > "$d/scripts/new_tool.sh"; mkdir -p "$d/contracts"; printf 'x: 1\n' > "$d/contracts/c.yaml"
-    git -C "$d" add -A; git -C "$d" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@t commit -qm 'tooling' >/dev/null
-    git -C "$d" update-ref refs/remotes/origin/release/1.2.3 HEAD  # R4 (#4286): the release branch carries the commit
-    git -C "$d" tag -f v1.2.3 >/dev/null; write_receipt "$d" GO "$(git -C "$d" rev-parse HEAD)" 1.2.3
-    d="$tmp/sc-badcut"; build_repo "$d"
+    FX_LADDER_RC=1 SCOPE=crux-smoke row scope_flag_pass_says_r7_unjudged 0 "model matrix and CRUX smoke not judged; scope crux-smoke" "$d"
+    SCOPE=crux-smoke claims_row verdict_scope_flag_claims_no_matrix "$d"
+    FX_SCOPE_RC=1 SCOPE=crux-smoke row scope_r7_red_not_a_gate 0 "ok    R7 not a tag gate" "$d"
+    FX_LADDER_RC=1 row no_scope_r7_red_not_a_gate 0 "ok    R7 not a tag gate" "$d"
 
     # --receipt-only (#3708): the T-1 end of R5. An UNTAGGED tree with a GO
     # receipt passes it (the full gate refuses the same tree on R3 -- the row
