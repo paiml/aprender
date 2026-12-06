@@ -125,7 +125,7 @@ metadata:
   author: PAIML Engineering
   references:
     - 'scripts/check_receipt_gate_base_owned.sh — the resolver (B1..B4, 25-row self-test)'
-    - '.github/workflows/pr-review-quorum.yml — the base-owned nightly workflow (job `present`)'
+    - '.github/workflows/nightly-quality.yml — the base-owned nightly workflow (job `present`, folded from pr-review-quorum.yml under DEVOPS-001)'
     - 'scripts/review_receipts_nightly.sh — the nightly walker: Arm 4 per merged pull request, and the seven-night stop (15-row --self-test), Refs #4602'
     - '.github/workflows/ci.yml — job `gate` (needs:) and job `guard-runner-labels` (wiring)'
     - 'scripts/check_pr_review_arm4.sh — the arm-4 receipt-presence guard this contract governs the TRIGGER of, not the content of'

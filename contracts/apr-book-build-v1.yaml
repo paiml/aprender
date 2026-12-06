@@ -17,7 +17,7 @@ metadata:
   summary: book/src/SUMMARY.md
   output: book/book/
   deploy: GitHub Pages via actions/deploy-pages@v4
-  workflow: .github/workflows/book.yml
+  workflow: .github/workflows/ci.yml  # book-build / book-deploy jobs (folded from book.yml under DEVOPS-001)
 
 description: |
   Provable contract for the Aprender mdBook build and GitHub Pages deployment.
@@ -28,7 +28,7 @@ description: |
   FALSIFY-BOOK-002: SUMMARY.md references a .md file that does not exist on disk
   FALSIFY-BOOK-003: {{#include}} directive references a file that does not exist
   FALSIFY-BOOK-004: book.toml contains fields invalid for pinned mdbook version
-  FALSIFY-BOOK-005: .github/workflows/book.yml does not exist
+  FALSIFY-BOOK-005: .github/workflows/ci.yml (book-build job) does not exist
   FALSIFY-BOOK-006: book/book/index.html not produced after build
   FALSIFY-BOOK-007: Unclosed HTML tags in chapter markdown (mdBook warning)
 
@@ -38,7 +38,7 @@ invariants:
     - "book/src/SUMMARY.md exists and lists all chapters"
     - "Every .md path in SUMMARY.md exists on disk"
     - "No {{#include}} directive references a nonexistent file"
-    - ".github/workflows/book.yml exists"
+    - ".github/workflows/ci.yml defines book-build job"
 
   build:
     - "`mdbook build book` exits 0 with zero ERROR lines"
@@ -80,7 +80,7 @@ falsification:
   - condition: "{{#include}} references nonexistent file"
     severity: P0
     action: reject_push
-  - condition: ".github/workflows/book.yml missing"
+  - condition: ".github/workflows/ci.yml missing book-build job"
     severity: P0
     action: reject_push
   - condition: "book.toml has invalid field for pinned mdbook version"
@@ -101,12 +101,12 @@ falsification:
 
 verification:
   local: "mdbook build book 2>&1 | grep -c ERROR | grep -q '^0$'"
-  ci: ".github/workflows/book.yml build job succeeds"
+  ci: ".github/workflows/ci.yml book-build job succeeds"
   script: "scripts/check_book_build.sh"
 
 # #7235: falsification tests bound to CI-run tests.
 falsification_tests:
   - id: FALSIFY-BOOK-BIND-001
-    rule: "covers FALSIFY-BOOK-002: every .md path SUMMARY.md lists exists on disk, book.toml exists with git-repository-url paiml/aprender, and .github/workflows/book.yml exists; the mdbook build itself and the deploy are workflow evidence, not this test"
-    prediction: "book_build_structure_holds fails when SUMMARY.md lists a missing page or book.toml/book.yml are absent"
+    rule: "covers FALSIFY-BOOK-002: every .md path SUMMARY.md lists exists on disk, book.toml exists with git-repository-url paiml/aprender, and .github/workflows/ci.yml defines the book-build job; the mdbook build itself and the deploy are workflow evidence, not this test"
+    prediction: "book_build_structure_holds fails when SUMMARY.md lists a missing page or book.toml / ci.yml book-build job are absent"
     test: "cargo test -p aprender-contracts --lib book_build_structure_holds"

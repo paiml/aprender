@@ -54,7 +54,8 @@ fn md_link_targets_case_table() {
 }
 
 /// apr-book-build FALSIFY-BOOK-002/005 and the structure invariants: every `.md` that
-/// SUMMARY.md lists exists, book.toml and book.yml exist, the repo URL is paiml/aprender.
+/// SUMMARY.md lists exists, book.toml exists, ci.yml defines the folded `book-build` job,
+/// and the repo URL is paiml/aprender.
 #[test]
 fn book_build_structure_holds() {
     let t = "book_build_structure_holds";
@@ -74,7 +75,12 @@ fn book_build_structure_holds() {
     let toml = tree_path(t, "book/book.toml").expect("in tree");
     let toml = std::fs::read_to_string(toml).expect("book.toml reads");
     assert!(toml.contains("git-repository-url = \"https://github.com/paiml/aprender\""));
-    assert!(tree_path(t, ".github/workflows/book.yml").is_some());
+    let ci_yml = tree_path(t, ".github/workflows/ci.yml").expect("ci.yml in tree");
+    let ci_text = std::fs::read_to_string(ci_yml).expect("ci.yml reads");
+    assert!(
+        ci_text.contains("\n  book-build:\n"),
+        "ci.yml must define the folded book-build job (FALSIFY-BOOK-005)"
+    );
 }
 
 /// apr-book-schema: every page's PCU header names a contract that exists.
