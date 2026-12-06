@@ -1,4 +1,4 @@
-# measured 2026-12-06T22:25:28Z
+# measured 2026-12-06T22:40:28Z
 lambda-labs	apr	GREEN	ok (installed v0.76.0@9db57b2, target v0.76.0@9db57b2)
 lambda-labs	pv	GREEN	ok (installed v0.76.0@9db57b2, target v0.76.0@9db57b2)
 lambda-labs	forjar	GREEN	ok (installed nightly@2eae097, target nightly@2eae097)
@@ -10,7 +10,7 @@ lambda-labs	rmedia	RED	behind (installed v-rmedia-cli-0.9.1-rc.1@0989688, target
 lambda-labs	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
 lambda-labs	rmedia-courier	RED	behind (installed v-rmedia-cli-0.9.1-rc.1@0989688, target v-rmedia-cli-0.9.2@6fedf9a)
 lambda-labs	ollama	RED	behind-upstream (installed 0.40.19, target v0.40.21)
-lambda-labs	llama.cpp	RED	behind-upstream (installed b12895, target b13036)
+lambda-labs	llama.cpp	RED	behind-upstream (installed b12895, target b13037)
 gx10	apr	GREEN	ok (installed nightly@20e48ee, target nightly@20e48ee)
 gx10	pv	GREEN	ok (installed v0.76.0@9db57b2, target v0.76.0@9db57b2)
 gx10	forjar	GREEN	ok (installed nightly@8e9d2fb, target nightly@8e9d2fb)
@@ -20,7 +20,7 @@ gx10	pzsh	GREEN	no-sha (installed nightly@b42cbbc, target nightly@b42cbbc)
 gx10	copia	GREEN	no-sha (installed nightly@f4e6d84, target nightly@f4e6d84)
 gx10	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
 gx10	ollama	GREEN	ok (installed 0.40.21, target v0.40.21)
-gx10	llama.cpp	GREEN	lag (installed b13033, target b13036)
+gx10	llama.cpp	GREEN	lag (installed b13033, target b13037)
 yoga	apr	GREEN	ok (installed nightly@20e48ee, target nightly@20e48ee)
 yoga	pv	GREEN	ok (installed v0.76.0@9db57b2, target v0.76.0@9db57b2)
 yoga	forjar	GREEN	ok (installed nightly@8e9d2fb, target nightly@8e9d2fb)
