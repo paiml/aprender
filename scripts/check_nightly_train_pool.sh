@@ -252,4 +252,4 @@ fi
 if ! run_table; then
     exit 1
 fi
-check_workflow "${1:-$ROOT/.github/workflows/nightly-train.yml}"
+check_workflow "${1:-$ROOT/.github/workflows/nightly.yml}"

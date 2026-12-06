@@ -36,7 +36,7 @@ self_test() {
 # every workflow that adds a worktree must prune in the same command
 sites() {
   local bad=0 f
-  for f in .github/workflows/release-lanes-nightly.yml .github/workflows/rc-cut.yml .github/workflows/guards-nightly.yml; do
+  for f in .github/workflows/nightly.yml .github/workflows/binary-release.yml .github/workflows/nightly-quality.yml; do
     if awk '/git worktree add/ && !/git worktree prune/ {bad=1} END {exit !bad}' "$f"; then
       echo "FAIL $f: worktree add without a prune"; bad=1
     fi

@@ -33,3 +33,8 @@ self-hosted-runner:
     - jetson
     # #5889: the Kubuntu Focus host, kfocus-shadow-lab (dispatch-only LAB)
     - kfocus
+    # Fleet pools & repo labels (ORDER 146/238, AC-1430-SAT)
+    - tier2
+    - pr-x64
+    - aprender
+    - mq

@@ -224,6 +224,22 @@ check() { # workflow -> prints findings, rc 0 clean / 1 found
   return "$arc"
 }
 
+extract_dogfood_view() { # nightly.yml -> temp file holding only workflow_dispatch + dogfood-night/dogfood jobs (fails if either job is scheduled)
+  local src=$1 out=$2
+  [ -f "$src" ] && [ -r "$src" ] || { echo "workflow missing or unreadable: $src"; return 1; }
+  command -v yq >/dev/null 2>&1 || { echo "yq required to extract dogfood jobs from $src"; return 1; }
+  local if1 if2
+  if1=$(yq -r '.jobs["dogfood-night"].if // ""' "$src")
+  if2=$(yq -r '.jobs["dogfood"].if // ""' "$src")
+  case "$if1" in *"github.event_name == 'workflow_dispatch'"*) ;; *) echo "dogfood-night job is not gated to workflow_dispatch only: $if1"; return 1 ;; esac
+  case "$if2" in *"github.event_name == 'workflow_dispatch'"*) ;; *) echo "dogfood job is not gated to workflow_dispatch only: $if2"; return 1 ;; esac
+  case "$if1$if2" in *schedule*) echo "schedule trigger present on dogfood job while lane is STOPPED"; return 1 ;; esac
+  {
+    printf 'name: dogfood-nightly\non:\n  workflow_dispatch:\njobs:\n'
+    yq -P '{"dogfood-night": .jobs["dogfood-night"], "dogfood": .jobs["dogfood"]}' "$src" | sed 's/^/  /'
+  } > "$out"
+}
+
 run_main() { # workflow -> prints PASS or FAIL line, returns rc
   local wf=$1 rc=0
   check "$wf" || rc=$?
@@ -244,7 +260,8 @@ selftest() {
   t=$(mktemp -d) || exit 1 # global: the EXIT trap runs after this function returns
   if [ -z "$t" ] || [ ! -d "$t" ]; then exit 1; fi
   trap 'rm -rf -- "${t:?}"' EXIT
-  good="$here/../.github/workflows/dogfood-nightly.yml"
+  good="$t/real-dogfood.yml"
+  extract_dogfood_view "$here/../.github/workflows/nightly.yml" "$good" || { echo "FAIL extracting real dogfood jobs from nightly.yml"; return 1; }
 
   base() { # a minimal clean workflow
     cat <<'EOF'
@@ -471,5 +488,12 @@ EOF
 }
 
 if [ "${1:-}" = --self-test ]; then selftest; exit $?; fi
-run_main "${1:-$here/../.github/workflows/dogfood-nightly.yml}"
+if [ -n "${1:-}" ]; then
+  run_main "$1"
+  exit $?
+fi
+t_view=$(mktemp) || exit 1
+trap 'rm -f -- "${t_view:?}"' EXIT
+extract_dogfood_view "$here/../.github/workflows/nightly.yml" "$t_view" || { echo "FAIL dogfood-nightly LAB guard (#7277)"; exit 1; }
+run_main "$t_view"
 exit $?

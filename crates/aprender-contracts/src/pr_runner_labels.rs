@@ -24,8 +24,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// The one workflow whose `probe` job is a measurement leg per ci.yml job (see `release_name`).
-const MINI_PROBE: &str = "mini-probe.yml";
+/// The one workflow whose `probe` job is a measurement leg per ci.yml job (see `release_name`;
+/// `mini-probe.yml` folded into `ops-maintenance.yml` under DEVOPS-001).
+const MINI_PROBE: &str = "ops-maintenance.yml";
 const RELEASE_FILES: [&str; 3] = ["release.yml", "binary-release.yml", "rc-cut.yml"];
 const RELEASE_WORDS: [&str; 5] = ["release", "publish", "sign", "tag", "attest"];
 const EXEMPT_JOB_IDS: [&str; 5] = ["design", "assign", "stage", "staging", "vintage"];
@@ -1005,11 +1006,12 @@ fn expand_matrix_name(name: &str, job: &Mapping) -> String {
     out
 }
 
-/// The name judged for release words. The `probe` measurement job (only in `mini-probe.yml`) names one leg per ci.yml job
-/// (`probe / ${{ matrix.job }}`, row `pr-review-sign`): its legs only measure, so its rows are not read as release
-/// words; its static name text still is. Every other job has its matrix rows expanded and read (fail closed).
+/// The name judged for release words. The `probe` measurement job (only in `ops-maintenance.yml`, folded from
+/// `mini-probe.yml`) names one leg per ci.yml job (`probe / ${{ matrix.job }}`, row `pr-review-sign`): its legs only
+/// measure, so its rows are not read as release words; its static name text still is. Every other job has its matrix
+/// rows expanded and read (fail closed).
 fn release_name(wf: &str, id: &str, name: &str, job: &Mapping) -> String {
-    // only the exact name the real mini-probe.yml uses is exempt; any other text after the expression is read
+    // only the exact name the real probe job in ops-maintenance.yml uses is exempt; any other text after the expression is read
     if wf == MINI_PROBE && id == "probe" && name.trim() == "probe / ${{ matrix.job }}" {
         return "probe".to_string();
     }
@@ -2707,12 +2709,12 @@ mod tests {
         let n = "probe / ${{ matrix.job }}";
         assert!(!release_job(
             "probe",
-            &release_name("mini-probe.yml", "probe", n, &j)
+            &release_name(MINI_PROBE, "probe", n, &j)
         ));
         // mutation: drop the id check in release_name and the first assert goes red; the second pins fail-closed
         assert!(release_job(
             "legs",
-            &release_name("mini-probe.yml", "legs", n, &j)
+            &release_name(MINI_PROBE, "legs", n, &j)
         ));
     }
 

@@ -1,71 +1,74 @@
-# Nightly binary builds for Linux x86_64 and aarch64, on the self-hosted fleet.
-# APR-MONO: All deps are in-tree. No sibling repo checkouts needed.
-# Spec: docs/specifications/release-system.md
-#
-# Schedule: daily 4am UTC. Manual trigger via workflow_dispatch.
-#
-# #4189 (operator 2026-09-24: "nightly binary built is hard requirement for
-# soveriegn stack, but intelligent: don't build if no work, only build working
-# and passing CI and flag broken as tickets: this is arbiter job"). Every
-# decision lives in scripts/nightly_manifest.py, pinned by its --self-test:
-#   gate    no work (HEAD already holds a verdict) -> reused; required checks
-#           red on HEAD -> red-ci; not finished -> ci-pending; green -> build.
-#           ci-pending is asked again for 2h the same night, then the run
-#           ends RED (scripts/nightly_gate_retry.sh, #5053).
-#   build   each arch builds, runs `--version` on every bin, and records a
-#           fragment -- green, or red with the reason -- even when it fails.
-#   publish ALWAYS runs. Only an arch that came out green at HEAD gets its
-#           assets replaced; the release is never deleted, so a red gx10 no
-#           longer unpublishes x86_64 (run 35942026798). nightly-manifest.json
-#           is uploaded last and says, per arch, which SHA each asset is.
-# The run fails on red-ci / build-failed so the alerting sees it; the arbiter
-# (infra-8d) files the per-SHA ticket from the manifest -- this token has
-# `contents: write` only.
-#
-# Produces, per target: <bin>-{target}.tar.gz for EVERY workspace [[bin]] (+ .sha256; each holds
-# <bin>-{target}/<bin>) and nightly-manifest.json, on the "nightly" prerelease.
-# Plus apr-{target}-cuda.tar.gz (+ .sha256): apr built --features cuda, the name
-# binary-release.yml gives the same build, so GPU hosts can run the nightly (#4326).
-#
-# #3073 (operator rule 2026-09-10: "WE DO NOT USE HOSTED GITHUB RUNNERS"): every
-# job runs on the fleet. x86_64 builds on yoga and aarch64 natively on gx10, both
-# inside rust:1.93.0-bullseye (binary-release.yml's CPU-lane pattern), so the
-# nightly's glibc floor is 2.31; the ubuntu-latest build needed GLIBC_2.39 and did
-# not run on lambda's 22.04. Windows is gone: no self-hosted Windows runner is
-# registered and there is no hosted fallback. macOS came back with a box for it
-# (#3204): aarch64-apple-darwin builds host-native on mini-m4 (build-darwin).
-
+# Consolidated Release-Train Nightly workflows (DEVOPS-001: folds 12 release-train
+# nightlies into 1 workflow; readiness-nightly workflow_run replaced with needs:).
 name: Nightly
-
 on:
   schedule:
-    # SHIFTED so it actually runs at night (#3292). GitHub dispatches
-    # schedule events 3h51m-6h49m late on this account (28 runs, 10
-    # workflows, 3 nights, zero on time), so a 04:00 cron fired mid-
-    # morning and the nightly tier occupied 06:49-14:14 UTC — the
-    # working day, competing with PR traffic for the same runners.
-    # Cron is set ~5h EARLY so the delayed dispatch lands near 04:00 UTC.
-    # This is CALIBRATION AGAINST A MOVING TARGET: the delay varies by
-    # ~3h and is growing. The durable fix is a fleet-side timer calling
-    # `gh workflow run` (#3292); until then, re-measure before trusting.
-    - cron: '0 20 * * *'   # 20:00 UTC: longest needs: chain is 160+120+120+120 = 520 min, so it ends by 04:40Z (PMAT-5847: end by 05:00Z)
+    # nightly (build/publish nightly binaries)
+    - cron: "0 20 * * *"
+    # deep-nightly
+    - cron: "30 20 * * *"
+    # release-gates-nightly
+    - cron: "15 22 * * *"
+    # models-nightly (first pass)
+    - cron: "17 22 * * *"
+    # examples-nightly
+    - cron: "30 22 * * *"
+    # models-nightly (second pass) & release-lanes-nightly
+    - cron: "17 23 * * *"
+    # assets-rehearsal-nightly
+    - cron: "37 0 * * *"
+    # nightly-preflight
+    - cron: "00 4 * * *"
+    # nightly-train
+    - cron: "30 4 * * *"
+    # release-rehearsal-nightly
+    - cron: "20 5 * * *"
   workflow_dispatch:
-
-permissions:
-  contents: write
-
-concurrency:
-  group: nightly
-  cancel-in-progress: false
-
+    inputs:
+      lane:
+        description: "Release-train nightly lane to run"
+        required: false
+        default: "nightly"
+        type: choice
+        options:
+          - nightly
+          - deep
+          - examples
+          - dogfood
+          - models
+          - release-gates
+          - release-lanes
+          - release-rehearsal
+          - assets-rehearsal
+          - nightly-preflight
+          - nightly-train
+          - readiness
+      filter:
+        description: "examples: regex over <package>/<example> (empty = every example)"
+        required: false
+        default: ""
+        type: string
+      plant:
+        description: "dogfood: falsifier (none | bashrs)"
+        required: false
+        default: "none"
+        type: choice
+        options:
+          - none
+          - bashrs
+      plant_red:
+        description: "models: planted failure (report red whatever the bundle says)"
+        required: false
+        default: false
+        type: boolean
 env:
-  # The shipped bins are NOT listed here: the build step derives them from
-  # `cargo metadata` (nightly_manifest.py bins) and exports NIGHTLY_BINS, so
-  # every workspace [[bin]] ships and a new one cannot be left out (#4189).
-  MANIFEST_URL: https://github.com/${{ github.repository }}/releases/download/nightly/nightly-manifest.json
-
+  MANIFEST_URL: "https://github.com/${{ github.repository }}/releases/download/nightly/nightly-manifest.json"
+permissions:
+  contents: read
+concurrency:
+  group: nightly-${{ github.event.schedule || inputs.lane || github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
-  # ── Is there work, and is HEAD green? ────────────────────
   gate:
     runs-on: [self-hosted, Linux, X64, clean-room]
     timeout-minutes: 160
@@ -73,25 +76,15 @@ jobs:
       decision: ${{ steps.gate.outputs.decision }}
       sha: ${{ steps.gate.outputs.sha }}
     steps:
-      # The nightly ships main, never the dispatching ref: a `workflow_dispatch` from
-      # a PR branch would otherwise publish that branch as "nightly" (operator
-      # 2026-09-28). gate resolves main's head ONCE; build and publish check out that
-      # exact sha, so a push to main mid-run cannot split one nightly across two heads.
       - name: Checkout
         uses: actions/checkout@v7
         with:
           ref: main
-
       - name: Case table
         run: |
           python3 scripts/nightly_manifest.py --self-test
           bash scripts/nightly_prune_release.sh --self-test
           bash scripts/nightly_gate_retry.sh --self-test
-
-      # ci-pending is asked again the same night, for the same sha (#5053): run
-      # 38016007449 gated main 2m after its push, skipped every build and ended
-      # green, and the nightly went 27h unbuilt. 7 tries 20 min apart = 2h of
-      # waiting; still pending after that, the run ends RED (last step).
       - name: Decide (reused | build | red-ci | ci-pending)
         id: gate
         timeout-minutes: 150
@@ -107,11 +100,12 @@ jobs:
                 python3 scripts/nightly_manifest.py gate --sha "$NIGHTLY_SHA" --prev prev-manifest.json)
           echo "decision=$d" >> "$GITHUB_OUTPUT"
           echo "### nightly gate for \`${NIGHTLY_SHA:0:9}\`: **$d**" >> "$GITHUB_STEP_SUMMARY"
-
-  # ── Build: Linux x86_64 on yoga, aarch64 natively on gx10 ──
+    if: ((github.event_name == 'schedule' && github.event.schedule == '0 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly'))
+    permissions:
+      contents: read
   build:
     needs: gate
-    if: needs.gate.outputs.decision == 'build'
+    if: ((github.event_name == 'schedule' && github.event.schedule == '0 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly')) && needs.gate.outputs.decision == 'build'
     name: ${{ matrix.target }} on ${{ matrix.host }}
     strategy:
       fail-fast: false
@@ -132,11 +126,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.gate.outputs.sha }}
-
-      # A sibling container through the mounted socket, as in binary-release.yml's
-      # CPU lanes: every bind-mount path must exist on the HOST (the work root is
-      # mirrored host<->container; $HOME is not), and the target mountpoint is
-      # pre-created as the runner so dockerd never creates it root-owned (#3098).
       - name: Build inside rust:1.93.0-bullseye (glibc 2.31 floor)
         id: build
         run: |
@@ -216,8 +205,6 @@ jobs:
           tar czf "dist/$A.tar.gz" "$A"
           (cd dist && shasum -a 256 "$A.tar.gz" > "$A.tar.gz.sha256")
           echo "Packaged: dist/$A.tar.gz ($(du -h "dist/$A.tar.gz" | cut -f1))"
-
-      # Runs on failure too: a failed build is a verdict the manifest records.
       - name: Record (sha256 of tarball and executable, --version, build SHA)
         if: always()
         run: |
@@ -235,7 +222,6 @@ jobs:
             --variants apr:cuda \
             --build-outcome "${{ steps.build.outcome }}" --version "$V" > "dist/fragment-${{ matrix.target }}.json"
           cat "dist/fragment-${{ matrix.target }}.json"
-
       - name: Upload artifact
         if: always()
         uses: actions/upload-artifact@v7
@@ -243,21 +229,11 @@ jobs:
           name: nightly-${{ matrix.target }}
           path: dist/*
           if-no-files-found: warn
-
-  # ── Build apr: macOS aarch64 natively on mini-m4 (#3204) ──
-  # Host-native: there is no docker on macOS and no glibc floor to pin, so the
-  # toolchain is rust-toolchain.toml via the runner's rustup, as in the
-  # mac-check job below. A LITERAL runs-on list, not fromJSON, so check_runner_labels.sh
-  # sees the apple-silicon label. Gated on the same `gate` decision as the Linux
-  # matrix (car's `check-activity` job does not exist on this branch -- folded
-  # into `gate`'s reused/build/red-ci/ci-pending verdict, #4189). One box with
-  # 16 GB: this leg must not hold the Linux nightly hostage -- `publish-darwin`
-  # below only uploads when this job is green, and the darwin tarball is
-  # simply absent that night otherwise; it never blocks or is blocked by
-  # `publish` (that job's per-arch manifest tracks Linux targets only).
+    permissions:
+      contents: read
   build-darwin:
     needs: gate
-    if: needs.gate.outputs.decision == 'build'
+    if: ((github.event_name == 'schedule' && github.event.schedule == '0 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly')) && needs.gate.outputs.decision == 'build'
     name: apr aarch64-apple-darwin on mini
     runs-on: [self-hosted, macOS, ARM64, apple-silicon, m4, mini]
     timeout-minutes: 90
@@ -268,7 +244,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
       - name: Build apr (host-native, pinned toolchain)
         run: |
           set -euo pipefail
@@ -280,7 +265,6 @@ jobs:
           rustup show active-toolchain
           cargo build --release --locked -p apr-cli --target "$T"
           "target/$T/release/apr" --version
-
       - name: Package
         run: |
           set -euo pipefail
@@ -294,7 +278,6 @@ jobs:
           tar czf "${ARCHIVE}.tar.gz" "$ARCHIVE"
           shasum -a 256 "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
           echo "Packaged: ${ARCHIVE}.tar.gz ($(du -h "${ARCHIVE}.tar.gz" | cut -f1))"
-
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
@@ -302,20 +285,11 @@ jobs:
           path: |
             apr-aarch64-apple-darwin.tar.gz
             apr-aarch64-apple-darwin.tar.gz.sha256
-
-  # ── mac-check: LAB, moved here from ci.yml (Q6 quorum, C324) ──
-  # PACK-001's macOS lane: a locked workspace check plus the CLI's lib tests on
-  # the pinned toolchain. It was never in ci.yml's gate, so it could not block a
-  # merge or a release, and a check that cannot block is LAB: nightly only. The
-  # mini is one 16 GB box, so this runs AFTER build-darwin (always(): a red build
-  # still gets its check) and nothing waits on it -- neither `publish` nor
-  # `publish-darwin` needs this job, so it never holds the nightly publish.
-  # crates/aprender-profile is a compile_error! on non-Linux by design
-  # ("renacer requires Linux (ptrace syscall tracing)"), so it is excluded by
-  # name; any OTHER crate that fails to check on macOS is a finding.
+    permissions:
+      contents: read
   mac-check:
     needs: [gate, build-darwin]
-    if: always() && needs.gate.result == 'success' && needs.gate.outputs.decision != 'reused'
+    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly')) && needs.gate.result == 'success' && needs.gate.outputs.decision != 'reused'
     runs-on: [self-hosted, macOS, ARM64, apple-silicon, m4, mini]
     timeout-minutes: 60
     env:
@@ -325,6 +299,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.gate.outputs.sha }}
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
       - name: Toolchain is the pinned one
         run: |
           set -euo pipefail
@@ -334,11 +318,11 @@ jobs:
         run: cargo check --workspace --all-targets --locked --exclude aprender-profile
       - name: apr-cli lib tests (nextest, ci profile)
         run: cargo nextest run --profile ci -p apr-cli --lib
-
-  # ── Publish per arch, then the manifest ──────────────────
+    permissions:
+      contents: read
   publish:
     needs: [gate, build]
-    if: always() && needs.gate.result == 'success'
+    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly')) && needs.gate.result == 'success'
     runs-on: [self-hosted, Linux, X64, clean-room, release]
     timeout-minutes: 120
     env:
@@ -348,9 +332,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.gate.outputs.sha }}
-
-      # A runner that died uploaded nothing; merge records that arch red, so
-      # an empty download must not stop the other arch from publishing.
       - name: Download build artifacts
         if: needs.gate.outputs.decision == 'build'
         continue-on-error: true
@@ -358,7 +339,6 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-
       - name: Merge the manifest
         id: merge
         run: |
@@ -371,20 +351,14 @@ jobs:
             > nightly-manifest.json
           cat nightly-manifest.json
           echo "decision=$(python3 -c 'import json;print(json.load(open("nightly-manifest.json"))["decision"])')" >> "$GITHUB_OUTPUT"
-
-      # publish lists one page of assets (100); the release overflowed it, so staged
-      # leftovers and old copies past page one made every upload 422 (run 37171118510).
       - name: Prune the release to what publish can see
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/nightly_prune_release.sh dist nightly-manifest.json "$NIGHTLY_SHA"
-
-      # REST, not `gh`: the fleet boxes carry no gh (binary-release.yml, run 34448908554).
       - name: Publish green arches, then nightly-manifest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/nightly_manifest.py publish --manifest nightly-manifest.json --dist dist --sha "$NIGHTLY_SHA"
-
       - name: Fail the run on a red verdict (the arbiter tickets it from the manifest)
         env:
           DECISION: ${{ steps.merge.outputs.decision }}
@@ -392,16 +366,11 @@ jobs:
           echo "### nightly: **$DECISION** at \`${NIGHTLY_SHA:0:9}\`" >> "$GITHUB_STEP_SUMMARY"
           # ci-pending here means pending after the gate's last retry: RED, never green (#5053).
           bash scripts/nightly_gate_retry.sh verdict "$DECISION" "$NIGHTLY_SHA"
-
-  # ── Attach the darwin asset to the nightly release ────────
-  # `publish`'s manifest system (scripts/nightly_manifest.py) tracks the Linux
-  # targets only; it neither knows about nor deletes unlisted assets, so this
-  # upload is additive and independent -- a red/skipped darwin leg leaves the
-  # Linux assets alone, and a red Linux leg (this job needs `publish` only so
-  # the "nightly" release already exists) does not block the mac asset.
+    permissions:
+      contents: write
   publish-darwin:
     needs: [gate, build-darwin, publish]
-    if: always() && needs.gate.outputs.decision == 'build' && needs.build-darwin.result == 'success'
+    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '0 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly')) && needs.gate.outputs.decision == 'build' && needs.build-darwin.result == 'success'
     runs-on: [self-hosted, Linux, X64, clean-room, release]
     timeout-minutes: 120
     steps:
@@ -410,7 +379,6 @@ jobs:
         with:
           name: apr-aarch64-apple-darwin
           path: dist-darwin
-
       - name: Upload to the nightly release
         uses: softprops/action-gh-release@v3
         with:
@@ -421,3 +389,2055 @@ jobs:
           files: |
             dist-darwin/apr-aarch64-apple-darwin.tar.gz
             dist-darwin/apr-aarch64-apple-darwin.tar.gz.sha256
+    permissions:
+      contents: write
+  deep-doctests:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Assert HEAD is ${{ github.sha }}
+        env:
+          REF: ${{ github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
+      - name: Host-cause falsifier (deep TMPDIR, conleche elan run, ladder decline;
+        run: bash scripts/release/falsify_red_nightlies.sh && bash scripts/release/falsify_red_nightlies.sh --mutants
+      - name: TMPDIR on the checkout disk, not the host /tmp (framework16 /tmp is 28 GiB; falsify_red_nightlies.sh)
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: 'Disk floor (label infra: disk, not a code failure; #6126)'
+        run: bash scripts/release/deep_disk_guard.sh
+      - name: cargo test --doc --workspace (rc must be 0)
+        run: |
+          set -uo pipefail
+          mkdir -p deep
+          rc=0; cargo test --doc --workspace --exclude aprender-gpu --exclude aprender-cuda-edge --exclude aprender-compute \
+            > deep/deep-doctests.log 2>&1 || rc=$?
+          echo "DEEP doctests rc=$rc: $(grep -E '^test result' deep/deep-doctests.log | awk '{p+=$4; f+=$6} END {print p" passed, "f" failed"}')"
+          tail -n 40 deep/deep-doctests.log
+          exit "$rc"
+      - name: Publish the log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: deep-doctests-log
+          path: deep/deep-doctests.log
+          if-no-files-found: error
+    if: ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'deep'))
+    permissions:
+      contents: read
+  deep-nodefault:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Assert HEAD is ${{ github.sha }}
+        env:
+          REF: ${{ github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
+      - name: TMPDIR on the checkout disk, not the host /tmp (framework16 /tmp is 28 GiB; falsify_red_nightlies.sh)
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: 'Disk floor (label infra: disk, not a code failure; #6126)'
+        run: bash scripts/release/deep_disk_guard.sh
+      - name: deep_nodefault_verdict.sh case table and mutants (#4871)
+        run: |
+          set -uo pipefail
+          bash scripts/release/deep_nodefault_verdict.sh --self-test
+          bash scripts/release/deep_nodefault_verdict.sh --mutants
+      - name: cargo check --workspace --no-default-features (0 errors outside the
+        run: |
+          set -uo pipefail
+          mkdir -p deep
+          # The step shell is `bash -e`: catch both statuses so the DEEP line and ::error:: always print.
+          rc=0; cargo check --workspace --no-default-features --keep-going > deep/deep-nodefault.log 2>&1 || rc=$?
+          vrc=0; verdict=$(bash scripts/release/deep_nodefault_verdict.sh deep/deep-nodefault.log "$rc") || vrc=$?
+          echo "$verdict (standing #3176 class is inside it)"
+          tail -n 40 deep/deep-nodefault.log
+          [ "$vrc" = 0 ] || { echo "::error::--no-default-features RED: $verdict"; exit 1; }
+      - name: Publish the log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: deep-nodefault-log
+          path: deep/deep-nodefault.log
+          if-no-files-found: error
+    if: ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'deep'))
+    permissions:
+      contents: read
+  deep-bins-smoke:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Assert HEAD is ${{ github.sha }}
+        env:
+          REF: ${{ github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
+      - name: TMPDIR on the checkout disk, not the host /tmp (framework16 /tmp is 28 GiB; falsify_red_nightlies.sh)
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: 'Disk floor (label infra: disk, not a code failure; #6126)'
+        run: bash scripts/release/deep_disk_guard.sh
+      - name: deep_bins_smoke.sh case table (hermetic)
+        run: bash scripts/release/deep_bins_smoke.sh --self-test
+      - name: Every workspace [[bin]] builds and answers --version at this commit
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p deep
+          cargo metadata --locked --no-deps --format-version 1 > deep/metadata.json
+          BINS=$(bash scripts/release/deep_bins_smoke.sh bins deep/metadata.json list)
+          BIN_ARGS=$(bash scripts/release/deep_bins_smoke.sh bins deep/metadata.json cargo)
+          # The version every bin must print is the workspace root package's; the bin dir is
+          # cargo's own answer, so a runner that redirects target-dir is still read (#4659).
+          V=$(bash scripts/release/deep_bins_smoke.sh meta deep/metadata.json version)
+          TD=$(bash scripts/release/deep_bins_smoke.sh meta deep/metadata.json target_dir)
+          [ -n "$BINS" ] && [ -n "$V" ] && [ -n "$TD" ] || { echo "::error::derived an empty bin set, version or target dir"; exit 1; }
+          echo "DEEP bins at ${SHA:0:9}, version $V: $(echo "$BINS" | tr ',' '\n' | wc -l) bins"
+          rc=0
+          # shellcheck disable=SC2086  # BIN_ARGS is a flag list; word-splitting is intended
+          cargo build --locked --release $BIN_ARGS > deep/deep-bins.log 2>&1 || rc=$?
+          echo "DEEP all-bins release build rc=$rc"
+          tail -n 40 deep/deep-bins.log
+          [ "$rc" -eq 0 ] || { echo "::error::a workspace [[bin]] does not build"; exit 1; }
+          bash scripts/release/deep_bins_smoke.sh smoke "$SHA" "$BINS" "$TD/release" "$V" | tee deep/deep-bins-smoke.tsv
+          exit "${PIPESTATUS[0]}"
+      - name: Publish the smoke table
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: deep-bins-smoke
+          path: deep/
+          if-no-files-found: error
+      - name: apr-cli builds with --no-default-features (#7294; nightly LAB, never a PR job)
+        run: setsid --wait bash scripts/check_apr_cli_no_default_features.sh
+    if: ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'deep'))
+    permissions:
+      contents: read
+  examples:
+    runs-on: [self-hosted, Linux, X64, clean-room, yoga]
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Assert HEAD is ${{ github.sha }}
+        env:
+          REF: ${{ github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
+      - name: dogfood_examples.sh case table (hermetic, scratch workspace)
+        run: bash scripts/dogfood_examples.sh --selftest
+      - name: Every example builds and runs (pass / fail / timeout / needs-args / needs-hardware)
+        env:
+          FILTER: ${{ github.event.inputs.filter }}
+        run: |
+          set -euo pipefail
+          args=(--timeout-secs 180)
+          if [ -n "${FILTER:-}" ]; then args+=(--filter "$FILTER"); fi
+          bash scripts/dogfood_examples.sh "${args[@]}"
+      - name: Publish the examples ledger
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: examples-ledger
+          path: evidence/dogfood/*/examples.tsv
+          if-no-files-found: error
+    if: ((github.event_name == 'schedule' && github.event.schedule == '30 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'examples'))
+    permissions:
+      contents: read
+  dogfood-night:
+    runs-on: [self-hosted, Linux, X64, clean-room, yoga]
+    timeout-minutes: 75
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        timeout-minutes: 10
+        with:
+          sparse-checkout: |
+            scripts/release/dogfood_night_sha.sh
+            .github/workflows/dogfood-nightly.yml
+          sparse-checkout-cone-mode: false
+      - name: The night-commit pick (case table and mutants first)
+        timeout-minutes: 5
+        run: setsid --wait bash scripts/release/dogfood_night_sha.sh --self-test
+      - name: Resolve C
+        timeout-minutes: 60
+        id: pick
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -uo pipefail
+          if [ "$EVENT" != schedule ]; then
+            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"; echo "dispatch: measuring $GITHUB_SHA"; exit 0
+          fi
+          # One read every 5 minutes (GH-1), at most 12: tonight's nightly.yml run is created
+          # within minutes of this one or the lane is not_measured, never a guess.
+          for i in $(seq 1 12); do
+            rc=0; sha=$(bash scripts/release/dogfood_night_sha.sh --now "$(date -u +%s)") || rc=$?
+            [ "$rc" -ne 1 ] && break
+            [ "$i" -lt 12 ] && sleep 300
+          done
+          [ "$rc" -eq 0 ] || { echo "::error::no night commit (rc=$rc); dogfood is not_measured tonight"; exit 1; }
+          if [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "::warning::C=$sha is not this run's commit $GITHUB_SHA (a merge landed between the two dispatches); measuring C"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"; echo "C: $sha"
+    if: (github.event_name == 'workflow_dispatch' && inputs.lane == 'dogfood')
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+  dogfood:
+    needs: dogfood-night
+    runs-on: [self-hosted, Linux, X64, clean-room, yoga]
+    timeout-minutes: 420
+    env:
+      PLANT: ${{ github.event.inputs.plant || 'none' }}
+    steps:
+      - uses: actions/checkout@v7
+        timeout-minutes: 10
+        with:
+          ref: ${{ needs.dogfood-night.outputs.sha }}
+          fetch-depth: 0
+          clean: false
+      - name: No registry token is reachable (case table, then this job)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          setsid --wait bash scripts/check_no_registry_token.sh
+          . scripts/lib/no_registry_token.sh
+          no_registry_token || { echo "::error::a registry token is reachable; refusing to run"; exit 2; }
+          echo "no-token: none reachable (environment, cargo credentials files, cargo config token)"
+      - name: Plant the falsifier (dispatch with plant=bashrs only)
+        timeout-minutes: 5
+        if: env.PLANT == 'bashrs'
+        run: |
+          set -euo pipefail
+          mkdir -p scripts/planted
+          # The shape of dogfood.sh's own bashrs positive control: a timestamp landing in an
+          # artifact's name, which bashrs DET002 flags (a timestamp only echoed is not a finding).
+          cat > scripts/planted/det002.sh <<'PLANT'
+          #!/bin/sh
+          STAMP=$(date +%s%N)
+          cp build.log "out/report_$STAMP.log"
+          PLANT
+          git add scripts/planted/det002.sh
+          git -c user.name=dogfood-nightly -c user.email=noreply@paiml.com \
+            commit -q -m "planted: DET002 falsifier (job-local, never pushed)"
+          echo "planted at $(git rev-parse --short HEAD)"
+      - name: The train target (lowest open X.Y.Z milestone above the newest final tag)
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          setsid --wait bash scripts/check_release_train_version.sh
+          . scripts/release/lib_release_params.sh || exit 2
+          # A failed read or an empty set leaves the target unset: dogfood's version row is then
+          # NOT_MEASURED, which is red. It is never defaulted here.
+          if got=$(release_train_version "$GITHUB_WORKSPACE"); then
+            read -r tv tms tlast <<< "$got"
+            echo "train target: V=$tv milestone=#$tms last final tag=v$tlast"
+            echo "DOGFOOD_TARGET_VERSION=$tv" >> "$GITHUB_ENV"
+          else
+            echo "::warning::train target NOT_MEASURED (see the line above); the version row will read red"
+          fi
+      - name: dogfood --phase nightly, tree clean, then preflight R5 must refuse it
+        timeout-minutes: 300
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/dogfood"
+          # The receipt stamp is pinned here so the upload names TONIGHT's receipt only. clean: false on
+          # a persistent runner keeps older .dogfood/receipt-*.json files, and a glob would upload them and
+          # satisfy if-no-files-found with a receipt from another night.
+          SOURCE_DATE_EPOCH=$(date -u +%s); export SOURCE_DATE_EPOCH
+          ts=$(date -u -d @"$SOURCE_DATE_EPOCH" +%Y%m%dT%H%M%SZ)
+          # The shell runs under bash -e: a bare `cmd; rc=$?` ends the step on a non-zero cmd (#7291). `|| rc=$?` keeps -e quiet.
+          rc=0; bash scripts/dogfood.sh --phase nightly > "$RUNNER_TEMP/dogfood/dogfood-nightly.log" 2>&1 || rc=$?
+          if [ -f ".dogfood/receipt-$ts.json" ]; then cp ".dogfood/receipt-$ts.json" "$RUNNER_TEMP/dogfood/receipt-$ts.json"; else echo "::error::dogfood wrote no receipt-$ts.json tonight (rc=$rc)"; norcpt=1; fi
+          tail -n 40 "$RUNNER_TEMP/dogfood/dogfood-nightly.log"
+          [ "$rc" -eq 0 ] || bash scripts/dogfood_nightly_explain.sh "$RUNNER_TEMP/dogfood/dogfood-nightly.log" "$rc"
+          dirty=$(git status --porcelain)
+          [ -z "$dirty" ] || { echo "::error::tree dirty after dogfood: $(printf '%s' "$dirty" | head -3 | tr '\n' ' ')"; exit 1; }
+          # Negative control, run whatever the verdict: a nightly receipt is never a release receipt.
+          r5=0; setsid --wait bash scripts/check_publish_preflight.sh --receipt-only > "$RUNNER_TEMP/dogfood/dogfood-r5.log" 2>&1 || r5=$?
+          tail -n 2 "$RUNNER_TEMP/dogfood/dogfood-r5.log"
+          if [ "$r5" -eq 0 ] || ! grep -q 'is a --phase nightly receipt' "$RUNNER_TEMP/dogfood/dogfood-r5.log"; then
+            echo "::error::R5 did not refuse the nightly receipt (rc=$r5): a nightly receipt would pass a publish"; exit 1
+          fi
+          [ -z "${norcpt:-}" ] || exit 1
+          [ "$rc" -eq 0 ] || { echo "::error::dogfood nightly NO-GO rc=$rc at $(git rev-parse HEAD)"; exit 1; }
+          echo "DOGFOOD GO at $(git rev-parse HEAD) (R5 refuses the nightly receipt, as it must)"
+      - name: Publish tonight's receipt and the logs
+        timeout-minutes: 10
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dogfood-receipt
+          path: |
+            ${{ runner.temp }}/dogfood/receipt-*.json
+            ${{ runner.temp }}/dogfood/*.log
+          if-no-files-found: error
+    if: (github.event_name == 'workflow_dispatch' && inputs.lane == 'dogfood')
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+  models-evidence:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 25
+    env:
+      IMAGE: localhost:5000/sovereign-ci:stable
+    outputs:
+      state: ${{ steps.relay.outputs.state }}
+      reason: ${{ steps.relay.outputs.reason }}
+      bundle: ${{ steps.relay.outputs.bundle }}
+    steps:
+      - name: Pre-checkout ownership restore (EACCES self-heal)
+        run: |
+          if docker image inspect "$IMAGE" > /dev/null 2>&1; then
+            docker run --rm -v "${GITHUB_WORKSPACE}:/workspace" "$IMAGE" \
+              bash -c 'chown -R 1000:1000 /workspace 2>/dev/null || true'
+          else
+            echo "Image not cached — no prior docker job on this runner, nothing to restore"
+          fi
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - name: The producer's case table, before it is trusted
+        run: setsid --wait bash scripts/release/models_nightly.sh --self-test
+      - name: Relay the GPU-host measurement of this commit
+        id: relay
+        env:
+          PLANT_RED: ${{ inputs.plant_red }}
+        run: |
+          plant=()
+          case "$PLANT_RED" in true) plant=(--plant-red) ;; esac
+          # crux: release day's own call (CRUX smoke), the measure the release ships on (#5147)
+          setsid --wait bash scripts/release/models_nightly.sh --relay --measure crux --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/models-relay" "${plant[@]}"
+      - name: Keep the verified crux receipts (models-crux)
+        if: steps.relay.outputs.bundle != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: models-crux
+          path: ${{ steps.relay.outputs.bundle }}
+          if-no-files-found: error
+          retention-days: 30
+    if: ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && inputs.lane == 'models'))
+    permissions:
+      contents: read
+  models:
+    name: models
+    needs: models-evidence
+    if: ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && inputs.lane == 'models')) && (needs.models-evidence.outputs.state == 'green' || needs.models-evidence.outputs.state == 'red')
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 15
+    env:
+      STATE: ${{ needs.models-evidence.outputs.state }}
+      REASON: ${{ needs.models-evidence.outputs.reason }}
+    steps:
+      - name: The models lane verdict
+        run: |
+          echo "models lane: $STATE -- $REASON"
+          [ "$STATE" = green ]
+    permissions:
+      contents: read
+  models-ladder:
+    name: models-ladder-tickets
+    if: github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 25
+    env:
+      IMAGE: localhost:5000/sovereign-ci:stable
+    permissions:
+      contents: read
+    steps:
+      - name: Pre-checkout ownership restore (EACCES self-heal)
+        run: |
+          if docker image inspect "$IMAGE" > /dev/null 2>&1; then
+            docker run --rm -v "${GITHUB_WORKSPACE}:/workspace" "$IMAGE" \
+              bash -c 'chown -R 1000:1000 /workspace'
+          else
+            echo "Image not cached — no prior docker job on this runner, nothing to restore"
+          fi
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - name: Relay the GPU-host ladder of this commit
+        id: ladder
+        run: setsid --wait bash scripts/release/models_nightly.sh --relay --measure ladder --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/models-ladder"
+      - name: Publish the verified ladder receipts for readiness-nightly (models-t1)
+        if: steps.ladder.outputs.bundle != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: models-t1
+          path: ${{ steps.ladder.outputs.bundle }}
+          if-no-files-found: error
+          retention-days: 30
+      - name: Open or update the issue of each red row
+        if: steps.ladder.outputs.state == 'red' && steps.ladder.outputs.bundle != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.ladder.outputs.bundle }}
+        run: |
+          setsid --wait bash scripts/release/models_nightly.sh --tickets --commit "$GITHUB_SHA" \
+            --evidence "$BUNDLE" --out "$RUNNER_TEMP/models-tickets.tsv"
+          cat -- "$RUNNER_TEMP/models-tickets.tsv"
+  milestone:
+    runs-on: [self-hosted, X64, Linux, clean-room, intel]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Assert HEAD is ${{ github.sha }}
+        env:
+          REF: ${{ github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
+      - name: check_milestone_cut.sh <train> --must-carry (autopilot cut_tag, before the carry)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          titles=$(gh api "repos/$REPO/milestones?state=open&per_page=100" --paginate --jq '.[].title') \
+            || { echo "::error::milestone list could not be read: no verdict"; exit 2; }
+          # the train = the lowest open X.Y.Z milestone ABOVE the newest final tag. Released versions keep open
+          # milestones (0.70.0 and 0.70.1 held 50 and 60 open items on 2026-10-04), and stale ones are empty
+          # (0.69.3: 0 open), so "lowest open" alone would judge the wrong train, or pass on an empty one.
+          last=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1)
+          [ -n "$last" ] || { echo "::error::no final vX.Y.Z tag: the train cannot be named"; exit 2; }
+          train=$(printf '%s\n' "$titles" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V \
+            | while IFS= read -r t; do [ "$t" != "$last" ] && [ "$(printf '%s\n%s\n' "$last" "$t" | sort -V | tail -n 1)" = "$t" ] && { echo "$t"; break; }; done)
+          [ -n "$train" ] || { echo "::error::no open X.Y.Z milestone above v$last: the train cannot be named"; exit 2; }
+          echo "train milestone: $train (lowest open X.Y.Z above the newest final tag v$last)"
+          rc=0
+          setsid --wait bash scripts/check_milestone_cut.sh "$train" --must-carry || rc=$?
+          case $rc in
+            0) echo "MUST-CARRY $train: no open must-carry issue (rc=0)" ;;
+            1) echo "::error::milestone $train holds open must-carry issue(s) (rc=1)"; exit 1 ;;
+            *) echo "::error::milestone $train could not be judged (rc=$rc): Unknown is not a pass"; exit 1 ;;
+          esac
+    if: ((github.event_name == 'schedule' && github.event.schedule == '15 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-gates'))
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+  preflight:
+    runs-on: [self-hosted, X64, Linux, clean-room, intel]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Assert HEAD is ${{ github.sha }}
+        env:
+          REF: ${{ github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
+      - name: check_publish_preflight.sh --graph-only (R2 + R6)
+        run: |
+          set -uo pipefail
+          rc=0
+          setsid --wait bash scripts/check_publish_preflight.sh --graph-only || rc=$?
+          [ "$rc" -eq 0 ] || { echo "::error::publish preflight --graph-only refused rc=$rc (1 = a rule refused, 2 = could not answer)"; exit 1; }
+    if: ((github.event_name == 'schedule' && github.event.schedule == '15 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-gates'))
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+  crate-contents:
+    runs-on: [self-hosted, X64, Linux, clean-room, intel]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Assert HEAD is ${{ github.sha }}
+        env:
+          REF: ${{ github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
+      - name: check_crate_contents.sh (nothing secret in the published crates)
+        run: |
+          set -uo pipefail
+          rc=0
+          setsid --wait bash scripts/release/check_crate_contents.sh --selftest || rc=$?
+          [ "$rc" -eq 0 ] || { echo "::error::check_crate_contents.sh self-test is red rc=$rc: its verdict on the tree would not be evidence"; exit 1; }
+          setsid --wait bash scripts/release/check_crate_contents.sh || rc=$?
+          case $rc in
+            0) echo "CRATE-CONTENTS: every published crate read, no finding (rc=0)" ;;
+            1) echo "::error::a published crate carries a secret-shaped file or line (rc=1): see the FOUND lines"; exit 1 ;;
+            *) echo "::error::the published crates could not be read (rc=$rc): Unknown is not a pass"; exit 1 ;;
+          esac
+    if: ((github.event_name == 'schedule' && github.event.schedule == '15 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-gates'))
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+  reconcile:
+    runs-on: [self-hosted, X64, Linux, clean-room, intel]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Assert HEAD is ${{ github.sha }}
+        env:
+          REF: ${{ github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
+      - name: check_reconcile.sh (self-test, then the newest final tag)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          rc=0
+          setsid --wait bash scripts/check_reconcile.sh --self-test || rc=$?
+          [ "$rc" -eq 0 ] || { echo "::error::check_reconcile.sh self-test is red rc=$rc: its verdict would not be evidence"; exit 1; }
+          bash scripts/tests/release_prev_tag_test.sh || { echo "::error::release_prev_tag_test.sh is red: the nightly window would not be release.yml's"; exit 1; }
+          last=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1)
+          [ -n "$last" ] || { echo "::error::no final vX.Y.Z tag: the window cannot be named"; exit 2; }
+          # previous tag = newest final vX.Y.Z strictly below the target AND an ancestor of it: the same window release.yml
+          # judges (scripts/release/prev_final_tag.sh; a sort-only pick names a tag from another release line, aprender R2)
+          prev=$(bash scripts/release/prev_final_tag.sh "$last" "v$last") || { echo "::error::no final ancestor tag below v$last: the window cannot be named"; exit 2; }
+          echo "reconcile target: v$last (window v$prev..v$last)"
+          setsid --wait bash scripts/check_reconcile.sh "v$last" --prev-tag "v$prev" || rc=$?
+          case $rc in
+            0) echo "RECONCILE v$last: R1..R4 all zero (rc=0)" ;;
+            1) echo "::error::reconcile refused v$last (rc=1): see the R1..R4 lines above"; exit 1 ;;
+            *) echo "::error::reconcile could not be judged (rc=$rc): Unknown is not a pass"; exit 1 ;;
+          esac
+    if: ((github.event_name == 'schedule' && github.event.schedule == '15 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-gates'))
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+  rehearsal-pick:
+    name: pick
+    runs-on: [self-hosted, Linux, clean-room]
+    environment: infra-read
+    timeout-minutes: 75
+    outputs:
+      c: ${{ steps.c.outputs.c }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: A gh config dir this user can write (the runner's /opt/ci-gh is unreadable)
+        run: |
+          mkdir -p "$RUNNER_TEMP/gh-config"
+          echo "GH_CONFIG_DIR=$RUNNER_TEMP/gh-config" >> "$GITHUB_ENV"
+      - name: The pick's case table and mutants (a red table picks no C)
+        run: |
+          bash scripts/release/rehearse.sh --selftest
+          bash scripts/release/rehearse.sh --mutants
+      - id: c
+        name: C, the newest main commit the models bundle and a clean-room run both measured (exit 2 not_measured)
+        env:
+          INFRA_TOKEN: ${{ secrets.INFRA_ACTIONS_READ }}
+        run: |
+          c=$(bash scripts/release/rehearse.sh --pick-c --cache "$RUNNER_TEMP/pick")
+          [[ $c =~ ^[0-9a-f]{40}$ ]] || { echo "::error::--pick-c printed '$c', not a commit"; exit 1; }
+          echo "c=$c" >> "$GITHUB_OUTPUT"
+          echo "C $c" >> "$GITHUB_STEP_SUMMARY"
+    if: ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      issues: read
+      pull-requests: read
+  rehearsal-models:
+    name: models
+    needs: rehearsal-pick
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 25
+    env:
+      C: ${{ needs.rehearsal-pick.outputs.c }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.rehearsal-pick.outputs.c }}
+          fetch-depth: 1
+      - name: Assert HEAD is ${{ needs.rehearsal-pick.outputs.c }}
+        run: |
+          h=$(git rev-parse --verify HEAD)
+          [ "$h" = "$C" ] || { echo "::error::HEAD is $h, not C $C"; exit 1; }
+      - name: The producer's case table at C, before it is trusted
+        run: setsid --wait bash scripts/release/models_nightly.sh --self-test
+      - name: Relay C's models-crux bundle (release day's CRUX smoke)
+        id: relay
+        run: setsid --wait bash scripts/release/models_nightly.sh --relay --commit "$C" --out "$RUNNER_TEMP/models-relay" --measure crux
+      - name: Relayed the models-crux bundle of ${{ needs.rehearsal-pick.outputs.c }}
+        if: steps.relay.outputs.bundle != ''
+        env:
+          STATE: ${{ steps.relay.outputs.state }}
+          REASON: ${{ steps.relay.outputs.reason }}
+          BUNDLE: ${{ steps.relay.outputs.bundle }}
+        run: |
+          case "$STATE" in green|red) ;; *) echo "::error::the relay named a bundle in state '$STATE', not green or red"; exit 1 ;; esac
+          [ -d "$BUNDLE" ] || { echo "::error::the relay named $BUNDLE, which is not a directory"; exit 1; }
+          echo "models-crux of C $C: $STATE ($REASON)" >> "$GITHUB_STEP_SUMMARY"
+      - name: The models lane on C (green succeeds, red fails)
+        if: steps.relay.outputs.bundle != ''
+        env:
+          STATE: ${{ steps.relay.outputs.state }}
+          REASON: ${{ steps.relay.outputs.reason }}
+        run: |
+          [ "$STATE" = green ] || { echo "::error::models RED on C $C: $REASON"; exit 1; }
+          echo "models GREEN on C $C"
+      - name: Hand the verified models-crux bundle to the night
+        if: steps.relay.outputs.bundle != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: models-crux-relayed
+          path: ${{ steps.relay.outputs.bundle }}
+          if-no-files-found: error
+          retention-days: 7
+    if: ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      issues: read
+      pull-requests: read
+  pick:
+    name: pick C
+    runs-on: [self-hosted, Linux, clean-room]
+    timeout-minutes: 5
+    outputs:
+      c: ${{ steps.c.outputs.c }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - run: bash scripts/release/lanes_pick_c.sh --self-test
+      - id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ needs.rehearsal-pick.outputs.c }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          c="$(bash scripts/release/lanes_pick_c.sh c "$GITHUB_REPOSITORY" "$REF" "$EVENT" "$SHA")" || exit 1
+          echo "c=$c" >> "$GITHUB_OUTPUT"
+    needs: [rehearsal-pick]
+    if: always() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || (((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')) && needs.rehearsal-pick.result == 'success'))
+    permissions:
+      contents: read
+      actions: read
+  case-table:
+    name: case table (release_lanes.sh --self-test, --mutants)
+    needs: pick
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.pick.outputs.c }}
+          fetch-depth: 1
+      - run: bash scripts/release/release_lanes.sh --self-test
+      - run: bash scripts/release/release_lanes.sh --mutants
+      - run: bash scripts/release/falsify_worktree_prune.sh --self-test
+      - run: bash scripts/release/falsify_worktree_prune.sh --mutants
+    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    permissions:
+      contents: read
+      actions: read
+  b2-gpu-at-c:
+    name: b2-gpu at C
+    needs: pick
+    uses: ./.github/workflows/nightly-gpu.yml
+    with:
+      ref: ${{ needs.pick.outputs.c }}
+    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    permissions:
+      contents: read
+  measure-cleanroom-gpu:
+    name: 'measure: cleanroom-gpu'
+    needs: [pick, case-table, b2-gpu-at-c]
+    if: always() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.case-table.result == 'success'
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 10
+    outputs:
+      verdict: ${{ steps.m.outputs.verdict }}
+      reason: ${{ steps.m.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.pick.outputs.c }}
+          fetch-depth: 1
+      - id: m
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LANES_CALLER: ${{ '' }}
+        run: bash scripts/release/release_lanes.sh measure cleanroom-gpu
+    permissions:
+      contents: read
+      actions: read
+  cleanroom-gpu:
+    name: cleanroom-gpu
+    needs: [pick, measure-cleanroom-gpu]
+    if: always() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && contains(fromJSON('["green","red"]'), needs.measure-cleanroom-gpu.outputs.verdict)
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 5
+    env:
+      VERDICT: ${{ needs.measure-cleanroom-gpu.outputs.verdict }}
+      REASON: ${{ needs.measure-cleanroom-gpu.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.pick.outputs.c }}
+          fetch-depth: 1
+      - name: Assert HEAD is ${{ needs.pick.outputs.c }}
+        env:
+          REF: ${{ needs.pick.outputs.c }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
+      - run: echo "cleanroom-gpu $VERDICT — $REASON"
+      - run: test "$VERDICT" = green
+    permissions:
+      contents: read
+      actions: read
+  measure-cleanroom-cpu:
+    name: 'measure: cleanroom-cpu'
+    needs: [pick, case-table]
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    environment: infra-read
+    timeout-minutes: 15
+    outputs:
+      verdict: ${{ steps.m.outputs.verdict }}
+      reason: ${{ steps.m.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.pick.outputs.c }}
+          fetch-depth: 1
+      - id: m
+        env:
+          INFRA_TOKEN: ${{ secrets.INFRA_ACTIONS_READ }}
+          LANES_REF: ${{ needs.pick.outputs.c }}
+        run: bash scripts/release/release_lanes.sh measure cleanroom-cpu
+    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    permissions:
+      contents: read
+      actions: read
+  cleanroom-cpu:
+    name: cleanroom-cpu
+    needs: [pick, measure-cleanroom-cpu]
+    if: always() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && contains(fromJSON('["green","red"]'), needs.measure-cleanroom-cpu.outputs.verdict)
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 5
+    env:
+      VERDICT: ${{ needs.measure-cleanroom-cpu.outputs.verdict }}
+      REASON: ${{ needs.measure-cleanroom-cpu.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.pick.outputs.c }}
+          fetch-depth: 1
+      - name: Assert HEAD is ${{ needs.pick.outputs.c }}
+        env:
+          REF: ${{ needs.pick.outputs.c }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
+      - run: echo "cleanroom-cpu $VERDICT — $REASON"
+      - run: test "$VERDICT" = green
+    permissions:
+      contents: read
+      actions: read
+  measure-publish-dryrun:
+    name: 'measure: publish-dryrun'
+    needs: [pick, case-table]
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 80
+    outputs:
+      verdict: ${{ steps.m.outputs.verdict }}
+      reason: ${{ steps.m.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.pick.outputs.c }}
+          fetch-depth: 1
+      - name: A worktree of C
+        env:
+          REF: ${{ needs.pick.outputs.c }}
+        run: git worktree prune && git worktree add --detach "$RUNNER_TEMP/lanes-c" "$REF"
+      - id: m
+        run: bash scripts/release/release_lanes.sh measure publish-dryrun "$RUNNER_TEMP/lanes-c"
+    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    permissions:
+      contents: read
+      actions: read
+  publish-dryrun:
+    name: publish-dryrun
+    needs: [pick, measure-publish-dryrun]
+    if: always() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && contains(fromJSON('["green","red"]'), needs.measure-publish-dryrun.outputs.verdict)
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 5
+    env:
+      VERDICT: ${{ needs.measure-publish-dryrun.outputs.verdict }}
+      REASON: ${{ needs.measure-publish-dryrun.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.pick.outputs.c }}
+          fetch-depth: 1
+      - name: Assert HEAD is ${{ needs.pick.outputs.c }}
+        env:
+          REF: ${{ needs.pick.outputs.c }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
+      - run: echo "publish-dryrun $VERDICT — $REASON"
+      - run: test "$VERDICT" = green
+    permissions:
+      contents: read
+      actions: read
+  rehearse:
+    name: rehearse
+    needs: [rehearsal-pick, cleanroom-gpu, cleanroom-cpu, publish-dryrun, rehearsal-models]
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')) && needs.rehearsal-pick.result == 'success' }}
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 300
+    env:
+      C: ${{ needs.rehearsal-pick.outputs.c }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.rehearsal-pick.outputs.c }}
+          fetch-depth: 0
+      - name: Assert HEAD is ${{ needs.rehearsal-pick.outputs.c }}
+        run: |
+          h=$(git rev-parse --verify HEAD)
+          [ "$h" = "$C" ] || { echo "::error::HEAD is $h, not C $C"; exit 1; }
+      - name: A gh config dir this user can write (the runner's /opt/ci-gh is unreadable)
+        run: |
+          mkdir -p "$RUNNER_TEMP/gh-config"
+          echo "GH_CONFIG_DIR=$RUNNER_TEMP/gh-config" >> "$GITHUB_ENV"
+      - name: The rehearsal's case table and mutants at C (a red table runs no night)
+        run: |
+          bash scripts/release/rehearse.sh --selftest
+          bash scripts/release/rehearse.sh --mutants
+      - name: Take the relayed models-crux bundle of C (t2's CRUX receipt dir, D2)
+        if: needs.rehearsal-models.result == 'success'
+        uses: actions/download-artifact@v7
+        with:
+          name: models-crux-relayed
+          path: ${{ runner.temp }}/models-crux-relayed
+      - name: The night on C (exit 0 GREEN, 1 RED, 2 not_measured)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REHEARSAL_CRUX_DIR: ${{ needs.rehearsal-models.result == 'success' && format('{0}/models-crux-relayed', runner.temp) || '' }}
+        run: |
+          set -o pipefail
+          bash scripts/release/rehearse.sh --run --state "$RUNNER_TEMP/rehearsal" --commit "$C" --in-run "$GITHUB_RUN_ID" \
+            | tee "$RUNNER_TEMP/night.txt"
+      - name: Summary
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/night.txt" ]; then
+            grep -E '^VERDICT|RED|OPEN|NOT CLEARED|WRITE' "$RUNNER_TEMP/night.txt" | head -n 60
+          else
+            echo "no night printed"
+          fi >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: release-rehearsal
+          path: |
+            ${{ runner.temp }}/night.txt
+            ${{ runner.temp }}/rehearsal/night.env
+            ${{ runner.temp }}/rehearsal/stages.tsv
+            ${{ runner.temp }}/rehearsal/calls.tsv
+            ${{ runner.temp }}/rehearsal/logs
+            ${{ runner.temp }}/rehearsal/train
+            ${{ runner.temp }}/rehearsal/ap/STATUS
+            ${{ runner.temp }}/rehearsal/ap/autopilot.log
+          retention-days: 30
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      issues: read
+      pull-requests: read
+  assets-check:
+    name: Rehearsal tag, and the rehearsal is still the release's build
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Refuse to run where an upload credential exists (the rehearsal cannot upload)
+        shell: bash
+        run: |
+          bad=0
+          for v in GH_TOKEN GITHUB_TOKEN CARGO_REGISTRY_TOKEN CARGO_REGISTRIES_CRATES_IO_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+            if [ -n "$(printenv "$v" 2>/dev/null)" ]; then
+              echo "::error::refusing to rehearse: $v is set in this job's environment"; bad=1
+            fi
+          done
+          # cargo reads an empty CARGO_HOME as unset, so the guard does too.
+          ch=$(printenv CARGO_HOME 2>/dev/null) || true; [ -n "$ch" ] || ch="$HOME/.cargo"
+          for f in "$ch/credentials" "$ch/credentials.toml"; do
+            if [ -s "$f" ]; then echo "::error::refusing to rehearse: a cargo registry credential file exists: $f"; bad=1; fi
+          done
+          # cargo also sends a token key from config or config.toml ([registry] token, [registries.<name>] token,
+          # dotted or inline): measured on cargo 1.93.0 against a local fake registry (#4844). Comments do not count.
+          for f in "$ch/config" "$ch/config.toml"; do
+            [ -f "$f" ] || continue
+            body=$(sed 's/#.*//' "$f")
+            if grep -qE "(^|[^A-Za-z0-9_-])token[\"']?[[:space:]]*=" <<<"$body"; then
+              echo "::error::refusing to rehearse: a registry token key is in cargo config: $f"; bad=1
+            fi
+          done
+          if [ "$bad" -ne 0 ]; then exit 1; fi
+          echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: The workflow is binary-release.yml's build, regenerated, and cannot upload
+        run: |
+          set -euo pipefail
+          curl -sSfL -o "$RUNNER_TEMP/yq" https://github.com/mikefarah/yq/releases/download/v4.52.2/yq_linux_amd64
+          echo "a74bd266990339e0c48a2103534aef692abf99f19390d12c2b0ce6830385c459  $RUNNER_TEMP/yq" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/yq"
+          export YQ="$RUNNER_TEMP/yq"
+          bash scripts/release/assets_rehearsal.sh --self-test
+          bash scripts/release/assets_rehearsal.sh --check
+      - name: Rehearsal tag
+        id: tag
+        shell: bash
+        run: bash scripts/release/assets_rehearsal.sh tag | tee -a "$GITHUB_OUTPUT"
+    if: ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))
+    permissions:
+      contents: read
+  assets-build:
+    name: pv ${{ matrix.target }} on ${{ matrix.host }}
+    timeout-minutes: 120
+    needs: assets-check
+    runs-on: ${{ fromJSON(matrix.labels) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            image: rust:1.93.0-bookworm
+            host: yoga
+            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+          - target: x86_64-unknown-linux-gnu
+            image: rust:1.93.0-bullseye
+            host: yoga
+            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+          - target: aarch64-unknown-linux-musl
+            image: rust:1.93.0-bookworm
+            host: gx10
+            labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
+          - target: aarch64-unknown-linux-gnu
+            image: rust:1.93.0-bullseye
+            host: gx10
+            labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
+    steps:
+      - name: Refuse to run where an upload credential exists (the rehearsal cannot upload)
+        shell: bash
+        run: |
+          bad=0
+          for v in GH_TOKEN GITHUB_TOKEN CARGO_REGISTRY_TOKEN CARGO_REGISTRIES_CRATES_IO_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+            if [ -n "$(printenv "$v" 2>/dev/null)" ]; then
+              echo "::error::refusing to rehearse: $v is set in this job's environment"; bad=1
+            fi
+          done
+          # cargo reads an empty CARGO_HOME as unset, so the guard does too.
+          ch=$(printenv CARGO_HOME 2>/dev/null) || true; [ -n "$ch" ] || ch="$HOME/.cargo"
+          for f in "$ch/credentials" "$ch/credentials.toml"; do
+            if [ -s "$f" ]; then echo "::error::refusing to rehearse: a cargo registry credential file exists: $f"; bad=1; fi
+          done
+          # cargo also sends a token key from config or config.toml ([registry] token, [registries.<name>] token,
+          # dotted or inline): measured on cargo 1.93.0 against a local fake registry (#4844). Comments do not count.
+          for f in "$ch/config" "$ch/config.toml"; do
+            [ -f "$f" ] || continue
+            body=$(sed 's/#.*//' "$f")
+            if grep -qE "(^|[^A-Za-z0-9_-])token[\"']?[[:space:]]*=" <<<"$body"; then
+              echo "::error::refusing to rehearse: a registry token key is in cargo config: $f"; bad=1
+            fi
+          done
+          if [ "$bad" -ne 0 ]; then exit 1; fi
+          echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
+      - name: Resolve release tag
+        id: tag
+        run: |
+          TAG="${{ needs.assets-check.outputs.tag }}"
+          if [ -z "$TAG" ]; then
+            echo "::error::No tag resolved (release event missing tag_name and no dispatch input)"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Building pv for $TAG -> ${{ matrix.target }} on ${{ matrix.host }}"
+      - name: Checkout at tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Stamp the rc version into the tag tree (#4110)
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          case "$TAG" in *-rc.*) ;; *) echo "final tag $TAG: nothing to stamp"; exit 0 ;; esac
+          git fetch --no-tags --depth 1 origin "$GITHUB_WORKFLOW_SHA"
+          git show "FETCH_HEAD:scripts/release/stamp_rc_version.sh" > "$RUNNER_TEMP/stamp_rc_version.sh"
+          bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
+      - name: Preflight - this box has the tools this job assumes
+        run: bash scripts/ci_self_hosted_preflight.sh --need docker objdump
+      - name: Build pv inside ${{ matrix.image }} (gnu - glibc 2.31 floor; musl - static)
+        run: |
+          DOCKER=docker; docker ps >/dev/null 2>&1 || DOCKER="sudo -n docker"
+          T="${{ matrix.target }}"
+          CACHE="$(cd "$GITHUB_WORKSPACE/../.." && pwd)/cache-pv/$T"
+          mkdir -p "$CACHE/registry" "$CACHE/target" "$GITHUB_WORKSPACE/target"
+          $DOCKER run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -v "$CACHE/registry:/usr/local/cargo/registry" \
+            -v "$CACHE/target:/workspace/target" \
+            -w /workspace \
+            -e CARGO_TARGET_DIR=/workspace/target \
+            -e CARGO_INCREMENTAL=0 \
+            -e T="$T" \
+            "${{ matrix.image }}" \
+            sh -c 'set -e
+              case "$T" in
+                *-musl)
+                  apt-get update -qq
+                  apt-get install -y --no-install-recommends musl-tools > /dev/null
+                  rustup target add "$T"
+                  export "CC_$(echo "$T" | tr - _)=musl-gcc" ;;
+              esac
+              ldd --version | head -1 > /workspace/target/BUILDER_GLIBC
+              rustc --version > /workspace/target/BUILDER_RUSTC
+              cargo build --release --locked --bin pv --bin pv-readme -p aprender-contracts-cli --features update-check,build-sha --target "$T"
+              strip "/workspace/target/$T/release/pv" "/workspace/target/$T/release/pv-readme"'
+          mkdir -p "target/$T/release"
+          # #7010: pv-readme rides in the pv archive. It is the README SHACL check other repos run
+          # in CI, and an asset no release carries is a check no runner can have.
+          cp "$CACHE/target/$T/release/pv" "target/$T/release/pv"
+          cp "$CACHE/target/$T/release/pv-readme" "target/$T/release/pv-readme"
+          {
+            echo "### pv $T built on ${{ matrix.host }} inside ${{ matrix.image }}"
+            echo "- toolchain: $(cat "$CACHE/target/BUILDER_RUSTC")"
+            echo "- builder glibc: $(cat "$CACHE/target/BUILDER_GLIBC")"
+          } >> "$GITHUB_STEP_SUMMARY"
+          ls -la "target/$T/release/pv" "target/$T/release/pv-readme"
+      - name: The asset runs, and its floor is what its bytes require
+        run: |
+          # #7013: every binary the archive ships is graded, not only pv.
+          for NAME in pv pv-readme; do
+            BIN="target/${{ matrix.target }}/release/$NAME"
+            [ -x "$BIN" ] || { echo "::error::$BIN is missing: the archive would ship without $NAME"; exit 1; }
+            "$BIN" --version
+            case "${{ matrix.target }}" in
+              *-musl)
+                n=$(objdump -p "$BIN" | grep -c 'NEEDED' || true)
+                echo "dynamic NEEDED entries: $n (expected 0)"
+                if [ "$n" -ne 0 ]; then echo "::error::$BIN is a musl asset with $n dynamic dependencies"; exit 1; fi
+                FLOOR="static (musl)" ;;
+              *)
+                FLOOR=$(objdump -T "$BIN" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -u -t_ -k2 -V | tail -1)
+                got=${FLOOR#GLIBC_}
+                if [ -n "$got" ] && [ "$(printf '%s\n%s\n' "$got" 2.31 | sort -V | tail -1)" != 2.31 ]; then
+                  echo "::error::$BIN needs $FLOOR, above the GLIBC_2.31 floor this lane promises"; exit 1
+                fi
+                [ -n "$FLOOR" ] || FLOOR="none (no versioned glibc imports)" ;;
+            esac
+            echo "- glibc floor of $NAME (objdump): $FLOOR" >> "$GITHUB_STEP_SUMMARY"
+            echo "$NAME glibc floor: $FLOOR"
+          done
+      - name: Package archive
+        id: package
+        run: |
+          VERSION="${{ steps.tag.outputs.tag }}"
+          TARGET="${{ matrix.target }}"
+          ARCHIVE="pv-${VERSION}-${TARGET}"
+          mkdir -p "$ARCHIVE"
+          cp "target/${TARGET}/release/pv" "target/${TARGET}/release/pv-readme" "$ARCHIVE/"
+          for f in README.md LICENSE LICENSE-MIT LICENSE-APACHE; do
+            [ -f "$f" ] && cp "$f" "$ARCHIVE/"
+          done
+          tar czf "${ARCHIVE}.tar.gz" "$ARCHIVE"
+          shasum -a 256 "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
+          echo "archive=${ARCHIVE}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "sha=${ARCHIVE}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
+          du -h "${ARCHIVE}.tar.gz"
+      - name: Check every archive against its .sha256 and keep the checksums (the rehearsal never uploads)
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEEP="$RUNNER_TEMP/rehearsal-keep"
+          rm -rf "${KEEP:?}"; mkdir -p "$KEEP"; n=0
+          for s in *.tar.gz.sha256 dist/*.tar.gz.sha256; do
+            [ -f "$s" ] || continue
+            (cd "$(dirname "$s")" && shasum -a 256 -c "$(basename "$s")")
+            cp "$s" "$KEEP/"; n=$((n + 1))
+          done
+          if [ "$n" -eq 0 ]; then echo "::error::the package step left no archive"; exit 1; fi
+          echo "kept $n checksums" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the checksums as a run artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rehearsal-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/rehearsal-keep/
+          if-no-files-found: error
+          retention-days: 5
+    if: ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))
+    permissions:
+      contents: read
+  assets-build-all-bins:
+    name: all [[bin]]s ${{ matrix.target }} on ${{ matrix.host }}
+    needs: assets-check
+    runs-on: ${{ fromJSON(matrix.labels) }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            host: yoga
+            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+          - target: aarch64-unknown-linux-gnu
+            host: gx10
+            labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
+    steps:
+      - name: Refuse to run where an upload credential exists (the rehearsal cannot upload)
+        shell: bash
+        run: |
+          bad=0
+          for v in GH_TOKEN GITHUB_TOKEN CARGO_REGISTRY_TOKEN CARGO_REGISTRIES_CRATES_IO_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+            if [ -n "$(printenv "$v" 2>/dev/null)" ]; then
+              echo "::error::refusing to rehearse: $v is set in this job's environment"; bad=1
+            fi
+          done
+          # cargo reads an empty CARGO_HOME as unset, so the guard does too.
+          ch=$(printenv CARGO_HOME 2>/dev/null) || true; [ -n "$ch" ] || ch="$HOME/.cargo"
+          for f in "$ch/credentials" "$ch/credentials.toml"; do
+            if [ -s "$f" ]; then echo "::error::refusing to rehearse: a cargo registry credential file exists: $f"; bad=1; fi
+          done
+          # cargo also sends a token key from config or config.toml ([registry] token, [registries.<name>] token,
+          # dotted or inline): measured on cargo 1.93.0 against a local fake registry (#4844). Comments do not count.
+          for f in "$ch/config" "$ch/config.toml"; do
+            [ -f "$f" ] || continue
+            body=$(sed 's/#.*//' "$f")
+            if grep -qE "(^|[^A-Za-z0-9_-])token[\"']?[[:space:]]*=" <<<"$body"; then
+              echo "::error::refusing to rehearse: a registry token key is in cargo config: $f"; bad=1
+            fi
+          done
+          if [ "$bad" -ne 0 ]; then exit 1; fi
+          echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
+      - name: Resolve release tag
+        id: tag
+        run: |
+          TAG="${{ needs.assets-check.outputs.tag }}"
+          if [ -z "$TAG" ]; then
+            echo "::error::No tag resolved (release event missing tag_name and no dispatch input)"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Checkout at tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Stamp the rc version into the tag tree (#4110)
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          git fetch --no-tags --depth 1 origin "$GITHUB_WORKFLOW_SHA"
+          git show "FETCH_HEAD:scripts/release/asset_version_check.sh" > "$RUNNER_TEMP/asset_version_check.sh"
+          git show "FETCH_HEAD:scripts/nightly_manifest.py" > "$RUNNER_TEMP/nightly_manifest.py"
+          git show "FETCH_HEAD:scripts/release/release_bin_filter.sh" > "$RUNNER_TEMP/release_bin_filter.sh"
+          case "$TAG" in *-rc.*) ;; *) echo "final tag $TAG: nothing to stamp"; exit 0 ;; esac
+          git show "FETCH_HEAD:scripts/release/stamp_rc_version.sh" > "$RUNNER_TEMP/stamp_rc_version.sh"
+          bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
+      - name: Preflight - this box has the tools this job assumes
+        run: bash scripts/ci_self_hosted_preflight.sh --need docker objdump
+      - name: Build every [[bin]] inside rust:1.93.0-bullseye (glibc 2.31 floor)
+        run: |
+          set -euo pipefail
+          DOCKER=docker; docker ps >/dev/null 2>&1 || DOCKER="sudo -n docker"
+          T="${{ matrix.target }}"
+          CACHE="$(cd "$GITHUB_WORKSPACE/../.." && pwd)/cache-allbins/$T"
+          mkdir -p "$CACHE/registry" "$CACHE/target" "$GITHUB_WORKSPACE/target"
+          $DOCKER run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -v "$CACHE/registry:/usr/local/cargo/registry" \
+            -w /workspace \
+            rust:1.93.0-bullseye \
+            cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.raw.json"
+          # #6502: publish=false and *-ci-tools packages are never shipped
+          bash "$RUNNER_TEMP/release_bin_filter.sh" "$RUNNER_TEMP/metadata.raw.json" > "$RUNNER_TEMP/metadata.json"
+          ALL=$(python3 "$RUNNER_TEMP/nightly_manifest.py" bins --metadata "$RUNNER_TEMP/metadata.json")
+          BINS=$(echo "$ALL" | tr ',' '\n' | grep -vxE 'apr|pv' | paste -sd, -)
+          if [ -z "$BINS" ]; then echo "::error::no [[bin]] derived from the tag tree"; exit 1; fi
+          # the nightly's own cargo selection, verbatim (it builds apr and pv too; they are not packaged)
+          ARGS=$(python3 "$RUNNER_TEMP/nightly_manifest.py" bins --metadata "$RUNNER_TEMP/metadata.json" --format cargo)
+          echo "BINS=$BINS" >> "$GITHUB_ENV"
+          echo "Shipping $(echo "$BINS" | tr ',' '\n' | wc -l) bins (+ apr, pv from their own lanes): $BINS"
+          APR_SHA=$(git rev-parse --short=9 HEAD)
+          $DOCKER run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -v "$CACHE/registry:/usr/local/cargo/registry" \
+            -v "$CACHE/target:/workspace/target" \
+            -w /workspace \
+            -e CARGO_TARGET_DIR=/workspace/target \
+            -e CARGO_INCREMENTAL=0 \
+            -e APR_GIT_SHA_OVERRIDE="$APR_SHA" \
+            -e T="$T" \
+            -e ARGS="$ARGS" \
+            rust:1.93.0-bullseye \
+            sh -c 'set -e; ldd --version | head -1; cargo build --locked --release $ARGS --target "$T"'
+          mkdir -p "target/$T/release"
+          # a bin that did not build fails this cp, which fails the step
+          for b in ${BINS//,/ }; do cp "$CACHE/target/$T/release/$b" "target/$T/release/$b"; done
+      - name: Every bin runs, belongs to the tag, and keeps the 2.31 floor
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -uo pipefail
+          T="${{ matrix.target }}"; SHA=$(git rev-parse HEAD); bad=0
+          V=$(awk '/^\[workspace.package\]/{p=1;next} /^\[/{p=0} p&&/^version *=/{gsub(/"/,"",$3);print $3;exit}' Cargo.toml)
+          for b in ${BINS//,/ }; do
+            BIN="target/$T/release/$b"
+            line=$(timeout 30 "$BIN" --version 2>/dev/null | head -1)
+            if ! bash "$RUNNER_TEMP/asset_version_check.sh" "$TAG" "$SHA" "$line" "$b"; then bad=1; fi
+            if ! timeout 30 "$BIN" --help > /dev/null 2>&1; then echo "::error::$b --help failed"; bad=1; fi
+            FLOOR=$(objdump -T "$BIN" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -u -t_ -k2 -V | tail -1)
+            got=${FLOOR#GLIBC_}
+            if [ -n "$got" ] && [ "$(printf '%s\n%s\n' "$got" 2.31 | sort -V | tail -1)" != 2.31 ]; then
+              echo "::error::$b needs $FLOOR, above the GLIBC_2.31 floor"; bad=1
+            fi
+          done
+          python3 "$RUNNER_TEMP/nightly_manifest.py" smoke --sha "$SHA" --bins "$BINS" \
+            --bin-dir "target/$T/release" --version "$V" > "$RUNNER_TEMP/smoke.json" || bad=1
+          { echo "### all [[bin]]s $T: $(echo "$BINS" | tr ',' '\n' | wc -l) bins at $TAG"
+            echo '```json'; cat "$RUNNER_TEMP/smoke.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$bad" -ne 0 ]; then echo "::error::a [[bin]] does not belong to $TAG; nothing is uploaded"; exit 1; fi
+      - name: Package archives
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          T="${{ matrix.target }}"
+          mkdir -p dist
+          for b in ${BINS//,/ }; do
+            A="$b-$TAG-$T"
+            mkdir -p "$A"
+            cp "target/$T/release/$b" "$A/"
+            for f in README.md LICENSE LICENSE-MIT LICENSE-APACHE; do
+              if [ -f "$f" ]; then cp "$f" "$A/"; fi
+            done
+            tar czf "dist/$A.tar.gz" "$A"
+            (cd dist && shasum -a 256 "$A.tar.gz" > "$A.tar.gz.sha256")
+          done
+          find dist -type f | wc -l
+      - name: Check every archive against its .sha256 and keep the checksums (the rehearsal never uploads)
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEEP="$RUNNER_TEMP/rehearsal-keep"
+          rm -rf "${KEEP:?}"; mkdir -p "$KEEP"; n=0
+          for s in *.tar.gz.sha256 dist/*.tar.gz.sha256; do
+            [ -f "$s" ] || continue
+            (cd "$(dirname "$s")" && shasum -a 256 -c "$(basename "$s")")
+            cp "$s" "$KEEP/"; n=$((n + 1))
+          done
+          if [ "$n" -eq 0 ]; then echo "::error::the package step left no archive"; exit 1; fi
+          echo "kept $n checksums" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the checksums as a run artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rehearsal-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/rehearsal-keep/
+          if-no-files-found: error
+          retention-days: 5
+    if: ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))
+    permissions:
+      contents: read
+  assets-build-apr-cuda:
+    name: apr (cuda) ${{ matrix.target }} on ${{ matrix.host }}
+    timeout-minutes: 120
+    needs: assets-check
+    runs-on: ${{ fromJSON(matrix.labels) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            host: yoga
+            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga", "ephemeral", "docker"]'
+          - target: aarch64-unknown-linux-gnu
+            host: gx10
+            labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10", "ephemeral", "docker"]'
+    steps:
+      - name: Refuse to run where an upload credential exists (the rehearsal cannot upload)
+        shell: bash
+        run: |
+          bad=0
+          for v in GH_TOKEN GITHUB_TOKEN CARGO_REGISTRY_TOKEN CARGO_REGISTRIES_CRATES_IO_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+            if [ -n "$(printenv "$v" 2>/dev/null)" ]; then
+              echo "::error::refusing to rehearse: $v is set in this job's environment"; bad=1
+            fi
+          done
+          # cargo reads an empty CARGO_HOME as unset, so the guard does too.
+          ch=$(printenv CARGO_HOME 2>/dev/null) || true; [ -n "$ch" ] || ch="$HOME/.cargo"
+          for f in "$ch/credentials" "$ch/credentials.toml"; do
+            if [ -s "$f" ]; then echo "::error::refusing to rehearse: a cargo registry credential file exists: $f"; bad=1; fi
+          done
+          # cargo also sends a token key from config or config.toml ([registry] token, [registries.<name>] token,
+          # dotted or inline): measured on cargo 1.93.0 against a local fake registry (#4844). Comments do not count.
+          for f in "$ch/config" "$ch/config.toml"; do
+            [ -f "$f" ] || continue
+            body=$(sed 's/#.*//' "$f")
+            if grep -qE "(^|[^A-Za-z0-9_-])token[\"']?[[:space:]]*=" <<<"$body"; then
+              echo "::error::refusing to rehearse: a registry token key is in cargo config: $f"; bad=1
+            fi
+          done
+          if [ "$bad" -ne 0 ]; then exit 1; fi
+          echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
+      - name: Resolve release tag
+        id: tag
+        run: |
+          TAG="${{ needs.assets-check.outputs.tag }}"
+          if [ -z "$TAG" ]; then
+            echo "::error::No tag resolved (release event missing tag_name and no dispatch input)"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Building apr --features cuda for $TAG → ${{ matrix.target }}"
+      - name: Checkout at tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Stamp the rc version into the tag tree (#4110)
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          case "$TAG" in *-rc.*) ;; *) echo "final tag $TAG: nothing to stamp"; exit 0 ;; esac
+          git fetch --no-tags --depth 1 origin "$GITHUB_WORKFLOW_SHA"
+          git show "FETCH_HEAD:scripts/release/stamp_rc_version.sh" > "$RUNNER_TEMP/stamp_rc_version.sh"
+          bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
+      - name: Preflight — this box has the tools this job assumes
+        run: bash scripts/ci_self_hosted_preflight.sh --cuda --need docker objdump
+      - name: Build apr with --features cuda inside rust:1.93.0-bullseye (glibc 2.31 floor)
+        run: |
+          DOCKER=docker; docker ps >/dev/null 2>&1 || DOCKER="sudo -n docker"
+          # The runner is itself a disposable container (labels ephemeral,docker — infra
+          # machines/<box>/forjar-ephemeral.yaml): the bullseye build is a SIBLING container
+          # through the mounted socket, so every bind-mount path must exist on the HOST at
+          # the same path. The work root is mirrored host<->container; $HOME is not.
+          CACHE="$(cd "$GITHUB_WORKSPACE/../.." && pwd)/cache-apr-cuda/${{ matrix.target }}"
+          mkdir -p "$CACHE/registry" "$CACHE/target"
+          # The bind-mount TARGET inside the workspace must exist BEFORE the container
+          # starts: when it does not, dockerd creates the mountpoint as root, and after
+          # the container exits the workspace carries an empty root-owned `target/` the
+          # runner (uid 1001) cannot write — run 34488955316 built the asset in 1m54s and
+          # then died on `mkdir: cannot create directory 'target/aarch64-unknown-linux-gnu':
+          # Permission denied`. Pre-creating it as the runner keeps the ownership.
+          # build.rs runs `git rev-parse` INSIDE this container, where the checkout is owned by
+          # the runner uid and git refuses it — so every release asset printed `(vX+no-git)` and
+          # scripts/apr_bin.sh (STRICT) could not attribute it to its tag. Ask the host checkout.
+          APR_SHA=$(git rev-parse --short=9 HEAD)
+          mkdir -p "$GITHUB_WORKSPACE/target"
+          $DOCKER run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -v "$CACHE/registry:/usr/local/cargo/registry" \
+            -v "$CACHE/target:/workspace/target" \
+            -w /workspace \
+            -e CARGO_TARGET_DIR=/workspace/target \
+            -e CARGO_INCREMENTAL=0 \
+            -e APR_GIT_SHA_OVERRIDE="$APR_SHA" \
+            rust:1.93.0-bullseye \
+            sh -c 'set -e; ldd --version | head -1 > /workspace/target/BUILDER_GLIBC; rustc --version > /workspace/target/BUILDER_RUSTC; cargo build --release -p apr-cli --bin apr --target ${{ matrix.target }} --features cuda --locked; strip target/${{ matrix.target }}/release/apr'
+          # the mounted target dir is the host cache; expose the binary where the next steps expect it
+          mkdir -p "target/${{ matrix.target }}/release"
+          cp "$CACHE/target/${{ matrix.target }}/release/apr" "target/${{ matrix.target }}/release/apr"
+          grep -aqF "$APR_SHA" "target/${{ matrix.target }}/release/apr" || { echo "::error::apr binary does not embed its commit $APR_SHA"; exit 1; }
+          GLIBC=$(cat "$CACHE/target/BUILDER_GLIBC"); RUSTC=$(cat "$CACHE/target/BUILDER_RUSTC")
+          echo "builder glibc: $GLIBC"; echo "builder rustc: $RUSTC"; nvidia-smi -L | head -1
+          {
+            echo "### apr (cuda) ${{ matrix.target }} built on ${{ matrix.host }} inside rust:1.93.0-bullseye"
+            echo "- toolchain: $RUSTC"
+            echo "- glibc floor of this asset (the container's): $GLIBC"
+            echo "- device present on the builder host: $(nvidia-smi -L | head -1)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Prove the cuda feature is in the artifact
+        run: |
+          BIN="target/${{ matrix.target }}/release/apr"
+          n=$(grep -ac 'libcuda.so' "$BIN" || true)
+          echo "libcuda.so loader strings in $BIN: $n"
+          if [ "$n" -lt 1 ]; then
+            echo "::error::$BIN carries no libcuda.so loader string — this is NOT a CUDA build"
+            exit 1
+          fi
+          "$BIN" --version
+      - name: Package archive
+        id: package
+        run: |
+          VERSION="${{ steps.tag.outputs.tag }}"
+          TARGET="${{ matrix.target }}"
+          ARCHIVE="apr-${VERSION}-${TARGET}-cuda"
+          mkdir -p "$ARCHIVE"
+          cp "target/${TARGET}/release/apr" "$ARCHIVE/"
+          for f in README.md LICENSE LICENSE-MIT LICENSE-APACHE; do
+            [ -f "$f" ] && cp "$f" "$ARCHIVE/"
+          done
+          tar czf "${ARCHIVE}.tar.gz" "$ARCHIVE"
+          shasum -a 256 "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
+          echo "archive=${ARCHIVE}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "sha=${ARCHIVE}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
+          du -h "${ARCHIVE}.tar.gz"
+      - name: Check every archive against its .sha256 and keep the checksums (the rehearsal never uploads)
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEEP="$RUNNER_TEMP/rehearsal-keep"
+          rm -rf "${KEEP:?}"; mkdir -p "$KEEP"; n=0
+          for s in *.tar.gz.sha256 dist/*.tar.gz.sha256; do
+            [ -f "$s" ] || continue
+            (cd "$(dirname "$s")" && shasum -a 256 -c "$(basename "$s")")
+            cp "$s" "$KEEP/"; n=$((n + 1))
+          done
+          if [ "$n" -eq 0 ]; then echo "::error::the package step left no archive"; exit 1; fi
+          echo "kept $n checksums" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the checksums as a run artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rehearsal-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/rehearsal-keep/
+          if-no-files-found: error
+          retention-days: 5
+    if: ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))
+    permissions:
+      contents: read
+  assets-build-apr-cpu:
+    name: apr (cpu) ${{ matrix.target }} on ${{ matrix.host }}
+    timeout-minutes: 120
+    needs: assets-check
+    runs-on: ${{ fromJSON(matrix.labels) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            host: yoga
+            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+          - target: aarch64-unknown-linux-gnu
+            host: gx10
+            labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
+    steps:
+      - name: Refuse to run where an upload credential exists (the rehearsal cannot upload)
+        shell: bash
+        run: |
+          bad=0
+          for v in GH_TOKEN GITHUB_TOKEN CARGO_REGISTRY_TOKEN CARGO_REGISTRIES_CRATES_IO_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+            if [ -n "$(printenv "$v" 2>/dev/null)" ]; then
+              echo "::error::refusing to rehearse: $v is set in this job's environment"; bad=1
+            fi
+          done
+          # cargo reads an empty CARGO_HOME as unset, so the guard does too.
+          ch=$(printenv CARGO_HOME 2>/dev/null) || true; [ -n "$ch" ] || ch="$HOME/.cargo"
+          for f in "$ch/credentials" "$ch/credentials.toml"; do
+            if [ -s "$f" ]; then echo "::error::refusing to rehearse: a cargo registry credential file exists: $f"; bad=1; fi
+          done
+          # cargo also sends a token key from config or config.toml ([registry] token, [registries.<name>] token,
+          # dotted or inline): measured on cargo 1.93.0 against a local fake registry (#4844). Comments do not count.
+          for f in "$ch/config" "$ch/config.toml"; do
+            [ -f "$f" ] || continue
+            body=$(sed 's/#.*//' "$f")
+            if grep -qE "(^|[^A-Za-z0-9_-])token[\"']?[[:space:]]*=" <<<"$body"; then
+              echo "::error::refusing to rehearse: a registry token key is in cargo config: $f"; bad=1
+            fi
+          done
+          if [ "$bad" -ne 0 ]; then exit 1; fi
+          echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
+      - name: Resolve release tag
+        id: tag
+        run: |
+          TAG="${{ needs.assets-check.outputs.tag }}"
+          if [ -z "$TAG" ]; then
+            echo "::error::No tag resolved (release event missing tag_name and no dispatch input)"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Building apr (default features, no cuda) for $TAG -> ${{ matrix.target }}"
+      - name: Checkout at tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Stamp the rc version into the tag tree (#4110)
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          case "$TAG" in *-rc.*) ;; *) echo "final tag $TAG: nothing to stamp"; exit 0 ;; esac
+          git fetch --no-tags --depth 1 origin "$GITHUB_WORKFLOW_SHA"
+          git show "FETCH_HEAD:scripts/release/stamp_rc_version.sh" > "$RUNNER_TEMP/stamp_rc_version.sh"
+          bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
+      - name: Preflight - this box has the tools this job assumes
+        run: bash scripts/ci_self_hosted_preflight.sh --need docker objdump
+      - name: Build apr on the default features (no cuda) inside rust:1.93.0-bullseye (glibc 2.31 floor)
+        run: |
+          DOCKER=docker; docker ps >/dev/null 2>&1 || DOCKER="sudo -n docker"
+          # The runner is itself a disposable container (labels ephemeral,docker — infra
+          # machines/<box>/forjar-ephemeral.yaml): the bullseye build is a SIBLING container
+          # through the mounted socket, so every bind-mount path must exist on the HOST at
+          # the same path. The work root is mirrored host<->container; $HOME is not.
+          CACHE="$(cd "$GITHUB_WORKSPACE/../.." && pwd)/cache-apr-cpu/${{ matrix.target }}"
+          mkdir -p "$CACHE/registry" "$CACHE/target"
+          # The bind-mount TARGET inside the workspace must exist BEFORE the container
+          # starts: when it does not, dockerd creates the mountpoint as root, and after
+          # the container exits the workspace carries an empty root-owned `target/` the
+          # runner (uid 1001) cannot write — run 34488955316 built the asset in 1m54s and
+          # then died on `mkdir: cannot create directory 'target/aarch64-unknown-linux-gnu':
+          # Permission denied`. Pre-creating it as the runner keeps the ownership.
+          # build.rs runs `git rev-parse` INSIDE this container, where the checkout is owned by
+          # the runner uid and git refuses it — so every release asset printed `(vX+no-git)` and
+          # scripts/apr_bin.sh (STRICT) could not attribute it to its tag. Ask the host checkout.
+          APR_SHA=$(git rev-parse --short=9 HEAD)
+          mkdir -p "$GITHUB_WORKSPACE/target"
+          $DOCKER run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -v "$CACHE/registry:/usr/local/cargo/registry" \
+            -v "$CACHE/target:/workspace/target" \
+            -w /workspace \
+            -e CARGO_TARGET_DIR=/workspace/target \
+            -e CARGO_INCREMENTAL=0 \
+            -e APR_GIT_SHA_OVERRIDE="$APR_SHA" \
+            rust:1.93.0-bullseye \
+            sh -c 'set -e; ldd --version | head -1 > /workspace/target/BUILDER_GLIBC; rustc --version > /workspace/target/BUILDER_RUSTC; cargo build --release -p apr-cli --bin apr --target ${{ matrix.target }} --locked; strip target/${{ matrix.target }}/release/apr'
+          # the mounted target dir is the host cache; expose the binary where the next steps expect it
+          mkdir -p "target/${{ matrix.target }}/release"
+          cp "$CACHE/target/${{ matrix.target }}/release/apr" "target/${{ matrix.target }}/release/apr"
+          grep -aqF "$APR_SHA" "target/${{ matrix.target }}/release/apr" || { echo "::error::apr binary does not embed its commit $APR_SHA"; exit 1; }
+          GLIBC=$(cat "$CACHE/target/BUILDER_GLIBC"); RUSTC=$(cat "$CACHE/target/BUILDER_RUSTC")
+          echo "builder glibc: $GLIBC"; echo "builder rustc: $RUSTC"
+          {
+            echo "### apr (cpu) ${{ matrix.target }} built on ${{ matrix.host }} inside rust:1.93.0-bullseye"
+            echo "- toolchain: $RUSTC"
+            echo "- glibc floor of this asset (the container's): $GLIBC"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Prove the cuda feature is NOT in the artifact
+        run: |
+          BIN="target/${{ matrix.target }}/release/apr"
+          n=$(grep -ac 'libcuda.so' "$BIN" || true)
+          echo "libcuda.so loader strings in $BIN: $n (expected 0)"
+          if [ "$n" -ne 0 ]; then
+            echo "::error::$BIN carries $n libcuda.so loader string(s) — this is a CUDA build wearing a -cpu name"
+            exit 1
+          fi
+          "$BIN" --version
+      - name: Record the asset's glibc floor (objdump, not ldd)
+        id: floor
+        run: |
+          BIN="target/${{ matrix.target }}/release/apr"
+          FLOOR=$(objdump -T "$BIN" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -u -t_ -k2 -V | tail -1)
+          [ -n "$FLOOR" ] || FLOOR="none (no versioned glibc imports)"
+          echo "floor=$FLOOR" >> "$GITHUB_OUTPUT"
+          echo "- glibc floor of this asset (objdump -T): $FLOOR" >> "$GITHUB_STEP_SUMMARY"
+          echo "asset glibc floor: $FLOOR"
+      - name: Strip binary
+        run: |
+          BIN="target/${{ matrix.target }}/release/apr"
+          strip "$BIN"
+          ls -la "$BIN"
+      - name: Package archive
+        id: package
+        run: |
+          VERSION="${{ steps.tag.outputs.tag }}"
+          TARGET="${{ matrix.target }}"
+          ARCHIVE="apr-${VERSION}-${TARGET}-cpu"
+          mkdir -p "$ARCHIVE"
+          cp "target/${TARGET}/release/apr" "$ARCHIVE/"
+          for f in README.md LICENSE LICENSE-MIT LICENSE-APACHE; do
+            [ -f "$f" ] && cp "$f" "$ARCHIVE/"
+          done
+          tar czf "${ARCHIVE}.tar.gz" "$ARCHIVE"
+          shasum -a 256 "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
+          echo "archive=${ARCHIVE}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "sha=${ARCHIVE}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
+          du -h "${ARCHIVE}.tar.gz"
+      - name: Check every archive against its .sha256 and keep the checksums (the rehearsal never uploads)
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEEP="$RUNNER_TEMP/rehearsal-keep"
+          rm -rf "${KEEP:?}"; mkdir -p "$KEEP"; n=0
+          for s in *.tar.gz.sha256 dist/*.tar.gz.sha256; do
+            [ -f "$s" ] || continue
+            (cd "$(dirname "$s")" && shasum -a 256 -c "$(basename "$s")")
+            cp "$s" "$KEEP/"; n=$((n + 1))
+          done
+          if [ "$n" -eq 0 ]; then echo "::error::the package step left no archive"; exit 1; fi
+          echo "kept $n checksums" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the checksums as a run artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rehearsal-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/rehearsal-keep/
+          if-no-files-found: error
+          retention-days: 5
+    if: ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))
+    permissions:
+      contents: read
+  assets-build-apr-darwin:
+    name: apr (cpu) aarch64-apple-darwin on mini
+    timeout-minutes: 120
+    needs: assets-check
+    runs-on: [self-hosted, macOS, ARM64, mini-builder]
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - name: Refuse to run where an upload credential exists (the rehearsal cannot upload)
+        shell: bash
+        run: |
+          bad=0
+          for v in GH_TOKEN GITHUB_TOKEN CARGO_REGISTRY_TOKEN CARGO_REGISTRIES_CRATES_IO_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+            if [ -n "$(printenv "$v" 2>/dev/null)" ]; then
+              echo "::error::refusing to rehearse: $v is set in this job's environment"; bad=1
+            fi
+          done
+          # cargo reads an empty CARGO_HOME as unset, so the guard does too.
+          ch=$(printenv CARGO_HOME 2>/dev/null) || true; [ -n "$ch" ] || ch="$HOME/.cargo"
+          for f in "$ch/credentials" "$ch/credentials.toml"; do
+            if [ -s "$f" ]; then echo "::error::refusing to rehearse: a cargo registry credential file exists: $f"; bad=1; fi
+          done
+          # cargo also sends a token key from config or config.toml ([registry] token, [registries.<name>] token,
+          # dotted or inline): measured on cargo 1.93.0 against a local fake registry (#4844). Comments do not count.
+          for f in "$ch/config" "$ch/config.toml"; do
+            [ -f "$f" ] || continue
+            body=$(sed 's/#.*//' "$f")
+            if grep -qE "(^|[^A-Za-z0-9_-])token[\"']?[[:space:]]*=" <<<"$body"; then
+              echo "::error::refusing to rehearse: a registry token key is in cargo config: $f"; bad=1
+            fi
+          done
+          if [ "$bad" -ne 0 ]; then exit 1; fi
+          echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Resolve release tag
+        id: tag
+        run: |
+          TAG="${{ needs.assets-check.outputs.tag }}"
+          [ -n "$TAG" ] || { echo "::error::No tag resolved"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Checkout at tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Stamp the rc version into the tag tree (#4110)
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          git fetch --no-tags --depth 1 origin "$GITHUB_WORKFLOW_SHA"
+          for f in stamp_rc_version.sh asset_version_check.sh; do
+            git show "FETCH_HEAD:scripts/release/$f" > "$RUNNER_TEMP/$f"
+          done
+          case "$TAG" in *-rc.*) ;; *) echo "final tag $TAG: nothing to stamp"; exit 0 ;; esac
+          bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
+      - name: Build apr on the default features (no cuda)
+        run: |
+          # Every later step reads ./target. The mini's runner env redirects cargo's
+          # target dir, so cargo built elsewhere and strip found nothing (run 37084403773).
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          APR_GIT_SHA_OVERRIDE="$(git rev-parse --short=9 HEAD)" \
+            cargo build --release -p apr-cli --bin apr --target aarch64-apple-darwin --locked
+          strip target/aarch64-apple-darwin/release/apr
+      - name: The binary names its tag and commit (#4110)
+        run: |
+          line=$(target/aarch64-apple-darwin/release/apr --version)
+          bash "$RUNNER_TEMP/asset_version_check.sh" "${{ steps.tag.outputs.tag }}" "$(git rev-parse HEAD)" "$line"
+      - name: Prove the asset is an arm64 CPU build
+        run: |
+          BIN=target/aarch64-apple-darwin/release/apr
+          n=$(grep -ac 'libcuda.so' "$BIN" || true)
+          if [ "$n" -ne 0 ]; then
+            echo "::error::$BIN carries $n libcuda.so loader string(s) — this is a CUDA build wearing a -cpu name"
+            exit 1
+          fi
+          file "$BIN" | grep -q 'arm64' || { echo "::error::$BIN is not arm64: $(file "$BIN")"; exit 1; }
+          MINOS=$(otool -l "$BIN" | awk '/LC_BUILD_VERSION/{f=1} f&&$1=="minos"{print $2; exit}')
+          echo "- minimum macOS (LC_BUILD_VERSION minos): ${MINOS:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Package archive
+        id: package
+        run: |
+          ARCHIVE="apr-${{ steps.tag.outputs.tag }}-aarch64-apple-darwin-cpu"
+          mkdir -p "$ARCHIVE"
+          cp target/aarch64-apple-darwin/release/apr "$ARCHIVE/"
+          for f in README.md LICENSE LICENSE-MIT LICENSE-APACHE; do [ -f "$f" ] && cp "$f" "$ARCHIVE/"; done
+          tar czf "${ARCHIVE}.tar.gz" "$ARCHIVE"
+          shasum -a 256 "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
+          echo "archive=${ARCHIVE}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "sha=${ARCHIVE}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
+      - name: Check every archive against its .sha256 and keep the checksums (the rehearsal never uploads)
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEEP="$RUNNER_TEMP/rehearsal-keep"
+          rm -rf "${KEEP:?}"; mkdir -p "$KEEP"; n=0
+          for s in *.tar.gz.sha256 dist/*.tar.gz.sha256; do
+            [ -f "$s" ] || continue
+            (cd "$(dirname "$s")" && shasum -a 256 -c "$(basename "$s")")
+            cp "$s" "$KEEP/"; n=$((n + 1))
+          done
+          if [ "$n" -eq 0 ]; then echo "::error::the package step left no archive"; exit 1; fi
+          echo "kept $n checksums" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the checksums as a run artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rehearsal-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/rehearsal-keep/
+          if-no-files-found: error
+          retention-days: 5
+    if: ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal'))
+    permissions:
+      contents: read
+  assets-verify:
+    name: The rehearsal built every asset the release owes
+    needs: [assets-check, assets-build, assets-build-all-bins, assets-build-apr-cuda, assets-build-apr-cpu, assets-build-apr-darwin]
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.schedule == '37 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'assets-rehearsal')) && needs.assets-check.result == 'success' }}
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 10
+    steps:
+      - name: Refuse to run where an upload credential exists (the rehearsal cannot upload)
+        shell: bash
+        run: |
+          bad=0
+          for v in GH_TOKEN GITHUB_TOKEN CARGO_REGISTRY_TOKEN CARGO_REGISTRIES_CRATES_IO_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+            if [ -n "$(printenv "$v" 2>/dev/null)" ]; then
+              echo "::error::refusing to rehearse: $v is set in this job's environment"; bad=1
+            fi
+          done
+          # cargo reads an empty CARGO_HOME as unset, so the guard does too.
+          ch=$(printenv CARGO_HOME 2>/dev/null) || true; [ -n "$ch" ] || ch="$HOME/.cargo"
+          for f in "$ch/credentials" "$ch/credentials.toml"; do
+            if [ -s "$f" ]; then echo "::error::refusing to rehearse: a cargo registry credential file exists: $f"; bad=1; fi
+          done
+          # cargo also sends a token key from config or config.toml ([registry] token, [registries.<name>] token,
+          # dotted or inline): measured on cargo 1.93.0 against a local fake registry (#4844). Comments do not count.
+          for f in "$ch/config" "$ch/config.toml"; do
+            [ -f "$f" ] || continue
+            body=$(sed 's/#.*//' "$f")
+            if grep -qE "(^|[^A-Za-z0-9_-])token[\"']?[[:space:]]*=" <<<"$body"; then
+              echo "::error::refusing to rehearse: a registry token key is in cargo config: $f"; bad=1
+            fi
+          done
+          if [ "$bad" -ne 0 ]; then exit 1; fi
+          echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Fetch the kept checksums
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: rehearsal-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/rehearsal-got
+      - name: Verdict (green only when every build ran and the asset set is complete)
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          TAG: ${{ needs.assets-check.outputs.tag }}
+        run: bash scripts/release/assets_rehearsal.sh verify "$TAG" "$RUNNER_TEMP/rehearsal-got" | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"
+    permissions:
+      contents: read
+  preflight-scope:
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    timeout-minutes: 10
+    outputs:
+      applicable: ${{ steps.scope.outputs.applicable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Does this change touch what the nightly depends on?
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          setsid --wait bash scripts/ci/nightly_preflight_scope.sh --self-test
+          out="$(bash scripts/ci/nightly_preflight_scope.sh "$BASE_SHA" HEAD)"
+          printf '%s\n' "$out"
+          printf 'applicable=%s\n' "$(printf '%s\n' "$out" | sed -n 's/^applicable=//p')" >> "$GITHUB_OUTPUT"
+    if: ((github.event_name == 'schedule' && github.event.schedule == '00 4 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly-preflight'))
+    permissions:
+      contents: read
+  nightly-preflight:
+    needs: [preflight-scope]
+    if: ((github.event_name == 'schedule' && github.event.schedule == '00 4 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly-preflight')) && needs.preflight-scope.outputs.applicable == 'yes'
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","pr-x64","aprender"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Preflight (routing, tool versions, credentials; no train)
+        run: |
+          set -euo pipefail
+          setsid --wait bash scripts/ci/nightly_preflight.sh --self-test
+          bash scripts/ci/nightly_preflight.sh
+    permissions:
+      contents: read
+  preflight-verdict:
+    name: nightly-preflight
+    needs: [preflight-scope, nightly-preflight]
+    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '00 4 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly-preflight'))
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Not applicable passes; applicable needs the preflight green
+        env:
+          SCOPE: ${{ needs.preflight-scope.result }}
+          APPLICABLE: ${{ needs.preflight-scope.outputs.applicable }}
+          PREFLIGHT: ${{ needs.nightly-preflight.result }}
+        run: bash scripts/ci/nightly_preflight.sh --verdict "$SCOPE" "$APPLICABLE" "$PREFLIGHT"
+    permissions:
+      contents: read
+  train:
+    runs-on: [self-hosted, Linux, X64, clean-room, intel]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: No registry token is reachable (no-token preflight)
+        run: |
+          set -uo pipefail
+          if ! out="$(bash scripts/release/nightly_train.sh --probe-no-token 2>&1)"; then
+            echo "::error::no-token preflight failed on runner ${RUNNER_NAME:-unknown} ($out)"
+            exit 2
+          fi
+          echo "$out (runner=${RUNNER_NAME:-unknown})"
+      - name: The judge's case table and mutants (a red table prints no verdict)
+        run: |
+          setsid --wait bash scripts/check_nightly_train_pool.sh --self-test
+          setsid --wait bash scripts/check_nightly_train_pool.sh
+          bash scripts/release/nightly_train.sh --self-test
+          bash scripts/release/nightly_train.sh --mutants
+          # the gate/LAB test reads the workflows with yq; the clean-room image has none, so fetch the pinned one
+          curl -sSfL -o "$RUNNER_TEMP/yq" https://github.com/mikefarah/yq/releases/download/v4.52.2/yq_linux_amd64
+          echo "a74bd266990339e0c48a2103534aef692abf99f19390d12c2b0ce6830385c459  $RUNNER_TEMP/yq" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/yq"
+          PATH="$RUNNER_TEMP:$PATH" bash scripts/tests/models_gate_lab_test.sh
+          PATH="$RUNNER_TEMP:$PATH" bash scripts/tests/models_gate_lab_test.sh --mutants
+          bash scripts/tests/models_lane_row_test.sh
+          bash scripts/tests/models_lane_row_test.sh --mutants
+          bash scripts/tests/nightly_lanes_rows_test.sh
+          bash scripts/tests/nightly_lanes_rows_test.sh --mutants
+          bash scripts/release/nightly_train_andon.sh --self-test
+          bash scripts/release/nightly_train_andon.sh --mutants
+      - name: RELEASABLE or NOT RELEASABLE for main's head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          bash scripts/release/nightly_train.sh --out "$RUNNER_TEMP/nt" --exit-verdict | tee "$RUNNER_TEMP/line"
+      - name: Every registered lane names a producer workflow on this commit (existence only)
+        if: always()
+        run: bash scripts/release/nightly_train.sh --producers
+      - name: Summary
+        if: always()
+        run: |
+          { cat "$RUNNER_TEMP/line" 2>/dev/null || echo "no line printed"
+            echo; echo '```'; cat "$RUNNER_TEMP"/nt/*/reds.tsv 2>/dev/null | head -n 40; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: nightly-train
+          path: ${{ runner.temp }}/nt
+          retention-days: 30
+    if: ((github.event_name == 'schedule' && github.event.schedule == '30 4 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly-train'))
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+  andon:
+    needs: train
+    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '30 4 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly-train'))
+    runs-on: [self-hosted, Linux, X64, clean-room, intel]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: nightly-train
+          path: ${{ runner.temp }}/nt
+      - name: A red or not_measured night opens or updates the nightly-train-red ticket
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.train.result }}
+          EVENT: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/release/nightly_train_andon.sh --nt "$RUNNER_TEMP/nt" --result "$RESULT" --event "$EVENT" --run-url "$RUN_URL"
+  readiness-inputs:
+    runs-on: [self-hosted, X64, Linux, clean-room, intel]
+    timeout-minutes: 10
+    if: always() && ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'dogfood' || inputs.lane == 'models')))
+    outputs:
+      ok: ${{ steps.find.outputs.ok }}
+      sha: ${{ steps.find.outputs.sha }}
+      dogfood_run: ${{ steps.find.outputs.dogfood_run }}
+      models_run: ${{ steps.find.outputs.models_run }}
+    steps:
+      - name: Find dogfood-receipt and models-t1 at the commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REPO_ID: ${{ github.repository_id }}
+        run: |
+          set -uo pipefail
+          printf 'sha=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
+          # newest unexpired artifact NAME uploaded by a main run of this repository at SHA -> its run id, or nothing
+          find_run() {
+              gh api "repos/$REPO/actions/artifacts?name=$1&per_page=100" --jq \
+                "[.artifacts[] | select(.expired == false and .workflow_run.head_sha == \"$SHA\"
+                   and .workflow_run.head_branch == \"main\" and (.workflow_run.head_repository_id | tostring) == \"$REPO_ID\")]
+                 | sort_by(.created_at) | last | .workflow_run.id // empty"
+          }
+          d=$(find_run dogfood-receipt) || { echo "::error::artifact list unreadable (dogfood-receipt)"; exit 2; }
+          m=$(find_run models-t1) || { echo "::error::artifact list unreadable (models-t1)"; exit 2; }
+          printf 'dogfood_run=%s\nmodels_run=%s\n' "$d" "$m" >> "$GITHUB_OUTPUT"
+          if [ -n "$d" ] && [ -n "$m" ]; then
+              echo "inputs at ${SHA:0:12}: dogfood-receipt run $d, models-t1 run $m"
+              echo "ok=yes" >> "$GITHUB_OUTPUT"
+          else
+              echo "::notice::readiness not measured at ${SHA:0:12}: dogfood-receipt ${d:-absent}, models-t1 ${m:-absent}"
+              echo "ok=no" >> "$GITHUB_OUTPUT"
+          fi
+    needs: [dogfood, models]
+    permissions:
+      contents: read
+      actions: read
+  readiness:
+    needs: readiness-inputs
+    if: ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'dogfood' || inputs.lane == 'models'))) && needs.readiness-inputs.outputs.ok == 'yes'
+    runs-on: [self-hosted, X64, Linux, clean-room, intel]
+    timeout-minutes: 120
+    env:
+      MC: ${{ needs.readiness-inputs.outputs.sha }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.readiness-inputs.outputs.sha }}
+          fetch-depth: 0
+          clean: false
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Fetch the two receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DOGFOOD_RUN: ${{ needs.readiness-inputs.outputs.dogfood_run }}
+          MODELS_RUN: ${{ needs.readiness-inputs.outputs.models_run }}
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$MC" ] || { echo "::error::checkout is not $MC"; exit 2; }
+          git merge-base --is-ancestor "$MC" origin/main || { echo "::error::$MC is not on main"; exit 2; }
+          rm -rf .dogfood "${RUNNER_TEMP:?}/readiness"
+          mkdir -p .dogfood "$RUNNER_TEMP/readiness/models-t1" "$RUNNER_TEMP/readiness/dogfood"
+          gh run download "$DOGFOOD_RUN" -R "$REPO" -n dogfood-receipt -D "$RUNNER_TEMP/readiness/dogfood"
+          gh run download "$MODELS_RUN" -R "$REPO" -n models-t1 -D "$RUNNER_TEMP/readiness/models-t1"
+          find "$RUNNER_TEMP/readiness/dogfood" -name 'receipt-*.json' -type f -exec cp {} .dogfood/ \;
+          ls -l .dogfood "$RUNNER_TEMP/readiness/models-t1"
+      - name: release_readiness.sh (autopilot step 2c, verbatim inputs)
+        run: |
+          set -uo pipefail
+          AP="$RUNNER_TEMP/readiness"
+          V=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "aprender") | .version')
+          [ -n "$V" ] || { echo "::error::no version from cargo metadata"; exit 2; }
+          DR=$(find .dogfood -maxdepth 1 -name 'receipt-*.json' -type f 2>/dev/null | LC_ALL=C sort | tail -n 1)
+          [ -n "$DR" ] || { echo "::error::no dogfood receipt in the dogfood-receipt artifact"; exit 1; }
+          nice -n 10 cargo build --release --bin apr > "$AP/build.log" 2>&1 || { tail -n 40 "$AP/build.log"; echo "::error::apr build failed"; exit 1; }
+          TD="$CARGO_TARGET_DIR"
+          "$TD/release/apr" --version 2>/dev/null | head -n 1 | grep -qF "(${MC:0:9}" \
+            || { echo "::error::$TD/release/apr is not built from $MC"; exit 1; }
+          "$TD/release/apr" surface --json > "$AP/surface-t1.json" || { echo "::error::apr surface --json failed"; exit 1; }
+          rc=0
+          bash scripts/release/release_readiness.sh --root "$PWD" --version "$V" --commit "$MC" --receipts "$AP/models-t1" \
+            --dogfood-receipt "$DR" --surface "$AP/surface-t1.json" --out "$AP/readiness-t1.json" > "$AP/readiness-t1.log" 2>&1 || rc=$?
+          tail -n 40 "$AP/readiness-t1.log"
+          [ "$rc" -eq 0 ] || { echo "::error::release-readiness-v1 rc=$rc at $MC version $V"; exit 1; }
+          if grep -qE '^WARN +R8 ' "$AP/readiness-t1.log"; then
+              echo "::error::release-readiness-v1 printed a WARN R8 row (report-only = waiver = stop)"; exit 1
+          fi
+          need="ok    R8 #3715 ENFORCE PASS version=$V commit=$MC pv="
+          awk -v n="$need" 'index($0, n) == 1 { f = 1 } END { exit !f }' "$AP/readiness-t1.log" \
+            || { echo "::error::no '#3715 ENFORCE PASS' row for $V at $MC"; exit 1; }
+          echo "READINESS PASS $V at $MC"
+      - name: Publish the readiness log and graph
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: readiness-t1
+          path: |
+            ${{ runner.temp }}/readiness/readiness-t1.*
+            ${{ runner.temp }}/readiness/surface-t1.json
+          if-no-files-found: warn
+    permissions:
+      contents: read
+      actions: read
