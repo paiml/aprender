@@ -66,8 +66,9 @@ if [ "${1:-}" = "--self-test" ]; then
     [ "${#markers[@]}" -gt 0 ] || { wait; echo "check_ci_push_reuse: no R-* markers in ${subj##*/} (vacuous)"; rm -rf "${work:?}"; exit 1; }
     ci_idx=$((ci_idx + 1))
     cp "$subj" "$work/ctrl$ci_idx.sh"
+    fsec="$(first_section_for "$subj")"
     while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
-    ( run_as "$subj" "$work/ctrl$ci_idx.sh" >"$work/ctrl$ci_idx.rc" ) &
+    ( export PUSH_REUSE_FIRST_SECTION="$fsec"; run_as "$subj" "$work/ctrl$ci_idx.sh" >"$work/ctrl$ci_idx.rc" ) &
     for m in "${markers[@]}"; do
       total=$((total+1))
       grep -v "# $m\$" "$subj" >"$work/m$total.sh"

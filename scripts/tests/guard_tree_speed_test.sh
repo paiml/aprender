@@ -138,13 +138,39 @@ else
     bad "6a: check_ci_push_reuse.sh catches broken ci_mg_reuse.sh" "rc=$pr_rc tail=$(tail -5 <<<"$pr_out" | tr '\n' '|')"
 fi
 
-# 6b: rotated-section fallthrough: start at section L for a ci_mg_reuse.sh defect -> must still reach P and turn RED
-pr2_out="$(PUSH_REUSE_FIRST_SECTION=L PUSH_REUSE_FAIL_FAST=1 PUSH_REUSE_MG="$TMP/ci_mg_reuse_broken.sh" bash scripts/check_ci_push_reuse.sh 2>&1)"
+# 6b: rotated-section fallthrough: start at rotated section D (not default L) for a ci_mg_reuse.sh defect -> must still reach P and turn RED; and D/P controls pass unmutated
+pr2_out="$(PUSH_REUSE_FIRST_SECTION=D PUSH_REUSE_FAIL_FAST=1 PUSH_REUSE_MG="$TMP/ci_mg_reuse_broken.sh" bash scripts/check_ci_push_reuse.sh 2>&1)"
 pr2_rc=$?
 if [ "$pr2_rc" -ne 0 ] && grep -q 'FAIL' <<<"$pr2_out"; then
-    ok "6b: check_ci_push_reuse.sh rotated-section fallthrough still catches defect in later section (rc=$pr2_rc)"
+    ok "6b: check_ci_push_reuse.sh rotated-section D fallthrough catches P-section defect (rc=$pr2_rc)"
 else
-    bad "6b: check_ci_push_reuse.sh rotated-section fallthrough" "rc=$pr2_rc tail=$(tail -5 <<<"$pr2_out" | tr '\n' '|')"
+    bad "6b: check_ci_push_reuse.sh rotated-section D fallthrough" "rc=$pr2_rc tail=$(tail -5 <<<"$pr2_out" | tr '\n' '|')"
+fi
+
+# 6c: rotated-order control greenness (D-first and P-first both pass on unmutated subjects)
+for sec in D P; do
+    ctrl_out="$(PUSH_REUSE_FIRST_SECTION="$sec" bash scripts/check_ci_push_reuse.sh 2>&1)"
+    ctrl_rc=$?
+    if [ "$ctrl_rc" -eq 0 ]; then
+        ok "6c-$sec: check_ci_push_reuse.sh unmutated table passes with FIRST_SECTION=$sec"
+    else
+        bad "6c-$sec: check_ci_push_reuse.sh unmutated table with FIRST_SECTION=$sec" "rc=$ctrl_rc tail=$(tail -5 <<<"$ctrl_out" | tr '\n' '|')"
+    fi
+done
+
+# 6d: surviving mutant under rotated ordering turns --self-test RED (proves rotated self-test discriminates)
+mkdir -p "$TMP/surv/scripts"
+ln -s "$PWD/ci" "$TMP/surv/ci"
+ln -s "$PWD/.github" "$TMP/surv/.github"
+cp scripts/check_ci_push_reuse.sh scripts/ci_mg_workspace_result.sh scripts/ci_test_tier.sh scripts/ci_mg_reuse.sh "$TMP/surv/scripts/"
+# Add an inert marker line whose removal does NOT break any check -> must survive and fail --self-test under rotated P-first order
+printf '\n: # R-INERT\n' >> "$TMP/surv/scripts/ci_mg_reuse.sh"
+surv_out="$(PUSH_REUSE_JOBS=4 bash "$TMP/surv/scripts/check_ci_push_reuse.sh" --self-test 2>&1)"
+surv_rc=$?
+if [ "$surv_rc" -ne 0 ] && grep -q 'SURVIVED ci_mg_reuse.sh R-INERT' <<<"$surv_out"; then
+    ok "6d: check_ci_push_reuse.sh --self-test turns RED on surviving mutant under rotated order (rc=$surv_rc)"
+else
+    bad "6d: check_ci_push_reuse.sh --self-test rotated-order survivor" "rc=$surv_rc tail=$(tail -5 <<<"$surv_out" | tr '\n' '|')"
 fi
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
