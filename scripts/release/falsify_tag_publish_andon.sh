@@ -66,6 +66,16 @@ if [ "${1:-}" = --mutants ]; then
     mut gate-absent-passes lib_crates_io.sh 's/^        1) printf .*$/        1) return 0 ;;/'
     mut gate-unmeasured-passes lib_crates_io.sh 's/^        \*) printf .*$/        *) return 0 ;;/'
     mut version-unvalidated lib_crates_io.sh 's/^    \[\[ \$v =~ .*$/    :/'
+    mut trigger-dropped tag_publish_andon.sh 's/run_trigger "\$tag" "\$ver" "\$age"; trc=\$?/trc=0/'
+    mut trigger-env-dropped tag_publish_andon.sh 's/TAG_ANDON_TAG="\$tag" TAG_ANDON_VERSION="\$ver" //'
+    mut trigger-cooldown-dropped tag_publish_andon.sh 's/if trigger_due "\$tag"; then/if true; then/'
+    mut trigger-cooldown-forever tag_publish_andon.sh 's/\[ \$((now - prev)) -ge \$((trigger_cooldown \* 60)) \]/false/'
+    mut trigger-stamp-on-fail tag_publish_andon.sh 's/if \[ "\$trc" -eq 0 \]; then/if true; then/'
+    mut trigger-fail-inbox-dropped tag_publish_andon.sh 's/inbox_line "TRIGGER FAILED[^"]*"/:/'
+    mut trigger-dry-stamps-live tag_publish_andon.sh 's/|| tstamp=dry-triggered-/|| tstamp=triggered-/'
+    mut trigger-dry-executes tag_publish_andon.sh 's/if \[ "\$trigger_dry" = 1 \]; then/if false; then/'
+    mut trigger-cmd-unvalidated tag_publish_andon.sh 's/\*\/\*) \[ -f "\$t_exe" \] && \[ -x "\$t_exe" \] || usage.*$/\*\/*) ;;/'
+    mut trigger-cooldown-unvalidated tag_publish_andon.sh 's/^\[\[ \$trigger_cooldown =~ .*$/:/'
     printf 'falsify_tag_publish_andon --mutants: %d mutants, %d not caught\n' "$n" "$miss"
     [ "$miss" = 0 ]; exit
 fi
@@ -366,6 +376,147 @@ R=$R_SAVE
 # the autopilot calls the gate in step 9 (a code line, not a comment); that it runs BEFORE any close is the behavioural
 # row close-crates-absent in check_release_autopilot_dogfood_close.sh
 grep -qE '^[[:space:]]+crates_io_close_gate aprender "\$V"' "$HERE/autopilot.sh" && ok || bad "autopilot.sh step 9 does not call crates_io_close_gate"
+
+# ---- DP-8 release resource actuator (--trigger-cmd, --trigger-cooldown-min, --trigger-dry) & 30-min falsifier ----
+for t in $(g tag -l); do g tag -d "$t" > /dev/null; done
+ACT="$TMP/stub/actuator.sh"
+cat > "$ACT" <<'SH'
+#!/usr/bin/env bash
+cat > /dev/null
+printf 'ARGS=[%s] TAG=%s VER=%s CRATE=%s REPO=%s AGE=%s\n' \
+    "$*" "${TAG_ANDON_TAG:-}" "${TAG_ANDON_VERSION:-}" "${TAG_ANDON_CRATE:-}" "${TAG_ANDON_REPO:-}" "${TAG_ANDON_AGE_MIN:-}" \
+    >> "$FX_TRIG_LOG"
+exit "${FX_TRIG_RC:-0}"
+SH
+chmod +x "$ACT"
+export FX_TRIG_LOG="$TMP/trig.log"
+
+# (a) Falsifier #1: --window-min 30 stays silent at 29 min, fires at 31 min with rc=1
+mktag v1.0.0 29
+: > "$FX_TRIG_LOG"
+andon win30-young "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT"
+expect "30m window: 29m tag is silent (rc 0)" 0 "$RC"
+expect "30m window: 29m tag does not trigger" 0 "$(lines "$FX_TRIG_LOG")"
+g tag -d v1.0.0 > /dev/null
+
+# (b) Open andon at 31m invokes --trigger-cmd with exact TAG_ANDON_* env vars + args and stamps triggered-<tag>
+mktag v1.0.0 31
+: > "$FX_TRIG_LOG"; : > "$FX_TMUX_LOG"
+ANDON_LIVE=1 andon trig-ok "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT --repo aprender --mode release"
+expect "30m window: 31m tag opens andon (rc 1)" 1 "$RC"
+expect "actuator invoked once" 1 "$(lines "$FX_TRIG_LOG")"
+has "actuator got args" "$FX_TRIG_LOG" "ARGS=[--repo aprender --mode release]"
+has "actuator got TAG_ANDON_TAG" "$FX_TRIG_LOG" "TAG=v1.0.0"
+has "actuator got TAG_ANDON_VERSION" "$FX_TRIG_LOG" "VER=1.0.0"
+has "actuator got TAG_ANDON_CRATE" "$FX_TRIG_LOG" "CRATE=aprender"
+has "actuator got TAG_ANDON_REPO" "$FX_TRIG_LOG" "REPO=$R"
+has "actuator got TAG_ANDON_AGE_MIN" "$FX_TRIG_LOG" "AGE=31"
+expect "actuator stamped triggered-v1.0.0 with epoch" "$NOW" "$(cat "$TMP/st-trig-ok/triggered-v1.0.0" 2> /dev/null || echo missing)"
+has "live page ALSO delivered alongside trigger" "$FX_TMUX_LOG" "send-keys -t apr:cop"
+expect "escalate ALSO written alongside trigger" 1 "$(lines "$TMP/esc-trig-ok")"
+has "inbox records TRIGGERED" "$TMP/inb-trig-ok" "TRIGGERED v1.0.0"
+
+# Present version or NOT_MEASURED must NEVER trigger
+: > "$FX_TRIG_LOG"
+andon trig-present "$J_HAS" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT"
+expect "present version: rc 0" 0 "$RC"
+expect "present version: no trigger" 0 "$(lines "$FX_TRIG_LOG")"
+andon trig-nm "$J_500" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT"
+expect "not-measured: rc 2" 2 "$RC"
+expect "not-measured: no trigger" 0 "$(lines "$FX_TRIG_LOG")"
+
+# (c) Cooldown: prevents duplicate trigger inside 30m window, re-triggers once cooldown elapses
+: > "$FX_TRIG_LOG"
+FX_NOW=$((NOW + 15 * 60)) ANDON_LIVE=1 andon trig-ok "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT --repo aprender --mode release"
+expect "cooldown +15m: andon still open (rc 1)" 1 "$RC"
+expect "cooldown +15m: no duplicate trigger" 0 "$(lines "$FX_TRIG_LOG")"
+expect "cooldown +15m: stamp unchanged" "$NOW" "$(cat "$TMP/st-trig-ok/triggered-v1.0.0" 2> /dev/null || echo missing)"
+
+FX_NOW=$((NOW + 29 * 60)) ANDON_LIVE=1 andon trig-ok "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT --repo aprender --mode release"
+expect "cooldown +29m: still suppressed" 0 "$(lines "$FX_TRIG_LOG")"
+
+FX_NOW=$((NOW + 30 * 60)) ANDON_LIVE=1 andon trig-ok "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT --repo aprender --mode release"
+expect "cooldown +30m: andon still open (rc 1)" 1 "$RC"
+expect "cooldown +30m: re-triggered after cooldown" 1 "$(lines "$FX_TRIG_LOG")"
+has "cooldown +30m: updated age passed to actuator" "$FX_TRIG_LOG" "AGE=61"
+expect "cooldown +30m: stamp updated to new epoch" "$((NOW + 30 * 60))" "$(cat "$TMP/st-trig-ok/triggered-v1.0.0" 2> /dev/null || echo missing)"
+
+# Custom --trigger-cooldown-min 10
+: > "$FX_TRIG_LOG"
+andon trig-cd10 "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT" --trigger-cooldown-min 10
+expect "custom cooldown 10m: initial trigger" 1 "$(lines "$FX_TRIG_LOG")"
+: > "$FX_TRIG_LOG"
+FX_NOW=$((NOW + 5 * 60)) andon trig-cd10 "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT" --trigger-cooldown-min 10
+expect "custom cooldown 10m: +5m suppressed" 0 "$(lines "$FX_TRIG_LOG")"
+FX_NOW=$((NOW + 10 * 60)) andon trig-cd10 "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT" --trigger-cooldown-min 10
+expect "custom cooldown 10m: +10m re-triggers" 1 "$(lines "$FX_TRIG_LOG")"
+
+# (d) Failing trigger logs TRIGGER FAILED, does NOT stamp, retries next run, and NEVER suppresses page or escalate
+: > "$FX_TRIG_LOG"; : > "$FX_TMUX_LOG"
+FX_TRIG_RC=7 ANDON_LIVE=1 andon trig-fail "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT"
+expect "failing trigger: andon rc 1" 1 "$RC"
+has "failing trigger: inbox logs TRIGGER FAILED with rc" "$TMP/inb-trig-fail" "TRIGGER FAILED v1.0.0 (rc=7): retrying next run"
+expect "failing trigger: NOT stamped" 0 "$(ls "$TMP/st-trig-fail" | grep -c '^triggered-')"
+has "failing trigger: live page NOT suppressed" "$FX_TMUX_LOG" "send-keys -t apr:cop"
+expect "failing trigger: live page stamped" 1 "$(ls "$TMP/st-trig-fail" | grep -c '^paged-v1.0.0$')"
+expect "failing trigger: escalate NOT suppressed" 1 "$(lines "$TMP/esc-trig-fail")"
+expect "failing trigger: escalate stamped" 1 "$(ls "$TMP/st-trig-fail" | grep -c '^escalated-v1.0.0$')"
+# Immediate next run (same epoch, within cooldown!) retries because failure was NOT stamped
+: > "$FX_TRIG_LOG"
+FX_TRIG_RC=0 ANDON_LIVE=1 andon trig-fail "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT"
+expect "failing trigger retry: succeeds immediately on next run" 1 "$(lines "$FX_TRIG_LOG")"
+expect "failing trigger retry: now stamped" "$NOW" "$(cat "$TMP/st-trig-fail/triggered-v1.0.0" 2> /dev/null || echo missing)"
+
+# (e) --trigger-dry prints TRIGGER (dry):, does NOT execute actuator, and does NOT stamp live trigger state
+: > "$FX_TRIG_LOG"
+andon trig-dry "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT --repo aprender" --trigger-dry
+expect "trigger-dry: rc 1" 1 "$RC"
+has "trigger-dry: prints TRIGGER (dry):" "$TMP/out-trig-dry" "TRIGGER (dry):"
+has "trigger-dry: names tag in dry output" "$TMP/out-trig-dry" "TAG_ANDON_TAG=v1.0.0"
+has "trigger-dry: names version in dry output" "$TMP/out-trig-dry" "TAG_ANDON_VERSION=1.0.0"
+expect "trigger-dry: actuator NOT executed" 0 "$(lines "$FX_TRIG_LOG")"
+expect "trigger-dry: no live triggered- stamp" 0 "$(ls "$TMP/st-trig-dry" | grep -c '^triggered-')"
+expect "trigger-dry: dry stamp recorded" 1 "$(ls "$TMP/st-trig-dry" | grep -c '^dry-triggered-v1.0.0$')"
+# Live run immediately after --trigger-dry on the SAME state dir MUST still execute!
+andon trig-dry "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT --repo aprender"
+expect "trigger-dry then live: live trigger still fires" 1 "$(lines "$FX_TRIG_LOG")"
+expect "trigger-dry then live: live stamp written" "$NOW" "$(cat "$TMP/st-trig-dry/triggered-v1.0.0" 2> /dev/null || echo missing)"
+# --trigger-dry alone (without --trigger-cmd) prints dry line and never writes live stamp
+andon trig-dry-only "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-dry
+expect "trigger-dry alone: rc 1" 1 "$RC"
+has "trigger-dry alone: prints TRIGGER (dry):" "$TMP/out-trig-dry-only" "TRIGGER (dry):"
+expect "trigger-dry alone: no live triggered- stamp" 0 "$(ls "$TMP/st-trig-dry-only" | grep -c '^triggered-')"
+
+# (f) Multi-tag stdin safety: actuator reading stdin must not drain remaining tags from loop
+mktag v1.0.1 35
+: > "$FX_TRIG_LOG"
+andon trig-multi "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "$ACT"
+expect "multi-tag: rc 1" 1 "$RC"
+expect "multi-tag: both tags triggered despite stdin read" 2 "$(lines "$FX_TRIG_LOG")"
+has "multi-tag: v1.0.0 triggered" "$FX_TRIG_LOG" "TAG=v1.0.0"
+has "multi-tag: v1.0.1 triggered" "$FX_TRIG_LOG" "TAG=v1.0.1"
+g tag -d v1.0.1 > /dev/null
+
+# (g) Fail-closed usage validation for --trigger-cmd and --trigger-cooldown-min
+printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/nonexec.sh"; chmod -x "$TMP/nonexec.sh"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd > /dev/null 2>&1; expect "--trigger-cmd missing value" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd "" > /dev/null 2>&1; expect "--trigger-cmd empty" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd "   " > /dev/null 2>&1; expect "--trigger-cmd whitespace" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd "$TMP/does-not-exist.sh" > /dev/null 2>&1; expect "--trigger-cmd missing path" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd "$TMP/nonexec.sh" > /dev/null 2>&1; expect "--trigger-cmd non-executable path" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd "$TMP/stub" > /dev/null 2>&1; expect "--trigger-cmd directory path" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd "no_such_actuator_cmd_dp8 --arg" > /dev/null 2>&1; expect "--trigger-cmd missing command on PATH" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd $'true\necho x' > /dev/null 2>&1; expect "--trigger-cmd newline rejected" 2 "$?"
+: > "$FX_TRIG_LOG"
+andon trig-pathcmd "$J_NONE" --since $SINCE_OLD --window-min 30 --trigger-cmd "actuator.sh --from-path"
+expect "--trigger-cmd resolved via PATH: rc 1" 1 "$RC"
+has "--trigger-cmd resolved via PATH: invoked with args" "$FX_TRIG_LOG" "ARGS=[--from-path]"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cmd "$TMP/does-not-exist.sh" --trigger-dry > /dev/null 2>&1; expect "--trigger-cmd missing path fails even with --trigger-dry" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cooldown-min > /dev/null 2>&1; expect "--trigger-cooldown-min missing value" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cooldown-min nope > /dev/null 2>&1; expect "--trigger-cooldown-min non-numeric" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cooldown-min -5 > /dev/null 2>&1; expect "--trigger-cooldown-min negative" 2 "$?"
+bash "$BIN/tag_publish_andon.sh" --repo "$R" --state "$TMP/st-tu" --inbox "$TMP/i" --escalate "$TMP/e" --page-dry --trigger-cooldown-min "" > /dev/null 2>&1; expect "--trigger-cooldown-min empty" 2 "$?"
+g tag -d v1.0.0 > /dev/null
 
 printf 'falsify_tag_publish_andon: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]
