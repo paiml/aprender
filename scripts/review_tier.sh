@@ -138,7 +138,7 @@ self_test() {
   expect() { # NAME WANT -- mutation commands run in $d
     local name=$1 want=$2 got
     git -C "$d" add -A; git -C "$d" commit -qm "$name" --allow-empty
-    got=$(cd "$d" && TABLE=tools/review-tiers.yaml TABLE_FILE= derive "$base" HEAD 2>&1) || true
+    got=$(cd "$d" && TABLE=tools/review-tiers.yaml bash "$SELF" "$base" HEAD 2>&1) || true
     if [[ $got == "$want" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL $name: want $want, got $got"; fi
     git -C "$d" reset -q --hard "$base"
   }
