@@ -604,7 +604,9 @@ fn parse_qualified(
     }
 }
 
-/// A literal has no properties; the empty subject has none either, so it stands for one.
+/// Validate each value node against `sh:qualifiedValueShape`. Literals have no outgoing triples
+/// (so `objects_of` and `predicates_of_term` return empty for them); IRIs and blank nodes are
+/// evaluated against their properties in `graph`.
 fn check_qualified(
     graph: &Graph,
     p: &PropertyShape,
@@ -618,7 +620,7 @@ fn check_qualified(
         .iter()
         .filter(|v| {
             let mut results = Vec::new();
-            validate_focus(graph, &q.shape, v.as_iri().unwrap_or(""), &mut results);
+            validate_focus(graph, &q.shape, v, &mut results);
             results.is_empty()
         })
         .count();
@@ -710,16 +712,17 @@ fn parse_or(
 
 /// SHACL §4.6: `sh:not` fails when its shape conforms; `sh:or` fails when no branch does. A branch conforms
 /// only with no result at all, warnings included.
-fn check_logic(graph: &Graph, shape: &NodeShape, focus: &str, out: &mut Vec<ValidationResult>) {
+fn check_logic(graph: &Graph, shape: &NodeShape, focus: &Term, out: &mut Vec<ValidationResult>) {
     let conforms = |branch: &NodeShape| {
         let mut results = Vec::new();
         validate_focus(graph, branch, focus, &mut results);
         results.is_empty()
     };
+    let focus_str = focus_label(focus);
     let mut push = |component: &'static str, message: &str| {
         out.push(ValidationResult {
             severity: Severity::Violation,
-            focus: focus.to_string(),
+            focus: focus_str.clone(),
             shape: shape.id.clone(),
             path: None,
             component,
@@ -930,15 +933,15 @@ fn parse_path(shape: &str, pm: &serde_yaml::Mapping) -> Result<(String, String),
 }
 
 /// The terms a path reaches from `focus`. A sequence path reaches a set: one term by two routes counts once.
-fn path_values<'g>(graph: &'g Graph, focus: &str, path: &str) -> Vec<&'g Term> {
+fn path_values<'g>(graph: &'g Graph, focus: &Term, path: &str) -> Vec<&'g Term> {
     let mut steps = path.split(' ');
     let first = steps.next().unwrap_or(path);
-    let mut values = graph.objects(focus, first);
+    let mut values = graph.objects_of(focus, first);
     for step in steps {
         let next: BTreeSet<&Term> = values
             .iter()
-            .filter_map(|v| v.as_iri())
-            .flat_map(|node| graph.objects(node, step))
+            .filter(|v| !matches!(v, Term::Literal { .. }))
+            .flat_map(|node| graph.objects_of(node, step))
             .collect();
         values = next.into_iter().collect();
     }
@@ -1118,53 +1121,76 @@ fn parse_severity(shape: &str, v: Option<&str>) -> Result<Severity, ShapeError> 
 /// `rdfs:subClassOf`.
 pub const RDFS_SUBCLASS_OF: &str = "http://www.w3.org/2000/01/rdf-schema#subClassOf";
 
-/// The SHACL instance relation: `node rdf:type T` for some `T` that is `class` or an `rdfs:subClassOf`-ancestor
-/// of it (SHACL §2.1.1, the W3C `class-001` cases). A graph without `subClassOf` triples — every graph the
-/// extractors emit today — reduces to a direct `rdf:type` test.
-#[must_use]
-pub fn is_instance(graph: &Graph, node: &str, class: &str) -> bool {
-    graph
-        .objects(node, RDF_TYPE)
-        .iter()
-        .filter_map(|t| t.as_iri())
-        .any(|t| t == class || is_subclass_of(graph, t, class))
+/// Display form of a focus node in [`ValidationResult::focus`]: bare IRI for IRIs, `_:b<id>` for blanks.
+fn focus_label(focus: &Term) -> String {
+    match focus {
+        Term::Iri(i) => i.clone(),
+        Term::Blank(id) => format!("_:b{id}"),
+        Term::Literal { .. } => focus.to_string(),
+    }
 }
 
-/// `sub rdfs:subClassOf* class`, cycle-safe.
-fn is_subclass_of(graph: &Graph, sub: &str, class: &str) -> bool {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut stack = vec![sub.to_string()];
+/// The SHACL instance relation for any term (IRI or blank node): `node rdf:type T` for some `T` that is
+/// `class` or an `rdfs:subClassOf`-ancestor of it (SHACL §2.1.1, the W3C `class-001` cases). Literals are
+/// never SHACL instances.
+#[must_use]
+pub fn is_instance_term(graph: &Graph, node: &Term, class: &str) -> bool {
+    if matches!(node, Term::Literal { .. }) {
+        return false;
+    }
+    let target = Term::Iri(class.to_string());
+    graph
+        .objects_of(node, RDF_TYPE)
+        .iter()
+        .any(|t| **t == target || is_subclass_of(graph, t, &target))
+}
+
+/// The SHACL instance relation for an IRI node: `node rdf:type T` for some `T` that is `class` or an
+/// `rdfs:subClassOf`-ancestor of it (SHACL §2.1.1, the W3C `class-001` cases). A graph without `subClassOf`
+/// triples — every graph the extractors emit today — reduces to a direct `rdf:type` test.
+#[must_use]
+pub fn is_instance(graph: &Graph, node: &str, class: &str) -> bool {
+    is_instance_term(graph, &Term::Iri(node.to_string()), class)
+}
+
+/// `sub rdfs:subClassOf* class`, cycle-safe (supports both IRI and blank-node intermediate classes).
+fn is_subclass_of(graph: &Graph, sub: &Term, class: &Term) -> bool {
+    if matches!(sub, Term::Literal { .. }) {
+        return false;
+    }
+    let mut seen: BTreeSet<&Term> = BTreeSet::new();
+    let mut stack: Vec<&Term> = vec![sub];
     while let Some(c) = stack.pop() {
-        if !seen.insert(c.clone()) {
+        if !seen.insert(c) {
             continue;
         }
-        for sup in graph.objects(&c, RDFS_SUBCLASS_OF) {
-            if let Some(s) = sup.as_iri() {
-                if s == class {
-                    return true;
-                }
-                stack.push(s.to_string());
+        for sup in graph.objects_of(c, RDFS_SUBCLASS_OF) {
+            if sup == class {
+                return true;
+            }
+            if !matches!(sup, Term::Literal { .. }) {
+                stack.push(sup);
             }
         }
     }
     false
 }
 
-/// The focus nodes of a class: its instances under [`is_instance`] (subclass instances included), in byte order.
+/// The focus nodes of a class: its instances under [`is_instance_term`] (subclass instances included,
+/// both IRIs and blank nodes), in canonical term order.
 /// One pass: the classes at or below `class` (the inverse `subClassOf` closure), then every `rdf:type` triple
 /// whose object is one of them.
 #[must_use]
-pub fn instances_closed(graph: &Graph, class: &str) -> Vec<String> {
-    let mut subs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+pub fn instances_closed(graph: &Graph, class: &str) -> Vec<Term> {
+    let mut subs: BTreeMap<&Term, Vec<&Term>> = BTreeMap::new();
     for t in graph.iter() {
-        if t.predicate == RDFS_SUBCLASS_OF {
-            if let (Some(sub), Some(sup)) = (t.subject.as_iri(), t.object.as_iri()) {
-                subs.entry(sup).or_default().push(sub);
-            }
+        if t.predicate == RDFS_SUBCLASS_OF && !matches!(t.object, Term::Literal { .. }) {
+            subs.entry(&t.object).or_default().push(&t.subject);
         }
     }
-    let mut at_or_below: BTreeSet<&str> = BTreeSet::new();
-    let mut stack = vec![class];
+    let root = Term::Iri(class.to_string());
+    let mut at_or_below: BTreeSet<&Term> = BTreeSet::new();
+    let mut stack: Vec<&Term> = vec![&root];
     while let Some(c) = stack.pop() {
         if !at_or_below.insert(c) {
             continue;
@@ -1173,40 +1199,38 @@ pub fn instances_closed(graph: &Graph, class: &str) -> Vec<String> {
             stack.extend(children.iter().copied());
         }
     }
-    let out: BTreeSet<String> = graph
+    let out: BTreeSet<Term> = graph
         .iter()
-        .filter(|t| {
-            t.predicate == RDF_TYPE && t.object.as_iri().is_some_and(|o| at_or_below.contains(o))
-        })
-        .filter_map(|t| t.subject.as_iri().map(str::to_string))
+        .filter(|t| t.predicate == RDF_TYPE && at_or_below.contains(&t.object))
+        .map(|t| t.subject.clone())
         .collect();
     out.into_iter().collect()
 }
 
-/// A shape's focus nodes: the subjects of its `targetSubjectsOf` predicate, else its target class's instances.
+/// A shape's focus nodes: the subjects of its `targetSubjectsOf` predicate, else its target class's instances
+/// (both IRIs and blank nodes, in canonical term order).
 #[must_use]
-pub fn focus_nodes(graph: &Graph, shape: &NodeShape) -> Vec<String> {
+pub fn focus_nodes(graph: &Graph, shape: &NodeShape) -> Vec<Term> {
     let Some(predicate) = &shape.target_subjects_of else {
         return instances_closed(graph, &shape.target_class);
     };
-    let subjects: BTreeSet<&str> = graph
+    let subjects: BTreeSet<Term> = graph
         .iter()
         .filter(|t| t.predicate == *predicate)
-        .filter_map(|t| t.subject.as_iri())
+        .map(|t| t.subject.clone())
         .collect();
-    subjects.into_iter().map(str::to_string).collect()
+    subjects.into_iter().collect()
 }
 
 /// Validate `graph` against `shapes`, each over its own [`focus_nodes`].
 #[must_use]
 pub fn validate(graph: &Graph, shapes: &[NodeShape]) -> Report {
     let mut report = Report::default();
-    let mut focus_seen: BTreeSet<String> = BTreeSet::new();
+    let mut focus_seen: BTreeSet<Term> = BTreeSet::new();
     for shape in shapes {
         for focus in focus_nodes(graph, shape) {
-            let focus = focus.as_str();
-            focus_seen.insert(focus.to_string());
-            validate_focus(graph, shape, focus, &mut report.results);
+            focus_seen.insert(focus.clone());
+            validate_focus(graph, shape, &focus, &mut report.results);
         }
     }
     report.focus_nodes_n = focus_seen.len();
@@ -1215,12 +1239,13 @@ pub fn validate(graph: &Graph, shapes: &[NodeShape]) -> Report {
     report
 }
 
-fn validate_focus(graph: &Graph, shape: &NodeShape, focus: &str, out: &mut Vec<ValidationResult>) {
+fn validate_focus(graph: &Graph, shape: &NodeShape, focus: &Term, out: &mut Vec<ValidationResult>) {
+    let focus_str = focus_label(focus);
     let mut push =
         |severity: Severity, path: Option<&str>, component: &'static str, message: String| {
             out.push(ValidationResult {
                 severity,
-                focus: focus.to_string(),
+                focus: focus_str.clone(),
                 shape: shape.id.clone(),
                 path: path.map(String::from),
                 component,
@@ -1329,7 +1354,7 @@ fn check_range(
 /// SHACL §4.5.1: one result per term that one side holds and the other lacks.
 fn check_equals(
     graph: &Graph,
-    focus: &str,
+    focus: &Term,
     p: &PropertyShape,
     values: &[&Term],
     push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
@@ -1337,7 +1362,7 @@ fn check_equals(
     let Some(other) = p.equals.as_deref() else {
         return;
     };
-    let others = graph.objects(focus, other);
+    let others = graph.objects_of(focus, other);
     let unmatched = values
         .iter()
         .filter(|v| !others.contains(v))
@@ -1378,7 +1403,7 @@ fn check_has_value(
 
 fn check_pairs(
     graph: &Graph,
-    focus: &str,
+    focus: &Term,
     p: &PropertyShape,
     values: &[&Term],
     push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
@@ -1392,7 +1417,7 @@ fn check_pairs(
         // lessThan-002 expects four results from two values against two, so the pair is named in the message
         // (which also keeps the pairs distinct through `validate`'s dedup). A pair that SPARQL `<` cannot
         // compare (an IRI, a string against a number) is NOT ordered, so it is a result, never a skip.
-        let others = graph.objects(focus, other);
+        let others = graph.objects_of(focus, other);
         for v in values {
             for w in &others {
                 let ordered = match compare_terms(v, w) {
@@ -1424,7 +1449,7 @@ fn check_pairs(
 fn check_closed(
     graph: &Graph,
     shape: &NodeShape,
-    focus: &str,
+    focus: &Term,
     push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
 ) {
     let allowed: BTreeSet<&str> = shape
@@ -1434,7 +1459,7 @@ fn check_closed(
         .chain(shape.ignored_properties.iter().map(String::as_str))
         .chain(std::iter::once(RDF_TYPE))
         .collect();
-    for pred in graph.predicates_of(focus) {
+    for pred in graph.predicates_of_term(focus) {
         if !allowed.contains(pred) {
             push(
                 Severity::Violation,
@@ -1459,12 +1484,12 @@ fn check_value(
     check_lexical(p, v, push);
     check_range(p, v, push);
     if let Some(inner) = &p.node {
-        match v.as_iri() {
-            Some(i) => {
+        match v {
+            Term::Iri(_) | Term::Blank(_) => {
                 // One `sh:NodeConstraintComponent` result per VALUE that fails the nested shape, on the outer
                 // path, with the nested findings as its detail (SHACL §4.6.2; W3C property/node-001, -002).
                 let mut nested = Vec::new();
-                validate_focus(graph, inner, i, &mut nested);
+                validate_focus(graph, inner, v, &mut nested);
                 let violations: Vec<String> = nested
                     .iter()
                     .filter(|r| r.severity == Severity::Violation)
@@ -1476,17 +1501,18 @@ fn check_value(
                         Some(&p.path),
                         "node",
                         format!(
-                            "value {i} fails the nested shape: {}",
+                            "value {} fails the nested shape: {}",
+                            focus_label(v),
                             violations.join("; ")
                         ),
                     );
                 }
             }
-            None => push(
+            Term::Literal { .. } => push(
                 p.severity,
                 Some(&p.path),
                 "node",
-                format!("{v} is a literal; `node` needs an IRI"),
+                format!("{v} is a literal; `node` needs an IRI or blank node"),
             ),
         }
     }
@@ -1774,8 +1800,7 @@ fn check_kind_and_type(
         }
     }
     if let Some(class) = &p.class {
-        let ok = v.as_iri().is_some_and(|i| is_instance(graph, i, class));
-        if !ok {
+        if !is_instance_term(graph, v, class) {
             push(
                 p.severity,
                 path,
@@ -3446,5 +3471,162 @@ shape:
             BTreeSet::from(["maxCount", "in", "pattern", "minLength", "maxLength"])
         );
         assert!(report.results.iter().all(|r| r.message.contains("_:b7")));
+    }
+
+    #[test]
+    fn blank_subject_target_class_is_validated_as_focus_node() {
+        let yaml = r#"
+shape:
+  targetClass: ont:Thing
+  properties:
+    - path: ont:name
+      minCount: 1
+"#;
+        let shapes = parse_shapes_str("blank-class", yaml).unwrap();
+        let mut alloc = crate::ontology::rdf::BlankAllocator::new();
+        let bad = alloc.fresh();
+        let ok = alloc.fresh();
+
+        let mut g = Graph::new();
+        g.insert_term(bad.clone(), RDF_TYPE, Term::iri(ont("Thing")));
+        g.insert_term(ok.clone(), RDF_TYPE, Term::iri(ont("Thing")));
+        g.insert_term(ok, ont("name"), Term::string("present"));
+
+        let report = validate(&g, &shapes);
+        assert_eq!(
+            report.focus_nodes_n, 2,
+            "both blank-node subjects must be focus nodes"
+        );
+        assert!(
+            !report.conforms(),
+            "missing required property on blank focus node must fail"
+        );
+        assert_eq!(report.results.len(), 1, "{:#?}", report.results);
+        assert_eq!(report.results[0].focus, bad.to_string());
+        assert_eq!(report.results[0].component, "minCount");
+    }
+
+    #[test]
+    fn blank_subject_target_subjects_of_is_validated_as_focus_node() {
+        let yaml = r#"
+shape:
+  targetSubjectsOf: ont:tag
+  properties:
+    - path: ont:tag
+      pattern: "^ok$"
+"#;
+        let shapes = parse_shapes_str("blank-subjects-of", yaml).unwrap();
+        let mut g = Graph::new();
+        g.insert_term(Term::blank(3), ont("tag"), Term::string("bad"));
+
+        let report = validate(&g, &shapes);
+        assert_eq!(report.focus_nodes_n, 1);
+        assert!(!report.conforms());
+        assert_eq!(report.results.len(), 1, "{:#?}", report.results);
+        assert_eq!(report.results[0].focus, "_:b3");
+        assert_eq!(report.results[0].component, "pattern");
+    }
+
+    #[test]
+    fn blank_subject_subclass_closed_pairs_logic_and_nested_constraints() {
+        // 1. Blank subclass in rdfs:subClassOf + blank instance, closed shape, equals, lessThan, or/not.
+        let yaml = r#"
+shape:
+  targetClass: ont:Parent
+  closed: true
+  properties:
+    - path: ont:lo
+      minCount: 1
+      lessThan: ont:hi
+    - path: ont:hi
+      minCount: 1
+      equals: ont:mirror
+    - path: ont:mirror
+      minCount: 1
+  not:
+    properties:
+      - path: ont:lo
+        hasValue: 99
+"#;
+        let shapes = parse_shapes_str("blank-rich", yaml).unwrap();
+        let mut g = Graph::new();
+        let sub = Term::blank(10);
+        let b = Term::blank(11);
+        g.insert_term(sub.clone(), RDFS_SUBCLASS_OF, Term::iri(ont("Parent")));
+        g.insert_term(b.clone(), RDF_TYPE, sub);
+        g.insert_term(b.clone(), ont("lo"), Term::integer(99));
+        g.insert_term(b.clone(), ont("hi"), Term::integer(5));
+        g.insert_term(b.clone(), ont("mirror"), Term::integer(6));
+        g.insert_term(b.clone(), ont("extra"), Term::string("undeclared"));
+
+        let report = validate(&g, &shapes);
+        assert_eq!(report.focus_nodes_n, 1);
+        let comps: BTreeSet<&str> = report.results.iter().map(|r| r.component).collect();
+        assert_eq!(
+            comps,
+            BTreeSet::from(["lessThan", "equals", "closed", "not"]),
+            "{:#?}",
+            report.results
+        );
+        assert!(report.results.iter().all(|r| r.focus == "_:b11"));
+
+        // 2. Blank node as value of sh:class, sh:node, sh:qualifiedValueShape, and sequence path.
+        let val_yaml = r#"
+shape:
+  targetClass: ont:Owner
+  properties:
+    - path: ont:ref
+      class: ont:Parent
+      node:
+        properties:
+          - path: ont:label
+            minCount: 1
+      qualifiedValueShape:
+        properties:
+          - path: ont:label
+            hasValue: "good"
+      qualifiedMinCount: 1
+    - path: [ont:ref, ont:label]
+      minCount: 1
+      hasValue: "good"
+"#;
+        let val_shapes = parse_shapes_str("blank-value", val_yaml).unwrap();
+        let mut vg = Graph::new();
+        let sub2 = Term::blank(20);
+        let child = Term::blank(21);
+        vg.insert_term(sub2.clone(), RDFS_SUBCLASS_OF, Term::iri(ont("Parent")));
+        vg.insert("urn:owner", RDF_TYPE, Term::iri(ont("Owner")));
+        vg.insert("urn:owner", ont("ref"), child.clone());
+        vg.insert_term(child.clone(), RDF_TYPE, sub2);
+        vg.insert_term(child, ont("label"), Term::string("good"));
+
+        let vreport = validate(&vg, &val_shapes);
+        assert_eq!(vreport.focus_nodes_n, 1);
+        assert!(vreport.conforms(), "{:#?}", vreport.results);
+
+        // Violating blank-node value for sh:class, sh:node, sh:qualifiedValueShape, and sequence path.
+        let mut vg_bad = Graph::new();
+        let bad_child = Term::blank(22);
+        vg_bad.insert("urn:owner", RDF_TYPE, Term::iri(ont("Owner")));
+        vg_bad.insert("urn:owner", ont("ref"), bad_child);
+        let bad_report = validate(&vg_bad, &val_shapes);
+        assert_eq!(bad_report.focus_nodes_n, 1);
+        let bad_comps: BTreeSet<&str> = bad_report.results.iter().map(|r| r.component).collect();
+        assert!(
+            bad_comps.contains("class")
+                && bad_comps.contains("node")
+                && bad_comps.contains("qualifiedMinCount")
+                && bad_comps.contains("minCount"),
+            "{:#?}",
+            bad_report.results
+        );
+        assert!(
+            bad_report
+                .results
+                .iter()
+                .any(|r| r.component == "node" && r.message.contains("_:b22")),
+            "{:#?}",
+            bad_report.results
+        );
     }
 }

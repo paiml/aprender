@@ -73,7 +73,9 @@ fn two_hosts_all_green_types_the_kernel_and_names_no_missing_host() {
     );
     assert_eq!(stats.kernels, 1);
     assert_eq!(stats.witnesses, 2);
-    assert!(g.instances_of(&ont("KernelSymbol")).contains(&k().as_str()));
+    assert!(g
+        .instances_of(&ont("KernelSymbol"))
+        .contains(&&Term::iri(k())));
     assert_eq!(lits(&g, "parityOn"), ["gx10", "lambda"]);
     assert_eq!(lits(&g, "timingOn"), ["gx10", "lambda"]);
     assert!(lits(&g, "missingParityHost").is_empty());
@@ -289,7 +291,7 @@ fn a_subject_typed_both_symbol_and_contract_is_refused() {
 fn emit_witness_writes_the_receipt_and_each_optional_field_only_when_present() {
     let mut g = Graph::new();
     emit_witness(&mut g, "r1", &row("lambda", 1.0, 0.0, 10.0, 10.0));
-    assert!(g.instances_of(&kern("Receipt")).contains(&"r1"));
+    assert!(g.instances_of(&kern("Receipt")).contains(&&Term::iri("r1")));
     assert_eq!(literal(&g, "r1", &kern("ptxasVersion")), ["12.4"]);
     assert_eq!(literal(&g, "r1", &kern("authoring")), ["oxide"]);
     assert_eq!(literal(&g, "r1", &kern("host")), ["lambda"]);

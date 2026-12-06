@@ -129,7 +129,7 @@ impl fmt::Display for Term {
 /// file while remaining strictly disjoint across files (PVSHACL-001 §2, A1).
 #[derive(Debug, Default)]
 pub struct BlankAllocator {
-    next: u32,
+    next: u64,
 }
 
 impl BlankAllocator {
@@ -139,11 +139,9 @@ impl BlankAllocator {
     }
 
     fn next_id(&mut self) -> u32 {
-        let id = self.next;
-        self.next = self
-            .next
-            .checked_add(1)
-            .expect("blank node allocator overflow (u32::MAX)");
+        let id =
+            u32::try_from(self.next).expect("blank node allocator overflow (exceeded u32::MAX)");
+        self.next += 1;
         id
     }
 
@@ -155,7 +153,7 @@ impl BlankAllocator {
 
     /// Total number of blank nodes allocated so far in this invocation.
     #[must_use]
-    pub fn allocated(&self) -> u32 {
+    pub fn allocated(&self) -> u64 {
         self.next
     }
 
@@ -264,18 +262,9 @@ impl Graph {
     pub fn iter(&self) -> impl Iterator<Item = &Triple> {
         self.triples.iter()
     }
-    /// IRI subjects with `rdf:type <class>`, in byte order.
-    #[must_use]
-    pub fn instances_of(&self, class: &str) -> Vec<&str> {
-        self.triples
-            .iter()
-            .filter(|t| t.predicate == RDF_TYPE && t.object.as_iri() == Some(class))
-            .filter_map(|t| t.subject.as_iri())
-            .collect()
-    }
     /// All subjects (IRI or blank node) with `rdf:type <class>`, in canonical term order.
     #[must_use]
-    pub fn instances_of_term(&self, class: &str) -> Vec<&Term> {
+    pub fn instances_of(&self, class: &str) -> Vec<&Term> {
         self.triples
             .iter()
             .filter(|t| t.predicate == RDF_TYPE && t.object.as_iri() == Some(class))
@@ -451,7 +440,10 @@ mod tests {
             ont("depends_on"),
             Term::iri(iri("contract", "d")),
         );
-        assert_eq!(g.instances_of(&ont("Contract")), vec![c.as_str()]);
+        assert_eq!(
+            g.instances_of(&ont("Contract")),
+            vec![&Term::iri(c.clone())]
+        );
         assert_eq!(g.objects(&c, &ont("depends_on")).len(), 1);
         assert_eq!(g.predicates_of(&c).len(), 2);
     }
@@ -570,14 +562,25 @@ mod tests {
             a.predicates_of_term(&b0),
             BTreeSet::from([RDF_TYPE, "urn:next"])
         );
-        assert_eq!(a.instances_of("urn:C"), vec!["urn:s"]);
-        assert_eq!(a.instances_of_term("urn:C"), vec![&b0, &Term::iri("urn:s")]);
+        assert_eq!(a.instances_of("urn:C"), vec![&b0, &Term::iri("urn:s")]);
 
         let mut subject_only_blank = Graph::new();
         subject_only_blank.insert_term(b1, "urn:k", Term::string("v"));
         assert!(
             subject_only_blank.has_blank_nodes(),
             "blank in subject position is detected"
+        );
+    }
+
+    #[test]
+    fn instances_of_includes_blank_node_subjects() {
+        let mut g = Graph::new();
+        g.insert_term(Term::blank(0), RDF_TYPE, Term::iri("urn:C"));
+        g.insert("urn:s", RDF_TYPE, Term::iri("urn:C"));
+        assert_eq!(
+            g.instances_of("urn:C").len(),
+            2,
+            "instances_of must not silently drop blank-node subjects"
         );
     }
 
@@ -589,9 +592,20 @@ mod tests {
     }
 
     #[test]
+    fn blank_allocator_issues_u32_max_before_overflow() {
+        let mut alloc = BlankAllocator {
+            next: u64::from(u32::MAX),
+        };
+        assert_eq!(alloc.fresh(), Term::Blank(u32::MAX));
+        assert_eq!(alloc.allocated(), u64::from(u32::MAX) + 1);
+    }
+
+    #[test]
     #[should_panic(expected = "blank node allocator overflow")]
     fn blank_allocator_overflow_panics() {
-        let mut alloc = BlankAllocator { next: u32::MAX };
+        let mut alloc = BlankAllocator {
+            next: u64::from(u32::MAX) + 1,
+        };
         let _ = alloc.fresh();
     }
 }

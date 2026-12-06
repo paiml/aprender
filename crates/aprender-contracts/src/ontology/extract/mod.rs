@@ -95,19 +95,19 @@ pub fn sigma_of(contract_dir: &Path) -> Option<crate::ontology::sigma::Sigma> {
 /// super-concept `S` of `C`. Returns the number of triples added. Idempotent: a second pass adds none.
 pub fn materialize_type_closure(graph: &mut Graph, sigma: &crate::ontology::sigma::Sigma) -> usize {
     use crate::ontology::rdf::{ont, Term, RDF_TYPE};
-    let mut adds: Vec<(String, String)> = Vec::new();
+    let mut adds: Vec<(Term, String)> = Vec::new();
     for c in sigma.concepts.keys() {
         let supers = sigma.supers(c);
         if supers.is_empty() {
             continue;
         }
         for x in graph.instances_of(&ont(c)) {
-            adds.extend(supers.iter().map(|s| (x.to_string(), s.clone())));
+            adds.extend(supers.iter().map(|s| (x.clone(), s.clone())));
         }
     }
     let before = graph.len();
     for (x, s) in adds {
-        graph.insert(x, RDF_TYPE, Term::iri(ont(&s)));
+        graph.insert_term(x, RDF_TYPE, Term::iri(ont(&s)));
     }
     graph.len() - before
 }
@@ -263,7 +263,10 @@ mod tests {
         assert_eq!(g.len(), before + added);
         for sup in &supers {
             let xs = g.instances_of(&ont(sup));
-            assert!(xs.contains(&"urn:k") && xs.contains(&"urn:k2"), "{sup}");
+            assert!(
+                xs.contains(&&Term::iri("urn:k")) && xs.contains(&&Term::iri("urn:k2")),
+                "{sup}"
+            );
         }
         assert_eq!(materialize_type_closure(&mut g, &s), 0, "idempotent");
     }
