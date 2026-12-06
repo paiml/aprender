@@ -32,6 +32,96 @@ pub fn prerender(root: &dyn crate::brick_types::Brick) -> String {
     )
 }
 
+/// Renders a link as `<a href="..">label</a>` for prerendered markup (#8042, slice of #7888).
+///
+/// Both values are escaped. Only `http`, `https`, `mailto` and relative URLs are allowed; every
+/// other scheme is refused with `None`. Scheme detection ignores whitespace and control
+/// characters, so `java\tscript:` and `JaVaScRiPt:` are refused too. Returns `None` for an
+/// empty or refused href.
+#[must_use]
+pub fn anchor_html(href: &str, label: &str) -> Option<String> {
+    let href = href.trim_matches(|c: char| c.is_whitespace() || c.is_control());
+    if href.is_empty() || !is_safe_href(href) {
+        return None;
+    }
+    Some(format!(
+        "<a href=\"{}\">{}</a>",
+        escape_html(href),
+        escape_html(label)
+    ))
+}
+
+/// True when the href has no scheme, or its scheme is on the allow-list.
+fn is_safe_href(href: &str) -> bool {
+    // Browsers strip tabs and newlines from URLs, so judge the URL with them removed.
+    let normalized: String = href
+        .chars()
+        .filter(|c| !(c.is_whitespace() || c.is_control()))
+        .collect();
+    let scheme_end = normalized.find(['/', '?', '#']).unwrap_or(normalized.len());
+    match normalized[..scheme_end].find(':') {
+        None => true,
+        Some(colon) => {
+            let scheme = normalized[..colon].to_ascii_lowercase();
+            matches!(scheme.as_str(), "http" | "https" | "mailto")
+        }
+    }
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::anchor_html;
+
+    #[test]
+    fn allows_http_https_mailto_and_relative() {
+        assert_eq!(
+            anchor_html("https://example.com/a", "Docs").as_deref(),
+            Some("<a href=\"https://example.com/a\">Docs</a>")
+        );
+        assert!(anchor_html("http://example.com", "x").is_some());
+        assert!(anchor_html("mailto:ops@example.com", "Mail").is_some());
+        assert!(anchor_html("/guide/start", "Guide").is_some());
+        assert!(anchor_html("guide.html#top", "Top").is_some());
+    }
+
+    #[test]
+    fn refuses_script_and_data_schemes() {
+        assert_eq!(anchor_html("javascript:alert(1)", "x"), None);
+        assert_eq!(anchor_html("data:text/html,<script>", "x"), None);
+        assert_eq!(anchor_html("vbscript:msgbox", "x"), None);
+        assert_eq!(anchor_html("file:///etc/passwd", "x"), None);
+    }
+
+    #[test]
+    fn refuses_whitespace_and_case_tricks() {
+        assert_eq!(anchor_html("java\tscript:alert(1)", "x"), None);
+        assert_eq!(anchor_html("java\nscript:alert(1)", "x"), None);
+        assert_eq!(anchor_html("  JaVaScRiPt:alert(1)", "x"), None);
+        assert_eq!(anchor_html("\u{0}javascript:alert(1)", "x"), None);
+    }
+
+    #[test]
+    fn refuses_empty_href() {
+        assert_eq!(anchor_html("", "x"), None);
+        assert_eq!(anchor_html("   ", "x"), None);
+    }
+
+    #[test]
+    fn escapes_href_and_label() {
+        let html = anchor_html("/search?q=\"a\"&b=<c>", "<b>Go</b>").expect("relative href");
+        assert_eq!(
+            html,
+            "<a href=\"/search?q=&quot;a&quot;&amp;b=&lt;c&gt;\">&lt;b&gt;Go&lt;/b&gt;</a>"
+        );
+    }
+
+    #[test]
+    fn colon_after_slash_is_not_a_scheme() {
+        assert!(anchor_html("/redirect/https:x", "x").is_some());
+        assert!(anchor_html("page.html?next=javascript:x", "x").is_some());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::escape_html;
