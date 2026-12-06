@@ -97,13 +97,26 @@ jobs:
             echo "::error::Release commit $TARGET_SHA is not an ancestor of origin/main (R283)"
             exit 1
           fi
-          GREEN_RUNS=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&head_sha=${TARGET_SHA}&status=completed&per_page=20" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
-          if [ -z "$GREEN_RUNS" ] || [ "$GREEN_RUNS" -lt 1 ]; then
+          GREEN_RUN_IDS=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&head_sha=${TARGET_SHA}&status=completed&per_page=20" \
+            --jq '.workflow_runs[] | select(.conclusion == "success") | .id')
+          if [ -z "$GREEN_RUN_IDS" ]; then
             echo "::error::No completed green clean-room CI run (ci.yml) on branch=main for $TARGET_SHA (R283)"
             exit 1
           fi
-          echo "R283 provenance verified: $TARGET_SHA is on origin/main with $GREEN_RUNS green ci.yml run(s)"
+          GATE_RUN_ID=""
+          for rid in $GREEN_RUN_IDS; do
+            GATE_OK=$(gh api "repos/${{ github.repository }}/actions/runs/${rid}/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name == "gate" and .conclusion == "success")] | length')
+            if [ -n "$GATE_OK" ] && [ "$GATE_OK" -ge 1 ]; then
+              GATE_RUN_ID="$rid"
+              break
+            fi
+          done
+          if [ -z "$GATE_RUN_ID" ]; then
+            echo "::error::No green ci.yml run on branch=main for ${TARGET_SHA} has a successful gate job (R283)"
+            exit 1
+          fi
+          echo "R283 provenance verified: $TARGET_SHA is on origin/main with green ci.yml run ${GATE_RUN_ID} (gate=success)"
       - name: check_reconcile.sh (T-5 reconcile gate, before any tag or publish)
         # RECON1 (aprender#7194): R1..R4 must all be zero or nothing is tagged or published. Runs on the bump path
         # (tag not made yet: judged at the release sha via --rev) and on publish_only (tag exists). Unmasked on purpose.
@@ -152,10 +165,83 @@ jobs:
           else
             bash scripts/release/one_command.sh "$VERSION" "$DRY" "$SHA"
           fi
-      - name: Publish full non-draft GitHub Release (--latest) and verify crates.io parity (DP-5)
-        if: ${{ !inputs.dry_run }}
+
+  release-binaries:
+    # Draft-until-assets invariant (#4690): create a DRAFT release (never public, never --latest),
+    # dispatch binary-release.yml on the tag, and wait for it to succeed before publish-release promotes it.
+    # publish_only: the promote timer's own printed step dispatches Binary Release for its tag; not repeated here.
+    needs: [release]
+    if: ${{ !inputs.dry_run && !inputs.publish_only }}
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
+    timeout-minutes: 120
+    steps:
+      - name: Ensure draft release and wait for binary-release.yml
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --draft \
+              --title "$TAG" \
+              --generate-notes \
+              --verify-tag \
+              --repo "${{ github.repository }}"
+          fi
+          t0="$(date -u +%s)"
+          gh workflow run binary-release.yml --repo "${{ github.repository }}" --ref "$TAG" -f tag="$TAG"
+          sleep 15
+          run_id=""
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            run_id="$(gh run list --repo "${{ github.repository }}" --workflow binary-release.yml --event workflow_dispatch --limit 10 \
+              --json databaseId,headBranch,createdAt \
+              --jq "[.[] | select(.headBranch == \"${TAG}\" and (.createdAt | fromdateiso8601) >= ${t0} - 30)] | sort_by(.createdAt) | last | .databaseId // empty")"
+            if [ -n "$run_id" ]; then
+              break
+            fi
+            sleep 15
+          done
+          if [ -z "$run_id" ]; then
+            echo "::error::No binary-release.yml workflow_dispatch run appeared for ${TAG} (DP-5)"
+            exit 1
+          fi
+          echo "Waiting for binary-release.yml run ${run_id} for ${TAG}..."
+          status=""
+          conclusion=""
+          for _ in $(seq 1 220); do
+            view="$(gh run view "$run_id" --repo "${{ github.repository }}" --json status,conclusion --jq '"\(.status) \(.conclusion // "")"')"
+            status="${view%% *}"
+            conclusion="${view#* }"
+            if [ "$status" = "completed" ]; then
+              break
+            fi
+            sleep 30
+          done
+          if [ "$status" != "completed" ] || [ "$conclusion" != "success" ]; then
+            echo "::error::binary-release.yml run ${run_id} for ${TAG} did not succeed (status=${status}, conclusion=${conclusion}); release remains draft (DP-5)"
+            exit 1
+          fi
+          echo "binary-release.yml run ${run_id} succeeded for ${TAG}"
+
+  publish-release:
+    # Runs STRICTLY AFTER release (provenance + reconcile + clean-room + preflight + crates.io cascade)
+    # and release-binaries (or on publish_only, verifies the pre-built binary assets are present and complete).
+    needs: [release, release-binaries]
+    if: ${{ !cancelled() && !inputs.dry_run && needs.release.result == 'success' && (needs.release-binaries.result == 'success' || (inputs.publish_only && needs.release-binaries.result == 'skipped')) }}
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Verify crates.io parity and binary assets, then promote non-draft --latest GitHub Release (DP-5)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
@@ -174,24 +260,30 @@ jobs:
             echo "::error::crates.io parity check failed: aprender ${VERSION} is missing or yanked (DP-5)"
             exit 1
           fi
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$TAG" \
-              --draft=false \
-              --prerelease=false \
-              --latest \
-              --repo "${{ github.repository }}"
-          else
-            gh release create "$TAG" \
-              --title "$TAG" \
-              --generate-notes \
-              --verify-tag \
-              --latest \
-              --repo "${{ github.repository }}"
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "::error::GitHub Release ${TAG} does not exist; refusing to publish empty release (DP-5/#4690)"
+            exit 1
           fi
+          asset_count="$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '.assets | length')"
+          if [ -z "$asset_count" ] || [ "$asset_count" -lt 1 ]; then
+            echo "::error::GitHub Release ${TAG} has ${asset_count:-0} binary assets; refusing to promote empty draft (DP-5/#4690)"
+            exit 1
+          fi
+          setsid --wait bash scripts/check_release_assets.sh "$TAG"
+          gh release edit "$TAG" \
+            --draft=false \
+            --prerelease=false \
+            --latest \
+            --repo "${{ github.repository }}"
           state="$(gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft,isPrerelease --jq '"draft=\(.isDraft) prerelease=\(.isPrerelease)"')"
-          echo "release $TAG: $state"
+          echo "release $TAG: $state (assets=$asset_count)"
           if [ "$state" != "draft=false prerelease=false" ]; then
             echo "::error::release $TAG is not a full non-draft non-prerelease after publish: $state (DP-5)"
+            exit 1
+          fi
+          post_assets="$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '.assets | length')"
+          if [ -z "$post_assets" ] || [ "$post_assets" -lt 1 ]; then
+            echo "::error::release $TAG has ${post_assets:-0} assets after publish (DP-5/#4690)"
             exit 1
           fi
           latest="$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.tag_name')"
@@ -200,10 +292,3 @@ jobs:
             echo "::error::repos/${{ github.repository }}/releases/latest resolves to '$latest', expected '$TAG' (DP-5)"
             exit 1
           fi
-      - name: binary assets
-        # publish_only: the promote timer's own printed step dispatches Binary Release for its tag; not repeated here
-        if: ${{ !inputs.dry_run && !inputs.publish_only }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-        run: gh workflow run binary-release.yml --ref "v$VERSION" -f tag="v$VERSION"

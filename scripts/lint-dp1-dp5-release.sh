@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# lint-dp1-dp5-release.sh -- Enforce DP-1 (no tag-time test ceremony, R283/R311a)
-# and DP-5 (stable vX.Y.Z tags reject nightly*/build-*, verify crates.io parity,
-# and publish full non-draft --latest GitHub Releases) in paiml/aprender.
+# lint-dp1-dp5-release.sh -- Enforce DP-1 (no tag-time test ceremony, R283/R311a
+# origin/main + green ci.yml + gate provenance) and DP-5 (stable vX.Y.Z tags
+# reject nightly*/build-*, draft-until-assets invariant #4690, binary upload
+# completion + non-empty asset verification strictly before --draft=false
+# --latest promotion, and crates.io parity) in paiml/aprender.
 #
 # Usage:
 #   bash scripts/lint-dp1-dp5-release.sh [--root DIR]
@@ -78,6 +80,75 @@ strip_comments() {
       print out
     }
   ' "${file}"
+}
+
+# Extract per-job metadata: "<job>\t<needs_csv>\t<if_expr>" from a comment-stripped workflow.
+extract_job_meta() {
+  local file="$1"
+  strip_comments "${file}" | awk '
+    function flush_job() {
+      if (job != "") {
+        printf "%s\t%s\t%s\n", job, needs_csv, job_if
+      }
+      needs_csv = ""
+      job_if = ""
+      in_needs_list = 0
+    }
+    {
+      line = $0
+      if (line ~ /^[[:space:]]*$/) next
+      match(line, /^ */)
+      ci = RLENGTH
+      if (ci == 0) {
+        flush_job()
+        in_jobs = (line ~ /^jobs:[[:space:]]*$/)
+        job = ""
+        next
+      }
+      if (!in_jobs) next
+      if (ci == 2 && line ~ /^  [A-Za-z0-9_-]+:[[:space:]]*$/) {
+        flush_job()
+        job = line
+        sub(/^  /, "", job)
+        sub(/:.*/, "", job)
+        next
+      }
+      if (job == "") next
+      if (in_needs_list) {
+        if (ci > 4 && line ~ /^[[:space:]]*-[[:space:]]+/) {
+          n = line
+          sub(/^[[:space:]]*-[[:space:]]+/, "", n)
+          sub(/[[:space:]]+$/, "", n)
+          gsub(/["\047]/, "", n)
+          needs_csv = (needs_csv == "" ? n : needs_csv "," n)
+          next
+        } else {
+          in_needs_list = 0
+        }
+      }
+      if (ci == 4 && line ~ /^    needs:[[:space:]]*/) {
+        val = line
+        sub(/^    needs:[[:space:]]*/, "", val)
+        sub(/[[:space:]]+$/, "", val)
+        if (val == "") {
+          in_needs_list = 1
+        } else {
+          gsub(/^\[|\][[:space:]]*$/, "", val)
+          gsub(/[[:space:]"\047]/, "", val)
+          needs_csv = val
+        }
+        next
+      }
+      if (ci == 4 && line ~ /^    if:[[:space:]]*/) {
+        val = line
+        sub(/^    if:[[:space:]]*/, "", val)
+        sub(/[[:space:]]+$/, "", val)
+        job_if = val
+        next
+      }
+    }
+    END { flush_job() }
+  '
 }
 
 # Extract executable run: lines (with job name prefix) from a comment-stripped workflow.
@@ -161,7 +232,7 @@ check_repo() {
   local forjar_cfg="${root}/deploy/forjar/dp1-dp5-release.yaml"
   local wf_count=0
   local rel_lines=0
-  local wf stripped run_lines cfg_stripped
+  local wf stripped job_meta run_lines cfg_stripped
   _CHECK_FAILS=0
 
   # 1. Anti-vacuity: workflow dir and release.yml must exist and be non-empty.
@@ -185,6 +256,7 @@ check_repo() {
   rel_lines=$(wc -l < "${rel_wf}")
 
   stripped=$(strip_comments "${rel_wf}")
+  job_meta=$(extract_job_meta "${rel_wf}")
   run_lines=$(extract_run_lines "${rel_wf}")
 
   # 2. Fail-closed: no continue-on-error: true in release.yml.
@@ -216,7 +288,8 @@ check_repo() {
     fail_msg "DP-5a: release.yml must reject nightly* and build-* inputs and require strict X.Y.Z semver"
   fi
 
-  # 5. R283: release.yml must verify origin/main ancestry AND green clean-room CI provenance on branch=main.
+  # 5. R283: release.yml must verify origin/main ancestry, green clean-room ci.yml run on branch=main,
+  # and a successful gate job in that run.
   if ! awk -F '\t' '
     {
       line = $2
@@ -240,10 +313,14 @@ check_repo() {
         else hit_api = 1
       }
       if (line ~ /conclusion[[:space:]]*==[[:space:]]*"success"/) hit_ok = 1
+      if (line ~ /actions\/runs\/.*\/jobs/ && line ~ /\.name[[:space:]]*==[[:space:]]*"gate"/ && line ~ /\.conclusion[[:space:]]*==[[:space:]]*"success"/) {
+        if (line ~ /\|\|[[:space:]]*(true|:)([[:space:];]|$)/) masked = 1
+        else hit_gate = 1
+      }
     }
-    END { exit((hit_api && hit_ok && !masked) ? 0 : 1) }
+    END { exit((hit_api && hit_ok && hit_gate && !masked) ? 0 : 1) }
   ' <<< "${run_lines}"; then
-    fail_msg "R283: release.yml must verify a completed green ci.yml run on branch=main for head_sha"
+    fail_msg "R283: release.yml must verify a completed green ci.yml run on branch=main and its gate job for head_sha"
   fi
 
   # 6. DP-1 / R311a: ZERO tag-time test/nextest/clippy/fmt/coverage/audit ceremony in release.yml.
@@ -261,57 +338,133 @@ check_repo() {
     fail_msg "DP-1/R311a: release.yml runs tag-time test/nextest/clippy/fmt/coverage ceremony"
   fi
 
-  # 7. DP-5b: release.yml must NEVER create draft or prerelease GitHub releases.
+  # 7. DP-5b (#4690): release.yml must NEVER set --prerelease or create a public/--latest release.
+  # Every gh release create MUST be a --draft (never public, never --draft=false, never --latest).
   if awk -F '\t' '
     {
       line = $2
       if (line ~ /^[[:space:]]*(echo|printf)[[:space:]]/) next
-      if (line ~ /--draft([^=]|=true|$)/) hit = 1
       if (line ~ /--prerelease([^=]|=true|$)/) hit = 1
+      if (line ~ /gh[[:space:]]+release[[:space:]]+create/) {
+        if (line !~ /--draft([[:space:]]|=true|$)/) hit = 1
+        if (line ~ /--draft=false/) hit = 1
+        if (line ~ /--latest([[:space:]]|$)/) hit = 1
+      }
     }
     END { exit(hit ? 0 : 1) }
-  ' <<< "${run_lines}" || awk '/^[[:space:]]*(draft|prerelease):[[:space:]]*true([[:space:]]|$)/ { hit = 1 } END { exit(hit ? 0 : 1) }' <<< "${stripped}"; then
-    fail_msg "DP-5b: release.yml must never set draft: true, --draft, or --prerelease"
+  ' <<< "${run_lines}" || awk '/^[[:space:]]*prerelease:[[:space:]]*true([[:space:]]|$)/ { hit = 1 } END { exit(hit ? 0 : 1) }' <<< "${stripped}"; then
+    fail_msg "DP-5b: release.yml must never set --prerelease or create a non-draft/--latest GitHub release (#4690)"
   fi
 
-  # 8. DP-5b: release.yml must publish full non-draft --latest GitHub Release and assert draft=false prerelease=false + releases/latest.
-  if ! awk -F '\t' '
-    {
-      line = $2
-      if (line ~ /^[[:space:]]*(echo|printf)[[:space:]]/) next
-      if (line ~ /gh[[:space:]]+release[[:space:]]+create/ && line ~ /--latest([[:space:]]|$)/ && line ~ /--verify-tag/) {
-        if (line ~ /\|\|[[:space:]]*(true|:)([[:space:];]|$)/) masked = 1
-        else hit_create = 1
+  # 8. DP-5b (#4690): Strict after-binaries-and-assets-verified ordering invariant.
+  #   - Binary upload job dispatches binary-release.yml AND waits for conclusion == "success".
+  #   - Non-draft --latest promotion (`gh release edit --draft=false --prerelease=false --latest`)
+  #     runs STRICTLY AFTER binary upload (via job `needs:` + result gating, or later in same job).
+  #   - Strictly BEFORE `gh release edit --draft=false --latest`, the promotion job verifies:
+  #       (a) crates.io parity (`crates.io/api/v1/crates/aprender/`, `.version.yanked == false`),
+  #       (b) non-empty release assets (`.assets | length` with `< 1` / `-lt 1` guard),
+  #       (c) unmasked `scripts/check_release_assets.sh` pass.
+  #   - Strictly AFTER promotion, verifies `draft=false prerelease=false` and `releases/latest`.
+  if ! { printf '%s\n__RUN_LINES__\n%s\n' "${job_meta}" "${run_lines}"; } | awk -F '\t' '
+    $0 == "__RUN_LINES__" { in_runs = 1; next }
+    !in_runs {
+      if ($1 != "") {
+        has_job[$1] = 1
+        job_needs[$1] = "," $2 ","
+        job_if[$1] = $3
       }
-      if (line ~ /gh[[:space:]]+release[[:space:]]+edit/ && line ~ /--draft=false/ && line ~ /--prerelease=false/ && line ~ /--latest([[:space:]]|$)/) {
-        if (line ~ /\|\|[[:space:]]*(true|:)([[:space:];]|$)/) masked = 1
-        else hit_edit = 1
-      }
-      if (line ~ /draft=false prerelease=false/) hit_state = 1
-      if (line ~ /releases\/latest/) hit_latest = 1
+      next
     }
-    END { exit((hit_create && hit_edit && hit_state && hit_latest && !masked) ? 0 : 1) }
-  ' <<< "${run_lines}"; then
-    fail_msg "DP-5b: release.yml must create/promote full --latest GitHub Release and verify draft=false prerelease=false + releases/latest"
-  fi
-
-  # 9. DP-5c: release.yml must enforce crates.io parity check for aprender before/at GitHub Release publication.
-  if ! awk -F '\t' '
     {
+      idx++
+      j = $1
       line = $2
       if (line ~ /^[[:space:]]*(echo|printf)[[:space:]]/) next
+
+      if (line ~ /gh[[:space:]]+workflow[[:space:]]+run[[:space:]]+binary-release\.yml/) {
+        if (line ~ /\|\|[[:space:]]*(true|:)([[:space:];]|$)/) masked = 1
+        else if (!bin_dispatch_idx) {
+          bin_job = j
+          bin_dispatch_idx = idx
+        }
+      }
+      if (line ~ /gh[[:space:]]+run[[:space:]]+view/ && line ~ /conclusion/) {
+        if (line ~ /\|\|[[:space:]]*(true|:)([[:space:];]|$)/) masked = 1
+        else bin_wait_idx[j] = idx
+      }
+      if (line ~ /conclusion/ && line ~ /"success"/) {
+        bin_ok_idx[j] = idx
+      }
+      if (line ~ /gh[[:space:]]+release[[:space:]]+edit/ && (line ~ /--draft=false/ || line ~ /--latest([[:space:]]|$)/)) {
+        any_pub_job[j] = 1
+        if (line ~ /--draft=false/ && line ~ /--prerelease=false/ && line ~ /--latest([[:space:]]|$)/) {
+          if (line ~ /\|\|[[:space:]]*(true|:)([[:space:];]|$)/) masked = 1
+          else {
+            pub_job = j
+            pub_idx = idx
+            pub_count++
+          }
+        } else {
+          bad_edit = 1
+        }
+      }
+      if (line ~ /gh[[:space:]]+release[[:space:]]+view/ && line ~ /--json[[:space:]]+assets/ && line ~ /\.assets[[:space:]]*\|[[:space:]]*length/) {
+        if (line ~ /\|\|[[:space:]]*(true|:)([[:space:];]|$)/) masked = 1
+        else if (!asset_len_first[j]) asset_len_first[j] = idx
+      }
+      if (asset_len_first[j] && !asset_guard_first[j] && idx > asset_len_first[j] && line ~ /(-lt[[:space:]]+1|<[[:space:]]*1|-ge[[:space:]]+1|>=[[:space:]]*1|-eq[[:space:]]+0)/) {
+        asset_guard_first[j] = idx
+      }
+      if (line ~ /scripts\/check_release_assets\.sh/) {
+        if (line ~ /\|\|[[:space:]]*(true|:)([[:space:];]|$)/) masked = 1
+        else if (!asset_chk_first[j]) asset_chk_first[j] = idx
+      }
       if (line ~ /crates\.io\/api\/v1\/crates\/aprender\//) {
         if (line ~ /\|\|[[:space:]]*(true|:)([[:space:];]|$)/) masked = 1
-        else hit_url = 1
+        else if (!crates_url_first[j]) crates_url_first[j] = idx
       }
-      if (line ~ /\.version\.yanked[[:space:]]*==[[:space:]]*false/) hit_yanked = 1
+      if (line ~ /\.version\.yanked[[:space:]]*==[[:space:]]*false/) {
+        if (!crates_yank_first[j]) crates_yank_first[j] = idx
+      }
+      if (line ~ /draft=false prerelease=false/) {
+        post_state_last[j] = idx
+      }
+      if (line ~ /releases\/latest/) {
+        post_latest_last[j] = idx
+      }
     }
-    END { exit((hit_url && hit_yanked && !masked) ? 0 : 1) }
-  ' <<< "${run_lines}"; then
-    fail_msg "DP-5c: release.yml must enforce crates.io parity check (exact version, yanked == false)"
+    END {
+      if (masked || bad_edit) exit 1
+      if (bin_job == "" || !bin_dispatch_idx) exit 1
+      if (!(bin_wait_idx[bin_job] > bin_dispatch_idx && bin_ok_idx[bin_job] > bin_dispatch_idx)) exit 1
+      if (pub_job == "" || !pub_idx || pub_count != 1) exit 1
+      for (k in any_pub_job) {
+        if (k != pub_job) exit 1
+      }
+      if (pub_job == bin_job) {
+        if (!(pub_idx > bin_dispatch_idx && pub_idx > bin_wait_idx[bin_job] && pub_idx > bin_ok_idx[bin_job])) exit 1
+      } else {
+        if (index(job_needs[pub_job], "," bin_job ",") == 0) exit 1
+        if (job_if[pub_job] ~ /^[[:space:]]*(\$\{\{[[:space:]]*)?always\(\)([[:space:]]*\}\})?[[:space:]]*$/) exit 1
+        if (job_if[pub_job] !~ ("needs\\." bin_job "\\.result[[:space:]]*==[[:space:]]*\047success\047")) exit 1
+        if (has_job["release"] && bin_job != "release") {
+          if (index(job_needs[pub_job], ",release,") == 0) exit 1
+          if (job_if[pub_job] !~ /needs\.release\.result[[:space:]]*==[[:space:]]*\047success\047/) exit 1
+        }
+      }
+      if (!(asset_len_first[pub_job] > 0 && asset_len_first[pub_job] < pub_idx)) exit 1
+      if (!(asset_guard_first[pub_job] > asset_len_first[pub_job] && asset_guard_first[pub_job] < pub_idx)) exit 1
+      if (!(asset_chk_first[pub_job] > 0 && asset_chk_first[pub_job] < pub_idx)) exit 1
+      if (!(crates_url_first[pub_job] > 0 && crates_url_first[pub_job] < pub_idx)) exit 1
+      if (!(crates_yank_first[pub_job] > 0 && crates_yank_first[pub_job] < pub_idx)) exit 1
+      if (!(post_state_last[pub_job] > pub_idx && post_latest_last[pub_job] > pub_idx)) exit 1
+      exit 0
+    }
+  '; then
+    fail_msg "DP-5b/#4690: --draft=false --latest promotion must run strictly after binary-release.yml completion, crates.io parity, non-empty asset count, and scripts/check_release_assets.sh, then verify draft=false prerelease=false + releases/latest"
   fi
 
-  # 10. Forjar declarative guard manifest must exist and wire this lint script.
+  # 9. Forjar declarative guard manifest must exist and wire this lint script.
   if [ ! -s "${forjar_cfg}" ]; then
     fail_msg "forjar-guard: missing or empty ${forjar_cfg}"
   else
@@ -360,17 +513,38 @@ jobs:
           esac
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           git merge-base --is-ancestor "$TARGET_SHA" origin/main
-          gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&head_sha=${TARGET_SHA}&status=completed&per_page=20" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length'
-      - name: Publish full non-draft GitHub Release and verify crates.io parity
+          GREEN_RUN_ID=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&head_sha=${TARGET_SHA}&status=completed&per_page=20" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | .[0].id // empty')
+          GATE_OK=$(gh api "repos/${{ github.repository }}/actions/runs/${GREEN_RUN_ID}/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name == "gate" and .conclusion == "success")] | length')
+          [ -n "$GATE_OK" ] && [ "$GATE_OK" -ge 1 ] || exit 1
+  release-binaries:
+    needs: [release]
+    if: ${{ !inputs.dry_run && !inputs.publish_only }}
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
+    steps:
+      - name: Draft release and wait for binary-release.yml
+        run: |
+          gh release create "v${VERSION}" --draft --title "v${VERSION}" --generate-notes --verify-tag --repo "${{ github.repository }}"
+          gh workflow run binary-release.yml --repo "${{ github.repository }}" --ref "v${VERSION}" -f tag="v${VERSION}"
+          view="$(gh run view "$run_id" --repo "${{ github.repository }}" --json status,conclusion --jq '"\(.status) \(.conclusion // "")"')"
+          [ "$conclusion" = "success" ] || exit 1
+  publish-release:
+    needs: [release, release-binaries]
+    if: ${{ !cancelled() && !inputs.dry_run && needs.release.result == 'success' && (needs.release-binaries.result == 'success' || (inputs.publish_only && needs.release-binaries.result == 'skipped')) }}
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Verify crates.io parity and binary assets, then promote non-draft --latest GitHub Release
         run: |
           curl -fsSL -H "User-Agent: aprender-release/1.0" "https://crates.io/api/v1/crates/aprender/${VERSION}" \
             | jq -e --arg v "$VERSION" '.version.num == $v and .version.yanked == false' >/dev/null
-          if gh release view "v${VERSION}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "v${VERSION}" --draft=false --prerelease=false --latest --repo "${{ github.repository }}"
-          else
-            gh release create "v${VERSION}" --title "v${VERSION}" --generate-notes --verify-tag --latest --repo "${{ github.repository }}"
-          fi
+          asset_count="$(gh release view "v${VERSION}" --repo "${{ github.repository }}" --json assets --jq '.assets | length')"
+          [ -n "$asset_count" ] && [ "$asset_count" -ge 1 ] || exit 1
+          setsid --wait bash scripts/check_release_assets.sh "v${VERSION}"
+          gh release edit "v${VERSION}" --draft=false --prerelease=false --latest --repo "${{ github.repository }}"
           state="$(gh release view "v${VERSION}" --repo "${{ github.repository }}" --json isDraft,isPrerelease --jq '"draft=\(.isDraft) prerelease=\(.isPrerelease)"')"
           [ "$state" = "draft=false prerelease=false" ] || exit 1
           latest="$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.tag_name')"
@@ -446,55 +620,121 @@ run_self_test() {
   sed -i '/workflows\/ci\.yml\/runs/d' "${d}/.github/workflows/release.yml"
   st_expect_rc "r283_missing_ci_provenance" 1 "${d}"
 
-  # 7. Tag-time cargo nextest ceremony must FAIL.
+  # 7. Missing gate job provenance check must FAIL.
+  d="${base}/no_gate_prov"
+  write_good_fixture "${d}"
+  sed -i '/\.name == "gate"/d' "${d}/.github/workflows/release.yml"
+  st_expect_rc "r283_missing_gate_job_check" 1 "${d}"
+
+  # 8. Tag-time cargo nextest ceremony must FAIL.
   d="${base}/ceremony_nextest"
   write_good_fixture "${d}"
   sed -i '/merge-base --is-ancestor/a\          cargo nextest run --profile ci' "${d}/.github/workflows/release.yml"
   st_expect_rc "dp1_ceremony_cargo_nextest" 1 "${d}"
 
-  # 8. Tag-time cargo test ceremony must FAIL.
+  # 9. Tag-time cargo test ceremony must FAIL.
   d="${base}/ceremony_test"
   write_good_fixture "${d}"
   sed -i '/merge-base --is-ancestor/a\          cargo test --locked' "${d}/.github/workflows/release.yml"
   st_expect_rc "dp1_ceremony_cargo_test" 1 "${d}"
 
-  # 9. Introducing --draft must FAIL.
-  d="${base}/has_draft"
+  # 10. Dropping --draft from gh release create (public before binaries) must FAIL.
+  d="${base}/public_create"
   write_good_fixture "${d}"
-  sed -i 's/--verify-tag --latest/--verify-tag --draft --latest/' "${d}/.github/workflows/release.yml"
-  st_expect_rc "dp5b_forbid_draft_flag" 1 "${d}"
+  sed -i 's/ --draft / /' "${d}/.github/workflows/release.yml"
+  st_expect_rc "dp5b_forbid_public_release_create" 1 "${d}"
 
-  # 10. Introducing --prerelease must FAIL.
+  # 11. Adding --latest to gh release create must FAIL.
+  d="${base}/create_latest"
+  write_good_fixture "${d}"
+  sed -i 's/--verify-tag/--verify-tag --latest/' "${d}/.github/workflows/release.yml"
+  st_expect_rc "dp5b_forbid_create_with_latest" 1 "${d}"
+
+  # 12. Introducing --prerelease must FAIL.
   d="${base}/has_prerelease"
   write_good_fixture "${d}"
-  sed -i 's/--verify-tag --latest/--verify-tag --prerelease --latest/' "${d}/.github/workflows/release.yml"
+  sed -i 's/--verify-tag/--verify-tag --prerelease/' "${d}/.github/workflows/release.yml"
   st_expect_rc "dp5b_forbid_prerelease_flag" 1 "${d}"
 
-  # 11. Dropping --latest must FAIL.
+  # 13. Dropping --latest from gh release edit must FAIL.
   d="${base}/no_latest"
   write_good_fixture "${d}"
   sed -i 's/--latest//g' "${d}/.github/workflows/release.yml"
   st_expect_rc "dp5b_drop_latest" 1 "${d}"
 
-  # 12. Removing crates.io parity check must FAIL.
+  # 14. Dropping release-binaries from publish-release needs must FAIL.
+  d="${base}/drop_needs_bin"
+  write_good_fixture "${d}"
+  sed -i 's/needs: \[release, release-binaries\]/needs: [release]/' "${d}/.github/workflows/release.yml"
+  st_expect_rc "dp5b_promote_before_binaries_drop_needs" 1 "${d}"
+
+  # 14b. Weakening publish-release if: to allow failed release-binaries must FAIL.
+  d="${base}/weaken_needs_bin_if"
+  write_good_fixture "${d}"
+  sed -i "s/needs\.release-binaries\.result == 'success'/needs.release-binaries.result != 'cancelled'/" "${d}/.github/workflows/release.yml"
+  st_expect_rc "dp5b_weaken_release_binaries_result_gate" 1 "${d}"
+
+  # 15. Placing gh release edit --draft=false --latest inside release job BEFORE binaries must FAIL.
+  d="${base}/promote_in_release"
+  write_good_fixture "${d}"
+  sed -i '/GATE_OK/a\          gh release edit "v${VERSION}" --draft=false --prerelease=false --latest' "${d}/.github/workflows/release.yml"
+  st_expect_rc "dp5b_promote_before_binaries_in_release_job" 1 "${d}"
+
+  # 16. Dropping binary-release.yml completion wait must FAIL.
+  d="${base}/drop_bin_wait"
+  write_good_fixture "${d}"
+  sed -i '/gh run view/d' "${d}/.github/workflows/release.yml"
+  st_expect_rc "dp5b_drop_binary_wait" 1 "${d}"
+
+  # 17. Dropping release asset count check (.assets | length) must FAIL.
+  d="${base}/drop_asset_len"
+  write_good_fixture "${d}"
+  sed -i '/\.assets | length/d' "${d}/.github/workflows/release.yml"
+  st_expect_rc "dp5b_drop_asset_count_check" 1 "${d}"
+
+  # 18. Dropping release asset count guard (-ge 1 / -lt 1) must FAIL.
+  d="${base}/drop_asset_guard"
+  write_good_fixture "${d}"
+  sed -i '/asset_count.*-ge 1/d' "${d}/.github/workflows/release.yml"
+  st_expect_rc "dp5b_drop_asset_count_guard" 1 "${d}"
+
+  # 19. Dropping scripts/check_release_assets.sh must FAIL.
+  d="${base}/drop_check_assets"
+  write_good_fixture "${d}"
+  sed -i '/check_release_assets\.sh/d' "${d}/.github/workflows/release.yml"
+  st_expect_rc "dp5b_drop_check_release_assets" 1 "${d}"
+
+  # 20. Masking scripts/check_release_assets.sh with || true must FAIL.
+  d="${base}/mask_check_assets"
+  write_good_fixture "${d}"
+  sed -i 's/check_release_assets\.sh "v\${VERSION}"/check_release_assets.sh "v${VERSION}" || true/' "${d}/.github/workflows/release.yml"
+  st_expect_rc "dp5b_mask_check_release_assets" 1 "${d}"
+
+  # 21. Moving asset verification AFTER gh release edit --draft=false --latest must FAIL.
+  d="${base}/assets_after_promote"
+  write_good_fixture "${d}"
+  sed -i '/check_release_assets\.sh/d; /gh release edit/a\          setsid --wait bash scripts/check_release_assets.sh "v${VERSION}"' "${d}/.github/workflows/release.yml"
+  st_expect_rc "dp5b_asset_check_after_promote" 1 "${d}"
+
+  # 22. Removing crates.io parity check must FAIL.
   d="${base}/no_crates_io"
   write_good_fixture "${d}"
   sed -i '/crates\.io\/api\/v1\/crates\/aprender/d' "${d}/.github/workflows/release.yml"
   st_expect_rc "dp5c_missing_crates_io_parity" 1 "${d}"
 
-  # 13. Comment-only bypass must FAIL.
+  # 23. Comment-only bypass must FAIL.
   d="${base}/comment_bypass"
   write_good_fixture "${d}"
   sed -i 's/git merge-base --is-ancestor/# git merge-base --is-ancestor/' "${d}/.github/workflows/release.yml"
   st_expect_rc "comment_bypass_ancestry" 1 "${d}"
 
-  # 14. continue-on-error: true must FAIL.
+  # 24. continue-on-error: true must FAIL.
   d="${base}/coe"
   write_good_fixture "${d}"
   sed -i '/name: DP-1\/DP-5 provenance gate/a\        continue-on-error: true' "${d}/.github/workflows/release.yml"
   st_expect_rc "r283_continue_on_error" 1 "${d}"
 
-  # 15. Missing forjar yaml must FAIL.
+  # 25. Missing forjar yaml must FAIL.
   d="${base}/no_forjar"
   write_good_fixture "${d}"
   rm -f "${d}/deploy/forjar/dp1-dp5-release.yaml"
@@ -512,6 +752,11 @@ run_release_mutant() {
   _MUT_CASES=$((_MUT_CASES + 1))
   cp -a "${snap}" "${m}"
   sed -i -E "${sed_expr}" "${m}/.github/workflows/release.yml"
+  if cmp -s "${snap}/.github/workflows/release.yml" "${m}/.github/workflows/release.yml"; then
+    printf '  FAIL 1-line revert mutant was a no-op: %s\n' "${label}" >&2
+    _MUT_FAILS=$((_MUT_FAILS + 1))
+    return 0
+  fi
   check_repo "${m}" >/dev/null 2>&1 || rc=$?
   if [ "${rc}" -ne 0 ]; then
     printf '  ok   1-line revert caught: %s (rc=%s)\n' "${label}" "${rc}"
@@ -541,9 +786,18 @@ run_falsify_revert() {
   fi
 
   run_release_mutant "${base}" "${snap}" "drop --latest from release.yml" 's/--latest//g'
-  run_release_mutant "${base}" "${snap}" "add --draft to gh release create" 's/--verify-tag/--verify-tag --draft/'
+  run_release_mutant "${base}" "${snap}" "drop --draft from gh release create (public before binaries)" '/^[[:space:]]*--draft[[:space:]]*\\$/d'
+  run_release_mutant "${base}" "${snap}" "add --latest to gh release create" 's/--verify-tag/--verify-tag --latest/'
+  run_release_mutant "${base}" "${snap}" "drop release-binaries from publish-release needs" 's/needs: \[release, release-binaries\]/needs: [release]/'
+  run_release_mutant "${base}" "${snap}" "weaken release-binaries result gate in publish-release if" "s/needs\.release-binaries\.result == 'success'/needs.release-binaries.result != 'cancelled'/"
+  run_release_mutant "${base}" "${snap}" "promote --latest inside release job before binaries" 's/bash scripts\/release\/one_command\.sh "\$VERSION" "\$DRY" "\$SHA"/bash scripts\/release\/one_command.sh "$VERSION" "$DRY" "$SHA"; gh release edit "v$VERSION" --draft=false --prerelease=false --latest/'
+  run_release_mutant "${base}" "${snap}" "drop binary-release.yml completion wait" '/gh run view "\$run_id"/d'
+  run_release_mutant "${base}" "${snap}" "drop pre-publish release asset count check" '/asset_count=/d'
+  run_release_mutant "${base}" "${snap}" "drop scripts/check_release_assets.sh before promotion" '/check_release_assets\.sh/d'
+  run_release_mutant "${base}" "${snap}" "mask scripts/check_release_assets.sh with || true" 's/check_release_assets\.sh "\$TAG"/check_release_assets.sh "$TAG" || true/'
   run_release_mutant "${base}" "${snap}" "remove origin/main ancestry check" '/merge-base --is-ancestor/d'
   run_release_mutant "${base}" "${snap}" "remove ci.yml provenance check" '/workflows\/ci\.yml\/runs/d'
+  run_release_mutant "${base}" "${snap}" "remove gate job provenance check" '/\.name == "gate"/d'
   run_release_mutant "${base}" "${snap}" "inject tag-time cargo nextest ceremony" 's/git merge-base --is-ancestor/cargo nextest run; git merge-base --is-ancestor/'
   run_release_mutant "${base}" "${snap}" "remove crates.io parity check" '/crates\.io\/api\/v1\/crates\/aprender/d'
   run_release_mutant "${base}" "${snap}" "remove nightly*/build-* rejection" '/nightly\*\|build-\*/d'
