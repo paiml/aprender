@@ -45,9 +45,11 @@
 
 pub mod core_io;
 pub mod crc32;
+pub mod entries;
 pub mod error;
 pub mod f16;
 pub mod falsifiers;
+pub mod merkle_record;
 pub mod model_card;
 pub mod qwen4_exp;
 pub mod types;

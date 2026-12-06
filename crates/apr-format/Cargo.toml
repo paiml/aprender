@@ -22,6 +22,8 @@ serde_json = { version = "1.0", default-features = false, features = ["std"] }
 # IEEE-754 half precision — replaces the trueno::f32_to_f16 / f16_to_f32 calls.
 half = { version = "2.4", default-features = false, features = ["std"] }
 thiserror = "2"
+# SHA-256 for per-entry hashes and the Merkle DAG record (APR-NB-001).
+sha2 = { workspace = true }
 # Constant-memory streaming v2 writer spills tensor data to a temp file.
 tempfile = "3.14"
 
