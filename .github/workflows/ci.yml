@@ -342,6 +342,19 @@ jobs:
         run: |
           sh scripts/guards/test-no-pull-request-target-guard.sh && sh scripts/guards/no-pull-request-target-guard.sh
           bash scripts/guards/workflow-budget-guard.sh --self-test && bash scripts/guards/workflow-budget-guard.sh
+      - name: Workflow integrity guards (wired, path-filters, hosted-runners, mutants-pool, coverage-producers)
+        run: |
+          set -euo pipefail
+          setsid --wait bash scripts/check_guards_are_wired.sh --self-test
+          setsid --wait bash scripts/check_guards_are_wired.sh
+          setsid --wait bash scripts/check_workflow_path_filters.sh --self-test
+          setsid --wait bash scripts/check_workflow_path_filters.sh
+          setsid --wait bash scripts/check_no_hosted_runners.sh --self-test
+          setsid --wait bash scripts/check_no_hosted_runners.sh
+          setsid --wait bash scripts/check_mutants_pool.sh --self-test
+          setsid --wait bash scripts/check_mutants_pool.sh
+          setsid --wait bash scripts/check_coverage_has_producers.sh --self-test
+          setsid --wait bash scripts/check_coverage_has_producers.sh
       - name: Cheap checks (fmt, falsification-ID order, guard case tables)
         run: |
           set -euo pipefail
@@ -488,6 +501,19 @@ jobs:
         run: |
           sh scripts/guards/test-no-pull-request-target-guard.sh && sh scripts/guards/no-pull-request-target-guard.sh
           bash scripts/guards/workflow-budget-guard.sh --self-test && bash scripts/guards/workflow-budget-guard.sh
+      - name: Workflow integrity guards (wired, path-filters, hosted-runners, mutants-pool, coverage-producers)
+        run: |
+          set -euo pipefail
+          setsid --wait bash scripts/check_guards_are_wired.sh --self-test
+          setsid --wait bash scripts/check_guards_are_wired.sh
+          setsid --wait bash scripts/check_workflow_path_filters.sh --self-test
+          setsid --wait bash scripts/check_workflow_path_filters.sh
+          setsid --wait bash scripts/check_no_hosted_runners.sh --self-test
+          setsid --wait bash scripts/check_no_hosted_runners.sh
+          setsid --wait bash scripts/check_mutants_pool.sh --self-test
+          setsid --wait bash scripts/check_mutants_pool.sh
+          setsid --wait bash scripts/check_coverage_has_producers.sh --self-test
+          setsid --wait bash scripts/check_coverage_has_producers.sh
       # Fail fast: the reds car#4429 took four fat runs to see, in ~2 min, before
       # any section starts. rustfmt runs in the image sov.lint uses (same digest,
       # so the same verdict); the ID-order rule is contract_data_integrity's,
@@ -1366,15 +1392,16 @@ jobs:
         run: setsid --wait bash scripts/check_book_lib_example_block.sh
       - name: pmat comply gate (FALSIFY-BOOK-COMPLY-001)
         run: |
+          set -euo pipefail
           setsid --wait bash scripts/check_tool_versions.sh
           bash scripts/cargo_step.sh 'pv validate (book completeness)' -- \
             cargo run --quiet -p aprender-contracts-cli --bin pv -- \
             validate contracts/apr-book-completeness-v1.yaml
-          if command -v pmat >/dev/null 2>&1; then
-            pmat comply check 2>&1 | tail -10 || echo "::warning::pmat comply check returned non-zero (advisory)"
-          else
-            echo "::warning::pmat not available — skipping comply gate (advisory)"
+          if ! command -v pmat >/dev/null 2>&1; then
+            echo "::error::pmat not found on PATH — failing FALSIFY-BOOK-COMPLY-001 loudly (C324: no advisory fallback)"
+            exit 1
           fi
+          pmat comply check
       - name: Upload artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v5

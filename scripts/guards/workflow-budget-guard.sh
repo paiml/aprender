@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # workflow-budget-guard.sh -- enforce DEVOPS-001 GitHub Actions workflow budget and contracts.
 #
+# Pure POSIX awk + shell + sha256sum (zero third-party tooling: no yq, no jq, no Python).
+#
 # Enforces:
 #   1. Anti-vacuity: target directory exists and has >= 1 workflow file (0 files = exit 2).
 #   2. Workflow budget: at most MAX_WORKFLOWS (default 8) *.yml/*.yaml files.
@@ -24,7 +26,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 WORKFLOW_DIR="$REPO_ROOT/.github/workflows"
 ALLOWLIST_FILE="$REPO_ROOT/.github/pull-request-target-allowlist.txt"
 MAX_WORKFLOWS=8
-MODE="check"
+MODE='check'
 
 usage() {
   cat <<'EOF'
@@ -35,26 +37,432 @@ EOF
 }
 
 check_deps() {
-  command -v yq >/dev/null 2>&1 || { echo "workflow-budget-guard: yq not found" >&2; return 2; }
-  command -v jq >/dev/null 2>&1 || { echo "workflow-budget-guard: jq not found" >&2; return 2; }
-  command -v sha256sum >/dev/null 2>&1 || { echo "workflow-budget-guard: sha256sum not found" >&2; return 2; }
+  if ! command -v awk >/dev/null 2>&1; then
+    echo "workflow-budget-guard: awk not found" >&2
+    return 2
+  fi
+  if ! command -v sha256sum >/dev/null 2>&1; then
+    echo "workflow-budget-guard: sha256sum not found" >&2
+    return 2
+  fi
+}
+
+# Parse and validate one GitHub Actions workflow file using pure POSIX awk.
+# Prints FAIL lines to stderr and exits 1 if any contract violation or YAML syntax error is found.
+check_workflow_file() {
+  local wf_path="$1" wf_base="$2"
+  awk -v base="$wf_base" '
+    function ltrim(s) {
+      sub(/^[ \t]+/, "", s)
+      return s
+    }
+    function rtrim(s) {
+      sub(/[ \t]+$/, "", s)
+      return s
+    }
+    function trim(s) {
+      return rtrim(ltrim(s))
+    }
+    function unquote(s,    n, first, last) {
+      s = trim(s)
+      n = length(s)
+      if (n >= 2) {
+        first = substr(s, 1, 1)
+        last = substr(s, n, 1)
+        if ((first == "\"" && last == "\"") || (first == "'"'"'" && last == "'"'"'")) {
+          return substr(s, 2, n - 2)
+        }
+      }
+      return s
+    }
+    function strip_comment(s,    i, n, c, q, prev_sp) {
+      q = ""
+      prev_sp = 1
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (q != "") {
+          if (q == "\"" && c == "\\") {
+            i++
+            continue
+          }
+          if (c == q) {
+            q = ""
+          }
+          prev_sp = 0
+        } else {
+          if (c == "\"" || c == "'"'"'") {
+            q = c
+            prev_sp = 0
+          } else if (c == "#" && prev_sp) {
+            return substr(s, 1, i - 1)
+          } else {
+            prev_sp = (c == " " || c == "\t")
+          }
+        }
+      }
+      return s
+    }
+    function count_spaces(s,    i, n) {
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        if (substr(s, i, 1) != " ") {
+          return i - 1
+        }
+      }
+      return n
+    }
+    function record_trigger(t) {
+      t = unquote(t)
+      if (t == "") {
+        return
+      }
+      if (t != "workflow_call") {
+        non_call_count++
+      }
+      if (t == "push" || t == "schedule" || t == "release" || t == "workflow_run") {
+        has_protected = 1
+      }
+    }
+    function check_cargo_cmd(s) {
+      if (s ~ /^[ \t]*#/) {
+        return
+      }
+      if (s ~ /(^|[ \t;|&"(\140])(cargo[ \t]+(build|test|nextest|check|clippy|run|bench|llvm-cov|mutants|install)|python3[ \t]+scripts\/ci\/fat_driver\.py|bash[ \t]+scripts\/ci\/pr_fast_cargo\.sh)([ \t;|&")'\''\140]|$)/) {
+        uses_cargo = 1
+      }
+    }
+    function check_sccache_text(s) {
+      if (s ~ /^[ \t]*#/) {
+        return
+      }
+      if (s ~ /sccache/) {
+        has_sccache = 1
+      }
+    }
+    function finish_job() {
+      if (cur_job != "" && job_has_runs_on && !job_has_timeout) {
+        printf "FAIL %s: job '\''%s'\'' has runs-on without timeout-minutes\n", base, cur_job > "/dev/stderr"
+        bad++
+      }
+    }
+    BEGIN {
+      bad = 0
+      yaml_err = 0
+      in_bs = 0
+      bs_indent = -1
+      bs_is_run = 0
+      section = ""
+      has_on = 0
+      has_jobs = 0
+      has_conc = 0
+      conc_group = ""
+      conc_cancel_set = 0
+      conc_cancel_raw = ""
+      non_call_count = 0
+      has_protected = 0
+      on_child_indent = -1
+      job_indent = -1
+      job_prop_indent = -1
+      cur_job = ""
+      job_has_runs_on = 0
+      job_has_timeout = 0
+      uses_cargo = 0
+      has_sccache = 0
+    }
+    {
+      raw = $0
+      sub(/\r$/, "", raw)
+
+      if (in_bs) {
+        if (raw ~ /^[ \t]*$/) {
+          next
+        }
+        ind = count_spaces(raw)
+        if (ind > bs_indent) {
+          if (bs_is_run) {
+            check_cargo_cmd(raw)
+          }
+          check_sccache_text(raw)
+          next
+        }
+        in_bs = 0
+        bs_indent = -1
+        bs_is_run = 0
+      }
+
+      if (raw ~ /^[ \t]*$/ || raw ~ /^[ \t]*#/) {
+        next
+      }
+      if (raw ~ /^---([ \t]*#.*|[ \t]*)$/ || raw ~ /^\.\.\.([ \t]*#.*|[ \t]*)$/) {
+        next
+      }
+
+      # Reject leading tab indentation on YAML structure lines.
+      if (raw ~ /^ *\t/) {
+        printf "FAIL %s: invalid YAML (tab indentation on line %d)\n", base, NR > "/dev/stderr"
+        yaml_err = 1
+        bad++
+        next
+      }
+
+      code = strip_comment(raw)
+      if (trim(code) == "") {
+        next
+      }
+      check_sccache_text(code)
+
+      ind = count_spaces(code)
+      rest = substr(code, ind + 1)
+
+      if (ind == 0) {
+        if (section == "jobs") {
+          finish_job()
+          cur_job = ""
+          job_has_runs_on = 0
+          job_has_timeout = 0
+        }
+        colon = index(rest, ":")
+        if (colon == 0) {
+          printf "FAIL %s: invalid YAML (top-level line %d missing colon)\n", base, NR > "/dev/stderr"
+          yaml_err = 1
+          bad++
+          next
+        }
+        key = unquote(substr(rest, 1, colon - 1))
+        val = trim(substr(rest, colon + 1))
+        section = key
+
+        if (key == "on" || key == "true") {
+          has_on = 1
+          on_child_indent = -1
+          if (val != "") {
+            if (val ~ /^\[.*\]$/) {
+              inner = substr(val, 2, length(val) - 2)
+              cnt = split(inner, parts, ",")
+              for (i = 1; i <= cnt; i++) {
+                record_trigger(parts[i])
+              }
+            } else {
+              record_trigger(val)
+            }
+          }
+        } else if (key == "concurrency") {
+          has_conc = 1
+          if (val ~ /^\{.*\}$/) {
+            inner = substr(val, 2, length(val) - 2)
+            cnt = split(inner, parts, ",")
+            for (i = 1; i <= cnt; i++) {
+              p = trim(parts[i])
+              c2 = index(p, ":")
+              if (c2 > 0) {
+                ck = unquote(substr(p, 1, c2 - 1))
+                cv = trim(substr(p, c2 + 1))
+                if (ck == "group") {
+                  conc_group = unquote(cv)
+                } else if (ck == "cancel-in-progress") {
+                  conc_cancel_raw = cv
+                  conc_cancel_set = 1
+                }
+              }
+            }
+          } else if (val != "") {
+            conc_group = unquote(val)
+          }
+        } else if (key == "jobs") {
+          has_jobs = 1
+          job_indent = -1
+          job_prop_indent = -1
+          cur_job = ""
+          job_has_runs_on = 0
+          job_has_timeout = 0
+        }
+
+        if (val ~ /^[|>][-+]?[0-9]*$/) {
+          in_bs = 1
+          bs_indent = 0
+          bs_is_run = 0
+        }
+        next
+      }
+
+      if (section == "on" || section == "true") {
+        if (on_child_indent < 0) {
+          on_child_indent = ind
+        }
+        if (ind == on_child_indent) {
+          if (rest ~ /^-[ \t]+/) {
+            item = trim(substr(rest, 2))
+            c2 = index(item, ":")
+            if (c2 > 0) {
+              record_trigger(substr(item, 1, c2 - 1))
+            } else {
+              record_trigger(item)
+            }
+          } else {
+            c2 = index(rest, ":")
+            if (c2 > 0) {
+              record_trigger(substr(rest, 1, c2 - 1))
+            }
+          }
+        }
+        c_bs = index(rest, ":")
+        if (c_bs > 0 && trim(substr(rest, c_bs + 1)) ~ /^[|>][-+]?[0-9]*$/) {
+          in_bs = 1
+          bs_indent = ind
+          bs_is_run = 0
+        }
+        next
+      }
+
+      if (section == "concurrency") {
+        c2 = index(rest, ":")
+        if (c2 > 0) {
+          ck = unquote(substr(rest, 1, c2 - 1))
+          cv = trim(substr(rest, c2 + 1))
+          if (ck == "group") {
+            conc_group = unquote(cv)
+          } else if (ck == "cancel-in-progress") {
+            conc_cancel_raw = cv
+            conc_cancel_set = 1
+          }
+          if (cv ~ /^[|>][-+]?[0-9]*$/) {
+            in_bs = 1
+            bs_indent = ind
+            bs_is_run = 0
+          }
+        }
+        next
+      }
+
+      if (section == "jobs") {
+        if (job_indent < 0) {
+          job_indent = ind
+        }
+        if (ind == job_indent) {
+          finish_job()
+          c2 = index(rest, ":")
+          if (c2 > 0) {
+            cur_job = unquote(substr(rest, 1, c2 - 1))
+          } else {
+            cur_job = ""
+          }
+          job_has_runs_on = 0
+          job_has_timeout = 0
+          job_prop_indent = -1
+          next
+        }
+        if (ind > job_indent) {
+          if (job_prop_indent < 0) {
+            job_prop_indent = ind
+          }
+          if (ind == job_prop_indent) {
+            c2 = index(rest, ":")
+            if (c2 > 0) {
+              jk = unquote(substr(rest, 1, c2 - 1))
+              jv = trim(substr(rest, c2 + 1))
+              if (jk == "runs-on") {
+                job_has_runs_on = 1
+              } else if (jk == "timeout-minutes" && jv != "") {
+                job_has_timeout = 1
+              }
+              if (jv ~ /^[|>][-+]?[0-9]*$/) {
+                in_bs = 1
+                bs_indent = ind
+                bs_is_run = 0
+              }
+            }
+            next
+          }
+          # Inside job steps/nested keys: detect run: commands and block scalars.
+          if (rest ~ /^(-[ \t]+)?run[ \t]*:/) {
+            c2 = index(rest, ":")
+            rv = trim(substr(rest, c2 + 1))
+            if (rv ~ /^[|>][-+]?[0-9]*$/) {
+              in_bs = 1
+              bs_indent = ind
+              bs_is_run = 1
+            } else if (rv != "") {
+              check_cargo_cmd(rv)
+            }
+            next
+          }
+          c_bs = index(rest, ":")
+          if (c_bs > 0 && trim(substr(rest, c_bs + 1)) ~ /^[|>][-+]?[0-9]*$/) {
+            in_bs = 1
+            bs_indent = ind
+            bs_is_run = 0
+          }
+        }
+        next
+      }
+
+      c_bs = index(rest, ":")
+      if (c_bs > 0 && trim(substr(rest, c_bs + 1)) ~ /^[|>][-+]?[0-9]*$/) {
+        in_bs = 1
+        bs_indent = ind
+        bs_is_run = 0
+      }
+    }
+    END {
+      if (section == "jobs") {
+        finish_job()
+      }
+      if (!yaml_err && (!has_on || !has_jobs)) {
+        printf "FAIL %s: invalid YAML (missing top-level on: or jobs:)\n", base > "/dev/stderr"
+        bad++
+      }
+      if (!yaml_err && has_on && non_call_count > 0) {
+        if (!has_conc) {
+          printf "FAIL %s: missing top-level concurrency block\n", base > "/dev/stderr"
+          bad++
+        } else {
+          if (conc_group == "") {
+            printf "FAIL %s: concurrency.group is empty\n", base > "/dev/stderr"
+            bad++
+          }
+          if (!conc_cancel_set || conc_cancel_raw == "") {
+            printf "FAIL %s: concurrency.cancel-in-progress is missing\n", base > "/dev/stderr"
+            bad++
+          } else if (has_protected && conc_cancel_raw ~ /^(true|True|TRUE)$/) {
+            printf "FAIL %s: literal cancel-in-progress: true on push/schedule/release/workflow_run workflow\n", base > "/dev/stderr"
+            bad++
+          }
+        }
+      }
+      if (uses_cargo && !has_sccache) {
+        printf "FAIL %s: invokes cargo/build tooling without sccache\n", base > "/dev/stderr"
+        bad++
+      }
+      exit (bad > 0 ? 1 : 0)
+    }
+  ' "$wf_path"
 }
 
 run_check() {
   local dir="$1" allow="$2" max_wf="$3"
-  local list_file scanned=0 bad=0 f base wf_json triggers non_call_count has_protected
-  local has_conc group_val cancel_val cancel_type missing_to job_runs has_sccache
-  local closer_path want_hash have_hash
+  local list_file scanned=0 bad=0 f base closer_path want_hash have_hash
 
   check_deps || return 2
-  [ -d "$dir" ] || { echo "workflow-budget-guard: no such directory: $dir" >&2; return 2; }
+  if [ ! -d "$dir" ]; then
+    echo "workflow-budget-guard: no such directory: $dir" >&2
+    return 2
+  fi
   case "$max_wf" in
-    ''|*[!0-9]*) echo "workflow-budget-guard: --max must be a positive integer: $max_wf" >&2; return 2 ;;
+    ''|*[!0-9]*)
+      echo "workflow-budget-guard: --max must be a positive integer: $max_wf" >&2
+      return 2
+      ;;
   esac
-  [ "$max_wf" -ge 1 ] || { echo "workflow-budget-guard: --max must be >= 1" >&2; return 2; }
+  if [ "$max_wf" -lt 1 ]; then
+    echo "workflow-budget-guard: --max must be >= 1" >&2
+    return 2
+  fi
 
   list_file="$(mktemp)"
-  [ -n "$list_file" ] && [ -f "$list_file" ] || return 2
+  if [ -z "$list_file" ] || [ ! -f "$list_file" ]; then
+    return 2
+  fi
   # shellcheck disable=SC2064
   trap "rm -f '${list_file}'" RETURN
 
@@ -63,7 +471,7 @@ run_check() {
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     scanned=$((scanned + 1))
-    base="$(basename "$f")"
+    base="${f##*/}"
 
     if [ ! -f "$f" ]; then
       echo "FAIL $base: not a regular file or dangling symlink" >&2
@@ -71,86 +479,8 @@ run_check() {
       continue
     fi
 
-    if ! wf_json="$(yq -o=json '.' "$f" 2>/dev/null)"; then
-      echo "FAIL $base: invalid YAML" >&2
+    if ! check_workflow_file "$f" "$base"; then
       bad=$((bad + 1))
-      continue
-    fi
-
-    # Extract normalized trigger names (handles `on` or YAML 1.1 `true` key, string/list/map).
-    triggers="$(jq -r '
-      (.on // .true // empty) |
-      if type == "string" then [.]
-      elif type == "array" then map(if type == "string" then . elif type == "object" then (keys[]) else empty end)
-      elif type == "object" then keys
-      else [] end | .[]
-    ' <<< "$wf_json" 2>/dev/null || true)"
-
-    non_call_count=0
-    has_protected=0
-    while IFS= read -r t; do
-      [ -n "$t" ] || continue
-      if [ "$t" != "workflow_call" ]; then
-        non_call_count=$((non_call_count + 1))
-      fi
-      case "$t" in
-        push|schedule|release|workflow_run) has_protected=1 ;;
-      esac
-    done <<< "$triggers"
-
-    # Rule: concurrency required on every non-(workflow_call-only) workflow.
-    if [ "$non_call_count" -gt 0 ]; then
-      has_conc="$(jq -r '(.concurrency | type) == "object"' <<< "$wf_json")"
-      if [ "$has_conc" != "true" ]; then
-        echo "FAIL $base: missing top-level concurrency block" >&2
-        bad=$((bad + 1))
-      else
-        group_val="$(jq -r '.concurrency.group // ""' <<< "$wf_json")"
-        cancel_type="$(jq -r '.concurrency["cancel-in-progress"] | type' <<< "$wf_json")"
-        cancel_val="$(jq -r 'if .concurrency["cancel-in-progress"] == null then "" else (.concurrency["cancel-in-progress"] | tostring) end' <<< "$wf_json")"
-        if [ -z "$group_val" ]; then
-          echo "FAIL $base: concurrency.group is empty" >&2
-          bad=$((bad + 1))
-        fi
-        if [ "$cancel_type" = "null" ] || [ -z "$cancel_val" ]; then
-          echo "FAIL $base: concurrency.cancel-in-progress is missing" >&2
-          bad=$((bad + 1))
-        elif [ "$has_protected" -eq 1 ] && [ "$cancel_type" = "boolean" ] && [ "$cancel_val" = "true" ]; then
-          echo "FAIL $base: literal cancel-in-progress: true on push/schedule/release/workflow_run workflow" >&2
-          bad=$((bad + 1))
-        fi
-      fi
-    fi
-
-    # Rule: every job with runs-on must set timeout-minutes.
-    missing_to="$(jq -r '
-      (.jobs // {}) | to_entries[] |
-      select(.value | type == "object") |
-      select(.value["runs-on"] != null and .value["timeout-minutes"] == null) |
-      .key
-    ' <<< "$wf_json" 2>/dev/null || true)"
-    if [ -n "$missing_to" ]; then
-      while IFS= read -r j; do
-        [ -n "$j" ] || continue
-        echo "FAIL $base: job '$j' has runs-on without timeout-minutes" >&2
-        bad=$((bad + 1))
-      done <<< "$missing_to"
-    fi
-
-    # Rule: every workflow invoking Rust build/test tooling must wire sccache.
-    job_runs="$(jq -r '
-      (.jobs // {}) | to_entries[] |
-      select(.value | type == "object") |
-      (.value.steps // [])[] |
-      select(type == "object") |
-      .run // empty
-    ' <<< "$wf_json" 2>/dev/null || true)"
-    if grep -qE '(^|[[:space:];|&`"(])(cargo[[:space:]]+(build|test|nextest|check|clippy|run|bench|llvm-cov|mutants|install)|python3[[:space:]]+scripts/ci/fat_driver\.py|bash[[:space:]]+scripts/ci/pr_fast_cargo\.sh)' <<< "$job_runs"; then
-      has_sccache="$(grep -c 'sccache' "$f" || true)"
-      if [ "$has_sccache" -eq 0 ]; then
-        echo "FAIL $base: invokes cargo/build tooling without sccache" >&2
-        bad=$((bad + 1))
-      fi
     fi
   done < "$list_file"
 
@@ -170,7 +500,7 @@ run_check() {
     echo "FAIL fork-pr-closer.yml: missing or not a regular file in $dir" >&2
     bad=$((bad + 1))
   else
-    want_hash=""
+    want_hash=''
     if [ -f "$allow" ]; then
       want_hash="$(sed -e 's/[[:space:]]*#.*$//' "$allow" | awk '$1 == "fork-pr-closer.yml" && $2 ~ /^sha256:[0-9a-f]{64}$/ { sub(/^sha256:/, "", $2); print $2; exit }')"
     fi
@@ -179,14 +509,14 @@ run_check() {
       bad=$((bad + 1))
     else
       have_hash="$(sha256sum "$closer_path" | cut -d' ' -f1)"
-      if [ "$have_hash" != "$want_hash" ]; then
+      if [[ "$have_hash" != "$want_hash" ]]; then
         echo "FAIL fork-pr-closer.yml: sha256 mismatch (have $have_hash, pinned $want_hash)" >&2
         bad=$((bad + 1))
       fi
     fi
   fi
 
-  echo "workflow-budget-guard: scanned $scanned workflow file(s) (budget <= $max_wf), $bad violation(s)"
+  printf 'workflow-budget-guard: scanned %d workflow file(s) (budget <= %d), %d violation(s)\n' "$scanned" "$max_wf" "$bad"
   [ "$bad" -eq 0 ]
 }
 
@@ -239,9 +569,9 @@ run_self_test() {
     rc=0
     run_check "$dir" "$allow" "$max_wf" >"$tmp/out.log" 2>&1 || rc=$?
     if [ "$rc" -eq "$want" ]; then
-      printf '  ok    %-38s (rc=%d)\n' "$label" "$rc"
+      printf '  ok    %-42s (rc=%d)\n' "$label" "$rc"
     else
-      printf '  FAIL  %-38s want rc=%d got rc=%d\n' "$label" "$want" "$rc" >&2
+      printf '  FAIL  %-42s want rc=%d got rc=%d\n' "$label" "$want" "$rc" >&2
       sed 's/^/        /' "$tmp/out.log" >&2
       fail=1
     fi
@@ -355,6 +685,37 @@ jobs:
 YAML
   assert_rc "cancel-in-progress: false on schedule" 0 "$d" "$al" 8
 
+  # 12. Flow-sequence trigger on: [push, pull_request] with cancel-in-progress: true fails.
+  d="$tmp/flowon"; al="$tmp/flowon.allow"
+  write_good_fixture "$d" "$al"
+  cat > "$d/flow.yml" <<'YAML'
+name: Flow
+on: [push, pull_request]
+concurrency:
+  group: flow
+  cancel-in-progress: true
+jobs:
+  run:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 10
+    steps:
+      - run: echo ok
+YAML
+  assert_rc "flow on: [push, pr] + cancel: true fails" 1 "$d" "$al" 8
+
+  # 13. Commented-out sccache does not satisfy sccache requirement.
+  d="$tmp/cmtscc"; al="$tmp/cmtscc.allow"
+  write_good_fixture "$d" "$al"
+  sed 's/RUSTC_WRAPPER: sccache/# RUSTC_WRAPPER: sccache/' "$d/ci.yml" > "$d/ci.yml.new"
+  mv "$d/ci.yml.new" "$d/ci.yml"
+  assert_rc "commented-out sccache fails" 1 "$d" "$al" 8
+
+  # 14. Invalid YAML (tab indentation) fails closed.
+  d="$tmp/badyaml"; al="$tmp/badyaml.allow"
+  write_good_fixture "$d" "$al"
+  printf 'name: Bad\non:\n\tpush:\njobs:\n  a:\n    runs-on: x\n    timeout-minutes: 5\n' > "$d/bad.yml"
+  assert_rc "tab-indented invalid YAML fails closed" 1 "$d" "$al" 8
+
   if [ "$fail" -ne 0 ]; then
     echo "SELF-TEST FAILED" >&2
     return 1
@@ -365,22 +726,31 @@ YAML
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir)
-      [ $# -ge 2 ] || { usage >&2; exit 2; }
+      if [ $# -lt 2 ]; then
+        usage >&2
+        exit 2
+      fi
       WORKFLOW_DIR="$2"
       shift 2
       ;;
     --allowlist)
-      [ $# -ge 2 ] || { usage >&2; exit 2; }
+      if [ $# -lt 2 ]; then
+        usage >&2
+        exit 2
+      fi
       ALLOWLIST_FILE="$2"
       shift 2
       ;;
     --max)
-      [ $# -ge 2 ] || { usage >&2; exit 2; }
+      if [ $# -lt 2 ]; then
+        usage >&2
+        exit 2
+      fi
       MAX_WORKFLOWS="$2"
       shift 2
       ;;
     --self-test)
-      MODE="self-test"
+      MODE='self-test'
       shift
       ;;
     -h|--help)
@@ -395,7 +765,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ "$MODE" = "self-test" ]; then
+if [[ "$MODE" == 'self-test' ]]; then
   run_self_test
 else
   run_check "$WORKFLOW_DIR" "$ALLOWLIST_FILE" "$MAX_WORKFLOWS"
