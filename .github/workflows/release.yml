@@ -62,6 +62,48 @@ jobs:
         run: |
           git config user.name "aprender-release"
           git config user.email "noreply@paiml.com"
+      - name: DP-1/DP-5 tag validation and clean-room main provenance gate (R283/R311a)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ inputs.sha }}
+          PUBLISH_ONLY: ${{ inputs.publish_only && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          bash scripts/lint-dp1-dp5-release.sh --self-test
+          bash scripts/lint-dp1-dp5-release.sh
+          case "$VERSION" in
+            nightly*|build-*|vnightly*|vbuild-*)
+              echo "::error::Version '$VERSION' is forbidden (DP-5: no nightly* or build-* releases)"
+              exit 1
+              ;;
+          esac
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version '$VERSION' must be strict stable X.Y.Z semver (DP-5)"
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          if [ "$PUBLISH_ONLY" = "1" ]; then
+            git fetch -q origin "refs/tags/v${VERSION}:refs/tags/v${VERSION}"
+            TARGET_SHA=$(git rev-parse --verify "refs/tags/v${VERSION}^{commit}")
+          else
+            if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Missing or malformed 40-hex green nightly sha '$SHA' (R283)"
+              exit 1
+            fi
+            TARGET_SHA="$SHA"
+          fi
+          if ! git merge-base --is-ancestor "$TARGET_SHA" origin/main; then
+            echo "::error::Release commit $TARGET_SHA is not an ancestor of origin/main (R283)"
+            exit 1
+          fi
+          GREEN_RUNS=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&head_sha=${TARGET_SHA}&status=completed&per_page=20" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
+          if [ -z "$GREEN_RUNS" ] || [ "$GREEN_RUNS" -lt 1 ]; then
+            echo "::error::No completed green clean-room CI run (ci.yml) on branch=main for $TARGET_SHA (R283)"
+            exit 1
+          fi
+          echo "R283 provenance verified: $TARGET_SHA is on origin/main with $GREEN_RUNS green ci.yml run(s)"
       - name: check_reconcile.sh (T-5 reconcile gate, before any tag or publish)
         # RECON1 (aprender#7194): R1..R4 must all be zero or nothing is tagged or published. Runs on the bump path
         # (tag not made yet: judged at the release sha via --rev) and on publish_only (tag exists). Unmasked on purpose.
@@ -109,6 +151,54 @@ jobs:
             bash scripts/release/publish_tagged.sh "$VERSION" "$DRY"
           else
             bash scripts/release/one_command.sh "$VERSION" "$DRY" "$SHA"
+          fi
+      - name: Publish full non-draft GitHub Release (--latest) and verify crates.io parity (DP-5)
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          ok_crates=0
+          for _ in 1 2 3 4 5 6; do
+            if curl -fsSL -H "User-Agent: aprender-release/1.0" \
+                 "https://crates.io/api/v1/crates/aprender/${VERSION}" \
+                 | jq -e --arg v "$VERSION" '.version.num == $v and .version.yanked == false' >/dev/null 2>&1; then
+              ok_crates=1
+              break
+            fi
+            sleep 10
+          done
+          if [ "$ok_crates" -ne 1 ]; then
+            echo "::error::crates.io parity check failed: aprender ${VERSION} is missing or yanked (DP-5)"
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --draft=false \
+              --prerelease=false \
+              --latest \
+              --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" \
+              --title "$TAG" \
+              --generate-notes \
+              --verify-tag \
+              --latest \
+              --repo "${{ github.repository }}"
+          fi
+          state="$(gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft,isPrerelease --jq '"draft=\(.isDraft) prerelease=\(.isPrerelease)"')"
+          echo "release $TAG: $state"
+          if [ "$state" != "draft=false prerelease=false" ]; then
+            echo "::error::release $TAG is not a full non-draft non-prerelease after publish: $state (DP-5)"
+            exit 1
+          fi
+          latest="$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.tag_name')"
+          echo "repos/${{ github.repository }}/releases/latest -> $latest"
+          if [ "$latest" != "$TAG" ]; then
+            echo "::error::repos/${{ github.repository }}/releases/latest resolves to '$latest', expected '$TAG' (DP-5)"
+            exit 1
           fi
       - name: binary assets
         # publish_only: the promote timer's own printed step dispatches Binary Release for its tag; not repeated here
