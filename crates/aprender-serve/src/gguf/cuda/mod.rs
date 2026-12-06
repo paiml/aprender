@@ -42,6 +42,7 @@ mod forward_qwen35_cuda;
 /// #3714: the Qwen3-MoE decoder resident on the GPU.
 mod forward_qwen3_moe_resident;
 mod generation;
+mod kv_head_dim;
 mod speculative;
 /// #4971: a greedy decode step that also hands back the logits its argmax read.
 mod token_logits;
@@ -498,9 +499,8 @@ impl OwnedQuantizedModelCuda {
         // PAR-018: Initialize GPU-resident KV cache for attention acceleration
         // This avoids ~66 MB CPU→GPU transfer per token for TinyLlama
         let num_layers = model.layers.len();
-        let num_heads = model.config.num_heads;
-        let num_kv_heads = model.config.num_kv_heads; // PAR-021 GQA support
-        let head_dim = model.config.hidden_dim / num_heads;
+        // PAR-021 GQA support; head_dim is the explicit config value (Qwen3: 128, not 64).
+        let (num_heads, num_kv_heads, head_dim) = kv_head_dim::gpu_attention_dims(&model.config);
 
         executor
             .init_kv_cache_gpu(num_layers, num_heads, num_kv_heads, head_dim, max_seq_len)
