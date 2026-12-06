@@ -32,25 +32,30 @@ pkg_of() { # $1 = a directory holding a flagged file, $2 = crates dir; prints th
   local top="${1#"$2"/}"; echo "${top%%/*}"   # no manifest on the way up: the top directory under the crates dir
 }
 hits() { # $1 = crates dir; prints package names
-  g -rEn --include='*.rs' "$PAT" "$1" \
+  local scan  # scan captured outside the pipeline so a grep rc>=2 reaches check() (same fail-open as evidence_hits)
+  scan="$(g -rEn --include='*.rs' "$PAT" "$1")" || return 2
+  [ -n "$scan" ] && printf '%s\n' "$scan" \
     | g -vE '^[^:]*/target/' | g -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
     | awk -F: -v allow=" $ALLOW " '{ k = $1 ":" $2; if (index(allow, " " k " ")) next; d = $1; sub("/[^/]*$", "", d); print d }' | sort -u \
-    | while IFS= read -r d; do pkg_of "$d" "$1"; done | sort -u
+    | while IFS= read -r d; do pkg_of "$d" "$1"; done
+  return 0
 }
 evidence_hits() { # $1 = crates dir; prints package names reading evidence/ (crates/* plus root src/, tests/)
-  local r="${AFFECTED_ROOT_DIR:-.}" sub m
-  {
-    g -rEn --include='*.rs' "$EVIDENCE_PAT" "$1" \
-      | g -vE '^[^:]*/target/' | g -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
-      | awk -F: '{ d = $1; sub("/[^/]*$", "", d); print d }' | sort -u \
-      | while IFS= read -r d; do pkg_of "$d" "$1"; done
-    for sub in src tests; do
-      if [ -d "$r/$sub" ]; then
-        m="$(g -rEn --include='*.rs' "$EVIDENCE_PAT" "$r/$sub" | g -vE '^[^:]+:[0-9]+:[[:space:]]*//')" || return 2
-        [ -z "$m" ] || echo aprender
-      fi
-    done
-  } | sort -u
+  # Every scan is captured OUTSIDE a pipeline: a pipeline's status is its last stage, so a `|| return 2` inside
+  # a `{ ...; } | sort -u` block never reached the caller (fail-open). Duplicate names are harmless to check().
+  local r="${AFFECTED_ROOT_DIR:-.}" sub m scan
+  scan="$(g -rEn --include='*.rs' "$EVIDENCE_PAT" "$1")" || return 2
+  [ -n "$scan" ] && printf '%s\n' "$scan" \
+    | g -vE '^[^:]*/target/' | g -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
+    | awk -F: '{ d = $1; sub("/[^/]*$", "", d); print d }' | sort -u \
+    | while IFS= read -r d; do pkg_of "$d" "$1"; done
+  for sub in src tests; do
+    if [ -d "$r/$sub" ]; then
+      m="$(g -rEn --include='*.rs' "$EVIDENCE_PAT" "$r/$sub")" || return 2
+      [ -z "$(printf '%s\n' "$m" | g -vE '^[^:]+:[0-9]+:[[:space:]]*//')" ] || echo aprender
+    fi
+  done
+  return 0
 }
 build_listed() { # full repo-relative paths: contracts/<BUILD_CONTRACTS>, docs/<BUILD_DOCS>, evidence/<BUILD_EVIDENCE>
   sed -n 's/^BUILD_CONTRACTS="\${AFFECTED_BUILD_CONTRACTS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sed 's#^#contracts/#'
