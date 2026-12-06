@@ -119,8 +119,8 @@ falsification_tests:
 
   - id: FALSIFY-QWEN-STORY-006
     rule: "Daily cron exists"
-    prediction: "GitHub Actions workflow .github/workflows/nightly-gpu.yml exists (with qwen-story job)"
-    test: "test -f .github/workflows/nightly-gpu.yml && grep -q '^  qwen-story:' .github/workflows/nightly-gpu.yml"
+    prediction: "GitHub Actions workflow .github/workflows/nightly-gpu.yml exists (with story job for qwen-story lane)"
+    test: "test -f .github/workflows/nightly-gpu.yml && grep -q '^  story:' .github/workflows/nightly-gpu.yml && grep -q \"inputs.lane == 'qwen-story'\" .github/workflows/nightly-gpu.yml"
     if_fails: "Regression-detection cron not configured — story can drift between sessions"
 
   - id: FALSIFY-QWEN-STORY-007
