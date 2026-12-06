@@ -84,6 +84,8 @@ pub use browser::{App, Canvas2DRenderer};
 pub use browser::{BrowserRouter, RouteMatch, RouteMatcher};
 
 // WebGPU types available when gpu feature is enabled
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+pub mod headless;
 #[cfg(feature = "gpu")]
 mod webgpu;
 #[cfg(feature = "gpu")]

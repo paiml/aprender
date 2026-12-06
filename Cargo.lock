@@ -1050,6 +1050,7 @@ dependencies = [
  "aprender-present-yaml",
  "bytemuck",
  "console_error_panic_hook",
+ "futures",
  "getrandom 0.2.17",
  "hex",
  "js-sys",
