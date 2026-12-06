@@ -30,7 +30,7 @@ Release 0.76.1: version bump and changelog. The entries below summarize the net 
 
 - `nightly_greens.sh`: add `--build-streak` check for `build-*` workflow streak (#8012)
 - `ci`: enforce `release_t1_lanes`, `release_draft_gated`, and `dogfood_row_order` by default (#8050)
-- `ci`: remove `git-wrap` table from the GATE list (C324) (#8003)
+- `ci`: remove the `git-wrap` table check from the blocking checks list (#8003)
 - `ci(cuda)`: disable `cuda-nightly` schedule trigger (NIGHTLY-001) (#7997)
 
 ## [0.76.0] - 2026-12-02
