@@ -1,0 +1,27 @@
+PREFIX ex:   <http://example.org/>
+PREFIX rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX sh:   <http://www.w3.org/ns/shacl#>
+PREFIX xsd:  <http://www.w3.org/2001/XMLSchema#>
+
+[ rdf:type     sh:ValidationReport;
+  sh:conforms  false;
+  sh:result    [ rdf:type                      sh:ValidationResult;
+                 sh:focusNode                  ex:a;
+                 sh:resultMessage              "score exceeds ceiling 10";
+                 sh:resultPath                 ex:score;
+                 sh:resultSeverity             sh:Violation;
+                 sh:sourceConstraintComponent  sh:MaxInclusiveConstraintComponent;
+                 sh:sourceShape                [] ;
+                 sh:value                      99
+               ];
+  sh:result    [ rdf:type                      sh:ValidationResult;
+                 sh:focusNode                  ex:a;
+                 sh:resultMessage              "note exceeds advisory length 5";
+                 sh:resultPath                 ex:note;
+                 sh:resultSeverity             sh:Warning;
+                 sh:sourceConstraintComponent  sh:MaxLengthConstraintComponent;
+                 sh:sourceShape                [] ;
+                 sh:value                      "too-long-advisory"
+               ]
+] .

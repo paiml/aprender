@@ -1,0 +1,2 @@
+@prefix ex: <http://example.org/> .
+<urn:example:record/001> a ex:Record ; ex:kind "delta" .
