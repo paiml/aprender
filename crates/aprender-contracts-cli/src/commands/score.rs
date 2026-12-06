@@ -186,22 +186,24 @@ fn run_directory(
                 println!("{}", serde_json::to_string_pretty(&output)?);
             }
             "markdown" => {
+                let p = |v: Option<f64>| {
+                    v.map_or_else(|| "not measured".into(), |x| format!("{:.0}%", x * 100.0))
+                };
+                let d =
+                    |v: Option<f64>| v.map_or_else(|| "not measured".into(), |x| format!("{x:.2}"));
                 println!("\n## Codebase Score\n");
                 println!("| Dimension | Value |");
                 println!("|-----------|-------|");
-                println!("| Coverage | {:.0}% |", codebase.contract_coverage * 100.0);
-                println!(
-                    "| Binding | {:.0}% |",
-                    codebase.binding_completeness * 100.0
-                );
+                println!("| Coverage | {} |", p(codebase.contract_coverage));
+                println!("| Binding | {} |", p(codebase.binding_completeness));
                 println!(
                     "| Mean Score | {} |",
                     codebase
                         .mean_contract_score
                         .map_or_else(|| "not measured".to_string(), |v| format!("{v:.2}"))
                 );
-                println!("| Proof Depth | {:.2} |", codebase.proof_depth_dist);
-                println!("| Drift | {:.2} |", codebase.drift);
+                println!("| Proof Depth | {} |", d(codebase.proof_depth_dist));
+                println!("| Drift | {} |", d(codebase.drift));
                 println!(
                     "\n**Composite:** {:.2} (Grade {})",
                     codebase.composite, codebase.grade
@@ -211,7 +213,7 @@ fn run_directory(
         }
 
         if pvscore {
-            print_pvscore(&codebase);
+            print!("{}", format_pvscore(&codebase));
         }
     }
 
@@ -338,63 +340,23 @@ fn print_top_gaps(scores: &[ContractScore], n: usize, format: &str) {
     }
 }
 
-fn print_pvscore(codebase: &CodebaseScore) {
+fn format_pvscore(codebase: &CodebaseScore) -> String {
+    use std::fmt::Write;
+    const LABELS: &str = "D1  Spec Depth:|D2  Falsification:|D3  Mean Score:|D4  Proof Depth:\
+        |D5  Drift:|D6  Reverse Coverage:|D7  Mutation Testing:|D8  CI Pipeline:\
+        |D9  Proof Freshness:|D10 Defect Patterns:";
     let pv = pvscore_10dim(codebase);
     let grade = Grade::from_score(pv / 100.0);
-    println!("\nPVScore: {pv:.1} (Grade: {grade})");
-    println!(
-        "  D1  Spec Depth:        {:.1}",
-        codebase.contract_coverage * 100.0
-    );
-    println!(
-        "  D2  Falsification:     {:.1}",
-        codebase.binding_completeness * 100.0
-    );
-    println!(
-        "  D3  Mean Score:        {}",
-        codebase.mean_contract_score.map_or_else(
-            || "not measured".to_string(),
-            |v| format!("{:.1}", v * 100.0)
-        )
-    );
-    println!(
-        "  D4  Proof Depth:       {:.1}",
-        codebase.proof_depth_dist * 100.0
-    );
-    println!("  D5  Drift:             {:.1}", codebase.drift * 100.0);
-    println!(
-        "  D6  Reverse Coverage:  {:.1}{}",
-        codebase.reverse_coverage * 100.0,
-        default_suffix(codebase.reverse_coverage)
-    );
-    println!(
-        "  D7  Mutation Testing:  {:.1}{}",
-        codebase.mutation_testing * 100.0,
-        default_suffix(codebase.mutation_testing)
-    );
-    println!(
-        "  D8  CI Pipeline:       {:.1}{}",
-        codebase.ci_pipeline_depth * 100.0,
-        default_suffix(codebase.ci_pipeline_depth)
-    );
-    println!(
-        "  D9  Proof Freshness:   {:.1}{}",
-        codebase.proof_freshness * 100.0,
-        default_suffix(codebase.proof_freshness)
-    );
-    println!(
-        "  D10 Defect Patterns:   {:.1}{}",
-        codebase.defect_patterns * 100.0,
-        default_suffix(codebase.defect_patterns)
-    );
-}
-
-fn default_suffix(value: f64) -> &'static str {
-    if value == 0.0 {
-        " (default)"
-    } else {
-        ""
+    let mut out = format!("\nPVScore: {pv:.1} (Grade: {grade})\n");
+    for (label, (_, val)) in LABELS.split('|').zip(codebase.pvscore_dimensions()) {
+        let s = val.map_or_else(|| "not measured".into(), |x| format!("{:.1}", x * 100.0));
+        let _ = writeln!(out, "  {label:<22} {s}");
     }
+    let unmeasured = codebase.unmeasured_dimensions();
+    if !unmeasured.is_empty() {
+        let _ = writeln!(out, "  Not measured: {}", unmeasured.join(", "));
+    }
+    out
 }
 
 fn score_to_markdown(score: &ContractScore) -> String {
@@ -476,5 +438,29 @@ fn collect_yaml_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         {
             out.push(path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pvscore_output_reports_unmeasured_dimensions_and_measured_zero() {
+        let raw = r#"{"path":"t","contract_coverage":1.0,"binding_completeness":1.0,"proof_depth_dist":1.0,"drift":1.0,"mutation_testing":1.0,"ci_pipeline_depth":1.0,"proof_freshness":1.0,"defect_patterns":1.0,"composite":1.0,"grade":"A","top_gaps":[]}"#;
+        let mut s: CodebaseScore = serde_json::from_str(raw).expect("json");
+        let out = format_pvscore(&s);
+        assert!(out.contains("PVScore: 100.0"));
+        assert!(out.contains("D3  Mean Score:        not measured"));
+        assert!(out.contains("D6  Reverse Coverage:  not measured"));
+        assert!(out.contains("Not measured: mean_contract_score, reverse_coverage"));
+        (s.mean_contract_score, s.reverse_coverage) = (Some(0.0), Some(1.0));
+        let z = format_pvscore(&s);
+        assert!(z.contains("PVScore: 0.0") && z.contains("D3  Mean Score:        0.0"));
+        assert!(!z.contains("not measured") && !z.contains("Not measured:"));
+        (s.mean_contract_score, s.reverse_coverage) = (Some(1.0), Some(0.0));
+        let r = format_pvscore(&s);
+        assert!(r.contains("PVScore: 0.0") && r.contains("D6  Reverse Coverage:  0.0"));
+        assert!(!r.contains("(default)") && !r.contains("Not measured:"));
     }
 }

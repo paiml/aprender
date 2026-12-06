@@ -24,22 +24,8 @@ use super::types::CodebaseScore;
 #[allow(clippy::cast_precision_loss)]
 #[must_use]
 pub fn pvscore_10dim(score: &CodebaseScore) -> f64 {
-    // D1-D2 and D4-D10 keep the old rule: a value of 0 means "not populated" (D6-D10
-    // default to 0) and is excluded. D3 is `Option`: `None` is not measured, and
-    // `Some(0.0)` is a measured zero that drives the score to 0 (#7912).
-    let populated = |d: f64| (d > 0.0).then_some(d);
-    let dims = [
-        populated(score.contract_coverage),
-        populated(score.binding_completeness),
-        score.mean_contract_score,
-        populated(score.proof_depth_dist),
-        populated(score.drift),
-        populated(score.reverse_coverage),
-        populated(score.mutation_testing),
-        populated(score.ci_pipeline_depth),
-        populated(score.proof_freshness),
-        populated(score.defect_patterns),
-    ];
+    // Each dimension is `Option<f64>`: `None` is excluded, `Some(0.0)` scores 0 (#7912).
+    let dims = score.pvscore_dimensions().map(|(_, v)| v);
     pvscore_10dim_opt(&dims)
 }
 
@@ -71,11 +57,15 @@ mod tests {
     use crate::scoring::types::{CodebaseScore, Grade};
 
     fn make_score(dims: [f64; 10]) -> CodebaseScore {
+        make_opt_score(dims.map(Some))
+    }
+
+    fn make_opt_score(dims: [Option<f64>; 10]) -> CodebaseScore {
         CodebaseScore {
             path: "test".into(),
             contract_coverage: dims[0],
             binding_completeness: dims[1],
-            mean_contract_score: Some(dims[2]),
+            mean_contract_score: dims[2],
             proof_depth_dist: dims[3],
             drift: dims[4],
             reverse_coverage: dims[5],
@@ -100,15 +90,18 @@ mod tests {
     }
 
     #[test]
-    fn one_zero_excluded_from_mean() {
-        // D6 (reverse_coverage) is zero: "not populated", excluded from the mean.
-        let score = make_score([1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
-        let pv = pvscore_10dim(&score);
-        // 9 dimensions at 100 => geometric mean = 100
-        assert!(
-            (pv - 100.0).abs() < 1e-6,
-            "Zero dimension excluded, rest = 100.0, got {pv}"
-        );
+    fn every_dimension_distinguishes_measured_zero_from_unmeasured() {
+        for i in 0..10 {
+            let mut dims = [Some(1.0); 10];
+            dims[i] = Some(0.0);
+            let z = make_opt_score(dims);
+            assert!(pvscore_10dim(&z).abs() < 1e-9, "zero dim {i}");
+            assert!(z.unmeasured_dimensions().is_empty(), "zero dim {i}");
+            dims[i] = None;
+            let u = make_opt_score(dims);
+            assert!((pvscore_10dim(&u) - 100.0).abs() < 1e-6, "none dim {i}");
+            assert_eq!(u.unmeasured_dimensions(), vec![u.pvscore_dimensions()[i].0]);
+        }
     }
 
     #[test]

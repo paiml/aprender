@@ -77,39 +77,67 @@ pub struct ContractScore {
 }
 
 /// Score for a codebase that consumes contracts.
+/// Each dimension is `Option<f64>`: `None` is unmeasured, `Some(0.0)` is a measured zero (#7912).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodebaseScore {
     pub path: String,
-    pub contract_coverage: f64,
-    pub binding_completeness: f64,
+    pub contract_coverage: Option<f64>,
+    pub binding_completeness: Option<f64>,
     /// D3: mean composite of bound contracts (0.0-1.0). `None` means not measured
     /// (no bound contracts); `Some(0.0)` is a measured zero (#7912).
     pub mean_contract_score: Option<f64>,
-    pub proof_depth_dist: f64,
-    pub drift: f64,
+    pub proof_depth_dist: Option<f64>,
+    pub drift: Option<f64>,
     /// D6: Reverse coverage (0.0-1.0) — fraction of pub fns with bindings.
     /// Set via `pv coverage --reverse` on the consumer crate.
     #[serde(default)]
-    pub reverse_coverage: f64,
+    pub reverse_coverage: Option<f64>,
     /// D7: Mutation testing score (0.0-1.0) — mutants killed / mutants tested.
     /// Populated by certeza or cargo-mutants results.
     #[serde(default)]
-    pub mutation_testing: f64,
+    pub mutation_testing: Option<f64>,
     /// D8: CI pipeline depth (0.0-1.0) — fraction of CI stages present.
     /// Populated by GitHub Actions audit.
     #[serde(default)]
-    pub ci_pipeline_depth: f64,
+    pub ci_pipeline_depth: Option<f64>,
     /// D9: Proof freshness (0.0-1.0) — decay based on days since last Kani/Lean run.
     /// Populated from CI timestamps.
     #[serde(default)]
-    pub proof_freshness: f64,
+    pub proof_freshness: Option<f64>,
     /// D10: Defect patterns (0.0-1.0) — inverse defect density from git history.
     /// Populated by org-intelligence-plugin analysis.
     #[serde(default)]
-    pub defect_patterns: f64,
+    pub defect_patterns: Option<f64>,
     pub composite: f64,
     pub grade: Grade,
     pub top_gaps: Vec<ScoringGap>,
+}
+
+impl CodebaseScore {
+    /// The 10 `PVScore` dimensions as `(field_name, value)` pairs.
+    #[must_use]
+    pub fn pvscore_dimensions(&self) -> [(&'static str, Option<f64>); 10] {
+        [
+            ("contract_coverage", self.contract_coverage),
+            ("binding_completeness", self.binding_completeness),
+            ("mean_contract_score", self.mean_contract_score),
+            ("proof_depth_dist", self.proof_depth_dist),
+            ("drift", self.drift),
+            ("reverse_coverage", self.reverse_coverage),
+            ("mutation_testing", self.mutation_testing),
+            ("ci_pipeline_depth", self.ci_pipeline_depth),
+            ("proof_freshness", self.proof_freshness),
+            ("defect_patterns", self.defect_patterns),
+        ]
+    }
+    /// Names of the 10 `PVScore` dimensions that were not measured (`None`).
+    #[must_use]
+    pub fn unmeasured_dimensions(&self) -> Vec<&'static str> {
+        self.pvscore_dimensions()
+            .into_iter()
+            .filter_map(|(k, v)| v.is_none().then_some(k))
+            .collect()
+    }
 }
 
 /// A gap identified by the scoring system.
@@ -166,6 +194,10 @@ impl fmt::Display for Grade {
 
 impl fmt::Display for CodebaseScore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let p = |v: Option<f64>| {
+            v.map_or_else(|| "not measured".into(), |x| format!("{:.0}%", x * 100.0))
+        };
+        let d = |v: Option<f64>| v.map_or_else(|| "not measured".into(), |x| format!("{x:.2}"));
         writeln!(
             f,
             "Codebase: {} — {:.2} (Grade {})",
@@ -173,14 +205,17 @@ impl fmt::Display for CodebaseScore {
         )?;
         writeln!(
             f,
-            "  Coverage: {:.0}% | Binding: {:.0}% | MeanScore: {} | ProofDepth: {:.2} | Drift: {:.2}",
-            self.contract_coverage * 100.0,
-            self.binding_completeness * 100.0,
-            self.mean_contract_score
-                .map_or_else(|| "not measured".to_string(), |v| format!("{v:.2}")),
-            self.proof_depth_dist,
-            self.drift,
+            "  Coverage: {} | Binding: {} | MeanScore: {} | ProofDepth: {} | Drift: {}",
+            p(self.contract_coverage),
+            p(self.binding_completeness),
+            d(self.mean_contract_score),
+            d(self.proof_depth_dist),
+            d(self.drift),
         )?;
+        let unmeasured = self.unmeasured_dimensions();
+        if !unmeasured.is_empty() {
+            writeln!(f, "  Not measured: {}", unmeasured.join(", "))?;
+        }
         if !self.top_gaps.is_empty() {
             writeln!(f, "  Top gaps:")?;
             for gap in &self.top_gaps {
