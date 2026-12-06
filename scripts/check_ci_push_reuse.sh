@@ -32,8 +32,6 @@ MG="${PUSH_REUSE_MG:-$ROOT/scripts/ci_mg_reuse.sh}"
 case "${1:-}" in -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 
 if [ "${1:-}" = "--self-test" ]; then
-  # A red table kills every mutant for free: the unmutated table must be green first.
-  bash "$0" >/dev/null 2>&1 || { echo "check_ci_push_reuse: the unmutated table is red - mutants not_measured"; exit 1; }
   # The cap stops a hung table, nothing more: a table run took 33 s at load 7, and a
   # loaded runner once took a 120 s cap past it. A timeout (rc 124) is never a kill.
   RUN_TIMEOUT="${PUSH_REUSE_RUN_TIMEOUT:-600}"
@@ -41,43 +39,66 @@ if [ "${1:-}" = "--self-test" ]; then
   # run_as SUBJECT COPY: the table with COPY standing in for SUBJECT; prints the table's rc
   run_as() {
     case "${1##*/}" in
-      ci_mg_workspace_result.sh) PUSH_REUSE_LOOKUP="$2" timeout "$RUN_TIMEOUT" bash "$0" >/dev/null 2>&1 ;;
-      ci_test_tier.sh) PUSH_REUSE_TIER="$2" timeout "$RUN_TIMEOUT" bash "$0" >/dev/null 2>&1 ;;
-      ci_mg_reuse.sh) PUSH_REUSE_MG="$2" timeout "$RUN_TIMEOUT" bash "$0" >/dev/null 2>&1 ;;
+      ci_mg_workspace_result.sh) PUSH_REUSE_IN_SELFTEST=1 PUSH_REUSE_LOOKUP="$2" timeout "$RUN_TIMEOUT" bash "$0" >/dev/null 2>&1 ;;
+      ci_test_tier.sh) PUSH_REUSE_IN_SELFTEST=1 PUSH_REUSE_TIER="$2" timeout "$RUN_TIMEOUT" bash "$0" >/dev/null 2>&1 ;;
+      ci_mg_reuse.sh) PUSH_REUSE_IN_SELFTEST=1 PUSH_REUSE_MG="$2" timeout "$RUN_TIMEOUT" bash "$0" >/dev/null 2>&1 ;;
       *) echo 9; return ;;
     esac
     echo $?
   }
-  for subj in "$ROOT/scripts/ci_mg_workspace_result.sh" "$ROOT/scripts/ci_test_tier.sh" "$ROOT/scripts/ci_mg_reuse.sh"; do
+  first_section_for() {
+    case "${1##*/}" in
+      ci_mg_workspace_result.sh) echo L ;;
+      ci_test_tier.sh) echo D ;;
+      ci_mg_reuse.sh) echo P ;;
+      *) echo L ;;
+    esac
+  }
+  JOBS="${PUSH_REUSE_JOBS:-4}"
+  case "$JOBS" in ''|*[!0-9]*|0) echo "check_ci_push_reuse: PUSH_REUSE_JOBS='$JOBS' is not a positive count"; rm -rf "${work:?}"; exit 1 ;; esac
+  # A red table kills every mutant for free: the unmutated table AND an unmutated copy of each
+  # subject in $work must stay green first. Run the base table and 3 controls together (bounded by JOBS).
+  ( PUSH_REUSE_IN_SELFTEST=1 timeout "$RUN_TIMEOUT" bash "$0" >/dev/null 2>&1; echo $? >"$work/base.rc" ) &
+  subjs=("$ROOT/scripts/ci_mg_workspace_result.sh" "$ROOT/scripts/ci_test_tier.sh" "$ROOT/scripts/ci_mg_reuse.sh")
+  ci_idx=0
+  for subj in "${subjs[@]}"; do
     mapfile -t markers < <(grep -o '# R-[A-Z]*$' "$subj" | sed 's/^# //')
-    [ "${#markers[@]}" -gt 0 ] || { echo "check_ci_push_reuse: no R-* markers in ${subj##*/} (vacuous)"; rm -rf "${work:?}"; exit 1; }
-    # Control: an UNMUTATED copy in the work dir must keep the table green, or a copy that
-    # breaks for its location alone would read as every mutant killed.
-    cp "$subj" "$work/subject.sh"
-    rc="$(run_as "$subj" "$work/subject.sh")"
-    [ "$rc" -ne 124 ] || { echo "check_ci_push_reuse: the table timed out after ${RUN_TIMEOUT}s on an unmutated copy of ${subj##*/} - mutants not_measured"; rm -rf "${work:?}"; exit 1; }
-    [ "$rc" -eq 0 ] || { echo "check_ci_push_reuse: an unmutated copy of ${subj##*/} turns the table red (rc $rc) - mutants not_measured"; rm -rf "${work:?}"; exit 1; }
+    [ "${#markers[@]}" -gt 0 ] || { wait; echo "check_ci_push_reuse: no R-* markers in ${subj##*/} (vacuous)"; rm -rf "${work:?}"; exit 1; }
+    ci_idx=$((ci_idx + 1))
+    cp "$subj" "$work/ctrl$ci_idx.sh"
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
+    ( run_as "$subj" "$work/ctrl$ci_idx.sh" >"$work/ctrl$ci_idx.rc" ) &
     for m in "${markers[@]}"; do
       total=$((total+1))
       grep -v "# $m\$" "$subj" >"$work/m$total.sh"
       printf '%s\t%s\n' "$subj" "$m" >"$work/m$total.what"
     done
   done
-  # #4919: the 29 mutant tables ran one after another, 1157-2330 s of the guard-tree budget. They
-  # are independent (each its own mutated copy and its own mktemp table), so they run
-  # PUSH_REUSE_JOBS at a time, and a mutant table stops at its first failed row
-  # (PUSH_REUSE_FAIL_FAST): a kill needs only rc != 0, and a SURVIVOR still runs every row.
-  # Verdicts are printed in marker order after all have finished. No case is dropped.
-  JOBS="${PUSH_REUSE_JOBS:-4}"
-  case "$JOBS" in ''|*[!0-9]*|0) echo "check_ci_push_reuse: PUSH_REUSE_JOBS='$JOBS' is not a positive count"; rm -rf "${work:?}"; exit 1 ;; esac
+  wait
+  base_rc="$(cat "$work/base.rc" 2>/dev/null)"
+  [ "${base_rc:-1}" -eq 0 ] || { echo "check_ci_push_reuse: the unmutated table is red - mutants not_measured"; rm -rf "${work:?}"; exit 1; }
+  ci_idx=0
+  for subj in "${subjs[@]}"; do
+    ci_idx=$((ci_idx + 1))
+    rc="$(cat "$work/ctrl$ci_idx.rc" 2>/dev/null)"
+    [ -n "$rc" ] || { echo "check_ci_push_reuse: control for ${subj##*/} wrote no verdict - mutants not_measured"; rm -rf "${work:?}"; exit 1; }
+    [ "$rc" -ne 124 ] || { echo "check_ci_push_reuse: the table timed out after ${RUN_TIMEOUT}s on an unmutated copy of ${subj##*/} - mutants not_measured"; rm -rf "${work:?}"; exit 1; }
+    [ "$rc" -eq 0 ] || { echo "check_ci_push_reuse: an unmutated copy of ${subj##*/} turns the table red (rc $rc) - mutants not_measured"; rm -rf "${work:?}"; exit 1; }
+  done
+  # #4919: the mutant tables are independent (each its own mutated copy and its own mktemp table), so
+  # they run PUSH_REUSE_JOBS at a time, and a mutant table stops at its first failed row
+  # (PUSH_REUSE_FAIL_FAST), starting with the subject's own section (PUSH_REUSE_FIRST_SECTION) while
+  # still keeping every other section in the loop: a kill needs only rc != 0, and a SURVIVOR still
+  # runs every row. Verdicts are printed in marker order after all have finished. No case is dropped.
   i=0
   while [ "$i" -lt "$total" ]; do
     i=$((i+1))
     IFS=$'\t' read -r subj m <"$work/m$i.what"
     # A mutation that changes nothing is an error, never a survivor and never a kill.
     if cmp -s "$subj" "$work/m$i.sh"; then echo nochange >"$work/m$i.rc"; continue; fi
+    fsec="$(first_section_for "$subj")"
     while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
-    ( export PUSH_REUSE_FAIL_FAST=1; run_as "$subj" "$work/m$i.sh" >"$work/m$i.rc" ) &
+    ( export PUSH_REUSE_FAIL_FAST=1 PUSH_REUSE_FIRST_SECTION="$fsec"; run_as "$subj" "$work/m$i.sh" >"$work/m$i.rc" ) &
   done
   wait
   i=0
@@ -140,18 +161,21 @@ crun()  { printf '{"status":"%s","conclusion":%s,"head_sha":"%s","completed_at":
 sjobs() { # sjobs <n>... -> a jobs body whose workspace-test-shard (n, 4) jobs all succeeded (the queue run really tested)
   local n; { for n in "$@"; do printf '{"name":"workspace-test-shard (%s, 4)","conclusion":"success"}\n' "$n"; done; printf '{"name":"gate","conclusion":"success"}\n'; } | jq -s '{jobs: .}'
 }
+SJOBS_1234="$(sjobs 1 2 3 4)"
 canned() { # canned <suites-json-list> <runs-json-list>
   rm -f "${T:?}/canned/suites.FAIL" "${T:?}/canned/runs.FAIL" "${T:?}/canned/mgjobs.FAIL" "${T:?}/canned/calls"
   printf '{"check_suites":[%s]}' "$1" >"$T/canned/suites.json"
   printf '{"check_runs":[%s]}' "$2" >"$T/canned/runs.json"
-  sjobs 1 2 3 4 >"$T/canned/mgjobs.json"
+  printf '%s\n' "$SJOBS_1234" >"$T/canned/mgjobs.json"
 }
 look() { OUT="$(bash "$LOOKUP" o/r "${1:-$SHA}" 2>"$T/err")"; RC=$?; ERR="$(cat "$T/err")"; }
 flat() { tr '\n' ' ' <<<"$1" | sed 's/ $//'; }
+CI="$ROOT/.github/workflows/ci.yml"
 
 echo "check_ci_push_reuse: T36, a push to main reuses the merge queue's workspace-test on the same sha"
 
 # -- L: the lookup ---------------------------------------------------------------------------------
+sec_L() {
 canned "$(suite 50 "$QUEUE"),$(suite 60 main)" \
        "$(crun completed '"success"' $SHA 2026-10-04T10:00:00Z 50 7001),$(crun completed '"failure"' $SHA 2026-10-04T11:00:00Z 60 7002)"
 look
@@ -246,10 +270,16 @@ look
 want "L18 a failed verdict is still printed without a jobs call (only a success is checked for citation)" \
      "--mg-run 7019 --mg-sha $SHA --mg-conclusion failure" "$(flat "$OUT")"
 want "L18 and it cost 2 API calls" 2 "$(wc -l <"$T/canned/calls" | tr -d ' ')"
+}
 
 # -- D: the decision -------------------------------------------------------------------------------
+sec_D() {
 mkrepo() { # mkrepo <dir> -> a two-commit repo whose push diff is docs-only (today's tier: none, no cargo)
   git init -q -b main "$1"
+  git -C "$1" config core.hooksPath /dev/null
+  git -C "$1" config commit.gpgsign false
+  git -C "$1" config gc.auto 0
+  git -C "$1" config maintenance.auto false
   git -C "$1" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
   mkdir -p "$1/docs/roadmaps"; printf 'x: 1\n' >"$1/docs/roadmaps/x.yaml"
   git -C "$1" add docs; git -C "$1" -c user.name=t -c user.email=t@t commit -q -m docs
@@ -300,7 +330,10 @@ OUT="$(GREF=refs/heads/main GSHA=$H tier --mg-run 7001 --mg-sha "$H" --mg-conclu
 want "T3 a branch push (refs/heads/main) still reuses" "tier=reuse" "$(grep '^tier=' <<<"$OUT")"
 
 # a root commit: today's tier is full (no diff can be derived); a refused result keeps it full
-git init -q -b main "$T/root"; git -C "$T/root" -c user.name=t -c user.email=t@t commit -q --allow-empty -m only
+git init -q -b main "$T/root"
+git -C "$T/root" config core.hooksPath /dev/null
+git -C "$T/root" config commit.gpgsign false
+git -C "$T/root" -c user.name=t -c user.email=t@t commit -q --allow-empty -m only
 OUT="$(cd "$ROOT" && env -u GITHUB_SHA PUSH_BEFORE=0000000000000000000000000000000000000000 bash "$TIER" --event push --repo-root "$T/root" --mg-run 7001 --mg-sha "$H" --mg-conclusion success 2>&1)"
 want "D8 a refused result on a root commit keeps today's full" "tier=full" "$(grep '^tier=' <<<"$OUT")"
 
@@ -318,8 +351,10 @@ want "D9b merge_group + PR head success, NON-EMPTY diff (root manifest) -> full"
 printf 'docs/audits/a.md\n' >"$T/d.txt"
 OUT="$(cd "$ROOT" && bash "$TIER" --event pull_request --repo-root "$T/r" --diff-from "$T/d.txt" --mg-run 7001 --mg-sha "$Q" --mg-conclusion success 2>&1)"
 hasnt "D11 pull_request ignores --mg-*: never reuse" "tier=reuse" "$OUT"
+}
 
 # -- W: the CI wiring ------------------------------------------------------------------------------
+sec_W() {
 SEC="$ROOT/ci/sections.yml"
 want "W1 the tier step's push arm calls the lookup for GITHUB_SHA" 1 \
      "$(grep -cF 'bash scripts/ci_mg_workspace_result.sh "${GITHUB_REPOSITORY}" "${GITHUB_SHA}"' "$SEC")"
@@ -328,9 +363,10 @@ want "W2 a failed lookup is not fatal to the step (it falls to today's tier)" 1 
 W3PAT="push) printf 'cited merge_group run: %s"
 if grep -qF "$W3PAT" "$SEC"; then w3=1; else w3=0; fi
 want "W3 the reuse step labels a push citation as a merge_group run, not a PR head" 1 "$w3"
+}
 
 # -- A: the aggregator still refuses a split tier --------------------------------------------------
-CI="$ROOT/.github/workflows/ci.yml"
+sec_A() {
 agg="$(awk '/set -- \$tiers/{p=1} p{print} /is not owed/{exit}' "$CI" | sed 's/^ *//')"
 has "A0 the aggregator's tier rule was found in ci.yml" 'the shards disagree' "$agg"
 # run the extract as its own script (no eval): its `exit` ends that script, and $tiers is its env
@@ -340,11 +376,16 @@ agg_run reuse reuse quick; want "A1 a split tier (reuse reuse quick) -> RED" 1 "
 agg_run reuse full reuse;  want "A2 a split tier (reuse full reuse) -> RED" 1 "$RC"
 agg_run reuse reuse reuse; want "A3 all three shards reuse -> green, Σ not owed" 0 "$RC"
 SHARDS=3 tiers=" reuse reuse" bash "$T/agg.sh" >/dev/null 2>&1; want "A4 fewer tier files than shards -> RED (a shard that never reported)" 1 "$?"
+}
 
 # -- P: x86-main + determinism on push (#4748), scripts/ci_mg_reuse.sh decide-push ----------------
+sec_PR() {
 # A repo with base A, parent B, pushed commit S, a side commit X and a merge M of B and X.
 git init -q -b main "$T/pr"
-gc() { git -C "$T/pr" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+git -C "$T/pr" config core.hooksPath /dev/null
+git -C "$T/pr" config gc.auto 0
+git -C "$T/pr" config maintenance.auto false
+gc() { git -C "$T/pr" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
 gc commit -q --allow-empty -m A; gc commit -q --allow-empty -m B; PB0="$(git -C "$T/pr" rev-parse HEAD)"
 gc commit -q --allow-empty -m S; PS0="$(git -C "$T/pr" rev-parse HEAD)"
 PA0="$(git -C "$T/pr" rev-parse HEAD~2)"
@@ -364,7 +405,20 @@ jobsf() { # jobsf <run-id> <sha> <extra-total> < "name<TAB>conclusion" lines
 }
 REAL=$'mg-reuse\tsuccess\nx86-main\tsuccess\nx86-main-advisories\tskipped\ndeterminism\tsuccess\nmac-check\tsuccess\ngate\tsuccess\nci / gate\tsuccess'
 real() { printf '%s\n' "$REAL" | sed "s|^$1\t.*|$1\t$2|"; }
-green() { runsf 0 "$(mgrun 9001 "${1:-$PS0}" completed "${2:-$PB0}" 2026-10-06T09:00:00Z)"; printf '%s\n' "$REAL" | jobsf 9001 "${1:-$PS0}" 0; }
+# Precompute the default green runs.json / jobs.json once to avoid re-running jq on every P/R row.
+runsf 0 "$(mgrun 9001 "$PS0" completed "$PB0" 2026-10-06T09:00:00Z)"
+GREEN_RUNS="$(<"$T/p/runs.json")"
+printf '%s\n' "$REAL" | jobsf 9001 "$PS0" 0
+GREEN_JOBS="$(<"$T/p/jobs.json")"
+green() {
+  if [ $# -eq 0 ]; then
+    printf '%s\n' "$GREEN_RUNS" >"$T/p/runs.json"
+    printf '%s\n' "$GREEN_JOBS" >"$T/p/jobs.json"
+  else
+    runsf 0 "$(mgrun 9001 "${1:-$PS0}" completed "${2:-$PB0}" 2026-10-06T09:00:00Z)"
+    printf '%s\n' "$REAL" | jobsf 9001 "${1:-$PS0}" 0
+  fi
+}
 pd() { # pd [event] [ref] [sha] [before]
   OUT="$(bash "$MG" decide-push --event "${1:-push}" --ref "${2:-refs/heads/main}" --sha "${3:-$PS0}" --before "${4:-$PB0}" \
     --runs "$T/p/runs.json" --jobs "$T/p/jobs.json" --repo-root "$T/pr" 2>&1)"; RC=$?
@@ -414,8 +468,10 @@ green; mgcanned; rp not-a-sha; no "R4 a sha that is not 40 hex" "not a 40-hex sh
 want "R4 and no API call was made" 0 "$CALLS"
 OUT="$(bash "$MG" resolve-push --event pull_request --ref refs/heads/main --sha "$PS0" --before "$PB0" --repo o/r 2>&1)"
 has "R5 a non-push event refuses without a call" "x86=0" "$OUT"
+}
 
 # -- X: the ci.yml wiring for the push arm (its verdict and job wiring also run in ci_mg_reuse.sh --self-test)
+sec_X() {
 # X1 is scoped to the job: mg-reuse's own 4-space `if:` key, never a string found anywhere in the file.
 mgif() { awk '/^  [A-Za-z0-9_-]+:$/ {j = $1} j == "mg-reuse:" && /^    if:/ {sub(/^    /, ""); print; exit}' "$1"; }
 X1WANT="if: github.event_name == 'push' && github.ref == 'refs/heads/main'"
@@ -435,6 +491,40 @@ want "X3 both verdict copies (ci / gate and gate) accept a push reuse only, neve
 want "X3b no verdict copy still names merge_group:success:1:1" 0 "$(grep -cF 'merge_group:success:1:1' "$CI")"
 bash "$ROOT/scripts/ci_mg_reuse.sh" --self-test >"$T/mgst" 2>&1; rc=$?
 want "X4 ci_mg_reuse.sh --self-test (verdict rows incl. push, job wiring) is green" 0 "$rc"
+}
+
+# Run all 6 sections. When invoked bare (not fail-fast, not inside --self-test), run the 4
+# independent buckets (L+PR, D, W+A, X) concurrently and replay output in exact canonical order
+# (L -> D -> W -> A -> PR -> X). Inside --self-test (PUSH_REUSE_FAIL_FAST=1), rotate the starting
+# section to the mutated subject's section first while still keeping every remaining section in the
+# loop (so any surviving mutant executes 100% of all rows).
+if [ "${PUSH_REUSE_FAIL_FAST:-0}" != 1 ] && [ "${PUSH_REUSE_IN_SELFTEST:-0}" != 1 ]; then
+  ( fails=0; sec_L >"$T/s_L.out" 2>&1; echo "$fails" >"$T/s_L.f"
+    fails=0; sec_PR >"$T/s_PR.out" 2>&1; echo "$fails" >"$T/s_PR.f" ) &
+  ( fails=0; sec_D >"$T/s_D.out" 2>&1; echo "$fails" >"$T/s_D.f" ) &
+  ( fails=0; sec_W >"$T/s_W.out" 2>&1; echo "$fails" >"$T/s_W.f"
+    fails=0; sec_A >"$T/s_A.out" 2>&1; echo "$fails" >"$T/s_A.f" ) &
+  ( fails=0; sec_X >"$T/s_X.out" 2>&1; echo "$fails" >"$T/s_X.f" ) &
+  wait
+  for _k in L D W A PR X; do
+    [ -f "$T/s_${_k}.out" ] && cat "$T/s_${_k}.out"
+    if [ -s "$T/s_${_k}.f" ] && read -r _sf <"$T/s_${_k}.f"; then
+      fails=$((fails + _sf))
+    else
+      fails=$((fails + 1))
+      printf '  FAIL  section %s left no verdict\n' "$_k"
+    fi
+  done
+else
+  case "${PUSH_REUSE_FIRST_SECTION:-L}" in
+    D) sec_order=(sec_D sec_L sec_W sec_A sec_PR sec_X) ;;
+    P) sec_order=(sec_PR sec_X sec_L sec_D sec_W sec_A) ;;
+    *) sec_order=(sec_L sec_D sec_W sec_A sec_PR sec_X) ;;
+  esac
+  for _sec in "${sec_order[@]}"; do
+    "$_sec"
+  done
+fi
 
 if [ "$fails" -eq 0 ]; then
   echo "check_ci_push_reuse: OK - push reuses only a merge-queue success on its own sha (x86-main + determinism: only a real run); every doubt runs it"
