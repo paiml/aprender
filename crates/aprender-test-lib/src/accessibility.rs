@@ -22,6 +22,24 @@ pub const MIN_CONTRAST_UI: f32 = 3.0;
 /// Minimum interactive target size in CSS px (WCAG 2.5.8 AA).
 pub const MIN_TARGET_SIZE_CSS_PX: f32 = 24.0;
 
+/// Minimum character length for `<meta name="description">` (#7556).
+pub const SEO_META_DESC_MIN_LEN: usize = 50;
+/// Maximum character length for `<meta name="description">` (#7556).
+pub const SEO_META_DESC_MAX_LEN: usize = 160;
+/// Documented SEO audit weights summing to 100 (#7556).
+pub const SEO_AUDIT_WEIGHTS: [(&str, u8); 6] = [
+    ("title-present", 20),
+    ("meta-description", 20),
+    ("single-h1", 15),
+    ("html-lang", 15),
+    ("viewport-meta", 15),
+    ("image-alts", 15),
+];
+/// Accessibility category weight in the combined score (sums with `SEO_CATEGORY_WEIGHT` to 100).
+pub const ACCESSIBILITY_CATEGORY_WEIGHT: u8 = 50;
+/// SEO category weight in the combined score (sums with `ACCESSIBILITY_CATEGORY_WEIGHT` to 100).
+pub const SEO_CATEGORY_WEIGHT: u8 = 50;
+
 /// Color represented as RGB values
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Color {
@@ -1008,6 +1026,121 @@ impl FlashDetector {
             warning,
         }
     }
+}
+
+/// Outcome of a single weighted SEO audit check (#7556).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeoCheck {
+    pub id: &'static str,
+    pub weight: u8,
+    pub passed: bool,
+}
+
+/// Deterministic Lighthouse-equivalent SEO audit result (0-100, #7556).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeoAudit {
+    pub checks: Vec<SeoCheck>,
+    pub score: u8,
+}
+
+impl SeoAudit {
+    /// Run all documented SEO checks against `html` and compute the weighted score.
+    #[must_use]
+    pub fn run(html: &str) -> Self {
+        let tags = scan_tags(html);
+        let outcomes = [
+            seo_title_present(html, &tags),
+            meta_content(&tags, "description").is_some_and(|c| {
+                (SEO_META_DESC_MIN_LEN..=SEO_META_DESC_MAX_LEN)
+                    .contains(&markup_decode(&c).trim().chars().count())
+            }),
+            tags.iter().filter(|t| !t.closing && t.name == "h1").count() == 1,
+            tags.iter()
+                .filter(|t| !t.closing && t.name == "html")
+                .any(|t| markup_attr(t.attrs, "lang").is_some_and(|v| !v.trim().is_empty())),
+            meta_content(&tags, "viewport")
+                .is_some_and(|c| c.to_ascii_lowercase().contains("width=")),
+            tags.iter()
+                .filter(|t| !t.closing && t.name == "img")
+                .all(|t| markup_attr(t.attrs, "alt").is_some() || img_exempt(t.attrs)),
+        ];
+        let checks: Vec<SeoCheck> = SEO_AUDIT_WEIGHTS
+            .iter()
+            .zip(outcomes)
+            .map(|(&(id, weight), passed)| SeoCheck { id, weight, passed })
+            .collect();
+        let earned: u16 = checks
+            .iter()
+            .filter(|c| c.passed)
+            .map(|c| u16::from(c.weight))
+            .sum();
+        let total: u16 = checks.iter().map(|c| u16::from(c.weight)).sum();
+        let score = total
+            .checked_div(total)
+            .map_or(0, |_| u8::try_from(earned * 100 / total).unwrap_or(100));
+        Self { checks, score }
+    }
+
+    /// True when every SEO check passes and score is at least 80.
+    #[must_use]
+    pub fn passes(&self) -> bool {
+        self.checks.iter().all(|c| c.passed) && self.score >= 80
+    }
+}
+
+/// Weighted accessibility, SEO, and combined category scores (0-100, #7556).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CategoryScores {
+    pub accessibility: u8,
+    pub seo: u8,
+    pub combined: u8,
+}
+
+impl CategoryScores {
+    /// Combine an `AccessibilityAudit` and `SeoAudit` using the documented category weights.
+    #[must_use]
+    pub fn from_audits(a11y: &AccessibilityAudit, seo: &SeoAudit) -> Self {
+        let num = u16::from(a11y.score.min(100)) * u16::from(ACCESSIBILITY_CATEGORY_WEIGHT)
+            + u16::from(seo.score.min(100)) * u16::from(SEO_CATEGORY_WEIGHT);
+        let den = u16::from(ACCESSIBILITY_CATEGORY_WEIGHT) + u16::from(SEO_CATEGORY_WEIGHT);
+        Self {
+            accessibility: a11y.score,
+            seo: seo.score,
+            combined: u8::try_from(num / den).unwrap_or(100),
+        }
+    }
+
+    /// Run HTML accessibility checks (markup, landmarks, focus order) and SEO audit on `html`.
+    #[must_use]
+    pub fn audit_html(html: &str) -> Self {
+        let mut a11y = AccessibilityAudit::new();
+        a11y.check_markup(html);
+        a11y.check_landmarks(html);
+        a11y.check_focus_order(html);
+        Self::from_audits(&a11y, &SeoAudit::run(html))
+    }
+}
+
+fn seo_title_present(html: &str, tags: &[Tag<'_>]) -> bool {
+    tags.iter().enumerate().any(|(i, open)| {
+        !open.closing
+            && open.name == "title"
+            && tags[i + 1..]
+                .iter()
+                .find(|c| c.closing && c.name == "title")
+                .is_some_and(|close| {
+                    !markup_decode(&strip_tags(&html[open.end..close.start]))
+                        .trim()
+                        .is_empty()
+                })
+    })
+}
+
+fn meta_content(tags: &[Tag<'_>], name: &str) -> Option<String> {
+    tags.iter()
+        .filter(|t| !t.closing && t.name == "meta")
+        .find(|t| markup_attr(t.attrs, "name").is_some_and(|n| n.trim().eq_ignore_ascii_case(name)))
+        .and_then(|t| markup_attr(t.attrs, "content"))
 }
 
 #[cfg(test)]
@@ -2455,5 +2588,145 @@ mod focus_order_rule_tests {
         b.check_focus_order(html);
         assert_eq!(a.score, b.score);
         assert_eq!(a.issues.len(), b.issues.len());
+    }
+}
+
+#[cfg(test)]
+mod seo_and_category_score_tests {
+    use super::*;
+
+    const CLEAN: &str = concat!(
+        r#"<!doctype html><html lang="en"><head>"#,
+        r#"<title>Probar Demo</title>"#,
+        r#"<meta name="description" content="A clean test fixture page used to verify deterministic accessibility and SEO scoring in Probar.">"#,
+        r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#,
+        r#"</head><body><main><h1>Probar</h1><img src="a.png" alt="Logo"></main></body></html>"#,
+    );
+
+    #[test]
+    fn seo_weights_sum_to_100_and_clean_page_scores_100() {
+        let seo_sum: u16 = SEO_AUDIT_WEIGHTS.iter().map(|(_, w)| u16::from(*w)).sum();
+        assert_eq!(seo_sum, 100);
+        assert_eq!(
+            u16::from(ACCESSIBILITY_CATEGORY_WEIGHT) + u16::from(SEO_CATEGORY_WEIGHT),
+            100
+        );
+        let seo = SeoAudit::run(CLEAN);
+        assert_eq!(seo.score, 100);
+        assert!(seo.passes());
+        assert_eq!(seo.checks.len(), SEO_AUDIT_WEIGHTS.len());
+        assert_eq!(
+            CategoryScores::audit_html(CLEAN),
+            CategoryScores {
+                accessibility: 100,
+                seo: 100,
+                combined: 100
+            }
+        );
+    }
+
+    #[test]
+    fn seo_planted_failure_of_each_audit_lowers_score() {
+        let short = "x".repeat(SEO_META_DESC_MIN_LEN - 1);
+        let long = "x".repeat(SEO_META_DESC_MAX_LEN + 1);
+        let desc = r#"<meta name="description" content="A clean test fixture page used to verify deterministic accessibility and SEO scoring in Probar.">"#;
+        let vp = r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#;
+        let cases: Vec<(&str, u8, String)> = vec![
+            (
+                "title-present",
+                20,
+                CLEAN.replace("<title>Probar Demo</title>", ""),
+            ),
+            ("title-present", 20, CLEAN.replace("Probar Demo", "&nbsp;")),
+            ("meta-description", 20, CLEAN.replace(desc, "")),
+            (
+                "meta-description",
+                20,
+                CLEAN.replace(
+                    desc,
+                    &format!(r#"<meta name="description" content="{short}">"#),
+                ),
+            ),
+            (
+                "meta-description",
+                20,
+                CLEAN.replace(
+                    desc,
+                    &format!(r#"<meta name="description" content="{long}">"#),
+                ),
+            ),
+            (
+                "single-h1",
+                15,
+                CLEAN.replace("<h1>Probar</h1>", "<p>No heading</p>"),
+            ),
+            (
+                "single-h1",
+                15,
+                CLEAN.replace("<h1>Probar</h1>", "<h1>A</h1><h1>B</h1>"),
+            ),
+            ("html-lang", 15, CLEAN.replace(r#" lang="en""#, "")),
+            (
+                "html-lang",
+                15,
+                CLEAN.replace(r#"lang="en""#, r#"lang="  ""#),
+            ),
+            ("viewport-meta", 15, CLEAN.replace(vp, "")),
+            (
+                "viewport-meta",
+                15,
+                CLEAN.replace("width=device-width, ", ""),
+            ),
+            ("image-alts", 15, CLEAN.replace(r#" alt="Logo""#, "")),
+        ];
+        for (id, weight, html) in cases {
+            let seo = SeoAudit::run(&html);
+            assert_eq!(seo.score, 100 - weight, "{id}: {:?}", seo.checks);
+            assert!(!seo.passes());
+            assert!(seo.checks.iter().any(|c| c.id == id && !c.passed), "{id}");
+            assert!(CategoryScores::audit_html(&html).combined < 100, "{id}");
+        }
+    }
+
+    #[test]
+    fn a11y_planted_failure_lowers_combined_score() {
+        let no_main = CLEAN
+            .replace("<main>", "<div>")
+            .replace("</main>", "</div>");
+        let cat = CategoryScores::audit_html(&no_main);
+        assert_eq!(cat.seo, 100);
+        assert!(cat.accessibility < 100 && cat.combined < 100);
+        let mut a11y = AccessibilityAudit::new();
+        a11y.check_contrast(&[(
+            Color::new(0x99, 0x99, 0x99),
+            Color::new(255, 255, 255),
+            "hint",
+        )]);
+        let from_audits = CategoryScores::from_audits(&a11y, &SeoAudit::run(CLEAN));
+        assert_eq!(from_audits.seo, 100);
+        assert!(from_audits.accessibility < 100 && from_audits.combined < 100);
+    }
+
+    #[test]
+    fn seo_and_combined_same_page_same_score_twice() {
+        for html in [CLEAN, r#"<div><img src="x.png"></div>"#] {
+            assert_eq!(SeoAudit::run(html), SeoAudit::run(html));
+            assert_eq!(
+                CategoryScores::audit_html(html),
+                CategoryScores::audit_html(html)
+            );
+        }
+    }
+
+    #[test]
+    fn seo_all_failing_scores_zero_and_decorative_img_passes() {
+        let bad = SeoAudit::run(r#"<div><img src="x.png"></div>"#);
+        assert_eq!(bad.score, 0);
+        assert!(!bad.passes());
+        let decorative = CLEAN.replace(
+            r#"<img src="a.png" alt="Logo">"#,
+            r#"<img src="a.png" alt=""><img src="b.png" role="presentation">"#,
+        );
+        assert_eq!(SeoAudit::run(&decorative).score, 100);
     }
 }
