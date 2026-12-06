@@ -1,0 +1,109 @@
+metadata:
+  kind: pattern
+  version: 1.0.0
+  created: '2026-12-06'
+  author: PAIML Engineering
+  description: SIM-L1 — Yoshida 4th-order symplectic Earth-Sun drift bound and cross-target bit-exact hash chain; planted explicit Euler must fail
+  references:
+  - 'Yoshida (1990) Construction of higher order symplectic integrators, Phys. Lett. A 150, 262-268'
+equations:
+  yoshida_step:
+    formula: 'S(dt) = L(w1 dt) ∘ L(w0 dt) ∘ L(w1 dt), L(h) = velocity-Verlet of size h, w1 = 1/(2 - 2^(1/3)), w0 = -2^(1/3) w1'
+    domain: state ∈ R^4 (x, y, vx, vy), dt > 0
+    codomain: R^4
+    invariants: []
+  energy_drift:
+    formula: 'drift_k = |E_k - E_0| / |E_0|, E = (vx^2 + vy^2)/2 - GM/r, GM = 4 pi^2 AU^3/yr^2'
+    domain: k ∈ 1..N
+    codomain: R>=0
+    invariants: []
+  canonical_hash:
+    formula: 'h_k = SHA-256(h_(k-1) || bits(x_k) || bits(y_k) || bits(vx_k) || bits(vy_k)), bits little-endian u64 with -0 -> +0 and every NaN -> 0x7ff8000000000000, h_(-1) = 0^32'
+    domain: k ∈ 0..N
+    codomain: 32 bytes
+    invariants: []
+proof_obligations:
+- id: SYD-INV-001
+  type: invariant
+  property: Yoshida energy drift bound
+  formal: '∀ k ≤ 10000, dt = 2.5e-4 yr, Earth-Sun e = 0.01671022: drift_k < 1e-11'
+  applies_to: energy_drift
+- id: SYD-INV-002
+  type: invariant
+  property: Cross-target bit-exactness
+  formal: 'h_10000(x86_64) = h_10000(aarch64) = h_10000(wasm32) = pinned literal'
+  applies_to: canonical_hash
+- id: SYD-INV-003
+  type: invariant
+  property: Planted Euler falsifier
+  formal: 'explicit Euler at the same dt and tolerance has drift_k > 1e-11 for some k ≤ 50'
+  applies_to: energy_drift
+- id: SYD-INV-004
+  type: invariant
+  property: Canonical float encoding
+  formal: 'hash(-0.0) = hash(+0.0) ∧ hash(NaN_a) = hash(NaN_b) ∧ hash(1.0) ≠ hash(-1.0)'
+  applies_to: canonical_hash
+- id: SYD-INV-005
+  type: invariant
+  property: No std transcendentals in the kernel
+  formal: 'sim.rs contains no sin, cos, tan, exp, ln, log, powf, powi, cbrt, atan, hypot or mul_add call'
+  applies_to: yoshida_step
+enforcement:
+  drift_bound:
+    description: Yoshida max relative energy drift over 10,000 steps is below 1e-11
+    check: tests::sim_yoshida::yoshida_energy_drift_below_1e_11
+    severity: ERROR
+  golden_pinned:
+    description: Final chain hash equals the pinned literal (run on every target)
+    check: tests::sim_yoshida::yoshida_chain_hash_is_pinned
+    severity: ERROR
+  euler_falsifier:
+    description: Planted Euler exceeds the drift bound by step 50
+    check: tests::sim_yoshida::planted_euler_fails_drift_by_step_50
+    severity: ERROR
+  canonical_encoding:
+    description: -0 and NaN payloads fold to one encoding
+    check: tests::sim_yoshida::canonical_hash_folds_zero_and_nan
+    severity: ERROR
+  no_transcendentals:
+    description: Kernel source has no banned std math call
+    check: tests::sim_yoshida::kernel_source_bans_std_transcendentals
+    severity: ERROR
+falsification_tests:
+- id: FALSIFY-SYD-001
+  rule: Yoshida energy drift bound
+  prediction: max relative drift over 10,000 steps at dt 2.5e-4 yr is below 1e-11
+  test: cargo test -p aprender-contracts --test sim_yoshida yoshida_energy_drift_below_1e_11
+  if_fails: wrong coefficients, a non-symplectic sub-step, or a reordered leapfrog
+- id: FALSIFY-SYD-002
+  rule: Cross-target bit-exactness
+  prediction: the 10,000-step chain hash equals the pinned literal on x86_64, aarch64 and wasm32
+  test: cargo test -p aprender-contracts --test sim_yoshida yoshida_chain_hash_is_pinned
+  if_fails: a libm transcendental, an FMA, or a non-canonical float encoding entered the kernel
+- id: FALSIFY-SYD-003
+  rule: Planted Euler falsifier
+  prediction: explicit Euler fails the 1e-11 bound by step 50 and Yoshida never does
+  test: cargo test -p aprender-contracts --test sim_yoshida planted_euler_fails_drift_by_step_50
+  if_fails: the drift check cannot tell a symplectic integrator from a drifting one
+- id: FALSIFY-SYD-004
+  rule: Canonical float encoding
+  prediction: -0.0 and +0.0 hash alike, every NaN hashes alike, 1.0 and -1.0 differ
+  test: cargo test -p aprender-contracts --test sim_yoshida canonical_hash_folds_zero_and_nan
+  if_fails: raw to_bits fed to the hasher
+- id: FALSIFY-SYD-005
+  rule: No std transcendentals
+  prediction: no banned call appears in crates/aprender-contracts/src/sim.rs
+  test: cargo test -p aprender-contracts --test sim_yoshida kernel_source_bans_std_transcendentals
+  if_fails: a libm call was added to the kernel
+qa_gate:
+  id: F-SYD-001
+  name: Yoshida Drift Contract
+  description: Drift, golden-hash, Euler-falsifier, encoding and math-ban falsifiers for the SIM-L1 kernel
+  checks:
+  - drift_bound
+  - golden_pinned
+  - euler_falsifier
+  - canonical_encoding
+  - no_transcendentals
+  pass_criteria: All 5 falsification tests pass
+  falsification: Replace Yoshida4 with ExplicitEuler in the drift test

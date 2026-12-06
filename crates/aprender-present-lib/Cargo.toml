@@ -20,6 +20,8 @@ serde_json = { workspace = true }
 wgpu = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
 aprender-legacy-codec = { workspace = true }
+# SIM-L1: the Sim trait, canonical hasher and Yoshida kernel live in aprender-contracts and are re-exported as `sim`.
+provable-contracts = { path = "../aprender-contracts", package = "aprender-contracts" }
 zstd = { version = "0.14", optional = true }
 
 [features]
@@ -46,7 +48,6 @@ console_error_panic_hook = { workspace = true }
 getrandom = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
-provable-contracts = { path = "../aprender-contracts", package = "aprender-contracts" }
 presentar-test = { path = "../aprender-present-test", package = "aprender-present-test" }
 sha2 = "0.10"
 hex = "0.4"

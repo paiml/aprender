@@ -75,6 +75,8 @@ pub use presentar_core::*;
 pub use presentar_layout as layout;
 pub use presentar_widgets as widgets;
 pub use presentar_yaml as yaml;
+/// SIM-L1: deterministic simulation kernel (`Sim`, canonical hasher, Yoshida), defined in aprender-contracts.
+pub use provable_contracts::sim;
 
 pub mod browser;
 
