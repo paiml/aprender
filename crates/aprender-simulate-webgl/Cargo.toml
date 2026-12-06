@@ -9,6 +9,8 @@ rust-version.workspace = true
 description = "WebGL2 + WASM 3D orbital mechanics renderer for aprender-simulate"
 keywords = ["simulation", "webgl2", "wasm", "orbit", "visualization"]
 categories = ["simulation", "wasm", "rendering"]
+# Browser demo bundle, not a library in the crates.io cascade. Not in TIERS[]; publish = false keeps R1 green.
+publish = false
 
 [lib]
 # cdylib -> `wasm-bindgen --target web` produces the browser loader + wasm.
