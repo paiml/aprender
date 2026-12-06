@@ -574,7 +574,7 @@ publish_release() {
     # to publish. The night's cleanroom-cpu and assets lanes are LAB (#5147: #5151, #5152) and are not read.
     if rehearsal; then
         grep -qxF "PASS $t $mc" "$AP/preflight-pass" 2>/dev/null || die "no preflight PASS for $t at $mc -- the release stays a draft"
-        say "WOULD gh release edit $t --repo $REPO --draft=false"
+        say "WOULD gh release edit $t --repo $REPO --draft=false --latest"
         return
     fi
     IFS= read -r crun < "$AP/cleanroom-run-id" 2>/dev/null || crun=""
@@ -586,7 +586,7 @@ publish_release() {
     [ "$rc" -eq 0 ] || die "check_release_assets.sh $t rc=$rc at publish (1 = missing, 2 = could not read) -- the release stays a draft"
     d=$(gh release view "$t" --repo "$REPO" --json isDraft -q .isDraft) || d=""
     [ "$d" = true ] || die "release $t reads isDraft='${d:-unreadable}' at publish: it is not the train's draft"
-    gh release edit "$t" --repo "$REPO" --draft=false >> "$LOG" 2>&1 || die "publishing the draft $t failed"
+    gh release edit "$t" --repo "$REPO" --draft=false --latest >> "$LOG" 2>&1 || die "publishing the draft $t failed"
 }
 if run_step publish; then
   publish_release "$T" "$MC"
