@@ -27,6 +27,7 @@ fn extract_extended_model_paths(command: &ExtendedCommands) -> Vec<PathBuf> {
                 | LlmSubcommand::ShapeCheck { .. }
                 | LlmSubcommand::Parity { .. } => vec![],
             },
+            TestSubcommand::Bundle { .. } => vec![],
         },
         ExtendedCommands::CompareHf { file, .. }
         | ExtendedCommands::Chat { file, .. }

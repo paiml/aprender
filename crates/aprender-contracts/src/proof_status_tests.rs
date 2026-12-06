@@ -1541,3 +1541,63 @@ fn skip_char_literal_pins_each_branch() {
     assert_eq!(super::skip_char_literal(b"'a' 'b'", 0), 3);
     assert_eq!(super::skip_char_literal(b"'", 0), 1);
 }
+
+#[test]
+fn contract_proof_status_in_reaches_l1_through_l5_without_cwd_globals() {
+    use crate::binding::parse_binding_str;
+    use crate::schema::parse_contract_str;
+
+    let base_yaml = "metadata:\n  version: \"1.0.0\"\n  description: t\n  references: [\"r\"]\nequations:\n  eq_a:\n    formula: \"y = x\"\n    lean_theorem: Theorems.Demo.EqA\n";
+    let c_l1 = parse_contract_str(base_yaml).unwrap();
+    assert_eq!(
+        contract_proof_status_in(&c_l1, None, None).proof_level,
+        ProofLevel::L1
+    );
+
+    let l2_yaml = format!(
+        "{base_yaml}proof_obligations:\n  - type: bound\n    property: p\nfalsification_tests:\n  - id: F-1\n    rule: r\n    prediction: p\n    test: t\n    if_fails: f\n"
+    );
+    let c_l2 = parse_contract_str(&l2_yaml).unwrap();
+    assert_eq!(
+        contract_proof_status_in(&c_l2, None, None).proof_level,
+        ProofLevel::L2
+    );
+
+    let l3_yaml = format!("{l2_yaml}kani_harnesses:\n  - id: K-1\n    obligation: p\n");
+    let c_l3 = parse_contract_str(&l3_yaml).unwrap();
+    assert_eq!(
+        contract_proof_status_in(&c_l3, None, None).proof_level,
+        ProofLevel::L3
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let domain_dir = tmp.path().join("ProvableContracts/Theorems/Demo");
+    std::fs::create_dir_all(&domain_dir).unwrap();
+    std::fs::write(
+        domain_dir.join("EqA.lean"),
+        "theorem eq_a : True := by trivial\n",
+    )
+    .unwrap();
+
+    let st_l4 = contract_proof_status_in(&c_l3, None, Some(tmp.path()));
+    assert_eq!(st_l4.proof_level, ProofLevel::L4);
+    assert_eq!(st_l4.lean_grounded, 1);
+
+    let binding = parse_binding_str(
+        "version: \"1.0.0\"\ntarget_crate: demo\nbindings:\n  - contract: demo-v1.yaml\n    equation: eq_a\n    status: implemented\n",
+    )
+    .unwrap();
+    let st_l5 = contract_proof_status_in(&c_l3, Some(&binding), Some(tmp.path()));
+    assert_eq!(st_l5.proof_level, ProofLevel::L5);
+    assert_eq!(st_l5.bindings_implemented, 1);
+    assert_eq!(st_l5.bindings_total, 1);
+    assert_eq!(st_l5.stem, "demo-v1");
+
+    let conflicting_reg = parse_binding_str(
+        "version: \"1.0.0\"\ntarget_crate: demo\nbindings:\n  - contract: other-v1.yaml\n    equation: eq_a\n    status: implemented\n  - contract: other-v1.yaml\n    equation: only_in_other\n    status: implemented\n",
+    )
+    .unwrap();
+    let st_unmatched = contract_proof_status_in(&c_l3, Some(&conflicting_reg), Some(tmp.path()));
+    assert_eq!(st_unmatched.proof_level, ProofLevel::L4);
+    assert_eq!(st_unmatched.bindings_implemented, 0);
+}

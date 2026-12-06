@@ -24,6 +24,7 @@ equations:
     - "inspect, debug, validate, lint, tensors, trace, diff, hex, tree, flow, explain do not write files"
     - "check, qa, qualify, bench, eval, canary, compare-hf, parity do not write files"
     - "list, gpu, tokenize, rosetta, diagnose, profile do not write files"
+    - "comply, test bundle (and score without --badge/--attestation) do not write files"
     - "Exit code 0 = success, 1 = validation/quality failure"
 
   # ── Mutating commands: must declare output path ─────────────────────────
@@ -37,6 +38,7 @@ equations:
     codomain: bool
     invariants:
     - "convert, export, import, quantize, merge, prune, compile, encrypt, decrypt require output"
+    - "score --badge/--attestation write only to their explicitly named OutputPath flags"
     - "finetune, distill, train, tune produce checkpoint directories"
     - "pull creates cache entry; rm deletes cache entry"
     - "No partial output: either complete file or nothing"

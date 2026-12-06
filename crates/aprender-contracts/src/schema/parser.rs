@@ -30,7 +30,7 @@ pub fn parse_contract(path: &Path) -> Result<Contract, ContractError> {
 /// tree does NOT hold (`contracts/external-corpora.yaml`). Adding a file here is
 /// how the corpus keeps ONE definition of "a contract file" — the census, the
 /// linter and the validator all read this list.
-const NON_CONTRACT_FILENAMES: [&str; 4] = [
+const NON_CONTRACT_FILENAMES: [&str; 5] = [
     "binding.yaml",
     "binding.yml",
     "external-corpora.yaml",
@@ -39,6 +39,8 @@ const NON_CONTRACT_FILENAMES: [&str; 4] = [
     // contracts / 0 errors to 1793 / 1, i.e. the corpus failed because its own vocabulary was parsed as a
     // member of it.
     "ontology.yaml",
+    // APR-SHARE-VERIFY-001: SHACL shape manifests sit alongside contract.yaml in share bundles.
+    "shapes.yaml",
 ];
 
 /// Is `path` a `.yaml` file the contract schema owns?
@@ -57,7 +59,9 @@ pub fn is_contract_yaml(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    !name.starts_with('.') && !NON_CONTRACT_FILENAMES.contains(&name)
+    !name.starts_with('.')
+        && !name.ends_with(".shapes.yaml")
+        && !NON_CONTRACT_FILENAMES.contains(&name)
 }
 
 /// Parse a YAML contract from a string.
@@ -608,5 +612,14 @@ falsification_tests: []
             contract.kani_harnesses[2].strategy,
             Some(KaniStrategy::Compositional)
         );
+    }
+
+    #[test]
+    fn shapes_files_are_excluded_from_contract_yaml_walker() {
+        assert!(!is_contract_yaml(Path::new("shapes.yaml")));
+        assert!(!is_contract_yaml(Path::new("bundles/demo/shapes.yaml")));
+        assert!(!is_contract_yaml(Path::new("assets/apr/demo.shapes.yaml")));
+        assert!(is_contract_yaml(Path::new("bundles/demo/contract.yaml")));
+        assert!(is_contract_yaml(Path::new("assets/apr/demo.contract.yaml")));
     }
 }

@@ -40,6 +40,7 @@ members = [
     "crates/aprender-contracts",
     "crates/aprender-contracts-macros",
     "crates/aprender-contracts-cli",
+    "crates/aprender-share-verify",
     # EPIC #4232: shared update check + `<bin> update` for every sovereign binary.
     "crates/aprender-update",
     # Explicit member (was implicit via path dep): clean-room GATE A0 strips path deps, so an
@@ -327,6 +328,8 @@ aprender-train-common = { path = "crates/aprender-train-common", version = "0.76
 aprender-train-distill = { path = "crates/aprender-train-distill", version = "0.76.0" }
 aprender-orchestrate = { path = "crates/aprender-orchestrate", version = "0.76.0" }
 aprender-contracts = { path = "crates/aprender-contracts", version = "0.76.0" }
+aprender-share-verify = { path = "crates/aprender-share-verify", version = "0.76.0" }
+apr-format = { path = "crates/apr-format", version = "0.76.0" }
 aprender-legacy-codec = { path = "crates/aprender-legacy-codec", version = "0.76.0" }
 aprender-build-sha = { path = "crates/aprender-build-sha", version = "0.76.0" }
 aprender-rollup = { path = "crates/aprender-rollup", version = "0.76.0" }

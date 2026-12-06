@@ -37,9 +37,7 @@ fn dispatch_core_command(cli: &Cli) -> Option<Result<(), CliError>> {
         return Some(result);
     }
 
-    // Sibling CLIs whose whole command surface used to be reachable only from
-    // their own binary (trueno-rag, trueno-zram).
-    if let Some(result) = dispatch_sibling_cli_commands(cli) {
+    if let Some(result) = dispatch_sibling_and_verify(cli) {
         return Some(result);
     }
 
@@ -52,6 +50,45 @@ fn dispatch_core_command(cli: &Cli) -> Option<Result<(), CliError>> {
     contract_post_side_effect_classification!(&());
     contract_post_output_format_fidelity!(&());
     None
+}
+
+fn dispatch_sibling_and_verify(cli: &Cli) -> Option<Result<(), CliError>> {
+    dispatch_share_verify_commands(cli).or_else(|| dispatch_sibling_cli_commands(cli))
+}
+
+/// Dispatch `apr comply` and `apr score` shareable-bundle verification verbs.
+fn dispatch_share_verify_commands(cli: &Cli) -> Option<Result<(), CliError>> {
+    match cli.command.as_ref() {
+        Commands::Comply {
+            target,
+            strict,
+            format,
+            lcov,
+        } => Some(crate::commands::share_verify::run_comply(
+            target.as_path(),
+            *strict,
+            *format,
+            cli.json,
+            lcov.as_deref(),
+        )),
+        Commands::Score {
+            target,
+            badge,
+            theme,
+            attestation,
+            min_score,
+            lcov,
+        } => Some(crate::commands::share_verify::run_score(
+            target.as_path(),
+            badge.as_deref(),
+            *theme,
+            attestation.as_deref(),
+            *min_score,
+            lcov.as_deref(),
+            cli.json,
+        )),
+        _ => None,
+    }
 }
 
 /// Dispatch the commands whose implementation lives in a sibling crate's CLI

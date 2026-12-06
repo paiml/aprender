@@ -1005,6 +1005,44 @@ pub enum Commands {
     #[command(subcommand)]
     Cgp(cgp::cli::Commands),
 
+    /// Verify a shareable artifact bundle (`VERIFY.toml`, `contract.yaml`, `shapes.yaml`) against Jidoka gates G1-G5
+    Comply {
+        /// Bundle directory, `VERIFY.toml`, or `<slug>.verify.toml`
+        #[arg(value_name = "TARGET")]
+        target: InputFile,
+        /// Fail closed unless verified 100.00% LCOV line coverage is supplied via `--lcov`
+        #[arg(long)]
+        strict: bool,
+        /// Output format (overridden to `json` when global `--json` is passed)
+        #[arg(long, value_enum, default_value_t = crate::commands::share_verify::ComplyFormat::Table)]
+        format: crate::commands::share_verify::ComplyFormat,
+        /// Real LCOV coverage report verifying 100% line coverage
+        #[arg(long, value_name = "FILE")]
+        lcov: Option<InputFile>,
+    },
+
+    /// Score a shareable artifact bundle (0-100 rubric + L1-L5 proof tier) and emit badge/attestation
+    Score {
+        /// Bundle directory, `VERIFY.toml`, or `<slug>.verify.toml`
+        #[arg(value_name = "TARGET")]
+        target: InputFile,
+        /// Write brand-safe Zero-JS SVG badge (<= 3000 B)
+        #[arg(long, value_name = "FILE")]
+        badge: Option<OutputPath>,
+        /// Badge color theme tokens (hex-only)
+        #[arg(long, value_enum, default_value_t = crate::commands::share_verify::BadgeThemeArg::Obsidian)]
+        theme: crate::commands::share_verify::BadgeThemeArg,
+        /// Write canonical deterministic `attestation.json` with `attestation_sha256`
+        #[arg(long, value_name = "FILE")]
+        attestation: Option<OutputPath>,
+        /// Fail if integer score `< min_score` (`0..=100`)
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=100))]
+        min_score: Option<u8>,
+        /// Real LCOV coverage report enabling the 20-point coverage pillar and `A+`
+        #[arg(long, value_name = "FILE")]
+        lcov: Option<InputFile>,
+    },
+
     /// Print apr's own command surface as JSON (`apr-cli-surface/v1`, #3745).
     ///
     /// Hidden: it is a gate input, not a user command. Every subcommand path and

@@ -1197,6 +1197,120 @@ pub fn focus_nodes(graph: &Graph, shape: &NodeShape) -> Vec<String> {
     subjects.into_iter().map(str::to_string).collect()
 }
 
+/// Structured strict SHACL validation summary returned by [`validate_shapes_strict`].
+#[derive(Debug, Clone)]
+pub struct StrictShapeReport {
+    /// Base SHACL validation report (`results` and `focus_nodes_n`).
+    pub report: Report,
+    /// Number of declared node shapes evaluated.
+    pub shapes_checked: usize,
+    /// Shape IDs whose focus node set was empty and did not declare `allowEmpty`.
+    pub empty_shapes: Vec<String>,
+    /// Shape IDs that declared `allowEmpty` (refused under strict bundle audit).
+    pub allow_empty_shapes: Vec<String>,
+    /// Shape IDs declaring `resolves:`, which `validate` does not evaluate.
+    pub unresolved_uses: Vec<String>,
+    /// Graph class/predicate IRIs that `expand` would rewrite (unnameable in shapes YAML).
+    pub unnameable: Vec<String>,
+    /// Number of focus nodes judged, keyed by declared `targetClass` IRI.
+    pub judged_by_class: BTreeMap<String, usize>,
+}
+
+impl StrictShapeReport {
+    /// Returns `true` only when validation conforms, at least one focus node was judged,
+    /// zero shapes are empty or declare `allowEmpty`, zero `resolves:` clauses appear,
+    /// and zero unnameable IRIs exist in `graph`.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.report.conforms()
+            && self.report.focus_nodes_n > 0
+            && self.empty_shapes.is_empty()
+            && self.allow_empty_shapes.is_empty()
+            && self.unresolved_uses.is_empty()
+            && self.unnameable.is_empty()
+    }
+}
+
+fn shape_uses_resolves(shape: &NodeShape) -> bool {
+    shape.or.iter().any(shape_uses_resolves)
+        || shape.not.as_deref().is_some_and(shape_uses_resolves)
+        || shape.properties.iter().any(|p| {
+            p.resolves.is_some()
+                || p.node.as_deref().is_some_and(shape_uses_resolves)
+                || p.qualified
+                    .as_ref()
+                    .is_some_and(|q| shape_uses_resolves(&q.shape))
+        })
+}
+
+fn unnameable_iris(graph: &Graph) -> Vec<String> {
+    let mut set = BTreeSet::new();
+    for triple in graph.iter() {
+        let pred = triple.predicate.as_str();
+        if expand(pred) != pred {
+            set.insert(pred.to_string());
+        }
+        if triple.predicate == RDF_TYPE {
+            if let Some(cls) = triple.object.as_iri() {
+                if expand(cls) != cls {
+                    set.insert(cls.to_string());
+                }
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// Strictly validate `graph` against `shapes` without exiting the process.
+///
+/// Enforces non-empty `shapes`, `resolves:` absence, unnameable-IRI detection,
+/// `allowEmpty` prohibition, per-shape anti-vacuity (`focus_nodes` >= 1), and
+/// per-`targetClass` judged node counts.
+///
+/// # Errors
+///
+/// Returns `Err` if `shapes` is empty.
+pub fn validate_shapes_strict(
+    graph: &Graph,
+    shapes: &[NodeShape],
+) -> Result<StrictShapeReport, String> {
+    if shapes.is_empty() {
+        return Err("no shapes declared".to_string());
+    }
+    let report = validate(graph, shapes);
+    let mut empty_shapes = Vec::new();
+    let mut allow_empty_shapes = Vec::new();
+    let mut unresolved_uses = Vec::new();
+    let mut judged_by_class = BTreeMap::new();
+
+    for shape in shapes {
+        if shape_uses_resolves(shape) {
+            unresolved_uses.push(shape.id.clone());
+        }
+        let focus = focus_nodes(graph, shape);
+        if !shape.target_class.is_empty() {
+            *judged_by_class
+                .entry(shape.target_class.clone())
+                .or_insert(0) += focus.len();
+        }
+        if shape.allow_empty.is_some() {
+            allow_empty_shapes.push(shape.id.clone());
+        } else if focus.is_empty() {
+            empty_shapes.push(shape.id.clone());
+        }
+    }
+
+    Ok(StrictShapeReport {
+        report,
+        shapes_checked: shapes.len(),
+        empty_shapes,
+        allow_empty_shapes,
+        unresolved_uses,
+        unnameable: unnameable_iris(graph),
+        judged_by_class,
+    })
+}
+
 /// Validate `graph` against `shapes`, each over its own [`focus_nodes`].
 #[must_use]
 pub fn validate(graph: &Graph, shapes: &[NodeShape]) -> Report {
@@ -3413,5 +3527,48 @@ mod tests {
             range_components("minInclusive", "0", num(TWO_127, "nonNegativeInteger")),
             Vec::<&str>::new()
         );
+    }
+
+    #[test]
+    fn validate_shapes_strict_checks_anti_vacuity_allow_empty_resolves_and_unnameable() {
+        assert_eq!(
+            validate_shapes_strict(&Graph::new(), &[]).unwrap_err(),
+            "no shapes declared"
+        );
+
+        let mut g = graph_with("a-1", Some("kernel"));
+        let strict = validate_shapes_strict(&g, &[shape(BASE)]).unwrap();
+        assert!(strict.is_clean(), "{strict:?}");
+        assert_eq!(strict.shapes_checked, 1);
+        assert_eq!(
+            strict.judged_by_class.get(&ont("Contract")).copied(),
+            Some(1)
+        );
+
+        let mut empty_shape = shape(BASE);
+        empty_shape.target_class = ont("MissingClass");
+        let r_empty = validate_shapes_strict(&g, &[empty_shape]).unwrap();
+        assert!(!r_empty.is_clean());
+        assert_eq!(r_empty.empty_shapes, vec!["t"]);
+
+        let mut allow_empty_shape = shape(BASE);
+        allow_empty_shape.allow_empty = Some("excuse".into());
+        let r_ae = validate_shapes_strict(&g, &[allow_empty_shape]).unwrap();
+        assert!(!r_ae.is_clean());
+        assert_eq!(r_ae.allow_empty_shapes, vec!["t"]);
+
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "entity: {type: pv-contract}\nshape:\n  properties:\n    - {path: ont:id, resolves: \"x\"}\n",
+        )
+        .unwrap();
+        let res_shape = parse_shape_with("res", &doc, &pv_map()).unwrap().unwrap();
+        let r_res = validate_shapes_strict(&g, &[res_shape]).unwrap();
+        assert!(!r_res.is_clean());
+        assert_eq!(r_res.unresolved_uses, vec!["res"]);
+
+        g.insert("urn:local:item", "urn:local:pred", Term::string("x"));
+        let r_unn = validate_shapes_strict(&g, &[shape(BASE)]).unwrap();
+        assert!(!r_unn.is_clean());
+        assert_eq!(r_unn.unnameable, vec!["urn:local:pred"]);
     }
 }

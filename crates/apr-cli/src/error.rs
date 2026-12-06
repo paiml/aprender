@@ -144,6 +144,10 @@ pub enum CliError {
     /// line. Which refusal is its first word, and `--json` carries it as `refusal.kind`.
     #[error("{0}")]
     ConstraintRefused(ConstraintRefusal),
+
+    /// Opt-in external probe prerequisite absent (`--browser` without `probador`/Chrome); exit 2.
+    #[error("Not measured: {0}")]
+    NotMeasured(String),
 }
 
 impl CliError {
@@ -187,6 +191,7 @@ impl CliError {
             // #3793: every constrained-decoding refusal. The kind is the message's first word
             // and `refusal.kind` in `--json`, so one code does not hide which it was.
             Self::ConstraintRefused(_) => 15,
+            Self::NotMeasured(_) => 2,
         }
     }
 }

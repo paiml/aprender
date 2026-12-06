@@ -1732,6 +1732,19 @@ pub enum TestSubcommand {
         #[command(subcommand)]
         command: LlmSubcommand,
     },
+
+    /// Verify a shareable artifact bundle (`VERIFY.toml`, `contract.yaml`, `shapes.yaml`)
+    Bundle {
+        /// Bundle directory, `VERIFY.toml`, or `<slug>.verify.toml`
+        #[arg(value_name = "TARGET")]
+        target: InputFile,
+        /// Optional YAML behavioral playbook asserting bundle invariants
+        #[arg(long, value_name = "FILE")]
+        playbook: Option<InputFile>,
+        /// Run opt-in headless browser check via `probador` + Chrome (exits 2 if absent from PATH)
+        #[arg(long)]
+        browser: bool,
+    },
 }
 
 /// GH-876 Milestone 2 — `apr test llm <SUB>`.

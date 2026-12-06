@@ -270,6 +270,7 @@ dependencies = [
  "aprender-rag-cli",
  "aprender-registry",
  "aprender-serve",
+ "aprender-share-verify",
  "aprender-simulate",
  "aprender-test-lib",
  "aprender-train",
@@ -1487,6 +1488,21 @@ dependencies = [
  "ureq",
  "uuid",
  "zstd",
+]
+
+[[package]]
+name = "aprender-share-verify"
+version = "0.76.0"
+dependencies = [
+ "apr-format",
+ "aprender-contracts",
+ "flate2",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "toml 0.8.23",
 ]
 
 [[package]]

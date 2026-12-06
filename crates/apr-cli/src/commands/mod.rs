@@ -49,6 +49,7 @@ pub(crate) mod distill;
 pub(crate) mod distill_q4k_teacher;
 pub mod modelfile;
 pub(crate) mod rm_gc_lint;
+pub(crate) mod share_verify;
 
 pub(crate) mod data;
 pub(crate) mod diagnose;

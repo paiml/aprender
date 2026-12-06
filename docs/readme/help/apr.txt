@@ -137,6 +137,10 @@ Commands:
                            the `simular` binary)
   cgp                      Compute-graph profiling: profile, bench, roofline, doctor (was the
                            `aprender-cgp` binary)
+  comply                   Verify a shareable artifact bundle (`VERIFY.toml`, `contract.yaml`,
+                           `shapes.yaml`) against Jidoka gates G1-G5
+  score                    Score a shareable artifact bundle (0-100 rubric + L1-L5 proof tier) and
+                           emit badge/attestation
   ptx-debug                PTX falsification analysis and FKR test generation: analyze, gen-fkr (was
                            the `aprender-ptx-debug` binary; pure Rust, so unlike `apr ptx` it needs
                            no build feature)

@@ -41,47 +41,27 @@ pub enum SigmaOutcome {
     },
 }
 
-/// Run the gate over `contract_dir`, reading Σ from `<contract_dir>/ontology.yaml`.
-#[must_use]
-pub fn run_sigma_gate(contract_dir: &Path) -> SigmaOutcome {
+fn evaluate_sigma_docs<'a, I>(sigma: &Sigma, docs: I, baseline: Option<usize>) -> SigmaOutcome
+where
+    I: IntoIterator<Item = (&'a str, &'a Path, &'a str)>,
+{
     let start = Instant::now();
-    let path = contract_dir.join("ontology.yaml");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return SigmaOutcome::NoSigma;
-    };
-    let sigma = match Sigma::from_yaml(&text) {
-        Ok(s) => s,
-        Err(e) => return SigmaOutcome::Malformed(e),
-    };
     if let Err(e) = sigma.check_integrity() {
         return SigmaOutcome::Malformed(e);
     }
 
-    let mut files = Vec::new();
-    super::collect_yaml_files(contract_dir, &mut files);
     let mut findings = Vec::new();
     let mut checked = 0usize;
     let mut formal_prose = 0usize;
     let mut formal_total = 0usize;
-    for file in &files {
-        if file == &path {
-            continue;
-        }
-        let Ok(raw) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+    for (stem, file, raw) in docs {
+        let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(raw) else {
             continue; // a file that does not parse is the `validate` gate's business, not Σ's
         };
         checked += 1;
-        let stem = file
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_string();
-        findings.extend(check_entity_type(&sigma, &doc, &stem, file));
-        findings.extend(check_roles(&sigma, &doc, &stem, file));
-        let symbols = scan(&sigma, &collect_formals(&doc));
+        findings.extend(check_entity_type(sigma, &doc, stem, file));
+        findings.extend(check_roles(sigma, &doc, stem, file));
+        let symbols = scan(sigma, &collect_formals(&doc));
         formal_prose += symbols.prose_count;
         formal_total += symbols.total;
         for (path, _text, glyph) in symbols.undeclared {
@@ -93,7 +73,7 @@ pub fn run_sigma_gate(contract_dir: &Path) -> SigmaOutcome {
                 ),
                 file.display().to_string(),
             );
-            f.contract_stem = Some(stem.clone());
+            f.contract_stem = Some(stem.to_string());
             findings.push(f);
         }
     }
@@ -101,7 +81,7 @@ pub fn run_sigma_gate(contract_dir: &Path) -> SigmaOutcome {
     // The `formal_prose` ratchet, enforced by the one thing that measures it. A RISE is a violation; a fall is
     // progress and passes (`make ont-ratchet` lowers the recorded number). Without a baseline there is nothing to
     // ratchet against and the count is only reported — never silently treated as satisfied.
-    if let Some(baseline) = baseline_formal_prose(contract_dir) {
+    if let Some(baseline) = baseline {
         if formal_prose > baseline {
             let mut f = LintFinding::new(
                 "PV-ONT-004",
@@ -147,6 +127,48 @@ pub fn run_sigma_gate(contract_dir: &Path) -> SigmaOutcome {
         result: Box::new(result),
         findings,
     }
+}
+
+/// Run the Σ gate directly over caller-supplied `(stem, path, raw_yaml)` documents in memory.
+#[must_use]
+pub fn run_sigma_gate_with(sigma: &Sigma, docs: &[(&str, &Path, &str)]) -> SigmaOutcome {
+    evaluate_sigma_docs(sigma, docs.iter().copied(), None)
+}
+
+/// Run the gate over `contract_dir`, reading Σ from `<contract_dir>/ontology.yaml`.
+#[must_use]
+pub fn run_sigma_gate(contract_dir: &Path) -> SigmaOutcome {
+    let path = contract_dir.join("ontology.yaml");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return SigmaOutcome::NoSigma;
+    };
+    let sigma = match Sigma::from_yaml(&text) {
+        Ok(s) => s,
+        Err(e) => return SigmaOutcome::Malformed(e),
+    };
+    let mut files = Vec::new();
+    super::collect_yaml_files(contract_dir, &mut files);
+    let loaded: Vec<(String, std::path::PathBuf, String)> = files
+        .into_iter()
+        .filter(|file| file != &path)
+        .filter_map(|file| {
+            let raw = std::fs::read_to_string(&file).ok()?;
+            let stem = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string();
+            Some((stem, file, raw))
+        })
+        .collect();
+    let baseline = baseline_formal_prose(contract_dir);
+    evaluate_sigma_docs(
+        &sigma,
+        loaded
+            .iter()
+            .map(|(s, f, r)| (s.as_str(), f.as_path(), r.as_str())),
+        baseline,
+    )
 }
 
 /// `ont.formal_prose` from `<contract_dir>/lint-baseline.json`, when it is recorded.
@@ -316,6 +338,45 @@ mod tests {
                 }) => assert_eq!(contracts_checked, 1),
                 other => panic!("expected the Sigma payload, got {other:?}"),
             },
+            other => panic!("expected Ran, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_sigma_gate_with_validates_raw_docs_in_memory() {
+        let sigma_yaml = std::fs::read_to_string(fixture("sigma-ok/ontology.yaml")).unwrap();
+        let sigma = Sigma::from_yaml(&sigma_yaml).unwrap();
+        let ok_raw = std::fs::read_to_string(fixture("sigma-ok/fixture-kernel-v1.yaml")).unwrap();
+        match run_sigma_gate_with(
+            &sigma,
+            &[(
+                "fixture-kernel-v1",
+                Path::new("fixture-kernel-v1.yaml"),
+                &ok_raw,
+            )],
+        ) {
+            SigmaOutcome::Ran { result, findings } => {
+                assert!(result.passed, "{findings:?}");
+            }
+            other => panic!("expected Ran, got {other:?}"),
+        }
+        let bad_raw = "entity:\n  type: ghost-entity\nrelations:\n  ghost_role: [x]\nmetadata:\n  version: \"1.0.0\"\n  description: t\n  references: [\"r\"]\nequations:\n  f:\n    formula: \"y = x\"\n    formal: \"∃i: len(x) > 0\"\n";
+        match run_sigma_gate_with(&sigma, &[("bad", Path::new("bad.yaml"), bad_raw)]) {
+            SigmaOutcome::Ran { result, findings } => {
+                assert!(!result.passed);
+                assert!(
+                    findings.iter().any(|f| f.rule_id == "PV-ONT-001"),
+                    "{findings:?}"
+                );
+                assert!(
+                    findings.iter().any(|f| f.rule_id == "PV-ONT-002"),
+                    "{findings:?}"
+                );
+                assert!(
+                    findings.iter().any(|f| f.rule_id == "PV-ONT-003"),
+                    "{findings:?}"
+                );
+            }
             other => panic!("expected Ran, got {other:?}"),
         }
     }

@@ -173,6 +173,8 @@ The `apr` commands:
 | `apr zram` | zram device management (was the `trueno-zram` binary) |
 | `apr sim` | Discrete-event simulation: run, render, validate, verify, emc-check (was the `simular` binary) |
 | `apr cgp` | Compute-graph profiling: profile, bench, roofline, doctor (was the `aprender-cgp` binary) |
+| `apr comply` | Verify a shareable artifact bundle (`VERIFY.toml`, `contract.yaml`, `shapes.yaml`) against Jidoka gates G1-G5 |
+| `apr score` | Score a shareable artifact bundle (0-100 rubric + L1-L5 proof tier) and emit badge/attestation |
 | `apr ptx-debug` | PTX falsification analysis and FKR test generation: analyze, gen-fkr (was the `aprender-ptx-debug` binary; pure Rust, so unlike `apr ptx` it needs no build feature) |
 | `apr pv` | Provable-contracts: validate, lint, score, kani, proof-status (the `pv` binary keeps shipping under its own name; this is the in-apr route to the same commands) |
 | `apr plot` | Draw a plot from CSV data (terminal or SVG), limited to the grammar the ggplot2 conformance rows prove. Proven-only: refuses by name whatever no ggplot2 row proves |
@@ -282,8 +284,10 @@ Workspace crates:
 | `aprender-review-experiment` | REX-001 review-lane experiment: pre-registration lock, corpus, receipts and the frozen analysis code (Wilson, McNemar exact, seeded bootstrap, Holm) |
 | `aprender-rollup` | Rollup bot core: picks small green PRs to land as one merge-queue entry (T-rollup, #5394) |
 | `aprender-serve` | Pure Rust ML inference engine built from scratch - model serving for GGUF and safetensors |
+| `aprender-share-verify` | Verification, SHACL compliance, scoring, deterministic attestation, and brand-safe SVG badge library for shareable sovereign artifacts |
 | `aprender-shell` | AI-powered shell completion trained on your history |
 | `aprender-simulate` | Unified Simulation Engine for the Sovereign AI Stack |
+| `aprender-simulate-webgl` | WebGL2 + WASM 3D orbital mechanics renderer for aprender-simulate |
 | `aprender-solve` | Dense linear algebra solvers — LU, QR, SVD, Cholesky with provable contracts |
 | `aprender-sparse` | Sparse matrix formats and operations — CSR, COO, BSR with SIMD-accelerated SpMV/SpMM |
 | `aprender-tensor` | N-dimensional tensor contractions — Einstein summation via TTGT (cuTENSOR parity) |

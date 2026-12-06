@@ -158,6 +158,9 @@ fn registered_commands() -> Vec<&'static str> {
         "readme",
         // APR-MAP-001 MAP-4 S5: `apr map bundle` (trueno_viz::bundle::cli)
         "map",
+        // APR-SHARE-VERIFY-001: shareable artifact verification & scoring
+        "comply",
+        "score",
     ]
 }
 

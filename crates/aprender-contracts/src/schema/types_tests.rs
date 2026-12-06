@@ -108,6 +108,8 @@ fn non_kernel_kinds_exempt_from_provability() {
         ContractKind::Pattern,
         ContractKind::Schema,
         ContractKind::Simulation,
+        ContractKind::Wasm,
+        ContractKind::Notebook,
     ] {
         let mut c = Contract::default();
         c.metadata.kind = kind;

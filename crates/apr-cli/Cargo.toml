@@ -273,6 +273,7 @@ aprender-ptx-debug = { workspace = true }
 simular = { workspace = true }
 aprender-cgp = { workspace = true }
 aprender-contracts-cli = { workspace = true }
+aprender-share-verify = { workspace = true }
 half = "2.4.1"
 # YAML config parsing (distillation configs, ALB-011)
 serde-saphyr = { workspace = true }

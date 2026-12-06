@@ -80,6 +80,10 @@ pub enum ContractKind {
     BeatBenchmark,
     /// A simulation spec or receipt shape (SIM3D, aprender#7245).
     Simulation,
+    /// A self-contained WASM shareable artifact bundle (APR-SHARE-VERIFY-001).
+    Wasm,
+    /// A Jupyter notebook shareable artifact bundle (APR-SHARE-VERIFY-001).
+    Notebook,
 }
 
 impl std::fmt::Display for ContractKind {
@@ -99,6 +103,8 @@ impl std::fmt::Display for ContractKind {
             Self::Kaizen => "kaizen",
             Self::BeatBenchmark => "beat-benchmark",
             Self::Simulation => "simulation",
+            Self::Wasm => "wasm",
+            Self::Notebook => "notebook",
         };
         write!(f, "{s}")
     }
@@ -203,5 +209,36 @@ mod simulation_tests {
         let y = format!("{HEAD}shape:\n  targetClass: sim:Simulation\n  closed: true\nfalsification_tests:\n  - id: F-1\n    rule: r\n    prediction: p\n    test: t\n    if_fails: f\n");
         let r = rules(&y);
         assert!(!r.iter().any(|x| x.starts_with("SIM-")), "{r:?}");
+    }
+}
+
+#[cfg(test)]
+mod share_verify_kind_tests {
+    use super::*;
+    use crate::error::Severity;
+    use crate::schema::{parse_contract_str, validate_contract};
+
+    #[test]
+    fn wasm_and_notebook_kinds_round_trip_and_validate() {
+        for (raw, expected) in [
+            ("wasm", ContractKind::Wasm),
+            ("notebook", ContractKind::Notebook),
+        ] {
+            assert_eq!(expected.to_string(), raw);
+            let parsed: ContractKind = serde_yaml::from_str(raw).unwrap();
+            assert_eq!(parsed, expected);
+
+            let yaml = format!(
+                "metadata:\n  version: \"1.0.0\"\n  kind: {raw}\n  description: shareable {raw} artifact\n  references: [\"APR-SHARE-VERIFY-001\"]\nequations:\n  eq_1:\n    formula: \"y = f(x)\"\nfalsification_tests:\n  - id: F-1\n    rule: r\n    prediction: p\n    test: t\n    if_fails: f\n"
+            );
+            let contract = parse_contract_str(&yaml).unwrap();
+            assert_eq!(contract.kind(), expected);
+            assert!(!contract.requires_proofs());
+            let errors: Vec<_> = validate_contract(&contract)
+                .into_iter()
+                .filter(|v| v.severity == Severity::Error)
+                .collect();
+            assert!(errors.is_empty(), "{raw} errors: {errors:?}");
+        }
     }
 }

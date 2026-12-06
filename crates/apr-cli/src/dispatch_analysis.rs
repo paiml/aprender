@@ -1,3 +1,43 @@
+fn dispatch_test_command(command: &TestSubcommand, json_global: bool) -> Result<(), CliError> {
+    match command {
+        TestSubcommand::Llm { command } => commands::test_llm::dispatch(command),
+        TestSubcommand::Bundle {
+            target,
+            playbook,
+            browser,
+        } => commands::share_verify::run_test_bundle(
+            target.as_path(),
+            playbook.as_deref(),
+            *browser,
+            json_global,
+        ),
+        TestSubcommand::Tensor {
+            file,
+            output,
+            format,
+            golden,
+            layer,
+            assert,
+            tolerance,
+        } => format
+            .parse::<probar::ExportFormat>()
+            .map_err(crate::error::CliError::ValidationFailed)
+            .and_then(|export_format| {
+                crate::error::resolve_model_path(file).and_then(|r| {
+                    probar::run(
+                        &r,
+                        output,
+                        export_format,
+                        golden.as_deref(),
+                        layer.as_deref(),
+                        *assert,
+                        *tolerance,
+                    )
+                })
+            }),
+    }
+}
+
 /// Dispatch `apr dataset …` (aprender#2377 finding 3).
 ///
 /// Its own function so the producer arms do not push
@@ -121,44 +161,7 @@ fn dispatch_analysis_commands(cli: &Cli) -> Option<Result<(), CliError>> {
 
         // GH-876 Milestone 1: Probar is now a subcommand container.
         // The existing flat-args behavior moved under `apr probar tensor <FILE>`.
-        ExtendedCommands::Test { command } => match command {
-            // GH-876 Milestone 2 — `apr test llm bench`.
-            // PERF-025: the arm moved into commands::test_llm::dispatch. This
-            // router was at cognitive 24 against a threshold of 25; the band
-            // branch tipped it, and the destructure belongs next to the
-            // functions it feeds anyway.
-            TestSubcommand::Llm { command } => commands::test_llm::dispatch(command),
-            TestSubcommand::Tensor {
-                file,
-                output,
-                format,
-                golden,
-                layer,
-                assert,
-                tolerance,
-            } => {
-                // An unparseable --format used to be swallowed by
-                // `.unwrap_or(Both)`, so `--format bogus` silently exported
-                // something the user never asked for. FromStr already produces
-                // the right message; surface it.
-                format
-                    .parse::<probar::ExportFormat>()
-                    .map_err(crate::error::CliError::ValidationFailed)
-                    .and_then(|export_format| {
-                        crate::error::resolve_model_path(file).and_then(|r| {
-                            probar::run(
-                                &r,
-                                output,
-                                export_format,
-                                golden.as_deref(),
-                                layer.as_deref(),
-                                *assert,
-                                *tolerance,
-                            )
-                        })
-                    })
-            }
-        },
+        ExtendedCommands::Test { command } => dispatch_test_command(command, cli.json),
 
         ExtendedCommands::CompareHf {
             file,

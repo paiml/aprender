@@ -1,0 +1,32 @@
+[package]
+name = "aprender-share-verify"
+description = "Verification, SHACL compliance, scoring, deterministic attestation, and brand-safe SVG badge library for shareable sovereign artifacts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["verification", "shacl", "wasm", "attestation", "compliance"]
+categories = ["development-tools::testing", "encoding"]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+
+[dependencies]
+apr-format = { workspace = true }
+aprender-contracts = { workspace = true }
+flate2 = "1.1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tar = "0.4"
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -639,14 +639,21 @@ fn insert_domain_theorems(names: &mut std::collections::HashSet<String>, domain:
     }
 }
 
-/// Every theorem name one base directory contributes; empty when the base is absent.
-fn scan_theorem_base(base: &str) -> std::collections::HashSet<String> {
+/// Every theorem name one domain root contributes; scans `ProvableContracts/Theorems` when present,
+/// or `.lean` files / immediate domain subdirectories under `root` otherwise.
+fn scan_theorem_root(root: &std::path::Path) -> std::collections::HashSet<String> {
     let mut names = std::collections::HashSet::new();
-    let search_dir = std::path::Path::new(base).join("ProvableContracts/Theorems");
-    if !search_dir.exists() {
+    if !root.is_dir() {
         return names;
     }
-    let Ok(domains) = std::fs::read_dir(&search_dir) else {
+    let theorems_dir = root.join("ProvableContracts/Theorems");
+    let scan_dir = if theorems_dir.is_dir() {
+        theorems_dir
+    } else {
+        insert_domain_theorems(&mut names, root);
+        root.to_path_buf()
+    };
+    let Ok(domains) = std::fs::read_dir(&scan_dir) else {
         return names;
     };
     for domain_entry in domains.flatten() {
@@ -656,6 +663,15 @@ fn scan_theorem_base(base: &str) -> std::collections::HashSet<String> {
         }
     }
     names
+}
+
+/// Every theorem name one base directory contributes; empty when the base is absent.
+fn scan_theorem_base(base: &str) -> std::collections::HashSet<String> {
+    let search_dir = std::path::Path::new(base).join("ProvableContracts/Theorems");
+    if !search_dir.exists() {
+        return std::collections::HashSet::new();
+    }
+    scan_theorem_root(std::path::Path::new(base))
 }
 
 /// Build a set of all sorry-free Lean theorem names from the Theorems/ directory.
@@ -787,15 +803,12 @@ fn count_lean_theorems_for_contract(contract: &Contract) -> u32 {
     }
 }
 
-/// Count Lean theorems for a contract by matching `lean_theorem` refs against
-/// sorry-free `.lean` files in the Theorems/ directory.
-fn count_scanned_theorems_for_contract(contract: &Contract) -> u32 {
-    let theorems = lean_theorem_names();
+/// Count how many contract equation `lean_theorem` refs resolve against a pre-scanned set.
+fn count_theorems_in_set(contract: &Contract, theorems: &std::collections::HashSet<String>) -> u32 {
     let mut count = 0u32;
     for eq in contract.equations.values() {
         if let Some(ref theorem_ref) = eq.lean_theorem {
             let name = theorem_ref.trim().trim_matches('"');
-            // Try exact match, then without prefix, then lowercase
             if theorems.contains(name)
                 || theorems.contains(name.strip_prefix("Theorems.").unwrap_or(name))
                 || theorems.contains(&name.to_lowercase())
@@ -805,6 +818,103 @@ fn count_scanned_theorems_for_contract(contract: &Contract) -> u32 {
         }
     }
     count
+}
+
+/// Count Lean theorems for a contract by matching `lean_theorem` refs against
+/// sorry-free `.lean` files in the Theorems/ directory.
+fn count_scanned_theorems_for_contract(contract: &Contract) -> u32 {
+    count_theorems_in_set(contract, lean_theorem_names())
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn resolve_contract_bindings(
+    contract: &Contract,
+    binding: Option<&BindingRegistry>,
+) -> (String, (u32, u32)) {
+    let total = contract.equations.len() as u32;
+    let Some(reg) = binding else {
+        return ("contract".to_string(), (0, total));
+    };
+    let mut matched: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unmatched: BTreeMap<String, usize> = BTreeMap::new();
+    for b in &reg.bindings {
+        if b.kernel {
+            continue;
+        }
+        let stem = crate::binding::normalize_contract_id(&b.contract).to_string();
+        if contract.equations.contains_key(&b.equation) {
+            *matched.entry(stem).or_insert(0) += 1;
+        } else {
+            *unmatched.entry(stem).or_insert(0) += 1;
+        }
+    }
+    let Some((best_stem, _)) = matched
+        .into_iter()
+        .filter(|(stem, count)| *count > 0 && unmatched.get(stem).copied().unwrap_or(0) == 0)
+        .max_by_key(|(_, n)| *n)
+    else {
+        return ("contract".to_string(), (0, total));
+    };
+    let (implemented, eq_total) = count_bindings(&best_stem, contract, reg);
+    (best_stem, (implemented, eq_total))
+}
+
+/// Compute [`ContractProofStatus`] for a single contract using explicit `binding` and optional
+/// `lean_root`, avoiding CWD-global `OnceLock` theorem caches.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn contract_proof_status_in(
+    contract: &Contract,
+    binding: Option<&BindingRegistry>,
+    lean_root: Option<&std::path::Path>,
+) -> ContractProofStatus {
+    let obligations = contract.proof_obligations.len() as u32;
+    let not_applicable = count_not_applicable(contract);
+    let falsification_tests = contract.falsification_tests.len() as u32;
+    let kani_harnesses = contract.kani_harnesses.len() as u32;
+
+    let lean_grounded = match lean_root {
+        Some(root) => {
+            let g = grounding_from(&[root], summary::current_tree_sha);
+            match g.source {
+                L4Source::Discharge => count_discharged_for_contract(contract, &g.discharged),
+                L4Source::SelfDeclared => {
+                    let theorems = scan_theorem_root(root);
+                    count_theorems_in_set(contract, &theorems)
+                }
+            }
+        }
+        None => 0,
+    };
+    let summary_proved = contract
+        .verification_summary
+        .as_ref()
+        .map_or(0, |vs| vs.l4_lean_proved);
+    let lean_proved = if summary_proved == 0 {
+        lean_grounded
+    } else {
+        summary_proved
+    };
+    let l4_self_declared = is_l4_self_declared_with_grounding(contract, lean_grounded);
+
+    let (stem, (bindings_implemented, bindings_total)) =
+        resolve_contract_bindings(contract, binding);
+    let binding_status = binding.map(|_| (bindings_implemented, bindings_total));
+    let proof_level = compute_proof_level_with_grounding(contract, binding_status, lean_grounded);
+
+    ContractProofStatus {
+        stem,
+        proof_level,
+        obligations,
+        not_applicable,
+        falsification_tests,
+        kani_harnesses,
+        lean_proved,
+        lean_grounded,
+        l4_self_declared,
+        bindings_implemented,
+        bindings_total,
+    }
 }
 
 /// Build a complete proof status report.

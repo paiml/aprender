@@ -34,7 +34,7 @@ REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 declare -A TIERS
 TIERS[1]="aprender-legacy-codec aprender-update apr-format aprender-build-sha aprender-contracts-macros aprender-quant aprender-gemm-codegen aprender-sparse aprender-solve aprender-rand aprender-fft aprender-image aprender-tensor aprender-cupti"
 TIERS[2]="aprender-contracts aprender-core aprender-profile-core aprender-graph aprender-contrastive-data"
-TIERS[3]="aprender-profile"
+TIERS[3]="aprender-profile aprender-share-verify"
 TIERS[4]="aprender-gpu"
 TIERS[5]="aprender-cuda-edge aprender-cgp"
 TIERS[6]="aprender-compute"

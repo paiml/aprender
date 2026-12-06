@@ -568,7 +568,7 @@ commands:
     #          `network` because it drives an HTTP endpoint, and may spawn the
     #          runtime under test via --start
     #          `llm ttft-verdict` reads receipts on disk and touches no network
-    subcommands: [tensor, llm]
+    subcommands: [tensor, llm, bundle]
 
   - name: diagnose
     category: misc
@@ -945,6 +945,21 @@ commands:
     kinds: {generative: no-model, embedding: no-model}
     side_effects: [filesystem]
     subcommands: [bundle]
+
+  # APR-SHARE-VERIFY-001: hard-fail Jidoka bundle verification + 100-pt direct-evidence rubric.
+  - name: comply
+    category: inspection
+    description: "Verify a shareable artifact bundle (`VERIFY.toml`, `contract.yaml`, `shapes.yaml`) against Jidoka gates G1-G5"
+    requires_model: false
+    kinds: {generative: no-model, embedding: no-model}
+    side_effects: [stdio]
+
+  - name: score
+    category: inspection
+    description: "Score a shareable artifact bundle (0-100 rubric + L1-L5 proof tier) and emit attestation/SVG badge"
+    requires_model: false
+    kinds: {generative: no-model, embedding: no-model}
+    side_effects: [filesystem, stdio]
 
   # Hidden (#[command(hide = true)]): a gate input, not a user command, so it is
   # absent from `apr --help` and from cli_commands.rs registered_commands().
