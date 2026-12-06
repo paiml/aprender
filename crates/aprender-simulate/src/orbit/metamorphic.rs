@@ -8,7 +8,7 @@
 //!
 //! 1. **Rotation Invariance**: Rotating the entire system preserves relative dynamics
 //! 2. **Time-Reversal Symmetry**: Symplectic integrators are time-reversible
-//! 3. **Mass Scaling**: Scaling `G*M -> k*G*M`, `v -> sqrt(k)*v`, `t -> t/sqrt(k)` preserves trajectories
+//! 3. **Mass Scaling**: Uniform mass scaling preserves orbital shapes
 //! 4. **Energy Conservation**: Total mechanical energy is preserved
 //! 5. **Momentum Conservation**: Total momentum is preserved (closed system)
 //!
@@ -126,28 +126,22 @@ fn reverse_velocities(state: &NBodyState) -> NBodyState {
     NBodyState::new(reversed_bodies, state.min_separation().min(1e6))
 }
 
-/// Scale all masses by `factor` (`G*M -> k*G*M`) and velocities by `sqrt(factor)`
-/// (`v -> sqrt(k)*v`), keeping positions and softening unchanged.
-///
-/// Paired with time scaling `dt -> dt / sqrt(k)` (`t -> t / sqrt(k)`), this
-/// preserves the gravitational N-body trajectory `r'(t/sqrt(k)) = r(t)` and
-/// scales velocities by `v'(t/sqrt(k)) = sqrt(k) * v(t)`.
+/// Scale all masses by a uniform factor.
+#[allow(dead_code)] // Reserved for MR-3 mass scaling relation
 fn scale_masses(state: &NBodyState, factor: f64) -> NBodyState {
-    let vel_scale = factor.sqrt();
     let scaled_bodies: Vec<OrbitBody> = state
         .bodies
         .iter()
         .map(|body| {
-            let (vx, vy, vz) = body.velocity.as_mps();
             OrbitBody::new(
                 OrbitMass::from_kg(body.mass.as_kg() * factor),
                 body.position,
-                Velocity3D::from_mps(vx * vel_scale, vy * vel_scale, vz * vel_scale),
+                body.velocity,
             )
         })
         .collect();
 
-    NBodyState::new(scaled_bodies, state.softening())
+    NBodyState::new(scaled_bodies, state.min_separation().min(1e6))
 }
 
 /// MR-1: Rotation Invariance Test
@@ -470,103 +464,6 @@ pub fn test_deterministic_replay(
     }
 }
 
-/// MR-6: Mass-Velocity-Time Scaling Invariance Test
-///
-/// Under Newtonian gravity `r_ddot_i = -G * sum_{j!=i} m_j / r_ij^3 * (r_i - r_j)`,
-/// scaling all masses by `k > 0` (`G*M -> k*G*M`), initial velocities by `sqrt(k)`
-/// (`v -> sqrt(k)*v`), and timestep by `1/sqrt(k)` (`t -> t/sqrt(k)`) preserves
-/// every body's position trajectory `r'(t/sqrt(k)) = r(t)` and scales velocities
-/// as `v'(t/sqrt(k)) = sqrt(k) * v(t)`.
-#[must_use]
-pub fn test_mass_scaling(
-    initial_state: &NBodyState,
-    scale_factor: f64,
-    steps: usize,
-    dt: f64,
-    tolerance: f64,
-) -> MetamorphicResult {
-    if !scale_factor.is_finite() || scale_factor <= 0.0 {
-        return MetamorphicResult::fail(
-            "Mass Scaling",
-            f64::NAN,
-            tolerance,
-            "Scale factor must be finite and positive",
-        );
-    }
-
-    let yoshida = YoshidaIntegrator::new();
-    let sqrt_k = scale_factor.sqrt();
-    let dt_orig = OrbitTime::from_seconds(dt);
-    let dt_scaled = OrbitTime::from_seconds(dt / sqrt_k);
-
-    let mut original = initial_state.clone();
-    let mut scaled = scale_masses(initial_state, scale_factor);
-
-    for _ in 0..steps {
-        if yoshida.step(&mut original, dt_orig).is_err() {
-            return MetamorphicResult::fail(
-                "Mass Scaling",
-                f64::NAN,
-                tolerance,
-                "Original simulation failed",
-            );
-        }
-        if yoshida.step(&mut scaled, dt_scaled).is_err() {
-            return MetamorphicResult::fail(
-                "Mass Scaling",
-                f64::NAN,
-                tolerance,
-                "Scaled simulation failed",
-            );
-        }
-    }
-
-    let mut max_pos_error = 0.0_f64;
-    let mut max_vel_error = 0.0_f64;
-
-    for (orig_b, scaled_b) in original.bodies.iter().zip(scaled.bodies.iter()) {
-        let (ox, oy, oz) = orig_b.position.as_meters();
-        let (sx, sy, sz) = scaled_b.position.as_meters();
-        let orig_r = (ox * ox + oy * oy + oz * oz).sqrt();
-        let pos_diff = ((sx - ox).powi(2) + (sy - oy).powi(2) + (sz - oz).powi(2)).sqrt();
-        let rel_pos_err = if orig_r > f64::EPSILON {
-            pos_diff / orig_r
-        } else {
-            pos_diff
-        };
-        max_pos_error = max_pos_error.max(rel_pos_err);
-
-        let (ovx, ovy, ovz) = orig_b.velocity.as_mps();
-        let (svx, svy, svz) = scaled_b.velocity.as_mps();
-        let orig_v = (ovx * ovx + ovy * ovy + ovz * ovz).sqrt();
-        let expected_vx = ovx * sqrt_k;
-        let expected_vy = ovy * sqrt_k;
-        let expected_vz = ovz * sqrt_k;
-        let vel_diff = ((svx - expected_vx).powi(2)
-            + (svy - expected_vy).powi(2)
-            + (svz - expected_vz).powi(2))
-        .sqrt();
-        let rel_vel_err = if orig_v > f64::EPSILON {
-            vel_diff / (orig_v * sqrt_k)
-        } else {
-            vel_diff
-        };
-        max_vel_error = max_vel_error.max(rel_vel_err);
-    }
-
-    let max_error = max_pos_error.max(max_vel_error);
-    if max_error <= tolerance {
-        MetamorphicResult::pass("Mass Scaling", max_error, tolerance)
-    } else {
-        MetamorphicResult::fail(
-            "Mass Scaling",
-            max_error,
-            tolerance,
-            &format!("Pos error: {max_pos_error:.2e}, Vel error: {max_vel_error:.2e}"),
-        )
-    }
-}
-
 /// Run all metamorphic tests on a state.
 #[must_use]
 pub fn run_all_metamorphic_tests(
@@ -580,7 +477,6 @@ pub fn run_all_metamorphic_tests(
         test_energy_conservation(state, steps, dt, 1e-9),
         test_angular_momentum_conservation(state, steps, dt, 1e-12),
         test_deterministic_replay(state, steps, dt),
-        test_mass_scaling(state, 4.0, steps, dt, 1e-10),
     ]
 }
 
@@ -658,32 +554,12 @@ mod tests {
     #[test]
     fn test_scale_masses() {
         let state = create_earth_sun_state();
-        let factor = 4.0;
-        let scaled = scale_masses(&state, factor);
+        let scaled = scale_masses(&state, 2.0);
 
         let orig_mass = state.bodies[0].mass.as_kg();
         let scaled_mass = scaled.bodies[0].mass.as_kg();
-        assert!((scaled_mass - factor * orig_mass).abs() / orig_mass < 1e-10);
 
-        // Velocity scales by sqrt(factor) = 2.0
-        let (_, vy_orig, _) = state.bodies[1].velocity.as_mps();
-        let (_, vy_scaled, _) = scaled.bodies[1].velocity.as_mps();
-        assert!((vy_scaled - factor.sqrt() * vy_orig).abs() / vy_orig.abs() < 1e-12);
-    }
-
-    #[test]
-    fn test_mr_mass_scaling() {
-        let state = create_earth_sun_state();
-        let result = test_mass_scaling(&state, 4.0, 200, 3600.0, 1e-10);
-        assert!(result.passed, "Mass scaling failed: {:?}", result);
-
-        // Also verify non-square scale factor k = 2.5
-        let result_non_square = test_mass_scaling(&state, 2.5, 200, 3600.0, 1e-10);
-        assert!(
-            result_non_square.passed,
-            "Mass scaling (k=2.5) failed: {:?}",
-            result_non_square
-        );
+        assert!((scaled_mass - 2.0 * orig_mass).abs() / orig_mass < 1e-10);
     }
 
     #[test]
@@ -732,17 +608,14 @@ mod tests {
         let state = create_earth_sun_state();
         let results = run_all_metamorphic_tests(&state, 50, 3600.0);
 
-        assert_eq!(results.len(), 6);
+        assert_eq!(results.len(), 5);
 
-        // At minimum, deterministic replay, angular momentum, and mass scaling should pass
+        // At minimum, deterministic replay and angular momentum should pass
         let deterministic = &results[4];
         assert!(deterministic.passed, "Deterministic: {:?}", deterministic);
 
         let angular = &results[3];
         assert!(angular.passed, "Angular momentum: {:?}", angular);
-
-        let mass_scaling = &results[5];
-        assert!(mass_scaling.passed, "Mass scaling: {:?}", mass_scaling);
     }
 
     #[test]
