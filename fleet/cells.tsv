@@ -1,4 +1,4 @@
-# measured 2026-12-06T06:54:02Z
+# measured 2026-12-06T09:54:06Z
 lambda-labs	apr	RED	behind (installed nightly@33cc9d3, target v0.76.0@9db57b2)
 lambda-labs	pv	RED	behind (installed v0.75.4@d44c645, target v0.76.0@9db57b2)
 lambda-labs	forjar	GREEN	ok (installed nightly@2eae097, target nightly@2eae097)
