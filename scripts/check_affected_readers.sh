@@ -12,7 +12,7 @@ SET="${AFFECTED_SET_SH:-scripts/affected_set.sh}"
 # the exact file:line exemptions (a crate-wide exemption hides a later reader in the same crate)
 ALLOW="${AFFECTED_READERS_ALLOW:-crates/aprender-bench-tokenizer/src/lib.rs:50}"   # joins ../.. only for <root>/tokenizer.json and <root>/models/
 PAT='"\.\."|"[^"]*(\.\./|/\.\.)[^"]*"|\bparent\(\)|ancestors\(\)|current_dir|"[^"]*crates/|"crates"|CARGO_WORKSPACE_DIR|workspace_path_or_skip|read_dir\([^)]*(MANIFEST|crates|root|workspace)|format!\([^)]*(MANIFEST_DIR|crates/)'
-EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|Path::new|PathBuf::from|rel|read_dir|read_to_string|read|open|metadata)\([^)]*"evidence"|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"'
+EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|Path::new|PathBuf::from|rel|read_dir|read_to_string|read|open|metadata)\([^)]*"evidence"|(format|concat)![({[].*"evidence"|(^|[^!])\[([^][]|\[[^]]*\])*"evidence"|\[[^]]*"evidence"[[:space:]]*[],]|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"'
 g() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }   # rc 1 (no match) is empty; rc>=2 (unreadable dir, bad regex) is an error and must fail closed (PMAT-6069)
 listed() { sed -n 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
 evidence_listed() { sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
@@ -82,7 +82,10 @@ evidence_hits() { # $1 = crates dir; prints package names reading evidence/ (cra
   for sub in src tests; do
     if [ -d "$r/$sub" ]; then
       m="$(g -rEn --include='*.rs' "$EVIDENCE_PAT" "$r/$sub")" || return 2
-      [ -n "$m" ] && [ -n "$(printf '%s\n' "$m" | g -vE '^[^:]+:[0-9]+:[[:space:]]*//')" ] && out="${out}aprender"$'\n'
+      if [ -n "$m" ]; then
+        m="$(printf '%s\n' "$m" | g -vE '^[^:]+:[0-9]+:[[:space:]]*//')" || return 2
+        [ -n "$m" ] && out="${out}aprender"$'\n'
+      fi
     fi
   done
   [ -n "$out" ] && printf '%s' "$out" | sort -u   # one deduplicated list, after every error return
@@ -227,6 +230,26 @@ if [ "${1:-}" = "--self-test" ]; then
   (check crates >/dev/null 2>&1) && { echo "FAIL self-test: multi-line join(\"evidence\") was passed unlisted"; fail=1; }
   fresh aprender-viz; printf 'fn f() { let _ = format!("{}/evidence", root); }\n' >"$t/crates/aprender-viz/src/x.rs"
   (check crates >/dev/null 2>&1) && { echo "FAIL self-test: format!(\"../evidence\") was passed unlisted"; fail=1; }
+  # bare "evidence" literal inside format!(...) (incl. nested parens) and array literals
+  fresh aprender-viz; printf 'fn f() { let _ = format!("{}/{}", root, "evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: format!(\"{}/{}\", root, \"evidence\") was passed unlisted"; fail=1; }
+  fresh aprender-serve; printf 'fn f() { let _ = format!("{}/{}", root, "evidence"); }\n' >"$t/crates/aprender-serve/src/x.rs"
+  (check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed reader with format!(..., \"evidence\") was flagged"; fail=1; }
+  fresh aprender-viz; printf 'fn f() { let _ = format!("{}/{}", root.display(), "evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: format! with nested parens and \"evidence\" was passed unlisted"; fail=1; }
+  fresh aprender-viz; printf 'fn f() { let _ = PathBuf::from_iter(["evidence", "x"]); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: from_iter([\"evidence\", \"x\"]) was passed unlisted"; fail=1; }
+  fresh aprender-serve; printf 'fn f() { let _ = PathBuf::from_iter(["evidence", "x"]); }\n' >"$t/crates/aprender-serve/src/x.rs"
+  (check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed reader with from_iter([\"evidence\", \"x\"]) was flagged"; fail=1; }
+  fresh aprender-viz; printf 'fn f() { let _ = &["foo", "evidence", "bar"]; }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: array literal &[\"foo\", \"evidence\", \"bar\"] was passed unlisted"; fail=1; }
+  fresh aprender-viz; printf 'fn f() { let _ = PathBuf::from_iter([parts[0], "evidence", "x"]); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: array literal with indexed element and \"evidence\" was passed unlisted"; fail=1; }
+  fresh aprender-viz; printf 'fn f() { let _ = vec!["evidence", "x"]; }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: vec![\"evidence\", \"x\"] was passed unlisted"; fail=1; }
+  # benign prose/comment containing evidence must not false-positive
+  fresh aprender-viz; printf '// format!("{}/{}", root, "evidence")\nfn f() { let _ = format!("error reading evidence: {e}"); let _ = "prose about evidence"; }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) || { echo "FAIL self-test: benign evidence prose/comment was flagged"; fail=1; }
   fresh aprender-serve; echo 'fn f() {}' >"$t/crates/aprender-serve/src/x.rs"
   printf 'fn main() { let _ = std::fs::read_to_string("evidence/e/r.json"); }\n' >"$t/build.rs"
   (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root build.rs evidence/ input was passed unlisted"; fail=1; }
