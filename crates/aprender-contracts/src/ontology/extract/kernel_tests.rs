@@ -227,7 +227,7 @@ fn an_unsafe_or_unchecked_kernel_is_not_safe() {
         let full = control_graph(true);
         let mut g = Graph::new();
         for t in full.iter().filter(|t| t.predicate != sym(p)) {
-            g.insert(t.subject.clone(), t.predicate.clone(), t.object.clone());
+            g.insert_term(t.subject.clone(), t.predicate.clone(), t.object.clone());
         }
         g.insert(k(), sym(p), Term::boolean(false));
         resolve(

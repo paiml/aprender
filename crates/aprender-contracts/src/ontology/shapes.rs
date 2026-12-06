@@ -1158,8 +1158,8 @@ pub fn instances_closed(graph: &Graph, class: &str) -> Vec<String> {
     let mut subs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for t in graph.iter() {
         if t.predicate == RDFS_SUBCLASS_OF {
-            if let Some(sup) = t.object.as_iri() {
-                subs.entry(sup).or_default().push(t.subject.as_str());
+            if let (Some(sub), Some(sup)) = (t.subject.as_iri(), t.object.as_iri()) {
+                subs.entry(sup).or_default().push(sub);
             }
         }
     }
@@ -1178,7 +1178,7 @@ pub fn instances_closed(graph: &Graph, class: &str) -> Vec<String> {
         .filter(|t| {
             t.predicate == RDF_TYPE && t.object.as_iri().is_some_and(|o| at_or_below.contains(o))
         })
-        .map(|t| t.subject.clone())
+        .filter_map(|t| t.subject.as_iri().map(str::to_string))
         .collect();
     out.into_iter().collect()
 }
@@ -1192,7 +1192,7 @@ pub fn focus_nodes(graph: &Graph, shape: &NodeShape) -> Vec<String> {
     let subjects: BTreeSet<&str> = graph
         .iter()
         .filter(|t| t.predicate == *predicate)
-        .map(|t| t.subject.as_str())
+        .filter_map(|t| t.subject.as_iri())
         .collect();
     subjects.into_iter().map(str::to_string).collect()
 }
@@ -1272,6 +1272,7 @@ fn check_counts(
                 .iter()
                 .take(5)
                 .map(|v| match v {
+                    Term::Blank(id) => format!("_:b{id}"),
                     Term::Iri(i) => short(i),
                     Term::Literal { value, .. } => value.clone(),
                 })
@@ -1792,12 +1793,14 @@ fn check_lexical(
     push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
 ) {
     let path = Some(p.path.as_str());
-    let lexical: &str = match v {
-        Term::Iri(i) => i.as_str(),
-        Term::Literal { value, .. } => value.as_str(),
+    let lexical: Option<&str> = match v {
+        Term::Blank(_) => None,
+        Term::Iri(i) => Some(i.as_str()),
+        Term::Literal { value, .. } => Some(value.as_str()),
     };
     if let Some(allowed) = &p.r#in {
         let ok = match v {
+            Term::Blank(_) => false,
             Term::Iri(i) => allowed.iter().any(|a| a.matches_iri(i)),
             Term::Literal { value, datatype } => {
                 allowed.iter().any(|a| a.matches_literal(value, datatype))
@@ -1824,40 +1827,43 @@ fn check_lexical(
         }
     }
     if let Some((src, re)) = &p.pattern {
-        if !re.is_match(lexical) {
+        if !lexical.is_some_and(|s| re.is_match(s)) {
+            let shown = lexical.map_or_else(|| term_short(v), |s| format!("{s:?}"));
             push(
                 p.severity,
                 path,
                 "pattern",
-                format!("{}: {lexical:?} does not match /{src}/", short(&p.path)),
+                format!("{}: {shown} does not match /{src}/", short(&p.path)),
             );
         }
     }
-    let len = lexical.chars().count();
-    if p.min_length.is_some_and(|m| len < m) {
-        push(
-            p.severity,
-            path,
-            "minLength",
-            format!("{}: length {len} is below minLength", short(&p.path)),
-        );
-    }
-    if p.max_length.is_some_and(|m| len > m) {
-        push(
-            p.severity,
-            path,
-            "maxLength",
-            format!("{}: length {len} is above maxLength", short(&p.path)),
-        );
+    let len = lexical.map(|s| s.chars().count());
+    for (limit, cmp, comp, dir) in [
+        (p.min_length, true, "minLength", "below"),
+        (p.max_length, false, "maxLength", "above"),
+    ] {
+        if limit.is_some_and(|m| len.is_none_or(|n| if cmp { n < m } else { n > m })) {
+            let detail = len.map_or_else(
+                || format!("{} has no lexical length", term_short(v)),
+                |n| format!("length {n} is {dir} {comp}"),
+            );
+            push(
+                p.severity,
+                path,
+                comp,
+                format!("{}: {detail}", short(&p.path)),
+            );
+        }
     }
 }
 
 /// A term as a message says it: `"ok"` for an xsd:string literal, `"300"^^xsd:byte` for any other typed one,
-/// `ont:id` for an IRI. The datatype is shown only when it carries information — `sh:in` is term equality, so
-/// a message that hid the datatype would name two different terms the same way.
+/// `ont:id` for an IRI, `_:b0` for a blank node. The datatype is shown only when it carries information — `sh:in`
+/// is term equality, so a message that hid the datatype would name two different terms the same way.
 #[must_use]
 pub fn term_short(v: &Term) -> String {
     match v {
+        Term::Blank(id) => format!("_:b{id}"),
         Term::Iri(i) => short(i),
         Term::Literal { value, datatype } if datatype == XSD_STRING_IRI => format!("{value:?}"),
         Term::Literal { value, datatype } => format!("{value:?}^^{}", short(datatype)),
@@ -2036,9 +2042,10 @@ fn turtle_property(p: &PropertyShape) -> String {
         line(format!("sh:equals <{o}>"));
     }
     if let Some(v) = &p.has_value {
-        line(match v.term() {
-            Term::Iri(i) => format!("sh:hasValue <{i}>"),
-            Term::Literal { .. } => format!("sh:hasValue {}", turtle_literal(v)),
+        line(if let Term::Iri(i) = v.term() {
+            format!("sh:hasValue <{i}>")
+        } else {
+            format!("sh:hasValue {}", turtle_literal(v))
         });
     }
     for l in turtle_string_and_pair_lines(p) {
@@ -3413,5 +3420,31 @@ mod tests {
             range_components("minInclusive", "0", num(TWO_127, "nonNegativeInteger")),
             Vec::<&str>::new()
         );
+    }
+
+    #[test]
+    fn blank_object_fails_lexical_and_formats_in_max_count() {
+        let yaml = r#"
+shape:
+  targetClass: ont:Thing
+  properties:
+    - path: ont:label
+      maxCount: 0
+      in: ["ok"]
+      pattern: "^ok$"
+      minLength: 1
+      maxLength: 5
+"#;
+        let shapes = parse_shapes_str("blank-check", yaml).unwrap();
+        let mut g = Graph::new();
+        g.insert("urn:x", RDF_TYPE, Term::iri(ont("Thing")));
+        g.insert("urn:x", ont("label"), Term::blank(7));
+        let report = validate(&g, &shapes);
+        let comps: BTreeSet<&str> = report.results.iter().map(|r| r.component).collect();
+        assert_eq!(
+            comps,
+            BTreeSet::from(["maxCount", "in", "pattern", "minLength", "maxLength"])
+        );
+        assert!(report.results.iter().all(|r| r.message.contains("_:b7")));
     }
 }
