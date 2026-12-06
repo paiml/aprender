@@ -54,6 +54,9 @@ pub struct TextInput {
     test_id_value: Option<String>,
     /// Accessible name
     accessible_name_value: Option<String>,
+    /// Visible form label for HTML prerender
+    #[serde(default)]
+    label: Option<String>,
     /// Cached bounds
     #[serde(skip)]
     bounds: Rect,
@@ -90,6 +93,7 @@ impl TextInput {
             min_width: 100.0,
             test_id_value: None,
             accessible_name_value: None,
+            label: None,
             bounds: Rect::default(),
             focused: false,
             cursor: 0,
@@ -112,6 +116,19 @@ impl TextInput {
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
         self.placeholder = text.into();
         self
+    }
+
+    /// Set the visible form label emitted as `<label for="...">` in `to_html`.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Get the visible form label, if set.
+    #[must_use]
+    pub fn get_label(&self) -> Option<&str> {
+        self.label.as_deref()
     }
 
     /// Set disabled state.
@@ -439,7 +456,9 @@ impl Widget for TextInput {
     }
 
     fn accessible_name(&self) -> Option<&str> {
-        self.accessible_name_value.as_deref()
+        self.accessible_name_value
+            .as_deref()
+            .or_else(|| self.label.as_deref().filter(|s| !s.is_empty()))
     }
 
     fn accessible_role(&self) -> AccessibleRole {
@@ -499,8 +518,7 @@ impl Brick for TextInput {
         );
         let disabled = if self.disabled { " disabled" } else { "" };
         let input_type = if self.obscure { "password" } else { "text" };
-        let aria_label =
-            presentar_core::html::escape_html(self.accessible_name_value.as_deref().unwrap_or(""));
+        let aria_label = presentar_core::html::escape_html(self.accessible_name().unwrap_or(""));
         let placeholder = presentar_core::html::escape_html(&self.placeholder);
         // A password field never serialises its secret into markup.
         let value_attr = if self.obscure {
@@ -511,8 +529,18 @@ impl Brick for TextInput {
                 presentar_core::html::escape_html(&self.value)
             )
         };
+        let label_html =
+            self.label
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map_or_else(String::new, |l| {
+                    format!(
+                        r#"<label for="{test_id}">{}</label>"#,
+                        presentar_core::html::escape_html(l)
+                    )
+                });
         format!(
-            r#"<input type="{input_type}" class="brick-textinput" data-testid="{test_id}" placeholder="{placeholder}"{value_attr} aria-label="{aria_label}"{disabled} />"#
+            r#"{label_html}<input id="{test_id}" type="{input_type}" class="brick-textinput" data-testid="{test_id}" placeholder="{placeholder}"{value_attr} aria-label="{aria_label}"{disabled} />"#
         )
     }
 
