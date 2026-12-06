@@ -924,7 +924,7 @@ const GATE_PRE_MST_LINES: [&str; 4] = [
     "set -euo pipefail",
     "[ \"${DRAFT:-}\" != true ] || { echo \"gate: draft PR, full CI is not owed until ready_for_review\"; exit 0; }",
     "res() { printf '%s' \"${1:-null}\" | SEC=\"$2\" jq -r '(. // {})[env.SEC].result // \"missing\"'; }",
-    "[ \"${EVT:-}\" = pull_request ] || [ \"$WT\" = success ] || { echo \"workspace-test failed: $WT\"; exit 1; }",
+    "[ \"$WT\" = success ] || { echo \"workspace-test failed: $WT\"; exit 1; }",
 ];
 /// `gate`'s step env, EXACT: these names bound to exactly these expressions, nothing else (a different `DRAFT`, an
 /// extra `PATH`, a constant `MST` are all red).
