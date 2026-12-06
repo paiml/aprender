@@ -47,10 +47,9 @@ check_bundle() {
     grep -Fq 'manifest.tsv' "$patch" || fail "patch missing manifest.tsv writer"
     grep -Fq 'std::error_code' "$patch" || fail "patch missing std::error_code for non-throwing create_directories"
     grep -Eq 'create_directories\([^)]*ec\)' "$patch" || fail "patch must use error_code create_directories overload"
-    grep -Eq 'exists\(mpath|manifest\.tsv.*"w"' "$patch" || fail "patch must guard against mixing runs on existing manifest.tsv"
+    grep -Fq 'directory_iterator(env, ec)' "$patch" && grep -Fq '== ".f32"' "$patch" || fail "patch must guard against mixing runs on existing manifest.tsv or .f32"
 
     # 5. forjar validate + lint (no remote connection)
-    command -v forjar >/dev/null 2>&1 || fail "forjar binary not found on PATH"
     forjar validate --deny-unknown-fields -f "$cfg" >/dev/null || fail "forjar validate failed on $cfg"
     forjar lint -f "$cfg" >/dev/null || fail "forjar lint failed on $cfg"
 
@@ -85,14 +84,16 @@ run_self_test() {
     expect_reject 'empty-patch' 'patch missing --- a/common/debug.cpp header' "$c" "$p" "$m"
     sed 's/std::error_code/int/g' "$PATCH_FILE" > "$p"
     expect_reject 'throwing-create-dirs' 'missing std::error_code' "$c" "$p" "$m"
-    sed 's/exists(mpath/exists(other/g' "$PATCH_FILE" > "$p"
-    expect_reject 'mix-runs-manifest' 'guard against mixing runs' "$c" "$p" "$m"
+    sed 's/directory_iterator(env, ec)/directory_iterator(env)/g' "$PATCH_FILE" > "$p"
+    expect_reject 'mix-runs-guard' 'guard against mixing runs' "$c" "$p" "$m"
     cp "$PATCH_FILE" "$p"
     # Mutant 7: Makefile target rule
     : > "$m"
     expect_reject 'empty-Makefile' 'Makefile missing qwen4-oracle-gx10 target' "$c" "$p" "$m"
     pass "self-test: all 7 known-bad mutants rejected by expected rules"
 }
+
+command -v forjar >/dev/null 2>&1 || fail "forjar binary not found on PATH; install forjar before running this test"
 
 case "${1:-}" in
     --check)     check_bundle "${2:?}" "${3:?}" "${4:?}" ;;

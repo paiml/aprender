@@ -2,7 +2,7 @@ diff --git a/common/debug.cpp b/common/debug.cpp
 index 102c692..be41710 100644
 --- a/common/debug.cpp
 +++ b/common/debug.cpp
-@@ -3,15 +3,43 @@
+@@ -3,15 +3,49 @@
  #include "common.h"
  #include "log.h"
  
@@ -33,10 +33,16 @@ index 102c692..be41710 100644
 +                dump_failed = true;
 +                return;
 +            }
-+            const std::string mpath = std::string(env) + "/manifest.tsv";
-+            if (std::filesystem::exists(mpath, ec) || ec) {
-+                LOG_ERR("%s: cannot use LLAMA_EVAL_DUMP_DIR '%s': %s (%s)\n",
-+                    __func__, env, mpath.c_str(), ec ? ec.message().c_str() : "already exists");
++            for (auto it = std::filesystem::directory_iterator(env, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
++                const auto name = it->path().filename();
++                if (name == "manifest.tsv" || name.extension() == ".f32") {
++                    LOG_ERR("%s: LLAMA_EVAL_DUMP_DIR '%s' already contains %s\n", __func__, env, name.string().c_str());
++                    dump_failed = true;
++                    return;
++                }
++            }
++            if (ec) {
++                LOG_ERR("%s: failed to scan LLAMA_EVAL_DUMP_DIR '%s': %s\n", __func__, env, ec.message().c_str());
 +                dump_failed = true;
 +                return;
 +            }
@@ -46,7 +52,7 @@ index 102c692..be41710 100644
  };
  
  common_debug_cb_user_data::common_debug_cb_user_data() : pimpl(std::make_unique<impl>()) {}
-@@ -130,6 +158,57 @@ static void common_debug_print_tensor(uint8_t * data, ggml_type type, const int6
+@@ -130,6 +164,57 @@ static void common_debug_print_tensor(uint8_t * data, ggml_type type, const int6
      }
  }
  
@@ -104,7 +110,7 @@ index 102c692..be41710 100644
  /**
   * GGML operations callback during the graph execution.
   *
-@@ -150,6 +229,9 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
+@@ -150,6 +235,9 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
      if (ask) {
          return true;  // Always retrieve data
      }
@@ -114,7 +120,7 @@ index 102c692..be41710 100644
  
      bool matches_filter = pimpl->tensor_filters.empty();
  
-@@ -184,6 +266,11 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
+@@ -184,6 +272,11 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
      if (!ggml_is_quantized(t->type) && matches_filter) {
          uint8_t * data = is_host ? (uint8_t *) t->data : pimpl->data.data();
          common_debug_print_tensor(data, t->type, t->ne, t->nb, 3, pimpl->abort_on_nan);
