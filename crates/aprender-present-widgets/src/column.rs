@@ -945,4 +945,99 @@ mod html_contract_tests {
         assert!(!sld.contains("<script"), "{sld}");
         assert!(sld.contains("&quot;&gt;&lt;script"), "{sld}");
     }
+
+    /// #7888 falsifier: Image emits `<img alt>` with escaped alt/src/test_id and accessible_name fallback.
+    #[test]
+    fn image_alt_emits_escaped_img_element() {
+        use crate::Image;
+        let p = "\"><script>alert(1)</script>";
+
+        let img = Column::new()
+            .child(
+                Image::new("https://example.com/a&b.png")
+                    .alt("Chart <1> & \"2\"")
+                    .test_id("hero-img"),
+            )
+            .to_html();
+        assert!(
+            img.contains(
+                r#"<img class="brick-image" data-testid="hero-img" src="https://example.com/a&amp;b.png" alt="Chart &lt;1&gt; &amp; &quot;2&quot;" />"#
+            ),
+            "{img}"
+        );
+
+        let fallback = Column::new()
+            .child(Image::new("banner.png").accessible_name("Hero <banner>"))
+            .to_html();
+        assert!(
+            fallback.contains(r#"alt="Hero &lt;banner&gt;""#),
+            "{fallback}"
+        );
+
+        let decorative = Image::new("spacer.png").to_html();
+        assert!(decorative.contains(r#"alt="""#), "{decorative}");
+
+        let xss = Column::new()
+            .child(Image::new(p).alt(p).test_id(p))
+            .to_html();
+        assert!(xss.contains("<img "), "{xss}");
+        assert!(!xss.contains("<script"), "{xss}");
+        assert!(
+            xss.contains(r#"alt="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;""#),
+            "{xss}"
+        );
+    }
+
+    /// #7888 falsifier: prerender(&dyn Widget) wraps widget to_html in a full static document with escaped title.
+    #[test]
+    fn prerender_wraps_widget_in_static_html_document_with_escaped_title() {
+        use crate::{prerender, prerender_with_title, Image};
+        let tree = Column::new()
+            .child(Text::new("Welcome <home>").with_heading_level(1))
+            .child(Image::new("hero.png").alt("Hero <photo>").test_id("hero"));
+        let root: &dyn Widget = &tree;
+        let doc = prerender(root);
+        let body_html = root.to_html();
+
+        assert!(doc.starts_with("<!DOCTYPE html>"), "{doc}");
+        assert!(doc.contains("<html"), "{doc}");
+        assert!(doc.contains("<head>"), "{doc}");
+        assert!(doc.contains("<title>Column</title>"), "{doc}");
+        assert!(doc.contains(".brick-column"), "{doc}");
+        assert!(doc.contains(".brick-image"), "{doc}");
+        assert!(doc.contains(&format!("<body>{body_html}</body>")), "{doc}");
+        assert!(doc.ends_with("</html>"), "{doc}");
+
+        let payload = "</title><script>alert(1)</script> & \"q\" 's'";
+        let titled = prerender_with_title(root, payload);
+        assert!(
+            titled.contains(
+                "<title>&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;q&quot; &#x27;s&#x27;</title>"
+            ),
+            "{titled}"
+        );
+        assert!(!titled.contains("<script"), "{titled}");
+    }
+
+    /// #7888 falsifier: prerender(&dyn Widget) uses and escapes root accessible_name as document title.
+    #[test]
+    fn prerender_escapes_root_accessible_name_in_title() {
+        use crate::{prerender, Image};
+        let payload = "</title><script>alert(1)</script>";
+        let img = Image::new("pic.png").alt(payload);
+        let root: &dyn Widget = &img;
+        let doc = prerender(root);
+
+        assert!(doc.starts_with("<!DOCTYPE html>"), "{doc}");
+        assert!(
+            doc.contains("<title>&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;</title>"),
+            "{doc}"
+        );
+        assert!(!doc.contains("<script"), "{doc}");
+        assert!(
+            doc.contains(&format!("<body>{}</body>", img.to_html())),
+            "{doc}"
+        );
+        assert!(doc.ends_with("</html>"), "{doc}");
+    }
 }
