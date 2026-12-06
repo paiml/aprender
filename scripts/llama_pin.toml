@@ -37,6 +37,18 @@ name = "llama.cpp"
 # 90700 'Thinking', rc 0). The first candidate, origin/master's head, passed;
 # no commit was rejected.
 #
+# RE-PINNED 2026-12-06 (arbiter-cop ruling; the 2026-12-01 expiry below had
+# passed, so every ratio was COMPARATOR_STALE). The candidate is origin/master
+# head 7258196bf (2026-12-05T22:22Z, "hexagon: ..."), the first candidate tested.
+# Measured for this PR: `grep -c qwen35 src/llama-arch.cpp` = 2 at this commit;
+# CPU build (`cmake -B build -DGGML_NATIVE=ON`, Release) of llama-cli and
+# llama-completion succeeded; `llama-cli --version` = `version: 1.1.1-dev (build
+# 13023, commit 7258196bf)`; llama-completion on Qwen3.5-0.8B-Q4_K_M.gguf
+# (sha256 bd258782e35f7f45...) printed `general.architecture str = qwen35` and
+# `print_info: arch = qwen35`, generated 7 tokens, rc 0. That run was on a
+# single host, not intel, and it is NOT a lambda/gx10 receipt: those hosts and
+# the /props re-read still owe their runs before any ratio is MEASURED at this pin.
+#
 # NOTE the --version FORMAT CHANGED upstream between the two pins:
 #   $ llama-cli --version                      (39173bcac, 2026-08-24, lambda)
 #   version: 7746 (39173bcac)
@@ -53,13 +65,13 @@ name = "llama.cpp"
 # Every ratio measured against 39173bcac (evidence/parity/LEDGER.md rows 0a, 5,
 # 7-11) is incomparable with a ratio measured against this pin; the side-by-side
 # re-measurement of the row-0a comparator lane at both pins is LEDGER.md row 12.
-build_commit = "d1d3c3396"
+build_commit = "7258196bf"
 # SUPERSEDED PINS (#3741). A committed artifact may cite one of these ONLY as dated history or as
 # a fixture value, and only when scripts/comparator_pin_citations.txt lists the file and says which;
 # scripts/check_comparator_pin_citations.sh is RED on any other citation (a planted receipt citing an
 # old pin), on a ledger entry whose file no longer cites one, and on a ledger that grows. Bumping
 # build_commit APPENDS the old value here: every ratio measured against it is then history.
-superseded_commits = "39173bcac 60b06ab9a"
+superseded_commits = "39173bcac 60b06ab9a d1d3c3396"
 
 # A PIN WITH NO EXPIRY IS A PIN NOBODY EVER REVISITS (PP-20). The commit above
 # freezes the denominator, which is the point; left alone forever it also
@@ -70,9 +82,9 @@ superseded_commits = "39173bcac 60b06ab9a"
 #
 # scripts/llama_bin.sh compares pin_expiry against ${LLAMA_PIN_TODAY:-today}
 # and returns rc 4; scripts/check_llama_pin.sh proves both directions.
-pinned_on = "2026-09-15"
-pin_expiry = "2026-12-01"
-pin_expiry_decided_by = "spec-owner, PP-LLAMA-001 v3.0 §12 row 3"
+pinned_on = "2026-12-06"
+pin_expiry = "2027-03-01"
+pin_expiry_decided_by = "PROPOSED by arbiter-cop re-pin PR, awaiting PP-LLAMA-001 owner approval (the prior expiry was spec-owner, PP-LLAMA-001 v3.0 §12 row 3)"
 
 # Verbatim configure line, per host because the flags legitimately differ.
 # scripts/llama_bin.sh reads the resolved build's own CMakeCache.txt and
