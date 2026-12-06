@@ -8,6 +8,7 @@ Apache Jena 5.6.0 `shacl` on `PATH` (no local paths or private inputs).
 - **Tool**: Apache Jena SHACL (`shacl`)
 - **Version output** (`shacl --version`, captured on stderr, exit `0`, stored in `jena-5.6.0-version.txt`): `Apache Jena SHACL version 5.6.0`
 - **Capture date (UTC)**: `2026-12-06`
+- **Reproducibility**: The capture run itself is not reproducible from this repository alone (Apache Jena 5.6.0 is not bundled or executed by this repo); tests verify the committed fixture SHA-256 digests, stream assignments, and input file references rather than re-running `shacl`.
 
 ## Captured Output Fixtures
 
@@ -20,9 +21,6 @@ Apache Jena 5.6.0 `shacl` on `PATH` (no local paths or private inputs).
 | `jena-5.6.0-report-mixed.ttl` | `shacl validate --shapes shapes.ttl --data data-mixed.ttl` | `stdout` | `0` | `2026-12-06` | `1d0ade76e1bc97ee45ddf45cc9738cd55666477dd5cc0e8adcdab61d3d451741` |
 | `jena-5.6.0-report-bnode.ttl` | `shacl validate --shapes shapes.ttl --data data-bnode.ttl` | `stdout` | `0` | `2026-12-06` | `90a62f90b522adbbdca9b484f2eb280a08d023d74b8e36843b2037410e809133` |
 | `jena-5.6.0-report-multi-bad.ttl` | `shacl validate --shapes shapes-multi.ttl --data data-multi-bad.ttl` | `stdout` | `0` | `2026-12-06` | `0fea928d5c196ed7d1a418a457f8eb319302f907628a4fbb1a8e0ea0b0c23c30` |
-
-Note: `shacl v --shapes shapes.ttl --data data-violation.ttl` also exits `0`
-and produces byte-identical stdout to `jena-5.6.0-report-violation.ttl`.
 
 ## Synthetic Input Fixtures
 

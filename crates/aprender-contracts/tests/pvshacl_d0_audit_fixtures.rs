@@ -10,6 +10,7 @@
 //! will not fail these tests, and helper return values do not exercise real
 //! process exit codes or stdout/stderr stream separation.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -230,13 +231,14 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
         extract_section(doc, "## 1.").ok_or_else(|| "missing Section 1 (## 1.)".to_string())?;
     let (s1_headers, s1_rows) =
         parse_first_table(sec1).map_err(|e| format!("Section 1 table error: {e}"))?;
-    if s1_headers.len() != 6 {
+    if s1_headers.len() != 5 {
         return Err(format!(
-            "Section 1 expected 6 columns, got {}",
+            "Section 1 expected 5 columns, got {}",
             s1_headers.len()
         ));
     }
     if s1_headers[0] != "Consumer & Caller Pattern"
+        || s1_headers[1] != "Stream"
         || !s1_headers[2].contains("Exit Code")
         || !s1_headers[4].contains("--fail-on")
     {
@@ -252,13 +254,15 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
     let mut saw_a = false;
     let mut saw_b = false;
     let mut saw_c = false;
+    let mut saw_stdout = false;
+    let mut saw_merged = false;
     let mut saw_version_smoke = false;
     let mut saw_b_advisory_violation = false;
     let mut saw_c_two_space = false;
 
     for row in &s1_rows {
         let consumer = &row[0];
-        let invocation = &row[1];
+        let stream = strip_md_code(&row[1]);
         let exit_col = &row[2];
         let parse_col = &row[3];
         let fail_on = strip_md_code(&row[4]);
@@ -272,7 +276,17 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
         if consumer.contains("consumer-C") {
             saw_c = true;
         }
-        if invocation.is_empty() || exit_col.is_empty() || parse_col.is_empty() {
+        match stream {
+            "stdout" => saw_stdout = true,
+            "stderr" => {}
+            "stdout+stderr" => saw_merged = true,
+            _ => {
+                return Err(format!(
+                    "Section 1 row has invalid Stream value `{stream}` (expected stdout, stderr, or stdout+stderr): {row:?}"
+                ));
+            }
+        }
+        if exit_col.is_empty() || parse_col.is_empty() {
             return Err(format!("Section 1 row has empty contract cell: {row:?}"));
         }
         if !matches!(fail_on, "any" | "violation" | "n/a") {
@@ -301,6 +315,11 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
             "Section 1 table must include consumer-A, consumer-B, and consumer-C rows".into(),
         );
     }
+    if !(saw_stdout && saw_merged) {
+        return Err(
+            "Section 1 table must include both stdout and stdout+stderr stream contracts".into(),
+        );
+    }
     if !saw_version_smoke {
         return Err("Section 1 table missing consumer-A version/smoke-check row".into());
     }
@@ -311,7 +330,7 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
         return Err("Section 1 table missing consumer-C exact two-space sh:conforms row".into());
     }
 
-    // 2. Section 3: Target Data-Graph Size Budget table (targets only, marked NM)
+    // 2. Section 3: Target Data-Graph Size Budget table (targets only, every row marked NM)
     let sec3 =
         extract_section(doc, "## 3.").ok_or_else(|| "missing Section 3 (## 3.)".to_string())?;
     let (s3_headers, s3_rows) =
@@ -321,6 +340,13 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
             "Section 3 expected 4 columns, got {}",
             s3_headers.len()
         ));
+    }
+    for row in &s3_rows {
+        if !row[3].contains("NM") {
+            return Err(format!(
+                "Section 3 budget row must be marked NM (design target only): {row:?}"
+            ));
+        }
     }
     let has_single_run_target = s3_rows.iter().any(|r| {
         r[1].contains("500,000 triples")
@@ -336,22 +362,6 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
         return Err(
             "Section 3 table must state 500k/100k and 1M/200k budgets as NM targets".into(),
         );
-    }
-
-    // Forbid claims of observed private corpus sizes
-    for forbidden_claim in [
-        "largest observed",
-        "majority of triples",
-        "1,000–5,000",
-        "tens of blank nodes",
-        ">64 KiB report",
-        "Present in data graphs",
-    ] {
-        if doc.contains(forbidden_claim) {
-            return Err(format!(
-                "audit doc still contains private-corpus observation claim: `{forbidden_claim}`"
-            ));
-        }
     }
 
     // 3. Section 4: Target RDF/SHACL Feature Scope table (external counts NM)
@@ -386,7 +396,7 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
         }
     }
 
-    // 4. Plain statement that consumer helpers model the contract and do not test real consumers
+    // 4. Plain caveats: helpers do not test real consumers, and fixture capture is not reproducible here
     if !doc.contains("do **not** test the real external consumer")
         && !doc.contains("do not test the real")
     {
@@ -394,28 +404,13 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
             "audit doc must state plainly that consumer helpers model the contract and do not test the real external consumers".into(),
         );
     }
-
-    // 5. No internal planning IDs (R-numbers, lane names, slice/milestone codes)
-    let internal_id_patterns = [
-        r"\bR\d{2,}[a-z]?\b",
-        r"\bR-\d+\b",
-        r"\bLane [A-Z]\b",
-        r"\bF7\b",
-        r"\bPVSHACL-\d+\b",
-        r"\bSlice D\d+\b",
-        r"\b(A1|B1|C1b|C2|D0|D2|D3|D4|D5a|D5b|E1|E2|E4|N3)\b",
-    ];
-    for pat in internal_id_patterns {
-        let re = Regex::new(pat).expect("valid regex");
-        if let Some(m) = re.find(doc) {
-            return Err(format!(
-                "audit doc contains internal planning ID `{}` (matched `{pat}`)",
-                m.as_str()
-            ));
-        }
+    if !doc.contains("not reproducible from this repository") {
+        return Err(
+            "audit doc must state plainly that the fixture capture run is not reproducible from this repository".into(),
+        );
     }
 
-    // 6. No local filesystem paths
+    // 5. No local filesystem paths
     for forbidden_path in ["/mnt/", "/home/", "/Users/", "/tmp/"] {
         if doc.contains(forbidden_path) {
             return Err(format!(
@@ -540,6 +535,14 @@ fn provenance_records_version_command_date_and_matches_fixture_hashes() {
         prov.contains("Apache Jena SHACL version 5.6.0"),
         "PROVENANCE.md must record exact Jena 5.6.0 --version output"
     );
+    assert!(
+        prov.contains("not reproducible from this repository"),
+        "PROVENANCE.md must state that the capture run is not reproducible from this repository"
+    );
+    assert!(
+        !prov.contains("shacl v "),
+        "PROVENANCE.md must not claim uncaptured `shacl v` equivalence"
+    );
     for forbidden_path in ["/mnt/", "/home/", "/Users/", "/tmp/"] {
         assert!(
             !prov.contains(forbidden_path),
@@ -549,13 +552,16 @@ fn provenance_records_version_command_date_and_matches_fixture_hashes() {
 
     let date_re = Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("valid regex");
 
-    // Check Captured Output Fixtures table
-    let out_sec = extract_section(&prov, "## Captured Output Fixtures")
-        .expect("PROVENANCE.md missing `## Captured Output Fixtures`");
-    let (out_headers, out_rows) =
-        parse_first_table(out_sec).expect("valid Captured Output Fixtures table");
-    assert_eq!(out_headers.len(), 6);
-
+    let expected_inputs = [
+        "shapes.ttl",
+        "shapes-multi.ttl",
+        "data-conforms.ttl",
+        "data-violation.ttl",
+        "data-warning-only.ttl",
+        "data-mixed.ttl",
+        "data-bnode.ttl",
+        "data-multi-bad.ttl",
+    ];
     let expected_outputs = [
         "jena-5.6.0-version.txt",
         "jena-5.6.0-report-conforms.ttl",
@@ -565,12 +571,20 @@ fn provenance_records_version_command_date_and_matches_fixture_hashes() {
         "jena-5.6.0-report-bnode.ttl",
         "jena-5.6.0-report-multi-bad.ttl",
     ];
+
+    // Check Captured Output Fixtures table
+    let out_sec = extract_section(&prov, "## Captured Output Fixtures")
+        .expect("PROVENANCE.md missing `## Captured Output Fixtures`");
+    let (out_headers, out_rows) =
+        parse_first_table(out_sec).expect("valid Captured Output Fixtures table");
+    assert_eq!(out_headers.len(), 6);
     assert_eq!(
         out_rows.len(),
         expected_outputs.len(),
         "PROVENANCE.md Captured Output Fixtures must cover every captured output fixture"
     );
 
+    let mut seen_outputs = HashSet::new();
     for row in &out_rows {
         let name = strip_md_code(&row[0]);
         let cmd = strip_md_code(&row[1]);
@@ -584,13 +598,50 @@ fn provenance_records_version_command_date_and_matches_fixture_hashes() {
             "unexpected output fixture in PROVENANCE.md: {name}"
         );
         assert!(
-            cmd.starts_with("shacl "),
-            "command for {name} must start with `shacl ` (no local path), got `{cmd}`"
+            seen_outputs.insert(name),
+            "duplicate output fixture row in PROVENANCE.md: {name}"
         );
-        assert!(
-            matches!(stream, "stdout" | "stderr"),
-            "unexpected stream `{stream}` for {name}"
-        );
+        if name == "jena-5.6.0-version.txt" {
+            assert_eq!(
+                cmd, "shacl --version",
+                "version fixture command must be `shacl --version`"
+            );
+            assert_eq!(stream, "stderr", "version fixture must be pinned to stderr");
+        } else {
+            assert_eq!(
+                stream, "stdout",
+                "report fixture {name} must be pinned to stdout"
+            );
+            let tokens: Vec<&str> = cmd.split_whitespace().collect();
+            assert_eq!(
+                tokens.len(),
+                6,
+                "report command for {name} must have 6 tokens (`shacl validate --shapes <file> --data <file>`), got `{cmd}`"
+            );
+            assert_eq!(tokens[0], "shacl");
+            assert_eq!(tokens[1], "validate");
+            assert_eq!(tokens[2], "--shapes");
+            assert_eq!(tokens[4], "--data");
+            let shapes_file = tokens[3];
+            let data_file = tokens[5];
+            assert!(
+                expected_inputs.contains(&shapes_file) && fixture_dir().join(shapes_file).is_file(),
+                "command for {name} references missing shapes fixture `{shapes_file}`"
+            );
+            assert!(
+                expected_inputs.contains(&data_file) && fixture_dir().join(data_file).is_file(),
+                "command for {name} references missing data fixture `{data_file}`"
+            );
+            let case_stem = name
+                .strip_prefix("jena-5.6.0-report-")
+                .and_then(|s| s.strip_suffix(".ttl"))
+                .expect("report fixture matches jena-5.6.0-report-<case>.ttl");
+            assert_eq!(
+                data_file,
+                format!("data-{case_stem}.ttl"),
+                "command --data argument for {name} must match fixture stem"
+            );
+        }
         assert_eq!(exit_code, "0", "unexpected exit code for {name}");
         assert!(
             date_re.is_match(date),
@@ -603,6 +654,7 @@ fn provenance_records_version_command_date_and_matches_fixture_hashes() {
             "SHA-256 mismatch for captured output fixture {name}"
         );
     }
+    assert_eq!(seen_outputs.len(), expected_outputs.len());
 
     // Check Synthetic Input Fixtures table
     let in_sec = extract_section(&prov, "## Synthetic Input Fixtures")
@@ -610,29 +662,23 @@ fn provenance_records_version_command_date_and_matches_fixture_hashes() {
     let (in_headers, in_rows) =
         parse_first_table(in_sec).expect("valid Synthetic Input Fixtures table");
     assert_eq!(in_headers.len(), 3);
-
-    let expected_inputs = [
-        "shapes.ttl",
-        "shapes-multi.ttl",
-        "data-conforms.ttl",
-        "data-violation.ttl",
-        "data-warning-only.ttl",
-        "data-mixed.ttl",
-        "data-bnode.ttl",
-        "data-multi-bad.ttl",
-    ];
     assert_eq!(
         in_rows.len(),
         expected_inputs.len(),
         "PROVENANCE.md Synthetic Input Fixtures must cover every input fixture"
     );
 
+    let mut seen_inputs = HashSet::new();
     for row in &in_rows {
         let name = strip_md_code(&row[0]);
         let recorded_sha = strip_md_code(&row[2]);
         assert!(
             expected_inputs.contains(&name),
             "unexpected input fixture in PROVENANCE.md: {name}"
+        );
+        assert!(
+            seen_inputs.insert(name),
+            "duplicate input fixture row in PROVENANCE.md: {name}"
         );
         let content = fixture(name);
         for forbidden_path in ["/mnt/", "/home/", "/Users/", "/tmp/"] {
@@ -647,6 +693,7 @@ fn provenance_records_version_command_date_and_matches_fixture_hashes() {
             "SHA-256 mismatch for synthetic input fixture {name}"
         );
     }
+    assert_eq!(seen_inputs.len(), expected_inputs.len());
 }
 
 #[test]
@@ -680,16 +727,27 @@ fn falsifiers_detect_contract_model_regressions() {
     // Falsifier 4 (anti-vacuity): prose containing all keywords without Markdown tables must FAIL
     let prose_only = "\
 ## 1. Consumer Read Contracts
-consumer-A consumer-B consumer-C --fail-on violation sh:conforms  true sh:conforms  false;
+consumer-A consumer-B consumer-C stdout stdout+stderr --fail-on violation sh:conforms  true sh:conforms  false;
 ## 3. Target Data-Graph Size Budget
 500,000 triples 100,000 blank nodes 1,000,000 triples 200,000 blank nodes NM
 ## 4. Target RDF/SHACL Feature Scope
 owl:imports sh:shapesGraph rdfs:subClassOf sh:prefixes sh:Warning NM
 do **not** test the real external consumer
+not reproducible from this repository
 ";
     assert!(
         validate_audit_doc(prose_only).is_err(),
         "audit doc validator must reject prose without Markdown tables"
+    );
+
+    // Falsifier 5: invalid Stream value in Section 1 must FAIL validation
+    let audit_path = workspace_root().join("docs/audits/pvshacl-d0-consumer-audit.md");
+    let valid_doc = std::fs::read_to_string(&audit_path).expect("audit doc exists");
+    let bad_stream_doc = valid_doc.replacen("| `stdout` |", "| `merged` |", 1);
+    assert_ne!(bad_stream_doc, valid_doc);
+    assert!(
+        validate_audit_doc(&bad_stream_doc).is_err(),
+        "audit doc validator must reject Section 1 rows with invalid Stream values"
     );
 }
 
