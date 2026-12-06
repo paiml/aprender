@@ -289,7 +289,7 @@ fromJSON('["self-hosted","X64"]')
 EOF
   awk -v j=gate '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print "    runs-on: [self-hosted, Linux, ARM64]"; print "    runs-on: [self-hosted, Linux, X64]"; next} {print}' "$base" > "$t/m.yml"
   [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: duplicate runs-on accepted"; exit 1; }
-  { cat "$base"; printf '  gate:\n    runs-on: [self-hosted, Linux, X64]\n'; } > "$t/m.yml"
+  { sed "" "$base"; printf '  gate:\n    runs-on: [self-hosted, Linux, X64]\n'; } > "$t/m.yml"
   [ "$(bad_jobs "$t/m.yml")" = "gate" ] || { echo "FAIL: duplicate gate job header accepted"; exit 1; }
   # agy/neon lane 1 on 84be4b1: a fake header in a block scalar plus a quoted real key must not pass
   { printf 'name: |\n  CI\n  gate:\n    runs-on: [self-hosted, Linux, X64]\n'; sed 's/^  gate:/  "gate":/' "$base"; } > "$t/m.yml"
@@ -301,18 +301,18 @@ EOF
   awk -v j=gate '$0 ~ "^  "j":[[:space:]]*$" {m=1} m && /^    runs-on:/ {m=0; print; print "    \"runs-on\": [self-hosted, Linux, ARM64]"; next} {print}' "$base" > "$t/m.yml"
   refuses_job "$t/m.yml" gate || { echo "FAIL: quoted runs-on key accepted"; exit 1; }
   # c73b796 coordinator repros: a second top-level jobs key in a non-plain form must refuse the file
-  { cat "$base"; printf '"jobs":\n  x:\n    runs-on: [self-hosted, Linux, ARM64]\n'; } > "$t/m.yml"
+  { sed "" "$base"; printf '"jobs":\n  x:\n    runs-on: [self-hosted, Linux, ARM64]\n'; } > "$t/m.yml"
   refuses_job "$t/m.yml" gate || { echo "FAIL: quoted second jobs key accepted"; exit 1; }
-  { cat "$base"; printf 'jobs :\n  x:\n    runs-on: [self-hosted, Linux, ARM64]\n'; } > "$t/m.yml"
+  { sed "" "$base"; printf 'jobs :\n  x:\n    runs-on: [self-hosted, Linux, ARM64]\n'; } > "$t/m.yml"
   refuses_job "$t/m.yml" gate || { echo "FAIL: spaced second jobs key accepted"; exit 1; }
-  { cat "$base"; printf '? jobs\n: x:\n    runs-on: [self-hosted, Linux, ARM64]\n'; } > "$t/m.yml"
+  { sed "" "$base"; printf '? jobs\n: x:\n    runs-on: [self-hosted, Linux, ARM64]\n'; } > "$t/m.yml"
   refuses_job "$t/m.yml" gate || { echo "FAIL: explicit-key second jobs accepted"; exit 1; }
   # allowlist: tabs, document markers and a repeated plain top-level key are refused
-  { cat "$base"; printf '# \ttab\n'; } > "$t/m.yml"
+  { sed "" "$base"; printf '# \ttab\n'; } > "$t/m.yml"
   refuses_job "$t/m.yml" gate || { echo "FAIL: tab accepted"; exit 1; }
-  { printf -- '---\n'; cat "$base"; } > "$t/m.yml"
+  { printf -- '---\n'; sed "" "$base"; } > "$t/m.yml"
   refuses_job "$t/m.yml" gate || { echo "FAIL: document marker accepted"; exit 1; }
-  { cat "$base"; printf 'name: again\n'; } > "$t/m.yml"
+  { sed "" "$base"; printf 'name: again\n'; } > "$t/m.yml"
   refuses_job "$t/m.yml" gate || { echo "FAIL: repeated top-level key accepted"; exit 1; }
   # f893f33 neon ruling: odd indents under jobs are refused (1 and 3 spaces), and the first content line
   # after a job header must sit at column 4 (a 6-space body is not read as a runs-on)
@@ -323,9 +323,9 @@ EOF
   awk '{print} /^  gate:/ {print "      name: x"}' "$base" > "$t/m.yml"
   refuses_job "$t/m.yml" gate || { echo "FAIL: 6-space first content line accepted"; exit 1; }
   # 4218854 neon ruling: indented content before the first col-0 line is refused, and jobs: takes no inline value
-  { printf '  name: "foo\n'; cat "$base"; } > "$t/m.yml"
+  { printf '  name: "foo\n'; sed "" "$base"; } > "$t/m.yml"
   refuses_job "$t/m.yml" gate || { echo "FAIL: indented content before first col-0 line accepted"; exit 1; }
-  { printf '    name: "foo\n'; cat "$base"; } > "$t/m.yml"
+  { printf '    name: "foo\n'; sed "" "$base"; } > "$t/m.yml"
   refuses_job "$t/m.yml" gate || { echo "FAIL: 4-space content before first col-0 line accepted"; exit 1; }
   sed 's/^jobs:/jobs: x/' "$base" > "$t/m.yml"
   refuses_job "$t/m.yml" gate || { echo "FAIL: inline value after jobs: accepted"; exit 1; }
