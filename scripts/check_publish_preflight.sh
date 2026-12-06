@@ -147,7 +147,7 @@ rule_r5() {
     # The STANDING RELEASE POLICY covers this version: R5 is not run at all and no receipt is read (#5174).
     # The pre-publish dogfood is a nightly lane; it returns here only as a GATE the operator rules in.
     if [ "${POL_APPLIES:-0}" = 1 ]; then
-        echo "ok    R5 STANDING RELEASE POLICY covers $version: the pre-publish dogfood was not run and no receipt was read; CRUX smoke (R7) is the release gate"
+        echo "ok    R5 STANDING RELEASE POLICY covers $version: the pre-publish dogfood was not run and no receipt was read; R7 is not a tag gate (R311a/R319a)"
         R5_SCOPED=1
         return 0
     fi
@@ -378,7 +378,7 @@ rule_r8() {
     # The STANDING RELEASE POLICY covers this version: R8 is not run at all (no evidence state on the
     # release path). CRUX smoke under R7 is the gate; the larger rows are the nightly's, ticketed on red.
     if [ "${POL_APPLIES:-0}" = 1 ]; then
-        echo "ok    R8 STANDING RELEASE POLICY covers $version: release-readiness was not run; CRUX smoke (R7) is the release gate"
+        echo "ok    R8 STANDING RELEASE POLICY covers $version: release-readiness was not run; R7 is not a tag gate (R311a/R319a)"
         R8_SCOPED=1
         return 0
     fi
@@ -512,7 +512,7 @@ gate() {
         local prc=0
         policy_ladder "$root" "$version" || prc=$?
         case "$prc" in
-            0) [ "$POL_APPLIES" != 1 ] || echo "POLICY: crux-smoke -- the standing release policy in contracts/model-capability-ladder-v1.yaml covers $version: CRUX smoke under R7 is the release gate, R5 and R8 are not run, the larger ladder rows are nightly" ;;
+            0) [ "$POL_APPLIES" != 1 ] || echo "POLICY: crux-smoke -- the standing release policy in contracts/model-capability-ladder-v1.yaml covers $version: R5 and R8 are not run, R7 is not a tag gate (R311a/R319a), the larger ladder rows are nightly" ;;
             *) echo "FAIL  R7/R8 the standing release policy cannot be applied to $version, so neither the scope nor the full gate can be chosen: $POL_WHY"
                fails=1; pol_bad=1 ;;
         esac
@@ -525,7 +525,7 @@ gate() {
         recorded_scope_name "$root" "$version"; rrc=$?
         case "$rrc" in
             0) SCOPE="$REC_NAME"
-               echo "SCOPED: $SCOPE -- the operator emergency scope recorded for release $version in contracts/model-capability-ladder-v1.yaml applies (no --scope given): R7 and R8 judge under it, at the cut HEAD" ;;
+               echo "SCOPED: $SCOPE -- the operator emergency scope recorded for release $version in contracts/model-capability-ladder-v1.yaml applies (no --scope given): R8 judges under it (R7 is not a tag gate)" ;;
             1) : ;;
             *) echo "FAIL  R7/R8 the emergency scope recorded for $version is unusable, so neither the scope nor the full gate can be chosen: $REC_WHY"
                fails=1 ;;
@@ -583,7 +583,7 @@ gate() {
 
     rule_r6 "$root" || fails=1
 
-    # R7 the model matrix, re-read at T-4 through the T-1 judge (#3717)
+    # R7 not a tag gate (R311a, R319a, FS-1345)
     rule_r7 "$root" "$version" || fails=1
 
     # R8 release-readiness-v1 over the committed evidence (#3715)
@@ -597,10 +597,18 @@ gate() {
         echo "REFUSE $PROG: publishing is not allowed from this tree (see the FAIL rows)."
         return 1
     fi
+    local r5_verdict="dogfood GO"
+    if [ -n "${R5_SCOPED:-}" ]; then
+        r5_verdict="the dogfood was NOT the gate"
+    fi
     if [ -n "${SCOPE:-}" ]; then
-        echo "PASS  $PROG: clean, versioned, tagged, on $release_ref, $([ -n "${R5_SCOPED:-}" ] && echo "the dogfood was NOT the gate" || echo "dogfood GO"), OPERATOR EMERGENCY SCOPE $SCOPE satisfied (the model matrix was NOT the gate${R8_SCOPED:+; release-readiness was NOT the gate})"
+        local r8_verdict="release-readiness PASS (scope $SCOPE not recorded; not judged at tag)"
+        if [ -n "${R8_SCOPED:-}" ]; then
+            r8_verdict="scope $SCOPE recorded (release-readiness was NOT the gate)"
+        fi
+        echo "PASS  $PROG: clean, versioned, tagged, on $release_ref, $r5_verdict, R6/R9 ok, $r8_verdict, R7 not a tag gate (R311a/R319a)"
     else
-        echo "PASS  $PROG: clean, versioned, tagged, on $release_ref, $([ -n "${R5_SCOPED:-}" ] && echo "the dogfood was NOT the gate" || echo "dogfood GO"), model matrix green"
+        echo "PASS  $PROG: clean, versioned, tagged, on $release_ref, $r5_verdict, R6/R8/R9 ok, R7 not a tag gate (R311a/R319a)"
     fi
     return 0
 }
@@ -628,7 +636,7 @@ graph_gate() {
         echo "REFUSE $PROG --graph-only: the publish graph of $version cannot be uploaded (R6)."
         return 1
     fi
-    echo "PASS  $PROG --graph-only: R6 holds at $version (R1/R3/R4/R5/R7 are judged at publish)"
+    echo "PASS  $PROG --graph-only: R6 holds at $version (R1/R3/R4/R5/R8/R9 are judged at publish; R7 not a tag gate)"
 }
 
 # --receipt-only (#3708): R2 + R5 and nothing else. R1/R3/R4/R6 describe the tree
@@ -792,10 +800,23 @@ FXREADY
             *) printf '  BROKE %-36s exit %s but never said %s\n' "$name" "$expect" "$needle"; fail=$((fail + 1)) ;;
         esac
     }
+    row_absent() { # name, expect(0|1), forbidden, dir [, gate|receipt_gate]
+        local name="$1" expect="$2" forbidden="$3" d="$4" mode="${5:-gate}" out rc=0
+        out="$( PUBLISH_PREFLIGHT_ROOT="$d" "$mode" 2>&1 )" || rc=$?
+        if [ "$rc" != "$expect" ]; then
+            printf '  BROKE %-36s expected exit %s got %s\n' "$name" "$expect" "$rc"; fail=$((fail + 1)); return 0
+        fi
+        case "$out" in
+            *"$forbidden"*) printf '  BROKE %-36s exit %s but falsely said %s\n' "$name" "$expect" "$forbidden"; fail=$((fail + 1)) ;;
+            *) printf '  ok    %-36s exit=%s did not say %s\n' "$name" "$expect" "$forbidden"; pass=$((pass + 1)) ;;
+        esac
+    }
 
     local d
     d="$tmp/ok"; build_repo "$d"
     row all_rules_hold                 0 "PASS" "$d"
+    row all_rules_hold_names_r7_not_gate 0 "R7 not a tag gate (R311a/R319a)" "$d"
+    row_absent all_rules_hold_omits_model_matrix_green 0 "model matrix green" "$d"
 
     d="$tmp/dirty"; build_repo "$d"; printf 'pub fn g() {}\n' >> "$d/src/lib.rs"
     row tracked_change_refuses         1 "FAIL  R1" "$d"
@@ -991,6 +1012,9 @@ FXREADY
     FX_READINESS_RC=3 SCOPE=crux-smoke row r8_scoped_caller_error_is_evidence 0 "release-readiness ran (rc 3)" "$d"
     SCOPE=crux-smoke row r8_scoped_pass_is_printed_too 0 "evidence ok    R8 #3715 ENFORCE PASS version=1.2.3" "$d"
     FX_READINESS_RC=1 SCOPE=crux-smoke row r8_scoped_gate_names_readiness 0 "release-readiness was NOT the gate" "$d"
+    FX_READINESS_RC=1 SCOPE=crux-smoke row r8_scoped_pass_names_scope_recorded 0 "scope crux-smoke recorded (release-readiness was NOT the gate)" "$d"
+    FX_READINESS_RC=1 SCOPE=crux-smoke row_absent r8_scoped_pass_omits_satisfied 0 "satisfied" "$d"
+    FX_READINESS_RC=1 SCOPE=crux-smoke row_absent r8_scoped_pass_omits_model_matrix_green 0 "model matrix green" "$d"
     # ... and the other way: every case that is not a recorded scope keeps R8 exactly as it was
     # (a record with NO --scope engages the scope since Q1: its rows are the auto_scope_* block below)
     FX_READINESS_RC=1 SCOPE=other-scope row r8_unrecorded_scope_name_refuses 1 "FAIL  R8 the release-readiness wrapper exited 1" "$d"
@@ -1065,6 +1089,8 @@ FXREADY
     write_receipt "$d" NO-GO "$(git -C "$d" rev-parse HEAD)" 1.2.3
     row policy_r5_is_not_run 0 "ok    R5 STANDING RELEASE POLICY covers 1.2.3: the pre-publish dogfood was not run" "$d"
     row policy_pass_names_dogfood_not_gate 0 "the dogfood was NOT the gate" "$d"
+    row_absent policy_pass_omits_satisfied 0 "satisfied" "$d"
+    row_absent policy_pass_omits_model_matrix_green 0 "model matrix green" "$d"
     POL_APPLIES=1 row policy_receipt_only_still_judges 1 "FAIL  R5 dogfood receipt" "$d" receipt_gate
     d="$tmp/pol-rc"; build_repo "$d"; record_policy "$d" 1.2.3
     row policy_since_equal_covers 0 "POLICY: crux-smoke" "$d"
@@ -1089,7 +1115,9 @@ FXREADY
 
     # R7 is not a tag gate under any scope or no-scope invocation (R311a, R319a).
     d="$tmp/sc-green"; build_repo "$d"
-    FX_LADDER_RC=1 SCOPE=crux-smoke row scope_green_over_a_red_matrix_passes 0 "OPERATOR EMERGENCY SCOPE crux-smoke satisfied" "$d"
+    FX_LADDER_RC=1 SCOPE=crux-smoke row scope_green_over_a_red_matrix_passes 0 "release-readiness PASS (scope crux-smoke not recorded; not judged at tag), R7 not a tag gate (R311a/R319a)" "$d"
+    FX_LADDER_RC=1 SCOPE=crux-smoke row_absent scope_unrecorded_omits_satisfied 0 "satisfied" "$d"
+    FX_LADDER_RC=1 SCOPE=crux-smoke row_absent scope_unrecorded_omits_model_matrix_green 0 "model matrix green" "$d"
     FX_SCOPE_RC=1 SCOPE=crux-smoke row scope_r7_red_not_a_gate 0 "ok    R7 not a tag gate" "$d"
     FX_LADDER_RC=1 row no_scope_r7_red_not_a_gate 0 "ok    R7 not a tag gate" "$d"
 
