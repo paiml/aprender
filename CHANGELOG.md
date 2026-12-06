@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.76.1] - 2026-12-06
+
+Release 0.76.1: version bump and changelog. The entries below summarize the net commits on `main` since v0.76.0, grouped by conventional-commit prefix.
+
+### Added
+
+- `aprender-present`: heading, form, and image `alt` HTML helpers plus `prerender()` (#8070)
+- `aprender-present`: `anchor_html` escapes links and refuses unsafe schemes (#8059)
+- `aprender-simulate` and `aprender-simulate-webgl`: 3D orbit camera math, Yoshida & Lagrange EMCs, WebGL2 3D orbit renderer, WASM build recipe, and canvas preset sync (re-landed with WASM safety fixes in #8063; originally #8040, #8046)
+
+### Fixed
+
+- `aprender-release`: add `aprender-simulate-webgl` to the release cascade and re-render READMEs (#8087)
+- `aprender-simulate-webgl`: add crate README to satisfy `FALSIFY-README-CRATE-001` (#8074)
+- `aprender-contracts`: regenerate tracked `contracts.nt` (#8085)
+- `pvscore`: preserve measured zeros in the geometric mean (#8069)
+- `aprender-test-lib`: target-size rule refuses infinite sizes (#8067)
+- `check`: re-baseline R4 ledger cap per llama pin epoch (FS-0422) (#8056)
+
+### CI and tooling
+
+- `nightly_greens.sh`: add `--build-streak` check for `build-*` workflow streak (#8012)
+- `ci`: enforce `release_t1_lanes`, `release_draft_gated`, and `dogfood_row_order` by default (#8050)
+- `ci`: remove `git-wrap` table from the GATE list (C324) (#8003)
+- `ci(cuda)`: disable `cuda-nightly` schedule trigger (NIGHTLY-001) (#7997)
+
 ## [0.76.0] - 2026-12-02
 
 Release 0.76.0: version bump and changelog. The entries below are the commits on `main` since v0.75.4, grouped by conventional-commit prefix.
@@ -4814,6 +4840,7 @@ Major feature release adding tree-based models, ensemble methods, cross-validati
 ---
 
 [Unreleased]: https://github.com/paiml/aprender/compare/v0.2.0...HEAD
+[0.76.1]: https://github.com/paiml/aprender/releases/tag/v0.76.1
 [0.76.0]: https://github.com/paiml/aprender/releases/tag/v0.76.0
 [0.2.0]: https://github.com/paiml/aprender/releases/tag/v0.2.0
 [0.1.0]: https://github.com/paiml/aprender/releases/tag/v0.1.0
