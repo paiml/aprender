@@ -355,13 +355,26 @@ axis_workflows() {
     done | sort -u
 }
 
-# list_window <workflow file> <event> <out-tsv>
+# Folded workflow predecessors (DEVOPS-001, paiml/aprender#8065):
+# silicon-nightly.yml and cuda-nightly.yml were folded into nightly-gpu.yml.
+# Before nightly-gpu.yml lands on the default branch, GitHub returns HTTP 404
+# for its workflow runs endpoint; and right after merge, recent runs inside
+# the lookback window still live under the predecessor filenames. Predecessors
+# are consulted ONLY for this explicit mapping; an unmapped 404 remains a hard
+# NO-GO, and once nightly-gpu.yml has its own runs predecessors are not read.
+workflow_predecessors() {
+    case "$1" in
+        nightly-gpu.yml) printf '%s\n' silicon-nightly.yml cuda-nightly.yml ;;
+    esac
+}
+
+# list_window <workflow file> <event> <out-tsv> [allow404: 0|1]
 # One created>=lookback listing of one workflow x event, every page up to the
 # cap, into <out-tsv> as "<run id>\t<created_at>\t<name>" (replacing it). Sets
-# _bj_read, _bj_total and _bj_state (ok|truncated). rc 1 on an API error or a
-# page without total_count, after saying which.
+# _bj_read, _bj_total and _bj_state (ok|truncated). rc 4 on HTTP 404 at page 1
+# when allow404=1; rc 1 on any other API error or a page without total_count.
 list_window() {
-    _lw_wf="$1"; _lw_ev="$2"; _lw_out="$3"
+    _lw_wf="$1"; _lw_ev="$2"; _lw_out="$3"; _lw_allow404="${4:-0}"
     : > "$_lw_out"
     _bj_page=1; _bj_read=0; _bj_total=0; _bj_state=ok
     while :; do
@@ -375,8 +388,14 @@ list_window() {
         if ! gh_read "$_lw_ef" api "repos/$REPO/actions/workflows/${_lw_wf}/runs?event=${_lw_ev}&created=%3E%3D${_bj_since}&per_page=${PAGE_SIZE}&page=${_bj_page}" \
             --jq '"#total\t\(.total_count)", (.workflow_runs[] | [(.id|tostring), .created_at, .name] | @tsv)' \
             > "$_lw_pf"; then
-            printf 'listing FAILED: %s %s page %s: %s\n' "$_lw_wf" "$_lw_ev" "$_bj_page" "$(gh_err "$_lw_ef")"
+            _lw_err="$(gh_err "$_lw_ef")"
             rm -f "${_lw_pf:?}" "${_lw_ef:?}"
+            if [ "$_lw_allow404" = 1 ] && [ "$_bj_page" -eq 1 ]; then
+                case "$_lw_err" in
+                    *'HTTP 404'*) return 4 ;;
+                esac
+            fi
+            printf 'listing FAILED: %s %s page %s: %s\n' "$_lw_wf" "$_lw_ev" "$_bj_page" "$_lw_err"
             return 1
         fi
         rm -f "${_lw_ef:?}"
@@ -447,6 +466,93 @@ listing_is_short() {
 # and that is the ~14-day failure this whole lane is built around.
 #
 # A LISTING THAT ERRORS IS NOT AN EMPTY LISTING: rc 1, and the caller refuses.
+# list_workflow_events <workflow file> <runs-tsv> <listings-tsv> [allow404: 0|1]
+# Reads both schedule and workflow_dispatch listings (with unfiltered cross-check,
+# event-less third read, and empty-read recovery) for one workflow file. Sets
+# _lwe_found (total runs listed) and _lwe_inconsistent (1 if any listing lied).
+# Returns 4 if page 1 returned HTTP 404 with allow404=1; 1 on any hard error.
+list_workflow_events() {
+    _lwe_wf="$1"; _lwe_runs="$2"; _lwe_lst="$3"; _lwe_allow404="${4:-0}"
+    _lwe_found=0; _lwe_inconsistent=0; _lwe_ev_a404="$_lwe_allow404"
+    for _bj_ev in schedule workflow_dispatch; do
+        _bj_one="$(mktemp)" || return 1
+        _lwe_rc=0
+        list_window "$_lwe_wf" "$_bj_ev" "$_bj_one" "$_lwe_ev_a404" || _lwe_rc=$?
+        _lwe_ev_a404=0
+        if [ "$_lwe_rc" -ne 0 ]; then
+            rm -f "${_bj_one:?}"
+            return "$_lwe_rc"
+        fi
+        # CROSS-CHECK EVERY LISTING (PMAT-3337 §8, widened). The API can hand
+        # back a bad page that is internally consistent: on 2026-09-28 11:25Z
+        # (run 36410817478) the created>= listing of silicon-nightly.yml said
+        # "21 of 21" and was missing its newest 9 runs, so two green axes
+        # scored STALE 9d. An EMPTY page is the same defect with every run
+        # missing. So ask once WITHOUT the created filter: if its newest run
+        # is inside the lookback and newer than anything the filtered listing
+        # held, re-read the listing once; still short, neither is evidence.
+        _bj_ptotal="-"; _bj_pnewest="-"
+        if [ "$_bj_state" = ok ]; then
+            api_calls=$((api_calls + 1)); probe_calls=$((probe_calls + 1))
+            _bj_pef="$(mktemp)" || { rm -f "${_bj_one:?}"; return 1; }
+            _bj_pof="$(mktemp)" || { rm -f "${_bj_one:?}" "${_bj_pef:?}"; return 1; }
+            if ! gh_read "$_bj_pef" api "repos/$REPO/actions/workflows/${_lwe_wf}/runs?event=${_bj_ev}&per_page=1" \
+                --jq '"\(.total_count)\t\(.workflow_runs[0].created_at // "")"' > "$_bj_pof"; then
+                printf 'listing FAILED: %s %s unfiltered cross-check: %s\n' "$_lwe_wf" "$_bj_ev" "$(gh_err "$_bj_pef")"
+                rm -f "${_bj_one:?}" "${_bj_pef:?}" "${_bj_pof:?}"
+                return 1
+            fi
+            _bj_probe="$(cat "$_bj_pof")"
+            rm -f "${_bj_pef:?}" "${_bj_pof:?}"
+            _bj_ptotal="${_bj_probe%%"$TAB"*}"; _bj_pnewest="${_bj_probe#*"$TAB"}"
+            if listing_is_short "$_bj_one" "$_bj_pnewest" "$_bj_cut"; then
+                reread_calls=$((reread_calls + 1))
+                list_window "$_lwe_wf" "$_bj_ev" "$_bj_one" || { rm -f "${_bj_one:?}"; return 1; }
+                if [ "$_bj_state" = ok ] && listing_is_short "$_bj_one" "$_bj_pnewest" "$_bj_cut"; then
+                    _bj_state=inconsistent
+                fi
+            fi
+            # THIRD READ (PMAT-5974). The 2026-10-22 queue run read 0 of 0 on the
+            # filtered listing AND on the event probe while 31 in-window runs
+            # existed: two empty reads agree, so neither is evidence. Read the
+            # workflow's newest run with no event filter; when it is this event
+            # and inside the lookback, both empties lied: inconsistent (NO-GO).
+            if [ "$_bj_state" = ok ] && [ "${_bj_read:-0}" = 0 ] && [ -z "$_bj_pnewest" ]; then
+                api_calls=$((api_calls + 1)); probe_calls=$((probe_calls + 1))
+                _bj_tef="$(mktemp)" || { rm -f "${_bj_one:?}"; return 1; }
+                _bj_tof="$(mktemp)" || { rm -f "${_bj_one:?}" "${_bj_tef:?}"; return 1; }
+                if ! gh_read "$_bj_tef" api "repos/$REPO/actions/workflows/${_lwe_wf}/runs?per_page=1" \
+                    --jq '"\(.workflow_runs[0].created_at // "")\t\(.workflow_runs[0].event // "")"' > "$_bj_tof"; then
+                    printf 'listing FAILED: %s %s event-less cross-check: %s\n' "$_lwe_wf" "$_bj_ev" "$(gh_err "$_bj_tef")"
+                    rm -f "${_bj_one:?}" "${_bj_tef:?}" "${_bj_tof:?}"
+                    return 1
+                fi
+                _bj_third="$(cat "$_bj_tof")"; rm -f "${_bj_tef:?}" "${_bj_tof:?}"
+                if [ "${_bj_third#*"$TAB"}" = "$_bj_ev" ] && listing_is_short "$_bj_one" "${_bj_third%%"$TAB"*}" "$_bj_cut"; then
+                    _bj_state=inconsistent; _bj_pnewest="${_bj_third%%"$TAB"*}"
+                fi
+            fi
+            # EMPTY LISTING, EVERY READ AGREES, THIRD READ INCLUDED (PMAT-5978): print the request ids, wait, read once more: a second
+            # empty is the verdict, a second non-empty is the proof it lied.
+            if [ "$_bj_state" = ok ] && [ "$_bj_read" = 0 ]; then
+                read_ids first "$_lwe_wf" "$_bj_ev"
+                sleep "$EMPTY_REREAD_SLEEP"
+                reread_calls=$((reread_calls + 1))
+                list_window "$_lwe_wf" "$_bj_ev" "$_bj_one" || { rm -f "${_bj_one:?}"; return 1; }
+                read_ids second "$_lwe_wf" "$_bj_ev"
+                [ "$_bj_read" = 0 ] || printf 'empty-read RECOVERED: %s %s read 0 first, %s on the re-read\n' "$_lwe_wf" "$_bj_ev" "$_bj_read"
+            fi
+            [ -n "$_bj_pnewest" ] || _bj_pnewest="none"
+        fi
+        [ "$_bj_state" = inconsistent ] && _lwe_inconsistent=1
+        _lwe_found=$((_lwe_found + ${_bj_read:-0}))
+        cat "$_bj_one" >> "$_lwe_runs"; rm -f "${_bj_one:?}"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_lwe_wf" "$_bj_ev" "$_bj_read" "$_bj_total" "$_bj_state" \
+            "$_bj_ptotal" "$_bj_pnewest" >> "$_lwe_lst"
+    done
+    return 0
+}
+
 build_jobs() {
     _bj_out="$1"; _bj_lst="$2"; shift 2
     : > "$_bj_out"; : > "$_bj_lst"
@@ -454,81 +560,27 @@ build_jobs() {
     _bj_since="$(epoch_day "$_bj_cut")" || return 1
     _bj_runs="$(mktemp)" || return 1
     for _bj_wf in "$@"; do
-        for _bj_ev in schedule workflow_dispatch; do
-            _bj_one="$(mktemp)" || return 1
-            list_window "$_bj_wf" "$_bj_ev" "$_bj_one" || { rm -f "${_bj_one:?}" "${_bj_runs:?}"; return 1; }
-            # CROSS-CHECK EVERY LISTING (PMAT-3337 §8, widened). The API can hand
-            # back a bad page that is internally consistent: on 2026-09-28 11:25Z
-            # (run 36410817478) the created>= listing of silicon-nightly.yml said
-            # "21 of 21" and was missing its newest 9 runs, so two green axes
-            # scored STALE 9d. An EMPTY page is the same defect with every run
-            # missing. So ask once WITHOUT the created filter: if its newest run
-            # is inside the lookback and newer than anything the filtered listing
-            # held, re-read the listing once; still short, neither is evidence.
-            _bj_ptotal="-"; _bj_pnewest="-"
-            if [ "$_bj_state" = ok ]; then
-                api_calls=$((api_calls + 1)); probe_calls=$((probe_calls + 1))
-                _bj_pef="$(mktemp)" || { rm -f "${_bj_one:?}" "${_bj_runs:?}"; return 1; }
-                _bj_pof="$(mktemp)" || { rm -f "${_bj_one:?}" "${_bj_runs:?}" "${_bj_pef:?}"; return 1; }
-                if ! gh_read "$_bj_pef" api "repos/$REPO/actions/workflows/${_bj_wf}/runs?event=${_bj_ev}&per_page=1" \
-                    --jq '"\(.total_count)\t\(.workflow_runs[0].created_at // "")"' > "$_bj_pof"; then
-                    printf 'listing FAILED: %s %s unfiltered cross-check: %s\n' "$_bj_wf" "$_bj_ev" "$(gh_err "$_bj_pef")"
-                    rm -f "${_bj_one:?}" "${_bj_runs:?}" "${_bj_pef:?}" "${_bj_pof:?}"
-                    return 1
-                fi
-                _bj_probe="$(cat "$_bj_pof")"
-                rm -f "${_bj_pef:?}" "${_bj_pof:?}"
-                _bj_ptotal="${_bj_probe%%"$TAB"*}"; _bj_pnewest="${_bj_probe#*"$TAB"}"
-                if listing_is_short "$_bj_one" "$_bj_pnewest" "$_bj_cut"; then
-                    reread_calls=$((reread_calls + 1))
-                    list_window "$_bj_wf" "$_bj_ev" "$_bj_one" || { rm -f "${_bj_one:?}" "${_bj_runs:?}"; return 1; }
-                    if [ "$_bj_state" = ok ] && listing_is_short "$_bj_one" "$_bj_pnewest" "$_bj_cut"; then
-                        _bj_state=inconsistent
-                    fi
-                fi
-                # THIRD READ (PMAT-5974). The 2026-10-22 queue run read 0 of 0 on the
-                # filtered listing AND on the event probe while 31 in-window runs
-                # existed: two empty reads agree, so neither is evidence. Read the
-                # workflow's newest run with no event filter; when it is this event
-                # and inside the lookback, both empties lied: inconsistent (NO-GO).
-                if [ "$_bj_state" = ok ] && [ "${_bj_read:-0}" = 0 ] && [ -z "$_bj_pnewest" ]; then
-                    api_calls=$((api_calls + 1)); probe_calls=$((probe_calls + 1))
-                    _bj_tef="$(mktemp)" || { rm -f "${_bj_one:?}" "${_bj_runs:?}"; return 1; }
-                    _bj_tof="$(mktemp)" || { rm -f "${_bj_one:?}" "${_bj_runs:?}" "${_bj_tef:?}"; return 1; }
-                    if ! gh_read "$_bj_tef" api "repos/$REPO/actions/workflows/${_bj_wf}/runs?per_page=1" \
-                        --jq '"\(.workflow_runs[0].created_at // "")\t\(.workflow_runs[0].event // "")"' > "$_bj_tof"; then
-                        printf 'listing FAILED: %s %s event-less cross-check: %s\n' "$_bj_wf" "$_bj_ev" "$(gh_err "$_bj_tef")"
-                        rm -f "${_bj_one:?}" "${_bj_runs:?}" "${_bj_tef:?}" "${_bj_tof:?}"
-                        return 1
-                    fi
-                    _bj_third="$(cat "$_bj_tof")"; rm -f "${_bj_tef:?}" "${_bj_tof:?}"
-                    if [ "${_bj_third#*"$TAB"}" = "$_bj_ev" ] && listing_is_short "$_bj_one" "${_bj_third%%"$TAB"*}" "$_bj_cut"; then
-                        _bj_state=inconsistent; _bj_pnewest="${_bj_third%%"$TAB"*}"
-                    fi
-                fi
-                # EMPTY LISTING, EVERY READ AGREES, THIRD READ INCLUDED (PMAT-5978): print the request ids, wait, read once more: a second
-                # empty is the verdict, a second non-empty is the proof it lied.
-                # No listing_is_short check follows the re-read, on purpose: this block is
-                # only reached when the probe above found no run inside the lookback (a
-                # probe newest that is inside it and newer than an empty listing already
-                # set state=inconsistent, so state is no longer ok here). The probe
-                # therefore holds nothing a short re-read could be compared with, and
-                # listing_is_short would return 1 for every input; a re-read that comes
-                # back short is judged by the normal path like any other listing.
-                if [ "$_bj_state" = ok ] && [ "$_bj_read" = 0 ]; then
-                    read_ids first "$_bj_wf" "$_bj_ev"
-                    sleep "$EMPTY_REREAD_SLEEP"
-                    reread_calls=$((reread_calls + 1))
-                    list_window "$_bj_wf" "$_bj_ev" "$_bj_one" || { rm -f "${_bj_one:?}" "${_bj_runs:?}"; return 1; }
-                    read_ids second "$_bj_wf" "$_bj_ev"
-                    [ "$_bj_read" = 0 ] || printf 'empty-read RECOVERED: %s %s read 0 first, %s on the re-read\n' "$_bj_wf" "$_bj_ev" "$_bj_read"
-                fi
-                [ -n "$_bj_pnewest" ] || _bj_pnewest="none"
-            fi
-            cat "$_bj_one" >> "$_bj_runs"; rm -f "${_bj_one:?}"
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_bj_wf" "$_bj_ev" "$_bj_read" "$_bj_total" "$_bj_state" \
-                "$_bj_ptotal" "$_bj_pnewest" >> "$_bj_lst"
-        done
+        _bj_preds="$(workflow_predecessors "$_bj_wf")"
+        _bj_allow404=0
+        [ -n "$_bj_preds" ] && _bj_allow404=1
+        _bj_rc=0
+        list_workflow_events "$_bj_wf" "$_bj_runs" "$_bj_lst" "$_bj_allow404" || _bj_rc=$?
+        if [ "$_bj_rc" -eq 4 ]; then
+            printf 'note: %s not yet on default branch (HTTP 404); reading folded predecessor(s): %s\n' \
+                "$_bj_wf" "$(printf '%s' "$_bj_preds" | tr '\n' ' ' | sed 's/ $//')"
+            for _bj_pwf in $_bj_preds; do
+                list_workflow_events "$_bj_pwf" "$_bj_runs" "$_bj_lst" 0 || { rm -f "${_bj_runs:?}"; return 1; }
+            done
+        elif [ "$_bj_rc" -ne 0 ]; then
+            rm -f "${_bj_runs:?}"
+            return 1
+        elif [ -n "$_bj_preds" ] && [ "${_lwe_inconsistent:-0}" -eq 0 ] && [ "${_lwe_found:-0}" -eq 0 ]; then
+            printf 'note: %s has 0 in-window runs yet; reading folded predecessor(s): %s\n' \
+                "$_bj_wf" "$(printf '%s' "$_bj_preds" | tr '\n' ' ' | sed 's/ $//')"
+            for _bj_pwf in $_bj_preds; do
+                list_workflow_events "$_bj_pwf" "$_bj_runs" "$_bj_lst" 0 || { rm -f "${_bj_runs:?}"; return 1; }
+            done
+        fi
     done
     # One newest-first list across the axis workflows, deduplicated by run id.
     sort -t"$TAB" -u -k1,1 "$_bj_runs" | sort -t"$TAB" -k2,2r > "${_bj_runs}.s" && mv "${_bj_runs}.s" "$_bj_runs"
@@ -569,18 +621,22 @@ build_jobs() {
 window_contradictions() {
     _wc_lst="$1"; shift
     for _wc_wf in "$@"; do
-        awk -F'\t' -v wf="$_wc_wf" -v lb="$LOOKBACK_DAYS" '
-            $1 == wf && $5 == "inconsistent" { printf "%s %s: created>=lookback listed %s of %s, but the unfiltered listing (total %s) has its newest run at %s, inside the %sd lookback; ", $1, $2, $3, $4, $6, $7, lb }
-        ' "$_wc_lst"
+        for _wc_w in "$_wc_wf" $(workflow_predecessors "$_wc_wf"); do
+            awk -F'\t' -v wf="$_wc_w" -v lb="$LOOKBACK_DAYS" '
+                $1 == wf && $5 == "inconsistent" { printf "%s %s: created>=lookback listed %s of %s, but the unfiltered listing (total %s) has its newest run at %s, inside the %sd lookback; ", $1, $2, $3, $4, $6, $7, lb }
+            ' "$_wc_lst"
+        done
     done
 }
 
 window_holes() {
     _wh_lst="$1"; shift
     for _wh_wf in "$@"; do
-        awk -F'\t' -v wf="$_wh_wf" -v cap="$PAGE_CAP" -v sz="$PAGE_SIZE" '
-            $1 == wf && $5 == "truncated" { printf "%s %s: read %s of %s in-window runs (page cap %sx%s); ", $1, $2, $3, $4, cap, sz }
-        ' "$_wh_lst"
+        for _wh_w in "$_wh_wf" $(workflow_predecessors "$_wh_wf"); do
+            awk -F'\t' -v wf="$_wh_w" -v cap="$PAGE_CAP" -v sz="$PAGE_SIZE" '
+                $1 == wf && $5 == "truncated" { printf "%s %s: read %s of %s in-window runs (page cap %sx%s); ", $1, $2, $3, $4, cap, sz }
+            ' "$_wh_lst"
+        done
     done
 }
 
@@ -654,6 +710,11 @@ if [ "$f" = "@E403" ]; then
     printf 'gh: Resource not accessible by integration (HTTP 403)\n' >&2
     exit 1
 fi
+if [ "$f" = "@E404" ]; then
+    printf '{"message":"Not Found","status":"404"}'
+    printf 'gh: Not Found (HTTP 404)\n' >&2
+    exit 1
+fi
 if [ "$inc" = 1 ]; then
     printf "HTTP/2.0 200 OK\r\nx-github-request-id: SHIM-REQ-ID\r\nx-ratelimit-remaining: 4999\r\n\r\n"; cat "$d/$f"; exit 0
 fi
@@ -677,6 +738,11 @@ st_deny_runners() {
 }
 st_cancel_route() {
     awk -F'\t' -v OFS='\t' -v p="$1" '$1 == p { $2 = "@CANCEL" } { print }' \
+        "$ST/u/routes.tsv" > "$ST/u/routes.new" && mv "$ST/u/routes.new" "$ST/u/routes.tsv"
+}
+# st_404_workflow <wf>: every runs route for <wf> answers HTTP 404.
+st_404_workflow() {
+    awk -F'\t' -v OFS='\t' -v w="workflows/$1/runs" 'index($1, w) > 0 { $2 = "@E404" } { print }' \
         "$ST/u/routes.tsv" > "$ST/u/routes.new" && mv "$ST/u/routes.new" "$ST/u/routes.tsv"
 }
 # st_fail_jobs <run id>: that run's jobs page answers with a gh error.
@@ -724,7 +790,10 @@ st_run() {
     _sr_epoch=$(( ST_NOW - _sr_h * 3600 ))
     case "$_sr_wf" in
         sil.yml) _sr_name="Sil" ;; gpu.yml) _sr_name="Gpu" ;;
-        silicon-nightly.yml) _sr_name="Silicon Nightly" ;; *) _sr_name="Noise" ;;
+        nightly-gpu.yml) _sr_name="Nightly GPU" ;;
+        silicon-nightly.yml) _sr_name="Silicon Nightly" ;;
+        cuda-nightly.yml) _sr_name="CUDA Nightly" ;;
+        *) _sr_name="Noise" ;;
     esac
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_sr_id" "$_sr_wf" "$_sr_ev" "$_sr_name" "$_sr_epoch" "$_sr_g" \
         >> "$ST/u/runs.tsv"
@@ -773,7 +842,7 @@ st_finish() {
         st_page "$ST/u/l.tsv" "$(grep -c . "$ST/u/l.tsv")" "$ST/u/pages/global-$_sf_ev.json"
         st_route "$_sf_key" "pages/global-$_sf_ev.json"
     done
-    for _sf_wf in sil.yml gpu.yml noise.yml silicon-nightly.yml; do
+    for _sf_wf in sil.yml gpu.yml noise.yml nightly-gpu.yml silicon-nightly.yml cuda-nightly.yml; do
         # The event-less newest run (the third read): any event, newest first.
         awk -F'\t' -v wf="$_sf_wf" '$2 == wf' "$ST/u/runs.tsv" | sort -t"$TAB" -k5,5nr > "$ST/u/any.tsv"
         [ "$_sf_wf" = "$ST_HIDE_THIRD" ] && : > "$ST/u/any.tsv"
@@ -877,24 +946,25 @@ st_check() {
     return 0
 }
 
-# st_real: the REAL policy lines for the two silicon-nightly axes and the REAL
-# silicon-nightly.yml, so these rows move with the policy they judge.
+# st_real: the REAL policy lines for the two silicon axes and the REAL
+# nightly-gpu.yml (folded from silicon-nightly.yml in DEVOPS-001), so these rows
+# move with the policy they judge.
 st_real() {
     _rl_root="$(cd "$(dirname "$SELF")/.." && pwd)"
     grep -E '^(x86_64-cpu|aarch64-cuda-sm121)[[:space:]]' "$_rl_root/.github/silicon-coverage.txt" \
         > "$ST/u/policy.txt" || return 1
     rm -f "${ST:?}"/u/workflows/*.yml
-    cp "$_rl_root/.github/workflows/silicon-nightly.yml" "$ST/u/workflows/" || return 1
+    cp "$_rl_root/.github/workflows/nightly-gpu.yml" "$ST/u/workflows/" || return 1
 }
 
-# st_real_nightlies <newest age h> <count>: one Silicon Nightly a day, newest
-# first. The newest is run 36364433328 with its four jobs as the API returned
-# them (2026-09-28): names, conclusions and runs-on labels verbatim.
+# st_real_nightlies <newest age h> <count> [workflow file]: one Nightly GPU run
+# a day, newest first. The newest is run 36364433328 with its four jobs as the
+# API returned them (2026-09-28): names, conclusions and runs-on labels verbatim.
 st_real_nightlies() {
-    _rn_h="$1"; _rn_i=0
+    _rn_h="$1"; _rn_wf="${3:-nightly-gpu.yml}"; _rn_i=0
     while [ "$_rn_i" -lt "$2" ]; do
         _rn_id=$(( 36364433328 - _rn_i ))
-        st_run "$_rn_id" silicon-nightly.yml schedule $(( _rn_h + 24 * _rn_i )) 1 \
+        st_run "$_rn_id" "$_rn_wf" schedule $(( _rn_h + 24 * _rn_i )) 1 \
             "x86_64-cpu|success|self-hosted,clean-room,intel" \
             "coverage|success|self-hosted,clean-room,intel" \
             "aarch64-cuda-sm121|success|self-hosted,gpu,gx10,cuda,blackwell" \
@@ -1015,10 +1085,10 @@ selftest_rows() {
     st_check f7-reread-error 2 '^listing FAILED: gpu.yml schedule page 1: .*HTTP 502' \
         || _rows_bad=$((_rows_bad + 1))
 
-    # (g) run 36364433328's real jobs, fresh: both silicon-nightly axes GREEN.
+    # (g) run 36364433328's real jobs, fresh: both silicon axes GREEN.
     st_reset; st_real || return 2; st_real_nightlies 10 13; st_finish
     _rows=$((_rows + 1))
-    st_check g-real-green 0 '^  ok +aarch64-cuda-sm121 +success .*Silicon Nightly / aarch64-cuda-sm121' \
+    st_check g-real-green 0 '^  ok +aarch64-cuda-sm121 +success .*Nightly GPU / aarch64-cuda-sm121' \
         || _rows_bad=$((_rows_bad + 1))
 
     # (h) the same jobs, but the newest nightly is 9 days old and the listing is
@@ -1031,16 +1101,39 @@ selftest_rows() {
     # (i) the 2026-09-28 11:25Z listing: "N of N" with the newest 9 runs
     # missing, on the FIRST read only. The re-read is whole: GREEN, not STALE.
     st_reset; st_real || return 2; st_real_nightlies 10 13
-    ST_SHORT_WF=silicon-nightly.yml; ST_SHORT_N=9; ST_SHORT_READS=1; st_finish
+    ST_SHORT_WF=nightly-gpu.yml; ST_SHORT_N=9; ST_SHORT_READS=1; st_finish
     _rows=$((_rows + 1))
     st_check i-short-once 0 '^  ok +x86_64-cpu +success ' || _rows_bad=$((_rows_bad + 1))
 
     # (j) the same short listing on every read: the unfiltered newest run says
     # it is short, so it is NO-GO (unknown), never STALE.
     st_reset; st_real || return 2; st_real_nightlies 10 13
-    ST_SHORT_WF=silicon-nightly.yml; ST_SHORT_N=9; ST_SHORT_READS=0; st_finish
+    ST_SHORT_WF=nightly-gpu.yml; ST_SHORT_N=9; ST_SHORT_READS=0; st_finish
     _rows=$((_rows + 1))
     st_check j-short-always 2 '^  NO-GO +x86_64-cpu +REQUIRED: inconsistent listing .*listed 4 of 4.*total 13' \
+        || _rows_bad=$((_rows_bad + 1))
+
+    # (p) DEVOPS-001 folded-workflow cutover: nightly-gpu.yml returns HTTP 404
+    # before merging to default branch, so explicit predecessors supply real runs.
+    st_reset; st_real || return 2; st_real_nightlies 10 4 silicon-nightly.yml
+    st_finish; st_404_workflow nightly-gpu.yml
+    _rows=$((_rows + 1))
+    st_check p-folded-404 0 '^  ok +aarch64-cuda-sm121 +success .*Silicon Nightly / aarch64-cuda-sm121' \
+        || _rows_bad=$((_rows_bad + 1))
+
+    # (p2) negative polarity: predecessor fallback NEVER weakens staleness detection.
+    st_reset; st_real || return 2; st_real_nightlies $(( 9 * 24 + 10 )) 4 silicon-nightly.yml
+    st_finish; st_404_workflow nightly-gpu.yml
+    _rows=$((_rows + 1))
+    st_check p2-folded-stale 1 '^  STALE +x86_64-cpu +REQUIRED: last carried 9d ago' \
+        || _rows_bad=$((_rows_bad + 1))
+
+    # (p3) negative polarity: an UNMAPPED workflow returning HTTP 404 stays NO-GO.
+    st_reset
+    st_run 9001 sil.yml schedule 12 1 "$CPU_JOB"; st_run 9101 gpu.yml schedule 20 1 "$GPU_JOB"
+    st_finish; st_404_workflow gpu.yml
+    _rows=$((_rows + 1))
+    st_check p3-unmapped-404 2 '^listing FAILED: gpu.yml schedule page 1: .*HTTP 404' \
         || _rows_bad=$((_rows_bad + 1))
 
     # (k) merge-queue run 38024320873: the listing reads, one run's jobs page

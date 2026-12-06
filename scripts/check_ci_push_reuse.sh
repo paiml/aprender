@@ -424,7 +424,7 @@ want "X1 mg-reuse's own job-level if is push-to-main only (S1: skipped on merge_
 # the string as a real `if:` of ANOTHER job (what an unanchored grep would count), and the old form.
 X1ESC="${X1WANT//&/\\&}"
 sed "/^    if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'/d" "$CI" | sed "s|^  x86-main:\$|  x86-main:\n    $X1ESC|" > "$T/x1a.yml"
-want "X1m1 control: the mutant really carries the string" 1 "$(grep -cF "$X1WANT" "$T/x1a.yml")"
+want "X1m1 control: the mutant really carries the job-level if string on another job" 1 "$(grep -cxF "    $X1WANT" "$T/x1a.yml")"
 want "X1m1 the string as another job's if: does not satisfy X1" 1 "$([ "$(mgif "$T/x1a.yml")" != "$X1WANT" ] && echo 1 || echo 0)"
 sed "s/^    if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'/    if: github.event_name == 'merge_group' || (github.event_name == 'push' \&\& github.ref == 'refs\/heads\/main')/" "$CI" > "$T/x1b.yml"
 want "X1m2 the old merge_group form does not satisfy X1" 1 "$([ "$(mgif "$T/x1b.yml")" != "$X1WANT" ] && echo 1 || echo 0)"

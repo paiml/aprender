@@ -441,7 +441,7 @@ jobs:
     r14row "single-quoted scalar that does not close" "does not close" "${HD}  t:\n    steps:\n      - run: 'a\n          b'\n"
     # green controls from REAL workflows: the guard's own ci.yml sibling files must read as sound (no R14 line)
     local rw
-    for rw in book.yml ci-unwedge.yml; do
+    for rw in ops-maintenance.yml nightly-gpu.yml; do
         if ! [ -f "$(dirname "$src")/$rw" ]; then echo "FAIL  real-workflow control missing: $rw"; fails=1
         elif got="$(r14_unreadable "$(dirname "$src")/$rw")" && [ -z "$got" ]; then echo "ok    green control: real workflow $rw is readable (no R14)"; else echo "FAIL  real workflow $rw tripped R14: $(printf '%s' "$got" | head -n 2)"; fails=1; fi
     done

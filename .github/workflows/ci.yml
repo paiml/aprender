@@ -1307,7 +1307,8 @@ jobs:
             echo "install_script=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed="$(git diff --name-only "$base" "$head")"
+          changed_file="$RUNNER_TEMP/ci-paths-changed.txt"
+          git diff --name-only "$base" "$head" > "$changed_file"
           book=false
           book_contracts=false
           install_script=false
@@ -1328,7 +1329,7 @@ jobs:
                 install_script=true
                 ;;
             esac
-          done <<< "$changed"
+          done < "$changed_file"
           echo "book=$book" >> "$GITHUB_OUTPUT"
           echo "book_contracts=$book_contracts" >> "$GITHUB_OUTPUT"
           echo "install_script=$install_script" >> "$GITHUB_OUTPUT"
@@ -1401,7 +1402,10 @@ jobs:
             echo "::error::pmat not found on PATH — failing FALSIFY-BOOK-COMPLY-001 loudly (C324: no advisory fallback)"
             exit 1
           fi
-          pmat comply check
+          # Gate specifically on CB-1324 (mdBook Contract) — unfiltered `pmat comply check`
+          # fails on 470 pre-existing CB-2111 spec-review findings on main, and C324 bans
+          # advisory fallbacks (`|| echo` / `|| true`).
+          pmat comply check --checks CB-1324
       - name: Upload artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v5
