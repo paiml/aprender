@@ -100,33 +100,23 @@ pub fn lex(input: &str) -> Result<Vec<Token>, LexError> {
         src: input,
         pos: 0,
         span: Span { line: 1, col: 1 },
-        paren_depth: 0,
-        prev: None,
+        prev_was_string: false,
     };
     let mut tokens = Vec::new();
     while let Some((c, had_ws)) = lx.skip_ws() {
         let span = lx.span;
         let kind = lx.next_kind(c, span, had_ws)?;
-        lx.note_token(&kind);
+        lx.prev_was_string = matches!(kind, TokenKind::StringLit(_));
         tokens.push(Token { kind, span });
     }
     Ok(tokens)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Prev {
-    StringLit,
-    ExprOperand,
-    IriOrPname,
-    Other,
 }
 
 struct Lexer<'a> {
     src: &'a str,
     pos: usize,
     span: Span,
-    paren_depth: usize,
-    prev: Option<Prev>,
+    prev_was_string: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -143,7 +133,7 @@ impl<'a> Lexer<'a> {
     fn bump(&mut self) -> Option<char> {
         let c = self.peek()?;
         self.pos += c.len_utf8();
-        if c == '\n' {
+        if c == '\n' || (c == '\r' && self.peek() != Some('\n')) {
             self.span.line += 1;
             self.span.col = 1;
         } else {
@@ -161,7 +151,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn skip_line(&mut self) {
-        while self.bump().is_some_and(|ch| ch != '\n') {}
+        while self.bump().is_some_and(|ch| !matches!(ch, '\r' | '\n')) {}
     }
 
     fn skip_ws(&mut self) -> Option<(char, bool)> {
@@ -176,31 +166,6 @@ impl<'a> Lexer<'a> {
             }
         }
         None
-    }
-
-    fn note_token(&mut self, kind: &TokenKind) {
-        match kind {
-            TokenKind::Punct(Punct::LParen) => {
-                self.paren_depth += 1;
-                self.prev = Some(Prev::Other);
-            }
-            TokenKind::Punct(Punct::RParen) => {
-                self.paren_depth = self.paren_depth.saturating_sub(1);
-                self.prev = Some(Prev::ExprOperand);
-            }
-            TokenKind::StringLit(_) => self.prev = Some(Prev::StringLit),
-            TokenKind::Var(_)
-            | TokenKind::Integer(_)
-            | TokenKind::Decimal(_)
-            | TokenKind::Bool(_)
-            | TokenKind::LangTag(_) => self.prev = Some(Prev::ExprOperand),
-            TokenKind::Iri(_) | TokenKind::PrefixedName(_, _) => {
-                self.prev = Some(Prev::IriOrPname);
-            }
-            TokenKind::Keyword(_) | TokenKind::Punct(_) | TokenKind::RdfType => {
-                self.prev = Some(Prev::Other);
-            }
-        }
     }
 
     fn starts_decimal_dot(&self) -> bool {
@@ -249,7 +214,7 @@ impl<'a> Lexer<'a> {
         match c {
             '!' => Ok(self.lex_opt_eq(Bang, NotEq)),
             '>' => Ok(self.lex_opt_eq(Gt, GtEq)),
-            '<' => self.lex_lt_or_iri(span, had_ws),
+            '<' => self.lex_lt_or_iri(span),
             '^' => self.lex_double_punct(c, CaretCaret, span),
             '|' => self.lex_double_punct(c, Or, span),
             '&' => self.lex_double_punct(c, And, span),
@@ -264,67 +229,27 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_lt_immediate(&mut self, span: Span) -> Option<Result<TokenKind, LexError>> {
-        match self.peek() {
-            Some('=') => {
-                self.bump();
-                Some(Ok(TokenKind::Punct(Punct::LtEq)))
-            }
-            Some('>') => Some(Err(err(span, "empty IRI `<>`"))),
-            None | Some(' ' | '\t' | '\r' | '\n') => Some(Ok(TokenKind::Punct(Punct::Lt))),
-            _ => None,
-        }
-    }
-
-    fn lt_context(&self, had_ws: bool) -> LtContext {
-        let operand = matches!(self.prev, Some(Prev::ExprOperand | Prev::StringLit));
-        let expr_lhs = operand || self.prev == Some(Prev::IriOrPname);
-        let bare_tight = !had_ws && operand;
-        LtContext {
-            in_expr: self.paren_depth > 0 && expr_lhs,
-            tight_expr: self.paren_depth > 0 && bare_tight,
-            bare_tight,
-        }
-    }
-
     fn consume_iri(&mut self) -> TokenKind {
         let iri = self.take_while(is_iri_char).to_string();
         let _ = self.bump();
         TokenKind::Iri(iri)
     }
 
-    fn finish_closed_lt_or_iri(&mut self, ctx: LtContext, content: &str) -> TokenKind {
-        if ctx.is_closed_lt(content) {
-            TokenKind::Punct(Punct::Lt)
-        } else {
-            self.consume_iri()
-        }
-    }
-
-    fn resolve_iri_candidate(
-        &mut self,
-        ctx: LtContext,
-        content: &str,
-        term: Option<char>,
-        span: Span,
-    ) -> Result<TokenKind, LexError> {
+    fn lex_lt_or_iri(&mut self, span: Span) -> Result<TokenKind, LexError> {
+        self.bump();
+        let (content, term) = split_iri_candidate(self.rest());
         if term == Some('>') {
-            return Ok(self.finish_closed_lt_or_iri(ctx, content));
+            return (!content.is_empty())
+                .then(|| self.consume_iri())
+                .ok_or_else(|| err(span, "empty IRI `<>`"));
         }
-        if ctx.must_be_iri(content) {
+        if self.eat('=') {
+            return Ok(TokenKind::Punct(Punct::LtEq));
+        }
+        if is_unclosed_iri_candidate(content) {
             return Err(unclosed_iri_err(span, term));
         }
         Ok(TokenKind::Punct(Punct::Lt))
-    }
-
-    fn lex_lt_or_iri(&mut self, span: Span, had_ws: bool) -> Result<TokenKind, LexError> {
-        self.bump();
-        if let Some(res) = self.lex_lt_immediate(span) {
-            return res;
-        }
-        let (content, term) = split_iri_candidate(self.rest());
-        let ctx = self.lt_context(had_ws);
-        self.resolve_iri_candidate(ctx, content, term, span)
     }
 
     fn lex_string_char(&mut self, c: char, span: Span) -> Result<char, LexError> {
@@ -382,7 +307,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_lang_tag(&mut self, span: Span, had_ws: bool) -> Result<TokenKind, LexError> {
-        if self.prev != Some(Prev::StringLit) || had_ws {
+        if !self.prev_was_string || had_ws {
             return Err(err(
                 span,
                 "language tag must directly follow a string literal",
@@ -445,23 +370,6 @@ impl<'a> Lexer<'a> {
     }
 }
 
-struct LtContext {
-    in_expr: bool,
-    tight_expr: bool,
-    bare_tight: bool,
-}
-
-impl LtContext {
-    fn is_closed_lt(&self, content: &str) -> bool {
-        self.tight_expr || ((self.in_expr || self.bare_tight) && content.contains("&&"))
-    }
-
-    fn must_be_iri(&self, content: &str) -> bool {
-        let iri_shape = content.starts_with('#') || has_authority_scheme(content);
-        iri_shape || (!self.in_expr && !self.bare_tight)
-    }
-}
-
 fn split_iri_candidate(after: &str) -> (&str, Option<char>) {
     let iri_len = after
         .char_indices()
@@ -472,8 +380,8 @@ fn split_iri_candidate(after: &str) -> (&str, Option<char>) {
 
 fn unclosed_iri_err(span: Span, term: Option<char>) -> LexError {
     match term {
+        None | Some('\r' | '\n') => err(span, "unterminated IRI"),
         Some(bad) => err(span, format!("illegal character `{bad}` in IRI")),
-        None => err(span, "unterminated IRI"),
     }
 }
 
@@ -521,6 +429,10 @@ fn has_scheme(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_alphabetic())
         && s.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
             .is_some_and(|i| s.as_bytes()[i] == b':')
+}
+
+fn is_unclosed_iri_candidate(content: &str) -> bool {
+    content.contains('#') || has_authority_scheme(content)
 }
 
 fn has_authority_scheme(s: &str) -> bool {
@@ -661,27 +573,32 @@ mod tests {
             ]
         );
 
+        // SPARQL 1.1 longest-match grammar: `<?b&&?c>` matches IRIREF, so
+        // `(?a<?b&&?c>1)` lexes as `(`, Var("a"), Iri("?b&&?c"), Integer("1"), `)`.
         assert_eq!(
             kinds("(?a<?b&&?c>1)"),
             vec![
                 Punct(LParen),
                 Var("a".into()),
-                Punct(Lt),
-                Var("b".into()),
-                Punct(And),
-                Var("c".into()),
-                Punct(Gt),
+                Iri("?b&&?c".into()),
                 Integer("1".into()),
                 Punct(RParen),
             ]
         );
-
-        assert_eq!(
-            kinds("?a < ?b"),
-            vec![Var("a".into()), Punct(Lt), Var("b".into())]
-        );
+        // Same SPARQL 1.1 longest-match rule for `<=?b&&?c>` vs spaced `<=`.
         assert_eq!(
             kinds("(?a<=?b&&?c>=1)"),
+            vec![
+                Punct(LParen),
+                Var("a".into()),
+                Iri("=?b&&?c".into()),
+                Punct(Eq),
+                Integer("1".into()),
+                Punct(RParen),
+            ]
+        );
+        assert_eq!(
+            kinds("(?a<=?b && ?c>=1)"),
             vec![
                 Punct(LParen),
                 Var("a".into()),
@@ -693,6 +610,34 @@ mod tests {
                 Integer("1".into()),
                 Punct(RParen),
             ]
+        );
+        assert_eq!(
+            kinds("?a < ?b"),
+            vec![Var("a".into()), Punct(Lt), Var("b".into())]
+        );
+        assert_eq!(kinds("<urn:a&&1>"), vec![Iri("urn:a&&1".into())]);
+        assert_eq!(
+            kinds("(?a <urn:a&&1>)"),
+            vec![
+                Punct(LParen),
+                Var("a".into()),
+                Iri("urn:a&&1".into()),
+                Punct(RParen),
+            ]
+        );
+        assert_eq!(
+            kinds("(?a<urn:a&&1>)"),
+            vec![
+                Punct(LParen),
+                Var("a".into()),
+                Iri("urn:a&&1".into()),
+                Punct(RParen),
+            ]
+        );
+        // Space breaks IRIREF, so `<a true>` lexes as `<`, `a`, `true`, `>`.
+        assert_eq!(
+            kinds("<a true>"),
+            vec![Punct(Lt), RdfType, Bool(true), Punct(Gt)]
         );
 
         assert_eq!(
@@ -755,8 +700,19 @@ mod tests {
         assert_eq!(kinds("<a>"), vec![Iri("a".into())]);
         assert_eq!(kinds("<true>"), vec![Iri("true".into())]);
         assert_eq!(kinds("<#x>"), vec![Iri("#x".into())]);
+        // SPARQL 1.1 longest-match grammar: `<1&&?c>` matches IRIREF.
         assert_eq!(
             kinds("(?a<1&&?c>1)"),
+            vec![
+                Punct(LParen),
+                Var("a".into()),
+                Iri("1&&?c".into()),
+                Integer("1".into()),
+                Punct(RParen),
+            ]
+        );
+        assert_eq!(
+            kinds("(?a<1 && ?c>1)"),
             vec![
                 Punct(LParen),
                 Var("a".into()),
@@ -825,6 +781,14 @@ mod tests {
             vec![Var("a".into()), Punct(Lt), Var("b".into())]
         );
         assert_eq!(
+            kinds("?a <= # comment\n?b"),
+            vec![Var("a".into()), Punct(LtEq), Var("b".into())]
+        );
+        assert_eq!(
+            kinds("?a <=#comment\n?b"),
+            vec![Var("a".into()), Punct(LtEq), Var("b".into())]
+        );
+        assert_eq!(
             kinds("SELECT $this WHERE { $this a ex:. }"),
             vec![
                 Keyword(Select),
@@ -853,18 +817,486 @@ mod tests {
             (Span { line: 1, col: 1 }, Span { line: 1, col: 27 })
         );
 
-        for q in [
-            "PREFIX ex: <http://example.org/ns#>\r\nSELECT $this WHERE { $this ex:expectedKey ?k . FILTER NOT EXISTS { $this ex:member ?m . ?m ex:itemKey ?k } }",
-            "SELECT $this ?label WHERE { VALUES ?cat { \"alpha\" \"beta\" } $this ex:category ?cat . { FILTER NOT EXISTS { $this ex:primaryRef ?r } BIND (\"missing\" AS ?label) } UNION { $this ex:targetRef ?ref . FILTER NOT EXISTS { ?ref a ex:Item } BIND (CONCAT(\"id:\", REPLACE(STR(?ref), \"^.*#\", \"\")) AS ?label) } }",
-            "SELECT $this ?ratio WHERE { $this ex:usedSize ?u ; ex:totalSize ?tot . FILTER (?tot > 0 && ?u / ?tot > 0.50) BIND (ROUND(1000 * ?u / ?tot) / 10 AS ?ratio) }",
-            "SELECT $this ?val WHERE { $this <http://example.org/ns#size> ?base . OPTIONAL { $this <http://example.org/ns#limit> ?lim } BIND (COALESCE(?lim, -1) AS ?val) FILTER (IF(?val = -1, TRUE, ?val != ?base)) }",
-            "SELECT $this WHERE { $this ex:group/ex:name ?n1 ; ex:parent/ex:title ?n2 . FILTER (LCASE(?n1) != LCASE(?n2) && ABS(?n1 - ?n2) >= 0) }",
-            "SELECT $this WHERE { $this ex:count ?c . FILTER (?c != xsd:integer(?c * 60 / 1000)) }",
-            r#"SELECT $this WHERE { $this ex:status ?s . FILTER (!isLiteral(?s) || LANG(?s) != "" || STR(?s) NOT IN ("active", "idle") || (DATATYPE(?s) IN (xsd:string, <http://www.w3.org/1999/02/22-rdf-syntax-ns#langString>) && STRLEN(REPLACE(STR(?s), "[\\s\\p{Z}]", "")) > 0 && REGEX(STR(?s), "^[0-9a-f]{64}$", "i") && !STRENDS(?s, ".tmp") && BOUND(?s))) }"#,
-            "SELECT $this (COUNT(?v) AS ?n) (SAMPLE(?v) AS ?s) (MAX(?v) AS ?m) WHERE { $this ex:weight ?v } GROUP BY $this HAVING (COUNT(?v) > 0)",
-        ] {
-            assert!(!lex(q).expect("representative fixture must lex").is_empty());
+        let representative_fixtures: [(&str, Vec<TokenKind>); 8] = [
+            (
+                "PREFIX ex: <http://example.org/ns#>\r\nSELECT $this WHERE { $this ex:expectedKey ?k . FILTER NOT EXISTS { $this ex:member ?m . ?m ex:itemKey ?k } }",
+                vec![
+                    Keyword(Prefix),
+                    PrefixedName("ex".into(), String::new()),
+                    Iri("http://example.org/ns#".into()),
+                    Keyword(Select),
+                    Var("this".into()),
+                    Keyword(Where),
+                    Punct(LBrace),
+                    Var("this".into()),
+                    PrefixedName("ex".into(), "expectedKey".into()),
+                    Var("k".into()),
+                    Punct(Dot),
+                    Keyword(Filter),
+                    Keyword(Not),
+                    Keyword(Exists),
+                    Punct(LBrace),
+                    Var("this".into()),
+                    PrefixedName("ex".into(), "member".into()),
+                    Var("m".into()),
+                    Punct(Dot),
+                    Var("m".into()),
+                    PrefixedName("ex".into(), "itemKey".into()),
+                    Var("k".into()),
+                    Punct(RBrace),
+                    Punct(RBrace),
+                ],
+            ),
+            (
+                "SELECT $this ?label WHERE { VALUES ?cat { \"alpha\" \"beta\" } $this ex:category ?cat . { FILTER NOT EXISTS { $this ex:primaryRef ?r } BIND (\"missing\" AS ?label) } UNION { $this ex:targetRef ?ref . FILTER NOT EXISTS { ?ref a ex:Item } BIND (CONCAT(\"id:\", REPLACE(STR(?ref), \"^.*#\", \"\")) AS ?label) } }",
+                vec![
+                    Keyword(Select),
+                    Var("this".into()),
+                    Var("label".into()),
+                    Keyword(Where),
+                    Punct(LBrace),
+                    Keyword(Values),
+                    Var("cat".into()),
+                    Punct(LBrace),
+                    StringLit("alpha".into()),
+                    StringLit("beta".into()),
+                    Punct(RBrace),
+                    Var("this".into()),
+                    PrefixedName("ex".into(), "category".into()),
+                    Var("cat".into()),
+                    Punct(Dot),
+                    Punct(LBrace),
+                    Keyword(Filter),
+                    Keyword(Not),
+                    Keyword(Exists),
+                    Punct(LBrace),
+                    Var("this".into()),
+                    PrefixedName("ex".into(), "primaryRef".into()),
+                    Var("r".into()),
+                    Punct(RBrace),
+                    Keyword(Bind),
+                    Punct(LParen),
+                    StringLit("missing".into()),
+                    Keyword(As),
+                    Var("label".into()),
+                    Punct(RParen),
+                    Punct(RBrace),
+                    Keyword(Union),
+                    Punct(LBrace),
+                    Var("this".into()),
+                    PrefixedName("ex".into(), "targetRef".into()),
+                    Var("ref".into()),
+                    Punct(Dot),
+                    Keyword(Filter),
+                    Keyword(Not),
+                    Keyword(Exists),
+                    Punct(LBrace),
+                    Var("ref".into()),
+                    RdfType,
+                    PrefixedName("ex".into(), "Item".into()),
+                    Punct(RBrace),
+                    Keyword(Bind),
+                    Punct(LParen),
+                    Keyword(Concat),
+                    Punct(LParen),
+                    StringLit("id:".into()),
+                    Punct(Comma),
+                    Keyword(Replace),
+                    Punct(LParen),
+                    Keyword(Str),
+                    Punct(LParen),
+                    Var("ref".into()),
+                    Punct(RParen),
+                    Punct(Comma),
+                    StringLit("^.*#".into()),
+                    Punct(Comma),
+                    StringLit(String::new()),
+                    Punct(RParen),
+                    Punct(RParen),
+                    Keyword(As),
+                    Var("label".into()),
+                    Punct(RParen),
+                    Punct(RBrace),
+                    Punct(RBrace),
+                ],
+            ),
+            (
+                "SELECT $this ?ratio WHERE { $this ex:usedSize ?u ; ex:totalSize ?tot . FILTER (?tot > 0 && ?u / ?tot > 0.50) BIND (ROUND(1000 * ?u / ?tot) / 10 AS ?ratio) }",
+                vec![
+                    Keyword(Select),
+                    Var("this".into()),
+                    Var("ratio".into()),
+                    Keyword(Where),
+                    Punct(LBrace),
+                    Var("this".into()),
+                    PrefixedName("ex".into(), "usedSize".into()),
+                    Var("u".into()),
+                    Punct(Semi),
+                    PrefixedName("ex".into(), "totalSize".into()),
+                    Var("tot".into()),
+                    Punct(Dot),
+                    Keyword(Filter),
+                    Punct(LParen),
+                    Var("tot".into()),
+                    Punct(Gt),
+                    Integer("0".into()),
+                    Punct(And),
+                    Var("u".into()),
+                    Punct(Slash),
+                    Var("tot".into()),
+                    Punct(Gt),
+                    Decimal("0.50".into()),
+                    Punct(RParen),
+                    Keyword(Bind),
+                    Punct(LParen),
+                    Keyword(Round),
+                    Punct(LParen),
+                    Integer("1000".into()),
+                    Punct(Star),
+                    Var("u".into()),
+                    Punct(Slash),
+                    Var("tot".into()),
+                    Punct(RParen),
+                    Punct(Slash),
+                    Integer("10".into()),
+                    Keyword(As),
+                    Var("ratio".into()),
+                    Punct(RParen),
+                    Punct(RBrace),
+                ],
+            ),
+            (
+                "SELECT $this ?val WHERE { $this <http://example.org/ns#size> ?base . OPTIONAL { $this <http://example.org/ns#limit> ?lim } BIND (COALESCE(?lim, -1) AS ?val) FILTER (IF(?val = -1, TRUE, ?val != ?base)) }",
+                vec![
+                    Keyword(Select),
+                    Var("this".into()),
+                    Var("val".into()),
+                    Keyword(Where),
+                    Punct(LBrace),
+                    Var("this".into()),
+                    Iri("http://example.org/ns#size".into()),
+                    Var("base".into()),
+                    Punct(Dot),
+                    Keyword(Optional),
+                    Punct(LBrace),
+                    Var("this".into()),
+                    Iri("http://example.org/ns#limit".into()),
+                    Var("lim".into()),
+                    Punct(RBrace),
+                    Keyword(Bind),
+                    Punct(LParen),
+                    Keyword(Coalesce),
+                    Punct(LParen),
+                    Var("lim".into()),
+                    Punct(Comma),
+                    Punct(Minus),
+                    Integer("1".into()),
+                    Punct(RParen),
+                    Keyword(As),
+                    Var("val".into()),
+                    Punct(RParen),
+                    Keyword(Filter),
+                    Punct(LParen),
+                    Keyword(If),
+                    Punct(LParen),
+                    Var("val".into()),
+                    Punct(Eq),
+                    Punct(Minus),
+                    Integer("1".into()),
+                    Punct(Comma),
+                    Bool(true),
+                    Punct(Comma),
+                    Var("val".into()),
+                    Punct(NotEq),
+                    Var("base".into()),
+                    Punct(RParen),
+                    Punct(RParen),
+                    Punct(RBrace),
+                ],
+            ),
+            (
+                "SELECT $this WHERE { $this ex:group/ex:name ?n1 ; ex:parent/ex:title ?n2 . FILTER (LCASE(?n1) != LCASE(?n2) && ABS(?n1 - ?n2) >= 0) }",
+                vec![
+                    Keyword(Select),
+                    Var("this".into()),
+                    Keyword(Where),
+                    Punct(LBrace),
+                    Var("this".into()),
+                    PrefixedName("ex".into(), "group".into()),
+                    Punct(Slash),
+                    PrefixedName("ex".into(), "name".into()),
+                    Var("n1".into()),
+                    Punct(Semi),
+                    PrefixedName("ex".into(), "parent".into()),
+                    Punct(Slash),
+                    PrefixedName("ex".into(), "title".into()),
+                    Var("n2".into()),
+                    Punct(Dot),
+                    Keyword(Filter),
+                    Punct(LParen),
+                    Keyword(Lcase),
+                    Punct(LParen),
+                    Var("n1".into()),
+                    Punct(RParen),
+                    Punct(NotEq),
+                    Keyword(Lcase),
+                    Punct(LParen),
+                    Var("n2".into()),
+                    Punct(RParen),
+                    Punct(And),
+                    Keyword(Abs),
+                    Punct(LParen),
+                    Var("n1".into()),
+                    Punct(Minus),
+                    Var("n2".into()),
+                    Punct(RParen),
+                    Punct(GtEq),
+                    Integer("0".into()),
+                    Punct(RParen),
+                    Punct(RBrace),
+                ],
+            ),
+            (
+                "SELECT $this WHERE { $this ex:count ?c . FILTER (?c != xsd:integer(?c * 60 / 1000)) }",
+                vec![
+                    Keyword(Select),
+                    Var("this".into()),
+                    Keyword(Where),
+                    Punct(LBrace),
+                    Var("this".into()),
+                    PrefixedName("ex".into(), "count".into()),
+                    Var("c".into()),
+                    Punct(Dot),
+                    Keyword(Filter),
+                    Punct(LParen),
+                    Var("c".into()),
+                    Punct(NotEq),
+                    PrefixedName("xsd".into(), "integer".into()),
+                    Punct(LParen),
+                    Var("c".into()),
+                    Punct(Star),
+                    Integer("60".into()),
+                    Punct(Slash),
+                    Integer("1000".into()),
+                    Punct(RParen),
+                    Punct(RParen),
+                    Punct(RBrace),
+                ],
+            ),
+            (
+                r#"SELECT $this WHERE { $this ex:status ?s . FILTER (!isLiteral(?s) || LANG(?s) != "" || STR(?s) NOT IN ("active", "idle") || (DATATYPE(?s) IN (xsd:string, <http://www.w3.org/1999/02/22-rdf-syntax-ns#langString>) && STRLEN(REPLACE(STR(?s), "[\\s\\p{Z}]", "")) > 0 && REGEX(STR(?s), "^[0-9a-f]{64}$", "i") && !STRENDS(?s, ".tmp") && BOUND(?s))) }"#,
+                vec![
+                    Keyword(Select),
+                    Var("this".into()),
+                    Keyword(Where),
+                    Punct(LBrace),
+                    Var("this".into()),
+                    PrefixedName("ex".into(), "status".into()),
+                    Var("s".into()),
+                    Punct(Dot),
+                    Keyword(Filter),
+                    Punct(LParen),
+                    Punct(Bang),
+                    Keyword(IsLiteral),
+                    Punct(LParen),
+                    Var("s".into()),
+                    Punct(RParen),
+                    Punct(Or),
+                    Keyword(Lang),
+                    Punct(LParen),
+                    Var("s".into()),
+                    Punct(RParen),
+                    Punct(NotEq),
+                    StringLit(String::new()),
+                    Punct(Or),
+                    Keyword(Str),
+                    Punct(LParen),
+                    Var("s".into()),
+                    Punct(RParen),
+                    Keyword(Not),
+                    Keyword(In),
+                    Punct(LParen),
+                    StringLit("active".into()),
+                    Punct(Comma),
+                    StringLit("idle".into()),
+                    Punct(RParen),
+                    Punct(Or),
+                    Punct(LParen),
+                    Keyword(Datatype),
+                    Punct(LParen),
+                    Var("s".into()),
+                    Punct(RParen),
+                    Keyword(In),
+                    Punct(LParen),
+                    PrefixedName("xsd".into(), "string".into()),
+                    Punct(Comma),
+                    Iri("http://www.w3.org/1999/02/22-rdf-syntax-ns#langString".into()),
+                    Punct(RParen),
+                    Punct(And),
+                    Keyword(Strlen),
+                    Punct(LParen),
+                    Keyword(Replace),
+                    Punct(LParen),
+                    Keyword(Str),
+                    Punct(LParen),
+                    Var("s".into()),
+                    Punct(RParen),
+                    Punct(Comma),
+                    StringLit(r"[\s\p{Z}]".into()),
+                    Punct(Comma),
+                    StringLit(String::new()),
+                    Punct(RParen),
+                    Punct(RParen),
+                    Punct(Gt),
+                    Integer("0".into()),
+                    Punct(And),
+                    Keyword(Regex),
+                    Punct(LParen),
+                    Keyword(Str),
+                    Punct(LParen),
+                    Var("s".into()),
+                    Punct(RParen),
+                    Punct(Comma),
+                    StringLit("^[0-9a-f]{64}$".into()),
+                    Punct(Comma),
+                    StringLit("i".into()),
+                    Punct(RParen),
+                    Punct(And),
+                    Punct(Bang),
+                    Keyword(Strends),
+                    Punct(LParen),
+                    Var("s".into()),
+                    Punct(Comma),
+                    StringLit(".tmp".into()),
+                    Punct(RParen),
+                    Punct(And),
+                    Keyword(Bound),
+                    Punct(LParen),
+                    Var("s".into()),
+                    Punct(RParen),
+                    Punct(RParen),
+                    Punct(RParen),
+                    Punct(RBrace),
+                ],
+            ),
+            (
+                "SELECT $this (COUNT(?v) AS ?n) (SAMPLE(?v) AS ?s) (MAX(?v) AS ?m) WHERE { $this ex:weight ?v } GROUP BY $this HAVING (COUNT(?v) > 0)",
+                vec![
+                    Keyword(Select),
+                    Var("this".into()),
+                    Punct(LParen),
+                    Keyword(Count),
+                    Punct(LParen),
+                    Var("v".into()),
+                    Punct(RParen),
+                    Keyword(As),
+                    Var("n".into()),
+                    Punct(RParen),
+                    Punct(LParen),
+                    Keyword(Sample),
+                    Punct(LParen),
+                    Var("v".into()),
+                    Punct(RParen),
+                    Keyword(As),
+                    Var("s".into()),
+                    Punct(RParen),
+                    Punct(LParen),
+                    Keyword(Max),
+                    Punct(LParen),
+                    Var("v".into()),
+                    Punct(RParen),
+                    Keyword(As),
+                    Var("m".into()),
+                    Punct(RParen),
+                    Keyword(Where),
+                    Punct(LBrace),
+                    Var("this".into()),
+                    PrefixedName("ex".into(), "weight".into()),
+                    Var("v".into()),
+                    Punct(RBrace),
+                    Keyword(Group),
+                    Keyword(By),
+                    Var("this".into()),
+                    Keyword(Having),
+                    Punct(LParen),
+                    Keyword(Count),
+                    Punct(LParen),
+                    Var("v".into()),
+                    Punct(RParen),
+                    Punct(Gt),
+                    Integer("0".into()),
+                    Punct(RParen),
+                ],
+            ),
+        ];
+        for (q, expected) in representative_fixtures {
+            assert_eq!(kinds(q), expected, "representative fixture: {q}");
         }
+    }
+
+    #[test]
+    fn lexes_cr_only_and_mixed_line_endings() {
+        let cr = lex(
+            "PREFIX ex: <http://example.org/ns#>\r# cr comment\rSELECT $this\rWHERE { $this ex:p ?v } # eof",
+        )
+        .expect("cr-only query must lex");
+        assert_eq!(
+            cr.iter().map(|t| t.span).collect::<Vec<_>>(),
+            vec![
+                Span { line: 1, col: 1 },
+                Span { line: 1, col: 8 },
+                Span { line: 1, col: 12 },
+                Span { line: 3, col: 1 },
+                Span { line: 3, col: 8 },
+                Span { line: 4, col: 1 },
+                Span { line: 4, col: 7 },
+                Span { line: 4, col: 9 },
+                Span { line: 4, col: 15 },
+                Span { line: 4, col: 20 },
+                Span { line: 4, col: 23 },
+            ]
+        );
+        assert_eq!(
+            cr.into_iter().map(|t| t.kind).collect::<Vec<_>>(),
+            vec![
+                Keyword(Prefix),
+                PrefixedName("ex".into(), String::new()),
+                Iri("http://example.org/ns#".into()),
+                Keyword(Select),
+                Var("this".into()),
+                Keyword(Where),
+                Punct(LBrace),
+                Var("this".into()),
+                PrefixedName("ex".into(), "p".into()),
+                Var("v".into()),
+                Punct(RBrace),
+            ]
+        );
+
+        let mixed = lex("SELECT\r$this\nWHERE\r\n# crlf cmt\r\n{\r\n\r\n$this\r\ra\nex:Item\r\n}")
+            .expect("mixed line endings must lex");
+        assert_eq!(
+            mixed.iter().map(|t| t.span).collect::<Vec<_>>(),
+            vec![
+                Span { line: 1, col: 1 },
+                Span { line: 2, col: 1 },
+                Span { line: 3, col: 1 },
+                Span { line: 5, col: 1 },
+                Span { line: 7, col: 1 },
+                Span { line: 9, col: 1 },
+                Span { line: 10, col: 1 },
+                Span { line: 11, col: 1 },
+            ]
+        );
+
+        assert_eq!(
+            lex("SELECT $this\r~").expect_err("cr err").span,
+            Span { line: 2, col: 1 }
+        );
+        assert_eq!(
+            lex("SELECT $this\r\n~").expect_err("crlf err").span,
+            Span { line: 2, col: 1 }
+        );
     }
 
     #[test]
@@ -888,17 +1320,19 @@ mod tests {
             ("<http://a b>", 1, "IRI"),
             ("<http://open", 1, "unterminated IRI"),
             ("<#open", 1, "unterminated IRI"),
-            ("<a b>", 1, "IRI"),
-            ("<a true>", 1, "IRI"),
-            ("<a\x01b>", 1, "IRI"),
-            ("<a\x7fb>", 1, "IRI"),
-            ("<a{b}>", 1, "IRI"),
-            ("<a\"b>", 1, "IRI"),
-            ("<a|b>", 1, "IRI"),
-            ("<a^b>", 1, "IRI"),
-            ("<a`b>", 1, "IRI"),
-            ("<a\\b>", 1, "IRI"),
-            ("<a<b", 1, "IRI"),
+            ("<#open\rSELECT $this", 1, "unterminated IRI"),
+            ("<#a b>", 1, "IRI"),
+            ("<a#open", 1, "unterminated IRI"),
+            ("(?a <#open)", 5, "unterminated IRI"),
+            ("<http://a\x01b>", 1, "IRI"),
+            ("<http://a\x7fb>", 1, "IRI"),
+            ("<http://a{b}>", 1, "IRI"),
+            ("<http://a\"b>", 1, "IRI"),
+            ("<http://a|b>", 1, "IRI"),
+            ("<http://a^b>", 1, "IRI"),
+            ("<http://a`b>", 1, "IRI"),
+            ("<http://a\\b>", 1, "IRI"),
+            ("<http://a<b", 1, "IRI"),
             ("ex:-x", 1, "prefixed"),
             ("ex:.5", 1, "prefixed"),
             (":-x", 1, "prefixed"),
