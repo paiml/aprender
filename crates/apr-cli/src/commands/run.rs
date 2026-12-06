@@ -658,6 +658,12 @@ pub(crate) fn download_hf_model(org: &str, repo: &str, file: Option<&str>) -> Re
         }
         std::fs::rename(&part, &path)?;
         crate::commands::pull::record_store_name(&store, &model_ref, &path)?;
+        // U-01 (#7478): a SafeTensors file is weights only. Fetch its hash-prefixed
+        // tokenizer.json and config.json beside it, as `apr pull` does, or the run
+        // fails with "No tokenizer found" on a fresh HOME.
+        if filename.ends_with(".safetensors") {
+            crate::commands::pull::fetch_safetensors_companions(&path, &model_ref)?;
+        }
         eprintln!("{}", "  Download complete!".green());
         return Ok(path);
     }

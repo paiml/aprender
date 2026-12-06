@@ -213,7 +213,7 @@ fn format_bytes(bytes: u64) -> String {
 ///
 /// GAP-UX-002: Store companions with model hash prefix to prevent cross-model conflicts.
 /// Example: `d71534cb.safetensors` → `d71534cb.config.json`, `d71534cb.tokenizer.json`
-fn fetch_safetensors_companions(model_path: &Path, resolved_uri: &str) -> Result<()> {
+pub(crate) fn fetch_safetensors_companions(model_path: &Path, resolved_uri: &str) -> Result<()> {
     // Extract HF repo from resolved URI: "hf://org/repo/file.safetensors" → "org/repo"
     let Some(repo_id) = extract_hf_repo(resolved_uri) else {
         // Not an HF URI — can't fetch companions (local file or unknown source)
