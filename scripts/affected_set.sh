@@ -126,7 +126,7 @@ if [ "\${1:-}" = -u ]; then exit 2; fi
 exec $(command -v sort) "\$@"
 EOF
   chmod +x "$t/fakesort-mixed/sort"
-  got="$(PATH="$t/fakesort-mixed:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
+  got="$(PATH="$t/fakesort-mixed:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')" || true
   check_row 'mixed docs+crate diff, touched sort rc=2 fails closed to ALL (not READERS-only)' ALL "$got"
   row 'evidence build input is ALL' ALL evidence/verbs/refusals.json
   printf 'evidence/sub/x.json\n' > "$t/diff"

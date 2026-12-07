@@ -119,6 +119,7 @@ evidence_hits() { # $1 = crates dir; prints package names reading evidence/ (cra
       done <<< "$dirs"
     fi
   fi
+  [ -d "$r" ] || return 2   # a missing root must fail closed, not skip the root-package scan
   for sub in src tests examples benches; do
     if [ -d "$r/$sub" ]; then
       m="$(g -rEn --include='*.rs' "$EVIDENCE_PAT" "$r/$sub")" || return 2
