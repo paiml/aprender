@@ -128,9 +128,11 @@ EOF
   chmod +x "$t/fakesort-mixed/sort"
   got="$(PATH="$t/fakesort-mixed:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')" || true
   check_row 'mixed docs+crate diff, touched sort rc=2 fails closed to ALL (not READERS-only)' ALL "$got"
-  row 'evidence build input is ALL' ALL evidence/verbs/refusals.json
+  printf 'evidence/verbs/refusals.json\n' > "$t/diff"
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS=d bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  check_row 'evidence build input is ALL' ALL "$got"
   printf 'evidence/sub/x.json\n' > "$t/diff"
-  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_BUILD_EVIDENCE='sub/x.json' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS=d AFFECTED_BUILD_EVIDENCE='sub/x.json' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
   check_row 'nested BUILD_EVIDENCE is ALL' ALL "$got"
   row 'ALL wins over a placed path' ALL crates/d/src/x.rs Cargo.lock
   printf 'crates/d/src/x.rs\nCargo.lock\n' > "$t/diff"

@@ -147,10 +147,20 @@ else check_readers_mutant "MUTANT: a build.rs-read contract missing from BUILD_C
 sed '/^  case "\$f" in docs\/\*) case " \$BUILD_DOCS "/d' "$A" >"$t/mut-bd.sh"
 if cmp -s "$A" "$t/mut-bd.sh"; then echo "FAIL BUILD_DOCS mutant did not apply"; fail=1
 else printf '%s\n' docs/specifications/PRM-001-prometheus.md >"$t/dbd"; row "MUTANT: dropping the BUILD_DOCS arm is caught (the mutant answers READERS only, the real tool ALL)" "$(printf '%s\n' $readers | sort -u)" "$(bash "$t/mut-bd.sh" --diff-from "$t/dbd" | sort -u)"; fi
-# mutant: dropping the BUILD_EVIDENCE arm must be caught by the BUILD_EVIDENCE row
+# mutant: dropping the BUILD_EVIDENCE arm must be caught by the BUILD_EVIDENCE row and by affected_set.sh --self-test
 sed '/^  case "\$f" in evidence\/\*) case " \$BUILD_EVIDENCE "/d' "$A" >"$t/mut-be.sh"
 if cmp -s "$A" "$t/mut-be.sh"; then echo "FAIL BUILD_EVIDENCE mutant did not apply"; fail=1
-else printf '%s\n' evidence/verbs/refusals.json >"$t/dbe"; row "MUTANT: dropping the BUILD_EVIDENCE arm is caught" "$(printf '%s\n' $readers | sort -u)" "$(bash "$t/mut-be.sh" --diff-from "$t/dbe" | sort -u)"; fi
+else
+  printf '%s\n' evidence/verbs/refusals.json >"$t/dbe"
+  row "MUTANT: dropping the BUILD_EVIDENCE arm is caught" "$(printf '%s\n' $readers | sort -u)" "$(bash "$t/mut-be.sh" --diff-from "$t/dbe" | sort -u)"
+  st_rc=0; st_out="$(bash "$t/mut-be.sh" --self-test 2>&1)" || st_rc=$?
+  if [ "$st_rc" -ne 0 ] && grep -Fq 'FAIL evidence build input is ALL: want [ALL] got [d r]' <<<"$st_out" && grep -Fq 'FAIL nested BUILD_EVIDENCE is ALL: want [ALL] got [d r]' <<<"$st_out"; then
+    echo "ok   MUTANT: dropping the BUILD_EVIDENCE arm is caught by affected_set.sh --self-test (both rows)"
+  else
+    echo "FAIL MUTANT: affected_set.sh --self-test did not catch dropped BUILD_EVIDENCE arm (rc=$st_rc; out=$st_out)"
+    fail=1
+  fi
+fi
 # mutant: the checker must go RED when an include_str!ed evidence file is missing from BUILD_EVIDENCE
 sed 's/verbs\/refusals.json//' "$A" >"$t/mut-be-list.sh"
 if cmp -s "$A" "$t/mut-be-list.sh"; then echo "FAIL build-evidence mutant did not apply"; fail=1
