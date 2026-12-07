@@ -63,7 +63,7 @@ expect_reject() {
     if out="$(bash "$0" --check "$c" "$p" "$m" 2>&1)"; then
         fail "self-test: $label mutant was not rejected"
     fi
-    printf '%s\n' "$out" | grep -Fq "$want" || fail "self-test: $label rejected for wrong reason: $out"
+    grep -Fq "$want" <<<"$out" || fail "self-test: $label rejected for wrong reason: $out"
 }
 
 run_self_test() {
