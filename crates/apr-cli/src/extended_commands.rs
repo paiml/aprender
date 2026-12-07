@@ -144,6 +144,9 @@ pub enum ExtendedCommands {
             value_parser = crate::commands::bench::parse_percentile
         )]
         percentiles: Vec<f64>,
+        /// Disable GPU acceleration (force CPU execution)
+        #[arg(long)]
+        no_gpu: bool,
     },
     /// Evaluate model perplexity (spec H13: PPL <= 20) or classification metrics
     Eval {

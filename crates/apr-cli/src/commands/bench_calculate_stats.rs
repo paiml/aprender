@@ -9,6 +9,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let result =
             calculate_benchmark_stats(times, 10, Duration::from_millis(50), &config).expect("&config)");
@@ -33,6 +34,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         // 500 tokens / 0.5s = 1000 tok/s
         let result =
@@ -53,6 +55,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         // 10 tokens / 10s = 1 tok/s
         let result =
@@ -73,6 +76,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         // 300 tokens / 5s = 60 tok/s
         let result =
@@ -96,6 +100,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let result = calculate_benchmark_stats(
             original_times.clone(),
@@ -125,6 +130,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let result =
             calculate_benchmark_stats(times, 40, Duration::from_millis(25), &config).expect("&config)");
@@ -148,6 +154,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let result =
             calculate_benchmark_stats(times, 30, Duration::from_millis(10), &config).expect("&config)");
@@ -166,6 +173,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let result =
             calculate_benchmark_stats(times, 1000, Duration::from_nanos(10), &config).expect("&config)");
@@ -191,6 +199,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let result =
             calculate_benchmark_stats(times, 50, Duration::from_millis(10), &config).expect("&config)");
@@ -215,6 +224,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let result =
             calculate_benchmark_stats(times, 20, Duration::from_millis(50), &config).expect("&config)");
@@ -238,6 +248,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let result = calculate_benchmark_stats(times, 0, Duration::ZERO, &config).expect("&config)");
 
@@ -257,6 +268,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let ttft = Duration::from_millis(42);
         let result = calculate_benchmark_stats(times, 30, ttft, &config).expect("&config)");

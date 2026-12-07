@@ -161,6 +161,18 @@ jobs:
           set -euo pipefail
           exec > >(tee -a "$RUNNER_TEMP/mq-feeder.log") 2>&1
           setsid --wait bash scripts/check_mq_feeder_required_set.sh
+      # PVSHACL-001 rev3 (§2 R-13, §4 F-JENA R251, §5 D4, §8, §10 P2; #8039):
+      # LAB, nightly only (C324 rules 5/7): never on a PR or merge path until
+      # three green nights on main, an operator yes, and one retired gate.
+      - name: PVSHACL-001 CI boundary check (#8039, LAB)
+        id: lab_pvshacl_ci_boundary
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/pvshacl-ci-boundary.log") 2>&1
+          setsid --wait bash scripts/check_pvshacl_ci_boundary.sh --self-test
+          setsid --wait bash scripts/check_pvshacl_ci_boundary.sh --mutants
+          setsid --wait bash scripts/check_pvshacl_ci_boundary.sh
       - name: Guard-lane stop history cache (#5920, GH-1)
         if: ${{ !cancelled() }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -438,6 +450,16 @@ jobs:
           set -euo pipefail
           bash scripts/lab_ticket.sh --label lab-mq-feeder --title "LAB: MQ feeder required-set check red (#6175)" \
             --owner aprender-cd --log "$RUNNER_TEMP/mq-feeder.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: A red PVSHACL-001 CI boundary night opens or updates its one LAB ticket (#8039)
+        if: failure() && steps.lab_pvshacl_ci_boundary.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-pvshacl-ci-boundary --title "LAB: PVSHACL-001 CI boundary check red (#8039)" \
+            --owner aprender-cop --log "$RUNNER_TEMP/pvshacl-ci-boundary.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
       - name: A red guard-lane night opens or updates its one LAB ticket (#5920)
         if: failure() && (steps.lab_guard_lane.outcome == 'failure' || steps.lab_guard_lane_stop.outcome == 'failure')
         env:
