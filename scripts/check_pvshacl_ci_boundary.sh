@@ -178,7 +178,7 @@ def is_banned($raw):
     or ($n | test("^shacl(_|$)"))
     or ($n | test("^srdf$"))
     or ($n | test("^iref(_|$)"))
-    or ($n | test("^rdf(_|$)"))
+    or ($n | test("^rdf(tk|xml|star|a)?(_|$)")) # rdftk_family_guard
     or ($n | test("^json_ld(_|$)"))
     or ($n | test("^locspan(_|$)"))
     or ($n | test("^hdt(_|$)"))
@@ -466,8 +466,16 @@ glob_matches_oracle() {
         c = substr(p, i, 1)
         if (c == "*") {
           if (i < n && substr(p, i + 1, 1) == "*") {
-            re = re ".*"
-            i++
+            if (substr(p, i, 3) == "**/") { # globstar_zero_dirs_guard
+              re = re "(.*/)?"
+              i += 2
+            } else if (i + 1 == n && substr(re, length(re), 1) == "/") {
+              re = substr(re, 1, length(re) - 1) "(/.*)?"
+              i++
+            } else {
+              re = re ".*"
+              i++
+            }
           } else {
             re = re "[^/]*"
           }
@@ -682,6 +690,8 @@ strip_yaml_comments() {
       in_block = 0
       block_indent = -1
       q = ""
+      heredoc_delim = ""
+      heredoc_strip_tabs = 0
     }
     function strip_comment(s,    i, c, prev, out) {
       out = ""
@@ -746,8 +756,37 @@ strip_yaml_comments() {
         in_block = 0
         block_indent = -1
         q = ""
+        heredoc_delim = ""
+        heredoc_strip_tabs = 0
       }
-      code = strip_comment($0)
+      if (in_block && heredoc_delim != "") { # heredoc_quote_guard
+        hd_line = $0
+        sub(/^[ ]+/, "", hd_line)
+        if (heredoc_strip_tabs) sub(/^\t+/, "", hd_line)
+        if (hd_line == heredoc_delim) {
+          heredoc_delim = ""
+          heredoc_strip_tabs = 0
+        }
+        code = $0
+      } else {
+        code = strip_comment($0)
+        if (in_block && q == "" && code ~ /<<-?[[:space:]]*[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/ && code !~ /<<</) {
+          hd_rest = code
+          sub(/^.*<</, "", hd_rest)
+          if (substr(hd_rest, 1, 1) == "-") {
+            heredoc_strip_tabs = 1
+            hd_rest = substr(hd_rest, 2)
+          } else {
+            heredoc_strip_tabs = 0
+          }
+          sub(/^[[:space:]]*/, "", hd_rest)
+          if (match(hd_rest, /^[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/)) {
+            hd_tok = substr(hd_rest, 1, RLENGTH)
+            gsub(/[\047"]/, "", hd_tok)
+            if (hd_tok != "") heredoc_delim = hd_tok
+          }
+        }
+      }
       if (!in_block && q == "") {
         if (code ~ /:[[:space:]]*[|>]([+-]?[0-9]*|[0-9]*[+-]?)[[:space:]]*$/) {
           in_block = 1
@@ -843,12 +882,19 @@ check_ci_workflow() {
       # Match bare Jena `shacl validate|parse|compact` while allowing pure-Rust `pv shacl ...`.
       lc_no_pv = lc
       gsub(/(^|[[:space:]\/"\047;&|(])pv[[:space:]]+shacl[[:space:]]+(validate|parse|compact)([^a-z0-9_.-]|$)/, " ", lc_no_pv)
+      if (prev_shacl && lc_no_pv ~ /^[[:space:]]*(validate|parse|compact)([^a-z0-9_.-]|$)/) { # multiline_shacl_cli_guard
+        printf "%s:%s\tshacl-cli-multiline\t%s\n", f, ln, code
+      }
       if (lc_no_pv ~ /(^|[^a-z0-9_.-])shacl[[:space:]]+validate([^a-z0-9_.-]|$)/) {
         printf "%s:%s\tshacl validate\t%s\n", f, ln, code
       }
       if (lc_no_pv ~ /(^|[^a-z0-9_.-])shacl[[:space:]]+(parse|compact)([^a-z0-9_.-]|$)/) {
         printf "%s:%s\tshacl-cli\t%s\n", f, ln, code
       }
+      t_end = lc_no_pv
+      sub(/[[:space:]]*\\[[:space:]]*$/, "", t_end)
+      sub(/[[:space:]]+$/, "", t_end)
+      prev_shacl = (t_end ~ /(^|[^a-z0-9_.-])shacl$/ && t_end !~ /(^|[[:space:]\/"\047;&|(])pv[[:space:]]+shacl$/) ? 1 : 0
     }
   ' <<<"$stripped")"; then
     printf 'ERROR: awk failed while scanning CI workflow: %s\n' "$yml_file" >&2
@@ -2476,6 +2522,72 @@ YML
   rc=$?
   assert_case "plain scalar apostrophe + closed-quote block comment stays clean" 0 "OK:" "$rc" "$out"
 
+  # Sonnet-1 & Sonnet-2 regression cases (#8092): rdftk_core, ** zero-dir globs, heredoc apostrophe, multiline shacl CLI.
+  printf '{"packages":[{"name":"aprender"},{"name":"rdftk_core"}]}\n' >"${td}/meta_rdftk.json"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/meta_rdftk.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted crate in metadata: rdftk_core" 1 "rdftk_core" "$rc" "$out"
+
+  printf '[workspace]\nmembers = ["crates/*", "tests/**/oracle"]\n' >"${td}/cargo_globstar_mid.toml"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/cargo_globstar_mid.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "tests/**/oracle globstar (0 dirs) in workspace.members caught" 1 "tests/oracle" "$rc" "$out"
+
+  printf '[workspace]\nmembers = ["crates/*", "**/tests/oracle"]\n' >"${td}/cargo_globstar_lead.toml"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/cargo_globstar_lead.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "**/tests/oracle leading globstar (0 dirs) in workspace.members caught" 1 "tests/oracle" "$rc" "$out"
+
+  cat >"${td}/ci_heredoc_apostrophe.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: |
+          cat <<'EOF'
+          it's fine
+          EOF
+          echo 'issue #1' && make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_heredoc_apostrophe.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "heredoc apostrophe does not invert quote state before make shacl-parity" 1 "shacl-parity" "$rc" "$out"
+
+  cat >"${td}/ci_shacl_backslash.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: |
+          shacl \
+            validate --shapes s.ttl --data d.ttl
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_shacl_backslash.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "line-continued shacl \\ validate caught" 1 "shacl-cli-multiline" "$rc" "$out"
+
+  cat >"${td}/ci_shacl_folded.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: >
+          shacl
+          validate --shapes s.ttl
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_shacl_folded.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "folded run: > shacl + validate caught" 1 "shacl-cli-multiline" "$rc" "$out"
+
+  cat >"${td}/ci_pv_shacl_backslash_clean.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: |
+          pv shacl \
+            validate --shapes s.ttl
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_pv_shacl_backslash_clean.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "line-continued pure-Rust pv shacl \\ validate stays clean" 0 "OK:" "$rc" "$out"
+
   # 5. Static-only mode (Cargo.lock)
   out="$(bash "$SELF_PATH" --static-only --cargo-lock "${td}/clean_lock.toml" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
@@ -2553,7 +2665,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 128 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 135 ]
 }
 
 run_mutants() {
@@ -2624,11 +2736,15 @@ m37_drop_flow_depth_str_guard	s/flow_depth == 0 && code ~ /1 \&\& code ~ /
 m38_drop_nextline_on_flow	s/.*# nextline_on_flow_guard$/      } else if (0) {/
 m39_drop_nextline_on_scalar	s/.*# nextline_on_scalar_guard$/      } else if (0) {/
 m40_drop_nextline_on_flow_map	s/item ~ \/\^\[\\\[\{\]\//item ~ \/\^\\\[\//
+m41_drop_rdftk_family	s/.*# rdftk_family_guard$/    or ($n | test("^rdf(_|$)"))/
+m42_drop_globstar_zero_dirs	s/.*# globstar_zero_dirs_guard$/            if (0) {/
+m43_drop_heredoc_quote_guard	s/.*# heredoc_quote_guard$/      if (0) {/
+m44_drop_multiline_shacl_cli	s/.*# multiline_shacl_cli_guard$/      if (0) {/
 MUTANTS
 
   _rm_tmp_dir "$td"
   printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
-  [ "$bad" -eq 0 ] && [ "$n" -ge 40 ]
+  [ "$bad" -eq 0 ] && [ "$n" -ge 44 ]
 }
 
 main() {
