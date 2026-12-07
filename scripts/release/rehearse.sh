@@ -481,46 +481,51 @@ build_streak_cfg() {
 
 # fetch_build_jobs CACHE RUN ATTEMPT RELPATH CHECK -> clean_room conclusion for job CHECK in RUN.ATTEMPT, cached.
 fetch_build_jobs() {
-    local cache=$1 id=$2 att=$3 relpath=$4 ck=$5 jf="$1/build-jobs/$2.$3.json" o
+    local cache=$1 id=$2 att=$3 relpath=$4 ck=$5 jf="$1/build-jobs/$2.$3.json" src="$1/build-jobs/$2.$3.json" o
     if [ ! -s "$jf" ]; then
         rate_ok "$relpath" || return 2
         mkdir -p "$cache/build-jobs" || return 2
         gh api "repos/$REPO/actions/runs/$id/attempts/$att/jobs?per_page=100" > "$jf.tmp" 2>/dev/null \
             || { rm -f -- "$jf.tmp"; echo "build run $id jobs unread" >&2; return 2; }
-        mv -- "$jf.tmp" "$jf" || return 2
+        src="$jf.tmp"
     fi
     o=$(jq -r --arg ck "$ck" 'if (.jobs | type) != "array" then error("no jobs")
         elif (.total_count // 0) > (.jobs | length) then error("truncated")
         else ([.jobs[] | select(.name == $ck)] | if length == 0 or any(.status != "completed") then ""
           elif any(.conclusion == "failure") then "failure" elif any(.conclusion == "timed_out") then "timed_out"
           elif any(.conclusion == "startup_failure") then "startup_failure"
-          elif all(.conclusion == "success") then "success" else (first(.[] | select(.conclusion != "success") | .conclusion) // "") end) end' "$jf" 2>&1) || {
+          elif all(.conclusion == "success") then "success" else (first(.[] | select(.conclusion != "success") | .conclusion) // "") end) end' "$src" 2>&1) || {
+        rm -f -- "$jf.tmp"
         case "$o" in *truncated*) echo "build run $id jobs list truncated" >&2 ;; *) echo "build run $id jobs unreadable" >&2 ;; esac
         return 2
     }
+    [ "$src" = "$jf" ] || mv -- "$jf.tmp" "$jf" || return 2
     printf '%s' "$o"
 }
 
 # fetch_build_history CACHE OUT RELPATH WF CHECK -> OUT: tag<TAB>created_at<TAB>clean_room for build-* runs of WF.
 fetch_build_history() {
-    local cache=$1 out=$2 relpath=$3 wf=$4 ck=$5 st hdr=() id tag ts co att greens=0 stopped=0 jst
+    local cache=$1 out=$2 relpath=$3 wf=$4 ck=$5 st hdr=() src="$1/build-runs.json" id tag ts co att greens=0 stopped=0 jst
     local -A seen=()
     rate_ok "$relpath" || return 2
     [ -s "$cache/build-runs.etag" ] && [ -s "$cache/build-runs.json" ] && hdr=(-H "If-None-Match: $(cat "$cache/build-runs.etag")")
     gh api -i "${hdr[@]}" "repos/$REPO/actions/workflows/$wf/runs?per_page=60" > "$cache/build-runs.http" 2>/dev/null
     st=$(awk 'NR == 1 { print $2; exit }' "$cache/build-runs.http")
     case $st in
-        200) awk 'f { print } /^\r?$/ { f = 1 }' "$cache/build-runs.http" > "$cache/build-runs.json" || return 2
-             awk 'tolower($1) == "etag:" { sub(/\r$/, ""); sub(/^[^:]*: */, ""); print; exit }' "$cache/build-runs.http" > "$cache/build-runs.etag" ;;
+        200) awk 'f { print } /^\r?$/ { f = 1 }' "$cache/build-runs.http" > "$cache/build-runs.json.tmp" || return 2
+             awk 'tolower($1) == "etag:" { sub(/\r$/, ""); sub(/^[^:]*: */, ""); print; exit }' "$cache/build-runs.http" > "$cache/build-runs.etag.tmp"
+             src="$cache/build-runs.json.tmp" ;;
         304) [ -s "$cache/build-runs.json" ] || { echo "HTTP 304 and no cached build runs" >&2; return 2; } ;;
         *) echo "build workflow runs read: HTTP ${st:-none}" >&2; return 2 ;;
     esac
-    jq -r '.workflow_runs | if type == "array" then .[] else error("no workflow_runs") end | select((.head_branch // "") | test("^build-")) | [.id, .head_branch, .created_at, (.conclusion // ""), .run_attempt] | @tsv' \
-        "$cache/build-runs.json" 2>/dev/null | LC_ALL=C sort -t $'\t' -k3,3r -k2,2r > "$cache/build-runs.tsv" \
-        || { echo "the build runs read is not a workflow_runs list" >&2; return 2; }
+    jq -r '.workflow_runs | if type == "array" then .[] else error("no workflow_runs") end | select((.head_branch // "") | test("^build-")) | [.id, .head_branch, .created_at, (if (.conclusion // "") == "" then "-" else .conclusion end), .run_attempt] | @tsv' \
+        "$src" 2>/dev/null | LC_ALL=C sort -t $'\t' -k3,3r -k2,2r > "$cache/build-runs.tsv" \
+        || { rm -f -- "$cache/build-runs.json.tmp" "$cache/build-runs.etag.tmp"; echo "the build runs read is not a workflow_runs list" >&2; return 2; }
+    [ "$src" = "$cache/build-runs.json" ] || { mv -- "$cache/build-runs.json.tmp" "$cache/build-runs.json" && mv -- "$cache/build-runs.etag.tmp" "$cache/build-runs.etag"; } || return 2
     printf 'tag\tcreated_at\tclean_room\n' > "$out" || return 2
     while IFS=$'\t' read -r id tag ts co att; do
         [ -n "$id" ] || continue
+        [ "$co" = - ] && co=""
         case "$id:$att" in *[!0-9:]*|:*|*:) echo "build run row unreadable: id=$id attempt=$att" >&2; return 2 ;; esac
         if [ -n "${seen[$tag]:-}" ]; then printf '%s\t%s\t%s\n' "$tag" "$ts" "$co" >> "$out"; continue; fi
         seen[$tag]=1
@@ -1499,15 +1504,8 @@ selftest_build_streak() {
     cat > "$bs_dir/bin/gh" <<'GH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GHS/calls"
-case " $* " in *" rate_limit "*) printf '%s\n' "${GHS_RATE:-5000 4000}"; exit 0 ;; esac
-case " $* " in
-    *"/jobs?per_page=100"*)
-        if [ -n "${GHS_JOBS_RC:-}" ] && [ "$GHS_JOBS_RC" != 0 ]; then exit "$GHS_JOBS_RC"; fi
-        cat "$GHS/jobs.json"; exit 0 ;;
-esac
-if [ -n "${GHS_HTTP:-}" ] && [ "$GHS_HTTP" != 200 ]; then
-    printf 'HTTP/2.0 %s Error\r\n\r\n{"message":"err"}' "$GHS_HTTP"; exit 0
-fi
+case " $* " in *" rate_limit "*) printf '%s\n' "${GHS_RATE:-5000 4000}"; exit 0 ;; *"/jobs?per_page=100"*) cat "$GHS/jobs.json"; exit 0 ;; esac
+case "${GHS_HTTP:-200}" in 200) ;; *) printf 'HTTP/2.0 %s Error\r\n\r\n{"message":"err"}' "$GHS_HTTP"; exit 0 ;; esac
 for a in "$@"; do [ "$a" = 'If-None-Match: "be1"' ] && { printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; exit 0; }; done
 printf 'HTTP/2.0 200 OK\r\nEtag: "be1"\r\nContent-Type: application/json\r\n\r\n'; cat "$GHS/body.json"
 GH
@@ -1548,22 +1546,23 @@ GH
     bsa build_streak_rate_floor_blocks_fetch 2 "not_measured: core remaining 999 under 1000" 2 1 1 "5000 999"
     bsa build_streak_release_path_lifts_floor 0 "RECEIPT build build-0.76.0 created 2026-12-01T10:00:00Z check clean-room state success" 3 2 1 "5000 999" 200 --release-path
     bsa build_streak_http_404_is_not_measured_not_cold_start 2 "not_measured: build workflow runs read: HTTP 404" 4 3 1 "5000 4000" 404
-    # Isolated API edge cases (fresh cache per case)
-    bse() { # bse NAME WANT_RC WANT_OUT BODY_JSON JOBS_JSON
-        local name=$1 wrc=$2 wout=$3; k=$((k + 1)); local d="$bs_dir/e$k"
+    bse() { # bse NAME WANT_RC WANT_OUT BODY_JSON JOBS_JSON [ABSENT_CACHE_REL]
+        local name=$1 wrc=$2 wout=$3 abs=${6:-}; k=$((k + 1)); local d="$bs_dir/e$k"
         mkdir -p "$d" && printf '%s\n' "$4" > "$d/body.json" && printf '%s\n' "$5" > "$d/jobs.json" || return 2
         rc=0; o=$(PATH="$bs_dir/bin:$PATH" GHS="$d" GHS_RATE="5000 4000" GHS_HTTP=200 streak --build-streak --cache "$d/cache" 2>&1) || rc=$?
-        if [ "$rc" = "$wrc" ] && [[ $o == *"$wout"* ]]; then pass=$((pass + 1))
-        else printf '  BROKE %-48s rc=%s (want %s): %s\n' "$name" "$rc" "$wrc" "$(printf '%s' "$o" | head -2 | tr '\n' '|')"; fail=$((fail + 1)); fi
+        if [ "$rc" = "$wrc" ] && [[ $o == *"$wout"* ]] && { [ -z "$abs" ] || [ ! -e "$d/cache/$abs" ]; }; then pass=$((pass + 1))
+        else printf '  BROKE %-48s rc=%s (want %s) abs=%s: %s\n' "$name" "$rc" "$wrc" "${abs:--}" "$(printf '%s' "$o" | head -2 | tr '\n' '|')"; fail=$((fail + 1)); fi
     }
     local r1='{"id":902,"head_branch":"build-0.76.0","created_at":"2026-12-01T10:00:00Z","conclusion":"success","run_attempt":1}'
     local j_ok='{"total_count":1,"jobs":[{"name":"clean-room","status":"completed","conclusion":"success"}]}'
     bse build_streak_empty_api_runs_is_cold_start 1 "cold start, no build-* tag has a passed clean-room" '{"workflow_runs":[]}' '{"total_count":0,"jobs":[]}'
+    bse build_streak_bad_api_body_not_cached 2 "the build runs read is not a workflow_runs list" '{"not_runs":[]}' "$j_ok" build-runs.etag
+    bse build_streak_running_from_api_is_not_measured 2 "not_measured: build-0.76.0 clean-room has no result yet" '{"workflow_runs":[{"id":908,"head_branch":"build-0.76.0","created_at":"2026-12-01T10:00:00Z","conclusion":null,"run_attempt":1}]}' "$j_ok"
     bse build_streak_missing_clean_room_job_is_not_measured 2 "not_measured: build-0.76.0 clean-room has no result yet" "{\"workflow_runs\":[$r1]}" '{"total_count":1,"jobs":[{"name":"build","status":"completed","conclusion":"success"}]}'
     bse build_streak_failed_clean_room_job_is_not_ready 1 "build-0.76.0 clean-room was failure (streak=0 need=1)" "{\"workflow_runs\":[$r1]}" '{"total_count":1,"jobs":[{"name":"clean-room","status":"completed","conclusion":"failure"}]}'
     bse build_streak_retried_green_is_not_ready 1 "build-0.76.0 clean-room was failure (streak=0 need=1)" '{"workflow_runs":[{"id":904,"head_branch":"build-0.76.0","created_at":"2026-12-01T10:00:00Z","conclusion":"success","run_attempt":2}]}' "$j_ok"
     bse build_streak_duplicate_tag_from_api_is_not_measured 2 "duplicate tag build-0.76.0" "{\"workflow_runs\":[$r1,{\"id\":906,\"head_branch\":\"build-0.76.0\",\"created_at\":\"2026-11-30T10:00:00Z\",\"conclusion\":\"failure\",\"run_attempt\":1}]}" "$j_ok"
-    bse build_streak_truncated_jobs_is_not_measured 2 "jobs list truncated" "{\"workflow_runs\":[$r1]}" '{"total_count":101,"jobs":[{"name":"clean-room","status":"completed","conclusion":"success"}]}'
+    bse build_streak_truncated_jobs_is_not_measured 2 "jobs list truncated" "{\"workflow_runs\":[$r1]}" '{"total_count":101,"jobs":[{"name":"clean-room","status":"completed","conclusion":"success"}]}' build-jobs/902.1.json
     printf '  %s build-streak rows\n' "$((pass + fail - p0))"
 }
 
