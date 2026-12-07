@@ -1590,6 +1590,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-term-sim-wasm"
+version = "0.76.1"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "aprender-test-cli"
 version = "0.76.1"
 dependencies = [

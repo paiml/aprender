@@ -15,7 +15,7 @@ pub mod tape;
 /// Rejects path traversal or non-`termsim_web` filenames fail-closed.
 pub fn boot_js(web_js_filename: &str) -> Result<String, &'static str> {
     let valid_prefix = web_js_filename.starts_with("termsim_web");
-    let valid_suffix = web_js_filename.ends_with(".js");
+    let valid_suffix = web_js_filename.as_bytes().ends_with(b".js");
     let safe_chars = web_js_filename
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));

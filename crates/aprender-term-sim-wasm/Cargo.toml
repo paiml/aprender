@@ -2,9 +2,13 @@
 name = "aprender-term-sim-wasm"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 publish = false
 description = "Deterministic Canvas2D/WASM terminal simulation player (.termtape, <= 42 KB gz)"
 license = "MIT"
+
+[lints]
+workspace = true
 
 [lib]
 name = "termsim_web"

@@ -44,16 +44,31 @@ struct StageRuntime {
     boot_start_ms: f64,
 }
 
+fn finite_or(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() {
+        v
+    } else {
+        fallback
+    }
+}
+
+fn sync_toggle_button(root: &Element, paused: bool) {
+    if let Ok(Some(btn)) = root.query_selector("[data-sim-toggle]") {
+        let _ = btn.set_attribute("aria-pressed", if paused { "false" } else { "true" });
+        btn.set_text_content(Some(if paused { "Play" } else { "Pause" }));
+    }
+}
+
 impl StageRuntime {
     fn render_if_dirty(&mut self, win: &Window, now_ms: f64) {
         if !self.player.is_dirty() {
             return;
         }
         let t0 = perf_now(win);
-        let dpr = win.device_pixel_ratio().clamp(1.0, 2.0);
+        let dpr = finite_or(win.device_pixel_ratio(), 1.0).clamp(1.0, 2.0);
         let rect = self.canvas.get_bounding_client_rect();
-        let css_w = rect.width().max(320.0);
-        let css_h = rect.height().max(180.0);
+        let css_w = finite_or(rect.width(), 320.0).max(320.0);
+        let css_h = finite_or(rect.height(), 180.0).max(180.0);
         let target_w = (css_w * dpr).round() as u32;
         let target_h = (css_h * dpr).round() as u32;
         if self.canvas.width() != target_w || self.canvas.height() != target_h {
@@ -145,12 +160,10 @@ fn wire_controls(state: &Rc<RefCell<StageRuntime>>, win: &Window) {
 
     if let Ok(Some(btn)) = root.query_selector("[data-sim-toggle]") {
         let st = Rc::clone(state);
-        let btn_c = btn.clone();
         let cb = Closure::<dyn FnMut()>::new(move || {
             let mut rt = st.borrow_mut();
             let paused = rt.player.toggle_pause();
-            let _ = btn_c.set_attribute("aria-pressed", if paused { "false" } else { "true" });
-            btn_c.set_text_content(Some(if paused { "Play" } else { "Pause" }));
+            sync_toggle_button(&rt.root, paused);
             rt.flush_telemetry(0.0, true);
         });
         let _ = btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref());
@@ -173,6 +186,7 @@ fn wire_controls(state: &Rc<RefCell<StageRuntime>>, win: &Window) {
         let cb = Closure::<dyn FnMut()>::new(move || {
             let mut rt = st.borrow_mut();
             rt.player.set_paused(true);
+            sync_toggle_button(&rt.root, true);
             rt.player.step_next();
             rt.flush_telemetry(0.0, true);
         });
@@ -286,7 +300,7 @@ fn fetch_and_load_tape(state: Rc<RefCell<StageRuntime>>, win: &Window, url: &str
 
 type RafSlot = Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>>;
 
-fn mount_stage(win: &Window, root: Element) {
+fn mount_stage(win: &Window, root: &Element) {
     let Ok(Some(canvas_el)) = root.query_selector("canvas[data-sim-canvas]") else {
         return;
     };
@@ -300,6 +314,7 @@ fn mount_stage(win: &Window, root: Element) {
         return;
     };
 
+    let _ = root.set_attribute("data-termsim-mounted", "1");
     let boot_start_ms = perf_now(win);
     let runtime = Rc::new(RefCell::new(StageRuntime {
         root: root.clone(),
@@ -314,7 +329,7 @@ fn mount_stage(win: &Window, root: Element) {
     wire_controls(&runtime, win);
 
     let visible = Rc::new(Cell::new(true));
-    attach_visibility_observer(&root, Rc::clone(&visible));
+    attach_visibility_observer(root, Rc::clone(&visible));
 
     if let Some(url) = root.get_attribute("data-term-tape-url") {
         if !url.is_empty() {
@@ -364,7 +379,10 @@ pub fn boot_all() {
     for i in 0..nodes.length() {
         if let Some(node) = nodes.item(i) {
             if let Ok(el) = node.dyn_into::<Element>() {
-                mount_stage(&win, el);
+                if el.get_attribute("data-termsim-mounted").as_deref() == Some("1") {
+                    continue;
+                }
+                mount_stage(&win, &el);
             }
         }
     }

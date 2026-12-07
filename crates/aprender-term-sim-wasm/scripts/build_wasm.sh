@@ -124,7 +124,7 @@ build_wasm() {
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
         CARGO_PROFILE_RELEASE_PANIC=abort \
         CARGO_PROFILE_RELEASE_STRIP=true \
-        cargo build --manifest-path "${REPO_ROOT}/Cargo.toml" \
+        cargo build --locked --manifest-path "${REPO_ROOT}/Cargo.toml" \
             -p aprender-term-sim-wasm \
             --target wasm32-unknown-unknown \
             --release

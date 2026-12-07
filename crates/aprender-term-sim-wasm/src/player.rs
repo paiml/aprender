@@ -45,6 +45,8 @@ pub struct RowSpan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RenderKey {
     pub frame_idx: usize,
+    pub typing_chars_shown: usize,
+    pub cursor_row: u8,
     pub cursor_col: u8,
     pub cursor_blink_phase: bool,
 }
@@ -299,6 +301,8 @@ impl TerminalPlayer {
     fn current_render_key(&self) -> RenderKey {
         RenderKey {
             frame_idx: self.applied_frames,
+            typing_chars_shown: self.typing_chars_shown,
+            cursor_row: self.cursor_row,
             cursor_col: self.cursor_col,
             cursor_blink_phase: self.cursor_blink_phase(),
         }
@@ -387,7 +391,10 @@ impl TerminalPlayer {
             let elapsed_in_frame = self.elapsed_ms.saturating_sub(at_ms);
             let target_chars = elapsed_in_frame
                 .checked_div(cadence)
-                .map_or(text_len_chars, |q| (q as usize + 1).min(text_len_chars));
+                .map_or(text_len_chars, |q| {
+                    usize::try_from(q)
+                        .map_or(text_len_chars, |v| v.saturating_add(1).min(text_len_chars))
+                });
 
             if target_chars > self.typing_chars_shown {
                 let slice: Vec<char> = self.tape.frames[self.applied_frames]
@@ -598,7 +605,7 @@ mod tests {
                 p1.mark_drawn();
             }
         }
-        assert!(p1.total_duration_ms() == 800);
+        assert_eq!(p1.total_duration_ms(), 800);
     }
 
     #[test]
@@ -653,6 +660,27 @@ mod tests {
         };
         let ep = TerminalPlayer::new(empty);
         assert_eq!(ep.total_duration_ms(), 0);
+
+        // Multi-line typed frame where cursor_col matches across rows must still mark dirty
+        let ml_tape = TermTape {
+            cols: 20,
+            rows: 4,
+            loop_pause_ms: 500,
+            transcript_sha256: [0; 32],
+            frames: vec![TapeFrame {
+                at_ms: 0,
+                op: FrameOp::Prompt,
+                style: Style::Accent,
+                typing_ms_per_char: 20,
+                text: "a\nb".to_string(),
+            }],
+        };
+        let mut mp = TerminalPlayer::new(ml_tape);
+        assert_eq!(mp.cursor(), (0, 1));
+        mp.mark_drawn();
+        // Advance 40ms -> types '\n' and 'b': cursor moves from (0, 1) to (1, 1) (same cursor_col!)
+        assert!(mp.tick(40));
+        assert_eq!(mp.cursor(), (2, 0));
     }
 
     #[test]
