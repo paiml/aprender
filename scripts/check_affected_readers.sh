@@ -169,7 +169,7 @@ existing_only() { # keep the listed paths that exist under AFFECTED_ROOT_DIR
   return 0
 }
 build_inputs() { # $1 = crates dir
-  local p='(contracts|docs|evidence)/[A-Za-z0-9_./-]*[A-Za-z0-9_-]' f r="${AFFECTED_ROOT_DIR:-.}" sub
+  local p='(contracts|docs|evidence)/[^"[:space:]]*[A-Za-z0-9_-]' f r="${AFFECTED_ROOT_DIR:-.}" sub
   local bpat="(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml\"|$EVIDENCE_PAT"
   local dirs=("$1") tmp rc=0 inc_lines="" inc="" inc_join_src="" inc_join="" bfiles="" b1="" b2="" body="" m1="" m2="" ev_m="" ev_m1="" ev_lit="" eline="" elit="" ev_rem="" ev_rem_m="" raw="" raw_sorted="" raw_exist="" dyn_raw=""
   for sub in src tests examples benches; do [ -d "$r/$sub" ] && dirs+=("$r/$sub"); done
@@ -676,6 +676,10 @@ EOF
   else
     echo "note: uid 0 active; chmod-000 DAC checks bypassed by kernel, root-proof fail-closed checks executed for crates, Cargo.toml, src, tests, examples, benches, and build.rs"
   fi
+  fresh zz-plus; mkdir -p "$t/contracts"; printf 'x\n' >"$t/contracts/a+b.yaml"
+  printf 'const A: &str = include_str!("contracts/a+b.yaml");\n' >"$t/crates/zz-plus/src/x.rs"
+  assert_red 'include_str! contracts path with + is read whole, not truncated' 'contracts/a+b.yaml'
+  rm -rf -- "${t:?}/contracts"
   [ "$fail" -eq 0 ] && echo "ok: self-test"
   exit "$fail"
 fi
