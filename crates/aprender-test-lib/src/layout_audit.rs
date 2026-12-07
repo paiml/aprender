@@ -150,9 +150,32 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
       }
       scrollableX = scrollableX || isScrollable(st.overflowX);
       scrollableY = scrollableY || isScrollable(st.overflowY);
+      if (st.position === 'fixed') break;
       p = p.parentElement;
     }
     return { rect: cbRect, scrollableX, scrollableY };
+  };
+
+  const resolveEffectiveLayer = (el, selfSt) => {
+    let effPos = selfSt.position || 'static';
+    let effZ = null;
+    let cur = el;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const st = cur === el ? selfSt : window.getComputedStyle(cur);
+      const pos = st.position || 'static';
+      if (pos === 'fixed') {
+        effPos = 'fixed';
+      } else if (pos === 'sticky' && effPos !== 'fixed') {
+        effPos = 'sticky';
+      }
+      if (effZ === null && pos !== 'static') {
+        const z = parseInt(st.zIndex, 10);
+        if (Number.isFinite(z)) effZ = z;
+      }
+      if (pos === 'fixed') break;
+      cur = cur.parentElement;
+    }
+    return { position: effPos, zIndex: effZ };
   };
 
   const computeClippedRect = (el, selfSt, rawRect) => {
@@ -163,9 +186,18 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
     let top = rawRect.top;
     let right = rawRect.right;
     let bottom = rawRect.bottom;
+    let reachedCb = selfSt.position !== 'absolute';
     let p = el.parentElement;
     while (p && p !== document.body && p !== document.documentElement) {
       const st = window.getComputedStyle(p);
+      if (!reachedCb) {
+        if (st.position !== 'static') {
+          reachedCb = true;
+        } else {
+          p = p.parentElement;
+          continue;
+        }
+      }
       const clipX = isClippingOverflow(st.overflowX) || isClippingOverflow(st.overflow);
       const clipY = isClippingOverflow(st.overflowY) || isClippingOverflow(st.overflow);
       if (clipX || clipY) {
@@ -179,9 +211,10 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
           bottom = Math.min(bottom, pr.bottom);
         }
         if (right <= left || bottom <= top) {
-          return null;
+          return { x: 0, y: 0, width: 0, height: 0 };
         }
       }
+      if (st.position === 'fixed') break;
       p = p.parentElement;
     }
     return {
@@ -226,10 +259,9 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
     }
     const rawRect = el.getBoundingClientRect();
     const clipRect = computeClippedRect(el, selfSt, rawRect);
-    if (clipRect === null) return;
     const rect = toRect(rawRect);
     const cb = findContainingBlock(el, selfSt);
-    const parsedZ = parseInt(selfSt.zIndex, 10);
+    const layer = resolveEffectiveLayer(el, selfSt);
     elements.push({
       selector: buildSelector(el),
       tag,
@@ -242,7 +274,7 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
       is_canvas: isCanvas,
       node_id: idx,
       ancestor_ids: ancestorIds,
-      position: selfSt.position || 'static',
+      position: layer.position,
       display: selfSt.display || '',
       pointer_events_none: selfSt.pointerEvents === 'none',
       parent_scrollable_x: cb.scrollableX,
@@ -250,7 +282,7 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
       html_for: tag === 'label' ? (el.getAttribute('for') || null) : null,
       elem_id: el.id ? el.id : null,
       is_sr_only: isSrOnly(selfSt, rawRect),
-      z_index: Number.isFinite(parsedZ) ? parsedZ : null
+      z_index: layer.zIndex
     });
   });
 
@@ -1931,6 +1963,7 @@ mod tests {
             "is_canvas",
             "clip_rect",
             "computeClippedRect",
+            "resolveEffectiveLayer",
             "z_index",
             "document.body",
             "DETAILS",
@@ -2073,5 +2106,78 @@ mod tests {
         let mut fixed_scrolled = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![fixed_canvas]);
         fixed_scrolled.scroll_y = 400.0;
         assert!(!audit_geometry(&fixed_scrolled, &LayoutAuditConfig::default()).passed());
+    }
+
+    #[test]
+    fn test_zero_clip_rect_slider_still_fails_parent_escape_without_false_overlap() {
+        let parent = Rect::new(0.0, 0.0, 200.0, 100.0);
+        // Slider pushed completely outside a non-scrollable overflow:hidden parent:
+        // clip_rect collapses to 0x0, raw rect overlaps outside button at x=240.
+        let mut clipped_slider = make_range_slider(
+            "input#clipped-slider",
+            Rect::new(220.0, 20.0, 140.0, 44.0),
+            Some(parent),
+        );
+        clipped_slider.clip_rect = Some(Rect::new(0.0, 0.0, 0.0, 0.0));
+
+        let outside_btn = make_button(
+            "button#outside-sibling",
+            Rect::new(240.0, 20.0, 100.0, 48.0),
+            None,
+        );
+        let snap = make_snapshot(
+            STANDARD_VIEWPORTS[0].clone(),
+            vec![clipped_slider, outside_btn],
+        );
+
+        let report = audit_geometry(&snap, &LayoutAuditConfig::default());
+        assert!(!report.passed());
+        // Must catch ControlEscapesParent, and must NOT false-flag InteractiveSiblingOverlap
+        assert!(report.errors().iter().any(|d| matches!(
+            &d.kind,
+            LayoutDefectKind::ControlEscapesParent { selector, .. }
+                if selector == "input#clipped-slider"
+        )));
+        assert!(!report
+            .errors()
+            .iter()
+            .any(|d| matches!(d.kind, LayoutDefectKind::InteractiveSiblingOverlap { .. })));
+    }
+
+    #[test]
+    fn test_inherited_fixed_sticky_wrapper_buttons_with_z_index() {
+        let parent = Rect::new(0.0, 0.0, 1440.0, 64.0);
+        // Child button inside a fixed navbar (inherits position="fixed", z_index=20)
+        let mut nav_child = make_button(
+            "button#nav-menu",
+            Rect::new(20.0, 8.0, 100.0, 48.0),
+            Some(parent),
+        );
+        nav_child.position = "fixed".to_string();
+        nav_child.z_index = Some(20);
+
+        // Child button inside a fixed modal (inherits position="fixed", z_index=100)
+        let mut modal_child =
+            make_button("button#modal-ok", Rect::new(30.0, 8.0, 100.0, 48.0), None);
+        modal_child.position = "fixed".to_string();
+        modal_child.z_index = Some(100);
+
+        // Normal-flow button behind both
+        let flow_btn = make_button(
+            "button#page-cta",
+            Rect::new(25.0, 8.0, 120.0, 48.0),
+            Some(Rect::new(0.0, 0.0, 1440.0, 400.0)),
+        );
+
+        let snap = make_snapshot(
+            STANDARD_VIEWPORTS[0].clone(),
+            vec![nav_child, modal_child, flow_btn],
+        );
+        let report = audit_geometry(&snap, &LayoutAuditConfig::default());
+        assert!(
+            report.passed(),
+            "inherited fixed/z-index wrapper buttons must not false-overlap: {}",
+            report.format_summary()
+        );
     }
 }
