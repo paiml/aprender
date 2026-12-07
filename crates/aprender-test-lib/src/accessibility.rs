@@ -401,15 +401,26 @@ impl AccessibilityAudit {
     pub fn add_issue(&mut self, issue: AccessibilityIssue) {
         self.measured = true;
         // Deduct points based on severity
-        let deduction = match issue.severity {
-            Severity::Critical => 30,
-            Severity::Major => 20,
-            Severity::Minor => 10,
-            Severity::Info => 0,
-        };
-        self.score = self.score.saturating_sub(deduction);
+        self.score = self
+            .score
+            .saturating_sub(severity_deduction(issue.severity));
         self.issues.push(issue);
     }
+}
+
+fn severity_deduction(severity: Severity) -> u8 {
+    match severity {
+        Severity::Critical => 30,
+        Severity::Major => 20,
+        Severity::Minor => 10,
+        Severity::Info => 0,
+    }
+}
+
+fn a11y_score_from_issues(issues: &[AccessibilityIssue]) -> u8 {
+    issues.iter().fold(100u8, |score, issue| {
+        score.saturating_sub(severity_deduction(issue.severity))
+    })
 }
 
 type CharIt<'a> = std::iter::Peekable<std::str::CharIndices<'a>>;
@@ -542,9 +553,36 @@ fn read_tag<'a>(html: &'a str, start: usize, it: &mut CharIt<'_>) -> Option<Tag<
     })
 }
 
-/// Every tag in document order. HTML comments (`<!-- ... -->`), a `<` not
-/// followed by a letter (or `/` and a letter), or a tag with no closing `>`,
-/// are skipped.
+/// If `html[start..]` begins an HTML comment (`<!--`), return the byte offset
+/// immediately after the comment end per HTML5 §13.2.5.42–50 (`<!-->`, `<!--->`,
+/// `-->`, `--!>`, or EOF when unterminated).
+fn comment_end(html: &str, start: usize) -> Option<usize> {
+    let rest = html[start..].strip_prefix("<!--")?;
+    let body = start + 4;
+    if rest.starts_with('>') {
+        return Some(body + 1);
+    }
+    if rest.starts_with("->") {
+        return Some(body + 2);
+    }
+    let end = match (rest.find("-->"), rest.find("--!>")) {
+        (Some(a), Some(b)) => {
+            if a <= b {
+                a + 3
+            } else {
+                b + 4
+            }
+        }
+        (Some(a), None) => a + 3,
+        (None, Some(b)) => b + 4,
+        (None, None) => rest.len(),
+    };
+    Some(body + end)
+}
+
+/// Every tag in document order. HTML comments (`<!-- ... -->`, `<!-->`,
+/// `<!--->`, `--!>`), a `<` not followed by a letter (or `/` and a letter), or
+/// a tag with no closing `>`, are skipped.
 fn scan_tags(html: &str) -> Vec<Tag<'_>> {
     let mut tags = Vec::new();
     let mut it = html.char_indices().peekable();
@@ -552,8 +590,7 @@ fn scan_tags(html: &str) -> Vec<Tag<'_>> {
         if c != '<' {
             continue;
         }
-        if let Some(rest) = html[i..].strip_prefix("<!--") {
-            let skip_until = rest.find("-->").map_or(html.len(), |end| i + 4 + end + 3);
+        if let Some(skip_until) = comment_end(html, i) {
             while it.next_if(|&(j, _)| j < skip_until).is_some() {}
             continue;
         }
@@ -1097,8 +1134,7 @@ impl SeoAudit {
             tags.iter()
                 .filter(|t| !t.closing && t.name == "html")
                 .any(|t| markup_attr(t.attrs, "lang").is_some_and(|v| !v.trim().is_empty())),
-            meta_content(&tags, "viewport")
-                .is_some_and(|c| c.to_ascii_lowercase().contains("width=")),
+            meta_content(&tags, "viewport").is_some_and(|c| viewport_has_valid_width(&c)),
             tags.iter()
                 .filter(|t| !t.closing && t.name == "img")
                 .all(|t| markup_attr(t.attrs, "alt").is_some() || img_exempt(t.attrs)),
@@ -1108,23 +1144,44 @@ impl SeoAudit {
             .zip(outcomes)
             .map(|(&(id, weight), passed)| SeoCheck { id, weight, passed })
             .collect();
-        let earned: u16 = checks
-            .iter()
-            .filter(|c| c.passed)
-            .map(|c| u16::from(c.weight))
-            .sum();
-        let total: u16 = checks.iter().map(|c| u16::from(c.weight)).sum();
-        let score = total
-            .checked_div(total)
-            .map_or(0, |_| u8::try_from(earned * 100 / total).unwrap_or(100));
+        let score = seo_score_from_checks(&checks);
         Self { checks, score }
     }
 
-    /// True when at least one SEO check ran, every check passes, and score is at least 80.
+    /// True when at least one weighted SEO check ran and every check passed.
     #[must_use]
     pub fn passes(&self) -> bool {
-        !self.checks.is_empty() && self.checks.iter().all(|c| c.passed) && self.score >= 80
+        !self.checks.is_empty()
+            && self.checks.iter().any(|c| c.weight > 0)
+            && self.checks.iter().all(|c| c.passed)
     }
+}
+
+fn seo_score_from_checks(checks: &[SeoCheck]) -> u8 {
+    let earned: u32 = checks
+        .iter()
+        .filter(|c| c.passed)
+        .map(|c| u32::from(c.weight))
+        .sum();
+    let total: u32 = checks.iter().map(|c| u32::from(c.weight)).sum();
+    if total == 0 {
+        return 0;
+    }
+    u8::try_from(earned * 100 / total).unwrap_or(100)
+}
+
+fn viewport_has_valid_width(content: &str) -> bool {
+    content.split([',', ';']).any(|part| {
+        let Some((key, val)) = part.split_once('=') else {
+            return false;
+        };
+        if !key.trim().eq_ignore_ascii_case("width") {
+            return false;
+        }
+        let val = val.trim();
+        val.eq_ignore_ascii_case("device-width")
+            || val.parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0)
+    })
 }
 
 /// Weighted accessibility, SEO, and combined category scores (0-100, #7556).
@@ -1139,19 +1196,16 @@ impl CategoryScores {
     /// Combine an `AccessibilityAudit` and `SeoAudit` using the documented category weights.
     ///
     /// An unmeasured `AccessibilityAudit` (no checks or findings recorded) or an empty
-    /// `SeoAudit` contributes `0` rather than a default `100`.
+    /// `SeoAudit` contributes `0` rather than a default `100`. Category scores are derived
+    /// from recorded `issues` / `checks` so forged public `score` fields cannot inflate them.
     #[must_use]
     pub fn from_audits(a11y: &AccessibilityAudit, seo: &SeoAudit) -> Self {
         let accessibility = if a11y.is_measured() {
-            a11y.score.min(100)
+            a11y_score_from_issues(&a11y.issues).min(a11y.score)
         } else {
             0
         };
-        let seo_score = if seo.checks.is_empty() {
-            0
-        } else {
-            seo.score.min(100)
-        };
+        let seo_score = seo_score_from_checks(&seo.checks);
         let num = u16::from(accessibility) * u16::from(ACCESSIBILITY_CATEGORY_WEIGHT)
             + u16::from(seo_score) * u16::from(SEO_CATEGORY_WEIGHT);
         let den = u16::from(ACCESSIBILITY_CATEGORY_WEIGHT) + u16::from(SEO_CATEGORY_WEIGHT);
@@ -2761,12 +2815,44 @@ mod seo_and_category_score_tests {
 
     #[test]
     fn seo_and_combined_same_page_same_score_twice() {
-        for html in [CLEAN, r#"<div><img src="x.png"></div>"#] {
-            assert_eq!(SeoAudit::run(html), SeoAudit::run(html));
-            assert_eq!(
-                CategoryScores::audit_html(html),
-                CategoryScores::audit_html(html)
-            );
+        let partial = CLEAN
+            .replace("<title>Probar Demo</title>", "")
+            .replace("<main>", "<div>")
+            .replace("</main>", "</div>");
+        let cases: &[(&str, CategoryScores)] = &[
+            (
+                CLEAN,
+                CategoryScores {
+                    accessibility: 100,
+                    seo: 100,
+                    combined: 100,
+                },
+            ),
+            (
+                &partial,
+                CategoryScores {
+                    accessibility: 80,
+                    seo: 80,
+                    combined: 80,
+                },
+            ),
+            (
+                r#"<div><img src="x.png"></div>"#,
+                CategoryScores {
+                    accessibility: 50,
+                    seo: 0,
+                    combined: 25,
+                },
+            ),
+        ];
+        for (html, expected) in cases {
+            let s1 = SeoAudit::run(html);
+            let s2 = SeoAudit::run(html);
+            assert_eq!(s1, s2);
+            let c1 = CategoryScores::audit_html(html);
+            let c2 = CategoryScores::audit_html(html);
+            assert_eq!(c1, c2);
+            assert_eq!(c1, *expected);
         }
     }
 
@@ -2903,5 +2989,140 @@ mod seo_and_category_score_tests {
             .checks
             .iter()
             .any(|c| c.id == "title-present" && !c.passed));
+    }
+
+    #[test]
+    fn html5_comment_end_forms_do_not_hide_live_tags() {
+        // HTML5 §13.2.5.42–50: <!-->, <!--->, <!---->, <!----!>, and --!> close comments.
+        for html in [
+            r#"<!--><img src="x.png">"#,
+            r#"<!---><img src="x.png">"#,
+            r#"<!----><img src="x.png">"#,
+            r#"<!----!><img src="x.png">"#,
+            r#"<!-- x --!><img src="x.png"><!-- y -->"#,
+        ] {
+            let seo = SeoAudit::run(html);
+            assert!(
+                seo.checks.iter().any(|c| c.id == "image-alts" && !c.passed),
+                "image-alts should fail for {html}"
+            );
+            let mut a11y = AccessibilityAudit::new();
+            a11y.check_markup(html);
+            assert_eq!(
+                a11y.issues.len(),
+                1,
+                "check_markup should flag missing alt for {html}: {:?}",
+                a11y.issues
+            );
+        }
+
+        // Same check for nameless buttons after abrupt/bang comment closes.
+        for html in [
+            "<!--><button></button>",
+            "<!---><button></button>",
+            "<!-- x --!><button></button><!-- y -->",
+        ] {
+            let mut a11y = AccessibilityAudit::new();
+            a11y.check_markup(html);
+            assert_eq!(a11y.issues.len(), 1, "{html}: {:?}", a11y.issues);
+        }
+
+        // Single dash before `!>` (`<!---!>`) does NOT close an HTML5 comment.
+        let mut unclosed = AccessibilityAudit::new();
+        unclosed.check_markup(r#"<!---!><img src="x.png">"#);
+        assert!(unclosed.issues.is_empty(), "{:?}", unclosed.issues);
+    }
+
+    #[test]
+    fn viewport_width_directive_rejects_substrings_and_non_positive_values() {
+        let vp = r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#;
+        for bad_content in [
+            "min-width=0",
+            "maximum-width=1",
+            "width=0",
+            "width=-100",
+            "width=NaN",
+            "width=inf",
+            "width=",
+            "width=auto",
+        ] {
+            let html = CLEAN.replace(
+                vp,
+                &format!(r#"<meta name="viewport" content="{bad_content}">"#),
+            );
+            let seo = SeoAudit::run(&html);
+            assert_eq!(seo.score, 85, "{bad_content}: {:?}", seo.checks);
+            assert!(
+                seo.checks
+                    .iter()
+                    .any(|c| c.id == "viewport-meta" && !c.passed),
+                "{bad_content}"
+            );
+        }
+
+        for good_content in [
+            "width=device-width, initial-scale=1",
+            "initial-scale=1; WIDTH = 320",
+            "width=1024",
+        ] {
+            let html = CLEAN.replace(
+                vp,
+                &format!(r#"<meta name="viewport" content="{good_content}">"#),
+            );
+            let seo = SeoAudit::run(&html);
+            assert_eq!(seo.score, 100, "{good_content}: {:?}", seo.checks);
+        }
+    }
+
+    #[test]
+    fn from_audits_ignores_forged_public_score_fields() {
+        let mut measured_clean = AccessibilityAudit::new();
+        measured_clean.check_contrast(&[(Color::new(0, 0, 0), Color::new(255, 255, 255), "body")]);
+
+        // Forged SeoAudit with failing checks but score set to 100.
+        let mut forged_seo = SeoAudit::run(r#"<div><img src="x.png"></div>"#);
+        forged_seo.score = 100;
+        assert!(!forged_seo.passes());
+        let scores = CategoryScores::from_audits(&measured_clean, &forged_seo);
+        assert_eq!(scores.seo, 0);
+        assert_eq!(scores.combined, 50);
+
+        // Forged AccessibilityAudit with a Critical issue but score raised back to 100.
+        let mut forged_a11y = AccessibilityAudit::new();
+        forged_a11y.add_issue(AccessibilityIssue::new(
+            "2.4.7",
+            "No focus",
+            Severity::Critical,
+        ));
+        forged_a11y.score = 100;
+        let clean_seo = SeoAudit::run(CLEAN);
+        let scores_a11y = CategoryScores::from_audits(&forged_a11y, &clean_seo);
+        assert_eq!(scores_a11y.accessibility, 70);
+        assert_eq!(scores_a11y.seo, 100);
+        assert_eq!(scores_a11y.combined, 85);
+
+        // Zero-weight checks cannot pass or score 100.
+        let zero_weight_seo = SeoAudit {
+            checks: vec![SeoCheck {
+                id: "zero",
+                weight: 0,
+                passed: true,
+            }],
+            score: 100,
+        };
+        assert!(!zero_weight_seo.passes());
+        assert_eq!(
+            CategoryScores::from_audits(&measured_clean, &zero_weight_seo).seo,
+            0
+        );
+
+        // All weighted checks passing -> passes() does not rely on a stale score field.
+        let mut passing_stale_score = SeoAudit::run(CLEAN);
+        passing_stale_score.score = 0;
+        assert!(passing_stale_score.passes());
+        assert_eq!(
+            CategoryScores::from_audits(&measured_clean, &passing_stale_score).seo,
+            100
+        );
     }
 }
