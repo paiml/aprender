@@ -37,7 +37,7 @@
 #       dogfood never went green on a release and takes ~55 min, so it is not a release gate; it is
 #       a nightly lane, ticketed on red. `--receipt-only` still judges every receipt it is given.
 #   R7  NOT A TAG GATE (R311a, R319a): CRUX smoke + the model ladder are a main check. The row only
-#       prints ok; nothing about the model matrix or CRUX smoke is read or judged here.
+#       prints skip; nothing about the model matrix or CRUX smoke is read or judged here.
 #   R8  the release's evidence graded by pv's `release-readiness-v1` SHACL shape (#3715 done_when 4),
 #       through scripts/release/release_readiness.sh -- the same wrapper autopilot's T-1 `models` step
 #       calls on its fresh receipts; here it reads the COMMITTED receipts at HEAD, with the dogfood
@@ -136,7 +136,7 @@ rule_r5() {
     # The STANDING RELEASE POLICY covers this version: R5 is not run at all and no receipt is read (#5174).
     # The pre-publish dogfood is a nightly lane; it returns here only as a GATE the operator rules in.
     if [ "${POL_APPLIES:-0}" = 1 ]; then
-        echo "ok    R5 STANDING RELEASE POLICY covers $version: the pre-publish dogfood was not run and no receipt was read"
+        echo "skip  R5 STANDING RELEASE POLICY covers $version: the pre-publish dogfood was not run and no receipt was read (nightly lane)"
         R5_SCOPED=1
         return 0
     fi
@@ -207,7 +207,7 @@ print(d.get("verdict") or "-", d.get("commit") or "-", d.get("version") or "-",
 # rule_r7 root version -> prints its row; always 0
 rule_r7() {
     local version="$2"
-    echo "ok    R7 not a tag gate for $version: CRUX smoke and the model ladder are a main check, not judged at the tag"
+    echo "skip  R7 not a tag gate for $version: CRUX smoke and the model ladder are a main check, not judged at the tag"
 }
 
 # R6, ONE function for both ends (#4287): the full gate at T-4, and --graph-only at the
@@ -315,8 +315,9 @@ print(name)'
 }
 
 # The STANDING RELEASE POLICY (`ladder.release_policy`, scripts/lib/release_policy.sh): from its `since` on,
-# a release is judged on CRUX smoke as if the contract recorded a `crux-smoke` entry for it. Both scope readers
-# above read POL_LADDER: the contract itself, or a copy carrying the entry the policy grants this version.
+# R5 (dogfood) and R8 (release-readiness) are nightly lanes and not run here (#4910, #5174); R7 is not a tag
+# gate (R311a). Both scope readers above read POL_LADDER: the contract itself, or a copy carrying the entry
+# the policy grants this version.
 # Without the reader in this tree, a contract that HAS a policy block is unreadable, never "no policy".
 # policy_ladder root version -> sets POL_LADDER (absolute), POL_APPLIES, POL_WHY;
 #   0 ok, 1 a per-release entry names a covered version, 2 unreadable
@@ -359,7 +360,7 @@ rule_r8() {
     # The STANDING RELEASE POLICY covers this version: R8 is not run at all (no evidence state on the
     # release path). The larger rows are the nightly's, ticketed on red.
     if [ "${POL_APPLIES:-0}" = 1 ]; then
-        echo "ok    R8 STANDING RELEASE POLICY covers $version: release-readiness was not run"
+        echo "skip  R8 STANDING RELEASE POLICY covers $version: release-readiness was not run (nightly lane)"
         R8_SCOPED=1
         return 0
     fi
@@ -368,7 +369,7 @@ rule_r8() {
     if scope_recorded "$root" "$version" "${SCOPE:-}"; then
         printf '        evidence only (NOT the verdict under the emergency scope): release-readiness wrapper rc %s\n%s\n' "$rc" \
             "$(printf '%s\n' "$out" | sed 's/^/          evidence /')"
-        echo "ok    R8 OPERATOR EMERGENCY SCOPE $SCOPE recorded for $version: release-readiness ran (rc $rc), printed above as EVIDENCE; it is NOT the gate for $version"
+        echo "skip  R8 OPERATOR EMERGENCY SCOPE $SCOPE recorded for $version: release-readiness ran (rc $rc), printed above as EVIDENCE; it is NOT the gate for $version"
         R8_SCOPED=1
         return 0
     fi
@@ -493,7 +494,7 @@ gate() {
         local prc=0
         policy_ladder "$root" "$version" || prc=$?
         case "$prc" in
-            0) [ "$POL_APPLIES" != 1 ] || echo "POLICY: crux-smoke -- the standing release policy in contracts/model-capability-ladder-v1.yaml covers $version: R5 and R8 are not run, R7 is not a tag gate, the larger ladder rows are nightly" ;;
+            0) [ "$POL_APPLIES" != 1 ] || echo "POLICY: crux-smoke -- the standing release policy in contracts/model-capability-ladder-v1.yaml covers $version: R5 and R8 are not run (nightly lanes), R7 is not a tag gate (R311a; main/nightly check); clean-room + preflight R1-R4/R6/R9 gate this tag" ;;
             *) echo "FAIL  R7/R8 the standing release policy cannot be applied to $version, so neither the scope nor the full gate can be chosen: $POL_WHY"
                fails=1; pol_bad=1 ;;
         esac
@@ -766,12 +767,13 @@ FXREADY
             *) printf '  BROKE %-36s exit %s but never said %s\n' "$name" "$expect" "$needle"; fail=$((fail + 1)) ;;
         esac
     }
-    # R7 judges nothing, so no line may claim the model matrix or CRUX smoke was judged, passed or gated.
+    # R7 judges nothing, and skipped R5/R8 rows under policy/scope do not gate, so no line may print an
+    # `ok` pass marker for an unrun check or claim the model matrix or CRUX smoke was judged, passed or gated.
     claims_row() { # name, dir
         local name="$1" d="$2" out rc=0 verdict claim unjudged="model matrix and CRUX smoke not judged"
         out="$( FX_LADDER_RC=1 FX_SCOPE_RC=1 PUBLISH_PREFLIGHT_ROOT="$d" gate 2>&1 )" || rc=$?
         verdict="$(grep '^PASS  ' <<< "$out")"
-        claim="$(grep -E 'is the release gate|R7 and R8 judge|CRUX smoke under R7' <<< "$out")"
+        claim="$(grep -E 'is the release gate|R7 and R8 judge|CRUX smoke under R7|^ok[[:space:]]+R7[[:space:]]|^ok[[:space:]]+R[58][[:space:]].*(was not run|NOT the gate)' <<< "$out")"
         claim+="$(grep -Ei 'model matrix|CRUX smoke|satisfied' <<< "${verdict//"$unjudged"/}")"
         if [ "$rc" = 0 ] && [[ "$verdict" == *"$unjudged"* ]] && [ -z "$claim" ]; then
             printf '  ok    %-36s exit=0 claims no unrun check\n' "$name"; pass=$((pass + 1))
@@ -926,11 +928,16 @@ FXREADY
     row graph_only_acyclic_untagged_passes 0 "PASS  $PROG --graph-only" "$d" graph_gate
     row graph_only_control_full_gate_refuses 1 "FAIL  R3" "$d"
 
-    # R7 (R311a, R319a): a red or declining judge never refuses the tag.
+    # R7 (R311a, R319a): a red, declining, or absent judge never refuses the tag, and prints skip (never ok).
     d="$tmp/r7-red"; build_repo "$d"
-    FX_LADDER_RC=1 row r7_model_matrix_red_not_a_gate      0 "ok    R7 not a tag gate" "$d"
+    FX_LADDER_RC=1 row r7_model_matrix_red_not_a_gate      0 "skip  R7 not a tag gate" "$d"
     d="$tmp/r7-decline"; build_repo "$d"
-    FX_LADDER_RC=2 row r7_judge_decline_not_a_gate        0 "ok    R7 not a tag gate" "$d"
+    FX_LADDER_RC=2 row r7_judge_decline_not_a_gate        0 "skip  R7 not a tag gate" "$d"
+    d="$tmp/r7-absent"; build_repo "$d"; git -C "$d" rm -q scripts/check_model_ladder.sh
+    git -C "$d" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@t commit -qm 'no judge' >/dev/null
+    git -C "$d" update-ref refs/remotes/origin/release/1.2.3 HEAD
+    git -C "$d" tag -f v1.2.3 >/dev/null; write_receipt "$d" GO "$(git -C "$d" rev-parse HEAD)" 1.2.3
+    row r7_judge_absent_not_a_gate                        0 "skip  R7 not a tag gate" "$d"
 
     # R8 (#3715): the release-readiness wrapper over the committed evidence. all_rules_hold above is the
     # green row (the stub exits 3 unless it is asked about this root, 1.2.3, HEAD and the dogfood receipt).
@@ -965,7 +972,7 @@ FXREADY
         git -C "$d" tag -f v1.2.3 >/dev/null; write_receipt "$d" GO "$(git -C "$d" rev-parse HEAD)" 1.2.3
     }
     d="$tmp/r8-scoped"; build_repo "$d"; record_scope "$d" 1.2.3
-    FX_READINESS_RC=1 SCOPE=crux-smoke row r8_scoped_fail_is_evidence 0 "ok    R8 OPERATOR EMERGENCY SCOPE crux-smoke recorded for 1.2.3: release-readiness ran (rc 1)" "$d"
+    FX_READINESS_RC=1 SCOPE=crux-smoke row r8_scoped_fail_is_evidence 0 "skip  R8 OPERATOR EMERGENCY SCOPE crux-smoke recorded for 1.2.3: release-readiness ran (rc 1)" "$d"
     FX_READINESS_RC=1 SCOPE=crux-smoke row r8_scoped_prints_the_wrapper_rc 0 "evidence only (NOT the verdict under the emergency scope): release-readiness wrapper rc 1" "$d"
     FX_READINESS_WARN=1 SCOPE=crux-smoke row r8_scoped_prints_the_wrapper_rows 0 "evidence WARN  R8 REPORT-ONLY release-readiness-v1 for 1.2.3: Fail" "$d"
     FX_READINESS_NO_ENFORCE=1 SCOPE=crux-smoke row r8_scoped_no_enforce_pass_is_evidence 0 "release-readiness ran (rc 0)" "$d"
@@ -991,14 +998,14 @@ FXREADY
     # this gate bare; the record alone engages the scope, as the judge's #4086 auto-scope does, at the cut HEAD.
     d="$tmp/auto-scoped"; build_repo "$d"; record_scope "$d" 1.2.3
     row auto_scope_is_printed 0 "SCOPED: crux-smoke -- the operator emergency scope recorded for release 1.2.3" "$d"
-    FX_READINESS_RC=1 row auto_scope_r8_readiness_is_evidence 0 "ok    R8 OPERATOR EMERGENCY SCOPE crux-smoke recorded for 1.2.3: release-readiness ran (rc 1)" "$d"
+    FX_READINESS_RC=1 row auto_scope_r8_readiness_is_evidence 0 "skip  R8 OPERATOR EMERGENCY SCOPE crux-smoke recorded for 1.2.3: release-readiness ran (rc 1)" "$d"
     FX_READINESS_WARN=1 row auto_scope_r8_warn_is_evidence 0 "evidence WARN  R8 REPORT-ONLY release-readiness-v1 for 1.2.3: Fail" "$d"
-    FX_SCOPE_RC=1 row auto_scope_r7_not_a_gate 0 "ok    R7 not a tag gate" "$d"
+    FX_SCOPE_RC=1 row auto_scope_r7_not_a_gate 0 "skip  R7 not a tag gate" "$d"
     FX_READINESS_RC=1 row auto_scope_pass_names_both 0 "release-readiness was NOT the gate" "$d"
     # ... and the other way: no record for THIS release, or a record that cannot be used, never relaxes
     d="$tmp/auto-other-release"; build_repo "$d"; record_scope "$d" 0.69.1
     FX_READINESS_RC=1 row auto_scope_other_release_r8_enforced 1 "FAIL  R8 the release-readiness wrapper exited 1" "$d"
-    FX_LADDER_RC=1 row auto_scope_other_release_r7_not_a_gate 0 "ok    R7 not a tag gate" "$d"
+    FX_LADDER_RC=1 row auto_scope_other_release_r7_not_a_gate 0 "skip  R7 not a tag gate" "$d"
     FX_READINESS_RC=1 row auto_scope_no_contract_r8_enforced 1 "FAIL  R8 the release-readiness wrapper exited 1" "$tmp/r8"
     d="$tmp/auto-two"; build_repo "$d"; record_scope "$d" 1.2.3 1.2.3
     row auto_scope_two_records_refuse 1 "FAIL  R7/R8 the emergency scope recorded for 1.2.3 is unusable" "$d"
@@ -1039,20 +1046,20 @@ FXREADY
     row policy_covers_engages_the_scope 0 "SCOPED: crux-smoke -- the operator emergency scope recorded for release 1.2.3" "$d"
     # policy_ladder writes the granted copy with mktemp; a failed mktemp is an unreadable policy, never "no policy".
     TMPDIR="$tmp/no-such-dir" row policy_mktemp_failed_refuses 1 "mktemp failed, so the policy ladder could not be written" "$d"
-    FX_SCOPE_RC=1 row policy_scope_r7_not_a_gate 0 "ok    R7 not a tag gate" "$d"
+    FX_SCOPE_RC=1 row policy_scope_r7_not_a_gate 0 "skip  R7 not a tag gate" "$d"
     FX_READINESS_RC=1 row policy_r8_is_not_the_gate 0 "release-readiness was NOT the gate" "$d"
-    FX_READINESS_RC=1 row policy_r8_is_not_run 0 "ok    R8 STANDING RELEASE POLICY covers 1.2.3: release-readiness was not run" "$d"
+    FX_READINESS_RC=1 row policy_r8_is_not_run 0 "skip  R8 STANDING RELEASE POLICY covers 1.2.3: release-readiness was not run" "$d"
     # #5174: under the policy R5 reads no receipt -- a NO-GO one, or none at all, does not refuse --
     # and --receipt-only still refuses the same NO-GO receipt.
     write_receipt "$d" NO-GO "$(git -C "$d" rev-parse HEAD)" 1.2.3
-    row policy_r5_is_not_run 0 "ok    R5 STANDING RELEASE POLICY covers 1.2.3: the pre-publish dogfood was not run" "$d"
+    row policy_r5_is_not_run 0 "skip  R5 STANDING RELEASE POLICY covers 1.2.3: the pre-publish dogfood was not run" "$d"
     row policy_pass_names_dogfood_not_gate 0 "the dogfood was NOT the gate" "$d"
     POL_APPLIES=1 row policy_receipt_only_still_judges 1 "FAIL  R5 dogfood receipt" "$d" receipt_gate
     d="$tmp/pol-rc"; build_repo "$d"; record_policy "$d" 1.2.3
     row policy_since_equal_covers 0 "POLICY: crux-smoke" "$d"
     d="$tmp/pol-later"; build_repo "$d"; record_policy "$d" 1.2.4
     FX_READINESS_RC=1 row policy_later_r8_enforced 1 "FAIL  R8 the release-readiness wrapper exited 1" "$d"
-    FX_LADDER_RC=1 row policy_later_r7_not_a_gate 0 "ok    R7 not a tag gate" "$d"
+    FX_LADDER_RC=1 row policy_later_r7_not_a_gate 0 "skip  R7 not a tag gate" "$d"
     write_receipt "$d" NO-GO "$(git -C "$d" rev-parse HEAD)" 1.2.3
     row policy_later_r5_enforced 1 "FAIL  R5 dogfood receipt" "$d"
     d="$tmp/pol-dup"; build_repo "$d"; record_policy "$d" 1.2.0 1.2.3
@@ -1074,8 +1081,8 @@ FXREADY
     d="$tmp/sc-green"; build_repo "$d"
     FX_LADDER_RC=1 SCOPE=crux-smoke row scope_flag_pass_says_r7_unjudged 0 "model matrix and CRUX smoke not judged; scope crux-smoke" "$d"
     SCOPE=crux-smoke claims_row verdict_scope_flag_claims_no_matrix "$d"
-    FX_SCOPE_RC=1 SCOPE=crux-smoke row scope_r7_red_not_a_gate 0 "ok    R7 not a tag gate" "$d"
-    FX_LADDER_RC=1 row no_scope_r7_red_not_a_gate 0 "ok    R7 not a tag gate" "$d"
+    FX_SCOPE_RC=1 SCOPE=crux-smoke row scope_r7_red_not_a_gate 0 "skip  R7 not a tag gate" "$d"
+    FX_LADDER_RC=1 row no_scope_r7_red_not_a_gate 0 "skip  R7 not a tag gate" "$d"
 
     # --receipt-only (#3708): the T-1 end of R5. An UNTAGGED tree with a GO
     # receipt passes it (the full gate refuses the same tree on R3 -- the row
