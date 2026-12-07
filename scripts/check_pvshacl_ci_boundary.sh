@@ -724,7 +724,7 @@ strip_yaml_comments() {
             break
           } else {
             if (!in_block) {
-              if (c == "[" || c == "{") flow_depth++
+              if ((c == "[" || c == "{") && (flow_depth > 0 || is_yaml_quote_start(substr(s, 1, i - 1), 0))) flow_depth++
               else if ((c == "]" || c == "}") && flow_depth > 0) flow_depth--
             }
             out = out c
@@ -2617,6 +2617,31 @@ YML
   rc=$?
   assert_case "plain YAML scalar comma-preceded apostrophe does not hide make shacl-parity" 1 "shacl-parity" "$rc" "$out"
 
+  cat >"${td}/ci_plain_range_bracket.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - name: Range [0, 1) checks
+      - name: Tests, '90s
+        run: |
+          echo 'issue #1' && make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_plain_range_bracket.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "plain YAML scalar literal [ in earlier step does not leak flow_depth" 1 "shacl-parity" "$rc" "$out"
+
+  cat >"${td}/ci_plain_bracket_comma_apostrophe.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - name: Tests [, '90s
+        run: |
+          echo 'issue #1' && make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_plain_bracket_comma_apostrophe.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "plain YAML scalar literal [, before apostrophe does not hide make shacl-parity" 1 "shacl-parity" "$rc" "$out"
+
   cat >"${td}/ci_yaml_anchor_quote.yml" <<'YML'
 jobs:
   p:
@@ -2760,7 +2785,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 142 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 144 ]
 }
 
 run_mutants() {
