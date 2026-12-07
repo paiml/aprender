@@ -991,9 +991,6 @@ workflow_has_pr_or_push_trigger() {
       if (item ~ /^-[[:space:]]+/) {
         sub(/^-[[:space:]]+/, "", item)
         if (is_pr_event(item)) { hit = 1; exit 0 }
-      } else if (item ~ /^[^:]+:/) {
-        sub(/:.*$/, "", item)
-        if (is_pr_event(item)) { hit = 1; exit 0 }
       } else if (item ~ /^[\[{]/) { # nextline_on_flow_guard
         in_flow = 1
         flow_kind = substr(item, 1, 1)
@@ -1003,6 +1000,9 @@ workflow_has_pr_or_push_trigger() {
         flow_expect_key = 1
         scan_flow(item)
         if (flow_depth <= 0) { in_flow = 0; in_on = 0 }
+      } else if (item ~ /^[^:]+:/) {
+        sub(/:.*$/, "", item)
+        if (is_pr_event(item)) { hit = 1; exit 0 }
       } else { # nextline_on_scalar_guard
         if (is_pr_event(item)) { hit = 1; exit 0 }
         in_on = 0
@@ -2331,9 +2331,10 @@ YML
     assert_case "workflows-dir: ${review_ev} workflow parity harness caught" 1 "review.yml" "$rc" "$out"
   done
 
-  # Next-line flow sequence or plain scalar under bare `on:` must be scanned (fail-open fix, #8092 review).
-  mkdir -p "${td}/wf_on_nextline_flow" "${td}/wf_on_nextline_scalar"
+  # Next-line flow sequence, flow mapping, or plain scalar under bare `on:` must be scanned (fail-open fix, #8092 review).
+  mkdir -p "${td}/wf_on_nextline_flow" "${td}/wf_on_nextline_flow_map" "${td}/wf_on_nextline_scalar"
   cp "${td}/wf_clean/ci.yml" "${td}/wf_on_nextline_flow/ci.yml"
+  cp "${td}/wf_clean/ci.yml" "${td}/wf_on_nextline_flow_map/ci.yml"
   cp "${td}/wf_clean/ci.yml" "${td}/wf_on_nextline_scalar/ci.yml"
   cat >"${td}/wf_on_nextline_flow/extra.yml" <<'YML'
 name: FlowNextLine
@@ -2347,6 +2348,19 @@ YML
   out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_on_nextline_flow" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
   assert_case "workflows-dir: next-line flow [push, pull_request] under on: caught" 1 "extra.yml" "$rc" "$out"
+
+  cat >"${td}/wf_on_nextline_flow_map/extra.yml" <<'YML'
+name: FlowMapNextLine
+on:
+  {push: {}}
+jobs:
+  r:
+    steps:
+      - run: make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_on_nextline_flow_map" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: next-line flow mapping {push: {}} under on: caught" 1 "extra.yml" "$rc" "$out"
 
   cat >"${td}/wf_on_nextline_scalar/extra.yml" <<'YML'
 name: ScalarNextLine
@@ -2539,7 +2553,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 127 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 128 ]
 }
 
 run_mutants() {
@@ -2609,11 +2623,12 @@ m36_drop_block_scalar_key_indent	s/.*# block_scalar_key_indent$/        match(co
 m37_drop_flow_depth_str_guard	s/flow_depth == 0 && code ~ /1 \&\& code ~ /
 m38_drop_nextline_on_flow	s/.*# nextline_on_flow_guard$/      } else if (0) {/
 m39_drop_nextline_on_scalar	s/.*# nextline_on_scalar_guard$/      } else if (0) {/
+m40_drop_nextline_on_flow_map	s/item ~ \/\^\[\\\[\{\]\//item ~ \/\^\\\[\//
 MUTANTS
 
   _rm_tmp_dir "$td"
   printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
-  [ "$bad" -eq 0 ] && [ "$n" -ge 39 ]
+  [ "$bad" -eq 0 ] && [ "$n" -ge 40 ]
 }
 
 main() {
