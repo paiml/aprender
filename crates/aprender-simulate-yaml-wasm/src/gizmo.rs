@@ -302,7 +302,7 @@ fn apply_scale_2d(out: &mut Transform3D, axis: GizmoAxis, start_tf: Transform3D,
             out.scale[1] = canon_zero((start_tf.scale[1] * (1.0 + dy)).clamp(MIN_SCALE, MAX_SCALE));
         }
         GizmoAxis::XY => {
-            let factor = 1.0 + (dx + dy) * 0.5;
+            let factor = 1.0 + f64::midpoint(dx, dy);
             out.scale[0] = canon_zero((start_tf.scale[0] * factor).clamp(MIN_SCALE, MAX_SCALE));
             out.scale[1] = canon_zero((start_tf.scale[1] * factor).clamp(MIN_SCALE, MAX_SCALE));
         }
@@ -324,6 +324,7 @@ pub fn ray_axis_closest_t(ray: &Ray3D, origin: [f64; 3], axis_dir: [f64; 3]) -> 
     let c = dot3(axis_dir, axis_dir);
     let d = dot3(ray.dir, w0);
     let e = dot3(axis_dir, w0);
+    #[allow(clippy::suspicious_operation_groupings)]
     let denom = a * c - b * b;
     if denom.abs() <= 1e-10 {
         return None;
@@ -440,6 +441,7 @@ fn axis_index(axis: GizmoAxis) -> usize {
 }
 
 #[cfg(test)]
+#[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
 

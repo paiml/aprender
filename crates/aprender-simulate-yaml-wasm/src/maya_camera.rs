@@ -7,7 +7,7 @@
 //!   `Alt+RMB`/wheel dolly, `F` frame AABB, `1/2/3` orthographic/perspective snap,
 //!   WebGL2 column-major view/projection matrices, and `screen_to_ray` picking.
 
-use core::f64::consts::FRAC_PI_2;
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
 /// Minimum allowed 2D camera zoom factor (pixels per world unit).
 pub const MIN_ZOOM_2D: f64 = 0.05;
@@ -19,8 +19,8 @@ pub const MIN_DIST_3D: f64 = 0.05;
 pub const MAX_DIST_3D: f64 = 10_000.0;
 /// Pitch clamp margin away from exact poles (±π/2).
 pub const PITCH_POLE_EPS: f64 = 0.02;
-/// Default 3D vertical field of view in radians (~45°).
-pub const DEFAULT_FOV_Y_RAD: f64 = 0.785_398_163_397_448_3;
+/// Default 3D vertical field of view in radians (45°).
+pub const DEFAULT_FOV_Y_RAD: f64 = FRAC_PI_4;
 
 /// Canonicalize `-0.0` to `+0.0` for cross-platform bit determinism.
 #[inline]
@@ -142,24 +142,18 @@ impl Camera2D {
         self.pan_y = canon_zero(self.pan_y + (before[1] - after[1]));
     }
 
-    /// Frame a 2D world bounding box with fractional padding (`0.1` = 10% margin).
-    pub fn frame_bounds(
-        &mut self,
-        min_x: f64,
-        max_x: f64,
-        min_y: f64,
-        max_y: f64,
-        vw: f64,
-        vh: f64,
-        padding: f64,
-    ) {
+    /// Frame a 2D world bounding box `[min_x, max_x, min_y, max_y]` in viewport `[vw, vh]`
+    /// with fractional padding (`0.1` = 10% margin).
+    pub fn frame_bounds(&mut self, bounds: [f64; 4], viewport: [f64; 2], padding: f64) {
+        let [min_x, max_x, min_y, max_y] = bounds;
+        let [vw, vh] = viewport;
         let span_x = (max_x - min_x).abs().max(1e-6);
         let span_y = (max_y - min_y).abs().max(1e-6);
         let pad = (1.0 - padding.clamp(0.0, 0.45) * 2.0).max(0.1);
         let zx = (vw.max(1.0) * pad) / span_x;
         let zy = (vh.max(1.0) * pad) / span_y;
-        self.pan_x = canon_zero((min_x + max_x) * 0.5);
-        self.pan_y = canon_zero((min_y + max_y) * 0.5);
+        self.pan_x = canon_zero(f64::midpoint(min_x, max_x));
+        self.pan_y = canon_zero(f64::midpoint(min_y, max_y));
         self.zoom = canon_zero(zx.min(zy).clamp(MIN_ZOOM_2D, MAX_ZOOM_2D));
     }
 }
@@ -177,7 +171,7 @@ pub struct Camera3D {
 impl Default for Camera3D {
     fn default() -> Self {
         Self {
-            yaw: 0.785_398_163_397_448_3,
+            yaw: FRAC_PI_4,
             pitch: 0.45,
             dist: 3.0,
             target: [0.0, 0.0, 0.0],
@@ -263,9 +257,9 @@ impl Camera3D {
 
     /// Maya `F` hotkey: frame an axis-aligned bounding box in world space.
     pub fn frame_aabb(&mut self, min: [f64; 3], max: [f64; 3]) {
-        let cx = (min[0] + max[0]) * 0.5;
-        let cy = (min[1] + max[1]) * 0.5;
-        let cz = (min[2] + max[2]) * 0.5;
+        let cx = f64::midpoint(min[0], max[0]);
+        let cy = f64::midpoint(min[1], max[1]);
+        let cz = f64::midpoint(min[2], max[2]);
         let hx = (max[0] - min[0]) * 0.5;
         let hy = (max[1] - min[1]) * 0.5;
         let hz = (max[2] - min[2]) * 0.5;
@@ -292,7 +286,7 @@ impl Camera3D {
                 self.pitch = FRAC_PI_2 - PITCH_POLE_EPS;
             }
             OrthoView::Perspective => {
-                self.yaw = 0.785_398_163_397_448_3;
+                self.yaw = FRAC_PI_4;
                 self.pitch = 0.45;
             }
         }
@@ -456,6 +450,7 @@ fn mul_mat4_col_major(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
 }
 
 #[cfg(test)]
+#[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
 
@@ -513,7 +508,7 @@ mod tests {
         assert!(cam.pan_x < snapshot.pan_x);
         assert!(cam.pan_y < snapshot.pan_y);
 
-        cam.frame_bounds(0.0, 2.0, 0.0, 1.0, 800.0, 600.0, 0.1);
+        cam.frame_bounds([0.0, 2.0, 0.0, 1.0], [800.0, 600.0], 0.1);
         assert!(approx(cam.pan_x, 1.0, 1e-9));
         assert!(approx(cam.pan_y, 0.5, 1e-9));
         assert!(cam.zoom > 0.0);

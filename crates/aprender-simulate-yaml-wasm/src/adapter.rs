@@ -1,9 +1,17 @@
-//! Adapter boundary between `simular_yaml` (PR 1) and the Maya WASM Studio.
+//! Adapter boundary between `simular_yaml` (`aprender-simulate-yaml`) and the Maya WASM Studio.
 //!
-//! TODO(rebase-pr1): implement `StudioEngine` for `simular_yaml::StudioRunner`
-//! once `crates/aprender-simulate-yaml` lands on `main`. Keeping this boundary
-//! trait allows all Maya camera, gizmo, URL codec, Canvas2D, WebGL2, and DOM
-//! studio code to be developed and tested independently prior to rebase.
+//! Wraps `simular_yaml::SimManifest`, `SimEngine`, `repair_parameters`,
+//! `encode_url_params`, `apply_url_params`, and `build_scene_frame` with zero
+//! `serde-saphyr` overhead on `wasm32`.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use simular_yaml::{
+    apply_url_params as yaml_apply_url_params, build_scene_frame,
+    encode_url_params as yaml_encode_url_params, repair_parameters, ContractMode,
+    ContractStatus as YamlContractStatus, DrawPrimitive, PlayerInput, SimEngine, SimManifest,
+};
 
 /// Visual primitive geometry for a rendered entity.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,9 +72,6 @@ pub struct SceneSnapshot {
 }
 
 /// Engine interface wired to `dom_studio.rs`.
-///
-/// TODO(rebase-pr1): replace `StubStudioEngine` instantiation in `dom_studio.rs`
-/// with the `simular_yaml` engine backed by compiled JSON/binary IR.
 pub trait StudioEngine {
     fn snapshot(&self) -> SceneSnapshot;
     fn step(&mut self, substeps: u32);
@@ -85,7 +90,267 @@ pub trait StudioEngine {
     fn export_yaml(&self) -> String;
 }
 
-/// Lightweight deterministic stub engine used before PR 1 rebase and in tests.
+type TransformTuple = ([f64; 3], [f64; 3], [f64; 3]);
+
+/// Real `simular_yaml` Studio engine adapter for WASM and native tests.
+pub struct SimYamlStudioEngine {
+    manifest: SimManifest,
+    defaults: BTreeMap<String, f64>,
+    engine: SimEngine,
+    live_overrides: BTreeMap<String, TransformTuple>,
+}
+
+impl SimYamlStudioEngine {
+    /// Parse a compiled JSON `SimManifest` and initialize `SimEngine` in `Studio` mode.
+    pub fn from_json_str(json: &str) -> Result<Self, String> {
+        let manifest = SimManifest::from_json_str(json).map_err(|e| e.to_string())?;
+        Self::from_manifest(manifest)
+    }
+
+    /// Construct from a validated `SimManifest`.
+    pub fn from_manifest(manifest: SimManifest) -> Result<Self, String> {
+        let defaults: BTreeMap<String, f64> = manifest
+            .parameters
+            .iter()
+            .map(|(k, spec)| (k.clone(), spec.value))
+            .collect();
+        let engine =
+            SimEngine::new(manifest.clone(), ContractMode::Studio).map_err(|e| e.to_string())?;
+        Ok(Self {
+            manifest,
+            defaults,
+            engine,
+            live_overrides: BTreeMap::new(),
+        })
+    }
+
+    /// Encode modified parameters relative to defaults via `simular_yaml::encode_url_params`.
+    #[must_use]
+    pub fn encode_url_params(&self) -> String {
+        yaml_encode_url_params(&self.manifest, &self.defaults)
+    }
+
+    /// Apply `#p=` URL parameter overrides via `simular_yaml::apply_url_params` and rebuild engine.
+    pub fn apply_url_params(&mut self, fragment: &str) -> Result<usize, String> {
+        let applied =
+            yaml_apply_url_params(&mut self.manifest, fragment).map_err(|e| e.to_string())?;
+        self.rebuild_engine()?;
+        Ok(applied)
+    }
+
+    fn rebuild_engine(&mut self) -> Result<(), String> {
+        let next = SimEngine::new(self.manifest.clone(), ContractMode::Studio)
+            .map_err(|e| e.to_string())?;
+        self.engine = next;
+        Ok(())
+    }
+
+    fn dimensions(&self) -> u8 {
+        self.manifest
+            .arena
+            .as_ref()
+            .map_or(2, |a| if a.dimensions == 3 { 3 } else { 2 })
+    }
+}
+
+impl StudioEngine for SimYamlStudioEngine {
+    fn snapshot(&self) -> SceneSnapshot {
+        let frame = build_scene_frame(&self.engine);
+        let dims = self.dimensions();
+        let mut entities: Vec<SceneEntity> = Vec::with_capacity(frame.primitives.len());
+
+        for prim in &frame.primitives {
+            if let Some(mut ent) = primitive_to_entity(prim, dims) {
+                if let Some(&(pos, rot, scale)) = self.live_overrides.get(&ent.id) {
+                    ent.pos = pos;
+                    ent.rot = rot;
+                    ent.scale = scale;
+                }
+                entities.push(ent);
+            }
+        }
+
+        let contract = match frame.contracts.iter().find(|c| !c.is_ok()) {
+            Some(YamlContractStatus::Falsified { id, residual, .. }) => ContractStatus::Falsified {
+                id: id.clone(),
+                residual: *residual,
+            },
+            _ => ContractStatus::Ok,
+        };
+
+        let parameters = self
+            .manifest
+            .parameters
+            .iter()
+            .map(|(name, spec)| ParameterMeta {
+                name: name.clone(),
+                value: spec.value,
+                min: spec.min,
+                max: spec.max,
+                unit: spec.unit.clone(),
+            })
+            .collect();
+
+        SceneSnapshot {
+            dimensions: dims,
+            time_s: self.engine.time_secs(),
+            step: frame.step,
+            bounds: [
+                frame.viewport[0],
+                frame.viewport[1],
+                frame.viewport[2],
+                frame.viewport[3],
+                -0.5,
+                0.5,
+            ],
+            entities,
+            contract,
+            parameters,
+        }
+    }
+
+    fn step(&mut self, substeps: u32) {
+        for _ in 0..substeps {
+            if self.engine.step_once(PlayerInput::default()).is_err() {
+                break;
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.live_overrides.clear();
+        let _ = self.rebuild_engine();
+    }
+
+    fn set_param(&mut self, key: &str, value: f64) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        let Some(spec) = self.manifest.parameters.get_mut(key) else {
+            return false;
+        };
+        spec.value = value;
+        self.rebuild_engine().is_ok()
+    }
+
+    fn apply_preset(&mut self, id: &str) -> bool {
+        if self.manifest.apply_preset(id).is_err() {
+            return false;
+        }
+        self.live_overrides.clear();
+        self.rebuild_engine().is_ok()
+    }
+
+    fn repair(&mut self) -> Result<(), String> {
+        let _ = repair_parameters(&mut self.manifest).map_err(|e| e.to_string())?;
+        self.rebuild_engine()
+    }
+
+    fn apply_entity_transform(
+        &mut self,
+        id: &str,
+        pos: [f64; 3],
+        rot: [f64; 3],
+        scale: [f64; 3],
+        as_initial: bool,
+    ) -> bool {
+        if as_initial {
+            if let Some(body) = self.manifest.bodies.iter_mut().find(|b| b.id == id) {
+                body.pos = [pos[0], pos[1]];
+                let _ = self.rebuild_engine();
+            }
+        }
+        self.live_overrides
+            .insert(id.to_string(), (pos, rot, scale));
+        true
+    }
+
+    fn export_yaml(&self) -> String {
+        let mut out = format!(
+            "sim_version: \"{}\"\nid: \"{}\"\ntitle: \"{}\"\nparameters:\n",
+            self.manifest.sim_version, self.manifest.id, self.manifest.title
+        );
+        for (name, spec) in &self.manifest.parameters {
+            let _ = writeln!(
+                out,
+                "  {name}: {{ value: {}, min: {}, max: {}, unit: \"{}\" }}",
+                spec.value, spec.min, spec.max, spec.unit
+            );
+        }
+        out
+    }
+}
+
+fn primitive_to_entity(prim: &DrawPrimitive, dims: u8) -> Option<SceneEntity> {
+    match prim {
+        DrawPrimitive::Circle {
+            id,
+            pos,
+            radius,
+            color,
+        } => {
+            let kind = if dims == 3 {
+                PrimitiveKind::Sphere { radius: *radius }
+            } else {
+                PrimitiveKind::Circle { radius: *radius }
+            };
+            Some(SceneEntity {
+                id: id.clone(),
+                pos: [pos[0], pos[1], 0.0],
+                vel: [0.0; 3],
+                rot: [0.0; 3],
+                scale: [1.0; 3],
+                kind,
+                color: parse_hex_color(color),
+            })
+        }
+        DrawPrimitive::Rect {
+            id,
+            pos,
+            size,
+            color,
+        } => {
+            let kind = if dims == 3 {
+                PrimitiveKind::Box3D {
+                    half_extents: [size[0] * 0.5, size[1] * 0.5, 0.05],
+                }
+            } else {
+                PrimitiveKind::Rect {
+                    width: size[0],
+                    height: size[1],
+                }
+            };
+            Some(SceneEntity {
+                id: id.clone(),
+                pos: [pos[0], pos[1], 0.0],
+                vel: [0.0; 3],
+                rot: [0.0; 3],
+                scale: [1.0; 3],
+                kind,
+                color: parse_hex_color(color),
+            })
+        }
+        DrawPrimitive::Polyline3D { .. } => None,
+    }
+}
+
+fn parse_hex_color(hex: &str) -> [f32; 4] {
+    let trimmed = hex.strip_prefix('#').unwrap_or(hex);
+    if trimmed.len() == 6 {
+        let r = u8::from_str_radix(&trimmed[0..2], 16).unwrap_or(200);
+        let g = u8::from_str_radix(&trimmed[2..4], 16).unwrap_or(200);
+        let b = u8::from_str_radix(&trimmed[4..6], 16).unwrap_or(200);
+        return [
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+            1.0,
+        ];
+    }
+    [0.22, 0.74, 0.97, 1.0]
+}
+
+/// Lightweight deterministic stub engine used as fallback when no spec JSON is embedded.
 #[derive(Debug, Clone)]
 pub struct StubStudioEngine {
     dimensions: u8,
@@ -257,8 +522,92 @@ impl StudioEngine for StubStudioEngine {
 }
 
 #[cfg(test)]
+#[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
+
+    const ROCKET_YAML: &str =
+        include_str!("../../aprender-simulate-yaml/examples/staged-rocket.sim.yaml");
+    const PONG_YAML: &str =
+        include_str!("../../aprender-simulate-yaml/examples/pong-arena.game.yaml");
+
+    #[test]
+    fn real_staged_rocket_json_lifecycle_repair_and_url() {
+        let manifest = SimManifest::from_yaml_str(ROCKET_YAML).expect("parse staged-rocket yaml");
+        let json = manifest.to_json_string().expect("serialize rocket json");
+        let mut studio = SimYamlStudioEngine::from_json_str(&json).expect("init rocket studio");
+
+        let s0 = studio.snapshot();
+        assert_eq!(s0.dimensions, 2);
+        assert_eq!(s0.contract, ContractStatus::Ok);
+        assert!(!s0.entities.is_empty());
+
+        studio.step(5);
+        assert_eq!(studio.snapshot().step, 5);
+        assert!(studio.snapshot().time_s > 0.0);
+
+        // Falsify stage1_mass_ratio by setting mf_1 > m0_1, then repair.
+        assert!(studio.set_param("mf_1", 15000.0));
+        assert!(matches!(
+            studio.snapshot().contract,
+            ContractStatus::Falsified { .. }
+        ));
+        assert!(studio.repair().is_ok());
+        assert_eq!(studio.snapshot().contract, ContractStatus::Ok);
+
+        // Preset + URL roundtrip.
+        assert!(studio.apply_preset("vacuum_tsiolkovsky"));
+        assert!(!studio.apply_preset("nonexistent"));
+        let frag = studio.encode_url_params();
+        assert!(frag.contains("g0=0"));
+        assert_eq!(studio.apply_url_params("#p=g0=9.8").expect("apply url"), 1);
+
+        // Export & reset.
+        let exported = studio.export_yaml();
+        assert!(exported.contains("staged-rocket"));
+        studio.reset();
+        assert_eq!(studio.snapshot().step, 0);
+    }
+
+    #[test]
+    fn real_pong_arena_json_lifecycle_and_gizmo_transform() {
+        let manifest = SimManifest::from_yaml_str(PONG_YAML).expect("parse pong yaml");
+        let json = manifest.to_json_string().expect("serialize pong json");
+        let mut studio = SimYamlStudioEngine::from_json_str(&json).expect("init pong studio");
+
+        let s0 = studio.snapshot();
+        assert_eq!(s0.dimensions, 2);
+        assert_eq!(s0.contract, ContractStatus::Ok);
+        assert_eq!(s0.entities.len(), 3);
+
+        studio.step(10);
+        assert_eq!(studio.snapshot().step, 10);
+
+        // Gizmo transform edit at t=0 (as_initial = true) mutates manifest body pos.
+        assert!(studio.apply_entity_transform("ball", [0.25, 0.45, 0.0], [0.0; 3], [1.0; 3], true,));
+        let snap_after = studio.snapshot();
+        let ball = snap_after
+            .entities
+            .iter()
+            .find(|e| e.id == "ball")
+            .expect("ball entity");
+        assert_eq!(ball.pos, [0.25, 0.45, 0.0]);
+
+        // Falsify restitution_non_amplifying and repair.
+        assert!(studio.set_param("restitution", 1.5));
+        assert!(matches!(
+            studio.snapshot().contract,
+            ContractStatus::Falsified { .. }
+        ));
+        assert!(studio.repair().is_ok());
+        assert_eq!(studio.snapshot().contract, ContractStatus::Ok);
+
+        // Invalid param and invalid JSON rejected cleanly.
+        assert!(!studio.set_param("restitution", f64::NAN));
+        assert!(!studio.set_param("unknown_key", 1.0));
+        assert!(SimYamlStudioEngine::from_json_str("{not json").is_err());
+        assert_eq!(parse_hex_color("bad"), [0.22, 0.74, 0.97, 1.0]);
+    }
 
     #[test]
     fn stub_engine_lifecycle_and_contract_repair() {

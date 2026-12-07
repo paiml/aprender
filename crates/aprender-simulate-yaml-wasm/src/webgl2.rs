@@ -84,12 +84,12 @@ impl WebGl2Renderer {
         let line_vao = gl
             .create_vertex_array()
             .ok_or_else(|| String::from("failed to create line VAO"))?;
-        let line_vbo = gl
+        let line_buffer = gl
             .create_buffer()
             .ok_or_else(|| String::from("failed to create line VBO"))?;
 
         gl.bind_vertex_array(Some(&line_vao));
-        gl.bind_buffer(GL::ARRAY_BUFFER, Some(&line_vbo));
+        gl.bind_buffer(GL::ARRAY_BUFFER, Some(&line_buffer));
         gl.enable_vertex_attrib_array(0);
         gl.vertex_attrib_pointer_with_i32(0, 3, GL::FLOAT, false, 12, 0);
         gl.bind_vertex_array(None);
@@ -112,7 +112,7 @@ impl WebGl2Renderer {
             u_solid_color,
             line_prog,
             line_vao,
-            line_vbo,
+            line_vbo: line_buffer,
             u_line_vp,
             u_line_color,
         })
@@ -123,14 +123,13 @@ impl WebGl2Renderer {
         &self,
         scene: &SceneSnapshot,
         cam: &Camera3D,
-        width: i32,
-        height: i32,
+        viewport: [i32; 2],
         selected_id: Option<&str>,
         gizmo_mode: GizmoMode,
         active_axis: GizmoAxis,
     ) {
-        let w = width.max(1);
-        let h = height.max(1);
+        let w = viewport[0].max(1);
+        let h = viewport[1].max(1);
         self.gl.viewport(0, 0, w, h);
         self.gl.clear_color(0.059, 0.090, 0.165, 1.0);
         self.gl.clear(GL::COLOR_BUFFER_BIT | GL::DEPTH_BUFFER_BIT);
@@ -233,7 +232,8 @@ impl WebGl2Renderer {
             color[2],
             color[3],
         );
-        self.gl.draw_arrays(GL::LINES, 0, (verts.len() / 3) as i32);
+        let count = i32::try_from(verts.len() / 3).unwrap_or(0);
+        self.gl.draw_arrays(GL::LINES, 0, count);
         self.gl.bind_vertex_array(None);
     }
 }

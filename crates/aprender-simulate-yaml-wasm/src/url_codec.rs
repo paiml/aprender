@@ -196,6 +196,7 @@ fn fmt_num(v: f64) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
 

@@ -24,8 +24,10 @@ render-3d = []
 
 [dependencies]
 libm = "0.2"
-# TODO(rebase-pr1): wire leaf crate once PR 1 lands on main:
-# simular_yaml = { path = "../aprender-simulate-yaml", package = "aprender-simulate-yaml", default-features = false }
+aprender-simulate-yaml = { path = "../aprender-simulate-yaml", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aprender-simulate-yaml = { path = "../aprender-simulate-yaml", features = ["yaml"] }
 
 # Browser Canvas2D / WebGL2 + DOM Studio glue: gated on wasm32 so native tests
 # compile with zero web-sys dependencies and zero serde-saphyr overhead.

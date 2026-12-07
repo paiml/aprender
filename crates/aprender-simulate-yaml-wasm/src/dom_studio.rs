@@ -21,7 +21,7 @@ use web_sys::{
     Window,
 };
 
-use crate::adapter::{ContractStatus, StubStudioEngine, StudioEngine};
+use crate::adapter::{ContractStatus, SimYamlStudioEngine, StubStudioEngine, StudioEngine};
 use crate::gizmo::{
     drag_2d, drag_3d, hit_test_2d, hit_test_3d, EditTarget, GizmoAxis, GizmoMode, InteractionMode,
     Transform3D, UndoEntry, UndoStack,
@@ -90,17 +90,16 @@ impl StudioState {
             self.engine.step(substeps);
         }
         let snap = self.engine.snapshot();
-        let vw = f64::from(self.canvas.width().max(1));
-        let vh = f64::from(self.canvas.height().max(1));
 
         match &self.renderer {
             #[cfg(feature = "render-2d")]
             ViewportRenderer::Canvas2D(r) => {
+                let vw = f64::from(self.canvas.width().max(1));
+                let vh = f64::from(self.canvas.height().max(1));
                 r.render(
                     &snap,
                     &self.cam_2d,
-                    vw,
-                    vh,
+                    [vw, vh],
                     self.selected_id.as_deref(),
                     self.gizmo_mode,
                     self.active_axis,
@@ -108,11 +107,12 @@ impl StudioState {
             }
             #[cfg(feature = "render-3d")]
             ViewportRenderer::WebGl2(r) => {
+                let w = i32::try_from(self.canvas.width()).unwrap_or(1);
+                let h = i32::try_from(self.canvas.height()).unwrap_or(1);
                 r.render(
                     &snap,
                     &self.cam_3d,
-                    self.canvas.width() as i32,
-                    self.canvas.height() as i32,
+                    [w, h],
                     self.selected_id.as_deref(),
                     self.gizmo_mode,
                     self.active_axis,
@@ -203,7 +203,7 @@ impl StudioState {
             let vw = f64::from(self.canvas.width().max(1));
             let vh = f64::from(self.canvas.height().max(1));
             self.cam_2d
-                .frame_bounds(min_x, max_x, min_y, max_y, vw, vh, 0.1);
+                .frame_bounds([min_x, max_x, min_y, max_y], [vw, vh], 0.1);
         }
     }
 
@@ -303,8 +303,7 @@ fn mount_canvas(window: &Window, document: &Document, canvas: HtmlCanvasElement)
         return;
     };
 
-    // TODO(rebase-pr1): construct `simular_yaml::StudioRunner` from embedded JSON IR.
-    let engine: Box<dyn StudioEngine> = Box::new(StubStudioEngine::new(if is_3d { 3 } else { 2 }));
+    let engine: Box<dyn StudioEngine> = load_studio_engine(&root, &canvas, is_3d);
     let first_id = engine.snapshot().entities.first().map(|e| e.id.clone());
 
     let mut state = StudioState {
@@ -333,7 +332,27 @@ fn mount_canvas(window: &Window, document: &Document, canvas: HtmlCanvasElement)
     let shared = Rc::new(RefCell::new(state));
     bind_controls(&shared);
     bind_viewport_events(&shared);
-    start_raf_loop(shared);
+    start_raf_loop(&shared);
+}
+
+fn load_studio_engine(
+    root: &Element,
+    canvas: &HtmlCanvasElement,
+    is_3d: bool,
+) -> Box<dyn StudioEngine> {
+    let spec_json = root
+        .query_selector("script[data-sim-spec]")
+        .ok()
+        .flatten()
+        .and_then(|el| el.text_content())
+        .or_else(|| canvas.get_attribute("data-sim-spec-json"));
+
+    if let Some(json) = spec_json {
+        if let Ok(real) = SimYamlStudioEngine::from_json_str(&json) {
+            return Box::new(real);
+        }
+    }
+    Box::new(StubStudioEngine::new(if is_3d { 3 } else { 2 }))
 }
 
 fn build_renderer(canvas: &HtmlCanvasElement, dims: u8) -> Option<(ViewportRenderer, bool)> {
@@ -751,10 +770,12 @@ fn handle_keydown(s: &mut StudioState, ev: &KeyboardEvent) {
     }
 }
 
-fn start_raf_loop(state: Rc<RefCell<StudioState>>) {
-    let f: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
+type RafSlot = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
+
+fn start_raf_loop(state: &Rc<RefCell<StudioState>>) {
+    let f: RafSlot = Rc::new(RefCell::new(None));
     let g = Rc::clone(&f);
-    let st = Rc::clone(&state);
+    let st = Rc::clone(state);
 
     *g.borrow_mut() = Some(Closure::new(move || {
         st.borrow_mut().render_frame();
@@ -767,5 +788,5 @@ fn start_raf_loop(state: Rc<RefCell<StudioState>>) {
     let win = state.borrow().window.clone();
     if let Some(cb) = g.borrow().as_ref() {
         let _ = win.request_animation_frame(cb.as_ref().unchecked_ref());
-    }
+    };
 }

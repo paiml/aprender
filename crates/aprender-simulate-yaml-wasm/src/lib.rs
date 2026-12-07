@@ -26,8 +26,8 @@ pub mod dom_studio;
 pub mod webgl2;
 
 pub use adapter::{
-    ContractStatus, ParameterMeta, PrimitiveKind, SceneEntity, SceneSnapshot, StubStudioEngine,
-    StudioEngine,
+    ContractStatus, ParameterMeta, PrimitiveKind, SceneEntity, SceneSnapshot, SimYamlStudioEngine,
+    StubStudioEngine, StudioEngine,
 };
 pub use gizmo::{
     drag_2d, drag_3d, hit_test_2d, hit_test_3d, ray_axis_closest_t, ray_plane_intersect,

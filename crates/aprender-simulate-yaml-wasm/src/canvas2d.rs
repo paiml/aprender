@@ -30,12 +30,12 @@ impl Canvas2DRenderer {
         &self,
         scene: &SceneSnapshot,
         cam: &Camera2D,
-        vw: f64,
-        vh: f64,
+        viewport: [f64; 2],
         selected_id: Option<&str>,
         gizmo_mode: GizmoMode,
         active_axis: GizmoAxis,
     ) {
+        let [vw, vh] = viewport;
         self.clear_background(vw, vh);
         self.draw_grid(scene, cam, vw, vh);
         for entity in &scene.entities {
@@ -79,7 +79,7 @@ impl Canvas2DRenderer {
         let sc = cam.world_to_screen(entity.pos[0], entity.pos[1], vw, vh);
         let color = rgba_css(entity.color);
         self.ctx.set_fill_style_str(&color);
-        let _ = self.ctx.save();
+        self.ctx.save();
         let _ = self.ctx.translate(sc[0], sc[1]);
         let _ = self.ctx.rotate(-entity.rot[2]);
 
@@ -111,7 +111,7 @@ impl Canvas2DRenderer {
                 self.ctx.fill_rect(-w * 0.5, -h * 0.5, w, h);
             }
         }
-        let _ = self.ctx.restore();
+        self.ctx.restore();
     }
 
     fn draw_gizmo_2d(
