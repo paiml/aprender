@@ -254,6 +254,9 @@ struct SubRegion {
     proj: AlbersEqualArea,
     /// `[lon_min, lon_max, lat_min, lat_max]` in degrees, inclusive.
     bbox: [f64; 4],
+    /// Optional secondary longitude span `(lon_min, lon_max)` in degrees (inclusive) for
+    /// sub-regions that cross the antimeridian (e.g. Western Aleutians `[170.0, 180.0]`).
+    extra_lon: Option<(f64, f64)>,
     /// Scale applied to the sub-projection's plane coordinates.
     scale: f64,
     /// Plane translation, in units of the radius, applied after scaling.
@@ -264,7 +267,13 @@ impl SubRegion {
     /// True when a wrapped lon/lat lies in this sub-region's box (edges inclusive).
     fn contains(&self, lon: f64, lat: f64) -> bool {
         let [lon_min, lon_max, lat_min, lat_max] = self.bbox;
-        (lon_min..=lon_max).contains(&lon) && (lat_min..=lat_max).contains(&lat)
+        if !(lat_min..=lat_max).contains(&lat) {
+            return false;
+        }
+        if (lon_min..=lon_max).contains(&lon) {
+            return true;
+        }
+        self.extra_lon.is_some_and(|(e_min, e_max)| (e_min..=e_max).contains(&lon))
     }
 
     /// Inverts a composite plane point through this sub-region, if it lands in the box.
@@ -277,8 +286,19 @@ impl SubRegion {
         let (lon, lat) = self.proj.inverse(sub_x, sub_y).ok()?;
         let [lon_min, lon_max, lat_min, lat_max] = self.bbox;
         let near = |v: f64, lo: f64, hi: f64| v >= lo - BOX_SLACK_DEG && v <= hi + BOX_SLACK_DEG;
-        (near(lon, lon_min, lon_max) && near(lat, lat_min, lat_max))
-            .then(|| (lon.clamp(lon_min, lon_max), lat.clamp(lat_min, lat_max)))
+        if !near(lat, lat_min, lat_max) {
+            return None;
+        }
+        let clamped_lat = lat.clamp(lat_min, lat_max);
+        if near(lon, lon_min, lon_max) {
+            return Some((wrap180(lon.clamp(lon_min, lon_max)), clamped_lat));
+        }
+        if let Some((e_min, e_max)) = self.extra_lon {
+            if near(lon, e_min, e_max) {
+                return Some((wrap180(lon.clamp(e_min, e_max)), clamped_lat));
+            }
+        }
+        None
     }
 }
 
@@ -311,22 +331,28 @@ impl AlbersUsa {
     pub fn new(radius: f64) -> Result<Self, GeoError> {
         let radius = checked_radius(radius)?;
         let [contiguous, alaska, hawaii] = US_SUB_REGION_BOXES;
+        // Extend Alaska westward across the antimeridian (`[-180, -129] ∪ [170, 180]`)
+        // so the Western Aleutians (e.g. Aleutians West / Attu Island) project cleanly.
+        let alaska_bbox = [-180.0, alaska[1], alaska[2], alaska[3]];
         let regions = [
             SubRegion {
                 proj: AlbersEqualArea::from_params(radius, -96.0, 29.5, 45.5, 37.5),
                 bbox: contiguous,
+                extra_lon: None,
                 scale: 1.0,
                 shift: (0.0, 0.0),
             },
             SubRegion {
                 proj: AlbersEqualArea::from_params(radius, -154.0, 55.0, 65.0, 50.0),
-                bbox: alaska,
+                bbox: alaska_bbox,
+                extra_lon: Some((170.0, 180.0)),
                 scale: 0.35,
                 shift: (-0.90, -0.45),
             },
             SubRegion {
                 proj: AlbersEqualArea::from_params(radius, -157.0, 8.0, 18.0, 13.0),
                 bbox: hawaii,
+                extra_lon: None,
                 scale: 1.0,
                 shift: (-0.60, -0.62),
             },

@@ -136,9 +136,10 @@ impl LiveColumns {
     /// difference is deliberate.
     ///
     /// `seq` must be exactly one more than the lens's last seq. Every cell must be below the
-    /// column length and every value finite. A cell named twice in one batch keeps its later
-    /// value. All checks run before any write. On success the cells are written and `cache` is
-    /// told the lens changed. A refusal changes neither the mirror nor the cache.
+    /// column length and every value non-infinite (`f32::NAN` is accepted as explicit `NO_DATA`,
+    /// while `±Inf` is refused with [`MapError::NonFinite`]). A cell named twice in one batch
+    /// keeps its later value. All checks run before any write. On success the cells are written
+    /// and `cache` is told the lens changed. A refusal changes neither the mirror nor the cache.
     pub fn apply_batch(
         &mut self,
         cache: &mut Layers,
@@ -160,7 +161,7 @@ impl LiveColumns {
         if changes.iter().any(|&(c, _)| !in_range(c, cells)) {
             return Err(MapError::OutOfRange("cell"));
         }
-        if changes.iter().any(|&(_, v)| !v.is_finite()) {
+        if changes.iter().any(|&(_, v)| v.is_infinite()) {
             return Err(MapError::NonFinite("value"));
         }
         for &(cell, value) in changes {
@@ -185,10 +186,11 @@ impl LiveColumns {
     /// Replaces the whole column of `lens` with a snapshot taken at `seq`, then reports the renders.
     ///
     /// This is the resync path after a gap or a late join: the next batch must carry `seq + 1`.
-    /// `values` must have the registered cell count, every value must be finite, and `hash` must
-    /// equal [`hash_values`]`(&values)`. Each check runs before any write, so a refusal changes
-    /// neither the mirror nor the cache. On success the cache is told the lens changed, so the
-    /// renders follow the active/inactive rule of [`apply_batch`](Self::apply_batch).
+    /// `values` must have the registered cell count, no value may be infinite (`f32::NAN` is
+    /// accepted as explicit `NO_DATA`), and `hash` must equal [`hash_values`]`(&values)`. Each
+    /// check runs before any write, so a refusal changes neither the mirror nor the cache. On
+    /// success the cache is told the lens changed, so the renders follow the active/inactive rule
+    /// of [`apply_batch`](Self::apply_batch).
     pub fn apply_snapshot(
         &mut self,
         cache: &mut Layers,
@@ -204,7 +206,7 @@ impl LiveColumns {
         if values.len() != col.values.len() {
             return Err(MapError::LengthMismatch);
         }
-        if values.iter().any(|v| !v.is_finite()) {
+        if values.iter().any(|v| v.is_infinite()) {
             return Err(MapError::NonFinite("value"));
         }
         if hash_values(&values) != hash {
