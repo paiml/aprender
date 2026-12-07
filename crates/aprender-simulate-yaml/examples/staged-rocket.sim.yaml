@@ -30,6 +30,7 @@ state:
   m:           { init: "m0_1", unit: "kg" }
   stage:       { init: "1.0", unit: "1" }
   burning:     { init: "1.0", unit: "1" }
+  landed:      { init: "0.0", unit: "1" }
   dv_ideal:    { init: "0.0", unit: "m/s" }
   dv_expected: { init: "0.0", unit: "m/s" }
 
@@ -42,11 +43,12 @@ derived:
   drag:     "q_dyn * cd_a * if(vy >= 0.0, 1.0, -1.0)"
 
 deriv:
-  y:           "vy"
-  vy:          "(thrust - drag) / m - g0"
+  y:           "vy * (1.0 - landed)"
+  vy:          "((thrust - drag) / m - g0) * (1.0 - landed)"
   m:           "-mdot_act"
   stage:       "0.0"
   burning:     "0.0"
+  landed:      "0.0"
   dv_ideal:    "thrust / m"
   dv_expected: "0.0"
 
@@ -66,12 +68,13 @@ events:
       m: "mf_2"
       burning: "0.0"
   - id: ground_impact
-    when: "stage > 1.5 && y <= 0.0 && vy < 0.0"
+    when: "stage > 1.5 && landed < 0.5 && y <= 0.0 && vy < 0.0"
     guard_expr: "y"
     assign:
       y: "0.0"
       vy: "0.0"
       burning: "0.0"
+      landed: "1.0"
 
 presets:
   - id: vacuum_tsiolkovsky

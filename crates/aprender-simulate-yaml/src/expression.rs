@@ -206,6 +206,7 @@ impl CompiledExpr {
             tokens: &tokens,
             pos: 0,
             nodes: Vec::with_capacity(16),
+            heights: Vec::with_capacity(16),
             symbols: Vec::new(),
         };
         let root = parser.parse_or(0)?;
@@ -666,6 +667,7 @@ struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
     nodes: Vec<Node>,
+    heights: Vec<usize>,
     symbols: Vec<String>,
 }
 
@@ -674,11 +676,25 @@ impl<'a> Parser<'a> {
         self.tokens.get(self.pos)
     }
 
+    fn node_height(&self, node: &Node) -> usize {
+        match node {
+            Node::Num(_) | Node::Bool(_) | Node::Sym(_) => 1,
+            Node::Unary { arg, .. } | Node::Call1 { a: arg, .. } => 1 + self.heights[*arg],
+            Node::Binary { lhs, rhs, .. } | Node::Call2 { a: lhs, b: rhs, .. } => {
+                1 + self.heights[*lhs].max(self.heights[*rhs])
+            }
+            Node::Call3 { a, b, c, .. } => {
+                1 + self.heights[*a].max(self.heights[*b]).max(self.heights[*c])
+            }
+        }
+    }
+
     fn push_node(&mut self, node: Node, depth: usize) -> Result<usize, SimYamlError> {
-        if depth > MAX_EXPR_DEPTH {
+        let height = self.node_height(&node);
+        if depth > MAX_EXPR_DEPTH || height > MAX_EXPR_DEPTH {
             return Err(SimYamlError::ExprLimitExceeded {
                 expr: self.source.to_string(),
-                reason: format!("AST depth exceeded maximum {MAX_EXPR_DEPTH}"),
+                reason: format!("AST depth/height exceeded maximum {MAX_EXPR_DEPTH}"),
             });
         }
         if self.nodes.len() >= MAX_EXPR_NODES {
@@ -689,6 +705,7 @@ impl<'a> Parser<'a> {
         }
         let idx = self.nodes.len();
         self.nodes.push(node);
+        self.heights.push(height);
         Ok(idx)
     }
 
@@ -907,7 +924,12 @@ impl<'a> Parser<'a> {
                 b: *b,
                 c: *c,
             },
-            _ => unreachable!("arity checked above"),
+            _ => {
+                return Err(SimYamlError::ExprParse {
+                    expr: self.source.to_string(),
+                    reason: format!("unsupported builtin arity {}", args.len()),
+                });
+            }
         };
         self.push_node(node, depth + 1)
     }

@@ -268,6 +268,16 @@ fn read_layer(bytes: &[u8], cursor: &mut usize) -> Result<MlpLayer, SimYamlError
     let weight_count = in_dim
         .checked_mul(out_dim)
         .ok_or_else(|| SimYamlError::InvalidAprModel("layer weight count overflow".to_string()))?;
+    let needed_bytes = weight_count
+        .checked_add(out_dim)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| SimYamlError::InvalidAprModel("layer byte size overflow".to_string()))?;
+    let remaining = bytes.len().saturating_sub(*cursor);
+    if needed_bytes > remaining {
+        return Err(SimYamlError::InvalidAprModel(format!(
+            "layer requires {needed_bytes} bytes, only {remaining} bytes available"
+        )));
+    }
     let mut weights = Vec::with_capacity(weight_count);
     for _ in 0..weight_count {
         let w = read_f32_le(bytes, *cursor)?;

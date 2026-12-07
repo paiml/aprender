@@ -30,8 +30,9 @@ pub fn run_cli(cli: Cli) -> ExitCode {
         Commands::Run {
             experiment_path,
             seed_override,
+            steps,
             verbose,
-        } => run_experiment(&experiment_path, seed_override, verbose),
+        } => run_experiment_with_steps(&experiment_path, seed_override, steps, verbose),
         Commands::Render {
             domain,
             format,
@@ -121,11 +122,21 @@ pub fn run_cli(cli: Cli) -> ExitCode {
 /// * `path` - Path to the experiment YAML file
 /// * `seed_override` - Optional seed to override the experiment's configured seed
 /// * `verbose` - Whether to enable verbose output
+#[allow(dead_code)]
 #[must_use = "the ExitCode must be returned from main"]
 pub fn run_experiment(path: &Path, seed_override: Option<u64>, verbose: bool) -> ExitCode {
+    run_experiment_with_steps(path, seed_override, None, verbose)
+}
+
+fn run_experiment_with_steps(
+    path: &Path,
+    seed_override: Option<u64>,
+    steps: Option<u64>,
+    verbose: bool,
+) -> ExitCode {
     if let Ok(contents) = std::fs::read_to_string(path) {
         if simular_yaml::is_sim_yaml_v1(&contents) {
-            return run_sim_yaml_v1(path, &contents, seed_override, verbose);
+            return run_sim_yaml_v1(path, &contents, seed_override, steps, verbose);
         }
     }
 
@@ -914,6 +925,7 @@ fn run_sim_yaml_v1(
     path: &Path,
     contents: &str,
     seed_override: Option<u64>,
+    steps_override: Option<u64>,
     verbose: bool,
 ) -> ExitCode {
     let mut manifest = match simular_yaml::SimManifest::from_yaml_str(contents) {
@@ -926,6 +938,11 @@ fn run_sim_yaml_v1(
     if let Some(seed) = seed_override {
         manifest.seed = seed;
     }
+    let default_steps = match manifest.kind {
+        simular_yaml::SimKind::Simulation => 4500,
+        simular_yaml::SimKind::Game => 600,
+    };
+    let steps = steps_override.unwrap_or(default_steps);
     let mut engine =
         match simular_yaml::SimEngine::new(manifest, simular_yaml::ContractMode::Strict) {
             Ok(eng) => eng,
@@ -934,7 +951,6 @@ fn run_sim_yaml_v1(
                 return ExitCode::from(1);
             }
         };
-    let steps = 600;
     if let Err(e) = engine.run_steps(steps) {
         eprintln!("✗ Execution FAILED for {}: {e}", path.display());
         return ExitCode::from(1);
@@ -950,6 +966,23 @@ fn run_sim_yaml_v1(
     if verbose {
         for (k, v) in engine.state() {
             println!("  state.{k} = {v}");
+        }
+        for b in engine.bodies() {
+            println!(
+                "  body.{} pos=[{:.4}, {:.4}] vel=[{:.4}, {:.4}] speed={:.4}",
+                b.id,
+                b.pos[0],
+                b.pos[1],
+                b.vel[0],
+                b.vel[1],
+                b.speed()
+            );
+        }
+        for (side, score) in engine.scores() {
+            println!("  score.{side} = {score}");
+        }
+        for status in &engine.last_contracts().statuses {
+            println!("  contract: {status:?}");
         }
     }
     ExitCode::SUCCESS

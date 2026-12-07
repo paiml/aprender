@@ -101,9 +101,16 @@ struct LoadedAiBrain {
     kind: AiBrainKind,
     mlp: Option<AprMlp>,
     inputs: Vec<String>,
+    output_axes: Vec<usize>,
     norm_mean: Vec<f64>,
     norm_std: Vec<f64>,
     output_scale: CompiledExpr,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum GameHit {
+    Paddle { col_idx: usize, nx: f64 },
+    Wall { wall_idx: usize },
 }
 
 /// Deterministic fixed-step simulation & game runtime.
@@ -408,7 +415,7 @@ impl SimEngine {
 
     fn step_simulation(&mut self, dt: f64) -> Result<(), SimYamlError> {
         let max_substeps = self.manifest.integrator.max_substeps as usize;
-        let exact_clamp = self.manifest.integrator.exact_event_clamping;
+        let mut t_cur = self.time_secs();
         let mut rem_dt = dt;
         let mut cur = self.state_vals.clone();
 
@@ -416,23 +423,12 @@ impl SimEngine {
             if rem_dt <= 1e-15 {
                 break;
             }
-            let next = self.integrate_smooth(&cur, rem_dt)?;
-            let triggered = self.find_first_triggered_event(&next)?;
-
-            let Some(ev_idx) = triggered else {
-                cur = next;
-                break;
-            };
-
-            if exact_clamp && self.events[ev_idx].guard.is_some() {
-                let (sub_dt, hit_state) = self.bisect_event(&cur, rem_dt, ev_idx)?;
-                cur = self.apply_event(&hit_state, ev_idx)?;
-                rem_dt = canonicalize_f64((rem_dt - sub_dt).max(0.0), "substep rem_dt")?;
-                if sub_dt <= 1e-15 && self.eval_event_when(&cur, ev_idx)? {
-                    break;
-                }
-            } else {
-                cur = self.apply_event(&next, ev_idx)?;
+            let (next_state, next_t, next_rem, done) =
+                self.step_simulation_substep(&cur, t_cur, rem_dt)?;
+            cur = next_state;
+            t_cur = next_t;
+            rem_dt = next_rem;
+            if done {
                 break;
             }
         }
@@ -441,31 +437,60 @@ impl SimEngine {
         Ok(())
     }
 
+    fn step_simulation_substep(
+        &self,
+        cur: &BTreeMap<String, f64>,
+        t_cur: f64,
+        rem_dt: f64,
+    ) -> Result<(BTreeMap<String, f64>, f64, f64, bool), SimYamlError> {
+        let next = self.integrate_smooth(cur, t_cur, rem_dt)?;
+        let triggered = self.find_triggered_events(&next, t_cur + rem_dt)?;
+        if triggered.is_empty() {
+            return Ok((next, t_cur + rem_dt, 0.0, true));
+        }
+        if self.manifest.integrator.exact_event_clamping {
+            let (ev_idx, sub_dt, hit_state) =
+                self.find_earliest_event(cur, t_cur, rem_dt, &triggered)?;
+            let after = self.apply_event(&hit_state, t_cur + sub_dt, ev_idx)?;
+            let nt = canonicalize_f64(t_cur + sub_dt, "substep t_cur")?;
+            let nrem = canonicalize_f64((rem_dt - sub_dt).max(0.0), "substep rem_dt")?;
+            let stuck = sub_dt <= 1e-15 && self.eval_event_when(&after, nt, ev_idx)?;
+            Ok((after, nt, nrem, stuck))
+        } else {
+            let after = self.apply_event(&next, t_cur + rem_dt, triggered[0])?;
+            Ok((after, t_cur + rem_dt, 0.0, true))
+        }
+    }
+
     fn integrate_smooth(
         &self,
         state: &BTreeMap<String, f64>,
+        t_start: f64,
         dt: f64,
     ) -> Result<BTreeMap<String, f64>, SimYamlError> {
         match self.manifest.integrator.method {
-            IntegratorMethod::Rk4 => self.rk4_step(state, dt),
-            IntegratorMethod::SymplecticEuler | IntegratorMethod::VelocityVerlet => {
-                self.euler_step(state, dt)
-            }
+            IntegratorMethod::Rk4 => self.rk4_step(state, t_start, dt),
+            IntegratorMethod::SymplecticEuler => self.midpoint_step(state, t_start, dt),
+            IntegratorMethod::VelocityVerlet => Err(SimYamlError::UnsupportedIntegrator {
+                method: "velocity_verlet".to_string(),
+                kind: "simulation".to_string(),
+            }),
         }
     }
 
     fn rk4_step(
         &self,
         s0: &BTreeMap<String, f64>,
+        t0: f64,
         dt: f64,
     ) -> Result<BTreeMap<String, f64>, SimYamlError> {
-        let k1 = self.eval_derivs(s0)?;
+        let k1 = self.eval_derivs(s0, t0)?;
         let s1 = add_scaled(s0, &k1, 0.5 * dt)?;
-        let k2 = self.eval_derivs(&s1)?;
+        let k2 = self.eval_derivs(&s1, t0 + 0.5 * dt)?;
         let s2 = add_scaled(s0, &k2, 0.5 * dt)?;
-        let k3 = self.eval_derivs(&s2)?;
+        let k3 = self.eval_derivs(&s2, t0 + 0.5 * dt)?;
         let s3 = add_scaled(s0, &k3, dt)?;
-        let k4 = self.eval_derivs(&s3)?;
+        let k4 = self.eval_derivs(&s3, t0 + dt)?;
 
         let mut out = BTreeMap::new();
         for (idx, key) in self.state_keys.iter().enumerate() {
@@ -476,86 +501,123 @@ impl SimEngine {
         Ok(out)
     }
 
-    fn euler_step(
+    fn midpoint_step(
         &self,
         s0: &BTreeMap<String, f64>,
+        t0: f64,
         dt: f64,
     ) -> Result<BTreeMap<String, f64>, SimYamlError> {
-        let k1 = self.eval_derivs(s0)?;
-        add_scaled(s0, &k1, dt)
+        let k1 = self.eval_derivs(s0, t0)?;
+        let s_mid = add_scaled(s0, &k1, 0.5 * dt)?;
+        let k2 = self.eval_derivs(&s_mid, t0 + 0.5 * dt)?;
+        add_scaled(s0, &k2, dt)
     }
 
     fn eval_derived(
         &self,
         state: &BTreeMap<String, f64>,
+        t_eval: f64,
     ) -> Result<BTreeMap<String, f64>, SimYamlError> {
         let mut derived = BTreeMap::new();
         for (name, expr) in &self.derived_order {
-            let val = self.eval_sim_f64(expr, state, &derived)?;
+            let val = self.eval_sim_f64(expr, state, &derived, t_eval)?;
             derived.insert(name.clone(), val);
         }
         Ok(derived)
     }
 
-    fn eval_derivs(&self, state: &BTreeMap<String, f64>) -> Result<Vec<f64>, SimYamlError> {
-        let derived = self.eval_derived(state)?;
+    fn eval_derivs(
+        &self,
+        state: &BTreeMap<String, f64>,
+        t_eval: f64,
+    ) -> Result<Vec<f64>, SimYamlError> {
+        let derived = self.eval_derived(state, t_eval)?;
         let mut out = Vec::with_capacity(self.deriv_exprs.len());
         for (_, expr) in &self.deriv_exprs {
-            out.push(self.eval_sim_f64(expr, state, &derived)?);
+            out.push(self.eval_sim_f64(expr, state, &derived, t_eval)?);
         }
         Ok(out)
     }
 
-    fn find_first_triggered_event(
+    fn find_triggered_events(
         &self,
         state: &BTreeMap<String, f64>,
-    ) -> Result<Option<usize>, SimYamlError> {
+        t_eval: f64,
+    ) -> Result<Vec<usize>, SimYamlError> {
+        let mut triggered = Vec::new();
         for idx in 0..self.events.len() {
-            if self.eval_event_when(state, idx)? {
-                return Ok(Some(idx));
+            if self.eval_event_when(state, t_eval, idx)? {
+                triggered.push(idx);
             }
         }
-        Ok(None)
+        Ok(triggered)
+    }
+
+    fn find_earliest_event(
+        &self,
+        s_start: &BTreeMap<String, f64>,
+        t_start: f64,
+        rem_dt: f64,
+        triggered: &[usize],
+    ) -> Result<(usize, f64, BTreeMap<String, f64>), SimYamlError> {
+        let mut best: Option<(usize, f64, BTreeMap<String, f64>)> = None;
+        for &ev_idx in triggered {
+            let (sub_dt, hit) = if self.events[ev_idx].guard.is_some() {
+                self.bisect_event(s_start, t_start, rem_dt, ev_idx)?
+            } else {
+                (rem_dt, self.integrate_smooth(s_start, t_start, rem_dt)?)
+            };
+            if best.as_ref().is_none_or(|(_, b_dt, _)| sub_dt < *b_dt) {
+                best = Some((ev_idx, sub_dt, hit));
+            }
+        }
+        best.ok_or_else(|| SimYamlError::InvalidField {
+            field: "events".to_string(),
+            reason: "no triggered event resolved".to_string(),
+        })
     }
 
     fn eval_event_when(
         &self,
         state: &BTreeMap<String, f64>,
+        t_eval: f64,
         ev_idx: usize,
     ) -> Result<bool, SimYamlError> {
-        let derived = self.eval_derived(state)?;
-        let lookup = |sym: &str| self.lookup_sim_symbol(sym, state, &derived);
+        let derived = self.eval_derived(state, t_eval)?;
+        let lookup = |sym: &str| self.lookup_sim_symbol(sym, state, &derived, t_eval);
         self.events[ev_idx].when.eval_bool(&lookup)
     }
 
     fn eval_event_guard(
         &self,
         state: &BTreeMap<String, f64>,
+        t_eval: f64,
         ev_idx: usize,
     ) -> Result<f64, SimYamlError> {
         let Some(guard) = &self.events[ev_idx].guard else {
             return Ok(0.0);
         };
-        let derived = self.eval_derived(state)?;
-        self.eval_sim_f64(guard, state, &derived)
+        let derived = self.eval_derived(state, t_eval)?;
+        self.eval_sim_f64(guard, state, &derived, t_eval)
     }
 
     fn bisect_event(
         &self,
         s_start: &BTreeMap<String, f64>,
+        t_start: f64,
         rem_dt: f64,
         ev_idx: usize,
     ) -> Result<(f64, BTreeMap<String, f64>), SimYamlError> {
-        let g0 = self.eval_event_guard(s_start, ev_idx)?;
-        if g0 == 0.0 || self.eval_event_when(s_start, ev_idx)? {
+        let g0 = self.eval_event_guard(s_start, t_start, ev_idx)?;
+        if g0 == 0.0 || self.eval_event_when(s_start, t_start, ev_idx)? {
             return Ok((0.0, s_start.clone()));
         }
         let mut lo = 0.0;
         let mut hi = rem_dt;
         for _ in 0..BISECTION_ITERS {
             let mid = 0.5 * (lo + hi);
-            let s_mid = self.integrate_smooth(s_start, mid)?;
-            let g_mid = self.eval_event_guard(&s_mid, ev_idx)?;
+            let s_mid = self.integrate_smooth(s_start, t_start, mid)?;
+            let g_mid = self.eval_event_guard(&s_mid, t_start + mid, ev_idx)?;
             if (g0 > 0.0 && g_mid > 0.0) || (g0 < 0.0 && g_mid < 0.0) {
                 lo = mid;
             } else {
@@ -563,19 +625,20 @@ impl SimEngine {
             }
         }
         let sub_dt = 0.5 * (lo + hi);
-        let hit = self.integrate_smooth(s_start, sub_dt)?;
+        let hit = self.integrate_smooth(s_start, t_start, sub_dt)?;
         Ok((sub_dt, hit))
     }
 
     fn apply_event(
         &self,
         state: &BTreeMap<String, f64>,
+        t_eval: f64,
         ev_idx: usize,
     ) -> Result<BTreeMap<String, f64>, SimYamlError> {
-        let derived = self.eval_derived(state)?;
+        let derived = self.eval_derived(state, t_eval)?;
         let mut next = state.clone();
         for (target, rhs) in &self.events[ev_idx].assign {
-            let val = self.eval_sim_f64(rhs, state, &derived)?;
+            let val = self.eval_sim_f64(rhs, state, &derived, t_eval)?;
             next.insert(target.clone(), val);
         }
         Ok(next)
@@ -586,8 +649,9 @@ impl SimEngine {
         expr: &CompiledExpr,
         state: &BTreeMap<String, f64>,
         derived: &BTreeMap<String, f64>,
+        t_eval: f64,
     ) -> Result<f64, SimYamlError> {
-        let lookup = |sym: &str| self.lookup_sim_symbol(sym, state, derived);
+        let lookup = |sym: &str| self.lookup_sim_symbol(sym, state, derived, t_eval);
         expr.eval_f64(&lookup)
     }
 
@@ -596,9 +660,10 @@ impl SimEngine {
         sym: &str,
         state: &BTreeMap<String, f64>,
         derived: &BTreeMap<String, f64>,
+        t_eval: f64,
     ) -> Result<Value, SimYamlError> {
         if sym == "t" {
-            return Ok(Value::Num(self.time_secs()));
+            return Ok(Value::Num(t_eval));
         }
         if sym == "step" {
             return Ok(Value::Num(self.step as f64));
@@ -651,40 +716,26 @@ impl SimEngine {
         let Some(brain) = &self.ai_brain else {
             return Ok(());
         };
-        let mut raw_inputs = Vec::with_capacity(brain.inputs.len());
-        for sym in &brain.inputs {
-            let v = self.lookup_game_symbol(sym)?.as_num(sym)?;
-            raw_inputs.push(v);
-        }
+        let raw_inputs = self.collect_ai_inputs(&brain.inputs)?;
         let scale = brain
             .output_scale
             .eval_f64(&|sym| self.lookup_game_symbol(sym))?;
-
-        let cmd = match brain.kind {
-            AiBrainKind::AprMlpV1 => {
-                let mut norm = Vec::with_capacity(raw_inputs.len());
-                for (i, &x) in raw_inputs.iter().enumerate() {
-                    let m = brain.norm_mean.get(i).copied().unwrap_or(0.0);
-                    let s = brain.norm_std.get(i).copied().unwrap_or(1.0);
-                    norm.push(canonicalize_f64((x - m) / s, "ai_brain.norm")?);
-                }
-                let out = brain
-                    .mlp
-                    .as_ref()
-                    .ok_or_else(|| SimYamlError::InvalidAprModel("missing loaded MLP".to_string()))?
-                    .forward(&norm)?;
-                out.first().copied().unwrap_or(0.0) * scale
-            }
-            AiBrainKind::ProportionalTracker => {
-                let ball_y = raw_inputs.get(1).copied().unwrap_or(0.0);
-                let pad_y = self.bodies[brain.target].pos[1];
-                ((ball_y - pad_y) * 8.0).clamp(-1.0, 1.0) * scale
-            }
-        };
-
+        let cmds = compute_ai_outputs(brain, &raw_inputs, self.bodies[brain.target].pos[1], scale)?;
         let target = brain.target;
-        self.bodies[target].vel[1] = canonicalize_f64(cmd.clamp(-scale, scale), "ai_brain.vy")?;
+        let axes = brain.output_axes.clone();
+        for (i, axis) in axes.into_iter().enumerate() {
+            let val = cmds.get(i).copied().unwrap_or(0.0).clamp(-scale, scale);
+            self.bodies[target].vel[axis] = canonicalize_f64(val, "ai_brain.cmd")?;
+        }
         Ok(())
+    }
+
+    fn collect_ai_inputs(&self, inputs: &[String]) -> Result<Vec<f64>, SimYamlError> {
+        let mut raw = Vec::with_capacity(inputs.len());
+        for sym in inputs {
+            raw.push(self.lookup_game_symbol(sym)?.as_num(sym)?);
+        }
+        Ok(raw)
     }
 
     fn integrate_paddles(&mut self, dt: f64) -> Result<(), SimYamlError> {
@@ -711,62 +762,111 @@ impl SimEngine {
     }
 
     fn integrate_dynamic_bodies_swept(&mut self, dt: f64) -> Result<(), SimYamlError> {
+        self.tunneled = false;
         let max_substeps = self.manifest.integrator.max_substeps as usize;
         for idx in 0..self.bodies.len() {
             if self.bodies[idx].axis_lock.is_some() {
                 continue;
             }
-            let mut rem_dt = dt;
-            for _ in 0..max_substeps {
-                if rem_dt <= 1e-12 {
-                    break;
-                }
-                let hit = self.find_earliest_paddle_hit(idx, rem_dt);
-                if let Some((toi, col_idx, nx)) = hit {
-                    self.resolve_paddle_hit(idx, col_idx, toi, rem_dt, nx)?;
-                    rem_dt = canonicalize_f64(rem_dt * (1.0 - toi), "swept rem_dt")?;
-                } else {
-                    self.bodies[idx].pos[0] = canonicalize_f64(
-                        self.bodies[idx].pos[0] + self.bodies[idx].vel[0] * rem_dt,
-                        "body.x",
-                    )?;
-                    self.bodies[idx].pos[1] = canonicalize_f64(
-                        self.bodies[idx].pos[1] + self.bodies[idx].vel[1] * rem_dt,
-                        "body.y",
-                    )?;
-                    break;
-                }
-            }
-            self.resolve_walls(idx)?;
+            self.step_single_dynamic_body(idx, dt, max_substeps)?;
+            self.check_post_step_tunneling(idx);
         }
         Ok(())
     }
 
+    fn step_single_dynamic_body(
+        &mut self,
+        idx: usize,
+        dt: f64,
+        max_substeps: usize,
+    ) -> Result<(), SimYamlError> {
+        let mut rem_dt = dt;
+        for _ in 0..max_substeps {
+            if rem_dt <= 1e-12 {
+                break;
+            }
+            if let Some((toi, hit)) = self.find_earliest_game_hit(idx, rem_dt) {
+                let reset = self.apply_game_hit(idx, hit, toi, rem_dt)?;
+                if reset {
+                    return Ok(());
+                }
+                let consumed = (rem_dt * toi).max(if toi == 0.0 { 1e-9 } else { 0.0 });
+                rem_dt = canonicalize_f64((rem_dt - consumed).max(0.0), "swept rem_dt")?;
+            } else {
+                self.advance_body_free(idx, rem_dt)?;
+                rem_dt = 0.0;
+                break;
+            }
+        }
+        if rem_dt > 1e-12 {
+            self.tunneled = true;
+            self.advance_body_free(idx, rem_dt)?;
+        }
+        Ok(())
+    }
+
+    fn advance_body_free(&mut self, idx: usize, dt: f64) -> Result<(), SimYamlError> {
+        self.bodies[idx].pos[0] = canonicalize_f64(
+            self.bodies[idx].pos[0] + self.bodies[idx].vel[0] * dt,
+            "body.x",
+        )?;
+        self.bodies[idx].pos[1] = canonicalize_f64(
+            self.bodies[idx].pos[1] + self.bodies[idx].vel[1] * dt,
+            "body.y",
+        )?;
+        Ok(())
+    }
+
+    fn find_earliest_game_hit(&self, ball_idx: usize, rem_dt: f64) -> Option<(f64, GameHit)> {
+        let mut best: Option<(f64, GameHit)> = None;
+        if let Some((toi, col_idx, nx)) = self.find_earliest_paddle_hit(ball_idx, rem_dt) {
+            best = Some((toi, GameHit::Paddle { col_idx, nx }));
+        }
+        if let Some((toi, wall_idx)) = self.find_earliest_wall_hit(ball_idx, rem_dt) {
+            if best.is_none_or(|(b_toi, _)| toi < b_toi) {
+                best = Some((toi, GameHit::Wall { wall_idx }));
+            }
+        }
+        best
+    }
+
+    fn apply_game_hit(
+        &mut self,
+        idx: usize,
+        hit: GameHit,
+        toi: f64,
+        rem_dt: f64,
+    ) -> Result<bool, SimYamlError> {
+        match hit {
+            GameHit::Paddle { col_idx, nx } => {
+                self.resolve_paddle_hit(idx, col_idx, toi, rem_dt, nx)?;
+                Ok(false)
+            }
+            GameHit::Wall { wall_idx } => self.resolve_single_wall(idx, wall_idx, toi, rem_dt),
+        }
+    }
+
     fn find_earliest_paddle_hit(&self, ball_idx: usize, rem_dt: f64) -> Option<(f64, usize, f64)> {
         let ball = &self.bodies[ball_idx];
-        let dx = ball.vel[0] * rem_dt;
-        let dy = ball.vel[1] * rem_dt;
         let mut best: Option<(f64, usize, f64)> = None;
 
         for (col_idx, col) in self.collisions.iter().enumerate() {
-            let other_idx = if col.body_a == ball_idx {
-                col.body_b
-            } else if col.body_b == ball_idx {
-                col.body_a
-            } else {
+            let Some(other_idx) = other_body_in_pair(col, ball_idx) else {
                 continue;
             };
             let rect = &self.bodies[other_idx];
             if rect.shape != BodyShape::Rect {
                 continue;
             }
+            let rel_dx = (ball.vel[0] - rect.vel[0]) * rem_dt;
+            let rel_dy = (ball.vel[1] - rect.vel[1]) * rem_dt;
             let hw = 0.5 * rect.size[0] + ball.radius;
             let hh = 0.5 * rect.size[1] + ball.radius;
             if let Some((toi, nx)) = swept_point_aabb(
                 ball.pos[0],
                 ball.pos[1],
-                dx,
-                dy,
+                rel_dx,
+                rel_dy,
                 rect.pos[0] - hw,
                 rect.pos[0] + hw,
                 rect.pos[1] - hh,
@@ -778,6 +878,88 @@ impl SimEngine {
             }
         }
         best
+    }
+
+    fn find_earliest_wall_hit(&self, ball_idx: usize, rem_dt: f64) -> Option<(f64, usize)> {
+        let arena = self.manifest.arena.as_ref()?;
+        let body = &self.bodies[ball_idx];
+        let mut best: Option<(f64, usize)> = None;
+        for (wall_idx, wall) in arena.walls.iter().enumerate() {
+            if let Some(toi) = swept_wall_toi(body, wall.side, arena.bounds, rem_dt) {
+                if best.is_none_or(|(b_toi, _)| toi < b_toi) {
+                    best = Some((toi, wall_idx));
+                }
+            }
+        }
+        best
+    }
+
+    fn resolve_single_wall(
+        &mut self,
+        idx: usize,
+        wall_idx: usize,
+        toi: f64,
+        rem_dt: f64,
+    ) -> Result<bool, SimYamlError> {
+        let Some(arena) = self.manifest.arena.clone() else {
+            return Ok(false);
+        };
+        let wall = &arena.walls[wall_idx];
+        self.advance_body_free(idx, rem_dt * toi)?;
+        match wall.response {
+            WallResponse::Elastic => {
+                apply_elastic_wall(
+                    &mut self.bodies[idx],
+                    wall.side,
+                    arena.bounds,
+                    wall.restitution.unwrap_or(1.0),
+                )?;
+                Ok(false)
+            }
+            WallResponse::Goal => {
+                self.apply_goal_wall(wall.award_score.as_deref(), wall.reset_entity.as_deref());
+                Ok(true)
+            }
+        }
+    }
+
+    fn check_post_step_tunneling(&mut self, ball_idx: usize) {
+        if self.escaped_elastic_walls(ball_idx) || self.inside_any_paddle(ball_idx) {
+            self.tunneled = true;
+        }
+    }
+
+    fn escaped_elastic_walls(&self, ball_idx: usize) -> bool {
+        let Some(arena) = &self.manifest.arena else {
+            return false;
+        };
+        let ball = &self.bodies[ball_idx];
+        let [x0, x1, y0, y1] = arena.bounds;
+        arena.walls.iter().any(|wall| {
+            wall.response == WallResponse::Elastic
+                && match wall.side {
+                    WallSide::Top => ball.pos[1] + ball.radius > y1 + 1e-4,
+                    WallSide::Bottom => ball.pos[1] - ball.radius < y0 - 1e-4,
+                    WallSide::Left => ball.pos[0] - ball.radius < x0 - 1e-4,
+                    WallSide::Right => ball.pos[0] + ball.radius > x1 + 1e-4,
+                }
+        })
+    }
+
+    fn inside_any_paddle(&self, ball_idx: usize) -> bool {
+        let ball = &self.bodies[ball_idx];
+        self.collisions.iter().any(|col| {
+            let Some(other_idx) = other_body_in_pair(col, ball_idx) else {
+                return false;
+            };
+            let rect = &self.bodies[other_idx];
+            if rect.shape != BodyShape::Rect {
+                return false;
+            }
+            let hw = 0.5 * rect.size[0] + ball.radius - 1e-4;
+            let hh = 0.5 * rect.size[1] + ball.radius - 1e-4;
+            libm::fabs(ball.pos[0] - rect.pos[0]) < hw && libm::fabs(ball.pos[1] - rect.pos[1]) < hh
+        })
     }
 
     fn resolve_paddle_hit(
@@ -833,32 +1015,6 @@ impl SimEngine {
             }
         }
         let _ = hit_x;
-        Ok(())
-    }
-
-    fn resolve_walls(&mut self, idx: usize) -> Result<(), SimYamlError> {
-        let Some(arena) = self.manifest.arena.clone() else {
-            return Ok(());
-        };
-        let bounds = arena.bounds;
-        for wall in &arena.walls {
-            if !wall_contact(&self.bodies[idx], wall.side, bounds) {
-                continue;
-            }
-            match wall.response {
-                WallResponse::Elastic => {
-                    apply_elastic_wall(
-                        &mut self.bodies[idx],
-                        wall.side,
-                        bounds,
-                        wall.restitution.unwrap_or(1.0),
-                    )?;
-                }
-                WallResponse::Goal => {
-                    self.apply_goal_wall(wall.award_score.as_deref(), wall.reset_entity.as_deref());
-                }
-            }
-        }
         Ok(())
     }
 
@@ -926,8 +1082,9 @@ impl SimEngine {
 
     fn eval_all_contracts(&self) -> Result<ContractReport, SimYamlError> {
         let mut statuses = Vec::with_capacity(self.contracts.len());
+        let t_now = self.time_secs();
         let derived = if self.manifest.kind == SimKind::Simulation {
-            self.eval_derived(&self.state_vals)?
+            self.eval_derived(&self.state_vals, t_now)?
         } else {
             BTreeMap::new()
         };
@@ -935,7 +1092,7 @@ impl SimEngine {
         for c in &self.contracts {
             let (passed, lhs, rhs, residual) = match self.manifest.kind {
                 SimKind::Simulation => c.expr.eval_contract_detail(&|sym| {
-                    self.lookup_sim_symbol(sym, &self.state_vals, &derived)
+                    self.lookup_sim_symbol(sym, &self.state_vals, &derived, t_now)
                 })?,
                 SimKind::Game => c
                     .expr
@@ -1015,16 +1172,6 @@ fn compile_contracts(manifest: &SimManifest) -> Result<Vec<CompiledContract>, Si
         });
     }
     Ok(out)
-}
-
-fn wall_contact(body: &BodyState, side: WallSide, [x0, x1, y0, y1]: [f64; 4]) -> bool {
-    let r = body.radius;
-    match side {
-        WallSide::Top => body.pos[1] + r >= y1,
-        WallSide::Bottom => body.pos[1] - r <= y0,
-        WallSide::Left => body.pos[0] - r <= x0,
-        WallSide::Right => body.pos[0] + r >= x1,
-    }
 }
 
 fn apply_elastic_wall(
@@ -1183,18 +1330,90 @@ fn load_ai_brain(
         Some(n) => (n.mean.clone(), n.std.clone()),
         None => (vec![0.0; brain.inputs.len()], vec![1.0; brain.inputs.len()]),
     };
+    let output_axes: Vec<usize> = if brain.outputs.is_empty() {
+        vec![1]
+    } else {
+        brain
+            .outputs
+            .iter()
+            .map(|o| usize::from(!o.ends_with(".vx_cmd")))
+            .collect()
+    };
     Ok(LoadedAiBrain {
         target,
         kind: brain.kind,
         mlp,
         inputs: brain.inputs.clone(),
+        output_axes,
         norm_mean,
         norm_std,
         output_scale: CompiledExpr::parse(&brain.output_scale)?,
     })
 }
 
+fn compute_ai_outputs(
+    brain: &LoadedAiBrain,
+    raw_inputs: &[f64],
+    pad_y: f64,
+    scale: f64,
+) -> Result<Vec<f64>, SimYamlError> {
+    match brain.kind {
+        AiBrainKind::AprMlpV1 => {
+            let mut norm = Vec::with_capacity(raw_inputs.len());
+            for (i, &x) in raw_inputs.iter().enumerate() {
+                let m = brain.norm_mean.get(i).copied().unwrap_or(0.0);
+                let s = brain.norm_std.get(i).copied().unwrap_or(1.0);
+                norm.push(canonicalize_f64((x - m) / s, "ai_brain.norm")?);
+            }
+            let out = brain
+                .mlp
+                .as_ref()
+                .ok_or_else(|| SimYamlError::InvalidAprModel("missing loaded MLP".to_string()))?
+                .forward(&norm)?;
+            Ok(out.into_iter().map(|v| v * scale).collect())
+        }
+        AiBrainKind::ProportionalTracker => {
+            let ball_y = raw_inputs.get(1).copied().unwrap_or(0.0);
+            Ok(vec![((ball_y - pad_y) * 8.0).clamp(-1.0, 1.0) * scale])
+        }
+    }
+}
+
+fn other_body_in_pair(col: &CompiledCollision, body_idx: usize) -> Option<usize> {
+    if col.body_a == body_idx {
+        Some(col.body_b)
+    } else if col.body_b == body_idx {
+        Some(col.body_a)
+    } else {
+        None
+    }
+}
+
+fn swept_wall_toi(
+    body: &BodyState,
+    side: WallSide,
+    [x0, x1, y0, y1]: [f64; 4],
+    rem_dt: f64,
+) -> Option<f64> {
+    let r = body.radius;
+    let (dist, vel) = match side {
+        WallSide::Top => ((y1 - r) - body.pos[1], body.vel[1]),
+        WallSide::Bottom => (body.pos[1] - (y0 + r), -body.vel[1]),
+        WallSide::Left => (body.pos[0] - (x0 + r), -body.vel[0]),
+        WallSide::Right => ((x1 - r) - body.pos[0], body.vel[0]),
+    };
+    if dist <= 0.0 && vel > 0.0 {
+        return Some(0.0);
+    }
+    if vel <= 1e-15 {
+        return None;
+    }
+    let toi = dist / (vel * rem_dt);
+    (0.0..=1.0).contains(&toi).then_some(toi)
+}
+
 /// Swept 2D point-vs-AABB slab test returning earliest `(toi in [0, 1], normal_x)`.
+/// Handles initial overlap (`t_enter <= 0 <= t_exit`) by returning `toi = 0.0` with minimum-separation normal.
 #[allow(clippy::too_many_arguments)]
 fn swept_point_aabb(
     px: f64,
@@ -1210,9 +1429,18 @@ fn swept_point_aabb(
     let (ty_min, ty_max, _) = slab_axis(py, dy, min_y, max_y)?;
     let t_enter = if tx_min > ty_min { tx_min } else { ty_min };
     let t_exit = if tx_max < ty_max { tx_max } else { ty_max };
-    if t_enter <= t_exit && (0.0..=1.0).contains(&t_enter) {
-        let hit_nx = if tx_min >= ty_min { nx } else { 0.0 };
-        Some((t_enter, hit_nx))
+    if t_enter <= t_exit && t_exit >= 0.0 && t_enter <= 1.0 {
+        if t_enter < 0.0 {
+            let sep_nx = if (px - min_x) < (max_x - px) {
+                -1.0
+            } else {
+                1.0
+            };
+            Some((0.0, sep_nx))
+        } else {
+            let hit_nx = if tx_min >= ty_min { nx } else { 0.0 };
+            Some((t_enter, hit_nx))
+        }
     } else {
         None
     }

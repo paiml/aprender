@@ -131,7 +131,7 @@ pub fn evaluate_parameter_contracts(
 /// Verify that the repair dependency graph is a DAG and return the topological
 /// ordering of contract indices that carry a `repair` rule.
 pub fn validate_repair_dag(manifest: &SimManifest) -> Result<Vec<usize>, SimYamlError> {
-    let (param_to_rule, rule_indices) = collect_repair_rules(manifest);
+    let (param_to_rule, rule_indices) = collect_repair_rules(manifest)?;
     let (mut indegree, edges) = build_repair_graph(manifest, &param_to_rule, &rule_indices)?;
     let order = kahn_topo_sort(&mut indegree, &edges, rule_indices.len());
     if order.len() != rule_indices.len() {
@@ -141,16 +141,23 @@ pub fn validate_repair_dag(manifest: &SimManifest) -> Result<Vec<usize>, SimYaml
     Ok(order)
 }
 
-fn collect_repair_rules(manifest: &SimManifest) -> (BTreeMap<String, usize>, Vec<usize>) {
+fn collect_repair_rules(
+    manifest: &SimManifest,
+) -> Result<(BTreeMap<String, usize>, Vec<usize>), SimYamlError> {
     let mut param_to_rule = BTreeMap::new();
     let mut rule_indices = Vec::new();
     for (idx, c) in manifest.contracts.iter().enumerate() {
         if let Some(repair) = &c.repair {
-            param_to_rule.insert(repair.param.clone(), idx);
+            if param_to_rule.insert(repair.param.clone(), idx).is_some() {
+                return Err(SimYamlError::InvalidField {
+                    field: format!("contracts.{}.repair.param", c.id),
+                    reason: format!("duplicate repair rule for parameter `{}`", repair.param),
+                });
+            }
             rule_indices.push(idx);
         }
     }
-    (param_to_rule, rule_indices)
+    Ok((param_to_rule, rule_indices))
 }
 
 fn build_repair_graph(

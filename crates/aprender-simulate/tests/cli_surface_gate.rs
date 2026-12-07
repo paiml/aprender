@@ -157,6 +157,7 @@ fn unusable_input_is_rejected() {
     for b in &unusable_inputs() {
         assert_rejected(&["run", b.as_str()]);
         assert_rejected(&["validate", b.as_str()]);
+        assert_rejected(&["repair", b.as_str()]);
         assert_rejected(&["verify", b.as_str()]);
         assert_rejected(&["emc-check", b.as_str()]);
         assert_rejected(&["emc-validate", b.as_str()]);

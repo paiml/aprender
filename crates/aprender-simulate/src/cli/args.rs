@@ -71,6 +71,9 @@ pub enum Commands {
         /// Optional seed override.
         #[arg(long = "seed", value_name = "N")]
         seed_override: Option<u64>,
+        /// Optional step count override for `sim_version: "1.0"` manifests.
+        #[arg(long = "steps", value_name = "N")]
+        steps: Option<u64>,
         /// Enable verbose output.
         #[arg(short = 'v', long)]
         verbose: bool,

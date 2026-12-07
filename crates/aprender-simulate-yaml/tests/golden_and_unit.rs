@@ -335,7 +335,7 @@ fn emit_rdf_nt_has_zero_blank_nodes_and_expanded_iris() {
 
         let tmp = std::env::temp_dir().join(format!("sim-yaml-{name}.nt"));
         std::fs::write(&tmp, &nt).expect("write temp nt");
-        if let Ok(out) = std::process::Command::new("pv")
+        let out = std::process::Command::new("pv")
             .args([
                 "shape-validate",
                 "--shapes",
@@ -343,20 +343,219 @@ fn emit_rdf_nt_has_zero_blank_nodes_and_expanded_iris() {
                 tmp.to_str().expect("utf8"),
             ])
             .output()
-        {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            eprintln!("pv shape-validate [{name}]: {}", stdout.trim());
-            assert!(
-                out.status.success(),
-                "pv shape-validate failed for {name}:\nstdout: {stdout}\nstderr: {stderr}"
-            );
-            assert!(
-                stdout.contains("conforms") && stdout.contains("0 violation(s)"),
-                "unexpected pv shape-validate output for {name}: {stdout}"
-            );
-        }
+            .expect("pv binary must be available on PATH for SHACL validation");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        eprintln!("pv shape-validate [{name}]: {}", stdout.trim());
+        assert!(
+            out.status.success(),
+            "pv shape-validate failed for {name}:\nstdout: {stdout}\nstderr: {stderr}"
+        );
+        assert!(
+            stdout.contains("conforms") && stdout.contains("0 violation(s)"),
+            "unexpected pv shape-validate output for {name}: {stdout}"
+        );
         let _ = std::fs::remove_file(&tmp);
     }
     let _ = std::fs::remove_file(&shapes_tmp);
+}
+
+#[test]
+fn tunneling_falsification_flips_contract_to_falsified() {
+    let mut manifest = SimManifest::from_yaml_str(PONG_ARENA_YAML).expect("valid pong");
+    manifest.integrator.max_substeps = 1;
+    let bs = manifest
+        .parameters
+        .get_mut("ball_speed")
+        .expect("ball_speed");
+    bs.max = 200.0;
+    bs.value = 120.0;
+
+    let mut engine = SimEngine::new(manifest, ContractMode::Studio).expect("studio init");
+    let mut saw_tunneled = false;
+    let mut saw_falsified = false;
+    for _ in 0..30 {
+        let tel = engine
+            .step_once(PlayerInput::default())
+            .expect("studio step");
+        if engine.tunneled() {
+            saw_tunneled = true;
+        }
+        if matches!(
+            tel.contracts.first_falsified(),
+            Some(ContractStatus::Falsified { id, .. }) if id == "speed_bounded_no_tunnel"
+        ) {
+            saw_falsified = true;
+            let frame = build_scene_frame(&engine);
+            assert_eq!(frame.contract_badge, ContractBadge::Falsified);
+            break;
+        }
+    }
+    assert!(
+        saw_tunneled,
+        "extreme velocity with max_substeps=1 must set tunneled=true"
+    );
+    assert!(
+        saw_falsified,
+        "speed_bounded_no_tunnel must flip to FALSIFIED"
+    );
+}
+
+#[test]
+fn crafted_oom_apr_header_returns_error_without_panicking() {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"APRN");
+    buf.extend_from_slice(&1u16.to_le_bytes());
+    buf.extend_from_slice(&1u16.to_le_bytes());
+    buf.extend_from_slice(&u32::MAX.to_le_bytes());
+    buf.extend_from_slice(&1u32.to_le_bytes());
+    buf.extend_from_slice(&u32::MAX.to_le_bytes());
+    buf.extend_from_slice(&1u32.to_le_bytes());
+
+    let err = AprMlp::from_bytes(&buf, None).expect_err("crafted OOM header must fail");
+    assert!(matches!(err, SimYamlError::InvalidAprModel(_)));
+}
+
+#[test]
+fn apr_v2_format_and_model_path_validation() {
+    let mlp = AprMlp {
+        format_version: 2,
+        input_dim: 5,
+        output_dim: 1,
+        layers: vec![MlpLayer {
+            in_dim: 5,
+            out_dim: 1,
+            weights: vec![0.0, 1.0, 0.0, 0.0, -1.0],
+            biases: vec![0.0],
+        }],
+    };
+    let mut v2_bytes = mlp.to_v1_bytes();
+    v2_bytes[0..4].copy_from_slice(b"APR\0");
+    v2_bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
+    let v2_sha = sha256_hex(&v2_bytes);
+    let parsed_v2 = AprMlp::from_bytes(&v2_bytes, Some(&v2_sha)).expect("valid v2");
+    assert_eq!(parsed_v2.format_version, 2);
+
+    let model_file = std::env::temp_dir().join("sim-yaml-test-pong.apr");
+    std::fs::write(&model_file, &v2_bytes).expect("write temp apr");
+
+    // Valid model_path
+    let mut manifest = SimManifest::from_yaml_str(PONG_ARENA_YAML).expect("valid pong");
+    let brain = manifest.ai_brain.as_mut().expect("ai_brain");
+    brain.weights_b64 = None;
+    brain.model_path = Some(model_file.to_string_lossy().into_owned());
+    brain.sha256 = Some(v2_sha);
+    manifest
+        .validate()
+        .expect("valid model_path passes validate");
+    let mut engine = SimEngine::new(manifest.clone(), ContractMode::Strict).expect("engine init");
+    engine.run_steps(5).expect("step with model_path");
+
+    // SHA mismatch on model_path
+    let mut bad_sha = manifest.clone();
+    bad_sha.ai_brain.as_mut().expect("ai").sha256 = Some("f".repeat(64));
+    assert!(matches!(
+        bad_sha.validate(),
+        Err(SimYamlError::Sha256Mismatch { .. })
+    ));
+
+    // Missing model_path
+    let mut missing = manifest;
+    missing.ai_brain.as_mut().expect("ai").model_path =
+        Some("/nonexistent/path/model.apr".to_string());
+    assert!(matches!(missing.validate(), Err(SimYamlError::Io { .. })));
+
+    let _ = std::fs::remove_file(&model_file);
+}
+
+#[test]
+fn serialization_roundtrips_and_game_feature_matrix() {
+    // YAML + JSON roundtrip
+    let m1 = SimManifest::from_yaml_str(STAGED_ROCKET_YAML).expect("yaml");
+    let json = m1.to_json_string().expect("to json");
+    let m2 = SimManifest::from_json_str(&json).expect("from json");
+    let yaml2 = m2.to_yaml_string().expect("to yaml");
+    let m3 = SimManifest::from_yaml_str(&yaml2).expect("reparse yaml");
+    assert_eq!(m1.id, m3.id);
+
+    // Elastic collision, AxisLock::X, WallResponse::Goal, ProportionalTracker, pointer_y, Polyline3D
+    let mut pong = SimManifest::from_yaml_str(PONG_ARENA_YAML).expect("valid pong");
+    pong.collisions[0].mode = simular_yaml::CollisionMode::Elastic;
+    pong.bodies[1].axis_lock = Some(simular_yaml::AxisLock::X);
+    let brain = pong.ai_brain.as_mut().expect("ai");
+    brain.kind = simular_yaml::AiBrainKind::ProportionalTracker;
+    brain.weights_b64 = None;
+    brain.sha256 = None;
+    brain.outputs = vec!["paddle_right.vy_cmd".to_string()];
+
+    let mut engine = SimEngine::new(pong, ContractMode::Studio).expect("init");
+    for _ in 0..120 {
+        engine
+            .step_once(PlayerInput {
+                vertical: 0.0,
+                pointer_y: Some(0.45),
+            })
+            .expect("step");
+    }
+
+    let poly = simular_yaml::DrawPrimitive::Polyline3D {
+        id: "trace".to_string(),
+        points: vec![[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]],
+        color: "#ffffff".to_string(),
+    };
+    let poly_json = serde_json::to_string(&poly).expect("serialize polyline");
+    assert!(poly_json.contains("polyline3_d"));
+}
+
+#[test]
+fn integrator_soundness_duplicate_repair_and_unrepairable() {
+    // VelocityVerlet rejected on generic first-order ODE simulation
+    let mut verlet = SimManifest::from_yaml_str(STAGED_ROCKET_YAML).expect("valid");
+    verlet.integrator.method = simular_yaml::IntegratorMethod::VelocityVerlet;
+    assert!(matches!(
+        verlet.validate(),
+        Err(SimYamlError::UnsupportedIntegrator { .. })
+    ));
+
+    // SymplecticEuler (midpoint) runs smoothly on simulation
+    let mut mid = SimManifest::from_yaml_str(STAGED_ROCKET_YAML).expect("valid");
+    mid.integrator.method = simular_yaml::IntegratorMethod::SymplecticEuler;
+    let mut eng = SimEngine::new(mid, ContractMode::Studio).expect("init midpoint");
+    eng.run_steps(20).expect("midpoint step");
+
+    // Duplicate repair.param rejected
+    let mut dup = SimManifest::from_yaml_str(STAGED_ROCKET_YAML).expect("valid");
+    dup.contracts.push(ContractSpec {
+        id: "dup_mf1".to_string(),
+        kind: ContractKind::ParameterInvariant,
+        expr: "mf_1 > 0.0".to_string(),
+        repair: Some(RepairRule {
+            param: "mf_1".to_string(),
+            clamp_expr: "max(mf_1, 500.0)".to_string(),
+        }),
+    });
+    assert!(matches!(
+        dup.validate(),
+        Err(SimYamlError::InvalidField { .. })
+    ));
+
+    // Unrepairable contract (no repair rule can satisfy impossible invariant)
+    let mut unrep = SimManifest::from_yaml_str(PONG_ARENA_YAML).expect("valid");
+    unrep.contracts.push(ContractSpec {
+        id: "impossible".to_string(),
+        kind: ContractKind::ParameterInvariant,
+        expr: "ball_speed < 0.0".to_string(),
+        repair: None,
+    });
+    assert!(matches!(
+        repair_parameters(&mut unrep),
+        Err(SimYamlError::Unrepairable(_))
+    ));
+
+    // Chained left-associative expression exceeding true AST height 16 rejected
+    let chained = std::iter::repeat_n("1", 18).collect::<Vec<_>>().join(" + ");
+    assert!(matches!(
+        CompiledExpr::parse(&chained),
+        Err(SimYamlError::ExprLimitExceeded { .. })
+    ));
 }

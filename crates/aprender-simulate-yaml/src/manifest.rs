@@ -502,7 +502,7 @@ impl SimManifest {
             return Err(SimYamlError::UnsupportedVersion(self.sim_version.clone()));
         }
         validate_kebab_id(&self.id)?;
-        validate_integrator(&self.integrator)?;
+        validate_integrator(&self.integrator, self.kind)?;
         validate_parameters(&self.parameters)?;
         validate_presets(&self.presets, &self.parameters)?;
 
@@ -721,7 +721,7 @@ fn validate_kebab_id(id: &str) -> Result<(), SimYamlError> {
     Ok(())
 }
 
-fn validate_integrator(spec: &IntegratorSpec) -> Result<(), SimYamlError> {
+fn validate_integrator(spec: &IntegratorSpec, kind: SimKind) -> Result<(), SimYamlError> {
     if spec.dt_ns == 0 || spec.dt_ns > MAX_DT_NS {
         return Err(SimYamlError::InvalidField {
             field: "integrator.dt_ns".to_string(),
@@ -732,6 +732,12 @@ fn validate_integrator(spec: &IntegratorSpec) -> Result<(), SimYamlError> {
         return Err(SimYamlError::InvalidField {
             field: "integrator.max_substeps".to_string(),
             reason: format!("max_substeps={} must be in 1..=64", spec.max_substeps),
+        });
+    }
+    if kind == SimKind::Simulation && spec.method == IntegratorMethod::VelocityVerlet {
+        return Err(SimYamlError::UnsupportedIntegrator {
+            method: spec.method.as_str().to_string(),
+            kind: kind.as_str().to_string(),
         });
     }
     Ok(())
@@ -910,8 +916,25 @@ fn validate_ai_brain(
     if let Some(norm) = &brain.input_norm {
         validate_input_norm(norm, brain.inputs.len())?;
     }
+    validate_ai_outputs(brain)?;
     if brain.kind == AiBrainKind::AprMlpV1 {
         validate_apr_mlp_source(brain)?;
+    }
+    Ok(())
+}
+
+fn validate_ai_outputs(brain: &AiBrainSpec) -> Result<(), SimYamlError> {
+    for out in &brain.outputs {
+        let valid_vx = format!("{}.vx_cmd", brain.target);
+        let valid_vy = format!("{}.vy_cmd", brain.target);
+        if out != &valid_vx && out != &valid_vy {
+            return Err(SimYamlError::InvalidField {
+                field: "ai_brain.outputs".to_string(),
+                reason: format!(
+                    "unsupported output `{out}` (expected `{valid_vx}` or `{valid_vy}`)"
+                ),
+            });
+        }
     }
     Ok(())
 }
@@ -941,16 +964,29 @@ fn validate_apr_mlp_source(brain: &AiBrainSpec) -> Result<(), SimYamlError> {
     }
     if let Some(b64) = &brain.weights_b64 {
         let bytes = decode_base64(b64)?;
-        let mlp = AprMlp::from_bytes(&bytes, brain.sha256.as_deref())?;
-        if mlp.input_dim != brain.inputs.len() || mlp.output_dim != brain.outputs.len() {
-            return Err(SimYamlError::InvalidAprModel(format!(
-                "MLP dims ({} -> {}) do not match inputs/outputs ({} -> {})",
-                mlp.input_dim,
-                mlp.output_dim,
-                brain.inputs.len(),
-                brain.outputs.len()
-            )));
-        }
+        validate_apr_mlp_bytes(&bytes, brain)?;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = &brain.model_path {
+        let bytes = std::fs::read(path).map_err(|e| SimYamlError::Io {
+            path: path.clone(),
+            reason: e.to_string(),
+        })?;
+        validate_apr_mlp_bytes(&bytes, brain)?;
+    }
+    Ok(())
+}
+
+fn validate_apr_mlp_bytes(bytes: &[u8], brain: &AiBrainSpec) -> Result<(), SimYamlError> {
+    let mlp = AprMlp::from_bytes(bytes, brain.sha256.as_deref())?;
+    if mlp.input_dim != brain.inputs.len() || mlp.output_dim != brain.outputs.len() {
+        return Err(SimYamlError::InvalidAprModel(format!(
+            "MLP dims ({} -> {}) do not match inputs/outputs ({} -> {})",
+            mlp.input_dim,
+            mlp.output_dim,
+            brain.inputs.len(),
+            brain.outputs.len()
+        )));
     }
     Ok(())
 }

@@ -137,6 +137,7 @@ fn test_parse_run_command() {
             experiment_path,
             seed_override,
             verbose,
+            ..
         } => {
             assert_eq!(experiment_path, PathBuf::from("experiment.yaml"));
             assert_eq!(seed_override, None);
@@ -159,6 +160,7 @@ fn test_parse_run_command_with_seed() {
             experiment_path,
             seed_override,
             verbose,
+            ..
         } => {
             assert_eq!(experiment_path, PathBuf::from("experiment.yaml"));
             assert_eq!(seed_override, Some(12345));
@@ -192,6 +194,7 @@ fn test_parse_run_command_with_all_options() {
             experiment_path,
             seed_override,
             verbose,
+            ..
         } => {
             assert_eq!(experiment_path, PathBuf::from("experiment.yaml"));
             assert_eq!(seed_override, Some(999));
@@ -931,11 +934,13 @@ fn test_command_equality() {
     let run1 = Commands::Run {
         experiment_path: PathBuf::from("test.yaml"),
         seed_override: Some(42),
+        steps: None,
         verbose: true,
     };
     let run2 = Commands::Run {
         experiment_path: PathBuf::from("test.yaml"),
         seed_override: Some(42),
+        steps: None,
         verbose: true,
     };
     assert_eq!(run1, run2);
@@ -974,6 +979,7 @@ fn test_command_inequality() {
     let run = Commands::Run {
         experiment_path: PathBuf::from("test.yaml"),
         seed_override: None,
+        steps: None,
         verbose: false,
     };
     assert_ne!(run, Commands::Help);
@@ -1359,6 +1365,7 @@ fn test_run_cli_run_command() {
         command: Some(Commands::Run {
             experiment_path: PathBuf::from("nonexistent.yaml"),
             seed_override: None,
+            steps: None,
             verbose: false,
         }),
     };
@@ -1532,6 +1539,7 @@ fn test_run_cli_with_run_verbose() {
             command: Some(Commands::Run {
                 experiment_path: exp_path,
                 seed_override: None,
+                steps: None,
                 verbose: true,
             }),
         };

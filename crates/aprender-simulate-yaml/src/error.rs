@@ -18,6 +18,15 @@ pub enum SimYamlError {
     #[error("unsupported sim_version `{0}` (expected \"1.0\")")]
     UnsupportedVersion(String),
 
+    /// Integrator method is not supported for the declared `kind`.
+    #[error("integrator `{method}` is not supported for kind `{kind}`")]
+    UnsupportedIntegrator {
+        /// Integrator method name.
+        method: String,
+        /// Manifest kind.
+        kind: String,
+    },
+
     /// Invalid manifest identifier or schema field.
     #[error("invalid manifest field `{field}`: {reason}")]
     InvalidField {
