@@ -1,0 +1,208 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-07'
+  author: PAIML Engineering
+  description: "Sovereign Visual Design System contract (APR-STUDIO-UNIFIED-001): canonical palette, 256-entry OKLab LUTs, Rgba16Float linear HDR -> ACES -> post-tone-map 2D UI pipeline, 12-step OKLCh chroma bisection, deterministic spatial IGN dithering, Rec.709 VUI + legal Y=16 black, >= 2.0px/3.0px 4:2:0 stroke floors, 93%/90%/12% 16:9 broadcast safe zones, 180-degree shutter sub-stepping, 48 kHz rational CueAnchor A/V sync, and 1080p/4K broadcast encoding ladder."
+  kind: pattern
+  references:
+    - "docs/specifications/APR-STUDIO-UNIFIED-001-build-once-deploy-many.md"
+    - "crates/aprender-scene-ir"
+    - "ITU-R BT.709-6 — Parameter values for the HDTV standards for production and international programme exchange"
+    - "ITU-R BT.2100-2 — Image parameter values for high dynamic range television"
+    - "Jimenez (2014) — Next Generation Post Processing in Call of Duty: Advanced Warfare (Interleaved Gradient Noise)"
+    - "Narkowicz (2016) — ACES Filmic Tone Mapping Curve"
+    - "Ottosson (2020) — A perceptual color space for image processing (OKLab / OKLCh)"
+
+palette:
+  canvas_bg: "#0d0d0d"
+  surface_bg: "#161616"
+  accent_amber: "#f59e0b"
+  status_ok_emerald: "#10b981"
+  status_err_crimson: "#ef4444"
+  accent_sky: "#38bdf8"
+
+color_pipeline:
+  working_space: "linear-rec709"
+  hdr_stage_format: "Rgba16Float"
+  tone_mapper: "aces_filmic_narkowicz"
+  tone_map_scope: "stage_a_3d_only"
+  ui_2d_compositing: "post_tone_map_linear_over"
+  oklab_luts:
+    entries: 256
+    maps: ["Viridis", "Cividis", "RdBu", "Okabe-Ito"]
+  gamut_mapping:
+    method: "oklch_chroma_bisection"
+    iterations: 12
+    target_space: "linear_srgb_unit_cube"
+  dithering:
+    method: "spatial_interleaved_gradient_noise"
+    formula: "fract(52.9829189 * fract(0.06711056 * x + 0.00583715 * y))"
+    temporal_seed: false
+    amplitude_lsb: 1.0
+
+broadcast_mastering:
+  sdr_vui:
+    color_primaries: "bt709"
+    color_trc: "iec61966-2-1"
+    colorspace: "bt709"
+    color_range: "tv"
+    legal_black_y: 16
+    legal_white_y: 235
+    legal_chroma_range: [16, 240]
+  hdr10_optional:
+    pixel_format: "yuv420p10le"
+    color_primaries: "bt2020"
+    color_trc: "smpte2084"
+    colorspace: "bt2020nc"
+    diffuse_ui_white_nits: 203
+  chroma_420_floors:
+    stroke_px_1080p_min: 2.0
+    stroke_px_4k_min: 3.0
+    body_text_px_1080p_min: 22.0
+    mono_text_px_1080p_min: 18.0
+    body_text_px_4k_min: 44.0
+    mono_text_px_4k_min: 36.0
+    intermediate_format: "yuv444p"
+    chroma_downsampler: "lanczos3_or_mitchell"
+  safe_zones_16_9:
+    action_safe_pct: 93
+    title_safe_pct: 90
+    bottom_player_reserve_pct: 12
+    bounds_1080p:
+      action_safe: [68, 38, 1852, 1042]
+      title_safe: [96, 54, 1824, 1026]
+      bottom_reserve_max_y: 950
+    bounds_4k:
+      action_safe: [135, 76, 3705, 2084]
+      title_safe: [192, 108, 3648, 2052]
+      bottom_reserve_max_y: 1900
+  motion_and_sync:
+    shutter_angle_deg: 180
+    audio_sample_rate_hz: 48000
+    pts_timebase_hz: 90000
+    max_av_sync_drift_ms: 15
+  encoding_ladder:
+    master_1080p60:
+      codec: "libx264"
+      profile_level: "High@L4.2"
+      pixel_format: "yuv420p"
+      crf: 16
+      maxrate: "16M"
+      bframes: 2
+      audio: "aac-lc 48kHz stereo 192kbps"
+      movflags: "+faststart"
+    master_4k60:
+      codec: "libx265"
+      profile_level: "Main10@L5.1"
+      pixel_format: "yuv420p10le"
+      crf: 16
+      maxrate: "45M"
+      x265_params: "aq-mode=3:no-sao=1"
+      fallback_codec: "libx264 High@L5.2"
+      audio: "aac-lc 48kHz stereo 192kbps"
+      movflags: "+faststart"
+
+equations:
+  aces_filmic_narkowicz:
+    formula: "f(x) = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0)"
+    domain: "x >= 0.0 (linear Rec.709 HDR radiance from Stage A Rgba16Float)"
+    codomain: "[0.0, 1.0] (linear SDR ready for Stage C 2D UI compositing)"
+    invariants:
+      - "Applied ONLY to Stage A (3D HDR), never to Stage C (2D UI/HUD/OKLab LUTs)"
+      - "Monotonically non-decreasing on [0, +inf)"
+      - "f(0.0) == 0.0 and finite for all finite x >= 0.0"
+  oklch_chroma_bisection:
+    formula: "C* = sup { C in [0, C_in] : oklab_to_linear_srgb(L, C*cos(h), C*sin(h)) in [0, 1]^3 } approximated by 12 binary search steps"
+    domain: "L in [0, 1], C >= 0, h in (-pi, pi]"
+    codomain: "RGB in [0.0, 1.0]^3"
+    invariants:
+      - "Preserves lightness L and hue h while reducing chroma C monotonically"
+      - "Converges to within C_in / 4096 in exactly 12 iterations"
+      - "In-gamut colors are returned unmodified"
+  spatial_ign_dithering:
+    formula: "IGN(x, y) = fract(52.9829189 * fract(0.06711056 * x + 0.00583715 * y))"
+    domain: "(x, y) in Z^2 pixel coordinates"
+    codomain: "[0.0, 1.0)"
+    invariants:
+      - "Purely spatial function of (x, y) with zero temporal frame seed"
+      - "Deterministic across CPU, GPU, and WASM delegates"
+      - "Eliminates 8-bit banding without injecting temporal encoding noise"
+  broadcast_safe_zones_16_9:
+    formula: "action_margin = (1 - 0.93)/2 = 3.5%, title_margin = (1 - 0.90)/2 = 5.0%, bottom_reserve = 12% * H"
+    domain: "16:9 frame (W, H) with W <= 3840, H <= 2160"
+    codomain: "ActionSafeRect, TitleSafeRect, PlayerReserveMaxY"
+    invariants:
+      - "TitleSafeRect is strictly inside ActionSafeRect"
+      - "HUD bottom controls stay above y <= 0.88 * H (950 @1080p, 1900 @4K)"
+  rational_av_sync:
+    formula: "pts_90k = round(num * 90000 / den), sample_48k = round(num * 48000 / den)"
+    domain: "CueAnchor rational timestamp (num >= 0, den > 0)"
+    codomain: "(pts_90k: u64, sample_48k: u64)"
+    invariants:
+      - "Exact integer arithmetic using u128 intermediate avoids float drift"
+      - "A/V sync error remains <= +/- 15 ms across 3600 s maximum duration"
+
+proof_obligations:
+  - id: VTH-INV-001
+    type: invariant
+    property: "Sovereign palette hex codes map losslessly through sRGB -> linear -> sRGB"
+    formal: "∀ c ∈ {#0d0d0d, #161616, #f59e0b, #10b981, #ef4444, #38bdf8}: linear_to_srgb_u8(srgb_u8_to_linear(c)) == c"
+    applies_to: aces_filmic_narkowicz
+  - id: VTH-INV-002
+    type: invariant
+    property: "256-entry OKLab LUTs are finite and strictly within [0.0, 1.0]^3"
+    formal: "∀ lut ∈ {Viridis, Cividis, RdBu, OkabeIto}, ∀ i ∈ 0..256: lut[i] ∈ [0.0, 1.0]^3"
+    applies_to: oklch_chroma_bisection
+  - id: VTH-INV-003
+    type: invariant
+    property: "12-step OKLCh chroma bisection maps every valid (L, C, h) into [0, 1]^3"
+    formal: "∀ L ∈ [0,1], C ∈ [0, 0.5], h ∈ [-π, π]: bisect12(L, C, h) ∈ [0, 1]^3"
+    applies_to: oklch_chroma_bisection
+  - id: VTH-INV-004
+    type: invariant
+    property: "Spatial IGN dithering is deterministic, bounded in [0, 1), and frame-independent"
+    formal: "∀ x, y: 0.0 <= IGN(x, y) < 1.0 ∧ IGN(x, y, t1) == IGN(x, y, t2)"
+    applies_to: spatial_ign_dithering
+  - id: VTH-INV-005
+    type: invariant
+    property: "16:9 safe zones and 4:2:0 stroke floors enforce broadcast legibility"
+    formal: "stroke_1080p >= 2.0 ∧ stroke_4k >= 3.0 ∧ title_safe ⊂ action_safe ∧ hud_bottom <= 0.88 * H"
+    applies_to: broadcast_safe_zones_16_9
+  - id: VTH-INV-006
+    type: invariant
+    property: "Rational CueAnchor math maintains A/V sync within +/- 15 ms at 48 kHz / 90 kHz"
+    formal: "∀ t ∈ [0, 3600s]: |pts_90k / 90000 - sample_48k / 48000| <= 0.015"
+    applies_to: rational_av_sync
+
+falsification_tests:
+  - id: FALSIFY-VTH-001
+    rule: "Stage C 2D UI colors are never distorted by ACES tone mapping"
+    prediction: "Compositing #f59e0b after ACES preserves exact RGB (245, 158, 11) within +/- 1 LSB"
+    test: "crates/aprender-scene-ir unit test verifying post-tone-map UI composite vs pre-tone-map distortion"
+    if_fails: "2D UI was composited before ACES instead of Stage C post-tone-map"
+  - id: FALSIFY-VTH-002
+    rule: "Out-of-gamut OKLCh chroma is bisected into [0, 1]^3 without clipping hue"
+    prediction: "High-chroma OKLCh (L=0.7, C=0.4, h=2.0) maps to in-gamut RGB with all channels in [0, 1]"
+    test: "crates/aprender-scene-ir unit test sweeping L/C/h grid through oklch_to_linear_srgb_gamut_mapped"
+    if_fails: "Gamut mapper clamps RGB channels independently or omits bisection"
+  - id: FALSIFY-VTH-003
+    rule: "Spatial IGN dithering is frame-invariant and bounded"
+    prediction: "ign_dither_f32(x, y) returns identical values in [0.0, 1.0) across repeated calls"
+    test: "crates/aprender-scene-ir unit test across 1080p coordinate samples"
+    if_fails: "IGN formula introduces temporal jitter or produces NaN/out-of-range values"
+  - id: FALSIFY-VTH-004
+    rule: "4:2:0 stroke floor and 16:9 safe zone validators reject sub-floor strokes and out-of-bounds HUD"
+    prediction: "stroke=1.5px @1080p, stroke=2.5px @4K, and HUD y=960 @1080p are rejected"
+    test: "crates/aprender-scene-ir unit tests on BroadcastSafeZones and stroke floor checks"
+    if_fails: "Broadcast legibility thresholds are unenforced"
+  - id: FALSIFY-VTH-005
+    rule: "ROI-masked SSIM and NaN/Inf detector catch visual regressions and HDR fireflies"
+    prediction: "Identical frames score roi_ssim == 1.0; inverted ROI fails < 0.97; NaN pixel fails finite check"
+    test: "crates/aprender-scene-ir unit tests on SimdSwRaster QA helpers"
+    if_fails: "QA verification cannot detect corrupted renders or fireflies"
+
+qa_gate:
+  id: F-VTH-001
+  name: Sovereign Visual Design System contract
+  description: "Validates color pipeline, OKLab LUTs, gamut bisection, spatial IGN dithering, 16:9 safe zones, 4:2:0 stroke floors, rational A/V sync, and broadcast mastering ladder."
+  pass_criteria: "pv validate contracts/visual-theme-v1.yaml exits 0; cargo test -p aprender-scene-ir passes all falsification tests; cargo clippy -p aprender-scene-ir --all-targets -- -D warnings exits 0."

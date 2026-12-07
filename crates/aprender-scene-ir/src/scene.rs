@@ -1,0 +1,203 @@
+//! Core `AprScene` trait, `SceneKind`, `ContractStatus`, `Keyframe`, and `SceneSnapshot`.
+
+use alloc::vec::Vec;
+use core::fmt;
+
+use crate::color::ResolvedTheme;
+use crate::packet::{ScenePacketArena, ScenePacketRef};
+use crate::time::{CueAnchor, Easing};
+
+/// Domain classification for an `AprScene` implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SceneKind {
+    /// Physics / numerical simulation (`kind-sim`).
+    Sim,
+    /// Terminal / TUI telemetry showcase (`kind-term`).
+    Term,
+    /// Geospatial / map visualization (`kind-map`).
+    Map,
+    /// 2D procedural / vector graphics (`kind-gfx2d`).
+    Gfx2d,
+    /// 3D PBR scene (`kind-gfx3d`).
+    Gfx3d,
+    /// Interactive game loop (`kind-game`).
+    Game,
+}
+
+/// Monotonic simulation tick index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct SimTick(pub u64);
+
+/// Deterministic per-tick input snapshot (keyboard/pointer/scroll).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SceneInput {
+    /// Normalized or pixel pointer X coordinate.
+    pub pointer_x: f32,
+    /// Normalized or pixel pointer Y coordinate.
+    pub pointer_y: f32,
+    /// Whether primary pointer button is pressed.
+    pub pointer_down: bool,
+    /// Bitmask of pressed control keys.
+    pub key_mask: u64,
+    /// Scroll wheel delta for this tick.
+    pub scroll_delta: f32,
+}
+
+/// Outcome returned by `AprScene::step`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepOutcome {
+    /// Simulation continues normally.
+    Continue,
+    /// Simulation reached its terminal condition cleanly.
+    Completed,
+    /// Simulation halted early with a deterministic reason code.
+    Halted {
+        /// Domain-specific halt code.
+        reason_code: u16,
+    },
+}
+
+/// Copy-only contract invariant status (zero heap allocation, WASM-safe).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ContractStatus {
+    /// All scene invariants hold.
+    Ok,
+    /// Invariant `rule_id` was falsified with quantitative `residual`.
+    Falsified {
+        /// Stable contract rule identifier.
+        rule_id: u16,
+        /// Magnitude of invariant violation.
+        residual: f64,
+    },
+}
+
+impl ContractStatus {
+    /// Returns `true` if the scene satisfies all contracts.
+    pub const fn is_ok(self) -> bool {
+        matches!(self, Self::Ok)
+    }
+
+    /// Returns `true` if any contract rule is falsified.
+    pub const fn is_falsified(self) -> bool {
+        !self.is_ok()
+    }
+}
+
+/// Errors returned by `AprScene` control, keyframe, and checkpoint operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneError {
+    /// Live parameter ID does not exist in this scene.
+    UnknownParam(u16),
+    /// Supplied numeric value was `NaN` or infinite.
+    NonFiniteValue,
+    /// Supplied value fell outside valid domain bounds.
+    OutOfRange,
+    /// Keyframe target or timing was invalid.
+    InvalidKeyframe,
+    /// Checkpoint payload failed integrity or decoding checks.
+    SnapshotCorrupt,
+    /// Checkpoint schema version does not match the scene.
+    SnapshotVersionMismatch,
+    /// Operation exceeded a hard scene budget cap.
+    BudgetExceeded,
+    /// Contract repair failed to converge within `<= 8` passes.
+    ContractUnrepairable(u16),
+}
+
+impl fmt::Display for SceneError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownParam(id) => write!(f, "unknown param id {id}"),
+            Self::NonFiniteValue => f.write_str("non-finite value"),
+            Self::OutOfRange => f.write_str("value out of range"),
+            Self::InvalidKeyframe => f.write_str("invalid keyframe"),
+            Self::SnapshotCorrupt => f.write_str("snapshot corrupt"),
+            Self::SnapshotVersionMismatch => f.write_str("snapshot version mismatch"),
+            Self::BudgetExceeded => f.write_str("scene budget exceeded"),
+            Self::ContractUnrepairable(rule) => write!(f, "contract rule {rule} unrepairable"),
+        }
+    }
+}
+
+/// Deterministic checkpoint snapshot for Two-Phase Render Farm boundary resumption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneSnapshot {
+    /// Snapshot binary schema version.
+    pub version: u32,
+    /// Simulation tick at which the snapshot was captured.
+    pub tick: u64,
+    /// Initial deterministic seed.
+    pub seed: u64,
+    /// Canonical 32-byte state hash at capture time.
+    pub state_hash: [u8; 32],
+    /// Opaque canonical scene state bytes (including full PRNG state).
+    pub payload: Vec<u8>,
+}
+
+/// Target controlled by a `Keyframe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyframeTarget {
+    /// Live scene parameter identified by `param_id`.
+    Param(u16),
+    /// Camera yaw angle (radians).
+    CameraYaw,
+    /// Camera pitch angle (radians).
+    CameraPitch,
+    /// Camera zoom multiplier (`> 0.0`).
+    CameraZoom,
+    /// Stage A HDR exposure EV.
+    Exposure,
+}
+
+/// Deterministic timeline keyframe with rational `CueAnchor` and `Easing`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Keyframe {
+    /// Rational timeline anchor.
+    pub anchor: CueAnchor,
+    /// Parameter or camera property targeted by this keyframe.
+    pub target: KeyframeTarget,
+    /// Finite target value.
+    pub value: f64,
+    /// Interpolation curve leading into this keyframe.
+    pub easing: Easing,
+}
+
+/// Unified deterministic scene interface decoupled from all rendering backends.
+pub trait AprScene {
+    /// Return the static domain kind of this scene.
+    fn kind(&self) -> SceneKind;
+
+    /// Reset all simulation and PRNG state deterministically from `seed`.
+    fn reset(&mut self, seed: u64);
+
+    /// Update a live parameter without resetting simulation continuity.
+    fn set_param_live(&mut self, param_id: u16, value: f64) -> Result<(), SceneError>;
+
+    /// Apply a timeline keyframe update.
+    fn apply_keyframe(&mut self, kf: &Keyframe) -> Result<(), SceneError>;
+
+    /// Advance simulation by one fixed tick of duration `dt_ns` nanoseconds.
+    fn step(&mut self, tick: SimTick, dt_ns: u64, input: &SceneInput) -> StepOutcome;
+
+    /// Evaluate scene invariant contracts (copy-only, zero allocation).
+    fn contract_status(&self) -> ContractStatus;
+
+    /// Attempt deterministic self-repair (`<= 8` passes; postcondition `ContractStatus::Ok`).
+    fn repair(&mut self) -> Result<(), u16>;
+
+    /// Capture a complete deterministic checkpoint (including PRNG state).
+    fn checkpoint(&self) -> Result<SceneSnapshot, SceneError>;
+
+    /// Restore simulation state bit-identically from a prior checkpoint.
+    fn restore(&mut self, snap: &SceneSnapshot) -> Result<(), SceneError>;
+
+    /// Compute a deterministic 32-byte canonical state digest.
+    fn state_hash(&self) -> [u8; 32];
+
+    /// Extract an immutable `ScenePacketRef` into the caller-provided reusable arena.
+    fn extract_scene<'a>(
+        &self,
+        theme: &ResolvedTheme,
+        arena: &'a mut ScenePacketArena,
+    ) -> ScenePacketRef<'a>;
+}

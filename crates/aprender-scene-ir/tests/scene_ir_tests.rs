@@ -1,0 +1,759 @@
+//! Comprehensive unit & falsification test suite for `aprender-scene-ir`.
+
+use aprender_scene_ir::{
+    aces_narkowicz, aces_narkowicz_rgb, av_sync_drift_us, bake_oklab_lut, ign_dither_f32,
+    linear_srgb_to_oklab, linear_to_srgb_u8, oklab_to_linear_srgb,
+    oklch_to_linear_srgb_gamut_mapped, over_linear, quantize_srgb_dithered_u8, rational_to_pts_90k,
+    rational_to_sample_48k, roi_ssim, sample_lut, shutter_180_substep_ns, srgb_u8_to_linear,
+    worst_tile_ssim_64, AprScene, AssetPathError, BroadcastSafeZones, BudgetError, CameraRig,
+    ContractStatus, CueAnchor, Easing, FrameTarget, HudItem, Instance2d, Instance3d, Keyframe,
+    KeyframeTarget, Light, LightKind, LightingRigId, LutId, PacketHeader, PathOp, Rect2d,
+    ResolvedTheme, RgbaLinear, SafeAssetPath, SceneBudget, SceneError, SceneInput, SceneKind,
+    ScenePacketArena, ScenePacketRef, SceneSnapshot, Shape2d, SimTick, SimdSwRaster,
+    SovereignPalette, StepOutcome, TimeError, CIVIDIS_LUT, MAX_BODIES, MAX_COLLISIONS,
+    MAX_DURATION_SEC, MAX_EVENTS, MAX_FPS, MAX_PARAMS, MAX_RESOLUTION_HEIGHT, MAX_RESOLUTION_WIDTH,
+    MAX_YAML_BYTES, MIN_FPS, OKABE_ITO_LUT, RDBU_LUT, VIRIDIS_LUT,
+};
+
+struct DemoScene {
+    seed: u64,
+    tick: u64,
+    energy: f64,
+    camera_yaw: f64,
+    camera_pitch: f64,
+    camera_zoom: f64,
+    exposure: f64,
+    unrepairable: bool,
+}
+
+impl DemoScene {
+    fn new() -> Self {
+        Self {
+            seed: 0,
+            tick: 0,
+            energy: 1.0,
+            camera_yaw: 0.0,
+            camera_pitch: 0.0,
+            camera_zoom: 1.0,
+            exposure: 0.0,
+            unrepairable: false,
+        }
+    }
+}
+
+impl AprScene for DemoScene {
+    fn kind(&self) -> SceneKind {
+        SceneKind::Sim
+    }
+
+    fn reset(&mut self, seed: u64) {
+        self.seed = seed;
+        self.tick = 0;
+        self.energy = 1.0;
+        self.unrepairable = false;
+    }
+
+    fn set_param_live(&mut self, param_id: u16, value: f64) -> Result<(), SceneError> {
+        if !value.is_finite() {
+            return Err(SceneError::NonFiniteValue);
+        }
+        match param_id {
+            0 => {
+                if !(0.0..=100.0).contains(&value) {
+                    return Err(SceneError::OutOfRange);
+                }
+                self.energy = value;
+                Ok(())
+            }
+            _ => Err(SceneError::UnknownParam(param_id)),
+        }
+    }
+
+    fn apply_keyframe(&mut self, kf: &Keyframe) -> Result<(), SceneError> {
+        if !kf.value.is_finite() {
+            return Err(SceneError::InvalidKeyframe);
+        }
+        match kf.target {
+            KeyframeTarget::Param(id) => self.set_param_live(id, kf.value),
+            KeyframeTarget::CameraYaw => {
+                self.camera_yaw = kf.value;
+                Ok(())
+            }
+            KeyframeTarget::CameraPitch => {
+                self.camera_pitch = kf.value;
+                Ok(())
+            }
+            KeyframeTarget::CameraZoom => {
+                if kf.value <= 0.0 {
+                    return Err(SceneError::OutOfRange);
+                }
+                self.camera_zoom = kf.value;
+                Ok(())
+            }
+            KeyframeTarget::Exposure => {
+                self.exposure = kf.value;
+                Ok(())
+            }
+        }
+    }
+
+    fn step(&mut self, tick: SimTick, dt_ns: u64, _input: &SceneInput) -> StepOutcome {
+        self.tick = tick.0;
+        if dt_ns == 0 {
+            return StepOutcome::Halted { reason_code: 1 };
+        }
+        if tick.0 >= 10 {
+            StepOutcome::Completed
+        } else {
+            StepOutcome::Continue
+        }
+    }
+
+    fn contract_status(&self) -> ContractStatus {
+        if self.energy < 0.0 || self.unrepairable {
+            ContractStatus::Falsified {
+                rule_id: 7,
+                residual: self.energy.abs(),
+            }
+        } else {
+            ContractStatus::Ok
+        }
+    }
+
+    fn repair(&mut self) -> Result<(), u16> {
+        if self.unrepairable {
+            return Err(7);
+        }
+        if self.energy < 0.0 {
+            self.energy = 0.0;
+        }
+        Ok(())
+    }
+
+    fn checkpoint(&self) -> Result<SceneSnapshot, SceneError> {
+        let mut payload = Vec::with_capacity(8);
+        payload.extend_from_slice(&self.energy.to_le_bytes());
+        Ok(SceneSnapshot {
+            version: 1,
+            tick: self.tick,
+            seed: self.seed,
+            state_hash: self.state_hash(),
+            payload,
+        })
+    }
+
+    fn restore(&mut self, snap: &SceneSnapshot) -> Result<(), SceneError> {
+        if snap.version != 1 {
+            return Err(SceneError::SnapshotVersionMismatch);
+        }
+        if snap.payload.len() != 8 {
+            return Err(SceneError::SnapshotCorrupt);
+        }
+        let bytes: [u8; 8] = snap.payload[..8]
+            .try_into()
+            .map_err(|_| SceneError::SnapshotCorrupt)?;
+        self.tick = snap.tick;
+        self.seed = snap.seed;
+        self.energy = f64::from_le_bytes(bytes);
+        Ok(())
+    }
+
+    fn state_hash(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        out[0..8].copy_from_slice(&self.seed.to_le_bytes());
+        out[8..16].copy_from_slice(&self.tick.to_le_bytes());
+        out[16..24].copy_from_slice(&self.energy.to_le_bytes());
+        out
+    }
+
+    fn extract_scene<'a>(
+        &self,
+        theme: &ResolvedTheme,
+        arena: &'a mut ScenePacketArena,
+    ) -> ScenePacketRef<'a> {
+        arena.clear();
+        arena.instances_3d.push(Instance3d {
+            mesh_id: 1,
+            material_id: 2,
+            transform: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            base_color: theme.accent_amber,
+            metallic: 0.2,
+            roughness: 0.4,
+        });
+        arena.lights.push(Light {
+            kind: LightKind::Directional,
+            position: [0.0, 5.0, 5.0],
+            direction: [0.0, -1.0, -1.0],
+            color: RgbaLinear::new(1.0, 1.0, 1.0, 1.0),
+            intensity: 3.0,
+        });
+        arena.instances_2d.push(Instance2d {
+            rect: Rect2d::new(100.0, 100.0, 200.0, 40.0),
+            shape: Shape2d::RoundedRect { radius: 8.0 },
+            color: theme.surface_bg,
+            z_order: 1,
+        });
+        let _ = arena.push_path_batch(
+            &[
+                PathOp::MoveTo(100.0, 100.0),
+                PathOp::LineTo(200.0, 100.0),
+                PathOp::QuadTo(220.0, 120.0, 200.0, 140.0),
+                PathOp::Close,
+            ],
+            theme.safe_zones.min_stroke_px(),
+            theme.accent_sky,
+            None,
+        );
+        let label = arena.push_text_run(110.0, 125.0, 22.0, theme.status_ok, true, "OK");
+        arena.hud_layer.push(HudItem {
+            rect: Rect2d::new(96.0, 54.0, 300.0, 60.0),
+            bg_color: theme.surface_bg,
+            border_color: theme.accent_amber,
+            border_px: theme.safe_zones.min_stroke_px(),
+            label_run: Some(label),
+        });
+        let header = PacketHeader {
+            frame_index: self.tick,
+            pts_90k: self.tick * 1500,
+            width: theme.safe_zones.width,
+            height: theme.safe_zones.height,
+            kind: self.kind(),
+            state_hash: self.state_hash(),
+        };
+        arena.finish(header, CameraRig::default(), LightingRigId::THREE_POINT)
+    }
+}
+
+#[test]
+fn apr_scene_params_keyframes_and_steps() {
+    let mut scene = DemoScene::new();
+    assert_eq!(scene.kind(), SceneKind::Sim);
+    scene.reset(42);
+    assert!(scene.contract_status().is_ok());
+    assert!(!scene.contract_status().is_falsified());
+
+    assert_eq!(scene.set_param_live(0, 5.0), Ok(()));
+    assert_eq!(
+        scene.set_param_live(9, 1.0),
+        Err(SceneError::UnknownParam(9))
+    );
+    assert_eq!(
+        scene.set_param_live(0, f64::NAN),
+        Err(SceneError::NonFiniteValue)
+    );
+    assert_eq!(scene.set_param_live(0, 200.0), Err(SceneError::OutOfRange));
+
+    let kf = Keyframe {
+        anchor: CueAnchor::Frame(1),
+        target: KeyframeTarget::CameraZoom,
+        value: 2.0,
+        easing: Easing::Linear,
+    };
+    assert_eq!(scene.apply_keyframe(&kf), Ok(()));
+    assert_eq!(
+        scene.apply_keyframe(&Keyframe {
+            target: KeyframeTarget::CameraYaw,
+            value: 0.5,
+            ..kf
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        scene.apply_keyframe(&Keyframe {
+            target: KeyframeTarget::CameraPitch,
+            value: 0.2,
+            ..kf
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        scene.apply_keyframe(&Keyframe {
+            target: KeyframeTarget::Exposure,
+            value: 1.0,
+            ..kf
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        scene.apply_keyframe(&Keyframe {
+            target: KeyframeTarget::Param(0),
+            value: 10.0,
+            ..kf
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        scene.apply_keyframe(&Keyframe {
+            value: f64::INFINITY,
+            ..kf
+        }),
+        Err(SceneError::InvalidKeyframe)
+    );
+    assert_eq!(
+        scene.apply_keyframe(&Keyframe {
+            target: KeyframeTarget::CameraZoom,
+            value: 0.0,
+            ..kf
+        }),
+        Err(SceneError::OutOfRange)
+    );
+
+    assert_eq!(
+        scene.step(SimTick(1), 16_666_667, &SceneInput::default()),
+        StepOutcome::Continue
+    );
+    assert_eq!(
+        scene.step(SimTick(2), 0, &SceneInput::default()),
+        StepOutcome::Halted { reason_code: 1 }
+    );
+    assert_eq!(
+        scene.step(SimTick(10), 16_666_667, &SceneInput::default()),
+        StepOutcome::Completed
+    );
+}
+
+#[test]
+fn apr_scene_repair_checkpoint_and_error_display() {
+    let mut scene = DemoScene::new();
+    scene.reset(42);
+    scene.energy = -3.0;
+    assert!(scene.contract_status().is_falsified());
+    assert_eq!(scene.repair(), Ok(()));
+    assert!(scene.contract_status().is_ok());
+
+    scene.unrepairable = true;
+    assert!(scene.contract_status().is_falsified());
+    assert_eq!(scene.repair(), Err(7));
+    scene.unrepairable = false;
+
+    let snap = scene.checkpoint().expect("checkpoint");
+    let orig_hash = scene.state_hash();
+    scene.reset(999);
+    assert_ne!(scene.state_hash(), orig_hash);
+    assert_eq!(scene.restore(&snap), Ok(()));
+    assert_eq!(scene.state_hash(), orig_hash);
+
+    let mut bad_ver = snap.clone();
+    bad_ver.version = 2;
+    assert_eq!(
+        scene.restore(&bad_ver),
+        Err(SceneError::SnapshotVersionMismatch)
+    );
+    let mut bad_len = snap;
+    bad_len.payload.pop();
+    assert_eq!(scene.restore(&bad_len), Err(SceneError::SnapshotCorrupt));
+
+    let errs = [
+        SceneError::UnknownParam(3),
+        SceneError::NonFiniteValue,
+        SceneError::OutOfRange,
+        SceneError::InvalidKeyframe,
+        SceneError::SnapshotCorrupt,
+        SceneError::SnapshotVersionMismatch,
+        SceneError::BudgetExceeded,
+        SceneError::ContractUnrepairable(5),
+    ];
+    for e in errs {
+        assert!(!format!("{e}").is_empty());
+    }
+}
+
+#[test]
+fn scene_packet_arena_zero_alloc_reuse() {
+    let mut scene = DemoScene::new();
+    scene.reset(7);
+    let theme = ResolvedTheme::sovereign_default(1920, 1080);
+    let mut arena = ScenePacketArena::with_capacity(8, 4, 8, 16, 64, 4);
+    let pkt1 = scene.extract_scene(&theme, &mut arena);
+    assert_eq!(pkt1.instances_3d.len(), 1);
+    assert_eq!(pkt1.lights.len(), 1);
+    assert_eq!(pkt1.instances_2d.len(), 1);
+    assert_eq!(pkt1.path_batches.len(), 1);
+    assert_eq!(pkt1.batch_ops(&pkt1.path_batches[0]).unwrap().len(), 4);
+    assert_eq!(pkt1.text_str(&pkt1.text_runs[0]), Some("OK"));
+    assert_eq!(pkt1.hud_layer.len(), 1);
+    assert_eq!(pkt1.lighting_rig, LightingRigId::THREE_POINT);
+
+    let cap_before = arena.text_bytes.capacity();
+    let pkt2 = scene.extract_scene(&theme, &mut arena);
+    assert_eq!(pkt2.text_str(&pkt2.text_runs[0]), Some("OK"));
+
+    let mut bad_run = pkt2.text_runs[0];
+    bad_run.text_offset = 9999;
+    assert_eq!(pkt2.text_str(&bad_run), None);
+    let mut bad_batch = pkt2.path_batches[0];
+    bad_batch.start_op = 9999;
+    assert_eq!(pkt2.batch_ops(&bad_batch), None);
+    assert_eq!(arena.text_bytes.capacity(), cap_before);
+
+    let empty_arena = ScenePacketArena::new();
+    assert!(empty_arena.instances_3d.is_empty());
+}
+
+#[test]
+fn safe_asset_path_validation() {
+    let ok = SafeAssetPath::parse("assets/meshes/cube.glb").expect("valid path");
+    assert_eq!(ok.as_str(), "assets/meshes/cube.glb");
+
+    assert_eq!(SafeAssetPath::parse(""), Err(AssetPathError::Empty));
+    assert_eq!(SafeAssetPath::parse("a\0b"), Err(AssetPathError::NulByte));
+    assert_eq!(
+        SafeAssetPath::parse("a\\b.png"),
+        Err(AssetPathError::Backslash)
+    );
+    assert_eq!(
+        SafeAssetPath::parse("/etc/passwd"),
+        Err(AssetPathError::AbsolutePath)
+    );
+    assert_eq!(
+        SafeAssetPath::parse("C:foo.png"),
+        Err(AssetPathError::AbsolutePath)
+    );
+    assert_eq!(
+        SafeAssetPath::parse("../secret.bin"),
+        Err(AssetPathError::ParentTraversal)
+    );
+    assert_eq!(
+        SafeAssetPath::parse("a/../b.bin"),
+        Err(AssetPathError::ParentTraversal)
+    );
+    assert_eq!(
+        SafeAssetPath::parse("./local.bin"),
+        Err(AssetPathError::InvalidSegment)
+    );
+    assert_eq!(
+        SafeAssetPath::parse("a//b.bin"),
+        Err(AssetPathError::InvalidSegment)
+    );
+}
+
+#[test]
+fn scene_budget_hard_caps() {
+    assert_eq!(SceneBudget::validate_yaml_len(MAX_YAML_BYTES), Ok(()));
+    assert_eq!(
+        SceneBudget::validate_yaml_len(MAX_YAML_BYTES + 1),
+        Err(BudgetError::YamlTooLarge)
+    );
+    assert_eq!(
+        SceneBudget::validate_resolution(1920, 1080, 4),
+        Ok(1920 * 1080 * 4)
+    );
+    assert_eq!(
+        SceneBudget::validate_resolution(MAX_RESOLUTION_WIDTH, MAX_RESOLUTION_HEIGHT, 8),
+        Ok(3840 * 2160 * 8)
+    );
+    assert_eq!(
+        SceneBudget::validate_resolution(0, 1080, 4),
+        Err(BudgetError::ZeroDimension)
+    );
+    assert_eq!(
+        SceneBudget::validate_resolution(MAX_RESOLUTION_WIDTH + 1, 1080, 4),
+        Err(BudgetError::ResolutionExceeded)
+    );
+    assert_eq!(
+        SceneBudget::validate_resolution(MAX_RESOLUTION_WIDTH, MAX_RESOLUTION_HEIGHT, 16),
+        Err(BudgetError::FramebufferTooLarge)
+    );
+    assert_eq!(SceneBudget::validate_fps(MIN_FPS), Ok(()));
+    assert_eq!(SceneBudget::validate_fps(MAX_FPS), Ok(()));
+    assert_eq!(SceneBudget::validate_fps(0), Err(BudgetError::InvalidFps));
+    assert_eq!(
+        SceneBudget::validate_fps(MAX_FPS + 1),
+        Err(BudgetError::InvalidFps)
+    );
+    assert_eq!(SceneBudget::validate_duration_sec(MAX_DURATION_SEC), Ok(()));
+    assert_eq!(
+        SceneBudget::validate_duration_sec(0.0),
+        Err(BudgetError::InvalidDuration)
+    );
+    assert_eq!(
+        SceneBudget::validate_duration_sec(f64::NAN),
+        Err(BudgetError::InvalidDuration)
+    );
+    assert_eq!(
+        SceneBudget::validate_duration_sec(MAX_DURATION_SEC + 0.1),
+        Err(BudgetError::InvalidDuration)
+    );
+    assert_eq!(SceneBudget::validate_zoom(1.0), Ok(()));
+    assert_eq!(
+        SceneBudget::validate_zoom(0.0),
+        Err(BudgetError::InvalidZoom)
+    );
+    assert_eq!(
+        SceneBudget::validate_zoom(f64::INFINITY),
+        Err(BudgetError::InvalidZoom)
+    );
+    assert_eq!(
+        SceneBudget::validate_cardinality(MAX_BODIES, MAX_COLLISIONS, MAX_EVENTS, MAX_PARAMS),
+        Ok(())
+    );
+    assert_eq!(
+        SceneBudget::validate_cardinality(MAX_BODIES + 1, 0, 0, 0),
+        Err(BudgetError::CardinalityExceeded)
+    );
+}
+
+#[test]
+fn rational_time_cue_anchors_and_av_sync() {
+    let f60 = CueAnchor::Frame(60);
+    let pts = f60.pts_90k(60, 1, None).unwrap();
+    let smp = f60.audio_sample_48k(60, 1, None).unwrap();
+    assert_eq!(pts, 90_000);
+    assert_eq!(smp, 48_000);
+    assert_eq!(av_sync_drift_us(pts, smp), 0);
+
+    // 23.976 fps (24000/1001) at 1 hour: A/V sync drift <= +/- 15 ms.
+    let ntsc = CueAnchor::Frame(86_314);
+    let pts_ntsc = ntsc.pts_90k(24_000, 1001, None).unwrap();
+    let smp_ntsc = ntsc.audio_sample_48k(24_000, 1001, None).unwrap();
+    assert!(av_sync_drift_us(pts_ntsc, smp_ntsc).abs() <= 15_000);
+
+    let r = CueAnchor::Rational { num: 3, den: 2 };
+    assert_eq!(r.pts_90k(60, 1, None), Ok(135_000));
+    assert_eq!(r.audio_sample_48k(60, 1, None), Ok(72_000));
+    assert_eq!(
+        CueAnchor::Rational { num: 1, den: 0 }.pts_90k(60, 1, None),
+        Err(TimeError::ZeroDenominator)
+    );
+
+    let srt = CueAnchor::SrtCue {
+        id: 1,
+        offset_ms: -250,
+    };
+    assert_eq!(srt.pts_90k(60, 1, Some(1250)), Ok(90_000));
+    assert_eq!(srt.pts_90k(60, 1, None), Err(TimeError::MissingSrtCueTime));
+    assert_eq!(
+        srt.pts_90k(60, 1, Some(100)),
+        Err(TimeError::NegativeTimestamp)
+    );
+    assert_eq!(
+        CueAnchor::Frame(1).pts_90k(0, 1, None),
+        Err(TimeError::ZeroFps)
+    );
+    assert_eq!(rational_to_pts_90k(1, 0), Err(TimeError::ZeroDenominator));
+    assert_eq!(
+        rational_to_sample_48k(1, 0),
+        Err(TimeError::ZeroDenominator)
+    );
+}
+
+#[test]
+fn shutter_180_substepping_and_easing() {
+    assert_eq!(shutter_180_substep_ns(60, 1, 4), Ok(2_083_333));
+    assert_eq!(shutter_180_substep_ns(0, 1, 4), Err(TimeError::ZeroFps));
+    assert_eq!(
+        shutter_180_substep_ns(60, 1, 0),
+        Err(TimeError::InvalidSubsteps)
+    );
+
+    assert_eq!(Easing::Linear.eval(-0.5), 0.0);
+    assert_eq!(Easing::Linear.eval(f32::NAN), 0.0);
+    assert_eq!(Easing::Linear.eval(0.25), 0.25);
+    assert_eq!(Easing::Linear.eval(1.5), 1.0);
+    assert_eq!(Easing::Step.eval(0.5), 0.0);
+    assert_eq!(Easing::Step.eval(1.0), 1.0);
+
+    let ease = Easing::CubicBezier {
+        x1: 0.42,
+        y1: 0.0,
+        x2: 0.58,
+        y2: 1.0,
+    };
+    assert!((ease.eval(0.5) - 0.5).abs() < 1e-3);
+}
+
+#[test]
+fn sovereign_palette_and_prebaked_oklab_luts() {
+    let palette = [
+        SovereignPalette::CANVAS_BG_SRGB,
+        SovereignPalette::SURFACE_BG_SRGB,
+        SovereignPalette::ACCENT_AMBER_SRGB,
+        SovereignPalette::STATUS_OK_SRGB,
+        SovereignPalette::STATUS_ERR_SRGB,
+        SovereignPalette::ACCENT_SKY_SRGB,
+    ];
+    for rgb in palette {
+        for ch in rgb {
+            assert_eq!(linear_to_srgb_u8(srgb_u8_to_linear(ch)), ch);
+        }
+    }
+    assert_eq!(linear_to_srgb_u8(f32::NAN), 0);
+    assert_eq!(srgb_u8_to_linear(0), 0.0);
+    assert_eq!(linear_to_srgb_u8(srgb_u8_to_linear(5)), 5);
+
+    let baked = bake_oklab_lut([[0.5, 0.0, 0.0], [0.7, 0.45, 0.45]]);
+    for rgb in baked {
+        for c in rgb {
+            assert!(c.is_finite() && (0.0..=1.0).contains(&c));
+        }
+    }
+    for lut in [&VIRIDIS_LUT, &CIVIDIS_LUT, &RDBU_LUT, &OKABE_ITO_LUT] {
+        for rgb in lut {
+            for c in rgb {
+                assert!(c.is_finite() && (0.0..=1.0).contains(c));
+            }
+        }
+    }
+    for id in [LutId::Viridis, LutId::Cividis, LutId::RdBu, LutId::OkabeIto] {
+        let lo = sample_lut(id, 0.0);
+        let hi = sample_lut(id, 1.0);
+        assert_eq!(sample_lut(id, f32::NAN), lo);
+        assert_ne!(lo, hi);
+    }
+}
+
+#[test]
+fn oklch_chroma_bisection_ign_dithering_and_safe_zones() {
+    let lab = linear_srgb_to_oklab(SovereignPalette::ACCENT_AMBER_LINEAR);
+    let back = oklab_to_linear_srgb(lab);
+    for (b, expected) in back.iter().zip(SovereignPalette::ACCENT_AMBER_LINEAR) {
+        assert!((b - expected).abs() < 1e-4);
+    }
+
+    for l_i in 0..=10 {
+        let l = l_i as f32 * 0.1;
+        for h_i in 0..12 {
+            let h = (h_i as f32) * core::f32::consts::FRAC_PI_6;
+            let mapped = oklch_to_linear_srgb_gamut_mapped(l, 0.4, h);
+            for ch in mapped {
+                assert!(ch.is_finite() && (0.0..=1.0).contains(&ch));
+            }
+        }
+    }
+    assert_eq!(
+        oklch_to_linear_srgb_gamut_mapped(f32::NAN, 0.2, 0.0),
+        [0.0, 0.0, 0.0]
+    );
+    let neg_c = oklch_to_linear_srgb_gamut_mapped(0.5, -0.1, 0.0);
+    assert!((neg_c[0] - neg_c[1]).abs() < 1e-5);
+    assert_eq!(
+        oklch_to_linear_srgb_gamut_mapped(-0.5, 0.1, 0.0),
+        [0.0, 0.0, 0.0]
+    );
+    let white = oklch_to_linear_srgb_gamut_mapped(1.5, 0.0, 0.0);
+    for ch in white {
+        assert!((ch - 1.0).abs() < 1e-5);
+    }
+
+    for y in [0, 1, 17, 540, 1079] {
+        for x in [0, 1, 31, 960, 1919] {
+            let d1 = ign_dither_f32(x, y);
+            assert_eq!(d1, ign_dither_f32(x, y));
+            assert!((0.0..1.0).contains(&d1));
+        }
+    }
+    assert_eq!(quantize_srgb_dithered_u8(f32::NAN, 1, 2), 0);
+
+    let z1080 = BroadcastSafeZones::for_resolution(1920, 1080);
+    assert_eq!(z1080.min_stroke_px(), 2.0);
+    assert!(z1080.validate_stroke_px(2.0));
+    assert!(!z1080.validate_stroke_px(1.5));
+    assert!(!z1080.validate_stroke_px(f32::NAN));
+    assert!(z1080.contains_action(Rect2d::new(68.0, 38.0, 1784.0, 1004.0)));
+    assert!(z1080.contains_title(Rect2d::new(96.0, 54.0, 1728.0, 972.0)));
+    assert!(!z1080.contains_title(Rect2d::new(10.0, 10.0, 100.0, 100.0)));
+    assert!(z1080.respects_bottom_reserve(Rect2d::new(100.0, 800.0, 200.0, 150.0)));
+    assert!(!z1080.respects_bottom_reserve(Rect2d::new(100.0, 800.0, 200.0, 160.0)));
+
+    let z4k = BroadcastSafeZones::for_resolution(3840, 2160);
+    assert_eq!(z4k.min_stroke_px(), 3.0);
+    assert!(z4k.validate_stroke_px(3.0));
+    assert!(!z4k.validate_stroke_px(2.5));
+}
+
+#[test]
+fn simd_sw_raster_stage_c_post_tone_map() {
+    let mut small = [RgbaLinear::default(); 2];
+    assert!(FrameTarget::new(0, 4, &mut small).is_none());
+    assert!(FrameTarget::new(4, 4, &mut small).is_none());
+
+    let mut hdr_buf = vec![RgbaLinear::default(); 64 * 64];
+    let mut target = FrameTarget::new(64, 64, &mut hdr_buf).unwrap();
+    assert_eq!(target.width(), 64);
+    assert_eq!(target.height(), 64);
+
+    SimdSwRaster::clear(&mut target, RgbaLinear::new(4.0, 2.0, 1.0, 1.0));
+    assert_eq!(SimdSwRaster::check_finite_hdr(&target), Ok(()));
+    SimdSwRaster::apply_aces_stage_b(&mut target);
+
+    let amber = RgbaLinear::opaque(SovereignPalette::ACCENT_AMBER_LINEAR);
+    SimdSwRaster::fill_rect_linear(&mut target, Rect2d::new(8.0, 8.0, 32.0, 32.0), amber);
+    SimdSwRaster::fill_rect_linear(&mut target, Rect2d::new(f32::NAN, 0.0, 10.0, 10.0), amber);
+    SimdSwRaster::fill_rect_linear(&mut target, Rect2d::new(0.0, 0.0, 0.0, 10.0), amber);
+
+    let mut rgba = vec![0u8; 64 * 64 * 4];
+    assert!(!SimdSwRaster::resolve_to_rgba_u8(&target, &mut [0u8; 4]));
+    assert!(SimdSwRaster::resolve_to_rgba_u8(&target, &mut rgba));
+
+    let o = (16 * 64 + 16) * 4;
+    assert!((i16::from(rgba[o]) - 0xf5).abs() <= 1);
+    assert!((i16::from(rgba[o + 1]) - 0x9e).abs() <= 1);
+    assert!((i16::from(rgba[o + 2]) - 0x0b).abs() <= 1);
+    assert_eq!(rgba[o + 3], 255);
+
+    assert_eq!(aces_narkowicz(-1.0), 0.0);
+    assert_eq!(aces_narkowicz(f32::NAN), 0.0);
+    let mapped = aces_narkowicz_rgb([0.0, 1.0, 10.0]);
+    assert_eq!(mapped[0], 0.0);
+    assert!(mapped[1] > 0.7 && mapped[2] <= 1.0);
+    let comp = over_linear(
+        RgbaLinear::new(0.0, 0.0, 0.0, 1.0),
+        RgbaLinear::new(0.5, 0.25, 0.0, 0.5),
+    );
+    assert!((comp.r - 0.5).abs() < 1e-6);
+
+    target.pixels_mut()[10].r = f32::NAN;
+    assert_eq!(SimdSwRaster::check_finite_hdr(&target), Err(10));
+    target.pixels_mut()[10].r = f32::INFINITY;
+    assert_eq!(SimdSwRaster::check_finite_hdr(&target), Err(10));
+    assert_eq!(target.pixels().len(), 64 * 64);
+}
+
+#[test]
+fn roi_ssim_and_worst_tile_ssim_falsifiers() {
+    let mut hdr_buf = vec![RgbaLinear::default(); 64 * 64];
+    let mut target = FrameTarget::new(64, 64, &mut hdr_buf).unwrap();
+    SimdSwRaster::clear(
+        &mut target,
+        RgbaLinear::opaque(SovereignPalette::SURFACE_BG_LINEAR),
+    );
+    SimdSwRaster::fill_rect_linear(
+        &mut target,
+        Rect2d::new(8.0, 8.0, 32.0, 32.0),
+        RgbaLinear::opaque(SovereignPalette::ACCENT_SKY_LINEAR),
+    );
+    let mut rgba_a = vec![0u8; 64 * 64 * 4];
+    assert!(SimdSwRaster::resolve_to_rgba_u8(&target, &mut rgba_a));
+
+    let roi = Rect2d::new(8.0, 8.0, 32.0, 32.0);
+    assert!((roi_ssim(&rgba_a, &rgba_a, 64, 64, roi) - 1.0).abs() < 1e-9);
+    assert!((worst_tile_ssim_64(&rgba_a, &rgba_a, 64, 64) - 1.0).abs() < 1e-9);
+
+    let mut rgba_b = rgba_a.clone();
+    for ch in rgba_b.as_chunks_mut::<4>().0 {
+        ch[0] = 255 - ch[0];
+        ch[1] = 255 - ch[1];
+        ch[2] = 255 - ch[2];
+    }
+    assert!(roi_ssim(&rgba_a, &rgba_b, 64, 64, roi) < 0.97);
+    assert!(worst_tile_ssim_64(&rgba_a, &rgba_b, 64, 64) < 0.90);
+
+    assert_eq!(roi_ssim(&[], &rgba_a, 64, 64, roi), 0.0);
+    assert_eq!(
+        roi_ssim(
+            &rgba_a,
+            &rgba_a,
+            64,
+            64,
+            Rect2d::new(f32::NAN, 0.0, 4.0, 4.0)
+        ),
+        0.0
+    );
+    assert_eq!(
+        roi_ssim(&rgba_a, &rgba_a, 64, 64, Rect2d::new(10.0, 10.0, 0.0, 4.0)),
+        0.0
+    );
+    assert_eq!(worst_tile_ssim_64(&rgba_a, &rgba_a, 0, 64), 0.0);
+}
