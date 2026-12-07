@@ -8,7 +8,7 @@ FORJAR_FILE="${ORACLE_DIR}/forjar.yaml"
 PATCH_FILE="${ORACLE_DIR}/eval-callback-bin-dump.patch"
 MAKEFILE="${REPO_ROOT}/Makefile"
 PIN_COMMIT="74e7f44650e264c311e777cd894e24f9847dc050"
-NEW_DIR="/home/noah/src/llama.cpp-74e7f4465"
+NEW_DIR='${HOME}/src/llama.cpp-74e7f4465'
 
 fail() { printf 'FAIL  %s\n' "$1" >&2; exit 1; }
 pass() { printf 'ok    %s\n' "$1"; }

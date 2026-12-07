@@ -13,7 +13,7 @@ resources:
   qwen4-oracle-patch:
     type: file
     machine: gx10
-    path: /home/noah/src/llama.cpp-74e7f4465.patch
+    path: /var/tmp/qwen4-oracle/llama.cpp-74e7f4465.patch
     source: scripts/qwen4-oracle/eval-callback-bin-dump.patch
     owner: noah
     mode: '0644'
@@ -26,10 +26,10 @@ resources:
     tags: [qwen4, oracle, cuda]
     command: |
       set -euo pipefail
-      SRC_DIR="/home/noah/src/llama.cpp-74e7f4465"
-      PATCH="/home/noah/src/llama.cpp-74e7f4465.patch"
+      SRC_DIR="${HOME}/src/llama.cpp-74e7f4465"
+      PATCH="/var/tmp/qwen4-oracle/llama.cpp-74e7f4465.patch"
       COMMIT="74e7f44650e264c311e777cd894e24f9847dc050"
-      mkdir -p /home/noah/src
+      mkdir -p "${HOME}/src"
       if [ ! -d "${SRC_DIR}/.git" ]; then
         git clone --filter=blob:none https://github.com/ggml-org/llama.cpp.git "${SRC_DIR}"
       fi
