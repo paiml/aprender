@@ -157,6 +157,7 @@
             max_tokens: 1,
             prompt: "x".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         assert_eq!(config.prompt.len(), 1);
     }
@@ -169,6 +170,7 @@
             max_tokens: 64,
             prompt: "Line 1\nLine 2\nLine 3".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         assert!(config.prompt.contains('\n'));
         assert_eq!(config.prompt.lines().count(), 3);
@@ -182,6 +184,7 @@
             max_tokens: usize::MAX,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         assert_eq!(config.warmup, usize::MAX);
         assert_eq!(config.iterations, usize::MAX);
@@ -323,6 +326,7 @@
             max_tokens: 32,
             prompt: "What is 2+2?".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let path = Path::new("/models/test.gguf");
         print_header(path, &config);
@@ -356,6 +360,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let result =
             calculate_benchmark_stats(times, 30, Duration::from_secs(10), &config).expect("&config)");
@@ -384,6 +389,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let result =
             calculate_benchmark_stats(times, 50, Duration::from_millis(50), &config).expect("&config)");
@@ -460,6 +466,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         // 10000 tokens in 50ms = 200,000 tok/s
         let result =

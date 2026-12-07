@@ -19,6 +19,7 @@ fn bench_on_qwen35_times_session_generate() {
         max_tokens: 4,
         prompt: prompt.to_string(),
         quiet: true,
+        no_gpu: false,
     };
     let result = run_realizar_benchmark(Path::new(MODEL), &config).expect("bench runs");
     let mapped = realizar::gguf::MappedGGUFModel::from_path(MODEL).expect("map");

@@ -25,6 +25,7 @@
             max_tokens: 64,
             prompt: "Custom prompt".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         assert_eq!(config.warmup, 5);
         assert_eq!(config.iterations, 10);
@@ -264,6 +265,7 @@
             max_tokens: 0,
             prompt: String::new(),
             quiet: false,
+            no_gpu: false,
         };
         assert_eq!(config.warmup, 0);
         assert_eq!(config.iterations, 0);
@@ -279,6 +281,7 @@
             max_tokens: 4096,
             prompt: "x".repeat(10000),
             quiet: false,
+            no_gpu: false,
         };
         assert_eq!(config.warmup, 1000);
         assert_eq!(config.iterations, 10000);
@@ -294,6 +297,7 @@
             max_tokens: 32,
             prompt: "日本語テスト 🎉 émojis".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         assert!(config.prompt.contains('日'));
         assert!(config.prompt.contains('🎉'));

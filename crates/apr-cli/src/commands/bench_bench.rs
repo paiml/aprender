@@ -116,6 +116,7 @@
             max_tokens: 256,
             prompt: "Explain quantum computing".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let path = Path::new("/models/large-model.safetensors");
         print_header(path, &config);
@@ -129,6 +130,7 @@
             max_tokens: 0,
             prompt: String::new(),
             quiet: false,
+            no_gpu: false,
         };
         let path = Path::new("model.apr");
         print_header(path, &config);
@@ -396,6 +398,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let result =
             calculate_benchmark_stats(times, 100, Duration::from_millis(50), &config).expect("&config)");
@@ -427,6 +430,7 @@
             max_tokens: 32,
             prompt: "test".to_string(),
             quiet: false,
+            no_gpu: false,
         };
         let result =
             calculate_benchmark_stats(times, 50, Duration::from_millis(10), &config).expect("&config)");
