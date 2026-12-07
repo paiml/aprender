@@ -234,6 +234,7 @@ fn apr_zram_benchmark_runs_instead_of_panicking() {
 const SIM_COMMANDS: &[&str] = &[
     "run",
     "render",
+    "repair",
     "validate",
     "verify",
     "emc-check",

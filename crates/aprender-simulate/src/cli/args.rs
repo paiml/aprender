@@ -189,10 +189,21 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Validate experiment YAML against EDD v2 schema
+    /// Validate experiment YAML against EDD v2 schema or `sim_version: "1.0"` schema
     Validate {
         /// Path to the experiment YAML file.
         experiment_path: PathBuf,
+    },
+    /// Repair falsified parameter invariants in a `sim_version: "1.0"` YAML manifest
+    Repair {
+        /// Path to the `sim_version: "1.0"` YAML file.
+        experiment_path: PathBuf,
+        /// Optional output file path for repaired YAML.
+        #[arg(short = 'o', long = "output", value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Overwrite the input file in place.
+        #[arg(long = "in-place")]
+        in_place: bool,
     },
     /// Verify reproducibility of an experiment
     Verify {

@@ -1515,6 +1515,7 @@ dependencies = [
  "aprender-present-core",
  "aprender-present-terminal",
  "aprender-present-test",
+ "aprender-simulate-yaml",
  "bitflags 2.13.0",
  "blake3",
  "clap",
@@ -1559,6 +1560,18 @@ dependencies = [
  "tokio",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "aprender-simulate-yaml"
+version = "0.76.1"
+dependencies = [
+ "libm",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

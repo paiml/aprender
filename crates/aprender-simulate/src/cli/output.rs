@@ -23,6 +23,12 @@ COMMANDS:
         --seed <N>              Override the experiment seed
         -v, --verbose           Enable verbose output
 
+    validate <experiment.yaml>  Validate an EDD v2 or sim_version 1.0 YAML spec
+
+    repair <spec.yaml>          Repair falsified parameter invariants in a sim_version 1.0 spec
+        -o, --output <PATH>     Write repaired YAML to PATH
+        --in-place              Overwrite the input file in place
+
     verify <experiment.yaml>    Verify reproducibility across multiple runs
         --runs <N>              Number of verification runs (default: 3)
 

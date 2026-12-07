@@ -1,0 +1,134 @@
+# ──────────────────────────────────────────────
+# sim-spec-v1 — Declarative Provable Simulations & Games (`sim_version: "1.0"`)
+#
+# Validates N-Triples emitted by `simular_yaml::emit_rdf_nt(&SimManifest)` in the
+# `https://paiml.com/sim#` namespace with zero blank nodes.
+# ──────────────────────────────────────────────
+name: sim-spec
+version: "1.0.0"
+scope: >
+  Structural SHACL contract for declarative `sim_version: "1.0"` simulation and game manifests
+  emitted as expanded N-Triples (`https://paiml.com/sim#`, zero blank nodes) by
+  `crates/aprender-simulate-yaml`.
+status: active
+
+metadata:
+  version: "1.0.0"
+  kind: pattern
+  created: '2026-12-07'
+  last_modified: '2026-12-07'
+  author: PAIML Engineering
+  valid_under:
+    world: committed
+  description: >
+    Defines the closed RDF shape of a `sim_version: "1.0"` manifest (`SimManifest`, `Integrator`,
+    `Parameter`, `Contract`) emitted by `simular_yaml::emit_rdf_nt` and graded by
+    `pv shape-validate`.
+  references:
+    - 'docs/specifications/aprender-simulate-yaml.md'
+    - 'crates/aprender-simulate-yaml/src/rdf.rs'
+    - 'crates/aprender-simulate-yaml/examples/staged-rocket.sim.yaml'
+    - 'crates/aprender-simulate-yaml/examples/pong-arena.game.yaml'
+
+shapes:
+  - id: sim-manifest-v1-shape
+    targetClass: "https://paiml.com/sim#SimManifest"
+    closed: true
+    ignoredProperties:
+      - "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    properties:
+      - { path: "https://paiml.com/sim#sim_version", minCount: 1, maxCount: 1, in: ["1.0"] }
+      - { path: "https://paiml.com/sim#kind", minCount: 1, maxCount: 1, in: ["simulation", "game"] }
+      - { path: "https://paiml.com/sim#id", minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" }
+      - { path: "https://paiml.com/sim#title", minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1 }
+      - { path: "https://paiml.com/sim#seed", minCount: 1, maxCount: 1, datatype: xsd:integer, pattern: "^(0|[1-9][0-9]*)$" }
+      - path: "https://paiml.com/sim#integrator"
+        minCount: 1
+        maxCount: 1
+        class: "https://paiml.com/sim#Integrator"
+      - path: "https://paiml.com/sim#parameter"
+        class: "https://paiml.com/sim#Parameter"
+      - path: "https://paiml.com/sim#contract"
+        minCount: 1
+        class: "https://paiml.com/sim#Contract"
+
+  - id: sim-integrator-v1-shape
+    targetClass: "https://paiml.com/sim#Integrator"
+    closed: true
+    ignoredProperties:
+      - "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    properties:
+      - { path: "https://paiml.com/sim#method", minCount: 1, maxCount: 1, in: ["rk4", "symplectic_euler", "velocity_verlet"] }
+      - { path: "https://paiml.com/sim#dt_ns", minCount: 1, maxCount: 1, datatype: xsd:integer, pattern: "^[1-9][0-9]*$" }
+      - { path: "https://paiml.com/sim#max_substeps", minCount: 1, maxCount: 1, datatype: xsd:integer, pattern: "^[1-9][0-9]*$" }
+
+  - id: sim-parameter-v1-shape
+    targetClass: "https://paiml.com/sim#Parameter"
+    closed: true
+    ignoredProperties:
+      - "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    properties:
+      - { path: "https://paiml.com/sim#id", minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1 }
+      - { path: "https://paiml.com/sim#unit", minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1 }
+
+  - id: sim-contract-v1-shape
+    targetClass: "https://paiml.com/sim#Contract"
+    closed: true
+    ignoredProperties:
+      - "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    properties:
+      - { path: "https://paiml.com/sim#id", minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1 }
+      - { path: "https://paiml.com/sim#kind", minCount: 1, maxCount: 1, in: ["parameter_invariant", "runtime_invariant"] }
+      - { path: "https://paiml.com/sim#expr", minCount: 1, maxCount: 1, datatype: xsd:string, minLength: 1 }
+
+equations:
+  manifest_conforms:
+    formula: "∀ m ∈ SimManifest(v1.0): emit_rdf_nt(m) contains 0 blank nodes ∧ conforms(emit_rdf_nt(m), sim-spec-v1)"
+    domain: "Any YAML/JSON document accepted by `SimManifest::validate`"
+    codomain: "SHACL conformance report with 0 violations and ≥1 focus node per shape"
+    invariants:
+      - "sim_version is exactly \"1.0\" and kind ∈ {simulation, game}"
+      - "dt_ns is a strictly positive integer nanosecond tick"
+      - "at least one typed contract (parameter_invariant or runtime_invariant) is declared"
+      - "zero blank nodes appear in emitted N-Triples"
+    preconditions:
+      - "manifest parsed with deny_unknown_fields and validated"
+    postconditions:
+      - "pv shape-validate exits 0 with 0 violations"
+    lean_theorem: none
+
+proof_obligations:
+  - type: invariant
+    property: "Exact Tsiolkovsky step invariant holds on every fixed tick of staged-rocket"
+    formal: "∀ k ≥ 0: |dv_ideal(k) - (dv_expected(k) + ve_act(k) * ln(m0_act(k) / m(k)))| ≤ 1e-6 * max(1, ve_act(k))"
+    applies_to: all
+  - type: invariant
+    property: "Swept pong_elastic reflection preserves speed bound with zero tunneling"
+    formal: "∀ k ≥ 0: ball.speed(k) ≤ ball_speed * 1.0001 ∧ ¬collision.tunneled(k)"
+    applies_to: all
+  - type: soundness
+    property: "DAG-acyclic repair solver converges to a valid box-clamped fixed point"
+    formal: "DAG(repair_graph) ∧ max_delta = 0 ⇒ ∀ c ∈ parameter_invariants: eval(c) = true"
+    applies_to: all
+
+falsification_tests:
+  - id: FALSIFY-SIM-YAML-001
+    rule: "SHACL conformance of golden specs"
+    prediction: "N-Triples emitted from staged-rocket.sim.yaml and pong-arena.game.yaml conform to contracts/sim-spec-v1.yaml with 0 violations"
+    test: "pv shape-validate --shapes contracts/sim-spec-v1.yaml <emitted.nt>"
+    if_fails: "emitted RDF triples drift from the closed sim-spec-v1 SHACL shapes"
+  - id: FALSIFY-SIM-YAML-002
+    rule: "Tsiolkovsky step invariant across stage transitions and presets"
+    prediction: "staged-rocket.sim.yaml and both presets hold tsiolkovsky_step_invariant on every tick"
+    test: "cargo test -p aprender-simulate-yaml --test golden_and_unit staged_rocket"
+    if_fails: "RK4 substep event bisection loses conservation across stage burnout"
+  - id: FALSIFY-SIM-YAML-003
+    rule: "Zero-tunneling swept pong_elastic and .apr MLP SHA-256 verification"
+    prediction: "pong-arena.game.yaml passes speed_bounded_no_tunnel on all 600 ticks and rejects tampered SHA-256"
+    test: "cargo test -p aprender-simulate-yaml --test golden_and_unit pong_arena"
+    if_fails: "swept CCD tunnels through paddle or .apr MLP weights bypass SHA-256 check"
+  - id: FALSIFY-SIM-YAML-004
+    rule: "DAG repair soundness and cycle rejection"
+    prediction: "Falsified parameters repair to fixed-point OK within ≤8 passes; cyclic repair graphs fail closed"
+    test: "cargo test -p aprender-simulate-yaml --test golden_and_unit repair"
+    if_fails: "repair solver oscillates, escapes parameter bounds, or accepts cyclic dependencies"

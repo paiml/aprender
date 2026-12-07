@@ -150,7 +150,9 @@ fn the_repo_corpus_passes_with_the_plant_fired_and_the_whole_corpus_as_focus_nod
     // per-forward `kernel-registry-v1.op`: 68 + 5 = 73.
     // PLOT-GG-001 (#6996) adds `ggplot2-ontology-v1`'s closed `ggplot2-core` shape over the 49 core rows (not in
     // `armed_shapes`): 74. SIM3D (#7245) adds `sim3d-spec-v1` and `sim3d-receipt-v1` (not armed; they grade zero focus nodes here): 76.
-    assert_eq!(x["shapes_n"], 76, "{g}");
+    // `sim-spec-v1` (aprender-simulate-yaml PR 1) adds 4 closed shapes (`sim-manifest-v1-shape`, `sim-integrator-v1-shape`,
+    // `sim-parameter-v1-shape`, `sim-contract-v1-shape`; not armed, graded via `pv shape-validate` on emitted N-Triples): 80.
+    assert_eq!(x["shapes_n"], 80, "{g}");
 }
 
 #[test]
@@ -194,5 +196,5 @@ fn the_tracked_repo_graph_is_fresh() {
     assert_eq!(r.code, 0, "{}", show(&r));
     let v: serde_json::Value = serde_json::from_str(&r.stdout).expect("stdout is JSON");
     assert!(v["triples"].as_u64().unwrap_or(0) > 5000, "{}", show(&r));
-    assert_eq!(v["shapes_n"], 76, "{}", show(&r));
+    assert_eq!(v["shapes_n"], 80, "{}", show(&r));
 }

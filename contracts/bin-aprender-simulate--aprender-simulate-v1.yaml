@@ -69,8 +69,8 @@ shapes:
       # G0.1 — a violation since batch/ont-10 2026-09-27 (build.rs embeds APR_GIT_SHA); was a warning while RED
       - {path: "bin:versionString", minCount: 1, maxCount: 1, pattern: "[0-9a-f]{9}"}
       - path: bin:command
-        minCount: 12
-        maxCount: 12
+        minCount: 13
+        maxCount: 13
         in:
           - "course-flow"
           - "emc-check"
@@ -79,6 +79,7 @@ shapes:
           - "list-emc"
           - "pr-flow"
           - "render"
+          - "repair"
           - "repo-flow"
           - "run"
           - "validate"

@@ -1,0 +1,95 @@
+sim_version: "1.0"
+kind: simulation
+id: staged-rocket
+title: "Staged Rocket Ascent"
+seed: 42
+
+integrator:
+  method: rk4
+  dt_ns: 50000000
+  max_substeps: 8
+  exact_event_clamping: true
+
+parameters:
+  ve1:     { value: 3000.0, min: 1500.0, max: 4500.0, unit: "m/s" }
+  m0_1:    { value: 10000.0, min: 2000.0, max: 50000.0, unit: "kg" }
+  mf_1:    { value: 3000.0, min: 500.0, max: 40000.0, unit: "kg" }
+  mdot_1:  { value: 60.0, min: 10.0, max: 500.0, unit: "kg/s" }
+  ve2:     { value: 3400.0, min: 1500.0, max: 4500.0, unit: "m/s" }
+  m0_2:    { value: 2200.0, min: 500.0, max: 20000.0, unit: "kg" }
+  mf_2:    { value: 600.0, min: 100.0, max: 15000.0, unit: "kg" }
+  mdot_2:  { value: 20.0, min: 5.0, max: 200.0, unit: "kg/s" }
+  g0:      { value: 9.80665, min: 0.0, max: 25.0, unit: "m/s^2" }
+  cd_a:    { value: 1.2, min: 0.0, max: 20.0, unit: "m^2" }
+  rho0:    { value: 1.225, min: 0.0, max: 5.0, unit: "kg/m^3" }
+  h_scale: { value: 8500.0, min: 1000.0, max: 50000.0, unit: "m" }
+
+state:
+  y:           { init: "0.0", unit: "m" }
+  vy:          { init: "0.0", unit: "m/s" }
+  m:           { init: "m0_1", unit: "kg" }
+  stage:       { init: "1.0", unit: "1" }
+  burning:     { init: "1.0", unit: "1" }
+  dv_ideal:    { init: "0.0", unit: "m/s" }
+  dv_expected: { init: "0.0", unit: "m/s" }
+
+derived:
+  ve_act:   "if(stage < 1.5, ve1, ve2)"
+  mdot_act: "if(stage < 1.5, mdot_1, mdot_2) * burning"
+  thrust:   "ve_act * mdot_act"
+  rho:      "rho0 * exp(-max(0.0, y) / h_scale)"
+  q_dyn:    "0.5 * rho * vy * vy"
+  drag:     "q_dyn * cd_a * if(vy >= 0.0, 1.0, -1.0)"
+
+deriv:
+  y:           "vy"
+  vy:          "(thrust - drag) / m - g0"
+  m:           "-mdot_act"
+  stage:       "0.0"
+  burning:     "0.0"
+  dv_ideal:    "thrust / m"
+  dv_expected: "0.0"
+
+events:
+  - id: stage1_burnout
+    when: "stage < 1.5 && burning > 0.5 && m <= mf_1"
+    guard_expr: "m - mf_1"
+    assign:
+      dv_expected: "dv_expected + ve1 * ln(m0_1 / mf_1)"
+      m: "m0_2"
+      stage: "2.0"
+      burning: "if(m0_2 > mf_2, 1.0, 0.0)"
+  - id: stage2_burnout
+    when: "stage > 1.5 && burning > 0.5 && m <= mf_2"
+    guard_expr: "m - mf_2"
+    assign:
+      m: "mf_2"
+      burning: "0.0"
+  - id: ground_impact
+    when: "stage > 1.5 && y <= 0.0 && vy < 0.0"
+    guard_expr: "y"
+    assign:
+      y: "0.0"
+      vy: "0.0"
+      burning: "0.0"
+
+presets:
+  - id: vacuum_tsiolkovsky
+    label: "Vacuum Tsiolkovsky"
+    overrides: { g0: 0.0, rho0: 0.0, cd_a: 0.0 }
+  - id: single_stage_suborbital
+    label: "1-Stage Suborbital"
+    overrides: { m0_2: 600.0, mf_2: 600.0 }
+
+contracts:
+  - id: stage1_mass_ratio
+    kind: parameter_invariant
+    expr: "m0_1 > mf_1"
+    repair: { param: mf_1, clamp_expr: "min(mf_1, m0_1 * 0.9)" }
+  - id: stage2_mass_ratio
+    kind: parameter_invariant
+    expr: "m0_2 >= mf_2"
+    repair: { param: mf_2, clamp_expr: "min(mf_2, m0_2)" }
+  - id: tsiolkovsky_step_invariant
+    kind: runtime_invariant
+    expr: "abs(dv_ideal - (dv_expected + ve_act * ln(if(stage < 1.5, m0_1, m0_2) / m))) <= 1e-6 * max(1.0, ve_act)"

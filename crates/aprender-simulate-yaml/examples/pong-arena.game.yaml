@@ -1,0 +1,58 @@
+sim_version: "1.0"
+kind: game
+id: pong-arena
+title: "Pong Arena"
+seed: 7
+
+arena:
+  dimensions: 2
+  bounds: [0.0, 1.0, 0.0, 0.6]
+  walls:
+    - { side: top, response: elastic, restitution: 1.0 }
+    - { side: bottom, response: elastic, restitution: 1.0 }
+    - { side: left, response: goal, award_score: right, reset_entity: ball }
+    - { side: right, response: goal, award_score: left, reset_entity: ball }
+
+integrator:
+  method: symplectic_euler
+  dt_ns: 16666667
+  max_substeps: 8
+
+parameters:
+  ball_speed:   { value: 0.65, min: 0.2, max: 2.0, unit: "m/s" }
+  restitution:  { value: 1.0, min: 0.5, max: 1.0, unit: "1" }
+  paddle_speed: { value: 0.85, min: 0.3, max: 2.0, unit: "m/s" }
+
+bodies:
+  - { id: ball, shape: circle, radius: 0.015, pos: [0.5, 0.3], vel: ["ball_speed * 0.8", "ball_speed * 0.6"] }
+  - { id: paddle_left, shape: rect, size: [0.02, 0.12], pos: [0.04, 0.3], axis_lock: y }
+  - { id: paddle_right, shape: rect, size: [0.02, 0.12], pos: [0.96, 0.3], axis_lock: y }
+
+collisions:
+  - { pair: [ball, paddle_left], mode: pong_elastic, restitution: "restitution", max_deflect_rad: 1.05 }
+  - { pair: [ball, paddle_right], mode: pong_elastic, restitution: "restitution", max_deflect_rad: 1.05 }
+
+controls:
+  - { input: keyboard_vertical, target: paddle_left, speed: "paddle_speed" }
+  - { input: pointer_drag, target: paddle_left, speed: "paddle_speed" }
+
+ai_brain:
+  target: paddle_right
+  kind: apr_mlp_v1
+  weights_b64: "QVBSTgEAAgAFAAAAAQAAAAUAAAAEAAAAAAAAAAAAIEAAAAAAMzOzPgAAIMAAAAAAAAAgwAAAAAAzM7O+AAAgQM3MTD6amZk/zczMPZqZGT6amZm/zcxMvpqZmb/NzMy9mpkZvpqZmT8AAAAAAAAAAAAAAAAAAAAABAAAAAEAAAAAAMA/AADAv5qZGT+amRm/AAAAAA=="
+  sha256: "011e08700ff67d788b52f6dd5fdcabc86de668631b21fe8ebebecbf3af0f9c73"
+  inputs: ["ball.x", "ball.y", "ball.vx", "ball.vy", "paddle_right.y"]
+  input_norm:
+    mean: [0.5, 0.3, 0.0, 0.0, 0.3]
+    std:  [0.5, 0.3, 1.0, 1.0, 0.3]
+  outputs: ["paddle_right.vy_cmd"]
+  output_scale: "paddle_speed"
+
+contracts:
+  - id: restitution_non_amplifying
+    kind: parameter_invariant
+    expr: "restitution <= 1.0"
+    repair: { param: restitution, clamp_expr: "min(restitution, 1.0)" }
+  - id: speed_bounded_no_tunnel
+    kind: runtime_invariant
+    expr: "ball.speed <= ball_speed * 1.0001 && !collision.tunneled"

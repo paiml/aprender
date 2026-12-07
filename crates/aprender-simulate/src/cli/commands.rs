@@ -91,6 +91,11 @@ pub fn run_cli(cli: Cli) -> ExitCode {
         Commands::RepoFlow { case, inputs, json } => repo_flow(&case, inputs.as_deref(), json),
         Commands::CourseFlow { case, inputs, json } => course_flow(&case, inputs.as_deref(), json),
         Commands::Validate { experiment_path } => validate_experiment(&experiment_path),
+        Commands::Repair {
+            experiment_path,
+            output,
+            in_place,
+        } => repair_sim_yaml(&experiment_path, output.as_deref(), in_place),
         Commands::Verify {
             experiment_path,
             runs,
@@ -118,6 +123,12 @@ pub fn run_cli(cli: Cli) -> ExitCode {
 /// * `verbose` - Whether to enable verbose output
 #[must_use = "the ExitCode must be returned from main"]
 pub fn run_experiment(path: &Path, seed_override: Option<u64>, verbose: bool) -> ExitCode {
+    if let Ok(contents) = std::fs::read_to_string(path) {
+        if simular_yaml::is_sim_yaml_v1(&contents) {
+            return run_sim_yaml_v1(path, &contents, seed_override, verbose);
+        }
+    }
+
     println!("╔═══════════════════════════════════════════════════════════════╗");
     println!("║           simular - EDD Experiment Runner                     ║");
     println!("╚═══════════════════════════════════════════════════════════════╝\n");
@@ -181,6 +192,10 @@ pub fn validate_experiment(path: &Path) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+
+    if simular_yaml::is_sim_yaml_v1(&contents) {
+        return validate_sim_yaml_v1(path, &contents);
+    }
 
     // Validate against EDD v2 schema
     match validate_experiment_yaml(&contents) {
@@ -863,6 +878,129 @@ fn course_flow(case: &str, inputs: Option<&Path>, json: bool) -> ExitCode {
             r.lead_days,
             u * 100.0
         );
+    }
+    ExitCode::SUCCESS
+}
+
+/// Validate a `sim_version: "1.0"` declarative YAML manifest in Strict mode.
+fn validate_sim_yaml_v1(path: &Path, contents: &str) -> ExitCode {
+    let manifest = match simular_yaml::SimManifest::from_yaml_str(contents) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!(
+                "✗ sim_version 1.0 validation FAILED for {}: {e}",
+                path.display()
+            );
+            return ExitCode::from(1);
+        }
+    };
+    if let Err(e) =
+        simular_yaml::evaluate_parameter_contracts(&manifest, simular_yaml::ContractMode::Strict)
+    {
+        eprintln!("✗ Parameter contract FAILED for {}: {e}", path.display());
+        return ExitCode::from(1);
+    }
+    println!(
+        "✓ sim_version 1.0 validation PASSED: id={} kind={} contracts={}",
+        manifest.id,
+        manifest.kind.as_str(),
+        manifest.contracts.len()
+    );
+    ExitCode::SUCCESS
+}
+
+/// Run a `sim_version: "1.0"` declarative YAML manifest deterministically in Strict mode.
+fn run_sim_yaml_v1(
+    path: &Path,
+    contents: &str,
+    seed_override: Option<u64>,
+    verbose: bool,
+) -> ExitCode {
+    let mut manifest = match simular_yaml::SimManifest::from_yaml_str(contents) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("✗ Failed to parse {}: {e}", path.display());
+            return ExitCode::from(1);
+        }
+    };
+    if let Some(seed) = seed_override {
+        manifest.seed = seed;
+    }
+    let mut engine =
+        match simular_yaml::SimEngine::new(manifest, simular_yaml::ContractMode::Strict) {
+            Ok(eng) => eng,
+            Err(e) => {
+                eprintln!("✗ Engine initialization FAILED for {}: {e}", path.display());
+                return ExitCode::from(1);
+            }
+        };
+    let steps = 600;
+    if let Err(e) = engine.run_steps(steps) {
+        eprintln!("✗ Execution FAILED for {}: {e}", path.display());
+        return ExitCode::from(1);
+    }
+    println!(
+        "✓ sim_version 1.0 run PASSED: id={} kind={} steps={} t_ns={} sha256={}",
+        engine.manifest().id,
+        engine.manifest().kind.as_str(),
+        engine.step_count(),
+        engine.time_ns(),
+        engine.trajectory_sha256()
+    );
+    if verbose {
+        for (k, v) in engine.state() {
+            println!("  state.{k} = {v}");
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Repair falsified parameter invariants in a `sim_version: "1.0"` YAML manifest.
+#[must_use = "the ExitCode must be returned from main"]
+pub fn repair_sim_yaml(path: &Path, output: Option<&Path>, in_place: bool) -> ExitCode {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("✗ Error reading {}: {e}", path.display());
+            return ExitCode::from(1);
+        }
+    };
+    let mut manifest = match simular_yaml::SimManifest::from_yaml_str(&contents) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("✗ Failed to parse {}: {e}", path.display());
+            return ExitCode::from(1);
+        }
+    };
+    let outcome = match simular_yaml::repair_parameters(&mut manifest) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("✗ Repair FAILED for {}: {e}", path.display());
+            return ExitCode::from(1);
+        }
+    };
+    let rendered = match manifest.to_yaml_string() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("✗ Failed to serialize repaired YAML: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let target = if in_place { Some(path) } else { output };
+    if let Some(dest) = target {
+        if let Err(e) = std::fs::write(dest, &rendered) {
+            eprintln!("✗ Error writing {}: {e}", dest.display());
+            return ExitCode::from(1);
+        }
+        println!(
+            "✓ Repaired {} ({} pass(es), {} parameter(s) updated) -> {}",
+            path.display(),
+            outcome.passes,
+            outcome.modified.len(),
+            dest.display()
+        );
+    } else {
+        print!("{rendered}");
     }
     ExitCode::SUCCESS
 }

@@ -73,8 +73,8 @@ shapes:
       # G0.1 — GREEN 2026-09-26 ("apr 0.69.3 (b1cd8c0b08)"); kept a warning to match the exemplar
       - {path: bin:versionString, minCount: 1, maxCount: 1, pattern: "[0-9a-f]{9}", severity: warning}
       - path: bin:command
-        minCount: 264
-        maxCount: 264
+        minCount: 265
+        maxCount: 265
         in:
           - "attn-parity-lint"
           - "attn-viz-lint"
@@ -303,6 +303,7 @@ shapes:
           - "sim help"
           - "sim list-emc"
           - "sim render"
+          - "sim repair"
           - "sim run"
           - "sim validate"
           - "sim verify"

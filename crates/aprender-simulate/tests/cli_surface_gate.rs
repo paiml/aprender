@@ -22,6 +22,7 @@ const SUBCOMMANDS: &[&str] = &[
     "repo-flow",
     "course-flow",
     "validate",
+    "repair",
     "verify",
     "emc-check",
     "emc-validate",

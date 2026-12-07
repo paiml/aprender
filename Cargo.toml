@@ -77,6 +77,7 @@ members = [
     # streaming/federated weight which must not flow into a training crate or a
     # future Lambda consumer.
     "crates/aprender-contrastive-data",
+    "crates/aprender-simulate-yaml",
     "crates/aprender-simulate",
     "crates/aprender-simulate-webgl",
     "crates/aprender-distribute",
@@ -304,6 +305,7 @@ trueno-sparse = { path = "crates/aprender-sparse", version = "0.76.1", package =
 trueno-solve = { path = "crates/aprender-solve", version = "0.76.1", package = "aprender-solve" }
 renacer-core = { path = "crates/aprender-profile-core", version = "0.76.1", package = "aprender-profile-core" }
 repartir = { path = "crates/aprender-distribute", version = "0.76.1", package = "aprender-distribute" }
+aprender-simulate-yaml = { path = "crates/aprender-simulate-yaml", version = "0.76.1" }
 simular = { path = "crates/aprender-simulate", version = "0.76.1", package = "aprender-simulate" }
 probar = { path = "crates/aprender-test-lib", version = "0.76.1", package = "aprender-test-lib" }
 # English key for the same crate, named after the command it serves (`apr test`).

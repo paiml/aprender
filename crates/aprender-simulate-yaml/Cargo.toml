@@ -1,0 +1,35 @@
+[package]
+name = "aprender-simulate-yaml"
+version.workspace = true
+edition = "2021"
+rust-version = "1.91"
+description = "Declarative provable simulations and games in YAML/JSON for the Sovereign AI Stack"
+license = "MIT"
+repository = "https://github.com/paiml/aprender"
+keywords = ["simulation", "yaml", "physics", "contracts", "deterministic"]
+categories = ["simulation", "science", "mathematics"]
+authors = ["PAIML Engineering"]
+
+[lib]
+name = "simular_yaml"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+libm = "0.2.16"
+thiserror = { workspace = true }
+serde-saphyr = { workspace = true, optional = true }
+
+[features]
+default = ["yaml"]
+yaml = ["dep:serde-saphyr"]
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+imprecise_flops = "deny"
+unwrap_used = "deny"
+cognitive_complexity = "warn"

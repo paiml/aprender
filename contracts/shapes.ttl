@@ -59,9 +59,9 @@
     ] ;
     sh:property [
         sh:path <https://ont.paiml.dev/v1alpha1/bin/command> ;
-        sh:minCount 264 ;
-        sh:maxCount 264 ;
-        sh:in ( "attn-parity-lint" "attn-viz-lint" "audio-inspect-lint" "awq-lint" "beat-run" "bench" "canary check" "canary create" "capability" "cbtop" "cgp baseline" "cgp bench" "cgp compete" "cgp contract generate" "cgp contract verify" "cgp diff" "cgp doctor" "cgp explain" "cgp profile binary" "cgp profile compare" "cgp profile cublas" "cgp profile kernel" "cgp profile library" "cgp profile metal" "cgp profile parallel" "cgp profile python" "cgp profile quant" "cgp profile scalar" "cgp profile scaling" "cgp profile simd" "cgp profile wasm" "cgp profile wgpu" "cgp roofline" "cgp trace" "cgp tui" "chat" "check" "check-finite-lint" "code" "compare-hf" "compile" "convert" "data audit" "data balance" "data decontaminate" "data dedup" "data split" "data x convert" "data x dedup" "data x drift compare" "data x drift detect" "data x drift merge" "data x drift report" "data x drift sketch" "data x fed manifest" "data x fed plan" "data x fed split" "data x fed verify" "data x filter-text" "data x fim" "data x head" "data x import local" "data x info" "data x mix" "data x quality check" "data x quality profiles" "data x quality report" "data x quality score" "data x registry delete" "data x registry init" "data x registry list" "data x registry pull" "data x registry push" "data x registry search" "data x registry show-info" "data x repl" "data x schema" "data x view" "dataset audio-inspect" "ddp-metrics-lint" "debug" "debug embed-viz" "decrypt" "devices" "diagnose" "diff" "distill" "dry-sampling-lint" "embed" "embed-viz-lint" "embeddings-lint" "encrypt" "eval" "experiment view" "explain" "explain-token-lint" "export" "finetune" "flow" "fp8-lint" "gbnf-lint" "gptq-lint" "gpu" "gpu-memtrace-lint" "grad-norm" "hang-trace-lint" "hex" "imatrix-lint" "import" "inspect" "kernel parity" "kv-timeline-lint" "lint" "list" "manifest" "mcp" "merge" "modelfile parse" "monitor" "nccl-diag-lint" "nf4-lint" "ollama-chat-lint" "ollama-tools-lint" "oom-lint" "oracle" "otlp-lint" "parity" "pipeline apply" "pipeline plan" "pipeline status" "pipeline validate" "ppl" "pretrain" "profile" "prometheus-lint" "prune" "ptx" "ptx-map" "publish" "pull" "pv audit" "pv book" "pv census" "pv certify" "pv challenge check" "pv challenge gen" "pv check-parity" "pv codegen" "pv coq" "pv coverage" "pv diff" "pv discharge check" "pv discharge gen-axioms" "pv discharge label-ratchet" "pv discharge run" "pv equations" "pv explain" "pv extract" "pv extract-pytorch" "pv flux" "pv fuzz" "pv generate" "pv graph" "pv infer" "pv invariants" "pv kaizen" "pv kani" "pv lean" "pv lean-status" "pv lint" "pv migrate" "pv mirai" "pv obligations" "pv ontology export" "pv ontology tbox" "pv pipeline" "pv probar" "pv proof-status" "pv query" "pv roofline" "pv scaffold" "pv score" "pv status" "pv tla" "pv unlock" "pv validate" "pv verify-bindings" "pv verify-pipeline" "pv verify-structure" "qa" "qualify" "quant-preservation-lint" "quantize" "rag demo" "rag extract-frames" "rag index" "rag info" "rag query" "rag transcribe" "react-trace-lint" "registry aliases" "registry-quota-lint" "rerank" "rm" "rm-gc-lint" "rosetta chain" "rosetta compare-inference" "rosetta convert" "rosetta diff-tensors" "rosetta fingerprint" "rosetta inspect" "rosetta validate-stats" "rosetta verify" "run" "runs diff" "runs ls" "runs show" "serve plan" "serve run" "shard" "shared-cache-lint" "showcase" "sim emc-check" "sim emc-validate" "sim help" "sim list-emc" "sim render" "sim run" "sim validate" "sim verify" "sim version" "stamp" "tensors" "test llm bench" "test tensor" "tokenize apply" "tokenize encode" "tokenize encode-corpus" "tokenize import-hf" "tokenize plan" "tokenize repair-manifest" "tokenize train" "tool-use-lint" "trace" "train apply" "train archive" "train cluster-status" "train halving" "train plan" "train submit" "train sweep" "train watch" "tree" "tui" "tune" "typical-p-lint" "unified-search-lint" "unshard" "validate" "validate-manifest" "zram benchmark" "zram create" "zram remove" "zram status" ) ;
+        sh:minCount 265 ;
+        sh:maxCount 265 ;
+        sh:in ( "attn-parity-lint" "attn-viz-lint" "audio-inspect-lint" "awq-lint" "beat-run" "bench" "canary check" "canary create" "capability" "cbtop" "cgp baseline" "cgp bench" "cgp compete" "cgp contract generate" "cgp contract verify" "cgp diff" "cgp doctor" "cgp explain" "cgp profile binary" "cgp profile compare" "cgp profile cublas" "cgp profile kernel" "cgp profile library" "cgp profile metal" "cgp profile parallel" "cgp profile python" "cgp profile quant" "cgp profile scalar" "cgp profile scaling" "cgp profile simd" "cgp profile wasm" "cgp profile wgpu" "cgp roofline" "cgp trace" "cgp tui" "chat" "check" "check-finite-lint" "code" "compare-hf" "compile" "convert" "data audit" "data balance" "data decontaminate" "data dedup" "data split" "data x convert" "data x dedup" "data x drift compare" "data x drift detect" "data x drift merge" "data x drift report" "data x drift sketch" "data x fed manifest" "data x fed plan" "data x fed split" "data x fed verify" "data x filter-text" "data x fim" "data x head" "data x import local" "data x info" "data x mix" "data x quality check" "data x quality profiles" "data x quality report" "data x quality score" "data x registry delete" "data x registry init" "data x registry list" "data x registry pull" "data x registry push" "data x registry search" "data x registry show-info" "data x repl" "data x schema" "data x view" "dataset audio-inspect" "ddp-metrics-lint" "debug" "debug embed-viz" "decrypt" "devices" "diagnose" "diff" "distill" "dry-sampling-lint" "embed" "embed-viz-lint" "embeddings-lint" "encrypt" "eval" "experiment view" "explain" "explain-token-lint" "export" "finetune" "flow" "fp8-lint" "gbnf-lint" "gptq-lint" "gpu" "gpu-memtrace-lint" "grad-norm" "hang-trace-lint" "hex" "imatrix-lint" "import" "inspect" "kernel parity" "kv-timeline-lint" "lint" "list" "manifest" "mcp" "merge" "modelfile parse" "monitor" "nccl-diag-lint" "nf4-lint" "ollama-chat-lint" "ollama-tools-lint" "oom-lint" "oracle" "otlp-lint" "parity" "pipeline apply" "pipeline plan" "pipeline status" "pipeline validate" "ppl" "pretrain" "profile" "prometheus-lint" "prune" "ptx" "ptx-map" "publish" "pull" "pv audit" "pv book" "pv census" "pv certify" "pv challenge check" "pv challenge gen" "pv check-parity" "pv codegen" "pv coq" "pv coverage" "pv diff" "pv discharge check" "pv discharge gen-axioms" "pv discharge label-ratchet" "pv discharge run" "pv equations" "pv explain" "pv extract" "pv extract-pytorch" "pv flux" "pv fuzz" "pv generate" "pv graph" "pv infer" "pv invariants" "pv kaizen" "pv kani" "pv lean" "pv lean-status" "pv lint" "pv migrate" "pv mirai" "pv obligations" "pv ontology export" "pv ontology tbox" "pv pipeline" "pv probar" "pv proof-status" "pv query" "pv roofline" "pv scaffold" "pv score" "pv status" "pv tla" "pv unlock" "pv validate" "pv verify-bindings" "pv verify-pipeline" "pv verify-structure" "qa" "qualify" "quant-preservation-lint" "quantize" "rag demo" "rag extract-frames" "rag index" "rag info" "rag query" "rag transcribe" "react-trace-lint" "registry aliases" "registry-quota-lint" "rerank" "rm" "rm-gc-lint" "rosetta chain" "rosetta compare-inference" "rosetta convert" "rosetta diff-tensors" "rosetta fingerprint" "rosetta inspect" "rosetta validate-stats" "rosetta verify" "run" "runs diff" "runs ls" "runs show" "serve plan" "serve run" "shard" "shared-cache-lint" "showcase" "sim emc-check" "sim emc-validate" "sim help" "sim list-emc" "sim render" "sim repair" "sim run" "sim validate" "sim verify" "sim version" "stamp" "tensors" "test llm bench" "test tensor" "tokenize apply" "tokenize encode" "tokenize encode-corpus" "tokenize import-hf" "tokenize plan" "tokenize repair-manifest" "tokenize train" "tool-use-lint" "trace" "train apply" "train archive" "train cluster-status" "train halving" "train plan" "train submit" "train sweep" "train watch" "tree" "tui" "tune" "typical-p-lint" "unified-search-lint" "unshard" "validate" "validate-manifest" "zram benchmark" "zram create" "zram remove" "zram status" ) ;
     ] ;
     sh:property [
         sh:path <https://ont.paiml.dev/v1alpha1/bin/unledgeredCommand> ;
@@ -173,9 +173,9 @@
     ] ;
     sh:property [
         sh:path <https://ont.paiml.dev/v1alpha1/bin/command> ;
-        sh:minCount 264 ;
-        sh:maxCount 264 ;
-        sh:in ( "attn-parity-lint" "attn-viz-lint" "audio-inspect-lint" "awq-lint" "beat-run" "bench" "canary check" "canary create" "capability" "cbtop" "cgp baseline" "cgp bench" "cgp compete" "cgp contract generate" "cgp contract verify" "cgp diff" "cgp doctor" "cgp explain" "cgp profile binary" "cgp profile compare" "cgp profile cublas" "cgp profile kernel" "cgp profile library" "cgp profile metal" "cgp profile parallel" "cgp profile python" "cgp profile quant" "cgp profile scalar" "cgp profile scaling" "cgp profile simd" "cgp profile wasm" "cgp profile wgpu" "cgp roofline" "cgp trace" "cgp tui" "chat" "check" "check-finite-lint" "code" "compare-hf" "compile" "convert" "data audit" "data balance" "data decontaminate" "data dedup" "data split" "data x convert" "data x dedup" "data x drift compare" "data x drift detect" "data x drift merge" "data x drift report" "data x drift sketch" "data x fed manifest" "data x fed plan" "data x fed split" "data x fed verify" "data x filter-text" "data x fim" "data x head" "data x import local" "data x info" "data x mix" "data x quality check" "data x quality profiles" "data x quality report" "data x quality score" "data x registry delete" "data x registry init" "data x registry list" "data x registry pull" "data x registry push" "data x registry search" "data x registry show-info" "data x repl" "data x schema" "data x view" "dataset audio-inspect" "ddp-metrics-lint" "debug" "debug embed-viz" "decrypt" "devices" "diagnose" "diff" "distill" "dry-sampling-lint" "embed" "embed-viz-lint" "embeddings-lint" "encrypt" "eval" "experiment view" "explain" "explain-token-lint" "export" "finetune" "flow" "fp8-lint" "gbnf-lint" "gptq-lint" "gpu" "gpu-memtrace-lint" "grad-norm" "hang-trace-lint" "hex" "imatrix-lint" "import" "inspect" "kernel parity" "kv-timeline-lint" "lint" "list" "manifest" "mcp" "merge" "modelfile parse" "monitor" "nccl-diag-lint" "nf4-lint" "ollama-chat-lint" "ollama-tools-lint" "oom-lint" "oracle" "otlp-lint" "parity" "pipeline apply" "pipeline plan" "pipeline status" "pipeline validate" "ppl" "pretrain" "profile" "prometheus-lint" "prune" "ptx" "ptx-map" "publish" "pull" "pv audit" "pv book" "pv census" "pv certify" "pv challenge check" "pv challenge gen" "pv check-parity" "pv codegen" "pv coq" "pv coverage" "pv diff" "pv discharge check" "pv discharge gen-axioms" "pv discharge label-ratchet" "pv discharge run" "pv equations" "pv explain" "pv extract" "pv extract-pytorch" "pv flux" "pv fuzz" "pv generate" "pv graph" "pv infer" "pv invariants" "pv kaizen" "pv kani" "pv lean" "pv lean-status" "pv lint" "pv migrate" "pv mirai" "pv obligations" "pv ontology export" "pv ontology tbox" "pv pipeline" "pv probar" "pv proof-status" "pv query" "pv roofline" "pv scaffold" "pv score" "pv status" "pv tla" "pv unlock" "pv validate" "pv verify-bindings" "pv verify-pipeline" "pv verify-structure" "qa" "qualify" "quant-preservation-lint" "quantize" "rag demo" "rag extract-frames" "rag index" "rag info" "rag query" "rag transcribe" "react-trace-lint" "registry aliases" "registry-quota-lint" "rerank" "rm" "rm-gc-lint" "rosetta chain" "rosetta compare-inference" "rosetta convert" "rosetta diff-tensors" "rosetta fingerprint" "rosetta inspect" "rosetta validate-stats" "rosetta verify" "run" "runs diff" "runs ls" "runs show" "serve plan" "serve run" "shard" "shared-cache-lint" "showcase" "sim emc-check" "sim emc-validate" "sim help" "sim list-emc" "sim render" "sim run" "sim validate" "sim verify" "sim version" "stamp" "tensors" "test llm bench" "test tensor" "tokenize apply" "tokenize encode" "tokenize encode-corpus" "tokenize import-hf" "tokenize plan" "tokenize repair-manifest" "tokenize train" "tool-use-lint" "trace" "train apply" "train archive" "train cluster-status" "train halving" "train plan" "train submit" "train sweep" "train watch" "tree" "tui" "tune" "typical-p-lint" "unified-search-lint" "unshard" "validate" "validate-manifest" "zram benchmark" "zram create" "zram remove" "zram status" ) ;
+        sh:minCount 265 ;
+        sh:maxCount 265 ;
+        sh:in ( "attn-parity-lint" "attn-viz-lint" "audio-inspect-lint" "awq-lint" "beat-run" "bench" "canary check" "canary create" "capability" "cbtop" "cgp baseline" "cgp bench" "cgp compete" "cgp contract generate" "cgp contract verify" "cgp diff" "cgp doctor" "cgp explain" "cgp profile binary" "cgp profile compare" "cgp profile cublas" "cgp profile kernel" "cgp profile library" "cgp profile metal" "cgp profile parallel" "cgp profile python" "cgp profile quant" "cgp profile scalar" "cgp profile scaling" "cgp profile simd" "cgp profile wasm" "cgp profile wgpu" "cgp roofline" "cgp trace" "cgp tui" "chat" "check" "check-finite-lint" "code" "compare-hf" "compile" "convert" "data audit" "data balance" "data decontaminate" "data dedup" "data split" "data x convert" "data x dedup" "data x drift compare" "data x drift detect" "data x drift merge" "data x drift report" "data x drift sketch" "data x fed manifest" "data x fed plan" "data x fed split" "data x fed verify" "data x filter-text" "data x fim" "data x head" "data x import local" "data x info" "data x mix" "data x quality check" "data x quality profiles" "data x quality report" "data x quality score" "data x registry delete" "data x registry init" "data x registry list" "data x registry pull" "data x registry push" "data x registry search" "data x registry show-info" "data x repl" "data x schema" "data x view" "dataset audio-inspect" "ddp-metrics-lint" "debug" "debug embed-viz" "decrypt" "devices" "diagnose" "diff" "distill" "dry-sampling-lint" "embed" "embed-viz-lint" "embeddings-lint" "encrypt" "eval" "experiment view" "explain" "explain-token-lint" "export" "finetune" "flow" "fp8-lint" "gbnf-lint" "gptq-lint" "gpu" "gpu-memtrace-lint" "grad-norm" "hang-trace-lint" "hex" "imatrix-lint" "import" "inspect" "kernel parity" "kv-timeline-lint" "lint" "list" "manifest" "mcp" "merge" "modelfile parse" "monitor" "nccl-diag-lint" "nf4-lint" "ollama-chat-lint" "ollama-tools-lint" "oom-lint" "oracle" "otlp-lint" "parity" "pipeline apply" "pipeline plan" "pipeline status" "pipeline validate" "ppl" "pretrain" "profile" "prometheus-lint" "prune" "ptx" "ptx-map" "publish" "pull" "pv audit" "pv book" "pv census" "pv certify" "pv challenge check" "pv challenge gen" "pv check-parity" "pv codegen" "pv coq" "pv coverage" "pv diff" "pv discharge check" "pv discharge gen-axioms" "pv discharge label-ratchet" "pv discharge run" "pv equations" "pv explain" "pv extract" "pv extract-pytorch" "pv flux" "pv fuzz" "pv generate" "pv graph" "pv infer" "pv invariants" "pv kaizen" "pv kani" "pv lean" "pv lean-status" "pv lint" "pv migrate" "pv mirai" "pv obligations" "pv ontology export" "pv ontology tbox" "pv pipeline" "pv probar" "pv proof-status" "pv query" "pv roofline" "pv scaffold" "pv score" "pv status" "pv tla" "pv unlock" "pv validate" "pv verify-bindings" "pv verify-pipeline" "pv verify-structure" "qa" "qualify" "quant-preservation-lint" "quantize" "rag demo" "rag extract-frames" "rag index" "rag info" "rag query" "rag transcribe" "react-trace-lint" "registry aliases" "registry-quota-lint" "rerank" "rm" "rm-gc-lint" "rosetta chain" "rosetta compare-inference" "rosetta convert" "rosetta diff-tensors" "rosetta fingerprint" "rosetta inspect" "rosetta validate-stats" "rosetta verify" "run" "runs diff" "runs ls" "runs show" "serve plan" "serve run" "shard" "shared-cache-lint" "showcase" "sim emc-check" "sim emc-validate" "sim help" "sim list-emc" "sim render" "sim repair" "sim run" "sim validate" "sim verify" "sim version" "stamp" "tensors" "test llm bench" "test tensor" "tokenize apply" "tokenize encode" "tokenize encode-corpus" "tokenize import-hf" "tokenize plan" "tokenize repair-manifest" "tokenize train" "tool-use-lint" "trace" "train apply" "train archive" "train cluster-status" "train halving" "train plan" "train submit" "train sweep" "train watch" "tree" "tui" "tune" "typical-p-lint" "unified-search-lint" "unshard" "validate" "validate-manifest" "zram benchmark" "zram create" "zram remove" "zram status" ) ;
     ] ;
     sh:property [
         sh:path <https://ont.paiml.dev/v1alpha1/bin/ledgerOrphan> ;
@@ -908,9 +908,9 @@
     ] ;
     sh:property [
         sh:path <https://ont.paiml.dev/v1alpha1/bin/command> ;
-        sh:minCount 12 ;
-        sh:maxCount 12 ;
-        sh:in ( "course-flow" "emc-check" "emc-validate" "help" "list-emc" "pr-flow" "render" "repo-flow" "run" "validate" "verify" "version" ) ;
+        sh:minCount 13 ;
+        sh:maxCount 13 ;
+        sh:in ( "course-flow" "emc-check" "emc-validate" "help" "list-emc" "pr-flow" "render" "repair" "repo-flow" "run" "validate" "verify" "version" ) ;
     ] ;
     sh:property [
         sh:path <https://ont.paiml.dev/v1alpha1/bin/route> ;
@@ -2808,6 +2808,132 @@
         sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:in ( "true"^^<http://www.w3.org/2001/XMLSchema#boolean> ) ;
+    ] ;
+.
+
+<https://ont.paiml.dev/v1alpha1/shape/sim-manifest-v1-shape> a sh:NodeShape ;
+    sh:targetClass <https://paiml.com/sim#SimManifest> ;
+    sh:closed true ;
+    sh:ignoredProperties ( <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ) ;
+    sh:property [
+        sh:path <https://paiml.com/sim#sim_version> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "1.0" ) ;
+    ] ;
+    sh:property [
+        sh:path <https://paiml.com/sim#kind> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "simulation" "game" ) ;
+    ] ;
+    sh:property [
+        sh:path <https://paiml.com/sim#id> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#string> ;
+        sh:pattern "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" ;
+    ] ;
+    sh:property [
+        sh:path <https://paiml.com/sim#title> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#string> ;
+        sh:minLength 1 ;
+    ] ;
+    sh:property [
+        sh:path <https://paiml.com/sim#seed> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ;
+        sh:pattern "^(0|[1-9][0-9]*)$" ;
+    ] ;
+    sh:property [
+        sh:path <https://paiml.com/sim#integrator> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:class <https://paiml.com/sim#Integrator> ;
+    ] ;
+    sh:property [
+        sh:path <https://paiml.com/sim#parameter> ;
+        sh:class <https://paiml.com/sim#Parameter> ;
+    ] ;
+    sh:property [
+        sh:path <https://paiml.com/sim#contract> ;
+        sh:minCount 1 ;
+        sh:class <https://paiml.com/sim#Contract> ;
+    ] ;
+.
+
+<https://ont.paiml.dev/v1alpha1/shape/sim-integrator-v1-shape> a sh:NodeShape ;
+    sh:targetClass <https://paiml.com/sim#Integrator> ;
+    sh:closed true ;
+    sh:ignoredProperties ( <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ) ;
+    sh:property [
+        sh:path <https://paiml.com/sim#method> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "rk4" "symplectic_euler" "velocity_verlet" ) ;
+    ] ;
+    sh:property [
+        sh:path <https://paiml.com/sim#dt_ns> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ;
+        sh:pattern "^[1-9][0-9]*$" ;
+    ] ;
+    sh:property [
+        sh:path <https://paiml.com/sim#max_substeps> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ;
+        sh:pattern "^[1-9][0-9]*$" ;
+    ] ;
+.
+
+<https://ont.paiml.dev/v1alpha1/shape/sim-parameter-v1-shape> a sh:NodeShape ;
+    sh:targetClass <https://paiml.com/sim#Parameter> ;
+    sh:closed true ;
+    sh:ignoredProperties ( <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ) ;
+    sh:property [
+        sh:path <https://paiml.com/sim#id> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#string> ;
+        sh:minLength 1 ;
+    ] ;
+    sh:property [
+        sh:path <https://paiml.com/sim#unit> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#string> ;
+        sh:minLength 1 ;
+    ] ;
+.
+
+<https://ont.paiml.dev/v1alpha1/shape/sim-contract-v1-shape> a sh:NodeShape ;
+    sh:targetClass <https://paiml.com/sim#Contract> ;
+    sh:closed true ;
+    sh:ignoredProperties ( <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ) ;
+    sh:property [
+        sh:path <https://paiml.com/sim#id> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#string> ;
+        sh:minLength 1 ;
+    ] ;
+    sh:property [
+        sh:path <https://paiml.com/sim#kind> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "parameter_invariant" "runtime_invariant" ) ;
+    ] ;
+    sh:property [
+        sh:path <https://paiml.com/sim#expr> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#string> ;
+        sh:minLength 1 ;
     ] ;
 .
 
