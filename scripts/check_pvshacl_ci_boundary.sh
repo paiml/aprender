@@ -690,8 +690,19 @@ strip_yaml_comments() {
       in_block = 0
       block_indent = -1
       q = ""
+      flow_depth = 0
       heredoc_delim = ""
       heredoc_strip_tabs = 0
+    }
+    function is_yaml_quote_start(p, fd) {
+      # Strip trailing YAML node properties (&anchor / !tag / !!str) before the quote.
+      while (p ~ /(^|[[:space:]:,\[\]{}])(&[^[:space:],\[\]{}]+|![^[:space:],\[\]{}]*)[[:space:]]+$/) {
+        sub(/(&[^[:space:],\[\]{}]+|![^[:space:],\[\]{}]*)[[:space:]]+$/, "", p)
+      }
+      if (fd > 0) {
+        return (p ~ /(^[[:space:]]*$|[,\[\]{:][[:space:]]*$)/)
+      }
+      return (p ~ /(^[[:space:]]*(-[[:space:]]+)*$|:[[:space:]]+$)/)
     }
     function strip_comment(s,    i, c, prev, out) {
       out = ""
@@ -706,12 +717,16 @@ strip_yaml_comments() {
           } else if (in_block && c == "\047" && prev == "$") {
             q = "$\047"
             out = out c
-          } else if ((c == "\"" || c == "\047") && (in_block || substr(s, 1, i - 1) ~ /(^[[:space:]]*$|[[:space:]]*-[[:space:]]+$|:[[:space:]]+$|[,\[{][[:space:]]*$)/)) { # yaml_plain_quote_guard
+          } else if ((c == "\"" || c == "\047") && (in_block || is_yaml_quote_start(substr(s, 1, i - 1), flow_depth))) { # yaml_plain_quote_guard
             q = c
             out = out c
           } else if (c == "#" && (i == 1 || prev == " " || prev == "\t")) {
             break
           } else {
+            if (!in_block) {
+              if (c == "[" || c == "{") flow_depth++
+              else if ((c == "]" || c == "}") && flow_depth > 0) flow_depth--
+            }
             out = out c
           }
         } else if (q == "\"") {
@@ -2578,6 +2593,60 @@ YML
   rc=$?
   assert_case "plain YAML scalar space-preceded apostrophe does not hide make shacl-parity" 1 "shacl-parity" "$rc" "$out"
 
+  cat >"${td}/ci_plain_dash_apostrophe.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - name: Tests - '90s
+        run: |
+          echo 'issue #1' && make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_plain_dash_apostrophe.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "plain YAML scalar dash-preceded apostrophe does not hide make shacl-parity" 1 "shacl-parity" "$rc" "$out"
+
+  cat >"${td}/ci_plain_comma_apostrophe.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - name: Tests, '90s
+        run: |
+          echo 'issue #1' && make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_plain_comma_apostrophe.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "plain YAML scalar comma-preceded apostrophe does not hide make shacl-parity" 1 "shacl-parity" "$rc" "$out"
+
+  cat >"${td}/ci_yaml_anchor_quote.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: &a "echo a #b; make shacl-parity"
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_yaml_anchor_quote.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "anchored quoted YAML scalar with # + make shacl-parity caught" 1 "shacl-parity" "$rc" "$out"
+
+  cat >"${td}/ci_yaml_tag_quote.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: !!str "echo a #b; make shacl-parity"
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_yaml_tag_quote.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "tagged quoted YAML scalar with # + make shacl-parity caught" 1 "shacl-parity" "$rc" "$out"
+
+  cat >"${td}/ci_yaml_json_flow_quote.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - {"run":"echo a #b; make shacl-parity"}
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_yaml_json_flow_quote.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "JSON-style flow mapping no-space colon quote with # + make shacl-parity caught" 1 "shacl-parity" "$rc" "$out"
+
   cat >"${td}/ci_shacl_backslash.yml" <<'YML'
 jobs:
   p:
@@ -2691,7 +2760,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 137 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 142 ]
 }
 
 run_mutants() {
