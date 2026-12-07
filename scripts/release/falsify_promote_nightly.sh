@@ -428,7 +428,9 @@ grp_execute_body() {
 
 table() {
     local jobs="${PROMOTE_FALSIFY_JOBS:-4}"
-    case "$jobs" in ''|*[!0-9]*|0) echo "falsify_promote_nightly: PROMOTE_FALSIFY_JOBS='$jobs' is not a positive integer" >&2; fail=$((fail + 1)); return 1 ;; esac
+    # Reject empty, non-digit, and ALL-ZERO values (0, 00, ...): any of them would spin the slot wait forever.
+    case "$jobs" in ''|*[!0-9]*) echo "falsify_promote_nightly: PROMOTE_FALSIFY_JOBS='$jobs' is not a positive integer" >&2; fail=$((fail + 1)); return 1 ;; esac
+    [ -n "${jobs//0/}" ] || { echo "falsify_promote_nightly: PROMOTE_FALSIFY_JOBS='$jobs' is not a positive integer" >&2; fail=$((fail + 1)); return 1; }
     local groups=(
         grp_green_usage
         grp_hide_sha
@@ -480,7 +482,8 @@ run_table() {
 
 mutants() {
     local m names bad=0 mut n=0 jobs="${PROMOTE_FALSIFY_JOBS:-4}" idx=0 mrc
-    case "$jobs" in ''|*[!0-9]*|0) echo "falsify_promote_nightly: PROMOTE_FALSIFY_JOBS='$jobs' is not a positive integer" >&2; return 2 ;; esac
+    case "$jobs" in ''|*[!0-9]*) echo "falsify_promote_nightly: PROMOTE_FALSIFY_JOBS='$jobs' is not a positive integer" >&2; return 2 ;; esac
+    [ -n "${jobs//0/}" ] || { echo "falsify_promote_nightly: PROMOTE_FALSIFY_JOBS='$jobs' is not a positive integer" >&2; return 2; }
     names=$(grep -o '# CHK:[a-z_]*' "$SUBJECT" | sort -u | sed 's/# CHK://')
     [ -n "$names" ] || { echo "falsify_promote_nightly: no CHK markers in $SUBJECT -- nothing to mutate" >&2; return 1; }
     for m in $names; do

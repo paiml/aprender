@@ -55,7 +55,9 @@ if [ "${1:-}" = "--self-test" ]; then
     esac
   }
   JOBS="${PUSH_REUSE_JOBS:-4}"
-  case "$JOBS" in ''|*[!0-9]*|0) echo "check_ci_push_reuse: PUSH_REUSE_JOBS='$JOBS' is not a positive count"; rm -rf "${work:?}"; exit 1 ;; esac
+  # Reject empty, non-digit, and ALL-ZERO values (0, 00, ...): any of them would spin the slot wait forever.
+  case "$JOBS" in ''|*[!0-9]*) echo "check_ci_push_reuse: PUSH_REUSE_JOBS='$JOBS' is not a positive count"; rm -rf "${work:?}"; exit 1 ;; esac
+  [ -n "${JOBS//0/}" ] || { echo "check_ci_push_reuse: PUSH_REUSE_JOBS='$JOBS' is not a positive count"; rm -rf "${work:?}"; exit 1; }
   # A red table kills every mutant for free: the unmutated table AND an unmutated copy of each
   # subject in $work must stay green first. Run the base table and 3 controls together (bounded by JOBS).
   ( PUSH_REUSE_IN_SELFTEST=1 timeout "$RUN_TIMEOUT" bash "$0" >/dev/null 2>&1; echo $? >"$work/base.rc" ) &

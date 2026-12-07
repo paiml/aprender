@@ -46,7 +46,9 @@ check_real_surface() {
 # Run all independent code mutants, table control, and table mutants with bounded
 # parallelism (each in its own $W/j-<idx> dir), then print every verdict in declaration order.
 JOBS="${CHECK_REVIEW_TIER_JOBS:-4}"
-case "$JOBS" in ''|*[!0-9]*|0) echo "FAIL  CHECK_REVIEW_TIER_JOBS='$JOBS' is not a positive integer"; exit 2 ;; esac
+# Reject empty, non-digit, and ALL-ZERO values (0, 00, 000...): any of them would leave wait_slot spinning forever.
+case "$JOBS" in ''|*[!0-9]*) echo "FAIL  CHECK_REVIEW_TIER_JOBS='$JOBS' is not a positive integer"; exit 2 ;; esac
+[ -n "${JOBS//0/}" ] || { echo "FAIL  CHECK_REVIEW_TIER_JOBS='$JOBS' is not a positive integer"; exit 2; }
 JOB_N=0
 
 wait_slot() {
