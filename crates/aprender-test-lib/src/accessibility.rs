@@ -220,6 +220,11 @@ impl Default for AccessibilityConfig {
 }
 
 /// Result of an accessibility audit
+///
+/// Construct via [`AccessibilityAudit::new`] or [`AccessibilityValidator::audit`].
+/// Callers that populate public fields manually without calling `check_*` or
+/// [`AccessibilityAudit::add_issue`] should call [`AccessibilityAudit::mark_measured`]
+/// so [`CategoryScores::from_audits`] treats the audit as measured.
 #[derive(Debug, Clone)]
 pub struct AccessibilityAudit {
     /// Contrast analysis results
@@ -251,6 +256,14 @@ impl AccessibilityAudit {
             issues: Vec::new(),
             measured: false,
         }
+    }
+
+    /// Mark this audit as having executed at least one accessibility check.
+    ///
+    /// Needed when populating public fields directly instead of calling
+    /// `check_*`, [`Self::add_issue`], or [`AccessibilityValidator::audit`].
+    pub fn mark_measured(&mut self) {
+        self.measured = true;
     }
 
     /// Whether at least one accessibility check or finding has been recorded.
@@ -600,8 +613,9 @@ fn is_raw_text_close(bytes: &[u8], i: usize, needle: &[u8]) -> bool {
         )
 }
 
-/// Byte offset of the matching `</script` or `</style` end tag (HTML5 raw-text
-/// elements §13.2.5.12–13), or `html.len()` if unclosed.
+/// Byte offset of the matching end tag for an HTML5 raw-text / RCDATA element
+/// (`<script>`, `<style>`, `<textarea>`, `<title>`, `<xmp>`, `<iframe>`,
+/// `<noembed>`, `<noframes>`; HTML5 §13.2.5.12–13), or `html.len()` if unclosed.
 fn raw_text_end(html: &str, start: usize, tag_name: &str) -> usize {
     let bytes = html.as_bytes();
     let needle = tag_name.as_bytes();
@@ -623,55 +637,199 @@ fn is_raw_text_opener(tag: &Tag<'_>, in_foreign: bool) -> bool {
         )
 }
 
-fn is_foreign_root(name: &str) -> bool {
-    name == "svg" || name == "math"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForeignFrame {
+    Foreign(&'static str),
+    HtmlPoint(&'static str),
 }
 
-/// Update `<template>` and foreign (`<svg>`/`<math>`) nesting depths for `tag`,
-/// setting `tag.in_foreign` and returning `true` when `tag` is active (not
-/// inside an inert `<template>`).
+fn foreign_root_name(name: &str) -> Option<&'static str> {
+    match name {
+        "svg" => Some("svg"),
+        "math" => Some("math"),
+        _ => None,
+    }
+}
+
+/// HTML5 §13.2.6.5 HTML / MathML text integration points inside `<svg>`/`<math>`.
+const HTML_INTEGRATION_POINTS: &[(&str, &str)] = &[
+    ("svg", "foreignobject"),
+    ("svg", "desc"),
+    ("svg", "title"),
+    ("math", "mi"),
+    ("math", "mo"),
+    ("math", "mn"),
+    ("math", "ms"),
+    ("math", "mtext"),
+    ("math", "annotation-xml"),
+];
+
+fn html_integration_point(foreign_ns: &str, name: &str) -> Option<&'static str> {
+    HTML_INTEGRATION_POINTS
+        .iter()
+        .find_map(|&(ns, tag)| (ns == foreign_ns && tag == name).then_some(tag))
+}
+
+/// HTML5 §13.2.6.5 "in foreign content" breakout start tags.
+const FOREIGN_BREAKOUT_TAGS: &[&str] = &[
+    "b",
+    "big",
+    "blockquote",
+    "body",
+    "br",
+    "center",
+    "code",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "embed",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "hr",
+    "i",
+    "img",
+    "li",
+    "listing",
+    "menu",
+    "meta",
+    "nobr",
+    "ol",
+    "p",
+    "pre",
+    "ruby",
+    "s",
+    "small",
+    "span",
+    "strong",
+    "strike",
+    "sub",
+    "sup",
+    "table",
+    "tt",
+    "u",
+    "ul",
+    "var",
+];
+
+fn is_foreign_breakout(name: &str) -> bool {
+    FOREIGN_BREAKOUT_TAGS.contains(&name)
+}
+
+fn current_foreign_ns(stack: &[ForeignFrame]) -> Option<&'static str> {
+    match stack.last() {
+        Some(ForeignFrame::Foreign(ns)) => Some(ns),
+        _ => None,
+    }
+}
+
+fn pop_to_foreign(stack: &mut Vec<ForeignFrame>, target: &str) {
+    if let Some(pos) = stack
+        .iter()
+        .rposition(|f| matches!(f, ForeignFrame::Foreign(ns) if *ns == target))
+    {
+        stack.truncate(pos);
+    }
+}
+
+fn track_foreign_tag(tag: &mut Tag<'_>, foreign_stack: &mut Vec<ForeignFrame>, ns: &str) {
+    if !tag.closing && is_foreign_breakout(&tag.name) {
+        while matches!(foreign_stack.last(), Some(ForeignFrame::Foreign(_))) {
+            foreign_stack.pop();
+        }
+        tag.in_foreign = false;
+        return;
+    }
+    if tag.closing {
+        if let Some(root) = foreign_root_name(&tag.name) {
+            pop_to_foreign(foreign_stack, root);
+        }
+        tag.in_foreign = current_foreign_ns(foreign_stack).is_some();
+        return;
+    }
+    tag.in_foreign = true;
+    if tag.self_closing {
+        return;
+    }
+    if let Some(pt) = html_integration_point(ns, &tag.name) {
+        foreign_stack.push(ForeignFrame::HtmlPoint(pt));
+    } else if let Some(root) = foreign_root_name(&tag.name) {
+        foreign_stack.push(ForeignFrame::Foreign(root));
+    }
+}
+
+fn track_html_tag(
+    tag: &mut Tag<'_>,
+    foreign_stack: &mut Vec<ForeignFrame>,
+    template_depth: &mut usize,
+) -> bool {
+    if !tag.closing && tag.name == "template" {
+        if !tag.self_closing {
+            *template_depth = 1;
+        }
+        return false;
+    }
+    if tag.closing {
+        if matches!(foreign_stack.last(), Some(ForeignFrame::HtmlPoint(pt)) if *pt == tag.name) {
+            foreign_stack.pop();
+            tag.in_foreign = false;
+        } else if let Some(root) = foreign_root_name(&tag.name) {
+            pop_to_foreign(foreign_stack, root);
+            tag.in_foreign = current_foreign_ns(foreign_stack).is_some();
+        } else {
+            tag.in_foreign = false;
+        }
+        return true;
+    }
+    tag.in_foreign = false;
+    if !tag.self_closing {
+        if let Some(root) = foreign_root_name(&tag.name) {
+            foreign_stack.push(ForeignFrame::Foreign(root));
+        }
+    }
+    true
+}
+
+/// Update `<template>` and foreign (`<svg>`/`<math>`, including HTML integration
+/// points and HTML5 breakout tags) nesting state for `tag`, setting
+/// `tag.in_foreign` and returning `true` when `tag` is active (not inside an
+/// inert HTML `<template>`).
 fn track_tag_context(
     tag: &mut Tag<'_>,
-    foreign_depth: &mut usize,
+    foreign_stack: &mut Vec<ForeignFrame>,
     template_depth: &mut usize,
 ) -> bool {
     if *template_depth > 0 {
         if tag.name == "template" {
             if tag.closing {
                 *template_depth -= 1;
-            } else {
+            } else if !tag.self_closing {
                 *template_depth += 1;
             }
         }
         return false;
     }
-    if !tag.closing && tag.name == "template" {
-        *template_depth = 1;
-        return false;
+    if let Some(ns) = current_foreign_ns(foreign_stack) {
+        track_foreign_tag(tag, foreign_stack, ns);
+        return true;
     }
-    if is_foreign_root(&tag.name) {
-        if tag.closing {
-            *foreign_depth = foreign_depth.saturating_sub(1);
-            tag.in_foreign = *foreign_depth > 0;
-        } else {
-            tag.in_foreign = *foreign_depth > 0;
-            if !tag.self_closing {
-                *foreign_depth += 1;
-            }
-        }
-    } else {
-        tag.in_foreign = *foreign_depth > 0;
-    }
-    true
+    track_html_tag(tag, foreign_stack, template_depth)
 }
 
 /// Every active tag in document order. HTML comments (`<!-- ... -->`, `<!-->`,
 /// `<!--->`, `--!>`), raw text/RCDATA inside `<script>`, `<style>`, `<textarea>`,
-/// and `<title>` elements, inert `<template>` subtrees, a `<` not followed by a
-/// letter (or `/` and a letter), or a tag with no closing `>`, are skipped.
+/// `<title>`, `<xmp>`, `<iframe>`, `<noembed>`, and `<noframes>` elements (when
+/// in HTML parsing mode), inert HTML `<template>` subtrees, a `<` not followed
+/// by a letter (or `/` and a letter), or a tag with no closing `>`, are skipped.
 fn scan_tags(html: &str) -> Vec<Tag<'_>> {
     let mut tags = Vec::new();
-    let mut foreign_depth = 0usize;
+    let mut foreign_stack = Vec::new();
     let mut template_depth = 0usize;
     let mut it = html.char_indices().peekable();
     while let Some((i, c)) = it.next() {
@@ -686,10 +844,11 @@ fn scan_tags(html: &str) -> Vec<Tag<'_>> {
         let Some(mut tag) = read_tag(html, i, &mut probe) else {
             continue;
         };
-        let in_foreign = foreign_depth > 0;
-        let raw_end =
-            is_raw_text_opener(&tag, in_foreign).then(|| raw_text_end(html, tag.end, &tag.name));
-        if track_tag_context(&mut tag, &mut foreign_depth, &mut template_depth) {
+        let was_in_template = template_depth > 0;
+        let active = track_tag_context(&mut tag, &mut foreign_stack, &mut template_depth);
+        let raw_end = (!was_in_template && active && is_raw_text_opener(&tag, tag.in_foreign))
+            .then(|| raw_text_end(html, tag.end, &tag.name));
+        if active {
             tags.push(tag);
         }
         it = probe;
@@ -743,23 +902,46 @@ fn markup_decode(text: &str) -> String {
     .into_owned()
 }
 
-/// `inner` with every tag and HTML comment removed.
+fn skip_markup_at(
+    inner: &str,
+    i: usize,
+    it: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    foreign_stack: &mut Vec<ForeignFrame>,
+    template_depth: &mut usize,
+) -> bool {
+    if let Some(end_pos) = comment_end(inner, i) {
+        skip_until_byte(it, end_pos);
+        return true;
+    }
+    let mut probe = it.clone();
+    let Some(mut tag) = read_tag(inner, i, &mut probe) else {
+        return false;
+    };
+    let was_in_template = *template_depth > 0;
+    let active = track_tag_context(&mut tag, foreign_stack, template_depth);
+    let raw_end = (!was_in_template && active && is_raw_text_opener(&tag, tag.in_foreign))
+        .then(|| raw_text_end(inner, tag.end, &tag.name));
+    *it = probe;
+    if let Some(end_pos) = raw_end {
+        skip_until_byte(it, end_pos);
+    }
+    true
+}
+
+/// `inner` with every tag, HTML comment, inert `<template>` subtree, and HTML
+/// raw-text element body removed.
 fn strip_tags(inner: &str) -> String {
     let mut out = String::with_capacity(inner.len());
+    let mut foreign_stack = Vec::new();
+    let mut template_depth = 0usize;
     let mut it = inner.char_indices().peekable();
     while let Some((i, c)) = it.next() {
-        if c == '<' {
-            if let Some(end_pos) = comment_end(inner, i) {
-                skip_until_byte(&mut it, end_pos);
-                continue;
-            }
-            let mut probe = it.clone();
-            if read_tag(inner, i, &mut probe).is_some() {
-                it = probe;
-                continue;
-            }
+        if c == '<' && skip_markup_at(inner, i, &mut it, &mut foreign_stack, &mut template_depth) {
+            continue;
         }
-        out.push(c);
+        if template_depth == 0 {
+            out.push(c);
+        }
     }
     out
 }
@@ -1120,6 +1302,11 @@ impl AccessibilityValidator {
                     .with_fix("Check prefers-reduced-motion media query and disable animations"),
                 );
             }
+        }
+
+        // Keyboard navigation
+        if self.config.check_keyboard {
+            audit.measured = true;
         }
 
         audit
@@ -3435,5 +3622,100 @@ mod seo_and_category_score_tests {
                 .is_some_and(|c| !c.passed),
             "inert <template><h1> must not satisfy single-h1"
         );
+    }
+
+    #[test]
+    fn html_integration_points_and_breakout_tags_restore_html_mode() {
+        for integration_case in [
+            r#"<svg><foreignObject><style>/* <!-- */</style></foreignObject></svg><img src="x.png">"#,
+            r#"<svg><desc><style><!--</style><img src="x.png"></desc></svg>"#,
+            r#"<math><mtext><style><!--</style><img src="x.png"></mtext></math>"#,
+            r#"<math><annotation-xml><style><!--</style><img src="x.png"></annotation-xml></math>"#,
+        ] {
+            let mut a11y_int = AccessibilityAudit::new();
+            a11y_int.check_markup(integration_case);
+            assert!(
+                a11y_int.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                "HTML integration point `{integration_case}` must not hide <img>"
+            );
+            let seo_int = SeoAudit::run(integration_case);
+            assert!(
+                seo_int
+                    .checks
+                    .iter()
+                    .find(|c| c.id == "image-alts")
+                    .is_some_and(|c| !c.passed),
+                "HTML integration point `{integration_case}` must fail SEO image-alts"
+            );
+        }
+
+        let breakout_raw = r#"<svg><p><style><!--</style><img src="x.png">"#;
+        let mut a11y_bo = AccessibilityAudit::new();
+        a11y_bo.check_markup(breakout_raw);
+        assert!(
+            a11y_bo.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+            "breakout <p> after unclosed <svg> must restore HTML raw-text mode"
+        );
+        let breakout_title = r#"<!doctype html><html lang="en"><head><svg><p>unclosed</p><title>Doc Title</title></head><body><h1>Hi</h1></body></html>"#;
+        let seo_bo = SeoAudit::run(breakout_title);
+        assert!(
+            seo_bo
+                .checks
+                .iter()
+                .find(|c| c.id == "title-present")
+                .is_some_and(|c| c.passed),
+            "breakout <p> after unclosed <svg> must not mark later document <title> as foreign"
+        );
+
+        let foreign_tpl = r#"<svg><template><img src="x.png"></svg>"#;
+        let mut a11y_ftpl = AccessibilityAudit::new();
+        a11y_ftpl.check_markup(foreign_tpl);
+        assert!(
+            a11y_ftpl.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+            "foreign <svg><template> must not swallow following <img>"
+        );
+    }
+
+    #[test]
+    fn strip_tags_skips_inert_template_and_raw_text_and_keyboard_audit_is_measured() {
+        for hidden_name in [
+            r#"<a href="/x"><template>Go</template></a>"#,
+            r#"<button><template>OK</template></button>"#,
+            r#"<button><style>.x{color:red}</style></button>"#,
+            r#"<button><script>alert(1)</script></button>"#,
+        ] {
+            let mut a11y_hn = AccessibilityAudit::new();
+            a11y_hn.check_markup(hidden_name);
+            assert!(
+                a11y_hn.issues.iter().any(|i| i.wcag_code == "4.1.2"),
+                "inert/raw-text `{hidden_name}` must fail WCAG 4.1.2"
+            );
+        }
+        let mut a11y_svg_btn = AccessibilityAudit::new();
+        a11y_svg_btn.check_markup("<button><svg><title>Close</title></svg></button>");
+        assert!(
+            a11y_svg_btn.issues.is_empty(),
+            "SVG <title> inside <button> should remain an accessible name"
+        );
+
+        let kb_only = AccessibilityValidator::with_config(AccessibilityConfig {
+            check_contrast: false,
+            check_focus: false,
+            check_reduced_motion: false,
+            check_keyboard: true,
+            ..AccessibilityConfig::default()
+        });
+        let kb_audit = kb_only.audit(&[], true, true);
+        assert!(
+            kb_audit.is_measured(),
+            "keyboard-only audit must be marked measured"
+        );
+        let kb_scores = CategoryScores::from_audits(&kb_audit, &SeoAudit::run(CLEAN));
+        assert_eq!(kb_scores.accessibility, 100);
+
+        let mut manual = AccessibilityAudit::new();
+        assert!(!manual.is_measured());
+        manual.mark_measured();
+        assert!(manual.is_measured());
     }
 }
