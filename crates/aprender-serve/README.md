@@ -82,7 +82,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aprender-serve = "0.76.0"
+aprender-serve = "0.76.1"
 ```
 
 ## Usage

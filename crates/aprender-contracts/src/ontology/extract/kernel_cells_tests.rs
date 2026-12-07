@@ -809,7 +809,8 @@ mod rr2 {
         build_cells(&mut g, &rows, std::slice::from_ref(&h));
         let report = validate(&g, &shapes());
         assert!(
-            g.iter().any(|t| t.subject == kc("cpu.matvec.q8_0")),
+            g.iter()
+                .any(|t| t.subject.as_iri() == Some(kc("cpu.matvec.q8_0").as_str())),
             "the cpu kernel cell was built: not vacuous"
         );
         assert!(report.conforms(), "{:#?}", report.results);

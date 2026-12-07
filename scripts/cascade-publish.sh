@@ -45,7 +45,8 @@ TIERS[10]="apr-cli"
 TIERS[11]="aprender"
 TIERS[12]="aprender-tsp aprender-monte-carlo aprender-shell"
 TIERS[13]="aprender-test-derive aprender-test-lib aprender-test-js-gen aprender-test-cli aprender-test-showcase aprender-zram-core aprender-zram-adaptive aprender-zram-generator aprender-zram-cli aprender-zram aprender-present-test-macros aprender-present-test aprender-present-lib aprender-present-cli aprender-db aprender-rag aprender-viz aprender-registry aprender-distribute aprender-simulate aprender-verify aprender-verify-ml aprender-train-shell aprender-train-inspect aprender-train-bench aprender-train-wasm aprender-contracts-cli aprender-rag-cli"
-# TIER 14 — the crates.io compatibility facades (aprender#2559).
+TIERS[14]="aprender-simulate-webgl"
+# TIER 15 — the crates.io compatibility facades (aprender#2559).
 #
 # THESE WERE NOT HERE, AND THE CASCADE STILL REPORTED SUCCESS. Tiers 1-13 are
 # EXACTLY the 70 publishable crates of the root workspace — MEASURED, zero drift
@@ -60,7 +61,7 @@ TIERS[13]="aprender-test-derive aprender-test-lib aprender-test-js-gen aprender-
 # compile for anyone. Being last makes the order LIKELY; `facade_upstream_ready`
 # below makes it TRUE — it refuses to upload a facade until the exact upstream
 # version that facade requires is live on the sparse index.
-TIERS[14]="provable-contracts provable-contracts-macros provable-contracts-cli"
+TIERS[15]="provable-contracts provable-contracts-macros provable-contracts-cli"
 
 TARGET_VERSION=$(grep -E '^version = "' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
 [ -z "$TARGET_VERSION" ] && { echo "ERROR: could not detect target version from Cargo.toml"; exit 1; }
@@ -717,7 +718,7 @@ if [ "$MODE" = "--order-check" ]; then
   echo ""
   echo "=== PUBLISH ORDER PRECONDITION (not publishing) ==="
   order_rc=0
-  for crate in ${TIERS[14]}; do
+  for crate in ${TIERS[15]}; do
     echo -n "  $crate: "
     if facade_upstream_ready "$crate"; then
       echo "READY"

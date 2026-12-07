@@ -269,6 +269,7 @@ fn kernel_symbols(g: &Graph) -> Vec<String> {
     let mut out: Vec<String> = g
         .instances_of(&ont("Symbol"))
         .into_iter()
+        .filter_map(Term::as_iri)
         .filter(|s| literal(g, s, &sym("attribute")).contains(&"kernel"))
         .filter(|s| literal(g, s, &sym("resolved")).contains(&"true"))
         .map(String::from)
@@ -289,6 +290,7 @@ fn reference_of(g: &Graph, kernel: &str) -> Option<String> {
     let mut found: Vec<&str> = g
         .instances_of(&ont("Symbol"))
         .into_iter()
+        .filter_map(Term::as_iri)
         .filter(|s| *s != kernel)
         .filter(|s| !literal(g, s, &sym("attribute")).contains(&"kernel"))
         .filter(|s| literal(g, s, &sym("resolved")).contains(&"true"))
@@ -491,8 +493,8 @@ pub fn resolve(g: &mut Graph, inputs: &Inputs) -> KernelStats {
 /// Contract; a `#[kernel]` fn is a `KernelSymbol`. One IRI in both classes would put every Contract shape on a
 /// Rust fn.
 fn symbol_and_contract(g: &Graph) -> Result<(), KernelError> {
-    let contracts: BTreeSet<&str> = g.instances_of(&ont("Contract")).into_iter().collect();
-    let mut both: Vec<&str> = g
+    let contracts: BTreeSet<&Term> = g.instances_of(&ont("Contract")).into_iter().collect();
+    let mut both: Vec<&Term> = g
         .instances_of(&ont("Symbol"))
         .into_iter()
         .chain(g.instances_of(&ont("KernelSymbol")))
@@ -501,10 +503,13 @@ fn symbol_and_contract(g: &Graph) -> Result<(), KernelError> {
     both.sort_unstable();
     match both.first() {
         None => Ok(()),
-        Some(s) => Err(KernelError {
-            file: (*s).to_string(),
-            reason: format!("kernel: {s} typed both Symbol and Contract"),
-        }),
+        Some(s) => {
+            let name = s.as_iri().map_or_else(|| s.to_string(), str::to_string);
+            Err(KernelError {
+                reason: format!("kernel: {name} typed both Symbol and Contract"),
+                file: name,
+            })
+        }
     }
 }
 
@@ -589,7 +594,9 @@ pub fn positive_control() -> bool {
     );
     !ghost.objects(&k, &kern("referenceMissing")).is_empty()
         && ok.objects(&k, &kern("referenceMissing")).is_empty()
-        && ok.instances_of(&ont("KernelSymbol")).contains(&k.as_str())
+        && ok
+            .instances_of(&ont("KernelSymbol"))
+            .contains(&&Term::iri(k))
         && parse_receipt("evidence/kernels/x/lambda.json", &foreign).is_err()
 }
 
