@@ -1548,13 +1548,13 @@ jobs:
           while read -r rid; do
             [ -n "$rid" ] || continue
             concl=$(gh api "repos/$GH_REPO/actions/runs/$rid/jobs?per_page=100" \
-              --jq '[.jobs[] | select(.name == "present" and .conclusion != null and .conclusion != "skipped")][0].conclusion // empty')
+              --jq '[.jobs[] | select(.name == "present" and .conclusion != null and .conclusion != "skipped" and any(.steps[]?; .name == "Checkout main" and .conclusion != "skipped"))][0].conclusion // empty')
             if [ -n "$concl" ]; then
               prev+=("$concl")
               [ "${#prev[@]}" -ge 6 ] && break
             fi
           done < <(gh run list --workflow nightly-quality.yml --event schedule \
-                    --status completed --limit 50 --json databaseId --jq '.[].databaseId')
+                    --status completed --limit 200 --json databaseId --jq '.[].databaseId')
           if bash scripts/review_receipts_nightly.sh --seven-nights failure "${prev[@]}"; then
             echo "::warning::seven nights not green in a row: pr-review-quorum lane reached 7-night stop (set repo variable PR_REVIEW_QUORUM_DISABLED=true to pause only this lane; nightly-quality.yml kept active for other lanes)"
           fi
