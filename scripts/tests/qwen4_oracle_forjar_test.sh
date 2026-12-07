@@ -9,10 +9,26 @@ PATCH_FILE="${ORACLE_DIR}/eval-callback-bin-dump.patch"
 MAKEFILE="${REPO_ROOT}/Makefile"
 PIN_COMMIT="74e7f44650e264c311e777cd894e24f9847dc050"
 NEW_DIR='${HOME}/src/llama.cpp-74e7f4465'
-FORBIDDEN_LLAMA_RE='(~|\$HOME|\$\{HOME\}|/home/[^/ \t]+)/llama\.cpp(/|[[:space:]]|"|'"'"'|$)'
+# Any char that cannot continue a path segment (/, space, quote, ;, &, ), |, ...) or EOL terminates the forbidden dir.
+FORBIDDEN_LLAMA_RE='(~|\$HOME|\$\{HOME\}|/home/[^/ \t]+)/llama\.cpp([^A-Za-z0-9._-]|$)'
+CB_EVAL_HUNK_RE='^@@ .* @@ bool common_debug_cb_eval[(]'
 
 fail() { printf 'FAIL  %s\n' "$1" >&2; exit 1; }
 pass() { printf 'ok    %s\n' "$1"; }
+
+# Print only the patch lines that belong to the body of common_debug_cb_eval in common/debug.cpp:
+# hunks whose @@ function context is common_debug_cb_eval (or that start at its definition line),
+# ending at the next diff/hunk header or the function's closing brace.
+cb_eval_body() {
+    awk -v hunk_re="$CB_EVAL_HUNK_RE" '
+        /^diff --git / { file = $0; cap = 0; next }
+        file !~ / b\/common\/debug\.cpp$/ { next }
+        /^@@ / { cap = ($0 ~ hunk_re); next }
+        /^[ +]bool common_debug_cb_eval\(/ { cap = 1; next }
+        cap && /^[ +]}[[:space:]]*$/ { cap = 0; next }
+        cap { print }
+    ' "$1"
+}
 
 check_forjar_reconverge() {
     local cfg="$1" td snippet verify origin src p1 p2 c1 c2
@@ -115,7 +131,7 @@ EOF
 }
 
 check_bundle() {
-    local cfg="$1" patch="$2" mk="$3" expanded
+    local cfg="$1" patch="$2" mk="$3" expanded cb_body
     [ -f "$cfg" ] || fail "missing forjar config: $cfg"
     [ -f "$patch" ] || fail "missing patch file: $patch"
     [ -f "$mk" ] || fail "missing Makefile: $mk"
@@ -169,8 +185,11 @@ check_bundle() {
     grep -Eq '^\+[[:space:]]*if \(name == "manifest\.tsv" \|\| name == "manifest\.tsv\.tmp" \|\| name == "DUMP_INCOMPLETE" \|\| name\.extension\(\) == "\.f32"\)' "$patch" || fail "patch must guard against mixing runs on existing manifest.tsv, DUMP_INCOMPLETE, or .f32"
     grep -Eq '^\+[[:space:]]*if \(!common_debug_mark_dump_incomplete\(env\)\)' "$patch" || fail "patch must write DUMP_INCOMPLETE marker before dumping begins"
     grep -Eq '^\+[[:space:]]*if \(std::fclose\(marker_f\) != 0 \|\| !marker_ok\) \{' "$patch" || fail "patch must check fclose and fputs on DUMP_INCOMPLETE marker"
-    grep -Eq '^\+[[:space:]]*if \(pimpl->dump_failed\) \{' "$patch" || fail "patch must early-return false in common_debug_cb_eval when dump_failed is set"
-    grep -Eq '^\+[[:space:]]*pimpl->dump_failed = true;' "$patch" || fail "patch must latch pimpl->dump_failed on mid-run dump failure"
+    # Scope callback checks to the common_debug_cb_eval body: finalize_dump() has its own copies of both lines.
+    cb_body="$(cb_eval_body "$patch")"
+    [ -n "$cb_body" ] || fail "patch missing common_debug_cb_eval hunks in common/debug.cpp"
+    grep -Eq '^\+[[:space:]]*if \(pimpl->dump_failed\) \{' <<<"$cb_body" || fail "patch must early-return false in common_debug_cb_eval when dump_failed is set"
+    grep -Eq '^\+[[:space:]]*pimpl->dump_failed = true;' <<<"$cb_body" || fail "patch must latch pimpl->dump_failed in common_debug_cb_eval on mid-run dump failure"
     grep -Eq '^\+[[:space:]]*if \(std::fclose\(f\) != 0 \|\| !ok\) \{' "$patch" || fail "patch must check fclose and fwrite on .f32 writes"
     grep -Eq '^\+[[:space:]]*if \(pimpl->manifest_rows\.empty\(\)\) \{' "$patch" || fail "patch must fail closed when zero tensors are dumped"
     grep -Eq '^\+[[:space:]]*if \(std::fclose\(mf\) != 0 \|\| !mf_ok\) \{' "$patch" || fail "patch must check fclose and fwrite on manifest.tsv.tmp writes"
@@ -193,6 +212,23 @@ check_bundle() {
     grep -Fq 'scripts/qwen4-oracle/forjar.yaml' "$mk" || fail "Makefile target not wired to scripts/qwen4-oracle/forjar.yaml"
 }
 
+# Mutate exactly ONE occurrence of a fixed string inside common_debug_cb_eval (never /g across the file).
+mutate_cb_eval_once() {
+    local from="$1" to="$2" src="$3" dst="$4" before after
+    awk -v hunk_re="$CB_EVAL_HUNK_RE" -v from="$from" -v to="$to" '
+        /^diff --git / { cap = 0 }
+        /^@@ / { cap = ($0 ~ hunk_re) }
+        cap && !done && (i = index($0, from)) {
+            $0 = substr($0, 1, i - 1) to substr($0, i + length(from)); done = 1
+        }
+        { print }
+    ' "$src" > "$dst"
+    before="$(grep -cF -- "$from" "$src" || true)"
+    after="$(grep -cF -- "$from" "$dst" || true)"
+    [ "$after" -eq $((before - 1)) ] || fail "self-test: cb_eval mutant must remove exactly one '$from' ($before -> $after)"
+    [ "$after" -ge 1 ] || fail "self-test: cb_eval mutant must keep finalize_dump copies of '$from'"
+}
+
 expect_reject() {
     local label="$1" want="$2" c="$3" p="$4" m="$5" out
     if out="$(bash "$0" --check "$c" "$p" "$m" 2>&1)"; then
@@ -206,11 +242,17 @@ run_self_test() {
     trap 'rm -rf "${TD:?}"' EXIT
     local c="$TD/forjar.yaml" p="$TD/eval-callback-bin-dump.patch" m="$TD/Makefile"
     cp "$FORJAR_FILE" "$c"; cp "$PATCH_FILE" "$p"; cp "$MAKEFILE" "$m"
-    # Mutants 1-7: forjar.yaml rules (each keeps earlier checks passing so its own rule fires)
+    # Mutants 1-10: forjar.yaml rules (each keeps earlier checks passing so its own rule fires)
     { cat "$FORJAR_FILE"; printf '# /home/noah/llama.cpp\n'; } > "$c"
     expect_reject 'forbidden-llama-dir' 'touches forbidden ~/llama.cpp path' "$c" "$p" "$m"
     { cat "$FORJAR_FILE"; printf '# /home/{{machine.gx10.user}}/llama.cpp\n'; } > "$c"
     expect_reject 'forbidden-template-llama-dir' 'touches forbidden ~/llama.cpp path' "$c" "$p" "$m"
+    { cat "$FORJAR_FILE"; printf '# rm -rf ~/llama.cpp;\n'; } > "$c"
+    expect_reject 'forbidden-llama-dir-semicolon' 'touches forbidden ~/llama.cpp path' "$c" "$p" "$m"
+    { cat "$FORJAR_FILE"; printf '# cd ~/llama.cpp&&make\n'; } > "$c"
+    expect_reject 'forbidden-llama-dir-and' 'touches forbidden ~/llama.cpp path' "$c" "$p" "$m"
+    { cat "$FORJAR_FILE"; printf '# echo $(ls ~/llama.cpp)\n'; } > "$c"
+    expect_reject 'forbidden-llama-dir-subshell' 'touches forbidden ~/llama.cpp path' "$c" "$p" "$m"
     sed "s|$PIN_COMMIT|0000000000000000000000000000000000000000|g" "$FORJAR_FILE" > "$c"
     expect_reject 'wrong-commit' 'missing pinned commit' "$c" "$p" "$m"
     sed 's/llama-debug/llama-other/g' "$FORJAR_FILE" > "$c"
@@ -234,7 +276,7 @@ run_self_test() {
     ' "$FORJAR_FILE" > "$c"
     expect_reject 'conditional-skip-reset' 'forjar patch/commit re-convergence failed' "$c" "$p" "$m"
     cp "$FORJAR_FILE" "$c"
-    # Mutants 8-23: patch rules (hunk validity, explicit finalize_dump, distinct fail-closed checks)
+    # Mutants 11-27: patch rules (hunk validity, explicit finalize_dump, distinct fail-closed checks)
     : > "$p"
     expect_reject 'empty-patch' 'patch missing --- a/common/debug.h header' "$c" "$p" "$m"
     sed 's/^@@ -3,15 +3,[0-9]* @@$/@@ -3,15 +3,999 @@/' "$PATCH_FILE" > "$p"
@@ -253,10 +295,10 @@ run_self_test() {
     expect_reject 'missing-init-marker' 'must write DUMP_INCOMPLETE marker before dumping begins' "$c" "$p" "$m"
     sed 's/if (std::fclose(marker_f) != 0 || !marker_ok) {/if (false) {/g' "$PATCH_FILE" > "$p"
     expect_reject 'unchecked-marker-fclose' 'must check fclose and fputs on DUMP_INCOMPLETE marker' "$c" "$p" "$m"
-    sed 's/if (pimpl->dump_failed) {/if (false) {/g' "$PATCH_FILE" > "$p"
+    mutate_cb_eval_once 'if (pimpl->dump_failed) {' 'if (false) {' "$PATCH_FILE" "$p"
     expect_reject 'missing-cb-early-out' 'must early-return false in common_debug_cb_eval' "$c" "$p" "$m"
-    sed 's/pimpl->dump_failed = true;//g' "$PATCH_FILE" > "$p"
-    expect_reject 'unlatched-mid-run-fail' 'must latch pimpl->dump_failed' "$c" "$p" "$m"
+    mutate_cb_eval_once 'pimpl->dump_failed = true;' '' "$PATCH_FILE" "$p"
+    expect_reject 'unlatched-mid-run-fail' 'must latch pimpl->dump_failed in common_debug_cb_eval' "$c" "$p" "$m"
     sed 's/if (std::fclose(f) != 0 || !ok) {/if (false) {/g' "$PATCH_FILE" > "$p"
     expect_reject 'unchecked-f32-fclose' 'must check fclose and fwrite on .f32 writes' "$c" "$p" "$m"
     sed 's/if (pimpl->manifest_rows.empty()) {/if (false) {/g' "$PATCH_FILE" > "$p"
@@ -270,10 +312,10 @@ run_self_test() {
     sed 's/if (marker_ec) {/if (false) {/g' "$PATCH_FILE" > "$p"
     expect_reject 'unchecked-marker-ec' 'must check DUMP_INCOMPLETE removal error_code' "$c" "$p" "$m"
     cp "$PATCH_FILE" "$p"
-    # Mutant 25: Makefile target rule
+    # Mutant 28: Makefile target rule
     : > "$m"
     expect_reject 'empty-Makefile' 'Makefile missing qwen4-oracle-gx10 target' "$c" "$p" "$m"
-    pass "self-test: all 25 known-bad mutants rejected by expected rules"
+    pass "self-test: all 28 known-bad mutants rejected by expected rules"
 }
 
 command -v forjar >/dev/null 2>&1 || fail "forjar binary not found on PATH; install forjar before running this test"
