@@ -2203,6 +2203,8 @@ jobs:
                    and .workflow_run.head_branch == \"main\" and (.workflow_run.head_repository_id | tostring) == \"$REPO_ID\")]
                  | sort_by(.created_at) | last | .workflow_run.id // empty"
           }
+          # dogfood-receipt was previously uploaded by dogfood-nightly.yml (#4672, retired in NIGHTLY-001 slice 1 / #8001);
+          # absent until readiness is retired or re-pointed in a follow-up (contracts/release-readiness-v1.yaml requires release:dogfoodReceipt).
           d=$(find_run dogfood-receipt) || { echo "::error::artifact list unreadable (dogfood-receipt)"; exit 2; }
           m=$(find_run models-t1) || { echo "::error::artifact list unreadable (models-t1)"; exit 2; }
           printf 'dogfood_run=%s\nmodels_run=%s\n' "$d" "$m" >> "$GITHUB_OUTPUT"

@@ -767,12 +767,24 @@ jobs:
         run: |
           set -euo pipefail
           API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
-          if ! LAST=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-                   "$API/actions/workflows/nightly-quality.yml/runs?branch=main&status=success&per_page=1" \
-                 | python3 -c 'import json,sys; r=json.load(sys.stdin)["workflow_runs"]; print(r[0]["head_sha"] if r else "")'); then
-            echo "::error::could not list successful mutants-nightly runs -- refusing to guess a base"
+          if ! RUNS=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                   "$API/actions/workflows/nightly-quality.yml/runs?branch=main&status=completed&per_page=100"); then
+            echo "::error::could not list completed nightly-quality runs -- refusing to guess a base"
             exit 1
           fi
+          LAST=""
+          while IFS=$'\t' read -r rid rsha; do
+            [ -n "$rid" ] || continue
+            if ! JOBS=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                     "$API/actions/runs/${rid}/jobs?per_page=100"); then
+              echo "::error::could not read jobs for nightly-quality run $rid -- refusing to guess a base"
+              exit 1
+            fi
+            if printf '%s' "$JOBS" | python3 -c 'import json,sys; j=json.load(sys.stdin).get("jobs",[]); sys.exit(0 if any(x.get("name")=="mutants" and x.get("conclusion")=="success" for x in j) else 1)'; then
+              LAST="$rsha"
+              break
+            fi
+          done < <(printf '%s' "$RUNS" | python3 -c 'import json,sys; [print(f"{r[\"id\"]}\t{r[\"head_sha\"]}") for r in json.load(sys.stdin).get("workflow_runs",[])]')
           if [ -n "$LAST" ] && git merge-base --is-ancestor "$LAST" HEAD 2>/dev/null; then
             SINCE=$LAST; WHY="the newest successful mutants-nightly run judged ${LAST:0:9}"
           else
@@ -833,13 +845,13 @@ jobs:
         with:
           name: mutants-nightly
           path: mutants-gate/
-    if: github.event_name == 'schedule' && github.event.schedule == '0 1 * * 0'
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 1 * * 0' && vars.MUTANTS_NIGHTLY_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'mutants')
     permissions:
       contents: read
       actions: read
   stop:
     needs: mutants
-    if: always() && github.event_name == 'schedule' && github.event.schedule == '0 1 * * 0'
+    if: always() && github.event_name == 'schedule' && github.event.schedule == '0 1 * * 0' && vars.MUTANTS_NIGHTLY_DISABLED != 'true'
     runs-on: [self-hosted, Linux, X64, clean-room]
     timeout-minutes: 5
     permissions:
@@ -1449,7 +1461,7 @@ jobs:
       pull-requests: read
       issues: write
       actions: write
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *' && vars.PR_REVIEW_QUORUM_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
     env:
       LAB_TICKET_TITLE: 'LAB: pr-review-quorum present - nightly receipt check of merged PRs'
     steps:
@@ -1514,7 +1526,7 @@ jobs:
           else
             gh issue create --title "$LAB_TICKET_TITLE" --label owner:aprender-a7 --body-file "$night"
           fi
-      - name: Seven nights in a row not green stop this workflow until its owner enables it
+      - name: Seven nights in a row not green record a per-lane stop (never disabling nightly-quality.yml)
         if: failure() && github.event_name == 'schedule'
         shell: bash
         env:
@@ -1522,11 +1534,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # This night is not green (the step runs on failure only); the six before
-          # it are the newest completed scheduled runs, newest first.
-          mapfile -t prev < <(gh run list --workflow nightly-quality.yml --event schedule \
-                                --status completed --limit 6 --json conclusion --jq '.[].conclusion')
+          # This night is not green (the step runs on failure only); collect the six newest
+          # completed scheduled runs of nightly-quality.yml where the `present` job actually ran.
+          prev=()
+          while read -r rid; do
+            [ -n "$rid" ] || continue
+            concl=$(gh api "repos/$GH_REPO/actions/runs/$rid/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name == "present" and .conclusion != null and .conclusion != "skipped")][0].conclusion // empty')
+            if [ -n "$concl" ]; then
+              prev+=("$concl")
+              [ "${#prev[@]}" -ge 6 ] && break
+            fi
+          done < <(gh run list --workflow nightly-quality.yml --event schedule \
+                    --status completed --limit 50 --json databaseId --jq '.[].databaseId')
           if bash scripts/review_receipts_nightly.sh --seven-nights failure "${prev[@]}"; then
-            gh workflow disable nightly-quality.yml
-            echo "::warning::seven nights not green in a row: nightly-quality is disabled until its owner runs: gh workflow enable nightly-quality.yml"
+            echo "::warning::seven nights not green in a row: pr-review-quorum lane reached 7-night stop (set repo variable PR_REVIEW_QUORUM_DISABLED=true to pause only this lane; nightly-quality.yml kept active for other lanes)"
           fi

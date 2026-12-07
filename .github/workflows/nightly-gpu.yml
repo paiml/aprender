@@ -1008,19 +1008,29 @@ jobs:
           curl -sSf -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/5254/comments" \
             --data @"$RUNNER_TEMP/comment.json" > /dev/null
-      - name: Disable after 7 consecutive red nights
+      - name: Per-lane 7-night stop check (never disables nightly-gpu.yml)
         timeout-minutes: 2
         if: failure()
         run: |
-          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/nightly-gpu.yml"
+          set -euo pipefail
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
           curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "$api/runs?status=completed&per_page=6" > "$RUNNER_TEMP/runs.json"
-          # This run is still in progress, so 6 completed failures plus this one is 7.
-          red=$(jq '[.workflow_runs[] | select(.conclusion == "failure")] | length' "$RUNNER_TEMP/runs.json")
-          if [ "$red" -eq 6 ]; then
-            curl -sSf -X PUT -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-              "$api/disable"
-            echo "7 consecutive red nights: workflow disabled until its owner re-enables it"
+            "$api/workflows/nightly-gpu.yml/runs?status=completed&per_page=50" > "$RUNNER_TEMP/runs.json"
+          # Count only completed runs where the `edge` job itself ran (not skipped).
+          # This run is still in progress, so 6 consecutive completed `edge` failures plus this one is 7.
+          seen=0; red=0
+          while read -r rid; do
+            [ -n "$rid" ] || continue
+            concl=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$api/runs/$rid/jobs?per_page=100" \
+              | jq -r '[.jobs[] | select(.name == "edge" and .conclusion != null and .conclusion != "skipped")][0].conclusion // empty')
+            [ -n "$concl" ] || continue
+            seen=$((seen + 1))
+            [ "$concl" = "failure" ] && red=$((red + 1))
+            [ "$seen" -ge 6 ] && break
+          done < <(jq -r '.workflow_runs[].id' "$RUNNER_TEMP/runs.json")
+          if [ "$seen" -eq 6 ] && [ "$red" -eq 6 ]; then
+            echo "::warning::7 consecutive red nights for edge lane: pause only edge via repo variable EDGE_FAST_VERBS_DISABLED=true (nightly-gpu.yml kept active for other lanes)"
           fi
       - name: Verdict (R2)
         if: always()
@@ -1029,7 +1039,7 @@ jobs:
           r="$RUNNER_TEMP/edge/receipt.json"
           [ -s "$r" ] || { echo "::error::no receipt"; exit 1; }
           if grep -E -o '"id":"[^"]*","state":"NOT_MEASURED"|"ok":false' "$r"; then echo "::error::cells not measured or checks false"; exit 1; fi
-    if: (github.event_name == 'schedule' && github.event.schedule == '30 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'edge')
+    if: (github.event_name == 'schedule' && github.event.schedule == '30 0 * * *' && vars.EDGE_FAST_VERBS_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'edge')
     permissions:
       contents: read
       issues: write

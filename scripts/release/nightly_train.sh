@@ -1455,7 +1455,7 @@ m48_commit_read_from_the_head	s/(.data.repository.object \/\/ .data.repository.d
 m49_inrun_never_read	s/^    if \[ -n "\$INRUN" \]; then inrun_read "\$raw" "\$INRUN" && inrun_rows "\$raw" || return 0; fi$/    :/
 m50_assert_not_required	s/on = (\$6 == C) }/on = 1 }/
 m51_prefix_kept	s/{ nm = substr(\$1, length(P) + 1);/{ nm = $1;/
-m52_unprefixed_jobs_vote	s/^        index(\$1, P) != 1 && \$1 !~ "\^\(" IL "\)\$" && \$1 != M { next }$/        0 { next }/
+m52_unprefixed_jobs_vote	s/^        index(\$1, P) != 1 && \$1 !~ "\^(" IL ")\$" && \$1 != M { next }$/        0 { next }/
 m53_lanes_own_runs_kept	s/\$2 != W && \$2 != MW && \$3 != R/$2 != MW \&\& $3 != R/
 m54_run_path_unchecked	s/^    \[ "\$pa" = "\$INRUN_FROM" \] ||/    true ||/
 m55_run_id_unchecked	s/^    \[ "\$id" = "\$INRUN" \] ||/    true ||/
