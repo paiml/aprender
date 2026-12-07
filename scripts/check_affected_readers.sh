@@ -18,6 +18,7 @@ listed() { sed -n 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/\1/p' "$SET" | tr '
 evidence_listed() { sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
 excluded() { # the root Cargo.toml exclude = [...] entries: separate workspaces, not members; a diff there is unplaceable, so affected_set.sh answers ALL
   local manifest="${AFFECTED_ROOT_MANIFEST:-Cargo.toml}" block clean
+  if [ -L "$manifest" ] && [ ! -e "$manifest" ]; then echo "RED: dangling root manifest $manifest (fail closed)" >&2; return 2; fi
   [ -f "$manifest" ] || return 0   # no root manifest = no excludes
   block="$(sed -n '/^exclude *= *\[/,/^\]/p' "$manifest")" || return 2
   [ -n "$block" ] || return 0
@@ -408,6 +409,8 @@ if [ "${1:-}" = "--self-test" ]; then
   [ "$rc" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: regular file as crates dir did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
   ln -s "$t/no-such-crates-target" "$t/crates_broken"; rc=0; err_out=$(check "$t/crates_broken" 2>&1) || rc=$?; rm -f -- "$t/crates_broken"
   [ "$rc" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: broken symlink as crates dir did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
+  fresh zz-root-broken; printf '[package]\nname = "zz-root-broken"\n' >"$t/crates/zz-root-broken/Cargo.toml"; echo 'fn f() { let _ = std::fs::read_dir("../"); }' >"$t/crates/zz-root-broken/src/x.rs"; ln -s /nonexistent/root-manifest "$t/root-broken.toml"; rc=0; err_out=$(AFFECTED_ROOT_MANIFEST="$t/root-broken.toml" check crates 2>&1) || rc=$?; rm -f -- "$t/root-broken.toml"
+  [ "$rc" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: dangling root Cargo.toml did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
   fresh zz-t; echo 'fn f() {}' >"$t/crates/zz-t/src/x.rs"; rc=0; (check crates >/dev/null 2>&1) || rc=$?
   [ "$rc" -eq 0 ] || { echo "FAIL self-test: a clean crates dir was not green (rc=$rc)"; fail=1; }
   rc=0; err_out=$(PAT='(' check crates 2>&1) || rc=$?
