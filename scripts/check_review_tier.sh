@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
 # check_review_tier.sh -- proves scripts/review_tier.sh (FLOW-011 MT-13): its own case table passes, and each planted
 # mutant of it turns that table RED. A mutant that does not apply, or survives, fails this check.
-#   bash scripts/check_review_tier.sh              # real-tree proof: case table + CI surface scan
-#   bash scripts/check_review_tier.sh --self-test  # full mutation proof: real table + all code/table mutants + RED surface fixture
+#   bash scripts/check_review_tier.sh [--self-test]  # full 33-check proof (bare and --self-test run the exact same checks)
 set -uo pipefail
-mode=run
 case "${1:-}" in
-  "") mode=run ;;
-  --self-test) mode=self-test ;;
-  -h|--help) echo "usage: check_review_tier.sh [--self-test]" >&2; exit 0 ;;
+  ""|--self-test) ;;
+  -h|--help) echo "usage: check_review_tier.sh [--self-test]"; exit 0 ;;
   *) echo "usage: check_review_tier.sh [--self-test]" >&2; exit 2 ;;
 esac
 SRC=scripts/review_tier.sh
@@ -46,12 +43,7 @@ check_real_surface() {
   fi
 }
 
-if [[ $mode == run ]]; then
-  check_real_surface
-  exit "$fail"
-fi
-
-# --self-test: run all independent code mutants, table control, and table mutants with bounded
+# Run all independent code mutants, table control, and table mutants with bounded
 # parallelism (each in its own $W/j-<idx> dir), then print every verdict in declaration order.
 JOBS="${CHECK_REVIEW_TIER_JOBS:-4}"
 case "$JOBS" in ''|*[!0-9]*|0) echo "FAIL  CHECK_REVIEW_TIER_JOBS='$JOBS' is not a positive integer"; exit 2 ;; esac

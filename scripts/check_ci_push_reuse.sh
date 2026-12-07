@@ -77,7 +77,9 @@ if [ "${1:-}" = "--self-test" ]; then
   done
   wait
   base_rc="$(cat "$work/base.rc" 2>/dev/null)"
-  [ "${base_rc:-1}" -eq 0 ] || { echo "check_ci_push_reuse: the unmutated table is red - mutants not_measured"; rm -rf "${work:?}"; exit 1; }
+  [ -n "$base_rc" ] || { echo "check_ci_push_reuse: base table wrote no verdict - mutants not_measured"; rm -rf "${work:?}"; exit 1; }
+  [ "$base_rc" -ne 124 ] || { echo "check_ci_push_reuse: the unmutated table timed out after ${RUN_TIMEOUT}s - mutants not_measured"; rm -rf "${work:?}"; exit 1; }
+  [ "$base_rc" -eq 0 ] || { echo "check_ci_push_reuse: the unmutated table is red - mutants not_measured"; rm -rf "${work:?}"; exit 1; }
   ci_idx=0
   for subj in "${subjs[@]}"; do
     ci_idx=$((ci_idx + 1))
@@ -499,7 +501,7 @@ want "X4 ci_mg_reuse.sh --self-test (verdict rows incl. push, job wiring) is gre
 # (L -> D -> W -> A -> PR -> X). Inside --self-test (PUSH_REUSE_FAIL_FAST=1), rotate the starting
 # section to the mutated subject's section first while still keeping every remaining section in the
 # loop (so any surviving mutant executes 100% of all rows).
-if [ "${PUSH_REUSE_FAIL_FAST:-0}" != 1 ] && [ "${PUSH_REUSE_IN_SELFTEST:-0}" != 1 ]; then
+if [ "${PUSH_REUSE_FAIL_FAST:-0}" != 1 ] && [ "${PUSH_REUSE_IN_SELFTEST:-0}" != 1 ] && [ -z "${PUSH_REUSE_FIRST_SECTION:-}" ]; then
   ( fails=0; sec_L >"$T/s_L.out" 2>&1; echo "$fails" >"$T/s_L.f"
     fails=0; sec_PR >"$T/s_PR.out" 2>&1; echo "$fails" >"$T/s_PR.f" ) &
   ( fails=0; sec_D >"$T/s_D.out" 2>&1; echo "$fails" >"$T/s_D.f" ) &
@@ -518,9 +520,10 @@ if [ "${PUSH_REUSE_FAIL_FAST:-0}" != 1 ] && [ "${PUSH_REUSE_IN_SELFTEST:-0}" != 
   done
 else
   case "${PUSH_REUSE_FIRST_SECTION:-L}" in
+    L) sec_order=(sec_L sec_D sec_W sec_A sec_PR sec_X) ;;
     D) sec_order=(sec_D sec_L sec_W sec_A sec_PR sec_X) ;;
     P) sec_order=(sec_PR sec_X sec_L sec_D sec_W sec_A) ;;
-    *) sec_order=(sec_L sec_D sec_W sec_A sec_PR sec_X) ;;
+    *) echo "check_ci_push_reuse: unknown PUSH_REUSE_FIRST_SECTION='$PUSH_REUSE_FIRST_SECTION'" >&2; exit 2 ;;
   esac
   for _sec in "${sec_order[@]}"; do
     "$_sec"

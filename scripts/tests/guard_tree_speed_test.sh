@@ -4,23 +4,25 @@
 # falsify_promote_nightly, check_ci_push_reuse).
 #
 # Asserts:
-#   1. check_review_tier.sh --help advertises --self-test, bare [run] runs real
-#      case table + surface_gaps WITHOUT re-running the 29 planted mutants, and
-#      --self-test runs all 33 checks (real table + 17 code mutants + control +
-#      12 table mutants + 2 surface-scan checks).
+#   1. check_review_tier.sh --help advertises --self-test on stdout, and bare
+#      invocation runs the FULL 33-check proof (real table + 17 code mutants +
+#      control + 12 table mutants + 2 surface-scan checks) with zero weakened checks.
 #   2. review_tier.sh --classify - classifies a batch of paths on stdin and
-#      agrees with single-path --classify.
+#      agrees with single-path --classify, refuses empty stdin (exit != 0),
+#      and classifies a trailing path lacking a newline.
 #   3. Planted-mutant RED proof on check_review_tier.sh --self-test: a surviving
 #      mutant STILL exits 1 under parallel execution (never swallowed).
 #   4. Planted-mutant RED proof on check_ladder_cells_producer.sh: a surviving
-#      mutant exits 1, AND a mutant whose killer hint points to a passing case
-#      is STILL killed by the remaining cases.
+#      mutant exits 1, a mutant whose killer hint points to a passing case is
+#      STILL killed by the remaining cases, an unknown hint fails closed (never
+#      reported as killed), and mutant SEQ dirs never collide with real cases.
 #   5. Planted-mutant RED proof on falsify_promote_nightly.sh: a mutated
-#      promote_nightly.sh (missing a CHK rule) STILL exits 1 under parallel
-#      fixture groups.
+#      promote_nightly.sh (missing a CHK rule) STILL exits 1 via a BROKE row
+#      under parallel fixture groups.
 #   6. Planted-mutant RED proof on check_ci_push_reuse.sh: a mutated subject
-#      still turns the bare table RED, and a surviving mutant still turns
-#      --self-test RED even with rotated section ordering.
+#      still turns the bare table RED, PUSH_REUSE_FIRST_SECTION actually rotates
+#      section order (non-vacuous D-first/P-first controls), and a surviving
+#      mutant still turns --self-test RED even with rotated section ordering.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || exit 2
@@ -34,34 +36,51 @@ fail=0
 ok()  { pass=$((pass + 1)); printf 'PASS  %s\n' "$1"; }
 bad() { fail=$((fail + 1)); printf 'FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '      | %s\n' "$2"; }
 
-# 1. check_review_tier.sh: --help advertises --self-test, bare [run] skips mutants
-help_out="$(bash scripts/check_review_tier.sh --help 2>&1)"
+# 1. check_review_tier.sh: --help advertises --self-test on stdout; bare run executes full 33-check proof
+help_out="$(bash scripts/check_review_tier.sh --help)"
 help_rc=$?
 if [ "$help_rc" -eq 0 ] && grep -q -- '--self-test' <<<"$help_out"; then
-    ok "1a: check_review_tier.sh --help exits 0 and advertises --self-test"
+    ok "1a: check_review_tier.sh --help exits 0 and advertises --self-test on stdout"
 else
-    bad "1a: check_review_tier.sh --help exits 0 and advertises --self-test" "rc=$help_rc out=$help_out"
+    bad "1a: check_review_tier.sh --help exits 0 and advertises --self-test on stdout" "rc=$help_rc stdout=$help_out"
 fi
 
-bare_out="$(timeout 30 bash scripts/check_review_tier.sh 2>&1)"
+bare_out="$(CHECK_REVIEW_TIER_JOBS=4 timeout 120 bash scripts/check_review_tier.sh 2>&1)"
 bare_rc=$?
 n_bare_mut="$(grep -cE '^ok    (table )?mutant ' <<<"$bare_out" || true)"
 n_bare_ok="$(grep -c '^ok    ' <<<"$bare_out" || true)"
-if [ "$bare_rc" -eq 0 ] && [ "$n_bare_mut" -eq 0 ] && [ "$n_bare_ok" -eq 2 ]; then
-    ok "1b: check_review_tier.sh bare [run] runs real table + surface_gaps (2 ok) without duplicating mutants"
+if [ "$bare_rc" -eq 0 ] && [ "$n_bare_mut" -eq 29 ] && [ "$n_bare_ok" -eq 33 ]; then
+    ok "1b: check_review_tier.sh bare invocation runs full 33-check proof (29 mutants + control + real table + 2 surface checks)"
 else
-    bad "1b: check_review_tier.sh bare [run] skips duplicate mutants" "rc=$bare_rc ok=$n_bare_ok mutants=$n_bare_mut"
+    bad "1b: check_review_tier.sh bare invocation runs full 33-check proof" "rc=$bare_rc ok=$n_bare_ok mutants=$n_bare_mut"
 fi
 
-# 2. review_tier.sh --classify - batch mode matches single-path --classify
+# 2. review_tier.sh --classify - batch mode matches single-path, refuses empty stdin, handles no trailing newline
 batch_in=$'scripts/guard_tree.sh\ndocs/a.md\n.github/workflows/ci.yml\ncrates/aprender-core/src/lib.rs\n'
 batch_out="$(printf '%s' "$batch_in" | bash scripts/review_tier.sh --classify - 2>&1)"
 batch_rc=$?
 want_batch="$(printf 'sensitive\tscripts/guard_tree.sh\nother\tdocs/a.md\nsensitive\t.github/workflows/ci.yml\nother\tcrates/aprender-core/src/lib.rs')"
 if [ "$batch_rc" -eq 0 ] && [ "$batch_out" = "$want_batch" ]; then
-    ok "2: review_tier.sh --classify - batch mode matches single-path classification"
+    ok "2a: review_tier.sh --classify - batch mode matches single-path classification"
 else
-    bad "2: review_tier.sh --classify - batch mode" "rc=$batch_rc got=[$(tr '\n' '|' <<<"$batch_out")]"
+    bad "2a: review_tier.sh --classify - batch mode" "rc=$batch_rc got=[$(tr '\n' '|' <<<"$batch_out")]"
+fi
+
+empty_out="$(bash scripts/review_tier.sh --classify - </dev/null 2>&1)"
+empty_rc=$?
+if [ "$empty_rc" -ne 0 ]; then
+    ok "2b: review_tier.sh --classify - refuses empty stdin (rc=$empty_rc)"
+else
+    bad "2b: review_tier.sh --classify - refuses empty stdin" "rc=$empty_rc out=$empty_out"
+fi
+
+nonl_out="$(printf 'scripts/guard_tree.sh' | bash scripts/review_tier.sh --classify - 2>&1)"
+nonl_rc=$?
+want_nonl="$(printf 'sensitive\tscripts/guard_tree.sh')"
+if [ "$nonl_rc" -eq 0 ] && [ "$nonl_out" = "$want_nonl" ]; then
+    ok "2c: review_tier.sh --classify - classifies trailing path without newline"
+else
+    bad "2c: review_tier.sh --classify - trailing path without newline" "rc=$nonl_rc got=[$nonl_out]"
 fi
 
 # 3. check_review_tier.sh --self-test: planted surviving mutant alongside a real
@@ -109,6 +128,32 @@ if grep -q 'run_named_case' scripts/check_ladder_cells_producer.sh; then
     else
         bad "4b: check_ladder_cells_producer.sh wrong-hint fallthrough" "rc=$lh_rc tail=$(tail -5 <<<"$lh_out" | tr '\n' '|')"
     fi
+
+    # 4c: unknown/typo hint MUST fail closed (never report a surviving mutant as killed by 'unknown case')
+    sed -e "s|^ROOT=.*|ROOT=\"$REPO_ROOT\"|" \
+        -e 's|^mutant needle .*|mutant needle '\''s/"""The PRODUCER/"""MUTATED PRODUCER/'\'' bogus-case|' \
+        scripts/check_ladder_cells_producer.sh \
+        | awk '/^mutant / && !/^mutant needle / { next } { print }' > "$TMP/ladder_badhint_1.sh"
+    lb_out="$(MUTANT_JOBS=4 bash "$TMP/ladder_badhint_1.sh" 2>&1)"
+    lb_rc=$?
+    if [ "$lb_rc" -ne 0 ] && grep -q 'FAIL  mutant needle has unknown hint' <<<"$lb_out" && ! grep -q 'ok    mutant needle killed by:' <<<"$lb_out"; then
+        ok "4c: check_ladder_cells_producer.sh fails closed (rc=$lb_rc) on an unknown mutant hint"
+    else
+        bad "4c: check_ladder_cells_producer.sh rejects unknown mutant hint" "rc=$lb_rc tail=$(tail -5 <<<"$lb_out" | tr '\n' '|')"
+    fi
+
+    # 4d: real-case SEQ (case #10 only-model -> rc.1001) and mutant #1 SEQ must NEVER collide under mkdir (no -p)
+    sed -e "s|^ROOT=.*|ROOT=\"$REPO_ROOT\"|" \
+        -e 's|mkdir -p "\$d"|mkdir "$d"|g' \
+        scripts/check_ladder_cells_producer.sh \
+        | awk '/^mutant / && !/^mutant only-vacuity / { next } { print }' > "$TMP/ladder_seq_1.sh"
+    lq_out="$(MUTANT_JOBS=4 bash "$TMP/ladder_seq_1.sh" 2>&1)"
+    lq_rc=$?
+    if [ "$lq_rc" -eq 0 ] && grep -q 'ok    mutant only-vacuity killed by: only-rung:' <<<"$lq_out"; then
+        ok "4d: check_ladder_cells_producer.sh keeps real-case and mutant SEQ directories disjoint"
+    else
+        bad "4d: check_ladder_cells_producer.sh disjoint real-case and mutant SEQ" "rc=$lq_rc tail=$(tail -5 <<<"$lq_out" | tr '\n' '|')"
+    fi
 else
     bad "4: check_ladder_cells_producer.sh exposes run_named_case for parallel/hint-first execution" "run_named_case not found"
 fi
@@ -121,8 +166,8 @@ if cmp -s scripts/release/promote_nightly.sh "$TMP/promote_broken.sh"; then
 else
     pn_out="$(PROMOTE_FALSIFY_JOBS=4 PROMOTE_SCRIPT="$TMP/promote_broken.sh" bash scripts/release/falsify_promote_nightly.sh 2>&1)"
     pn_rc=$?
-    if [ "$pn_rc" -ne 0 ] && grep -q 'BROKE' <<<"$pn_out"; then
-        ok "5: falsify_promote_nightly.sh turns RED (rc=$pn_rc) on broken promote_nightly.sh under parallel groups"
+    if [ "$pn_rc" -ne 0 ] && grep -q '^  BROKE ' <<<"$pn_out" && ! grep -q 'left no verdict' <<<"$pn_out"; then
+        ok "5: falsify_promote_nightly.sh turns RED (rc=$pn_rc) via failing BROKE row on broken promote_nightly.sh under parallel groups"
     else
         bad "5: falsify_promote_nightly.sh catches broken promote_nightly.sh" "rc=$pn_rc tail=$(tail -5 <<<"$pn_out" | tr '\n' '|')"
     fi
@@ -147,14 +192,19 @@ else
     bad "6b: check_ci_push_reuse.sh rotated-section D fallthrough" "rc=$pr2_rc tail=$(tail -5 <<<"$pr2_out" | tr '\n' '|')"
 fi
 
-# 6c: rotated-order control greenness (D-first and P-first both pass on unmutated subjects)
+# 6c: rotated-order control greenness (D-first and P-first both pass AND actually start with D0 / P1)
 for sec in D P; do
     ctrl_out="$(PUSH_REUSE_FIRST_SECTION="$sec" bash scripts/check_ci_push_reuse.sh 2>&1)"
     ctrl_rc=$?
-    if [ "$ctrl_rc" -eq 0 ]; then
-        ok "6c-$sec: check_ci_push_reuse.sh unmutated table passes with FIRST_SECTION=$sec"
+    first_ok="$(grep -m1 '^  ok    ' <<<"$ctrl_out" || true)"
+    case "$sec" in
+        D) want_first='  ok    D0 ' ;;
+        P) want_first='  ok    P1 ' ;;
+    esac
+    if [ "$ctrl_rc" -eq 0 ] && [[ "$first_ok" == "$want_first"* ]]; then
+        ok "6c-$sec: check_ci_push_reuse.sh unmutated table passes with FIRST_SECTION=$sec (starts with ${want_first#  ok    })"
     else
-        bad "6c-$sec: check_ci_push_reuse.sh unmutated table with FIRST_SECTION=$sec" "rc=$ctrl_rc tail=$(tail -5 <<<"$ctrl_out" | tr '\n' '|')"
+        bad "6c-$sec: check_ci_push_reuse.sh unmutated table with FIRST_SECTION=$sec" "rc=$ctrl_rc first=[$first_ok] want=[$want_first*]"
     fi
 done
 

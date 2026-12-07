@@ -240,10 +240,13 @@ PMAT-Tier: light"
 if [[ ${1:-} == --classify ]]; then
   SENS=$(list_of sensitive "${REVIEW_TIER_TABLE:-tools/review-tiers.yaml}") || die "table is malformed"; [[ -n $SENS ]] || die "table lists no sensitive paths"
   if [[ ${2:-} == - ]]; then
-    while IFS= read -r _p; do
+    _n=0
+    while IFS= read -r _p || [[ -n $_p ]]; do
       [[ -n $_p ]] || continue
+      _n=$((_n + 1))
       if matches_any "$_p" <<< "$SENS"; then printf 'sensitive\t%s\n' "$_p"; else printf 'other\t%s\n' "$_p"; fi
     done
+    [[ $_n -gt 0 ]] || die "no paths on stdin for --classify -"
   else
     if matches_any "${2:?usage: review_tier.sh --classify PATH}" <<< "$SENS"; then echo sensitive; else echo other; fi
   fi

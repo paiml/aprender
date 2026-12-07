@@ -100,7 +100,7 @@ expect() {
 # no inventory model, and a rungs file the judge FAILs, must each refuse -- never write "0 row(s)" at rc 0.
 measure_rc() {
   local lib=$1 label=$2 want=$3 d rc; shift 3
-  SEQ=$((SEQ + 1)); d="$WORK/rc.$SEQ"; mkdir -p "$d" || return 1
+  SEQ=$((SEQ + 1)); d="$WORK/rc.$SEQ"; mkdir "$d" || return 1
   FAKE_APR_MODE=good python3 "$lib/model_ladder_cells_produce.py" enrich --apr "$FAKE" \
       --inventory "$WORK/inventory.jsonl" --models "$WORK/models.txt" --out "$d/inv.jsonl" > /dev/null 2>&1
   FAKE_APR_MODE=good python3 "$lib/model_ladder_cells_produce.py" measure --apr "$FAKE" \
@@ -117,7 +117,7 @@ measure_rc() {
 # prompt below the 4k rung, every off-mode row still reaches its rung's count (quorum 2 finding 3, #3715).
 offmode() {
   local lib=$1 d
-  SEQ=$((SEQ + 1)); d="$WORK/off.$SEQ"; mkdir -p "$d" || return 1
+  SEQ=$((SEQ + 1)); d="$WORK/off.$SEQ"; mkdir "$d" || return 1
   FAKE_APR_MODE=good python3 "$lib/model_ladder_cells_produce.py" enrich --apr "$FAKE" \
       --inventory "$WORK/inventory.jsonl" --models "$WORK/models.txt" --out "$d/inv.jsonl" > /dev/null 2>&1
   FAKE_APR_MODE=good python3 "$lib/model_ladder_cells_produce.py" measure --apr "$FAKE" \
@@ -139,7 +139,7 @@ PY2
 # and every cell after it (09-28 gx10 pilot, #3715). With a 3 s wait, every owed row must still be measured.
 selflock() {
   local lib=$1 d
-  SEQ=$((SEQ + 1)); d="$WORK/lock.$SEQ"; mkdir -p "$d" || return 1
+  SEQ=$((SEQ + 1)); d="$WORK/lock.$SEQ"; mkdir "$d" || return 1
   FAKE_APR_MODE=good python3 "$lib/model_ladder_cells_produce.py" enrich --apr "$FAKE" \
       --inventory "$WORK/inventory.jsonl" --models "$WORK/models.txt" --out "$d/inv.jsonl" > /dev/null 2>&1
   FAKE_APR_MODE=good timeout 300 python3 "$lib/model_ladder_cells_produce.py" measure --apr "$FAKE" \
@@ -160,7 +160,7 @@ PY3
 # hours of cells must not be spent on a claim the release does not make, nor may the entry leak to other hosts.
 declaim() {
   local lib=$1 d n_t n_u
-  SEQ=$((SEQ + 1)); d="$WORK/dec.$SEQ"; mkdir -p "$d" || return 1
+  SEQ=$((SEQ + 1)); d="$WORK/dec.$SEQ"; mkdir "$d" || return 1
   sed -e 's/^    verbs:/    declaimed: [{arch: qwen2, host: t, issue: 4590, until: "0.70.1", why: fixture}]\n    verbs:/' \
       -e 's/hosts: \[{id: t, required: true}\]/hosts: [{id: t, required: true}, {id: u, required: true}]/' \
     "$WORK/ladder.yaml" > "$d/ladder.yaml"
@@ -184,7 +184,7 @@ declaim() {
 # reason and NEVER run (the fake apr logs each call); a host that says yes measures all 16. One probe per refusal axis.
 admit() {
   local lib=$1 d name probe ok=0
-  SEQ=$((SEQ + 1)); d="$WORK/adm.$SEQ"; mkdir -p "$d" || return 1
+  SEQ=$((SEQ + 1)); d="$WORK/adm.$SEQ"; mkdir "$d" || return 1
   FAKE_APR_MODE=good python3 "$lib/model_ladder_cells_produce.py" enrich --apr "$FAKE" \
       --inventory "$WORK/inventory.jsonl" --models "$WORK/models.txt" --out "$d/inv.jsonl" > /dev/null 2>&1
   for name in jobs swap mem need unmeasured unreadable ok; do
@@ -227,6 +227,14 @@ PY4
 }
 
 CASE_NAMES=(enrich good codenull fellback noneedle noclose refuse undercount only-rung only-model rungs-empty offmode selflock declaim admit)
+
+is_valid_case() {
+  local c
+  for c in "${CASE_NAMES[@]}"; do
+    [ "$c" = "$1" ] && return 0
+  done
+  return 1
+}
 
 run_named_case() { # run_named_case <lib> <case-name>
   local lib=$1 cname=$2 rj="$WORK/rungs.json"
@@ -299,6 +307,10 @@ cases_mutant() { # cases_mutant <lib> [hint-case] -> 0 only if ALL 15 cases pass
   local lib=$1 hint=${2:-} cname
   export ADMIT_FAIL_FAST=1
   if [ -n "$hint" ]; then
+    if ! is_valid_case "$hint"; then
+      printf 'FAIL  unknown hint case %s\n' "$hint"
+      return 2
+    fi
     run_named_case "$lib" "$hint" || return 1
   fi
   for cname in "${CASE_NAMES[@]}"; do
@@ -321,12 +333,14 @@ mutant() { # mutant <name> <sed-expr> [first-case-hint]
   idx=$MUT_N
   while [ "$(jobs -rp | wc -l)" -ge "$MUT_JOBS" ]; do wait -n || true; done
   (
-    SEQ=$((idx * 1000)); bad=0
+    SEQ=$((100000 + idx * 1000)); bad=0
     md="$WORK/mut-$mname"
     mkdir -p "$md"
     cp scripts/lib/model_ladder_cells.py "$md/"
     sed "$expr" scripts/lib/model_ladder_cells_produce.py > "$md/model_ladder_cells_produce.py"
-    if cmp -s scripts/lib/model_ladder_cells_produce.py "$md/model_ladder_cells_produce.py"; then
+    if [ -n "$hint" ] && ! is_valid_case "$hint"; then
+      echo "FAIL  mutant $mname has unknown hint case '$hint'"; : > "$WORK/mbad.$idx"
+    elif cmp -s scripts/lib/model_ladder_cells_produce.py "$md/model_ladder_cells_produce.py"; then
       echo "FAIL  mutant $mname did not apply -- it proves nothing"; : > "$WORK/mbad.$idx"
     elif cases_mutant "$md" "$hint" > "$md/out" 2>&1; then
       echo "FAIL  mutant $mname SURVIVED every case"; : > "$WORK/mbad.$idx"
