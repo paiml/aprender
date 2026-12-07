@@ -2,7 +2,7 @@ diff --git a/common/debug.cpp b/common/debug.cpp
 index 102c692..0000000 100644
 --- a/common/debug.cpp
 +++ b/common/debug.cpp
-@@ -3,15 +3,114 @@
+@@ -3,15 +3,134 @@
  #include "common.h"
  #include "log.h"
  
@@ -17,16 +17,22 @@ index 102c692..0000000 100644
 +#include <system_error>
  #include <vector>
  
-+static void common_debug_mark_dump_incomplete(const std::string & dump_dir) {
++static bool common_debug_mark_dump_incomplete(const std::string & dump_dir) {
 +    if (dump_dir.empty()) {
-+        return;
++        return false;
 +    }
 +    const std::string marker = dump_dir + "/DUMP_INCOMPLETE";
 +    FILE * f = std::fopen(marker.c_str(), "wb");
-+    if (f) {
-+        (void) std::fputs("dump incomplete\n", f);
-+        (void) std::fclose(f);
++    if (!f) {
++        LOG_ERR("%s: failed to open %s\n", __func__, marker.c_str());
++        return false;
 +    }
++    const bool ok = std::fputs("dump incomplete\n", f) >= 0;
++    if (std::fclose(f) != 0 || !ok) {
++        LOG_ERR("%s: failed to write %s\n", __func__, marker.c_str());
++        return false;
++    }
++    return true;
 +}
 +
  struct common_debug_cb_user_data::impl {
@@ -60,6 +66,10 @@ index 102c692..0000000 100644
 +                dump_failed = true;
 +                return;
 +            }
++            if (!common_debug_mark_dump_incomplete(env)) {
++                dump_failed = true;
++                return;
++            }
 +            dump_dir = env;
 +        }
 +    }
@@ -67,24 +77,27 @@ index 102c692..0000000 100644
 +    ~impl() {
 +        if (dump_failed) {
 +            LOG_ERR("%s: binary tensor dump failed; refusing to publish manifest.tsv\n", __func__);
-+            common_debug_mark_dump_incomplete(dump_dir);
 +            std::fflush(nullptr);
 +            std::_Exit(1);
 +        }
-+        if (dump_dir.empty() || manifest_rows.empty()) {
++        if (dump_dir.empty()) {
 +            return;
 +        }
 +        if (std::uncaught_exceptions() > 0) {
 +            LOG_ERR("%s: aborting manifest.tsv publication during exception unwinding\n", __func__);
-+            common_debug_mark_dump_incomplete(dump_dir);
 +            return;
 +        }
-+        const std::string tmp_path   = dump_dir + "/manifest.tsv.tmp";
-+        const std::string final_path = dump_dir + "/manifest.tsv";
++        if (manifest_rows.empty()) {
++            LOG_ERR("%s: LLAMA_EVAL_DUMP_DIR '%s' captured 0 tensors; refusing empty dump\n", __func__, dump_dir.c_str());
++            std::fflush(nullptr);
++            std::_Exit(1);
++        }
++        const std::string tmp_path    = dump_dir + "/manifest.tsv.tmp";
++        const std::string final_path  = dump_dir + "/manifest.tsv";
++        const std::string marker_path = dump_dir + "/DUMP_INCOMPLETE";
 +        FILE * mf = std::fopen(tmp_path.c_str(), "wb");
 +        if (!mf) {
 +            LOG_ERR("%s: failed to open %s\n", __func__, tmp_path.c_str());
-+            common_debug_mark_dump_incomplete(dump_dir);
 +            std::fflush(nullptr);
 +            std::_Exit(1);
 +        }
@@ -99,17 +112,24 @@ index 102c692..0000000 100644
 +            LOG_ERR("%s: failed to write %s\n", __func__, tmp_path.c_str());
 +            std::error_code rm_ec;
 +            std::filesystem::remove(tmp_path, rm_ec);
-+            common_debug_mark_dump_incomplete(dump_dir);
 +            std::fflush(nullptr);
 +            std::_Exit(1);
 +        }
-+        std::error_code ec;
-+        std::filesystem::rename(tmp_path, final_path, ec);
-+        if (ec) {
-+            LOG_ERR("%s: failed to publish %s: %s\n", __func__, final_path.c_str(), ec.message().c_str());
++        std::error_code rename_ec;
++        std::filesystem::rename(tmp_path, final_path, rename_ec);
++        if (rename_ec) {
++            LOG_ERR("%s: failed to publish %s: %s\n", __func__, final_path.c_str(), rename_ec.message().c_str());
 +            std::error_code rm_ec;
 +            std::filesystem::remove(tmp_path, rm_ec);
-+            common_debug_mark_dump_incomplete(dump_dir);
++            std::fflush(nullptr);
++            std::_Exit(1);
++        }
++        std::error_code marker_ec;
++        std::filesystem::remove(marker_path, marker_ec);
++        if (marker_ec) {
++            LOG_ERR("%s: failed to clear %s: %s\n", __func__, marker_path.c_str(), marker_ec.message().c_str());
++            std::error_code rm_ec;
++            std::filesystem::remove(final_path, rm_ec);
 +            std::fflush(nullptr);
 +            std::_Exit(1);
 +        }
@@ -117,7 +137,7 @@ index 102c692..0000000 100644
  };
  
  common_debug_cb_user_data::common_debug_cb_user_data() : pimpl(std::make_unique<impl>()) {}
-@@ -130,6 +229,59 @@ static void common_debug_print_tensor(uint8_t * data, ggml_type type, const int6
+@@ -130,6 +249,59 @@ static void common_debug_print_tensor(uint8_t * data, ggml_type type, const int6
      }
  }
  
@@ -177,7 +197,7 @@ index 102c692..0000000 100644
  /**
   * GGML operations callback during the graph execution.
   *
-@@ -150,6 +302,9 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
+@@ -150,6 +322,9 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
      if (ask) {
          return true;  // Always retrieve data
      }
@@ -187,7 +207,7 @@ index 102c692..0000000 100644
  
      bool matches_filter = pimpl->tensor_filters.empty();
  
-@@ -184,6 +339,15 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
+@@ -184,6 +359,14 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
      if (!ggml_is_quantized(t->type) && matches_filter) {
          uint8_t * data = is_host ? (uint8_t *) t->data : pimpl->data.data();
          common_debug_print_tensor(data, t->type, t->ne, t->nb, 3, pimpl->abort_on_nan);
@@ -195,7 +215,6 @@ index 102c692..0000000 100644
 +            std::string row;
 +            if (!common_debug_dump_tensor_bin(pimpl->dump_dir, pimpl->dump_seq++, t, data, row)) {
 +                pimpl->dump_failed = true;
-+                common_debug_mark_dump_incomplete(pimpl->dump_dir);
 +                return false;
 +            }
 +            pimpl->manifest_rows.push_back(std::move(row));
