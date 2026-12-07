@@ -1,8 +1,19 @@
+diff --git a/common/debug.h b/common/debug.h
+index 8b8f8c7..0000000 100644
+--- a/common/debug.h
++++ b/common/debug.h
+@@ -28,4 +28,6 @@ struct common_debug_cb_user_data {
+     common_debug_cb_user_data & operator=(const common_debug_cb_user_data &) = delete;
+ 
+     common_debug_cb_user_data(common_params & params, const std::vector<std::string> & filter_patterns, bool abort_on_nan = false);
++
++    bool finalize_dump();
+ };
 diff --git a/common/debug.cpp b/common/debug.cpp
 index 102c692..0000000 100644
 --- a/common/debug.cpp
 +++ b/common/debug.cpp
-@@ -3,15 +3,134 @@
+@@ -3,15 +3,73 @@
  #include "common.h"
  #include "log.h"
  
@@ -10,7 +21,6 @@ index 102c692..0000000 100644
  #include <cmath>
 +#include <cstdio>
 +#include <cstdlib>
-+#include <exception>
 +#include <filesystem>
  #include <regex>
  #include <string>
@@ -22,13 +32,13 @@ index 102c692..0000000 100644
 +        return false;
 +    }
 +    const std::string marker = dump_dir + "/DUMP_INCOMPLETE";
-+    FILE * f = std::fopen(marker.c_str(), "wb");
-+    if (!f) {
++    FILE * marker_f = std::fopen(marker.c_str(), "wb");
++    if (!marker_f) {
 +        LOG_ERR("%s: failed to open %s\n", __func__, marker.c_str());
 +        return false;
 +    }
-+    const bool ok = std::fputs("dump incomplete\n", f) >= 0;
-+    if (std::fclose(f) != 0 || !ok) {
++    const bool marker_ok = std::fputs("dump incomplete\n", marker_f) >= 0;
++    if (std::fclose(marker_f) != 0 || !marker_ok) {
 +        LOG_ERR("%s: failed to write %s\n", __func__, marker.c_str());
 +        return false;
 +    }
@@ -41,6 +51,7 @@ index 102c692..0000000 100644
      bool                    abort_on_nan{false};
 +    size_t                   dump_seq{0};
 +    bool                     dump_failed{false};
++    bool                     dump_finalized{false};
 +    std::string              dump_dir;
 +    std::vector<std::string> manifest_rows;
 +
@@ -73,70 +84,77 @@ index 102c692..0000000 100644
 +            dump_dir = env;
 +        }
 +    }
-+
-+    ~impl() {
-+        if (dump_failed) {
-+            LOG_ERR("%s: binary tensor dump failed; refusing to publish manifest.tsv\n", __func__);
-+            std::fflush(nullptr);
-+            std::_Exit(1);
-+        }
-+        if (dump_dir.empty()) {
-+            return;
-+        }
-+        if (std::uncaught_exceptions() > 0) {
-+            LOG_ERR("%s: aborting manifest.tsv publication during exception unwinding\n", __func__);
-+            return;
-+        }
-+        if (manifest_rows.empty()) {
-+            LOG_ERR("%s: LLAMA_EVAL_DUMP_DIR '%s' captured 0 tensors; refusing empty dump\n", __func__, dump_dir.c_str());
-+            std::fflush(nullptr);
-+            std::_Exit(1);
-+        }
-+        const std::string tmp_path    = dump_dir + "/manifest.tsv.tmp";
-+        const std::string final_path  = dump_dir + "/manifest.tsv";
-+        const std::string marker_path = dump_dir + "/DUMP_INCOMPLETE";
-+        FILE * mf = std::fopen(tmp_path.c_str(), "wb");
-+        if (!mf) {
-+            LOG_ERR("%s: failed to open %s\n", __func__, tmp_path.c_str());
-+            std::fflush(nullptr);
-+            std::_Exit(1);
-+        }
-+        bool ok = true;
-+        for (const auto & row : manifest_rows) {
-+            if (std::fwrite(row.data(), 1, row.size(), mf) != row.size()) {
-+                ok = false;
-+                break;
-+            }
-+        }
-+        if (std::fclose(mf) != 0 || !ok) {
-+            LOG_ERR("%s: failed to write %s\n", __func__, tmp_path.c_str());
-+            std::error_code rm_ec;
-+            std::filesystem::remove(tmp_path, rm_ec);
-+            std::fflush(nullptr);
-+            std::_Exit(1);
-+        }
-+        std::error_code rename_ec;
-+        std::filesystem::rename(tmp_path, final_path, rename_ec);
-+        if (rename_ec) {
-+            LOG_ERR("%s: failed to publish %s: %s\n", __func__, final_path.c_str(), rename_ec.message().c_str());
-+            std::error_code rm_ec;
-+            std::filesystem::remove(tmp_path, rm_ec);
-+            std::fflush(nullptr);
-+            std::_Exit(1);
-+        }
-+        std::error_code marker_ec;
-+        std::filesystem::remove(marker_path, marker_ec);
-+        if (marker_ec) {
-+            LOG_ERR("%s: failed to clear %s: %s\n", __func__, marker_path.c_str(), marker_ec.message().c_str());
-+            std::error_code rm_ec;
-+            std::filesystem::remove(final_path, rm_ec);
-+            std::fflush(nullptr);
-+            std::_Exit(1);
-+        }
-+    }
  };
  
  common_debug_cb_user_data::common_debug_cb_user_data() : pimpl(std::make_unique<impl>()) {}
+@@ -33,6 +91,67 @@ common_debug_cb_user_data::common_debug_cb_user_data(common_params & params, con
+     params.cb_eval           = common_debug_cb_eval;
+     params.cb_eval_user_data = this;
+ }
++
++bool common_debug_cb_user_data::finalize_dump() {
++    if (pimpl->dump_finalized) {
++        return !pimpl->dump_failed;
++    }
++    pimpl->dump_finalized = true;
++    if (pimpl->dump_failed) {
++        LOG_ERR("%s: binary tensor dump failed; refusing to publish manifest.tsv\n", __func__);
++        return false;
++    }
++    if (pimpl->dump_dir.empty()) {
++        return true;
++    }
++    if (pimpl->manifest_rows.empty()) {
++        LOG_ERR("%s: LLAMA_EVAL_DUMP_DIR '%s' captured 0 tensors; refusing empty dump\n", __func__, pimpl->dump_dir.c_str());
++        pimpl->dump_failed = true;
++        return false;
++    }
++    const std::string tmp_path    = pimpl->dump_dir + "/manifest.tsv.tmp";
++    const std::string final_path  = pimpl->dump_dir + "/manifest.tsv";
++    const std::string marker_path = pimpl->dump_dir + "/DUMP_INCOMPLETE";
++    FILE * mf = std::fopen(tmp_path.c_str(), "wb");
++    if (!mf) {
++        LOG_ERR("%s: failed to open %s\n", __func__, tmp_path.c_str());
++        pimpl->dump_failed = true;
++        return false;
++    }
++    bool mf_ok = true;
++    for (const auto & row : pimpl->manifest_rows) {
++        if (std::fwrite(row.data(), 1, row.size(), mf) != row.size()) {
++            mf_ok = false;
++            break;
++        }
++    }
++    if (std::fclose(mf) != 0 || !mf_ok) {
++        LOG_ERR("%s: failed to write %s\n", __func__, tmp_path.c_str());
++        std::error_code rm_ec;
++        std::filesystem::remove(tmp_path, rm_ec);
++        pimpl->dump_failed = true;
++        return false;
++    }
++    std::error_code rename_ec;
++    std::filesystem::rename(tmp_path, final_path, rename_ec);
++    if (rename_ec) {
++        LOG_ERR("%s: failed to publish %s: %s\n", __func__, final_path.c_str(), rename_ec.message().c_str());
++        std::error_code rm_ec;
++        std::filesystem::remove(tmp_path, rm_ec);
++        pimpl->dump_failed = true;
++        return false;
++    }
++    std::error_code marker_ec;
++    std::filesystem::remove(marker_path, marker_ec);
++    if (marker_ec) {
++        LOG_ERR("%s: failed to clear %s: %s\n", __func__, marker_path.c_str(), marker_ec.message().c_str());
++        std::error_code rm_ec;
++        std::filesystem::remove(final_path, rm_ec);
++        pimpl->dump_failed = true;
++        return false;
++    }
++    return true;
++}
+ 
+ static std::string common_ggml_ne_string(const ggml_tensor * t) {
+     std::string str;
 @@ -130,6 +249,59 @@ static void common_debug_print_tensor(uint8_t * data, ggml_type type, const int6
      }
  }
@@ -222,3 +240,34 @@ index 102c692..0000000 100644
      }
  
      return true;
+diff --git a/examples/eval-callback/eval-callback.cpp b/examples/eval-callback/eval-callback.cpp
+index 703ce13..0000000 100644
+--- a/examples/eval-callback/eval-callback.cpp
++++ b/examples/eval-callback/eval-callback.cpp
+@@ -78,7 +78,11 @@ int main(int argc, char ** argv) {
+     bool OK = run(ctx, params);
+     if (!OK) {
+         return 1;
+     }
++    if (!cb_data.finalize_dump()) {
++        llama_backend_free();
++        return 1;
++    }
+ 
+     LOG("\n");
+     llama_perf_context_print(ctx);
+diff --git a/examples/debug/debug.cpp b/examples/debug/debug.cpp
+index 18a264b..0000000 100644
+--- a/examples/debug/debug.cpp
++++ b/examples/debug/debug.cpp
+@@ -252,6 +252,10 @@ int main(int argc, char ** argv) {
+     if (!run(ctx, params)) {
+         return 1;
+     }
++    if (cb_data && !cb_data->finalize_dump()) {
++        llama_backend_free();
++        return 1;
++    }
+ 
+     LOG("\n");
+     llama_perf_context_print(ctx);
