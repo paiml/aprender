@@ -1,4 +1,4 @@
-# measured 2026-12-07T10:55:57Z
+# measured 2026-12-07T11:10:59Z
 lambda-labs	apr	GREEN	ok (installed v0.76.0@9db57b2, target v0.76.0@9db57b2)
 lambda-labs	pv	GREEN	ok (installed v0.76.0@9db57b2, target v0.76.0@9db57b2)
 lambda-labs	forjar	GREEN	ok (installed nightly@2eae097, target nightly@2eae097)
@@ -10,7 +10,7 @@ lambda-labs	rmedia	RED	behind (installed v-rmedia-cli-0.9.1-rc.1@0989688, target
 lambda-labs	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
 lambda-labs	rmedia-courier	RED	behind (installed v-rmedia-cli-0.9.1-rc.1@0989688, target v-rmedia-cli-0.9.2@6fedf9a)
 lambda-labs	ollama	RED	behind-upstream (installed 0.40.19, target v0.40.21)
-lambda-labs	llama.cpp	RED	behind-upstream (installed b12895, target b13044)
+lambda-labs	llama.cpp	RED	behind-upstream (installed b12895, target b13045)
 gx10	apr	GREEN	ok (installed nightly@37a5767, target nightly@37a5767)
 gx10	pv	GREEN	ok (installed v0.76.0@9db57b2, target v0.76.0@9db57b2)
 gx10	forjar	GREEN	ok (installed nightly@8515b5e, target nightly@8515b5e)
