@@ -178,15 +178,16 @@ build_inputs() { # $1 = crates dir
   grep -rzohE --include='*.rs' 'include(_str|_bytes)?![^;]{0,300}' "${dirs[@]}" >"$tmp" || rc=$?
   if [ "$rc" -ge 2 ]; then rm -f -- "$tmp"; return 2; fi
   inc_lines="$(tr '\0' '\n' <"$tmp")" || { rm -f -- "$tmp"; return 2; }
-  if [ -n "$inc_lines" ]; then
-    inc="$(g -oE "$p" <<<"$inc_lines")" || { rm -f -- "$tmp"; return 2; }
-  fi
-  inc_join_src="$(tr '\n\0' ' \n' <"$tmp")" || { rm -f -- "$tmp"; return 2; }
   rm -f -- "$tmp"
-  if [ -n "$inc_join_src" ]; then
-    inc_join_src="$(sed -E 's/"[[:space:]]*,[[:space:]]*"//g' <<<"$inc_join_src")" || return 2
+  if [ -n "$inc_lines" ]; then
+    inc="$(g -oE "$p" <<<"$inc_lines")" || return 2
+    inc_join_src="$(sed -E 's#(^|[[:space:],(])//.*#\1#' <<<"$inc_lines")" || return 2
+    inc_join_src="$(tr '\n' ' ' <<<"$inc_join_src")" || return 2
     if [ -n "$inc_join_src" ]; then
-      inc_join="$(g -oE "$p" <<<"$inc_join_src")" || return 2
+      inc_join_src="$(sed -E 's/"[[:space:]]*,[[:space:]]*"//g' <<<"$inc_join_src")" || return 2
+      if [ -n "$inc_join_src" ]; then
+        inc_join="$(g -oE "$p" <<<"$inc_join_src")" || return 2
+      fi
     fi
   fi
   [ -n "$inc" ] && raw="${raw}${inc}"$'\n'
@@ -418,6 +419,9 @@ if [ "${1:-}" = "--self-test" ]; then
   fresh aprender-serve; printf 'const R: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../evidence", "/parity/EXPECTED_RECEIPTS"));\n' >"$t/crates/aprender-serve/src/x.rs"
   assert_red 'concat! extensionless evidence embed' 'evidence/parity/EXPECTED_RECEIPTS'
   (SET="$t/set-extless.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed concat! extensionless evidence embed was flagged"; fail=1; }
+  fresh aprender-serve; printf 'const R: &str = include_str!(concat!(\n  env!("CARGO_MANIFEST_DIR"),\n  "/../../evidence",\n  // comment between concat segments\n  "/parity/EXPECTED_RECEIPTS"\n));\n' >"$t/crates/aprender-serve/src/x.rs"
+  assert_red 'multi-line concat! with // comment between segments' 'evidence/parity/EXPECTED_RECEIPTS'
+  (SET="$t/set-extless.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed multi-line concat! with // comment was flagged"; fail=1; }
   fresh aprender-serve; echo 'fn f() {}' >"$t/crates/aprender-serve/src/x.rs"
   printf 'fn main() { let _ = std::fs::read_to_string("../../evidence/parity/EXPECTED_RECEIPTS"); }\n' >"$t/crates/aprender-serve/build.rs"
   assert_red 'crate build.rs extensionless evidence read' 'evidence/parity/EXPECTED_RECEIPTS'

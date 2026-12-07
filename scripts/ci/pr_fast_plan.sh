@@ -11,7 +11,8 @@
 #         and transitive reverse dependencies (dep), from scripts/affected_set.sh and cargo metadata.
 #         Root src/**.rs and tests/**.rs map to the root package `aprender`; a contracts/ change owes
 #         aprender-contracts (direct), aprender-contracts-cli and aprender-core; a non-embedded evidence/ change
-#         owes aprender-contracts (direct) plus all EVIDENCE_READERS from scripts/affected_set.sh.
+#         owes all EVIDENCE_READERS from scripts/affected_set.sh (marking aprender-contracts and/or aprender direct
+#         when present in EVIDENCE_READERS, preserving ALL-mode root --tests parity).
 #   NONE  only docs/, .claude/ or root *.md changed: nothing to compile.
 # aprender-gpu and aprender-cuda-edge are dropped, as in CI's workspace-test. A diff whose only changed packages
 # are those two is ALL, never an empty pass.
@@ -117,7 +118,12 @@ if [ "$evidence" = 1 ]; then
   while IFS= read -r er; do
     grep -qx -- "$er" "$out/affected.txt" || finish ALL "evidence reader $er missing from affected_set output: fail closed"
   done <<< "$ev_buildable"
-  echo aprender-contracts >> "$out/direct.txt"
+  if grep -qx -- aprender-contracts <<< "$ev_buildable"; then
+    echo aprender-contracts >> "$out/direct.txt"
+  fi
+  if grep -qx -- aprender <<< "$ev_buildable"; then
+    echo aprender >> "$out/direct.txt"
+  fi
 fi
 if [ "$root_src" = 1 ]; then
   jq -r '(.packages | map({name, deps: [.dependencies[].name]})) as $p

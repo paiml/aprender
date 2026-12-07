@@ -20,7 +20,7 @@ pk() { # name dir kinds(space separated) deps...
 }
 {
   pk aprender "" "lib bin test"
-  for c in aprender-core aprender-compute aprender-contracts aprender-contracts-cli aprender-gpu aprender-cuda-edge apr-cli aprender-ci-tools aprender-qa-cli aprender-review-experiment aprender-serve aprender-test-lib; do
+  for c in aprender-core aprender-compute aprender-contracts aprender-contracts-cli aprender-gpu aprender-cuda-edge apr-cli aprender-ci-tools aprender-orchestrate aprender-qa-cli aprender-review-experiment aprender-serve aprender-test-lib; do
     pk "$c" "crates/$c" "lib test"
   done
   pk leaf crates/leaf "lib test"
@@ -61,7 +61,7 @@ row "root test fixture is unmapped" ALL tests/fixtures/x.json
 row "contracts yaml" "SOME aprender-contracts-cli:dep aprender-contracts:direct aprender-core:dep" contracts/x-v1.yaml
 row "contracts binding" ALL contracts/binding.yaml
 row "contracts build input" ALL contracts/kernel-fusion-v1.yaml
-EV="apr-cli:dep aprender-ci-tools:dep aprender-contracts-cli:dep aprender-contracts:direct aprender-core:dep aprender-qa-cli:dep aprender-review-experiment:dep aprender-serve:dep aprender-test-lib:dep"
+EV="apr-cli:dep aprender-ci-tools:dep aprender-contracts-cli:dep aprender-contracts:direct aprender-core:dep aprender-orchestrate:dep aprender-qa-cli:dep aprender-review-experiment:dep aprender-serve:dep aprender-test-lib:dep"
 row "evidence json" "SOME $EV" evidence/crux/0.76.0/lambda-gpu.json
 row "evidence build input" ALL evidence/verbs/refusals.json
 row "evidence plus docs" "SOME $EV" docs/a.md evidence/crux/0.76.0/lambda-gpu.json
@@ -74,6 +74,25 @@ row "evidence plus root src" "SOME $EV aprender:direct rootdep:dep" evidence/cru
 # empty/stale/excluded-only EVIDENCE_READERS fail closed to ALL on evidence-only diffs
 mkdir -p "$R/evidence/crux/0.76.0"; echo x > "$R/evidence/crux/0.76.0/lambda-gpu.json"
 G add -A -f; G commit -qm ev
+# default evidence diff emits aprender-contracts integration test target in tests.txt
+if plan "$BASE" HEAD && grep -qx 'aprender-contracts test' "$t/out/tests.txt"; then ok
+else no "default evidence diff tests.txt missing aprender-contracts test: $(cat "$t/out/tests.txt" 2>/dev/null)"; fi
+# when aprender is in EVIDENCE_READERS, aprender is marked direct (preserving ALL-mode root --tests parity),
+# emits aprender test in tests.txt, and does not spuriously promote aprender-contracts to direct
+if AFFECTED_EVIDENCE_READERS="aprender apr-cli" plan "$BASE" HEAD \
+  && [ "$(got)" = "SOME apr-cli:dep aprender-contracts:dep aprender:direct" ] \
+  && grep -qx 'aprender test' "$t/out/tests.txt" \
+  && ! grep -q '^aprender-contracts ' "$t/out/tests.txt"; then ok
+else no "evidence with aprender reader: want [SOME apr-cli:dep aprender-contracts:dep aprender:direct + aprender test] got [$(got 2>/dev/null)] tests=[$(tr '\n' ';' <"$t/out/tests.txt" 2>/dev/null)]"; fi
+# when EVIDENCE_READERS omits both aprender-contracts and aprender on an evidence-only diff, do not inject aprender-contracts as direct; fail closed to ALL
+if AFFECTED_EVIDENCE_READERS="apr-cli" plan "$BASE" HEAD && [ "$(got)" = ALL ]; then ok
+else no "evidence without aprender-contracts/aprender direct fails closed to ALL: got [$(got 2>/dev/null)]"; fi
+# when EVIDENCE_READERS omits aprender-contracts beside a changed crate, aprender-contracts stays dep (not direct)
+echo x >> "$R/crates/leaf/src/lib.rs"; G add -A -f; G commit -qm evleaf
+if AFFECTED_EVIDENCE_READERS="apr-cli" plan "$BASE" HEAD \
+  && [ "$(got)" = "SOME apr-cli:dep aprender-contracts:dep leaf:direct mid:dep top:dep" ]; then ok
+else no "evidence without aprender-contracts beside leaf: want [SOME apr-cli:dep aprender-contracts:dep leaf:direct mid:dep top:dep] got [$(got 2>/dev/null)]"; fi
+G reset -q --hard HEAD~1
 for case_spec in \
   "empty EVIDENCE_READERS|" \
   "whitespace EVIDENCE_READERS|   " \
