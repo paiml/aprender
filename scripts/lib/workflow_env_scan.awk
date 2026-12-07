@@ -66,6 +66,11 @@
         }
     }
 
+    function push_sub(dq, arith) {
+        r_dq_stack[++r_sp] = dq; r_pdepth[r_sp] = arith ? 2 : 1; r_arith[r_sp] = arith
+        r_case[r_sp] = 0; r_in_dq = 0
+    }
+
     # Parse `<<[-][ \t]*(['"]?DELIM['"]?|\DELIM)` starting after `<<`.
     # Enqueues onto the FIFO heredoc queue and returns chars consumed after `<<`.
     function parse_heredoc_delim(raw,   rest, strip, q, d, lead) {
@@ -73,10 +78,10 @@
         if (substr(rest, 1, 1) == "-") { strip = 1; rest = substr(rest, 2) }
         sub(/^[ \t]+/, "", rest)
         lead = length(raw) - length(rest)
-        if (match(rest, /^'[^']+'/))                       { q = 1; d = substr(rest, 2, RLENGTH - 2) }
-        else if (match(rest, /^"[^"]+"/))                  { q = 1; d = substr(rest, 2, RLENGTH - 2) }
-        else if (match(rest, /^\\[^ \t;&|<>()'"#]+/))      { q = 1; d = substr(rest, 2, RLENGTH - 1) }
-        else if (match(rest, /^[A-Za-z_][A-Za-z0-9_.-]*/)) { q = 0; d = substr(rest, 1, RLENGTH) }
+        if (match(rest, /^'[^']+'/))                  { q = 1; d = substr(rest, 2, RLENGTH - 2) }
+        else if (match(rest, /^"[^"]+"/))             { q = 1; d = substr(rest, 2, RLENGTH - 2) }
+        else if (match(rest, /^\\[^ \t;&|<>()'"#]+/)) { q = 1; d = substr(rest, 2, RLENGTH - 1) }
+        else if (match(rest, /^[^ \t;&|<>()'"#]+/))   { q = 0; d = substr(rest, 1, RLENGTH) }
         if (d == "") return 0
         r_hd_q_tail++
         r_hd_q_delim[r_hd_q_tail] = d; r_hd_q_quoted[r_hd_q_tail] = q; r_hd_q_strip[r_hd_q_tail] = strip
@@ -84,9 +89,9 @@
     }
 
     # Strip shell regions where POSIX sh performs NO parameter expansion.
-    # Quote, ANSI-C, nested `$(...)`/`$((...))`, and FIFO heredoc state persists
-    # across physical lines within a `run:` block and resets at block boundaries.
-    function strip_non_expanding(s,   i, n, ch, prev, nextc, hd_check, adv, out) {
+    # Quote, ANSI-C, nested `$(...)`/`$((...))` (with `case` pattern `)` tracking),
+    # and FIFO heredoc state persists across lines within a `run:` block.
+    function strip_non_expanding(s,   i, n, ch, prev, nextc, hd_check, adv, is_a, tail, out) {
         n = length(s)
         if (r_heredoc) {
             hd_check = s
@@ -96,10 +101,7 @@
             out = ""
             for (i = 1; i <= n; i++) {
                 ch = substr(s, i, 1)
-                if (ch == "\\" && i < n) {
-                    nextc = substr(s, i + 1, 1)
-                    if (nextc == "$" || nextc == "\\" || nextc == "`") { i++; out = out "  "; continue }
-                }
+                if (ch == "\\" && i < n && substr(s, i + 1, 1) ~ /[$\\`]/) { i++; out = out "  "; continue }
                 out = out ch
             }
             return out
@@ -107,40 +109,42 @@
         out = ""; prev = ""
         for (i = 1; i <= n; i++) {
             ch = substr(s, i, 1)
-            if (r_in_sq) {
-                if (ch == "'") r_in_sq = 0
-                out = out " "
-            } else if (r_in_ansic) {
+            if (r_in_sq) { if (ch == "'") r_in_sq = 0; out = out " " }
+            else if (r_in_ansic) {
                 if (ch == "\\" && i < n) { i++; out = out "  " }
                 else { if (ch == "'") r_in_ansic = 0; out = out " " }
             } else if (r_in_dq) {
-                if (ch == "\\" && i < n) {
-                    nextc = substr(s, i + 1, 1)
-                    if (nextc == "\"" || nextc == "\\" || nextc == "$" || nextc == "`") { i++; out = out "  " }
-                    else out = out ch
-                } else if (ch == "$" && i < n && substr(s, i + 1, 1) == "(") {
-                    r_dq_stack[++r_sp] = 1; r_pdepth[r_sp] = 1; r_arith[r_sp] = 0; r_in_dq = 0
-                    if (i + 2 <= n && substr(s, i + 2, 1) == "(") { r_pdepth[r_sp] = 2; r_arith[r_sp] = 1; i += 2; out = out "$(("; prev = "("; continue }
-                    i++; out = out "$("; prev = "("; continue
-                } else if (ch == "\"") { r_in_dq = 0; out = out ch }
-                else out = out ch
+                if (ch == "\\" && i < n && substr(s, i + 1, 1) ~ /["\\$`]/) { i++; out = out "  " }
+                else if (ch == "$" && i < n && substr(s, i + 1, 1) == "(") {
+                    is_a = (i + 2 <= n && substr(s, i + 2, 1) == "(") ? 1 : 0
+                    push_sub(1, is_a); i += 1 + is_a; out = out (is_a ? "$((" : "$("); prev = "("; continue
+                } else { if (ch == "\"") r_in_dq = 0; out = out ch }
             } else {
+                if (r_sp > 0 && !r_arith[r_sp] && (i == 1 || prev ~ /[ \t;&|()]/)) {
+                    tail = substr(s, i)
+                    if (tail ~ /^case([ \t]|$)/) { r_case[r_sp]++; r_case_st[r_sp ":" r_case[r_sp]] = 1 }
+                    else if (r_case[r_sp] > 0 && r_case_st[r_sp ":" r_case[r_sp]] == 1 && tail ~ /^in([ \t;#]|$)/) r_case_st[r_sp ":" r_case[r_sp]] = 2
+                    else if (r_case[r_sp] > 0 && tail ~ /^esac([ \t;&|)]|$)/) r_case[r_sp]--
+                }
                 if (ch == "#" && (i == 1 || prev ~ /[ \t;&|()]/)) break
                 else if (ch == "\\" && i < n) { i++; out = out "  " }
                 else if (ch == "$" && i < n && substr(s, i + 1, 1) == "'") { r_in_ansic = 1; i++; out = out "  " }
                 else if (ch == "$" && i < n && substr(s, i + 1, 1) == "(") {
-                    r_dq_stack[++r_sp] = 0; r_pdepth[r_sp] = 1; r_arith[r_sp] = 0
-                    if (i + 2 <= n && substr(s, i + 2, 1) == "(") { r_pdepth[r_sp] = 2; r_arith[r_sp] = 1; i += 2; out = out "$(("; prev = "("; continue }
-                    i++; out = out "$("; prev = "("; continue
+                    is_a = (i + 2 <= n && substr(s, i + 2, 1) == "(") ? 1 : 0
+                    push_sub(0, is_a); i += 1 + is_a; out = out (is_a ? "$((" : "$("); prev = "("; continue
                 } else if (ch == "<" && prev != "<" && i < n && substr(s, i + 1, 1) == "<" && (i + 2 > n || substr(s, i + 2, 1) != "<") && !(r_sp > 0 && r_arith[r_sp])) {
                     out = out "<<"
                     adv = parse_heredoc_delim(substr(s, i + 2))
                     if (adv > 0) { i += 1 + adv; prev = substr(s, i, 1); continue }
                     i++; prev = "<"; continue
-                } else if (ch == "(" && r_sp > 0) { r_pdepth[r_sp]++; out = out ch }
-                else if (ch == ")" && r_sp > 0) {
-                    r_pdepth[r_sp]--
-                    if (r_pdepth[r_sp] == 0) r_in_dq = r_dq_stack[r_sp--]
+                } else if (ch == ";" && r_sp > 0 && r_case[r_sp] > 0 && i < n && substr(s, i + 1, 1) ~ /[;&]/) {
+                    r_case_st[r_sp ":" r_case[r_sp]] = 2; out = out ch
+                } else if (ch == "(" && r_sp > 0) {
+                    if (!(r_case[r_sp] > 0 && r_case_st[r_sp ":" r_case[r_sp]] == 2)) r_pdepth[r_sp]++
+                    out = out ch
+                } else if (ch == ")" && r_sp > 0) {
+                    if (r_case[r_sp] > 0 && r_case_st[r_sp ":" r_case[r_sp]] == 2) r_case_st[r_sp ":" r_case[r_sp]] = 0
+                    else { r_pdepth[r_sp]--; if (r_pdepth[r_sp] == 0) r_in_dq = r_dq_stack[r_sp--] }
                     out = out ch
                 } else if (ch == "'") { r_in_sq = 1; out = out " " }
                 else if (ch == "\"") { r_in_dq = 1; out = out ch }

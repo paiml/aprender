@@ -128,44 +128,39 @@ $3"
     probe_run fail "undefined var inside command substitution with single-quoted jq filter" '          out="$(jq -r --arg v "$UNDEF_VER" '\''.version.num == $v'\'' f)"'
     probe_run fail "escaped backslash before a variable still expands the variable" '          test "\\$UNDEF" = ok'
     probe_run fail "backslash inside single quotes does not escape the closing quote" '          echo '\''foo\'\'' "$UNDEF"'
-    probe_run fail "unquoted heredoc prose with apostrophe still catches undefined var" \
-'          cat <<EOF
+    probe_run fail "unquoted heredoc prose with apostrophe still catches undefined var" '          cat <<EOF
           it'\''s fine $UNDEF
           EOF'
-    probe_run fail "multi-line single-quoted arg still catches undefined var on closing line" \
-'          jq '\''
+    probe_run fail "multi-line single-quoted arg still catches undefined var on closing line" '          jq '\''
             .a
           '\'' --arg v "$UNDEF"'
-    probe_run fail "multi-line double-quoted string with apostrophe still catches undefined var" \
-'          echo "first line
+    probe_run fail "multi-line double-quoted string with apostrophe still catches undefined var" '          echo "first line
           line'\''s $UNDEF"'
-    probe_run fail "multi-line command substitution in double quotes catches undefined var" \
-'          out="$(
+    probe_run fail "multi-line command substitution in double quotes catches undefined var" '          out="$(
             jq -r --arg v "$UNDEF_VER" '\''.a == $v'\''
           )"'
-    probe_run fail "undefined var after a quoted heredoc closes is still caught" \
-'          cat <<'\''EOF'\''
+    probe_run fail "undefined var after a quoted heredoc closes is still caught" '          cat <<'\''EOF'\''
           literal $NOT_A_VAR
           EOF
           echo "$UNDEF"'
-    probe_run fail "quoted herestring does not open a heredoc that hides later undefined vars" \
-'          read -r x <<< '\''abc'\''
+    probe_run fail "quoted herestring does not open a heredoc that hides later undefined vars" '          read -r x <<< '\''abc'\''
           echo "$UNDEF"'
-    probe_run fail "second heredoc on the same line is tracked so its apostrophe cannot hide a var" \
-'          cat <<A; cat <<B
+    probe_run fail "second heredoc on the same line is tracked so its apostrophe cannot hide a var" '          cat <<A; cat <<B
           x
           A
           it'\''s
           B
           echo "$UNDEF"'
-    probe_run fail "quoted heredoc delimiter with punctuation or digits still closes cleanly" \
-'          cat <<'\''END.SQL'\''
+    probe_run fail "quoted heredoc delimiter with punctuation or digits still closes cleanly" '          cat <<'\''END.SQL'\''
           it'\''s $NOT_A_VAR
           END.SQL
           echo "$UNDEF"'
-    probe_run fail "assignment text inside single quotes or comment does not define a shell var" \
-'          echo '\''foo UNDEF_Q=1'\'' # UNDEF_Q=2
+    probe_run fail "assignment text inside single quotes or comment does not define a shell var" '          echo '\''foo UNDEF_Q=1'\'' # UNDEF_Q=2
           echo "$UNDEF_Q"'
+    probe_run fail "unquoted digit-leading heredoc delimiter still catches undefined var" '          cat <<1X
+          it'\''s fine $UNDEF
+          1X'
+    probe_run fail "case pattern paren inside double-quoted command substitution does not hide var" '          echo "$(case a in a) echo "it'\''s $UNDEF" ;; esac)"'
 
     # --- must PASS -------------------------------------------------------
     probe pass "job-level env (the fix)" \
@@ -288,7 +283,8 @@ jobs:
           select $NOT_A_VAR
           END.SQL
           it'\''s $ALSO_NOT_A_VAR
-          1X'
+          1X
+          echo "$(case a in a) echo '\''$NOT_A_VAR'\'' ;; esac)"'
 
     # --- the enumerator itself must be able to produce a row --------------
     n=$((n + 1))
