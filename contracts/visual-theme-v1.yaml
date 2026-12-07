@@ -166,7 +166,7 @@ proof_obligations:
   - id: VTH-INV-005
     type: invariant
     property: "16:9 safe zones and 4:2:0 stroke floors enforce broadcast legibility"
-    formal: "stroke_1080p >= 2.0 ∧ stroke_4k >= 3.0 ∧ title_safe ⊂ action_safe ∧ hud_bottom <= 0.88 * H"
+    formal: "stroke_1080p >= 2.0 ∧ stroke_4k >= 3.0 ∧ title_safe ⊆ action_safe ∧ hud_bottom <= 0.88 * H"
     applies_to: broadcast_safe_zones_16_9
   - id: VTH-INV-006
     type: invariant

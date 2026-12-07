@@ -566,17 +566,36 @@ fn shutter_180_substepping_and_easing() {
 
 #[test]
 fn sovereign_palette_and_prebaked_oklab_luts() {
-    let palette = [
-        SovereignPalette::CANVAS_BG_SRGB,
-        SovereignPalette::SURFACE_BG_SRGB,
-        SovereignPalette::ACCENT_AMBER_SRGB,
-        SovereignPalette::STATUS_OK_SRGB,
-        SovereignPalette::STATUS_ERR_SRGB,
-        SovereignPalette::ACCENT_SKY_SRGB,
+    let palette_pairs = [
+        (
+            SovereignPalette::CANVAS_BG_SRGB,
+            SovereignPalette::CANVAS_BG_LINEAR,
+        ),
+        (
+            SovereignPalette::SURFACE_BG_SRGB,
+            SovereignPalette::SURFACE_BG_LINEAR,
+        ),
+        (
+            SovereignPalette::ACCENT_AMBER_SRGB,
+            SovereignPalette::ACCENT_AMBER_LINEAR,
+        ),
+        (
+            SovereignPalette::STATUS_OK_SRGB,
+            SovereignPalette::STATUS_OK_LINEAR,
+        ),
+        (
+            SovereignPalette::STATUS_ERR_SRGB,
+            SovereignPalette::STATUS_ERR_LINEAR,
+        ),
+        (
+            SovereignPalette::ACCENT_SKY_SRGB,
+            SovereignPalette::ACCENT_SKY_LINEAR,
+        ),
     ];
-    for rgb in palette {
-        for ch in rgb {
+    for (srgb, linear) in palette_pairs {
+        for (ch, lin) in srgb.into_iter().zip(linear) {
             assert_eq!(linear_to_srgb_u8(srgb_u8_to_linear(ch)), ch);
+            assert_eq!(linear_to_srgb_u8(lin), ch);
         }
     }
     assert_eq!(linear_to_srgb_u8(f32::NAN), 0);
@@ -695,6 +714,7 @@ fn simd_sw_raster_stage_c_post_tone_map() {
 
     assert_eq!(aces_narkowicz(-1.0), 0.0);
     assert_eq!(aces_narkowicz(f32::NAN), 0.0);
+    assert_eq!(aces_narkowicz(f32::MAX), 1.0);
     let mapped = aces_narkowicz_rgb([0.0, 1.0, 10.0]);
     assert_eq!(mapped[0], 0.0);
     assert!(mapped[1] > 0.7 && mapped[2] <= 1.0);
@@ -756,4 +776,6 @@ fn roi_ssim_and_worst_tile_ssim_falsifiers() {
         0.0
     );
     assert_eq!(worst_tile_ssim_64(&rgba_a, &rgba_a, 0, 64), 0.0);
+    assert_eq!(worst_tile_ssim_64(&[], &[], u32::MAX, 64), 0.0);
+    assert_eq!(worst_tile_ssim_64(&[], &[], u32::MAX, u32::MAX), 0.0);
 }

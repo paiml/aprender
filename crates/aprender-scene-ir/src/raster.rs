@@ -22,6 +22,9 @@ pub fn aces_narkowicz(x: f32) -> f32 {
     if !x.is_finite() || x <= 0.0 {
         return 0.0;
     }
+    if x >= 1e5 {
+        return 1.0;
+    }
     let num = x * (2.51 * x + 0.03);
     let den = x * (2.43 * x + 0.59) + 0.14;
     (num / den).clamp(0.0, 1.0)
@@ -240,7 +243,14 @@ pub fn roi_ssim(a: &[u8], b: &[u8], width: u32, height: u32, roi: Rect2d) -> f64
 
 /// Compute the worst (minimum) luminance SSIM across all `64x64` tiles covering the frame.
 pub fn worst_tile_ssim_64(a: &[u8], b: &[u8], width: u32, height: u32) -> f64 {
-    if width == 0 || height == 0 {
+    let Some(expected) = usize::try_from(width)
+        .ok()
+        .and_then(|w| w.checked_mul(usize::try_from(height).ok()?))
+        .and_then(|n| n.checked_mul(4))
+    else {
+        return 0.0;
+    };
+    if expected == 0 || a.len() < expected || b.len() < expected {
         return 0.0;
     }
     let mut worst = 1.0_f64;
@@ -260,9 +270,9 @@ pub fn worst_tile_ssim_64(a: &[u8], b: &[u8], width: u32, height: u32) -> f64 {
             if ssim < worst {
                 worst = ssim;
             }
-            x += 64;
+            x = x.saturating_add(64);
         }
-        y += 64;
+        y = y.saturating_add(64);
     }
     worst
 }

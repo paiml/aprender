@@ -39,7 +39,7 @@ impl SovereignPalette {
     /// `#ef4444` in linear Rec.709.
     pub const STATUS_ERR_LINEAR: [f32; 3] = [0.863_157, 0.057_805, 0.057_805];
     /// `#38bdf8` in linear Rec.709.
-    pub const ACCENT_SKY_LINEAR: [f32; 3] = [0.039_546, 0.514_918, 0.938_686];
+    pub const ACCENT_SKY_LINEAR: [f32; 3] = [0.039_546, 0.508_881, 0.938_686];
 }
 
 /// Perceptual colormap identifier backed by a pre-baked `const` 256-entry OKLab LUT.
@@ -168,6 +168,9 @@ pub fn oklch_to_linear_srgb_gamut_mapped(l: f32, c: f32, h_rad: f32) -> [f32; 3]
 /// Bake a 256-entry linear sRGB LUT at compile time by piecewise-linear OKLab interpolation
 /// with 12-step gamut bisection safety on every entry.
 pub const fn bake_oklab_lut<const N: usize>(stops: [[f32; 3]; N]) -> [[f32; 3]; 256] {
+    const {
+        assert!(N >= 2, "bake_oklab_lut requires at least 2 color stops");
+    }
     let mut lut = [[0.0_f32; 3]; 256];
     let segs = (N - 1) as f32;
     let mut i = 0_usize;
