@@ -812,6 +812,10 @@ jobs:
     if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
     # R326b: gx10 is opt-in (generic clean-room dropped); route ARM64 determinism to gx10 build/docker/ephemeral pool.
     runs-on: [self-hosted, Linux, ARM64, gx10, build, docker, ephemeral]
+    # PP-19 (guard-cargo#m51): serialize gx10 consumers across workflows.
+    concurrency:
+      group: perf-gx10
+      cancel-in-progress: false
     timeout-minutes: 120
     # T42: start only once x86-main has concluded. The ARM64 raster takes about a minute; before
     # this, the job sat on one of the two ARM64 clean-room runners for the full artifact wait (3600 s)
