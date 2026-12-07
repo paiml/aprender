@@ -767,10 +767,20 @@ fn track_foreign_tag(tag: &mut Tag<'_>, foreign_stack: &mut Vec<ForeignFrame>, n
 fn track_html_tag(
     tag: &mut Tag<'_>,
     foreign_stack: &mut Vec<ForeignFrame>,
-    template_depth: &mut usize,
+    template_stacks: &mut Vec<usize>,
 ) -> bool {
-    if !tag.closing && tag.name == "template" {
-        *template_depth = 1;
+    if tag.name == "template" {
+        if tag.closing {
+            if let Some(saved_len) = template_stacks.pop() {
+                foreign_stack.truncate(saved_len);
+                tag.in_foreign = false;
+                return false;
+            }
+            tag.in_foreign = false;
+            return true;
+        }
+        template_stacks.push(foreign_stack.len());
+        tag.in_foreign = false;
         return false;
     }
     if tag.closing {
@@ -783,7 +793,7 @@ fn track_html_tag(
         } else {
             tag.in_foreign = false;
         }
-        return true;
+        return template_stacks.is_empty();
     }
     tag.in_foreign = false;
     if !tag.self_closing {
@@ -791,7 +801,7 @@ fn track_html_tag(
             foreign_stack.push(ForeignFrame::Foreign(root));
         }
     }
-    true
+    template_stacks.is_empty()
 }
 
 /// Update `<template>` and foreign (`<svg>`/`<math>`, including HTML integration
@@ -801,23 +811,13 @@ fn track_html_tag(
 fn track_tag_context(
     tag: &mut Tag<'_>,
     foreign_stack: &mut Vec<ForeignFrame>,
-    template_depth: &mut usize,
+    template_stacks: &mut Vec<usize>,
 ) -> bool {
-    if *template_depth > 0 {
-        if tag.name == "template" {
-            if tag.closing {
-                *template_depth -= 1;
-            } else {
-                *template_depth += 1;
-            }
-        }
-        return false;
-    }
     if let Some(ns) = current_foreign_ns(foreign_stack) {
         track_foreign_tag(tag, foreign_stack, ns);
-        return true;
+        return template_stacks.is_empty();
     }
-    track_html_tag(tag, foreign_stack, template_depth)
+    track_html_tag(tag, foreign_stack, template_stacks)
 }
 
 /// Every active tag in document order. HTML comments (`<!-- ... -->`, `<!-->`,
@@ -828,7 +828,7 @@ fn track_tag_context(
 fn scan_tags(html: &str) -> Vec<Tag<'_>> {
     let mut tags = Vec::new();
     let mut foreign_stack = Vec::new();
-    let mut template_depth = 0usize;
+    let mut template_stacks = Vec::new();
     let mut it = html.char_indices().peekable();
     while let Some((i, c)) = it.next() {
         if c != '<' {
@@ -842,9 +842,8 @@ fn scan_tags(html: &str) -> Vec<Tag<'_>> {
         let Some(mut tag) = read_tag(html, i, &mut probe) else {
             continue;
         };
-        let active = track_tag_context(&mut tag, &mut foreign_stack, &mut template_depth);
-        let in_foreign_for_raw = active && tag.in_foreign;
-        let raw_end = is_raw_text_opener(&tag, in_foreign_for_raw)
+        let active = track_tag_context(&mut tag, &mut foreign_stack, &mut template_stacks);
+        let raw_end = is_raw_text_opener(&tag, tag.in_foreign)
             .then(|| raw_text_end(html, tag.end, &tag.name));
         if active {
             tags.push(tag);
@@ -905,7 +904,7 @@ fn skip_markup_at(
     i: usize,
     it: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
     foreign_stack: &mut Vec<ForeignFrame>,
-    template_depth: &mut usize,
+    template_stacks: &mut Vec<usize>,
 ) -> bool {
     if let Some(end_pos) = comment_end(inner, i) {
         skip_until_byte(it, end_pos);
@@ -915,10 +914,9 @@ fn skip_markup_at(
     let Some(mut tag) = read_tag(inner, i, &mut probe) else {
         return false;
     };
-    let active = track_tag_context(&mut tag, foreign_stack, template_depth);
-    let in_foreign_for_raw = active && tag.in_foreign;
-    let raw_end = is_raw_text_opener(&tag, in_foreign_for_raw)
-        .then(|| raw_text_end(inner, tag.end, &tag.name));
+    let _ = track_tag_context(&mut tag, foreign_stack, template_stacks);
+    let raw_end =
+        is_raw_text_opener(&tag, tag.in_foreign).then(|| raw_text_end(inner, tag.end, &tag.name));
     *it = probe;
     if let Some(end_pos) = raw_end {
         skip_until_byte(it, end_pos);
@@ -931,13 +929,13 @@ fn skip_markup_at(
 fn strip_tags(inner: &str) -> String {
     let mut out = String::with_capacity(inner.len());
     let mut foreign_stack = Vec::new();
-    let mut template_depth = 0usize;
+    let mut template_stacks = Vec::new();
     let mut it = inner.char_indices().peekable();
     while let Some((i, c)) = it.next() {
-        if c == '<' && skip_markup_at(inner, i, &mut it, &mut foreign_stack, &mut template_depth) {
+        if c == '<' && skip_markup_at(inner, i, &mut it, &mut foreign_stack, &mut template_stacks) {
             continue;
         }
-        if template_depth == 0 {
+        if template_stacks.is_empty() {
             out.push(c);
         }
     }
@@ -3755,6 +3753,20 @@ mod seo_and_category_score_tests {
                     .find(|c| c.id == "single-h1")
                     .is_some_and(|c| !c.passed),
                 "HTML <template/> must still open an inert template: {slash_tpl}"
+            );
+        }
+
+        // Self-closed foreign elements inside <template> must not enter HTML raw-text mode or corrupt depth.
+        for foreign_in_tpl in [
+            r#"<template><svg><title/></svg></template><img src="x.png">"#,
+            r#"<template><svg><style/></svg></template><img src="x.png">"#,
+            r#"<template><svg><template/></svg></template><img src="x.png">"#,
+        ] {
+            let mut a11y_ft = AccessibilityAudit::new();
+            a11y_ft.check_markup(foreign_in_tpl);
+            assert!(
+                a11y_ft.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                "foreign self-closed tag inside <template> must not swallow following <img>: {foreign_in_tpl}"
             );
         }
     }
