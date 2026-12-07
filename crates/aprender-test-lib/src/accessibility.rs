@@ -524,6 +524,8 @@ struct Tag<'a> {
     start: usize,
     end: usize,
     closing: bool,
+    self_closing: bool,
+    in_foreign: bool,
 }
 
 /// Read one tag whose `<` is at `start`; `it` is just after the `<`.
@@ -543,13 +545,16 @@ fn read_tag<'a>(html: &'a str, start: usize, it: &mut CharIt<'_>) -> Option<Tag<
         }
     }
     let gt = it.next()?.0;
+    let attrs = &html[attrs_start..gt];
     Some(Tag {
         name,
-        attrs: &html[attrs_start..gt],
+        attrs,
         text: &html[start..=gt],
         start,
         end: gt + 1,
         closing,
+        self_closing: !closing && attrs.trim_end().ends_with('/'),
+        in_foreign: false,
     })
 }
 
@@ -609,19 +614,62 @@ fn skip_until_byte(it: &mut std::iter::Peekable<std::str::CharIndices<'_>>, targ
     while it.next_if(|&(j, _)| j < target).is_some() {}
 }
 
-fn is_raw_text_opener(tag: &Tag<'_>) -> bool {
+fn is_raw_text_opener(tag: &Tag<'_>, in_foreign: bool) -> bool {
     !tag.closing
-        && (tag.name.eq_ignore_ascii_case("script")
-            || tag.name.eq_ignore_ascii_case("style")
-            || tag.name.eq_ignore_ascii_case("textarea"))
+        && !(in_foreign && tag.self_closing)
+        && matches!(tag.name.as_str(), "script" | "style" | "textarea" | "title")
 }
 
-/// Every tag in document order. HTML comments (`<!-- ... -->`, `<!-->`,
-/// `<!--->`, `--!>`), raw text inside `<script>`/`<style>` elements, a `<` not
-/// followed by a letter (or `/` and a letter), or a tag with no closing `>`,
-/// are skipped.
+fn is_foreign_root(name: &str) -> bool {
+    name == "svg" || name == "math"
+}
+
+/// Update `<template>` and foreign (`<svg>`/`<math>`) nesting depths for `tag`,
+/// setting `tag.in_foreign` and returning `true` when `tag` is active (not
+/// inside an inert `<template>`).
+fn track_tag_context(
+    tag: &mut Tag<'_>,
+    foreign_depth: &mut usize,
+    template_depth: &mut usize,
+) -> bool {
+    if *template_depth > 0 {
+        if tag.name == "template" {
+            if tag.closing {
+                *template_depth -= 1;
+            } else {
+                *template_depth += 1;
+            }
+        }
+        return false;
+    }
+    if !tag.closing && tag.name == "template" {
+        *template_depth = 1;
+        return false;
+    }
+    if is_foreign_root(&tag.name) {
+        if tag.closing {
+            *foreign_depth = foreign_depth.saturating_sub(1);
+            tag.in_foreign = *foreign_depth > 0;
+        } else {
+            tag.in_foreign = *foreign_depth > 0;
+            if !tag.self_closing {
+                *foreign_depth += 1;
+            }
+        }
+    } else {
+        tag.in_foreign = *foreign_depth > 0;
+    }
+    true
+}
+
+/// Every active tag in document order. HTML comments (`<!-- ... -->`, `<!-->`,
+/// `<!--->`, `--!>`), raw text/RCDATA inside `<script>`, `<style>`, `<textarea>`,
+/// and `<title>` elements, inert `<template>` subtrees, a `<` not followed by a
+/// letter (or `/` and a letter), or a tag with no closing `>`, are skipped.
 fn scan_tags(html: &str) -> Vec<Tag<'_>> {
     let mut tags = Vec::new();
+    let mut foreign_depth = 0usize;
+    let mut template_depth = 0usize;
     let mut it = html.char_indices().peekable();
     while let Some((i, c)) = it.next() {
         if c != '<' {
@@ -632,11 +680,15 @@ fn scan_tags(html: &str) -> Vec<Tag<'_>> {
             continue;
         }
         let mut probe = it.clone();
-        let Some(tag) = read_tag(html, i, &mut probe) else {
+        let Some(mut tag) = read_tag(html, i, &mut probe) else {
             continue;
         };
-        let raw_end = is_raw_text_opener(&tag).then(|| raw_text_end(html, tag.end, &tag.name));
-        tags.push(tag);
+        let in_foreign = foreign_depth > 0;
+        let raw_end =
+            is_raw_text_opener(&tag, in_foreign).then(|| raw_text_end(html, tag.end, &tag.name));
+        if track_tag_context(&mut tag, &mut foreign_depth, &mut template_depth) {
+            tags.push(tag);
+        }
         it = probe;
         if let Some(end_pos) = raw_end {
             skip_until_byte(&mut it, end_pos);
@@ -688,14 +740,24 @@ fn markup_decode(text: &str) -> String {
     .into_owned()
 }
 
-/// `inner` with every tag removed.
+/// `inner` with every tag and HTML comment removed.
 fn strip_tags(inner: &str) -> String {
-    let (mut out, mut pos) = (String::new(), 0);
-    for t in scan_tags(inner) {
-        out.push_str(&inner[pos..t.start]);
-        pos = t.end;
+    let mut out = String::with_capacity(inner.len());
+    let mut it = inner.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        if c == '<' {
+            if let Some(end_pos) = comment_end(inner, i) {
+                skip_until_byte(&mut it, end_pos);
+                continue;
+            }
+            let mut probe = it.clone();
+            if read_tag(inner, i, &mut probe).is_some() {
+                it = probe;
+                continue;
+            }
+        }
+        out.push(c);
     }
-    out.push_str(&inner[pos..]);
     out
 }
 
@@ -1276,13 +1338,14 @@ impl CategoryScores {
 
 fn seo_title_present(html: &str, tags: &[Tag<'_>]) -> bool {
     tags.iter().enumerate().any(|(i, open)| {
-        !open.closing
+        !open.in_foreign
+            && !open.closing
             && open.name == "title"
             && tags[i + 1..]
                 .iter()
-                .find(|c| c.closing && c.name == "title")
+                .find(|c| !c.in_foreign && c.closing && c.name == "title")
                 .is_some_and(|close| {
-                    !markup_decode(&strip_tags(&html[open.end..close.start]))
+                    !markup_decode(&html[open.end..close.start])
                         .trim()
                         .is_empty()
                 })
@@ -3275,5 +3338,81 @@ mod seo_and_category_score_tests {
         assert!(audit.is_measured());
         assert!(audit.passes());
         assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn foreign_self_close_title_rcdata_comment_button_and_template_edge_cases() {
+        // 1. Self-closed SVG <style/> or <script/> must not swallow following markup.
+        for svg_case in [
+            r#"<svg><style/></svg><img src="x.png">"#,
+            r#"<svg><script/></svg><img src="x.png">"#,
+            r#"<math><style/></math><img src="x.png">"#,
+        ] {
+            let mut a11y = AccessibilityAudit::new();
+            a11y.check_markup(svg_case);
+            assert!(
+                a11y.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                "foreign self-closing tag `{svg_case}` must not hide following <img>"
+            );
+        }
+
+        // 2. <title> is RCDATA: `<!--` inside <title> is text, not a comment opener.
+        let rcdata_title = r#"<!doctype html><html lang="en"><head><title><!--</title></head><body><img src="x.png"></body></html>"#;
+        let mut a11y_title = AccessibilityAudit::new();
+        a11y_title.check_markup(rcdata_title);
+        assert!(
+            a11y_title.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+            "<title><!--</title> must not hide following <img>"
+        );
+
+        // 3. SVG <title> must not satisfy document SEO title-present.
+        let svg_only_title = CLEAN.replace(
+            "<title>Probar Demo</title>",
+            "<svg><title>icon</title></svg>",
+        );
+        assert_ne!(
+            svg_only_title, CLEAN,
+            "fixture must contain <title>Probar Demo</title>"
+        );
+        let seo_svg = SeoAudit::run(&svg_only_title);
+        assert!(
+            seo_svg
+                .checks
+                .iter()
+                .find(|c| c.id == "title-present")
+                .is_some_and(|c| !c.passed),
+            "SVG <title> must not satisfy document title-present"
+        );
+
+        // 4. HTML comments inside <button>/<a> do not count as accessible names.
+        for empty_btn in [
+            "<button><!----></button>",
+            r#"<a href="/go"><!-- placeholder --></a>"#,
+        ] {
+            let mut a11y_btn = AccessibilityAudit::new();
+            a11y_btn.check_markup(empty_btn);
+            assert!(
+                a11y_btn.issues.iter().any(|i| i.wcag_code == "4.1.2"),
+                "comment-only `{empty_btn}` must fail accessible-name check"
+            );
+        }
+
+        // 5. Inert <template> content must not satisfy landmarks or single-h1.
+        let template_html = r#"<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"><meta name="viewport" content="width=device-width"></head><body><template><main><h1>Inert</h1></main></template></body></html>"#;
+        let mut a11y_tpl = AccessibilityAudit::new();
+        a11y_tpl.check_landmarks(template_html);
+        assert!(
+            !a11y_tpl.issues.is_empty(),
+            "inert <template><main> must not satisfy main landmark"
+        );
+        let seo_tpl = SeoAudit::run(template_html);
+        assert!(
+            seo_tpl
+                .checks
+                .iter()
+                .find(|c| c.id == "single-h1")
+                .is_some_and(|c| !c.passed),
+            "inert <template><h1> must not satisfy single-h1"
+        );
     }
 }
