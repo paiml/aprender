@@ -10,7 +10,7 @@ MAKEFILE="${REPO_ROOT}/Makefile"
 PIN_COMMIT="74e7f44650e264c311e777cd894e24f9847dc050"
 NEW_DIR='${HOME}/src/llama.cpp-74e7f4465'
 # Any char that cannot continue a path segment (/, space, quote, ;, &, ), |, ...) or EOL terminates the forbidden dir.
-FORBIDDEN_LLAMA_RE='(~|\$HOME|\$\{HOME\}|/home/[^/ \t]+)/llama\.cpp([^A-Za-z0-9._-]|$)'
+FORBIDDEN_LLAMA_RE='(~|\$HOME|\$\{HOME\}|/home/[^/[:space:]]+)/llama\.cpp([^A-Za-z0-9._-]|$)'
 CB_EVAL_HUNK_RE='^@@ .* @@ bool common_debug_cb_eval[(]'
 
 fail() { printf 'FAIL  %s\n' "$1" >&2; exit 1; }
@@ -130,6 +130,362 @@ EOF
     rm -rf "${td:?}"
 }
 
+# Apply the real common/debug.{h,cpp} hunks of the patch onto minimal llama.cpp stubs,
+# compile with g++ -std=c++17, and verify runtime behavior:
+#   1. .f32 element order (i3,i2,i1,i0) & conversion, sanitized filename, manifest.tsv row,
+#      DUMP_INCOMPLETE created on init and removed only after finalize_dump()
+#   2. empty-dump refusal (finalize_dump() == false, no manifest.tsv, DUMP_INCOMPLETE kept)
+#   3. stale-directory refusal (pre-existing manifest.tsv / .f32 / DUMP_INCOMPLETE)
+#   4. unset LLAMA_EVAL_DUMP_DIR no-op (finalize_dump() == true, writes nothing)
+#   5. idempotent finalize_dump()
+check_patch_cpp_behavior() {
+    local patch="$1" td
+    td="$(mktemp -d)"
+    mkdir -p "$td/common"
+
+    cat > "$td/common/log.h" <<'EOF'
+#pragma once
+#include <cstdio>
+#define LOG_ERR(...) do { std::fprintf(stderr, __VA_ARGS__); } while (0)
+EOF
+
+    cat > "$td/common/common.h" <<'EOF'
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+enum ggml_type {
+    GGML_TYPE_F32 = 0,
+    GGML_TYPE_F16 = 1,
+    GGML_TYPE_Q4_0 = 2,
+};
+
+struct ggml_tensor {
+    ggml_type type;
+    int64_t ne[4];
+    size_t nb[4];
+    void * data;
+    char name[64];
+};
+
+struct common_params {
+    bool (*cb_eval)(struct ggml_tensor *, bool, void *) = nullptr;
+    void * cb_eval_user_data = nullptr;
+};
+
+static inline int64_t ggml_nelements(const ggml_tensor * t) {
+    return t->ne[0] * t->ne[1] * t->ne[2] * t->ne[3];
+}
+
+static inline const char * ggml_type_name(ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_F32: return "f32";
+        case GGML_TYPE_F16: return "f16";
+        case GGML_TYPE_Q4_0: return "q4_0";
+    }
+    return "unknown";
+}
+
+static inline bool ggml_is_quantized(ggml_type type) {
+    return type == GGML_TYPE_Q4_0;
+}
+
+static inline float common_ggml_get_float_value(
+    const uint8_t * data, ggml_type type, const size_t * nb,
+    int64_t i0, int64_t i1, int64_t i2, int64_t i3) {
+    const size_t off = static_cast<size_t>(i3) * nb[3]
+                     + static_cast<size_t>(i2) * nb[2]
+                     + static_cast<size_t>(i1) * nb[1]
+                     + static_cast<size_t>(i0) * nb[0];
+    if (type == GGML_TYPE_F32) {
+        float v = 0.0f;
+        std::memcpy(&v, data + off, sizeof(float));
+        return v;
+    }
+    if (type == GGML_TYPE_F16) {
+        int16_t raw = 0;
+        std::memcpy(&raw, data + off, sizeof(int16_t));
+        return static_cast<float>(raw) * 0.5f;
+    }
+    return 0.0f;
+}
+EOF
+
+    cat > "$td/common/debug.h" <<'EOF'
+#pragma once
+#include "common.h"
+#include <memory>
+#include <string>
+#include <vector>
+
+bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data);
+
+struct common_debug_cb_user_data {
+    struct impl;
+    std::unique_ptr<impl> pimpl;
+
+    common_debug_cb_user_data();
+    ~common_debug_cb_user_data();
+    common_debug_cb_user_data(const common_debug_cb_user_data &) = delete;
+    common_debug_cb_user_data & operator=(const common_debug_cb_user_data &) = delete;
+
+    common_debug_cb_user_data(common_params & params, const std::vector<std::string> & filter_patterns, bool abort_on_nan = false);
+};
+EOF
+
+    cat > "$td/common/debug.cpp" <<'EOF'
+#include "debug.h"
+
+#include "common.h"
+#include "log.h"
+
+#include <cmath>
+#include <regex>
+#include <string>
+#include <vector>
+
+struct common_debug_cb_user_data::impl {
+    std::vector<uint8_t>    data;
+    std::vector<std::regex> tensor_filters;
+    bool                    abort_on_nan{false};
+};
+
+common_debug_cb_user_data::common_debug_cb_user_data() : pimpl(std::make_unique<impl>()) {}
+common_debug_cb_user_data::~common_debug_cb_user_data() = default;
+
+common_debug_cb_user_data::common_debug_cb_user_data(
+    common_params & params, const std::vector<std::string> & filter_patterns, bool abort_on_nan)
+    : pimpl(std::make_unique<impl>()) {
+    pimpl->abort_on_nan = abort_on_nan;
+    for (const auto & pat : filter_patterns) {
+        pimpl->tensor_filters.emplace_back(pat);
+    }
+    params.cb_eval           = common_debug_cb_eval;
+    params.cb_eval_user_data = this;
+}
+
+static std::string common_ggml_ne_string(const ggml_tensor * t) {
+    std::string str;
+    (void) t;
+    return str;
+}
+
+static void common_debug_print_tensor(uint8_t * data, ggml_type type, const int64_t * ne, const size_t * nb, int64_t n, bool abort_on_nan) {
+    (void) data; (void) type; (void) ne; (void) nb; (void) n; (void) abort_on_nan;
+    if (false) {
+        (void) common_ggml_ne_string(nullptr);
+    }
+}
+
+/**
+ * GGML operations callback during the graph execution.
+ *
+ */
+bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
+    auto * cb_data = static_cast<common_debug_cb_user_data *>(user_data);
+    auto & pimpl = cb_data->pimpl;
+    if (ask) {
+        return true;  // Always retrieve data
+    }
+
+    bool matches_filter = pimpl->tensor_filters.empty();
+
+    for (const auto & re : pimpl->tensor_filters) {
+        if (std::regex_search(t->name, re)) {
+            matches_filter = true;
+            break;
+        }
+    }
+    const bool is_host = true;
+
+    if (!ggml_is_quantized(t->type) && matches_filter) {
+        uint8_t * data = is_host ? (uint8_t *) t->data : pimpl->data.data();
+        common_debug_print_tensor(data, t->type, t->ne, t->nb, 3, pimpl->abort_on_nan);
+    }
+
+    return true;
+}
+EOF
+
+    cat > "$td/test_driver.cpp" <<'EOF'
+#include "common/debug.h"
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+static std::vector<float> read_f32(const fs::path & p) {
+    std::ifstream ifs(p, std::ios::binary);
+    assert(ifs.good());
+    ifs.seekg(0, std::ios::end);
+    const auto sz = ifs.tellg();
+    assert(sz >= 0 && (sz % static_cast<std::streamoff>(sizeof(float))) == 0);
+    ifs.seekg(0, std::ios::beg);
+    std::vector<float> out(static_cast<size_t>(sz) / sizeof(float));
+    if (!out.empty()) {
+        ifs.read(reinterpret_cast<char *>(out.data()), sz);
+        assert(ifs.good());
+    }
+    return out;
+}
+
+static std::string read_text(const fs::path & p) {
+    std::ifstream ifs(p);
+    assert(ifs.good());
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    return oss.str();
+}
+
+int main(int argc, char ** argv) {
+    assert(argc == 2);
+    const fs::path base(argv[1]);
+
+    // Case 1: unset LLAMA_EVAL_DUMP_DIR is a clean no-op
+    ::unsetenv("LLAMA_EVAL_DUMP_DIR");
+    {
+        common_params params;
+        common_debug_cb_user_data cb(params, {});
+        float raw[2] = {1.0f, 2.0f};
+        ggml_tensor t{};
+        t.type = GGML_TYPE_F32;
+        t.ne[0] = 2; t.ne[1] = 1; t.ne[2] = 1; t.ne[3] = 1;
+        t.nb[0] = sizeof(float); t.nb[1] = 8; t.nb[2] = 8; t.nb[3] = 8;
+        t.data = raw;
+        std::snprintf(t.name, sizeof(t.name), "noop_tensor");
+        assert(common_debug_cb_eval(&t, false, &cb));
+        assert(cb.finalize_dump());
+        assert(cb.finalize_dump()); // idempotent
+    }
+
+    // Case 2: normal dump verifies .f32 order/conversion, sanitized name, manifest.tsv, DUMP_INCOMPLETE lifecycle, idempotent finalize
+    const fs::path d_ok = base / "ok";
+    ::setenv("LLAMA_EVAL_DUMP_DIR", d_ok.c_str(), 1);
+    {
+        common_params params;
+        common_debug_cb_user_data cb(params, {});
+        assert(fs::exists(d_ok / "DUMP_INCOMPLETE"));
+        assert(!fs::exists(d_ok / "manifest.tsv"));
+
+        // 2x2 F32 with non-trivial stride (ne[0]=2, ne[1]=2; expected order i0 fastest: [10,20,30,40])
+        float f32_buf[4] = {10.0f, 20.0f, 30.0f, 40.0f};
+        ggml_tensor t0{};
+        t0.type = GGML_TYPE_F32;
+        t0.ne[0] = 2; t0.ne[1] = 2; t0.ne[2] = 1; t0.ne[3] = 1;
+        t0.nb[0] = sizeof(float);
+        t0.nb[1] = 2 * sizeof(float);
+        t0.nb[2] = 4 * sizeof(float);
+        t0.nb[3] = 4 * sizeof(float);
+        t0.data = f32_buf;
+        std::snprintf(t0.name, sizeof(t0.name), "blk.0/attn:q");
+        assert(common_debug_cb_eval(&t0, true, &cb));
+        assert(common_debug_cb_eval(&t0, false, &cb));
+
+        // F16 conversion check (scaled int16 stub: 3 -> 1.5f, -4 -> -2.0f)
+        int16_t f16_buf[2] = {3, -4};
+        ggml_tensor t1{};
+        t1.type = GGML_TYPE_F16;
+        t1.ne[0] = 2; t1.ne[1] = 1; t1.ne[2] = 1; t1.ne[3] = 1;
+        t1.nb[0] = sizeof(int16_t);
+        t1.nb[1] = 2 * sizeof(int16_t);
+        t1.nb[2] = 2 * sizeof(int16_t);
+        t1.nb[3] = 2 * sizeof(int16_t);
+        t1.data = f16_buf;
+        std::snprintf(t1.name, sizeof(t1.name), "norm");
+        assert(common_debug_cb_eval(&t1, false, &cb));
+
+        // Before finalize_dump: marker still exists, manifest.tsv not yet published
+        assert(fs::exists(d_ok / "DUMP_INCOMPLETE"));
+        assert(!fs::exists(d_ok / "manifest.tsv"));
+
+        assert(cb.finalize_dump());
+        assert(cb.finalize_dump()); // idempotent
+        assert(!fs::exists(d_ok / "DUMP_INCOMPLETE"));
+        assert(!fs::exists(d_ok / "manifest.tsv.tmp"));
+        assert(fs::exists(d_ok / "manifest.tsv"));
+
+        const auto v0 = read_f32(d_ok / "000000_blk.0_attn_q.f32");
+        assert(v0.size() == 4);
+        assert(v0[0] == 10.0f && v0[1] == 20.0f && v0[2] == 30.0f && v0[3] == 40.0f);
+
+        const auto v1 = read_f32(d_ok / "000001_norm.f32");
+        assert(v1.size() == 2);
+        assert(std::fabs(v1[0] - 1.5f) < 1e-6f && std::fabs(v1[1] + 2.0f) < 1e-6f);
+
+        const std::string manifest = read_text(d_ok / "manifest.tsv");
+        const std::string want =
+            "000000\tblk.0/attn:q\tf32\t2\t2\t1\t1\t000000_blk.0_attn_q.f32\n"
+            "000001\tnorm\tf16\t2\t1\t1\t1\t000001_norm.f32\n";
+        assert(manifest == want);
+    }
+
+    // Case 3: stale directory refusal (reusing d_ok which already has manifest.tsv and .f32)
+    ::setenv("LLAMA_EVAL_DUMP_DIR", d_ok.c_str(), 1);
+    {
+        common_params params;
+        common_debug_cb_user_data cb(params, {});
+        float raw[1] = {99.0f};
+        ggml_tensor t{};
+        t.type = GGML_TYPE_F32;
+        t.ne[0] = 1; t.ne[1] = 1; t.ne[2] = 1; t.ne[3] = 1;
+        t.nb[0] = sizeof(float); t.nb[1] = 4; t.nb[2] = 4; t.nb[3] = 4;
+        t.data = raw;
+        std::snprintf(t.name, sizeof(t.name), "stale_write");
+        assert(!common_debug_cb_eval(&t, false, &cb));
+        assert(!cb.finalize_dump());
+        assert(!cb.finalize_dump()); // idempotent failure
+        assert(!fs::exists(d_ok / "000000_stale_write.f32"));
+    }
+
+    // Case 4: empty-dump refusal (no tensors captured -> finalize_dump() returns false, DUMP_INCOMPLETE kept, no manifest.tsv)
+    const fs::path d_empty = base / "empty";
+    ::setenv("LLAMA_EVAL_DUMP_DIR", d_empty.c_str(), 1);
+    {
+        common_params params;
+        common_debug_cb_user_data cb(params, {"^never_matches$"});
+        assert(fs::exists(d_empty / "DUMP_INCOMPLETE"));
+        assert(!cb.finalize_dump());
+        assert(!cb.finalize_dump()); // idempotent failure
+        assert(fs::exists(d_empty / "DUMP_INCOMPLETE"));
+        assert(!fs::exists(d_empty / "manifest.tsv"));
+    }
+
+    // Case 5: stale directory with pre-existing DUMP_INCOMPLETE is refused
+    ::setenv("LLAMA_EVAL_DUMP_DIR", d_empty.c_str(), 1);
+    {
+        common_params params;
+        common_debug_cb_user_data cb(params, {});
+        assert(!cb.finalize_dump());
+    }
+
+    return 0;
+}
+EOF
+
+    if ! git -C "$td" apply --include=common/debug.h --include=common/debug.cpp "$patch" >/dev/null 2>&1; then
+        rm -rf "${td:?}"
+        fail "patch failed to apply cleanly to common/debug.{h,cpp} stubs"
+    fi
+    if ! g++ -std=c++17 -Wall -Wextra -Werror -I"$td" -I"$td/common" "$td/common/debug.cpp" "$td/test_driver.cpp" -o "$td/test_driver" >/dev/null 2>&1; then
+        rm -rf "${td:?}"
+        fail "patched common/debug.{h,cpp} failed to compile with g++ -std=c++17"
+    fi
+    if ! "$td/test_driver" "$td/runs" >/dev/null 2>&1; then
+        rm -rf "${td:?}"
+        fail "patched common/debug.{h,cpp} runtime behavioral test failed"
+    fi
+    rm -rf "${td:?}"
+}
+
 check_bundle() {
     local cfg="$1" patch="$2" mk="$3" expanded cb_body
     [ -f "$cfg" ] || fail "missing forjar config: $cfg"
@@ -199,6 +555,9 @@ check_bundle() {
     grep -Eq '^\+[[:space:]]*std::filesystem::remove\(marker_path,[[:space:]]*marker_ec\);' "$patch" || fail "patch must remove DUMP_INCOMPLETE only after manifest.tsv is published"
     grep -Eq '^\+[[:space:]]*if \(marker_ec\) \{' "$patch" || fail "patch must check DUMP_INCOMPLETE removal error_code"
 
+    # 4b. Compile & execute the real patched common/debug.{h,cpp} hunks against behavioral assertions
+    check_patch_cpp_behavior "$patch"
+
     # 5. forjar validate + lint + template-expanded forbidden-path check (no remote connection)
     forjar validate --deny-unknown-fields --check-templates -f "$cfg" >/dev/null || fail "forjar validate failed on $cfg"
     forjar lint -f "$cfg" >/dev/null || fail "forjar lint failed on $cfg"
@@ -245,6 +604,8 @@ run_self_test() {
     # Mutants 1-10: forjar.yaml rules (each keeps earlier checks passing so its own rule fires)
     { cat "$FORJAR_FILE"; printf '# /home/noah/llama.cpp\n'; } > "$c"
     expect_reject 'forbidden-llama-dir' 'touches forbidden ~/llama.cpp path' "$c" "$p" "$m"
+    { cat "$FORJAR_FILE"; printf '# /home/matt/llama.cpp\n'; } > "$c"
+    expect_reject 'forbidden-matt-llama-dir' 'touches forbidden ~/llama.cpp path' "$c" "$p" "$m"
     { cat "$FORJAR_FILE"; printf '# /home/{{machine.gx10.user}}/llama.cpp\n'; } > "$c"
     expect_reject 'forbidden-template-llama-dir' 'touches forbidden ~/llama.cpp path' "$c" "$p" "$m"
     { cat "$FORJAR_FILE"; printf '# rm -rf ~/llama.cpp;\n'; } > "$c"
@@ -311,14 +672,18 @@ run_self_test() {
     expect_reject 'unchecked-rename-ec' 'must check rename error_code before completing' "$c" "$p" "$m"
     sed 's/if (marker_ec) {/if (false) {/g' "$PATCH_FILE" > "$p"
     expect_reject 'unchecked-marker-ec' 'must check DUMP_INCOMPLETE removal error_code' "$c" "$p" "$m"
+    # Behavioral C++ mutant: passes all static greps and compiles cleanly, caught only by compiled runtime test
+    sed 's/i0, i1, i2, i3)/0, i1, i2, i3)/' "$PATCH_FILE" > "$p"
+    expect_reject 'broken-f32-index-order' 'runtime behavioral test failed' "$c" "$p" "$m"
     cp "$PATCH_FILE" "$p"
-    # Mutant 28: Makefile target rule
+    # Final mutant: Makefile target rule
     : > "$m"
     expect_reject 'empty-Makefile' 'Makefile missing qwen4-oracle-gx10 target' "$c" "$p" "$m"
-    pass "self-test: all 28 known-bad mutants rejected by expected rules"
+    pass "self-test: all 30 known-bad mutants rejected by expected rules"
 }
 
 command -v forjar >/dev/null 2>&1 || fail "forjar binary not found on PATH; install forjar before running this test"
+command -v g++ >/dev/null 2>&1 || fail "g++ compiler not found on PATH; install g++ before running this test"
 
 case "${1:-}" in
     --check)     check_bundle "${2:?}" "${3:?}" "${4:?}" ;;
