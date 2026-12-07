@@ -1245,19 +1245,31 @@ mod tests {
                 BTreeMap::from([("locked.txt".to_string(), sha256_hex(b"secret"))]),
                 None,
             );
+            // Mode 0o000 only denies reads to a non-root process. Probe it, so a
+            // root runner (CAP_DAC_OVERRIDE) skips the denial check, not fails it.
+            let file_denied = std::fs::File::open(&locked).is_err();
             let res = load_bundle_assets(&layout, &locked_m);
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644))
                 .expect("chmod644");
-            assert!(res.is_err());
+            if file_denied {
+                assert!(res.is_err());
+            } else {
+                eprintln!("skip: process can read mode-0 files (root); denial check skipped");
+            }
 
             let locked_dir = tmp.path().join("locked_sub");
             std::fs::create_dir_all(&locked_dir).expect("mkdir locked_sub");
             std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000))
                 .expect("chmod0 dir");
+            let dir_denied = std::fs::read_dir(&locked_dir).is_err();
             let assets_dir_lock = load_bundle_assets(&layout, &dir_m);
             std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755))
                 .expect("chmod755 dir");
-            assert!(assets_dir_lock.is_err());
+            if dir_denied {
+                assert!(assets_dir_lock.is_err());
+            } else {
+                eprintln!("skip: process can read mode-0 dirs (root); denial check skipped");
+            }
             std::fs::remove_dir(&locked_dir).expect("rm locked_dir");
 
             // Symlink inside directory or as intermediate parent dir is forbidden
@@ -1416,11 +1428,16 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&tar_path, std::fs::Permissions::from_mode(0o000))
                 .expect("chmod0 tar");
+            let tar_denied = std::fs::File::open(&tar_path).is_err();
             let unreadable =
                 read_archive_entries_with_limits(&layout, &m, "cap.tar.gz", 10_000, 1024, 10);
             std::fs::set_permissions(&tar_path, std::fs::Permissions::from_mode(0o644))
                 .expect("chmod644 tar");
-            assert!(unreadable.is_err());
+            if tar_denied {
+                assert!(unreadable.is_err());
+            } else {
+                eprintln!("skip: process can read mode-0 archives (root); denial check skipped");
+            }
         }
 
         let gz_dec = GzDecoder::new(gz.as_slice());
