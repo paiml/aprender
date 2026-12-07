@@ -447,26 +447,28 @@ fn refuses_non_absolute_or_malformed_iris() {
     for q in [
         "SELECT $this WHERE { $this <rel> ?v }",
         "SELECT $this WHERE { $this <#frag> ?v }",
-        "SELECT $this WHERE { $this <urn:a b> ?v }",
         "PREFIX bad: <not-absolute> SELECT $this WHERE { $this bad:p ?v }",
-        "PREFIX bad: <> SELECT $this WHERE { $this bad:p ?v }",
         "SELECT $this WHERE { $this ex:p ?v . FILTER (?v = <rel>) }",
     ] {
         let err = parse_query_with_prefixes(q, &p).expect_err(q);
-        assert!(
-            matches!(err.kind, RefusalKind::InvalidIri | RefusalKind::Lex),
-            "{q}: got {err}"
-        );
+        assert_eq!(err.kind, RefusalKind::InvalidIri, "{q}: got {err}");
     }
-    let err = parse_query_with_prefixes("SELECT $this WHERE { $this <rel> ?v }", &p).unwrap_err();
-    assert_eq!(err.kind, RefusalKind::InvalidIri);
+    for q in [
+        "SELECT $this WHERE { $this <urn:a b> ?v }",
+        "PREFIX bad: <> SELECT $this WHERE { $this bad:p ?v }",
+    ] {
+        let err = parse_query_with_prefixes(q, &p).expect_err(q);
+        assert_eq!(err.kind, RefusalKind::Lex, "{q}: got {err}");
+    }
     // Absolute IRIs of any scheme remain accepted.
     parse_query_with_prefixes("SELECT $this WHERE { $this <urn:x:y> ?v }", &p).expect("urn ok");
-    // A malformed pre-declared namespace is refused when it is used.
-    let bad = BTreeMap::from([("ex".to_string(), "ex ns".to_string())]);
-    let err = parse_query_with_prefixes("SELECT $this WHERE { $this ex:p ?v }", &bad)
-        .expect_err("bad namespace");
-    assert_eq!(err.kind, RefusalKind::InvalidIri);
+    // A malformed pre-declared namespace (space, DEL, or C1 control) is refused when used.
+    for bad_ns in ["ex ns", "http://a/\u{7f}", "http://a/\u{85}"] {
+        let bad = BTreeMap::from([("ex".to_string(), bad_ns.to_string())]);
+        let err = parse_query_with_prefixes("SELECT $this WHERE { $this ex:p ?v }", &bad)
+            .expect_err("bad namespace");
+        assert_eq!(err.kind, RefusalKind::InvalidIri, "namespace `{bad_ns:?}`");
+    }
 }
 
 #[test]
@@ -474,7 +476,15 @@ fn refuses_malformed_sh_namespace() {
     let mut alloc = BlankAllocator::new();
     let mut scope = alloc.scope();
     let c = Term::iri("http://example.org/c");
-    for ns in ["not an iri", "ex ns", "relative/path", "", "http://a/<b>"] {
+    for ns in [
+        "not an iri",
+        "ex ns",
+        "relative/path",
+        "",
+        "http://a/<b>",
+        "http://a/\u{7f}",
+        "http://a/\u{85}",
+    ] {
         let mut g = Graph::new();
         let ont = Term::iri("http://example.org/ont");
         let d = scope.fresh();
