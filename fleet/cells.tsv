@@ -1,4 +1,4 @@
-# measured 2026-12-07T02:25:31Z
+# measured 2026-12-07T02:40:31Z
 lambda-labs	apr	GREEN	ok (installed v0.76.0@9db57b2, target v0.76.0@9db57b2)
 lambda-labs	pv	GREEN	ok (installed v0.76.0@9db57b2, target v0.76.0@9db57b2)
 lambda-labs	forjar	GREEN	ok (installed nightly@2eae097, target nightly@2eae097)
@@ -21,7 +21,7 @@ gx10	copia	GREEN	no-sha (installed nightly@f4e6d84, target nightly@f4e6d84)
 gx10	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
 gx10	ollama	GREEN	ok (installed 0.40.21, target v0.40.21)
 gx10	llama.cpp	GREEN	ok (installed b13041, target b13041)
-yoga	apr	GREEN	no-sha (installed nightly@37a5767, target nightly@37a5767)
+yoga	apr	GREEN	ok (installed nightly@37a5767, target nightly@37a5767)
 yoga	pv	GREEN	ok (installed v0.76.0@9db57b2, target v0.76.0@9db57b2)
 yoga	forjar	GREEN	ok (installed nightly@8e9d2fb, target nightly@8e9d2fb)
 yoga	bashrs	GREEN	ok (installed nightly@7422093, target nightly@7422093)
