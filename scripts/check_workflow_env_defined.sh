@@ -155,6 +155,9 @@ $3"
           literal $NOT_A_VAR
           EOF
           echo "$UNDEF"'
+    probe_run fail "quoted herestring does not open a heredoc that hides later undefined vars" \
+'          read -r x <<< '\''abc'\''
+          echo "$UNDEF"'
 
     # --- must PASS -------------------------------------------------------
     probe pass "job-level env (the fix)" \
@@ -277,6 +280,9 @@ jobs:
 '          cat <<EOF
           it'\''s $VERSION and \$LITERAL
           EOF'
+    probe_run pass "unquoted herestring does not open a heredoc" \
+'          read -r x <<< word
+          echo "$x $VERSION"'
 
     # --- the enumerator itself must be able to produce a row --------------
     n=$((n + 1))

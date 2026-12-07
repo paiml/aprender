@@ -129,7 +129,7 @@
                     r_dq_stack[++r_sp] = 0; r_pdepth[r_sp] = 1; r_arith[r_sp] = 0
                     if (i + 2 <= n && substr(s, i + 2, 1) == "(") { r_pdepth[r_sp] = 2; r_arith[r_sp] = 1; i += 2; out = out "$(("; prev = "("; continue }
                     i++; out = out "$("; prev = "("; continue
-                } else if (ch == "<" && i < n && substr(s, i + 1, 1) == "<" && (i + 2 > n || substr(s, i + 2, 1) != "<") && !(r_sp > 0 && r_arith[r_sp])) {
+                } else if (ch == "<" && prev != "<" && i < n && substr(s, i + 1, 1) == "<" && (i + 2 > n || substr(s, i + 2, 1) != "<") && !(r_sp > 0 && r_arith[r_sp])) {
                     out = out "<<"
                     if (!r_hd_pending) {
                         adv = parse_heredoc_delim(substr(s, i + 2))
