@@ -275,7 +275,7 @@ fn scalar_problem(ty: ParamType, value: &Value) -> Option<String> {
         ParamType::Ref => value.as_str().is_some_and(|s| parse_ref(s).is_some()),
         ParamType::Bool => value.is_boolean(),
         ParamType::String => value.is_string(),
-        ParamType::U32 => value.as_u64().is_some_and(|u| u <= u64::from(u32::MAX)),
+        ParamType::U32 => value.as_u64().is_some_and(|u| u32::try_from(u).is_ok()),
         ParamType::U64 => value.as_u64().is_some(),
         ParamType::I64 => value.as_i64().is_some(),
         ParamType::F64 => value.as_f64().is_some_and(f64::is_finite),
