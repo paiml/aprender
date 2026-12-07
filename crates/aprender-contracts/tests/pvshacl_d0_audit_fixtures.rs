@@ -21,7 +21,6 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -234,24 +233,279 @@ fn strip_md_code(cell: &str) -> &str {
     cell.trim().trim_matches('*').trim_matches('`').trim()
 }
 
-/// Return the first absolute filesystem path token in `text`, if any.
-///
-/// Matches a `/` that starts a token (beginning of text, whitespace, or an
-/// opening quote/delimiter) immediately followed by a path segment. URLs and
-/// IRIs (such as `http://example.org/x` or `<urn:example:record/001>`),
-/// relative paths, slash-separated prose (such as `stdout/stderr` or
-/// `` `SPO`/`POS` ``), and closing XML tags (`</tag>`) are not matched.
-fn find_absolute_filesystem_path(text: &str) -> Option<&str> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(
-            r#"(?:^|[\s"'`(\[{=,;|])(/[A-Za-z0-9._-]*[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]*)*)"#,
+fn is_path_seg_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
+}
+
+fn is_url_terminator(b: u8) -> bool {
+    b.is_ascii_whitespace()
+        || matches!(
+            b,
+            b'"' | b'\'' | b'`' | b'<' | b'>' | b')' | b']' | b'}' | b',' | b';' | b'|' | b'*'
         )
-        .expect("valid regex")
-    });
-    re.captures(text)
-        .and_then(|caps| caps.get(1))
-        .map(|m| m.as_str())
+}
+
+fn is_scheme_boundary(text: &str, i: usize) -> (bool, bool) {
+    if i == 0 {
+        return (true, false);
+    }
+    let bytes = text.as_bytes();
+    if bytes[i - 1] == b'_' {
+        let mut j = i - 1;
+        while j > 0 && bytes[j - 1] == b'_' {
+            j -= 1;
+        }
+        let ok = j == 0 || !bytes[j - 1].is_ascii_alphanumeric();
+        return (ok, ok);
+    }
+    (!bytes[i - 1].is_ascii_alphanumeric(), false)
+}
+
+fn is_path_boundary(text: &str, i: usize) -> (bool, bool) {
+    if i == 0 {
+        return (true, false);
+    }
+    let mut check_idx = i;
+    if text.as_bytes()[check_idx - 1] == b'\\' {
+        check_idx -= 1;
+        if check_idx == 0 {
+            return (true, false);
+        }
+    }
+    let Some(prev) = text[..check_idx].chars().next_back() else {
+        return (true, false);
+    };
+    if prev == '_' {
+        let bytes = text.as_bytes();
+        let mut j = check_idx - 1;
+        while j > 0 && bytes[j - 1] == b'_' {
+            j -= 1;
+        }
+        let ok = j == 0 || !bytes[j - 1].is_ascii_alphanumeric();
+        return (ok, ok);
+    }
+    let ok = prev.is_whitespace()
+        || matches!(
+            prev,
+            '"' | '\''
+                | '`'
+                | '('
+                | '['
+                | '{'
+                | '='
+                | ','
+                | ';'
+                | '|'
+                | ':'
+                | '*'
+                | ']'
+                | '>'
+                | '<'
+        );
+    (ok, false)
+}
+
+fn skip_closing_xml_tag(rest: &str) -> Option<usize> {
+    let after = rest.strip_prefix("</")?;
+    let bytes = after.as_bytes();
+    let first = *bytes.first()?;
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return None;
+    }
+    let mut k = 1;
+    while k < bytes.len()
+        && (bytes[k].is_ascii_alphanumeric() || matches!(bytes[k], b'.' | b'_' | b'-' | b':'))
+    {
+        k += 1;
+    }
+    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+        k += 1;
+    }
+    if bytes.get(k) == Some(&b'>') {
+        Some(2 + k + 1)
+    } else {
+        None
+    }
+}
+
+fn skip_http_url(rest: &str) -> Option<usize> {
+    let prefix_len = if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case("https://") {
+        8
+    } else if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case("http://") {
+        7
+    } else {
+        return None;
+    };
+    let bytes = rest.as_bytes();
+    let first = *bytes.get(prefix_len)?;
+    if first == b'/' || is_url_terminator(first) {
+        return None;
+    }
+    let mut k = prefix_len + 1;
+    while k < bytes.len() && !is_url_terminator(bytes[k]) {
+        k += 1;
+    }
+    Some(k)
+}
+
+fn skip_urn_iri(rest: &str) -> Option<usize> {
+    if rest.len() < 4 || !rest[..4].eq_ignore_ascii_case("urn:") {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let mut k = 4;
+    if k >= bytes.len() || !bytes[k].is_ascii_alphanumeric() {
+        return None;
+    }
+    k += 1;
+    while k < bytes.len() && (bytes[k].is_ascii_alphanumeric() || bytes[k] == b'-') {
+        k += 1;
+    }
+    if bytes.get(k) != Some(&b':') {
+        return None;
+    }
+    k += 1;
+    let first_nss = *bytes.get(k)?;
+    if first_nss == b'/' || is_url_terminator(first_nss) {
+        return None;
+    }
+    k += 1;
+    while k < bytes.len() && !is_url_terminator(bytes[k]) {
+        k += 1;
+    }
+    Some(k)
+}
+
+fn match_file_url(rest: &str, trim_underscores: bool) -> Option<&str> {
+    if rest.len() < 5 || !rest[..5].eq_ignore_ascii_case("file:") {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let after = &bytes[5..];
+    let matched = if after.starts_with(b"//") {
+        let mut k = 7;
+        while k < bytes.len() && bytes[k] != b'/' && !is_url_terminator(bytes[k]) {
+            k += 1;
+        }
+        if bytes.get(k) != Some(&b'/') {
+            return None;
+        }
+        k += 1;
+        while k < bytes.len() && !is_url_terminator(bytes[k]) {
+            k += 1;
+        }
+        &rest[..k]
+    } else {
+        let first = *after.first()?;
+        if !(first == b'/'
+            || first.is_ascii_alphanumeric()
+            || matches!(first, b'.' | b'_' | b'-' | b'~'))
+        {
+            return None;
+        }
+        let mut k = 6;
+        while k < bytes.len() && !is_url_terminator(bytes[k]) {
+            k += 1;
+        }
+        &rest[..k]
+    };
+    if trim_underscores {
+        let trimmed = matched.trim_end_matches('_');
+        return (trimmed.len() > 5).then_some(trimmed);
+    }
+    Some(matched)
+}
+
+fn match_path_tail(after_prefix: &str) -> Option<usize> {
+    let bytes = after_prefix.as_bytes();
+    let mut k = 0;
+    let mut has_seg_core = false;
+    while k < bytes.len() && is_path_seg_byte(bytes[k]) {
+        if bytes[k].is_ascii_alphanumeric() || bytes[k] == b'_' {
+            has_seg_core = true;
+        }
+        k += 1;
+    }
+    if !has_seg_core {
+        return None;
+    }
+    while k < bytes.len() && bytes[k] == b'/' {
+        k += 1;
+        while k < bytes.len() && is_path_seg_byte(bytes[k]) {
+            k += 1;
+        }
+    }
+    Some(k)
+}
+
+/// Return the first absolute filesystem path, home-relative (`~/...`) path,
+/// or `file:` URL with a path in `text`, if any.
+///
+/// Matches `/...` and `~/...` tokens starting at beginning of text,
+/// whitespace, or delimiters (including quotes, backticks, parentheses,
+/// brackets, colons like `path:/...` and `cwd:/...`, Markdown emphasis `*`/`_`
+/// and escaped `*\/...*`, and `]`/`>`), as well as any `file:` URL carrying a
+/// path (`file:///...`, `<file:///...>`, `file://host/...`, `file:/...`,
+/// `file:rel/...`). `http(s)` URLs, `urn:` IRIs, prefixed IRIs, closing XML
+/// tags (`</tag>`), relative paths (`crates/a/b`), and prose slashes
+/// (`stdout/stderr`, `` `SPO`/`POS` ``) are not matched.
+fn find_absolute_filesystem_path(text: &str) -> Option<&str> {
+    let mut i = 0usize;
+    while i < text.len() {
+        let rest = &text[i..];
+
+        if let Some(len) = skip_closing_xml_tag(rest) {
+            i += len;
+            continue;
+        }
+
+        let (scheme_boundary, scheme_underscore) = is_scheme_boundary(text, i);
+        if scheme_boundary {
+            if let Some(len) = skip_http_url(rest).or_else(|| skip_urn_iri(rest)) {
+                i += len;
+                continue;
+            }
+            if let Some(found) = match_file_url(rest, scheme_underscore) {
+                return Some(found);
+            }
+        }
+
+        if rest.starts_with("~/") {
+            let (is_boundary, trim_underscores) = is_path_boundary(text, i);
+            if is_boundary {
+                if let Some(tail_len) = match_path_tail(&rest[2..]) {
+                    let matched = &rest[..2 + tail_len];
+                    if trim_underscores {
+                        let trimmed = matched.trim_end_matches('_');
+                        if trimmed.len() > 2 {
+                            return Some(trimmed);
+                        }
+                    } else {
+                        return Some(matched);
+                    }
+                }
+            }
+        } else if rest.starts_with('/') {
+            let (is_boundary, trim_underscores) = is_path_boundary(text, i);
+            if is_boundary {
+                if let Some(tail_len) = match_path_tail(&rest[1..]) {
+                    let matched = &rest[..1 + tail_len];
+                    if trim_underscores {
+                        let trimmed = matched.trim_end_matches('_');
+                        if trimmed.len() > 1 {
+                            return Some(trimmed);
+                        }
+                    } else {
+                        return Some(matched);
+                    }
+                }
+            }
+        }
+
+        let ch_len = rest.chars().next().map_or(1, char::len_utf8);
+        i += ch_len;
+    }
+    None
 }
 
 /// Reject any text containing an absolute filesystem path token.
@@ -905,21 +1159,41 @@ not reproducible from this repository
         "expected --shapes error on conforms, got: {single_err}"
     );
 
-    // Falsifier 7: absolute filesystem path helper refuses made-up absolute paths
-    // and accepts URLs, IRIs, relative paths, prose slashes, and closing XML tags.
-    for bad in [
-        "/srv/x/y",
-        "captured from /srv/x/y on build host",
-        "see `/srv/x/y` for input",
-        "run with --data=/srv/x/y",
-        "path \"/srv/x/y\" in report",
+    // Falsifier 7: absolute filesystem path helper refuses made-up absolute paths,
+    // colon-prefixed paths, `file:` URLs with paths, Markdown/delimiter-wrapped
+    // paths, `]`/`>`-preceded paths, and `~/` paths, while accepting `http(s)`
+    // URLs, `urn:` IRIs, prefixed IRIs, closing XML tags, relative paths, and
+    // prose slashes.
+    for (bad, expected) in [
+        ("/srv/x/y", "/srv/x/y"),
+        ("captured from /srv/x/y on build host", "/srv/x/y"),
+        ("see `/srv/x/y` for input", "/srv/x/y"),
+        ("run with --data=/srv/x/y", "/srv/x/y"),
+        ("path \"/srv/x/y\" in report", "/srv/x/y"),
+        ("path:/srv/x", "/srv/x"),
+        ("cwd:/srv/x", "/srv/x"),
+        ("file:///srv/x", "file:///srv/x"),
+        ("<file:///srv/x>", "file:///srv/x"),
+        ("file://localhost/srv/x", "file://localhost/srv/x"),
+        ("file:/srv/x", "file:/srv/x"),
+        ("file:dir/x", "file:dir/x"),
+        ("*/srv/x*", "/srv/x"),
+        (r"*\/srv/x*", "/srv/x"),
+        ("_/srv/x_", "/srv/x"),
+        ("[label]/srv/x", "/srv/x"),
+        ("<tag>/srv/x</tag>", "/srv/x"),
+        (">/srv/x", "/srv/x"),
+        ("~/dir", "~/dir"),
+        ("captured from ~/dir/sub on build host", "~/dir/sub"),
+        ("(/srv/x)", "/srv/x"),
+        ("[t](/srv/x)", "/srv/x"),
     ] {
         let Err(err) = reject_absolute_filesystem_paths(bad, "synthetic") else {
-            panic!("helper must refuse absolute path in `{bad}`");
+            panic!("helper must refuse path in `{bad}`");
         };
         assert!(
-            err.contains("/srv/x/y"),
-            "error should report offending path `/srv/x/y`, got: {err}"
+            err.contains(expected),
+            "error should report offending path `{expected}` for `{bad}`, got: {err}"
         );
     }
     let bad_doc_with_path = format!("{valid_doc}\nCaptured from /srv/x/y.\n");
@@ -934,10 +1208,17 @@ not reproducible from this repository
     );
     for ok in [
         "http://example.org/x",
+        "https://www.w3.org/ns/shacl#",
         "<http://example.org/x> https://www.w3.org/ns/shacl# <urn:example:record/001>",
+        "urn:example:record/001",
+        "ex:a rdf:type sh:ValidationReport ex:record/001 rdfs:subClassOf owl:imports",
         "<tag>body</tag> and </rdf:RDF>",
+        "crates/a/b",
         "crates/aprender-contracts/tests/fixtures/pvshacl-d0/PROVENANCE.md",
+        "stdout/stderr",
         "stdout/stderr and `SPO`/`POS`/`OSP` and **NM** / **NM**",
+        "foo_bar/baz and foo_/bar",
+        "file: relative.ttl",
     ] {
         reject_absolute_filesystem_paths(ok, "synthetic")
             .unwrap_or_else(|err| panic!("helper must accept `{ok}`, got: {err}"));
