@@ -623,6 +623,83 @@ fn validate_section1_coverage(cov: &Section1Coverage) -> Result<(), String> {
     Ok(())
 }
 
+fn find_section1_row<'a>(rows: &'a [Vec<String>], needle: &str) -> Result<&'a [String], String> {
+    rows.iter()
+        .find(|r| r[0].contains(needle))
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("Section 1 table missing expected row `{needle}`"))
+}
+
+fn require_exit_tokens(row: &[String], tokens: &[&str]) -> Result<(), String> {
+    let exit_col = &row[2];
+    for token in tokens {
+        if !exit_col.contains(token) {
+            return Err(format!(
+                "Section 1 row `{}` exit contract missing `{token}`: `{exit_col}`",
+                row[0]
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_section1_exit_contracts(sec1: &str, rows: &[Vec<String>]) -> Result<(), String> {
+    if !sec1.contains("validator exit lattice")
+        || !["`0`", "`1`", "`2`", "`3`"]
+            .iter()
+            .all(|c| sec1.contains(c))
+    {
+        return Err("Section 1 must define the pv shacl validate exit lattice (0, 1, 2, 3)".into());
+    }
+    if sec1.contains("stricter `--fail-on violation`") || !sec1.contains("more permissive") {
+        return Err(
+            "Section 1 must describe `--fail-on violation` as more permissive than default `any`, not stricter".into(),
+        );
+    }
+
+    let row_exit_specs: &[(&str, &[&str])] = &[
+        ("primary gate, Jena arm", &["Validator exit code ignored"]),
+        (
+            "primary gate, `pv` arm",
+            &[
+                "Validator `0` -> gate exits `0`",
+                "`1` -> gate exits `1`",
+                "exit `2`",
+                "exit `3`",
+                "gate exits `2`",
+                "exits `3`",
+            ],
+        ),
+        ("TSV query caller", &["non-SHACL", "exits `1`", "`2`"]),
+        ("shape-check caller", &["Validator exit code ignored"]),
+        ("version & smoke-check caller", &["exit `0`"]),
+        (
+            "parity-check caller",
+            &["rc <= 1", "NOT_MEASURED", "exits `3`", "exits `2`"],
+        ),
+        ("standard gate", &["Validator exit code ignored"]),
+        ("advisory-warning gate", &["Validator exit code ignored"]),
+        ("integration test caller", &["Validator exit code ignored"]),
+        ("N-Triples caller", &["Non-SHACL", "not_run"]),
+        (
+            "strict two-space gate",
+            &[
+                "Jena",
+                "non-zero exit -> gate exits `2`",
+                "`pv`",
+                "`>= 2`",
+                "-> gate exits `2`",
+            ],
+        ),
+        ("validation test harness", &["Validator exit code ignored"]),
+    ];
+    for (row_key, tokens) in row_exit_specs {
+        let row = find_section1_row(rows, row_key)?;
+        require_exit_tokens(row, tokens)?;
+    }
+    Ok(())
+}
+
 fn validate_section1_consumers(doc: &str) -> Result<(), String> {
     let sec1 =
         extract_section(doc, "## 1.").ok_or_else(|| "missing Section 1 (## 1.)".to_string())?;
@@ -653,23 +730,7 @@ fn validate_section1_consumers(doc: &str) -> Result<(), String> {
         check_section1_row(row, &mut cov)?;
     }
     validate_section1_coverage(&cov)?;
-
-    let has_pv_arm_exit3 = s1_rows.iter().any(|r| {
-        r[0].contains("consumer-A") && r[0].contains("`pv` arm") && r[2].contains("exit `3`")
-    });
-    let has_parity_exit3 = s1_rows.iter().any(|r| {
-        r[0].contains("consumer-A") && r[0].contains("parity-check") && r[2].contains("exits `3`")
-    });
-    if !sec1.contains("validator exit lattice")
-        || !sec1.contains("`3`")
-        || !has_pv_arm_exit3
-        || !has_parity_exit3
-    {
-        return Err(
-            "Section 1 must define the pv shacl validate exit lattice (including exit 3) and document consumer mapping for exit 3".into(),
-        );
-    }
-    Ok(())
+    validate_section1_exit_contracts(sec1, &s1_rows)
 }
 
 fn validate_section3_budget(doc: &str) -> Result<(), String> {
@@ -1249,6 +1310,54 @@ not reproducible from this repository
     assert!(
         parse_first_table("|\n").is_err(),
         "table parser must reject lone pipe without panicking"
+    );
+
+    // Falsifier 5e: inverted `--fail-on violation` wording must FAIL validation
+    let bad_fail_on_doc =
+        valid_doc.replacen("more permissive", "stricter `--fail-on violation`", 1);
+    assert_ne!(bad_fail_on_doc, valid_doc);
+    assert!(
+        validate_audit_doc(&bad_fail_on_doc).is_err(),
+        "audit doc validator must reject inverted `--fail-on violation` wording"
+    );
+
+    // Falsifier 5f: flipping consumer-C exit mapping (2 -> 0 or >= 2 -> >= 9), N-Triples `not_run`,
+    // or consumer-A `pv` arm exit contract must FAIL validation
+    let bad_c_exit_doc = valid_doc.replacen(
+        "non-zero exit -> gate exits `2`",
+        "non-zero exit -> gate exits `0`",
+        1,
+    );
+    assert_ne!(bad_c_exit_doc, valid_doc);
+    assert!(
+        validate_audit_doc(&bad_c_exit_doc).is_err(),
+        "audit doc validator must reject altered consumer-C Jena exit contract"
+    );
+    let bad_c_pv_exit_doc = valid_doc.replacen(
+        "mapping only `>= 2` (exit `2`",
+        "mapping only `>= 9` (exit `2`",
+        1,
+    );
+    assert_ne!(bad_c_pv_exit_doc, valid_doc);
+    assert!(
+        validate_audit_doc(&bad_c_pv_exit_doc).is_err(),
+        "audit doc validator must reject altered consumer-C pv exit contract"
+    );
+    let bad_nt_exit_doc = valid_doc.replacen("not_run", "caller exits `1`", 1);
+    assert_ne!(bad_nt_exit_doc, valid_doc);
+    assert!(
+        validate_audit_doc(&bad_nt_exit_doc).is_err(),
+        "audit doc validator must reject altered N-Triples exit contract"
+    );
+    let bad_pv_arm_doc = valid_doc.replacen(
+        "Validator `0` -> gate exits `0`",
+        "Validator `0` -> gate exits `2`",
+        1,
+    );
+    assert_ne!(bad_pv_arm_doc, valid_doc);
+    assert!(
+        validate_audit_doc(&bad_pv_arm_doc).is_err(),
+        "audit doc validator must reject altered consumer-A pv arm exit contract"
     );
 
     // Falsifier 6: wrong --shapes fixture name in PROVENANCE.md must FAIL validation
