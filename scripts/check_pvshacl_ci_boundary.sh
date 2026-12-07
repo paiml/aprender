@@ -1007,9 +1007,11 @@ workflow_has_pr_or_push_trigger() {
 # extract_local_uses FILE -> prints unique local ./... targets
 # Handles block-style `uses:` keys and flow-style keys inside YAML flow
 # mappings/sequences (`- {uses: ./x}`, `steps: [{uses: ./x}]`, `{name: a, uses: ./x}`).
-# Any local `./` path the caller cannot resolve fails closed there.
-# A `uses:` key with an empty value or YAML block-scalar indicator (`|`/`>`),
-# or a line naming `./` with an unparseable `uses:` key, fails closed here (rc=2).
+# Uses a strict fail-closed allowlist for EVERY `uses:` key (block or flow):
+# accepts ONLY a complete single-line `./...` local path, `docker://...`, or
+# `owner/repo[/path]@ref` remote reference. Any empty, multiline, folded,
+# escaped-newline, anchored, tagged, or otherwise unparseable `uses:` fails
+# closed here (rc=2).
 extract_local_uses() {
   local yml_file="$1" stripped
   if ! stripped="$(strip_yaml_comments "$yml_file")"; then
@@ -1017,30 +1019,83 @@ extract_local_uses() {
     return 2
   fi
   PVSHACL_USES_FILE="$yml_file" awk -F'\t' '
-    function emit(v) {
-      gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", v)
-      if (v ~ /^\.\//) { # any_local_uses_prefix
+    function lead_ws(s,    n) {
+      match(s, /^[[:space:]]*/)
+      n = RLENGTH
+      return n
+    }
+    function check_uses_val(raw, ln, code,    v, q, inner, allow_strict) {
+      allow_strict = 1 # strict_uses_allowlist
+      v = raw
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      # Strip trailing flow closers/comma when unquoted
+      if (substr(v, 1, 1) != "\"" && substr(v, 1, 1) != "\047") {
+        sub(/[\]},]+$/, "", v)
+        gsub(/[[:space:]]+$/, "", v)
+      } else {
+        # Strip trailing flow closers/comma after closing quote if present
+        sub(/[\]},]+$/, "", v)
+        gsub(/[[:space:]]+$/, "", v)
+      }
+      q = substr(v, 1, 1)
+      if (q == "\"" || q == "\047") {
+        if (length(v) < 2 || substr(v, length(v), 1) != q) {
+          if (allow_strict) {
+            printf "ERROR: unresolved uses: value in %s:%s: %s\n", ENVIRON["PVSHACL_USES_FILE"], ln, code > "/dev/stderr"
+            bad = 1
+          }
+          return
+        }
+        inner = substr(v, 2, length(v) - 2)
+        if (q == "\"" && inner ~ /\\$/) {
+          if (allow_strict) {
+            printf "ERROR: unresolved uses: value in %s:%s: %s\n", ENVIRON["PVSHACL_USES_FILE"], ln, code > "/dev/stderr"
+            bad = 1
+          }
+          return
+        }
+        v = inner
+      }
+      if (v ~ /^\.\// && v !~ /[[:space:]]/) { # any_local_uses_prefix
         print v
         found++
+        return
+      }
+      if (v ~ /^docker:\/\/[A-Za-z0-9._:@\/-]+$/) {
+        found++
+        return
+      }
+      if (v ~ /^[A-Za-z0-9._-]+\/[A-Za-z0-9._\/-]+@[A-Za-z0-9._\/-]+$/) {
+        found++
+        return
+      }
+      if (allow_strict) { # multiline_uses_guard
+        printf "ERROR: unresolved uses: value in %s:%s: %s\n", ENVIRON["PVSHACL_USES_FILE"], ln, code > "/dev/stderr"
+        bad = 1
       }
     }
-    BEGIN { bad = 0 }
+    BEGIN { bad = 0; in_block = 0; block_indent = -1 }
     {
       ln = $1
       code = substr($0, length(ln) + 2)
+      if (in_block) {
+        if (code ~ /^[[:space:]]*$/) next
+        if (lead_ws(code) > block_indent) next
+        in_block = 0
+        block_indent = -1
+      }
+      # Skip non-uses YAML block scalar bodies (e.g. run: |) so heredoc content cannot false-positive.
+      if (code ~ /^[[:space:]]*(-[[:space:]]+)?["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:[[:space:]]*[|>][0-9+-]*[[:space:]]*$/ &&
+          code !~ /^[[:space:]]*(-[[:space:]]+)?["\047]?uses["\047]?[[:space:]]*:/) {
+        in_block = 1
+        block_indent = lead_ws(code)
+        next
+      }
       found = 0
       if (code ~ /^[[:space:]]*(-[[:space:]]+)?["\047]?uses["\047]?[[:space:]]*:/) {
         val = code
         sub(/^[[:space:]]*(-[[:space:]]+)?["\047]?uses["\047]?[[:space:]]*:[[:space:]]*/, "", val)
-        gsub(/[[:space:]]+$/, "", val)
-        sub(/[\]}]+$/, "", val)
-        gsub(/[[:space:]]+$/, "", val)
-        if (val == "" || val ~ /^[|>][0-9+-]*$/) { # multiline_uses_guard
-          printf "ERROR: unresolved multiline/scalar uses: reference in %s:%s: %s\n", ENVIRON["PVSHACL_USES_FILE"], ln, code > "/dev/stderr"
-          bad = 1
-        } else {
-          emit(val)
-        }
+        check_uses_val(val, ln, code)
       }
       flow_uses_on = 1 # flow_local_uses_scan
       rest = code
@@ -1048,7 +1103,7 @@ extract_local_uses() {
         val = substr(rest, RSTART, RLENGTH)
         rest = substr(rest, RSTART + RLENGTH)
         sub(/^[[{,][[:space:]]*["\047]?uses["\047]?[[:space:]]*:[[:space:]]*/, "", val)
-        emit(val)
+        check_uses_val(val, ln, code)
       }
       if (found == 0 && code !~ /^[[:space:]]*(-[[:space:]]+)?["\047]?run["\047]?[[:space:]]*:/ && code ~ /(^|[[:space:]{\[,:"\047])\.\// && code ~ /(^|[^a-zA-Z0-9_-])["\047]?uses["\047]?[[:space:]]*:/) { # unresolved_local_uses_guard
         printf "ERROR: unresolved local uses: reference in %s:%s: %s\n", ENVIRON["PVSHACL_USES_FILE"], ln, code > "/dev/stderr"
@@ -2095,7 +2150,7 @@ jobs:
 YML
   out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_nextline/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
-  assert_case "workflows-dir: next-line uses: fails closed (rc=2)" 2 "unresolved multiline/scalar uses" "$rc" "$out"
+  assert_case "workflows-dir: next-line uses: fails closed (rc=2)" 2 "unresolved uses:" "$rc" "$out"
 
   mkdir -p "${td}/wf_uses_folded/.github/workflows" "${td}/wf_uses_folded/.github/actions/parity"
   cp "${td}/wf_action_repo/.github/actions/parity/action.yml" "${td}/wf_uses_folded/.github/actions/parity/action.yml"
@@ -2111,7 +2166,51 @@ jobs:
 YML
   out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_folded/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
-  assert_case "workflows-dir: folded-scalar uses: fails closed (rc=2)" 2 "unresolved multiline/scalar uses" "$rc" "$out"
+  assert_case "workflows-dir: folded-scalar uses: fails closed (rc=2)" 2 "unresolved uses:" "$rc" "$out"
+
+  # Strict allowlist fail-closed checks: flow next-line, escaped-newline quoted, anchor, YAML tags.
+  for flow_case in flow_nextline escaped_nl anchor tag_nextline tag_folded; do
+    case "$flow_case" in
+      flow_nextline) flow_steps='    steps:
+      - {uses:
+          ./tools/p}' ;;
+      escaped_nl) flow_steps='    steps:
+      - uses: "\
+          ./tools/p"' ;;
+      anchor) flow_steps='    steps:
+      - uses: &a
+          ./tools/p' ;;
+      tag_nextline) flow_steps='    steps:
+      - uses: !!str
+          ./tools/p' ;;
+      tag_folded) flow_steps='    steps:
+      - uses: !!str >-
+          ./tools/p' ;;
+    esac
+    mkdir -p "${td}/wf_uses_strict_${flow_case}/.github/workflows" "${td}/wf_uses_strict_${flow_case}/tools/p"
+    cp "${td}/wf_action_repo/.github/actions/parity/action.yml" "${td}/wf_uses_strict_${flow_case}/tools/p/action.yml"
+    printf 'name: CI\non:\n  pull_request:\njobs:\n  g:\n%s\n' "$flow_steps" >"${td}/wf_uses_strict_${flow_case}/.github/workflows/ci.yml"
+    out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_strict_${flow_case}/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+    rc=$?
+    assert_case "workflows-dir: strict uses allowlist rejects ${flow_case} (rc=2)" 2 "unresolved uses:" "$rc" "$out"
+  done
+
+  mkdir -p "${td}/wf_uses_run_heredoc/.github/workflows"
+  cat >"${td}/wf_uses_run_heredoc/.github/workflows/ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  g:
+    steps:
+      - run: |
+          cat <<'EOF'
+          uses:
+          EOF
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_run_heredoc/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: uses: inside run: | heredoc stays clean" 0 "OK:" "$rc" "$out"
 
   mkdir -p "${td}/wf_uses_outside_gh/.github/workflows" "${td}/wf_uses_outside_gh/tools/p"
   cp "${td}/wf_action_repo/.github/actions/parity/action.yml" "${td}/wf_uses_outside_gh/tools/p/action.yml"
@@ -2330,7 +2429,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 115 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 121 ]
 }
 
 run_mutants() {
@@ -2393,13 +2492,14 @@ m29_drop_flow_local_uses	s/flow_uses_on = 1 # flow_local_uses_scan/flow_uses_on 
 m30_drop_unresolved_uses_guard	s/if \(found == 0 && code ~/if (0 \&\& code ~/
 m31_drop_pr_review_events	s/t == "pull_request_review" \|\| t == "pull_request_review_comment"\) # pr_review_events/0)/
 m32_drop_jena_maven_scan	s/jm = \(lc ~ .*# jena_maven_scan$/jm = 0/
-m33_drop_multiline_uses_guard	s/.*# multiline_uses_guard$/        if (0) {/
-m34_drop_any_local_uses	s/.*# any_local_uses_prefix$/      if (v ~ \/^\\\.\\\/\\\.github\\\/\/) {/
+m33_drop_multiline_uses_guard	s/.*# multiline_uses_guard$/      if (0) {/
+m34_drop_any_local_uses	s/.*# any_local_uses_prefix$/      if (v ~ \/^\\\.\\\/\\\.github\\\/\/ \&\& v !~ \/[[:space:]]\/) {/
+m35_drop_strict_uses_allowlist	s/allow_strict = 1 # strict_uses_allowlist/allow_strict = 0/
 MUTANTS
 
   _rm_tmp_dir "$td"
   printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
-  [ "$bad" -eq 0 ] && [ "$n" -ge 34 ]
+  [ "$bad" -eq 0 ] && [ "$n" -ge 35 ]
 }
 
 main() {
