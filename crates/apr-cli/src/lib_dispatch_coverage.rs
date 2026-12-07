@@ -511,6 +511,30 @@
     }
 
     #[test]
+    fn test_dispatch_profiling_bench_no_gpu_true() {
+        let cli = make_cli(Commands::Extended(ExtendedCommands::Bench {
+            file: PathBuf::from("/tmp/nonexistent_bench_model_no_gpu.apr").into(),
+            warmup: 1,
+            iterations: 1,
+            max_tokens: 10,
+            prompt: None,
+            fast: true,
+            brick: None,
+            percentiles: vec![50.0],
+            no_gpu: true,
+        }));
+        let result = dispatch_profiling_commands(&cli);
+        assert!(
+            result.is_some(),
+            "Bench with --no-gpu must be handled by profiling dispatcher"
+        );
+        assert!(
+            result.expect("should be some").is_err(),
+            "Bench with --no-gpu on nonexistent file should error"
+        );
+    }
+
+    #[test]
     fn test_dispatch_profiling_profile_nonexistent() {
         let cli = make_cli(Commands::Extended(ExtendedCommands::Profile {
             file: PathBuf::from("/tmp/nonexistent_profile_model.apr").into(),

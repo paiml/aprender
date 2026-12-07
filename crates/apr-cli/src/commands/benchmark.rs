@@ -114,34 +114,19 @@ fn run_realizar_benchmark(path: &Path, config: &BenchConfig) -> Result<BenchResu
 
     // Check CUDA availability (skipped when --no-gpu is set)
     #[cfg(feature = "cuda")]
-    let (cuda_available, cuda_devices) = if config.no_gpu {
-        (false, 0usize)
-    } else {
+    let (cuda_available, cuda_devices) = probe_cuda_if_enabled(config.no_gpu, || {
         use realizar::cuda::CudaExecutor;
         (CudaExecutor::is_available(), CudaExecutor::num_devices())
-    };
+    });
     #[cfg(not(feature = "cuda"))]
-    let (cuda_available, cuda_devices) = (false, 0usize);
+    let (cuda_available, cuda_devices) = probe_cuda_if_enabled(config.no_gpu, || (false, 0usize));
 
     if !config.quiet {
-        if config.no_gpu {
-            eprintln!(
-                "{} {}",
-                "CUDA:".cyan().bold(),
-                "Disabled via --no-gpu (CPU mode)".yellow()
-            );
-        } else if cuda_available && cuda_devices > 0 {
-            eprintln!(
-                "{} {} GPU(s) detected",
-                "CUDA:".cyan().bold(),
-                cuda_devices.to_string().green()
-            );
+        let status = cuda_status_label(config.no_gpu, cuda_available, cuda_devices);
+        if !config.no_gpu && cuda_available && cuda_devices > 0 {
+            eprintln!("{} {}", "CUDA:".cyan().bold(), status.green());
         } else {
-            eprintln!(
-                "{} {}",
-                "CUDA:".cyan().bold(),
-                "Not available (CPU mode)".yellow()
-            );
+            eprintln!("{} {}", "CUDA:".cyan().bold(), status.yellow());
         }
     }
 

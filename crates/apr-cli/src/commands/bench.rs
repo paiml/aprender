@@ -245,14 +245,7 @@ pub(crate) fn run_with_no_gpu(
         }
     }
 
-    let config = BenchConfig {
-        warmup,
-        iterations,
-        max_tokens,
-        prompt: prompt.unwrap_or("What is 2+2?").to_string(),
-        quiet: json,
-        no_gpu,
-    };
+    let config = build_bench_config(warmup, iterations, max_tokens, prompt, json, no_gpu);
 
     if !json {
         print_header(path, &config);
@@ -297,6 +290,53 @@ pub(crate) fn run_with_no_gpu(
     Ok(())
 }
 
+/// Build a [`BenchConfig`] from CLI/dispatcher parameters.
+fn build_bench_config(
+    warmup: usize,
+    iterations: usize,
+    max_tokens: usize,
+    prompt: Option<&str>,
+    json: bool,
+    no_gpu: bool,
+) -> BenchConfig {
+    BenchConfig {
+        warmup,
+        iterations,
+        max_tokens,
+        prompt: prompt.unwrap_or("What is 2+2?").to_string(),
+        quiet: json,
+        no_gpu,
+    }
+}
+
+/// Decide whether CUDA execution should be enabled for a benchmark run.
+fn resolve_use_cuda(no_gpu: bool, cuda_available: bool, cuda_devices: usize) -> bool {
+    !no_gpu && cuda_available && cuda_devices > 0
+}
+
+/// Probe CUDA availability only when `--no-gpu` is not set.
+fn probe_cuda_if_enabled<F>(no_gpu: bool, probe: F) -> (bool, usize)
+where
+    F: FnOnce() -> (bool, usize),
+{
+    if no_gpu {
+        (false, 0)
+    } else {
+        probe()
+    }
+}
+
+/// Human-readable CUDA status message for benchmark stderr output.
+fn cuda_status_label(no_gpu: bool, cuda_available: bool, cuda_devices: usize) -> String {
+    if no_gpu {
+        "Disabled via --no-gpu (CPU mode)".to_string()
+    } else if cuda_available && cuda_devices > 0 {
+        format!("{cuda_devices} GPU(s) detected")
+    } else {
+        "Not available (CPU mode)".to_string()
+    }
+}
+
 /// Print benchmark results as JSON (machine-parseable output).
 /// GH-254→GH-601: Exit code matches `passed` field — non-zero when failed.
 /// PARITY-001 — the dispatch path this binary can actually take.
@@ -312,15 +352,8 @@ pub(crate) fn run_with_no_gpu(
 ///
 /// Feature gates are read FIRST and are decisive when absent: a build without
 /// the feature cannot take that path, whatever `nvidia-smi` says.
-fn resolve_use_cuda(no_gpu: bool, cuda_available: bool, cuda_devices: usize) -> bool {
-    !no_gpu && cuda_available && cuda_devices > 0
-}
-
 fn compute_class(no_gpu: bool) -> &'static str {
-    if no_gpu {
-        return "cpu";
-    }
-    if cfg!(feature = "cuda") {
+    if !no_gpu && cfg!(feature = "cuda") {
         // Built for CUDA. It still only counts as `cuda` if the runtime is
         // actually there; otherwise this build silently fell back and the
         // receipt must say so rather than claim the fast path.
@@ -933,14 +966,55 @@ mod parity_001_receipt_tests {
     }
 
     #[test]
-    fn no_gpu_forces_cpu_compute_class_and_disables_cuda() {
-        assert_eq!(compute_class(true), "cpu");
-        assert_eq!(provenance_json(true)["compute_class"], "cpu");
+    fn no_gpu_disables_cuda_probe_and_reports_truthful_compute_class() {
+        let expected_class = if cfg!(feature = "wgpu") {
+            "wgpu"
+        } else {
+            "cpu"
+        };
+        assert_eq!(compute_class(true), expected_class);
+        assert_eq!(provenance_json(true)["compute_class"], expected_class);
+
+        // Verify CUDA probe is skipped when no_gpu=true and invoked when no_gpu=false.
+        let mut probed = false;
+        let (avail_off, devs_off) = probe_cuda_if_enabled(true, || {
+            probed = true;
+            (true, 2)
+        });
+        assert!(!probed, "CUDA probe must be skipped when no_gpu=true");
+        assert_eq!((avail_off, devs_off), (false, 0));
         assert!(!resolve_use_cuda(true, true, 1));
-        assert!(resolve_use_cuda(false, true, 1));
+        assert_eq!(
+            cuda_status_label(true, false, 0),
+            "Disabled via --no-gpu (CPU mode)"
+        );
+
+        let (avail_on, devs_on) = probe_cuda_if_enabled(false, || {
+            probed = true;
+            (true, 2)
+        });
+        assert!(probed, "CUDA probe must run when no_gpu=false");
+        assert_eq!((avail_on, devs_on), (true, 2));
+        assert!(resolve_use_cuda(false, avail_on, devs_on));
         assert!(!resolve_use_cuda(false, false, 1));
         assert!(!resolve_use_cuda(false, true, 0));
+        assert_eq!(cuda_status_label(false, true, 2), "2 GPU(s) detected");
+        assert_eq!(
+            cuda_status_label(false, false, 0),
+            "Not available (CPU mode)"
+        );
+
+        // Verify build_bench_config propagates no_gpu cleanly.
         assert!(!BenchConfig::default().no_gpu);
+        let cfg_on = build_bench_config(1, 2, 16, Some("hi"), true, true);
+        assert!(cfg_on.no_gpu);
+        assert!(cfg_on.quiet);
+        let cfg_off = build_bench_config(1, 2, 16, None, false, false);
+        assert!(!cfg_off.no_gpu);
+
+        // Verify run_with_no_gpu(..., true) is reachable end-to-end (fails on missing file, not panic).
+        let missing = Path::new("/tmp/nonexistent_apr_bench_no_gpu_test.gguf");
+        assert!(run_with_no_gpu(missing, 1, 1, 8, None, true, None, true, &[50.0], true).is_err());
 
         let sample = BenchResult {
             total_tokens: 64,
@@ -954,8 +1028,8 @@ mod parity_001_receipt_tests {
             passed: true,
         };
         let body = build_bench_json(Path::new("model.gguf"), &sample, &[50.0], true);
-        assert_eq!(body["compute_class"], "cpu");
-        assert_eq!(body["provenance"]["compute_class"], "cpu");
+        assert_eq!(body["compute_class"], expected_class);
+        assert_eq!(body["provenance"]["compute_class"], expected_class);
         assert_eq!(body["tokens_per_second"], 32.0);
     }
 
