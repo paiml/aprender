@@ -69,12 +69,13 @@ mutant() { # NAME SED-EXPR [SED-EXPR]
     fi
     if cmp -s "$SRC" "$d/m.sh"; then
       echo "FAIL  mutant $name did not apply -- it proves nothing"
-      : > "$W/fail.$idx"
+      printf '1\n' > "$W/rc.$idx"
     elif bash "$d/m.sh" --self-test > "$d/m.log" 2>&1; then
       echo "FAIL  mutant $name survived"
-      : > "$W/fail.$idx"
+      printf '1\n' > "$W/rc.$idx"
     else
       echo "ok    mutant $name turns the table red"
+      printf '0\n' > "$W/rc.$idx"
     fi
   ) > "$W/res.$idx" 2>&1 &
 }
@@ -89,10 +90,11 @@ tcontrol() {
     cp "$TBL" "$d/control.yaml"
     if REVIEW_TIER_TABLE="$d/control.yaml" bash "$SRC" --self-test > "$d/c.log" 2>&1; then
       echo "ok    control: an unmutated table copy passes"
+      printf '0\n' > "$W/rc.$idx"
     else
       echo "FAIL  control: an unmutated table copy is red:"
       tail -3 "$d/c.log"
-      : > "$W/fail.$idx"
+      printf '1\n' > "$W/rc.$idx"
     fi
   ) > "$W/res.$idx" 2>&1 &
 }
@@ -109,15 +111,16 @@ tmutant() { # NAME PATTERN-to-delete ROW (the case row that must be the one to f
     grep -Fv -- "$pat" "$TBL" > "$T"
     if cmp -s "$TBL" "$T"; then
       echo "FAIL  table mutant $name did not apply"
-      : > "$W/fail.$idx"
+      printf '1\n' > "$W/rc.$idx"
     elif REVIEW_TIER_TABLE="$T" bash "$SRC" --self-test > "$d/m.log" 2>&1; then
       echo "FAIL  table mutant $name survived"
-      : > "$W/fail.$idx"
+      printf '1\n' > "$W/rc.$idx"
     elif ! grep -aq "^FAIL $row:" "$d/m.log"; then
       echo "FAIL  table mutant $name is red but row $row did not fail (red for the wrong reason)"
-      : > "$W/fail.$idx"
+      printf '1\n' > "$W/rc.$idx"
     else
       echo "ok    table mutant $name turns row $row red"
+      printf '0\n' > "$W/rc.$idx"
     fi
   ) > "$W/res.$idx" 2>&1 &
 }
@@ -164,11 +167,15 @@ i=1
 while [ "$i" -le "$JOB_N" ]; do
   if [ -s "$W/res.$i" ]; then
     cat "$W/res.$i"
+    jrc=$(cat "$W/rc.$i" 2>/dev/null || true)
+    if [ "$jrc" != "0" ]; then
+      [ -n "$jrc" ] || echo "FAIL  mutant job #$i left no exit status -- its verdict is unknown"
+      fail=1
+    fi
   else
     echo "FAIL  mutant job #$i left no result -- its verdict is unknown"
     fail=1
   fi
-  [ -e "$W/fail.$i" ] && fail=1
   i=$((i + 1))
 done
 

@@ -101,6 +101,27 @@ else
     fi
 fi
 
+# 3b. check_review_tier.sh: a job killed after partial output (before writing its verdict) MUST turn RED (never pass)
+awk '
+    /^(mutant|tmutant) / && !/^mutant highest-wins / { next }
+    /if cmp -s "\$SRC" "\$d\/m.sh"; then/ {
+        print "    echo \"partial output before kill\""
+        print "    kill -9 \"$BASHPID\""
+    }
+    { print }
+' scripts/check_review_tier.sh > "$TMP/check_review_tier_kill.sh"
+if ! grep -q 'partial output before kill' "$TMP/check_review_tier_kill.sh"; then
+    bad "3b: partial-output kill fixture for check_review_tier.sh applied" "awk did not match"
+else
+    kill_out="$(CHECK_REVIEW_TIER_JOBS=2 bash "$TMP/check_review_tier_kill.sh" --self-test 2>&1)"
+    kill_rc=$?
+    if [ "$kill_rc" -ne 0 ] && grep -q 'partial output before kill' <<<"$kill_out" && grep -q 'left no exit status' <<<"$kill_out"; then
+        ok "3b: check_review_tier.sh --self-test fails closed (rc=$kill_rc) when a job dies after partial output"
+    else
+        bad "3b: check_review_tier.sh fails closed on killed job after partial output" "rc=$kill_rc tail=$(tail -5 <<<"$kill_out" | tr '\n' '|')"
+    fi
+fi
+
 # 4. check_ladder_cells_producer.sh: planted survivor MUST fail, AND wrong-hint mutant MUST still be killed
 if grep -q 'run_named_case' scripts/check_ladder_cells_producer.sh; then
     # 4a: planted survivor (comment mutation in model_ladder_cells_produce.py)
@@ -121,12 +142,16 @@ if grep -q 'run_named_case' scripts/check_ladder_cells_producer.sh; then
         -e 's|^mutant needle \(.*\) noneedle$|mutant needle \1 enrich|' \
         scripts/check_ladder_cells_producer.sh \
         | awk '/^mutant / && !/^mutant needle / { next } { print }' > "$TMP/ladder_wronghint_1.sh"
-    lh_out="$(MUTANT_JOBS=4 bash "$TMP/ladder_wronghint_1.sh" 2>&1)"
-    lh_rc=$?
-    if [ "$lh_rc" -eq 0 ] && grep -q 'ok    mutant needle killed by: noneedle:' <<<"$lh_out"; then
-        ok "4b: check_ladder_cells_producer.sh falls through a passing hint and still kills mutant via remaining cases"
+    if ! grep -q '^mutant needle .* enrich$' "$TMP/ladder_wronghint_1.sh"; then
+        bad "4b: wrong-hint sed applied for check_ladder_cells_producer.sh" "sed did not repoint needle hint to enrich"
     else
-        bad "4b: check_ladder_cells_producer.sh wrong-hint fallthrough" "rc=$lh_rc tail=$(tail -5 <<<"$lh_out" | tr '\n' '|')"
+        lh_out="$(MUTANT_JOBS=4 bash "$TMP/ladder_wronghint_1.sh" 2>&1)"
+        lh_rc=$?
+        if [ "$lh_rc" -eq 0 ] && grep -q 'ok    mutant needle killed by: noneedle:' <<<"$lh_out"; then
+            ok "4b: check_ladder_cells_producer.sh falls through a passing hint and still kills mutant via remaining cases"
+        else
+            bad "4b: check_ladder_cells_producer.sh wrong-hint fallthrough" "rc=$lh_rc tail=$(tail -5 <<<"$lh_out" | tr '\n' '|')"
+        fi
     fi
 
     # 4c: unknown/typo hint MUST fail closed (never report a surviving mutant as killed by 'unknown case')
@@ -154,6 +179,53 @@ if grep -q 'run_named_case' scripts/check_ladder_cells_producer.sh; then
     else
         bad "4d: check_ladder_cells_producer.sh disjoint real-case and mutant SEQ" "rc=$lq_rc tail=$(tail -5 <<<"$lq_out" | tr '\n' '|')"
     fi
+
+    # 4e: cases_parallel: a real case killed after partial output MUST fail closed (never r=0)
+    sed -e "s|^ROOT=.*|ROOT=\"$REPO_ROOT\"|" scripts/check_ladder_cells_producer.sh \
+        | awk '
+            /^mutant / { next }
+            /SEQ=\$\(\(idx \* 100\)\)/ {
+                print
+                print "      if [ \"$cname\" = good ]; then echo \"partial case output before kill\"; kill -9 \"$BASHPID\"; fi"
+                next
+            }
+            { print }
+        ' > "$TMP/ladder_case_kill.sh"
+    if ! grep -q 'partial case output before kill' "$TMP/ladder_case_kill.sh"; then
+        bad "4e: partial-output kill fixture for check_ladder_cells_producer cases_parallel applied" "awk did not match"
+    else
+        lck_out="$(MUTANT_JOBS=4 bash "$TMP/ladder_case_kill.sh" 2>&1)"
+        lck_rc=$?
+        if [ "$lck_rc" -ne 0 ] && grep -q 'partial case output before kill' <<<"$lck_out" && grep -q 'left no exit status' <<<"$lck_out"; then
+            ok "4e: check_ladder_cells_producer.sh cases_parallel fails closed (rc=$lck_rc) when a case dies after partial output"
+        else
+            bad "4e: check_ladder_cells_producer.sh cases_parallel fails closed on killed case" "rc=$lck_rc tail=$(tail -5 <<<"$lck_out" | tr '\n' '|')"
+        fi
+    fi
+
+    # 4f: mutant(): a mutant job killed after partial output MUST fail closed (never bad=0)
+    sed -e "s|^ROOT=.*|ROOT=\"$REPO_ROOT\"|" scripts/check_ladder_cells_producer.sh \
+        | awk '
+            /^mutant / && !/^mutant needle / { next }
+            /mkdir -p "\$md"/ {
+                print
+                print "    echo \"partial mutant output before kill\""
+                print "    kill -9 \"$BASHPID\""
+                next
+            }
+            { print }
+        ' > "$TMP/ladder_mut_kill.sh"
+    if ! grep -q 'partial mutant output before kill' "$TMP/ladder_mut_kill.sh"; then
+        bad "4f: partial-output kill fixture for check_ladder_cells_producer mutant() applied" "awk did not match"
+    else
+        lmk_out="$(MUTANT_JOBS=4 bash "$TMP/ladder_mut_kill.sh" 2>&1)"
+        lmk_rc=$?
+        if [ "$lmk_rc" -ne 0 ] && grep -q 'partial mutant output before kill' <<<"$lmk_out" && grep -q 'left no exit status' <<<"$lmk_out"; then
+            ok "4f: check_ladder_cells_producer.sh mutant() fails closed (rc=$lmk_rc) when a mutant dies after partial output"
+        else
+            bad "4f: check_ladder_cells_producer.sh mutant() fails closed on killed mutant" "rc=$lmk_rc tail=$(tail -5 <<<"$lmk_out" | tr '\n' '|')"
+        fi
+    fi
 else
     bad "4: check_ladder_cells_producer.sh exposes run_named_case for parallel/hint-first execution" "run_named_case not found"
 fi
@@ -170,6 +242,31 @@ else
         ok "5: falsify_promote_nightly.sh turns RED (rc=$pn_rc) via failing BROKE row on broken promote_nightly.sh under parallel groups"
     else
         bad "5: falsify_promote_nightly.sh catches broken promote_nightly.sh" "rc=$pn_rc tail=$(tail -5 <<<"$pn_out" | tr '\n' '|')"
+    fi
+fi
+
+# 5b. falsify_promote_nightly.sh mutants(): a mutant job killed after partial output MUST fail closed (never bad=0)
+awk -v root="$REPO_ROOT" '
+    /^HERE=/ { print "HERE=\"" root "/scripts/release\""; next }
+    /^    names=\$\(grep -o/ { print "    names=\"version\""; next }
+    /mut="\$TMP\/mutant-\$m\.sh"/ {
+        print
+        print "            echo \"partial promote mutant output before kill\""
+        print "            kill -9 \"$BASHPID\""
+        next
+    }
+    /^    --mutants\) run_table && mutants ;;/ { print "    --mutants) mutants ;;"; next }
+    { print }
+' scripts/release/falsify_promote_nightly.sh > "$TMP/falsify_promote_kill.sh"
+if ! grep -q 'partial promote mutant output before kill' "$TMP/falsify_promote_kill.sh"; then
+    bad "5b: partial-output kill fixture for falsify_promote_nightly.sh mutants() applied" "awk did not match"
+else
+    pmk_out="$(PROMOTE_FALSIFY_JOBS=2 bash "$TMP/falsify_promote_kill.sh" --mutants 2>&1)"
+    pmk_rc=$?
+    if [ "$pmk_rc" -ne 0 ] && grep -q 'partial promote mutant output before kill' <<<"$pmk_out" && grep -q 'left no exit status' <<<"$pmk_out"; then
+        ok "5b: falsify_promote_nightly.sh mutants() fails closed (rc=$pmk_rc) when a mutant job dies after partial output"
+    else
+        bad "5b: falsify_promote_nightly.sh mutants() fails closed on killed mutant" "rc=$pmk_rc tail=$(tail -5 <<<"$pmk_out" | tr '\n' '|')"
     fi
 fi
 

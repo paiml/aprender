@@ -279,26 +279,34 @@ case "$MUT_JOBS" in ''|*[!0-9]*|0) echo "FAIL  MUTANT_JOBS='$MUT_JOBS' is not a 
 
 # Real cases: run ALL 15 cases in parallel (bounded by MUT_JOBS, NO fail-fast), print in declaration order.
 cases_parallel() { # cases_parallel <lib> -> 0 all 15 as expected
-  local lib=$1 idx=0 cname r=0
+  local lib=$1 idx=0 cname r=0 crc
   for cname in "${CASE_NAMES[@]}"; do
     idx=$((idx + 1))
     while [ "$(jobs -rp | wc -l)" -ge "$MUT_JOBS" ]; do wait -n || true; done
     (
       SEQ=$((idx * 100))
-      if ! run_named_case "$lib" "$cname"; then
-        : > "$WORK/cbad.$idx"
-      fi
+      case_rc=0
+      run_named_case "$lib" "$cname" || case_rc=$?
+      printf '%d\n' "$case_rc" > "$WORK/crc.$idx"
     ) > "$WORK/cres.$idx" 2>&1 &
   done
   wait
   idx=1
   while [ "$idx" -le "${#CASE_NAMES[@]}" ]; do
-    if [ -s "$WORK/cres.$idx" ]; then cat "$WORK/cres.$idx"
-    else echo "FAIL  case #$idx left no result -- its verdict is unknown"; r=1; fi
-    [ -e "$WORK/cbad.$idx" ] && r=1
+    if [ -s "$WORK/cres.$idx" ]; then
+      cat "$WORK/cres.$idx"
+      crc=$(cat "$WORK/crc.$idx" 2>/dev/null || true)
+      if [ "$crc" != "0" ]; then
+        [ -n "$crc" ] || echo "FAIL  case #$idx (${CASE_NAMES[$((idx - 1))]}) left no exit status -- its verdict is unknown"
+        r=1
+      fi
+    else
+      echo "FAIL  case #$idx left no result -- its verdict is unknown"
+      r=1
+    fi
     idx=$((idx + 1))
   done
-  return $r
+  return "$r"
 }
 
 # Mutant check: run the likely killer case first (fail-fast), then EVERY remaining case if it passes.
@@ -339,13 +347,14 @@ mutant() { # mutant <name> <sed-expr> [first-case-hint]
     cp scripts/lib/model_ladder_cells.py "$md/"
     sed "$expr" scripts/lib/model_ladder_cells_produce.py > "$md/model_ladder_cells_produce.py"
     if [ -n "$hint" ] && ! is_valid_case "$hint"; then
-      echo "FAIL  mutant $mname has unknown hint case '$hint'"; : > "$WORK/mbad.$idx"
+      echo "FAIL  mutant $mname has unknown hint case '$hint'"; printf '1\n' > "$WORK/mrc.$idx"
     elif cmp -s scripts/lib/model_ladder_cells_produce.py "$md/model_ladder_cells_produce.py"; then
-      echo "FAIL  mutant $mname did not apply -- it proves nothing"; : > "$WORK/mbad.$idx"
+      echo "FAIL  mutant $mname did not apply -- it proves nothing"; printf '1\n' > "$WORK/mrc.$idx"
     elif cases_mutant "$md" "$hint" > "$md/out" 2>&1; then
-      echo "FAIL  mutant $mname SURVIVED every case"; : > "$WORK/mbad.$idx"
+      echo "FAIL  mutant $mname SURVIVED every case"; printf '1\n' > "$WORK/mrc.$idx"
     else
       echo "ok    mutant $mname killed by: $(grep -m1 '^FAIL' "$md/out" | cut -c7-)"
+      printf '0\n' > "$WORK/mrc.$idx"
     fi
   ) > "$WORK/mres.$idx" 2>&1 &
 }
@@ -374,9 +383,17 @@ mutant admit-unmeasured 's/        return "admission: cell need unmeasured.*/   
 wait
 n=1
 while [ "$n" -le "$MUT_N" ]; do
-  if [ -s "$WORK/mres.$n" ]; then cat "$WORK/mres.$n"
-  else echo "FAIL  mutant #$n left no result line -- its verdict is unknown"; bad=1; fi
-  [ -e "$WORK/mbad.$n" ] && bad=1
+  if [ -s "$WORK/mres.$n" ]; then
+    cat "$WORK/mres.$n"
+    mrc=$(cat "$WORK/mrc.$n" 2>/dev/null || true)
+    if [ "$mrc" != "0" ]; then
+      [ -n "$mrc" ] || echo "FAIL  mutant #$n left no exit status -- its verdict is unknown"
+      bad=1
+    fi
+  else
+    echo "FAIL  mutant #$n left no result line -- its verdict is unknown"
+    bad=1
+  fi
   n=$((n + 1))
 done
 

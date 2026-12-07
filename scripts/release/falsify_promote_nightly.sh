@@ -479,7 +479,7 @@ run_table() {
 }
 
 mutants() {
-    local m names bad=0 mut n=0 jobs="${PROMOTE_FALSIFY_JOBS:-4}" idx=0
+    local m names bad=0 mut n=0 jobs="${PROMOTE_FALSIFY_JOBS:-4}" idx=0 mrc
     case "$jobs" in ''|*[!0-9]*|0) echo "falsify_promote_nightly: PROMOTE_FALSIFY_JOBS='$jobs' is not a positive integer" >&2; return 2 ;; esac
     names=$(grep -o '# CHK:[a-z_]*' "$SUBJECT" | sort -u | sed 's/# CHK://')
     [ -n "$names" ] || { echo "falsify_promote_nightly: no CHK markers in $SUBJECT -- nothing to mutate" >&2; return 1; }
@@ -492,20 +492,28 @@ mutants() {
             # replace the marked call with a no-op: the check is dropped, nothing else changes
             sed "s/^\([[:space:]]*\)[^#]*# CHK:$m\$/\1: # dropped CHK:$m/" "$SUBJECT" > "$mut"
             if cmp -s "$SUBJECT" "$mut"; then
-                printf '  MUTANT %-22s did not apply\n' "$m"; : > "$TMP/mbad.$idx"
+                printf '  MUTANT %-22s did not apply\n' "$m"; printf '1\n' > "$TMP/mrc.$idx"
             elif PROMOTE_FALSIFY_JOBS=1 PROMOTE_SCRIPT="$mut" bash "${BASH_SOURCE[0]}" > "$TMP/mutant-$m.log" 2>&1; then
-                printf '  MUTANT %-22s SURVIVED (no row went red)\n' "$m"; : > "$TMP/mbad.$idx"
+                printf '  MUTANT %-22s SURVIVED (no row went red)\n' "$m"; printf '1\n' > "$TMP/mrc.$idx"
             else
-                printf '  mutant %-22s caught\n' "$m"
+                printf '  mutant %-22s caught\n' "$m"; printf '0\n' > "$TMP/mrc.$idx"
             fi
         ) > "$TMP/mres.$idx" 2>&1 &
     done
     wait
     idx=1
     while [ "$idx" -le "$n" ]; do
-        if [ -s "$TMP/mres.$idx" ]; then cat "$TMP/mres.$idx"
-        else printf '  MUTANT #%d left no verdict\n' "$idx"; bad=$((bad + 1)); fi
-        [ -e "$TMP/mbad.$idx" ] && bad=$((bad + 1))
+        if [ -s "$TMP/mres.$idx" ]; then
+            cat "$TMP/mres.$idx"
+            mrc=$(cat "$TMP/mrc.$idx" 2>/dev/null || true)
+            if [ "$mrc" != "0" ]; then
+                [ -n "$mrc" ] || printf '  MUTANT #%d left no exit status\n' "$idx"
+                bad=$((bad + 1))
+            fi
+        else
+            printf '  MUTANT #%d left no verdict\n' "$idx"
+            bad=$((bad + 1))
+        fi
         idx=$((idx + 1))
     done
     printf 'falsify_promote_nightly: %s of %s mutants not caught\n' "$bad" "$n"
