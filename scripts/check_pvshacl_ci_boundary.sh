@@ -15,8 +15,10 @@
 #      (an empty `tests/oracle` directory with no `Cargo.toml` must be listed
 #      in root `[workspace].exclude`).
 #   2. The Jena parity harness stays on-demand and NEVER appears in non-comment
-#      lines of `.github/workflows/ci.yml`, `ci/sections.yml`, or any
-#      PR/merge/push-triggered workflow under `.github/workflows/`.
+#      lines of `.github/workflows/ci.yml`, `ci/sections.yml`, any
+#      PR/merge/push-triggered workflow under `.github/workflows/`, or any local
+#      reusable workflow (`./.github/workflows/*`) / composite action
+#      (`./.github/actions/*`) they invoke via `uses:`.
 #
 # Exit codes:
 #   0  clean (all checks ran non-vacuously and passed)
@@ -108,10 +110,13 @@ def exact_banned:
     "oxsdatatypes",
     "oxjsonld",
     "oxjsonld_rs",
+    "oxilangtag",
+    "oxrocksdb_sys",
     "spargebra",
     "sparesults",
     "spareval",
     "spargeo",
+    "sparopt",
     "sparql_service",
     "sophia",
     "sophia_api",
@@ -123,6 +128,9 @@ def exact_banned:
     "rio_api",
     "rio_turtle",
     "rio_xml",
+    "rio_ntriples",
+    "rio_nquads",
+    "rio_trig",
     "rudof",
     "rudof_lib",
     "rudof_cli",
@@ -134,11 +142,16 @@ def exact_banned:
     "srdf",
     "iref",
     "rdf_types",
+    "rdf_dynsyn",
+    "rdf_canon",
+    "rdf_fusion",
     "json_ld",
     "locspan",
     "nquads_syntax",
+    "ntriples_syntax",
     "turtle_syntax",
-    "rdf_dynsyn",
+    "trig_syntax",
+    "hdt",
     "horned_owl",
     "horned_pretty_rdf"
   ];
@@ -146,20 +159,21 @@ def exact_banned:
 def is_banned($raw):
   ($raw | ascii_downcase | gsub("-"; "_")) as $n
   | (exact_banned | index($n) != null)
-    or ($n | test("^ox(rdf|iri|ttl|igraph|sdatatypes|jsonld)"))
+    or ($n | test("^ox(rdf|iri|ttl|igraph|sdatatypes|jsonld|ilangtag|rocksdb)"))
     or ($n | test("^sparg(ebra|eo)"))
-    or ($n | test("^spa(results|eval)"))
+    or ($n | test("^spa(results|eval|ropt)"))
     or ($n | test("^sparql(_|$)"))
     or ($n | test("^sophia(_|$)"))
-    or ($n | test("^rio_(api|turtle|xml)"))
+    or ($n | test("^rio_(api|turtle|xml|ntriples|nquads|trig)"))
     or ($n | test("^rudof(_|$)"))
     or ($n | test("^shacl(_|$)"))
     or ($n | test("^srdf$"))
     or ($n | test("^iref(_|$)"))
-    or ($n | test("^rdf_(types|dynsyn)"))
+    or ($n | test("^rdf_(types|dynsyn|canon|fusion)"))
     or ($n | test("^json_ld(_|$)"))
     or ($n | test("^locspan(_|$)"))
-    or ($n | test("^(nquads|turtle)_syntax$"));
+    or ($n | test("^hdt(_|$)"))
+    or ($n | test("^(nquads|ntriples|turtle|trig)_syntax$"));
 
 map(select(is_banned(.))) | unique | .[]
 JQ
@@ -358,12 +372,39 @@ parse_workspace_arrays() {
 }
 
 norm_ws_path() {
-  local p="$1"
-  p="${p#./}"
-  while [ "${p%/}" != "$p" ]; do
-    p="${p%/}"
+  local p="$1" seg joined=""
+  local -a parts=() out=()
+  while [ "${p#*//}" != "$p" ]; do # norm_ws_collapse
+    p="${p//\/\//\/}"
   done
-  printf '%s' "$p"
+  IFS='/' read -ra parts <<<"$p"
+  for seg in "${parts[@]}"; do
+    case "$seg" in
+      ''|'.') continue ;; # norm_ws_skip_empty_dot
+      '..')
+        if [ "${#out[@]}" -gt 1 ] && [ "${out[$(( ${#out[@]} - 1 ))]}" != ".." ]; then
+          out=("${out[@]:0:$(( ${#out[@]} - 1 ))}")
+        elif [ "${#out[@]}" -eq 1 ] && [ "${out[0]}" != ".." ]; then
+          out=()
+        else
+          out+=("..")
+        fi
+        ;;
+      *) out+=("$seg") ;;
+    esac
+  done
+  if [ "${#out[@]}" -eq 0 ]; then
+    printf '.'
+    return 0
+  fi
+  for seg in "${out[@]}"; do
+    if [ -n "$joined" ]; then
+      joined="${joined}/${seg}"
+    else
+      joined="$seg"
+    fi
+  done
+  printf '%s' "$joined"
 }
 
 # True when directory cannot be read/traversed by current uid OR has mode 000
@@ -653,12 +694,12 @@ check_ci_workflow() {
       ln = $1
       code = substr($0, length(ln) + 2)
       lc = tolower(code) # ci_scan_tolower
-      # Skip standalone self-references to this guard script (e.g. --oracle-dir tests/oracle)
-      # only when the line has no shell chaining/subshell tokens and no parity harness tokens.
-      if (lc ~ /check_pvshacl_ci_boundary\.sh/ \
-          && code !~ /[;&|`]|[$][(]/ \
-          && lc !~ /shacl[-_]parity|jena[-_]tee|jena[-_]home|apache[-_]jena|jena[-_]parity|\/bin\/shacl|shacl[[:space:]]+validate/) {
-        next
+      # Only strip the literal `--oracle-dir tests/oracle` flag on a standalone
+      # invocation of this guard script (no shell chaining, redirects/procsub,
+      # subshells, or YAML escape sequences like \n) before checking tests/oracle.
+      lc_oracle = lc
+      if (lc ~ /check_pvshacl_ci_boundary\.sh/ && code !~ /[;&|`<>]|[$][(]|\\[nrxuNRXU]/) { # self_ref_oracle_guard
+        gsub(/--oracle-dir([[:space:]]+|=)["\047]?(\.\/)?tests\/oracle\/?["\047]?([[:space:]]|$)/, " ", lc_oracle)
       }
       if (lc ~ /shacl[-_]parity/) {
         printf "%s:%s\tshacl-parity\t%s\n", f, ln, code
@@ -666,7 +707,7 @@ check_ci_workflow() {
       if (lc ~ /jena[-_]tee/) {
         printf "%s:%s\tjena-tee\t%s\n", f, ln, code
       }
-      if (lc ~ /(^|[^a-z0-9_.-])tests\/oracle(\/|[^a-z0-9_.-]|$)/) {
+      if (lc_oracle ~ /(^|[^a-z0-9_.-])tests\/oracle(\/|[^a-z0-9_.-]|$)/) {
         printf "%s:%s\ttests/oracle\t%s\n", f, ln, code
       }
       if (lc ~ /jena[-_]home/) {
@@ -723,18 +764,73 @@ workflow_has_pr_or_push_trigger() {
       gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", t)
       return (t == "pull_request" || t == "pull_request_target" || t == "merge_group" || t == "push")
     }
-    BEGIN { in_on = 0; in_flow_seq = 0; child_indent = -1; hit = 0 }
+    function scan_flow(s,    i, c) {
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (flow_q != "") {
+          if (flow_q == "\"" && c == "\\" && i < length(s)) {
+            i++
+            flow_tok = flow_tok substr(s, i, 1)
+          } else if (c == flow_q) {
+            flow_q = ""
+          } else {
+            flow_tok = flow_tok c
+          }
+          continue
+        }
+        if (c == "\"" || c == "\047") {
+          flow_q = c
+          continue
+        }
+        if (c == "[" || c == "{") {
+          flow_depth++
+          flow_tok = ""
+          if (flow_depth == 1) flow_expect_key = 1
+          continue
+        }
+        if (c == "]" || c == "}") {
+          if (flow_depth == 1 && (flow_kind == "[" || flow_expect_key)) {
+            if (is_pr_event(flow_tok)) { hit = 1; exit 0 }
+          }
+          flow_depth--
+          flow_tok = ""
+          if (flow_depth <= 0) return
+          continue
+        }
+        if (flow_depth == 1) {
+          if (flow_kind == "{" && c == ":" && flow_expect_key) {
+            if (is_pr_event(flow_tok)) { hit = 1; exit 0 }
+            flow_tok = ""
+            flow_expect_key = 0
+            continue
+          }
+          if (c == ",") {
+            if (flow_kind == "[" || flow_expect_key) {
+              if (is_pr_event(flow_tok)) { hit = 1; exit 0 }
+            }
+            flow_tok = ""
+            flow_expect_key = 1
+            continue
+          }
+          if (flow_kind == "[" || flow_expect_key) {
+            flow_tok = flow_tok c
+          }
+        }
+      }
+    }
+    BEGIN {
+      in_on = 0; in_flow = 0; flow_kind = ""; flow_depth = 0
+      flow_q = ""; flow_tok = ""; flow_expect_key = 1
+      child_indent = -1; hit = 0
+    }
     {
       ln = $1
       code = substr($0, length(ln) + 2)
       match(code, /^[ ]*/)
       indent = RLENGTH
-      if (in_flow_seq) {
-        n = split(code, toks, /[,{}\[\]:[:space:]]+/)
-        for (i = 1; i <= n; i++) {
-          if (is_pr_event(toks[i])) { hit = 1; exit 0 }
-        }
-        if (code ~ /\]/) { in_flow_seq = 0; in_on = 0 }
+      if (in_flow) {
+        scan_flow(code)
+        if (flow_depth <= 0) { in_flow = 0; in_on = 0 }
         next
       }
       if (indent == 0 && code ~ /^("on"|\047on\047|on)[[:space:]]*:/) {
@@ -743,13 +839,17 @@ workflow_has_pr_or_push_trigger() {
         rest = code
         sub(/^("on"|\047on\047|on)[[:space:]]*:[[:space:]]*/, "", rest)
         if (rest != "") {
-          n = split(rest, toks, /[,{}\[\]:[:space:]]+/)
-          for (i = 1; i <= n; i++) {
-            if (is_pr_event(toks[i])) { hit = 1; exit 0 }
-          }
-          if (rest ~ /^\[/ && rest !~ /\]/) {
-            in_flow_seq = 1
+          if (rest ~ /^[\[{]/) {
+            in_flow = 1
+            flow_kind = substr(rest, 1, 1)
+            flow_depth = 0
+            flow_q = ""
+            flow_tok = ""
+            flow_expect_key = 1
+            scan_flow(rest)
+            if (flow_depth <= 0) { in_flow = 0; in_on = 0 }
           } else {
+            if (is_pr_event(rest)) { hit = 1; exit 0 }
             in_on = 0
           }
         }
@@ -779,6 +879,123 @@ workflow_has_pr_or_push_trigger() {
     return 2
   fi
   [ "$matched" = "1" ]
+}
+
+# extract_local_uses FILE -> prints unique local ./.github/(workflows|actions)/... targets
+extract_local_uses() {
+  local yml_file="$1" stripped
+  if ! stripped="$(strip_yaml_comments "$yml_file")"; then
+    printf 'ERROR: failed to strip YAML comments from %s\n' "$yml_file" >&2
+    return 2
+  fi
+  awk -F'\t' '
+    {
+      ln = $1
+      code = substr($0, length(ln) + 2)
+      if (code ~ /^[[:space:]]*(-[[:space:]]+)?uses[[:space:]]*:/) {
+        val = code
+        sub(/^[[:space:]]*(-[[:space:]]+)?uses[[:space:]]*:[[:space:]]*/, "", val)
+        gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", val)
+        if (val ~ /^\.\/\.github\/(workflows|actions)\//) {
+          print val
+        }
+      }
+    }
+  ' <<<"$stripped"
+}
+
+# check_workflow_with_local_uses FILE [WF_DIR]
+# Scans FILE and transitively follows any local reusable workflow
+# (`uses: ./.github/workflows/...`) or composite action (`uses: ./.github/actions/...`).
+# Returns: 0 clean, 1 violation, 2 error/vacuity.
+check_workflow_with_local_uses() {
+  local root_file="$1" wf_dir="${2:-}" follow_local_uses=1
+  local cur="" uses_list="" ref="" norm_ref="" subpath="" target="" action_dir=""
+  local rc=0 viol=0 err=0 q_idx=0
+  local -a queue=("$root_file")
+  local -A visited=()
+  visited["$root_file"]=1
+
+  while [ "$q_idx" -lt "${#queue[@]}" ]; do
+    cur="${queue[$q_idx]}"
+    q_idx=$((q_idx + 1))
+
+    check_ci_workflow "$cur"
+    rc=$?
+    if [ "$rc" -eq 2 ]; then
+      err=2
+      continue
+    elif [ "$rc" -ne 0 ]; then
+      viol=1
+    fi
+
+    if [ "$follow_local_uses" -eq 1 ]; then # follow_local_uses_scan
+      if ! uses_list="$(extract_local_uses "$cur")"; then
+        err=2
+        continue
+      fi
+      [ -n "$uses_list" ] || continue
+      while IFS= read -r ref; do
+        [ -n "$ref" ] || continue
+        ref="${ref%%@*}"
+        norm_ref="$(norm_ws_path "$ref")"
+        case "$norm_ref" in
+          .github/workflows/*)
+            subpath="${norm_ref#.github/workflows/}"
+            if [ -n "$wf_dir" ]; then
+              target="${wf_dir%/}/${subpath}"
+            else
+              target="${DEFAULT_REPO_ROOT}/${norm_ref}"
+            fi
+            if [ ! -f "$target" ] || is_file_unreadable "$target"; then
+              printf 'ERROR: missing or unreadable local reusable workflow referenced by %s: %s (%s)\n' "$cur" "$ref" "$target" >&2
+              err=2
+              continue
+            fi
+            ;;
+          .github/actions/*)
+            subpath="${norm_ref#.github/actions/}"
+            if [ -n "$wf_dir" ] && [ "$(basename "$wf_dir")" = "workflows" ]; then
+              action_dir="$(dirname "$wf_dir")/actions/${subpath}"
+            else
+              action_dir="${DEFAULT_REPO_ROOT}/${norm_ref}"
+            fi
+            if [ -f "${action_dir}/action.yml" ]; then
+              target="${action_dir}/action.yml"
+            elif [ -f "${action_dir}/action.yaml" ]; then
+              target="${action_dir}/action.yaml"
+            else
+              printf 'ERROR: missing local composite action manifest referenced by %s: %s (%s)\n' "$cur" "$ref" "$action_dir" >&2
+              err=2
+              continue
+            fi
+            if is_file_unreadable "$target"; then
+              printf 'ERROR: unreadable local composite action manifest: %s\n' "$target" >&2
+              err=2
+              continue
+            fi
+            ;;
+          *)
+            printf 'ERROR: local uses path escaped .github/(workflows|actions): %s\n' "$ref" >&2
+            err=2
+            continue
+            ;;
+        esac
+        if [ -z "${visited[$target]+x}" ]; then
+          visited["$target"]=1
+          queue+=("$target")
+        fi
+      done <<<"$uses_list"
+    fi
+  done
+
+  if [ "$err" -ne 0 ]; then
+    return 2
+  fi
+  if [ "$viol" -ne 0 ]; then
+    return 1
+  fi
+  return 0
 }
 
 # check_workflows_dir DIR [ALREADY_SCANNED_FILE]
@@ -823,7 +1040,7 @@ check_workflows_dir() {
       continue
     fi
     scanned_files=$((scanned_files + 1))
-    check_ci_workflow "$wf"
+    check_workflow_with_local_uses "$wf" "$wf_dir"
     rc=$?
     if [ "$rc" -eq 2 ]; then
       err=2
@@ -901,13 +1118,13 @@ run_boundary_check() {
 
   # 3. CI workflow checks (ci.yml + optional ci/sections.yml + PR/merge/push workflows dir)
   if [ -n "$ci_yml" ]; then
-    check_ci_workflow "$ci_yml"
+    check_workflow_with_local_uses "$ci_yml" "$workflows_dir"
     rc=$?
     if [ "$rc" -eq 2 ]; then err_rc=2; elif [ "$rc" -ne 0 ]; then viol_rc=1; fi
   fi
 
   if [ -n "$sections_yml" ]; then
-    check_ci_workflow "$sections_yml"
+    check_workflow_with_local_uses "$sections_yml" "$workflows_dir"
     rc=$?
     if [ "$rc" -eq 2 ]; then err_rc=2; elif [ "$rc" -ne 0 ]; then viol_rc=1; fi
   fi
@@ -994,7 +1211,7 @@ LOCK
   assert_case "clean workspace + comment-only ci.yml mentions" 0 "OK:" "$rc" "$out"
 
   # 2. Planted RDF/SPARQL/SHACL crates in metadata JSON -> rc=1 naming offending crate
-  for crate in oxrdf oxrdf_custom spargebra oxigraph sophia_turtle rudof rio_turtle shacl shacl_validation iref json-ld srdf sparesults oxttl; do
+  for crate in oxrdf oxrdf_custom spargebra sparopt oxigraph oxilangtag oxrocksdb-sys hdt sophia_turtle rudof rio_turtle shacl shacl_validation iref json-ld srdf sparesults oxttl; do
     printf '{"packages":[{"name":"aprender"},{"name":"%s"}]}\n' "$crate" >"${td}/bad_meta.json"
     out="$(bash "$SELF_PATH" --metadata-json "${td}/bad_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
     rc=$?
@@ -1033,6 +1250,30 @@ TOML
   out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_member_glob.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
   assert_case "tests/* glob planted in workspace.members" 1 "tests/*" "$rc" "$out"
+
+  cat >"${td}/oracle_member_dblslash.toml" <<'TOML'
+[workspace]
+members = [".", "tests//oracle"]
+TOML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_member_dblslash.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "tests//oracle (double slash) in workspace.members caught" 1 "tests//oracle" "$rc" "$out"
+
+  cat >"${td}/oracle_member_dot.toml" <<'TOML'
+[workspace]
+members = [".", "tests/./oracle"]
+TOML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_member_dot.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "tests/./oracle (dot segment) in workspace.members caught" 1 "tests/./oracle" "$rc" "$out"
+
+  cat >"${td}/oracle_member_dotdot.toml" <<'TOML'
+[workspace]
+members = [".", "tests/sub/../oracle"]
+TOML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_member_dotdot.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "tests/sub/../oracle (dotdot segment) in workspace.members caught" 1 "tests/sub/../oracle" "$rc" "$out"
 
   # Item 4: empty tests/oracle directory without [workspace].exclude -> caught (rc=1)
   mkdir -p "${td}/oracle_empty"
@@ -1266,6 +1507,46 @@ YML
   rc=$?
   assert_case "chained parity command after self-reference is caught" 1 "shacl-parity" "$rc" "$out"
 
+  cat >"${td}/ci_self_ref_newline_oracle.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: "bash scripts/check_pvshacl_ci_boundary.sh\ncat tests/oracle/shacl.ttl"
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_self_ref_newline_oracle.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "YAML \\n after self-reference hiding tests/oracle is caught" 1 "tests/oracle" "$rc" "$out"
+
+  cat >"${td}/ci_self_ref_procsub_in.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: bash scripts/check_pvshacl_ci_boundary.sh <(cat tests/oracle/shacl.ttl)
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_self_ref_procsub_in.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "process substitution <(...) after self-reference is caught" 1 "tests/oracle" "$rc" "$out"
+
+  cat >"${td}/ci_self_ref_procsub_out.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: bash scripts/check_pvshacl_ci_boundary.sh >(cat tests/oracle/shacl.ttl)
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_self_ref_procsub_out.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "process substitution >(...) after self-reference is caught" 1 "tests/oracle" "$rc" "$out"
+
+  cat >"${td}/ci_self_ref_extra_oracle_arg.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: bash scripts/check_pvshacl_ci_boundary.sh tests/oracle/shacl.ttl
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_self_ref_extra_oracle_arg.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "bare tests/oracle arg after self-reference is caught" 1 "tests/oracle" "$rc" "$out"
+
   # sections.yml also caught when passed
   out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --sections-yml "${td}/ci_shacl_parity.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
@@ -1349,6 +1630,130 @@ YML
   out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_extra_mg" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
   assert_case "workflows-dir: merge_group workflow shacl validate caught" 1 "extra-mg.yml" "$rc" "$out"
+
+  mkdir -p "${td}/wf_flow_map_pr"
+  cp "${td}/wf_clean/ci.yml" "${td}/wf_flow_map_pr/ci.yml"
+  cat >"${td}/wf_flow_map_pr/flow-map-pr.yml" <<'YML'
+name: Flow Map PR
+on: {
+  pull_request: {
+    branches: [main]
+  }
+}
+jobs:
+  extra:
+    steps:
+      - run: make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_flow_map_pr" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: multi-line flow-mapping on: { pull_request } caught" 1 "flow-map-pr.yml" "$rc" "$out"
+
+  mkdir -p "${td}/wf_flow_map_nested_clean"
+  cp "${td}/wf_clean/ci.yml" "${td}/wf_flow_map_nested_clean/ci.yml"
+  cat >"${td}/wf_flow_map_nested_clean/flow-map-dispatch.yml" <<'YML'
+name: Flow Map Dispatch
+on: {
+  workflow_dispatch: {
+    inputs: { push: { type: boolean } }
+  }
+}
+jobs:
+  parity:
+    steps:
+      - run: make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_flow_map_nested_clean" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: flow-mapping nested inputs.push stays clean" 0 "OK:" "$rc" "$out"
+
+  mkdir -p "${td}/wf_reusable_repo/.github/workflows"
+  cat >"${td}/wf_reusable_repo/.github/workflows/ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  call-parity:
+    uses: ./.github/workflows/parity.yml
+YML
+  cat >"${td}/wf_reusable_repo/.github/workflows/parity.yml" <<'YML'
+name: Reusable Parity
+on:
+  workflow_call:
+jobs:
+  run-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_reusable_repo/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: PR workflow calling local workflow_call parity caught" 1 "parity.yml" "$rc" "$out"
+
+  mkdir -p "${td}/wf_action_repo/.github/workflows" "${td}/wf_action_repo/.github/actions/parity"
+  cat >"${td}/wf_action_repo/.github/workflows/ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  g:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/parity
+YML
+  cat >"${td}/wf_action_repo/.github/actions/parity/action.yml" <<'YML'
+name: Local Parity Action
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_action_repo/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: PR workflow calling local composite action caught" 1 "action.yml" "$rc" "$out"
+
+  mkdir -p "${td}/wf_missing_reusable/.github/workflows"
+  cat >"${td}/wf_missing_reusable/.github/workflows/ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  call-missing:
+    uses: ./.github/workflows/does-not-exist.yml
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_missing_reusable/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: missing local reusable workflow fails closed (rc=2)" 2 "missing" "$rc" "$out"
+
+  mkdir -p "${td}/wf_cycle_repo/.github/workflows"
+  cat >"${td}/wf_cycle_repo/.github/workflows/ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  call-a:
+    uses: ./.github/workflows/a.yml
+YML
+  cat >"${td}/wf_cycle_repo/.github/workflows/a.yml" <<'YML'
+name: A
+on:
+  workflow_call:
+jobs:
+  call-b:
+    uses: ./.github/workflows/b.yml
+YML
+  cat >"${td}/wf_cycle_repo/.github/workflows/b.yml" <<'YML'
+name: B
+on:
+  workflow_call:
+jobs:
+  call-a:
+    uses: ./.github/workflows/a.yml
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_cycle_repo/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: cyclic clean local reusable workflows terminate clean" 0 "OK:" "$rc" "$out"
 
   mkdir -p "${td}/wf_empty"
   out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_empty" --oracle-dir "${td}/no_oracle" 2>&1)"
@@ -1486,7 +1891,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 65 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 80 ]
 }
 
 run_mutants() {
@@ -1517,7 +1922,7 @@ run_mutants() {
       bad=$((bad + 1))
     fi
   done <<'MUTANTS'
-m1_drop_ox_regex	s/\^ox\(rdf\|iri\|ttl\|igraph\|sdatatypes\|jsonld\)/^never_matches_ox/
+m1_drop_ox_regex	s/\^ox\(rdf\|iri\|ttl\|igraph\|sdatatypes\|jsonld\|ilangtag\|rocksdb\)/^never_matches_ox/
 m2_drop_shacl_parity	s/lc ~ \/shacl\[-_\]parity\//lc ~ \/never_matches_sp\//
 m3_drop_jena_tee	s/lc ~ \/jena\[-_\]tee\//lc ~ \/never_matches_jt\//
 m4_drop_jena_home	s/lc ~ \/jena\[-_\]home\//lc ~ \/never_matches_jh\//
@@ -1536,11 +1941,15 @@ m16_drop_jena_parity	s/lc ~ \/jena\[-_\]parity\//lc ~ \/never_matches_jp\//
 m17_drop_shacl_validate	s/shacl\[\[:space:\]\]\+validate/never_matches_sv/
 m18_drop_oracle_detached_ws	s/if \[ "\$grep_rc" -eq 1 \]; then # oracle_detached_check/if false; then/
 m19_drop_workflows_dir_scan	s/if \[ -n "\$workflows_dir" \]; then # workflows_dir_scan/if false; then/
+m20_drop_flow_mapping_trigger	s/if \(flow_kind == "\{" && c == ":" && flow_expect_key\)/if (0)/
+m21_drop_local_uses_scan	s/if \[ "\$follow_local_uses" -eq 1 \]; then # follow_local_uses_scan/if false; then/
+m22_drop_norm_ws_path_collapse	s/''\|'\.'\) continue ;; # norm_ws_skip_empty_dot/'_never_') continue ;;/
+m23_drop_self_ref_escape_guard	s/# self_ref_oracle_guard/next; #/
 MUTANTS
 
   _rm_tmp_dir "$td"
   printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
-  [ "$bad" -eq 0 ] && [ "$n" -ge 19 ]
+  [ "$bad" -eq 0 ] && [ "$n" -ge 23 ]
 }
 
 main() {
