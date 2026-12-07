@@ -30,7 +30,7 @@
 #   C is taken instead.
 #
 # THE VERDICT covers exactly what release day enforces today: autopilot.sh steps wait..dryrun (deep build checks,
-#   dogfood + preflight R5, the model matrix R7, readiness R8, the milestone cut, clean-room on the tag, the release
+#   preflight R5 (dogfood lane retired, NIGHTLY-001), the model matrix R7, readiness R8, the milestone cut, clean-room on the tag, the release
 #   assets, preflight R1-R8, the publish dry run). Lanes nobody produces nightly yet are listed, so they print
 #   not_measured: the verdict is NOT RELEASABLE until a producer exists for each. The other lanes are information
 #   only, coverage included (operator ruling C291.1: the coverage floor does not gate this release). LAB lanes
@@ -108,7 +108,6 @@ deep-nodefault;verdict;autopilot deep: cargo check --workspace --no-default-feat
 deep-examples;verdict;autopilot deep: cargo build --workspace --examples;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^examples$
 deep-bins-build;verdict;autopilot deep: all-bins cargo build --locked --release;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;-unknown-linux-gnu on 
 deep-bins-smoke;lab;LAB #5148, owner aprender-cd: autopilot deep: nightly_manifest.py smoke;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-bins-smoke$
-dogfood;lab;LAB #5149, owner aprender-cd: dogfood.sh --phase nightly (R5 refuses its receipt);.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^dogfood$
 models;verdict;models_t1.sh GPU-host ladder legs, preflight R7;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^models$
 readiness;lab;LAB #5150, owner aprender-cd: release_readiness.sh, preflight R8;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^readiness$
 milestone;verdict;check_milestone_cut.sh --must-carry;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^milestone$
@@ -491,6 +490,9 @@ night_head() {
 INRUN_WF=".github/workflows/nightly.yml"
 INRUN_FROM=".github/workflows/nightly.yml"
 INRUN_CALLER="lanes"
+# DEVOPS-001 folded release-lanes-nightly.yml inline into nightly.yml; match both
+# caller-prefixed (`lanes / <job>`) and inline consolidated lane job names.
+INRUN_INLINE_LANES="cleanroom-gpu|cleanroom-cpu|publish-dryrun"
 # The run's own job INRUN_MODELS relays C's models-crux bundle (C332 a): it is the models lane in place of
 #   INRUN_MODELS_WF's runs, so its rows carry that producer and the lane row is unchanged.
 INRUN_MODELS="models"
@@ -532,12 +534,13 @@ inrun_rows() {
     [ "$pa" = "$INRUN_FROM" ] || { printf 'failed: run %s is a run of %s, not %s\n' "$id" "${pa:-no workflow}" "$INRUN_FROM" > "$raw/read"; return 1; }
     [ -f "$raw/inrun.jobs.tsv" ] || { printf 'failed: in-run run %s jobs unread\n' "$id" > "$raw/read"; return 1; }
     awk -F '\t' -v W="$INRUN_WF" -v MW="$INRUN_MODELS_WF" -v R="$id" '$2 != W && $2 != MW && $3 != R' "$raw/runs.tsv" > "$raw/runs.next" || return 1
-    awk -F '\t' -v OFS='\t' -v P="$INRUN_CALLER / " -v M="$INRUN_MODELS" -v C="$c" -v W="$INRUN_WF" -v MW="$INRUN_MODELS_WF" -v R="$id" -v EV="$ev" -v BR="$br" -v CR="$cr" -v HD="$hd" '
+    awk -F '\t' -v OFS='\t' -v P="$INRUN_CALLER / " -v IL="$INRUN_INLINE_LANES" -v M="$INRUN_MODELS" -v C="$c" -v W="$INRUN_WF" -v MW="$INRUN_MODELS_WF" -v R="$id" -v EV="$ev" -v BR="$br" -v CR="$cr" -v HD="$hd" '
         $1 == "#truncated" { cut = 1; next }
-        # a called lane job votes for W on its assert; the models job (by its exact name) for MW on its assert and its relay
+        # a called or inline consolidated lane job votes for W on its assert; the models job (by its exact name) for MW on its assert and its relay
         index($1, P) == 1 { nm = substr($1, length(P) + 1); if (nm == M) next; pw = W; on = ($6 == C) }
+        index($1, P) != 1 && $1 ~ "^(" IL ")$" { nm = $1; pw = W; on = ($6 == C) }
         $1 == M { nm = M; pw = MW; on = ($6 == C && $7 == C) }
-        index($1, P) != 1 && $1 != M { next }
+        index($1, P) != 1 && $1 !~ "^(" IL ")$" && $1 != M { next }
         { n++; N[n] = nm; PW[n] = pw; ON[n] = on; S[n] = toupper($2); K[n] = toupper($3); B[n] = $4; E[n] = $5; cnt[pw, nm]++
           if (S[n] != "COMPLETED") pend = 1
           else if (K[n] ~ /^(FAILURE|TIMED_OUT|STARTUP_FAILURE)$/) bad = 1
@@ -906,7 +909,7 @@ self_test() {
         env NIGHTLY_TRAIN_FAULT=judge bash "$SCRIPT_PATH" --from "$d" --out "$tmp/out" --now 2026-10-04T06:00:00Z
     row the_trap_line_is_recorded 0 "NOT RELEASABLE: nightly-train, judge" "" -- cat "$tmp/out/2026-10-04/line"
     st_verdict_lanes_are_release_day_checks() { printf "verdict=%s;lab=%s;coverage=%s\n" "$(printf "%s\n" "$LANES" | awk -F ";" "\$2 == \"verdict\" { printf \"%s%s\", s, \$1; s = \" \" }")" "$(printf "%s\n" "$LANES" | awk -F ";" "\$2 == \"lab\" { printf \"%s%s\", s, \$1; s = \" \" }")" "$(printf "%s\n" "$LANES" | awk -F ";" "\$1 == \"coverage\" { print \$2 }")"; }
-    row verdict_lanes_are_release_day_checks 0 "verdict=ci-main deep-doctests deep-nodefault deep-examples deep-bins-build models milestone cleanroom-gpu preflight;lab=deep-bins-smoke dogfood readiness cleanroom-cpu assets publish-dryrun edge;coverage=info" "" -- \
+    row verdict_lanes_are_release_day_checks 0 "verdict=ci-main deep-doctests deep-nodefault deep-examples deep-bins-build models milestone cleanroom-gpu preflight;lab=deep-bins-smoke readiness cleanroom-cpu assets publish-dryrun edge;coverage=info" "" -- \
         st_verdict_lanes_are_release_day_checks
     st_norm() {
         printf '{"workflows":[{"node_id":"WA","path":".github/workflows/a.yml"},{"node_id":"WC","path":".github/workflows/c.yml"}]}\n' > "$tmp/wf.json"
@@ -1277,8 +1280,12 @@ l-mod;verdict;check M;.github/workflows/nightly.yml;^(schedule|workflow_dispatch
         "$(ir_job 'lanes / publish-dryrun' completed '"success"' "$ST_X" success)" "$J_SELF"
     row inrun_an_assert_of_another_commit_is_not_measured 0 "newest run 7001 on bbbbbbbbbb" "RELEASABLE H=" -- st_ir otherc
     ir_case unprefixed schedule 1 7001 "$IRP" = "$J_PICK" "$(ir_job 'lanes / cleanroom-gpu' completed '"skipped"')" \
-        "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" "$J_DRY" "$J_MOD" "$J_SELF"
+        "$(ir_job 'other / cleanroom-gpu' completed '"success"' "$ST_C" success)" "$J_DRY" "$J_MOD" "$J_SELF"
     row inrun_only_the_callers_jobs_vote 0 "NOT RELEASABLE: l-gpu, not_measured" "RELEASABLE H=" -- st_ir unprefixed
+    ir_case inline schedule 1 7001 "$IRP" = "$J_PICK" "$J_CASE" "$J_MGPU" \
+        "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" \
+        "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)" "$J_MOD" "$J_SELF"
+    row inrun_inline_consolidated_lanes_vote 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_ir inline
     ir_case running schedule 1 7001 "$IRP" = "$J_PICK" "$J_GPU" "$(ir_job 'lanes / publish-dryrun' in_progress null)" "$J_MOD" "$J_SELF"
     row inrun_a_called_job_still_running_is_not_measured 0 "in progress: run 7001 is in_progress" "RELEASABLE H=" -- st_ir running
     ir_case retry schedule 2 7001 "$IRP" = "$J_PICK" "$J_CASE" "$J_MGPU" "$J_GPU" "$J_DRY" "$J_MOD" "$J_SELF"
@@ -1448,7 +1455,7 @@ m48_commit_read_from_the_head	s/(.data.repository.object \/\/ .data.repository.d
 m49_inrun_never_read	s/^    if \[ -n "\$INRUN" \]; then inrun_read "\$raw" "\$INRUN" && inrun_rows "\$raw" || return 0; fi$/    :/
 m50_assert_not_required	s/on = (\$6 == C) }/on = 1 }/
 m51_prefix_kept	s/{ nm = substr(\$1, length(P) + 1);/{ nm = $1;/
-m52_unprefixed_jobs_vote	s/^        index(\$1, P) != 1 && \$1 != M { next }$/        0 { next }/
+m52_unprefixed_jobs_vote	s/^        index(\$1, P) != 1 && \$1 !~ "\^\(" IL "\)\$" && \$1 != M { next }$/        0 { next }/
 m53_lanes_own_runs_kept	s/\$2 != W && \$2 != MW && \$3 != R/$2 != MW \&\& $3 != R/
 m54_run_path_unchecked	s/^    \[ "\$pa" = "\$INRUN_FROM" \] ||/    true ||/
 m55_run_id_unchecked	s/^    \[ "\$id" = "\$INRUN" \] ||/    true ||/
@@ -1485,7 +1492,7 @@ m85_models_job_misnamed	s/^INRUN_MODELS="models"$/INRUN_MODELS="rehearse"/
 m86_night_c_is_main_head	s/want="\$(cut -f 3 "\$raw\/night")"/want=""/
 m87_any_event_is_a_night	s/select((.event == "schedule" or .event == "workflow_dispatch") and /select(/
 m110_dispatched_night_dropped	s/select((.event == "schedule" or .event == "workflow_dispatch") and /select(.event == "schedule" and /
-m111_lanes_schedule_only	/^dogfood;lab;/s/;\^(schedule|workflow_dispatch)\$;/;^schedule$;/
+m111_lanes_schedule_only	/^deep-bins-smoke;lab;/s/;\^(schedule|workflow_dispatch)\$;/;^schedule$;/
 m112_lanes_run_pick_schedule_only	s/(\$4 == "schedule" || \$4 == "workflow_dispatch") \&\& \$7 > t/\$4 == "schedule" \&\& \$7 > t/
 m88_running_night_counts	s/elif \$r.status != "completed" then/elif false then/
 m89_stale_night_counts	s/>= 86400 then/>= 864000000 then/

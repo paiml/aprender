@@ -63,7 +63,7 @@ fi
 : "${RESULT:?}"
 [ "$RESULT" = success ] && { echo "mutants: success -- no stop"; exit 0; }
 : "${GH_TOKEN:?}" "${GITHUB_REPOSITORY:?}"
-API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/mutants-nightly.yml"
+API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/nightly-quality.yml"
 SINCE=$(since_iso "$(now_epoch)") || exit 1
 lrc=0
 J=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
@@ -77,6 +77,6 @@ case "$D" in
     keep) echo "mutants: $RESULT; ${N:-0} green run(s) since $SINCE -- keeps running" ;;
     stop)
         curl -sSf -X PUT -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API/disable" \
-            || { echo "::error::could not disable mutants-nightly.yml"; exit 1; }
-        echo "::warning::C324 7-day stop: mutants $RESULT and no green run since $SINCE -- mutants-nightly.yml DISABLED; owner: gh workflow enable mutants-nightly.yml, then a dispatch" ;;
+            || { echo "::error::could not disable nightly-quality.yml"; exit 1; }
+        echo "::warning::C324 7-day stop: mutants $RESULT and no green run since $SINCE -- nightly-quality.yml DISABLED; owner: gh workflow enable nightly-quality.yml, then a dispatch" ;;
 esac

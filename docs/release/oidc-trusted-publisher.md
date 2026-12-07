@@ -1,7 +1,7 @@
 # crates.io Trusted Publishing (OIDC) Setup for aprender
 
 This document specifies the crates.io Trusted Publishing configuration required so
-`.github/workflows/release.yml` can publish all `77` crates without a stored
+`.github/workflows/release.yml` can publish all `78` crates without a stored
 `CARGO_REGISTRY_TOKEN` secret (when `token_auth=false`, the default).
 
 > **Generated list:** The crate table below is derived directly from `TIERS[]` in
@@ -26,7 +26,7 @@ for **every** crate below with these exact values:
 - **Workflow filename:** `release.yml`
 - **Environment name:** `infra-read` (must match `jobs.release.environment`; leaving it blank causes crates.io OIDC exchange to fail)
 
-## Crate List (77 crates from `TIERS[]`)
+## Crate List (78 crates from `TIERS[]`)
 
 | Tier | Crate | Owner | Repository | Workflow | Environment |
 | --- | --- | --- | --- | --- | --- |
@@ -104,6 +104,7 @@ for **every** crate below with these exact values:
 | 13 | `aprender-train-wasm` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 13 | `aprender-contracts-cli` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 13 | `aprender-rag-cli` | `paiml` | `aprender` | `release.yml` | `infra-read` |
-| 14 | `provable-contracts` | `paiml` | `aprender` | `release.yml` | `infra-read` |
-| 14 | `provable-contracts-macros` | `paiml` | `aprender` | `release.yml` | `infra-read` |
-| 14 | `provable-contracts-cli` | `paiml` | `aprender` | `release.yml` | `infra-read` |
+| 14 | `aprender-simulate-webgl` | `paiml` | `aprender` | `release.yml` | `infra-read` |
+| 15 | `provable-contracts` | `paiml` | `aprender` | `release.yml` | `infra-read` |
+| 15 | `provable-contracts-macros` | `paiml` | `aprender` | `release.yml` | `infra-read` |
+| 15 | `provable-contracts-cli` | `paiml` | `aprender` | `release.yml` | `infra-read` |

@@ -46,6 +46,7 @@
 #
 # USAGE
 #   nightly_greens.sh --check NAME --history FILE --as-of YYYY-MM-DD
+#   nightly_greens.sh --build-streak --history FILE
 #   nightly_greens.sh --selftest    the case table
 #   nightly_greens.sh --mutants     each planted mutant of judge() or NEED must turn the case table RED
 set -uo pipefail
@@ -60,6 +61,10 @@ REHEARSAL_NEED=1
 # Epic #7149 R3 (#7158): a lab lane's workflow is a check that needs LAB_NEED = 7 nights, and prints notgreen=, the nights
 # in a row not green ending at --as-of. An exact-name list, never a glob and never an option.
 LAB_NEED=7
+# NIGHTLY-001 (ruling 20261205T102211Z, option B). PROPOSED names, not landed: the build-* tag workflow is
+# build-release.yml (R56, owned by release-cop), and its check is clean-room. Defined once, here.
+BUILD_WORKFLOW="build-release.yml"
+CLEANROOM_CHECK="clean-room"
 is_lab() { case "$1" in lab-edge|lab-edge-opt|lab-wasm|lab-box) return 0 ;; *) return 1 ;; esac; }
 need_of() { if [ "$1" = release-rehearsal ]; then printf '%s\n' "$REHEARSAL_NEED"; elif is_lab "$1"; then printf '%s\n' "$LAB_NEED"; else printf '%s\n' "$NEED"; fi; }
 
@@ -180,6 +185,46 @@ judge() {
         printf "FAIL  NIGHTLY %s not_measured: night %s has no completed run on main (%s); a night with no run is never green (%s)\n", check, civil(k), why, counts
         print info; exit 2
     }' "$2"
+}
+
+# build_streak HISTORY -> the consecutive build-* tags, newest first by created_at, whose clean-room check passed.
+#   HISTORY: a TSV, header `tag<TAB>created_at<TAB>clean_room`, then one build tag per line. clean_room is success,
+#   failure, timed_out or startup_failure, or empty while the check runs. A row that is not a build tag, a bad
+#   created_at, or any other clean_room state is unreadable: not_measured.
+#   A cold start (no build tag yet) is streak 0: not ready, exit 1. Fail closed, never green by default.
+# EXIT  0 ready (streak >= REHEARSAL_NEED) · 1 not ready (a red clean-room, or the streak ran out short) · 2 not_measured
+build_streak() {
+    local f="$1" out rc=0
+    [ "$(head -n 1 "$f")" = "$(printf 'tag\tcreated_at\tclean_room')" ] \
+        || caller_error "the build history header is not tag, created_at, clean_room"
+    out=$(tail -n +2 "$f" | LC_ALL=C sort -t $'\t' -k2,2r -k1,1r \
+        | awk -F'\t' -v need="$REHEARSAL_NEED" -v check="$CLEANROOM_CHECK" '
+        BEGIN { streak = 0; rows = 0 }
+        NF == 0 { next }
+        {
+            rows++
+            if (NF != 3 || $1 !~ /^build-[A-Za-z0-9._-]+$/ || $2 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/) {
+                bad = "row " NR; exit
+            }
+            # Every row, also those after the first non-green one: a tag appears once, and a state is known.
+            if (($1) in seen) { bad = "duplicate tag " $1; exit }
+            seen[$1] = 1
+            if ($3 != "" && $3 !~ /^(success|failure|timed_out|startup_failure|cancelled|skipped|neutral|stale|action_required)$/) { bad = "row " NR; exit }
+            if (stop != "") next
+            if ($3 == "success") { if (streak == 0) newest = $1; streak++; next }
+            if ($3 == "failure" || $3 == "timed_out" || $3 == "startup_failure") { stop = "red"; stoptag = $1; stopst = $3; next }
+            stop = "unmeasured"; stoptag = $1
+        }
+        END {
+            if (bad != "") { printf "FAIL  NIGHTLY build-streak not_measured: unreadable build history, %s\n", bad; exit 2 }
+            if (streak >= need) { printf "ok    NIGHTLY build-streak ready: streak=%d need=%d newest %s (check %s)\n", streak, need, newest, check; exit 0 }
+            if (stop == "red") { printf "FAIL  NIGHTLY build-streak not ready: %s clean-room was %s (streak=%d need=%d)\n", stoptag, stopst, streak, need; exit 1 }
+            if (stop == "unmeasured") { printf "FAIL  NIGHTLY build-streak not_measured: %s clean-room has no result yet (streak=%d need=%d)\n", stoptag, streak, need; exit 2 }
+            if (rows == 0) { printf "FAIL  NIGHTLY build-streak not ready: cold start, no build-* tag has a passed clean-room (streak=0 need=%d)\n", need; exit 1 }
+            printf "FAIL  NIGHTLY build-streak not ready: the build-* tags run out at streak=%d, need=%d\n", streak, need; exit 1
+        }') || rc=$?
+    printf '%s\n' "$out"
+    return "$rc"
 }
 
 main() {
@@ -359,6 +404,58 @@ selftest() {
     else
         printf '  BROKE %-50s LAB_NEED=%s, epic #7149 R3 says seven\n' committed_lab_need_is_seven "$LAB_NEED"; fail=$((fail + 1))
     fi
+    # NIGHTLY-001 (ruling 20261205T102211Z, option B): the release streak is consecutive build-* tags whose clean-room
+    # check passed, newest first. Cold start (no build tag yet) is 0 and fails closed.
+    fb() { # fb NAME, then rows "tag created_at clean_room" (clean_room '-' = still running); none = header only
+        local f="$tmp/$1" r t d c; shift
+        printf 'tag\tcreated_at\tclean_room\n' > "$f"
+        for r in "$@"; do
+            read -r t d c <<< "$r"
+            [ "$c" = - ] && c=""
+            printf '%s\t%s\t%s\n' "$t" "$d" "$c" >> "$f"
+        done
+    }
+    bs() { row "$1" "$2" "$3" -- --build-streak --history "$tmp/$4"; }
+    fb bgreen "build-0.76.0 2026-12-01T10:00:00Z success" "build-0.75.1 2026-11-28T10:00:00Z success"
+    bs build_streak_counts_consecutive_clean_room_greens 0 "ok    NIGHTLY build-streak ready: streak=2 need=1 newest build-0.76.0 (check clean-room)" bgreen
+    fb bshuffled "build-0.75.1 2026-11-28T10:00:00Z success" "build-0.76.0 2026-12-01T10:00:00Z success"
+    bs build_streak_row_order_does_not_matter 0 "newest build-0.76.0 (check clean-room)" bshuffled
+    fb bcold
+    bs cold_start_streak_zero_fails_closed 1 "FAIL  NIGHTLY build-streak not ready: cold start, no build-* tag has a passed clean-room (streak=0 need=1)" bcold
+    fb bred "build-0.76.0 2026-12-01T10:00:00Z failure" "build-0.75.1 2026-11-28T10:00:00Z success"
+    bs a_red_newest_clean_room_is_not_ready 1 "FAIL  NIGHTLY build-streak not ready: build-0.76.0 clean-room was failure (streak=0 need=1)" bred
+    fb bgreen_over_red "build-0.76.0 2026-12-01T10:00:00Z success" "build-0.75.1 2026-11-28T10:00:00Z failure"
+    bs an_older_red_does_not_cut_a_newer_green_streak 0 "ok    NIGHTLY build-streak ready: streak=1 need=1 newest build-0.76.0" bgreen_over_red
+    fb bpending "build-0.76.0 2026-12-01T10:00:00Z -" "build-0.75.1 2026-11-28T10:00:00Z success"
+    bs a_running_clean_room_is_not_measured 2 "not_measured: build-0.76.0 clean-room has no result yet (streak=0 need=1)" bpending
+    fb bbadtag "v0.76.0 2026-12-01T10:00:00Z success"
+    bs a_non_build_tag_is_unreadable 2 "not_measured: unreadable build history, row 1" bbadtag
+    fb bbadtime "build-0.76.0 2026-12-01 success"
+    bs a_date_without_a_time_is_unreadable 2 "not_measured: unreadable build history, row 1" bbadtime
+    # Every row is validated, also the rows after the first non-green one (review of #8012).
+    fb bred_then_bogus "build-0.76.0 2026-12-01T10:00:00Z failure" "build-0.75.1 2026-11-28T10:00:00Z bogus"
+    bs a_bogus_state_after_a_red_is_unreadable 2 "not_measured: unreadable build history, row 2" bred_then_bogus
+    fb bgreen_then_bogus "build-0.76.0 2026-12-01T10:00:00Z success" "build-0.75.1 2026-11-28T10:00:00Z bogus"
+    bs a_bogus_state_after_a_green_is_unreadable 2 "not_measured: unreadable build history, row 2" bgreen_then_bogus
+    # A build tag appears once: a duplicate is unreadable, never a second green (review of #8012).
+    fb bdup "build-0.76.0 2026-12-01T10:00:00Z success" "build-0.76.0 2026-12-01T10:00:00Z success"
+    bs a_duplicate_build_tag_is_unreadable 2 "not_measured: unreadable build history, duplicate tag build-0.76.0" bdup
+    fb bdup_after_red "build-0.76.0 2026-12-01T10:00:00Z failure" "build-0.76.0 2026-12-01T10:00:00Z success"
+    bs a_duplicate_after_a_red_is_unreadable 2 "unreadable build history, duplicate tag build-0.76.0" bdup_after_red
+    # The clean-room states that are not success: timed_out and startup_failure are red, cancelled is unmeasured.
+    fb btimed "build-0.76.0 2026-12-01T10:00:00Z timed_out" "build-0.75.1 2026-11-28T10:00:00Z success"
+    bs a_timed_out_clean_room_is_not_ready 1 "clean-room was timed_out (streak=0 need=1)" btimed
+    fb bstartup "build-0.76.0 2026-12-01T10:00:00Z startup_failure" "build-0.75.1 2026-11-28T10:00:00Z success"
+    bs a_startup_failure_clean_room_is_not_ready 1 "clean-room was startup_failure (streak=0 need=1)" bstartup
+    fb bcancelled "build-0.76.0 2026-12-01T10:00:00Z cancelled" "build-0.75.1 2026-11-28T10:00:00Z success"
+    bs a_cancelled_clean_room_is_not_measured 2 "not_measured: build-0.76.0 clean-room" bcancelled
+    printf 'tag\tcreated\tclean\n' > "$tmp/bhdr"
+    bs a_wrong_header_is_a_caller_error 3 "the build history header is not tag, created_at, clean_room" bhdr
+    bs a_missing_history_is_a_caller_error 3 "is not a readable file" bnone
+    row a_build_streak_without_history_flag_is_a_usage_error 3 "usage: nightly_greens.sh --build-streak --history FILE" -- --build-streak --bogus "$tmp/bgreen"
+    row a_build_streak_with_an_extra_argument_is_a_usage_error 3 "usage: nightly_greens.sh --build-streak --history FILE" -- --build-streak --history "$tmp/bgreen" extra
+    row a_build_streak_without_a_history_file_is_a_usage_error 3 "usage: nightly_greens.sh --build-streak --history FILE" -- --build-streak --history
+    row help_mentions_build_streak 0 "nightly_greens.sh --build-streak --history FILE" -- --help
     printf -- '--- %s/%s rows ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]
 }
@@ -432,6 +529,12 @@ lab_not_keyed               /^need_of() /s/elif is_lab "\$1"/elif false/
 lab_any_name_keyed          /^is_lab() /s/lab-edge|lab-edge-opt|lab-wasm|lab-box/lab-*/
 lab_notgreen_off_by_one     /^judge() {$/,/^}$/s/{ ng++; k-- }/{ ng++; k-- } ng++/
 lab_notgreen_not_printed    /^judge() {$/,/^}$/s/if (lab == 1) lc = /if (0) lc = /
+streak_state_checked_only_before_stop /^build_streak() {$/,/^}$/s/if (\$3 != "" && \$3 !~/if (stop == "" \&\& \$3 != "" \&\& \$3 !~/
+streak_dup_tag_not_checked  /^build_streak() {$/,/^}$/s/(\$1) in seen/(0) in seen/
+streak_timed_out_not_red    /^build_streak() {$/,/^}$/s/ || \$3 == "timed_out"//
+cli_history_file_not_checked /^case "\${1:-}" in$/,/^esac$/s/{ \[ -f "\$3" \] && \[ -r "\$3" \]; } || caller_error/true || caller_error/
+cli_build_streak_arity_not_checked /^case "\${1:-}" in$/,/^esac$/s/\[ "\$#" -eq 3 \] && //
+cli_build_streak_flag_not_checked /^case "\${1:-}" in$/,/^esac$/s/ && \[ "\$2" = --history \]//
 MUTANTS
     printf -- '--- %s/%s mutants killed ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]
@@ -440,6 +543,10 @@ MUTANTS
 case "${1:-}" in
     --selftest) selftest ;;
     --mutants) mutants ;;
+    --build-streak)
+        [ "$#" -eq 3 ] && [ "$2" = --history ] || caller_error "usage: $PROG --build-streak --history FILE"
+        { [ -f "$3" ] && [ -r "$3" ]; } || caller_error "--history '$3' is not a readable file"
+        build_streak "$3" ;;
     -h|--help) awk 'NR > 1 && /^set -uo pipefail$/ { exit } NR > 1' "$0" ;;
     *) main "$@" ;;
 esac

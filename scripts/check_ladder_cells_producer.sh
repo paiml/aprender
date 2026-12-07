@@ -51,6 +51,7 @@ cat > "$WORK/rungs.json" <<'EOF'
 EOF
 printf '{"file":"m.gguf","sha256":"%064d","bytes":1000}\n' 0 > "$WORK/inventory.jsonl"
 printf 'm.gguf|%s/m.gguf\n' "$WORK" > "$WORK/models.txt"
+printf '{"schema": "apr-release-context-rungs/v1", "rungs": []}\n' > "$WORK/rungs-empty.json"
 : > "$WORK/m.gguf"
 
 # run_case <lib-dir> <mode> -> prints the case's verdict lines (the harness below)
@@ -99,7 +100,7 @@ expect() {
 # no inventory model, and a rungs file the judge FAILs, must each refuse -- never write "0 row(s)" at rc 0.
 measure_rc() {
   local lib=$1 label=$2 want=$3 d rc; shift 3
-  SEQ=$((SEQ + 1)); d="$WORK/rc.$SEQ"; mkdir -p "$d" || return 1
+  SEQ=$((SEQ + 1)); d="$WORK/rc.$SEQ"; mkdir "$d" || return 1
   FAKE_APR_MODE=good python3 "$lib/model_ladder_cells_produce.py" enrich --apr "$FAKE" \
       --inventory "$WORK/inventory.jsonl" --models "$WORK/models.txt" --out "$d/inv.jsonl" > /dev/null 2>&1
   FAKE_APR_MODE=good python3 "$lib/model_ladder_cells_produce.py" measure --apr "$FAKE" \
@@ -116,7 +117,7 @@ measure_rc() {
 # prompt below the 4k rung, every off-mode row still reaches its rung's count (quorum 2 finding 3, #3715).
 offmode() {
   local lib=$1 d
-  SEQ=$((SEQ + 1)); d="$WORK/off.$SEQ"; mkdir -p "$d" || return 1
+  SEQ=$((SEQ + 1)); d="$WORK/off.$SEQ"; mkdir "$d" || return 1
   FAKE_APR_MODE=good python3 "$lib/model_ladder_cells_produce.py" enrich --apr "$FAKE" \
       --inventory "$WORK/inventory.jsonl" --models "$WORK/models.txt" --out "$d/inv.jsonl" > /dev/null 2>&1
   FAKE_APR_MODE=good python3 "$lib/model_ladder_cells_produce.py" measure --apr "$FAKE" \
@@ -138,7 +139,7 @@ PY2
 # and every cell after it (09-28 gx10 pilot, #3715). With a 3 s wait, every owed row must still be measured.
 selflock() {
   local lib=$1 d
-  SEQ=$((SEQ + 1)); d="$WORK/lock.$SEQ"; mkdir -p "$d" || return 1
+  SEQ=$((SEQ + 1)); d="$WORK/lock.$SEQ"; mkdir "$d" || return 1
   FAKE_APR_MODE=good python3 "$lib/model_ladder_cells_produce.py" enrich --apr "$FAKE" \
       --inventory "$WORK/inventory.jsonl" --models "$WORK/models.txt" --out "$d/inv.jsonl" > /dev/null 2>&1
   FAKE_APR_MODE=good timeout 300 python3 "$lib/model_ladder_cells_produce.py" measure --apr "$FAKE" \
@@ -159,7 +160,7 @@ PY3
 # hours of cells must not be spent on a claim the release does not make, nor may the entry leak to other hosts.
 declaim() {
   local lib=$1 d n_t n_u
-  SEQ=$((SEQ + 1)); d="$WORK/dec.$SEQ"; mkdir -p "$d" || return 1
+  SEQ=$((SEQ + 1)); d="$WORK/dec.$SEQ"; mkdir "$d" || return 1
   sed -e 's/^    verbs:/    declaimed: [{arch: qwen2, host: t, issue: 4590, until: "0.70.1", why: fixture}]\n    verbs:/' \
       -e 's/hosts: \[{id: t, required: true}\]/hosts: [{id: t, required: true}, {id: u, required: true}]/' \
     "$WORK/ladder.yaml" > "$d/ladder.yaml"
@@ -183,10 +184,10 @@ declaim() {
 # reason and NEVER run (the fake apr logs each call); a host that says yes measures all 16. One probe per refusal axis.
 admit() {
   local lib=$1 d name probe ok=0
-  SEQ=$((SEQ + 1)); d="$WORK/adm.$SEQ"; mkdir -p "$d" || return 1
+  SEQ=$((SEQ + 1)); d="$WORK/adm.$SEQ"; mkdir "$d" || return 1
   FAKE_APR_MODE=good python3 "$lib/model_ladder_cells_produce.py" enrich --apr "$FAKE" \
       --inventory "$WORK/inventory.jsonl" --models "$WORK/models.txt" --out "$d/inv.jsonl" > /dev/null 2>&1
-  for name in ok jobs swap mem need unmeasured unreadable; do
+  for name in jobs swap mem need unmeasured unreadable ok; do
     inv=$d/inv.jsonl; hr=
     case $name in
       ok) probe='{"mem_available": 68719476736, "swap_total": 8589934592, "swap_free": 8589934592, "runner_jobs": 0}' ;;
@@ -204,7 +205,7 @@ admit() {
         --inventory "$inv" --models "$WORK/models.txt" --ladder "$WORK/ladder.yaml" \
         --rungs "$WORK/rungs.json" --work "$d" --timeout 60 --serve-ceiling 30 --admit $hr --admit-probe-file "$d/$name.probe" \
         --out "$d/cells-$name.json" > "$d/log-$name" 2>&1 || { printf 'FAIL  admit: measure (%s) crashed\n' "$name"; return 1; }
-    python3 - "$name" "$d/cells-$name.json" "$d/calls.$name" <<'PY4' || ok=1
+    if ! python3 - "$name" "$d/cells-$name.json" "$d/calls.$name" <<'PY4'
 import json, sys
 name, cells, calls = sys.argv[1], json.load(open(sys.argv[2])), open(sys.argv[3]).read()
 nm = [c for c in cells if c["verdict"] == "not_measured"]
@@ -216,91 +217,183 @@ if not good:
     print(f"FAIL  admit[{name}]: {len(cells)} rows, {len(nm)} not_measured, apr calls: {len(calls.split())}")
     sys.exit(1)
 PY4
+    then
+      ok=1
+      [ "${ADMIT_FAIL_FAST:-0}" = 1 ] && return 1
+    fi
   done
   [ "$ok" = 0 ] && { printf 'ok    %s\n' "admit: a host that says no defers every cell as not_measured without running apr; one that says yes measures all 16"; return 0; }
   return 1
 }
 
-cases() { # cases <lib> -> 0 all as expected
-  local lib=$1 r=0
-  expect "$lib" "enrich derives the owed-set terms from the header (arch, context, both thinking modes, KV)" good \
-    '"\"arch\": \"qwen2\"" in out and "\"context_length\": 32768" in out and "[\"off\", \"on\"]" in out and "\"kv_bytes_per_token\": 57344" in out' || r=1
-  expect "$lib" "good: every owed cell has ONE row (2 rungs x 4 verbs x 2 modes), all pass (code too: its envelope names the backend, #3719)" good \
-    '"cells: 16 owed, 16 pass" in out and "ROWS 16 PASS 16 " in out and not [l for l in out.splitlines() if l.startswith("JUDGE FAIL")]' || r=1
-  expect "$lib" "codenull: apr code's envelope says backend null, so its cells are not established and not a pass" codenull \
-    '"cells: 16 owed, 12 pass" in out and len([l for l in out.splitlines() if l.startswith("JUDGE FAIL") and "code/" in l and "backend None" in l]) == 4' || r=1
-  expect "$lib" "fellback: a cpu run after asking for gpu is not a pass (code too)" fellback \
-    '"FELLBACK 16" in out and "cells: 16 owed, 0 pass" in out and "code/off/4k '"'"'pass'"'"' is not a pass: backend '"'"'cpu'"'"', fell back" in out' || r=1
-  expect "$lib" "noneedle: an answer without the token-0 needle is not a pass" noneedle '"RUNPASS 0" in out' || r=1
-  expect "$lib" "noclose: a think block that never closes is not a pass" noclose '"thinking never closed" in out' || r=1
-  expect "$lib" "refuse: a pre-load capacity refusal is a refused row with apr's arithmetic" refuse '"REFUSED 8" in out and "REFUSED without" not in out' || r=1
-  expect "$lib" "undercount: a denser tokenizer than guessed still reaches every rung's count" undercount \
-    'int(out.split("MINPT ")[1].split()[0]) >= 0' || r=1
-  local rj="$WORK/rungs.json"
-  measure_rc "$lib" "only-rung: --only naming a rung id (no inventory model) refuses, rc 2" 2 --rungs "$rj" --only 4k || r=1
-  measure_rc "$lib" "only-model: --only naming the inventory model measures it, rc 0" 0 --rungs "$rj" --only inv:m.gguf || r=1
-  printf '{"schema": "apr-release-context-rungs/v1", "rungs": []}\n' > "$WORK/rungs-empty.json"
-  measure_rc "$lib" "rungs-empty: a rungs file the judge FAILs refuses by name, never 0 rows" 1 --rungs "$WORK/rungs-empty.json" || r=1
-  offmode "$lib" || r=1
-  selflock "$lib" || r=1
-  declaim "$lib" || r=1
-  admit "$lib" || r=1
-  return $r
+CASE_NAMES=(enrich good codenull fellback noneedle noclose refuse undercount only-rung only-model rungs-empty offmode selflock declaim admit)
+
+is_valid_case() {
+  local c
+  for c in "${CASE_NAMES[@]}"; do
+    [ "$c" = "$1" ] && return 0
+  done
+  return 1
+}
+
+run_named_case() { # run_named_case <lib> <case-name>
+  local lib=$1 cname=$2 rj="$WORK/rungs.json"
+  case "$cname" in
+    enrich)
+      expect "$lib" "enrich derives the owed-set terms from the header (arch, context, both thinking modes, KV)" good \
+        '"\"arch\": \"qwen2\"" in out and "\"context_length\": 32768" in out and "[\"off\", \"on\"]" in out and "\"kv_bytes_per_token\": 57344" in out' ;;
+    good)
+      expect "$lib" "good: every owed cell has ONE row (2 rungs x 4 verbs x 2 modes), all pass (code too: its envelope names the backend, #3719)" good \
+        '"cells: 16 owed, 16 pass" in out and "ROWS 16 PASS 16 " in out and not [l for l in out.splitlines() if l.startswith("JUDGE FAIL")]' ;;
+    codenull)
+      expect "$lib" "codenull: apr code's envelope says backend null, so its cells are not established and not a pass" codenull \
+        '"cells: 16 owed, 12 pass" in out and len([l for l in out.splitlines() if l.startswith("JUDGE FAIL") and "code/" in l and "backend None" in l]) == 4' ;;
+    fellback)
+      expect "$lib" "fellback: a cpu run after asking for gpu is not a pass (code too)" fellback \
+        '"FELLBACK 16" in out and "cells: 16 owed, 0 pass" in out and "code/off/4k '"'"'pass'"'"' is not a pass: backend '"'"'cpu'"'"', fell back" in out' ;;
+    noneedle)
+      expect "$lib" "noneedle: an answer without the token-0 needle is not a pass" noneedle '"RUNPASS 0" in out' ;;
+    noclose)
+      expect "$lib" "noclose: a think block that never closes is not a pass" noclose '"thinking never closed" in out' ;;
+    refuse)
+      expect "$lib" "refuse: a pre-load capacity refusal is a refused row with apr's arithmetic" refuse '"REFUSED 8" in out and "REFUSED without" not in out' ;;
+    undercount)
+      expect "$lib" "undercount: a denser tokenizer than guessed still reaches every rung's count" undercount \
+        'int(out.split("MINPT ")[1].split()[0]) >= 0' ;;
+    only-rung)
+      measure_rc "$lib" "only-rung: --only naming a rung id (no inventory model) refuses, rc 2" 2 --rungs "$rj" --only 4k ;;
+    only-model)
+      measure_rc "$lib" "only-model: --only naming the inventory model measures it, rc 0" 0 --rungs "$rj" --only inv:m.gguf ;;
+    rungs-empty)
+      measure_rc "$lib" "rungs-empty: a rungs file the judge FAILs refuses by name, never 0 rows" 1 --rungs "$WORK/rungs-empty.json" ;;
+    offmode) offmode "$lib" ;;
+    selflock) selflock "$lib" ;;
+    declaim) declaim "$lib" ;;
+    admit) admit "$lib" ;;
+    *) printf 'FAIL  unknown case %s\n' "$cname"; return 1 ;;
+  esac
+}
+
+MUT_JOBS="${MUTANT_JOBS:-4}"
+case "$MUT_JOBS" in ''|*[!0-9]*|0) echo "FAIL  MUTANT_JOBS='$MUT_JOBS' is not a positive integer"; exit 2 ;; esac
+
+# Real cases: run ALL 15 cases in parallel (bounded by MUT_JOBS, NO fail-fast), print in declaration order.
+cases_parallel() { # cases_parallel <lib> -> 0 all 15 as expected
+  local lib=$1 idx=0 cname r=0 crc
+  for cname in "${CASE_NAMES[@]}"; do
+    idx=$((idx + 1))
+    while [ "$(jobs -rp | wc -l)" -ge "$MUT_JOBS" ]; do wait -n || true; done
+    (
+      SEQ=$((idx * 100))
+      case_rc=0
+      run_named_case "$lib" "$cname" || case_rc=$?
+      printf '%d\n' "$case_rc" > "$WORK/crc.$idx"
+    ) > "$WORK/cres.$idx" 2>&1 &
+  done
+  wait
+  idx=1
+  while [ "$idx" -le "${#CASE_NAMES[@]}" ]; do
+    if [ -s "$WORK/cres.$idx" ]; then
+      cat "$WORK/cres.$idx"
+      crc=$(cat "$WORK/crc.$idx" 2>/dev/null || true)
+      if [ "$crc" != "0" ]; then
+        [ -n "$crc" ] || echo "FAIL  case #$idx (${CASE_NAMES[$((idx - 1))]}) left no exit status -- its verdict is unknown"
+        r=1
+      fi
+    else
+      echo "FAIL  case #$idx left no result -- its verdict is unknown"
+      r=1
+    fi
+    idx=$((idx + 1))
+  done
+  return "$r"
+}
+
+# Mutant check: run the likely killer case first (fail-fast), then EVERY remaining case if it passes.
+# A surviving mutant STILL executes all 15 cases; zero checks are ever weakened.
+cases_mutant() { # cases_mutant <lib> [hint-case] -> 0 only if ALL 15 cases pass
+  local lib=$1 hint=${2:-} cname
+  export ADMIT_FAIL_FAST=1
+  if [ -n "$hint" ]; then
+    if ! is_valid_case "$hint"; then
+      printf 'FAIL  unknown hint case %s\n' "$hint"
+      return 2
+    fi
+    run_named_case "$lib" "$hint" || return 1
+  fi
+  for cname in "${CASE_NAMES[@]}"; do
+    [ "$cname" = "$hint" ] && continue
+    run_named_case "$lib" "$cname" || return 1
+  done
+  return 0
 }
 
 echo "== cases"
-cases "$ROOT/scripts/lib" || bad=1
+cases_parallel "$ROOT/scripts/lib" || bad=1
 
 echo "== mutants (each must turn a case RED)"
 # Mutants are independent (own lib copy under $WORK/mut-NAME, own SEQ range so no case dir is
-# shared), so they run MUTANT_JOBS at a time; verdict lines are printed in declaration order.
-MUT_JOBS="${MUTANT_JOBS:-4}"
+# shared), so they run MUT_JOBS at a time; verdict lines are printed in declaration order.
 MUT_N=0
-mutant() { # mutant <name> <sed-expr>
+mutant() { # mutant <name> <sed-expr> [first-case-hint]
+  local mname=$1 expr=$2 hint=${3:-} idx
   MUT_N=$((MUT_N + 1))
+  idx=$MUT_N
   while [ "$(jobs -rp | wc -l)" -ge "$MUT_JOBS" ]; do wait -n || true; done
   (
-    SEQ=$((MUT_N * 1000)); bad=0
-    md="$WORK/mut-$1"
+    SEQ=$((100000 + idx * 1000)); bad=0
+    md="$WORK/mut-$mname"
     mkdir -p "$md"
     cp scripts/lib/model_ladder_cells.py "$md/"
-    sed "$2" scripts/lib/model_ladder_cells_produce.py > "$md/model_ladder_cells_produce.py"
-    if cmp -s scripts/lib/model_ladder_cells_produce.py "$md/model_ladder_cells_produce.py"; then
-      echo "FAIL  mutant $1 did not apply -- it proves nothing"; touch "$WORK/mbad.$MUT_N"
-    elif cases "$md" > "$md/out" 2>&1; then
-      echo "FAIL  mutant $1 SURVIVED every case"; touch "$WORK/mbad.$MUT_N"
+    sed "$expr" scripts/lib/model_ladder_cells_produce.py > "$md/model_ladder_cells_produce.py"
+    if [ -n "$hint" ] && ! is_valid_case "$hint"; then
+      echo "FAIL  mutant $mname has unknown hint case '$hint'"; printf '1\n' > "$WORK/mrc.$idx"
+    elif cmp -s scripts/lib/model_ladder_cells_produce.py "$md/model_ladder_cells_produce.py"; then
+      echo "FAIL  mutant $mname did not apply -- it proves nothing"; printf '1\n' > "$WORK/mrc.$idx"
+    elif cases_mutant "$md" "$hint" > "$md/out" 2>&1; then
+      echo "FAIL  mutant $mname SURVIVED every case"; printf '1\n' > "$WORK/mrc.$idx"
     else
-      echo "ok    mutant $1 killed by: $(grep -m1 '^FAIL' "$md/out" | cut -c7-)"
+      echo "ok    mutant $mname killed by: $(grep -m1 '^FAIL' "$md/out" | cut -c7-)"
+      printf '0\n' > "$WORK/mrc.$idx"
     fi
-  ) > "$WORK/mres.$MUT_N" 2>&1 &
+  ) > "$WORK/mres.$idx" 2>&1 &
 }
-mutant needle     's/    if NEEDLE_WORD not in answer:/    if False:/'
-mutant fallback   's/row\["fallback"\] = be.get("fell_back")/row["fallback"] = False/'
-mutant code-backend 's/    be = doc.get("backend") or {}/    be = {}/'
-mutant retry      's/for _attempt in range(3):/for _attempt in range(1):/'
-mutant owed-set   's/for rid, tok in J.owed_rungs(item, rungs, C.get("long_rungs_for") or {}, consumer_max):/for (rid, tok), _one in zip(J.owed_rungs(item, rungs, C.get("long_rungs_for") or {}, consumer_max), range(1)):/'
-mutant refusal    's/if rc != 0 and ref is not None:/if False:/'
-mutant think      's/if "<\/think>" in text:/if False:/'
-mutant only-vacuity 's/if a.only and not matched:/if False:/'
-mutant rungs-silent 's/^    if rc:$/    if False:/'
-mutant serve-inline 's/deferred.append((len(rows) - 1, prompt, mode, budget, measured))/a.serve = getattr(a, "serve", None) or Serve(R, path, a.serve_ceiling); rows[-1] = measure_serve(a.serve, prompt, mode, budget, rows[-1], R.timeout)/'
-mutant declaim      's/        if d:  # the judge owes nothing here/        if False:  # the judge owes nothing here/'
-mutant offmode-budget 's/target = min(tok, int(ctx) - budget - 1)/target = min(tok, int(ctx) - a.max_tokens_thinking - 1)/'
-mutant admit-off 's/        return None if (not self.on or verb == "serve") else/        return None if True else/'
-mutant admit-jobs 's/        if h\["runner_jobs"\] > self.max_jobs:/        if False:/'
-mutant admit-swap 's/        if used > self.swap_pct:/        if False:/'
-mutant admit-mem  's/        if h\["mem_available"\] < need + self.headroom:/        if False:/'
-mutant admit-unreadable 's/        if any(h.get(k) is None for k in/        if False and any(h.get(k) is None for k in/'
-mutant admit-serve 's/        why = a.admit_obj.check_serve(item, .*/        why = None/'
-mutant admit-need 's/        return None if w is None or kv is None else int(w).*/        return 0/'
-mutant admit-unmeasured 's/        return "admission: cell need unmeasured.*/        return self.refusal(h, need or 0)/'
+# Dispatch the slowest mutant (serve-inline: exercises flock --lock-wait 3) first so it overlaps the rest.
+mutant serve-inline 's/deferred.append((len(rows) - 1, prompt, mode, budget, measured))/a.serve = getattr(a, "serve", None) or Serve(R, path, a.serve_ceiling); rows[-1] = measure_serve(a.serve, prompt, mode, budget, rows[-1], R.timeout)/' selflock
+mutant needle     's/    if NEEDLE_WORD not in answer:/    if False:/' noneedle
+mutant fallback   's/row\["fallback"\] = be.get("fell_back")/row["fallback"] = False/' fellback
+mutant code-backend 's/    be = doc.get("backend") or {}/    be = {}/' good
+mutant retry      's/for _attempt in range(3):/for _attempt in range(1):/' undercount
+mutant owed-set   's/for rid, tok in J.owed_rungs(item, rungs, C.get("long_rungs_for") or {}, consumer_max):/for (rid, tok), _one in zip(J.owed_rungs(item, rungs, C.get("long_rungs_for") or {}, consumer_max), range(1)):/' good
+mutant refusal    's/if rc != 0 and ref is not None:/if False:/' refuse
+mutant think      's/if "<\/think>" in text:/if False:/' good
+mutant only-vacuity 's/if a.only and not matched:/if False:/' only-rung
+mutant rungs-silent 's/^    if rc:$/    if False:/' rungs-empty
+mutant declaim      's/        if d:  # the judge owes nothing here/        if False:  # the judge owes nothing here/' declaim
+mutant offmode-budget 's/target = min(tok, int(ctx) - budget - 1)/target = min(tok, int(ctx) - a.max_tokens_thinking - 1)/' offmode
+mutant admit-off 's/        return None if (not self.on or verb == "serve") else/        return None if True else/' admit
+mutant admit-jobs 's/        if h\["runner_jobs"\] > self.max_jobs:/        if False:/' admit
+mutant admit-swap 's/        if used > self.swap_pct:/        if False:/' admit
+mutant admit-mem  's/        if h\["mem_available"\] < need + self.headroom:/        if False:/' admit
+mutant admit-unreadable 's/        if any(h.get(k) is None for k in/        if False and any(h.get(k) is None for k in/' admit
+mutant admit-serve 's/        why = a.admit_obj.check_serve(item, .*/        why = None/' admit
+mutant admit-need 's/        return None if w is None or kv is None else int(w).*/        return 0/' admit
+mutant admit-unmeasured 's/        return "admission: cell need unmeasured.*/        return self.refusal(h, need or 0)/' admit
 
 wait
 n=1
 while [ "$n" -le "$MUT_N" ]; do
-  if [ -s "$WORK/mres.$n" ]; then cat "$WORK/mres.$n"
-  else echo "FAIL  mutant #$n left no result line -- its verdict is unknown"; bad=1; fi
-  [ -e "$WORK/mbad.$n" ] && bad=1
+  if [ -s "$WORK/mres.$n" ]; then
+    cat "$WORK/mres.$n"
+    mrc=$(cat "$WORK/mrc.$n" 2>/dev/null || true)
+    if [ "$mrc" != "0" ]; then
+      [ -n "$mrc" ] || echo "FAIL  mutant #$n left no exit status -- its verdict is unknown"
+      bad=1
+    fi
+  else
+    echo "FAIL  mutant #$n left no result line -- its verdict is unknown"
+    bad=1
+  fi
   n=$((n + 1))
 done
 

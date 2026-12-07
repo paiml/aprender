@@ -16,8 +16,9 @@
 #   Cargo.toml of a crate   ALL (a manifest edit changes features/deps, which no path can bound)
 #   ci/ (sections.yml, explicit-test-commands.d/, ...), Cargo.lock, root Cargo.toml, rust-toolchain.toml, .cargo/, .github/, Makefile,
 #   any other path outside a crate            ALL
-#   docs/, contracts/, root *.md              READERS only (#6042): their run-time readers are all in READERS. Exceptions, ALL:
-#                           contracts binding.yaml, contracts model-families, the BUILD_CONTRACTS and BUILD_DOCS files (nested too; compiled into a crate)
+#   docs/, contracts/, evidence/, root *.md   READERS only (#6042): their run-time readers are all in READERS (evidence/ readers
+#                           are also guarded in EVIDENCE_READERS and included even when READERS is narrowed). Exceptions, ALL:
+#                           contracts binding.yaml, contracts model-families, the BUILD_CONTRACTS, BUILD_DOCS and BUILD_EVIDENCE files (nested too; compiled into a crate)
 #   .claude/
 #                           NO-READER list (#5809): the only run-time readers of these paths (grep of crates/**/*.rs: contracts-cli,
 #                           orchestrate, core, mcp, apr-cli) are all in READERS, so the set is READERS alone. Alone or
@@ -38,7 +39,11 @@ set -euo pipefail
 CORE="${AFFECTED_CORE:-aprender-core aprender-compute aprender-contracts apr-cli aprender-quant}"
 # READERS = crates whose tests read OTHER crates' files at run time (CARGO_MANIFEST_DIR/.., crates/, ../<crate>). CORE ones are ALL on touch, but that does not put them in a non-ALL set; every non-ALL set includes them, because the touched crate may be what they read. scripts/check_affected_readers.sh
 # goes RED on a reader this list (or CORE) lacks.
-READERS="${AFFECTED_READERS:-apr-cli apr-format aprender-build-sha aprender-cbtop aprender-cgp aprender-ci-tools aprender-compute aprender-compute-xtask aprender-contracts aprender-contracts-cli aprender-contracts-macros aprender-contrastive-data aprender-core aprender-data aprender-db aprender-decide aprender-distribute aprender-explain aprender-gpu aprender-graph aprender-mcp aprender-orchestrate aprender-present-cli aprender-present-core aprender-present-layout aprender-present-lib aprender-present-terminal aprender-present-widgets aprender-present-yaml aprender-profile aprender-ptx-debug aprender-qa-certify aprender-qa-cli aprender-qa-gen aprender-qa-report aprender-qa-runner aprender-quant aprender-rag aprender-rag-cli aprender-registry aprender-review-experiment aprender-rollup aprender-serve aprender-shell aprender-simulate aprender-test-cli aprender-test-lib aprender-train aprender-train-bench aprender-train-distill aprender-train-inspect aprender-train-lora aprender-train-shell aprender-tsp aprender-update aprender-verify-ml aprender-viz aprender-viz-ttop aprender-zram aprender-zram-cli aprender-zram-generator}"
+READERS="${AFFECTED_READERS:-apr-cli apr-format aprender-build-sha aprender-cbtop aprender-cgp aprender-ci-tools aprender-compute aprender-compute-xtask aprender-contracts aprender-contracts-cli aprender-contracts-macros aprender-contrastive-data aprender-core aprender-data aprender-db aprender-decide aprender-distribute aprender-explain aprender-gpu aprender-graph aprender-mcp aprender-orchestrate aprender-present-cli aprender-present-core aprender-present-layout aprender-present-lib aprender-present-terminal aprender-present-widgets aprender-present-yaml aprender-profile aprender-ptx-debug aprender-qa-certify aprender-qa-cli aprender-qa-gen aprender-qa-report aprender-qa-runner aprender-quant aprender-rag aprender-rag-cli aprender-registry aprender-review-experiment aprender-rollup aprender-serve aprender-shell aprender-simulate aprender-simulate-webgl aprender-test-cli aprender-test-lib aprender-train aprender-train-bench aprender-train-distill aprender-train-inspect aprender-train-lora aprender-train-shell aprender-tsp aprender-update aprender-verify-ml aprender-viz aprender-viz-ttop aprender-zram aprender-zram-cli aprender-zram-generator}"
+# EVIDENCE_READERS = crates whose Rust reads evidence/ at run/test time. check_affected_readers.sh
+# goes RED on a crate reading evidence/ that this list lacks. Always added on evidence/* diffs even when READERS is narrowed.
+EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-apr-cli aprender-ci-tools aprender-contracts aprender-contracts-cli aprender-core aprender-orchestrate aprender-qa-cli aprender-review-experiment aprender-serve aprender-test-lib}"
+[ -z "${AFFECTED_EVIDENCE_READERS+x}" ] || EVIDENCE_READERS="$AFFECTED_EVIDENCE_READERS"
 filter=0 from="" bad=0 self_test=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -49,17 +54,21 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "$self_test" = 1 ]; then # case table: synthetic graph c(core) <- a <- b ; d standalone; r = reader
-  t="$(mktemp -d)"; trap 'rm -rf -- "${t:?}"' EXIT; fail=0
+  t="$(mktemp -d)"; trap 'rm -rf -- "${t:?}"' EXIT; fail=0; rows=0
   pk() { printf '{"name":"%s","manifest_path":"/w/crates/%s/Cargo.toml","dependencies":[%s]}' "$1" "$1" "$2"; }
   dp() { printf '{"name":"%s"}' "$1"; }
   printf '{"packages":[%s,%s,%s,%s,%s]}' "$(pk c '')" "$(pk a "$(dp c)")" "$(pk b "$(dp a)")" "$(pk d '')" "$(pk r '')" > "$t/meta.json"
+  check_row() { # label want got
+    rows=$((rows + 1))
+    [ "$3" = "$2" ] || { echo "FAIL $1: want [$2] got [$3]"; fail=1; }
+  }
   row() { # name want paths...
-    n="$1" want="$2"; shift 2; printf '%s\n' "$@" > "$t/diff"
+    local name="$1" want="$2" got; shift 2; printf '%s\n' "$@" > "$t/diff"
     got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" | paste -sd' ')"
-    [ "$got" = "$want" ] || { echo "FAIL $n: want [$want] got [$got]"; fail=1; }
+    check_row "$name" "$want" "$got"
   }
   : > "$t/diff"; got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w bash "$0" --diff-from "$t/diff")"
-  [ "$got" = ALL ] || { echo "FAIL empty diff: want ALL got [$got]"; fail=1; }
+  check_row 'empty diff' ALL "$got"
   row 'closure plus reader' 'a b r' crates/a/src/lib.rs
   row 'leaf plus reader' 'b r' crates/b/src/lib.rs
   row 'standalone plus reader' 'd r' crates/d/src/x.rs
@@ -68,12 +77,69 @@ if [ "$self_test" = 1 ]; then # case table: synthetic graph c(core) <- a <- b ; 
   row 'build.rs is ALL' ALL crates/d/build.rs
   row 'unplaced path is ALL' ALL scripts/foo.sh
   row 'docs is READERS only (#6042)' r docs/x.md
+  printf 'evidence/crux/0.76.0/a.json\n' > "$t/diff"
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS=d bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  check_row 'evidence is EVIDENCE_READERS + READERS' 'd r' "$got"
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS='' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  check_row 'blank EVIDENCE_READERS fails closed to ALL' ALL "$got"
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS='no-such' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  check_row 'stale EVIDENCE_READERS fails closed to ALL' ALL "$got"
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS='d no-such' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  check_row 'partially stale EVIDENCE_READERS fails closed to ALL' ALL "$got"
+  # Fail-closed stage errors: sort failure and grep rc=2 must emit ALL (never masked by || true)
+  mkdir -p "$t/fakebin"
+  cat > "$t/fakebin/sort" <<'EOF'
+#!/usr/bin/env bash
+exit 2
+EOF
+  cat > "$t/fakebin/grep" <<'EOF'
+#!/usr/bin/env bash
+exit 2
+EOF
+  chmod +x "$t/fakebin/sort" "$t/fakebin/grep"
+  got="$(PATH="$t/fakebin:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS=d bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
+  check_row 'evidence grep/sort rc=2 fails closed to ALL' ALL "$got"
+  mkdir -p "$t/fakesort"
+  cp "$t/fakebin/sort" "$t/fakesort/sort"
+  got="$(PATH="$t/fakesort:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS=d bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
+  check_row 'evidence sort failure fails closed to ALL' ALL "$got"
+  printf 'crates/d/src/x.rs\n' > "$t/diff"
+  got="$(PATH="$t/fakesort:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
+  check_row 'touched sort failure fails closed to ALL' ALL "$got"
+  got="$(PATH="$t/fakebin:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
+  check_row 'touched grep rc=2 fails closed to ALL' ALL "$got"
+  # mixed diff: a no-reader docs path sets skipped=1, so only the touched-stage guard can make this ALL (a grep that fails ONLY on the touched call)
+  mkdir -p "$t/fakegrep"
+  cat > "$t/fakegrep/grep" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = -v ] && [ "\${2:-}" = '^\$' ]; then exit 2; fi
+exec $(command -v grep) "\$@"
+EOF
+  chmod +x "$t/fakegrep/grep"
+  printf 'docs/x.md\ncrates/d/src/x.rs\n' > "$t/diff"
+  got="$(PATH="$t/fakegrep:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
+  check_row 'mixed docs+crate diff, touched grep rc=2 fails closed to ALL (not READERS-only)' ALL "$got"
+  mkdir -p "$t/fakesort-mixed"
+  cat > "$t/fakesort-mixed/sort" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = -u ]; then exit 2; fi
+exec $(command -v sort) "\$@"
+EOF
+  chmod +x "$t/fakesort-mixed/sort"
+  got="$(PATH="$t/fakesort-mixed:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')" || true
+  check_row 'mixed docs+crate diff, touched sort rc=2 fails closed to ALL (not READERS-only)' ALL "$got"
+  printf 'evidence/verbs/refusals.json\n' > "$t/diff"
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS=d bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  check_row 'evidence build input is ALL' ALL "$got"
+  printf 'evidence/sub/x.json\n' > "$t/diff"
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS=d AFFECTED_BUILD_EVIDENCE='sub/x.json' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  check_row 'nested BUILD_EVIDENCE is ALL' ALL "$got"
   row 'ALL wins over a placed path' ALL crates/d/src/x.rs Cargo.lock
   printf 'crates/d/src/x.rs\nCargo.lock\n' > "$t/diff"
-  [ "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w bash "$0" --filter --diff-from "$t/diff")" = 'all()' ] || { echo "FAIL --filter ALL is all()"; fail=1; }
+  check_row '--filter ALL is all()' 'all()' "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w bash "$0" --filter --diff-from "$t/diff")"
   echo 'crates/d/src/x.rs' > "$t/diff"
-  [ "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --filter --diff-from "$t/diff")" = 'package(d) | package(r)' ] || { echo "FAIL --filter set"; fail=1; }
-  [ "$fail" -eq 0 ] && echo "ok: affected_set self-test (12 rows)"; exit "$fail"
+  check_row '--filter set' 'package(d) | package(r)' "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --filter --diff-from "$t/diff")"
+  [ "$fail" -eq 0 ] && echo "ok: affected_set self-test ($rows rows)"; exit "$fail"
 fi
 emit() { # $@ = package names, or ALL
   if [ "${1:-}" = ALL ]; then [ "$filter" = 1 ] && echo 'all()' || echo ALL; return; fi
@@ -96,15 +162,19 @@ dirs="$(jq -r --arg root "$root/" '.packages[] | [.name, (.manifest_path | sub($
 BUILD_CONTRACTS="${AFFECTED_BUILD_CONTRACTS:-apr-mcp-tool-schemas-v1.yaml apr-model-capability-v1.yaml arch-constraints-v1.yaml architecture-requirements-v1.yaml kernel-fusion-v1.yaml kernel-registry-v1.yaml layer-parity-v1.yaml softmax-kernel-v1.yaml tensor-names-v1.yaml thinking-budgets-v1.yaml}"
 # docs/ files embedded the same way (include_str!/include_bytes!, also nested ones): a change reaches the compiling crate's dependents, so ALL. Same RED guard.
 BUILD_DOCS="${AFFECTED_BUILD_DOCS:-audits/prm-001/analysis-plan.md audits/prm-001/prereg.lock audits/rex-001/prereg.lock audits/review-corpus/prompts/v1.txt audits/review-corpus/test-manifest-v1.txt audits/rex-001/analysis-plan.md specifications/PRM-001-prometheus.md specifications/review-experiment-protocol.md}"
-touched="" skipped=0
+# evidence/ files embedded at compile time (include_str!/include_bytes!/build.rs): a change reaches the compiling crate's dependents, so ALL. Same RED guard.
+BUILD_EVIDENCE="${AFFECTED_BUILD_EVIDENCE:-verbs/refusals.json}"
+touched="" skipped=0 evidence=0
 while IFS= read -r f; do
   case "$f" in */*) ;; *.md) skipped=1; continue ;; esac   # root *.md: its run-time readers are in READERS
   case "$f" in contracts/*) case " $BUILD_CONTRACTS " in *" ${f#contracts/} "*) emit ALL; exit 0 ;; esac ;; esac
   case "$f" in docs/*) case " $BUILD_DOCS " in *" ${f#docs/} "*) emit ALL; exit 0 ;; esac ;; esac
+  case "$f" in evidence/*) case " $BUILD_EVIDENCE " in *" ${f#evidence/} "*) emit ALL; exit 0 ;; esac ;; esac
   case "$f" in
     '') continue ;;
     contracts/binding.yaml | contracts/*/binding.yaml | contracts/model-families/* | contracts/*/model-families/*) emit ALL; exit 0 ;;   # build inputs of core/compute/contracts/simulate/train: their generated code reaches dependents
     contracts/* | docs/*) skipped=1; continue ;;   # #6042: run-time readers are in READERS
+    evidence/*) skipped=1; evidence=1; continue ;;   # run-time readers are in EVIDENCE_READERS (and READERS); BUILD_EVIDENCE above is ALL
     .claude/*) skipped=1; continue ;;
     crates/*/build.rs) emit ALL; exit 0 ;;
     crates/*.rs) ;;
@@ -116,10 +186,34 @@ while IFS= read -r f; do
   case " $CORE " in *" $pkg "*) emit ALL; exit 0 ;; esac
   touched="$touched"$'\n'"$pkg"
 done <<<"$files"
-touched="$(printf '%s\n' "$touched" | grep -v '^$' | sort -u || true)"
+if [ -n "$touched" ]; then
+  t_rc=0
+  touched="$(grep -v '^$' <<<"$touched")" || t_rc=$?
+  [ "$t_rc" -le 1 ] || { emit ALL; exit 0; }
+  if [ -n "$touched" ]; then
+    touched="$(sort -u <<<"$touched")" || { emit ALL; exit 0; }
+  fi
+fi
 [ -n "$touched" ] || [ "$skipped" = 1 ] || { emit ALL; exit 0; }   # nothing placed in a package and nothing on the no-reader list: nothing may be skipped
+rd="$READERS"
+if [ "$evidence" = 1 ]; then
+  ev_lines="$(tr '[:space:]' '\n' <<<"$EVIDENCE_READERS")" || { emit ALL; exit 0; }
+  ev_rc=0
+  ev="$(grep -v '^$' <<<"$ev_lines")" || ev_rc=$?
+  [ "$ev_rc" -le 1 ] || { emit ALL; exit 0; }
+  [ -n "$ev" ] || { emit ALL; exit 0; }
+  ev="$(sort -u <<<"$ev")" || { emit ALL; exit 0; }
+  [ -n "$ev" ] || { emit ALL; exit 0; }
+  ev_json="$(jq -Rs 'split("\n") | map(select(. != ""))' <<<"$ev")" || { emit ALL; exit 0; }
+  ev_ok="$(jq -r --argjson ev "$ev_json" '
+    (.packages | map(.name)) as $m
+    | if (($ev | length) > 0) and ((($ev - $m) | length) == 0) then "OK" else "BAD" end' <<<"$meta")" || { emit ALL; exit 0; }
+  [ "$ev_ok" = OK ] || { emit ALL; exit 0; }
+  ev_line="$(paste -sd' ' <<<"$ev")" || { emit ALL; exit 0; }
+  rd="$rd $ev_line"
+fi
 # The closure, then aprender-core: its falsification_spec_v10 test scans every crate's src, so ANY non-ALL set includes it (and the READERS).
-res="$(jq -r --argjson t "$(printf '%s\n' "$touched" | jq -R . | jq -s .)" --arg rd "$READERS" '
+res="$(jq -r --argjson t "$(printf '%s\n' "$touched" | jq -R . | jq -s .)" --arg rd "$rd" '
   (.packages | map({name, deps: [.dependencies[].name]})) as $p
   | def grow($s): ($s + [$p|.[] | select(any(.deps[]; . as $d | $s | index($d))) | .name] | unique);
     (.packages | map(.name)) as $m

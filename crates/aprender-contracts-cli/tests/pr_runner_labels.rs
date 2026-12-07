@@ -754,6 +754,8 @@ fn round19_discrim_self_test_rows_match_the_lib_judge() {
         "runs-on: [self-hosted, Linux, X64, pr-x64, aprender]",
         // tier2 is the dedicated tier-2 pool label; main's line grep never saw the 19 tier2 jobs, ruling usf-cop ORDER 146 r19
         "runs-on: [self-hosted, Linux, X64, tier2]",
+        // R326b: gx10 drops generic clean-room; ARM64 CPU/build jobs opt into gx10 directly
+        "runs-on: [self-hosted, Linux, ARM64, gx10, build, docker, ephemeral]",
     ];
     const NOMATCH: &[&str] = &[
         "runs-on: [self-hosted, Linux, X64, aprender]  # pr-x64",

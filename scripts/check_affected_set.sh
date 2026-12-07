@@ -14,6 +14,7 @@ row() { # name want got
 run() { printf '%s\n' "$@" >"$t/d"; $A --diff-from "$t/d"; }
 core_list=" aprender-core aprender-compute aprender-contracts apr-cli aprender-quant "
 readers="$(sed -n 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/\1/p' "$A")"
+ev_readers="$(sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$A")"
 meta=$(cargo metadata --no-deps --format-version 1 --offline 2>/dev/null)
 members=$(jq -r '.packages[].name' <<<"$meta" | sort)
 # a READERS entry that is not a workspace package is dropped by the tool; drop it from the oracle too
@@ -61,6 +62,15 @@ row "contracts/binding.yaml -> ALL" ALL "$(run contracts/binding.yaml)"
 row "contracts/model-families -> ALL (aprender-core build.rs generates code from it)" ALL "$(run contracts/model-families/q.yaml)"
 row "BUILD_DOCS file (include_str!ed docs/ file) -> ALL" ALL "$(run docs/specifications/PRM-001-prometheus.md)"
 row "BUILD_DOCS file next to a leaf .rs -> ALL" ALL "$(run docs/specifications/PRM-001-prometheus.md "$ld/src/lib.rs")"
+row "evidence json -> READERS only (non-embedded evidence/ is scoped)" "$(printf '%s\n' $readers | sort -u)" "$(run evidence/crux/0.76.0/lambda-gpu.json | sort -u)"
+row "evidence json next to a leaf .rs -> leaf + READERS" "$lc" "$(run evidence/crux/0.76.0/lambda-gpu.json "$ld/src/lib.rs" | sort -u)"
+row "evidence json with narrowed READERS -> narrowed READERS + EVIDENCE_READERS" "$(printf '%s\n' aprender-contracts $ev_readers | sort -u)" "$(printf 'evidence/crux/0.76.0/lambda-gpu.json\n' >"$t/devn"; AFFECTED_READERS=aprender-contracts $A --diff-from "$t/devn" | sort -u)"
+row "evidence json with blank EVIDENCE_READERS -> ALL (fail closed)" ALL "$(printf 'evidence/crux/0.76.0/lambda-gpu.json\n' >"$t/devb"; AFFECTED_READERS=aprender-contracts AFFECTED_EVIDENCE_READERS='' $A --diff-from "$t/devb")"
+row "evidence json with whitespace EVIDENCE_READERS -> ALL (fail closed)" ALL "$(printf 'evidence/crux/0.76.0/lambda-gpu.json\n' >"$t/devw"; AFFECTED_READERS=aprender-contracts AFFECTED_EVIDENCE_READERS='   ' $A --diff-from "$t/devw")"
+row "evidence json with stale EVIDENCE_READERS -> ALL (fail closed)" ALL "$(printf 'evidence/crux/0.76.0/lambda-gpu.json\n' >"$t/devs"; AFFECTED_READERS=aprender-contracts AFFECTED_EVIDENCE_READERS='no-such-crate-8049' $A --diff-from "$t/devs")"
+row "evidence json with partially stale EVIDENCE_READERS -> ALL (fail closed)" ALL "$(printf 'evidence/crux/0.76.0/lambda-gpu.json\n' >"$t/devp"; AFFECTED_READERS=aprender-contracts AFFECTED_EVIDENCE_READERS='apr-cli no-such-crate-8049' $A --diff-from "$t/devp")"
+row "BUILD_EVIDENCE file (include_str!ed evidence/verbs/refusals.json) -> ALL" ALL "$(run evidence/verbs/refusals.json)"
+row "BUILD_EVIDENCE file next to a leaf .rs -> ALL" ALL "$(run evidence/verbs/refusals.json "$ld/src/lib.rs")"
 row "a nested BUILD_CONTRACTS entry (contracts/sub/x.yaml) -> ALL" ALL "$(printf 'contracts/sub/x.yaml\n' >"$t/dn"; AFFECTED_BUILD_CONTRACTS='sub/x.yaml' $A --diff-from "$t/dn")"
 row "a nested contracts file that is NOT listed stays READERS only" "$(printf '%s\n' $readers | sort -u)" "$(run contracts/sub/other.yaml | sort -u)"
 row "a diff under the separately-built crates/facades workspace -> ALL (unplaceable, never skipped)" ALL "$(run crates/facades/provable-contracts/src/lib.rs)"
@@ -116,15 +126,57 @@ else printf '%s\n' "$ld/build.rs" >"$t/db"; row "MUTANT: dropping the build.rs a
 sed '/^    contracts\/binding.yaml /d' "$A" >"$t/mut-bind.sh"
 if cmp -s "$A" "$t/mut-bind.sh"; then echo "FAIL binding mutant did not apply"; fail=1
 else printf '%s\n' contracts/aprender/binding.yaml >"$t/db2"; row "MUTANT: dropping the binding/model-families ALL arm is caught" "$(printf '%s\n' $readers | sort -u)" "$(bash "$t/mut-bind.sh" --diff-from "$t/db2" | sort -u)"; fi
+check_readers_mutant() { # label mut_script expected_needle
+  local label="$1" mut_sh="$2" needle="$3" out="" rc=0
+  out="$(AFFECTED_SET_SH="$mut_sh" bash scripts/check_affected_readers.sh 2>&1)" || rc=$?
+  if [ "$rc" -ne 1 ]; then
+    echo "FAIL $label (expected rc=1, got rc=$rc; out=$out)"
+    fail=1
+  elif ! grep -q 'RED:' <<<"$out" || ! grep -Fq -- "$needle" <<<"$out"; then
+    echo "FAIL $label (missing RED: or '$needle' in out=$out)"
+    fail=1
+  else
+    echo "ok   $label"
+  fi
+}
 # mutant: the checker must go RED when a build.rs-read root contract is missing from BUILD_CONTRACTS
 sed 's/ tensor-names-v1.yaml//' "$A" >"$t/mut-bc.sh"
 if cmp -s "$A" "$t/mut-bc.sh"; then echo "FAIL build-contracts mutant did not apply"; fail=1
-elif AFFECTED_SET_SH="$t/mut-bc.sh" bash scripts/check_affected_readers.sh >/dev/null 2>&1; then echo "FAIL MUTANT: a build.rs-read contract missing from BUILD_CONTRACTS is not caught"; fail=1
-else echo "ok   MUTANT: a build.rs-read contract missing from BUILD_CONTRACTS is caught by check_affected_readers.sh"; fi
+else check_readers_mutant "MUTANT: a build.rs-read contract missing from BUILD_CONTRACTS is caught by check_affected_readers.sh" "$t/mut-bc.sh" "contracts/tensor-names-v1.yaml(BUILD_CONTRACTS/BUILD_DOCS/BUILD_EVIDENCE)"; fi
 # mutant: dropping the BUILD_DOCS arm must be caught by the BUILD_DOCS row
 sed '/^  case "\$f" in docs\/\*) case " \$BUILD_DOCS "/d' "$A" >"$t/mut-bd.sh"
 if cmp -s "$A" "$t/mut-bd.sh"; then echo "FAIL BUILD_DOCS mutant did not apply"; fail=1
 else printf '%s\n' docs/specifications/PRM-001-prometheus.md >"$t/dbd"; row "MUTANT: dropping the BUILD_DOCS arm is caught (the mutant answers READERS only, the real tool ALL)" "$(printf '%s\n' $readers | sort -u)" "$(bash "$t/mut-bd.sh" --diff-from "$t/dbd" | sort -u)"; fi
+# mutant: dropping the BUILD_EVIDENCE arm must be caught by the BUILD_EVIDENCE row and by affected_set.sh --self-test
+sed '/^  case "\$f" in evidence\/\*) case " \$BUILD_EVIDENCE "/d' "$A" >"$t/mut-be.sh"
+if cmp -s "$A" "$t/mut-be.sh"; then echo "FAIL BUILD_EVIDENCE mutant did not apply"; fail=1
+else
+  printf '%s\n' evidence/verbs/refusals.json >"$t/dbe"
+  row "MUTANT: dropping the BUILD_EVIDENCE arm is caught" "$(printf '%s\n' $readers | sort -u)" "$(bash "$t/mut-be.sh" --diff-from "$t/dbe" | sort -u)"
+  st_rc=0; st_out="$(bash "$t/mut-be.sh" --self-test 2>&1)" || st_rc=$?
+  if [ "$st_rc" -ne 0 ] && grep -Fq 'FAIL evidence build input is ALL: want [ALL] got [d r]' <<<"$st_out" && grep -Fq 'FAIL nested BUILD_EVIDENCE is ALL: want [ALL] got [d r]' <<<"$st_out"; then
+    echo "ok   MUTANT: dropping the BUILD_EVIDENCE arm is caught by affected_set.sh --self-test (both rows)"
+  else
+    echo "FAIL MUTANT: affected_set.sh --self-test did not catch dropped BUILD_EVIDENCE arm (rc=$st_rc; out=$st_out)"
+    fail=1
+  fi
+fi
+# mutant: the checker must go RED when an include_str!ed evidence file is missing from BUILD_EVIDENCE
+sed 's/verbs\/refusals.json//' "$A" >"$t/mut-be-list.sh"
+if cmp -s "$A" "$t/mut-be-list.sh"; then echo "FAIL build-evidence mutant did not apply"; fail=1
+else check_readers_mutant "MUTANT: an embedded evidence file missing from BUILD_EVIDENCE is caught by check_affected_readers.sh" "$t/mut-be-list.sh" "evidence/verbs/refusals.json(BUILD_CONTRACTS/BUILD_DOCS/BUILD_EVIDENCE)"; fi
+# mutant: the checker must go RED when an evidence/ reader crate is missing from EVIDENCE_READERS
+sed 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-apr-cli /EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-/' "$A" >"$t/mut-er-list.sh"
+if cmp -s "$A" "$t/mut-er-list.sh"; then echo "FAIL evidence-readers mutant did not apply"; fail=1
+else check_readers_mutant "MUTANT: an evidence/ reader missing from EVIDENCE_READERS is caught by check_affected_readers.sh" "$t/mut-er-list.sh" "apr-cli(EVIDENCE_READERS)"; fi
+# mutant: dropping the EVIDENCE_READERS union must be caught by the narrowed-READERS evidence row
+sed '/^  rd="\$rd \$ev_line"$/d' "$A" >"$t/mut-er-union.sh"
+if cmp -s "$A" "$t/mut-er-union.sh"; then echo "FAIL evidence-readers-union mutant did not apply"; fail=1
+else printf 'evidence/crux/0.76.0/lambda-gpu.json\n' >"$t/deru"; row "MUTANT: dropping the EVIDENCE_READERS union is caught by the narrowed-READERS row" "aprender-contracts" "$(AFFECTED_READERS=aprender-contracts bash "$t/mut-er-union.sh" --diff-from "$t/deru" | sort -u)"; fi
+# mutant: dropping the stale EVIDENCE_READERS membership guard must be caught by the stale EVIDENCE_READERS row
+sed '/^  \[ "\$ev_ok" = OK \]/d' "$A" >"$t/mut-er-stale.sh"
+if cmp -s "$A" "$t/mut-er-stale.sh"; then echo "FAIL stale-evidence-readers mutant did not apply"; fail=1
+else printf 'evidence/crux/0.76.0/lambda-gpu.json\n' >"$t/ders"; row "MUTANT: dropping the stale EVIDENCE_READERS guard is caught" "aprender-contracts" "$(AFFECTED_READERS=aprender-contracts AFFECTED_EVIDENCE_READERS='no-such-crate-8049' bash "$t/mut-er-stale.sh" --diff-from "$t/ders" | sort -u)"; fi
 # mutant: root-md arm that also skips crate-level .md must be caught by the leaf README row
 sed 's#case "\$f" in \*/\*) ;; \*.md)#case "\$f" in *.md)#' "$A" >"$t/mut-md.sh"
 if cmp -s "$A" "$t/mut-md.sh"; then echo "FAIL md mutant did not apply"; fail=1

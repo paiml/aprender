@@ -1,0 +1,21 @@
+# Declarative Forjar guard for DP-1 (no tag-time test ceremony, R283/R311a)
+# and DP-5 (full non-draft --latest GitHub Release + crates.io parity).
+# Verify: forjar validate -f deploy/forjar/dp1-dp5-release.yaml
+
+version: "1.0"
+name: aprender-dp1-dp5-release
+description: "Enforce DP-1 (R283/R311a) and DP-5 (full non-draft --latest releases + crates.io parity) in paiml/aprender."
+
+machines:
+  localhost:
+    hostname: localhost
+    addr: 127.0.0.1
+
+resources:
+  aprender-dp1-dp5-release-guard:
+    type: task
+    machine: localhost
+    task_mode: batch
+    command: "bash scripts/lint-dp1-dp5-release.sh --self-test && bash scripts/lint-dp1-dp5-release.sh"
+    completion_check: "bash scripts/lint-dp1-dp5-release.sh"
+    timeout: 120

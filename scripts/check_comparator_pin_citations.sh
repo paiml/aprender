@@ -21,8 +21,9 @@
 #       that is how the ledger shrinks)
 #   R3  a historical entry carries the date of what it records: YYYY-MM-DD in the file, in its path,
 #       or in the ledger line's why
-#   R4  the ledger may not GROW against origin/main (shrink-only; scripts/check_baseline_ratchets.sh
-#       classifies it `set`)
+#   R4  the ledger may not GROW against origin/main within the current llama pin epoch (last
+#       superseded pin on origin/main); entries of older epochs are frozen history, and a real
+#       build_commit bump re-baselines the new epoch at 0 (FS-0422 R280a)
 #   R5  superseded_commits is declared, non-empty, and never contains build_commit
 #   R6  the file's citing lines match their pin: a line APPENDED to a ledgered file, or a dated line
 #       EDITED in place into a live claim, is RED (#3741 quorum r3/r4) -- a ledgered file is not a
@@ -151,13 +152,6 @@ for rel, (cls, why, pin) in sorted(led.items()):
         text = decoded[rel]  # as the scan decoded it (a UTF-16 record's date is not readable as UTF-8)
         if not (date_re.search(text) or date_re.search(rel) or date_re.search(why)):
             print(f"FAIL  R3 {rel} is ledgered as historical but neither it, its path nor its ledger line carries a date (YYYY-MM-DD)"); bad = 1
-if main != "-":
-    try:
-        mled = entries(main)
-    except SystemExit:
-        mled = None
-    if mled is not None and len(led) > len(mled):
-        print(f"FAIL  R4 the ledger GREW against origin/main ({len(mled)} -> {len(led)}): it may only shrink"); bad = 1
 if not bad:
     print(f"ok    build_commit {build}; superseded {' '.join(sup)}; {len(citing)} file(s) cite a superseded pin, every one ledgered "
           f"({sum(1 for v in led.values() if v[0]=='historical')} historical, {sum(1 for v in led.values() if v[0]=='fixture')} fixture), {sum(int(v[2].split(':')[0]) for v in led.values())} line(s) pinned; no stale entry")
@@ -165,13 +159,114 @@ print("@@judged")  # the last line: a crash before it must not read as a verdict
 sys.exit(bad)
 PY
 }
-# judge ROOT [MAIN_LEDGER_FILE|-]: judge_py's verdict, minus the R1 on roadmap-base.yaml when R7 holds
+# R4 (FS-0422, Neon FAILs on ebbd4c5203 and 400e40e3b1; shell and awk only). The epoch and the superseded set come from ORIGIN/MAIN's
+# pin file, never this branch's. A pin is a 7-40 char lowercase hex token; two pins are the same when one is a prefix of the other.
+# A row's epoch is the set of pins its cited text carries (a free-text tag does nothing). judge_r4 ROOT MAIN_LEDGER|- MAIN_PIN|-
+# prints FAIL lines and returns 1 when RED. Anything unreadable on main FAILS CLOSED.
+pin_ok() { [[ $1 =~ ^[0-9a-f]{7,40}$ ]]; }
+pin_same() { local n; pin_ok "$1" && pin_ok "$2" || return 1; n=${#1}; [ "${#2}" -lt "$n" ] && n=${#2}; [ "${1:0:$n}" = "${2:0:$n}" ]; }
+judge_r4() {
+    local r=$1 mled=$2 mpin=$3 led="$1/$LEDGER_REL" pin="$1/$PIN_REL" bad=0
+    [ "$mled" = - ] && return 0
+    if [ "$mpin" = - ]; then printf 'FAIL  R4 no origin/main %s: the epoch cannot be read from origin/main, so the cap has no basis\n' "$PIN_REL"; return 1; fi
+    local mb msup b bsup s m k t mline brow rel dup bump=0 mbs=0 mlast fresh=() MS=() BS=() ALLS=() C=()
+    mb=$(pin_value "$mpin" build_commit); msup=$(pin_value "$mpin" superseded_commits)
+    read -ra MS <<< "$msup"
+    if ! pin_ok "$mb" || [ "${#MS[@]}" -eq 0 ]; then printf 'FAIL  R4 origin/main %s is unreadable (build_commit or superseded_commits missing or malformed): the cap fails closed\n' "$PIN_REL"; return 1; fi
+    for m in "${MS[@]}"; do pin_ok "$m" || { printf 'FAIL  R4 origin/main superseded pin "%s" is malformed: the cap fails closed\n' "$m"; return 1; }; done
+    mlast=${MS[${#MS[@]}-1]}
+    b=$(pin_value "$pin" build_commit); bsup=$(pin_value "$pin" superseded_commits)
+    read -ra BS <<< "$bsup"
+    pin_ok "$b" || { printf 'FAIL  R4 build_commit "%s" on this branch is malformed\n' "$b"; return 1; }
+    for s in "${BS[@]}"; do pin_ok "$s" || { printf 'FAIL  R4 superseded pin "%s" on this branch is malformed\n' "$s"; bad=1; }; done
+    for s in "${BS[@]}"; do pin_same "$b" "$s" && { printf 'FAIL  R4 build_commit %s matches superseded pin %s\n' "$b" "$s"; bad=1; }; done
+    # superseded pins only grow: an origin/main pin that this branch drops is RED, whatever order it lists the rest in
+    for m in "${MS[@]}"; do
+        k=0; for s in "${BS[@]}"; do pin_same "$m" "$s" && k=1; done
+        [ "$k" = 1 ] || { printf 'FAIL  R4 superseded_commits on this branch drops %s, which origin/main supersedes: the superseded pins only grow\n' "$m"; bad=1; }
+    done
+    # the pins this branch adds over main; a build change must supersede exactly the replaced build and nothing else
+    for s in "${BS[@]}"; do
+        k=0; for m in "${MS[@]}"; do pin_same "$s" "$m" && k=1; done
+        [ "$k" = 1 ] || fresh+=("$s")
+    done
+    if pin_same "$b" "$mb"; then
+        [ "${#fresh[@]}" -eq 0 ] || { printf 'FAIL  R4 superseded_commits gains %s without a build_commit change\n' "${fresh[*]}"; bad=1; }
+    else
+        bump=1
+        for s in "${BS[@]}"; do pin_same "$s" "$mb" && mbs=1; done
+        if [ "$mbs" = 0 ]; then printf 'FAIL  R4 build_commit moved %s -> %s and supersedes nothing new: the replaced build must be recorded\n' "$mb" "$b"; bad=1
+        elif [ "${#fresh[@]}" -ne 1 ] || ! pin_same "${fresh[0]}" "$mb"; then printf 'FAIL  R4 build bump %s -> %s gains %s, which is not the replaced build: a bump supersedes only %s\n' "$mb" "$b" "${fresh[*]}" "$mb"; bad=1
+        fi
+    fi
+    # the pins a row may cite: main's and this branch's superseded pins; the live build joins them only inside a bump
+    for k in "${MS[@]}" "${BS[@]}"; do
+        pin_ok "$k" || continue
+        pin_same "$k" "$mb" && [ "$bump" = 0 ] && continue
+        m=0; for s in "${ALLS[@]}"; do pin_same "$k" "$s" && m=1; done
+        [ "$m" = 1 ] || ALLS+=("$k")
+    done
+    cites() { # REL -> the pins of ALLS that its text cites, by the 7-char prefix judge_py binds (an unreadable file cites nothing)
+        local u; [ -f "$r/$1" ] || return 0
+        for u in "${ALLS[@]}"; do
+            if LC_ALL=C grep -aEq -- "(^|[^0-9a-f])${u:0:7}" "$r/$1" || LC_ALL=C grep -aEq -- "(^|[^0-9a-f])${u:0:7}" < <(tr -d '\0' < "$r/$1"); then
+                printf '%s\n' "$u"
+            fi
+        done
+        return 0
+    }
+    inled() { awk -F'\t' -v p="$1" '$1==p{f=1} END{exit !f}' "$led"; }
+    dup=$(awk -F'\t' '!/^[[:space:]]*(#|$)/{ if (++seen[$1] == 2) print $1 }' "$led")
+    if [ -n "$dup" ]; then
+        while IFS= read -r rel || [ -n "$rel" ]; do
+            [ -n "$rel" ] || continue
+            printf 'FAIL  R4 duplicate ledger entry %s: each file may appear at most once\n' "$rel"
+            bad=1
+        done <<< "$dup"
+    fi
+    # every row on origin/main is frozen: it may not change, and it may leave only when its file no longer cites a superseded pin
+    while IFS= read -r mline || [ -n "$mline" ]; do
+        [[ $mline =~ ^[[:space:]]*(#|$) ]] && continue
+        rel=${mline%%$'\t'*}
+        if inled "$rel"; then
+            grep -Fxq -- "$mline" "$led" || { printf 'FAIL  R4 %s is ledgered on origin/main and changed here: history and the current epoch are not rewritten\n' "$rel"; bad=1; }
+        elif [ ! -f "$r/$rel" ]; then
+            printf 'FAIL  R4 %s deleted frozen history: its ledger row is on origin/main and its file is gone\n' "$rel"; bad=1
+        elif [ -n "$(cites "$rel")" ]; then
+            printf 'FAIL  R4 %s left the ledger while it still cites a superseded pin: a row leaves only when its citation does\n' "$rel"; bad=1
+        fi
+    done < "$mled"
+    # a row not on origin/main is growth: it must cite exactly the open epoch
+    while IFS= read -r brow || [ -n "$brow" ]; do
+        [[ $brow =~ ^[[:space:]]*(#|$) ]] && continue
+        rel=${brow%%$'\t'*}
+        grep -Fxq -- "$brow" "$mled" && continue
+        awk -F'\t' -v p="$rel" '$1==p{f=1} END{exit !f}' "$mled" && continue
+        C=()
+        while IFS= read -r t; do C+=("$t"); done < <(cites "$rel")
+        if [ "${#C[@]}" -eq 0 ]; then printf 'FAIL  R4 %s is an unbound row (it cites no superseded pin): a row must cite exactly one epoch\n' "$rel"; bad=1; continue; fi
+        if [ "$bump" = 1 ]; then
+            if [ "${#C[@]}" -eq 1 ] && pin_same "${C[0]}" "$mb"; then continue; fi
+            for t in "${C[@]}"; do pin_same "$t" "$mb" && { printf 'FAIL  R4 %s is a mixed row (it cites %s and an older pin): a row must cite exactly one epoch\n' "$rel" "$mb"; bad=1; continue 2; }; done
+            printf 'FAIL  R4 frozen: %s cites an older epoch and is not on origin/main: history is not added\n' "$rel"; bad=1
+        else
+            for t in "${C[@]}"; do pin_same "$t" "$mlast" && { printf 'FAIL  R4 the ledger GREW against origin/main (current epoch %s): %s cites it and is not on origin/main; the cap is shrink-only\n' "${mlast:0:7}" "$rel"; bad=1; continue 2; }; done
+            printf 'FAIL  R4 frozen: %s cites an older epoch and is not on origin/main: history is not added\n' "$rel"; bad=1
+        fi
+    done < "$led"
+    return "$bad"
+}
+
+# judge ROOT [MAIN_LEDGER_FILE|-] [MAIN_PIN_FILE|-]: judge_py's verdict, plus judge_r4's, minus the R1 on roadmap-base.yaml when R7 holds
 judge() {
-    local r=$1 out rc ledger="$1/$LEDGER_REL"
-    out=$(judge_py "$@"); rc=$?
+    local r=$1 out rc r4out r4rc ledger="$1/$LEDGER_REL"
+    out=$(judge_py "$1" "${2:--}"); rc=$?
+    r4out=$(judge_r4 "$1" "${2:--}" "${3:--}"); r4rc=$?
     local done=0   # judge_py prints @@judged last; without it the Python died mid-way and no verdict, ok or FAIL, can be trusted
     if grep -qx -- "@@judged" <<< "$out"; then done=1; out=$(grep -vx -- "@@judged" <<< "$out" || true); fi
     if [ "$done" = 0 ]; then printf '%s\nFAIL  judge: the checker did not finish (no end marker, rc=%s)\n' "$out" "$rc"; return 1; fi
+    if [ -n "$r4out" ]; then out=$(printf '%s\n%s' "$out" "$r4out"); fi
+    [ "$r4rc" -eq 0 ] || rc=1
     local r1="^FAIL  R1 ${COPY_DST//./\\.}:[0-9]+ cites "   # the base's own R1 row, not 'roadmap-base.yaml:x.md:3'
     if [ "$rc" = 1 ] && grep -qE -- "$r1" <<< "$out" && r7_base_copy "$r" "$ledger"; then
         out=$(grep -vE -- "$r1" <<< "$out")
@@ -213,7 +308,7 @@ if [ "${1:-}" = "--self-test" ]; then
     export GIT_CEILING_DIRECTORIES="${TMP%/*}" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=fx GIT_AUTHOR_EMAIL=fx@x GIT_COMMITTER_NAME=fx GIT_COMMITTER_EMAIL=fx@x
     fails=0; rows=0
     # the superseded shas, BUILT so this file cites none of them (its own R1 would read it otherwise)
-    OLD="39173""bcac"; OLD2="60b06""ab9a"; CUR="d1d3c""3396"
+    OLD="39173""bcac"; OLD2="60b06""ab9a"; CUR="d1d3c""3396"; CUR2="7258196""bf"
     # fixture NAME -> $TMP/NAME: a tracked tree with the pin file, a dated historical record, a fixture,
     # and the ledger listing both
     fixture() {
@@ -227,7 +322,7 @@ if [ "${1:-}" = "--self-test" ]; then
     }
     row() { rows=$((rows + 1)); if [ "$2" = 0 ]; then printf 'ok    %s\n' "$1"; elif [ "$2" = 2 ]; then printf 'ENV   %s\n' "$1"; exit 2; else printf 'FAIL  %s: %s\n' "$1" "$3"; fails=$((fails + 1)); fi; }
     expect() { # NAME FIXTURE-DIR WANT-RC NEEDLE [MAIN-LEDGER]
-        local out rc; out=$(judge "$2" "${5:--}" 2>&1); rc=$?
+        local out rc; out=$(judge "$2" "${5:--}" "${6:--}" 2>&1); rc=$?
         [ "$rc" = "$3" ] && grep -qF -- "$4" <<< "$out"; row "$1" $? "rc=$rc (want $3): $(tr '\n' '|' <<< "$out" | cut -c1-300)"
     }
     fixture c1 || exit 2
@@ -244,8 +339,6 @@ if [ "${1:-}" = "--self-test" ]; then
     fixture c5b && printf 'against llama.cpp %s: 0.59x\n' "$OLD" > "$TMP/c5b/evidence/parity/old-ratio.md" \
         && printf 'evidence/parity/old-ratio.md\thistorical\tmeasured 2026-08-24 (dated here)\t%s\ntests/fx/case.json\tfixture\ta sample value\t%s\n' "$(pin_line "$TMP/c5b" evidence/parity/old-ratio.md)" "$(pin_line "$TMP/c5b" tests/fx/case.json)" > "$TMP/c5b/scripts/comparator_pin_citations.txt"
     expect 'C5b the date on the ledger line satisfies R3' "$TMP/c5b" 0 'every one ledgered'
-    fixture c6 && printf 'evidence/parity/old-ratio.md\thistorical\tdated 2026-08-24\t%s\n' "$(pin_line "$TMP/c6" evidence/parity/old-ratio.md)" > "$TMP/c6/main-ledger.txt"
-    expect 'C6 a ledger that GREW against main (1 -> 2) -> R4' "$TMP/c6" 1 'R4 the ledger GREW against origin/main (1 -> 2)' "$TMP/c6/main-ledger.txt"
     fixture c7 && printf '[comparator]\nbuild_commit = "%s"\nsuperseded_commits = "%s %s"\n' "$CUR" "$OLD" "$CUR" > "$TMP/c7/scripts/llama_pin.toml"
     expect 'C7 build_commit listed as superseded -> R5' "$TMP/c7" 1 "R5 build_commit $CUR is listed as superseded by itself"
     fixture c8 && printf '[comparator]\nbuild_commit = "%s"\n' "$CUR" > "$TMP/c8/scripts/llama_pin.toml"
@@ -349,6 +442,84 @@ PY
         if [ "$rc" = "$want" ] && grep -qF -- "$needle" <<< "$out"; then printf 'FAIL  mutant %s SURVIVED (the row still holds)\n' "$name"; fails=$((fails + 1))
         else printf 'ok    mutant %s killed\n' "$name"; fi
     }
+    # R4 (FS-0422 / Neon FAIL on ebbd4c5203): the epoch is read from ORIGIN/MAIN's pin, never this branch's toml; a row's
+    # epoch is the pins its CITED LINES contain (content), never a free-text tag. Pins: A=OLD (oldest), B=OLD2 (current on
+    # main), C=CUR (main build). Main = build C, superseded "A B". Each case: NAME-main-ledger.txt / NAME-main-pin.toml.
+    r4fix() {
+        local d="$TMP/$1"
+        mkdir -p "$d/scripts" "$d/evidence/parity" || return 2
+        printf '[comparator]\nbuild_commit = "%s"\nsuperseded_commits = "%s %s"\n' "$CUR" "$OLD" "$OLD2" > "$d/scripts/llama_pin.toml"
+        printf 'measured 2026-08-24 against llama.cpp %s: 0.59x\n' "$OLD" > "$d/evidence/parity/frozen-a.md"
+        printf 'measured 2026-09-01 against llama.cpp %s: 0.61x\n' "$OLD2" > "$d/evidence/parity/current-b.md"
+        printf 'evidence/parity/frozen-a.md\thistorical\tdated 2026-08-24\t%s\nevidence/parity/current-b.md\thistorical\tdated 2026-09-01\t%s\n' "$(pin_line "$d" evidence/parity/frozen-a.md)" "$(pin_line "$d" evidence/parity/current-b.md)" > "$d/scripts/comparator_pin_citations.txt"
+        cp "$d/scripts/comparator_pin_citations.txt" "$TMP/$1-main-ledger.txt"; cp "$d/scripts/llama_pin.toml" "$TMP/$1-main-pin.toml"
+        git -C "$d" init -q && git -C "$d" add -A && git -C "$d" commit -q -m fx || return 2
+    }
+    r4row() { # NAME REL MEASURE-LINE WHY: append a ledger row whose file is written with MEASURE-LINE
+        printf '%s\n' "$3" > "$TMP/$1/$2" && printf '%s\thistorical\t%s\t%s\n' "$2" "$4" "$(pin_line "$TMP/$1" "$2")" >> "$TMP/$1/scripts/comparator_pin_citations.txt"
+        git -C "$TMP/$1" add -A
+    }
+    r4bump() { # NAME: the PR supersedes main's build C (build D, superseded "A B C") and ledgers the new epoch's citation
+        printf '[comparator]\nbuild_commit = "%s"\nsuperseded_commits = "%s %s %s"\n' "$CUR2" "$OLD" "$OLD2" "$CUR" > "$TMP/$1/scripts/llama_pin.toml"
+        r4row "$1" evidence/parity/new-c.md "measured against llama.cpp $CUR: 0.7x" "dated 2026-12-06 (new epoch)"
+    }
+    r4fix a && expect 'R4-a control: the branch equals origin/main -> green' "$TMP/a" 0 'every one ledgered' "$TMP/a-main-ledger.txt" "$TMP/a-main-pin.toml"
+    r4fix b && r4row b evidence/parity/grow-b.md "measured against llama.cpp $OLD2: 0.6x" "dated 2026-12-06"
+    expect 'R4-b growth in the CURRENT epoch over the cap -> RED (the cap is shrink-only)' "$TMP/b" 1 "R4 the ledger GREW against origin/main (current epoch ${OLD2:0:7})" "$TMP/b-main-ledger.txt" "$TMP/b-main-pin.toml"
+    r4fix c && printf 'evidence/parity/frozen-a.md\thistorical\tdated 2026-08-25\t%s\nevidence/parity/current-b.md\thistorical\tdated 2026-09-01\t%s\n' "$(pin_line "$TMP/c" evidence/parity/frozen-a.md)" "$(pin_line "$TMP/c" evidence/parity/current-b.md)" > "$TMP/c/scripts/comparator_pin_citations.txt"
+    expect 'R4-c an entry on main edited in place (why rewritten) -> RED' "$TMP/c" 1 'R4 evidence/parity/frozen-a.md is ledgered on origin/main and changed here' "$TMP/c-main-ledger.txt" "$TMP/c-main-pin.toml"
+    r4fix d && printf 'evidence/parity/current-b.md\thistorical\tdated 2026-09-01\t%s\n' "$(pin_line "$TMP/d" evidence/parity/current-b.md)" > "$TMP/d/scripts/comparator_pin_citations.txt"
+    expect 'R4-d a frozen row deleted while its file still cites -> RED' "$TMP/d" 1 'R4 evidence/parity/frozen-a.md left the ledger while it still cites' "$TMP/d-main-ledger.txt" "$TMP/d-main-pin.toml"
+    r4fix e && printf '[comparator]\nbuild_commit = "%s"\nsuperseded_commits = "%s %s"\n' "$CUR" "$OLD2" "$OLD" > "$TMP/e/scripts/llama_pin.toml" && r4row e evidence/parity/grow-a.md "measured against llama.cpp $OLD: 0.5x" "dated 2026-12-06"
+    expect 'R4-e reordering superseded_commits + adding an OLDER-epoch row -> RED (order cannot unfreeze)' "$TMP/e" 1 'R4 frozen: evidence/parity/grow-a.md cites an older epoch' "$TMP/e-main-ledger.txt" "$TMP/e-main-pin.toml"
+    r4fix f && r4bump f
+    expect 'R4-f a real pin bump re-baselines: the new epoch starts at 0 on main -> green' "$TMP/f" 0 'every one ledgered' "$TMP/f-main-ledger.txt" "$TMP/f-main-pin.toml"
+    r4fix g && r4bump g && r4row g evidence/parity/grow-b2.md "measured against llama.cpp $OLD2: 0.6x" "dated 2026-12-06"
+    expect 'R4-g a pin bump that ALSO grows the old current epoch -> R4 frozen' "$TMP/g" 1 'R4 frozen: evidence/parity/grow-b2.md cites an older epoch' "$TMP/g-main-ledger.txt" "$TMP/g-main-pin.toml"
+    r4fix h && r4row h evidence/parity/spoof-a.md "measured against llama.cpp $OLD: 0.5x" "dated 2026-12-06 [$OLD2]"
+    expect 'R4-h a free-text tag claiming the current epoch does not unfreeze an OLD-pin row -> R4 frozen' "$TMP/h" 1 'R4 frozen: evidence/parity/spoof-a.md cites an older epoch' "$TMP/h-main-ledger.txt" "$TMP/h-main-pin.toml"
+    r4fix i && printf '[comparator]\nbuild_commit = "%s"\nsuperseded_commits = "%s %s"\n' "$CUR2" "$OLD" "$OLD2" > "$TMP/i/scripts/llama_pin.toml"
+    expect 'R4-i a build bump that supersedes nothing new -> RED' "$TMP/i" 1 'supersedes nothing new' "$TMP/i-main-ledger.txt" "$TMP/i-main-pin.toml"
+    r4fix j && printf '[comparator]\nbuild_commit = "%s"\nsuperseded_commits = "%s"\n' "$CUR" "$OLD" > "$TMP/j/scripts/llama_pin.toml"
+    expect 'R4-j a branch that drops a superseded pin -> RED (superseded pins only grow)' "$TMP/j" 1 "drops $OLD2" "$TMP/j-main-ledger.txt" "$TMP/j-main-pin.toml"
+    r4fix k
+    expect 'R4-k no origin/main pin to read the epoch from -> RED' "$TMP/k" 1 'no origin/main scripts/llama_pin.toml' "$TMP/k-main-ledger.txt" -
+    r4fix l && r4bump l && printf '[comparator]\nbuild_commit = "%s"\nsuperseded_commits = "%s %s %s %s"\n' "$CUR2" "$OLD" "$OLD2" "$CUR" "deadbeef1" > "$TMP/l/scripts/llama_pin.toml"
+    expect 'R4-l a forged bump: a fake pin rides along a real bump -> RED' "$TMP/l" 1 'is not the replaced build' "$TMP/l-main-ledger.txt" "$TMP/l-main-pin.toml"
+    r4fix m && rm -f "${TMP:?}/m/evidence/parity/frozen-a.md" && printf 'evidence/parity/current-b.md\thistorical\tdated 2026-09-01\t%s\n' "$(pin_line "$TMP/m" evidence/parity/current-b.md)" > "$TMP/m/scripts/comparator_pin_citations.txt"
+    expect 'R4-m a frozen row AND its file deleted together -> RED' "$TMP/m" 1 'deleted frozen history' "$TMP/m-main-ledger.txt" "$TMP/m-main-pin.toml"
+    r4fix n && : > "$TMP/n-main-pin.toml"
+    expect 'R4-n an empty origin/main pin fails closed, not open -> RED' "$TMP/n" 1 'is unreadable' "$TMP/n-main-ledger.txt" "$TMP/n-main-pin.toml"
+    r4fix o && printf 'measured against llama.cpp %s: 0.6x\n' "$OLD2" > "$TMP/o/evidence/parity/grow-eof.md" \
+        && printf 'evidence/parity/grow-eof.md\thistorical\tdated 2026-12-06\t%s' "$(pin_line "$TMP/o" evidence/parity/grow-eof.md)" >> "$TMP/o/scripts/comparator_pin_citations.txt" \
+        && git -C "$TMP/o" add -A
+    expect 'R4-o current-epoch growth appended WITHOUT trailing newline -> RED (no EOF bypass)' "$TMP/o" 1 "R4 the ledger GREW against origin/main (current epoch ${OLD2:0:7})" "$TMP/o-main-ledger.txt" "$TMP/o-main-pin.toml"
+    r4fix p && printf 'measured against llama.cpp %s: 0.5x\n' "$OLD" > "$TMP/p/evidence/parity/frozen-eof.md" \
+        && printf 'evidence/parity/frozen-eof.md\thistorical\tdated 2026-12-06\t%s' "$(pin_line "$TMP/p" evidence/parity/frozen-eof.md)" >> "$TMP/p/scripts/comparator_pin_citations.txt" \
+        && git -C "$TMP/p" add -A
+    expect 'R4-p older-epoch frozen row appended WITHOUT trailing newline -> RED (no EOF bypass)' "$TMP/p" 1 'R4 frozen: evidence/parity/frozen-eof.md cites an older epoch' "$TMP/p-main-ledger.txt" "$TMP/p-main-pin.toml"
+    r4fix q && printf 'measured just now against llama.cpp %s: CURRENT\n' "$OLD2" >> "$TMP/q/evidence/parity/frozen-a.md" \
+        && printf 'evidence/parity/frozen-a.md\thistorical\tdated 2026-12-06\t%s\n' "$(pin_line "$TMP/q" evidence/parity/frozen-a.md)" >> "$TMP/q/scripts/comparator_pin_citations.txt" \
+        && git -C "$TMP/q" add -A
+    expect 'R4-q duplicate ledger path rewriting a frozen origin/main row -> RED' "$TMP/q" 1 'R4 duplicate ledger entry evidence/parity/frozen-a.md' "$TMP/q-main-ledger.txt" "$TMP/q-main-pin.toml"
+    utf16be() { local s=$1 i; for ((i=0; i<${#s}; i++)); do printf '\0%s' "${s:i:1}"; done; printf '\0\n'; }
+    r4fix r && printf '[comparator]\nbuild_commit = "%s"\nsuperseded_commits = "%s %s %s"\n' "$CUR2" "$OLD" "$OLD2" "$CUR" > "$TMP/r/scripts/llama_pin.toml" \
+        && utf16be "dated 2026-12-06, comparator $CUR" > "$TMP/r/evidence/parity/u16-c.md" \
+        && printf 'evidence/parity/u16-c.md\thistorical\tdated 2026-12-06 (UTF-16 new epoch)\t%s\n' "$(pin_line "$TMP/r" evidence/parity/u16-c.md)" >> "$TMP/r/scripts/comparator_pin_citations.txt" \
+        && git -C "$TMP/r" add -A
+    expect 'R4-r real pin bump with a UTF-16-BE record citing replaced build -> green' "$TMP/r" 0 'every one ledgered' "$TMP/r-main-ledger.txt" "$TMP/r-main-pin.toml"
+    r4fix s && printf '[comparator]\nbuild_commit = "%s"\nsuperseded_commits = "%s %s %s"\n' "${OLD:0:7}" "$OLD" "$OLD2" "$CUR" > "$TMP/s/scripts/llama_pin.toml"
+    expect 'R4-s build bump rolling back to 7-char prefix of a superseded pin -> RED' "$TMP/s" 1 "R4 build_commit ${OLD:0:7} matches superseded pin" "$TMP/s-main-ledger.txt" "$TMP/s-main-pin.toml"
+    # R4-t (#8055 review, :170): the LIVE tree run, with no origin/main ledger, must FAIL CLOSED, not print BOOTSTRAP and pass.
+    mkdir -p "$TMP/t/scripts" && cp "$ROOT/scripts/check_comparator_pin_citations.sh" "$TMP/t/scripts/check_comparator_pin_citations.sh" && cp "$ROOT/$PIN_REL" "$TMP/t/$PIN_REL" && cp "$ROOT/$LEDGER_REL" "$TMP/t/$LEDGER_REL" \
+        && git -C "$TMP/t" init -q 2> /dev/null
+    # a CLEAN scratch tree (header-only ledger, so no R1/R2 noise): rc 1 can then come only from the missing origin/main ledger
+    grep '^#' "$ROOT/$LEDGER_REL" > "$TMP/t/$LEDGER_REL" && git -C "$TMP/t" add -A && git -C "$TMP/t" -c user.name=t -c user.email=t@t commit -q -m t 2> /dev/null
+    tout=$(LEDMISS=1 bash "$TMP/t/scripts/check_comparator_pin_citations.sh" 2>&1); trc=$?
+    [ "$trc" != 0 ] && grep -qF -- 'FAIL  R4 no origin/main' <<< "$tout"; row 'R4-t live run with no origin/main ledger -> RED (fails closed, no BOOTSTRAP pass)' $? "rc=$trc: $(tr '\n' '|' <<< "$tout" | cut -c1-200)"
+    git -C "$TMP/t" update-ref refs/remotes/origin/main HEAD
+    tout=$(LEDMISS=1 bash "$TMP/t/scripts/check_comparator_pin_citations.sh" 2>&1); trc=$?
+    [ "$trc" = 0 ] && ! grep -qF -- 'FAIL  R4' <<< "$tout"; row 'R4-u control: the same clean scratch repo WITH origin/main carrying the ledger (inherited LEDMISS=1 ignored) -> green' $? "rc=$trc: $(tr '\n' '|' <<< "$tout" | cut -c1-200)"
     mutant drop-r1 '    if rel not in led:
         print(f"FAIL  R1' '    if False:
         print(f"FAIL  R1' 1 'R1 evidence/parity/new-receipt.json:1' "$TMP/c2"
@@ -360,7 +531,6 @@ PY
     mutant nul-skip '    if text is None: continue' '    if text is None or b"\0" in raw[:4096]: continue' 1 'R1 evidence/parity/nul.md:1' "$TMP/c18"
     mutant utf8-only 'ENCS = ("utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be")' 'ENCS = ("utf-8",)' 1 'R1 evidence/parity/u16.md:1' "$TMP/c19"
     mutant count-only '    if pinned[rel] != pin:' '    if pinned[rel].split(":")[0] != pin.split(":")[0]:' 1 'EDITED in place' "$TMP/c17"
-    mutant drop-r4 '    if mled is not None and len(led) > len(mled):' '    if False:' 1 'R4 the ledger GREW' "$TMP/c6" "$TMP/c6/main-ledger.txt"
     mutant shape-exempt 'pin_rel):' 'pin_rel) or rel.startswith("docs/roadmaps/entries/PMAT-"):' 1 'R1 docs/roadmaps/entries/PMAT-9.yaml:1' "$TMP/c11"
     mutant prefix-exempt 'pin_rel):' 'pin_rel) or rel.startswith(("docs/roadmaps/", "docs/audits/quorum-")):' 1 'R1 docs/roadmaps/entries/PLANTED.yaml:1' "$TMP/c12"
     CLS='$1==p&&$2=="historical"{h=1}'
@@ -402,6 +572,15 @@ PY
     unset COPY_ANCHOR
     mutant full-sha-only 'pats = [re.compile(r"(?<![0-9a-f])" + re.escape(s[:7]) + r"[0-9a-f]*") for s in sup]' 'pats = [re.compile(r"(?<![0-9a-f])" + re.escape(s) + r"(?![0-9a-f])") for s in sup]' 1 'R1 evidence/parity/abbrev.md:1' "$TMP/c3"
 
+    mutant r4-drop-current 'pin_same "$t" "$mlast" && {' 'false && {' 1 'R4 the ledger GREW against origin/main (current epoch' "$TMP/b" "$TMP/b-main-ledger.txt" "$TMP/b-main-pin.toml"
+    mutant r4-drop-dropped '[ "$k" = 1 ] || { printf '"'"'FAIL  R4 superseded_commits on this branch drops' '[ "$k" = 0 ] || { printf '"'"'FAIL  R4 superseded_commits on this branch drops' 1 "drops $OLD2" "$TMP/j" "$TMP/j-main-ledger.txt" "$TMP/j-main-pin.toml"
+    mutant r4-drop-forged 'elif [ "${#fresh[@]}" -ne 1 ] || ! pin_same' 'elif false || ! pin_same' 1 'is not the replaced build' "$TMP/l" "$TMP/l-main-ledger.txt" "$TMP/l-main-pin.toml"
+    mutant r4-drop-deleted 'elif [ ! -f "$r/$rel" ]; then' 'elif false; then' 1 'deleted frozen history' "$TMP/m" "$TMP/m-main-ledger.txt" "$TMP/m-main-pin.toml"
+    mutant r4-drop-empty 'if ! pin_ok "$mb" || [ "${#MS[@]}" -eq 0 ]; then' 'if false; then' 1 'is unreadable' "$TMP/n" "$TMP/n-main-ledger.txt" "$TMP/n-main-pin.toml"
+    mutant r4-drop-eof-read 'while IFS= read -r brow || [ -n "$brow" ]; do' 'while IFS= read -r brow; do' 1 'R4 the ledger GREW against origin/main (current epoch' "$TMP/o" "$TMP/o-main-ledger.txt" "$TMP/o-main-pin.toml"
+    mutant r4-drop-dup 'if (++seen[$1] == 2) print $1' 'if (0) print $1' 1 'R4 duplicate ledger entry evidence/parity/frozen-a.md' "$TMP/q" "$TMP/q-main-ledger.txt" "$TMP/q-main-pin.toml"
+    mutant r4-drop-u16 ' || LC_ALL=C grep -aEq -- "(^|[^0-9a-f])${u:0:7}" < <(tr -d '"'"'\0'"'"' < "$r/$1")' '' 0 'every one ledgered' "$TMP/r" "$TMP/r-main-ledger.txt" "$TMP/r-main-pin.toml"
+    mutant r4-drop-rollback 'pin_same "$b" "$s" && { printf '"'"'FAIL  R4 build_commit' 'false && { printf '"'"'FAIL  R4 build_commit' 1 "R4 build_commit ${OLD:0:7} matches superseded pin" "$TMP/s" "$TMP/s-main-ledger.txt" "$TMP/s-main-pin.toml"
     [ "$fails" -eq 0 ] || { printf '\nSELF-TEST FAILED (%s of %s)\n' "$fails" "$rows"; exit 1; }
     printf '\nSELF-TEST PASSED (%s rows and mutants)\n' "$rows"
     exit 0
@@ -411,14 +590,23 @@ fi
 
 # ---- the tree --------------------------------------------------------------------------------
 printf '=== one comparator pin is cited; every other is dated history or a fixture, by file (#3741) ===\n'
+LEDMISS=0
 MAINL=$(mktemp) || exit 2
-if git -C "$ROOT" cat-file -e "origin/main:$LEDGER_REL" 2> /dev/null; then
-    git -C "$ROOT" show "origin/main:$LEDGER_REL" > "$MAINL"
+if git -C "$ROOT" cat-file -e "origin/main:$LEDGER_REL" 2> /dev/null && git -C "$ROOT" show "origin/main:$LEDGER_REL" > "$MAINL" 2> /dev/null; then
+    :
 else
-    printf '!     BOOTSTRAP: %s is not on origin/main yet, so the shrink-only floor has no comparand this run\n' "$LEDGER_REL"
-    rm -f -- "$MAINL"; MAINL=-
+    printf 'FAIL  R4 no origin/main %s: the shrink-only floor has no comparand, so R4 fails closed (the ledger is on main; an unreadable one is not a bootstrap)\n' "$LEDGER_REL"
+    rm -f -- "$MAINL"; MAINL=-; LEDMISS=1
 fi
-judge "$ROOT" "$MAINL"; rc=$?
+MAINP=$(mktemp) || exit 2
+if git -C "$ROOT" cat-file -e "origin/main:$PIN_REL" 2> /dev/null; then
+    git -C "$ROOT" show "origin/main:$PIN_REL" > "$MAINP"
+else
+    MAINP=-
+fi
+judge "$ROOT" "$MAINL" "$MAINP"; rc=$?
+[ "${LEDMISS:-0}" = 1 ] && rc=1
 [ "$MAINL" = - ] || rm -f -- "$MAINL"
+[ "$MAINP" = - ] || rm -f -- "$MAINP"
 [ "$rc" -eq 0 ] && printf 'PASS\n' || printf 'FAIL  (rc=%s)\n' "$rc"
 exit "$rc"

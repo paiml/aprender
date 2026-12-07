@@ -68,6 +68,8 @@ jobs:
     runs-on: [self-hosted, Linux, X64, clean-room]
     permissions:
       contents: read
+      issues: write
+      actions: read
     timeout-minutes: 60
     concurrency:
       group: perf-intel
@@ -474,6 +476,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      issues: write
     timeout-minutes: 45
     env:
       IMAGE: localhost:5000/sovereign-ci:stable
@@ -765,7 +768,7 @@ jobs:
           set -euo pipefail
           API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
           if ! LAST=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-                   "$API/actions/workflows/mutants-nightly.yml/runs?branch=main&status=success&per_page=1" \
+                   "$API/actions/workflows/nightly-quality.yml/runs?branch=main&status=success&per_page=1" \
                  | python3 -c 'import json,sys; r=json.load(sys.stdin)["workflow_runs"]; print(r[0]["head_sha"] if r else "")'); then
             echo "::error::could not list successful mutants-nightly runs -- refusing to guess a base"
             exit 1
@@ -841,7 +844,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read
+      actions: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1328,6 +1331,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v7
       - name: The reuse key's case table and the fat-wait cancel check (hermetic)
@@ -1354,6 +1358,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v7
       - name: Self-test (planted violation RED) then audit the real specs
@@ -1388,6 +1393,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v7
       - name: Status headers valid (falsifier first, then the real tree)
@@ -1413,6 +1419,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v7
       - name: Spec-sweep rules (falsifier first, then the real tree)
@@ -1438,6 +1445,10 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      checks: read
+      pull-requests: read
+      issues: write
+      actions: write
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     env:
       LAB_TICKET_TITLE: 'LAB: pr-review-quorum present - nightly receipt check of merged PRs'
@@ -1513,9 +1524,9 @@ jobs:
           set -euo pipefail
           # This night is not green (the step runs on failure only); the six before
           # it are the newest completed scheduled runs, newest first.
-          mapfile -t prev < <(gh run list --workflow pr-review-quorum.yml --event schedule \
+          mapfile -t prev < <(gh run list --workflow nightly-quality.yml --event schedule \
                                 --status completed --limit 6 --json conclusion --jq '.[].conclusion')
           if bash scripts/review_receipts_nightly.sh --seven-nights failure "${prev[@]}"; then
-            gh workflow disable pr-review-quorum.yml
-            echo "::warning::seven nights not green in a row: pr-review-quorum is disabled until its owner runs: gh workflow enable pr-review-quorum.yml"
+            gh workflow disable nightly-quality.yml
+            echo "::warning::seven nights not green in a row: nightly-quality is disabled until its owner runs: gh workflow enable nightly-quality.yml"
           fi

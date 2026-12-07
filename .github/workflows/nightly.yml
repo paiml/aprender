@@ -34,7 +34,6 @@ on:
           - nightly
           - deep
           - examples
-          - dogfood
           - models
           - release-gates
           - release-lanes
@@ -48,14 +47,6 @@ on:
         required: false
         default: ""
         type: string
-      plant:
-        description: "dogfood: falsifier (none | bashrs)"
-        required: false
-        default: "none"
-        type: choice
-        options:
-          - none
-          - bashrs
       plant_red:
         description: "models: planted failure (report red whatever the bundle says)"
         required: false
@@ -590,146 +581,6 @@ jobs:
     if: ((github.event_name == 'schedule' && github.event.schedule == '30 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'examples'))
     permissions:
       contents: read
-  dogfood-night:
-    runs-on: [self-hosted, Linux, X64, clean-room, yoga]
-    timeout-minutes: 75
-    outputs:
-      sha: ${{ steps.pick.outputs.sha }}
-    steps:
-      - uses: actions/checkout@v7
-        timeout-minutes: 10
-        with:
-          sparse-checkout: |
-            scripts/release/dogfood_night_sha.sh
-            .github/workflows/dogfood-nightly.yml
-          sparse-checkout-cone-mode: false
-      - name: The night-commit pick (case table and mutants first)
-        timeout-minutes: 5
-        run: setsid --wait bash scripts/release/dogfood_night_sha.sh --self-test
-      - name: Resolve C
-        timeout-minutes: 60
-        id: pick
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          set -uo pipefail
-          if [ "$EVENT" != schedule ]; then
-            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"; echo "dispatch: measuring $GITHUB_SHA"; exit 0
-          fi
-          # One read every 5 minutes (GH-1), at most 12: tonight's nightly.yml run is created
-          # within minutes of this one or the lane is not_measured, never a guess.
-          for i in $(seq 1 12); do
-            rc=0; sha=$(bash scripts/release/dogfood_night_sha.sh --now "$(date -u +%s)") || rc=$?
-            [ "$rc" -ne 1 ] && break
-            [ "$i" -lt 12 ] && sleep 300
-          done
-          [ "$rc" -eq 0 ] || { echo "::error::no night commit (rc=$rc); dogfood is not_measured tonight"; exit 1; }
-          if [ "$sha" != "$GITHUB_SHA" ]; then
-            echo "::warning::C=$sha is not this run's commit $GITHUB_SHA (a merge landed between the two dispatches); measuring C"
-          fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"; echo "C: $sha"
-    if: (github.event_name == 'workflow_dispatch' && inputs.lane == 'dogfood')
-    permissions:
-      contents: read
-      issues: read
-      actions: read
-  dogfood:
-    needs: dogfood-night
-    runs-on: [self-hosted, Linux, X64, clean-room, yoga]
-    timeout-minutes: 420
-    env:
-      PLANT: ${{ github.event.inputs.plant || 'none' }}
-    steps:
-      - uses: actions/checkout@v7
-        timeout-minutes: 10
-        with:
-          ref: ${{ needs.dogfood-night.outputs.sha }}
-          fetch-depth: 0
-          clean: false
-      - name: No registry token is reachable (case table, then this job)
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          setsid --wait bash scripts/check_no_registry_token.sh
-          . scripts/lib/no_registry_token.sh
-          no_registry_token || { echo "::error::a registry token is reachable; refusing to run"; exit 2; }
-          echo "no-token: none reachable (environment, cargo credentials files, cargo config token)"
-      - name: Plant the falsifier (dispatch with plant=bashrs only)
-        timeout-minutes: 5
-        if: env.PLANT == 'bashrs'
-        run: |
-          set -euo pipefail
-          mkdir -p scripts/planted
-          # The shape of dogfood.sh's own bashrs positive control: a timestamp landing in an
-          # artifact's name, which bashrs DET002 flags (a timestamp only echoed is not a finding).
-          cat > scripts/planted/det002.sh <<'PLANT'
-          #!/bin/sh
-          STAMP=$(date +%s%N)
-          cp build.log "out/report_$STAMP.log"
-          PLANT
-          git add scripts/planted/det002.sh
-          git -c user.name=dogfood-nightly -c user.email=noreply@paiml.com \
-            commit -q -m "planted: DET002 falsifier (job-local, never pushed)"
-          echo "planted at $(git rev-parse --short HEAD)"
-      - name: The train target (lowest open X.Y.Z milestone above the newest final tag)
-        timeout-minutes: 10
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -uo pipefail
-          setsid --wait bash scripts/check_release_train_version.sh
-          . scripts/release/lib_release_params.sh || exit 2
-          # A failed read or an empty set leaves the target unset: dogfood's version row is then
-          # NOT_MEASURED, which is red. It is never defaulted here.
-          if got=$(release_train_version "$GITHUB_WORKSPACE"); then
-            read -r tv tms tlast <<< "$got"
-            echo "train target: V=$tv milestone=#$tms last final tag=v$tlast"
-            echo "DOGFOOD_TARGET_VERSION=$tv" >> "$GITHUB_ENV"
-          else
-            echo "::warning::train target NOT_MEASURED (see the line above); the version row will read red"
-          fi
-      - name: dogfood --phase nightly, tree clean, then preflight R5 must refuse it
-        timeout-minutes: 300
-        run: |
-          set -uo pipefail
-          mkdir -p "$RUNNER_TEMP/dogfood"
-          # The receipt stamp is pinned here so the upload names TONIGHT's receipt only. clean: false on
-          # a persistent runner keeps older .dogfood/receipt-*.json files, and a glob would upload them and
-          # satisfy if-no-files-found with a receipt from another night.
-          SOURCE_DATE_EPOCH=$(date -u +%s); export SOURCE_DATE_EPOCH
-          ts=$(date -u -d @"$SOURCE_DATE_EPOCH" +%Y%m%dT%H%M%SZ)
-          # The shell runs under bash -e: a bare `cmd; rc=$?` ends the step on a non-zero cmd (#7291). `|| rc=$?` keeps -e quiet.
-          rc=0; bash scripts/dogfood.sh --phase nightly > "$RUNNER_TEMP/dogfood/dogfood-nightly.log" 2>&1 || rc=$?
-          if [ -f ".dogfood/receipt-$ts.json" ]; then cp ".dogfood/receipt-$ts.json" "$RUNNER_TEMP/dogfood/receipt-$ts.json"; else echo "::error::dogfood wrote no receipt-$ts.json tonight (rc=$rc)"; norcpt=1; fi
-          tail -n 40 "$RUNNER_TEMP/dogfood/dogfood-nightly.log"
-          [ "$rc" -eq 0 ] || bash scripts/dogfood_nightly_explain.sh "$RUNNER_TEMP/dogfood/dogfood-nightly.log" "$rc"
-          dirty=$(git status --porcelain)
-          [ -z "$dirty" ] || { echo "::error::tree dirty after dogfood: $(printf '%s' "$dirty" | head -3 | tr '\n' ' ')"; exit 1; }
-          # Negative control, run whatever the verdict: a nightly receipt is never a release receipt.
-          r5=0; setsid --wait bash scripts/check_publish_preflight.sh --receipt-only > "$RUNNER_TEMP/dogfood/dogfood-r5.log" 2>&1 || r5=$?
-          tail -n 2 "$RUNNER_TEMP/dogfood/dogfood-r5.log"
-          if [ "$r5" -eq 0 ] || ! grep -q 'is a --phase nightly receipt' "$RUNNER_TEMP/dogfood/dogfood-r5.log"; then
-            echo "::error::R5 did not refuse the nightly receipt (rc=$r5): a nightly receipt would pass a publish"; exit 1
-          fi
-          [ -z "${norcpt:-}" ] || exit 1
-          [ "$rc" -eq 0 ] || { echo "::error::dogfood nightly NO-GO rc=$rc at $(git rev-parse HEAD)"; exit 1; }
-          echo "DOGFOOD GO at $(git rev-parse HEAD) (R5 refuses the nightly receipt, as it must)"
-      - name: Publish tonight's receipt and the logs
-        timeout-minutes: 10
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: dogfood-receipt
-          path: |
-            ${{ runner.temp }}/dogfood/receipt-*.json
-            ${{ runner.temp }}/dogfood/*.log
-          if-no-files-found: error
-    if: (github.event_name == 'workflow_dispatch' && inputs.lane == 'dogfood')
-    permissions:
-      contents: read
-      issues: read
-      actions: read
   models-evidence:
     runs-on: [self-hosted, Linux, X64, clean-room]
     timeout-minutes: 25
@@ -798,6 +649,8 @@ jobs:
       IMAGE: localhost:5000/sovereign-ci:stable
     permissions:
       contents: read
+      actions: read
+      issues: write
     steps:
       - name: Pre-checkout ownership restore (EACCES self-heal)
         run: |
@@ -2308,7 +2161,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-      checks: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/download-artifact@v7
@@ -2326,7 +2179,7 @@ jobs:
   readiness-inputs:
     runs-on: [self-hosted, X64, Linux, clean-room, intel]
     timeout-minutes: 10
-    if: always() && ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'dogfood' || inputs.lane == 'models')))
+    if: always() && ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'models')))
     outputs:
       ok: ${{ steps.find.outputs.ok }}
       sha: ${{ steps.find.outputs.sha }}
@@ -2360,13 +2213,13 @@ jobs:
               echo "::notice::readiness not measured at ${SHA:0:12}: dogfood-receipt ${d:-absent}, models-t1 ${m:-absent}"
               echo "ok=no" >> "$GITHUB_OUTPUT"
           fi
-    needs: [dogfood, models]
+    needs: [models]
     permissions:
       contents: read
       actions: read
   readiness:
     needs: readiness-inputs
-    if: ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'dogfood' || inputs.lane == 'models'))) && needs.readiness-inputs.outputs.ok == 'yes'
+    if: ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'models'))) && needs.readiness-inputs.outputs.ok == 'yes'
     runs-on: [self-hosted, X64, Linux, clean-room, intel]
     timeout-minutes: 120
     env:

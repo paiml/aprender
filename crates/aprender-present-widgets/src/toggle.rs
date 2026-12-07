@@ -426,18 +426,17 @@ impl Brick for Toggle {
             presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("toggle"));
         let checked = if self.on { " checked" } else { "" };
         let disabled = if self.disabled { " disabled" } else { "" };
-        let aria_label = self
-            .accessible_name_value
-            .as_deref()
-            .or(if self.label.is_empty() {
-                None
-            } else {
-                Some(self.label.as_str())
-            })
-            .unwrap_or("");
-        let aria_label = presentar_core::html::escape_html(aria_label);
+        let aria_label = presentar_core::html::escape_html(self.accessible_name().unwrap_or(""));
+        let label_html = if self.label.is_empty() {
+            String::new()
+        } else {
+            format!(
+                r#"<label for="{test_id}">{}</label>"#,
+                presentar_core::html::escape_html(&self.label)
+            )
+        };
         format!(
-            r#"<input type="checkbox" role="switch" class="brick-toggle" data-testid="{test_id}" aria-label="{aria_label}"{checked}{disabled} />"#
+            r#"<input id="{test_id}" type="checkbox" role="switch" class="brick-toggle" data-testid="{test_id}" aria-label="{aria_label}"{checked}{disabled} />{label_html}"#
         )
     }
 

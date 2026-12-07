@@ -1078,7 +1078,7 @@ fn labels_eq(got: &Labels, want: &[&str]) -> bool {
 
 /// Labels that discriminate a self-hosted runner from the bare default pool (aprender#2269). GitHub adds
 /// self-hosted, Linux, X64, ARM64 and macOS to every runner, so a job naming only those lands on any of them.
-const DISCRIM: [&str; 17] = [
+const DISCRIM: [&str; 18] = [
     "clean-room",
     "cuda",
     "gpu",
@@ -1086,6 +1086,7 @@ const DISCRIM: [&str; 17] = [
     "ada",
     "blackwell",
     "gb10",
+    "gx10",
     "apple-silicon",
     "m4",
     "perf-solo",

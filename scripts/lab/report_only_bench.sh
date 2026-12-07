@@ -20,7 +20,7 @@ check() {
     done
     for f in $wf; do
         [ -r "$f" ] || continue
-        hits="$(grep -v '^[[:space:]]*#' "$f" | grep -v 'ch27_switch_unsloth' | grep -ci 'PMAT-728\|PMAT-715\|unsloth' || true)"
+        hits="$(grep -v '^[[:space:]]*#' "$f" | sed 's/\bch27_switch_unsloth\b//g' | grep -ci 'PMAT-728\|PMAT-715\|unsloth' || true)"
         if [ "$hits" -gt 0 ]; then echo "RED  $f runs a report-only bench on a PR/queue/release path ($hits lines)"; rc=1; fi
     done
     return "$rc"

@@ -136,8 +136,7 @@ no_auto_maintenance() {
     [ -s "$trace" ] && ! grep -qE '(maintenance run|gc) .*--auto' "$trace"
 }
 
-table() {
-    local lane a
+grp_green_usage() {
     # ---- the fixtures themselves ----
     fx quiet
     holds "fixture repos start no background maintenance" no_auto_maintenance
@@ -178,7 +177,10 @@ table() {
     fx dirty
     printf '# edit\n' >> "$W/Cargo.toml"
     row "dirty tracked Cargo.toml in the checkout is not what is judged" 0 "PROMOTE" --sha "$S" --receipts "$R"
+}
 
+grp_hide_sha() {
+    local flag
     # a hidden edit to a gate script must not decide the run: the gates run from a fresh worktree of the sha
     for flag in --assume-unchanged --skip-worktree; do
         fx "hide$flag"
@@ -204,7 +206,9 @@ table() {
 
     fx notacommit
     row "unknown sha refused" 1 "" --sha 0123456789abcdef0123456789abcdef01234567 --receipts "$R"
+}
 
+grp_version_tag() {
     # ---- (a) version and tag ----
     fx vmis
     row "--tag that differs from the workspace version refused" 1 "does not match" --sha "$S" --receipts "$R" --tag v0.72.3
@@ -236,35 +240,43 @@ table() {
     fx noorigin
     git -C "$W" remote set-url origin "$TMP/does-not-exist.git"
     row "origin unreachable refused" 1 "origin" --sha "$S" --receipts "$R"
+}
 
-    # ---- (b) receipts ----
-    for lane in clean-room models publish-dry-run; do
-        fx "miss-$lane"
-        rm -f -- "$R/$lane.json"
-        row "missing $lane receipt refused" 1 "$lane" --sha "$S" --receipts "$R"
-        fx "red-$lane"
-        rcpt "$lane" red "$S"
-        row "red $lane receipt refused" 1 "$lane" --sha "$S" --receipts "$R"
-        fx "nm-$lane"
-        rcpt "$lane" not_measured "$S"
-        row "not_measured $lane receipt refused" 1 "$lane" --sha "$S" --receipts "$R"
-        fx "other-$lane"
-        rcpt "$lane" green "$(printf 'a%.0s' $(seq 1 40))"
-        row "$lane receipt bound to another sha refused" 1 "$lane" --sha "$S" --receipts "$R"
-        fx "junk-$lane"
-        printf 'not json{' > "$R/$lane.json"
-        row "unreadable $lane receipt refused" 1 "$lane" --sha "$S" --receipts "$R"
-        fx "wronglane-$lane"
-        printf '{"lane":"other","sha":"%s","status":"green"}\n' "$S" > "$R/$lane.json"
-        row "$lane receipt naming another lane refused" 1 "$lane" --sha "$S" --receipts "$R"
-        fx "execred-$lane"
-        rcpt "$lane" red "$S"
-        row "red $lane receipt with --execute refused" 1 "$lane" --sha "$S" --receipts "$R" --execute
-        holds "red $lane --execute made no tag" no_local_tag
-    done
+check_receipt_lane() {
+    local lane=$1
+    fx "miss-$lane"
+    rm -f -- "$R/$lane.json"
+    row "missing $lane receipt refused" 1 "$lane" --sha "$S" --receipts "$R"
+    fx "red-$lane"
+    rcpt "$lane" red "$S"
+    row "red $lane receipt refused" 1 "$lane" --sha "$S" --receipts "$R"
+    fx "nm-$lane"
+    rcpt "$lane" not_measured "$S"
+    row "not_measured $lane receipt refused" 1 "$lane" --sha "$S" --receipts "$R"
+    fx "other-$lane"
+    rcpt "$lane" green "$(printf 'a%.0s' $(seq 1 40))"
+    row "$lane receipt bound to another sha refused" 1 "$lane" --sha "$S" --receipts "$R"
+    fx "junk-$lane"
+    printf 'not json{' > "$R/$lane.json"
+    row "unreadable $lane receipt refused" 1 "$lane" --sha "$S" --receipts "$R"
+    fx "wronglane-$lane"
+    printf '{"lane":"other","sha":"%s","status":"green"}\n' "$S" > "$R/$lane.json"
+    row "$lane receipt naming another lane refused" 1 "$lane" --sha "$S" --receipts "$R"
+    fx "execred-$lane"
+    rcpt "$lane" red "$S"
+    row "red $lane receipt with --execute refused" 1 "$lane" --sha "$S" --receipts "$R" --execute
+    holds "red $lane --execute made no tag" no_local_tag
+}
+
+grp_receipts_cleanroom() { check_receipt_lane clean-room; }
+grp_receipts_models()    { check_receipt_lane models; }
+grp_receipts_dryrun()    {
+    check_receipt_lane publish-dry-run
     fx nodir
     row "receipts directory absent refused" 1 "receipts" --sha "$S" --receipts "$TMP/nope"
+}
 
+grp_gates_policy() {
     fx cov
     printf '1\n' > "$W/fx-coverage-rc"
     bump "coverage gate red"
@@ -291,7 +303,22 @@ table() {
     bump "old version"
     row "a version the standing policy does not cover refused" 1 "policy" --sha "$S" --receipts "$R"
 
+    fx facade
+    sed -i '0,/^version = "0.72.2"/s//version = "9.9.9"/' "$W/Cargo.toml"
+    bump "facade version differs"
+    row "root [package] version differing from [workspace.package] refused" 1 "facade" --sha "$S" --receipts "$R"
+    fx facade-ws
+    printf '[package]\nname = "facade"\nversion.workspace = true\n\n[workspace.package]\nversion = "0.72.2"\n' > "$W/Cargo.toml"
+    bump "facade inherits"
+    row "[package] version.workspace = true is accepted" 0 "PROMOTE" --sha "$S" --receipts "$R"
+    fx facade-none
+    printf '[package]\nname = "facade"\n\n[workspace.package]\nversion = "0.72.2"\n' > "$W/Cargo.toml"
+    bump "facade no version"
+    row "[package] without any version refused" 1 "facade" --sha "$S" --receipts "$R"
+}
 
+grp_quorum_twodoc_models() {
+    local lane
     # ---- quorum findings: one document, the models go-string, the clean-room run, the facade, untracked files ----
     for lane in clean-room models publish-dry-run; do
         fx "twodoc-rg-$lane"
@@ -314,6 +341,9 @@ table() {
     fx mgo-host2
     jq '.hosts = ["lambda"]' "$R/models.json" > "$R/m" && mv "$R/m" "$R/models.json"
     row "models hosts list missing gx10 refused" 1 "models" --sha "$S" --receipts "$R"
+}
+
+grp_quorum_cleanroom() {
     fx cr-norun
     jq 'del(.run_id)' "$R/clean-room.json" > "$R/m" && mv "$R/m" "$R/clean-room.json"
     row "clean-room receipt without a run id refused" 1 "clean-room" --sha "$S" --receipts "$R"
@@ -333,20 +363,10 @@ table() {
     jq --arg s "$S" '.tested_shas = [$s, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]' "$R/clean-room.json" > "$R/m"
     mv "$R/m" "$R/clean-room.json"
     row "clean-room that tested more than exactly the sha refused" 1 "clean-room" --sha "$S" --receipts "$R"
+}
 
-    fx facade
-    sed -i '0,/^version = "0.72.2"/s//version = "9.9.9"/' "$W/Cargo.toml"
-    bump "facade version differs"
-    row "root [package] version differing from [workspace.package] refused" 1 "facade" --sha "$S" --receipts "$R"
-    fx facade-ws
-    printf '[package]\nname = "facade"\nversion.workspace = true\n\n[workspace.package]\nversion = "0.72.2"\n' > "$W/Cargo.toml"
-    bump "facade inherits"
-    row "[package] version.workspace = true is accepted" 0 "PROMOTE" --sha "$S" --receipts "$R"
-    fx facade-none
-    printf '[package]\nname = "facade"\n\n[workspace.package]\nversion = "0.72.2"\n' > "$W/Cargo.toml"
-    bump "facade no version"
-    row "[package] without any version refused" 1 "facade" --sha "$S" --receipts "$R"
-
+grp_dupkeys() {
+    local lane
     # ---- duplicate keys and run ids ----
     for lane in clean-room models publish-dry-run; do
         fx "dupkey-$lane"
@@ -362,12 +382,19 @@ table() {
     fx dupgo
     jq -c . "$R/models.json" | sed 's/"hosts":\["lambda","gx10"\]/"hosts":["lambda"],"hosts":["lambda","gx10"]/' > "$R/m" && mv "$R/m" "$R/models.json"
     row "models receipt with a duplicate array-valued key refused" 1 "models" --sha "$S" --receipts "$R"
+}
+
+grp_runids() {
+    local bad
     for bad in '4.2e1' '"42\n"' '"0"' '"042"' '"-5"' '42' '"4 2"' 'null'; do
         fx "runid-$bad"
         jq --argjson v "$bad" '.run_id = $v' "$R/clean-room.json" > "$R/m" && mv "$R/m" "$R/clean-room.json"
         row "clean-room run_id $bad refused" 1 "run_id" --sha "$S" --receipts "$R"
     done
+}
 
+grp_execute_body() {
+    local a a_rc
     # ---- (c) --execute ----
     fx exec
     a=$(cd "$W" && bash "$SUBJECT" --sha "$S" --receipts "$R" --execute 2>&1); a_rc=$?
@@ -399,6 +426,51 @@ table() {
     holds "script body holds no workflow dispatch, release, tag delete or force push" test "$a" = 0
 }
 
+table() {
+    local jobs="${PROMOTE_FALSIFY_JOBS:-4}"
+    # Reject empty, non-digit, and ALL-ZERO values (0, 00, ...): any of them would spin the slot wait forever.
+    case "$jobs" in ''|*[!0-9]*) echo "falsify_promote_nightly: PROMOTE_FALSIFY_JOBS='$jobs' is not a positive integer" >&2; fail=$((fail + 1)); return 1 ;; esac
+    [ -n "${jobs//0/}" ] || { echo "falsify_promote_nightly: PROMOTE_FALSIFY_JOBS='$jobs' is not a positive integer" >&2; fail=$((fail + 1)); return 1; }
+    local groups=(
+        grp_green_usage
+        grp_hide_sha
+        grp_version_tag
+        grp_receipts_cleanroom
+        grp_receipts_models
+        grp_receipts_dryrun
+        grp_gates_policy
+        grp_quorum_twodoc_models
+        grp_quorum_cleanroom
+        grp_dupkeys
+        grp_runids
+        grp_execute_body
+    )
+    local idx=0 fn gp gf
+    for fn in "${groups[@]}"; do
+        idx=$((idx + 1))
+        while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n || true; done
+        (
+            pass=0
+            fail=0
+            "$fn"
+            printf '%d %d\n' "$pass" "$fail" > "$TMP/grp.$idx.counts"
+        ) > "$TMP/grp.$idx.out" 2>&1 &
+    done
+    wait
+    idx=1
+    while [ "$idx" -le "${#groups[@]}" ]; do
+        [ -s "$TMP/grp.$idx.out" ] && cat "$TMP/grp.$idx.out"
+        if [ -s "$TMP/grp.$idx.counts" ] && read -r gp gf < "$TMP/grp.$idx.counts"; then
+            pass=$((pass + gp))
+            fail=$((fail + gf))
+        else
+            printf '  BROKE group #%d (%s) left no verdict\n' "$idx" "${groups[$((idx - 1))]}"
+            fail=$((fail + 1))
+        fi
+        idx=$((idx + 1))
+    done
+}
+
 run_table() {
     pass=0
     fail=0
@@ -409,20 +481,43 @@ run_table() {
 }
 
 mutants() {
-    local m names bad=0 mut n=0
+    local m names bad=0 mut n=0 jobs="${PROMOTE_FALSIFY_JOBS:-4}" idx=0 mrc
+    case "$jobs" in ''|*[!0-9]*) echo "falsify_promote_nightly: PROMOTE_FALSIFY_JOBS='$jobs' is not a positive integer" >&2; return 2 ;; esac
+    [ -n "${jobs//0/}" ] || { echo "falsify_promote_nightly: PROMOTE_FALSIFY_JOBS='$jobs' is not a positive integer" >&2; return 2; }
     names=$(grep -o '# CHK:[a-z_]*' "$SUBJECT" | sort -u | sed 's/# CHK://')
     [ -n "$names" ] || { echo "falsify_promote_nightly: no CHK markers in $SUBJECT -- nothing to mutate" >&2; return 1; }
     for m in $names; do
         n=$((n + 1))
-        mut="$TMP/mutant-$m.sh"
-        # replace the marked call with a no-op: the check is dropped, nothing else changes
-        sed "s/^\([[:space:]]*\)[^#]*# CHK:$m\$/\1: # dropped CHK:$m/" "$SUBJECT" > "$mut"
-        if cmp -s "$SUBJECT" "$mut"; then printf '  MUTANT %-22s did not apply\n' "$m"; bad=$((bad + 1)); continue; fi
-        if PROMOTE_SCRIPT="$mut" bash "${BASH_SOURCE[0]}" > "$TMP/mutant-$m.log" 2>&1; then
-            printf '  MUTANT %-22s SURVIVED (no row went red)\n' "$m"; bad=$((bad + 1))
+        idx=$n
+        while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n || true; done
+        (
+            mut="$TMP/mutant-$m.sh"
+            # replace the marked call with a no-op: the check is dropped, nothing else changes
+            sed "s/^\([[:space:]]*\)[^#]*# CHK:$m\$/\1: # dropped CHK:$m/" "$SUBJECT" > "$mut"
+            if cmp -s "$SUBJECT" "$mut"; then
+                printf '  MUTANT %-22s did not apply\n' "$m"; printf '1\n' > "$TMP/mrc.$idx"
+            elif PROMOTE_FALSIFY_JOBS=1 PROMOTE_SCRIPT="$mut" bash "${BASH_SOURCE[0]}" > "$TMP/mutant-$m.log" 2>&1; then
+                printf '  MUTANT %-22s SURVIVED (no row went red)\n' "$m"; printf '1\n' > "$TMP/mrc.$idx"
+            else
+                printf '  mutant %-22s caught\n' "$m"; printf '0\n' > "$TMP/mrc.$idx"
+            fi
+        ) > "$TMP/mres.$idx" 2>&1 &
+    done
+    wait
+    idx=1
+    while [ "$idx" -le "$n" ]; do
+        if [ -s "$TMP/mres.$idx" ]; then
+            cat "$TMP/mres.$idx"
+            mrc=$(cat "$TMP/mrc.$idx" 2>/dev/null || true)
+            if [ "$mrc" != "0" ]; then
+                [ -n "$mrc" ] || printf '  MUTANT #%d left no exit status\n' "$idx"
+                bad=$((bad + 1))
+            fi
         else
-            printf '  mutant %-22s caught\n' "$m"
+            printf '  MUTANT #%d left no verdict\n' "$idx"
+            bad=$((bad + 1))
         fi
+        idx=$((idx + 1))
     done
     printf 'falsify_promote_nightly: %s of %s mutants not caught\n' "$bad" "$n"
     [ "$bad" -eq 0 ]

@@ -46,6 +46,10 @@
 #       EXIT 0 · 2 not_measured (a read failed, or no commit both measured: the count resets) · 3.
 #   rehearse.sh --judge DIR      the verdict of a finished night (the --run prints it too)
 #   rehearse.sh --streak --commit REV --as-of YYYY-MM-DD --cache DIR [--repo DIR] [--history FILE] [--release-path]
+#   rehearse.sh --streak --build-streak --cache DIR [--history FILE] [--release-path]
+#       NIGHTLY-001 (#8010): with --build-streak, counts consecutive build-* tags whose clean-room check passed via
+#       nightly_greens.sh --build-streak (BUILD_WORKFLOW and CLEANROOM_CHECK read once from nightly_greens.sh; cold
+#       start fails closed). Without --build-streak, counts release-rehearsal-nightly.yml nights on REV's ids.
 #       the STREAK_NEED counting nights a pass on REV needs (C345 #4, Q9; one since C355 item 6). Each night records the tree id of
 #       scripts/release and the blob ids of the stop list and the policy file; a night counts only when
 #       its ids equal REV's (release day's), so any change to them resets the count. A night is keyed on
@@ -464,6 +468,97 @@ ids_diff() {
     printf '%s differ' "$out"
 }
 
+# build_streak_cfg -> "BUILD_WORKFLOW<TAB>CLEANROOM_CHECK" read once from nightly_greens.sh (NIGHTLY-001 #8010)
+build_streak_cfg() {
+    local ng="$SCRIPT_DIR/nightly_greens.sh" wf ck
+    [ -r "$ng" ] || { echo "nightly_greens.sh is missing" >&2; return 2; }
+    wf=$(sed -n 's/^BUILD_WORKFLOW="\([^"]*\)"$/\1/p' "$ng")
+    ck=$(sed -n 's/^CLEANROOM_CHECK="\([^"]*\)"$/\1/p' "$ng")
+    case "$wf" in ''|*[!A-Za-z0-9._-]*) echo "BUILD_WORKFLOW missing or invalid in nightly_greens.sh" >&2; return 2 ;; esac
+    case "$ck" in ''|*[!A-Za-z0-9._-]*) echo "CLEANROOM_CHECK missing or invalid in nightly_greens.sh" >&2; return 2 ;; esac
+    printf '%s\t%s\n' "$wf" "$ck"
+}
+
+# fetch_build_jobs CACHE RUN ATTEMPT RELPATH CHECK -> clean_room conclusion for job CHECK in RUN.ATTEMPT, cached.
+fetch_build_jobs() {
+    local cache=$1 id=$2 att=$3 relpath=$4 ck=$5 jf="$1/build-jobs/$2.$3.json" src="$1/build-jobs/$2.$3.json" o
+    if [ ! -s "$jf" ]; then
+        rate_ok "$relpath" || return 2
+        mkdir -p "$cache/build-jobs" || return 2
+        gh api "repos/$REPO/actions/runs/$id/attempts/$att/jobs?per_page=100" > "$jf.tmp" 2>/dev/null \
+            || { rm -f -- "$jf.tmp"; echo "build run $id jobs unread" >&2; return 2; }
+        src="$jf.tmp"
+    fi
+    o=$(jq -r --arg ck "$ck" 'if (.jobs | type) != "array" then error("no jobs")
+        elif (.total_count // 0) > (.jobs | length) then error("truncated")
+        else ([.jobs[] | select(.name == $ck)] | if length == 0 or any(.status != "completed") then ""
+          elif any(.conclusion == "failure") then "failure" elif any(.conclusion == "timed_out") then "timed_out"
+          elif any(.conclusion == "startup_failure") then "startup_failure"
+          elif all(.conclusion == "success") then "success" else (first(.[] | select(.conclusion != "success") | .conclusion) // "") end) end' "$src" 2>&1) || {
+        rm -f -- "$jf.tmp"
+        case "$o" in *truncated*) echo "build run $id jobs list truncated" >&2 ;; *) echo "build run $id jobs unreadable" >&2 ;; esac
+        return 2
+    }
+    [ "$src" = "$jf" ] || mv -- "$jf.tmp" "$jf" || return 2
+    printf '%s' "$o"
+}
+
+# fetch_build_history CACHE OUT RELPATH WF CHECK -> OUT: tag<TAB>created_at<TAB>clean_room for build-* runs of WF.
+fetch_build_history() {
+    local cache=$1 out=$2 relpath=$3 wf=$4 ck=$5 st hdr=() src="$1/build-runs.json" id tag ts co att greens=0 stopped=0 jst
+    local -A seen=()
+    rate_ok "$relpath" || return 2
+    [ -s "$cache/build-runs.etag" ] && [ -s "$cache/build-runs.json" ] && hdr=(-H "If-None-Match: $(cat "$cache/build-runs.etag")")
+    gh api -i "${hdr[@]}" "repos/$REPO/actions/workflows/$wf/runs?per_page=60" > "$cache/build-runs.http" 2>/dev/null
+    st=$(awk 'NR == 1 { print $2; exit }' "$cache/build-runs.http")
+    case $st in
+        200) awk 'f { print } /^\r?$/ { f = 1 }' "$cache/build-runs.http" > "$cache/build-runs.json.tmp" || return 2
+             awk 'tolower($1) == "etag:" { sub(/\r$/, ""); sub(/^[^:]*: */, ""); print; exit }' "$cache/build-runs.http" > "$cache/build-runs.etag.tmp"
+             src="$cache/build-runs.json.tmp" ;;
+        304) [ -s "$cache/build-runs.json" ] || { echo "HTTP 304 and no cached build runs" >&2; return 2; } ;;
+        *) echo "build workflow runs read: HTTP ${st:-none}" >&2; return 2 ;;
+    esac
+    jq -r '.workflow_runs | if type == "array" then .[] else error("no workflow_runs") end | select((.head_branch // "") | test("^build-")) | [.id, .head_branch, .created_at, (if (.conclusion // "") == "" then "-" else .conclusion end), .run_attempt] | @tsv' \
+        "$src" 2>/dev/null | LC_ALL=C sort -t $'\t' -k3,3r -k2,2r > "$cache/build-runs.tsv" \
+        || { rm -f -- "$cache/build-runs.json.tmp" "$cache/build-runs.etag.tmp"; echo "the build runs read is not a workflow_runs list" >&2; return 2; }
+    [ "$src" = "$cache/build-runs.json" ] || { mv -- "$cache/build-runs.json.tmp" "$cache/build-runs.json" && mv -- "$cache/build-runs.etag.tmp" "$cache/build-runs.etag"; } || return 2
+    printf 'tag\tcreated_at\tclean_room\n' > "$out" || return 2
+    while IFS=$'\t' read -r id tag ts co att; do
+        [ -n "$id" ] || continue
+        [ "$co" = - ] && co=""
+        case "$id:$att" in *[!0-9:]*|:*|*:) echo "build run row unreadable: id=$id attempt=$att" >&2; return 2 ;; esac
+        if [ -n "${seen[$tag]:-}" ]; then printf '%s\t%s\t%s\n' "$tag" "$ts" "$co" >> "$out"; continue; fi
+        seen[$tag]=1
+        [ "$stopped" = 1 ] || [ "$greens" -ge "$STREAK_NEED" ] && continue
+        case "$co:$att" in
+            success:1) jst=$(fetch_build_jobs "$cache" "$id" "$att" "$relpath" "$ck") || return 2
+                       printf '%s\t%s\t%s\n' "$tag" "$ts" "$jst" >> "$out"
+                       if [ "$jst" = success ]; then greens=$((greens + 1)); else stopped=1; fi ;;
+            success:*) printf '%s\t%s\tfailure\n' "$tag" "$ts" >> "$out"; stopped=1 ;;
+            *) printf '%s\t%s\t%s\n' "$tag" "$ts" "$co" >> "$out"; stopped=1 ;;
+        esac
+    done < "$cache/build-runs.tsv"
+}
+
+# streak_build HIST CACHE RELPATH -> delegates to nightly_greens.sh --build-streak and prints RECEIPT on rc 0.
+streak_build() {
+    local hist=$1 cache=$2 relpath=$3 cfg wf ck o rc=0 tag created
+    cfg=$(build_streak_cfg 2>&1) || { echo "not_measured: $cfg"; return 2; }
+    IFS=$'\t' read -r wf ck <<< "$cfg"
+    if [ -z "$hist" ]; then
+        hist="$cache/build-history.tsv"
+        o=$(fetch_build_history "$cache" "$hist" "$relpath" "$wf" "$ck" 2>&1) || { echo "not_measured: $o"; return 2; }
+    fi
+    o=$(bash "$SCRIPT_DIR/nightly_greens.sh" --build-streak --history "$hist") || rc=$?
+    printf '%s\n' "$o"
+    [ "$rc" = 0 ] || return "$rc"
+    tag=$(printf '%s\n' "$o" | sed -n 's/^ok .* ready: .* newest \([^ ]*\) .*/\1/p')
+    created=$(awk -F'\t' -v t="$tag" 'NR > 1 && $1 == t { print $2; exit }' "$hist")
+    [ -n "$tag" ] && [ -n "$created" ] \
+        || { echo "not_measured: nightly_greens.sh said ready, but its build tag is not in $hist"; return 2; }
+    printf 'RECEIPT build %s created %s check %s state success\n' "$tag" "$created" "$ck"
+}
+
 # streak --commit REV --as-of YYYY-MM-DD --cache DIR [--repo DIR] [--history FILE] -> the STREAK_NEED counting nights'
 # receipts a pass on REV needs (C345 #4, Q9; one since C355 item 6). REV's ids are release day's. A night on main (scheduled or dispatched) is keyed on its
 # own C, the commit its record names, never on the run's head_sha (the pick sets C behind main's head). It counts
@@ -472,7 +567,7 @@ ids_diff() {
 # the workflow's runs; the records are CACHE/rec (night_record). Writes only in DIR.
 # rc 0 ready (one RECEIPT line per counting night) · 1 not ready · 2 not_measured · 3 caller error
 streak() {
-    local rev="" repo="" hist="" asof="" cache="" relpath=0 target rc ids o hdr
+    local rev="" repo="" hist="" asof="" cache="" relpath=0 build_mode=0 target rc ids o hdr
     local id day co at hd prev="" last="" n=0 red=0 cut="" rated=0 c why
     while [ $# -gt 0 ]; do
         case $1 in
@@ -481,13 +576,19 @@ streak() {
                 case $1 in --commit) rev=$2 ;; --repo) repo=$2 ;; --history) hist=$2 ;; --as-of) asof=$2 ;; *) cache=$2 ;; esac
                 shift 2 ;;
             --release-path) relpath=1; shift ;;
+            --build-streak) build_mode=1; shift ;;
             *) die3 "unknown option $1" ;;
         esac
     done
-    [ -n "$rev" ] || die3 "--commit REV is required: the commit the pass starts on"
-    [[ $asof =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die3 "--as-of YYYY-MM-DD is required: a count is made for a named date"
     [ -n "$cache" ] || die3 "--cache DIR is required: the read and the history are written there and nowhere else"
     mkdir -p "$cache" || exit 2
+    if [ "$build_mode" = 1 ]; then
+        [ -z "$asof" ] || [[ $asof =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die3 "--as-of YYYY-MM-DD is required: a count is made for a named date"
+        streak_build "$hist" "$cache" "$relpath"
+        return $?
+    fi
+    [ -n "$rev" ] || die3 "--commit REV is required: the commit the pass starts on"
+    [[ $asof =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die3 "--as-of YYYY-MM-DD is required: a count is made for a named date"
     repo=${repo:-$(cd "$SCRIPT_DIR/../.." && pwd)}
     rev=$(git -C "$repo" rev-parse -q --verify "$rev^{commit}") || { echo "not_measured: no commit $rev in $repo"; return 2; }
     target=$(release_ids "$repo" "$rev" 2>&1) || { echo "not_measured: the pass commit's ids cannot be read: $target"; return 2; }
@@ -933,6 +1034,7 @@ selftest() {
     selftest_t2
     selftest_judge
     selftest_streak
+    selftest_build_streak
     selftest_pick
     selftest_lanes_argv
     selftest_after_c
@@ -1394,6 +1496,76 @@ GH
     printf '  %s streak rows\n' "$((pass + fail - p0))"
 }
 
+# --streak --build-streak (NIGHTLY-001 #8010): delegates to nightly_greens.sh --build-streak, reading BUILD_WORKFLOW
+# and CLEANROOM_CHECK once from nightly_greens.sh; live API reads keep ETag, job cache, rate floor and fail closed.
+selftest_build_streak() {
+    local p0=$((pass + fail)) k=0 o rc bs_dir="$tmp/bs"
+    mkdir -p "$bs_dir/bin" || return 2
+    cat > "$bs_dir/bin/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GHS/calls"
+case " $* " in *" rate_limit "*) printf '%s\n' "${GHS_RATE:-5000 4000}"; exit 0 ;; *"/jobs?per_page=100"*) cat "$GHS/jobs.json"; exit 0 ;; esac
+case "${GHS_HTTP:-200}" in 200) ;; *) printf 'HTTP/2.0 %s Error\r\n\r\n{"message":"err"}' "$GHS_HTTP"; exit 0 ;; esac
+for a in "$@"; do [ "$a" = 'If-None-Match: "be1"' ] && { printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; exit 0; }; done
+printf 'HTTP/2.0 200 OK\r\nEtag: "be1"\r\nContent-Type: application/json\r\n\r\n'; cat "$GHS/body.json"
+GH
+    chmod +x "$bs_dir/bin/gh" || return 2
+    bsh() { # bsh NAME WANT_RC WANT_OUT FILE [EXTRA...]
+        local name=$1 wrc=$2 wout=$3 hf=$4; shift 4; k=$((k + 1)); rc=0
+        o=$(streak --build-streak --history "$hf" --cache "$bs_dir/hc$k" "$@" 2>&1) || rc=$?
+        if [ "$rc" = "$wrc" ] && [[ $o == *"$wout"* ]]; then pass=$((pass + 1))
+        else printf '  BROKE %-48s rc=%s (want %s): %s\n' "$name" "$rc" "$wrc" "$(printf '%s' "$o" | head -2 | tr '\n' '|')"; fail=$((fail + 1)); fi
+    }
+    printf 'tag\tcreated_at\tclean_room\nbuild-0.76.0\t2026-12-01T10:00:00Z\tsuccess\nbuild-0.75.1\t2026-11-28T10:00:00Z\tsuccess\n' > "$bs_dir/ok.tsv"
+    printf 'tag\tcreated_at\tclean_room\n' > "$bs_dir/cold.tsv"
+    printf 'tag\tcreated_at\tclean_room\nbuild-0.76.0\t2026-12-01T10:00:00Z\tfailure\n' > "$bs_dir/red.tsv"
+    printf 'tag\tcreated_at\tclean_room\nbuild-0.76.0\t2026-12-01T10:00:00Z\t\n' > "$bs_dir/run.tsv"
+    printf 'tag\tcreated\tclean\n' > "$bs_dir/badhdr.tsv"
+    bsh build_streak_ready_prints_receipt 0 "RECEIPT build build-0.76.0 created 2026-12-01T10:00:00Z check clean-room state success" "$bs_dir/ok.tsv"
+    bsh build_streak_cold_start_fails_closed 1 "cold start, no build-* tag has a passed clean-room (streak=0 need=1)" "$bs_dir/cold.tsv"
+    bsh build_streak_red_newest_is_not_ready 1 "build-0.76.0 clean-room was failure (streak=0 need=1)" "$bs_dir/red.tsv"
+    bsh build_streak_running_is_not_measured 2 "not_measured: build-0.76.0 clean-room has no result yet" "$bs_dir/run.tsv"
+    bsh build_streak_wrong_header_is_caller_error 3 "the build history header is not tag, created_at, clean_room" "$bs_dir/badhdr.tsv"
+    bsh build_streak_accepts_commit_and_as_of_from_prepare_bump 0 "RECEIPT build build-0.76.0 created 2026-12-01T10:00:00Z check clean-room state success" "$bs_dir/ok.tsv" --commit HEAD --as-of 2026-12-01
+    # Live API fetch tests through planted gh
+    local api="$bs_dir/api"
+    mkdir -p "$api" || return 2
+    printf '{"workflow_runs":[{"id":901,"head_branch":"build-0.76.0","created_at":"2026-12-01T10:00:00Z","conclusion":"success","run_attempt":1},{"id":900,"head_branch":"main","created_at":"2026-12-02T10:00:00Z","conclusion":"failure","run_attempt":1}]}\n' > "$api/body.json"
+    printf '{"total_count":2,"jobs":[{"name":"build","status":"completed","conclusion":"success"},{"name":"clean-room","status":"completed","conclusion":"success"}]}\n' > "$api/jobs.json"
+    bsa() { # bsa NAME WANT_RC WANT_OUT WANT_RUNS WANT_ETAG WANT_JOBS [RATE [HTTP [FLAG]]]
+        rc=0; o=$(PATH="$bs_dir/bin:$PATH" GHS="$api" GHS_RATE="${7:-5000 4000}" GHS_HTTP="${8:-200}" streak --build-streak --cache "$api/cache" ${9:+"$9"} 2>&1) || rc=$?
+        local runs etag jobs
+        runs=$(grep -c 'actions/workflows/build-release.yml/runs?per_page=60' "$api/calls" 2>/dev/null)
+        etag=$(grep -c 'If-None-Match: "be1"' "$api/calls" 2>/dev/null)
+        jobs=$(grep -c 'actions/runs/901/attempts/1/jobs?per_page=100' "$api/calls" 2>/dev/null)
+        if [ "$rc" = "$2" ] && [[ $o == *"$3"* ]] && [ "${runs:-0}" = "$4" ] && [ "${etag:-0}" = "$5" ] && [ "${jobs:-0}" = "$6" ]; then pass=$((pass + 1))
+        else printf '  BROKE %-48s rc=%s (want %s) runs=%s etag=%s jobs=%s: %s\n' "$1" "$rc" "$2" "${runs:-0}" "${etag:-0}" "${jobs:-0}" "$(printf '%s' "$o" | head -2 | tr '\n' '|')"; fail=$((fail + 1)); fi
+    }
+    bsa build_streak_first_read_fetches_runs_and_jobs 0 "RECEIPT build build-0.76.0 created 2026-12-01T10:00:00Z check clean-room state success" 1 0 1
+    bsa build_streak_second_read_sends_etag_and_reuses_jobs 0 "RECEIPT build build-0.76.0 created 2026-12-01T10:00:00Z check clean-room state success" 2 1 1
+    bsa build_streak_rate_floor_blocks_fetch 2 "not_measured: core remaining 999 under 1000" 2 1 1 "5000 999"
+    bsa build_streak_release_path_lifts_floor 0 "RECEIPT build build-0.76.0 created 2026-12-01T10:00:00Z check clean-room state success" 3 2 1 "5000 999" 200 --release-path
+    bsa build_streak_http_404_is_not_measured_not_cold_start 2 "not_measured: build workflow runs read: HTTP 404" 4 3 1 "5000 4000" 404
+    bse() { # bse NAME WANT_RC WANT_OUT BODY_JSON JOBS_JSON [ABSENT_CACHE_REL]
+        local name=$1 wrc=$2 wout=$3 abs=${6:-}; k=$((k + 1)); local d="$bs_dir/e$k"
+        mkdir -p "$d" && printf '%s\n' "$4" > "$d/body.json" && printf '%s\n' "$5" > "$d/jobs.json" || return 2
+        rc=0; o=$(PATH="$bs_dir/bin:$PATH" GHS="$d" GHS_RATE="5000 4000" GHS_HTTP=200 streak --build-streak --cache "$d/cache" 2>&1) || rc=$?
+        if [ "$rc" = "$wrc" ] && [[ $o == *"$wout"* ]] && { [ -z "$abs" ] || [ ! -e "$d/cache/$abs" ]; }; then pass=$((pass + 1))
+        else printf '  BROKE %-48s rc=%s (want %s) abs=%s: %s\n' "$name" "$rc" "$wrc" "${abs:--}" "$(printf '%s' "$o" | head -2 | tr '\n' '|')"; fail=$((fail + 1)); fi
+    }
+    local r1='{"id":902,"head_branch":"build-0.76.0","created_at":"2026-12-01T10:00:00Z","conclusion":"success","run_attempt":1}'
+    local j_ok='{"total_count":1,"jobs":[{"name":"clean-room","status":"completed","conclusion":"success"}]}'
+    bse build_streak_empty_api_runs_is_cold_start 1 "cold start, no build-* tag has a passed clean-room" '{"workflow_runs":[]}' '{"total_count":0,"jobs":[]}'
+    bse build_streak_bad_api_body_not_cached 2 "the build runs read is not a workflow_runs list" '{"not_runs":[]}' "$j_ok" build-runs.etag
+    bse build_streak_running_from_api_is_not_measured 2 "not_measured: build-0.76.0 clean-room has no result yet" '{"workflow_runs":[{"id":908,"head_branch":"build-0.76.0","created_at":"2026-12-01T10:00:00Z","conclusion":null,"run_attempt":1}]}' "$j_ok"
+    bse build_streak_missing_clean_room_job_is_not_measured 2 "not_measured: build-0.76.0 clean-room has no result yet" "{\"workflow_runs\":[$r1]}" '{"total_count":1,"jobs":[{"name":"build","status":"completed","conclusion":"success"}]}'
+    bse build_streak_failed_clean_room_job_is_not_ready 1 "build-0.76.0 clean-room was failure (streak=0 need=1)" "{\"workflow_runs\":[$r1]}" '{"total_count":1,"jobs":[{"name":"clean-room","status":"completed","conclusion":"failure"}]}'
+    bse build_streak_retried_green_is_not_ready 1 "build-0.76.0 clean-room was failure (streak=0 need=1)" '{"workflow_runs":[{"id":904,"head_branch":"build-0.76.0","created_at":"2026-12-01T10:00:00Z","conclusion":"success","run_attempt":2}]}' "$j_ok"
+    bse build_streak_duplicate_tag_from_api_is_not_measured 2 "duplicate tag build-0.76.0" "{\"workflow_runs\":[$r1,{\"id\":906,\"head_branch\":\"build-0.76.0\",\"created_at\":\"2026-11-30T10:00:00Z\",\"conclusion\":\"failure\",\"run_attempt\":1}]}" "$j_ok"
+    bse build_streak_truncated_jobs_is_not_measured 2 "jobs list truncated" "{\"workflow_runs\":[$r1]}" '{"total_count":101,"jobs":[{"name":"clean-room","status":"completed","conclusion":"success"}]}' build-jobs/902.1.json
+    printf '  %s build-streak rows\n' "$((pass + fail - p0))"
+}
+
 # --pick-c on a fixture origin: main is m0..m5 on its first parents, with a side commit s1 merged at m2 and dated after
 # m1, and each row writes the evidence branch it needs. A full clone fetches from it; measured-cpu's lines are planted
 # in place of the infra read, except in the last read row, which runs the real release_lanes.sh with no token.
@@ -1831,6 +2003,16 @@ ap_cascade_other_receipts    autopilot.sh        /^if run_step cascade; then$/,/
 after_c_mc_is_c              rehearse.sh         s|printf 'export RELEASE_REHEARSAL_MC=%q\\n' "\$h" >> "\$env"|printf 'export RELEASE_REHEARSAL_MC=%q\\n' "$c" >> "$env"|
 after_c_main_stays_c         rehearse.sh         s|git -C "\$st/origin.git" fetch -q "\$st/clone" "+refs/rehearsal/bump:refs/heads/main" \|\| return 1|:|
 after_c_steps_recorded_on_c  rehearse.sh         s|\*) git -C "\$1/ap/bump" rev-parse HEAD 2>/dev/null \|\| printf '%s' - ;;|*) printf '%s' "$3" ;;|
+build_streak_cfg_missing_wf  rehearse.sh         s|s/\^BUILD_WORKFLOW=|s/^BUILD_WORKFLOW_X=|
+build_streak_etag_not_sent   rehearse.sh         s|\[ -s "\$cache/build-runs\.etag" \] \&\& \[ -s "\$cache/build-runs\.json" \] \&\& hdr=|false \&\& hdr=|
+build_streak_rate_floor_ignored rehearse.sh      /^fetch_build_history() {$/,/^}$/s|rate_ok "\$relpath" \|\| return 2|:|
+build_streak_release_path_floor rehearse.sh      s|fetch_build_history "\$cache" "\$hist" "\$relpath" "\$wf" "\$ck"|fetch_build_history "$cache" "$hist" 0 "$wf" "$ck"|
+build_streak_jobs_not_cached rehearse.sh         s|if \[ ! -s "\$jf" \]; then|if true; then|
+build_streak_jobs_unchecked  rehearse.sh         s|jst=\$(fetch_build_jobs "\$cache" "\$id" "\$att" "\$relpath" "\$ck") \|\| return 2|jst=success|
+build_streak_truncated_allowed rehearse.sh       s|elif (\.total_count // 0) > (\.jobs \| length) then error("truncated")|elif false then error("truncated")|
+build_streak_retried_counts_green rehearse.sh    /^fetch_build_history() {$/,/^}$/s|success:1)|success:*)|
+build_streak_dup_tag_hidden  rehearse.sh         /^fetch_build_history() {$/,/^}$/s|if \[ -n "\${seen\[\$tag\]:-}" \]; then|if false; then|
+build_streak_receipt_dropped rehearse.sh         s|printf 'RECEIPT build %s created|printf 'RCPT build %s created|
 MUTANTS
     printf -- '--- %s/%s mutants killed ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]

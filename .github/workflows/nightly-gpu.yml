@@ -1012,7 +1012,7 @@ jobs:
         timeout-minutes: 2
         if: failure()
         run: |
-          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/edge-fast-verbs-nightly.yml"
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/nightly-gpu.yml"
           curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "$api/runs?status=completed&per_page=6" > "$RUNNER_TEMP/runs.json"
           # This run is still in progress, so 6 completed failures plus this one is 7.
@@ -1034,8 +1034,34 @@ jobs:
       contents: read
       issues: write
       actions: write
+  story-gate:
+    name: Qwen story gate (coverage-json check)
+    if: github.event_name == 'workflow_run'
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Check whether Nightly Quality run produced coverage-json
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
+            --jq '[.artifacts[] | select(.name == "coverage-json")] | length')
+          if [ "${n:-0}" -gt 0 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
   story:
     name: Qwen story (apr-cli E2E)
+    needs: [story-gate]
     runs-on: [self-hosted, gpu, gx10, cuda, blackwell]
     concurrency:
       group: perf-gx10
@@ -1121,7 +1147,7 @@ jobs:
           rm -rf "${dir:?}"
           run_id="$COV_RUN_ID"
           if [ -z "$run_id" ]; then
-            run_id=$(gh run list -R "$GITHUB_REPOSITORY" -w coverage-nightly.yml --commit "$COV_SHA" \
+            run_id=$(gh run list -R "$GITHUB_REPOSITORY" -w nightly-quality.yml --commit "$COV_SHA" \
               --limit 5 --json databaseId,status --jq '[.[] | select(.status == "completed")][0].databaseId // empty') || run_id=""
           fi
           if [ -z "$run_id" ]; then
@@ -1165,7 +1191,7 @@ jobs:
           echo "manifest_lines=$LINES" >> "$GITHUB_OUTPUT"
           # Compare against the last successful run's manifest (artifact from prior workflow).
           # If the manifest grew by >5 lines, flag it.
-          PREV_LINES=$(gh run list --workflow=qwen-story-daily.yml --status=success --limit=1 \
+          PREV_LINES=$(gh run list --workflow=nightly-gpu.yml --status=success --limit=1 \
             --json databaseId --jq '.[0].databaseId' 2>/dev/null \
             | xargs -I {} gh run download {} -n pmat-manifest -D "$RUNNER_TEMP"/prev 2>/dev/null \
             && wc -l < "$RUNNER_TEMP"/prev/pmat-manifest.txt 2>/dev/null || echo 0)
@@ -1248,7 +1274,7 @@ jobs:
             exit 1
           fi
           echo "story verdict: exit_code=$EC"
-    if: github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.lane == 'qwen-story')
+    if: always() && ((github.event_name == 'workflow_run' && needs.story-gate.outputs.run == 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'qwen-story'))
     permissions:
       contents: read
       issues: write
