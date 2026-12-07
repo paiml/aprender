@@ -431,10 +431,12 @@ fn has_scheme(s: &str) -> bool {
             .is_some_and(|i| s.as_bytes()[i] == b':')
 }
 
-// A `#` counts as IRI evidence only after a scheme (`urn:x#frag`). Otherwise `<` is the
-// operator and `#` starts a comment (`?a<?b)#note`). A `scheme://` body is always refused.
+// `<#open` and `<a#open` stay unclosed IRIs. A `#` after SPARQL operator characters
+// (`?a<?b)#note`, `(?a<b)#c`) means `<` is the operator and `#` starts a comment.
 fn is_unclosed_iri_candidate(content: &str) -> bool {
-    (content.contains('#') && has_scheme(content)) || has_authority_scheme(content)
+    let before_hash = content.split('#').next().unwrap_or("");
+    (content.contains('#') && !before_hash.contains(['?', '$', '(', ')']))
+        || has_authority_scheme(content)
 }
 
 fn has_authority_scheme(s: &str) -> bool {
