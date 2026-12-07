@@ -43,6 +43,7 @@ READERS="${AFFECTED_READERS:-apr-cli apr-format aprender-build-sha aprender-cbto
 # EVIDENCE_READERS = crates whose Rust reads evidence/ at run/test time. check_affected_readers.sh
 # goes RED on a crate reading evidence/ that this list lacks. Always added on evidence/* diffs even when READERS is narrowed.
 EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-apr-cli aprender-ci-tools aprender-contracts aprender-contracts-cli aprender-core aprender-qa-cli aprender-review-experiment aprender-serve aprender-test-lib}"
+[ -z "${AFFECTED_EVIDENCE_READERS+x}" ] || EVIDENCE_READERS="$AFFECTED_EVIDENCE_READERS"
 filter=0 from="" bad=0 self_test=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -75,6 +76,12 @@ if [ "$self_test" = 1 ]; then # case table: synthetic graph c(core) <- a <- b ; 
   printf 'evidence/crux/0.76.0/a.json\n' > "$t/diff"
   got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS=d bash "$0" --diff-from "$t/diff" | paste -sd' ')"
   [ "$got" = 'd r' ] || { echo "FAIL evidence is EVIDENCE_READERS + READERS: want [d r] got [$got]"; fail=1; }
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS='' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  [ "$got" = ALL ] || { echo "FAIL blank EVIDENCE_READERS fails closed to ALL: want [ALL] got [$got]"; fail=1; }
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS='no-such' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  [ "$got" = ALL ] || { echo "FAIL stale EVIDENCE_READERS fails closed to ALL: want [ALL] got [$got]"; fail=1; }
+  got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS='d no-such' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
+  [ "$got" = ALL ] || { echo "FAIL partially stale EVIDENCE_READERS fails closed to ALL: want [ALL] got [$got]"; fail=1; }
   row 'evidence build input is ALL' ALL evidence/verbs/refusals.json
   printf 'evidence/sub/x.json\n' > "$t/diff"
   got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_BUILD_EVIDENCE='sub/x.json' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
@@ -84,7 +91,7 @@ if [ "$self_test" = 1 ]; then # case table: synthetic graph c(core) <- a <- b ; 
   [ "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w bash "$0" --filter --diff-from "$t/diff")" = 'all()' ] || { echo "FAIL --filter ALL is all()"; fail=1; }
   echo 'crates/d/src/x.rs' > "$t/diff"
   [ "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --filter --diff-from "$t/diff")" = 'package(d) | package(r)' ] || { echo "FAIL --filter set"; fail=1; }
-  [ "$fail" -eq 0 ] && echo "ok: affected_set self-test (15 rows)"; exit "$fail"
+  [ "$fail" -eq 0 ] && echo "ok: affected_set self-test (18 rows)"; exit "$fail"
 fi
 emit() { # $@ = package names, or ALL
   if [ "${1:-}" = ALL ]; then [ "$filter" = 1 ] && echo 'all()' || echo ALL; return; fi
@@ -134,7 +141,16 @@ done <<<"$files"
 touched="$(printf '%s\n' "$touched" | grep -v '^$' | sort -u || true)"
 [ -n "$touched" ] || [ "$skipped" = 1 ] || { emit ALL; exit 0; }   # nothing placed in a package and nothing on the no-reader list: nothing may be skipped
 rd="$READERS"
-[ "$evidence" = 0 ] || rd="$rd $EVIDENCE_READERS"
+if [ "$evidence" = 1 ]; then
+  ev="$(printf '%s\n' "$EVIDENCE_READERS" | tr '[:space:]' '\n' | grep -v '^$' | sort -u || true)"
+  [ -n "$ev" ] || { emit ALL; exit 0; }
+  ev_ok="$(jq -r --argjson ev "$(printf '%s\n' "$ev" | jq -R . | jq -s .)" '
+    (.packages | map(.name)) as $m
+    | if (($ev | length) > 0) and ((($ev - $m) | length) == 0) then "OK" else "BAD" end' <<<"$meta")" || { emit ALL; exit 0; }
+  [ "$ev_ok" = OK ] || { emit ALL; exit 0; }
+  ev_line="$(printf '%s\n' "$ev" | paste -sd' ')"
+  rd="$rd $ev_line"
+fi
 # The closure, then aprender-core: its falsification_spec_v10 test scans every crate's src, so ANY non-ALL set includes it (and the READERS).
 res="$(jq -r --argjson t "$(printf '%s\n' "$touched" | jq -R . | jq -s .)" --arg rd "$rd" '
   (.packages | map({name, deps: [.dependencies[].name]})) as $p

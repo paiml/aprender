@@ -20,7 +20,7 @@ pk() { # name dir kinds(space separated) deps...
 }
 {
   pk aprender "" "lib bin test"
-  for c in aprender-core aprender-compute aprender-contracts aprender-contracts-cli aprender-gpu aprender-cuda-edge apr-cli aprender-ci-tools aprender-review-experiment aprender-serve aprender-test-lib; do
+  for c in aprender-core aprender-compute aprender-contracts aprender-contracts-cli aprender-gpu aprender-cuda-edge apr-cli aprender-ci-tools aprender-qa-cli aprender-review-experiment aprender-serve aprender-test-lib; do
     pk "$c" "crates/$c" "lib test"
   done
   pk leaf crates/leaf "lib test"
@@ -40,7 +40,7 @@ plan() { # BASE HEAD -> $t/out
 }
 got() { # "MODE name:role ..." sorted
   local m; m="$(cat "$t/out/mode.txt")"
-  echo "$m $(awk '{print $1 ":" $2}' "$t/out/crates.txt" | sort | paste -sd' ')" | sed 's/ *$//'
+  echo "$m $(awk '{print $1 ":" $2}' "$t/out/crates.txt" | LC_ALL=C sort | paste -sd' ')" | sed 's/ *$//'
 }
 check_head() { # name want
   if plan "$BASE" HEAD && [ "$(got)" = "$2" ]; then ok; else no "$1: want [$2] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
@@ -61,12 +61,31 @@ row "root test fixture is unmapped" ALL tests/fixtures/x.json
 row "contracts yaml" "SOME aprender-contracts-cli:dep aprender-contracts:direct aprender-core:dep" contracts/x-v1.yaml
 row "contracts binding" ALL contracts/binding.yaml
 row "contracts build input" ALL contracts/kernel-fusion-v1.yaml
-EV="apr-cli:dep aprender-ci-tools:dep aprender-contracts-cli:dep aprender-contracts:direct aprender-core:dep aprender-review-experiment:dep aprender-serve:dep aprender-test-lib:dep"
+EV="apr-cli:dep aprender-ci-tools:dep aprender-contracts-cli:dep aprender-contracts:direct aprender-core:dep aprender-qa-cli:dep aprender-review-experiment:dep aprender-serve:dep aprender-test-lib:dep"
 row "evidence json" "SOME $EV" evidence/crux/0.76.0/lambda-gpu.json
 row "evidence build input" ALL evidence/verbs/refusals.json
 row "evidence plus docs" "SOME $EV" docs/a.md evidence/crux/0.76.0/lambda-gpu.json
 row "evidence plus crate" "SOME $EV leaf:direct mid:dep top:dep" evidence/crux/0.76.0/lambda-gpu.json crates/leaf/src/lib.rs
 row "evidence plus unknown" ALL evidence/crux/0.76.0/lambda-gpu.json somewhere/else.bin
+row "evidence plus root Cargo.toml" ALL evidence/crux/0.76.0/lambda-gpu.json Cargo.toml
+row "evidence plus root Makefile" ALL evidence/crux/0.76.0/lambda-gpu.json Makefile
+row "evidence plus root test fixture" ALL evidence/crux/0.76.0/lambda-gpu.json tests/fixtures/x.json
+row "evidence plus root src" "SOME $EV aprender:direct rootdep:dep" evidence/crux/0.76.0/lambda-gpu.json src/lib.rs
+# empty/stale/excluded-only EVIDENCE_READERS fail closed to ALL on evidence-only diffs
+mkdir -p "$R/evidence/crux/0.76.0"; echo x > "$R/evidence/crux/0.76.0/lambda-gpu.json"
+G add -A -f; G commit -qm ev
+for case_spec in \
+  "empty EVIDENCE_READERS|" \
+  "whitespace EVIDENCE_READERS|   " \
+  "stale EVIDENCE_READERS|no-such-crate-8049" \
+  "partially stale EVIDENCE_READERS|apr-cli no-such-crate-8049" \
+  "excluded-only EVIDENCE_READERS|aprender-gpu"; do
+  cname="${case_spec%%|*}"
+  cval="${case_spec#*|}"
+  if AFFECTED_EVIDENCE_READERS="$cval" plan "$BASE" HEAD && [ "$(got)" = ALL ]; then ok
+  else no "$cname: want [ALL] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
+done
+G reset -q --hard "$BASE"; G clean -qfdx
 row "transitive reverse deps" "SOME $S leaf:direct mid:dep top:dep" crates/leaf/src/lib.rs
 row "crate integration test" "SOME $S mid:direct top:dep" crates/mid/tests/foo.rs
 row "crate manifest" ALL crates/leaf/Cargo.toml

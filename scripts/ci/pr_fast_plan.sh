@@ -91,6 +91,23 @@ if [ "$contracts" = 1 ]; then
   printf '%s\n' aprender-contracts-cli aprender-core >> "$out/extra.txt"
 fi
 if [ "$evidence" = 1 ]; then
+  if [ -n "${AFFECTED_EVIDENCE_READERS+x}" ]; then
+    ev_raw="$AFFECTED_EVIDENCE_READERS"
+  else
+    ev_raw="$(sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$here/affected_set.sh")"
+  fi
+  ev_list="$(printf '%s\n' "$ev_raw" | tr '[:space:]' '\n' | grep -v '^$' | sort -u || true)"
+  [ -n "$ev_list" ] || finish ALL "EVIDENCE_READERS is empty: fail closed"
+  ev_ok="$(jq -r --argjson ev "$(printf '%s\n' "$ev_list" | jq -R . | jq -s .)" '
+    (.packages | map(.name)) as $m
+    | if (($ev | length) > 0) and ((($ev - $m) | length) == 0) then "OK" else "BAD" end' "$meta_file")" \
+    || finish ALL "cannot validate EVIDENCE_READERS against cargo metadata"
+  [ "$ev_ok" = OK ] || finish ALL "EVIDENCE_READERS contains a non-workspace crate: fail closed"
+  ev_buildable="$(printf '%s\n' "$ev_list" | sed '/^aprender-gpu$/d; /^aprender-cuda-edge$/d')"
+  [ -n "$ev_buildable" ] || finish ALL "EVIDENCE_READERS has no buildable crate after GPU exclusions: fail closed"
+  while IFS= read -r er; do
+    grep -qx -- "$er" "$out/affected.txt" || finish ALL "evidence reader $er missing from affected_set output: fail closed"
+  done <<< "$ev_buildable"
   echo aprender-contracts >> "$out/direct.txt"
 fi
 if [ "$root_src" = 1 ]; then

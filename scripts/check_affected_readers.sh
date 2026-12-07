@@ -12,7 +12,7 @@ SET="${AFFECTED_SET_SH:-scripts/affected_set.sh}"
 # the exact file:line exemptions (a crate-wide exemption hides a later reader in the same crate)
 ALLOW="${AFFECTED_READERS_ALLOW:-crates/aprender-bench-tokenizer/src/lib.rs:50}"   # joins ../.. only for <root>/tokenizer.json and <root>/models/
 PAT='"\.\."|"[^"]*(\.\./|/\.\.)[^"]*"|\bparent\(\)|ancestors\(\)|current_dir|"[^"]*crates/|"crates"|CARGO_WORKSPACE_DIR|workspace_path_or_skip|read_dir\([^)]*(MANIFEST|crates|root|workspace)|format!\([^)]*(MANIFEST_DIR|crates/)'
-EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|Path::new|PathBuf::from|rel|read_dir|read_to_string|read|open|metadata)\([^)]*"evidence"|(format|concat)![({[].*"evidence"|(^|[^!])\[([^][]|\[[^]]*\])*"evidence"|\[[^]]*"evidence"[[:space:]]*[],]|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"'
+EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|push|Path::new|PathBuf::from|OsStr::new|rel|read_dir|read_to_string|read|open|metadata|exists|try_exists|canonicalize)\([^;]*"evidence"|(format|concat)![({[].*"evidence"|(^|[^!])\[([^][]|\[[^]]*\])*"evidence"|\[[^]]*"evidence"[[:space:]]*[],]|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"'
 g() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }   # rc 1 (no match) is empty; rc>=2 (unreadable dir, bad regex) is an error and must fail closed (PMAT-6069)
 listed() { sed -n 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
 evidence_listed() { sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
@@ -65,7 +65,7 @@ hits() { # $1 = crates dir; prints package names
   [ -n "$out" ] && printf '%s' "$out" | sort -u
   return 0
 }
-evidence_hits() { # $1 = crates dir; prints package names reading evidence/ (crates/* plus root src/, tests/)
+evidence_hits() { # $1 = crates dir; prints package names reading evidence/ (crates/* plus root src/, tests/, examples/, benches/)
   # Every scan and pkg_of call runs OUTSIDE pipelines so grep rc>=2 and pkg_of rc=2 reach check() (fail-closed).
   local r="${AFFECTED_ROOT_DIR:-.}" sub m scan dirs d pkg out=""
   scan="$(g -rEn --include='*.rs' "$EVIDENCE_PAT" "$1")" || return 2
@@ -79,7 +79,7 @@ evidence_hits() { # $1 = crates dir; prints package names reading evidence/ (cra
       [ -n "$pkg" ] && out="${out}${pkg}"$'\n'
     done <<< "$dirs"
   fi
-  for sub in src tests; do
+  for sub in src tests examples benches; do
     if [ -d "$r/$sub" ]; then
       m="$(g -rEn --include='*.rs' "$EVIDENCE_PAT" "$r/$sub")" || return 2
       if [ -n "$m" ]; then
@@ -106,36 +106,60 @@ existing_only() { # keep the listed paths that exist under AFFECTED_ROOT_DIR
   return 0
 }
 build_inputs() { # $1 = crates dir
-  local p='(contracts|docs|evidence)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+' f r="${AFFECTED_ROOT_DIR:-.}" sub
-  local dirs=("$1") tmp rc=0 inc="" bfiles="" b1="" b2="" body="" m1="" m2="" raw=""
-  for sub in src tests; do [ -d "$r/$sub" ] && dirs+=("$r/$sub"); done
+  local p='(contracts|docs|evidence)/[A-Za-z0-9_./-]*[A-Za-z0-9_-]' f r="${AFFECTED_ROOT_DIR:-.}" sub
+  local bpat="(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml\"|$EVIDENCE_PAT"
+  local dirs=("$1") tmp rc=0 inc="" inc_join="" bfiles="" b1="" b2="" body="" m1="" m2="" ev_m="" ev_m1="" ev_lit="" eline="" elit="" ev_rem="" ev_rem_m="" raw="" dyn_raw=""
+  for sub in src tests examples benches; do [ -d "$r/$sub" ] && dirs+=("$r/$sub"); done
   # Capture grep -rzohE output OUTSIDE any pipeline with explicit rc check so grep rc>=2 (e.g. unreadable src/ or tests/) fails closed.
   tmp="$(mktemp)" || return 2
   grep -rzohE --include='*.rs' 'include(_str|_bytes)?![^;]{0,300}' "${dirs[@]}" >"$tmp" || rc=$?
   if [ "$rc" -ge 2 ]; then rm -f -- "$tmp"; return 2; fi
   inc="$(tr '\0' '\n' <"$tmp" | g -oE "$p")" || { rm -f -- "$tmp"; return 2; }
+  inc_join="$(tr '\n\0' ' \n' <"$tmp" | sed -E 's/"[[:space:]]*,[[:space:]]*"//g' | g -oE "$p")" || { rm -f -- "$tmp"; return 2; }
   rm -f -- "$tmp"
   [ -n "$inc" ] && raw="${raw}${inc}"$'\n'
-  b1="$(g -rlE --include=build.rs '(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml"' "$1")" || return 2
+  [ -n "$inc_join" ] && raw="${raw}${inc_join}"$'\n'
+  b1="$(g -rlE --include=build.rs "$bpat" "$1")" || return 2
   [ -n "$b1" ] && bfiles="${bfiles}${b1}"$'\n'
   if [ -f "$r/build.rs" ]; then
-    b2="$(g -lE '(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml"' "$r/build.rs")" || return 2
+    b2="$(g -lE "$bpat" "$r/build.rs")" || return 2
     [ -n "$b2" ] && bfiles="${bfiles}${b2}"$'\n'
   fi
   if [ -n "$bfiles" ]; then
     while IFS= read -r f; do
       [ -n "$f" ] || continue
+      case "$f" in */target/*) continue ;; esac
       body="$(g -vE '^[[:space:]]*//' "$f")" || return 2
       if [ -n "$body" ]; then
         m1="$(printf '%s\n' "$body" | g -oE "$p")" || return 2
         m2="$(printf '%s\n' "$body" | g -oE '[A-Za-z0-9_-]+\.yaml"' | tr -d '"' | sed 's#^#contracts/#')" || return 2
         [ -n "$m1" ] && raw="${raw}${m1}"$'\n'
         [ -n "$m2" ] && raw="${raw}${m2}"$'\n'
+        ev_m="$(printf '%s\n' "$body" | g -E "$EVIDENCE_PAT")" || return 2
+        if [ -n "$ev_m" ]; then
+          while IFS= read -r eline; do
+            [ -n "$eline" ] || continue
+            ev_m1="$(printf '%s\n' "$eline" | g -oE 'evidence/[A-Za-z0-9_./-]*[A-Za-z0-9_-]')" || return 2
+            ev_rem="$eline"
+            if [ -n "$ev_m1" ]; then
+              ev_lit="$(printf '%s\n' "$ev_m1" | existing_only)"
+              while IFS= read -r elit; do
+                [ -n "$elit" ] || continue
+                ev_rem="${ev_rem//"$elit"/}"
+              done <<< "$ev_lit"
+            fi
+            ev_rem_m="$(printf '%s\n' "$ev_rem" | g -E "$EVIDENCE_PAT")" || return 2
+            [ -z "$ev_rem_m" ] || dyn_raw="${dyn_raw}build.rs:${f}"$'\n'
+          done <<< "$ev_m"
+        fi
       fi
     done <<< "$bfiles"
   fi
   if [ -n "$raw" ]; then
     printf '%s' "$raw" | sort -u | existing_only | g -vE '(^|/)binding\.yaml$|/model-families/' || return 2
+  fi
+  if [ -n "$dyn_raw" ]; then
+    printf '%s' "$dyn_raw" | sort -u
   fi
   return 0
 }
@@ -254,6 +278,52 @@ if [ "${1:-}" = "--self-test" ]; then
   printf 'fn main() { let _ = std::fs::read_to_string("evidence/e/r.json"); }\n' >"$t/build.rs"
   (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root build.rs evidence/ input was passed unlisted"; fail=1; }
   rm -f -- "${t:?}/build.rs"
+  # PathBuf::push("evidence"), chained .join("evidence"), nested-paren push, array .join("/")
+  fresh aprender-viz; printf 'fn f(p: &mut std::path::PathBuf) { p.push("evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: PathBuf::push(\"evidence\") was passed unlisted"; fail=1; }
+  fresh aprender-serve; printf 'fn f(p: &mut std::path::PathBuf) { p.push("evidence"); }\n' >"$t/crates/aprender-serve/src/x.rs"
+  (check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed reader with PathBuf::push(\"evidence\") was flagged"; fail=1; }
+  fresh aprender-viz; printf 'fn f() { PathBuf::push(&mut get_root(), "evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: PathBuf::push(&mut get_root(), \"evidence\") was passed unlisted"; fail=1; }
+  fresh aprender-viz; printf 'fn f() { let _ = root.join(sub()).join("evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: chained .join(\"evidence\") was passed unlisted"; fail=1; }
+  fresh aprender-viz; printf 'fn f() { let _ = ["foo", "evidence"].join("/"); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: array [\"foo\", \"evidence\"].join(\"/\") was passed unlisted"; fail=1; }
+  # extensionless embeds (e.g. evidence/parity/EXPECTED_RECEIPTS), concat! embeds, and build.rs reads (literal & dynamic)
+  mkdir -p "$t/evidence/parity"; : >"$t/evidence/parity/EXPECTED_RECEIPTS"
+  sed 's#^BUILD_EVIDENCE="${AFFECTED_BUILD_EVIDENCE:-#&parity/EXPECTED_RECEIPTS #' "$SET" >"$t/set-extless.sh"
+  fresh aprender-serve; printf 'const R: &str = include_str!("../../../evidence/parity/EXPECTED_RECEIPTS");\n' >"$t/crates/aprender-serve/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: extensionless include_str!(evidence/parity/EXPECTED_RECEIPTS) was passed unlisted"; fail=1; }
+  (SET="$t/set-extless.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed extensionless evidence embed was flagged"; fail=1; }
+  fresh aprender-serve; printf 'const R: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../evidence", "/parity/EXPECTED_RECEIPTS"));\n' >"$t/crates/aprender-serve/src/x.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: concat! extensionless evidence embed was passed unlisted"; fail=1; }
+  (SET="$t/set-extless.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed concat! extensionless evidence embed was flagged"; fail=1; }
+  fresh aprender-serve; echo 'fn f() {}' >"$t/crates/aprender-serve/src/x.rs"
+  printf 'fn main() { let _ = std::fs::read_to_string("../../evidence/parity/EXPECTED_RECEIPTS"); }\n' >"$t/crates/aprender-serve/build.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: crate build.rs extensionless evidence read was passed unlisted"; fail=1; }
+  (SET="$t/set-extless.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed crate build.rs extensionless evidence read was flagged"; fail=1; }
+  printf 'fn main() { let mut p = std::path::PathBuf::from("."); p.push("evidence"); p.push("parity/EXPECTED_RECEIPTS"); }\n' >"$t/crates/aprender-serve/build.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: crate build.rs push(\"evidence\") was passed"; fail=1; }
+  printf 'fn main() { let _ = std::fs::read_to_string("../../evidence/parity/EXPECTED_RECEIPTS"); let mut p = std::path::PathBuf::from("."); p.push("evidence"); }\n' >"$t/crates/aprender-serve/build.rs"
+  (SET="$t/set-extless.sh" check crates >/dev/null 2>&1) && { echo "FAIL self-test: listed literal masked dynamic push(\"evidence\") in build.rs"; fail=1; }
+  printf 'fn main() { let _ = std::path::Path::new(".").join("evidence").join("e/r.json"); }\n' >"$t/crates/aprender-serve/build.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: crate build.rs join(\"evidence\") was passed"; fail=1; }
+  rm -f -- "$t/crates/aprender-serve/build.rs"
+  printf 'fn main() { let mut p = std::path::PathBuf::from("."); p.push("evidence"); }\n' >"$t/build.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root build.rs push(\"evidence\") was passed"; fail=1; }
+  rm -f -- "${t:?}/build.rs"
+  # root examples/ and benches/ scans (both runtime evidence_hits and compile-time build_inputs)
+  fresh zz-ev-ex; echo 'fn f() {}' >"$t/crates/zz-ev-ex/src/x.rs"
+  mkdir -p "$t/examples"; printf 'fn main() { let _ = std::fs::read_to_string("evidence/crux/x.json"); }\n' >"$t/examples/ev.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root examples/ evidence reader was passed unlisted"; fail=1; }
+  printf 'const R: &str = include_str!("../evidence/parity/EXPECTED_RECEIPTS");\n' >"$t/examples/ev.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root examples/ extensionless evidence embed was passed unlisted"; fail=1; }
+  rm -rf -- "${t:?}/examples"
+  mkdir -p "$t/benches"; printf 'fn main() { let mut p = std::path::PathBuf::from("."); p.push("evidence"); }\n' >"$t/benches/ev.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root benches/ evidence reader was passed unlisted"; fail=1; }
+  printf 'const R: &str = include_str!("../evidence/parity/EXPECTED_RECEIPTS");\n' >"$t/benches/ev.rs"
+  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root benches/ extensionless evidence embed was passed unlisted"; fail=1; }
+  rm -rf -- "${t:?}/benches"
   # PMAT-6069: grep rc>=2 / a missing crates dir fail CLOSED (rc 2), never "no readers"
   rm -rf -- "${t:?}/crates"; rc=0; (check crates >/dev/null 2>&1) || rc=$?
   [ "$rc" -eq 2 ] || { echo "FAIL self-test: a missing crates dir did not fail closed (rc=$rc)"; fail=1; }
@@ -300,6 +370,18 @@ if [ "${1:-}" = "--self-test" ]; then
     rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
     chmod 755 "$t/tests"; rm -rf -- "${t:?}/tests"
     [ "$rc" -eq 2 ] || { echo "FAIL self-test: build_inputs with unreadable root tests/ did not fail closed (rc=$rc)"; fail=1; }
+    mkdir -p "$t/examples"; echo 'fn f() {}' >"$t/examples/e.rs"; chmod 000 "$t/examples"
+    rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
+    rc_chk=0; (check crates >/dev/null 2>&1) || rc_chk=$?
+    chmod 755 "$t/examples"; rm -rf -- "${t:?}/examples"
+    [ "$rc" -eq 2 ] || { echo "FAIL self-test: build_inputs with unreadable root examples/ did not fail closed (rc=$rc)"; fail=1; }
+    [ "$rc_chk" -eq 2 ] || { echo "FAIL self-test: check with unreadable root examples/ did not fail closed (rc=$rc_chk)"; fail=1; }
+    mkdir -p "$t/benches"; echo 'fn f() {}' >"$t/benches/b.rs"; chmod 000 "$t/benches"
+    rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
+    rc_chk=0; (check crates >/dev/null 2>&1) || rc_chk=$?
+    chmod 755 "$t/benches"; rm -rf -- "${t:?}/benches"
+    [ "$rc" -eq 2 ] || { echo "FAIL self-test: build_inputs with unreadable root benches/ did not fail closed (rc=$rc)"; fail=1; }
+    [ "$rc_chk" -eq 2 ] || { echo "FAIL self-test: check with unreadable root benches/ did not fail closed (rc=$rc_chk)"; fail=1; }
     printf 'fn main() {}\n' >"$t/build.rs"; chmod 000 "$t/build.rs"
     rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
     rc_chk=0; (check crates >/dev/null 2>&1) || rc_chk=$?
