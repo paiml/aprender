@@ -162,6 +162,7 @@ crux_policy_covers() {  # root version -> 0 covered, 1 not covered, 2 unreadable
     [ -r "$root/scripts/lib/release_policy.sh" ] && [ -r "$root/contracts/model-capability-ladder-v1.yaml" ] || return 2
     (
         RP_AWK_DIR="$root/scripts/lib"
+        unset RP_APPLIES
         # shellcheck source=scripts/lib/release_policy.sh
         . "$root/scripts/lib/release_policy.sh" || exit 2
         t="$(mktemp)" || exit 2
@@ -170,15 +171,30 @@ crux_policy_covers() {  # root version -> 0 covered, 1 not covered, 2 unreadable
         lad="$(cat "$t")"
         rm -f -- "${t:?}"
         if [ -n "$lad" ] && [ "$lad" != "$root/contracts/model-capability-ladder-v1.yaml" ]; then
-            rm -f -- "${lad:?}"
+            case "$lad" in
+                */ladder-policy.*.yaml)
+                    if scratch_ok "$lad"; then
+                        rm -f -- "${lad:?}"
+                    else
+                        exit 2
+                    fi
+                    ;;
+                *)
+                    exit 2
+                    ;;
+            esac
         fi
         [ "$r" -eq 0 ] || exit 2
-        [ "${RP_APPLIES:-0}" = "1" ]
+        case "${RP_APPLIES-__UNSET__}" in
+            1) exit 0 ;;
+            0) exit 1 ;;
+            *) exit 2 ;;
+        esac
     )
 }
 
 check_crux_cert() {  # root version
-    local root="$1" v="$2" prc cert inv want p got
+    local root="$1" v="$2" prc cert inv want p got inv_want inv_got mpath mwant mgot mcount
     if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         printf 'ok    CRUX prompt certification not required for pre-release %s\n' "$v"
         return 0
@@ -210,6 +226,13 @@ check_crux_cert() {  # root version
         printf 'FAIL  evidence/crux/%s/prompt-certification.json missing prompts path\n' "$v"
         return 1
     }
+    case "$p" in
+        /*|*..*)
+            printf 'FAIL  certified prompts path %s escapes repository root\n' "$p"
+            return 1
+            ;;
+        *) ;;
+    esac
     if [ ! -r "$root/$p" ]; then
         printf 'FAIL  certified prompts file %s is unreadable\n' "$p"
         return 1
@@ -219,12 +242,50 @@ check_crux_cert() {  # root version
         printf 'FAIL  evidence/crux/%s/prompt-certification.json prompts_sha256 %s != %s (%s)\n' "$v" "$want" "${got:-unreadable}" "$p"
         return 1
     fi
-    printf 'ok    evidence/crux/%s/prompt-certification.json matches %s\n' "$v" "$p"
+    inv_want="$(jq -er .inventory_sha256 "$cert" 2>/dev/null)" || {
+        printf 'FAIL  evidence/crux/%s/prompt-certification.json missing inventory_sha256\n' "$v"
+        return 1
+    }
+    inv_got="$(sha256sum < "$inv" 2>/dev/null | cut -d' ' -f1)"
+    if [ "$inv_got" != "$inv_want" ]; then
+        printf 'FAIL  evidence/crux/%s/prompt-certification.json inventory_sha256 %s != %s\n' "$v" "$inv_want" "${inv_got:-unreadable}"
+        return 1
+    fi
+    if ! jq -e '(.manifests | type == "object" and length > 0)' "$cert" >/dev/null 2>&1; then
+        printf 'FAIL  evidence/crux/%s/prompt-certification.json missing or empty manifests\n' "$v"
+        return 1
+    fi
+    mcount=0
+    while IFS=$'\t' read -r mpath mwant; do
+        [ -n "$mpath" ] || continue
+        case "$mpath" in
+            /*|*..*)
+                printf 'FAIL  certified manifest path %s escapes repository root\n' "$mpath"
+                return 1
+                ;;
+            *) ;;
+        esac
+        if [ ! -r "$root/$mpath" ]; then
+            printf 'FAIL  certified manifest %s is unreadable\n' "$mpath"
+            return 1
+        fi
+        mgot="$(sha256sum < "$root/$mpath" 2>/dev/null | cut -d' ' -f1)"
+        if [ "$mgot" != "$mwant" ]; then
+            printf 'FAIL  certified manifest %s sha256 %s != %s\n' "$mpath" "${mgot:-unreadable}" "$mwant"
+            return 1
+        fi
+        mcount=$((mcount + 1))
+    done < <(jq -r '.manifests | to_entries[] | [.key, .value] | @tsv' "$cert" 2>/dev/null)
+    if [ "$mcount" -lt 1 ]; then
+        printf 'FAIL  evidence/crux/%s/prompt-certification.json verified 0 manifests\n' "$v"
+        return 1
+    fi
+    printf 'ok    evidence/crux/%s/prompt-certification.json matches %s (inventory + %s manifest(s) verified)\n' "$v" "$p" "$mcount"
     return 0
 }
 
 carry_crux_cert() {  # root version [base_commit]
-    local root="$1" v="$2" base="${3:-}" prc dst src prev prev_v p pv want prompts_path got
+    local root="$1" v="$2" base="${3:-}" prc dst src prev prev_v p pv tmp_cert
     if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         printf 'CRUX prompt certification skipped for pre-release %s\n' "$v"
         return 0
@@ -270,19 +331,22 @@ carry_crux_cert() {  # root version [base_commit]
         return 1
     fi
     src="$prev"
-    want="$(jq -er .prompts_sha256 "$src" 2>/dev/null)" && prompts_path="$(jq -er .prompts "$src" 2>/dev/null)" || {
-        printf 'FAIL  %s names no prompts or prompts_sha256\n' "$src" >&2
-        return 1
-    }
-    got="$(sha256sum < "$root/$prompts_path" 2>/dev/null | cut -d' ' -f1)" || got=""
-    if [ "$got" != "$want" ]; then
-        printf 'FAIL  %s is not the prompt set %s certified (sha256 %s, certified %s) -- run a new certification\n' \
-            "$prompts_path" "$src" "${got:-unreadable}" "$want" >&2
+    if ! check_crux_cert "$root" "$prev_v" >&2; then
+        printf 'FAIL  source certification %s failed integrity check -- refusing to carry\n' "$src" >&2
         return 1
     fi
-    mkdir -p "$dst" \
-        && cp -- "${src%.json}-inventory.json" "$dst/prompt-certification-inventory.json" \
-        && jq --arg c "$base" '.apr_commit = $c' "$src" > "$dst/prompt-certification.json" || return 1
+    tmp_cert="$(mktemp)" || return 1
+    if ! jq --arg c "$base" '.apr_commit = $c' "$src" > "$tmp_cert" || [ ! -s "$tmp_cert" ]; then
+        rm -f -- "${tmp_cert:?}"
+        printf 'FAIL  could not render carried certification from %s\n' "$src" >&2
+        return 1
+    fi
+    if ! mkdir -p "$dst" \
+       || ! cp -- "${src%.json}-inventory.json" "$dst/prompt-certification-inventory.json" \
+       || ! mv -- "$tmp_cert" "$dst/prompt-certification.json"; then
+        rm -f -- "${tmp_cert:?}"
+        return 1
+    fi
     printf 'carried CRUX prompt certification %s -> evidence/crux/%s (apr_commit %s)\n' "$prev_v" "$v" "$base"
     return 0
 }
@@ -490,14 +554,15 @@ if [ "${1:-}" = "--self-test" ]; then
         printf 'ok    row 27 a bare-form README install pin at the old version moves; a short X.Y pin stays\n'
     else printf 'FAIL  row 27 the bare-form README install pin did not follow the bump\n'; fails=1; fi
 
-    # Rows 28-35 (#8032): bump-version.sh carries and --check verifies evidence/crux/<V>/prompt-certification.json
+    # Rows 28-40 (#8032): bump-version.sh carries and --check verifies evidence/crux/<V>/prompt-certification.json
     # for final X.Y.Z versions covered by ladder.release_policy (never silently missing on nightly models-crux).
     mk_crux_tree() {
         local t="$1" pol="$2" x
         shift 2
-        mkdir -p "$t/scripts/lib" "$t/contracts"
+        mkdir -p "$t/scripts/lib" "$t/contracts" "$t/evidence/crux/0.69.1/prompt-certification"
         cp -- "$REPO_ROOT/scripts/lib/release_policy.sh" "$REPO_ROOT/scripts/lib"/release_policy_*.awk "$t/scripts/lib/"
         printf 'P1\n' > "$t/prompts.json"
+        printf '{"row":1}\n' > "$t/evidence/crux/0.69.1/prompt-certification/manifest-lambda.jsonl"
         {
             printf 'ladder:\n'
             if [ "$pol" != "none" ]; then
@@ -517,13 +582,15 @@ if [ "${1:-}" = "--self-test" ]; then
             fi
             printf '  emergency_scopes:\n'
         } > "$t/contracts/model-capability-ladder-v1.yaml"
-        local psha
+        local psha msha isha
         psha="$(sha256sum < "$t/prompts.json" | cut -d' ' -f1)"
+        msha="$(sha256sum < "$t/evidence/crux/0.69.1/prompt-certification/manifest-lambda.jsonl" | cut -d' ' -f1)"
         for x in "$@"; do
             mkdir -p "$t/evidence/crux/$x"
-            printf '{"prompts":"prompts.json","prompts_sha256":"%s","apr_commit":"old-%s"}\n' "$psha" "$x" \
-                > "$t/evidence/crux/$x/prompt-certification.json"
             printf '[{"inv":"%s"}]\n' "$x" > "$t/evidence/crux/$x/prompt-certification-inventory.json"
+            isha="$(sha256sum < "$t/evidence/crux/$x/prompt-certification-inventory.json" | cut -d' ' -f1)"
+            printf '{"prompts":"prompts.json","prompts_sha256":"%s","inventory_sha256":"%s","manifests":{"evidence/crux/0.69.1/prompt-certification/manifest-lambda.jsonl":"%s"},"apr_commit":"old-%s"}\n' \
+                "$psha" "$isha" "$msha" "$x" > "$t/evidence/crux/$x/prompt-certification.json"
         done
     }
     mk_crux_tree "$TD/cx1" covers 0.9.0 0.75.4 0.77.0
@@ -556,24 +623,58 @@ if [ "${1:-}" = "--self-test" ]; then
         printf 'ok    row 32 pre-release -dev versions neither create nor require a CRUX cert\n'
     else printf 'FAIL  row 32 -dev version handling failed\n'; fails=1; fi
     mk_crux_tree "$TD/cx4" bad 0.75.4
-    if declare -F check_crux_cert >/dev/null 2>&1 && ! check_crux_cert "$TD/cx4" 0.75.4 >/dev/null 2>&1; then
-        printf 'ok    row 33 unreadable release_policy fails closed in check_crux_cert\n'
-    else printf 'FAIL  row 33 unreadable release_policy did not fail closed\n'; fails=1; fi
+    mk_crux_tree "$TD/cx4m" covers 0.75.4
+    rm -f -- "$TD/cx4m/contracts/model-capability-ladder-v1.yaml"
+    if declare -F check_crux_cert >/dev/null 2>&1 && ! check_crux_cert "$TD/cx4" 0.75.4 >/dev/null 2>&1 \
+       && ! check_crux_cert "$TD/cx4m" 0.75.4 >/dev/null 2>&1; then
+        printf 'ok    row 33 malformed or missing release_policy ladder fails closed in check_crux_cert\n'
+    else printf 'FAIL  row 33 malformed or missing release_policy did not fail closed\n'; fails=1; fi
     mk_crux_tree "$TD/cx5" covers 0.76.1
     rm -f -- "$TD/cx5/evidence/crux/0.76.1/prompt-certification-inventory.json"
     if declare -F check_crux_cert >/dev/null 2>&1 && ! check_crux_cert "$TD/cx5" 0.76.1 >/dev/null 2>&1; then
         printf 'ok    row 34 missing prompt-certification-inventory.json is refused by check_crux_cert\n'
     else printf 'FAIL  row 34 missing inventory file was not refused\n'; fails=1; fi
+    cx_list_ln=$(grep -n "^printf -- .*MUST ride" "$0" | head -1 | cut -d: -f1)
     carry_ln=$(grep -n '^carry_crux_cert "\$REPO_ROOT" "\$NEW" ||' "$0" | head -1 | cut -d: -f1)
-    if [ -n "$carry_ln" ] && [ -n "$list_ln" ] && [ "$carry_ln" -lt "$list_ln" ] \
+    if [ -n "$carry_ln" ] && [ -n "$cx_list_ln" ] && [ "$carry_ln" -lt "$cx_list_ln" ] \
        && [ "$(sed -n "$((carry_ln + 2))p" "$0")" = '    exit 1' ] \
-       && [[ "$(sed -n "$((list_ln + 1))p" "$0")" == *'evidence/crux'* ]] \
+       && [[ "$(sed -n "$((cx_list_ln + 1))p" "$0")" == *'evidence/crux'* ]] \
        && grep -q '^    check_crux_cert "\$REPO_ROOT" "\$WS" || rc=1$' "$0"; then
         printf 'ok    row 35 bump calls carry_crux_cert (fail-closed) before must-ride list and --check verifies it\n'
     else printf 'FAIL  row 35 carry_crux_cert or check_crux_cert is not wired properly\n'; fails=1; fi
+    mk_crux_tree "$TD/cx6" covers 0.76.1
+    printf '[{"inv":"tampered"}]\n' > "$TD/cx6/evidence/crux/0.76.1/prompt-certification-inventory.json"
+    if ! check_crux_cert "$TD/cx6" 0.76.1 >/dev/null 2>&1; then
+        printf 'ok    row 36 tampered inventory_sha256 is refused by check_crux_cert\n'
+    else printf 'FAIL  row 36 tampered inventory_sha256 was not refused\n'; fails=1; fi
+    mk_crux_tree "$TD/cx7" covers 0.76.1
+    printf '{"row":"tampered"}\n' > "$TD/cx7/evidence/crux/0.69.1/prompt-certification/manifest-lambda.jsonl"
+    if ! check_crux_cert "$TD/cx7" 0.76.1 >/dev/null 2>&1; then
+        printf 'ok    row 37 tampered manifest hash is refused by check_crux_cert\n'
+    else printf 'FAIL  row 37 tampered manifest hash was not refused\n'; fails=1; fi
+    mk_crux_tree "$TD/cx8" covers 0.76.1
+    printf 'release_policy_ladder() { unset RP_APPLIES; printf "%%s\\n" "$1"; return 0; }\n' > "$TD/cx8/scripts/lib/release_policy.sh"
+    if ! check_crux_cert "$TD/cx8" 0.76.1 >/dev/null 2>&1; then
+        printf 'ok    row 38 unset RP_APPLIES from release_policy_ladder fails closed\n'
+    else printf 'FAIL  row 38 unset RP_APPLIES failed open\n'; fails=1; fi
+    mk_crux_tree "$TD/cx9" covers 0.75.4
+    mkdir -p "$TD/cx9/bin"
+    printf '#!/usr/bin/env bash\ncase "$*" in *apr_commit*) exit 1 ;; esac\nexec /usr/bin/jq "$@"\n' > "$TD/cx9/bin/jq"
+    chmod +x "$TD/cx9/bin/jq"
+    if ! PATH="$TD/cx9/bin:$PATH" carry_crux_cert "$TD/cx9" 0.76.1 deadbeef01 >/dev/null 2>&1 \
+       && [ ! -e "$TD/cx9/evidence/crux/0.76.1" ]; then
+        printf 'ok    row 39 carry_crux_cert leaves no partial target directory when jq fails\n'
+    else printf 'FAIL  row 39 carry_crux_cert left partial files after jq failure\n'; fails=1; fi
+    mk_crux_tree "$TD/cx10" covers 0.76.1
+    sentinel="$TD/must-not-delete.txt"
+    printf 'keep\n' > "$sentinel"
+    printf 'release_policy_ladder() { RP_APPLIES=1; printf "%%s\\n" "%s"; return 0; }\n' "$sentinel" > "$TD/cx10/scripts/lib/release_policy.sh"
+    if ! check_crux_cert "$TD/cx10" 0.76.1 >/dev/null 2>&1 && [ -f "$sentinel" ]; then
+        printf 'ok    row 40 crux_policy_covers refuses non-ladder temp rm target and leaves file untouched\n'
+    else printf 'FAIL  row 40 crux_policy_covers deleted or accepted unexpected rm target\n'; fails=1; fi
 
     [ "$fails" -eq 0 ] || { printf '\nSELF-TEST FAILED\n'; exit 1; }
-    printf '\nSELF-TEST PASSED (35/35)\n'
+    printf '\nSELF-TEST PASSED (40/40)\n'
     exit 0
 fi
 
