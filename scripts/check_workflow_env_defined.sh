@@ -111,6 +111,48 @@ self_test() {
     steps:
       - run: echo "${UNKNOWN_THING:-x}"'
 
+    probe fail "single quotes inside double quotes still expand shell vars" \
+'jobs:
+  guard:
+    steps:
+      - run: echo "'\''$UNDEF'\''"'
+
+    probe fail "apostrophes inside double quotes do not hide an undefined var" \
+'jobs:
+  guard:
+    steps:
+      - run: echo "don'\''t drop $UNDEF, won'\''t skip"'
+
+    probe fail "escaped double quote inside double quotes still keeps single quote literal" \
+'jobs:
+  guard:
+    steps:
+      - run: echo "a\"'\''$UNDEF'\''"'
+
+    probe fail "undefined var alongside a single-quoted jq filter is still caught" \
+'jobs:
+  guard:
+    steps:
+      - run: jq -e --arg v "$UNDEF_VER" '\''.version.num == $v'\'''
+
+    probe fail "undefined var inside command substitution with single-quoted jq filter" \
+'jobs:
+  guard:
+    steps:
+      - run: out="$(jq -r --arg v "$UNDEF_VER" '\''.version.num == $v'\'' f)"'
+
+    probe fail "escaped backslash before a variable still expands the variable" \
+'jobs:
+  guard:
+    steps:
+      - run: test "\\$UNDEF" = ok'
+
+    probe fail "backslash inside single quotes does not escape the closing quote" \
+'jobs:
+  guard:
+    steps:
+      - run: echo '\''foo\'\'' "$UNDEF"'
+
     # --- must PASS -------------------------------------------------------
     probe pass "job-level env (the fix)" \
 'jobs:
@@ -207,6 +249,41 @@ jobs:
     steps:
       - run: |
           echo "$1 $? $@ $# $$ $!"'
+
+    probe pass "single-quoted jq variable is literal, not shell-expanded (release.yml)" \
+'jobs:
+  publish-release:
+    steps:
+      - env:
+          VERSION: 0.76.1
+        run: |
+          jq -e --arg v "$VERSION" '\''.version.num == $v and .version.yanked == false'\'''
+
+    probe pass "single-quoted jq variable inside command substitution in double quotes" \
+'jobs:
+  guard:
+    steps:
+      - env:
+          VERSION: 0.76.1
+        run: |
+          out="$(jq -r --arg v "$VERSION" '\''.version.num == $v'\'' f)"
+          echo "$out"'
+
+    probe pass "ANSI-C single quotes and backslash-escaped dollar signs are literal" \
+'jobs:
+  guard:
+    steps:
+      - run: |
+          printf $'\''literal $NOT_A_VAR\n'\''
+          echo "\$ESCAPED_IN_DQ" \$ESCAPED_BARE'
+
+    probe pass "shell comments do not expand variables" \
+'jobs:
+  guard:
+    steps:
+      - run: |
+          # don'\''t touch $NOT_A_VAR
+          echo "ok" # won'\''t expand $ALSO_NOT_A_VAR'
 
     # --- the enumerator itself must be able to produce a row --------------
     n=$((n + 1))

@@ -50,6 +50,93 @@
         }
     }
 
+    # Strip shell regions where POSIX sh performs NO parameter expansion:
+    #   - single-quoted strings `'...'` outside double quotes (e.g. jq --arg v "$V" '.a == $v')
+    #   - ANSI-C single-quoted strings `$'...'` outside quotes
+    #   - backslash-escaped characters (`\$`, `\"`, `\\`, etc.) outside single quotes
+    #   - unquoted `#` comments at word start
+    # Tracks double-quote context and nested `$(...)` command substitutions so a
+    # single quote INSIDE double quotes (`echo "'$UNDEF'"`, `echo "don't $UNDEF"`)
+    # stays double-quoted and never hides an undefined variable.
+    function strip_non_expanding(s,   i, n, ch, prev, nextc, in_sq, in_dq, in_ansic, sp, dq_stack, pdepth, out) {
+        n = length(s)
+        in_sq = 0; in_dq = 0; in_ansic = 0; sp = 0
+        out = ""; prev = ""
+        for (i = 1; i <= n; i++) {
+            ch = substr(s, i, 1)
+            if (in_sq) {
+                if (ch == "'") in_sq = 0
+                out = out " "
+            } else if (in_ansic) {
+                if (ch == "\\" && i < n) {
+                    i++
+                    out = out "  "
+                } else {
+                    if (ch == "'") in_ansic = 0
+                    out = out " "
+                }
+            } else if (in_dq) {
+                if (ch == "\\" && i < n) {
+                    nextc = substr(s, i + 1, 1)
+                    if (nextc == "\"" || nextc == "\\" || nextc == "$" || nextc == "`") {
+                        i++
+                        out = out "  "
+                    } else {
+                        out = out ch
+                    }
+                } else if (ch == "$" && i < n && substr(s, i + 1, 1) == "(") {
+                    dq_stack[++sp] = 1
+                    pdepth[sp] = 1
+                    in_dq = 0
+                    i++
+                    out = out "$("
+                    prev = "("
+                    continue
+                } else if (ch == "\"") {
+                    in_dq = 0
+                    out = out ch
+                } else {
+                    out = out ch
+                }
+            } else {
+                if (ch == "#" && (i == 1 || prev ~ /[ \t;&|()]/)) {
+                    break
+                } else if (ch == "\\" && i < n) {
+                    i++
+                    out = out "  "
+                } else if (ch == "$" && i < n && substr(s, i + 1, 1) == "'") {
+                    in_ansic = 1
+                    i++
+                    out = out "  "
+                } else if (ch == "$" && i < n && substr(s, i + 1, 1) == "(") {
+                    dq_stack[++sp] = 0
+                    pdepth[sp] = 1
+                    i++
+                    out = out "$("
+                    prev = "("
+                    continue
+                } else if (ch == "(" && sp > 0) {
+                    pdepth[sp]++
+                    out = out ch
+                } else if (ch == ")" && sp > 0) {
+                    pdepth[sp]--
+                    if (pdepth[sp] == 0) in_dq = dq_stack[sp--]
+                    out = out ch
+                } else if (ch == "'") {
+                    in_sq = 1
+                    out = out " "
+                } else if (ch == "\"") {
+                    in_dq = 1
+                    out = out ch
+                } else {
+                    out = out ch
+                }
+            }
+            prev = ch
+        }
+        return out
+    }
+
     # One physical line of shell inside a run: block.
     function process_run_line(body, scope,   scan, rest, v) {
         if (skip_block) return
@@ -61,6 +148,7 @@
         while (match(scan, /\$\{\{[^}]*\}\}/)) {
             scan = substr(scan, 1, RSTART - 1) "X" substr(scan, RSTART + RLENGTH)
         }
+        scan = strip_non_expanding(scan)
         rest = scan
         while (match(rest, /\$\{[A-Za-z_][A-Za-z0-9_]*[}:#%\/]/)) {
             v = substr(rest, RSTART + 2, RLENGTH - 3)
