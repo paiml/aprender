@@ -425,22 +425,17 @@ fn is_iri_char(c: char) -> bool {
     c > ' ' && !c.is_control() && !matches!(c, '<' | '>' | '"' | '{' | '}' | '|' | '^' | '`' | '\\')
 }
 
-fn has_scheme(s: &str) -> bool {
-    s.starts_with(|c: char| c.is_ascii_alphabetic())
-        && s.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-            .is_some_and(|i| s.as_bytes()[i] == b':')
-}
-
-// `<#open` and `<a#open` stay unclosed IRIs. A `#` after SPARQL operator characters
-// (`?a<?b)#note`, `(?a<b)#c`) means `<` is the operator and `#` starts a comment.
+// Without a closing `>`, SPARQL 1.1 (§19.5, §19.8) lexes `<` as the operator and `#` as a
+// comment. Only a leading `scheme://` body cannot appear after `<` in valid SPARQL (`//` is
+// never valid) and is refused at lex time as an unclosed or malformed IRI.
 fn is_unclosed_iri_candidate(content: &str) -> bool {
-    let before_hash = content.split('#').next().unwrap_or("");
-    (content.contains('#') && !before_hash.contains(['?', '$', '(', ')']))
-        || has_authority_scheme(content)
+    has_authority_scheme(content)
 }
 
 fn has_authority_scheme(s: &str) -> bool {
-    has_scheme(s) && s.contains("://")
+    s.starts_with(|c: char| c.is_ascii_alphabetic())
+        && s.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .is_some_and(|i| s[i..].starts_with("://"))
 }
 
 fn err(span: Span, msg: impl Into<String>) -> LexError {
@@ -792,7 +787,7 @@ mod tests {
             kinds("?a <=#comment\n?b"),
             vec![Var("a".into()), Punct(LtEq), Var("b".into())]
         );
-        // A scheme-less body with `#` is the operator plus a comment, not an IRI.
+        // Without a closing `>`, `<` is the operator and `#` starts a comment.
         assert_eq!(
             kinds("FILTER(?a<?b)#note\n"),
             vec![
@@ -804,8 +799,6 @@ mod tests {
                 Punct(RParen),
             ]
         );
-        // A scheme-bearing body with `#` is still an unclosed IRI and must be refused.
-        assert!(lex("<urn:x#frag ?v").is_err());
         assert_eq!(
             kinds("SELECT $this WHERE { $this a ex:. }"),
             vec![
@@ -1337,11 +1330,9 @@ mod tests {
             ("<>", 1, "empty IRI"),
             ("<http://a b>", 1, "IRI"),
             ("<http://open", 1, "unterminated IRI"),
-            ("<#open", 1, "unterminated IRI"),
-            ("<#open\rSELECT $this", 1, "unterminated IRI"),
-            ("<#a b>", 1, "IRI"),
-            ("<a#open", 1, "unterminated IRI"),
-            ("(?a <#open)", 5, "unterminated IRI"),
+            ("<https://open#frag", 1, "unterminated IRI"),
+            ("<http://a?q=1#frag ?v", 1, "IRI"),
+            ("<custom+v1.0://open", 1, "unterminated IRI"),
             ("<http://a\x01b>", 1, "IRI"),
             ("<http://a\x7fb>", 1, "IRI"),
             ("<http://a{b}>", 1, "IRI"),
@@ -1378,6 +1369,131 @@ mod tests {
             ("~", 1, "unexpected character"),
         ] {
             check(tail, col, want);
+        }
+    }
+
+    #[test]
+    fn lexes_lt_before_hash_comment_and_refuses_only_authority_scheme() {
+        // Valid SPARQL 1.1 (§19.5 & §19.8): without a closing `>`, `<` is the operator and `#`
+        // begins a comment, regardless of what appears between `<` and `#`.
+        assert_eq!(
+            kinds("?a <#comment\n?b"),
+            vec![Var("a".into()), Punct(Lt), Var("b".into())]
+        );
+        let cr_lt = lex("?a <#comment\r?b").expect("CR comment after `<` must lex");
+        assert_eq!(
+            cr_lt.iter().map(|t| t.span).collect::<Vec<_>>(),
+            vec![
+                Span { line: 1, col: 1 },
+                Span { line: 1, col: 4 },
+                Span { line: 2, col: 1 },
+            ]
+        );
+        assert_eq!(
+            kinds("FILTER(?a<1#limit\n)"),
+            vec![
+                Keyword(Filter),
+                Punct(LParen),
+                Var("a".into()),
+                Punct(Lt),
+                Integer("1".into()),
+                Punct(RParen),
+            ]
+        );
+        assert_eq!(
+            kinds("?a<42#note\n"),
+            vec![Var("a".into()), Punct(Lt), Integer("42".into())]
+        );
+        assert_eq!(
+            kinds("FILTER(?a<'x'#note\n)"),
+            vec![
+                Keyword(Filter),
+                Punct(LParen),
+                Var("a".into()),
+                Punct(Lt),
+                StringLit("x".into()),
+                Punct(RParen),
+            ]
+        );
+        assert_eq!(
+            kinds("FILTER(?a<\"x\"#note\n)"),
+            vec![
+                Keyword(Filter),
+                Punct(LParen),
+                Var("a".into()),
+                Punct(Lt),
+                StringLit("x".into()),
+                Punct(RParen),
+            ]
+        );
+        assert_eq!(
+            kinds("FILTER(?a<ex:v#note\n)"),
+            vec![
+                Keyword(Filter),
+                Punct(LParen),
+                Var("a".into()),
+                Punct(Lt),
+                PrefixedName("ex".into(), "v".into()),
+                Punct(RParen),
+            ]
+        );
+        // `://` inside the trailing comment must not trigger the leading `scheme://` check.
+        assert_eq!(
+            kinds("FILTER(?a<ex:v#http://example.org\n)"),
+            vec![
+                Keyword(Filter),
+                Punct(LParen),
+                Var("a".into()),
+                Punct(Lt),
+                PrefixedName("ex".into(), "v".into()),
+                Punct(RParen),
+            ]
+        );
+        assert_eq!(
+            kinds("(?a<true)#c"),
+            vec![
+                Punct(LParen),
+                Var("a".into()),
+                Punct(Lt),
+                Bool(true),
+                Punct(RParen),
+            ]
+        );
+        // Non-authority unclosed `<...#...` inputs follow SPARQL 1.1 longest-match (`<` + tokens +
+        // comment); invalid queries are rejected by the parser, not by a `#` heuristic in the lexer.
+        assert_eq!(kinds("<#open"), vec![Punct(Lt)]);
+        assert_eq!(
+            kinds("<#open\rSELECT $this"),
+            vec![Punct(Lt), Keyword(Select), Var("this".into())]
+        );
+        assert_eq!(kinds("<#a b>"), vec![Punct(Lt)]);
+        assert_eq!(kinds("<a#open"), vec![Punct(Lt), RdfType]);
+        assert_eq!(
+            kinds("(?a <#open)"),
+            vec![Punct(LParen), Var("a".into()), Punct(Lt)]
+        );
+        assert_eq!(
+            kinds("<urn:x#frag ?v"),
+            vec![Punct(Lt), PrefixedName("urn".into(), "x".into())]
+        );
+        assert_eq!(
+            kinds("<urn:x?q=1#frag ?v"),
+            vec![
+                Punct(Lt),
+                PrefixedName("urn".into(), "x".into()),
+                Var("q".into()),
+                Punct(Eq),
+                Integer("1".into()),
+            ]
+        );
+        // Leading `scheme://` cannot follow `<` in valid SPARQL 1.1 and is still refused at lex time.
+        for (input, want) in [
+            ("<https://open#frag", "unterminated IRI"),
+            ("<http://a?q=1#frag ?v", "illegal character ` ` in IRI"),
+            ("<custom+v1.0://open", "unterminated IRI"),
+        ] {
+            let e = lex(input).expect_err(input);
+            assert!(e.to_string().contains(want), "{input}: {e}");
         }
     }
 }
