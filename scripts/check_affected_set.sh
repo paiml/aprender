@@ -126,11 +126,23 @@ else printf '%s\n' "$ld/build.rs" >"$t/db"; row "MUTANT: dropping the build.rs a
 sed '/^    contracts\/binding.yaml /d' "$A" >"$t/mut-bind.sh"
 if cmp -s "$A" "$t/mut-bind.sh"; then echo "FAIL binding mutant did not apply"; fail=1
 else printf '%s\n' contracts/aprender/binding.yaml >"$t/db2"; row "MUTANT: dropping the binding/model-families ALL arm is caught" "$(printf '%s\n' $readers | sort -u)" "$(bash "$t/mut-bind.sh" --diff-from "$t/db2" | sort -u)"; fi
+check_readers_mutant() { # label mut_script expected_needle
+  local label="$1" mut_sh="$2" needle="$3" out="" rc=0
+  out="$(AFFECTED_SET_SH="$mut_sh" bash scripts/check_affected_readers.sh 2>&1)" || rc=$?
+  if [ "$rc" -ne 1 ]; then
+    echo "FAIL $label (expected rc=1, got rc=$rc; out=$out)"
+    fail=1
+  elif ! grep -q 'RED:' <<<"$out" || ! grep -Fq -- "$needle" <<<"$out"; then
+    echo "FAIL $label (missing RED: or '$needle' in out=$out)"
+    fail=1
+  else
+    echo "ok   $label"
+  fi
+}
 # mutant: the checker must go RED when a build.rs-read root contract is missing from BUILD_CONTRACTS
 sed 's/ tensor-names-v1.yaml//' "$A" >"$t/mut-bc.sh"
 if cmp -s "$A" "$t/mut-bc.sh"; then echo "FAIL build-contracts mutant did not apply"; fail=1
-elif AFFECTED_SET_SH="$t/mut-bc.sh" bash scripts/check_affected_readers.sh >/dev/null 2>&1; then echo "FAIL MUTANT: a build.rs-read contract missing from BUILD_CONTRACTS is not caught"; fail=1
-else echo "ok   MUTANT: a build.rs-read contract missing from BUILD_CONTRACTS is caught by check_affected_readers.sh"; fi
+else check_readers_mutant "MUTANT: a build.rs-read contract missing from BUILD_CONTRACTS is caught by check_affected_readers.sh" "$t/mut-bc.sh" "contracts/tensor-names-v1.yaml(BUILD_CONTRACTS/BUILD_DOCS/BUILD_EVIDENCE)"; fi
 # mutant: dropping the BUILD_DOCS arm must be caught by the BUILD_DOCS row
 sed '/^  case "\$f" in docs\/\*) case " \$BUILD_DOCS "/d' "$A" >"$t/mut-bd.sh"
 if cmp -s "$A" "$t/mut-bd.sh"; then echo "FAIL BUILD_DOCS mutant did not apply"; fail=1
@@ -142,13 +154,11 @@ else printf '%s\n' evidence/verbs/refusals.json >"$t/dbe"; row "MUTANT: dropping
 # mutant: the checker must go RED when an include_str!ed evidence file is missing from BUILD_EVIDENCE
 sed 's/verbs\/refusals.json//' "$A" >"$t/mut-be-list.sh"
 if cmp -s "$A" "$t/mut-be-list.sh"; then echo "FAIL build-evidence mutant did not apply"; fail=1
-elif AFFECTED_SET_SH="$t/mut-be-list.sh" bash scripts/check_affected_readers.sh >/dev/null 2>&1; then echo "FAIL MUTANT: an embedded evidence file missing from BUILD_EVIDENCE is not caught"; fail=1
-else echo "ok   MUTANT: an embedded evidence file missing from BUILD_EVIDENCE is caught by check_affected_readers.sh"; fi
+else check_readers_mutant "MUTANT: an embedded evidence file missing from BUILD_EVIDENCE is caught by check_affected_readers.sh" "$t/mut-be-list.sh" "evidence/verbs/refusals.json(BUILD_CONTRACTS/BUILD_DOCS/BUILD_EVIDENCE)"; fi
 # mutant: the checker must go RED when an evidence/ reader crate is missing from EVIDENCE_READERS
 sed 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-apr-cli /EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-/' "$A" >"$t/mut-er-list.sh"
 if cmp -s "$A" "$t/mut-er-list.sh"; then echo "FAIL evidence-readers mutant did not apply"; fail=1
-elif AFFECTED_SET_SH="$t/mut-er-list.sh" bash scripts/check_affected_readers.sh >/dev/null 2>&1; then echo "FAIL MUTANT: an evidence/ reader missing from EVIDENCE_READERS is not caught"; fail=1
-else echo "ok   MUTANT: an evidence/ reader missing from EVIDENCE_READERS is caught by check_affected_readers.sh"; fi
+else check_readers_mutant "MUTANT: an evidence/ reader missing from EVIDENCE_READERS is caught by check_affected_readers.sh" "$t/mut-er-list.sh" "apr-cli(EVIDENCE_READERS)"; fi
 # mutant: dropping the EVIDENCE_READERS union must be caught by the narrowed-READERS evidence row
 sed '/^  rd="\$rd \$ev_line"$/d' "$A" >"$t/mut-er-union.sh"
 if cmp -s "$A" "$t/mut-er-union.sh"; then echo "FAIL evidence-readers-union mutant did not apply"; fail=1

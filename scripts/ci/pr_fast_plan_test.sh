@@ -85,6 +85,37 @@ for case_spec in \
   if AFFECTED_EVIDENCE_READERS="$cval" plan "$BASE" HEAD && [ "$(got)" = ALL ]; then ok
   else no "$cname: want [ALL] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
 done
+# pr_fast_plan.sh line 104: jq failure during EVIDENCE_READERS metadata validation fails closed to ALL with "cannot validate"
+mkdir -p "$t/fakejq"
+real_jq="$(command -v jq)"
+cat > "$t/fakejq/jq" <<EOF
+#!/usr/bin/env bash
+has_ev=0 has_file=0
+for a in "\$@"; do
+  [ "\$a" = "ev" ] && has_ev=1
+  [ "\$a" = "$t/meta.json" ] && has_file=1
+done
+if [ "\$has_ev" = 1 ] && [ "\$has_file" = 1 ]; then
+  echo "jq: simulated metadata validation failure" >&2
+  exit 5
+fi
+exec "$real_jq" "\$@"
+EOF
+chmod +x "$t/fakejq/jq"
+if PATH="$t/fakejq:$PATH" plan "$BASE" HEAD && [ "$(got)" = ALL ] && grep -q 'cannot validate EVIDENCE_READERS against cargo metadata' "$t/plan.log"; then ok
+else no "cannot validate EVIDENCE_READERS: want [ALL + cannot validate] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
+# pr_fast_plan.sh line 109: affected_set.sh omitting a buildable EVIDENCE_READERS crate fails closed to ALL with "reader ... missing"
+mkdir -p "$t/stub/ci"
+cp "$here/pr_fast_plan.sh" "$t/stub/ci/pr_fast_plan.sh"
+cat > "$t/stub/affected_set.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "aprender-contracts"
+STUB
+chmod +x "$t/stub/affected_set.sh"
+rm -rf -- "${t:?}/out"
+if ( cd "$R" && AFFECTED_META="$t/meta.json" AFFECTED_ROOT="$R" AFFECTED_EVIDENCE_READERS="apr-cli aprender-serve" bash "$t/stub/ci/pr_fast_plan.sh" "$BASE" HEAD "$t/out" ) > "$t/plan.log" 2>&1 \
+  && [ "$(got)" = ALL ] && grep -q 'evidence reader apr-cli missing from affected_set output' "$t/plan.log"; then ok
+else no "evidence reader missing from affected_set output: want [ALL + reader missing] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
 G reset -q --hard "$BASE"; G clean -qfdx
 row "transitive reverse deps" "SOME $S leaf:direct mid:dep top:dep" crates/leaf/src/lib.rs
 row "crate integration test" "SOME $S mid:direct top:dep" crates/mid/tests/foo.rs

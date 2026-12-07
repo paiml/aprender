@@ -12,7 +12,7 @@ SET="${AFFECTED_SET_SH:-scripts/affected_set.sh}"
 # the exact file:line exemptions (a crate-wide exemption hides a later reader in the same crate)
 ALLOW="${AFFECTED_READERS_ALLOW:-crates/aprender-bench-tokenizer/src/lib.rs:50}"   # joins ../.. only for <root>/tokenizer.json and <root>/models/
 PAT='"\.\."|"[^"]*(\.\./|/\.\.)[^"]*"|\bparent\(\)|ancestors\(\)|current_dir|"[^"]*crates/|"crates"|CARGO_WORKSPACE_DIR|workspace_path_or_skip|read_dir\([^)]*(MANIFEST|crates|root|workspace)|format!\([^)]*(MANIFEST_DIR|crates/)'
-EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|push|Path::new|PathBuf::from|OsStr::new|rel|read_dir|read_to_string|read|open|metadata|exists|try_exists|canonicalize)\([^;]*"evidence"|(format|concat)![({[].*"evidence"|(^|[^!])\[([^][]|\[[^]]*\])*"evidence"|\[[^]]*"evidence"[[:space:]]*[],]|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"'
+EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|push|Path::new|PathBuf::from|OsStr::new|rel|read_dir|read_to_string|read|open|metadata|exists|try_exists|canonicalize)\([^;]*"evidence"|[A-Za-z0-9_]+\([[:space:]]*"evidence"|,[[:space:]]*"evidence"[[:space:]]*[,)]|(format|concat)![({[].*"evidence"|(^|[^!])\[([^][]|\[[^]]*\])*"evidence"|\[[^]]*"evidence"[[:space:]]*[],]|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"'
 g() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }   # rc 1 (no match) is empty; rc>=2 (unreadable dir, bad regex) is an error and must fail closed (PMAT-6069)
 listed() { sed -n 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
 evidence_listed() { sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
@@ -184,9 +184,30 @@ if [ "${1:-}" = "--self-test" ]; then
   SET="$(pwd)/$SET"; cd "$t"
   fail=0
   fresh() { rm -rf -- "${t:?}/crates"; mkdir -p "$t/crates/$1/src"; }   # one unlisted crate holding $2
+  assert_red() { # label expected_needle [set_override] [allow_override]
+    local label="$1" needle="$2" set_ov="${3:-}" allow_ov="${4:-}" out="" rc=0
+    if [ -n "$set_ov" ] && [ -n "$allow_ov" ]; then
+      out="$(SET="$set_ov" AFFECTED_READERS_ALLOW="$allow_ov" check crates 2>&1)" || rc=$?
+    elif [ -n "$set_ov" ]; then
+      out="$(SET="$set_ov" check crates 2>&1)" || rc=$?
+    elif [ -n "$allow_ov" ]; then
+      out="$(AFFECTED_READERS_ALLOW="$allow_ov" check crates 2>&1)" || rc=$?
+    else
+      out="$(check crates 2>&1)" || rc=$?
+    fi
+    if [ "$rc" -ne 1 ]; then
+      echo "FAIL self-test ($label): expected rc=1, got rc=$rc; out=$out"
+      fail=1
+      return 0
+    fi
+    if ! grep -q 'RED:' <<<"$out" || ! grep -Fq -- "$needle" <<<"$out"; then
+      echo "FAIL self-test ($label): missing RED: or '$needle' in output: $out"
+      fail=1
+    fi
+  }
   expect_red() { # name crate body
     fresh "$2"; printf '%s\n' "fn f() { $3 }" >"$t/crates/$2/src/x.rs"
-    if (check crates >/dev/null 2>&1); then echo "FAIL self-test: not caught: $1"; fail=1; fi
+    assert_red "$1" "$2"
   }
   expect_red 'join("crates")' zz-a 'let _ = root.join("crates");'
   expect_red 'MANIFEST_DIR.parent().parent()' zz-b 'let _ = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent();'
@@ -205,7 +226,7 @@ if [ "${1:-}" = "--self-test" ]; then
   expect_red 'a line that mentions target/contracts' zz-n 'let _ = root.join("crates"); /* target contracts docs/ */'
   # the bench-tokenizer exemption is the one line, not the crate
   fresh aprender-bench-tokenizer; printf 'fn f() {}\nfn g() { let _ = root.join("crates"); }\n' >"$t/crates/aprender-bench-tokenizer/src/lib.rs"
-  if (AFFECTED_READERS_ALLOW="crates/aprender-bench-tokenizer/src/lib.rs:1" check crates >/dev/null 2>&1); then echo "FAIL self-test: an allow entry exempted a different line"; fail=1; fi
+  assert_red 'allow entry must not exempt a different line' 'aprender-bench-tokenizer' '' 'crates/aprender-bench-tokenizer/src/lib.rs:1'
   # a listed reader, a comment-only mention and a target/ file are green
   fresh aprender-serve; echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/aprender-serve/src/y.rs"
   (check crates >/dev/null 2>&1) || { echo "FAIL self-test: a listed reader was flagged"; fail=1; }
@@ -214,8 +235,7 @@ if [ "${1:-}" = "--self-test" ]; then
   # the package name, not the directory, is what READERS holds: crates/zz-dir/inner has package zz-pkg
   fresh zz-dir; mkdir -p "$t/crates/zz-dir/inner/src"; printf '[package]\nname = "zz-pkg"\n' >"$t/crates/zz-dir/inner/Cargo.toml"
   echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-dir/inner/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: a reader whose directory is listed but whose package is not was passed"; fail=1; }
-  out=$(check crates 2>&1 || true); grep -q 'zz-pkg' <<<"$out" || { echo "FAIL self-test: the RED did not name the package"; fail=1; }
+  assert_red 'package name vs directory name' 'zz-pkg'
   # ...but a root-manifest exclude entry (a separate workspace) is not a member and is skipped
   printf 'exclude = [\n    # a comment "with quotes"\n    "crates/zz-dir",\n]\n' >"$t/Cargo.toml"
   (check crates >/dev/null 2>&1) || { echo "FAIL self-test: an excluded workspace was flagged"; fail=1; }
@@ -223,126 +243,178 @@ if [ "${1:-}" = "--self-test" ]; then
   # a nested contracts/ or docs/ file that a macro embeds (split over lines too) must be listed
   mkdir -p "$t/contracts/sub" "$t/docs/d"; : >"$t/contracts/sub/n.yaml"; : >"$t/docs/d/m.md"
   fresh zz-p; printf 'const A: &str = include_str!(\n    "contracts/sub/n.yaml");\n' >"$t/crates/zz-p/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: a nested contracts/ include_str! (multi-line) was passed unlisted"; fail=1; }
+  assert_red 'nested contracts/ include_str! (multi-line)' 'contracts/sub/n.yaml'
   sed 's#^BUILD_CONTRACTS="${AFFECTED_BUILD_CONTRACTS:-#&sub/n.yaml #; s#^BUILD_DOCS="${AFFECTED_BUILD_DOCS:-#&d/m.md #' "$SET" >"$t/set-listed.sh"
   (SET="$t/set-listed.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: a listed nested build input was flagged"; fail=1; }
   fresh zz-q; printf 'const A: &str = include_str!("docs/d/m.md");\n' >"$t/crates/zz-q/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: an include_str!ed docs/ file was passed unlisted"; fail=1; }
+  assert_red 'include_str!ed docs/ file' 'docs/d/m.md'
   fresh zz-r
   printf 'const A: &str = include_str!("docs/d/m.md");\n' >"$t/crates/zz-r/src/x.rs"
   (SET="$t/set-listed.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: a listed docs build input was flagged"; fail=1; }
   # a second include_str! whose path straddles the first one's 300-char window must still be read whole
   mkdir -p "$t/docs/d"; : >"$t/docs/d/second.lock"
   fresh zz-s; { printf 'const A: &str = include_str!("docs/d/m.md");\n//%*s\n' 246 ''; printf 'const B: &str = include_str!("docs/d/second.lock");\n'; } >"$t/crates/zz-s/src/x.rs"
-  out=$(SET="$t/set-listed.sh" check crates 2>&1 || true); grep -q 'second.lock' <<<"$out" || { echo "FAIL self-test: an include_str! path cut by the previous match's window was not read"; fail=1; }
+  assert_red 'include_str! path straddling previous 300-char window' 'docs/d/second.lock' "$t/set-listed.sh"
   # evidence/: both compile-time embeds (BUILD_EVIDENCE) and run/test-time readers (EVIDENCE_READERS) must be listed
   mkdir -p "$t/evidence/e"; : >"$t/evidence/e/r.json"
   fresh aprender-serve; printf 'const E: &str = include_str!("../../../evidence/e/r.json");\n' >"$t/crates/aprender-serve/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: an include_str!ed evidence/ file was passed unlisted"; fail=1; }
+  assert_red 'include_str!ed evidence/ file' 'evidence/e/r.json'
   sed 's#^BUILD_EVIDENCE="${AFFECTED_BUILD_EVIDENCE:-#&e/r.json #' "$SET" >"$t/set-ev.sh"
   (SET="$t/set-ev.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: a listed evidence build input was flagged"; fail=1; }
   fresh aprender-viz; printf 'fn f() { let _ = root.join("evidence/crux/x.json"); }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: a crate reading evidence/ without EVIDENCE_READERS entry was passed"; fail=1; }
+  assert_red 'unlisted EVIDENCE_READERS crate' 'aprender-viz(EVIDENCE_READERS)'
   fresh aprender-serve; printf 'fn f() { let _ = root.join("evidence/crux/x.json"); }\n' >"$t/crates/aprender-serve/src/x.rs"
   (check crates >/dev/null 2>&1) || { echo "FAIL self-test: a listed EVIDENCE_READERS crate was flagged"; fail=1; }
   fresh zz-ev-root; echo 'fn f() {}' >"$t/crates/zz-ev-root/src/x.rs"
   mkdir -p "$t/tests"; printf 'fn f() { let _ = std::fs::read_to_string("evidence/crux/x.json"); }\n' >"$t/tests/ev.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: a root tests/ evidence/ reader was passed unlisted"; fail=1; }
+  assert_red 'root tests/ evidence/ reader' 'aprender(EVIDENCE_READERS)'
   rm -rf -- "${t:?}/tests"
   # multi-line join("evidence"), format!("{}/evidence"), and root build.rs
   fresh aprender-viz; printf 'fn f() { let _ = root.join(\n    "evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: multi-line join(\"evidence\") was passed unlisted"; fail=1; }
+  assert_red 'multi-line join("evidence")' 'aprender-viz(EVIDENCE_READERS)'
   fresh aprender-viz; printf 'fn f() { let _ = format!("{}/evidence", root); }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: format!(\"../evidence\") was passed unlisted"; fail=1; }
-  # bare "evidence" literal inside format!(...) (incl. nested parens) and array literals
+  assert_red 'format!("../evidence")' 'aprender-viz(EVIDENCE_READERS)'
+  # bare "evidence" literal inside format!(...) (incl. nested parens), array literals, and helper function calls
   fresh aprender-viz; printf 'fn f() { let _ = format!("{}/{}", root, "evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: format!(\"{}/{}\", root, \"evidence\") was passed unlisted"; fail=1; }
+  assert_red 'format!("{}/{}", root, "evidence")' 'aprender-viz(EVIDENCE_READERS)'
   fresh aprender-serve; printf 'fn f() { let _ = format!("{}/{}", root, "evidence"); }\n' >"$t/crates/aprender-serve/src/x.rs"
   (check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed reader with format!(..., \"evidence\") was flagged"; fail=1; }
   fresh aprender-viz; printf 'fn f() { let _ = format!("{}/{}", root.display(), "evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: format! with nested parens and \"evidence\" was passed unlisted"; fail=1; }
+  assert_red 'format! with nested parens and "evidence"' 'aprender-viz(EVIDENCE_READERS)'
   fresh aprender-viz; printf 'fn f() { let _ = PathBuf::from_iter(["evidence", "x"]); }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: from_iter([\"evidence\", \"x\"]) was passed unlisted"; fail=1; }
+  assert_red 'from_iter(["evidence", "x"])' 'aprender-viz(EVIDENCE_READERS)'
   fresh aprender-serve; printf 'fn f() { let _ = PathBuf::from_iter(["evidence", "x"]); }\n' >"$t/crates/aprender-serve/src/x.rs"
   (check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed reader with from_iter([\"evidence\", \"x\"]) was flagged"; fail=1; }
   fresh aprender-viz; printf 'fn f() { let _ = &["foo", "evidence", "bar"]; }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: array literal &[\"foo\", \"evidence\", \"bar\"] was passed unlisted"; fail=1; }
+  assert_red 'array literal &["foo", "evidence", "bar"]' 'aprender-viz(EVIDENCE_READERS)'
   fresh aprender-viz; printf 'fn f() { let _ = PathBuf::from_iter([parts[0], "evidence", "x"]); }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: array literal with indexed element and \"evidence\" was passed unlisted"; fail=1; }
+  assert_red 'array literal with indexed element and "evidence"' 'aprender-viz(EVIDENCE_READERS)'
   fresh aprender-viz; printf 'fn f() { let _ = vec!["evidence", "x"]; }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: vec![\"evidence\", \"x\"] was passed unlisted"; fail=1; }
+  assert_red 'vec!["evidence", "x"]' 'aprender-viz(EVIDENCE_READERS)'
+  # helper functions taking bare "evidence" as first or non-first argument (negative + positive)
+  fresh aprender-viz; printf 'fn f() { let _ = repo_dir("evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  assert_red 'helper repo_dir("evidence")' 'aprender-viz(EVIDENCE_READERS)'
+  fresh aprender-viz; printf 'fn f() { let _ = load_dir("evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  assert_red 'helper load_dir("evidence")' 'aprender-viz(EVIDENCE_READERS)'
+  fresh aprender-viz; printf 'fn f() { let _ = fixture_dir(root, "evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  assert_red 'helper fixture_dir(root, "evidence")' 'aprender-viz(EVIDENCE_READERS)'
+  fresh aprender-viz; printf 'fn f() { let _ = fixture_dir(root, "evidence", "crux"); }\n' >"$t/crates/aprender-viz/src/x.rs"
+  assert_red 'helper fixture_dir(root, "evidence", "crux")' 'aprender-viz(EVIDENCE_READERS)'
+  fresh aprender-serve; printf 'fn f() { let _ = repo_dir("evidence"); let _ = fixture_dir(root, "evidence"); }\n' >"$t/crates/aprender-serve/src/x.rs"
+  (check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed reader with helper(\"evidence\") was flagged"; fail=1; }
   # benign prose/comment containing evidence must not false-positive
   fresh aprender-viz; printf '// format!("{}/{}", root, "evidence")\nfn f() { let _ = format!("error reading evidence: {e}"); let _ = "prose about evidence"; }\n' >"$t/crates/aprender-viz/src/x.rs"
   (check crates >/dev/null 2>&1) || { echo "FAIL self-test: benign evidence prose/comment was flagged"; fail=1; }
   fresh aprender-serve; echo 'fn f() {}' >"$t/crates/aprender-serve/src/x.rs"
   printf 'fn main() { let _ = std::fs::read_to_string("evidence/e/r.json"); }\n' >"$t/build.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root build.rs evidence/ input was passed unlisted"; fail=1; }
+  assert_red 'root build.rs evidence/ input' 'evidence/e/r.json'
   rm -f -- "${t:?}/build.rs"
   # PathBuf::push("evidence"), chained .join("evidence"), nested-paren push, array .join("/")
   fresh aprender-viz; printf 'fn f(p: &mut std::path::PathBuf) { p.push("evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: PathBuf::push(\"evidence\") was passed unlisted"; fail=1; }
+  assert_red 'PathBuf::push("evidence")' 'aprender-viz(EVIDENCE_READERS)'
   fresh aprender-serve; printf 'fn f(p: &mut std::path::PathBuf) { p.push("evidence"); }\n' >"$t/crates/aprender-serve/src/x.rs"
   (check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed reader with PathBuf::push(\"evidence\") was flagged"; fail=1; }
   fresh aprender-viz; printf 'fn f() { PathBuf::push(&mut get_root(), "evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: PathBuf::push(&mut get_root(), \"evidence\") was passed unlisted"; fail=1; }
+  assert_red 'PathBuf::push(&mut get_root(), "evidence")' 'aprender-viz(EVIDENCE_READERS)'
   fresh aprender-viz; printf 'fn f() { let _ = root.join(sub()).join("evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: chained .join(\"evidence\") was passed unlisted"; fail=1; }
+  assert_red 'chained .join("evidence")' 'aprender-viz(EVIDENCE_READERS)'
   fresh aprender-viz; printf 'fn f() { let _ = ["foo", "evidence"].join("/"); }\n' >"$t/crates/aprender-viz/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: array [\"foo\", \"evidence\"].join(\"/\") was passed unlisted"; fail=1; }
+  assert_red 'array ["foo", "evidence"].join("/")' 'aprender-viz(EVIDENCE_READERS)'
   # extensionless embeds (e.g. evidence/parity/EXPECTED_RECEIPTS), concat! embeds, and build.rs reads (literal & dynamic)
   mkdir -p "$t/evidence/parity"; : >"$t/evidence/parity/EXPECTED_RECEIPTS"
   sed 's#^BUILD_EVIDENCE="${AFFECTED_BUILD_EVIDENCE:-#&parity/EXPECTED_RECEIPTS #' "$SET" >"$t/set-extless.sh"
   fresh aprender-serve; printf 'const R: &str = include_str!("../../../evidence/parity/EXPECTED_RECEIPTS");\n' >"$t/crates/aprender-serve/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: extensionless include_str!(evidence/parity/EXPECTED_RECEIPTS) was passed unlisted"; fail=1; }
+  assert_red 'extensionless include_str!(evidence/parity/EXPECTED_RECEIPTS)' 'evidence/parity/EXPECTED_RECEIPTS'
   (SET="$t/set-extless.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed extensionless evidence embed was flagged"; fail=1; }
   fresh aprender-serve; printf 'const R: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../evidence", "/parity/EXPECTED_RECEIPTS"));\n' >"$t/crates/aprender-serve/src/x.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: concat! extensionless evidence embed was passed unlisted"; fail=1; }
+  assert_red 'concat! extensionless evidence embed' 'evidence/parity/EXPECTED_RECEIPTS'
   (SET="$t/set-extless.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed concat! extensionless evidence embed was flagged"; fail=1; }
   fresh aprender-serve; echo 'fn f() {}' >"$t/crates/aprender-serve/src/x.rs"
   printf 'fn main() { let _ = std::fs::read_to_string("../../evidence/parity/EXPECTED_RECEIPTS"); }\n' >"$t/crates/aprender-serve/build.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: crate build.rs extensionless evidence read was passed unlisted"; fail=1; }
+  assert_red 'crate build.rs extensionless evidence read' 'evidence/parity/EXPECTED_RECEIPTS'
   (SET="$t/set-extless.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: listed crate build.rs extensionless evidence read was flagged"; fail=1; }
   printf 'fn main() { let mut p = std::path::PathBuf::from("."); p.push("evidence"); p.push("parity/EXPECTED_RECEIPTS"); }\n' >"$t/crates/aprender-serve/build.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: crate build.rs push(\"evidence\") was passed"; fail=1; }
+  assert_red 'crate build.rs push("evidence")' 'build.rs:crates/aprender-serve/build.rs'
   printf 'fn main() { let _ = std::fs::read_to_string("../../evidence/parity/EXPECTED_RECEIPTS"); let mut p = std::path::PathBuf::from("."); p.push("evidence"); }\n' >"$t/crates/aprender-serve/build.rs"
-  (SET="$t/set-extless.sh" check crates >/dev/null 2>&1) && { echo "FAIL self-test: listed literal masked dynamic push(\"evidence\") in build.rs"; fail=1; }
+  assert_red 'listed literal must not mask dynamic push("evidence") in build.rs' 'build.rs:crates/aprender-serve/build.rs' "$t/set-extless.sh"
   printf 'fn main() { let _ = std::path::Path::new(".").join("evidence").join("e/r.json"); }\n' >"$t/crates/aprender-serve/build.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: crate build.rs join(\"evidence\") was passed"; fail=1; }
+  assert_red 'crate build.rs join("evidence")' 'build.rs:crates/aprender-serve/build.rs'
   rm -f -- "$t/crates/aprender-serve/build.rs"
   printf 'fn main() { let mut p = std::path::PathBuf::from("."); p.push("evidence"); }\n' >"$t/build.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root build.rs push(\"evidence\") was passed"; fail=1; }
+  assert_red 'root build.rs push("evidence")' 'build.rs:./build.rs'
   rm -f -- "${t:?}/build.rs"
   # root examples/ and benches/ scans (both runtime evidence_hits and compile-time build_inputs)
   fresh zz-ev-ex; echo 'fn f() {}' >"$t/crates/zz-ev-ex/src/x.rs"
   mkdir -p "$t/examples"; printf 'fn main() { let _ = std::fs::read_to_string("evidence/crux/x.json"); }\n' >"$t/examples/ev.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root examples/ evidence reader was passed unlisted"; fail=1; }
+  assert_red 'root examples/ evidence reader' 'aprender(EVIDENCE_READERS)'
   printf 'const R: &str = include_str!("../evidence/parity/EXPECTED_RECEIPTS");\n' >"$t/examples/ev.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root examples/ extensionless evidence embed was passed unlisted"; fail=1; }
+  assert_red 'root examples/ extensionless evidence embed' 'evidence/parity/EXPECTED_RECEIPTS'
   rm -rf -- "${t:?}/examples"
   mkdir -p "$t/benches"; printf 'fn main() { let mut p = std::path::PathBuf::from("."); p.push("evidence"); }\n' >"$t/benches/ev.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root benches/ evidence reader was passed unlisted"; fail=1; }
+  assert_red 'root benches/ evidence reader' 'aprender(EVIDENCE_READERS)'
   printf 'const R: &str = include_str!("../evidence/parity/EXPECTED_RECEIPTS");\n' >"$t/benches/ev.rs"
-  (check crates >/dev/null 2>&1) && { echo "FAIL self-test: root benches/ extensionless evidence embed was passed unlisted"; fail=1; }
+  assert_red 'root benches/ extensionless evidence embed' 'evidence/parity/EXPECTED_RECEIPTS'
   rm -rf -- "${t:?}/benches"
-  # PMAT-6069: grep rc>=2 / a missing crates dir fail CLOSED (rc 2), never "no readers"
-  rm -rf -- "${t:?}/crates"; rc=0; (check crates >/dev/null 2>&1) || rc=$?
-  [ "$rc" -eq 2 ] || { echo "FAIL self-test: a missing crates dir did not fail closed (rc=$rc)"; fail=1; }
+  # PMAT-6069: grep rc>=2 / missing or non-dir crates fail CLOSED (rc 2), never "no readers"
+  rm -rf -- "${t:?}/crates"; rc=0; err_out=$(check crates 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: a missing crates dir did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
+  : >"$t/crates_file"; rc=0; err_out=$(check "$t/crates_file" 2>&1) || rc=$?; rm -f -- "$t/crates_file"
+  [ "$rc" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: regular file as crates dir did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
+  ln -s "$t/no-such-crates-target" "$t/crates_broken"; rc=0; err_out=$(check "$t/crates_broken" 2>&1) || rc=$?; rm -f -- "$t/crates_broken"
+  [ "$rc" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: broken symlink as crates dir did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
   fresh zz-t; echo 'fn f() {}' >"$t/crates/zz-t/src/x.rs"; rc=0; (check crates >/dev/null 2>&1) || rc=$?
   [ "$rc" -eq 0 ] || { echo "FAIL self-test: a clean crates dir was not green (rc=$rc)"; fail=1; }
-  if [ "$(id -u)" -ne 0 ]; then chmod 000 "$t/crates/zz-t/src"; rc=0; (check crates >/dev/null 2>&1) || rc=$?; chmod 755 "$t/crates/zz-t/src"
-    [ "$rc" -eq 2 ] || { echo "FAIL self-test: an unreadable crates subdir did not fail closed (rc=$rc)"; fail=1; }; fi
-  rc=0; (PAT='(' check crates >/dev/null 2>&1) || rc=$?
-  [ "$rc" -eq 2 ] || { echo "FAIL self-test: a grep error (bad regex, rc 2) did not fail closed (rc=$rc)"; fail=1; }
-  # pkg_of fail-closed: unreadable Cargo.toml, [workspace]-only, and name.workspace = true must all return rc=2 (never drop the crate)
-  if [ "$(id -u)" -ne 0 ]; then
-    fresh zz-unreadable; printf '[package]\nname = "zz-unreadable"\n' >"$t/crates/zz-unreadable/Cargo.toml"
-    echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-unreadable/src/x.rs"
-    chmod 000 "$t/crates/zz-unreadable/Cargo.toml"
-    rc=0; err_out=$(check crates 2>&1) || rc=$?
-    chmod 644 "$t/crates/zz-unreadable/Cargo.toml"
-    [ "$rc" -eq 2 ] || { echo "FAIL self-test: unreadable Cargo.toml did not fail closed (rc=$rc)"; fail=1; }
-    grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: unreadable Cargo.toml did not emit RED diagnostic"; fail=1; }
+  rc=0; err_out=$(PAT='(' check crates 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: a grep error (bad regex, rc 2) did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
+  # Root-proof fail-closed tests (run unconditionally, even as uid 0 where chmod 000 is bypassed by kernel DAC)
+  mkdir -p "$t/fakebin"
+  real_grep="$(command -v grep)"
+  real_awk="$(command -v awk)"
+  cat >"$t/fakebin/grep" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "\${FAKE_GREP_FAIL_MATCH:-}" ]; then
+    echo "grep: \$arg: Permission denied" >&2
+    exit 2
   fi
+done
+exec "$real_grep" "\$@"
+EOF
+  cat >"$t/fakebin/awk" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  case "\$arg" in
+    */Cargo.toml)
+      echo "awk: cannot open \$arg (Permission denied)" >&2
+      exit 2
+      ;;
+  esac
+done
+exec "$real_awk" "\$@"
+EOF
+  chmod +x "$t/fakebin/grep" "$t/fakebin/awk"
+  rc=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='crates' check crates 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: root-proof crates grep rc=2 did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
+  fresh zz-unreadable; printf '[package]\nname = "zz-unreadable"\n' >"$t/crates/zz-unreadable/Cargo.toml"
+  echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-unreadable/src/x.rs"
+  rc=0; err_out=$(PATH="$t/fakebin:$PATH" check crates 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] && grep -q 'RED: failed to parse' <<<"$err_out" || { echo "FAIL self-test: root-proof Cargo.toml parse failure did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
+  fresh zz-bi; echo 'fn f() {}' >"$t/crates/zz-bi/src/x.rs"
+  for sub in src tests examples benches; do
+    mkdir -p "$t/$sub"; echo 'fn f() {}' >"$t/$sub/f.rs"
+    rc=0; (PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH="./$sub" build_inputs crates >/dev/null 2>&1) || rc=$?
+    rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH="./$sub" check crates 2>&1) || rc_chk=$?
+    rm -rf -- "${t:?}/${sub:?}"
+    [ "$rc" -eq 2 ] || { echo "FAIL self-test: root-proof build_inputs unreadable root $sub/ did not fail closed (rc=$rc)"; fail=1; }
+    [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: root-proof check unreadable root $sub/ did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  done
+  printf 'fn main() {}\n' >"$t/build.rs"
+  rc=0; (PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='./build.rs' build_inputs crates >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='./build.rs' check crates 2>&1) || rc_chk=$?
+  rm -f -- "${t:?}/build.rs"
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: root-proof build_inputs unreadable root build.rs did not fail closed (rc=$rc)"; fail=1; }
+  [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: root-proof check unreadable root build.rs did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  # pkg_of fail-closed: [workspace]-only and name.workspace = true must return rc=2 (never drop the crate)
   fresh zz-ws; printf '[workspace]\nmembers = ["sub"]\n' >"$t/crates/zz-ws/Cargo.toml"
   echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-ws/src/x.rs"
   rc=0; err_out=$(check crates 2>&1) || rc=$?
@@ -355,39 +427,36 @@ if [ "${1:-}" = "--self-test" ]; then
   grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: name.workspace = true did not emit RED diagnostic"; fail=1; }
   fresh zz-wsname-ev; printf '[package]\nname.workspace = true\n' >"$t/crates/zz-wsname-ev/Cargo.toml"
   echo 'fn f() { let _ = root.join("evidence/crux/x.json"); }' >"$t/crates/zz-wsname-ev/src/x.rs"
-  rc=0; (check crates >/dev/null 2>&1) || rc=$?
-  [ "$rc" -eq 2 ] || { echo "FAIL self-test: name.workspace = true in evidence_hits did not fail closed (rc=$rc)"; fail=1; }
-  # build_inputs fail-closed: unreadable $AFFECTED_ROOT_DIR/src, tests, or build.rs must return rc=2 (never empty rc=0)
+  rc=0; err_out=$(check crates 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: name.workspace = true in evidence_hits did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
+  # Kernel DAC chmod-000 fail-closed checks (in addition to root-proof checks above; explicitly noted when uid 0)
   if [ "$(id -u)" -ne 0 ]; then
+    fresh zz-t; echo 'fn f() {}' >"$t/crates/zz-t/src/x.rs"
+    chmod 000 "$t/crates/zz-t/src"; rc=0; err_out=$(check crates 2>&1) || rc=$?; chmod 755 "$t/crates/zz-t/src"
+    [ "$rc" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: chmod-000 crates subdir did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
+    fresh zz-unreadable; printf '[package]\nname = "zz-unreadable"\n' >"$t/crates/zz-unreadable/Cargo.toml"
+    echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-unreadable/src/x.rs"
+    chmod 000 "$t/crates/zz-unreadable/Cargo.toml"
+    rc=0; err_out=$(check crates 2>&1) || rc=$?
+    chmod 644 "$t/crates/zz-unreadable/Cargo.toml"
+    [ "$rc" -eq 2 ] && grep -q 'RED: unreadable Cargo.toml' <<<"$err_out" || { echo "FAIL self-test: chmod-000 Cargo.toml did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
     fresh zz-bi; echo 'fn f() {}' >"$t/crates/zz-bi/src/x.rs"
-    mkdir -p "$t/src"; echo 'fn f() {}' >"$t/src/lib.rs"; chmod 000 "$t/src"
-    rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
-    rc_chk=0; (check crates >/dev/null 2>&1) || rc_chk=$?
-    chmod 755 "$t/src"; rm -rf -- "${t:?}/src"
-    [ "$rc" -eq 2 ] || { echo "FAIL self-test: build_inputs with unreadable root src/ did not fail closed (rc=$rc)"; fail=1; }
-    [ "$rc_chk" -eq 2 ] || { echo "FAIL self-test: check with unreadable root src/ did not fail closed (rc=$rc_chk)"; fail=1; }
-    mkdir -p "$t/tests"; echo 'fn f() {}' >"$t/tests/t.rs"; chmod 000 "$t/tests"
-    rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
-    chmod 755 "$t/tests"; rm -rf -- "${t:?}/tests"
-    [ "$rc" -eq 2 ] || { echo "FAIL self-test: build_inputs with unreadable root tests/ did not fail closed (rc=$rc)"; fail=1; }
-    mkdir -p "$t/examples"; echo 'fn f() {}' >"$t/examples/e.rs"; chmod 000 "$t/examples"
-    rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
-    rc_chk=0; (check crates >/dev/null 2>&1) || rc_chk=$?
-    chmod 755 "$t/examples"; rm -rf -- "${t:?}/examples"
-    [ "$rc" -eq 2 ] || { echo "FAIL self-test: build_inputs with unreadable root examples/ did not fail closed (rc=$rc)"; fail=1; }
-    [ "$rc_chk" -eq 2 ] || { echo "FAIL self-test: check with unreadable root examples/ did not fail closed (rc=$rc_chk)"; fail=1; }
-    mkdir -p "$t/benches"; echo 'fn f() {}' >"$t/benches/b.rs"; chmod 000 "$t/benches"
-    rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
-    rc_chk=0; (check crates >/dev/null 2>&1) || rc_chk=$?
-    chmod 755 "$t/benches"; rm -rf -- "${t:?}/benches"
-    [ "$rc" -eq 2 ] || { echo "FAIL self-test: build_inputs with unreadable root benches/ did not fail closed (rc=$rc)"; fail=1; }
-    [ "$rc_chk" -eq 2 ] || { echo "FAIL self-test: check with unreadable root benches/ did not fail closed (rc=$rc_chk)"; fail=1; }
+    for sub in src tests examples benches; do
+      mkdir -p "$t/$sub"; echo 'fn f() {}' >"$t/$sub/f.rs"; chmod 000 "$t/$sub"
+      rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
+      rc_chk=0; err_out=$(check crates 2>&1) || rc_chk=$?
+      chmod 755 "$t/$sub"; rm -rf -- "${t:?}/${sub:?}"
+      [ "$rc" -eq 2 ] || { echo "FAIL self-test: chmod-000 build_inputs root $sub/ did not fail closed (rc=$rc)"; fail=1; }
+      [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: chmod-000 check root $sub/ did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+    done
     printf 'fn main() {}\n' >"$t/build.rs"; chmod 000 "$t/build.rs"
     rc=0; (build_inputs crates >/dev/null 2>&1) || rc=$?
-    rc_chk=0; (check crates >/dev/null 2>&1) || rc_chk=$?
+    rc_chk=0; err_out=$(check crates 2>&1) || rc_chk=$?
     chmod 644 "$t/build.rs"; rm -f -- "${t:?}/build.rs"
-    [ "$rc" -eq 2 ] || { echo "FAIL self-test: build_inputs with unreadable root build.rs did not fail closed (rc=$rc)"; fail=1; }
-    [ "$rc_chk" -eq 2 ] || { echo "FAIL self-test: check with unreadable root build.rs did not fail closed (rc=$rc_chk)"; fail=1; }
+    [ "$rc" -eq 2 ] || { echo "FAIL self-test: chmod-000 build_inputs root build.rs did not fail closed (rc=$rc)"; fail=1; }
+    [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: chmod-000 check root build.rs did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  else
+    echo "note: uid 0 active; chmod-000 DAC checks bypassed by kernel, root-proof fail-closed checks executed for crates, Cargo.toml, src, tests, examples, benches, and build.rs"
   fi
   [ "$fail" -eq 0 ] && echo "ok: self-test"
   exit "$fail"
