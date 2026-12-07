@@ -134,6 +134,11 @@ def exact_banned:
     "rudof",
     "rudof_lib",
     "rudof_cli",
+    "iri_s",
+    "prefixmap",
+    "shex",
+    "shex_ast",
+    "shex_validation",
     "shacl",
     "shacl_ast",
     "shacl_validation",
@@ -141,6 +146,8 @@ def exact_banned:
     "shacl_ir",
     "srdf",
     "iref",
+    "rdf",
+    "rdf_model",
     "rdf_types",
     "rdf_dynsyn",
     "rdf_canon",
@@ -166,10 +173,12 @@ def is_banned($raw):
     or ($n | test("^sophia(_|$)"))
     or ($n | test("^rio_(api|turtle|xml|ntriples|nquads|trig)"))
     or ($n | test("^rudof(_|$)"))
+    or ($n | test("^shex(_|$)"))
+    or ($n | test("^(iri_s|prefixmap)$"))
     or ($n | test("^shacl(_|$)"))
     or ($n | test("^srdf$"))
     or ($n | test("^iref(_|$)"))
-    or ($n | test("^rdf_(types|dynsyn|canon|fusion)"))
+    or ($n | test("^rdf(_|$)"))
     or ($n | test("^json_ld(_|$)"))
     or ($n | test("^locspan(_|$)"))
     or ($n | test("^hdt(_|$)"))
@@ -325,8 +334,24 @@ parse_workspace_arrays() {
         s = substr(s, RSTART + RLENGTH)
       }
     }
+    function find_unquoted_rbracket(s,    i, c, q) {
+      q = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q == "") {
+          if (c == "\"" || c == "\047") q = c
+          else if (c == "]") return i
+        } else if (q == "\"") {
+          if (c == "\\" && i < length(s)) i++
+          else if (c == "\"") q = ""
+        } else if (c == "\047") {
+          q = ""
+        }
+      }
+      return 0
+    }
     function consume_array(kind, rest,    pos, before) {
-      pos = index(rest, "]")
+      pos = find_unquoted_rbracket(rest)
       if (pos > 0) {
         before = substr(rest, 1, pos - 1)
         emit_strings(kind, before)
@@ -427,11 +452,83 @@ is_file_unreadable() {
   [ -n "$zero_perm" ]
 }
 
+# glob_matches_oracle NORM_PAT
+# Returns: 0 if Cargo glob pattern NORM_PAT can match "tests/oracle" (or a subdir),
+#          1 if it cannot, 2 on malformed glob or awk error.
+glob_matches_oracle() {
+  local pat="$1" res
+  if ! res="$(PVSHACL_GLOB_PAT="$pat" awk '
+    BEGIN {
+      p = ENVIRON["PVSHACL_GLOB_PAT"]
+      re = "^"
+      n = length(p)
+      for (i = 1; i <= n; i++) {
+        c = substr(p, i, 1)
+        if (c == "*") {
+          if (i < n && substr(p, i + 1, 1) == "*") {
+            re = re ".*"
+            i++
+          } else {
+            re = re "[^/]*"
+          }
+        } else if (c == "?") {
+          re = re "[^/]"
+        } else if (c == "[") {
+          j = i + 1
+          cls = "["
+          if (j <= n && (substr(p, j, 1) == "!" || substr(p, j, 1) == "^")) {
+            cls = cls "^"
+            j++
+          }
+          if (j <= n && substr(p, j, 1) == "]") {
+            cls = cls "]"
+            j++
+          }
+          closed = 0
+          while (j <= n) {
+            ch = substr(p, j, 1)
+            if (ch == "]") {
+              cls = cls "]"
+              closed = 1
+              break
+            }
+            cls = cls ch
+            j++
+          }
+          if (!closed) {
+            print "ERR"
+            exit 0
+          }
+          re = re cls
+          i = j
+        } else if (index(".+(){}^$|\\", c) > 0) {
+          re = re "\\" c
+        } else {
+          re = re c
+        }
+      }
+      re = re "$"
+      if ("tests/oracle" ~ re || "tests/oracle/sub" ~ re) {
+        print "MATCH"
+      } else {
+        print "NO"
+      }
+    }
+  ')"; then
+    return 2
+  fi
+  case "$res" in
+    MATCH) return 0 ;;
+    NO) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
 # check_cargo_toml FILE ORACLE_DIR
 # Returns: 0 clean, 1 violation, 2 error/vacuity.
 check_cargo_toml() {
   local toml_file="$1" oracle_dir="$2" parsed saw_ws=0 m_count=0 e_count=0
-  local has_oracle_exclude=0 viol=0 kind val norm oracle_manifest
+  local has_oracle_exclude=0 viol=0 kind val norm oracle_manifest glob_rc=0
   local raw_manifests="" oracle_manifests="" bad_oracle_entries=""
   local top_manifest="" top_is_detached=0 grep_rc=0
   if [ ! -r "$toml_file" ] || [ ! -s "$toml_file" ]; then
@@ -452,6 +549,17 @@ check_cargo_toml() {
           tests/oracle|tests/oracle/*|'tests/*'|'tests/**'|'*'|'**')
             printf 'FAIL: tests/oracle must NEVER be in [workspace].members (found "%s" in %s)\n' "$val" "$toml_file"
             viol=1
+            ;;
+          *[*?[]*) # oracle_glob_member_check
+            glob_matches_oracle "$norm"
+            glob_rc=$?
+            if [ "$glob_rc" -eq 0 ]; then
+              printf 'FAIL: tests/oracle must NEVER be matched by [workspace].members glob (found "%s" in %s)\n' "$val" "$toml_file"
+              viol=1
+            elif [ "$glob_rc" -ne 1 ]; then
+              printf 'ERROR: malformed workspace.members glob "%s" in %s\n' "$val" "$toml_file" >&2
+              return 2
+            fi
             ;;
         esac
         ;;
@@ -716,17 +824,26 @@ check_ci_workflow() {
       if (lc ~ /apache[-_]jena/) {
         printf "%s:%s\tapache-jena\t%s\n", f, ln, code
       }
+      if (lc ~ /jena[-_][0-9]|\/jena\//) {
+        printf "%s:%s\tjena-artifact\t%s\n", f, ln, code
+      }
       if (lc ~ /jena[-_]parity/) {
         printf "%s:%s\tjena-parity\t%s\n", f, ln, code
       }
       if (lc ~ /\/bin\/shacl([^a-z0-9_.-]|$)/) {
         printf "%s:%s\t/bin/shacl\t%s\n", f, ln, code
       }
-      # Match bare Jena `shacl validate` while allowing pure-Rust `pv shacl validate`.
+      if (lc ~ /(^|[^a-z0-9_-])(riot|arq|tdb2)([^a-z0-9_-]|$)/) {
+        printf "%s:%s\tjena-cli\t%s\n", f, ln, code
+      }
+      # Match bare Jena `shacl validate|parse|compact` while allowing pure-Rust `pv shacl ...`.
       lc_no_pv = lc
-      gsub(/(^|[[:space:]\/"\047;&|(])pv[[:space:]]+shacl[[:space:]]+validate([^a-z0-9_.-]|$)/, " ", lc_no_pv)
+      gsub(/(^|[[:space:]\/"\047;&|(])pv[[:space:]]+shacl[[:space:]]+(validate|parse|compact)([^a-z0-9_.-]|$)/, " ", lc_no_pv)
       if (lc_no_pv ~ /(^|[^a-z0-9_.-])shacl[[:space:]]+validate([^a-z0-9_.-]|$)/) {
         printf "%s:%s\tshacl validate\t%s\n", f, ln, code
+      }
+      if (lc_no_pv ~ /(^|[^a-z0-9_.-])shacl[[:space:]]+(parse|compact)([^a-z0-9_.-]|$)/) {
+        printf "%s:%s\tshacl-cli\t%s\n", f, ln, code
       }
     }
   ' <<<"$stripped")"; then
@@ -1211,7 +1328,7 @@ LOCK
   assert_case "clean workspace + comment-only ci.yml mentions" 0 "OK:" "$rc" "$out"
 
   # 2. Planted RDF/SPARQL/SHACL crates in metadata JSON -> rc=1 naming offending crate
-  for crate in oxrdf oxrdf_custom spargebra sparopt oxigraph oxilangtag oxrocksdb-sys hdt sophia_turtle rudof rio_turtle shacl shacl_validation iref json-ld srdf sparesults oxttl; do
+  for crate in oxrdf oxrdf_custom spargebra sparopt oxigraph oxilangtag oxrocksdb-sys hdt sophia_turtle rudof iri_s prefixmap shex_ast shex_validation shex_custom rdf rdf-model rio_turtle shacl shacl_validation iref json-ld srdf sparesults oxttl; do
     printf '{"packages":[{"name":"aprender"},{"name":"%s"}]}\n' "$crate" >"${td}/bad_meta.json"
     out="$(bash "$SELF_PATH" --metadata-json "${td}/bad_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
     rc=$?
@@ -1274,6 +1391,46 @@ TOML
   out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_member_dotdot.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
   assert_case "tests/sub/../oracle (dotdot segment) in workspace.members caught" 1 "tests/sub/../oracle" "$rc" "$out"
+
+  cat >"${td}/oracle_member_glob_prefix.toml" <<'TOML'
+[workspace]
+members = [".", "tests/o*"]
+TOML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_member_glob_prefix.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "tests/o* glob in workspace.members caught" 1 "tests/o*" "$rc" "$out"
+
+  cat >"${td}/oracle_member_glob_qmark.toml" <<'TOML'
+[workspace]
+members = [".", "tests/?racle"]
+TOML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_member_glob_qmark.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "tests/?racle glob in workspace.members caught" 1 "tests/?racle" "$rc" "$out"
+
+  cat >"${td}/oracle_member_glob_class.toml" <<'TOML'
+[workspace]
+members = [".", "tests/[o]racle"]
+TOML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_member_glob_class.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "tests/[o]racle glob in workspace.members caught" 1 "tests/[o]racle" "$rc" "$out"
+
+  cat >"${td}/oracle_member_glob_star_oracle.toml" <<'TOML'
+[workspace]
+members = [".", "*/oracle"]
+TOML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/oracle_member_glob_star_oracle.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "*/oracle glob in workspace.members caught" 1 "*/oracle" "$rc" "$out"
+
+  cat >"${td}/crates_glob_clean.toml" <<'TOML'
+[workspace]
+members = [".", "crates/*"]
+TOML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/crates_glob_clean.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "crates/* glob (non-oracle) in workspace.members stays clean" 0 "OK:" "$rc" "$out"
 
   # Item 4: empty tests/oracle directory without [workspace].exclude -> caught (rc=1)
   mkdir -p "${td}/oracle_empty"
@@ -1476,6 +1633,76 @@ YML
   out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_shacl_validate.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
   assert_case "planted bare shacl validate (Jena CLI) in ci.yml" 1 "(shacl validate)" "$rc" "$out"
+
+  cat >"${td}/ci_shacl_parse.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: shacl parse shapes.ttl
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_shacl_parse.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted bare shacl parse (Jena CLI) in ci.yml" 1 "(shacl-cli)" "$rc" "$out"
+
+  cat >"${td}/ci_shacl_compact.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: shacl compact shapes.ttl
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_shacl_compact.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted bare shacl compact (Jena CLI) in ci.yml" 1 "(shacl-cli)" "$rc" "$out"
+
+  cat >"${td}/ci_riot_cli.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: riot --validate data.ttl
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_riot_cli.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted riot --validate (Jena CLI) in ci.yml" 1 "(jena-cli)" "$rc" "$out"
+
+  cat >"${td}/ci_arq_cli.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: arq --query q.rq --data d.ttl
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_arq_cli.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted arq --query (Jena CLI) in ci.yml" 1 "(jena-cli)" "$rc" "$out"
+
+  cat >"${td}/ci_tdb2_cli.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: tdb2.tdbquery --loc=db --query q.rq
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_tdb2_cli.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted tdb2.tdbquery (Jena CLI) in ci.yml" 1 "(jena-cli)" "$rc" "$out"
+
+  cat >"${td}/ci_jena_tarball_url.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: curl -fsSL https://downloads.apache.org/jena/binaries/jena-5.6.0.tar.gz
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_jena_tarball_url.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted /jena/ jena-5.6.0 tarball URL in ci.yml" 1 "(jena-artifact)" "$rc" "$out"
+
+  cat >"${td}/ci_nearmiss_words_clean.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: echo "patriot parquet cargo"
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_nearmiss_words_clean.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "near-miss words (patriot, parquet) in ci.yml stay clean" 0 "OK:" "$rc" "$out"
 
   cat >"${td}/ci_pv_shacl_validate_clean.yml" <<'YML'
 jobs:
@@ -1891,7 +2118,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 80 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 100 ]
 }
 
 run_mutants() {
@@ -1945,11 +2172,16 @@ m20_drop_flow_mapping_trigger	s/if \(flow_kind == "\{" && c == ":" && flow_expec
 m21_drop_local_uses_scan	s/if \[ "\$follow_local_uses" -eq 1 \]; then # follow_local_uses_scan/if false; then/
 m22_drop_norm_ws_path_collapse	s/''\|'\.'\) continue ;; # norm_ws_skip_empty_dot/'_never_') continue ;;/
 m23_drop_self_ref_escape_guard	s/# self_ref_oracle_guard/next; #/
+m24_drop_oracle_glob_match	s/\*\[\*\?\[\]\*\) # oracle_glob_member_check/__never_glob__)/
+m25_drop_jena_cli_scan	s/\(riot\|arq\|tdb2\)/(never_matches_jcli)/
+m26_drop_jena_artifact_scan	s/jena\[-_\]\[0-9\]\|\\\/jena\\\//never_matches_jart/
+m27_drop_shacl_parse_compact	s/shacl\[\[:space:\]\]\+\(parse\|compact\)/never_matches_spc/
+m28_drop_rdf_shex_family	s/\^shex\(_\|\$\)/^never_matches_shex$/
 MUTANTS
 
   _rm_tmp_dir "$td"
   printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
-  [ "$bad" -eq 0 ] && [ "$n" -ge 23 ]
+  [ "$bad" -eq 0 ] && [ "$n" -ge 28 ]
 }
 
 main() {
