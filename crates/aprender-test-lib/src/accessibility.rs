@@ -553,9 +553,20 @@ fn read_tag<'a>(html: &'a str, start: usize, it: &mut CharIt<'_>) -> Option<Tag<
     })
 }
 
+fn comment_terminator_len(bytes: &[u8], i: usize) -> Option<usize> {
+    if bytes.get(i..i + 3) == Some(b"-->") {
+        Some(3)
+    } else if bytes.get(i..i + 4) == Some(b"--!>") {
+        Some(4)
+    } else {
+        None
+    }
+}
+
 /// If `html[start..]` begins an HTML comment (`<!--`), return the byte offset
 /// immediately after the comment end per HTML5 §13.2.5.42–50 (`<!-->`, `<!--->`,
-/// `-->`, `--!>`, or EOF when unterminated).
+/// `-->`, `--!>`, or EOF when unterminated). Single forward scan: O(comment_len)
+/// for both `-->` and `--!>` endings.
 fn comment_end(html: &str, start: usize) -> Option<usize> {
     let rest = html[start..].strip_prefix("<!--")?;
     let body = start + 4;
@@ -565,16 +576,10 @@ fn comment_end(html: &str, start: usize) -> Option<usize> {
     if rest.starts_with("->") {
         return Some(body + 2);
     }
-    let end = match rest.find("-->") {
-        Some(a) => match rest[..a].find("--!>") {
-            Some(b) => b + 4,
-            None => a + 3,
-        },
-        None => match rest.find("--!>") {
-            Some(b) => b + 4,
-            None => rest.len(),
-        },
-    };
+    let bytes = rest.as_bytes();
+    let end = (0..bytes.len())
+        .find_map(|i| comment_terminator_len(bytes, i).map(|len| i + len))
+        .unwrap_or(bytes.len());
     Some(body + end)
 }
 
@@ -606,8 +611,9 @@ fn skip_until_byte(it: &mut std::iter::Peekable<std::str::CharIndices<'_>>, targ
 
 fn is_raw_text_opener(tag: &Tag<'_>) -> bool {
     !tag.closing
-        && !tag.attrs.trim_end().ends_with('/')
-        && (tag.name.eq_ignore_ascii_case("script") || tag.name.eq_ignore_ascii_case("style"))
+        && (tag.name.eq_ignore_ascii_case("script")
+            || tag.name.eq_ignore_ascii_case("style")
+            || tag.name.eq_ignore_ascii_case("textarea"))
 }
 
 /// Every tag in document order. HTML comments (`<!-- ... -->`, `<!-->`,
@@ -3225,18 +3231,35 @@ mod seo_and_category_score_tests {
                 .is_some_and(|c| !c.passed),
             "SEO image-alts check must still catch missing-alt <img> after <script>/<style>"
         );
+        // HTML5 ignores trailing `/` on HTML <script>/<style> (and unquoted URLs ending in `/`),
+        // and <textarea> RCDATA must not treat `<!--` as an HTML comment either.
+        for raw_case in [
+            r#"<script/>var a="<!--";</script><img src="a.png">"#,
+            r#"<script data-base=/a/>var a="<!--";</script><img src="a.png">"#,
+            r#"<textarea><!--</textarea><img src="a.png">"#,
+        ] {
+            let mut raw_a11y = AccessibilityAudit::new();
+            raw_a11y.check_markup(raw_case);
+            assert!(
+                raw_a11y.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                "case `{raw_case}` must still audit following <img>"
+            );
+        }
     }
 
     #[test]
-    fn comment_end_is_linear_when_many_standard_comments_present() {
-        let mut html = String::with_capacity(200_000);
-        for _ in 0..5_000 {
-            html.push_str("<!-- short comment -->");
+    fn comment_end_handles_many_standard_and_bang_closed_comments() {
+        for (comment, expected_end) in [("<!-- x -->", 10), ("<!-- x --!>", 11)] {
+            let mut html = String::with_capacity(comment.len() * 20_000 + 32);
+            for _ in 0..20_000 {
+                html.push_str(comment);
+            }
+            html.push_str(r#"<img src="x.png">"#);
+            assert_eq!(comment_end(&html, 0), Some(expected_end));
+            let tags = scan_tags(&html);
+            assert_eq!(tags.len(), 1);
+            assert_eq!(tags[0].name, "img");
         }
-        html.push_str(r#"<img src="x.png">"#);
-        let tags = scan_tags(&html);
-        assert_eq!(tags.len(), 1);
-        assert_eq!(tags[0].name, "img");
         // Verify `--!>` earlier than `-->` still closes first.
         let mixed = "<!-- a --!><img src='ok.png'><!-- b -->";
         let mixed_tags = scan_tags(mixed);
