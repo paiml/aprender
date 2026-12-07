@@ -59,7 +59,8 @@ jobs:
     # The night cron keeps the X64 pool; the day cron and a manual dispatch take
     # the ARM64 pool. Its runner image carries gh, jq, setsid and bash, all this
     # job uses. The string must match the night cron above exactly.
-    runs-on: ${{ github.event.schedule == '*/10 0-5,20-23 * * *' && fromJSON('["self-hosted", "X64", "Linux", "clean-room"]') || fromJSON('["self-hosted", "Linux", "clean-room", "ARM64"]') }}
+    # R326b: gx10 is opt-in (generic clean-room dropped); route ARM64 unwedge to gx10 build/docker/ephemeral pool.
+    runs-on: ${{ github.event.schedule == '*/10 0-5,20-23 * * *' && fromJSON('["self-hosted", "X64", "Linux", "clean-room"]') || fromJSON('["self-hosted", "Linux", "ARM64", "gx10", "build", "docker", "ephemeral"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
