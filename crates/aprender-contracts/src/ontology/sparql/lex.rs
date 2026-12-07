@@ -431,8 +431,12 @@ fn has_scheme(s: &str) -> bool {
             .is_some_and(|i| s.as_bytes()[i] == b':')
 }
 
+// `<#open` and `<a#open` stay unclosed IRIs. A `#` after SPARQL operator characters
+// (`?a<?b)#note`, `(?a<b)#c`) means `<` is the operator and `#` starts a comment.
 fn is_unclosed_iri_candidate(content: &str) -> bool {
-    content.contains('#') || has_authority_scheme(content)
+    let before_hash = content.split('#').next().unwrap_or("");
+    (content.contains('#') && !before_hash.contains(['?', '$', '(', ')']))
+        || has_authority_scheme(content)
 }
 
 fn has_authority_scheme(s: &str) -> bool {
@@ -788,6 +792,20 @@ mod tests {
             kinds("?a <=#comment\n?b"),
             vec![Var("a".into()), Punct(LtEq), Var("b".into())]
         );
+        // A scheme-less body with `#` is the operator plus a comment, not an IRI.
+        assert_eq!(
+            kinds("FILTER(?a<?b)#note\n"),
+            vec![
+                Keyword(Filter),
+                Punct(LParen),
+                Var("a".into()),
+                Punct(Lt),
+                Var("b".into()),
+                Punct(RParen),
+            ]
+        );
+        // A scheme-bearing body with `#` is still an unclosed IRI and must be refused.
+        assert!(lex("<urn:x#frag ?v").is_err());
         assert_eq!(
             kinds("SELECT $this WHERE { $this a ex:. }"),
             vec![
