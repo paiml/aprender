@@ -994,6 +994,18 @@ workflow_has_pr_or_push_trigger() {
       } else if (item ~ /^[^:]+:/) {
         sub(/:.*$/, "", item)
         if (is_pr_event(item)) { hit = 1; exit 0 }
+      } else if (item ~ /^[\[{]/) { # nextline_on_flow_guard
+        in_flow = 1
+        flow_kind = substr(item, 1, 1)
+        flow_depth = 0
+        flow_q = ""
+        flow_tok = ""
+        flow_expect_key = 1
+        scan_flow(item)
+        if (flow_depth <= 0) { in_flow = 0; in_on = 0 }
+      } else { # nextline_on_scalar_guard
+        if (is_pr_event(item)) { hit = 1; exit 0 }
+        in_on = 0
       }
     }
     END { print hit }
@@ -2319,6 +2331,36 @@ YML
     assert_case "workflows-dir: ${review_ev} workflow parity harness caught" 1 "review.yml" "$rc" "$out"
   done
 
+  # Next-line flow sequence or plain scalar under bare `on:` must be scanned (fail-open fix, #8092 review).
+  mkdir -p "${td}/wf_on_nextline_flow" "${td}/wf_on_nextline_scalar"
+  cp "${td}/wf_clean/ci.yml" "${td}/wf_on_nextline_flow/ci.yml"
+  cp "${td}/wf_clean/ci.yml" "${td}/wf_on_nextline_scalar/ci.yml"
+  cat >"${td}/wf_on_nextline_flow/extra.yml" <<'YML'
+name: FlowNextLine
+on:
+  [push, pull_request]
+jobs:
+  r:
+    steps:
+      - run: make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_on_nextline_flow" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: next-line flow [push, pull_request] under on: caught" 1 "extra.yml" "$rc" "$out"
+
+  cat >"${td}/wf_on_nextline_scalar/extra.yml" <<'YML'
+name: ScalarNextLine
+on:
+  push
+jobs:
+  r:
+    steps:
+      - run: make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_on_nextline_scalar" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: next-line plain scalar push under on: caught" 1 "extra.yml" "$rc" "$out"
+
   mkdir -p "${td}/wf_missing_reusable/.github/workflows"
   cat >"${td}/wf_missing_reusable/.github/workflows/ci.yml" <<'YML'
 name: CI
@@ -2497,7 +2539,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 125 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 127 ]
 }
 
 run_mutants() {
@@ -2565,11 +2607,13 @@ m34_drop_any_local_uses	s/.*# any_local_uses_prefix$/      if (v ~ \/^\\\.\\\/\\
 m35_drop_strict_uses_allowlist	s/allow_strict = 1 # strict_uses_allowlist/allow_strict = 0/
 m36_drop_block_scalar_key_indent	s/.*# block_scalar_key_indent$/        match(code, \/^\[[:space:]]*\/)/
 m37_drop_flow_depth_str_guard	s/flow_depth == 0 && code ~ /1 \&\& code ~ /
+m38_drop_nextline_on_flow	s/.*# nextline_on_flow_guard$/      } else if (0) {/
+m39_drop_nextline_on_scalar	s/.*# nextline_on_scalar_guard$/      } else if (0) {/
 MUTANTS
 
   _rm_tmp_dir "$td"
   printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
-  [ "$bad" -eq 0 ] && [ "$n" -ge 37 ]
+  [ "$bad" -eq 0 ] && [ "$n" -ge 39 ]
 }
 
 main() {
