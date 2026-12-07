@@ -46,6 +46,7 @@
 #
 # USAGE
 #   nightly_greens.sh --check NAME --history FILE --as-of YYYY-MM-DD
+#   nightly_greens.sh --build-streak --history FILE
 #   nightly_greens.sh --selftest    the case table
 #   nightly_greens.sh --mutants     each planted mutant of judge() or NEED must turn the case table RED
 set -uo pipefail
@@ -196,7 +197,7 @@ build_streak() {
     local f="$1" out rc=0
     [ "$(head -n 1 "$f")" = "$(printf 'tag\tcreated_at\tclean_room')" ] \
         || caller_error "the build history header is not tag, created_at, clean_room"
-    out=$(tail -n +2 "$f" | sort -t $'\t' -k2,2r -k1,1r \
+    out=$(tail -n +2 "$f" | LC_ALL=C sort -t $'\t' -k2,2r -k1,1r \
         | awk -F'\t' -v need="$REHEARSAL_NEED" -v check="$CLEANROOM_CHECK" '
         BEGIN { streak = 0; rows = 0 }
         NF == 0 { next }
@@ -532,7 +533,8 @@ streak_state_checked_only_before_stop /^build_streak() {$/,/^}$/s/if (\$3 != "" 
 streak_dup_tag_not_checked  /^build_streak() {$/,/^}$/s/(\$1) in seen/(0) in seen/
 streak_timed_out_not_red    /^build_streak() {$/,/^}$/s/ || \$3 == "timed_out"//
 cli_history_file_not_checked /^case "\${1:-}" in$/,/^esac$/s/{ \[ -f "\$3" \] && \[ -r "\$3" \]; } || caller_error/true || caller_error/
-cli_build_streak_arity_not_checked /^case "\${1:-}" in$/,/^esac$/s/\[ "\$#" -eq 3 \] && \[ "\$2" = --history \]/[ "$#" -eq 3 ]/
+cli_build_streak_arity_not_checked /^case "\${1:-}" in$/,/^esac$/s/\[ "\$#" -eq 3 \] && //
+cli_build_streak_flag_not_checked /^case "\${1:-}" in$/,/^esac$/s/ && \[ "\$2" = --history \]//
 MUTANTS
     printf -- '--- %s/%s mutants killed ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]
