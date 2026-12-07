@@ -1,0 +1,92 @@
+[package]
+name = "aprender-simulate-yaml-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Classic Maya 2D/3D WASM Studio renderer and DOM binder for aprender-simulate-yaml"
+keywords = ["simulation", "wasm", "canvas2d", "webgl2", "maya"]
+categories = ["simulation", "wasm", "rendering"]
+
+[lib]
+name = "simular_yaml_wasm"
+# cdylib -> `wasm-bindgen --target web` produces the browser loader + wasm.
+# rlib   -> native `cargo test` exercises all pure-Rust Maya math without a browser.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["render-2d", "render-3d"]
+render-2d = []
+render-3d = []
+
+[dependencies]
+libm = "0.2"
+# TODO(rebase-pr1): wire leaf crate once PR 1 lands on main:
+# simular_yaml = { path = "../aprender-simulate-yaml", package = "aprender-simulate-yaml", default-features = false }
+
+# Browser Canvas2D / WebGL2 + DOM Studio glue: gated on wasm32 so native tests
+# compile with zero web-sys dependencies and zero serde-saphyr overhead.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "BlobPropertyBag",
+    "CanvasRenderingContext2d",
+    "Clipboard",
+    "CssStyleDeclaration",
+    "Document",
+    "DomRect",
+    "Element",
+    "Event",
+    "EventTarget",
+    "History",
+    "HtmlAnchorElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlSelectElement",
+    "KeyboardEvent",
+    "Location",
+    "MouseEvent",
+    "Navigator",
+    "Node",
+    "NodeList",
+    "Performance",
+    "PointerEvent",
+    "UiEvent",
+    "Url",
+    "WebGl2RenderingContext",
+    "WebGlBuffer",
+    "WebGlProgram",
+    "WebGlShader",
+    "WebGlUniformLocation",
+    "WebGlVertexArrayObject",
+    "WheelEvent",
+    "Window",
+] }
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cast_precision_loss = { level = "allow", priority = 1 }
+cast_possible_truncation = { level = "allow", priority = 1 }
+cast_sign_loss = { level = "allow", priority = 1 }
+module_name_repetitions = { level = "allow", priority = 1 }
+missing_errors_doc = { level = "allow", priority = 1 }
+missing_panics_doc = { level = "allow", priority = 1 }
+suboptimal_flops = { level = "allow", priority = 1 }
+many_single_char_names = { level = "allow", priority = 1 }
+struct_excessive_bools = { level = "allow", priority = 1 }
+missing_const_for_fn = { level = "allow", priority = 1 }
+doc_markdown = { level = "allow", priority = 1 }
