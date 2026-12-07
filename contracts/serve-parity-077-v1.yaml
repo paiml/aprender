@@ -1,0 +1,291 @@
+metadata:
+  version: 1.0.0
+  kind: schema
+  created: '2026-12-07'
+  author: PAIML Engineering
+  references:
+  - 'aprender#6570 — EPIC release train 0.77.0 SERVE-PARITY; this contract is its row SP-01'
+  - 'aprender#7487 — K2: correctness, shape and API receipts (SP-01, SP-02, SP-10, SP-11, SP-13, SP-14, SP-20)'
+  - 'aprender#7486 — K1: speed baseline (SP-00), feeds S2a, S2b, S3'
+  - 'aprender#7285, aprender#7470 — P0: no silent CPU fallback on gx10 (S1, third condition)'
+  - 'docs/roadmaps/releases/0.77.0-serve-parity.md — §0 (re-baseline), §0.1 (rows), §2 (cells S1-S6 and the measurement rules this file restates)'
+  - 'docs/roadmaps/releases/0.77.0-release-plan.md — the authoritative 0.77.0 scope and schedule; §0 and §2 of the serve-parity epic stay authoritative for the cells'
+  - 'contracts/crux-C-04-v1.yaml — /api/chat key set (S5)'
+  - 'contracts/crux-C-06-v1.yaml — continuous batching, the c=16 wall-time falsifier (S4)'
+  - 'contracts/crux-C-08-v1.yaml — automatic prefix caching, the turn-2 hit (S4)'
+  - 'contracts/crux-C-13-v1.yaml — /v1/embeddings (S5)'
+  - 'contracts/beat-ollama-decode-throughput-speed-v1.yaml — beat_threshold, the S6 floor'
+  - 'crates/aprender-serve/src/api/cuda_batch_scheduler.rs — the [PMAT-044] start line and per-batch line S4 cites'
+  - 'scripts/apr_bin.sh — pins the apr binary every receipt names'
+  description: >
+    The 0.77.0 serve-parity scorecard: six cells (S1-S6), each scored GREEN, YELLOW
+    or RED from a receipt, never from intent. A cell is a release-scorecard
+    measurement on the pinned release binary. It is LAB under C324: it blocks no
+    merge and no release; a red cell ships red with its receipt, and NOT_MEASURED
+    counts red.
+
+    This file states what a receipt must carry and how each cell is scored from
+    it. It holds no measurement. As of 2026-12-07 there is no directory
+    evidence/serve-parity-077/ and so no receipt for any cell; every cell is
+    NOT_MEASURED until one is written by the rows of #7486, #7487 and the P0.
+
+    Re-baseline (operator ruling 2026-11-27, epic §0.1) applied here: S1 is scored
+    on SP-02 and the P0 row, not on its old "five tickets closed with a falsifier"
+    condition, which cannot be met (four of the five were closed as not planned);
+    S6 is cut and ships RED (NOT_MEASURED), named in the SP-20 report.
+
+equations:
+  measurement_protocol:
+    formula: |
+      host       = lambda-labs RTX 4090 (S1-S5); jetson Orin 8 GB (S6, cut)
+      model      = Qwen3.5-4B Q4_K_M, ONE GGUF file, identified by sha256, used by all three engines
+      engines    = apr (pinned by scripts/apr_bin.sh), llama.cpp and ollama (each version pinned)
+      n          = 5 runs per cell; each apr run paired with an interleaved run of the reference engine
+      ratio_i    = apr_i / ref_i                   (higher-is-better metrics)
+      reported   = median(ratio_1..ratio_5)
+      LCB95      = mean(r) - t(0.95, df=4) * sd(r) / sqrt(5),   t(0.95, 4) = 2.132
+      receipt    = evidence/serve-parity-077/<date>/<cell>.json, one per cell
+    domain: 'one cell run on the pinned binary'
+    codomain: 'a receipt and an exit code'
+    invariants:
+    - 'Every receipt carries the apr version and the git SHA it was built from, the
+       GGUF sha256, the host, and the llama.cpp and ollama versions it compared to.'
+    - 'Every apr serve run sets CUDA_MAX_BATCH and CUDA_BATCH_WINDOW_MS explicitly,
+       records both, and carries the server''s own "[PMAT-044] Batch scheduler
+       started: max_batch=…, window=…ms" line as proof of what was used. An
+       environment variable is not proof.'
+    - 'A ratio threshold is judged on LCB95 of the five paired ratios, never on the
+       median alone: a median of 0.95 with a wide spread is RED at a 0.90 bound.'
+    - 'A receipt from a different model, GGUF hash or host scores no cell. The
+       2026-11-27 probes on qwen2.5-coder-0.5b (epic §0) score nothing.'
+
+  cell_verdict:
+    formula: |
+      exit 0 = PASS  -> GREEN
+      exit 3 = YELLOW (ships yellow, counted not-green)
+      exit 1 = FAIL  -> RED      (a crash or an OOM is FAIL)
+      exit 2 = NOT_MEASURED -> RED
+    domain: 'one cell'
+    codomain: '{GREEN, YELLOW, RED}'
+    invariants:
+    - 'No fourth state. A missing receipt is NOT_MEASURED, which is RED.'
+    - 'A cell colour is a scorecard value; it is never wired to a merge or release
+       check, so scoring a cell gives its falsifier no GATE power.'
+
+  s1_correctness:
+    formula: |
+      GREEN iff
+        (a) SP-02: for 20 fixed prompts under greedy decoding,
+            token_ids(apr serve, p) == token_ids(apr run, p)  for every p
+        (b) P0 (#7285, #7470): on gx10, `apr serve` on Qwen3-0.6B-Q4_K_M stays on the
+            GPU with parity cosine >= 0.98, or refuses by name; no silent CPU fallback
+      else RED
+    domain: 'SP-02 receipt + P0 receipt'
+    codomain: '{GREEN, RED}'
+    invariants:
+    - 'The comparison is on token ids, not on decoded text.'
+    - 'GPU residency is read from the server (/health compute_mode, a trace line),
+       never from the build flags or CUDA_VISIBLE_DEVICES.'
+    - '#2815''s companions #4979, #3111, #4378 and #4374 are not an S1 condition
+       any more; SP-20 lists the four closed without a fix as "closed without a fix
+       on record".'
+
+  s2a_decode_vs_llamacpp:
+    formula: |
+      r_i = apr_tg128_i / llamacpp_tg128_i
+      GREEN iff LCB95(r) >= 0.90, else RED
+    domain: 'K1/SP-00 receipt, c=1'
+    codomain: '{GREEN, RED}'
+    invariants:
+    - 'The receipt reports the median ratio either way.'
+
+  s2b_ollama_floor:
+    formula: |
+      r_i = apr_tg128_i / ollama_tg128_i
+      GREEN iff LCB95(r) >= 0.90, else RED
+    domain: 'K1/SP-00 receipt, c=1'
+    codomain: '{GREEN, RED}'
+    invariants:
+    - 'Stricter than beat-ollama-decode-throughput-speed (0.90 on a median of 7):
+       here 0.90 bounds the LCB95 of five paired ratios.'
+
+  s3_prefill:
+    formula: |
+      r_i = apr_pp512_i / llamacpp_pp512_i
+      GREEN iff LCB95(r) >= 0.80 (the #4376 target), else RED
+    domain: 'K1/SP-00 receipt'
+    codomain: '{GREEN, RED}'
+
+  s4_serving_shape:
+    formula: |
+      B(c)  = some receipt line "[PMAT-044] Batch m=N" with N > 1 at concurrency c
+      T     = forall c in {4, 8, 16}, forall request q: tokens(q, c) == tokens(q, 1)
+      W     = wall(c=16) <= 2/3 * wall(16 serial requests)            (C-06)
+      H_log = the turn-2 request on the same session logs a prefix-cache hit (C-08, #4274)
+      H_t   = TTFT(turn 2) <= 0.50 * TTFT(turn 1)
+      GREEN  iff B(4) and B(8) and B(16) and T and W and H_log and H_t
+      YELLOW iff T and H_log and (some B(c)) and not GREEN
+             (a missed 2/3 or 50% bound, or batches at some but not all c; the missing c is named)
+      RED    iff no B(c) at any c, or not T, or not H_log
+    domain: 'SP-10 (c in {4, 8, 16}) and SP-11 (turn-2 prefix cache) receipts'
+    codomain: '{GREEN, YELLOW, RED}'
+    invariants:
+    - 'c=1 is the baseline every other c is compared to.'
+    - 'B(c) is read from the server log in the receipt; an env var is not proof
+       that a batch formed.'
+
+  s5_api:
+    formula: |
+      C04   = keys(apr /api/chat response) == keys(pinned ollama response), same request
+      QUANT = apr /api/tags details.quantization_level
+              == pinned ollama /api/tags details.quantization_level, same GGUF   (SP-13)
+      C13   = /v1/embeddings returns a vector, and
+              cosine(apr_emb, llamacpp_emb) >= 0.99, both mean-pooled over the last
+              hidden state and L2-normalised, same text and GGUF                  (SP-14)
+      GREEN iff C04 and QUANT and C13, else RED
+    domain: 'SP-13 and SP-14 receipts'
+    codomain: '{GREEN, RED}'
+    invariants:
+    - 'C04 is a key diff in both directions, not a superset check.'
+    - 'QUANT is a value check. A key diff passes a wrong value: the 2026-11-27
+       probe on qwen2.5-coder-0.5b q4_k_m read quantization_level "Q5_0" from
+       /api/tags and scored nothing because it was the wrong model.'
+    - 'The receipt records the pooling mode of each engine; a mismatch in pooling
+       scores the cell RED, not YELLOW.'
+
+  s6_edge:
+    formula: |
+      CUT (epic §0.1, 2026-11-27): verdict = NOT_MEASURED -> RED, named in SP-20
+      (were it measured: GREEN iff tegrastats peak <= 8 GB on the Orin AND apr/ollama decode
+       and TTFT ratios meet beat_threshold; YELLOW iff it serves within 8 GB but a ratio
+       misses; RED iff it does not serve within 8 GB)
+    domain: 'none planned for 0.77.0'
+    codomain: '{RED}'
+
+falsification_tests:
+- id: FALSIFY-SP077-001
+  rule: a receipt names its binary, its model and its competitors
+  prediction: 'Every receipt under evidence/serve-parity-077/ carries apr.version,
+    apr.sha, model.gguf_sha256, host, llamacpp.version and ollama.version, and
+    every serve run carries both batch settings. A receipt missing any of them
+    scores its cell NOT_MEASURED.'
+  test: |
+    set -euo pipefail
+    shopt -s nullglob
+    rs=(evidence/serve-parity-077/*/*.json)
+    [ "${#rs[@]}" -gt 0 ] || { echo "NOT_MEASURED: no receipt"; exit 2; }
+    for r in "${rs[@]}"; do
+      jq -e '.apr.version and .apr.sha and .model.gguf_sha256 and .host
+             and .llamacpp.version and .ollama.version' "$r" >/dev/null \
+        || { echo "NOT_MEASURED: $r lacks provenance"; exit 2; }
+    done
+  if_fails: 'a number from an unpinned binary or another GGUF is scored as the 0.77.0 cell'
+- id: FALSIFY-SP077-002
+  rule: the ratio bound is judged on LCB95, not on the median
+  prediction: 'Paired ratios 0.95 0.93 0.97 0.94 0.96 give LCB95 0.9349 (GREEN at
+    0.90). Ratios 1.10 0.70 1.05 0.95 0.95 have the same median 0.95 and give
+    LCB95 0.8031 (RED at 0.90).'
+  test: |
+    set -euo pipefail
+    lcb() { printf '%s\n' "$@" | awk '{s+=$1; q+=$1*$1; n++} END {m=s/n; sd=sqrt((q-n*m*m)/(n-1)); printf "%.4f\n", m-2.132*sd/sqrt(n)}'; }
+    [ "$(lcb 0.95 0.93 0.97 0.94 0.96)" = "0.9349" ]
+    [ "$(lcb 1.10 0.70 1.05 0.95 0.95)" = "0.8031" ]
+  if_fails: 'a median that clears 0.90 on a noisy run is scored GREEN'
+- id: FALSIFY-SP077-003
+  rule: S1 serve and run agree on token ids for all 20 prompts
+  prediction: 'For each of the 20 SP-02 prompts, greedy token ids from apr serve
+    equal those from apr run; one differing id is RED.'
+  test: |
+    set -euo pipefail
+    r=evidence/serve-parity-077/latest/s1-sp02.json
+    [ -f "$r" ] || { echo "NOT_MEASURED: $r"; exit 2; }
+    jq -e '(.prompts | length) == 20 and all(.prompts[]; .serve_ids == .run_ids)' "$r" >/dev/null || exit 1
+  if_fails: 'serve and run diverge (the #4979 tokenizer class) and the cell ships green'
+- id: FALSIFY-SP077-004
+  rule: S1 no silent CPU fallback
+  prediction: 'On gx10, apr serve on Qwen3-0.6B-Q4_K_M reports compute_mode gpu after
+    the run with parity cosine >= 0.98, or refuses by name; compute_mode cpu with
+    a 200 answer is RED.'
+  test: |
+    set -euo pipefail
+    r=evidence/serve-parity-077/latest/s1-p0-gx10.json
+    [ -f "$r" ] || { echo "NOT_MEASURED: $r"; exit 2; }
+    jq -e '(.refused_by_name == true) or (.health_after.compute_mode == "gpu" and .parity_cosine >= 0.98)' "$r" >/dev/null || exit 1
+  if_fails: 'a 3-9 tok/s CPU fallback (#7285) is published as GPU serving'
+- id: FALSIFY-SP077-005
+  rule: S4 a batch is proven by the server's own log line
+  prediction: 'For each c in {4, 8, 16} the receipt log holds a "[PMAT-044] Batch m=N"
+    line with N > 1, and the "[PMAT-044] Batch scheduler started" line; a c with
+    none is named and the cell is at best YELLOW.'
+  test: |
+    set -euo pipefail
+    for c in 4 8 16; do
+      l=evidence/serve-parity-077/latest/s4-c$c.log
+      [ -f "$l" ] || { echo "NOT_MEASURED: $l"; exit 2; }
+      grep -q '\[PMAT-044\] Batch scheduler started' "$l" || exit 1
+      grep -Eq '\[PMAT-044\] Batch m=([2-9]|[1-9][0-9]+) ' "$l" || { echo "no batch at c=$c"; exit 3; }
+    done
+  if_fails: 'CUDA_BATCH_WINDOW_MS set in the environment is taken as proof that batches formed (#6389)'
+- id: FALSIFY-SP077-006
+  rule: S5 /api/chat key set equals ollama's
+  prediction: 'The symmetric difference of top-level keys between apr''s and the pinned
+    ollama''s /api/chat response to the same request is empty.'
+  test: |
+    set -euo pipefail
+    a=evidence/serve-parity-077/latest/s5-chat-apr.json
+    o=evidence/serve-parity-077/latest/s5-chat-ollama.json
+    [ -f "$a" ] && [ -f "$o" ] || { echo "NOT_MEASURED"; exit 2; }
+    [ "$(jq -c 'keys' "$a")" = "$(jq -c 'keys' "$o")" ] || exit 1
+  if_fails: 'an ollama client breaks on a key apr adds or omits'
+- id: FALSIFY-SP077-007
+  rule: S5 /api/tags quantization equals the file's (SP-13)
+  prediction: 'apr''s /api/tags details.quantization_level for the §2 GGUF equals the
+    pinned ollama''s for the same file. A key-present but wrong value is RED.'
+  test: |
+    set -euo pipefail
+    a=evidence/serve-parity-077/latest/s5-tags-apr.json
+    o=evidence/serve-parity-077/latest/s5-tags-ollama.json
+    [ -f "$a" ] && [ -f "$o" ] || { echo "NOT_MEASURED"; exit 2; }
+    [ "$(jq -r '.models[0].details.quantization_level' "$a")" = "$(jq -r '.models[0].details.quantization_level' "$o")" ] || exit 1
+  if_fails: '/api/tags names a quantization the file does not carry and the key diff passes it'
+- id: FALSIFY-SP077-008
+  rule: S5 /v1/embeddings is live and agrees with llama.cpp
+  prediction: '/v1/embeddings returns 200 with a vector, and its cosine against
+    llama.cpp''s mean-pooled, L2-normalised embedding of the same text and GGUF is
+    >= 0.99, with both pooling modes recorded.'
+  test: |
+    set -euo pipefail
+    r=evidence/serve-parity-077/latest/s5-embeddings.json
+    [ -f "$r" ] || { echo "NOT_MEASURED: $r"; exit 2; }
+    jq -e '.apr.status == 200 and .apr.pooling == "mean" and .llamacpp.pooling == "mean" and .cosine >= 0.99' "$r" >/dev/null || exit 1
+  if_fails: 'the 503 "needs a loaded model" answer (epic §0, C-13) ships as API parity'
+
+proof_obligations:
+- id: SP077-INV-001
+  type: invariant
+  property: 'Every scored cell has a receipt that names the pinned apr build, the §2
+    GGUF by sha256 and both competitor versions (FALSIFY-SP077-001)'
+  formal: '∀ cell c scored ≠ NOT_MEASURED: provenance(receipt(c)) complete'
+- id: SP077-SND-002
+  type: soundness
+  property: 'A ratio cell is GREEN only when the LCB95 of five paired ratios meets its
+    bound (FALSIFY-SP077-002)'
+  formal: '∀ c ∈ {S2a, S2b, S3}: GREEN(c) ⇒ mean(r) - 2.132·sd(r)/√5 ≥ bound(c)'
+- id: SP077-INV-003
+  type: invariant
+  property: 'No cell is scored from intent: batches from the PMAT-044 log, device
+    from /health, API parity from captured responses (FALSIFY-SP077-003..008)'
+  formal: '∀ cell c: verdict(c) = f(receipt(c)); receipt absent ⇒ verdict(c) = RED'
+
+verification_summary:
+  total_obligations: 3
+  proven: 0
+  tested: 0
+  status: proposed
+  notes: >
+    Nothing is measured. FALSIFY-SP077-002 is self-contained arithmetic and runs
+    anywhere; every other falsifier reads a receipt under
+    evidence/serve-parity-077/, none of which exists on 2026-12-07, so each exits
+    2 (NOT_MEASURED). The receipts are produced by SP-00 (#7486), SP-02, SP-10,
+    SP-11, SP-13, SP-14 (#7487) and the P0 (#7285, #7470); SP-20 reports every
+    cell, S6 as cut. All falsifiers are LAB under C324.
