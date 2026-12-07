@@ -116,6 +116,38 @@ rm -rf -- "${t:?}/out"
 if ( cd "$R" && AFFECTED_META="$t/meta.json" AFFECTED_ROOT="$R" AFFECTED_EVIDENCE_READERS="apr-cli aprender-serve" bash "$t/stub/ci/pr_fast_plan.sh" "$BASE" HEAD "$t/out" ) > "$t/plan.log" 2>&1 \
   && [ "$(got)" = ALL ] && grep -q 'evidence reader apr-cli missing from affected_set output' "$t/plan.log"; then ok
 else no "evidence reader missing from affected_set output: want [ALL + reader missing] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
+# pr_fast_plan.sh: grep rc=2 and sort failure while parsing EVIDENCE_READERS must fail closed to ALL (never masked by || true)
+cat > "$t/stub/affected_set.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' aprender-contracts apr-cli aprender-serve
+STUB
+chmod +x "$t/stub/affected_set.sh"
+mkdir -p "$t/fakeevgrep" "$t/fakeevsort"
+real_grep="$(command -v grep)"
+cat > "$t/fakeevgrep/grep" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [ "\$a" = '^$' ]; then
+    echo "grep: simulated error" >&2
+    exit 2
+  fi
+done
+exec "$real_grep" "\$@"
+EOF
+cat > "$t/fakeevsort/sort" <<'EOF'
+#!/usr/bin/env bash
+echo "sort: simulated error" >&2
+exit 2
+EOF
+chmod +x "$t/fakeevgrep/grep" "$t/fakeevsort/sort"
+rm -rf -- "${t:?}/out"
+if ( cd "$R" && PATH="$t/fakeevgrep:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT="$R" AFFECTED_EVIDENCE_READERS="apr-cli aprender-serve" bash "$t/stub/ci/pr_fast_plan.sh" "$BASE" HEAD "$t/out" ) > "$t/plan.log" 2>&1 \
+  && [ "$(got)" = ALL ] && grep -q 'grep failed parsing EVIDENCE_READERS' "$t/plan.log"; then ok
+else no "grep rc=2 parsing EVIDENCE_READERS: want [ALL + grep failed] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
+rm -rf -- "${t:?}/out"
+if ( cd "$R" && PATH="$t/fakeevsort:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT="$R" AFFECTED_EVIDENCE_READERS="apr-cli aprender-serve" bash "$t/stub/ci/pr_fast_plan.sh" "$BASE" HEAD "$t/out" ) > "$t/plan.log" 2>&1 \
+  && [ "$(got)" = ALL ] && grep -q 'sort failed deduplicating EVIDENCE_READERS' "$t/plan.log"; then ok
+else no "sort failure deduplicating EVIDENCE_READERS: want [ALL + sort failed] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
 G reset -q --hard "$BASE"; G clean -qfdx
 row "transitive reverse deps" "SOME $S leaf:direct mid:dep top:dep" crates/leaf/src/lib.rs
 row "crate integration test" "SOME $S mid:direct top:dep" crates/mid/tests/foo.rs

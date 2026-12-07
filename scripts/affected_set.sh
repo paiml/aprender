@@ -54,17 +54,21 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "$self_test" = 1 ]; then # case table: synthetic graph c(core) <- a <- b ; d standalone; r = reader
-  t="$(mktemp -d)"; trap 'rm -rf -- "${t:?}"' EXIT; fail=0
+  t="$(mktemp -d)"; trap 'rm -rf -- "${t:?}"' EXIT; fail=0; rows=0
   pk() { printf '{"name":"%s","manifest_path":"/w/crates/%s/Cargo.toml","dependencies":[%s]}' "$1" "$1" "$2"; }
   dp() { printf '{"name":"%s"}' "$1"; }
   printf '{"packages":[%s,%s,%s,%s,%s]}' "$(pk c '')" "$(pk a "$(dp c)")" "$(pk b "$(dp a)")" "$(pk d '')" "$(pk r '')" > "$t/meta.json"
+  check_row() { # label want got
+    rows=$((rows + 1))
+    [ "$3" = "$2" ] || { echo "FAIL $1: want [$2] got [$3]"; fail=1; }
+  }
   row() { # name want paths...
-    n="$1" want="$2"; shift 2; printf '%s\n' "$@" > "$t/diff"
+    local name="$1" want="$2" got; shift 2; printf '%s\n' "$@" > "$t/diff"
     got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" | paste -sd' ')"
-    [ "$got" = "$want" ] || { echo "FAIL $n: want [$want] got [$got]"; fail=1; }
+    check_row "$name" "$want" "$got"
   }
   : > "$t/diff"; got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w bash "$0" --diff-from "$t/diff")"
-  [ "$got" = ALL ] || { echo "FAIL empty diff: want ALL got [$got]"; fail=1; }
+  check_row 'empty diff' ALL "$got"
   row 'closure plus reader' 'a b r' crates/a/src/lib.rs
   row 'leaf plus reader' 'b r' crates/b/src/lib.rs
   row 'standalone plus reader' 'd r' crates/d/src/x.rs
@@ -75,23 +79,45 @@ if [ "$self_test" = 1 ]; then # case table: synthetic graph c(core) <- a <- b ; 
   row 'docs is READERS only (#6042)' r docs/x.md
   printf 'evidence/crux/0.76.0/a.json\n' > "$t/diff"
   got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS=d bash "$0" --diff-from "$t/diff" | paste -sd' ')"
-  [ "$got" = 'd r' ] || { echo "FAIL evidence is EVIDENCE_READERS + READERS: want [d r] got [$got]"; fail=1; }
+  check_row 'evidence is EVIDENCE_READERS + READERS' 'd r' "$got"
   got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS='' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
-  [ "$got" = ALL ] || { echo "FAIL blank EVIDENCE_READERS fails closed to ALL: want [ALL] got [$got]"; fail=1; }
+  check_row 'blank EVIDENCE_READERS fails closed to ALL' ALL "$got"
   got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS='no-such' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
-  [ "$got" = ALL ] || { echo "FAIL stale EVIDENCE_READERS fails closed to ALL: want [ALL] got [$got]"; fail=1; }
+  check_row 'stale EVIDENCE_READERS fails closed to ALL' ALL "$got"
   got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS='d no-such' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
-  [ "$got" = ALL ] || { echo "FAIL partially stale EVIDENCE_READERS fails closed to ALL: want [ALL] got [$got]"; fail=1; }
+  check_row 'partially stale EVIDENCE_READERS fails closed to ALL' ALL "$got"
+  # Fail-closed stage errors: sort failure and grep rc=2 must emit ALL (never masked by || true)
+  mkdir -p "$t/fakebin"
+  cat > "$t/fakebin/sort" <<'EOF'
+#!/usr/bin/env bash
+exit 2
+EOF
+  cat > "$t/fakebin/grep" <<'EOF'
+#!/usr/bin/env bash
+exit 2
+EOF
+  chmod +x "$t/fakebin/sort" "$t/fakebin/grep"
+  got="$(PATH="$t/fakebin:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS=d bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
+  check_row 'evidence grep/sort rc=2 fails closed to ALL' ALL "$got"
+  mkdir -p "$t/fakesort"
+  cp "$t/fakebin/sort" "$t/fakesort/sort"
+  got="$(PATH="$t/fakesort:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_EVIDENCE_READERS=d bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
+  check_row 'evidence sort failure fails closed to ALL' ALL "$got"
+  printf 'crates/d/src/x.rs\n' > "$t/diff"
+  got="$(PATH="$t/fakesort:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
+  check_row 'touched sort failure fails closed to ALL' ALL "$got"
+  got="$(PATH="$t/fakebin:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
+  check_row 'touched grep rc=2 fails closed to ALL' ALL "$got"
   row 'evidence build input is ALL' ALL evidence/verbs/refusals.json
   printf 'evidence/sub/x.json\n' > "$t/diff"
   got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_BUILD_EVIDENCE='sub/x.json' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
-  [ "$got" = ALL ] || { echo "FAIL nested BUILD_EVIDENCE is ALL: want [ALL] got [$got]"; fail=1; }
+  check_row 'nested BUILD_EVIDENCE is ALL' ALL "$got"
   row 'ALL wins over a placed path' ALL crates/d/src/x.rs Cargo.lock
   printf 'crates/d/src/x.rs\nCargo.lock\n' > "$t/diff"
-  [ "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w bash "$0" --filter --diff-from "$t/diff")" = 'all()' ] || { echo "FAIL --filter ALL is all()"; fail=1; }
+  check_row '--filter ALL is all()' 'all()' "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w bash "$0" --filter --diff-from "$t/diff")"
   echo 'crates/d/src/x.rs' > "$t/diff"
-  [ "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --filter --diff-from "$t/diff")" = 'package(d) | package(r)' ] || { echo "FAIL --filter set"; fail=1; }
-  [ "$fail" -eq 0 ] && echo "ok: affected_set self-test (18 rows)"; exit "$fail"
+  check_row '--filter set' 'package(d) | package(r)' "$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --filter --diff-from "$t/diff")"
+  [ "$fail" -eq 0 ] && echo "ok: affected_set self-test ($rows rows)"; exit "$fail"
 fi
 emit() { # $@ = package names, or ALL
   if [ "${1:-}" = ALL ]; then [ "$filter" = 1 ] && echo 'all()' || echo ALL; return; fi
@@ -138,17 +164,30 @@ while IFS= read -r f; do
   case " $CORE " in *" $pkg "*) emit ALL; exit 0 ;; esac
   touched="$touched"$'\n'"$pkg"
 done <<<"$files"
-touched="$(printf '%s\n' "$touched" | grep -v '^$' | sort -u || true)"
+if [ -n "$touched" ]; then
+  t_rc=0
+  touched="$(grep -v '^$' <<<"$touched")" || t_rc=$?
+  [ "$t_rc" -le 1 ] || { emit ALL; exit 0; }
+  if [ -n "$touched" ]; then
+    touched="$(sort -u <<<"$touched")" || { emit ALL; exit 0; }
+  fi
+fi
 [ -n "$touched" ] || [ "$skipped" = 1 ] || { emit ALL; exit 0; }   # nothing placed in a package and nothing on the no-reader list: nothing may be skipped
 rd="$READERS"
 if [ "$evidence" = 1 ]; then
-  ev="$(printf '%s\n' "$EVIDENCE_READERS" | tr '[:space:]' '\n' | grep -v '^$' | sort -u || true)"
+  ev_lines="$(tr '[:space:]' '\n' <<<"$EVIDENCE_READERS")" || { emit ALL; exit 0; }
+  ev_rc=0
+  ev="$(grep -v '^$' <<<"$ev_lines")" || ev_rc=$?
+  [ "$ev_rc" -le 1 ] || { emit ALL; exit 0; }
   [ -n "$ev" ] || { emit ALL; exit 0; }
-  ev_ok="$(jq -r --argjson ev "$(printf '%s\n' "$ev" | jq -R . | jq -s .)" '
+  ev="$(sort -u <<<"$ev")" || { emit ALL; exit 0; }
+  [ -n "$ev" ] || { emit ALL; exit 0; }
+  ev_json="$(jq -Rs 'split("\n") | map(select(. != ""))' <<<"$ev")" || { emit ALL; exit 0; }
+  ev_ok="$(jq -r --argjson ev "$ev_json" '
     (.packages | map(.name)) as $m
     | if (($ev | length) > 0) and ((($ev - $m) | length) == 0) then "OK" else "BAD" end' <<<"$meta")" || { emit ALL; exit 0; }
   [ "$ev_ok" = OK ] || { emit ALL; exit 0; }
-  ev_line="$(printf '%s\n' "$ev" | paste -sd' ')"
+  ev_line="$(paste -sd' ' <<<"$ev")" || { emit ALL; exit 0; }
   rd="$rd $ev_line"
 fi
 # The closure, then aprender-core: its falsification_spec_v10 test scans every crate's src, so ANY non-ALL set includes it (and the READERS).

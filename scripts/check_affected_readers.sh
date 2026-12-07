@@ -14,12 +14,31 @@ ALLOW="${AFFECTED_READERS_ALLOW:-crates/aprender-bench-tokenizer/src/lib.rs:50}"
 PAT='"\.\."|"[^"]*(\.\./|/\.\.)[^"]*"|\bparent\(\)|ancestors\(\)|current_dir|"[^"]*crates/|"crates"|CARGO_WORKSPACE_DIR|workspace_path_or_skip|read_dir\([^)]*(MANIFEST|crates|root|workspace)|format!\([^)]*(MANIFEST_DIR|crates/)'
 EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|push|Path::new|PathBuf::from|OsStr::new|rel|read_dir|read_to_string|read|open|metadata|exists|try_exists|canonicalize)\([^;]*"evidence"|[A-Za-z0-9_]+\([[:space:]]*"evidence"|,[[:space:]]*"evidence"[[:space:]]*[,)]|(format|concat)![({[].*"evidence"|(^|[^!])\[([^][]|\[[^]]*\])*"evidence"|\[[^]]*"evidence"[[:space:]]*[],]|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"'
 g() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }   # rc 1 (no match) is empty; rc>=2 (unreadable dir, bad regex) is an error and must fail closed (PMAT-6069)
-listed() { sed -n 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
-evidence_listed() { sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
+listed() {
+  local raw lines
+  [ -r "$SET" ] && [ ! -d "$SET" ] || return 2
+  raw="$(sed -n 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/\1/p' "$SET")" || return 2
+  [ -n "$raw" ] || return 0
+  lines="$(tr ' ' '\n' <<<"$raw")" || return 2
+  lines="$(g -v '^$' <<<"$lines")" || return 2
+  [ -n "$lines" ] || return 0
+  sort -u <<<"$lines" || return 2
+}
+evidence_listed() {
+  local raw lines
+  [ -r "$SET" ] && [ ! -d "$SET" ] || return 2
+  raw="$(sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$SET")" || return 2
+  [ -n "$raw" ] || return 0
+  lines="$(tr ' ' '\n' <<<"$raw")" || return 2
+  lines="$(g -v '^$' <<<"$lines")" || return 2
+  [ -n "$lines" ] || return 0
+  sort -u <<<"$lines" || return 2
+}
 excluded() { # the root Cargo.toml exclude = [...] entries: separate workspaces, not members; a diff there is unplaceable, so affected_set.sh answers ALL
   local manifest="${AFFECTED_ROOT_MANIFEST:-Cargo.toml}" block clean
   if [ -L "$manifest" ] && [ ! -e "$manifest" ]; then echo "RED: dangling root manifest $manifest (fail closed)" >&2; return 2; fi
   [ -f "$manifest" ] || return 0   # no root manifest = no excludes
+  if [ ! -r "$manifest" ]; then echo "RED: unreadable root manifest $manifest (fail closed)" >&2; return 2; fi
   block="$(sed -n '/^exclude *= *\[/,/^\]/p' "$manifest")" || return 2
   [ -n "$block" ] || return 0
   clean="$(g -v '^[[:space:]]*#' <<<"$block")" || return 2
@@ -114,10 +133,28 @@ evidence_hits() { # $1 = crates dir; prints package names reading evidence/ (cra
   fi
   return 0
 }
+_build_listed_prefix() { # $1 = raw space-separated list, $2 = prefix (e.g. contracts/)
+  local lines
+  [ -n "$1" ] || return 0
+  lines="$(tr ' ' '\n' <<<"$1")" || return 2
+  lines="$(g -v '^$' <<<"$lines")" || return 2
+  [ -n "$lines" ] || return 0
+  sed "s#^#$2#" <<<"$lines" || return 2
+}
 build_listed() { # full repo-relative paths: contracts/<BUILD_CONTRACTS>, docs/<BUILD_DOCS>, evidence/<BUILD_EVIDENCE>
-  sed -n 's/^BUILD_CONTRACTS="\${AFFECTED_BUILD_CONTRACTS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sed 's#^#contracts/#'
-  sed -n 's/^BUILD_DOCS="\${AFFECTED_BUILD_DOCS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sed 's#^#docs/#'
-  sed -n 's/^BUILD_EVIDENCE="\${AFFECTED_BUILD_EVIDENCE:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sed 's#^#evidence/#'
+  local raw part out=""
+  [ -r "$SET" ] && [ ! -d "$SET" ] || return 2
+  raw="$(sed -n 's/^BUILD_CONTRACTS="\${AFFECTED_BUILD_CONTRACTS:-\(.*\)}"$/\1/p' "$SET")" || return 2
+  part="$(_build_listed_prefix "$raw" 'contracts/')" || return 2
+  [ -n "$part" ] && out="${out}${part}"$'\n'
+  raw="$(sed -n 's/^BUILD_DOCS="\${AFFECTED_BUILD_DOCS:-\(.*\)}"$/\1/p' "$SET")" || return 2
+  part="$(_build_listed_prefix "$raw" 'docs/')" || return 2
+  [ -n "$part" ] && out="${out}${part}"$'\n'
+  raw="$(sed -n 's/^BUILD_EVIDENCE="\${AFFECTED_BUILD_EVIDENCE:-\(.*\)}"$/\1/p' "$SET")" || return 2
+  part="$(_build_listed_prefix "$raw" 'evidence/')" || return 2
+  [ -n "$part" ] && out="${out}${part}"$'\n'
+  [ -n "$out" ] && printf '%s' "$out"
+  return 0
 }
 # Any contracts/**, docs/** or evidence/** file (nested too) that a build.rs names or an include*! macro embeds (the macro may span lines): compiled into a crate, so ALL.
 # Over-approximates on purpose (a path anywhere in the 300 chars after the macro name); a file that does not exist is dropped. Paths relative to the repo root = ${AFFECTED_ROOT_DIR:-.}.
@@ -298,10 +335,11 @@ if [ "${1:-}" = "--self-test" ]; then
   fresh zz-r
   printf 'const A: &str = include_str!("docs/d/m.md");\n' >"$t/crates/zz-r/src/x.rs"
   (SET="$t/set-listed.sh" check crates >/dev/null 2>&1) || { echo "FAIL self-test: a listed docs build input was flagged"; fail=1; }
-  # a second include_str! whose path straddles the first one's 300-char window must still be read whole
+  # a second multi-line include_str! whose path straddles the first one's 300-char window must still be read whole
+  # (dropping -z misses the multi-line path; dropping the ; boundary truncates it at byte 300)
   mkdir -p "$t/docs/d"; : >"$t/docs/d/second.lock"
-  fresh zz-s; { printf 'const A: &str = include_str!("docs/d/m.md");\n//%*s\n' 246 ''; printf 'const B: &str = include_str!("docs/d/second.lock");\n'; } >"$t/crates/zz-s/src/x.rs"
-  assert_red 'include_str! path straddling previous 300-char window' 'docs/d/second.lock' "$t/set-listed.sh"
+  fresh zz-s; { printf 'const A: &str = include_str!(\n  "docs/d/m.md"\n);\n//%*s\n' 240 ''; printf 'const B: &str = include_str!(\n  "docs/d/second.lock"\n);\n'; } >"$t/crates/zz-s/src/x.rs"
+  assert_red 'multi-line include_str! path straddling previous 300-char window' 'docs/d/second.lock' "$t/set-listed.sh"
   # evidence/: both compile-time embeds (BUILD_EVIDENCE) and run/test-time readers (EVIDENCE_READERS) must be listed
   mkdir -p "$t/evidence/e"; : >"$t/evidence/e/r.json"
   fresh aprender-serve; printf 'const E: &str = include_str!("../../../evidence/e/r.json");\n' >"$t/crates/aprender-serve/src/x.rs"
@@ -419,6 +457,9 @@ if [ "${1:-}" = "--self-test" ]; then
   mkdir -p "$t/fakebin"
   real_grep="$(command -v grep)"
   real_awk="$(command -v awk)"
+  real_sed="$(command -v sed)"
+  real_tr="$(command -v tr)"
+  real_sort="$(command -v sort)"
   cat >"$t/fakebin/grep" <<EOF
 #!/usr/bin/env bash
 for arg in "\$@"; do
@@ -445,7 +486,83 @@ for arg in "\$@"; do
 done
 exec "$real_awk" "\$@"
 EOF
-  chmod +x "$t/fakebin/grep" "$t/fakebin/awk"
+  cat >"$t/fakebin/sed" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "\${FAKE_SED_FAIL_MATCH:-}" ]; then
+    echo "sed: simulated failure on \$arg" >&2
+    exit 2
+  fi
+done
+exec "$real_sed" "\$@"
+EOF
+  cat >"$t/fakebin/tr" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "\${FAKE_TR_FAIL_MATCH:-}" ]; then
+    echo "tr: simulated failure on \$arg" >&2
+    exit 2
+  fi
+done
+exec "$real_tr" "\$@"
+EOF
+  cat >"$t/fakebin/sort" <<EOF
+#!/usr/bin/env bash
+if [ -n "\${FAKE_SORT_FAIL:-}" ]; then
+  echo "sort: simulated failure" >&2
+  exit 2
+fi
+exec "$real_sort" "\$@"
+EOF
+  chmod +x "$t/fakebin/grep" "$t/fakebin/awk" "$t/fakebin/sed" "$t/fakebin/tr" "$t/fakebin/sort"
+  # Root-proof unreadable $SET tests (broken symlink and missing file fail [ -r "$SET" ] even as uid 0)
+  fresh zz-set-unreadable; echo 'fn f() {}' >"$t/crates/zz-set-unreadable/src/x.rs"
+  ln -s /nonexistent/affected_set.sh "$t/set-broken.sh"
+  for bad_set in "$t/set-broken.sh" "$t/no-such-affected-set.sh"; do
+    rc=0; (SET="$bad_set" listed >/dev/null 2>&1) || rc=$?
+    [ "$rc" -eq 2 ] || { echo "FAIL self-test: listed on unreadable SET ($bad_set) did not return rc=2 (rc=$rc)"; fail=1; }
+    rc=0; (SET="$bad_set" evidence_listed >/dev/null 2>&1) || rc=$?
+    [ "$rc" -eq 2 ] || { echo "FAIL self-test: evidence_listed on unreadable SET ($bad_set) did not return rc=2 (rc=$rc)"; fail=1; }
+    rc=0; (SET="$bad_set" build_listed >/dev/null 2>&1) || rc=$?
+    [ "$rc" -eq 2 ] || { echo "FAIL self-test: build_listed on unreadable SET ($bad_set) did not return rc=2 (rc=$rc)"; fail=1; }
+    rc_chk=0; err_out=$(SET="$bad_set" check crates 2>&1) || rc_chk=$?
+    [ "$rc_chk" -eq 2 ] && grep -q 'RED: cannot read READERS' <<<"$err_out" || { echo "FAIL self-test: check on unreadable SET ($bad_set) did not fail closed with cannot read READERS (rc=$rc_chk; out=$err_out)"; fail=1; }
+  done
+  rm -f -- "$t/set-broken.sh"
+  # Root-proof stage failures inside listed(), evidence_listed(), and build_listed() reach check() RED messages
+  rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_SORT_FAIL=1 check crates 2>&1) || rc_chk=$?
+  [ "$rc_chk" -eq 2 ] && grep -q 'RED: cannot read READERS' <<<"$err_out" || { echo "FAIL self-test: sort failure in listed() did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_SED_FAIL_MATCH='s/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' check crates 2>&1) || rc_chk=$?
+  [ "$rc_chk" -eq 2 ] && grep -q 'RED: cannot read EVIDENCE_READERS' <<<"$err_out" || { echo "FAIL self-test: sed failure in evidence_listed() did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  for bl_pat in \
+    's/^BUILD_CONTRACTS="\${AFFECTED_BUILD_CONTRACTS:-\(.*\)}"$/\1/p' \
+    's/^BUILD_DOCS="\${AFFECTED_BUILD_DOCS:-\(.*\)}"$/\1/p' \
+    's/^BUILD_EVIDENCE="\${AFFECTED_BUILD_EVIDENCE:-\(.*\)}"$/\1/p'; do
+    rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_SED_FAIL_MATCH="$bl_pat" check crates 2>&1) || rc_chk=$?
+    [ "$rc_chk" -eq 2 ] && grep -q 'RED: cannot read BUILD_CONTRACTS/BUILD_DOCS/BUILD_EVIDENCE' <<<"$err_out" || { echo "FAIL self-test: sed failure in build_listed() ($bl_pat) did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  done
+  rc=0; (PATH="$t/fakebin:$PATH" FAKE_TR_FAIL_MATCH=' ' build_listed >/dev/null 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: tr failure in build_listed() did not return rc=2 (rc=$rc)"; fail=1; }
+  # Root-proof stage failures for EVERY return-2 branch in excluded() (sed, grep -v, grep -oE, tr -d)
+  fresh zz-ex-stage
+  printf '[package]\nname = "zz-ex-stage"\n' >"$t/crates/zz-ex-stage/Cargo.toml"
+  echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-ex-stage/src/x.rs"
+  printf 'exclude = [\n    # comment\n    "crates/zz-ex-stage",\n]\n' >"$t/Cargo.toml"
+  (check crates >/dev/null 2>&1) || { echo "FAIL self-test: excluded() stage-test baseline was not green"; fail=1; }
+  rc=0; (PATH="$t/fakebin:$PATH" FAKE_SED_FAIL_MATCH='/^exclude *= *\[/,/^\]/p' excluded >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_SED_FAIL_MATCH='/^exclude *= *\[/,/^\]/p' check crates 2>&1) || rc_chk=$?
+  [ "$rc" -eq 2 ] && [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: excluded() sed failure did not fail closed (rc=$rc rc_chk=$rc_chk out=$err_out)"; fail=1; }
+  rc=0; (PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='^[[:space:]]*#' excluded >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='^[[:space:]]*#' check crates 2>&1) || rc_chk=$?
+  [ "$rc" -eq 2 ] && [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: excluded() grep -v failure did not fail closed (rc=$rc rc_chk=$rc_chk out=$err_out)"; fail=1; }
+  rc=0; (PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH="[\"'][^\"']+[\"']" excluded >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH="[\"'][^\"']+[\"']" check crates 2>&1) || rc_chk=$?
+  [ "$rc" -eq 2 ] && [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: excluded() grep -oE failure did not fail closed (rc=$rc rc_chk=$rc_chk out=$err_out)"; fail=1; }
+  rc=0; (PATH="$t/fakebin:$PATH" FAKE_TR_FAIL_MATCH="\"'" excluded >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_TR_FAIL_MATCH="\"'" check crates 2>&1) || rc_chk=$?
+  [ "$rc" -eq 2 ] && [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: excluded() tr -d failure did not fail closed (rc=$rc rc_chk=$rc_chk out=$err_out)"; fail=1; }
+  rm -f -- "${t:?}/Cargo.toml"
+  fresh zz-t; echo 'fn f() {}' >"$t/crates/zz-t/src/x.rs"
   rc=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='crates' check crates 2>&1) || rc=$?
   [ "$rc" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: root-proof crates grep rc=2 did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
   # Root-proof [ ! -r "$d/Cargo.toml" ] branch test: broken symlink is non-readable even as uid 0
