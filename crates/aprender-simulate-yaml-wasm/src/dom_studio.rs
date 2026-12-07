@@ -21,7 +21,7 @@ use crate::gizmo::{
     EditTarget, GizmoAxis, GizmoMode, InteractionMode, Transform3D, UndoEntry, UndoStack,
 };
 use crate::maya_camera::clamp_f64;
-use crate::url_codec::{decode_hash, encode_hash, parse_decimal_f64, CameraState};
+use crate::url_codec::{decode_hash, encode_hash, parse_decimal_f64, push_f64_trim, CameraState};
 
 #[cfg(feature = "render-2d")]
 use crate::canvas2d::Canvas2DRenderer;
@@ -86,6 +86,8 @@ struct DragState {
     #[cfg(feature = "render-3d")]
     start_ray_3d: Option<Ray3D>,
     start_tf: Transform3D,
+    cur_tf: Transform3D,
+    edit_target: EditTarget,
     entity_id: String,
     axis: GizmoAxis,
 }
@@ -117,17 +119,56 @@ impl StudioState {
     fn run_action(&mut self, action: StudioAction) {
         match action {
             StudioAction::TogglePlay => self.playing = !self.playing,
-            StudioAction::Reset => self.engine.reset(),
+            StudioAction::Reset => {
+                self.engine.reset();
+                self.sync_channel_box();
+            }
             StudioAction::Frame => self.frame_scene(),
             StudioAction::SetInitial => self.perform_set_initial(),
             StudioAction::Undo => self.perform_undo(),
-            StudioAction::Repair => {
-                let _ = self.engine.repair();
-                self.sync_hash_throttled(false);
-            }
+            StudioAction::Repair => match self.engine.repair() {
+                Ok(()) => {
+                    self.sync_channel_box();
+                    self.sync_hash_throttled(false);
+                }
+                Err(msg) => self.show_badge_error(&msg),
+            },
             StudioAction::CopyShare => self.copy_share_link(),
             StudioAction::DownloadYaml => self.download_yaml(),
             StudioAction::Fullscreen => self.request_fullscreen(),
+        }
+    }
+
+    fn show_badge_error(&self, msg: &str) {
+        if let Ok(Some(el)) = self.root.query_selector("[data-sim-contract-badge]") {
+            let mut text = String::with_capacity(14 + msg.len());
+            text.push_str("REPAIR ERROR: ");
+            text.push_str(msg);
+            el.set_text_content(Some(&text));
+            let _ = el.set_attribute("data-sim-status", "falsified");
+        }
+    }
+
+    fn sync_channel_box(&self) {
+        let Ok(inputs) = self.root.query_selector_all("[data-sim-param]") else {
+            return;
+        };
+        let snap = self.engine.snapshot();
+        for i in 0..inputs.length() {
+            let Some(node) = inputs.item(i) else {
+                continue;
+            };
+            let Ok(input) = node.dyn_into::<HtmlInputElement>() else {
+                continue;
+            };
+            let Some(key) = input.get_attribute("data-sim-param") else {
+                continue;
+            };
+            if let Some(meta) = snap.parameters.iter().find(|p| p.name == key) {
+                let mut val = String::with_capacity(16);
+                push_f64_trim(&mut val, meta.value);
+                input.set_value(&val);
+            }
         }
     }
 
@@ -411,6 +452,7 @@ fn mount_canvas(window: &Window, document: &Document, canvas: HtmlCanvasElement)
     };
     state.frame_scene();
     state.apply_initial_hash();
+    state.sync_channel_box();
 
     let shared = Rc::new(RefCell::new(state));
     bind_controls(&shared);
@@ -430,12 +472,20 @@ fn load_studio_engine(
         .and_then(|el| el.text_content())
         .or_else(|| canvas.get_attribute("data-sim-bin"));
 
-    if let Some(b64) = spec_b64 {
-        if let Ok(real) = SimYamlStudioEngine::from_binary_ir_base64(&b64) {
-            return real;
-        }
+    let mut engine = spec_b64
+        .as_deref()
+        .and_then(|b64| SimYamlStudioEngine::from_binary_ir_base64(b64).ok())
+        .unwrap_or_else(|| SimYamlStudioEngine::default_demo(if is_3d { 3 } else { 2 }));
+
+    if let Some(yaml) = root
+        .query_selector("script[data-sim-yaml]")
+        .ok()
+        .flatten()
+        .and_then(|el| el.text_content())
+    {
+        engine.set_base_yaml(yaml);
     }
-    SimYamlStudioEngine::default_demo(if is_3d { 3 } else { 2 })
+    engine
 }
 
 fn build_renderer(canvas: &HtmlCanvasElement, dims: u8) -> Option<(ViewportRenderer, bool)> {
@@ -518,6 +568,7 @@ fn bind_selects_and_pills(root: &Element, state: &Rc<RefCell<StudioState>>) {
             {
                 let mut s = st.borrow_mut();
                 let _ = s.engine.apply_preset(&sel.value());
+                s.sync_channel_box();
                 s.sync_hash_throttled(false);
             }
         });
@@ -652,7 +703,16 @@ fn bind_viewport_events(state: &Rc<RefCell<StudioState>>) {
     let st_up = Rc::clone(state);
     let on_up = Closure::<dyn FnMut(PointerEvent)>::new(move |_ev: PointerEvent| {
         let mut s = st_up.borrow_mut();
-        s.drag = None;
+        if let Some(drag) = s.drag.take() {
+            if drag.kind == DragKind::Gizmo && drag.cur_tf != drag.start_tf {
+                s.undo_stack.push(UndoEntry {
+                    entity_id: drag.entity_id,
+                    before: drag.start_tf,
+                    after: drag.cur_tf,
+                    target: drag.edit_target,
+                });
+            }
+        }
         s.active_axis = GizmoAxis::None;
     });
     let _ = canvas.add_event_listener_with_callback("pointerup", on_up.as_ref().unchecked_ref());
@@ -711,6 +771,8 @@ fn handle_pointer_down(s: &mut StudioState, ev: &PointerEvent) {
             #[cfg(feature = "render-3d")]
             start_ray_3d: None,
             start_tf: Transform3D::default(),
+            cur_tf: Transform3D::default(),
+            edit_target: EditTarget::InitialT0,
             entity_id: String::new(),
             axis: GizmoAxis::None,
         });
@@ -720,7 +782,9 @@ fn handle_pointer_down(s: &mut StudioState, ev: &PointerEvent) {
     if s.interaction_mode != InteractionMode::Gizmo {
         return;
     }
-    try_begin_gizmo_drag(s, sx, sy, vw, vh);
+    if !try_begin_gizmo_drag(s, sx, sy, vw, vh) {
+        try_select_entity(s, sx, sy, vw, vh);
+    }
 }
 
 fn pick_camera_drag_kind(button: i16, is_3d: bool) -> DragKind {
@@ -736,19 +800,20 @@ fn pick_camera_drag_kind(button: i16, is_3d: bool) -> DragKind {
     DragKind::Pan
 }
 
-fn try_begin_gizmo_drag(s: &mut StudioState, sx: f64, sy: f64, vw: f64, vh: f64) {
+fn try_begin_gizmo_drag(s: &mut StudioState, sx: f64, sy: f64, vw: f64, vh: f64) -> bool {
     let Some(sel_id) = s.selected_id.clone() else {
-        return;
+        return false;
     };
     let snap = s.engine.snapshot();
     let Some(ent) = snap.entities.iter().find(|e| e.id == sel_id) else {
-        return;
+        return false;
     };
     let start_tf = Transform3D {
         pos: ent.pos,
         rot: ent.rot,
         scale: ent.scale,
     };
+    let edit_target = EditTarget::for_time(snap.time_s);
 
     #[cfg(feature = "render-3d")]
     if s.is_3d {
@@ -764,11 +829,14 @@ fn try_begin_gizmo_drag(s: &mut StudioState, sx: f64, sy: f64, vw: f64, vh: f64)
                 start_world_2d: [0.0, 0.0],
                 start_ray_3d: Some(ray),
                 start_tf,
+                cur_tf: start_tf,
+                edit_target,
                 entity_id: sel_id,
                 axis,
             });
+            return true;
         }
-        return;
+        return false;
     }
 
     #[cfg(feature = "render-2d")]
@@ -786,12 +854,83 @@ fn try_begin_gizmo_drag(s: &mut StudioState, sx: f64, sy: f64, vw: f64, vh: f64)
                 #[cfg(feature = "render-3d")]
                 start_ray_3d: None,
                 start_tf,
+                cur_tf: start_tf,
+                edit_target,
                 entity_id: sel_id,
                 axis,
             });
+            return true;
         }
     }
-    let _ = (sx, sy, vw, vh, start_tf);
+    let _ = (sx, sy, vw, vh, start_tf, edit_target);
+    false
+}
+
+fn try_select_entity(s: &mut StudioState, sx: f64, sy: f64, vw: f64, vh: f64) {
+    let snap = s.engine.snapshot();
+    #[cfg(feature = "render-2d")]
+    if !s.is_3d {
+        if let Some(id) = select_entity_2d(&snap.entities, &s.cam_2d, sx, sy, vw, vh) {
+            s.selected_id = Some(id);
+        }
+        return;
+    }
+    #[cfg(feature = "render-3d")]
+    if s.is_3d {
+        if let Some(id) = select_entity_3d(&snap.entities, &s.cam_3d, sx, sy, vw, vh) {
+            s.selected_id = Some(id);
+        }
+    }
+    let _ = (snap, sx, sy, vw, vh);
+}
+
+#[cfg(feature = "render-2d")]
+fn select_entity_2d(
+    entities: &[crate::adapter::SceneEntity],
+    cam: &Camera2D,
+    sx: f64,
+    sy: f64,
+    vw: f64,
+    vh: f64,
+) -> Option<String> {
+    let w = cam.screen_to_world(sx, sy, vw, vh);
+    let pick_r = 24.0 / cam.zoom.max(1.0);
+    let mut best: Option<(String, f64)> = None;
+    for ent in entities {
+        let d = libm::hypot(w[0] - ent.pos[0], w[1] - ent.pos[1]);
+        if d <= pick_r && best.as_ref().is_none_or(|(_, bd)| d < *bd) {
+            best = Some((ent.id.clone(), d));
+        }
+    }
+    best.map(|(id, _)| id)
+}
+
+#[cfg(feature = "render-3d")]
+fn select_entity_3d(
+    entities: &[crate::adapter::SceneEntity],
+    cam: &Camera3D,
+    sx: f64,
+    sy: f64,
+    vw: f64,
+    vh: f64,
+) -> Option<String> {
+    let ray = cam.screen_to_ray(sx, sy, vw, vh);
+    let mut best: Option<(String, f64)> = None;
+    for ent in entities {
+        let ox = ent.pos[0] - ray.origin[0];
+        let oy = ent.pos[1] - ray.origin[1];
+        let oz = ent.pos[2] - ray.origin[2];
+        let proj = ox * ray.dir[0] + oy * ray.dir[1] + oz * ray.dir[2];
+        if proj > 0.0 {
+            let d2 = (ox - ray.dir[0] * proj).powi(2)
+                + (oy - ray.dir[1] * proj).powi(2)
+                + (oz - ray.dir[2] * proj).powi(2);
+            if d2 <= 0.16 && best.as_ref().is_none_or(|(_, bd)| d2 < *bd) {
+                best = Some((ent.id.clone(), d2));
+            }
+        }
+    }
+    best.map(|(id, _)| id)
 }
 
 fn handle_pointer_move(s: &mut StudioState, ev: &PointerEvent) {
@@ -836,13 +975,9 @@ fn apply_gizmo_move(s: &mut StudioState, sx: f64, sy: f64, vw: f64, vh: f64) {
     let Some(drag) = s.drag.as_ref() else {
         return;
     };
-    let start_tf = drag.start_tf;
-    let axis = drag.axis;
     let entity_id = drag.entity_id.clone();
-
+    let as_init = drag.edit_target == EditTarget::InitialT0;
     let next_tf = compute_next_tf(s, drag, sx, sy, vw, vh);
-    let target = EditTarget::for_time(s.engine.snapshot().time_s);
-    let as_init = target == EditTarget::InitialT0;
     let _ = s.engine.apply_entity_transform(
         &entity_id,
         next_tf.pos,
@@ -850,13 +985,9 @@ fn apply_gizmo_move(s: &mut StudioState, sx: f64, sy: f64, vw: f64, vh: f64) {
         next_tf.scale,
         as_init,
     );
-    s.undo_stack.push(UndoEntry {
-        entity_id,
-        before: start_tf,
-        after: next_tf,
-        target,
-    });
-    let _ = axis;
+    if let Some(d) = s.drag.as_mut() {
+        d.cur_tf = next_tf;
+    }
 }
 
 fn compute_next_tf(
@@ -889,7 +1020,20 @@ fn compute_next_tf(
     drag.start_tf
 }
 
+fn is_text_input_focused(doc: &Document) -> bool {
+    let Some(active) = doc.active_element() else {
+        return false;
+    };
+    let tag = active.tag_name();
+    tag.eq_ignore_ascii_case("INPUT")
+        || tag.eq_ignore_ascii_case("SELECT")
+        || tag.eq_ignore_ascii_case("TEXTAREA")
+}
+
 fn handle_keydown(s: &mut StudioState, ev: &KeyboardEvent) {
+    if is_text_input_focused(&s.document) {
+        return;
+    }
     let key = ev.key();
     if (ev.ctrl_key() || ev.meta_key()) && (key == "z" || key == "Z") {
         ev.prevent_default();

@@ -21,10 +21,21 @@ layout(location=1) in vec3 a_norm;
 uniform mat4 u_vp;
 uniform vec3 u_offset;
 uniform vec3 u_scale;
+uniform vec3 u_rot;
 out vec3 v_norm;
+mat3 rot_xyz(vec3 r) {
+    float cx = cos(r.x), sx = sin(r.x);
+    float cy = cos(r.y), sy = sin(r.y);
+    float cz = cos(r.z), sz = sin(r.z);
+    mat3 rx = mat3(1.0, 0.0, 0.0, 0.0, cx, sx, 0.0, -sx, cx);
+    mat3 ry = mat3(cy, 0.0, -sy, 0.0, 1.0, 0.0, sy, 0.0, cy);
+    mat3 rz = mat3(cz, sz, 0.0, -sz, cz, 0.0, 0.0, 0.0, 1.0);
+    return rz * ry * rx;
+}
 void main() {
-    vec3 world = a_pos * u_scale + u_offset;
-    v_norm = a_norm;
+    mat3 rm = rot_xyz(u_rot);
+    vec3 world = rm * (a_pos * u_scale) + u_offset;
+    v_norm = rm * a_norm;
     gl_Position = u_vp * vec4(world, 1.0);
 }
 ";
@@ -66,6 +77,7 @@ pub struct WebGl2Renderer {
     u_solid_vp: Option<WebGlUniformLocation>,
     u_solid_offset: Option<WebGlUniformLocation>,
     u_solid_scale: Option<WebGlUniformLocation>,
+    u_solid_rot: Option<WebGlUniformLocation>,
     u_solid_color: Option<WebGlUniformLocation>,
     line_prog: WebGlProgram,
     line_vao: WebGlVertexArrayObject,
@@ -97,6 +109,7 @@ impl WebGl2Renderer {
         let u_solid_vp = gl.get_uniform_location(&solid_prog, "u_vp");
         let u_solid_offset = gl.get_uniform_location(&solid_prog, "u_offset");
         let u_solid_scale = gl.get_uniform_location(&solid_prog, "u_scale");
+        let u_solid_rot = gl.get_uniform_location(&solid_prog, "u_rot");
         let u_solid_color = gl.get_uniform_location(&solid_prog, "u_color");
         let u_line_vp = gl.get_uniform_location(&line_prog, "u_vp");
         let u_line_color = gl.get_uniform_location(&line_prog, "u_color");
@@ -109,6 +122,7 @@ impl WebGl2Renderer {
             u_solid_vp,
             u_solid_offset,
             u_solid_scale,
+            u_solid_rot,
             u_solid_color,
             line_prog,
             line_vao,
@@ -174,6 +188,12 @@ impl WebGl2Renderer {
                 ent.pos[2] as f32,
             );
             self.gl.uniform3f(self.u_solid_scale.as_ref(), sx, sy, sz);
+            self.gl.uniform3f(
+                self.u_solid_rot.as_ref(),
+                ent.rot[0] as f32,
+                ent.rot[1] as f32,
+                ent.rot[2] as f32,
+            );
             self.gl.uniform4f(
                 self.u_solid_color.as_ref(),
                 ent.color[0],
@@ -210,10 +230,30 @@ impl WebGl2Renderer {
             [0.23, 0.51, 0.96, 1.0]
         };
 
-        self.draw_lines(vp, &[o[0], o[1], o[2], o[0] + len, o[1], o[2]], x_col);
-        self.draw_lines(vp, &[o[0], o[1], o[2], o[0], o[1] + len, o[2]], y_col);
-        self.draw_lines(vp, &[o[0], o[1], o[2], o[0], o[1], o[2] + len], z_col);
+        if mode == GizmoMode::Rotate {
+            self.draw_ring(vp, o, len, 0, x_col);
+            self.draw_ring(vp, o, len, 1, y_col);
+            self.draw_ring(vp, o, len, 2, z_col);
+        } else {
+            self.draw_lines(vp, &[o[0], o[1], o[2], o[0] + len, o[1], o[2]], x_col);
+            self.draw_lines(vp, &[o[0], o[1], o[2], o[0], o[1] + len, o[2]], y_col);
+            self.draw_lines(vp, &[o[0], o[1], o[2], o[0], o[1], o[2] + len], z_col);
+        }
         self.gl.enable(GL::DEPTH_TEST);
+    }
+
+    fn draw_ring(&self, vp: &[f32; 16], o: [f32; 3], r: f32, axis: u8, color: [f32; 4]) {
+        const SEGS: usize = 24;
+        let mut verts = Vec::with_capacity(SEGS * 6);
+        let step = core::f64::consts::TAU / (SEGS as f64);
+        for i in 0..SEGS {
+            let a0 = step * (i as f64);
+            let a1 = step * ((i + 1) as f64);
+            let p0 = ring_pt(o, r, axis, libm::cos(a0) as f32, libm::sin(a0) as f32);
+            let p1 = ring_pt(o, r, axis, libm::cos(a1) as f32, libm::sin(a1) as f32);
+            verts.extend_from_slice(&[p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]]);
+        }
+        self.draw_lines(vp, &verts, color);
     }
 
     fn draw_lines(&self, vp: &[f32; 16], verts: &[f32], color: [f32; 4]) {
@@ -235,6 +275,14 @@ impl WebGl2Renderer {
         let count = i32::try_from(verts.len() / 3).unwrap_or(0);
         self.gl.draw_arrays(GL::LINES, 0, count);
         self.gl.bind_vertex_array(None);
+    }
+}
+
+fn ring_pt(o: [f32; 3], r: f32, axis: u8, c: f32, s: f32) -> [f32; 3] {
+    match axis {
+        0 => [o[0], o[1] + r * c, o[2] + r * s],
+        1 => [o[0] + r * c, o[1], o[2] + r * s],
+        _ => [o[0] + r * c, o[1] + r * s, o[2]],
     }
 }
 

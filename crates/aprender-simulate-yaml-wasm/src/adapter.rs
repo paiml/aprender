@@ -4,8 +4,8 @@
 //! `serde`, zero `serde_json`, zero `sha2`, zero `thiserror`, and zero `core::fmt::float`.
 
 use simular_yaml::binary_ir::{
-    decode_base64_lean, decode_binary_ir, BinaryBody, BinaryContractStatus, BinaryParam, ExprOp,
-    SimRuntimeIr,
+    decode_base64_lean, decode_binary_ir, BinaryBody, BinaryContractStatus, BinaryParam,
+    BinaryWall, ExprOp, SimRuntimeIr,
 };
 
 use crate::url_codec::push_f64_trim;
@@ -94,6 +94,7 @@ type TransformTuple = ([f64; 3], [f64; 3], [f64; 3]);
 pub struct SimYamlStudioEngine {
     rt: SimRuntimeIr,
     live_overrides: Vec<(String, TransformTuple)>,
+    base_yaml: Option<String>,
 }
 
 impl SimYamlStudioEngine {
@@ -103,6 +104,7 @@ impl SimYamlStudioEngine {
         Ok(Self {
             rt,
             live_overrides: Vec::new(),
+            base_yaml: None,
         })
     }
 
@@ -110,6 +112,11 @@ impl SimYamlStudioEngine {
     pub fn from_binary_ir_base64(b64: &str) -> Result<Self, &'static str> {
         let bytes = decode_base64_lean(b64)?;
         Self::from_binary_ir(&bytes)
+    }
+
+    /// Attach the original YAML source so `export_yaml()` emits a complete valid document.
+    pub fn set_base_yaml(&mut self, yaml: String) {
+        self.base_yaml = Some(yaml);
     }
 
     /// Lightweight built-in demo runtime used when no `data-sim-bin` attribute is embedded.
@@ -121,7 +128,10 @@ impl SimYamlStudioEngine {
             title: String::from("Maya Studio Demo"),
             kind: 1,
             dimensions: dims,
+            integrator_method: 1,
             dt_ns: 16_666_667,
+            max_substeps: 8,
+            exact_event_clamping: false,
             bounds: [0.0, 1.0, 0.0, 0.6],
             params: vec![
                 BinaryParam {
@@ -156,12 +166,46 @@ impl SimYamlStudioEngine {
                 radius: 0.04,
                 size: [0.3, 0.3],
                 init_pos: [0.5, 0.3],
+                init_vel: [0.65, 0.0],
                 pos: [0.5, 0.3],
                 vel: [0.65, 0.0],
                 init_vel_exprs: [vec![ExprOp::LoadSlot(0)], vec![ExprOp::PushConst(0.0)]],
                 axis_lock: 0,
             }],
-            wall_restitution: [1.0, 1.0, 1.0, 1.0],
+            walls: vec![
+                BinaryWall {
+                    side: 0,
+                    response: 0,
+                    restitution: 1.0,
+                    award_score: None,
+                    reset_entity: None,
+                },
+                BinaryWall {
+                    side: 1,
+                    response: 0,
+                    restitution: 1.0,
+                    award_score: None,
+                    reset_entity: None,
+                },
+                BinaryWall {
+                    side: 2,
+                    response: 0,
+                    restitution: 1.0,
+                    award_score: None,
+                    reset_entity: None,
+                },
+                BinaryWall {
+                    side: 3,
+                    response: 0,
+                    restitution: 1.0,
+                    award_score: None,
+                    reset_entity: None,
+                },
+            ],
+            collisions: Vec::new(),
+            controls: Vec::new(),
+            ai_brain: None,
+            scores: Vec::new(),
             step: 0,
             tunneled: false,
             contract_status: BinaryContractStatus::Ok,
@@ -170,6 +214,7 @@ impl SimYamlStudioEngine {
         Self {
             rt,
             live_overrides: Vec::new(),
+            base_yaml: None,
         }
     }
 
@@ -318,8 +363,17 @@ impl StudioEngine for SimYamlStudioEngine {
     }
 
     fn export_yaml(&self) -> String {
+        if let Some(base) = &self.base_yaml {
+            return patch_yaml_params(base, &self.rt.params);
+        }
         let mut out = String::with_capacity(256);
-        out.push_str("sim_version: \"1.0\"\nid: \"");
+        out.push_str("sim_version: \"1.0\"\nkind: ");
+        out.push_str(if self.rt.kind == 0 {
+            "simulation"
+        } else {
+            "game"
+        });
+        out.push_str("\nid: \"");
         out.push_str(&self.rt.id);
         out.push_str("\"\ntitle: \"");
         out.push_str(&self.rt.title);
@@ -339,6 +393,38 @@ impl StudioEngine for SimYamlStudioEngine {
         }
         out
     }
+}
+
+fn patch_yaml_params(base: &str, params: &[BinaryParam]) -> String {
+    let mut out = String::with_capacity(base.len() + 64);
+    for line in base.lines() {
+        let trimmed = line.trim_start();
+        let mut replaced = false;
+        for p in params {
+            if let Some(rest) = trimmed.strip_prefix(&p.name) {
+                if rest.starts_with(':') && line.contains("value:") {
+                    out.push_str("  ");
+                    out.push_str(&p.name);
+                    out.push_str(": { value: ");
+                    push_f64_trim(&mut out, p.value);
+                    out.push_str(", min: ");
+                    push_f64_trim(&mut out, p.min);
+                    out.push_str(", max: ");
+                    push_f64_trim(&mut out, p.max);
+                    out.push_str(", unit: \"");
+                    out.push_str(&p.unit);
+                    out.push_str("\" }\n");
+                    replaced = true;
+                    break;
+                }
+            }
+        }
+        if !replaced {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 fn body_primitive(b: &BinaryBody, dims: u8) -> PrimitiveKind {

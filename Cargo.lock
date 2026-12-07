@@ -1575,6 +1575,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-simulate-yaml-wasm"
+version = "0.76.1"
+dependencies = [
+ "aprender-simulate-yaml",
+ "js-sys",
+ "libm",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "aprender-solve"
 version = "0.76.1"
 dependencies = [

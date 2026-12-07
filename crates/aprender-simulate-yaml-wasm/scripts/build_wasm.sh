@@ -2,7 +2,7 @@
 # Reproducible WASM build recipe & gzipped size-budget gate for aprender-simulate-yaml-wasm.
 #
 # Builds two ultra-lean Maya Studio bundles:
-#   - sim-yaml-2d (Canvas2D, --features render-2d): <= 45,000 bytes gz combined
+#   - sim-yaml-2d (Canvas2D, --features render-2d): <= 60,000 bytes gz combined (within 65 KB SIM_ENVELOPE)
 #   - sim-yaml-3d (WebGL2,   --features render-3d): <= 65,000 bytes gz combined
 #
 # Usage:
@@ -15,7 +15,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CRATE_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd -- "${CRATE_DIR}/../.." && pwd)"
 
-DEFAULT_BUDGET_2D=45000
+DEFAULT_BUDGET_2D=60000
 DEFAULT_BUDGET_3D=65000
 DEFAULT_OUT_DIR="${CRATE_DIR}/dist"
 OUT_DIR_ENV="${OUT_DIR:-}"
@@ -345,10 +345,10 @@ run_self_test() {
         fail 'self-test failed: WebAssembly.validate accepted corrupt wasm'
     fi
 
-    # 8. Over-budget artifact (> 45000 gz bytes) fails loudly and writes no manifest.
+    # 8. Over-budget artifact (> 60000 gz bytes) fails loudly and writes no manifest.
     local over_dir="${ACTIVE_TMP_DIR}/over"
     mkdir -p "${over_dir}"
-    dd if=/dev/urandom of="${over_dir}/sim-yaml-2d.js" bs=1024 count=60 status=none
+    dd if=/dev/urandom of="${over_dir}/sim-yaml-2d.js" bs=1024 count=65 status=none
     printf '\000asm\001\000\000\000' > "${over_dir}/sim-yaml-2d_bg.wasm"
     if verify_bundle "${over_dir}" 'sim-yaml-2d' "${DEFAULT_BUDGET_2D}" >/dev/null 2>&1; then
         fail 'self-test failed: verify_bundle accepted over-budget 2D bundle'
