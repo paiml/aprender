@@ -71,11 +71,11 @@
 #   bash scripts/check_publish_preflight.sh --selftest  # case table, both polarities
 #   bash scripts/check_publish_preflight.sh --receipt-only  # R2+R5 only: T-1, before the tag (#3708)
 #   bash scripts/check_publish_preflight.sh --graph-only    # R2+R6 only: the rc cut (#4287)
-#   bash scripts/check_publish_preflight.sh --scope crux-smoke [--cut-commit SHA]
+#   bash scripts/check_publish_preflight.sh --scope crux-smoke
 #       Name a RECORDED operator emergency scope (contracts/model-capability-ladder-v1.yaml
 #       `ladder.emergency_scopes`). When the contract records NAME for this release, R8's
 #       release-readiness verdict is printed as EVIDENCE. R7 is not affected: it judges nothing.
-#       --cut-commit is still accepted, and no rule reads it.
+#       --cut-commit was removed with R7 (R311a) and is refused (exit 2).
 #       With NO --scope (cascade-publish.sh and autopilot's T-4 run this gate bare), a scope the
 #       contract RECORDS for this release engages by itself: it is printed `SCOPED:`. No record =
 #       R8 enforced. An unusable record (two for one release, no name, an unreadable contract) refuses.
@@ -1083,6 +1083,21 @@ FXREADY
     SCOPE=crux-smoke claims_row verdict_scope_flag_claims_no_matrix "$d"
     FX_SCOPE_RC=1 SCOPE=crux-smoke row scope_r7_red_not_a_gate 0 "skip  R7 not a tag gate" "$d"
     FX_LADDER_RC=1 row no_scope_r7_red_not_a_gate 0 "skip  R7 not a tag gate" "$d"
+    cli_row() { # name, expect, needle, dir, args...
+        local name="$1" expect="$2" needle="$3" d="$4" out rc=0
+        shift 4
+        out="$( PUBLISH_PREFLIGHT_ROOT="$d" bash "${BASH_SOURCE[0]}" "$@" 2>&1 )" || rc=$?
+        if [ "$rc" != "$expect" ]; then
+            printf '  BROKE %-36s expected exit %s got %s\n' "$name" "$expect" "$rc"; fail=$((fail + 1)); return 0
+        fi
+        case "$out" in
+            *"$needle"*) printf '  ok    %-36s exit=%s said %s\n' "$name" "$expect" "$needle"; pass=$((pass + 1)) ;;
+            *) printf '  BROKE %-36s exit %s but never said %s\n' "$name" "$expect" "$needle"; fail=$((fail + 1)) ;;
+        esac
+    }
+    cli_row cut_commit_with_scope_refuses 2 "--cut-commit was removed with R7" "$d" --scope crux-smoke --cut-commit deadbeef
+    cli_row cut_commit_alone_refuses      2 "--cut-commit was removed with R7" "$d" --cut-commit deadbeef
+    cli_row cut_commit_eq_refuses         2 "--cut-commit was removed with R7" "$d" --scope crux-smoke --cut-commit=deadbeef
 
     # --receipt-only (#3708): the T-1 end of R5. An UNTAGGED tree with a GO
     # receipt passes it (the full gate refuses the same tree on R3 -- the row
@@ -1194,15 +1209,14 @@ FXGIT
     [ "$fail" -eq 0 ]
 }
 
-SCOPE=""; CUT_COMMIT=""; MODE=""
+SCOPE=""; MODE=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --scope) [ $# -ge 2 ] || { printf '%s: --scope needs a name\n' "$PROG" >&2; exit 2; }; SCOPE="$2"; shift 2 ;;
-        --cut-commit) [ $# -ge 2 ] || { printf '%s: --cut-commit needs a sha\n' "$PROG" >&2; exit 2; }; CUT_COMMIT="$2"; shift 2 ;;
+        --cut-commit|--cut-commit=*) printf '%s: --cut-commit was removed with R7 (R311a): no preflight rule reads it; refusing so cut-commit binding is not assumed\n' "$PROG" >&2; exit 2 ;;
         *) [ -z "$MODE" ] || { printf '%s: unexpected argument %s\n' "$PROG" "$1" >&2; exit 2; }; MODE="$1"; shift ;;
     esac
 done
-[ -z "$CUT_COMMIT" ] || [ -n "$SCOPE" ] || { printf '%s: --cut-commit is only meaningful with --scope\n' "$PROG" >&2; exit 2; }
 case "$MODE" in
     --selftest) selftest ;;
     --receipt-only) receipt_gate ;;
