@@ -71,6 +71,16 @@ self_test() {
         fi
     }
 
+    probe_run() {
+        probe "$1" "$2" "jobs:
+  guard:
+    steps:
+      - env:
+          VERSION: 0.76.1
+        run: |
+$3"
+    }
+
     # --- must FAIL: the aprender#2627 defect itself, and its neighbours ----
     probe fail "the #2627 defect: mount interpolates a var the job never defines" \
 'jobs:
@@ -110,6 +120,115 @@ self_test() {
   guard:
     steps:
       - run: echo "${UNKNOWN_THING:-x}"'
+
+    probe_run fail "single quotes inside double quotes still expand shell vars" '          echo "'\''$UNDEF'\''"'
+    probe_run fail "apostrophes inside double quotes do not hide an undefined var" '          echo "don'\''t drop $UNDEF, won'\''t skip"'
+    probe_run fail "escaped double quote inside double quotes still keeps single quote literal" '          echo "a\"'\''$UNDEF'\''"'
+    probe_run fail "undefined var alongside a single-quoted jq filter is still caught" '          jq -e --arg v "$UNDEF_VER" '\''.version.num == $v'\'''
+    probe_run fail "undefined var inside command substitution with single-quoted jq filter" '          out="$(jq -r --arg v "$UNDEF_VER" '\''.version.num == $v'\'' f)"'
+    probe_run fail "escaped backslash before a variable still expands the variable" '          test "\\$UNDEF" = ok'
+    probe_run fail "backslash inside single quotes does not escape the closing quote" '          echo '\''foo\'\'' "$UNDEF"'
+    probe_run fail "unquoted heredoc prose with apostrophe still catches undefined var" '          cat <<EOF
+          it'\''s fine $UNDEF
+          EOF'
+    probe_run fail "multi-line single-quoted arg still catches undefined var on closing line" '          jq '\''
+            .a
+          '\'' --arg v "$UNDEF"'
+    probe_run fail "multi-line double-quoted string with apostrophe still catches undefined var" '          echo "first line
+          line'\''s $UNDEF"'
+    probe_run fail "multi-line command substitution in double quotes catches undefined var" '          out="$(
+            jq -r --arg v "$UNDEF_VER" '\''.a == $v'\''
+          )"'
+    probe_run fail "undefined var after a quoted heredoc closes is still caught" '          cat <<'\''EOF'\''
+          literal $NOT_A_VAR
+          EOF
+          echo "$UNDEF"'
+    probe_run fail "quoted herestring does not open a heredoc that hides later undefined vars" '          read -r x <<< '\''abc'\''
+          echo "$UNDEF"'
+    probe_run fail "second heredoc on the same line is tracked so its apostrophe cannot hide a var" '          cat <<A; cat <<B
+          x
+          A
+          it'\''s
+          B
+          echo "$UNDEF"'
+    probe_run fail "quoted heredoc delimiter with punctuation or digits still closes cleanly" '          cat <<'\''END.SQL'\''
+          it'\''s $NOT_A_VAR
+          END.SQL
+          echo "$UNDEF"'
+    probe_run fail "assignment text inside single quotes or comment does not define a shell var" '          echo '\''foo UNDEF_Q=1'\'' # UNDEF_Q=2
+          echo "$UNDEF_Q"'
+    probe_run fail "unquoted digit-leading heredoc delimiter still catches undefined var" '          cat <<1X
+          it'\''s fine $UNDEF
+          1X'
+    probe_run fail "case pattern paren inside double-quoted command substitution does not hide var" '          echo "$(case a in a) echo "it'\''s $UNDEF" ;; esac)"'
+    probe_run fail "heredoc to a plain file does not define its NAME= lines" '          cat > f <<EOF
+          NOT_ENV=1
+          EOF
+          echo "$NOT_ENV"'
+    probe fail "inline YAML single-quoted run: is unquoted before shell stripping" "jobs:
+  guard:
+    steps:
+      - run: 'echo \"\$UNDEF\"'"
+    probe_run fail "indented delimiter does not close a plain <<EOF heredoc early" '          cat <<EOF
+            EOF
+          it'\''s
+          EOF
+          echo "$UNDEF"'
+    tab="$(printf '\t')"
+    probe_run fail "tab-indented delimiter closes a <<-EOF heredoc" "          cat <<-'EOF'
+          ${tab}literal \$NOT_A_VAR
+          ${tab}EOF
+          echo \"\$UNDEF\""
+    probe_run fail "echo NAME= in a different ;-command than the GITHUB_ENV write does not define it" '          echo "DEBUG=1"; echo done >> "$GITHUB_ENV"
+          echo "$DEBUG"'
+    probe_run fail "echo NAME= before && does not ride on a later GITHUB_ENV write" '          echo "DEBUG=1" && echo done >> "$GITHUB_ENV"
+          echo "$DEBUG"'
+    probe_run fail "multi-line { } redirected to a plain file does not define its NAME= lines" '          {
+            echo '\''NOPE=1'\''
+          } > /tmp/x
+          echo "$NOPE"'
+    probe_run fail "one-line { } redirected to a plain file does not define its NAME= lines" '          { echo '\''NOPE=1'\''; } > /tmp/x
+          echo "$NOPE"'
+    probe_run fail "inner { } redirected to a file stays undefined inside an outer GITHUB_ENV group" '          { { echo '\''NOPE=1'\''; } > /tmp/x; echo '\''OK_ENV=1'\''; } >> "$GITHUB_ENV"
+          echo "$NOPE $OK_ENV"'
+    probe_run fail "heredoc inside a { } redirected to a plain file does not define its NAME= lines" '          {
+            cat <<EOF
+          NOPE=1
+          EOF
+          } > /tmp/x
+          echo "$NOPE"'
+    probe_run fail "tee to a plain file does not define NAME= lines" '          echo '\''NO_TEE=1'\'' | tee /tmp/out
+          echo "$NO_TEE"'
+    probe fail "multi-line inline run: keeps quote state across its continuation lines" \
+'jobs:
+  guard:
+    steps:
+      - run: jq '\''
+          .a
+          '\'' --arg v "$UNDEF"'
+    probe_run fail "heredoc body starts after a trailing-backslash continuation line" '          cat <<'\''EOF'\'' \
+            | grep "$UNDEF"
+          it'\''s
+          EOF'
+    probe_run fail "backslash-quoted heredoc delimiter still closes, later var caught" '          cat <<\EOF
+          it'\''s $NOT_A_VAR
+          EOF
+          echo "$UNDEF"'
+    probe fail "inline YAML double-quoted run: unescapes backslash-quote before shell stripping" \
+'jobs:
+  guard:
+    steps:
+      - run: "echo \"'\''\" $UNDEF"'
+    probe fail "inline YAML double-quoted run: unescapes double backslash before shell stripping" \
+'jobs:
+  guard:
+    steps:
+      - run: "echo \\'\''$UNDEF'\''"'
+    probe fail "unterminated inline YAML double-quoted run: falls back to raw shell text" \
+'jobs:
+  guard:
+    steps:
+      - run: "echo \"$UNDEF\"'
 
     # --- must PASS -------------------------------------------------------
     probe pass "job-level env (the fix)" \
@@ -207,6 +326,97 @@ jobs:
     steps:
       - run: |
           echo "$1 $? $@ $# $$ $!"'
+
+    probe_run pass "single-quoted jq, command substitution, ANSI-C, escapes, and comments (release.yml)" \
+'          jq -e --arg v "$VERSION" '\''.version.num == $v and .version.yanked == false'\''
+          out="$(jq -r --arg v "$VERSION" '\''.version.num == $v'\'' f)"
+          echo "$out" "\$ESCAPED_IN_DQ" \$ESCAPED_BARE
+          printf $'\''literal $NOT_A_VAR\n'\''
+          # don'\''t touch $NOT_A_VAR
+          echo "ok" # won'\''t expand $ALSO_NOT_A_VAR'
+    probe_run pass "multi-line single quotes, quoted/unquoted heredocs, and herestrings" \
+'          jq '\''
+            .version.num == $v
+          '\'' --arg v "$VERSION"
+          python3 - <<'\''PY'\''
+          # don'\''t treat $NOT_A_VAR as shell
+          print("$ALSO_NOT_A_VAR")
+          PY
+          cat <<EOF
+          it'\''s $VERSION and \$LITERAL
+          EOF
+          read -r x <<< word
+          echo "$x $VERSION"
+          cat <<'\''END.SQL'\''; cat <<'\''1X'\''
+          select $NOT_A_VAR
+          END.SQL
+          it'\''s $ALSO_NOT_A_VAR
+          1X
+          echo "$(case a in a) echo '\''$NOT_A_VAR'\'' ;; esac)"'
+
+    probe_run pass "<< inside bare (( )) arithmetic is a shift, not a heredoc" \
+'          (( x = 1 << 2 ))
+          for ((i = 1 << 0; i < 2; i++)); do :; done
+          SHIFTED=1
+          echo "$SHIFTED"'
+    probe_run pass "GITHUB_ENV writes define names: quoted echo/printf and heredoc" \
+'          echo '\''SQ_ENV=bar'\'' >> "$GITHUB_ENV"
+          { echo "DQ_ENV=$VERSION"; printf '\''PF_ENV=%s\n'\'' x; } >> "$GITHUB_ENV"
+          cat >> "$GITHUB_ENV" <<EOF
+          HD_ENV=1
+          ML_ENV<<END
+          EOF
+          echo "$SQ_ENV $DQ_ENV $PF_ENV $HD_ENV $ML_ENV"'
+    probe pass "inline YAML double-quoted run: keeps inner single quotes as shell quotes" "jobs:
+  guard:
+    steps:
+      - run: \"echo '\$NOT_A_VAR'\""
+    probe pass "inline YAML single-quoted run: '' is one literal quote" "jobs:
+  guard:
+    steps:
+      - run: 'echo ''\$NOT_A_VAR'''"
+    probe_run pass "multi-line { } >> GITHUB_ENV defines its echo/printf/heredoc NAME= lines" \
+'          {
+            echo '\''B_ENV=2'\''
+            printf '\''C_ENV=%s\n'\'' x
+            cat <<EOF
+          HG_ENV=1
+          EOF
+          } >> "$GITHUB_ENV"
+          { { echo '\''IN_ENV=1'\''; }; echo '\''OUT_ENV=1'\''; } >> "$GITHUB_ENV"
+          echo "$B_ENV $C_ENV $HG_ENV $IN_ENV $OUT_ENV"'
+    probe_run pass "tee and tee -a to GITHUB_ENV define NAME= lines" \
+'          echo '\''TEE_ENV=1'\'' | tee -a "$GITHUB_ENV"
+          echo '\''TEE2_ENV=1'\'' | tee "$GITHUB_ENV" >/dev/null
+          echo "$TEE_ENV $TEE2_ENV"'
+    probe_run pass "backslash-quoted heredoc and continuation-deferred heredoc bodies are literal" \
+'          cat <<\EOF
+          it'\''s $NOT_A_VAR
+          EOF
+          cat <<'\''EOF'\'' \
+            | grep x
+          it'\''s $ALSO_NOT_A_VAR
+          EOF'
+    probe pass "inline YAML double-quoted run: unescapes \\t so a following # is a comment" \
+'jobs:
+  guard:
+    steps:
+      - run: "echo x\t# $NOT_A_VAR"'
+    probe pass "multi-line inline YAML quoted run: values are unquoted as one scalar" \
+"jobs:
+  guard:
+    steps:
+      - run: \"echo '\$NOT_A_VAR'
+          done\"
+      - run: 'echo ''\$NOT_A_VAR''
+          done'"
+    probe pass "step env: after an inline run: is the step's env, not shell text" \
+'jobs:
+  guard:
+    steps:
+      - run: echo "$LATE_ENV"
+        env:
+          LATE_ENV: 1'
 
     # --- the enumerator itself must be able to produce a row --------------
     n=$((n + 1))
