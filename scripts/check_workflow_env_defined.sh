@@ -179,6 +179,56 @@ $3"
           ${tab}literal \$NOT_A_VAR
           ${tab}EOF
           echo \"\$UNDEF\""
+    probe_run fail "echo NAME= in a different ;-command than the GITHUB_ENV write does not define it" '          echo "DEBUG=1"; echo done >> "$GITHUB_ENV"
+          echo "$DEBUG"'
+    probe_run fail "echo NAME= before && does not ride on a later GITHUB_ENV write" '          echo "DEBUG=1" && echo done >> "$GITHUB_ENV"
+          echo "$DEBUG"'
+    probe_run fail "multi-line { } redirected to a plain file does not define its NAME= lines" '          {
+            echo '\''NOPE=1'\''
+          } > /tmp/x
+          echo "$NOPE"'
+    probe_run fail "one-line { } redirected to a plain file does not define its NAME= lines" '          { echo '\''NOPE=1'\''; } > /tmp/x
+          echo "$NOPE"'
+    probe_run fail "inner { } redirected to a file stays undefined inside an outer GITHUB_ENV group" '          { { echo '\''NOPE=1'\''; } > /tmp/x; echo '\''OK_ENV=1'\''; } >> "$GITHUB_ENV"
+          echo "$NOPE $OK_ENV"'
+    probe_run fail "heredoc inside a { } redirected to a plain file does not define its NAME= lines" '          {
+            cat <<EOF
+          NOPE=1
+          EOF
+          } > /tmp/x
+          echo "$NOPE"'
+    probe_run fail "tee to a plain file does not define NAME= lines" '          echo '\''NO_TEE=1'\'' | tee /tmp/out
+          echo "$NO_TEE"'
+    probe fail "multi-line inline run: keeps quote state across its continuation lines" \
+'jobs:
+  guard:
+    steps:
+      - run: jq '\''
+          .a
+          '\'' --arg v "$UNDEF"'
+    probe_run fail "heredoc body starts after a trailing-backslash continuation line" '          cat <<'\''EOF'\'' \
+            | grep "$UNDEF"
+          it'\''s
+          EOF'
+    probe_run fail "backslash-quoted heredoc delimiter still closes, later var caught" '          cat <<\EOF
+          it'\''s $NOT_A_VAR
+          EOF
+          echo "$UNDEF"'
+    probe fail "inline YAML double-quoted run: unescapes backslash-quote before shell stripping" \
+'jobs:
+  guard:
+    steps:
+      - run: "echo \"'\''\" $UNDEF"'
+    probe fail "inline YAML double-quoted run: unescapes double backslash before shell stripping" \
+'jobs:
+  guard:
+    steps:
+      - run: "echo \\'\''$UNDEF'\''"'
+    probe fail "unterminated inline YAML double-quoted run: falls back to raw shell text" \
+'jobs:
+  guard:
+    steps:
+      - run: "echo \"$UNDEF\"'
 
     # --- must PASS -------------------------------------------------------
     probe pass "job-level env (the fix)" \
@@ -325,6 +375,48 @@ jobs:
   guard:
     steps:
       - run: 'echo ''\$NOT_A_VAR'''"
+    probe_run pass "multi-line { } >> GITHUB_ENV defines its echo/printf/heredoc NAME= lines" \
+'          {
+            echo '\''B_ENV=2'\''
+            printf '\''C_ENV=%s\n'\'' x
+            cat <<EOF
+          HG_ENV=1
+          EOF
+          } >> "$GITHUB_ENV"
+          { { echo '\''IN_ENV=1'\''; }; echo '\''OUT_ENV=1'\''; } >> "$GITHUB_ENV"
+          echo "$B_ENV $C_ENV $HG_ENV $IN_ENV $OUT_ENV"'
+    probe_run pass "tee and tee -a to GITHUB_ENV define NAME= lines" \
+'          echo '\''TEE_ENV=1'\'' | tee -a "$GITHUB_ENV"
+          echo '\''TEE2_ENV=1'\'' | tee "$GITHUB_ENV" >/dev/null
+          echo "$TEE_ENV $TEE2_ENV"'
+    probe_run pass "backslash-quoted heredoc and continuation-deferred heredoc bodies are literal" \
+'          cat <<\EOF
+          it'\''s $NOT_A_VAR
+          EOF
+          cat <<'\''EOF'\'' \
+            | grep x
+          it'\''s $ALSO_NOT_A_VAR
+          EOF'
+    probe pass "inline YAML double-quoted run: unescapes \\t so a following # is a comment" \
+'jobs:
+  guard:
+    steps:
+      - run: "echo x\t# $NOT_A_VAR"'
+    probe pass "multi-line inline YAML quoted run: values are unquoted as one scalar" \
+"jobs:
+  guard:
+    steps:
+      - run: \"echo '\$NOT_A_VAR'
+          done\"
+      - run: 'echo ''\$NOT_A_VAR''
+          done'"
+    probe pass "step env: after an inline run: is the step's env, not shell text" \
+'jobs:
+  guard:
+    steps:
+      - run: echo "$LATE_ENV"
+        env:
+          LATE_ENV: 1'
 
     # --- the enumerator itself must be able to produce a row --------------
     n=$((n + 1))
