@@ -1074,7 +1074,7 @@ extract_local_uses() {
         bad = 1
       }
     }
-    BEGIN { bad = 0; in_block = 0; block_indent = -1 }
+    BEGIN { bad = 0; in_block = 0; block_indent = -1; flow_depth = 0 }
     {
       ln = $1
       code = substr($0, length(ln) + 2)
@@ -1087,7 +1087,8 @@ extract_local_uses() {
       # Skip non-uses YAML block scalar bodies (e.g. run: |) so heredoc content cannot false-positive.
       # Use the key column (after any leading `- `), NOT the dash column, so sibling keys like
       # `- if: >-\n    always()\n  uses: ./tools/p` terminate the block scalar and are scanned.
-      if (code ~ /^[[:space:]]*(-[[:space:]]+)?["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:[[:space:]]*[|>][0-9+-]*[[:space:]]*$/ &&
+      if (flow_depth == 0 &&
+          code ~ /^[[:space:]]*(-[[:space:]]+)?["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:[[:space:]]*[|>][0-9+-]*[[:space:]]*$/ &&
           code !~ /^[[:space:]]*(-[[:space:]]+)?["\047]?uses["\047]?[[:space:]]*:/) {
         in_block = 1
         match(code, /^[[:space:]]*(-[[:space:]]+)?/) # block_scalar_key_indent
@@ -1095,13 +1096,19 @@ extract_local_uses() {
         next
       }
       found = 0
+      # Explicit YAML mapping key `? uses` cannot be resolved line-by-line: fail closed.
+      if (code ~ /^[[:space:]]*(-[[:space:]]+)?\?[[:space:]]+["\047]?uses["\047]?([[:space:]]|$)/) { # explicit_key_uses_guard
+        printf "ERROR: unresolved explicit-key uses: reference in %s:%s: %s\n", ENVIRON["PVSHACL_USES_FILE"], ln, code > "/dev/stderr"
+        bad = 1
+      }
       if (code ~ /^[[:space:]]*(-[[:space:]]+)?([&!][^[:space:]]+[[:space:]]+)*["\047]?uses["\047]?[[:space:]]*:/) {
         val = code
         sub(/^[[:space:]]*(-[[:space:]]+)?([&!][^[:space:]]+[[:space:]]+)*["\047]?uses["\047]?[[:space:]]*:[[:space:]]*/, "", val)
         check_uses_val(val, ln, code)
       }
       flow_uses_on = 1 # flow_local_uses_scan
-      if (code !~ /^[[:space:]]*(-[[:space:]]+)?["\047]?(run|name|id|shell|working-directory|if)["\047]?[[:space:]]*:/) {
+      is_block_str_field = (flow_depth == 0 && code ~ /^[[:space:]]*(-[[:space:]]+)?["\047]?(run|name|id|shell|working-directory|if)["\047]?[[:space:]]*:/) # flow_depth_str_guard
+      if (!is_block_str_field) {
         rest = code
         while (flow_uses_on && match(rest, /[[{,][[:space:]]*([&!][^[:space:]]+[[:space:]]+)*["\047]?uses["\047]?[[:space:]]*:[[:space:]]*[^],}]*/)) {
           val = substr(rest, RSTART, RLENGTH)
@@ -1110,9 +1117,23 @@ extract_local_uses() {
           check_uses_val(val, ln, code)
         }
       }
-      if (found == 0 && code !~ /^[[:space:]]*(-[[:space:]]+)?["\047]?(run|name|id|shell|working-directory|if)["\047]?[[:space:]]*:/ && code ~ /(^|[[:space:]{\[,:"\047])\.\// && code ~ /(^|[^a-zA-Z0-9_-])["\047]?uses["\047]?[[:space:]]*:/) { # unresolved_local_uses_guard
+      if (found == 0 && !is_block_str_field && code ~ /(^|[[:space:]{\[,:"\047])\.\// && code ~ /(^|[^a-zA-Z0-9_-])["\047]?uses["\047]?[[:space:]]*:/) { # unresolved_local_uses_guard
         printf "ERROR: unresolved local uses: reference in %s:%s: %s\n", ENVIRON["PVSHACL_USES_FILE"], ln, code > "/dev/stderr"
         bad = 1
+      }
+      # Update open flow-collection depth outside quotes (only when not a plain block string field).
+      if (!is_block_str_field) {
+        in_sq = 0; in_dq = 0; esc = 0
+        for (fi = 1; fi <= length(code); fi++) {
+          fc = substr(code, fi, 1)
+          if (esc) { esc = 0; continue }
+          if (in_dq) { if (fc == "\\") esc = 1; else if (fc == "\"") in_dq = 0; continue }
+          if (in_sq) { if (fc == "\047") in_sq = 0; continue }
+          if (fc == "\"") { in_dq = 1; continue }
+          if (fc == "\047") { in_sq = 1; continue }
+          if (fc == "{" || fc == "[") flow_depth++
+          else if ((fc == "}" || fc == "]") && flow_depth > 0) flow_depth--
+        }
       }
     }
     END { if (bad) exit 2 }
@@ -2139,19 +2160,23 @@ jobs:
 YML
   out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_unresolved/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
-  # Explicit-key syntax (`- ? uses` / `: ./.github/actions/parity`) does not match on one line; test unparseable one-line form directly:
-  cat >"${td}/wf_uses_unresolved/.github/workflows/ci.yml" <<'YML'
+  assert_case "workflows-dir: explicit-key (? uses) fails closed (rc=2)" 2 "unresolved explicit-key uses" "$rc" "$out"
+
+  mkdir -p "${td}/wf_uses_multiline_flow/.github/workflows" "${td}/wf_uses_multiline_flow/tools/p"
+  cp "${td}/wf_action_repo/.github/actions/parity/action.yml" "${td}/wf_uses_multiline_flow/tools/p/action.yml"
+  cat >"${td}/wf_uses_multiline_flow/.github/workflows/ci.yml" <<'YML'
 name: CI
 on:
   pull_request:
 jobs:
   g:
     steps:
-      - foo: bar uses: ./.github/actions/parity
+      - {
+          name: x, uses: ./tools/p }
 YML
-  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_unresolved/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_multiline_flow/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
-  assert_case "workflows-dir: unparseable local uses: form fails closed (rc=2)" 2 "unresolved local uses" "$rc" "$out"
+  assert_case "workflows-dir: multiline flow { name: x, uses: ./tools/p } caught" 1 "action.yml" "$rc" "$out"
 
   # Next-line and folded-scalar uses: must fail closed (rc=2), and local actions outside .github/ must be followed.
   mkdir -p "${td}/wf_uses_nextline/.github/workflows" "${td}/wf_uses_nextline/.github/actions/parity"
@@ -2472,7 +2497,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 124 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 125 ]
 }
 
 run_mutants() {
@@ -2532,18 +2557,19 @@ m26_drop_jena_artifact_scan	s/jena\[-_\]\[0-9\]\|\\\/jena\\\//never_matches_jart
 m27_drop_shacl_parse_compact	s/shacl\[\[:space:\]\]\+\(parse\|compact\)/never_matches_spc/
 m28_drop_rdf_shex_family	s/\^shex\(_\|\$\)/^never_matches_shex$/
 m29_drop_flow_local_uses	s/flow_uses_on = 1 # flow_local_uses_scan/flow_uses_on = 0/
-m30_drop_unresolved_uses_guard	s/if \(found == 0 && code !~/if (0 \&\& code !~/
+m30_drop_explicit_key_uses	s/.*# explicit_key_uses_guard$/      if (0) {/
 m31_drop_pr_review_events	s/t == "pull_request_review" \|\| t == "pull_request_review_comment"\) # pr_review_events/0)/
 m32_drop_jena_maven_scan	s/jm = \(lc ~ .*# jena_maven_scan$/jm = 0/
 m33_drop_multiline_uses_guard	s/.*# multiline_uses_guard$/      if (0) {/
 m34_drop_any_local_uses	s/.*# any_local_uses_prefix$/      if (v ~ \/^\\\.\\\/\\\.github\\\/\/ \&\& v !~ \/[[:space:]]\/) {/
 m35_drop_strict_uses_allowlist	s/allow_strict = 1 # strict_uses_allowlist/allow_strict = 0/
 m36_drop_block_scalar_key_indent	s/.*# block_scalar_key_indent$/        match(code, \/^\[[:space:]]*\/)/
+m37_drop_flow_depth_str_guard	s/flow_depth == 0 && code ~ /1 \&\& code ~ /
 MUTANTS
 
   _rm_tmp_dir "$td"
   printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
-  [ "$bad" -eq 0 ] && [ "$n" -ge 36 ]
+  [ "$bad" -eq 0 ] && [ "$n" -ge 37 ]
 }
 
 main() {
