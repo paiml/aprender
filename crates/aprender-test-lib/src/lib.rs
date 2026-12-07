@@ -216,6 +216,9 @@ pub mod replay;
 )]
 pub mod ux_coverage;
 
+/// Deterministic DOM Layout & Geometry Audit Gate
+pub mod layout_audit;
+
 /// Device Emulation and Geolocation Mocking (Features 15-16)
 #[allow(
     clippy::missing_errors_doc,
@@ -684,6 +687,12 @@ pub use har::{
     HarRequest, HarResponse, HarTimings, NotFoundBehavior,
 };
 pub use harness::{TestCase, TestHarness, TestResult, TestSuite};
+pub use layout_audit::{
+    audit_geometry, DefectSeverity, DomGeometryGate, ElementBox, LayoutAudit, LayoutAuditConfig,
+    LayoutAuditReport, LayoutDefect, LayoutDefectKind, PageGeometrySnapshot, Rect as LayoutRect,
+    ViewportSpec, DEFAULT_MIN_MOBILE_TOUCH_PX, DEFAULT_OVERLAP_AREA_THRESHOLD_PX2,
+    DEFAULT_TOLERANCE_PX, DOM_GEOMETRY_PROBE_JS, MOBILE_VIEWPORT_MAX_WIDTH, STANDARD_VIEWPORTS,
+};
 pub use locator::{
     expect, BoundingBox, DragBuilder, DragOperation, Expect, ExpectAssertion, Locator,
     LocatorAction, LocatorOptions, LocatorQuery, Point, Selector, DEFAULT_POLL_INTERVAL_MS,
@@ -841,6 +850,13 @@ pub mod prelude {
     pub use super::gpu_pixels::*;
     pub use super::har::*;
     pub use super::harness::*;
+    pub use super::layout_audit::{
+        audit_geometry, DefectSeverity, DomGeometryGate, ElementBox, LayoutAudit,
+        LayoutAuditConfig, LayoutAuditReport, LayoutDefect, LayoutDefectKind, PageGeometrySnapshot,
+        Rect as LayoutRect, ViewportSpec, DEFAULT_MIN_MOBILE_TOUCH_PX,
+        DEFAULT_OVERLAP_AREA_THRESHOLD_PX2, DEFAULT_TOLERANCE_PX, DOM_GEOMETRY_PROBE_JS,
+        MOBILE_VIEWPORT_MAX_WIDTH, STANDARD_VIEWPORTS,
+    };
     pub use super::locator::*;
     pub use super::network::*;
     pub use super::page_object::*;
