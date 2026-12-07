@@ -234,6 +234,8 @@ pub struct AccessibilityAudit {
     pub score: u8,
     /// Issues found
     pub issues: Vec<AccessibilityIssue>,
+    /// True once at least one accessibility check or finding has been recorded.
+    measured: bool,
 }
 
 impl AccessibilityAudit {
@@ -247,7 +249,19 @@ impl AccessibilityAudit {
             keyboard_issues: Vec::new(),
             score: 100,
             issues: Vec::new(),
+            measured: false,
         }
+    }
+
+    /// Whether at least one accessibility check or finding has been recorded.
+    #[must_use]
+    pub fn is_measured(&self) -> bool {
+        self.measured
+            || !self.issues.is_empty()
+            || self.contrast.pairs_analyzed > 0
+            || !self.has_focus_indicators
+            || !self.respects_reduced_motion
+            || !self.keyboard_issues.is_empty()
     }
 
     /// Check if the audit passes
@@ -259,6 +273,7 @@ impl AccessibilityAudit {
     /// Check markup for accessible names/labels (WCAG 1.1.1, 4.1.2) and
     /// heading order (WCAG 1.3.1). Slice 1 of the axe-parity rules (#7555).
     pub fn check_markup(&mut self, html: &str) {
+        self.measured = true;
         let mut found = Vec::new();
         let tags = scan_tags(html);
         markup_void_issues(&tags, &mut found);
@@ -275,6 +290,9 @@ impl AccessibilityAudit {
     /// that is below the minimum in either dimension. Non-finite sizes
     /// (`NaN`, `±inf`) are refused. Slice of #7889 / #7904.
     pub fn check_target_size(&mut self, targets: &[(f32, f32, &str)]) {
+        if !targets.is_empty() {
+            self.measured = true;
+        }
         for (width, height, context) in targets {
             let valid = width.is_finite()
                 && height.is_finite()
@@ -298,6 +316,7 @@ impl AccessibilityAudit {
     /// `role="main"`). No main landmark is a WCAG 2.4.1 bypass-blocks failure;
     /// more than one is a WCAG 1.3.1 structure failure. Slice of #7889.
     pub fn check_landmarks(&mut self, html: &str) {
+        self.measured = true;
         let tags = scan_tags(html);
         let mains = tags
             .iter()
@@ -330,6 +349,7 @@ impl AccessibilityAudit {
     /// order). `0` and `-1` are allowed. One Major issue per offending element.
     /// Slice of #7889.
     pub fn check_focus_order(&mut self, html: &str) {
+        self.measured = true;
         let tags = scan_tags(html);
         let mut found = Vec::new();
         for t in tags.iter().filter(|t| !t.closing) {
@@ -357,6 +377,9 @@ impl AccessibilityAudit {
     /// floor (`MIN_CONTRAST_NORMAL`). One Major issue is recorded per failing
     /// pair, carrying that pair's context. Slice of #7889.
     pub fn check_contrast(&mut self, pairs: &[(Color, Color, &str)]) {
+        if !pairs.is_empty() {
+            self.measured = true;
+        }
         for (fg, bg, context) in pairs {
             let before = self.contrast.failing_pairs.len();
             self.contrast.add_pair(*fg, *bg, *context);
@@ -376,6 +399,7 @@ impl AccessibilityAudit {
 
     /// Add an issue
     pub fn add_issue(&mut self, issue: AccessibilityIssue) {
+        self.measured = true;
         // Deduct points based on severity
         let deduction = match issue.severity {
             Severity::Critical => 30,
@@ -518,13 +542,19 @@ fn read_tag<'a>(html: &'a str, start: usize, it: &mut CharIt<'_>) -> Option<Tag<
     })
 }
 
-/// Every tag in document order. A `<` not followed by a letter (or `/` and a
-/// letter), or a tag with no closing `>`, is text.
+/// Every tag in document order. HTML comments (`<!-- ... -->`), a `<` not
+/// followed by a letter (or `/` and a letter), or a tag with no closing `>`,
+/// are skipped.
 fn scan_tags(html: &str) -> Vec<Tag<'_>> {
     let mut tags = Vec::new();
     let mut it = html.char_indices().peekable();
     while let Some((i, c)) = it.next() {
         if c != '<' {
+            continue;
+        }
+        if let Some(rest) = html[i..].strip_prefix("<!--") {
+            let skip_until = rest.find("-->").map_or(html.len(), |end| i + 4 + end + 3);
+            while it.next_if(|&(j, _)| j < skip_until).is_some() {}
             continue;
         }
         let mut probe = it.clone();
@@ -901,6 +931,9 @@ impl AccessibilityValidator {
         // Contrast analysis
         if self.config.check_contrast {
             audit.contrast = self.analyze_contrast(colors);
+            if !colors.is_empty() {
+                audit.measured = true;
+            }
             if !audit.contrast.passes_wcag_aa {
                 audit.add_issue(
                     AccessibilityIssue::new(
@@ -914,29 +947,35 @@ impl AccessibilityValidator {
         }
 
         // Focus indicators
-        if self.config.check_focus && !has_focus_indicators {
-            audit.has_focus_indicators = false;
-            audit.add_issue(
-                AccessibilityIssue::new(
-                    "2.4.7",
-                    "Focus indicators are not visible",
-                    Severity::Critical,
-                )
-                .with_fix("Add visible focus styles using :focus-visible"),
-            );
+        if self.config.check_focus {
+            audit.measured = true;
+            if !has_focus_indicators {
+                audit.has_focus_indicators = false;
+                audit.add_issue(
+                    AccessibilityIssue::new(
+                        "2.4.7",
+                        "Focus indicators are not visible",
+                        Severity::Critical,
+                    )
+                    .with_fix("Add visible focus styles using :focus-visible"),
+                );
+            }
         }
 
         // Reduced motion
-        if self.config.check_reduced_motion && !respects_reduced_motion {
-            audit.respects_reduced_motion = false;
-            audit.add_issue(
-                AccessibilityIssue::new(
-                    "2.3.3",
-                    "Animations do not respect prefers-reduced-motion",
-                    Severity::Major,
-                )
-                .with_fix("Check prefers-reduced-motion media query and disable animations"),
-            );
+        if self.config.check_reduced_motion {
+            audit.measured = true;
+            if !respects_reduced_motion {
+                audit.respects_reduced_motion = false;
+                audit.add_issue(
+                    AccessibilityIssue::new(
+                        "2.3.3",
+                        "Animations do not respect prefers-reduced-motion",
+                        Severity::Major,
+                    )
+                    .with_fix("Check prefers-reduced-motion media query and disable animations"),
+                );
+            }
         }
 
         audit
@@ -1081,10 +1120,10 @@ impl SeoAudit {
         Self { checks, score }
     }
 
-    /// True when every SEO check passes and score is at least 80.
+    /// True when at least one SEO check ran, every check passes, and score is at least 80.
     #[must_use]
     pub fn passes(&self) -> bool {
-        self.checks.iter().all(|c| c.passed) && self.score >= 80
+        !self.checks.is_empty() && self.checks.iter().all(|c| c.passed) && self.score >= 80
     }
 }
 
@@ -1098,14 +1137,27 @@ pub struct CategoryScores {
 
 impl CategoryScores {
     /// Combine an `AccessibilityAudit` and `SeoAudit` using the documented category weights.
+    ///
+    /// An unmeasured `AccessibilityAudit` (no checks or findings recorded) or an empty
+    /// `SeoAudit` contributes `0` rather than a default `100`.
     #[must_use]
     pub fn from_audits(a11y: &AccessibilityAudit, seo: &SeoAudit) -> Self {
-        let num = u16::from(a11y.score.min(100)) * u16::from(ACCESSIBILITY_CATEGORY_WEIGHT)
-            + u16::from(seo.score.min(100)) * u16::from(SEO_CATEGORY_WEIGHT);
+        let accessibility = if a11y.is_measured() {
+            a11y.score.min(100)
+        } else {
+            0
+        };
+        let seo_score = if seo.checks.is_empty() {
+            0
+        } else {
+            seo.score.min(100)
+        };
+        let num = u16::from(accessibility) * u16::from(ACCESSIBILITY_CATEGORY_WEIGHT)
+            + u16::from(seo_score) * u16::from(SEO_CATEGORY_WEIGHT);
         let den = u16::from(ACCESSIBILITY_CATEGORY_WEIGHT) + u16::from(SEO_CATEGORY_WEIGHT);
         Self {
-            accessibility: a11y.score,
-            seo: seo.score,
+            accessibility,
+            seo: seo_score,
             combined: u8::try_from(num / den).unwrap_or(100),
         }
     }
@@ -2728,5 +2780,128 @@ mod seo_and_category_score_tests {
             r#"<img src="a.png" alt=""><img src="b.png" role="presentation">"#,
         );
         assert_eq!(SeoAudit::run(&decorative).score, 100);
+    }
+
+    #[test]
+    fn unrun_a11y_audit_does_not_score_100_or_inflate_combined() {
+        let bad = SeoAudit::run(r#"<div><img src="x.png"></div>"#);
+        assert_eq!(bad.score, 0);
+        let unrun = AccessibilityAudit::new();
+        let scores = CategoryScores::from_audits(&unrun, &bad);
+        assert_eq!(scores.accessibility, 0);
+        assert_eq!(scores.seo, 0);
+        assert_eq!(scores.combined, 0);
+
+        let clean_seo = SeoAudit::run(CLEAN);
+        let half = CategoryScores::from_audits(&unrun, &clean_seo);
+        assert_eq!(half.accessibility, 0);
+        assert_eq!(half.seo, 100);
+        assert_eq!(half.combined, 50);
+
+        // Empty-slice checks measure nothing and must not credit 100.
+        let mut empty_checks = AccessibilityAudit::new();
+        empty_checks.check_contrast(&[]);
+        empty_checks.check_target_size(&[]);
+        assert_eq!(CategoryScores::from_audits(&empty_checks, &bad).combined, 0);
+
+        // Validator with all checks disabled measures nothing.
+        let disabled = AccessibilityValidator::with_config(AccessibilityConfig {
+            check_contrast: false,
+            check_focus: false,
+            check_reduced_motion: false,
+            check_keyboard: false,
+            ..Default::default()
+        });
+        let unmeasured_validator = disabled.audit(&[], true, true);
+        assert_eq!(
+            CategoryScores::from_audits(&unmeasured_validator, &bad).combined,
+            0
+        );
+
+        // Once a real check runs and passes, from_audits credits 100.
+        let mut measured = AccessibilityAudit::new();
+        measured.check_contrast(&[(Color::new(0, 0, 0), Color::new(255, 255, 255), "body")]);
+        assert_eq!(
+            CategoryScores::from_audits(&measured, &clean_seo),
+            CategoryScores {
+                accessibility: 100,
+                seo: 100,
+                combined: 100,
+            }
+        );
+
+        // Validator with default checks enabled is measured.
+        let measured_validator = AccessibilityValidator::new().audit(
+            &[(Color::new(0, 0, 0), Color::new(255, 255, 255), "body")],
+            true,
+            true,
+        );
+        assert_eq!(
+            CategoryScores::from_audits(&measured_validator, &clean_seo),
+            CategoryScores {
+                accessibility: 100,
+                seo: 100,
+                combined: 100,
+            }
+        );
+
+        // An unrun SeoAudit (empty checks) must not pass or credit 100.
+        let empty_seo = SeoAudit {
+            checks: Vec::new(),
+            score: 100,
+        };
+        assert!(!empty_seo.passes());
+        assert_eq!(
+            CategoryScores::from_audits(&measured, &empty_seo),
+            CategoryScores {
+                accessibility: 100,
+                seo: 0,
+                combined: 50,
+            }
+        );
+    }
+
+    #[test]
+    fn commented_out_tags_are_not_credited() {
+        let commented_title = CLEAN.replace(
+            "<title>Probar Demo</title>",
+            "<!--<title>Probar Demo</title>-->",
+        );
+        let seo = SeoAudit::run(&commented_title);
+        assert_eq!(seo.score, 80, "{:?}", seo.checks);
+        assert!(seo
+            .checks
+            .iter()
+            .any(|c| c.id == "title-present" && !c.passed));
+
+        let commented_h1 = CLEAN.replace("<h1>Probar</h1>", "<!--<h1>Probar</h1>-->");
+        assert!(SeoAudit::run(&commented_h1)
+            .checks
+            .iter()
+            .any(|c| c.id == "single-h1" && !c.passed));
+
+        let commented_main = CLEAN
+            .replace("<main>", "<!--<main>-->")
+            .replace("</main>", "<!--</main>-->");
+        assert!(CategoryScores::audit_html(&commented_main).accessibility < 100);
+
+        let extra_commented = format!(r#"{CLEAN}<!-- <h1>Extra</h1><img src="x.png"> -->"#);
+        assert_eq!(
+            CategoryScores::audit_html(&extra_commented),
+            CategoryScores {
+                accessibility: 100,
+                seo: 100,
+                combined: 100,
+            }
+        );
+
+        let unterminated = CLEAN.replace(
+            "<title>Probar Demo</title>",
+            "<!--<title>Probar Demo</title>",
+        );
+        assert!(SeoAudit::run(&unterminated)
+            .checks
+            .iter()
+            .any(|c| c.id == "title-present" && !c.passed));
     }
 }
