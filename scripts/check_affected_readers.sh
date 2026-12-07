@@ -12,7 +12,7 @@ SET="${AFFECTED_SET_SH:-scripts/affected_set.sh}"
 # the exact file:line exemptions (a crate-wide exemption hides a later reader in the same crate)
 ALLOW="${AFFECTED_READERS_ALLOW:-crates/aprender-bench-tokenizer/src/lib.rs:50}"   # joins ../.. only for <root>/tokenizer.json and <root>/models/
 PAT='"\.\."|"[^"]*(\.\./|/\.\.)[^"]*"|\bparent\(\)|ancestors\(\)|current_dir|"[^"]*crates/|"crates"|CARGO_WORKSPACE_DIR|workspace_path_or_skip|read_dir\([^)]*(MANIFEST|crates|root|workspace)|format!\([^)]*(MANIFEST_DIR|crates/)'
-EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|push|Path::new|PathBuf::from|OsStr::new|rel|read_dir|read_to_string|read|open|metadata|exists|try_exists|canonicalize)\([^;]*"evidence"|[A-Za-z0-9_]+\([[:space:]]*"evidence"|,[[:space:]]*"evidence"[[:space:]]*[,)]|(format|concat)![({[].*"evidence"|(^|[^!])\[([^][]|\[[^]]*\])*"evidence"|\[[^]]*"evidence"[[:space:]]*[],]|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"'
+EVIDENCE_PAT='"[^"]*evidence/|"[^"]*/evidence"|(join|push|Path::new|PathBuf::from|OsStr::new|rel|read_dir|read_to_string|read|open|metadata|exists|try_exists|canonicalize)\([^;]*"evidence"|[A-Za-z0-9_]+\([[:space:]]*"evidence"|,[[:space:]]*"evidence"[[:space:]]*[,)]|(format|concat)![({[].*"evidence"|(^|[^!])\[([^][]|\[[^]]*\])*"evidence"|\[[^]]*"evidence"[[:space:]]*[],]|=[[:space:]]*"evidence"|^[[:space:]]*"evidence"|"evidence"'
 g() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }   # rc 1 (no match) is empty; rc>=2 (unreadable dir, bad regex) is an error and must fail closed (PMAT-6069)
 listed() {
   local raw lines
@@ -354,6 +354,9 @@ if [ "${1:-}" = "--self-test" ]; then
   fresh zz-ev-root; echo 'fn f() {}' >"$t/crates/zz-ev-root/src/x.rs"
   mkdir -p "$t/tests"; printf 'fn f() { let _ = std::fs::read_to_string("evidence/crux/x.json"); }\n' >"$t/tests/ev.rs"
   assert_red 'root tests/ evidence/ reader' 'aprender(EVIDENCE_READERS)'
+  rm -rf -- "${t:?}/tests"
+  mkdir -p "$t/tests"; printf 'fn f() { let _ = Cfg { dir: "evidence" }; }\n' >"$t/tests/ev2.rs"
+  assert_red 'root tests/ struct-field "evidence" reader' 'aprender(EVIDENCE_READERS)'
   rm -rf -- "${t:?}/tests"
   # multi-line join("evidence"), format!("{}/evidence"), and root build.rs
   fresh aprender-viz; printf 'fn f() { let _ = root.join(\n    "evidence"); }\n' >"$t/crates/aprender-viz/src/x.rs"
