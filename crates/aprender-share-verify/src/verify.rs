@@ -406,7 +406,11 @@ fn check_g3_runtime_safety(
                             insp.canonical_output_sha256, manifest.replay_hash
                         ));
                     }
-                    all_cells.extend(insp.cells);
+                    // `index` is per-notebook; re-key bundle-wide so RDF cell IRIs stay distinct.
+                    for mut cell in insp.cells {
+                        cell.index = all_cells.len();
+                        all_cells.push(cell);
+                    }
                 }
                 Err(e) => findings.push(format!("{path}: {e}")),
             }

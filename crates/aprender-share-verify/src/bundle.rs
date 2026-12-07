@@ -365,7 +365,8 @@ fn collect_dir_extras(
         } else if (has_ext(&rel_str, "js")
             || has_ext(&rel_str, "sh")
             || has_ext(&rel_str, "html")
-            || has_ext(&rel_str, "htm"))
+            || has_ext(&rel_str, "htm")
+            || has_ext(&rel_str, "svg"))
             && !assets.contains_key(&rel_str)
         {
             out.insert(rel_str);
@@ -730,7 +731,11 @@ fn check_extra_bundle_paths(extra_paths: &BTreeSet<String>) -> Result<(), String
         if has_ext(extra, "sh") {
             return Err(format!("forbidden shell script `{extra}` in bundle"));
         }
-        if has_ext(extra, "js") || has_ext(extra, "html") || has_ext(extra, "htm") {
+        if has_ext(extra, "js")
+            || has_ext(extra, "html")
+            || has_ext(extra, "htm")
+            || has_ext(extra, "svg")
+        {
             return Err(format!(
                 "undeclared script/HTML file `{extra}` not listed in VERIFY.toml assets"
             ));
@@ -760,7 +765,7 @@ fn check_declared_script_asset(
         if let Some(banned) = contains_forbidden_js_construct(text) {
             return Err(format!("JavaScript `{path}` contains forbidden `{banned}`"));
         }
-    } else if has_ext(path, "html") || has_ext(path, "htm") {
+    } else if has_ext(path, "html") || has_ext(path, "htm") || has_ext(path, "svg") {
         let text =
             std::str::from_utf8(bytes).map_err(|_| format!("HTML `{path}` is not valid UTF-8"))?;
         check_html_zero_js(path, text, declared_assets)?;
