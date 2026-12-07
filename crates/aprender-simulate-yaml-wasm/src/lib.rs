@@ -25,9 +25,11 @@ pub mod dom_studio;
 #[cfg(all(target_arch = "wasm32", feature = "render-3d"))]
 pub mod webgl2;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use adapter::StubStudioEngine;
 pub use adapter::{
     ContractStatus, ParameterMeta, PrimitiveKind, SceneEntity, SceneSnapshot, SimYamlStudioEngine,
-    StubStudioEngine, StudioEngine,
+    StudioEngine,
 };
 pub use gizmo::{
     drag_2d, drag_3d, hit_test_2d, hit_test_3d, ray_axis_closest_t, ray_plane_intersect,

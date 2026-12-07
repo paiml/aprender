@@ -253,6 +253,93 @@ impl CompiledExpr {
         &self.symbols
     }
 
+    /// Lower this compiled AST to compact RPN bytecode for `.simbin` binary IR.
+    pub(crate) fn to_binary_ops(
+        &self,
+        resolve_sym: &dyn Fn(&str) -> Option<u16>,
+    ) -> Result<Vec<crate::binary_ir::ExprOp>, &'static str> {
+        let mut ops = Vec::with_capacity(self.nodes.len());
+        self.emit_node(self.root, resolve_sym, &mut ops)?;
+        Ok(ops)
+    }
+
+    fn emit_node(
+        &self,
+        idx: usize,
+        resolve_sym: &dyn Fn(&str) -> Option<u16>,
+        ops: &mut Vec<crate::binary_ir::ExprOp>,
+    ) -> Result<(), &'static str> {
+        use crate::binary_ir::ExprOp;
+        let node = self.nodes.get(idx).ok_or("invalid AST node index")?;
+        match *node {
+            Node::Num(v) => ops.push(ExprOp::PushConst(v)),
+            Node::Bool(b) => ops.push(ExprOp::PushConst(if b { 1.0 } else { 0.0 })),
+            Node::Sym(sym_idx) => {
+                let name = self.symbols.get(sym_idx).ok_or("invalid symbol index")?;
+                let slot = resolve_sym(name).ok_or("unresolved symbol in binary IR")?;
+                ops.push(ExprOp::LoadSlot(slot));
+            }
+            Node::Unary { op, arg } => {
+                self.emit_node(arg, resolve_sym, ops)?;
+                ops.push(match op {
+                    UnaryOp::Neg => ExprOp::Neg,
+                    UnaryOp::Not => ExprOp::Not,
+                });
+            }
+            Node::Binary { op, lhs, rhs } => {
+                self.emit_node(lhs, resolve_sym, ops)?;
+                self.emit_node(rhs, resolve_sym, ops)?;
+                ops.push(match op {
+                    BinaryOp::Add => ExprOp::Add,
+                    BinaryOp::Sub => ExprOp::Sub,
+                    BinaryOp::Mul => ExprOp::Mul,
+                    BinaryOp::Div => ExprOp::Div,
+                    BinaryOp::Lt => ExprOp::Lt,
+                    BinaryOp::Le => ExprOp::Le,
+                    BinaryOp::Gt => ExprOp::Gt,
+                    BinaryOp::Ge => ExprOp::Ge,
+                    BinaryOp::Eq => ExprOp::Eq,
+                    BinaryOp::Ne => ExprOp::Ne,
+                    BinaryOp::And => ExprOp::And,
+                    BinaryOp::Or => ExprOp::Or,
+                });
+            }
+            Node::Call1 { func, a } => {
+                self.emit_node(a, resolve_sym, ops)?;
+                ops.push(match func {
+                    Builtin::Abs => ExprOp::Abs,
+                    Builtin::Sqrt => ExprOp::Sqrt,
+                    Builtin::Sin => ExprOp::Sin,
+                    Builtin::Cos => ExprOp::Cos,
+                    Builtin::Ln => ExprOp::Ln,
+                    Builtin::Exp => ExprOp::Exp,
+                    _ => return Err("unexpected arity-1 builtin"),
+                });
+            }
+            Node::Call2 { func, a, b } => {
+                self.emit_node(a, resolve_sym, ops)?;
+                self.emit_node(b, resolve_sym, ops)?;
+                ops.push(match func {
+                    Builtin::Min => ExprOp::Min,
+                    Builtin::Max => ExprOp::Max,
+                    Builtin::Hypot => ExprOp::Hypot,
+                    _ => return Err("unexpected arity-2 builtin"),
+                });
+            }
+            Node::Call3 { func, a, b, c } => {
+                self.emit_node(a, resolve_sym, ops)?;
+                self.emit_node(b, resolve_sym, ops)?;
+                self.emit_node(c, resolve_sym, ops)?;
+                ops.push(match func {
+                    Builtin::Clamp => ExprOp::Clamp,
+                    Builtin::If => ExprOp::Select,
+                    _ => return Err("unexpected arity-3 builtin"),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Evaluate the expression using a zero-allocation symbol lookup closure.
     pub fn eval<F>(&self, lookup: &F) -> Result<Value, SimYamlError>
     where

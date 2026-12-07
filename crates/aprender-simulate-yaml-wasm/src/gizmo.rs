@@ -3,7 +3,7 @@
 //! Pure-Rust, zero `unwrap()`, `libm`-deterministic math for both 2D and 3D
 //! gizmo hit-testing and direct manipulation.
 
-use crate::maya_camera::{canon_zero, dot3, Ray3D};
+use crate::maya_camera::{canon_zero, clamp_f64, dot3, Ray3D};
 
 /// Fixed ring capacity for the `Ctrl+Z` undo stack.
 pub const UNDO_CAPACITY: usize = 64;
@@ -296,15 +296,23 @@ fn apply_translate_2d(out: &mut Transform3D, axis: GizmoAxis, dx: f64, dy: f64) 
 fn apply_scale_2d(out: &mut Transform3D, axis: GizmoAxis, start_tf: Transform3D, dx: f64, dy: f64) {
     match axis {
         GizmoAxis::X => {
-            out.scale[0] = canon_zero((start_tf.scale[0] * (1.0 + dx)).clamp(MIN_SCALE, MAX_SCALE));
+            out.scale[0] = canon_zero(clamp_f64(
+                start_tf.scale[0] * (1.0 + dx),
+                MIN_SCALE,
+                MAX_SCALE,
+            ));
         }
         GizmoAxis::Y => {
-            out.scale[1] = canon_zero((start_tf.scale[1] * (1.0 + dy)).clamp(MIN_SCALE, MAX_SCALE));
+            out.scale[1] = canon_zero(clamp_f64(
+                start_tf.scale[1] * (1.0 + dy),
+                MIN_SCALE,
+                MAX_SCALE,
+            ));
         }
         GizmoAxis::XY => {
             let factor = 1.0 + f64::midpoint(dx, dy);
-            out.scale[0] = canon_zero((start_tf.scale[0] * factor).clamp(MIN_SCALE, MAX_SCALE));
-            out.scale[1] = canon_zero((start_tf.scale[1] * factor).clamp(MIN_SCALE, MAX_SCALE));
+            out.scale[0] = canon_zero(clamp_f64(start_tf.scale[0] * factor, MIN_SCALE, MAX_SCALE));
+            out.scale[1] = canon_zero(clamp_f64(start_tf.scale[1] * factor, MIN_SCALE, MAX_SCALE));
         }
         GizmoAxis::None | GizmoAxis::Z => {}
     }
@@ -425,7 +433,7 @@ pub fn drag_3d(
             out.rot[idx] = canon_zero(start_tf.rot[idx] + delta * 1.5);
         }
         GizmoMode::Scale => {
-            let scaled = (start_tf.scale[idx] * (1.0 + delta)).clamp(MIN_SCALE, MAX_SCALE);
+            let scaled = clamp_f64(start_tf.scale[idx] * (1.0 + delta), MIN_SCALE, MAX_SCALE);
             out.scale[idx] = canon_zero(scaled);
         }
     }

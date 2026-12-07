@@ -1,8 +1,10 @@
 //! Canonical `#p=k1=v1&k2=v2&cam=...` URL hash encoder/decoder for Maya Studio.
 //!
 //! Security & Determinism invariants:
-//! - Only parses strict finite IEEE-754 decimal literals via `f64::from_str`
-//!   (never executes arbitrary expressions or evaluates strings).
+//! - Only parses strict finite decimal literals via `parse_decimal_f64`
+//!   (zero `core::num::dec2flt` WASM bloat, never executes arbitrary expressions).
+//! - Formats numbers via integer/fixed-point `push_f64_trim` (zero `core::fmt::float`
+//!   Grisu3/Dragonbox table bloat on `wasm32`).
 //! - Rejects unknown parameter keys against the spec's static allowlist.
 //! - Rejects `NaN`, `±Inf`, empty keys, and malformed `cam=` payloads.
 //! - Canonicalizes `-0.0` to `+0.0`.
@@ -22,23 +24,32 @@ impl CameraState {
     /// Encode camera state as `2d:px,py,z` or `3d:yaw,pitch,dist,tx,ty,tz`.
     #[must_use]
     pub fn encode_cam(&self) -> String {
+        let mut out = String::with_capacity(48);
         match *self {
-            Self::Dim2(c) => format!(
-                "2d:{},{},{}",
-                fmt_num(c.pan_x),
-                fmt_num(c.pan_y),
-                fmt_num(c.zoom)
-            ),
-            Self::Dim3(c) => format!(
-                "3d:{},{},{},{},{},{}",
-                fmt_num(c.yaw),
-                fmt_num(c.pitch),
-                fmt_num(c.dist),
-                fmt_num(c.target[0]),
-                fmt_num(c.target[1]),
-                fmt_num(c.target[2]),
-            ),
+            Self::Dim2(c) => {
+                out.push_str("2d:");
+                push_f64_trim(&mut out, c.pan_x);
+                out.push(',');
+                push_f64_trim(&mut out, c.pan_y);
+                out.push(',');
+                push_f64_trim(&mut out, c.zoom);
+            }
+            Self::Dim3(c) => {
+                out.push_str("3d:");
+                push_f64_trim(&mut out, c.yaw);
+                out.push(',');
+                push_f64_trim(&mut out, c.pitch);
+                out.push(',');
+                push_f64_trim(&mut out, c.dist);
+                out.push(',');
+                push_f64_trim(&mut out, c.target[0]);
+                out.push(',');
+                push_f64_trim(&mut out, c.target[1]);
+                out.push(',');
+                push_f64_trim(&mut out, c.target[2]);
+            }
         }
+        out
     }
 
     /// Strictly decode `2d:px,py,z` or `3d:yaw,pitch,dist,tx,ty,tz`.
@@ -85,10 +96,22 @@ pub enum UrlCodecError {
 impl fmt::Display for UrlCodecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownParameter(k) => write!(f, "unknown parameter key: {k}"),
-            Self::InvalidNumber(v) => write!(f, "invalid finite number: {v}"),
-            Self::MalformedPair(p) => write!(f, "malformed key=value pair: {p}"),
-            Self::MalformedCamera(c) => write!(f, "malformed camera spec: {c}"),
+            Self::UnknownParameter(k) => {
+                f.write_str("unknown parameter key: ")?;
+                f.write_str(k)
+            }
+            Self::InvalidNumber(v) => {
+                f.write_str("invalid finite number: ")?;
+                f.write_str(v)
+            }
+            Self::MalformedPair(p) => {
+                f.write_str("malformed key=value pair: ")?;
+                f.write_str(p)
+            }
+            Self::MalformedCamera(c) => {
+                f.write_str("malformed camera spec: ")?;
+                f.write_str(c)
+            }
         }
     }
 }
@@ -97,20 +120,31 @@ impl fmt::Display for UrlCodecError {
 /// Returns an empty string when both `params` and `camera` are empty.
 #[must_use]
 pub fn encode_hash(params: &[(&str, f64)], camera: Option<&CameraState>) -> String {
-    let mut parts: Vec<String> = Vec::new();
+    let mut out = String::new();
+    let mut count = 0usize;
     for &(k, v) in params {
         if !k.is_empty() && v.is_finite() {
-            parts.push(format!("{k}={}", fmt_num(v)));
+            if count == 0 {
+                out.push_str("#p=");
+            } else {
+                out.push('&');
+            }
+            out.push_str(k);
+            out.push('=');
+            push_f64_trim(&mut out, v);
+            count += 1;
         }
     }
     if let Some(cam) = camera {
-        parts.push(format!("cam={}", cam.encode_cam()));
+        if count == 0 {
+            out.push_str("#p=");
+        } else {
+            out.push('&');
+        }
+        out.push_str("cam=");
+        out.push_str(&cam.encode_cam());
     }
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!("#p={}", parts.join("&"))
-    }
+    out
 }
 
 /// Strictly decode `#p=k1=v1&k2=v2&cam=...` against `allowed_keys`.
@@ -151,14 +185,180 @@ pub fn decode_hash(hash: &str, allowed_keys: &[&str]) -> Result<UrlPatch, UrlCod
     Ok(patch)
 }
 
-fn parse_finite_f64(raw: &str) -> Result<f64, UrlCodecError> {
-    let parsed = raw
-        .parse::<f64>()
-        .map_err(|_| UrlCodecError::InvalidNumber(String::from(raw)))?;
-    if !parsed.is_finite() {
-        return Err(UrlCodecError::InvalidNumber(String::from(raw)));
+/// Lean, strict finite decimal `f64` parser (zero `core::num::dec2flt` bloat).
+#[must_use]
+pub(crate) fn parse_decimal_f64(raw: &str) -> Option<f64> {
+    let bytes = raw.as_bytes();
+    if bytes.is_empty() {
+        return None;
     }
-    Ok(canon_zero(parsed))
+    let mut i = 0usize;
+    let neg = consume_sign(bytes, &mut i);
+    let (mut acc, mut digits) = consume_int_digits(bytes, &mut i);
+    let (frac, frac_digits) = consume_frac_digits(bytes, &mut i);
+    acc += frac;
+    digits += frac_digits;
+    if digits == 0 {
+        return None;
+    }
+    if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
+        i += 1;
+        acc *= pow10_f64(parse_signed_exp(bytes, &mut i)?);
+    }
+    if i != bytes.len() {
+        return None;
+    }
+    let signed = if neg { -acc } else { acc };
+    signed.is_finite().then(|| canon_zero(signed))
+}
+
+fn consume_sign(bytes: &[u8], i: &mut usize) -> bool {
+    match bytes.get(*i) {
+        Some(b'-') => {
+            *i += 1;
+            true
+        }
+        Some(b'+') => {
+            *i += 1;
+            false
+        }
+        _ => false,
+    }
+}
+
+fn consume_int_digits(bytes: &[u8], i: &mut usize) -> (f64, usize) {
+    let mut acc = 0.0_f64;
+    let mut digits = 0usize;
+    while *i < bytes.len() && bytes[*i].is_ascii_digit() {
+        acc = acc * 10.0 + f64::from(bytes[*i] - b'0');
+        digits += 1;
+        *i += 1;
+    }
+    (acc, digits)
+}
+
+fn consume_frac_digits(bytes: &[u8], i: &mut usize) -> (f64, usize) {
+    if bytes.get(*i) != Some(&b'.') {
+        return (0.0, 0);
+    }
+    *i += 1;
+    let mut frac_acc = 0.0_f64;
+    let mut frac_div = 1.0_f64;
+    let mut digits = 0usize;
+    while *i < bytes.len() && bytes[*i].is_ascii_digit() {
+        frac_acc = frac_acc * 10.0 + f64::from(bytes[*i] - b'0');
+        frac_div *= 10.0;
+        digits += 1;
+        *i += 1;
+    }
+    if digits > 0 {
+        (frac_acc / frac_div, digits)
+    } else {
+        (0.0, 0)
+    }
+}
+
+fn pow10_f64(exp: i32) -> f64 {
+    if !(-308..=308).contains(&exp) {
+        return if exp > 0 { f64::INFINITY } else { 0.0 };
+    }
+    let mut base = 10.0_f64;
+    let mut e = exp.unsigned_abs();
+    let mut res = 1.0_f64;
+    while e > 0 {
+        if (e & 1) != 0 {
+            res *= base;
+        }
+        base *= base;
+        e >>= 1;
+    }
+    if exp < 0 {
+        1.0 / res
+    } else {
+        res
+    }
+}
+
+fn parse_signed_exp(bytes: &[u8], i: &mut usize) -> Option<i32> {
+    if *i >= bytes.len() {
+        return None;
+    }
+    let neg = if bytes[*i] == b'-' {
+        *i += 1;
+        true
+    } else if bytes[*i] == b'+' {
+        *i += 1;
+        false
+    } else {
+        false
+    };
+    let mut exp = 0_i32;
+    let mut digits = 0usize;
+    while *i < bytes.len() && bytes[*i].is_ascii_digit() {
+        exp = exp
+            .saturating_mul(10)
+            .saturating_add(i32::from(bytes[*i] - b'0'));
+        digits += 1;
+        *i += 1;
+    }
+    if digits == 0 {
+        return None;
+    }
+    Some(if neg { -exp } else { exp })
+}
+
+/// Lean zero-`core::fmt::float` decimal formatter rounded to 6 fractional digits.
+pub(crate) fn push_f64_trim(out: &mut String, v: f64) {
+    if !v.is_finite() {
+        out.push('0');
+        return;
+    }
+    let scaled = libm::round(v * 1_000_000.0);
+    if scaled == 0.0 {
+        out.push('0');
+        return;
+    }
+    if scaled < 0.0 {
+        out.push('-');
+    }
+    let mag = scaled.abs() as u64;
+    let whole = mag / 1_000_000;
+    let frac = (mag % 1_000_000) as u32;
+    push_u64(out, whole);
+    if frac != 0 {
+        out.push('.');
+        let mut div = 100_000_u32;
+        let mut rem = frac;
+        while div > 0 && rem > 0 {
+            let d = (rem / div) as u8;
+            out.push((b'0' + d) as char);
+            rem %= div;
+            div /= 10;
+        }
+    }
+}
+
+/// Lean zero-`core::fmt` unsigned decimal integer appender.
+pub(crate) fn push_u64(out: &mut String, mut n: u64) {
+    if n == 0 {
+        out.push('0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut len = 0usize;
+    while n > 0 {
+        buf[len] = b'0' + (n % 10) as u8;
+        n /= 10;
+        len += 1;
+    }
+    while len > 0 {
+        len -= 1;
+        out.push(buf[len] as char);
+    }
+}
+
+fn parse_finite_f64(raw: &str) -> Result<f64, UrlCodecError> {
+    parse_decimal_f64(raw).ok_or_else(|| UrlCodecError::InvalidNumber(String::from(raw)))
 }
 
 fn parse_exact_floats<const N: usize>(raw: &str, full: &str) -> Result<[f64; N], UrlCodecError> {
@@ -168,12 +368,8 @@ fn parse_exact_floats<const N: usize>(raw: &str, full: &str) -> Result<[f64; N],
         if count >= N {
             return Err(UrlCodecError::MalformedCamera(String::from(full)));
         }
-        let v = part
-            .parse::<f64>()
-            .map_err(|_| UrlCodecError::MalformedCamera(String::from(full)))?;
-        if !v.is_finite() {
-            return Err(UrlCodecError::MalformedCamera(String::from(full)));
-        }
+        let v = parse_decimal_f64(part)
+            .ok_or_else(|| UrlCodecError::MalformedCamera(String::from(full)))?;
         out[count] = canon_zero(v);
         count += 1;
     }
@@ -181,18 +377,6 @@ fn parse_exact_floats<const N: usize>(raw: &str, full: &str) -> Result<[f64; N],
         return Err(UrlCodecError::MalformedCamera(String::from(full)));
     }
     Ok(out)
-}
-
-fn fmt_num(v: f64) -> String {
-    let c = canon_zero(v);
-    let rounded = libm::round(c * 1e6) / 1e6;
-    let s = format!("{:.6}", canon_zero(rounded));
-    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-    if trimmed.is_empty() || trimmed == "-0" {
-        String::from("0")
-    } else {
-        String::from(trimmed)
-    }
 }
 
 #[cfg(test)]
@@ -217,6 +401,14 @@ mod tests {
         assert!(enc3.contains("cam=3d:0.5,0.25,4,1,-0.5,0"));
         let dec3 = decode_hash(&enc3, &["g0"]).expect("valid 3d hash");
         assert_eq!(dec3.camera, Some(cam3));
+
+        // Scientific notation & positive sign parsing.
+        assert_eq!(parse_decimal_f64("+1.5e-2"), Some(0.015));
+        assert_eq!(parse_decimal_f64("2e+2"), Some(200.0));
+        assert_eq!(parse_decimal_f64(""), None);
+        assert_eq!(parse_decimal_f64("1e"), None);
+        assert_eq!(parse_decimal_f64("1e+"), None);
+        assert_eq!(parse_decimal_f64("."), None);
     }
 
     #[test]
@@ -224,6 +416,9 @@ mod tests {
         assert_eq!(encode_hash(&[], None), "");
         assert_eq!(encode_hash(&[("", 1.0), ("k", f64::NAN)], None), "");
         assert_eq!(encode_hash(&[("k", -0.0)], None), "#p=k=0");
+        let mut s = String::new();
+        push_f64_trim(&mut s, f64::NAN);
+        assert_eq!(s, "0");
         assert_eq!(decode_hash("", &["k"]).expect("empty"), UrlPatch::default());
         assert_eq!(
             decode_hash("#", &["k"]).expect("hash only"),

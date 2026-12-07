@@ -22,6 +22,13 @@ pub const PITCH_POLE_EPS: f64 = 0.02;
 /// Default 3D vertical field of view in radians (45°).
 pub const DEFAULT_FOV_Y_RAD: f64 = FRAC_PI_4;
 
+/// Panic-free float clamp (avoids pulling `core::fmt::float` Grisu/Dragon tables into `wasm32`).
+#[inline]
+#[must_use]
+pub fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    v.max(lo).min(hi)
+}
+
 /// Canonicalize `-0.0` to `+0.0` for cross-platform bit determinism.
 #[inline]
 #[must_use]
@@ -91,7 +98,7 @@ impl Camera2D {
     #[must_use]
     pub fn new(pan_x: f64, pan_y: f64, zoom: f64) -> Self {
         let clamped_zoom = if zoom.is_finite() {
-            zoom.clamp(MIN_ZOOM_2D, MAX_ZOOM_2D)
+            clamp_f64(zoom, MIN_ZOOM_2D, MAX_ZOOM_2D)
         } else {
             Self::default().zoom
         };
@@ -136,7 +143,7 @@ impl Camera2D {
             return;
         }
         let before = self.screen_to_world(sx, sy, vw, vh);
-        self.zoom = canon_zero((self.zoom * factor).clamp(MIN_ZOOM_2D, MAX_ZOOM_2D));
+        self.zoom = canon_zero(clamp_f64(self.zoom * factor, MIN_ZOOM_2D, MAX_ZOOM_2D));
         let after = self.screen_to_world(sx, sy, vw, vh);
         self.pan_x = canon_zero(self.pan_x + (before[0] - after[0]));
         self.pan_y = canon_zero(self.pan_y + (before[1] - after[1]));
@@ -149,12 +156,12 @@ impl Camera2D {
         let [vw, vh] = viewport;
         let span_x = (max_x - min_x).abs().max(1e-6);
         let span_y = (max_y - min_y).abs().max(1e-6);
-        let pad = (1.0 - padding.clamp(0.0, 0.45) * 2.0).max(0.1);
+        let pad = (1.0 - clamp_f64(padding, 0.0, 0.45) * 2.0).max(0.1);
         let zx = (vw.max(1.0) * pad) / span_x;
         let zy = (vh.max(1.0) * pad) / span_y;
         self.pan_x = canon_zero(f64::midpoint(min_x, max_x));
         self.pan_y = canon_zero(f64::midpoint(min_y, max_y));
-        self.zoom = canon_zero(zx.min(zy).clamp(MIN_ZOOM_2D, MAX_ZOOM_2D));
+        self.zoom = canon_zero(clamp_f64(zx.min(zy), MIN_ZOOM_2D, MAX_ZOOM_2D));
     }
 }
 
@@ -187,12 +194,12 @@ impl Camera3D {
         let max_pitch = FRAC_PI_2 - PITCH_POLE_EPS;
         let safe_yaw = if yaw.is_finite() { yaw } else { 0.0 };
         let safe_pitch = if pitch.is_finite() {
-            pitch.clamp(-max_pitch, max_pitch)
+            clamp_f64(pitch, -max_pitch, max_pitch)
         } else {
             0.0
         };
         let safe_dist = if dist.is_finite() {
-            dist.clamp(MIN_DIST_3D, MAX_DIST_3D)
+            clamp_f64(dist, MIN_DIST_3D, MAX_DIST_3D)
         } else {
             Self::default().dist
         };
@@ -230,7 +237,11 @@ impl Camera3D {
         let sensitivity = 0.008;
         let max_pitch = FRAC_PI_2 - PITCH_POLE_EPS;
         self.yaw = canon_zero(self.yaw - dx * sensitivity);
-        self.pitch = canon_zero((self.pitch + dy * sensitivity).clamp(-max_pitch, max_pitch));
+        self.pitch = canon_zero(clamp_f64(
+            self.pitch + dy * sensitivity,
+            -max_pitch,
+            max_pitch,
+        ));
     }
 
     /// Maya `Alt+MMB` track/pan along camera right and up basis vectors.
@@ -252,7 +263,7 @@ impl Camera3D {
             return;
         }
         let factor = libm::exp(delta * 0.002);
-        self.dist = canon_zero((self.dist * factor).clamp(MIN_DIST_3D, MAX_DIST_3D));
+        self.dist = canon_zero(clamp_f64(self.dist * factor, MIN_DIST_3D, MAX_DIST_3D));
     }
 
     /// Maya `F` hotkey: frame an axis-aligned bounding box in world space.
@@ -267,7 +278,7 @@ impl Camera3D {
         let half_fov = (self.fov_y_rad * 0.5).max(0.1);
         let fit_dist = (radius / libm::sin(half_fov)) * 1.15;
         self.target = [canon_zero(cx), canon_zero(cy), canon_zero(cz)];
-        self.dist = canon_zero(fit_dist.clamp(MIN_DIST_3D, MAX_DIST_3D));
+        self.dist = canon_zero(clamp_f64(fit_dist, MIN_DIST_3D, MAX_DIST_3D));
     }
 
     /// Maya `1/2/3/0` hotkey: snap camera orientation to Front, Side, Top, or Perspective.

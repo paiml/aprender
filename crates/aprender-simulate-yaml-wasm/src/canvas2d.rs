@@ -11,7 +11,8 @@ use web_sys::CanvasRenderingContext2d;
 
 use crate::adapter::{ContractStatus, PrimitiveKind, SceneEntity, SceneSnapshot};
 use crate::gizmo::{GizmoAxis, GizmoMode};
-use crate::maya_camera::Camera2D;
+use crate::maya_camera::{clamp_f64, Camera2D};
+use crate::url_codec::push_u64;
 
 /// Canvas2D viewport renderer bound to an HTML canvas 2D context.
 pub struct Canvas2DRenderer {
@@ -192,9 +193,17 @@ impl Canvas2DRenderer {
 }
 
 fn rgba_css(c: [f32; 4]) -> String {
-    let r = (c[0].clamp(0.0, 1.0) * 255.0) as u8;
-    let g = (c[1].clamp(0.0, 1.0) * 255.0) as u8;
-    let b = (c[2].clamp(0.0, 1.0) * 255.0) as u8;
+    let r = u64::from((clamp_f64(f64::from(c[0]), 0.0, 1.0) * 255.0) as u8);
+    let g = u64::from((clamp_f64(f64::from(c[1]), 0.0, 1.0) * 255.0) as u8);
+    let b = u64::from((clamp_f64(f64::from(c[2]), 0.0, 1.0) * 255.0) as u8);
     let _ = JsValue::NULL;
-    format!("rgba({r},{g},{b},{:.3})", c[3].clamp(0.0, 1.0))
+    let mut out = String::with_capacity(20);
+    out.push_str("rgb(");
+    push_u64(&mut out, r);
+    out.push(',');
+    push_u64(&mut out, g);
+    out.push(',');
+    push_u64(&mut out, b);
+    out.push(')');
+    out
 }

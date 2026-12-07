@@ -14,16 +14,17 @@ authors = ["PAIML Engineering"]
 name = "simular_yaml"
 
 [dependencies]
-serde = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
 libm = "0.2.16"
-thiserror = { workspace = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
 serde-saphyr = { workspace = true, optional = true }
 
 [features]
-default = ["yaml"]
-yaml = ["dep:serde-saphyr"]
+default = ["json", "yaml"]
+json = ["dep:serde", "dep:serde_json", "dep:sha2", "dep:thiserror"]
+yaml = ["json", "dep:serde-saphyr"]
 
 [lints.rust]
 unsafe_code = "deny"
