@@ -17,13 +17,20 @@ g() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }   # rc 1 (no match) is 
 listed() { sed -n 's/^READERS="${AFFECTED_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
 evidence_listed() { sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$SET" | tr ' ' '\n' | g -v '^$' | sort -u; }
 excluded() { # the root Cargo.toml exclude = [...] entries: separate workspaces, not members; a diff there is unplaceable, so affected_set.sh answers ALL
-  [ -f "${AFFECTED_ROOT_MANIFEST:-Cargo.toml}" ] || return 0   # no root manifest = no excludes
-  sed -n '/^exclude *= *\[/,/^\]/p' "${AFFECTED_ROOT_MANIFEST:-Cargo.toml}" | g -v '^[[:space:]]*#' | g -oE "[\"'][^\"']+[\"']" | tr -d "\"'"
+  local manifest="${AFFECTED_ROOT_MANIFEST:-Cargo.toml}" block clean
+  [ -f "$manifest" ] || return 0   # no root manifest = no excludes
+  block="$(sed -n '/^exclude *= *\[/,/^\]/p' "$manifest")" || return 2
+  [ -n "$block" ] || return 0
+  clean="$(g -v '^[[:space:]]*#' <<<"$block")" || return 2
+  [ -n "$clean" ] || return 0
+  clean="$(g -oE "[\"'][^\"']+[\"']" <<<"$clean")" || return 2
+  [ -n "$clean" ] || return 0
+  tr -d "\"'" <<<"$clean" || return 2
 }
 pkg_of() { # $1 = a directory holding a flagged file, $2 = crates dir; prints the cargo PACKAGE name of the nearest Cargo.toml (affected_set.sh READERS holds package names, not directory names)
   local d="$1" ex e pkg
   while [ "$d" != "$2" ] && [ "$d" != . ] && [ "$d" != / ]; do
-    if [ -f "$d/Cargo.toml" ]; then
+    if [ -f "$d/Cargo.toml" ] || [ -L "$d/Cargo.toml" ]; then
       ex="$(excluded)" || return 2
       if [ -n "$ex" ]; then
         while IFS= read -r e; do
@@ -51,44 +58,59 @@ pkg_of() { # $1 = a directory holding a flagged file, $2 = crates dir; prints th
   local top="${1#"$2"/}"; echo "${top%%/*}"   # no manifest on the way up: the top directory under the crates dir
 }
 hits() { # $1 = crates dir; prints package names
-  local scan dirs d pkg out="" # scan and pkg_of run outside pipelines so grep rc>=2 and pkg_of rc=2 reach check()
+  local scan filtered dirs d pkg out="" allow="${AFFECTED_READERS_ALLOW:-$ALLOW}" # every stage runs outside pipelines so grep/awk/sort/pkg_of failures reach check()
   scan="$(g -rEn --include='*.rs' "$PAT" "$1")" || return 2
   [ -n "$scan" ] || return 0
-  dirs="$(printf '%s\n' "$scan" \
-    | g -vE '^[^:]*/target/' | g -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
-    | awk -F: -v allow=" $ALLOW " '{ k = $1 ":" $2; if (index(allow, " " k " ")) next; d = $1; sub("/[^/]*$", "", d); print d }' | sort -u)" || return 2
+  filtered="$(g -vE '^[^:]*/target/' <<<"$scan")" || return 2
+  [ -n "$filtered" ] || return 0
+  filtered="$(g -vE '^[^:]+:[0-9]+:[[:space:]]*//' <<<"$filtered")" || return 2
+  [ -n "$filtered" ] || return 0
+  dirs="$(awk -F: -v allow=" $allow " '{ k = $1 ":" $2; if (index(allow, " " k " ")) next; d = $1; sub("/[^/]*$", "", d); print d }' <<<"$filtered")" || return 2
+  [ -n "$dirs" ] || return 0
+  dirs="$(sort -u <<<"$dirs")" || return 2
   while IFS= read -r d; do
     [ -n "$d" ] || continue
     pkg="$(pkg_of "$d" "$1")" || return 2
     [ -n "$pkg" ] && out="${out}${pkg}"$'\n'
   done <<< "$dirs"
-  [ -n "$out" ] && printf '%s' "$out" | sort -u
+  if [ -n "$out" ]; then
+    sort -u <<<"${out%$'\n'}" || return 2
+  fi
   return 0
 }
 evidence_hits() { # $1 = crates dir; prints package names reading evidence/ (crates/* plus root src/, tests/, examples/, benches/)
-  # Every scan and pkg_of call runs OUTSIDE pipelines so grep rc>=2 and pkg_of rc=2 reach check() (fail-closed).
-  local r="${AFFECTED_ROOT_DIR:-.}" sub m scan dirs d pkg out=""
+  # Every scan, filter, awk, sort, and pkg_of call runs OUTSIDE pipelines so any failure reaches check() (fail-closed).
+  local r="${AFFECTED_ROOT_DIR:-.}" sub m scan filtered="" dirs="" d pkg out=""
   scan="$(g -rEn --include='*.rs' "$EVIDENCE_PAT" "$1")" || return 2
   if [ -n "$scan" ]; then
-    dirs="$(printf '%s\n' "$scan" \
-      | g -vE '^[^:]*/target/' | g -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
-      | awk -F: '{ d = $1; sub("/[^/]*$", "", d); print d }' | sort -u)" || return 2
-    while IFS= read -r d; do
-      [ -n "$d" ] || continue
-      pkg="$(pkg_of "$d" "$1")" || return 2
-      [ -n "$pkg" ] && out="${out}${pkg}"$'\n'
-    done <<< "$dirs"
+    filtered="$(g -vE '^[^:]*/target/' <<<"$scan")" || return 2
+    if [ -n "$filtered" ]; then
+      filtered="$(g -vE '^[^:]+:[0-9]+:[[:space:]]*//' <<<"$filtered")" || return 2
+    fi
+    if [ -n "$filtered" ]; then
+      dirs="$(awk -F: '{ d = $1; sub("/[^/]*$", "", d); print d }' <<<"$filtered")" || return 2
+    fi
+    if [ -n "$dirs" ]; then
+      dirs="$(sort -u <<<"$dirs")" || return 2
+      while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        pkg="$(pkg_of "$d" "$1")" || return 2
+        [ -n "$pkg" ] && out="${out}${pkg}"$'\n'
+      done <<< "$dirs"
+    fi
   fi
   for sub in src tests examples benches; do
     if [ -d "$r/$sub" ]; then
       m="$(g -rEn --include='*.rs' "$EVIDENCE_PAT" "$r/$sub")" || return 2
       if [ -n "$m" ]; then
-        m="$(printf '%s\n' "$m" | g -vE '^[^:]+:[0-9]+:[[:space:]]*//')" || return 2
+        m="$(g -vE '^[^:]+:[0-9]+:[[:space:]]*//' <<<"$m")" || return 2
         [ -n "$m" ] && out="${out}aprender"$'\n'
       fi
     fi
   done
-  [ -n "$out" ] && printf '%s' "$out" | sort -u   # one deduplicated list, after every error return
+  if [ -n "$out" ]; then
+    sort -u <<<"${out%$'\n'}" || return 2   # one deduplicated list, after every error return
+  fi
   return 0
 }
 build_listed() { # full repo-relative paths: contracts/<BUILD_CONTRACTS>, docs/<BUILD_DOCS>, evidence/<BUILD_EVIDENCE>
@@ -99,29 +121,40 @@ build_listed() { # full repo-relative paths: contracts/<BUILD_CONTRACTS>, docs/<
 # Any contracts/**, docs/** or evidence/** file (nested too) that a build.rs names or an include*! macro embeds (the macro may span lines): compiled into a crate, so ALL.
 # Over-approximates on purpose (a path anywhere in the 300 chars after the macro name); a file that does not exist is dropped. Paths relative to the repo root = ${AFFECTED_ROOT_DIR:-.}.
 existing_only() { # keep the listed paths that exist under AFFECTED_ROOT_DIR
-  local f
-  while read -r f; do
-    [ -f "${AFFECTED_ROOT_DIR:-.}/$f" ] && echo "$f"
+  local r="${AFFECTED_ROOT_DIR:-.}" f
+  [ -d "$r" ] && [ -x "$r" ] || return 2
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    [ -f "$r/$f" ] && printf '%s\n' "$f"
   done
   return 0
 }
 build_inputs() { # $1 = crates dir
   local p='(contracts|docs|evidence)/[A-Za-z0-9_./-]*[A-Za-z0-9_-]' f r="${AFFECTED_ROOT_DIR:-.}" sub
   local bpat="(contracts|docs|evidence)/|[A-Za-z0-9_-]+\.yaml\"|$EVIDENCE_PAT"
-  local dirs=("$1") tmp rc=0 inc="" inc_join="" bfiles="" b1="" b2="" body="" m1="" m2="" ev_m="" ev_m1="" ev_lit="" eline="" elit="" ev_rem="" ev_rem_m="" raw="" dyn_raw=""
+  local dirs=("$1") tmp rc=0 inc_lines="" inc="" inc_join_src="" inc_join="" bfiles="" b1="" b2="" body="" m1="" m2="" ev_m="" ev_m1="" ev_lit="" eline="" elit="" ev_rem="" ev_rem_m="" raw="" raw_sorted="" raw_exist="" dyn_raw=""
   for sub in src tests examples benches; do [ -d "$r/$sub" ] && dirs+=("$r/$sub"); done
-  # Capture grep -rzohE output OUTSIDE any pipeline with explicit rc check so grep rc>=2 (e.g. unreadable src/ or tests/) fails closed.
+  # Capture grep -rzohE output and every downstream stage OUTSIDE pipelines so any failure fails closed (rc 2).
   tmp="$(mktemp)" || return 2
   grep -rzohE --include='*.rs' 'include(_str|_bytes)?![^;]{0,300}' "${dirs[@]}" >"$tmp" || rc=$?
   if [ "$rc" -ge 2 ]; then rm -f -- "$tmp"; return 2; fi
-  inc="$(tr '\0' '\n' <"$tmp" | g -oE "$p")" || { rm -f -- "$tmp"; return 2; }
-  inc_join="$(tr '\n\0' ' \n' <"$tmp" | sed -E 's/"[[:space:]]*,[[:space:]]*"//g' | g -oE "$p")" || { rm -f -- "$tmp"; return 2; }
+  inc_lines="$(tr '\0' '\n' <"$tmp")" || { rm -f -- "$tmp"; return 2; }
+  if [ -n "$inc_lines" ]; then
+    inc="$(g -oE "$p" <<<"$inc_lines")" || { rm -f -- "$tmp"; return 2; }
+  fi
+  inc_join_src="$(tr '\n\0' ' \n' <"$tmp")" || { rm -f -- "$tmp"; return 2; }
   rm -f -- "$tmp"
+  if [ -n "$inc_join_src" ]; then
+    inc_join_src="$(sed -E 's/"[[:space:]]*,[[:space:]]*"//g' <<<"$inc_join_src")" || return 2
+    if [ -n "$inc_join_src" ]; then
+      inc_join="$(g -oE "$p" <<<"$inc_join_src")" || return 2
+    fi
+  fi
   [ -n "$inc" ] && raw="${raw}${inc}"$'\n'
   [ -n "$inc_join" ] && raw="${raw}${inc_join}"$'\n'
   b1="$(g -rlE --include=build.rs "$bpat" "$1")" || return 2
   [ -n "$b1" ] && bfiles="${bfiles}${b1}"$'\n'
-  if [ -f "$r/build.rs" ]; then
+  if [ -f "$r/build.rs" ] || [ -L "$r/build.rs" ]; then
     b2="$(g -lE "$bpat" "$r/build.rs")" || return 2
     [ -n "$b2" ] && bfiles="${bfiles}${b2}"$'\n'
   fi
@@ -131,24 +164,28 @@ build_inputs() { # $1 = crates dir
       case "$f" in */target/*) continue ;; esac
       body="$(g -vE '^[[:space:]]*//' "$f")" || return 2
       if [ -n "$body" ]; then
-        m1="$(printf '%s\n' "$body" | g -oE "$p")" || return 2
-        m2="$(printf '%s\n' "$body" | g -oE '[A-Za-z0-9_-]+\.yaml"' | tr -d '"' | sed 's#^#contracts/#')" || return 2
+        m1="$(g -oE "$p" <<<"$body")" || return 2
+        m2="$(g -oE '[A-Za-z0-9_-]+\.yaml"' <<<"$body")" || return 2
+        if [ -n "$m2" ]; then
+          m2="$(tr -d '"' <<<"$m2")" || return 2
+          m2="$(sed 's#^#contracts/#' <<<"$m2")" || return 2
+        fi
         [ -n "$m1" ] && raw="${raw}${m1}"$'\n'
         [ -n "$m2" ] && raw="${raw}${m2}"$'\n'
-        ev_m="$(printf '%s\n' "$body" | g -E "$EVIDENCE_PAT")" || return 2
+        ev_m="$(g -E "$EVIDENCE_PAT" <<<"$body")" || return 2
         if [ -n "$ev_m" ]; then
           while IFS= read -r eline; do
             [ -n "$eline" ] || continue
-            ev_m1="$(printf '%s\n' "$eline" | g -oE 'evidence/[A-Za-z0-9_./-]*[A-Za-z0-9_-]')" || return 2
+            ev_m1="$(g -oE 'evidence/[A-Za-z0-9_./-]*[A-Za-z0-9_-]' <<<"$eline")" || return 2
             ev_rem="$eline"
             if [ -n "$ev_m1" ]; then
-              ev_lit="$(printf '%s\n' "$ev_m1" | existing_only)"
+              ev_lit="$(existing_only <<<"$ev_m1")" || return 2
               while IFS= read -r elit; do
                 [ -n "$elit" ] || continue
                 ev_rem="${ev_rem//"$elit"/}"
               done <<< "$ev_lit"
             fi
-            ev_rem_m="$(printf '%s\n' "$ev_rem" | g -E "$EVIDENCE_PAT")" || return 2
+            ev_rem_m="$(g -E "$EVIDENCE_PAT" <<<"$ev_rem")" || return 2
             [ -z "$ev_rem_m" ] || dyn_raw="${dyn_raw}build.rs:${f}"$'\n'
           done <<< "$ev_m"
         fi
@@ -156,10 +193,16 @@ build_inputs() { # $1 = crates dir
     done <<< "$bfiles"
   fi
   if [ -n "$raw" ]; then
-    printf '%s' "$raw" | sort -u | existing_only | g -vE '(^|/)binding\.yaml$|/model-families/' || return 2
+    raw_sorted="$(sort -u <<<"${raw%$'\n'}")" || return 2
+    if [ -n "$raw_sorted" ]; then
+      raw_exist="$(existing_only <<<"$raw_sorted")" || return 2
+    fi
+    if [ -n "$raw_exist" ]; then
+      g -vE '(^|/)binding\.yaml$|/model-families/' <<<"$raw_exist" || return 2
+    fi
   fi
   if [ -n "$dyn_raw" ]; then
-    printf '%s' "$dyn_raw" | sort -u
+    sort -u <<<"${dyn_raw%$'\n'}" || return 2
   fi
   return 0
 }
@@ -224,7 +267,10 @@ if [ "${1:-}" = "--self-test" ]; then
   expect_red 'format! with MANIFEST_DIR' zz-m 'let _ = format!("{}/x", env!("CARGO_MANIFEST_DIR"));'
   expect_red 'a *contracts*/*target* crate name' zz-contracts-target-new 'let _ = root.join("crates");'
   expect_red 'a line that mentions target/contracts' zz-n 'let _ = root.join("crates"); /* target contracts docs/ */'
-  # the bench-tokenizer exemption is the one line, not the crate
+  # the bench-tokenizer exemption is the one line, not the crate; verify AFFECTED_READERS_ALLOW overrides ALLOW at call time
+  fresh aprender-bench-tokenizer; printf 'fn f() { let _ = root.join("crates"); }\n' >"$t/crates/aprender-bench-tokenizer/src/lib.rs"
+  assert_red 'default allow must not exempt line 1' 'aprender-bench-tokenizer'
+  (AFFECTED_READERS_ALLOW='crates/aprender-bench-tokenizer/src/lib.rs:1' check crates >/dev/null 2>&1) || { echo "FAIL self-test: AFFECTED_READERS_ALLOW override did not exempt listed line 1"; fail=1; }
   fresh aprender-bench-tokenizer; printf 'fn f() {}\nfn g() { let _ = root.join("crates"); }\n' >"$t/crates/aprender-bench-tokenizer/src/lib.rs"
   assert_red 'allow entry must not exempt a different line' 'aprender-bench-tokenizer' '' 'crates/aprender-bench-tokenizer/src/lib.rs:1'
   # a listed reader, a comment-only mention and a target/ file are green
@@ -382,6 +428,10 @@ exec "$real_grep" "\$@"
 EOF
   cat >"$t/fakebin/awk" <<EOF
 #!/usr/bin/env bash
+if [ -n "\${FAKE_AWK_FAIL:-}" ]; then
+  echo "awk: simulated failure" >&2
+  exit 2
+fi
 for arg in "\$@"; do
   case "\$arg" in
     */Cargo.toml)
@@ -395,10 +445,54 @@ EOF
   chmod +x "$t/fakebin/grep" "$t/fakebin/awk"
   rc=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='crates' check crates 2>&1) || rc=$?
   [ "$rc" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: root-proof crates grep rc=2 did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
+  # Root-proof [ ! -r "$d/Cargo.toml" ] branch test: broken symlink is non-readable even as uid 0
+  fresh zz-broken-toml; ln -s /nonexistent/target "$t/crates/zz-broken-toml/Cargo.toml"
+  echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-broken-toml/src/x.rs"
+  rc=0; err_out=$(check crates 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] && grep -q 'RED: unreadable Cargo.toml' <<<"$err_out" || { echo "FAIL self-test: root-proof broken-symlink Cargo.toml did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
   fresh zz-unreadable; printf '[package]\nname = "zz-unreadable"\n' >"$t/crates/zz-unreadable/Cargo.toml"
   echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-unreadable/src/x.rs"
   rc=0; err_out=$(PATH="$t/fakebin:$PATH" check crates 2>&1) || rc=$?
   [ "$rc" -eq 2 ] && grep -q 'RED: failed to parse' <<<"$err_out" || { echo "FAIL self-test: root-proof Cargo.toml parse failure did not fail closed (rc=$rc; out=$err_out)"; fail=1; }
+  # Stage-level fail-closed tests: awk / grep / existing_only failures inside hits(dirs), evidence_hits(dirs), and build_inputs must return rc=2
+  fresh zz-stage-hits; echo 'fn f() { let _ = root.join("crates"); }' >"$t/crates/zz-stage-hits/src/x.rs"
+  rc=0; (PATH="$t/fakebin:$PATH" FAKE_AWK_FAIL=1 hits crates >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_AWK_FAIL=1 check crates 2>&1) || rc_chk=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: awk failure in hits(dirs) did not return rc=2 (rc=$rc)"; fail=1; }
+  [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: check on awk failure in hits(dirs) did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  rc=0; (PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='^[^:]*/target/' hits crates >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='^[^:]*/target/' check crates 2>&1) || rc_chk=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: grep failure in hits(dirs) did not return rc=2 (rc=$rc)"; fail=1; }
+  [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: check on grep failure in hits(dirs) did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  fresh zz-stage-ev; echo 'fn f() { let _ = root.join("evidence/crux/x.json"); }' >"$t/crates/zz-stage-ev/src/x.rs"
+  rc=0; (PATH="$t/fakebin:$PATH" FAKE_AWK_FAIL=1 evidence_hits crates >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_AWK_FAIL=1 check crates 2>&1) || rc_chk=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: awk failure in evidence_hits(dirs) did not return rc=2 (rc=$rc)"; fail=1; }
+  [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: check on awk failure in evidence_hits(dirs) did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  rc=0; (PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='^[^:]*/target/' evidence_hits crates >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='^[^:]*/target/' check crates 2>&1) || rc_chk=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: grep failure in evidence_hits(dirs) did not return rc=2 (rc=$rc)"; fail=1; }
+  [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: check on grep failure in evidence_hits(dirs) did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  fresh aprender-serve; printf 'const A: &str = include_str!("contracts/sub/n.yaml");\n' >"$t/crates/aprender-serve/src/x.rs"
+  rc=0; (existing_only() { return 2; }; build_inputs crates >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(existing_only() { return 2; }; check crates 2>&1) || rc_chk=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: existing_only failure in build_inputs did not return rc=2 (rc=$rc)"; fail=1; }
+  [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: check on existing_only failure in build_inputs did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  rc=0; (AFFECTED_ROOT_DIR="$t/no-such-root" build_inputs crates >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(AFFECTED_ROOT_DIR="$t/no-such-root" check crates 2>&1) || rc_chk=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: invalid AFFECTED_ROOT_DIR in existing_only did not return rc=2 (rc=$rc)"; fail=1; }
+  [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: check on invalid AFFECTED_ROOT_DIR did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  rc=0; (PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='(^|/)binding\.yaml$|/model-families/' build_inputs crates >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(PATH="$t/fakebin:$PATH" FAKE_GREP_FAIL_MATCH='(^|/)binding\.yaml$|/model-families/' check crates 2>&1) || rc_chk=$?
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: grep failure in build_inputs output filter did not return rc=2 (rc=$rc)"; fail=1; }
+  [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: check on grep failure in build_inputs output filter did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
+  fresh aprender-serve; echo 'fn f() {}' >"$t/crates/aprender-serve/src/x.rs"
+  printf 'fn main() { let _ = std::fs::read_to_string("../../evidence/e/r.json"); }\n' >"$t/crates/aprender-serve/build.rs"
+  rc=0; (existing_only() { return 2; }; build_inputs crates >/dev/null 2>&1) || rc=$?
+  rc_chk=0; err_out=$(existing_only() { return 2; }; check crates 2>&1) || rc_chk=$?
+  rm -f -- "$t/crates/aprender-serve/build.rs"
+  [ "$rc" -eq 2 ] || { echo "FAIL self-test: existing_only failure in build.rs literal check did not return rc=2 (rc=$rc)"; fail=1; }
+  [ "$rc_chk" -eq 2 ] && grep -q 'RED:' <<<"$err_out" || { echo "FAIL self-test: check on existing_only failure in build.rs literal check did not fail closed (rc=$rc_chk; out=$err_out)"; fail=1; }
   fresh zz-bi; echo 'fn f() {}' >"$t/crates/zz-bi/src/x.rs"
   for sub in src tests examples benches; do
     mkdir -p "$t/$sub"; echo 'fn f() {}' >"$t/$sub/f.rs"
