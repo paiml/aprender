@@ -1476,6 +1476,7 @@ m85_models_job_misnamed	s/^INRUN_MODELS="models"$/INRUN_MODELS="rehearse"/
 m86_night_c_is_main_head	s/want="\$(cut -f 3 "\$raw\/night")"/want=""/
 m87_any_event_is_a_night	s/select((.event == "schedule" or .event == "workflow_dispatch") and /select(/
 m110_dispatched_night_dropped	s/select((.event == "schedule" or .event == "workflow_dispatch") and /select(.event == "schedule" and /
+m111_lanes_schedule_only	/^deep-bins-smoke;lab;/s/;\^(schedule|workflow_dispatch)\$;/;^schedule$;/
 m112_lanes_run_pick_schedule_only	s/(\$4 == "schedule" || \$4 == "workflow_dispatch") \&\& \$7 > t/\$4 == "schedule" \&\& \$7 > t/
 m88_running_night_counts	s/elif \$r.status != "completed" then/elif false then/
 m89_stale_night_counts	s/>= 86400 then/>= 864000000 then/
