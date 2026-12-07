@@ -1,0 +1,137 @@
+# ──────────────────────────────────────────────
+# term-sim-v1 — Deterministic OSS Terminal Simulation & .termtape Contract
+#
+# Governs the pure-Rust Canvas2D/WASM terminal player (`crates/aprender-term-sim-wasm`,
+# pack `termsim`, `<= 42,000 B` gz combined / `<= 38,000 B` gz WASM) and the binary
+# `.termtape` format (`MAGIC = "TRMT\x01"`) for deterministic OSS CLI replay.
+# ──────────────────────────────────────────────
+name: term-sim
+version: "1.0.0"
+scope: >
+  Deterministic integer-clock terminal simulation replay, binary .termtape encoding/decoding,
+  dirty-frame gating with row-span batching, and Canvas2D/WASM bundle size budgets.
+status: active
+
+metadata:
+  version: "1.0.0"
+  kind: simulation
+  created: '2026-12-07'
+  last_modified: '2026-12-07'
+  author: PAIML Engineering
+  valid_under:
+    world: committed
+  depends_on:
+    - sim3d-receipt-v1
+  description: >
+    Deterministic OSS terminal simulation contract for `crates/aprender-term-sim-wasm`
+    (`termsim_web`). Enforces fail-closed binary `.termtape` decoding (`TRMT\x01`),
+    bounded integer-clock stepping (`dt_ms <= 50`), dirty-frame gating with row-span
+    batching, 64-sample ring telemetry (`frame_p95_ms <= 16.67 ms`), and strict gzipped
+    transfer budgets (`<= 42,000 B` combined `.wasm` + `.js` + boot loader, `<= 38,000 B`
+    `.wasm` gz).
+  references:
+    - 'crates/aprender-term-sim-wasm — pure-Rust .termtape codec, player engine, and Canvas2D WASM renderer'
+    - 'contracts/sim3d-receipt-v1.yaml — simulation receipt shape'
+
+vocabulary:
+  prefix: term
+  root_class: term:TerminalSim
+
+shape:
+  targetClass: term:TerminalSim
+  closed: true
+  properties:
+    - {path: term:schema, minCount: 1, maxCount: 1, in: ["term-sim/v1"]}
+    - {path: term:slug, minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^[a-z0-9][a-z0-9-]*$"}
+    - {path: term:cols, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 40, maxInclusive: 160}
+    - {path: term:rows, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 12, maxInclusive: 60}
+    - {path: term:transcript_sha256, minCount: 1, maxCount: 1, datatype: xsd:string, pattern: "^[0-9a-f]{64}$"}
+    - {path: term:wasm_gz_bytes, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 1, maxInclusive: 38000}
+    - {path: term:combined_gz_bytes, minCount: 1, maxCount: 1, datatype: xsd:integer, minInclusive: 1, maxInclusive: 42000}
+    - {path: term:frame_p95_ms, minCount: 1, maxCount: 1, datatype: xsd:decimal, maxInclusive: 16.67}
+    - {path: term:valid, minCount: 1, maxCount: 1, datatype: xsd:boolean, hasValue: true}
+
+equations:
+  tape_roundtrip:
+    formula: "∀ T ∈ ValidTapes: decode_tape(encode_tape(T)) = Ok(T) ∧ ∀ B ∉ ValidEncoding: decode_tape(B) = Err(_)"
+    domain: "T: TermTape with cols >= 1, rows >= 1, valid UTF-8 frame payloads; B: arbitrary &[u8]"
+    codomain: "Result<TermTape, TapeError> without panics"
+    invariants:
+      - "MAGIC header is exact 5 bytes TRMT\\x01"
+      - "truncated buffers, invalid op/style tags, invalid UTF-8, or cols==0||rows==0 fail closed with Err"
+    preconditions:
+      - "bytes is a finite byte slice"
+    postconditions:
+      - "decoded tape preserves exact cols, rows, loop_pause_ms, transcript_sha256, and ordered frames"
+    lean_theorem: none — L4 not declared
+
+  deterministic_replay:
+    formula: "∀ T, s ∈ [0.5, 4.0], dt_i ∈ [0, 50]: Grid(step^n(T, dt_i, s)) is bit-identical across runs ∧ spans(Grid) <= cols * rows"
+    domain: "TerminalPlayer initialized from T with integer clock elapsed_ms: u64"
+    codomain: "Deterministic cols x rows cell grid and coalesced RowSpan list"
+    invariants:
+      - "dt_ms is clamped to [0, 50] ms per tick to prevent tab-background jumps"
+      - "unchanged (frame_idx, cursor_col, cursor_blink_phase) marks dirty == false and skips Canvas2D redraw"
+      - "row-span batching coalesces adjacent same-style cells per row into minimal draw calls"
+    preconditions:
+      - "player is constructed from a validated TermTape"
+    postconditions:
+      - "Reset restores initial state bit-identically; Step advances deterministically"
+    lean_theorem: none — L4 not declared
+
+  bundle_budget:
+    formula: "gz(termsim_web_bg.wasm) <= 38000 ∧ gz(termsim_web_bg.wasm) + gz(termsim_web.js) + gz(termsim_boot.js) <= 42000 ∧ WebAssembly.validate(wasm) = true"
+    domain: "wasm-opt -Oz output of crates/aprender-term-sim-wasm"
+    codomain: "Boolean budget and WebAssembly validation verdict"
+    invariants:
+      - "zero serde and zero core::fmt formatting bloat in wasm32 target"
+      - "publish = false and zero [[bin]] targets"
+    preconditions:
+      - "built with wasm32-unknown-unknown release profile and workspace wasm-opt flags"
+    postconditions:
+      - "combined gzipped bundle fits within 42,000 bytes and passes WebAssembly.validate()"
+    lean_theorem: none — L4 not declared
+
+proof_obligations:
+  - type: invariant
+    property: "Fail-closed zero-panic .termtape decoding"
+    formal: "∀ B ∈ [u8]*: decode_tape(B) terminates without panic and returns Err on bad magic, truncation, invalid UTF-8, or zero dims"
+    applies_to: tape_roundtrip
+  - type: determinism
+    property: "Bit-identical integer-clock replay and dirty-frame gating"
+    formal: "∀ T, seq(dt_i): replay(T, seq) = replay(T, seq) ∧ unchanged render key ⇒ dirty == false"
+    applies_to: deterministic_replay
+  - type: bound
+    property: "Gzipped WASM and combined transfer budget"
+    formal: "gz(wasm) <= 38000 ∧ gz(wasm + js + boot) <= 42000"
+    applies_to: bundle_budget
+
+falsification_tests:
+  - id: FALSIFY-TERM-SIM-001
+    rule: "tape_roundtrip — bad magic, truncation, invalid UTF-8, and zero dims refused"
+    prediction: >
+      decode_tape returns Ok(T) for every encoded valid TermTape and returns Err(_) without panicking
+      on wrong magic, every truncated prefix, invalid op/style byte, invalid UTF-8 payload, or cols=0/rows=0.
+    test: cargo test -p aprender-term-sim-wasm tape::tests
+    if_fails: corrupt or truncated .termtape input could panic WASM or render garbage
+  - id: FALSIFY-TERM-SIM-002
+    rule: "deterministic_replay — dirty-frame gating, row-span batching, and clamped integer clock"
+    prediction: >
+      Identical tick sequences yield bit-identical grids and row spans; unchanged ticks report dirty=false;
+      dt_ms > 50 is clamped to 50; Reset restores elapsed_ms=0 and empty grid; TelemetryRing reports exact p50/p95.
+    test: cargo test -p aprender-term-sim-wasm player::tests
+    if_fails: terminal replay drifts across platforms or redraws every frame wasting main-thread budget
+  - id: FALSIFY-TERM-SIM-003
+    rule: "bundle_budget — wasm-opt -Oz output passes WebAssembly.validate() within 42 KB gz"
+    prediction: >
+      scripts/build_wasm.sh produces termsim_web_bg.wasm (<= 38,000 B gz) and combined .wasm+.js+boot
+      (<= 42,000 B gz) passing node WebAssembly.validate().
+    test: bash crates/aprender-term-sim-wasm/scripts/build_wasm.sh --self-test
+    if_fails: WASM bundle bloats past budget or emits invalid WebAssembly bytecode
+  - id: FALSIFY-TERM-SIM-004
+    rule: "blank-canvas mutant killed under mut-blank-canvas feature"
+    prediction: >
+      Enabling --features mut-blank-canvas suppresses canvas text drawing so pixel-diversity E2E gates
+      detect and reject blank terminal renders.
+    test: cargo check -p aprender-term-sim-wasm --target wasm32-unknown-unknown --features mut-blank-canvas
+    if_fails: blank-canvas regressions could slip past E2E visual verification

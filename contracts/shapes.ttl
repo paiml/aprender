@@ -3031,6 +3031,77 @@
     ] ;
 .
 
+<https://ont.paiml.dev/v1alpha1/shape/term-sim-v1> a sh:NodeShape ;
+    sh:targetClass <https://ont.paiml.dev/v1alpha1/term/TerminalSim> ;
+    sh:closed true ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/term/schema> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "term-sim/v1" ) ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/term/slug> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#string> ;
+        sh:pattern "^[a-z0-9][a-z0-9-]*$" ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/term/cols> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ;
+        sh:minInclusive "40"^^<http://www.w3.org/2001/XMLSchema#integer> ;
+        sh:maxInclusive "160"^^<http://www.w3.org/2001/XMLSchema#integer> ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/term/rows> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ;
+        sh:minInclusive "12"^^<http://www.w3.org/2001/XMLSchema#integer> ;
+        sh:maxInclusive "60"^^<http://www.w3.org/2001/XMLSchema#integer> ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/term/transcript_sha256> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#string> ;
+        sh:pattern "^[0-9a-f]{64}$" ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/term/wasm_gz_bytes> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ;
+        sh:minInclusive "1"^^<http://www.w3.org/2001/XMLSchema#integer> ;
+        sh:maxInclusive "38000"^^<http://www.w3.org/2001/XMLSchema#integer> ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/term/combined_gz_bytes> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ;
+        sh:minInclusive "1"^^<http://www.w3.org/2001/XMLSchema#integer> ;
+        sh:maxInclusive "42000"^^<http://www.w3.org/2001/XMLSchema#integer> ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/term/frame_p95_ms> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#decimal> ;
+        sh:maxInclusive "16.67"^^<http://www.w3.org/2001/XMLSchema#double> ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/term/valid> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype <http://www.w3.org/2001/XMLSchema#boolean> ;
+        sh:hasValue "true"^^<http://www.w3.org/2001/XMLSchema#boolean> ;
+    ] ;
+.
+
 <https://ont.paiml.dev/v1alpha1/shape/ggplot2-core> a sh:NodeShape ;
     sh:targetClass <https://ont.paiml.dev/v1alpha1/PlotRow> ;
     sh:closed true ;

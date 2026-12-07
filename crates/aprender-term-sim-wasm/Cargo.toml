@@ -1,0 +1,39 @@
+[package]
+name = "aprender-term-sim-wasm"
+version.workspace = true
+edition = "2021"
+publish = false
+description = "Deterministic Canvas2D/WASM terminal simulation player (.termtape, <= 42 KB gz)"
+license = "MIT"
+
+[lib]
+name = "termsim_web"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+mut-blank-canvas = []
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "CanvasRenderingContext2d",
+    "Clipboard",
+    "Document",
+    "DomRect",
+    "Element",
+    "Event",
+    "EventTarget",
+    "HtmlButtonElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlSelectElement",
+    "IntersectionObserver",
+    "IntersectionObserverEntry",
+    "Navigator",
+    "NodeList",
+    "Performance",
+    "Response",
+    "Window",
+] }
