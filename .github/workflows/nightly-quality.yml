@@ -772,6 +772,10 @@ jobs:
             echo "::error::could not list completed nightly-quality runs -- refusing to guess a base"
             exit 1
           fi
+          if ! RUNS_TSV=$(printf '%s' "$RUNS" | jq -r '.workflow_runs[]? | "\(.id)\t\(.head_sha)"'); then
+            echo "::error::could not parse nightly-quality runs JSON -- refusing to guess a base"
+            exit 1
+          fi
           LAST=""
           while IFS=$'\t' read -r rid rsha; do
             [ -n "$rid" ] || continue
@@ -780,11 +784,15 @@ jobs:
               echo "::error::could not read jobs for nightly-quality run $rid -- refusing to guess a base"
               exit 1
             fi
-            if printf '%s' "$JOBS" | python3 -c 'import json,sys; j=json.load(sys.stdin).get("jobs",[]); sys.exit(0 if any(x.get("name")=="mutants" and x.get("conclusion")=="success" for x in j) else 1)'; then
+            if ! HAS_MUTANTS=$(printf '%s' "$JOBS" | jq -r 'any(.jobs[]?; .name == "mutants" and .conclusion == "success")'); then
+              echo "::error::could not parse jobs JSON for nightly-quality run $rid -- refusing to guess a base"
+              exit 1
+            fi
+            if [ "$HAS_MUTANTS" = "true" ]; then
               LAST="$rsha"
               break
             fi
-          done < <(printf '%s' "$RUNS" | python3 -c 'import json,sys; [print(f"{r[\"id\"]}\t{r[\"head_sha\"]}") for r in json.load(sys.stdin).get("workflow_runs",[])]')
+          done <<<"$RUNS_TSV"
           if [ -n "$LAST" ] && git merge-base --is-ancestor "$LAST" HEAD 2>/dev/null; then
             SINCE=$LAST; WHY="the newest successful mutants-nightly run judged ${LAST:0:9}"
           else
