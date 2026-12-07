@@ -706,7 +706,7 @@ strip_yaml_comments() {
           } else if (in_block && c == "\047" && prev == "$") {
             q = "$\047"
             out = out c
-          } else if ((c == "\"" || c == "\047") && (in_block || i == 1 || prev ~ /[ \t:\-,\[{]/)) {
+          } else if ((c == "\"" || c == "\047") && (in_block || substr(s, 1, i - 1) ~ /(^[[:space:]]*$|[[:space:]]*-[[:space:]]+$|:[[:space:]]+$|[,\[{][[:space:]]*$)/)) { # yaml_plain_quote_guard
             q = c
             out = out c
           } else if (c == "#" && (i == 1 || prev == " " || prev == "\t")) {
@@ -770,7 +770,7 @@ strip_yaml_comments() {
         code = $0
       } else {
         code = strip_comment($0)
-        if (in_block && q == "" && code ~ /<<-?[[:space:]]*[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/ && code !~ /<<</) {
+        if (in_block && q == "" && code ~ /<<-?[[:space:]]*[\047"\\]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/ && code !~ /<<</) { # heredoc_bslash_guard
           hd_rest = code
           sub(/^.*<</, "", hd_rest)
           if (substr(hd_rest, 1, 1) == "-") {
@@ -780,9 +780,9 @@ strip_yaml_comments() {
             heredoc_strip_tabs = 0
           }
           sub(/^[[:space:]]*/, "", hd_rest)
-          if (match(hd_rest, /^[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/)) {
+          if (match(hd_rest, /^[\047"\\]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/)) {
             hd_tok = substr(hd_rest, 1, RLENGTH)
-            gsub(/[\047"]/, "", hd_tok)
+            gsub(/[\047"\\]/, "", hd_tok)
             if (hd_tok != "") heredoc_delim = hd_tok
           }
         }
@@ -2552,6 +2552,32 @@ YML
   rc=$?
   assert_case "heredoc apostrophe does not invert quote state before make shacl-parity" 1 "shacl-parity" "$rc" "$out"
 
+  cat >"${td}/ci_heredoc_bslash_apostrophe.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: |
+          cat <<\EOF
+          it's fine
+          EOF
+          echo 'issue #1' && make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_heredoc_bslash_apostrophe.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "heredoc <<\\EOF apostrophe does not invert quote state before make shacl-parity" 1 "shacl-parity" "$rc" "$out"
+
+  cat >"${td}/ci_plain_space_apostrophe.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - name: Back in the '90s
+        run: |
+          echo 'issue #1' && make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_plain_space_apostrophe.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "plain YAML scalar space-preceded apostrophe does not hide make shacl-parity" 1 "shacl-parity" "$rc" "$out"
+
   cat >"${td}/ci_shacl_backslash.yml" <<'YML'
 jobs:
   p:
@@ -2665,7 +2691,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 135 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 137 ]
 }
 
 run_mutants() {
@@ -2740,11 +2766,13 @@ m41_drop_rdftk_family	s/.*# rdftk_family_guard$/    or ($n | test("^rdf(_|$)"))/
 m42_drop_globstar_zero_dirs	s/.*# globstar_zero_dirs_guard$/            if (0) {/
 m43_drop_heredoc_quote_guard	s/.*# heredoc_quote_guard$/      if (0) {/
 m44_drop_multiline_shacl_cli	s/.*# multiline_shacl_cli_guard$/      if (0) {/
+m45_drop_yaml_plain_quote_guard	s/.*# yaml_plain_quote_guard$/          } else if ((c == "\"" || c == "\\047") \&\& (in_block || i == 1 || prev ~ \/[ \\t:\\-,\\[{]\/)) {/
+m46_drop_heredoc_bslash_guard	s/.*# heredoc_bslash_guard$/        if (in_block \&\& q == "" \&\& code ~ \/<<-?[[:space:]]*[\\047"]?[A-Za-z_][A-Za-z0-9_]*[\\047"]?\/ \&\& code !~ \/<<<\/) {/
 MUTANTS
 
   _rm_tmp_dir "$td"
   printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
-  [ "$bad" -eq 0 ] && [ "$n" -ge 44 ]
+  [ "$bad" -eq 0 ] && [ "$n" -ge 46 ]
 }
 
 main() {
