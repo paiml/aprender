@@ -284,6 +284,7 @@ Workspace crates:
 | `aprender-serve` | Pure Rust ML inference engine built from scratch - model serving for GGUF and safetensors |
 | `aprender-shell` | AI-powered shell completion trained on your history |
 | `aprender-simulate` | Unified Simulation Engine for the Sovereign AI Stack |
+| `aprender-simulate-webgl` | WebGL2 + WASM 3D orbital mechanics renderer for aprender-simulate |
 | `aprender-solve` | Dense linear algebra solvers — LU, QR, SVD, Cholesky with provable contracts |
 | `aprender-sparse` | Sparse matrix formats and operations — CSR, COO, BSR with SIMD-accelerated SpMV/SpMM |
 | `aprender-tensor` | N-dimensional tensor contractions — Einstein summation via TTGT (cuTENSOR parity) |

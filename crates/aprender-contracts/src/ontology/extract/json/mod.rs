@@ -467,8 +467,10 @@ mod tests {
         let root = iri("arb", "t");
         assert!(g
             .instances_of(&expand("arb:Status"))
-            .contains(&root.as_str()));
-        assert!(g.instances_of(PROV_ENTITY).contains(&root.as_str()));
+            .contains(&&Term::iri(root.clone())));
+        assert!(g
+            .instances_of(PROV_ENTITY)
+            .contains(&&Term::iri(root.clone())));
         assert_eq!(
             g.objects(&root, &expand("arb:schema")),
             vec![&Term::string("s")]
@@ -494,9 +496,12 @@ mod tests {
             g.objects(&root, &expand("arb:push")),
             vec![&Term::iri(push.clone())]
         );
-        assert!(g.instances_of(&expand("arb:Push")).contains(&push.as_str()));
+        assert!(g
+            .instances_of(&expand("arb:Push"))
+            .contains(&&Term::iri(push.clone())));
         assert!(
-            !g.instances_of(PROV_ENTITY).contains(&push.as_str()),
+            !g.instances_of(PROV_ENTITY)
+                .contains(&&Term::iri(push.clone())),
             "only roots are prov:Entity"
         );
         assert_eq!(

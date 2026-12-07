@@ -95,19 +95,19 @@ pub fn sigma_of(contract_dir: &Path) -> Option<crate::ontology::sigma::Sigma> {
 /// super-concept `S` of `C`. Returns the number of triples added. Idempotent: a second pass adds none.
 pub fn materialize_type_closure(graph: &mut Graph, sigma: &crate::ontology::sigma::Sigma) -> usize {
     use crate::ontology::rdf::{ont, Term, RDF_TYPE};
-    let mut adds: Vec<(String, String)> = Vec::new();
+    let mut adds: Vec<(Term, String)> = Vec::new();
     for c in sigma.concepts.keys() {
         let supers = sigma.supers(c);
         if supers.is_empty() {
             continue;
         }
         for x in graph.instances_of(&ont(c)) {
-            adds.extend(supers.iter().map(|s| (x.to_string(), s.clone())));
+            adds.extend(supers.iter().map(|s| (x.clone(), s.clone())));
         }
     }
     let before = graph.len();
     for (x, s) in adds {
-        graph.insert(x, RDF_TYPE, Term::iri(ont(&s)));
+        graph.insert_term(x, RDF_TYPE, Term::iri(ont(&s)));
     }
     graph.len() - before
 }
@@ -263,7 +263,10 @@ mod tests {
         assert_eq!(g.len(), before + added);
         for sup in &supers {
             let xs = g.instances_of(&ont(sup));
-            assert!(xs.contains(&"urn:k") && xs.contains(&"urn:k2"), "{sup}");
+            assert!(
+                xs.contains(&&Term::iri("urn:k")) && xs.contains(&&Term::iri("urn:k2")),
+                "{sup}"
+            );
         }
         assert_eq!(materialize_type_closure(&mut g, &s), 0, "idempotent");
     }
@@ -279,5 +282,42 @@ mod tests {
             "{msg}"
         );
         assert!(msg.ends_with("(PMAT-4160)"), "{msg}");
+    }
+
+    /// R-15 / PVSHACL-001 A1: `pv extract` never emits a blank node and remains byte-identical
+    /// to the pre-`Term::Blank` baseline.
+    #[test]
+    fn extract_all_emits_no_blank_nodes_and_is_byte_identical_to_baseline() {
+        use sha2::{Digest, Sha256};
+
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ont/shapes-ok");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("contracts");
+        std::fs::create_dir_all(&dir).expect("scratch contracts dir");
+        for entry in std::fs::read_dir(&fixture).expect("read shapes-ok fixture") {
+            let p = entry.expect("fixture entry").path();
+            std::fs::copy(&p, dir.join(p.file_name().expect("file name"))).expect("copy fixture");
+        }
+
+        let extraction = all(&dir).expect("extract::all succeeds");
+        assert!(
+            !extraction.graph.has_blank_nodes(),
+            "R-15: extracted graph must contain zero blank nodes"
+        );
+        let nt = extraction.graph.to_ntriples();
+        assert!(
+            !nt.contains("_:"),
+            "R-15: serialized N-Triples must contain no _: blank nodes"
+        );
+        assert_eq!(extraction.graph.len(), 28);
+
+        let mut hasher = Sha256::new();
+        hasher.update(nt.as_bytes());
+        let sha256 = format!("{:x}", hasher.finalize());
+        assert_eq!(
+            sha256, "6e906394b8af8ee5ad92cd34650c790798556ad190c0dfb40191530d6ea3a315",
+            "pv extract output must remain byte-identical to pre-Term::Blank baseline"
+        );
     }
 }
