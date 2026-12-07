@@ -160,3 +160,20 @@ record; this document sets no number for it.
   run, and neither is a file gated out by its parent module or by a feature. Guard: logic stays in
   target-neutral modules; MAP-9's module-only rule and computed list keep the wasm-only remainder small, named, and exercised
   in a browser.
+
+## 8. MAP-9 Closure Receipt
+
+**Status:** `MAP-9` 100% CLOSED (tracking issue #7517, epic #7507, PR #8118).
+
+| Artifact / Gate | Verified Value |
+|---|---|
+| Live production URL | `https://interactive.paiml.com/maps/us-economic-atlas/` (`HTTP/2 200`, `data-maps-atlas` verified) |
+| Demo repository commit | `paiml/interactive-paiml-website@f9d83c6` (`main`, PR #27 `/maps/` merged) |
+| CloudFront distribution | `ELY820FVFXAFF` |
+| CloudFront invalidation ID | `I7N3KWRT69M6UEG0XBTG33QEO8` (`Completed`, `--paths "/*"`) |
+| `site-gates` & SHACL | `site-gates: conforms`; `pv shape-validate: conforms: 13 shape(s), 583 focus node(s), 0 violation(s), 0 warning(s)` |
+| Pre-deploy `LayoutAudit` | `216 routes x 3 viewports = 648 checks, 225 range sliders verified, 0 failures` |
+| `site/vendor/maps/MANIFEST.toml` `aprender_rev` | `069077248c825c843f00c3e94021e2d67df7431d` |
+| `maps_boot.js` SHA-256 | `e980e303da6e0c7120c67afcc61c5fed2ac650685c7a9c0bdd34e69aa58461dd` |
+| `maps_web.js` SHA-256 | `5d63b5f87ec54557f231097412e459daa0ea4ee72f1811de1b0ff0ad25f9fd6d` |
+| `maps_web_bg.wasm` SHA-256 | `ad56478baf21778d6a37d35059d38b0a5afc360f9127a2be6142c9a663e8600e` |
