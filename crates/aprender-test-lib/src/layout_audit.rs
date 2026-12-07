@@ -83,6 +83,8 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
   ].join(', ');
 
   const isScrollable = (ov) => ov === 'auto' || ov === 'scroll';
+  const isClippingOverflow = (ov) =>
+    ov === 'hidden' || ov === 'clip' || ov === 'auto' || ov === 'scroll';
 
   const isVisible = (el, selfSt) => {
     if (el.closest('[hidden], [inert]')) return false;
@@ -132,22 +134,62 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
       return { rect: null, scrollableX: false, scrollableY: false };
     }
     const needPositioned = selfSt.position === 'absolute';
+    let cbRect = null;
+    let scrollableX = false;
+    let scrollableY = false;
     let p = el.parentElement;
     while (p && p !== document.body && p !== document.documentElement) {
       const st = window.getComputedStyle(p);
-      const matches = needPositioned
-        ? st.position !== 'static'
-        : st.display !== 'inline' && st.display !== 'contents';
-      if (matches) {
-        return {
-          rect: toRect(p.getBoundingClientRect()),
-          scrollableX: isScrollable(st.overflowX),
-          scrollableY: isScrollable(st.overflowY)
-        };
+      if (cbRect === null) {
+        const matches = needPositioned
+          ? st.position !== 'static'
+          : st.display !== 'inline' && st.display !== 'contents';
+        if (matches) {
+          cbRect = toRect(p.getBoundingClientRect());
+        }
+      }
+      scrollableX = scrollableX || isScrollable(st.overflowX);
+      scrollableY = scrollableY || isScrollable(st.overflowY);
+      p = p.parentElement;
+    }
+    return { rect: cbRect, scrollableX, scrollableY };
+  };
+
+  const computeClippedRect = (el, selfSt, rawRect) => {
+    if (selfSt.position === 'fixed') {
+      return toRect(rawRect);
+    }
+    let left = rawRect.left;
+    let top = rawRect.top;
+    let right = rawRect.right;
+    let bottom = rawRect.bottom;
+    let p = el.parentElement;
+    while (p && p !== document.body && p !== document.documentElement) {
+      const st = window.getComputedStyle(p);
+      const clipX = isClippingOverflow(st.overflowX) || isClippingOverflow(st.overflow);
+      const clipY = isClippingOverflow(st.overflowY) || isClippingOverflow(st.overflow);
+      if (clipX || clipY) {
+        const pr = p.getBoundingClientRect();
+        if (clipX) {
+          left = Math.max(left, pr.left);
+          right = Math.min(right, pr.right);
+        }
+        if (clipY) {
+          top = Math.max(top, pr.top);
+          bottom = Math.min(bottom, pr.bottom);
+        }
+        if (right <= left || bottom <= top) {
+          return null;
+        }
       }
       p = p.parentElement;
     }
-    return { rect: null, scrollableX: false, scrollableY: false };
+    return {
+      x: left,
+      y: top,
+      width: Math.max(0, right - left),
+      height: Math.max(0, bottom - top)
+    };
   };
 
   const buildSelector = (el) => {
@@ -183,13 +225,17 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
       anc = anc.parentElement;
     }
     const rawRect = el.getBoundingClientRect();
+    const clipRect = computeClippedRect(el, selfSt, rawRect);
+    if (clipRect === null) return;
     const rect = toRect(rawRect);
     const cb = findContainingBlock(el, selfSt);
+    const parsedZ = parseInt(selfSt.zIndex, 10);
     elements.push({
       selector: buildSelector(el),
       tag,
       input_type: inputType,
       rect,
+      clip_rect: clipRect,
       parent_rect: cb.rect,
       visible: true,
       interactive,
@@ -203,7 +249,8 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
       parent_scrollable_y: cb.scrollableY,
       html_for: tag === 'label' ? (el.getAttribute('for') || null) : null,
       elem_id: el.id ? el.id : null,
-      is_sr_only: isSrOnly(selfSt, rawRect)
+      is_sr_only: isSrOnly(selfSt, rawRect),
+      z_index: Number.isFinite(parsedZ) ? parsedZ : null
     });
   });
 
@@ -414,6 +461,9 @@ pub struct ElementBox {
     pub input_type: Option<String>,
     /// Element bounding box from `getBoundingClientRect()`.
     pub rect: Rect,
+    /// Element bounding box intersected with all overflow-clipping ancestors, if captured.
+    #[serde(default)]
+    pub clip_rect: Option<Rect>,
     /// Bounding box of the CSS containing block, if any.
     #[serde(default)]
     pub parent_rect: Option<Rect>,
@@ -454,6 +504,9 @@ pub struct ElementBox {
     /// Whether the element is visually hidden for screen readers (`.sr-only`).
     #[serde(default)]
     pub is_sr_only: bool,
+    /// Parsed integer CSS `z-index`, if explicitly set.
+    #[serde(default)]
+    pub z_index: Option<i32>,
 }
 
 impl ElementBox {
@@ -467,10 +520,23 @@ impl ElementBox {
                 .is_some_and(|t| t.eq_ignore_ascii_case("range"))
     }
 
+    /// Returns `true` if `position` is `fixed`.
+    #[must_use]
+    pub fn is_fixed(&self) -> bool {
+        self.position.eq_ignore_ascii_case("fixed")
+    }
+
     /// Returns `true` if `position` is `fixed` or `sticky`.
     #[must_use]
     pub fn is_fixed_or_sticky(&self) -> bool {
-        self.position.eq_ignore_ascii_case("fixed") || self.position.eq_ignore_ascii_case("sticky")
+        self.is_fixed() || self.position.eq_ignore_ascii_case("sticky")
+    }
+
+    /// Returns the effective rectangle used for sibling overlap detection
+    /// (`clip_rect` if present, otherwise `rect`).
+    #[must_use]
+    pub fn effective_overlap_rect(&self) -> Rect {
+        self.clip_rect.unwrap_or(self.rect)
     }
 
     /// Returns `true` if `position` is normal flow (`static`, `relative`, or unset).
@@ -953,6 +1019,28 @@ fn check_page_horizontal_overflow(
     }
 }
 
+fn check_element_finite(elem: &ElementBox, defects: &mut Vec<LayoutDefect>) -> bool {
+    if !elem.rect.is_finite() {
+        defects.push(LayoutDefect::new(LayoutDefectKind::NonFiniteGeometry {
+            subject: elem.selector.clone(),
+        }));
+        return false;
+    }
+    if elem.parent_rect.is_some_and(|p| !p.is_finite()) {
+        defects.push(LayoutDefect::new(LayoutDefectKind::NonFiniteGeometry {
+            subject: format!("{}.parent_rect", elem.selector),
+        }));
+        return false;
+    }
+    if elem.clip_rect.is_some_and(|c| !c.is_finite()) {
+        defects.push(LayoutDefect::new(LayoutDefectKind::NonFiniteGeometry {
+            subject: format!("{}.clip_rect", elem.selector),
+        }));
+        return false;
+    }
+    true
+}
+
 fn check_element_geometry(
     elem: &ElementBox,
     snapshot: &PageGeometrySnapshot,
@@ -960,24 +1048,19 @@ fn check_element_geometry(
     cfg: &LayoutAuditConfig,
     defects: &mut Vec<LayoutDefect>,
 ) {
-    if !elem.visible {
-        return;
-    }
-    if !elem.rect.is_finite() {
-        defects.push(LayoutDefect::new(LayoutDefectKind::NonFiniteGeometry {
-            subject: elem.selector.clone(),
-        }));
-        return;
-    }
-    if elem.parent_rect.is_some_and(|p| !p.is_finite()) {
-        defects.push(LayoutDefect::new(LayoutDefectKind::NonFiniteGeometry {
-            subject: format!("{}.parent_rect", elem.selector),
-        }));
+    if !elem.visible || !check_element_finite(elem, defects) {
         return;
     }
 
     if elem.is_canvas {
-        check_canvas_bounds(elem, client_w, snapshot.scroll_x, cfg.tolerance_px, defects);
+        check_canvas_bounds(
+            elem,
+            client_w,
+            snapshot.scroll_x,
+            snapshot.scroll_y,
+            cfg.tolerance_px,
+            defects,
+        );
     }
 
     if elem.interactive || elem.is_range_input() {
@@ -993,10 +1076,19 @@ fn check_element_geometry(
     }
 }
 
+fn effective_scroll_x(elem: &ElementBox, scroll_x: f64) -> f64 {
+    if elem.is_fixed() {
+        0.0
+    } else {
+        scroll_x
+    }
+}
+
 fn check_canvas_bounds(
     elem: &ElementBox,
     client_w: f64,
     scroll_x: f64,
+    scroll_y: f64,
     tolerance_px: f64,
     defects: &mut Vec<LayoutDefect>,
 ) {
@@ -1004,6 +1096,17 @@ fn check_canvas_bounds(
         defects.push(LayoutDefect::new(LayoutDefectKind::CanvasOutOfBounds {
             selector: elem.selector.clone(),
             overflow_px: 0.0,
+        }));
+        return;
+    }
+
+    let top_clipped = elem.parent_rect.is_none()
+        && (elem.is_fixed() || scroll_y.abs() <= f64::EPSILON)
+        && elem.rect.bottom() <= 0.0;
+    if top_clipped {
+        defects.push(LayoutDefect::new(LayoutDefectKind::CanvasOutOfBounds {
+            selector: elem.selector.clone(),
+            overflow_px: -elem.rect.bottom(),
         }));
         return;
     }
@@ -1027,12 +1130,14 @@ fn check_clipped_or_zero_size(
     if elem.is_sr_only || elem.is_display_contents() {
         return;
     }
+    let eff_scroll_x = effective_scroll_x(elem, scroll_x);
     let collapsed = elem.rect.width <= 1.0 || elem.rect.height <= 1.0;
-    let doc_x = elem.rect.x + scroll_x;
-    let doc_right = elem.rect.right() + scroll_x;
+    let doc_x = elem.rect.x + eff_scroll_x;
+    let doc_right = elem.rect.right() + eff_scroll_x;
     let horiz_off_screen = !elem.parent_scrollable_x && (doc_right <= 0.0 || doc_x >= client_w);
-    let top_clipped =
-        scroll_y.abs() <= f64::EPSILON && !elem.parent_scrollable_y && elem.rect.bottom() <= 0.0;
+    let top_clipped = (elem.is_fixed() || scroll_y.abs() <= f64::EPSILON)
+        && !elem.parent_scrollable_y
+        && elem.rect.bottom() <= 0.0;
     if collapsed || horiz_off_screen || top_clipped {
         defects.push(LayoutDefect::new(
             LayoutDefectKind::ClippedOrZeroSizeControl {
@@ -1056,7 +1161,7 @@ fn compute_containment_overflow(elem: &ElementBox, client_w: f64, scroll_x: f64)
         0.0
     } else {
         elem.rect
-            .horizontal_overflow_beyond_viewport(client_w, scroll_x)
+            .horizontal_overflow_beyond_viewport(client_w, effective_scroll_x(elem, scroll_x))
     };
     parent_overflow.max(vp_overflow)
 }
@@ -1123,7 +1228,9 @@ fn are_associated_label_control(a: &ElementBox, b: &ElementBox) -> bool {
 }
 
 fn is_overlay_over_normal_flow(a: &ElementBox, b: &ElementBox) -> bool {
-    (a.is_fixed_or_sticky() && b.is_normal_flow()) || (b.is_fixed_or_sticky() && a.is_normal_flow())
+    let one_pinned_one_not = a.is_fixed_or_sticky() != b.is_fixed_or_sticky();
+    let distinct_fixed_layers = a.is_fixed() && b.is_fixed() && a.z_index != b.z_index;
+    one_pinned_one_not || distinct_fixed_layers
 }
 
 fn should_skip_overlap_pair(a: &ElementBox, b: &ElementBox) -> bool {
@@ -1138,7 +1245,8 @@ fn is_overlap_candidate(elem: &ElementBox) -> bool {
         && !elem.pointer_events_none
         && !elem.is_sr_only
         && !elem.is_display_contents();
-    renderable && active_interactive && elem.rect.is_finite() && elem.rect.area() > 0.0
+    let overlap_rect = elem.effective_overlap_rect();
+    renderable && active_interactive && overlap_rect.is_finite() && overlap_rect.area() > 0.0
 }
 
 fn detect_sibling_overlap(
@@ -1149,7 +1257,9 @@ fn detect_sibling_overlap(
     if should_skip_overlap_pair(a, b) {
         return None;
     }
-    let (overlap_w, overlap_h) = a.rect.overlap_dims(&b.rect);
+    let (overlap_w, overlap_h) = a
+        .effective_overlap_rect()
+        .overlap_dims(&b.effective_overlap_rect());
     let area = overlap_w * overlap_h;
     if overlap_w > cfg.tolerance_px
         && overlap_h > cfg.tolerance_px
@@ -1201,6 +1311,7 @@ mod tests {
             tag: tag.to_string(),
             input_type: None,
             rect,
+            clip_rect: None,
             parent_rect,
             visible: true,
             interactive: tag != "canvas",
@@ -1215,6 +1326,7 @@ mod tests {
             html_for: None,
             elem_id: None,
             is_sr_only: false,
+            z_index: None,
         }
     }
 
@@ -1817,6 +1929,9 @@ mod tests {
             "elem_id",
             "is_sr_only",
             "is_canvas",
+            "clip_rect",
+            "computeClippedRect",
+            "z_index",
             "document.body",
             "DETAILS",
             "maxHeight",
@@ -1826,5 +1941,137 @@ mod tests {
                 "probe JS missing required token: {needle}"
             );
         }
+    }
+
+    #[test]
+    fn test_clip_rect_prevents_false_overlap_from_scrolled_panel() {
+        let panel = Rect::new(0.0, 0.0, 200.0, 200.0);
+        // Raw rect extends past panel right edge to x=260, overlapping outside button at x=220,
+        // but panel clips it to width=180 (right=200), so visible clip_rect is disjoint!
+        let mut inside_btn = make_button(
+            "button#scrolled-panel-item",
+            Rect::new(140.0, 20.0, 120.0, 48.0),
+            Some(panel),
+        );
+        inside_btn.parent_scrollable_x = true;
+        inside_btn.clip_rect = Some(Rect::new(140.0, 20.0, 60.0, 48.0));
+
+        let outside_btn = make_button("button#outside", Rect::new(220.0, 20.0, 100.0, 48.0), None);
+        let snap = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![inside_btn, outside_btn]);
+        let report = audit_geometry(&snap, &LayoutAuditConfig::default());
+        assert!(
+            report.passed(),
+            "clipped scrollport item must not false-overlap outside button: {}",
+            report.format_summary()
+        );
+    }
+
+    #[test]
+    fn test_fixed_element_scroll_invariance_and_top_clip() {
+        // Fixed button at viewport x=1320 (fits in 1440), even when page scroll_x=500 -> PASS
+        let mut fixed_ok = make_button(
+            "button#fixed-fab",
+            Rect::new(1320.0, 20.0, 100.0, 48.0),
+            None,
+        );
+        fixed_ok.position = "fixed".to_string();
+        let mut snap_ok = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![fixed_ok]);
+        snap_ok.scroll_x = 500.0;
+        snap_ok.scroll_y = 600.0;
+        let report_ok = audit_geometry(&snap_ok, &LayoutAuditConfig::default());
+        assert!(
+            report_ok.passed(),
+            "fixed element must ignore scroll_x: {}",
+            report_ok.format_summary()
+        );
+
+        // Fixed button pushed above top (bottom <= 0) must fail EVEN when scroll_y > 0
+        let mut fixed_top_clipped = make_button(
+            "button#fixed-off-top",
+            Rect::new(20.0, -60.0, 100.0, 48.0),
+            None,
+        );
+        fixed_top_clipped.position = "fixed".to_string();
+        let mut snap_bad = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![fixed_top_clipped]);
+        snap_bad.scroll_y = 400.0;
+        let report_bad = audit_geometry(&snap_bad, &LayoutAuditConfig::default());
+        assert!(!report_bad.passed());
+        assert!(matches!(
+            &report_bad.errors()[0].kind,
+            LayoutDefectKind::ClippedOrZeroSizeControl { selector, .. }
+                if selector == "button#fixed-off-top"
+        ));
+    }
+
+    #[test]
+    fn test_fixed_vs_absolute_and_distinct_z_index_fixed_overlays_exempt() {
+        let parent = Rect::new(0.0, 0.0, 600.0, 200.0);
+        // fixed navbar vs absolute badge -> exempt
+        let mut fixed_nav = make_button("button#nav", Rect::new(20.0, 20.0, 120.0, 48.0), None);
+        fixed_nav.position = "fixed".to_string();
+        fixed_nav.z_index = Some(10);
+
+        let mut abs_badge = make_button(
+            "button#badge",
+            Rect::new(40.0, 24.0, 80.0, 44.0),
+            Some(parent),
+        );
+        abs_badge.position = "absolute".to_string();
+
+        // fixed modal (z-index 100) over fixed navbar (z-index 10) -> exempt
+        let mut fixed_modal = make_button(
+            "button#modal-close",
+            Rect::new(30.0, 20.0, 100.0, 48.0),
+            None,
+        );
+        fixed_modal.position = "fixed".to_string();
+        fixed_modal.z_index = Some(100);
+
+        let snap = make_snapshot(
+            STANDARD_VIEWPORTS[0].clone(),
+            vec![fixed_nav, abs_badge, fixed_modal],
+        );
+        let report = audit_geometry(&snap, &LayoutAuditConfig::default());
+        assert!(
+            report.passed(),
+            "fixed vs absolute and distinct-z fixed overlays must be exempt: {}",
+            report.format_summary()
+        );
+    }
+
+    #[test]
+    fn test_top_clipped_canvas_hard_fails() {
+        // Normal top-level canvas above top at scroll_y = 0
+        let clipped_canvas = make_canvas(
+            "canvas#top-clip",
+            Rect::new(20.0, -250.0, 400.0, 200.0),
+            None,
+        );
+        let snap = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![clipped_canvas.clone()]);
+        let report = audit_geometry(&snap, &LayoutAuditConfig::default());
+        assert!(!report.passed());
+        assert!(matches!(
+            &report.errors()[0].kind,
+            LayoutDefectKind::CanvasOutOfBounds {
+                selector,
+                overflow_px
+            } if selector == "canvas#top-clip" && (*overflow_px - 50.0).abs() < 0.01
+        ));
+
+        // Same normal canvas when scroll_y > 0 is legitimately scrolled past
+        let mut scrolled = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![clipped_canvas]);
+        scrolled.scroll_y = 400.0;
+        assert!(audit_geometry(&scrolled, &LayoutAuditConfig::default()).passed());
+
+        // Fixed canvas above top fails even when scroll_y > 0
+        let mut fixed_canvas = make_canvas(
+            "canvas#fixed-clip",
+            Rect::new(20.0, -250.0, 400.0, 200.0),
+            None,
+        );
+        fixed_canvas.position = "fixed".to_string();
+        let mut fixed_scrolled = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![fixed_canvas]);
+        fixed_scrolled.scroll_y = 400.0;
+        assert!(!audit_geometry(&fixed_scrolled, &LayoutAuditConfig::default()).passed());
     }
 }
