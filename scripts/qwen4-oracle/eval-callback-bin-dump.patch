@@ -1,8 +1,8 @@
 diff --git a/common/debug.cpp b/common/debug.cpp
-index 102c692..be41710 100644
+index 102c692..0000000 100644
 --- a/common/debug.cpp
 +++ b/common/debug.cpp
-@@ -3,15 +3,49 @@
+@@ -3,15 +3,114 @@
  #include "common.h"
  #include "log.h"
  
@@ -10,19 +10,33 @@ index 102c692..be41710 100644
  #include <cmath>
 +#include <cstdio>
 +#include <cstdlib>
++#include <exception>
 +#include <filesystem>
  #include <regex>
  #include <string>
 +#include <system_error>
  #include <vector>
  
++static void common_debug_mark_dump_incomplete(const std::string & dump_dir) {
++    if (dump_dir.empty()) {
++        return;
++    }
++    const std::string marker = dump_dir + "/DUMP_INCOMPLETE";
++    FILE * f = std::fopen(marker.c_str(), "wb");
++    if (f) {
++        (void) std::fputs("dump incomplete\n", f);
++        (void) std::fclose(f);
++    }
++}
++
  struct common_debug_cb_user_data::impl {
      std::vector<uint8_t>    data;
      std::vector<std::regex> tensor_filters;
      bool                    abort_on_nan{false};
-+    size_t                  dump_seq{0};
-+    bool                    dump_failed{false};
-+    std::string             dump_dir;
++    size_t                   dump_seq{0};
++    bool                     dump_failed{false};
++    std::string              dump_dir;
++    std::vector<std::string> manifest_rows;
 +
 +    impl() {
 +        if (const char * env = std::getenv("LLAMA_EVAL_DUMP_DIR"); env != nullptr && env[0] != '\0') {
@@ -35,7 +49,7 @@ index 102c692..be41710 100644
 +            }
 +            for (auto it = std::filesystem::directory_iterator(env, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
 +                const auto name = it->path().filename();
-+                if (name == "manifest.tsv" || name.extension() == ".f32") {
++                if (name == "manifest.tsv" || name == "manifest.tsv.tmp" || name == "DUMP_INCOMPLETE" || name.extension() == ".f32") {
 +                    LOG_ERR("%s: LLAMA_EVAL_DUMP_DIR '%s' already contains %s\n", __func__, env, name.string().c_str());
 +                    dump_failed = true;
 +                    return;
@@ -49,14 +63,65 @@ index 102c692..be41710 100644
 +            dump_dir = env;
 +        }
 +    }
++
++    ~impl() {
++        if (dump_failed) {
++            LOG_ERR("%s: binary tensor dump failed; refusing to publish manifest.tsv\n", __func__);
++            common_debug_mark_dump_incomplete(dump_dir);
++            std::fflush(nullptr);
++            std::_Exit(1);
++        }
++        if (dump_dir.empty() || manifest_rows.empty()) {
++            return;
++        }
++        if (std::uncaught_exceptions() > 0) {
++            LOG_ERR("%s: aborting manifest.tsv publication during exception unwinding\n", __func__);
++            common_debug_mark_dump_incomplete(dump_dir);
++            return;
++        }
++        const std::string tmp_path   = dump_dir + "/manifest.tsv.tmp";
++        const std::string final_path = dump_dir + "/manifest.tsv";
++        FILE * mf = std::fopen(tmp_path.c_str(), "wb");
++        if (!mf) {
++            LOG_ERR("%s: failed to open %s\n", __func__, tmp_path.c_str());
++            common_debug_mark_dump_incomplete(dump_dir);
++            std::fflush(nullptr);
++            std::_Exit(1);
++        }
++        bool ok = true;
++        for (const auto & row : manifest_rows) {
++            if (std::fwrite(row.data(), 1, row.size(), mf) != row.size()) {
++                ok = false;
++                break;
++            }
++        }
++        if (std::fclose(mf) != 0 || !ok) {
++            LOG_ERR("%s: failed to write %s\n", __func__, tmp_path.c_str());
++            std::error_code rm_ec;
++            std::filesystem::remove(tmp_path, rm_ec);
++            common_debug_mark_dump_incomplete(dump_dir);
++            std::fflush(nullptr);
++            std::_Exit(1);
++        }
++        std::error_code ec;
++        std::filesystem::rename(tmp_path, final_path, ec);
++        if (ec) {
++            LOG_ERR("%s: failed to publish %s: %s\n", __func__, final_path.c_str(), ec.message().c_str());
++            std::error_code rm_ec;
++            std::filesystem::remove(tmp_path, rm_ec);
++            common_debug_mark_dump_incomplete(dump_dir);
++            std::fflush(nullptr);
++            std::_Exit(1);
++        }
++    }
  };
  
  common_debug_cb_user_data::common_debug_cb_user_data() : pimpl(std::make_unique<impl>()) {}
-@@ -130,6 +164,57 @@ static void common_debug_print_tensor(uint8_t * data, ggml_type type, const int6
+@@ -130,6 +229,59 @@ static void common_debug_print_tensor(uint8_t * data, ggml_type type, const int6
      }
  }
  
-+static bool common_debug_dump_tensor_bin(const std::string & dump_dir, size_t seq, const ggml_tensor * t, const uint8_t * data) {
++static bool common_debug_dump_tensor_bin(const std::string & dump_dir, size_t seq, const ggml_tensor * t, const uint8_t * data, std::string & manifest_row) {
 +    std::string safe;
 +    safe.reserve(64);
 +    for (const char * p = t->name; *p != '\0'; ++p) {
@@ -65,7 +130,11 @@ index 102c692..be41710 100644
 +    }
 +    if (safe.empty()) { safe = "unnamed"; }
 +    char fname[256];
-+    std::snprintf(fname, sizeof(fname), "%06zu_%s.f32", seq, safe.c_str());
++    const int fn_len = std::snprintf(fname, sizeof(fname), "%06zu_%s.f32", seq, safe.c_str());
++    if (fn_len < 0 || static_cast<size_t>(fn_len) >= sizeof(fname)) {
++        LOG_ERR("%s: tensor filename truncated for '%s'\n", __func__, t->name);
++        return false;
++    }
 +
 +    std::vector<float> buf;
 +    buf.reserve(static_cast<size_t>(ggml_nelements(t)));
@@ -88,29 +157,27 @@ index 102c692..be41710 100644
 +    const bool ok = buf.empty() || std::fwrite(buf.data(), sizeof(float), buf.size(), f) == buf.size();
 +    if (std::fclose(f) != 0 || !ok) {
 +        LOG_ERR("%s: failed to write %s\n", __func__, path.c_str());
++        std::error_code rm_ec;
++        std::filesystem::remove(path, rm_ec);
 +        return false;
 +    }
 +
-+    const std::string mpath = dump_dir + "/manifest.tsv";
-+    FILE * mf = std::fopen(mpath.c_str(), "a");
-+    if (!mf) {
-+        LOG_ERR("%s: failed to open %s\n", __func__, mpath.c_str());
-+        return false;
-+    }
-+    const int written = std::fprintf(mf, "%06zu\t%s\t%s\t%lld\t%lld\t%lld\t%lld\t%s\n",
++    char line[512];
++    const int written = std::snprintf(line, sizeof(line), "%06zu\t%s\t%s\t%lld\t%lld\t%lld\t%lld\t%s\n",
 +        seq, t->name, ggml_type_name(t->type),
 +        (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3], fname);
-+    if (std::fclose(mf) != 0 || written < 0) {
-+        LOG_ERR("%s: failed to write %s\n", __func__, mpath.c_str());
++    if (written < 0 || static_cast<size_t>(written) >= sizeof(line)) {
++        LOG_ERR("%s: manifest row truncated for %s\n", __func__, fname);
 +        return false;
 +    }
++    manifest_row.assign(line, static_cast<size_t>(written));
 +    return true;
 +}
 +
  /**
   * GGML operations callback during the graph execution.
   *
-@@ -150,6 +235,9 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
+@@ -150,6 +302,9 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
      if (ask) {
          return true;  // Always retrieve data
      }
@@ -120,14 +187,18 @@ index 102c692..be41710 100644
  
      bool matches_filter = pimpl->tensor_filters.empty();
  
-@@ -184,6 +272,11 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
+@@ -184,6 +339,15 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
      if (!ggml_is_quantized(t->type) && matches_filter) {
          uint8_t * data = is_host ? (uint8_t *) t->data : pimpl->data.data();
          common_debug_print_tensor(data, t->type, t->ne, t->nb, 3, pimpl->abort_on_nan);
 +        if (!pimpl->dump_dir.empty()) {
-+            if (!common_debug_dump_tensor_bin(pimpl->dump_dir, pimpl->dump_seq++, t, data)) {
++            std::string row;
++            if (!common_debug_dump_tensor_bin(pimpl->dump_dir, pimpl->dump_seq++, t, data, row)) {
++                pimpl->dump_failed = true;
++                common_debug_mark_dump_incomplete(pimpl->dump_dir);
 +                return false;
 +            }
++            pimpl->manifest_rows.push_back(std::move(row));
 +        }
      }
  

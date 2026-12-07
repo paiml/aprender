@@ -13,7 +13,7 @@ resources:
   qwen4-oracle-patch:
     type: file
     machine: gx10
-    path: /var/tmp/qwen4-oracle/llama.cpp-74e7f4465.patch
+    path: /home/{{machine.gx10.user}}/src/qwen4-oracle/llama.cpp-74e7f4465.patch
     source: scripts/qwen4-oracle/eval-callback-bin-dump.patch
     owner: noah
     mode: '0644'
@@ -27,18 +27,21 @@ resources:
     command: |
       set -euo pipefail
       SRC_DIR="${HOME}/src/llama.cpp-74e7f4465"
-      PATCH="/var/tmp/qwen4-oracle/llama.cpp-74e7f4465.patch"
+      PATCH="/home/{{machine.gx10.user}}/src/qwen4-oracle/llama.cpp-74e7f4465.patch"
       COMMIT="74e7f44650e264c311e777cd894e24f9847dc050"
       mkdir -p "${HOME}/src"
       if [ ! -d "${SRC_DIR}/.git" ]; then
         git clone --filter=blob:none https://github.com/ggml-org/llama.cpp.git "${SRC_DIR}"
       fi
       git -C "${SRC_DIR}" fetch --depth 1 origin "${COMMIT}"
-      git -C "${SRC_DIR}" checkout --detach "${COMMIT}"
-      test "$(git -C "${SRC_DIR}" rev-parse HEAD)" = "${COMMIT}"
-      if ! git -C "${SRC_DIR}" apply --reverse --check "${PATCH}" 2>/dev/null; then
+      CUR_HEAD="$(git -C "${SRC_DIR}" rev-parse HEAD 2>/dev/null || true)"
+      if [ "${CUR_HEAD}" != "${COMMIT}" ] || ! git -C "${SRC_DIR}" apply --reverse --check "${PATCH}" 2>/dev/null; then
+        git -C "${SRC_DIR}" checkout --force --detach "${COMMIT}"
+        test "$(git -C "${SRC_DIR}" rev-parse HEAD)" = "${COMMIT}"
         git -C "${SRC_DIR}" apply "${PATCH}"
       fi
+      test "$(git -C "${SRC_DIR}" rev-parse HEAD)" = "${COMMIT}"
+      git -C "${SRC_DIR}" apply --reverse --check "${PATCH}"
       cmake -S "${SRC_DIR}" -B "${SRC_DIR}/build" \
         -DGGML_CUDA=ON \
         -DCMAKE_CUDA_ARCHITECTURES=121 \

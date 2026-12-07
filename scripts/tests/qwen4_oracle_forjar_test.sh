@@ -13,6 +13,87 @@ NEW_DIR='${HOME}/src/llama.cpp-74e7f4465'
 fail() { printf 'FAIL  %s\n' "$1" >&2; exit 1; }
 pass() { printf 'ok    %s\n' "$1"; }
 
+check_forjar_reconverge() {
+    local cfg="$1" td snippet origin src p1 p2 c1 c2
+    td="$(mktemp -d)"
+    snippet="$td/reconverge.sh"
+    awk '
+        /git -C "\$\{SRC_DIR\}" fetch/ { cap = 1 }
+        cap && /cmake -S "\$\{SRC_DIR\}"/ { cap = 0 }
+        cap { sub(/^      /, ""); print }
+    ' "$cfg" > "$snippet"
+    if [ ! -s "$snippet" ]; then
+        rm -rf "${td:?}"
+        fail "forjar config missing git fetch/checkout/apply block"
+    fi
+
+    origin="$td/origin.git"
+    src="$td/work"
+    git init -q --bare "$origin" >/dev/null 2>&1
+    git clone -q "$origin" "$td/seed" >/dev/null 2>&1
+    git -C "$td/seed" config user.email "test@example.com"
+    git -C "$td/seed" config user.name "Test"
+    mkdir -p "$td/seed/common"
+    printf 'line1\nline2\nline3\n' > "$td/seed/common/debug.cpp"
+    git -C "$td/seed" add common/debug.cpp
+    git -C "$td/seed" commit -q -m "c1" >/dev/null 2>&1
+    c1="$(git -C "$td/seed" rev-parse HEAD)"
+    git -C "$td/seed" push -q origin HEAD:refs/heads/main >/dev/null 2>&1
+
+    printf 'line1\nline2\nline3\nline4\n' > "$td/seed/common/debug.cpp"
+    git -C "$td/seed" commit -q -am "c2" >/dev/null 2>&1
+    c2="$(git -C "$td/seed" rev-parse HEAD)"
+    git -C "$td/seed" push -q origin HEAD:refs/heads/main >/dev/null 2>&1
+
+    p1="$td/v1.patch"
+    p2="$td/v2.patch"
+    cat > "$p1" <<'EOF'
+diff --git a/common/debug.cpp b/common/debug.cpp
+--- a/common/debug.cpp
++++ b/common/debug.cpp
+@@ -1,3 +1,4 @@
+ line1
++patch_v1
+ line2
+ line3
+EOF
+    cat > "$p2" <<'EOF'
+diff --git a/common/debug.cpp b/common/debug.cpp
+--- a/common/debug.cpp
++++ b/common/debug.cpp
+@@ -1,3 +1,4 @@
+ line1
++patch_v2
+ line2
+ line3
+EOF
+
+    git clone -q "$origin" "$src" >/dev/null 2>&1
+    if ! (
+        set -euo pipefail
+        export SRC_DIR="$src"
+        # 1. Initial converge at c1 + p1
+        COMMIT="$c1" PATCH="$p1" bash -euo pipefail "$snippet"
+        grep -Fq 'patch_v1' "$src/common/debug.cpp"
+        # 2. Idempotent re-run at c1 + p1
+        COMMIT="$c1" PATCH="$p1" bash -euo pipefail "$snippet"
+        grep -Fq 'patch_v1' "$src/common/debug.cpp"
+        # 3. Patch update on dirty tree at same commit c1 + p2
+        COMMIT="$c1" PATCH="$p2" bash -euo pipefail "$snippet"
+        grep -Fq 'patch_v2' "$src/common/debug.cpp"
+        ! grep -Fq 'patch_v1' "$src/common/debug.cpp"
+        # 4. Commit update on dirty tree to c2 + p2
+        COMMIT="$c2" PATCH="$p2" bash -euo pipefail "$snippet"
+        test "$(git -C "$src" rev-parse HEAD)" = "$c2"
+        grep -Fq 'patch_v2' "$src/common/debug.cpp"
+        grep -Fq 'line4' "$src/common/debug.cpp"
+    ) >/dev/null 2>&1; then
+        rm -rf "${td:?}"
+        fail "forjar patch/commit re-convergence failed"
+    fi
+    rm -rf "${td:?}"
+}
+
 check_bundle() {
     local cfg="$1" patch="$2" mk="$3"
     [ -f "$cfg" ] || fail "missing forjar config: $cfg"
@@ -26,9 +107,12 @@ check_bundle() {
     grep -Fq 'ggml-org/llama.cpp' "$cfg" || fail "forjar config missing ggml-org/llama.cpp repo"
     grep -Fq "$NEW_DIR" "$cfg" || fail "forjar config missing new checkout dir $NEW_DIR"
 
-    # 2. Must NEVER touch ~/llama.cpp or /home/noah/llama.cpp
+    # 2. Must NEVER touch ~/llama.cpp or /home/noah/llama.cpp, or stage patch under /var/tmp
     if grep -Eq '(~|\$HOME|\$\{HOME\}|/home/noah)/llama\.cpp(/|[[:space:]]|"|'"'"'|$)' "$cfg"; then
         fail "forjar config touches forbidden ~/llama.cpp path"
+    fi
+    if grep -Fq '/var/tmp/' "$cfg"; then
+        fail "forjar config must not stage patch under /var/tmp"
     fi
 
     # 3. CUDA sm_121 build including llama-eval-callback and llama-debug
@@ -39,7 +123,10 @@ check_bundle() {
     grep -Fq 'llama-debug' "$cfg" || fail "forjar config missing llama-debug target"
     grep -Fq 'eval-callback-bin-dump.patch' "$cfg" || fail "forjar config does not reference eval-callback-bin-dump.patch"
 
-    # 4. Patch is a unified diff for common/debug.cpp writing full binary tensors
+    # 3b. Re-convergence on patch update and commit update (behavioral git check)
+    check_forjar_reconverge "$cfg"
+
+    # 4. Patch is a unified diff for common/debug.cpp writing full binary tensors safely
     grep -Fq -- '--- a/common/debug.cpp' "$patch" || fail "patch missing --- a/common/debug.cpp header"
     grep -Fq -- '+++ b/common/debug.cpp' "$patch" || fail "patch missing +++ b/common/debug.cpp header"
     grep -Fq 'LLAMA_EVAL_DUMP_DIR' "$patch" || fail "patch missing LLAMA_EVAL_DUMP_DIR trigger"
@@ -47,10 +134,18 @@ check_bundle() {
     grep -Fq 'manifest.tsv' "$patch" || fail "patch missing manifest.tsv writer"
     grep -Fq 'std::error_code' "$patch" || fail "patch missing std::error_code for non-throwing create_directories"
     grep -Eq 'create_directories\([^)]*ec\)' "$patch" || fail "patch must use error_code create_directories overload"
-    grep -Fq 'directory_iterator(env, ec)' "$patch" && grep -Fq '== ".f32"' "$patch" || fail "patch must guard against mixing runs on existing manifest.tsv or .f32"
+    grep -Fq 'directory_iterator(env, ec)' "$patch" || fail "patch must guard against mixing runs on existing manifest.tsv, DUMP_INCOMPLETE, or .f32"
+    grep -Fq 'name == "manifest.tsv"' "$patch" || fail "patch must guard against mixing runs on existing manifest.tsv, DUMP_INCOMPLETE, or .f32"
+    grep -Fq 'name == "DUMP_INCOMPLETE"' "$patch" || fail "patch must guard against mixing runs on existing manifest.tsv, DUMP_INCOMPLETE, or .f32"
+    grep -Fq '== ".f32"' "$patch" || fail "patch must guard against mixing runs on existing manifest.tsv, DUMP_INCOMPLETE, or .f32"
+    grep -Fq 'pimpl->dump_failed = true;' "$patch" || fail "patch must latch pimpl->dump_failed on mid-run dump failure"
+    grep -Fq 'common_debug_mark_dump_incomplete(' "$patch" || fail "patch must prevent partial dump manifest publication and exit non-zero on failure"
+    grep -Fq 'manifest.tsv.tmp' "$patch" || fail "patch must prevent partial dump manifest publication and exit non-zero on failure"
+    grep -Fq 'std::filesystem::rename(' "$patch" || fail "patch must prevent partial dump manifest publication and exit non-zero on failure"
+    grep -Fq 'std::_Exit(1)' "$patch" || fail "patch must prevent partial dump manifest publication and exit non-zero on failure"
 
     # 5. forjar validate + lint (no remote connection)
-    forjar validate --deny-unknown-fields -f "$cfg" >/dev/null || fail "forjar validate failed on $cfg"
+    forjar validate --deny-unknown-fields --check-templates -f "$cfg" >/dev/null || fail "forjar validate failed on $cfg"
     forjar lint -f "$cfg" >/dev/null || fail "forjar lint failed on $cfg"
 
     # 6. Makefile exposes qwen4-oracle-gx10 target
@@ -71,26 +166,36 @@ run_self_test() {
     trap 'rm -rf "${TD:?}"' EXIT
     local c="$TD/forjar.yaml" p="$TD/eval-callback-bin-dump.patch" m="$TD/Makefile"
     cp "$FORJAR_FILE" "$c"; cp "$PATCH_FILE" "$p"; cp "$MAKEFILE" "$m"
-    # Mutants 1-3: forjar.yaml rules (each keeps earlier checks passing so its own rule fires)
+    # Mutants 1-5: forjar.yaml rules (each keeps earlier checks passing so its own rule fires)
     { cat "$FORJAR_FILE"; printf '# /home/noah/llama.cpp\n'; } > "$c"
     expect_reject 'forbidden-llama-dir' 'touches forbidden ~/llama.cpp path' "$c" "$p" "$m"
     sed "s|$PIN_COMMIT|0000000000000000000000000000000000000000|g" "$FORJAR_FILE" > "$c"
     expect_reject 'wrong-commit' 'missing pinned commit' "$c" "$p" "$m"
     sed 's/llama-debug/llama-other/g' "$FORJAR_FILE" > "$c"
     expect_reject 'missing-llama-debug' 'missing llama-debug target' "$c" "$p" "$m"
+    sed 's|/home/{{machine\.gx10\.user}}/src/qwen4-oracle|/var/''tmp/qwen4-oracle|g' "$FORJAR_FILE" > "$c"
+    expect_reject 'var-tmp-staging' 'must not stage patch under /var/tmp' "$c" "$p" "$m"
+    sed 's/checkout --force --detach/checkout --detach/g' "$FORJAR_FILE" > "$c"
+    expect_reject 'non-reconverging-patch' 'forjar patch/commit re-convergence failed' "$c" "$p" "$m"
     cp "$FORJAR_FILE" "$c"
-    # Mutants 4-6: patch rules (anti-vacuity, non-throwing create_directories, rerun mix-runs guard)
+    # Mutants 6-11: patch rules
     : > "$p"
     expect_reject 'empty-patch' 'patch missing --- a/common/debug.cpp header' "$c" "$p" "$m"
     sed 's/std::error_code/int/g' "$PATCH_FILE" > "$p"
-    expect_reject 'throwing-create-dirs' 'missing std::error_code' "$c" "$p" "$m"
-    sed 's/directory_iterator(env, ec)/directory_iterator(env)/g' "$PATCH_FILE" > "$p"
-    expect_reject 'mix-runs-guard' 'guard against mixing runs' "$c" "$p" "$m"
+    expect_reject 'missing-error-code-type' 'missing std::error_code' "$c" "$p" "$m"
+    sed 's/create_directories(env, ec)/create_directories(env)/g' "$PATCH_FILE" > "$p"
+    expect_reject 'throwing-create-dirs' 'must use error_code create_directories overload' "$c" "$p" "$m"
+    sed 's/name == "manifest.tsv" || //g' "$PATCH_FILE" > "$p"
+    expect_reject 'mix-runs-guard-manifest' 'guard against mixing runs' "$c" "$p" "$m"
+    sed 's/pimpl->dump_failed = true;//g' "$PATCH_FILE" > "$p"
+    expect_reject 'unlatched-mid-run-fail' 'must latch pimpl->dump_failed' "$c" "$p" "$m"
+    sed 's/manifest\.tsv\.tmp/manifest.tsv/g' "$PATCH_FILE" > "$p"
+    expect_reject 'unmarked-partial-dump' 'prevent partial dump manifest publication' "$c" "$p" "$m"
     cp "$PATCH_FILE" "$p"
-    # Mutant 7: Makefile target rule
+    # Mutant 12: Makefile target rule
     : > "$m"
     expect_reject 'empty-Makefile' 'Makefile missing qwen4-oracle-gx10 target' "$c" "$p" "$m"
-    pass "self-test: all 7 known-bad mutants rejected by expected rules"
+    pass "self-test: all 12 known-bad mutants rejected by expected rules"
 }
 
 command -v forjar >/dev/null 2>&1 || fail "forjar binary not found on PATH; install forjar before running this test"
