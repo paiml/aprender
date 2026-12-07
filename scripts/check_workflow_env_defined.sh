@@ -161,6 +161,24 @@ $3"
           it'\''s fine $UNDEF
           1X'
     probe_run fail "case pattern paren inside double-quoted command substitution does not hide var" '          echo "$(case a in a) echo "it'\''s $UNDEF" ;; esac)"'
+    probe_run fail "heredoc to a plain file does not define its NAME= lines" '          cat > f <<EOF
+          NOT_ENV=1
+          EOF
+          echo "$NOT_ENV"'
+    probe fail "inline YAML single-quoted run: is unquoted before shell stripping" "jobs:
+  guard:
+    steps:
+      - run: 'echo \"\$UNDEF\"'"
+    probe_run fail "indented delimiter does not close a plain <<EOF heredoc early" '          cat <<EOF
+            EOF
+          it'\''s
+          EOF
+          echo "$UNDEF"'
+    tab="$(printf '\t')"
+    probe_run fail "tab-indented delimiter closes a <<-EOF heredoc" "          cat <<-'EOF'
+          ${tab}literal \$NOT_A_VAR
+          ${tab}EOF
+          echo \"\$UNDEF\""
 
     # --- must PASS -------------------------------------------------------
     probe pass "job-level env (the fix)" \
@@ -285,6 +303,28 @@ jobs:
           it'\''s $ALSO_NOT_A_VAR
           1X
           echo "$(case a in a) echo '\''$NOT_A_VAR'\'' ;; esac)"'
+
+    probe_run pass "<< inside bare (( )) arithmetic is a shift, not a heredoc" \
+'          (( x = 1 << 2 ))
+          for ((i = 1 << 0; i < 2; i++)); do :; done
+          SHIFTED=1
+          echo "$SHIFTED"'
+    probe_run pass "GITHUB_ENV writes define names: quoted echo/printf and heredoc" \
+'          echo '\''SQ_ENV=bar'\'' >> "$GITHUB_ENV"
+          { echo "DQ_ENV=$VERSION"; printf '\''PF_ENV=%s\n'\'' x; } >> "$GITHUB_ENV"
+          cat >> "$GITHUB_ENV" <<EOF
+          HD_ENV=1
+          ML_ENV<<END
+          EOF
+          echo "$SQ_ENV $DQ_ENV $PF_ENV $HD_ENV $ML_ENV"'
+    probe pass "inline YAML double-quoted run: keeps inner single quotes as shell quotes" "jobs:
+  guard:
+    steps:
+      - run: \"echo '\$NOT_A_VAR'\""
+    probe pass "inline YAML single-quoted run: '' is one literal quote" "jobs:
+  guard:
+    steps:
+      - run: 'echo ''\$NOT_A_VAR'''"
 
     # --- the enumerator itself must be able to produce a row --------------
     n=$((n + 1))

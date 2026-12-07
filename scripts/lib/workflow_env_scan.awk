@@ -50,9 +50,46 @@
         }
     }
 
+    # A line that appends to $GITHUB_ENV defines, for later steps, every NAME it
+    # writes as `NAME=value` or `NAME<<DELIM`.
+    function writes_github_env(s) { return s ~ /(>>?|tee[ \t]+(-a[ \t]+)?)[ \t]*"?\$\{?GITHUB_ENV([^A-Za-z0-9_]|$)/ }
+
+    # `echo 'FOO=bar' >> "$GITHUB_ENV"`: the name sits inside quotes, which the
+    # stripped text blanks, so read it from the raw line.
+    function harvest_env_echo(s, scope,   rest, name) {
+        rest = s
+        while (match(rest, /(^|[ \t;&|{(])(echo|printf)([ \t]+-[A-Za-z]+)*[ \t]+["']?[A-Za-z_][A-Za-z0-9_]*(=|<<)/)) {
+            name = substr(rest, RSTART, RLENGTH)
+            sub(/(=|<<)$/, "", name); sub(/^.*[ \t"']/, "", name)
+            defined[scope "\t" name] = 1
+            rest = substr(rest, RSTART + RLENGTH)
+        }
+    }
+
+    # A YAML-quoted inline `run:` value is unquoted by YAML before bash sees it.
+    function yaml_unquote(s,   i, n, ch, out) {
+        if (match(s, /^'([^']|'')*'/) && substr(s, RLENGTH + 1) ~ /^([ \t]+#.*)?[ \t]*$/) {
+            s = substr(s, 2, RLENGTH - 2); gsub(/''/, "'", s)
+            return s
+        }
+        if (substr(s, 1, 1) != "\"") return s
+        n = length(s); out = ""
+        for (i = 2; i <= n; i++) {
+            ch = substr(s, i, 1)
+            if (ch == "\"") return out
+            if (ch == "\\" && i < n) {
+                ch = substr(s, ++i, 1)
+                if (ch == "t") ch = "\t"
+                else if (ch !~ /["\\\/]/) ch = "\\" ch
+            }
+            out = out ch
+        }
+        return s                          # unterminated: not a one-line scalar
+    }
+
     function reset_run_state() {
         r_in_sq = 0; r_in_dq = 0; r_in_ansic = 0; r_sp = 0
-        r_heredoc = 0; r_hd_delim = ""; r_hd_quoted = 0; r_hd_strip = 0
+        r_heredoc = 0; r_hd_delim = ""; r_hd_quoted = 0; r_hd_strip = 0; r_hd_env = 0
         r_hd_q_head = 1; r_hd_q_tail = 0
     }
 
@@ -60,9 +97,10 @@
         if (r_hd_q_head <= r_hd_q_tail) {
             r_heredoc = 1
             r_hd_delim = r_hd_q_delim[r_hd_q_head]; r_hd_quoted = r_hd_q_quoted[r_hd_q_head]; r_hd_strip = r_hd_q_strip[r_hd_q_head]
+            r_hd_env = r_hd_q_env[r_hd_q_head]
             r_hd_q_head++
         } else {
-            r_heredoc = 0; r_hd_delim = ""; r_hd_quoted = 0; r_hd_strip = 0
+            r_heredoc = 0; r_hd_delim = ""; r_hd_quoted = 0; r_hd_strip = 0; r_hd_env = 0
         }
     }
 
@@ -85,12 +123,15 @@
         if (d == "") return 0
         r_hd_q_tail++
         r_hd_q_delim[r_hd_q_tail] = d; r_hd_q_quoted[r_hd_q_tail] = q; r_hd_q_strip[r_hd_q_tail] = strip
+        r_hd_q_env[r_hd_q_tail] = 0
         return lead + RLENGTH
     }
 
     # Strip shell regions where POSIX sh performs NO parameter expansion.
-    # Quote, ANSI-C, nested `$(...)`/`$((...))` (with `case` pattern `)` tracking),
-    # and FIFO heredoc state persists across lines within a `run:` block.
+    # Quote, ANSI-C, nested `$(...)`/`$((...))`/`((...))` (with `case` pattern
+    # `)` tracking), and FIFO heredoc state persists across lines of a `run:`
+    # block. `s` keeps any indentation beyond the YAML block indent, so a heredoc
+    # delimiter must match exactly (after leading tabs, for `<<-`), as in bash.
     function strip_non_expanding(s,   i, n, ch, prev, nextc, hd_check, adv, is_a, tail, out) {
         n = length(s)
         if (r_heredoc) {
@@ -132,6 +173,9 @@
                 else if (ch == "$" && i < n && substr(s, i + 1, 1) == "(") {
                     is_a = (i + 2 <= n && substr(s, i + 2, 1) == "(") ? 1 : 0
                     push_sub(0, is_a); i += 1 + is_a; out = out (is_a ? "$((" : "$("); prev = "("; continue
+                } else if (ch == "(" && i < n && substr(s, i + 1, 1) == "(" && (i == 1 || prev ~ /[ \t;&|(]/)) {
+                    # `(( x << 2 ))` / `for ((...))`: arithmetic, where << is a shift.
+                    push_sub(0, 1); i++; out = out "(("; prev = "("; continue
                 } else if (ch == "<" && prev != "<" && i < n && substr(s, i + 1, 1) == "<" && (i + 2 > n || substr(s, i + 2, 1) != "<") && !(r_sp > 0 && r_arith[r_sp])) {
                     out = out "<<"
                     adv = parse_heredoc_delim(substr(s, i + 2))
@@ -152,14 +196,17 @@
             }
             prev = ch
         }
-        if (r_hd_q_head <= r_hd_q_tail) dequeue_heredoc()
         return out
     }
 
     # One physical line of shell inside a run: block.
-    function process_run_line(body, scope,   scan, rest, v, was_heredoc) {
+    function process_run_line(body, scope,   scan, rest, v, was_heredoc, q_before, k) {
         if (skip_block) return
         was_heredoc = r_heredoc
+        if (was_heredoc && r_hd_env && match(body, /^[ \t]*[A-Za-z_][A-Za-z0-9_]*(=|<<)/)) {
+            v = substr(body, RSTART, RLENGTH); gsub(/^[ \t]+|(=|<<)$/, "", v)
+            defined[scope "\t" v] = 1
+        }
         if (!was_heredoc && !r_in_sq && !r_in_ansic) harvest_source(body, scope)
         # `${{ ... }}` is a GitHub expression, substituted before bash ever sees
         # the line. Blank it out so its innards are not read as shell variables.
@@ -167,8 +214,16 @@
         while (match(scan, /\$\{\{[^}]*\}\}/)) {
             scan = substr(scan, 1, RSTART - 1) "X" substr(scan, RSTART + RLENGTH)
         }
+        q_before = r_hd_q_tail
         scan = strip_non_expanding(scan)
-        if (!was_heredoc) harvest_assignments(scan, scope)
+        if (!was_heredoc) {
+            harvest_assignments(scan, scope)
+            if (writes_github_env(scan)) {
+                harvest_env_echo(body, scope)
+                for (k = q_before + 1; k <= r_hd_q_tail; k++) r_hd_q_env[k] = 1
+            }
+            if (r_hd_q_head <= r_hd_q_tail) dequeue_heredoc()
+        }
         rest = scan
         while (match(rest, /\$\{[A-Za-z_][A-Za-z0-9_]*[}:#%\/]/)) {
             v = substr(rest, RSTART + 2, RLENGTH - 3)
@@ -195,7 +250,7 @@
         close(path)
     }
 
-    BEGIN { job = ""; in_jobs = 0; env_ind = -1; run_ind = -1; step_shell = ""; reset_run_state() }
+    BEGIN { job = ""; in_jobs = 0; env_ind = -1; run_ind = -1; blk_ind = -1; step_shell = ""; reset_run_state() }
     {
         line = $0; sub(/\r$/, "", line)
         if (line ~ /^[ \t]*$/) next
@@ -204,7 +259,12 @@
 
         # ---- inside a run: block scalar ----------------------------------
         if (run_ind >= 0) {
-            if (ind > run_ind) { process_run_line(body, job); next }
+            if (ind > run_ind) {
+                # Strip only the YAML block indent; deeper indentation is shell text.
+                if (blk_ind < 0) blk_ind = ind
+                process_run_line((ind >= blk_ind) ? substr(line, blk_ind + 1) : body, job)
+                next
+            }
             run_ind = -1
             reset_run_state()
         }
@@ -243,7 +303,7 @@
         if (body ~ /^env[ ]*:/)      { env_ind = ind;     env_scope = job; next }
         if (body ~ /^-[ ]+env[ ]*:/) { env_ind = ind + 2; env_scope = job; next }
         if (match(body, /^-?[ ]*run[ ]*:/)) {
-            run_ind = ind
+            run_ind = ind; blk_ind = -1
             reset_run_state()
             # pwsh/powershell/python/cmd have their own variable scoping; a
             # `$archive` there is not a shell variable at all.
@@ -254,7 +314,7 @@
             inline = substr(body, RSTART + RLENGTH)
             sub(/^[ \t]*/, "", inline)
             if (inline != "" && inline !~ /^[|>][-+0-9]*[ \t]*(#.*)?$/) {
-                process_run_line(inline, job)
+                process_run_line(yaml_unquote(inline), job)
                 reset_run_state()
             }
             next
