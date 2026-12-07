@@ -452,6 +452,9 @@ selftest() {
     bs a_wrong_header_is_a_caller_error 3 "the build history header is not tag, created_at, clean_room" bhdr
     bs a_missing_history_is_a_caller_error 3 "is not a readable file" bnone
     row a_build_streak_without_history_flag_is_a_usage_error 3 "usage: nightly_greens.sh --build-streak --history FILE" -- --build-streak --bogus "$tmp/bgreen"
+    row a_build_streak_with_an_extra_argument_is_a_usage_error 3 "usage: nightly_greens.sh --build-streak --history FILE" -- --build-streak --history "$tmp/bgreen" extra
+    row a_build_streak_without_a_history_file_is_a_usage_error 3 "usage: nightly_greens.sh --build-streak --history FILE" -- --build-streak --history
+    row help_mentions_build_streak 0 "nightly_greens.sh --build-streak --history FILE" -- --help
     printf -- '--- %s/%s rows ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]
 }
