@@ -34,13 +34,17 @@
 # run two extracted lines, one more STRUCTURE row judges both files whole: nothing in either clears
 # the environment or unsets, exports, declares or assigns MODEL_LADDER_CRUX_DIR or CRUX_CERT.
 #
-# MODE. guard_tree runs every scripts/check_*.sh, this one included. REPORT by default (L31: a new
-# check blocks only after three green nights): a wrong row or a surviving mutant prints a REPORT line
-# and exits 0. RELEASE_DRAFT_GATED_ENFORCE=1 makes it exit 1. ENV (rc 2) is rc 2 in both modes.
-# Exit 0 = every row as expected and every mutant killed (or report mode) · 1 = a row or a mutant
-# landed wrong under ENFORCE · 2 = the autopilot has none of the step bodies this table runs, or jq
-# is absent.
+# MODE. guard_tree runs every scripts/check_*.sh, this one included. ENFORCE always (no report-only
+# downgrade; L19 forbids silent report-only gates): a wrong row or a surviving mutant prints FAIL
+# and exits 1. Setting RELEASE_DRAFT_GATED_ENFORCE to anything other than empty or 1 is refused
+# (exit 1). ENV (rc 2) is rc 2.
+# Exit 0 = every row as expected and every mutant killed · 1 = a row or a mutant landed wrong
+# · 2 = the autopilot has none of the step bodies this table runs, or jq is absent.
 set -uo pipefail
+case "${RELEASE_DRAFT_GATED_ENFORCE:-}" in
+  ''|1) ;;
+  *) printf 'FAIL: RELEASE_DRAFT_GATED_ENFORCE=%s refused -- report-only downgrade is not allowed; always enforcing, #4690\n' "$RELEASE_DRAFT_GATED_ENFORCE" >&2; exit 1 ;;
+esac
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 AUTOPILOT="${1:-$HERE/release/autopilot.sh}"
 DRAIN="$HERE/cascade-drain.sh" CASCADE="$HERE/cascade-publish.sh"
@@ -48,12 +52,11 @@ command -v jq > /dev/null || { printf 'ENV   jq is not on PATH: the stub cannot 
 T=$(mktemp -d) || exit 2
 trap 'rm -rf "${T:?}"' EXIT
 
-# finish BAD: the verdict in the current mode (see MODE above).
+# finish BAD: fail-closed verdict (see MODE above).
 finish() {
   [ "$1" = 0 ] && exit 0
-  [ "${RELEASE_DRAFT_GATED_ENFORCE:-0}" = 1 ] && exit 1
-  printf 'REPORT: a row or a mutant landed wrong -- report mode (L31: blocks only after three green nights; RELEASE_DRAFT_GATED_ENFORCE=1 enforces), #4690\n'
-  exit 0
+  printf 'FAIL: a row or a mutant landed wrong (#4690)\n' >&2
+  exit 1
 }
 mkdir -p "$T/bin"
 
@@ -146,6 +149,9 @@ structure() {
       if (!ok) printf "STEPS cleanroom=%d assets=%d preflight=%d publish=%d; file lines %d %d %d %d", p["cleanroom"], p["assets"], p["preflight"], p["publish"], f["cleanroom"], f["assets"], f["preflight"], f["publish"]
     }' "$ap")
   srow structure_publish_after_its_gates "$order"
+  # FS-1540 E: the publish edit marks the release Latest (a draft made public otherwise leaves releases/latest on the old tag)
+  hits=$(awk '/^publish_release\(\) \{/,/^\}/' "$ap" | grep -E 'gh release edit .*--draft=false' | grep -vF -- '--latest' | head -n 3 | tr '\n' ' ')
+  srow structure_publish_marks_the_release_latest "$hits"
   # D4: the receipts reach the preflight only if nothing between resets them. The cascade rows run two
   # extracted lines, so this judges the WHOLE drain and cascade-publish.sh: no `env -i` (or `env -`),
   # and no unset, export, declaration, assignment or `env -u` of MODEL_LADDER_CRUX_DIR or CRUX_CERT
@@ -361,6 +367,7 @@ mutant assets-unchecked    's/^    \[ "\$rc" -eq 0 \] || die "check_release_asse
 mutant assets-env-is-ok    's/^    \[ "\$rc" -eq 0 \] || die "check_release_assets.sh \$t/    [ "$rc" -ne 1 ] || die "check_release_assets.sh $t/'
 mutant draft-unchecked     's/^    \[ "\$d" = true \] || die/    true || die/'
 mutant edit-failure-ignored '/gh release edit "\$t" --repo "\$REPO" --draft=false/s/|| die "publishing the draft \$t failed"/|| true/'
+mutant latest-dropped        '/gh release edit "\$t" --repo "\$REPO" --draft=false/s/ --latest//'
 mutant api-public-in-tag   '/^  say "DRAFTED/i\  gh api -X PATCH "repos/$REPO/releases/1" -f draft=false >> "$LOG" 2>\&1'
 mutant edit-in-dryrun      '/^if run_step dryrun; then$/a\  gh release edit "$T" --repo "$REPO" --draft=false >> "$LOG" 2>\&1'
 mutant publish-in-preflight '/^  printf .PASS %s %s\\n. "\$T" "\$MC" > "\$AP\/preflight-pass"/i\  publish_release "$T" "$MC"'

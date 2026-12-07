@@ -612,7 +612,7 @@ pub mod llm;
 pub use accessibility::{
     AccessibilityAudit, AccessibilityConfig, AccessibilityIssue, AccessibilityValidator, Color,
     ContrastAnalysis, ContrastPair, FlashDetector, FlashResult, FocusConfig, KeyboardIssue,
-    Severity, MIN_CONTRAST_LARGE, MIN_CONTRAST_NORMAL, MIN_CONTRAST_UI,
+    Severity, MIN_CONTRAST_LARGE, MIN_CONTRAST_NORMAL, MIN_CONTRAST_UI, MIN_TARGET_SIZE_CSS_PX,
 };
 pub use animation::{
     sample_easing, verify_easing, verify_events, verify_timeline, AnimationEvent,

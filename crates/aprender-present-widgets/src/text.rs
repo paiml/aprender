@@ -1,7 +1,7 @@
 //! Text widget for displaying text content.
 
 use presentar_core::{
-    widget::{FontStyle, FontWeight, LayoutResult, TextStyle},
+    widget::{AccessibleRole, FontStyle, FontWeight, LayoutResult, TextStyle},
     Brick, BrickAssertion, BrickBudget, BrickVerification, Canvas, Color, Constraints, Event, Rect,
     Size, TypeId, Widget,
 };
@@ -62,6 +62,12 @@ impl Text {
             self.heading_level = Some(level);
         }
         self
+    }
+
+    /// Heading level (1..=6) if set.
+    #[must_use]
+    pub const fn heading_level(&self) -> Option<u8> {
+        self.heading_level
     }
 
     /// Set text color.
@@ -181,6 +187,14 @@ impl Widget for Text {
 
     fn children_mut(&mut self) -> &mut [Box<dyn Widget>] {
         &mut []
+    }
+
+    fn accessible_role(&self) -> AccessibleRole {
+        if self.heading_level.is_some() {
+            AccessibleRole::Heading
+        } else {
+            AccessibleRole::Generic
+        }
     }
 
     fn test_id(&self) -> Option<&str> {

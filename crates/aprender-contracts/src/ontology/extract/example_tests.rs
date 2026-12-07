@@ -141,7 +141,7 @@ fn every_example_is_one_well_formed_node() {
     let nodes: BTreeSet<String> = g
         .iter()
         .filter(|t| t.predicate == RDF_TYPE && t.object == Term::iri(ont("Example")))
-        .map(|t| t.subject.clone())
+        .filter_map(|t| t.subject.as_iri().map(str::to_string))
         .collect();
     assert_eq!(nodes.len(), 4);
     for n in &nodes {

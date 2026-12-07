@@ -91,7 +91,7 @@ fn the_fixture_is_green_three_nodes_two_names() {
     let pv = node("aprender-contracts-cli", "pv");
     assert_eq!(
         g.instances_of(&bin("target/aprender-contracts-cli/pv")),
-        [pv.as_str()]
+        [&Term::iri(pv.clone())]
     );
     assert_eq!(g.objects(&pv, &bin("auditRow")).len(), 2);
     // the bare `apr --version` row and the flag after `apr serve` join as the binary and `serve`, not orphans
@@ -127,8 +127,8 @@ fn falsify_bin_002_the_apr_pair_is_two_nodes() {
     let a = node("apr-cli", "apr");
     let b = node("aprender", "apr");
     assert_ne!(a, b);
-    assert!(g.instances_of(&ont("Binary")).contains(&a.as_str()));
-    assert!(g.instances_of(&ont("Binary")).contains(&b.as_str()));
+    assert!(g.instances_of(&ont("Binary")).contains(&&Term::iri(a)));
+    assert!(g.instances_of(&ont("Binary")).contains(&&Term::iri(b)));
     // the mutation: an IRI from bin:name alone yields one node per name, one short of the census
     assert_eq!(s.names + 1, s.census.unwrap());
 }

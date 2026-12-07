@@ -1,15 +1,18 @@
-//! ONT-001 §5 ONT-4b, R-15 — deterministic RDF: an in-memory graph and its N-Triples serialization.
+//! ONT-001 §5 ONT-4b, R-15, PVSHACL-001 A1 — deterministic RDF: an in-memory graph and its N-Triples
+//! serialization.
 //!
-//! **No blank nodes, ever.** Every subject is an IRI under `https://ont.paiml.dev/v1alpha1/{contract,symbol,world,
-//! agent,doc}/<id>`, every object is an IRI or a typed literal, and the serialization is the graph's triples in
-//! byte order — so two extractions of the same corpus are byte-identical and a sha over the file is a content
-//! address (R-15; `pv extract` computes it). This is the whole reason the writer is in-house rather than a crate:
-//! R-13 forbids third-party RDF in the gate path, and a few hundred lines that do exactly one thing are easier to
-//! keep deterministic than a library that does everything.
+//! `pv extract` emits **no blank nodes** (R-15): every extracted subject is an IRI under
+//! `https://ont.paiml.dev/v1alpha1/{contract,symbol,world,agent,doc}/<id>`, every object is an IRI or a
+//! typed literal, and the serialization is the graph's triples in canonical order — so two extractions of the
+//! same corpus are byte-identical and a sha over the file is a content address (`pv extract` computes it).
+//!
+//! Blank nodes ([`Term::Blank`]) enter via external Turtle / SHACL inputs and are allocated through a single
+//! monotonic [`BlankAllocator`] per invocation so nodes across multiple files never collide (PVSHACL-001 §2).
+//! R-13 forbids third-party RDF crates in the gate path.
 //!
 //! The vocabulary lives here too, as functions rather than strings, so a predicate is spelled once.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// The ontology's IRI root. Everything the extractors emit is under it.
@@ -21,14 +24,21 @@ pub const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
 pub const XSD_BOOLEAN: &str = "http://www.w3.org/2001/XMLSchema#boolean";
 pub const XSD_DOUBLE: &str = "http://www.w3.org/2001/XMLSchema#double";
 
-/// A term: an IRI or a typed literal. There is no blank-node variant, by construction.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// An RDF term: a blank node, an IRI, or a typed literal.
+///
+/// Variant order fixes the canonical total order (`Blank < Iri < Literal`, PVSHACL-001 §2).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Term {
+    Blank(u32),
     Iri(String),
     Literal { value: String, datatype: String },
 }
 
 impl Term {
+    #[must_use]
+    pub fn blank(id: u32) -> Self {
+        Self::Blank(id)
+    }
     #[must_use]
     pub fn iri(s: impl Into<String>) -> Self {
         Self::Iri(s.into())
@@ -70,19 +80,32 @@ impl Term {
             datatype: XSD_INTEGER.to_string(),
         }
     }
+    /// The blank-node id, when this term is one.
+    #[must_use]
+    pub fn as_blank(&self) -> Option<u32> {
+        match self {
+            Self::Blank(id) => Some(*id),
+            Self::Iri(_) | Self::Literal { .. } => None,
+        }
+    }
+    /// Whether this term is a blank node.
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        matches!(self, Self::Blank(_))
+    }
     /// The IRI, when this term is one.
     #[must_use]
     pub fn as_iri(&self) -> Option<&str> {
         match self {
             Self::Iri(s) => Some(s),
-            Self::Literal { .. } => None,
+            Self::Blank(_) | Self::Literal { .. } => None,
         }
     }
     /// The literal's lexical value, when this term is one.
     #[must_use]
     pub fn as_literal(&self) -> Option<(&str, &str)> {
         match self {
-            Self::Iri(_) => None,
+            Self::Blank(_) | Self::Iri(_) => None,
             Self::Literal { value, datatype } => Some((value, datatype)),
         }
     }
@@ -91,6 +114,7 @@ impl Term {
 impl fmt::Display for Term {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Blank(id) => write!(f, "_:b{id}"),
             Self::Iri(s) => write!(f, "<{s}>"),
             Self::Literal { value, datatype } => {
                 write!(f, "\"{}\"^^<{datatype}>", escape_literal(value))
@@ -99,15 +123,87 @@ impl fmt::Display for Term {
     }
 }
 
+/// Monotonic blank-node allocator shared across all `--shapes` and `--data` inputs in one invocation.
+///
+/// Use [`BlankAllocator::scope`] once per input file so document-local `_:label` names repeat within a
+/// file while remaining strictly disjoint across files (PVSHACL-001 §2, A1).
+#[derive(Debug, Default)]
+pub struct BlankAllocator {
+    next: u64,
+}
+
+impl BlankAllocator {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn next_id(&mut self) -> u32 {
+        let id =
+            u32::try_from(self.next).expect("blank node allocator overflow (exceeded u32::MAX)");
+        self.next += 1;
+        id
+    }
+
+    /// Allocate the next fresh blank node (`Term::Blank(id)`).
+    #[must_use]
+    pub fn fresh(&mut self) -> Term {
+        Term::Blank(self.next_id())
+    }
+
+    /// Total number of blank nodes allocated so far in this invocation.
+    #[must_use]
+    pub fn allocated(&self) -> u64 {
+        self.next
+    }
+
+    /// Open a per-document label scope backed by this invocation-wide allocator.
+    #[must_use]
+    pub fn scope(&mut self) -> BlankScope<'_> {
+        BlankScope {
+            alloc: self,
+            labels: BTreeMap::new(),
+        }
+    }
+}
+
+/// Per-document blank-node label scope backed by an invocation-wide [`BlankAllocator`].
+#[derive(Debug)]
+pub struct BlankScope<'a> {
+    alloc: &'a mut BlankAllocator,
+    labels: BTreeMap<String, u32>,
+}
+
+impl BlankScope<'_> {
+    /// Allocate an anonymous blank node (e.g. `[ ... ]` or a list cell `( ... )`).
+    #[must_use]
+    pub fn fresh(&mut self) -> Term {
+        self.alloc.fresh()
+    }
+
+    /// Resolve a document-local `_:name` label within this file; allocates a fresh id on first sight.
+    #[must_use]
+    pub fn label(&mut self, name: &str) -> Term {
+        let id = if let Some(&id) = self.labels.get(name) {
+            id
+        } else {
+            let id = self.alloc.next_id();
+            self.labels.insert(name.to_string(), id);
+            id
+        };
+        Term::Blank(id)
+    }
+}
+
 /// One triple. `Ord` is derived, so a `BTreeSet<Triple>` IS the canonical order.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Triple {
-    pub subject: String,
+    pub subject: Term,
     pub predicate: String,
     pub object: Term,
 }
 
-/// A graph: a set of triples. Insertion order is irrelevant; the serialization is byte order.
+/// A graph: a set of triples. Insertion order is irrelevant; the serialization is canonical order.
 #[derive(Debug, Default, Clone)]
 pub struct Graph {
     triples: BTreeSet<Triple>,
@@ -125,7 +221,22 @@ impl Graph {
         object: Term,
     ) {
         self.triples.insert(Triple {
-            subject: subject.into(),
+            subject: Term::Iri(subject.into()),
+            predicate: predicate.into(),
+            object,
+        });
+    }
+    /// Insert a triple whose subject is a [`Term`] (`Term::Iri` or `Term::Blank`).
+    ///
+    /// # Panics
+    /// Panics if `subject` is a [`Term::Literal`] (RDF 1.1 forbids literal subjects).
+    pub fn insert_term(&mut self, subject: Term, predicate: impl Into<String>, object: Term) {
+        assert!(
+            !matches!(subject, Term::Literal { .. }),
+            "RDF triple subject must be an IRI or blank node, not a literal"
+        );
+        self.triples.insert(Triple {
+            subject,
             predicate: predicate.into(),
             object,
         });
@@ -141,58 +252,72 @@ impl Graph {
     pub fn is_empty(&self) -> bool {
         self.triples.is_empty()
     }
+    /// Whether any triple in this graph carries a blank node in subject or object position.
+    #[must_use]
+    pub fn has_blank_nodes(&self) -> bool {
+        self.triples
+            .iter()
+            .any(|t| t.subject.is_blank() || t.object.is_blank())
+    }
     pub fn iter(&self) -> impl Iterator<Item = &Triple> {
         self.triples.iter()
     }
-    /// Subjects with `rdf:type <class>`, in byte order.
+    /// All subjects (IRI or blank node) with `rdf:type <class>`, in canonical term order.
     #[must_use]
-    pub fn instances_of(&self, class: &str) -> Vec<&str> {
+    pub fn instances_of(&self, class: &str) -> Vec<&Term> {
         self.triples
             .iter()
             .filter(|t| t.predicate == RDF_TYPE && t.object.as_iri() == Some(class))
-            .map(|t| t.subject.as_str())
+            .map(|t| &t.subject)
             .collect()
     }
-    /// Objects of `<subject> <predicate> ?o`, in byte order. A range scan: `Triple`'s derived order is
-    /// (subject, predicate, object) and `Term::Iri("")` is the least term, so the block for one
-    /// (subject, predicate) is contiguous and starts at that bound — O(log n + k), not a pass over the graph
-    /// (the validator asks this once per property per focus node: 1 700 focus nodes over 15 000 triples).
+    /// Objects of `<subject> <predicate> ?o` for an IRI subject, in canonical term order.
     #[must_use]
     pub fn objects(&self, subject: &str, predicate: &str) -> Vec<&Term> {
+        self.objects_of(&Term::Iri(subject.to_string()), predicate)
+    }
+    /// Objects of `<subject> <predicate> ?o` for any subject term (IRI or blank node), in canonical
+    /// term order. A range scan: `Triple`'s derived order is `(subject, predicate, object)` and
+    /// `Term::Blank(0)` is the least term, so the block for one `(subject, predicate)` is contiguous
+    /// and starts at that bound — O(log n + k), not a pass over the graph.
+    #[must_use]
+    pub fn objects_of(&self, subject: &Term, predicate: &str) -> Vec<&Term> {
         let from = Triple {
-            subject: subject.to_string(),
+            subject: subject.clone(),
             predicate: predicate.to_string(),
-            object: Term::Iri(String::new()),
+            object: Term::Blank(0),
         };
         self.triples
             .range(from..)
-            .take_while(|t| t.subject == subject && t.predicate == predicate)
+            .take_while(|t| &t.subject == subject && t.predicate == predicate)
             .map(|t| &t.object)
             .collect()
     }
-    /// Every predicate used on `subject`, unique, in byte order (the same range scan, over the subject).
+    /// Every predicate used on an IRI `subject`, unique, in byte order.
     #[must_use]
     pub fn predicates_of(&self, subject: &str) -> BTreeSet<&str> {
+        self.predicates_of_term(&Term::Iri(subject.to_string()))
+    }
+    /// Every predicate used on `subject` (IRI or blank node), unique, in byte order.
+    #[must_use]
+    pub fn predicates_of_term(&self, subject: &Term) -> BTreeSet<&str> {
         let from = Triple {
-            subject: subject.to_string(),
+            subject: subject.clone(),
             predicate: String::new(),
-            object: Term::Iri(String::new()),
+            object: Term::Blank(0),
         };
         self.triples
             .range(from..)
-            .take_while(|t| t.subject == subject)
+            .take_while(|t| &t.subject == subject)
             .map(|t| t.predicate.as_str())
             .collect()
     }
-    /// The N-Triples document: one line per triple, byte order, LF, trailing newline.
+    /// The N-Triples document: one line per triple, canonical order, LF, trailing newline.
     #[must_use]
     pub fn to_ntriples(&self) -> String {
         let mut out = String::new();
         for t in &self.triples {
-            out.push_str(&format!(
-                "<{}> <{}> {} .\n",
-                t.subject, t.predicate, t.object
-            ));
+            out.push_str(&format!("{} <{}> {} .\n", t.subject, t.predicate, t.object));
         }
         out
     }
@@ -315,8 +440,172 @@ mod tests {
             ont("depends_on"),
             Term::iri(iri("contract", "d")),
         );
-        assert_eq!(g.instances_of(&ont("Contract")), vec![c.as_str()]);
+        assert_eq!(
+            g.instances_of(&ont("Contract")),
+            vec![&Term::iri(c.clone())]
+        );
         assert_eq!(g.objects(&c, &ont("depends_on")).len(), 1);
         assert_eq!(g.predicates_of(&c).len(), 2);
+    }
+
+    #[test]
+    fn blank_term_display_accessors_and_canonical_order() {
+        let b0 = Term::blank(0);
+        let b2 = Term::Blank(2);
+        let b10 = Term::Blank(10);
+        let iri_empty = Term::iri("");
+        let iri_a = Term::iri("urn:a");
+        let lit_int = Term::integer(1);
+        let lit_str = Term::string("1");
+
+        assert_eq!(b0.to_string(), "_:b0");
+        assert_eq!(b10.to_string(), "_:b10");
+        assert!(b0.is_blank());
+        assert_eq!(b0.as_blank(), Some(0));
+        assert_eq!(b0.as_iri(), None);
+        assert_eq!(b0.as_literal(), None);
+
+        assert!(!iri_a.is_blank());
+        assert_eq!(iri_a.as_blank(), None);
+        assert!(!lit_str.is_blank());
+        assert_eq!(lit_str.as_blank(), None);
+
+        // Total order: Blank (numeric) < Iri < Literal (PVSHACL-001 §2).
+        let ordered = [b0, b2, b10, iri_empty, iri_a, lit_int, lit_str];
+        for pair in ordered.windows(2) {
+            assert!(pair[0] < pair[1], "{:?} must be < {:?}", pair[0], pair[1]);
+        }
+    }
+
+    #[test]
+    fn blank_allocator_keeps_multi_file_bnodes_disjoint() {
+        let mut alloc = BlankAllocator::new();
+        let load = |alloc: &mut BlankAllocator, tag: &str| {
+            let mut s = alloc.scope();
+            let b0 = s.label("b0");
+            let node = s.label("node");
+            let anon = s.fresh();
+            assert_eq!(
+                s.label("b0"),
+                b0,
+                "same label in {tag} resolves identically"
+            );
+            let mut g = Graph::new();
+            g.insert_term(b0.clone(), "urn:from", Term::string(tag));
+            g.insert_term(node.clone(), "urn:child", anon.clone());
+            let ids: BTreeSet<u32> = [&b0, &node, &anon]
+                .into_iter()
+                .filter_map(Term::as_blank)
+                .collect();
+            assert_eq!(ids.len(), 3);
+            (g, b0, ids)
+        };
+
+        let (g1, f1_b0, ids1) = load(&mut alloc, "file1");
+        let (g2, f2_b0, ids2) = load(&mut alloc, "file2");
+        let (g3, f3_b0, ids3) = load(&mut alloc, "file3");
+
+        assert_eq!(alloc.allocated(), 9);
+        assert!(ids1.is_disjoint(&ids2) && ids1.is_disjoint(&ids3) && ids2.is_disjoint(&ids3));
+
+        let mut merged = Graph::new();
+        for g in [&g1, &g2, &g3] {
+            merged.extend(g);
+        }
+        assert_eq!(merged.len(), g1.len() + g2.len() + g3.len());
+        for (b0, tag) in [(&f1_b0, "file1"), (&f2_b0, "file2"), (&f3_b0, "file3")] {
+            assert_eq!(merged.objects_of(b0, "urn:from"), vec![&Term::string(tag)]);
+        }
+
+        // Falsifier contrast: two separate allocators collide on the same parse-order label.
+        assert_eq!(
+            BlankAllocator::new().scope().label("b0"),
+            BlankAllocator::new().scope().label("b0")
+        );
+    }
+
+    #[test]
+    fn blank_subjects_and_objects_query_and_serialize_deterministically() {
+        let mut alloc = BlankAllocator::new();
+        let b0 = alloc.fresh();
+        let b1 = alloc.fresh();
+
+        let mut a = Graph::new();
+        assert!(!a.has_blank_nodes());
+        a.insert("urn:s", "urn:p", b0.clone());
+        assert!(a.has_blank_nodes(), "blank in object position is detected");
+        a.insert("urn:s", "urn:p", Term::iri("urn:z"));
+        a.insert("urn:s", RDF_TYPE, Term::iri("urn:C"));
+        a.insert_term(b0.clone(), RDF_TYPE, Term::iri("urn:C"));
+        a.insert_term(b0.clone(), "urn:next", b1.clone());
+
+        let mut b = Graph::new();
+        b.insert_term(b0.clone(), "urn:next", b1.clone());
+        b.insert_term(b0.clone(), RDF_TYPE, Term::iri("urn:C"));
+        b.insert("urn:s", RDF_TYPE, Term::iri("urn:C"));
+        b.insert("urn:s", "urn:p", Term::iri("urn:z"));
+        b.insert("urn:s", "urn:p", b0.clone());
+
+        assert_eq!(a.to_ntriples(), b.to_ntriples());
+        let nt = a.to_ntriples();
+        assert!(
+            nt.starts_with("_:b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:C> .\n")
+        );
+        assert!(nt.contains("_:b0 <urn:next> _:b1 .\n"));
+        assert!(nt.contains("<urn:s> <urn:p> _:b0 .\n"));
+
+        // Range scans on IRI subjects must still include Blank objects (Blank < Iri).
+        assert_eq!(a.objects("urn:s", "urn:p"), vec![&b0, &Term::iri("urn:z")]);
+        assert!(a.predicates_of("urn:s").contains("urn:p"));
+        assert_eq!(a.objects_of(&b0, "urn:next"), vec![&b1]);
+        assert_eq!(
+            a.predicates_of_term(&b0),
+            BTreeSet::from([RDF_TYPE, "urn:next"])
+        );
+        assert_eq!(a.instances_of("urn:C"), vec![&b0, &Term::iri("urn:s")]);
+
+        let mut subject_only_blank = Graph::new();
+        subject_only_blank.insert_term(b1, "urn:k", Term::string("v"));
+        assert!(
+            subject_only_blank.has_blank_nodes(),
+            "blank in subject position is detected"
+        );
+    }
+
+    #[test]
+    fn instances_of_includes_blank_node_subjects() {
+        let mut g = Graph::new();
+        g.insert_term(Term::blank(0), RDF_TYPE, Term::iri("urn:C"));
+        g.insert("urn:s", RDF_TYPE, Term::iri("urn:C"));
+        assert_eq!(
+            g.instances_of("urn:C").len(),
+            2,
+            "instances_of must not silently drop blank-node subjects"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "RDF triple subject must be an IRI or blank node")]
+    fn insert_term_rejects_literal_subject() {
+        let mut g = Graph::new();
+        g.insert_term(Term::string("bad"), "urn:p", Term::iri("urn:o"));
+    }
+
+    #[test]
+    fn blank_allocator_issues_u32_max_before_overflow() {
+        let mut alloc = BlankAllocator {
+            next: u64::from(u32::MAX),
+        };
+        assert_eq!(alloc.fresh(), Term::Blank(u32::MAX));
+        assert_eq!(alloc.allocated(), u64::from(u32::MAX) + 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "blank node allocator overflow")]
+    fn blank_allocator_overflow_panics() {
+        let mut alloc = BlankAllocator {
+            next: u64::from(u32::MAX) + 1,
+        };
+        let _ = alloc.fresh();
     }
 }
