@@ -58,7 +58,8 @@ closed_ast_enums!(
         ThisRebound => "this-rebound", ThisInSubquery => "this-in-subquery",
         UnsupportedPath => "unsupported-path", UnsupportedFunction => "unsupported-function",
         InvalidPrefixDeclaration => "invalid-prefix-declaration",
-        DuplicatePrefix => "duplicate-prefix", UnresolvedImport => "unresolved-import";
+        DuplicatePrefix => "duplicate-prefix", UnresolvedImport => "unresolved-import",
+        TooDeep => "too-deep", InvalidIri => "invalid-iri";
     builtins:
         If => (If, 3, 3), Coalesce => (Coalesce, 1, usize::MAX), Abs => (Abs, 1, 1),
         Round => (Round, 1, 1), Concat => (Concat, 0, usize::MAX), Bound => (Bound, 1, 1),
@@ -105,6 +106,17 @@ fn err_at(kind: RefusalKind, span: Span, msg: impl Into<String>) -> ParseError {
         kind,
         span: Some(span),
         message: msg.into(),
+    }
+}
+fn checked_iri(iri: String, span: Span) -> Result<(String, Span), ParseError> {
+    if is_absolute_iri(&iri) {
+        Ok((iri, span))
+    } else {
+        Err(err_at(
+            R::InvalidIri,
+            span,
+            format!("`{iri}` is not an absolute IRI"),
+        ))
     }
 }
 fn err_none(kind: RefusalKind, msg: impl Into<String>) -> ParseError {
@@ -237,6 +249,7 @@ pub fn parse_query_with_prefixes(
     Parser {
         tokens,
         pos: 0,
+        depth: 0,
         prefixes: declared.clone(),
     }
     .parse_query()
@@ -305,7 +318,7 @@ fn record_declare(
     }
     let pfx = single_typed_lit(g, decl, SH_PREFIX, XSD_STRING)?;
     let ns = single_typed_lit(g, decl, SH_NAMESPACE, XSD_ANY_URI)?;
-    if !is_valid_prefix(pfx) || ns.is_empty() {
+    if !is_valid_prefix(pfx) || !is_absolute_iri(ns) {
         return Err(err_none(
             R::InvalidPrefixDeclaration,
             format!("bad declare `{pfx}`"),
@@ -336,6 +349,26 @@ fn single_typed_lit<'a>(g: &'a Graph, s: &Term, p: &str, dt: &str) -> Result<&'a
             format!("`{p}` needs `{dt}`"),
         )),
     }
+}
+
+/// Maximum syntactic nesting (groups, parentheses, unary chains) before a named refusal.
+const MAX_DEPTH: usize = 128;
+
+/// RFC 3986 absolute IRI check: `scheme:` then no controls, space or `<>"{}|\^`` characters.
+fn is_absolute_iri(s: &str) -> bool {
+    let Some((scheme, _)) = s.split_once(':') else {
+        return false;
+    };
+    scheme
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && !s
+            .chars()
+            .any(|c| c <= ' ' || matches!(c, '<' | '>' | '"' | '{' | '}' | '|' | '\\' | '^' | '`'))
 }
 
 fn is_valid_prefix(s: &str) -> bool {
@@ -399,10 +432,25 @@ impl SubqueryScan {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    depth: usize,
     prefixes: BTreeMap<String, String>,
 }
 
 impl Parser {
+    /// Run `f` one nesting level deeper; refuse (never overflow the stack) past `MAX_DEPTH`.
+    fn nested<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        if self.depth >= MAX_DEPTH {
+            return Err(self.fail(R::TooDeep, format!("nesting deeper than {MAX_DEPTH}")));
+        }
+        self.depth += 1;
+        let out = f(self);
+        self.depth -= 1;
+        out
+    }
+
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.pos)
     }
@@ -466,15 +514,16 @@ impl Parser {
             Some(Token {
                 kind: TokenKind::Iri(iri),
                 span,
-            }) => Ok((iri, span)),
+            }) => checked_iri(iri, span),
             Some(Token {
                 kind: TokenKind::PrefixedName(p, l),
                 span,
-            }) => self
-                .prefixes
-                .get(&p)
-                .map(|ns| (format!("{ns}{l}"), span))
-                .ok_or_else(|| err_at(R::UnresolvedPrefix, span, format!("undeclared `{p}:`"))),
+            }) => {
+                let ns = self.prefixes.get(&p).ok_or_else(|| {
+                    err_at(R::UnresolvedPrefix, span, format!("undeclared `{p}:`"))
+                })?;
+                checked_iri(format!("{ns}{l}"), span)
+            }
             _ => Err(err_at(R::Syntax, sp, "expected IRI")),
         }
     }
@@ -500,6 +549,7 @@ impl Parser {
             else {
                 return Err(err_at(R::Syntax, nsp, "expected namespace IRI"));
             };
+            checked_iri(ns.clone(), nsp)?;
             self.prefixes.insert(pfx, ns);
         }
         let projection = self.parse_select()?;
@@ -568,6 +618,10 @@ impl Parser {
     }
 
     fn parse_group(&mut self) -> Result<Vec<Pattern>, ParseError> {
+        self.nested(Self::parse_group_inner)
+    }
+
+    fn parse_group_inner(&mut self) -> Result<Vec<Pattern>, ParseError> {
         self.expect_p(Punct::LBrace)?;
         if self.at_kw(Keyword::Select) {
             return Err(self.refuse_subquery());
@@ -946,7 +1000,7 @@ impl Parser {
     }
 
     fn parse_expr(&mut self, allow_agg: bool) -> Result<Expr, ParseError> {
-        self.parse_bp(1, allow_agg)
+        self.nested(|p| p.parse_bp(1, allow_agg))
     }
 
     fn parse_bp(&mut self, min_bp: u8, allow_agg: bool) -> Result<Expr, ParseError> {
@@ -1021,6 +1075,10 @@ impl Parser {
     }
 
     fn parse_unary(&mut self, allow_agg: bool) -> Result<Expr, ParseError> {
+        self.nested(|p| p.parse_unary_inner(allow_agg))
+    }
+
+    fn parse_unary_inner(&mut self, allow_agg: bool) -> Result<Expr, ParseError> {
         let op = if self.eat_p(Punct::Bang) {
             Some(UnaryOp::Not)
         } else if self.eat_p(Punct::Plus) {

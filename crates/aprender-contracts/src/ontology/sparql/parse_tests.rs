@@ -399,3 +399,93 @@ fn refuses_appendix_a_this_violations_and_unsupported_features() {
     assert!(q_empty_in.group_by.is_empty());
     assert_eq!(q_empty_in.having.len(), 1);
 }
+
+#[test]
+fn refuses_deep_nesting_instead_of_overflowing_the_stack() {
+    let p = ex_prefixes();
+    let n = 10_000;
+    let cases = [
+        format!(
+            "SELECT $this WHERE {{ FILTER {}1{} }}",
+            "(".repeat(n),
+            ")".repeat(n)
+        ),
+        format!("SELECT $this WHERE {{ FILTER ({}?x) }}", "!".repeat(n)),
+        format!(
+            "SELECT $this WHERE {}$this ex:p ?x{}",
+            "{".repeat(n),
+            "}".repeat(n)
+        ),
+        format!(
+            "SELECT $this WHERE {{ {} $this ex:p ?x {} }}",
+            "OPTIONAL {".repeat(n),
+            "}".repeat(n)
+        ),
+        format!(
+            "SELECT $this WHERE {{ FILTER EXISTS {}$this ex:p ?x{} }}",
+            "{ FILTER EXISTS ".repeat(n),
+            "}".repeat(n)
+        ),
+    ];
+    for q in cases {
+        let err = parse_query_with_prefixes(&q, &p).expect_err("deep nesting must be refused");
+        assert_eq!(err.kind, RefusalKind::TooDeep, "got: {err}");
+        assert!(err.span.is_some());
+    }
+    // Moderate nesting stays valid.
+    let ok = format!(
+        "SELECT $this WHERE {{ $this ex:p ?x . FILTER {}?x{} }}",
+        "(".repeat(20),
+        ")".repeat(20)
+    );
+    parse_query_with_prefixes(&ok, &p).expect("20 nested parens are fine");
+}
+
+#[test]
+fn refuses_non_absolute_or_malformed_iris() {
+    let p = ex_prefixes();
+    for q in [
+        "SELECT $this WHERE { $this <rel> ?v }",
+        "SELECT $this WHERE { $this <#frag> ?v }",
+        "SELECT $this WHERE { $this <urn:a b> ?v }",
+        "PREFIX bad: <not-absolute> SELECT $this WHERE { $this bad:p ?v }",
+        "PREFIX bad: <> SELECT $this WHERE { $this bad:p ?v }",
+        "SELECT $this WHERE { $this ex:p ?v . FILTER (?v = <rel>) }",
+    ] {
+        let err = parse_query_with_prefixes(q, &p).expect_err(q);
+        assert!(
+            matches!(err.kind, RefusalKind::InvalidIri | RefusalKind::Lex),
+            "{q}: got {err}"
+        );
+    }
+    let err = parse_query_with_prefixes("SELECT $this WHERE { $this <rel> ?v }", &p).unwrap_err();
+    assert_eq!(err.kind, RefusalKind::InvalidIri);
+    // Absolute IRIs of any scheme remain accepted.
+    parse_query_with_prefixes("SELECT $this WHERE { $this <urn:x:y> ?v }", &p).expect("urn ok");
+    // A malformed pre-declared namespace is refused when it is used.
+    let bad = BTreeMap::from([("ex".to_string(), "ex ns".to_string())]);
+    let err = parse_query_with_prefixes("SELECT $this WHERE { $this ex:p ?v }", &bad)
+        .expect_err("bad namespace");
+    assert_eq!(err.kind, RefusalKind::InvalidIri);
+}
+
+#[test]
+fn refuses_malformed_sh_namespace() {
+    let mut alloc = BlankAllocator::new();
+    let mut scope = alloc.scope();
+    let c = Term::iri("http://example.org/c");
+    for ns in ["not an iri", "ex ns", "relative/path", "", "http://a/<b>"] {
+        let mut g = Graph::new();
+        let ont = Term::iri("http://example.org/ont");
+        let d = scope.fresh();
+        g.insert_term(c.clone(), SH_PREFIXES, ont.clone());
+        g.insert_term(ont, SH_DECLARE, d.clone());
+        g.insert_term(d.clone(), SH_PREFIX, Term::string("ex"));
+        g.insert_term(d, SH_NAMESPACE, any_uri(ns));
+        assert_eq!(
+            resolve_sh_prefixes(&g, &c).expect_err(ns).kind,
+            RefusalKind::InvalidPrefixDeclaration,
+            "namespace `{ns}`"
+        );
+    }
+}
