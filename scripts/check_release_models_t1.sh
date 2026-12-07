@@ -64,6 +64,7 @@
 #   r7-missing       gx10's receipt absent from the tree: rc 0, "skip  R7 not a tag gate", judge not run.
 #   r7-decline       the judge exits 2: rc 0, "skip  R7 not a tag gate", judge not run.
 #   r7-no-judge      no judge in the tree: rc 0, "skip  R7 not a tag gate", judge not run.
+#   r7-judge-logs    positive control: a path running the judge leaves judge.log non-empty and fails r7_expect.
 # THE MUTANTS -- one per row (each must turn its row RED), plus the autopilot's own STOP
 #   shared-target    gx10 builds into ~/src/aprender/target (#3717's veto)  -> green-pair
 #   no-255-reason    leg_reason's ssh-255 branch deleted                     -> gx10-unreachable
@@ -799,6 +800,23 @@ for spec in "r7-green r7_green" "r7-red r7_red" "r7-missing r7_missing" "r7-decl
     set -- $spec
     msg=$($2 real "$PREFLIGHT"); row "$1" "$?" "$msg"
 done
+# Positive control: a rule_r7 path that invokes the judge stub must leave judge.log non-empty and
+# fail r7_expect, so an unlogged judge-stub.sh turns this table RED rather than making r7_expect vacuous.
+r7_judge_logs() {
+    local probe="$TMP/r7-probe-fn.sh" d="$TMP/r7-probe"
+    cat > "$probe" <<'STUB' || return 2
+rule_r7() {
+    (cd "$1" && bash "$1/scripts/check_model_ladder.sh" --version "$2") > /dev/null 2>&1
+    echo "skip  R7 not a tag gate for $2"
+}
+STUB
+    r7 "$probe" "probe" "lambda gx10" - || return 2
+    [ -s "$d/judge.log" ] || { printf 'judge-stub.sh left judge.log empty when invoked (FX_LOG guard would be vacuous)\n'; return 1; }
+    grep -qF -- "judge --version 9.9.9" "$d/judge.log" || { printf 'judge.log missed the invocation: %s\n' "$(head -n 1 "$d/judge.log")"; return 1; }
+    ! r7_expect "probe" 0 "skip  R7 not a tag gate for 9.9.9" > /dev/null 2>&1 || { printf 'r7_expect passed even though judge.log was non-empty\n'; return 1; }
+    return 0
+}
+msg=$(r7_judge_logs); row "r7-judge-logs" "$?" "$msg"
 
 # ---- PMAT-7284: how the fixture builder clones, and what a failed build reports ---------------------
 # A git shim logs every call and, with FX_CLONE_FAIL=1, fails a clone with the error the PR runs printed.
