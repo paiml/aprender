@@ -164,6 +164,11 @@ fn extract_is_deterministic_and_extract_check_sees_drift() {
     let nt2 = std::fs::read_to_string(dir.join("contracts.nt")).expect("contracts.nt rewritten");
     assert_eq!(nt1, nt2, "byte-identical");
     assert_eq!(json_of(&a)["sha256"], json_of(&b)["sha256"]);
+    assert_eq!(
+        json_of(&a)["sha256"],
+        "6e906394b8af8ee5ad92cd34650c790798556ad190c0dfb40191530d6ea3a315",
+        "pv extract contracts.nt matches pre-Term::Blank baseline byte-for-byte"
+    );
     let ok = pv(&["extract", &d, "--check"]);
     assert_eq!(ok.code, 0, "{}", show(&ok));
     // drift: a contract changes, the tracked file does not

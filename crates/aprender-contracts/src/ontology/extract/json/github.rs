@@ -773,11 +773,11 @@ mod tests {
             );
             assert!(g
                 .instances_of(&expand("ont:Repo"))
-                .contains(&target.as_str()));
+                .contains(&&Term::iri(target)));
             assert!(g
                 .instances_of(&expand("ont:PullRequest"))
-                .contains(&subj.as_str()));
-            assert!(g.instances_of(PROV_ENTITY).contains(&subj.as_str()));
+                .contains(&&Term::iri(subj.clone())));
+            assert!(g.instances_of(PROV_ENTITY).contains(&&Term::iri(subj)));
         }
     }
 

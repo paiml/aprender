@@ -94,8 +94,12 @@ fn apply_writes_the_node_and_one_not_proven_edge_per_unproven_row() {
     assert_eq!(not_proven, BTreeSet::from(["geom_line".to_string()]));
     let p = iri("plot", "geom_point");
     let l = iri("plot", "geom_line");
-    assert!(g.instances_of(&ont("PlotRow")).contains(&p.as_str()));
-    assert!(g.instances_of(&ont("Geom")).contains(&l.as_str()));
+    assert!(g
+        .instances_of(&ont("PlotRow"))
+        .contains(&&Term::iri(p.clone())));
+    assert!(g
+        .instances_of(&ont("Geom"))
+        .contains(&&Term::iri(l.clone())));
     for (pred, n) in [
         ("row", 1),
         ("name", 1),
