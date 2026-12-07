@@ -770,9 +770,7 @@ fn track_html_tag(
     template_depth: &mut usize,
 ) -> bool {
     if !tag.closing && tag.name == "template" {
-        if !tag.self_closing {
-            *template_depth = 1;
-        }
+        *template_depth = 1;
         return false;
     }
     if tag.closing {
@@ -809,7 +807,7 @@ fn track_tag_context(
         if tag.name == "template" {
             if tag.closing {
                 *template_depth -= 1;
-            } else if !tag.self_closing {
+            } else {
                 *template_depth += 1;
             }
         }
@@ -844,9 +842,9 @@ fn scan_tags(html: &str) -> Vec<Tag<'_>> {
         let Some(mut tag) = read_tag(html, i, &mut probe) else {
             continue;
         };
-        let was_in_template = template_depth > 0;
         let active = track_tag_context(&mut tag, &mut foreign_stack, &mut template_depth);
-        let raw_end = (!was_in_template && active && is_raw_text_opener(&tag, tag.in_foreign))
+        let in_foreign_for_raw = active && tag.in_foreign;
+        let raw_end = is_raw_text_opener(&tag, in_foreign_for_raw)
             .then(|| raw_text_end(html, tag.end, &tag.name));
         if active {
             tags.push(tag);
@@ -917,9 +915,9 @@ fn skip_markup_at(
     let Some(mut tag) = read_tag(inner, i, &mut probe) else {
         return false;
     };
-    let was_in_template = *template_depth > 0;
     let active = track_tag_context(&mut tag, foreign_stack, template_depth);
-    let raw_end = (!was_in_template && active && is_raw_text_opener(&tag, tag.in_foreign))
+    let in_foreign_for_raw = active && tag.in_foreign;
+    let raw_end = is_raw_text_opener(&tag, in_foreign_for_raw)
         .then(|| raw_text_end(inner, tag.end, &tag.name));
     *it = probe;
     if let Some(end_pos) = raw_end {
@@ -3717,5 +3715,47 @@ mod seo_and_category_score_tests {
         assert!(!manual.is_measured());
         manual.mark_measured();
         assert!(manual.is_measured());
+    }
+
+    #[test]
+    fn template_raw_text_and_trailing_slash_edge_cases() {
+        // Raw-text elements inside <template> must skip literal "<template>" / "</template>".
+        for case in [
+            r#"<template><script>var s="<template>";</script></template><img src="x.png">"#,
+            r#"<template><script>var s="</template>";</script><h1>inert</h1></template><img src="x.png">"#,
+        ] {
+            let mut a11y = AccessibilityAudit::new();
+            a11y.check_markup(case);
+            assert!(
+                a11y.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                "raw-text inside <template> must not corrupt template depth: {case}"
+            );
+        }
+        let early_close = r#"<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"><meta name="viewport" content="width=device-width"></head><body><template><script>var s="</template>";</script><h1>inert</h1></template></body></html>"#;
+        let seo_ec = SeoAudit::run(early_close);
+        assert!(
+            seo_ec
+                .checks
+                .iter()
+                .find(|c| c.id == "single-h1")
+                .is_some_and(|c| !c.passed),
+            "literal </template> inside <script> must not close <template> early"
+        );
+
+        // HTML ignores trailing '/' on <template/> and unquoted slash attributes <template data-base=/a/>.
+        for slash_tpl in [
+            r#"<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"><meta name="viewport" content="width=device-width"></head><body><template/><h1>inert</h1></template></body></html>"#,
+            r#"<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"><meta name="viewport" content="width=device-width"></head><body><template data-base=/a/><h1>inert</h1></template></body></html>"#,
+        ] {
+            let seo_sl = SeoAudit::run(slash_tpl);
+            assert!(
+                seo_sl
+                    .checks
+                    .iter()
+                    .find(|c| c.id == "single-h1")
+                    .is_some_and(|c| !c.passed),
+                "HTML <template/> must still open an inert template: {slash_tpl}"
+            );
+        }
     }
 }
