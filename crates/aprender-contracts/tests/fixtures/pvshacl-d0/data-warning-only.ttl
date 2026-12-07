@@ -1,0 +1,2 @@
+@prefix ex: <http://example.org/> .
+ex:a a ex:Item ; ex:score 5 ; ex:note "too-long-advisory" .
