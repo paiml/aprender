@@ -827,6 +827,10 @@ check_ci_workflow() {
       if (lc ~ /jena[-_][0-9]|\/jena\//) {
         printf "%s:%s\tjena-artifact\t%s\n", f, ln, code
       }
+      jm = (lc ~ /org[.\/:]apache[.\/:]jena|(^|[^a-z0-9_])jena[-_](arq|shacl|shex|fuseki[0-9]*|core|tdb2?|base|iri|cmds|rdfconnection|geosparql|text)([^a-z0-9_]|$)/) # jena_maven_scan
+      if (jm) {
+        printf "%s:%s\tjena-maven\t%s\n", f, ln, code
+      }
       if (lc ~ /jena[-_]parity/) {
         printf "%s:%s\tjena-parity\t%s\n", f, ln, code
       }
@@ -863,7 +867,8 @@ check_ci_workflow() {
 }
 
 # workflow_has_pr_or_push_trigger FILE
-# Returns: 0 if top-level `on:` triggers on pull_request/pull_request_target/merge_group/push,
+# Returns: 0 if top-level `on:` triggers on pull_request/pull_request_target/
+#          pull_request_review/pull_request_review_comment/merge_group/push,
 #          1 if not, 2 on read/parse error.
 workflow_has_pr_or_push_trigger() {
   local yml_file="$1" stripped matched
@@ -879,7 +884,8 @@ workflow_has_pr_or_push_trigger() {
     function is_pr_event(tok,    t) {
       t = tolower(tok)
       gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", t)
-      return (t == "pull_request" || t == "pull_request_target" || t == "merge_group" || t == "push")
+      return (t == "pull_request" || t == "pull_request_target" || t == "merge_group" || t == "push" ||
+        t == "pull_request_review" || t == "pull_request_review_comment") # pr_review_events
     }
     function scan_flow(s,    i, c) {
       for (i = 1; i <= length(s); i++) {
@@ -998,26 +1004,50 @@ workflow_has_pr_or_push_trigger() {
   [ "$matched" = "1" ]
 }
 
-# extract_local_uses FILE -> prints unique local ./.github/(workflows|actions)/... targets
+# extract_local_uses FILE -> prints unique local ./.github/... targets
+# Handles block-style `uses:` keys and flow-style keys inside YAML flow
+# mappings/sequences (`- {uses: ./x}`, `steps: [{uses: ./x}]`, `{name: a, uses: ./x}`).
+# Any local `./.github/` path the caller cannot resolve fails closed there.
+# A line that looks like a `uses:` key naming `./.github/` but from which no
+# target can be extracted fails closed here (rc=2, "unresolved local uses").
 extract_local_uses() {
   local yml_file="$1" stripped
   if ! stripped="$(strip_yaml_comments "$yml_file")"; then
     printf 'ERROR: failed to strip YAML comments from %s\n' "$yml_file" >&2
     return 2
   fi
-  awk -F'\t' '
+  PVSHACL_USES_FILE="$yml_file" awk -F'\t' '
+    function emit(v) {
+      gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", v)
+      if (v ~ /^\.\/\.github\//) {
+        print v
+        found++
+      }
+    }
+    BEGIN { bad = 0 }
     {
       ln = $1
       code = substr($0, length(ln) + 2)
-      if (code ~ /^[[:space:]]*(-[[:space:]]+)?uses[[:space:]]*:/) {
+      found = 0
+      if (code ~ /^[[:space:]]*(-[[:space:]]+)?["\047]?uses["\047]?[[:space:]]*:/) {
         val = code
-        sub(/^[[:space:]]*(-[[:space:]]+)?uses[[:space:]]*:[[:space:]]*/, "", val)
-        gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", val)
-        if (val ~ /^\.\/\.github\/(workflows|actions)\//) {
-          print val
-        }
+        sub(/^[[:space:]]*(-[[:space:]]+)?["\047]?uses["\047]?[[:space:]]*:[[:space:]]*/, "", val)
+        emit(val)
+      }
+      flow_uses_on = 1 # flow_local_uses_scan
+      rest = code
+      while (flow_uses_on && match(rest, /[[{,][[:space:]]*["\047]?uses["\047]?[[:space:]]*:[[:space:]]*[^],}]*/)) {
+        val = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        sub(/^[[{,][[:space:]]*["\047]?uses["\047]?[[:space:]]*:[[:space:]]*/, "", val)
+        emit(val)
+      }
+      if (found == 0 && code ~ /\.\/\.github\// && code ~ /(^|[^a-zA-Z0-9_-])["\047]?uses["\047]?[[:space:]]*:/) { # unresolved_local_uses_guard
+        printf "ERROR: unresolved local uses: reference in %s:%s: %s\n", ENVIRON["PVSHACL_USES_FILE"], ln, code > "/dev/stderr"
+        bad = 1
       }
     }
+    END { if (bad) exit 2 }
   ' <<<"$stripped"
 }
 
@@ -1117,7 +1147,8 @@ check_workflow_with_local_uses() {
 
 # check_workflows_dir DIR [ALREADY_SCANNED_FILE]
 # Scans every *.yml/*.yaml directly under DIR that triggers on
-# pull_request, pull_request_target, merge_group, or push.
+# pull_request, pull_request_target, pull_request_review,
+# pull_request_review_comment, merge_group, or push.
 # Returns: 0 clean, 1 violation, 2 error/vacuity.
 check_workflows_dir() {
   local wf_dir="$1" skip_file="${2:-}" raw_wfs sorted_wfs wf
@@ -1262,7 +1293,7 @@ run_boundary_check() {
 }
 
 self_test() {
-  local td fails=0 passed=0 rc out crate
+  local td fails=0 passed=0 rc out crate flow_case flow_steps review_ev
   td="$(mktemp -d "${TMPDIR:-/tmp}/pvshacl-selftest.XXXXXX")" || return 2
   CLEANUP_DIRS+=("$td")
 
@@ -1694,6 +1725,40 @@ YML
   rc=$?
   assert_case "planted /jena/ jena-5.6.0 tarball URL in ci.yml" 1 "(jena-artifact)" "$rc" "$out"
 
+  # Jena Maven coordinates / artifact ids (fail-open fix, #8092 review).
+  cat >"${td}/ci_jena_maven.yml" <<'YML'
+name: CI
+jobs:
+  build:
+    steps:
+      - run: mvn dependency:get -Dartifact=org.apache.jena:jena-shacl:5.0.0
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_jena_maven.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted org.apache.jena:jena-shacl Maven coordinate in ci.yml" 1 "(jena-maven)" "$rc" "$out"
+
+  cat >"${td}/ci_jena_arq.yml" <<'YML'
+name: CI
+jobs:
+  build:
+    steps:
+      - run: ./scripts/fetch-jar.sh jena-arq 5.0.0
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_jena_arq.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "planted jena-arq artifact id in ci.yml" 1 "(jena-maven)" "$rc" "$out"
+
+  cat >"${td}/ci_jena_maven_nearmiss.yml" <<'YML'
+name: CI
+jobs:
+  build:
+    steps:
+      - run: cargo test -p aprender-core --lib -- arena-core shacl_core
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_jena_maven_nearmiss.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "near-miss non-Jena *-core tokens stay clean" 0 "OK:" "$rc" "$out"
+
   cat >"${td}/ci_nearmiss_words_clean.yml" <<'YML'
 jobs:
   p:
@@ -1940,6 +2005,61 @@ YML
   rc=$?
   assert_case "workflows-dir: PR workflow calling local composite action caught" 1 "action.yml" "$rc" "$out"
 
+  # Flow-style local `uses:` must be followed (fail-open fix, #8092 review).
+  for flow_case in seq_item_map steps_flow_seq comma_flow_key; do
+    case "$flow_case" in
+      seq_item_map) flow_steps='    steps:
+      - {uses: ./.github/actions/parity}' ;;
+      steps_flow_seq) flow_steps='    steps: [{uses: ./.github/actions/parity}]' ;;
+      comma_flow_key) flow_steps='    steps:
+      - {name: foo, uses: "./.github/actions/parity"}' ;;
+    esac
+    mkdir -p "${td}/wf_flow_uses_${flow_case}/.github/workflows" "${td}/wf_flow_uses_${flow_case}/.github/actions/parity"
+    cp "${td}/wf_action_repo/.github/actions/parity/action.yml" "${td}/wf_flow_uses_${flow_case}/.github/actions/parity/action.yml"
+    printf 'name: CI\non:\n  pull_request:\njobs:\n  g:\n    runs-on: ubuntu-latest\n%s\n' "$flow_steps" >"${td}/wf_flow_uses_${flow_case}/.github/workflows/ci.yml"
+    out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_flow_uses_${flow_case}/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+    rc=$?
+    assert_case "workflows-dir: flow-style uses (${flow_case}) composite parity caught" 1 "action.yml" "$rc" "$out"
+  done
+
+  mkdir -p "${td}/wf_flow_uses_missing/.github/workflows"
+  cat >"${td}/wf_flow_uses_missing/.github/workflows/ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  g:
+    steps: [{uses: ./.github/actions/does-not-exist}]
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_flow_uses_missing/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: flow-style uses to missing action fails closed (rc=2)" 2 "missing" "$rc" "$out"
+
+  mkdir -p "${td}/wf_uses_unresolved/.github/workflows" "${td}/wf_uses_unresolved/.github/actions/parity"
+  cp "${td}/wf_action_repo/.github/actions/parity/action.yml" "${td}/wf_uses_unresolved/.github/actions/parity/action.yml"
+  cat >"${td}/wf_uses_unresolved/.github/workflows/ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  g:
+    steps:
+      - !!str uses: ./.github/actions/parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_unresolved/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: unparseable local uses: form fails closed (rc=2)" 2 "unresolved local uses" "$rc" "$out"
+
+  # PR review events are PR-triggered (fail-open fix, #8092 review).
+  for review_ev in pull_request_review pull_request_review_comment; do
+    mkdir -p "${td}/wf_${review_ev}"
+    cp "${td}/wf_clean/ci.yml" "${td}/wf_${review_ev}/ci.yml"
+    printf 'name: Review\non:\n  %s:\n    types: [submitted, created]\njobs:\n  r:\n    steps:\n      - run: make shacl-parity\n' "$review_ev" >"${td}/wf_${review_ev}/review.yml"
+    out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_${review_ev}" --oracle-dir "${td}/no_oracle" 2>&1)"
+    rc=$?
+    assert_case "workflows-dir: ${review_ev} workflow parity harness caught" 1 "review.yml" "$rc" "$out"
+  done
+
   mkdir -p "${td}/wf_missing_reusable/.github/workflows"
   cat >"${td}/wf_missing_reusable/.github/workflows/ci.yml" <<'YML'
 name: CI
@@ -2118,7 +2238,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 100 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 111 ]
 }
 
 run_mutants() {
@@ -2177,11 +2297,15 @@ m25_drop_jena_cli_scan	s/\(riot\|arq\|tdb2\)/(never_matches_jcli)/
 m26_drop_jena_artifact_scan	s/jena\[-_\]\[0-9\]\|\\\/jena\\\//never_matches_jart/
 m27_drop_shacl_parse_compact	s/shacl\[\[:space:\]\]\+\(parse\|compact\)/never_matches_spc/
 m28_drop_rdf_shex_family	s/\^shex\(_\|\$\)/^never_matches_shex$/
+m29_drop_flow_local_uses	s/flow_uses_on = 1 # flow_local_uses_scan/flow_uses_on = 0/
+m30_drop_unresolved_uses_guard	s/if \(found == 0 && code ~/if (0 \&\& code ~/
+m31_drop_pr_review_events	s/t == "pull_request_review" \|\| t == "pull_request_review_comment"\) # pr_review_events/0)/
+m32_drop_jena_maven_scan	s/jm = \(lc ~ .*# jena_maven_scan$/jm = 0/
 MUTANTS
 
   _rm_tmp_dir "$td"
   printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
-  [ "$bad" -eq 0 ] && [ "$n" -ge 28 ]
+  [ "$bad" -eq 0 ] && [ "$n" -ge 32 ]
 }
 
 main() {
