@@ -1469,17 +1469,17 @@ jobs:
       pull-requests: read
       issues: write
       actions: write
-    if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *' && vars.PR_REVIEW_QUORUM_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     env:
       LAB_TICKET_TITLE: 'LAB: pr-review-quorum present - nightly receipt check of merged PRs'
     steps:
       - name: Checkout main
-        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
+        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *' && vars.PR_REVIEW_QUORUM_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Install the tools Arm 4 refuses to run without
-        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
+        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *' && vars.PR_REVIEW_QUORUM_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -1488,15 +1488,15 @@ jobs:
           bash scripts/install_pr_review_tools.sh "$RUNNER_TEMP/pr-review-tools/bin"
           echo "$RUNNER_TEMP/pr-review-tools/bin" >> "$GITHUB_PATH"
       - name: 'Arm 4 case table: 39 rows, both polarities of the cutoff, the patch-id binding and the check-run signature'
-        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
+        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *' && vars.PR_REVIEW_QUORUM_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
         shell: bash
         run: setsid --wait bash scripts/check_pr_review_arm4.sh --self-test
       - name: 'Nightly case table: 15 rows, the window walk and the seven-night stop'
-        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
+        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *' && vars.PR_REVIEW_QUORUM_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
         shell: bash
         run: bash scripts/review_receipts_nightly.sh --self-test
       - name: Judge every pull request that merged in the window
-        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
+        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *' && vars.PR_REVIEW_QUORUM_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
         shell: bash
         env:
           SINCE: ${{ inputs.since || '26 hours ago' }}
