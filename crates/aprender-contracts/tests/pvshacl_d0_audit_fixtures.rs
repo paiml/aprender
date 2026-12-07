@@ -1,7 +1,7 @@
 //! Verify documented consumer read-contract models against captured Apache Jena
-//! SHACL 5.6.0 fixtures, verify fixture provenance (recorded command, version
-//! output, date, per-case `--shapes`/`--data` pairing, and SHA-256 digests),
-//! and validate the Markdown table structure in
+//! SHACL 5.6.0 fixtures, verify recorded fixture provenance metadata (recorded
+//! command, version output, date, per-case `--shapes`/`--data` pairing, and
+//! SHA-256 digests), and validate the Markdown table structure in
 //! `docs/audits/pvshacl-d0-consumer-audit.md` (`aprender#8039`).
 //!
 //! **Scope caveats:**
@@ -99,7 +99,10 @@ fn after_key(line: &str, key: &str) -> Option<String> {
 /// Contract model for `consumer-B` advisory-warning gate (`--fail-on violation`).
 /// Returns `(modeled_exit_code, extracted_rows)`. This models the documented
 /// contract against static report strings and does not run the real consumer
-/// process or verify real exit codes / streams.
+/// process or verify real exit codes / streams. Carrying `focus` and `msg`
+/// across lines without resetting between result blocks intentionally mirrors
+/// `consumer-B`'s line-oriented parser (which requires each `sh:ValidationResult`
+/// block to emit `sh:focusNode` and `sh:resultMessage` before `sh:resultSeverity`).
 fn consumer_b_severity_judge(report: &str) -> (i32, Vec<(String, String, String)>) {
     if report.is_empty() || !report.contains("sh:conforms") {
         return (2, Vec::new());
@@ -161,7 +164,7 @@ fn extract_section<'a>(doc: &'a str, heading_prefix: &str) -> Option<&'a str> {
 /// respecting escaped pipes (`\|`) inside cells.
 fn split_markdown_row(line: &str) -> Option<Vec<String>> {
     let trimmed = line.trim();
-    if !trimmed.starts_with('|') || !trimmed.ends_with('|') {
+    if trimmed.len() < 2 || !trimmed.starts_with('|') || !trimmed.ends_with('|') {
         return None;
     }
     let inner = &trimmed[1..trimmed.len() - 1];
@@ -191,40 +194,44 @@ fn is_separator_row(cells: &[String]) -> bool {
         })
 }
 
+fn collect_table_rows(
+    lines: &[&str],
+    start: usize,
+    expected_cols: usize,
+) -> Result<Vec<Vec<String>>, String> {
+    let mut rows = Vec::new();
+    for line in &lines[start..] {
+        let Some(row) = split_markdown_row(line) else {
+            break;
+        };
+        if row.len() != expected_cols {
+            return Err(format!(
+                "table row column count mismatch: expected {expected_cols}, got {} in line: {line}",
+                row.len(),
+            ));
+        }
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        return Err("markdown table has header but zero data rows".to_string());
+    }
+    Ok(rows)
+}
+
 /// Parse the first Markdown table in `section`, returning `(headers, rows)`.
 fn parse_first_table(section: &str) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
     let lines: Vec<&str> = section.lines().collect();
-    let mut i = 0;
-    while i + 1 < lines.len() {
-        if let (Some(header), Some(sep)) = (
+    for i in 0..lines.len().saturating_sub(1) {
+        let (Some(header), Some(sep)) = (
             split_markdown_row(lines[i]),
             split_markdown_row(lines[i + 1]),
-        ) {
-            if header.len() == sep.len() && is_separator_row(&sep) {
-                let mut rows = Vec::new();
-                let mut j = i + 2;
-                while j < lines.len() {
-                    let Some(row) = split_markdown_row(lines[j]) else {
-                        break;
-                    };
-                    if row.len() != header.len() {
-                        return Err(format!(
-                            "table row column count mismatch: expected {}, got {} in line: {}",
-                            header.len(),
-                            row.len(),
-                            lines[j]
-                        ));
-                    }
-                    rows.push(row);
-                    j += 1;
-                }
-                if rows.is_empty() {
-                    return Err("markdown table has header but zero data rows".to_string());
-                }
-                return Ok((header, rows));
-            }
+        ) else {
+            continue;
+        };
+        if header.len() == sep.len() && is_separator_row(&sep) {
+            let rows = collect_table_rows(&lines, i + 2, header.len())?;
+            return Ok((header, rows));
         }
-        i += 1;
     }
     Err("no valid markdown table found in section".to_string())
 }
@@ -329,14 +336,20 @@ fn skip_closing_xml_tag(rest: &str) -> Option<usize> {
 }
 
 fn skip_http_url(rest: &str) -> Option<usize> {
-    let prefix_len = if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case("https://") {
+    let bytes = rest.as_bytes();
+    let prefix_len = if bytes
+        .get(..8)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"https://"))
+    {
         8
-    } else if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case("http://") {
+    } else if bytes
+        .get(..7)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"http://"))
+    {
         7
     } else {
         return None;
     };
-    let bytes = rest.as_bytes();
     let first = *bytes.get(prefix_len)?;
     if first == b'/' || is_url_terminator(first) {
         return None;
@@ -349,10 +362,13 @@ fn skip_http_url(rest: &str) -> Option<usize> {
 }
 
 fn skip_urn_iri(rest: &str) -> Option<usize> {
-    if rest.len() < 4 || !rest[..4].eq_ignore_ascii_case("urn:") {
+    let bytes = rest.as_bytes();
+    if !bytes
+        .get(..4)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"urn:"))
+    {
         return None;
     }
-    let bytes = rest.as_bytes();
     let mut k = 4;
     if k >= bytes.len() || !bytes[k].is_ascii_alphanumeric() {
         return None;
@@ -376,13 +392,16 @@ fn skip_urn_iri(rest: &str) -> Option<usize> {
     Some(k)
 }
 
-fn match_file_url(rest: &str, trim_underscores: bool) -> Option<&str> {
-    if rest.len() < 5 || !rest[..5].eq_ignore_ascii_case("file:") {
-        return None;
+fn scan_until_url_terminator(bytes: &[u8], mut k: usize) -> usize {
+    while k < bytes.len() && !is_url_terminator(bytes[k]) {
+        k += 1;
     }
-    let bytes = rest.as_bytes();
+    k
+}
+
+fn match_file_url_end(bytes: &[u8]) -> Option<usize> {
     let after = &bytes[5..];
-    let matched = if after.starts_with(b"//") {
+    if after.starts_with(b"//") {
         let mut k = 7;
         while k < bytes.len() && bytes[k] != b'/' && !is_url_terminator(bytes[k]) {
             k += 1;
@@ -390,25 +409,25 @@ fn match_file_url(rest: &str, trim_underscores: bool) -> Option<&str> {
         if bytes.get(k) != Some(&b'/') {
             return None;
         }
-        k += 1;
-        while k < bytes.len() && !is_url_terminator(bytes[k]) {
-            k += 1;
-        }
-        &rest[..k]
-    } else {
-        let first = *after.first()?;
-        if !(first == b'/'
-            || first.is_ascii_alphanumeric()
-            || matches!(first, b'.' | b'_' | b'-' | b'~'))
-        {
-            return None;
-        }
-        let mut k = 6;
-        while k < bytes.len() && !is_url_terminator(bytes[k]) {
-            k += 1;
-        }
-        &rest[..k]
-    };
+        return Some(scan_until_url_terminator(bytes, k + 1));
+    }
+    let first = *after.first()?;
+    let valid_start = first == b'/'
+        || first.is_ascii_alphanumeric()
+        || matches!(first, b'.' | b'_' | b'-' | b'~');
+    valid_start.then(|| scan_until_url_terminator(bytes, 6))
+}
+
+fn match_file_url(rest: &str, trim_underscores: bool) -> Option<&str> {
+    let bytes = rest.as_bytes();
+    if !bytes
+        .get(..5)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"file:"))
+    {
+        return None;
+    }
+    let end = match_file_url_end(bytes)?;
+    let matched = &rest[..end];
     if trim_underscores {
         let trimmed = matched.trim_end_matches('_');
         return (trimmed.len() > 5).then_some(trimmed);
@@ -438,6 +457,51 @@ fn match_path_tail(after_prefix: &str) -> Option<usize> {
     Some(k)
 }
 
+fn match_prefixed_path<'a>(text: &'a str, i: usize, prefix_len: usize) -> Option<&'a str> {
+    let (is_boundary, trim_underscores) = is_path_boundary(text, i);
+    if !is_boundary {
+        return None;
+    }
+    let rest = &text[i..];
+    let tail_len = match_path_tail(&rest[prefix_len..])?;
+    let matched = &rest[..prefix_len + tail_len];
+    if !trim_underscores {
+        return Some(matched);
+    }
+    let trimmed = matched.trim_end_matches('_');
+    (trimmed.len() > prefix_len).then_some(trimmed)
+}
+
+enum ScanStep<'a> {
+    Skip(usize),
+    Found(&'a str),
+    Advance,
+}
+
+fn scan_at<'a>(text: &'a str, i: usize) -> ScanStep<'a> {
+    let rest = &text[i..];
+    if let Some(len) = skip_closing_xml_tag(rest) {
+        return ScanStep::Skip(len);
+    }
+    let (scheme_boundary, scheme_underscore) = is_scheme_boundary(text, i);
+    if scheme_boundary {
+        if let Some(len) = skip_http_url(rest).or_else(|| skip_urn_iri(rest)) {
+            return ScanStep::Skip(len);
+        }
+        if let Some(found) = match_file_url(rest, scheme_underscore) {
+            return ScanStep::Found(found);
+        }
+    }
+    let prefix_len = rest
+        .starts_with("~/")
+        .then_some(2)
+        .or_else(|| rest.starts_with('/').then_some(1));
+    if let Some(found) = prefix_len.and_then(|n| match_prefixed_path(text, i, n)) {
+        return ScanStep::Found(found);
+    }
+    ScanStep::Advance
+}
+
 /// Return the first absolute filesystem path, home-relative (`~/...`) path,
 /// or `file:` URL with a path in `text`, if any.
 ///
@@ -452,58 +516,11 @@ fn match_path_tail(after_prefix: &str) -> Option<usize> {
 fn find_absolute_filesystem_path(text: &str) -> Option<&str> {
     let mut i = 0usize;
     while i < text.len() {
-        let rest = &text[i..];
-
-        if let Some(len) = skip_closing_xml_tag(rest) {
-            i += len;
-            continue;
+        match scan_at(text, i) {
+            ScanStep::Skip(len) => i += len,
+            ScanStep::Found(found) => return Some(found),
+            ScanStep::Advance => i += text[i..].chars().next().map_or(1, char::len_utf8),
         }
-
-        let (scheme_boundary, scheme_underscore) = is_scheme_boundary(text, i);
-        if scheme_boundary {
-            if let Some(len) = skip_http_url(rest).or_else(|| skip_urn_iri(rest)) {
-                i += len;
-                continue;
-            }
-            if let Some(found) = match_file_url(rest, scheme_underscore) {
-                return Some(found);
-            }
-        }
-
-        if rest.starts_with("~/") {
-            let (is_boundary, trim_underscores) = is_path_boundary(text, i);
-            if is_boundary {
-                if let Some(tail_len) = match_path_tail(&rest[2..]) {
-                    let matched = &rest[..2 + tail_len];
-                    if trim_underscores {
-                        let trimmed = matched.trim_end_matches('_');
-                        if trimmed.len() > 2 {
-                            return Some(trimmed);
-                        }
-                    } else {
-                        return Some(matched);
-                    }
-                }
-            }
-        } else if rest.starts_with('/') {
-            let (is_boundary, trim_underscores) = is_path_boundary(text, i);
-            if is_boundary {
-                if let Some(tail_len) = match_path_tail(&rest[1..]) {
-                    let matched = &rest[..1 + tail_len];
-                    if trim_underscores {
-                        let trimmed = matched.trim_end_matches('_');
-                        if trimmed.len() > 1 {
-                            return Some(trimmed);
-                        }
-                    } else {
-                        return Some(matched);
-                    }
-                }
-            }
-        }
-
-        let ch_len = rest.chars().next().map_or(1, char::len_utf8);
-        i += ch_len;
     }
     None
 }
@@ -518,16 +535,95 @@ fn reject_absolute_filesystem_paths(text: &str, label: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// Validate the Markdown table structure, caveats, absence of absolute
-/// filesystem paths, and presence of documented literal contract strings in
-/// `docs/audits/pvshacl-d0-consumer-audit.md`.
-///
-/// Checking `parse_col` for literal strings (such as
-/// `sh:conforms[[:space:]]+false;`) verifies only that the document retains
-/// the documented text; it does not prove that an external consumer actually
-/// uses that pattern.
-fn validate_audit_doc(doc: &str) -> Result<(), String> {
-    // 1. Section 1: Consumer Read Contracts table
+#[derive(Default)]
+struct Section1Coverage {
+    saw_a: bool,
+    saw_b: bool,
+    saw_c: bool,
+    saw_stdout: bool,
+    saw_merged: bool,
+    saw_version_smoke: bool,
+    saw_b_advisory_violation: bool,
+    saw_c_two_space: bool,
+}
+
+fn check_section1_row(row: &[String], cov: &mut Section1Coverage) -> Result<(), String> {
+    let consumer = &row[0];
+    let stream = strip_md_code(&row[1]);
+    let exit_col = &row[2];
+    let parse_col = &row[3];
+    let fail_on = strip_md_code(&row[4]);
+
+    cov.saw_a |= consumer.contains("consumer-A");
+    cov.saw_b |= consumer.contains("consumer-B");
+    cov.saw_c |= consumer.contains("consumer-C");
+    match stream {
+        "stdout" => cov.saw_stdout = true,
+        "stderr" => {}
+        "stdout+stderr" => cov.saw_merged = true,
+        _ => {
+            return Err(format!(
+                "Section 1 row has invalid Stream value `{stream}` (expected stdout, stderr, or stdout+stderr): {row:?}"
+            ));
+        }
+    }
+    if exit_col.is_empty() || parse_col.is_empty() {
+        return Err(format!("Section 1 row has empty contract cell: {row:?}"));
+    }
+    if !matches!(fail_on, "any" | "violation" | "n/a") {
+        return Err(format!(
+            "Section 1 row has invalid Locked --fail-on value `{fail_on}`: {row:?}"
+        ));
+    }
+    // Document-presence checks only (verifies the doc retains these
+    // documented literal strings, not that external consumers run them).
+    cov.saw_version_smoke |= consumer.contains("consumer-A")
+        && parse_col.contains("Apache Jena SHACL version 5.6.0")
+        && parse_col.contains("sh:conforms[[:space:]]+false;");
+    cov.saw_b_advisory_violation |= consumer.contains("consumer-B")
+        && fail_on == "violation"
+        && parse_col.contains("sh:resultSeverity")
+        && parse_col.contains("violations == 0 && warnings > 0")
+        && parse_col.contains("exits `0`")
+        && parse_col.contains("violations > 0")
+        && parse_col.contains("exits `1`");
+    cov.saw_c_two_space |=
+        consumer.contains("consumer-C") && parse_col.contains("sh:conforms  true");
+    Ok(())
+}
+
+fn validate_section1_coverage(cov: &Section1Coverage) -> Result<(), String> {
+    let checks = [
+        (
+            cov.saw_a && cov.saw_b && cov.saw_c,
+            "Section 1 table must include consumer-A, consumer-B, and consumer-C rows",
+        ),
+        (
+            cov.saw_stdout && cov.saw_merged,
+            "Section 1 table must include both stdout and stdout+stderr stream contracts",
+        ),
+        (
+            cov.saw_version_smoke,
+            "Section 1 table missing consumer-A version/smoke-check row",
+        ),
+        (
+            cov.saw_b_advisory_violation,
+            "Section 1 table missing consumer-B --fail-on violation advisory row",
+        ),
+        (
+            cov.saw_c_two_space,
+            "Section 1 table missing consumer-C exact two-space sh:conforms row",
+        ),
+    ];
+    for (ok, msg) in checks {
+        if !ok {
+            return Err(msg.into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_section1_consumers(doc: &str) -> Result<(), String> {
     let sec1 =
         extract_section(doc, "## 1.").ok_or_else(|| "missing Section 1 (## 1.)".to_string())?;
     let (s1_headers, s1_rows) =
@@ -552,88 +648,31 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
         ));
     }
 
-    let mut saw_a = false;
-    let mut saw_b = false;
-    let mut saw_c = false;
-    let mut saw_stdout = false;
-    let mut saw_merged = false;
-    let mut saw_version_smoke = false;
-    let mut saw_b_advisory_violation = false;
-    let mut saw_c_two_space = false;
-
+    let mut cov = Section1Coverage::default();
     for row in &s1_rows {
-        let consumer = &row[0];
-        let stream = strip_md_code(&row[1]);
-        let exit_col = &row[2];
-        let parse_col = &row[3];
-        let fail_on = strip_md_code(&row[4]);
-
-        if consumer.contains("consumer-A") {
-            saw_a = true;
-        }
-        if consumer.contains("consumer-B") {
-            saw_b = true;
-        }
-        if consumer.contains("consumer-C") {
-            saw_c = true;
-        }
-        match stream {
-            "stdout" => saw_stdout = true,
-            "stderr" => {}
-            "stdout+stderr" => saw_merged = true,
-            _ => {
-                return Err(format!(
-                    "Section 1 row has invalid Stream value `{stream}` (expected stdout, stderr, or stdout+stderr): {row:?}"
-                ));
-            }
-        }
-        if exit_col.is_empty() || parse_col.is_empty() {
-            return Err(format!("Section 1 row has empty contract cell: {row:?}"));
-        }
-        if !matches!(fail_on, "any" | "violation" | "n/a") {
-            return Err(format!(
-                "Section 1 row has invalid Locked --fail-on value `{fail_on}`: {row:?}"
-            ));
-        }
-        // Document-presence checks only (verifies the doc retains these
-        // documented literal strings, not that external consumers run them).
-        if consumer.contains("consumer-A")
-            && parse_col.contains("Apache Jena SHACL version 5.6.0")
-            && parse_col.contains("sh:conforms[[:space:]]+false;")
-        {
-            saw_version_smoke = true;
-        }
-        if consumer.contains("consumer-B")
-            && fail_on == "violation"
-            && parse_col.contains("sh:resultSeverity")
-        {
-            saw_b_advisory_violation = true;
-        }
-        if consumer.contains("consumer-C") && parse_col.contains("sh:conforms  true") {
-            saw_c_two_space = true;
-        }
+        check_section1_row(row, &mut cov)?;
     }
-    if !(saw_a && saw_b && saw_c) {
+    validate_section1_coverage(&cov)?;
+
+    let has_pv_arm_exit3 = s1_rows.iter().any(|r| {
+        r[0].contains("consumer-A") && r[0].contains("`pv` arm") && r[2].contains("exit `3`")
+    });
+    let has_parity_exit3 = s1_rows.iter().any(|r| {
+        r[0].contains("consumer-A") && r[0].contains("parity-check") && r[2].contains("exits `3`")
+    });
+    if !sec1.contains("validator exit lattice")
+        || !sec1.contains("`3`")
+        || !has_pv_arm_exit3
+        || !has_parity_exit3
+    {
         return Err(
-            "Section 1 table must include consumer-A, consumer-B, and consumer-C rows".into(),
+            "Section 1 must define the pv shacl validate exit lattice (including exit 3) and document consumer mapping for exit 3".into(),
         );
     }
-    if !(saw_stdout && saw_merged) {
-        return Err(
-            "Section 1 table must include both stdout and stdout+stderr stream contracts".into(),
-        );
-    }
-    if !saw_version_smoke {
-        return Err("Section 1 table missing consumer-A version/smoke-check row".into());
-    }
-    if !saw_b_advisory_violation {
-        return Err("Section 1 table missing consumer-B --fail-on violation advisory row".into());
-    }
-    if !saw_c_two_space {
-        return Err("Section 1 table missing consumer-C exact two-space sh:conforms row".into());
-    }
+    Ok(())
+}
 
-    // 2. Section 3: Target Data-Graph Size Budget table (targets only, every row marked NM)
+fn validate_section3_budget(doc: &str) -> Result<(), String> {
     let sec3 =
         extract_section(doc, "## 3.").ok_or_else(|| "missing Section 3 (## 3.)".to_string())?;
     let (s3_headers, s3_rows) =
@@ -666,8 +705,10 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
             "Section 3 table must state 500k/100k and 1M/200k budgets as NM targets".into(),
         );
     }
+    Ok(())
+}
 
-    // 3. Section 4: Target RDF/SHACL Feature Scope table (external counts NM)
+fn validate_section4_features(doc: &str) -> Result<(), String> {
     let sec4 =
         extract_section(doc, "## 4.").ok_or_else(|| "missing Section 4 (## 4.)".to_string())?;
     let (s4_headers, s4_rows) =
@@ -697,9 +738,30 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
                 "Section 4 row must mark external corpus counts as NM: {row:?}"
             ));
         }
+        if (row[0].contains("owl:imports") || row[0].contains("sh:shapesGraph"))
+            && !row[3].contains("exit code 3")
+        {
+            return Err(format!(
+                "Section 4 refusal row must specify validator exit code 3 matching Section 1 exit lattice: {row:?}"
+            ));
+        }
     }
+    Ok(())
+}
 
-    // 4. Plain caveats: helpers do not test real consumers, and fixture capture is not reproducible here
+/// Validate the Markdown table structure, caveats, absence of absolute
+/// filesystem paths, and presence of documented literal contract strings in
+/// `docs/audits/pvshacl-d0-consumer-audit.md`.
+///
+/// Checking `parse_col` for literal strings (such as
+/// `sh:conforms[[:space:]]+false;`) verifies only that the document retains
+/// the documented text; it does not prove that an external consumer actually
+/// uses that pattern.
+fn validate_audit_doc(doc: &str) -> Result<(), String> {
+    validate_section1_consumers(doc)?;
+    validate_section3_budget(doc)?;
+    validate_section4_features(doc)?;
+
     if !doc.contains("do **not** test the real external consumer")
         && !doc.contains("do not test the real")
     {
@@ -713,10 +775,7 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
         );
     }
 
-    // 5. No absolute filesystem paths
-    reject_absolute_filesystem_paths(doc, "audit doc")?;
-
-    Ok(())
+    reject_absolute_filesystem_paths(doc, "audit doc")
 }
 
 #[test]
@@ -849,6 +908,230 @@ fn all_fixtures_exist_and_satisfy_contract_models() {
     }
 }
 
+const EXPECTED_INPUT_FIXTURES: &[&str] = &[
+    "shapes.ttl",
+    "shapes-multi.ttl",
+    "data-conforms.ttl",
+    "data-violation.ttl",
+    "data-warning-only.ttl",
+    "data-mixed.ttl",
+    "data-bnode.ttl",
+    "data-multi-bad.ttl",
+];
+
+const EXPECTED_OUTPUT_FIXTURES: &[&str] = &[
+    "jena-5.6.0-version.txt",
+    "jena-5.6.0-report-conforms.ttl",
+    "jena-5.6.0-report-violation.ttl",
+    "jena-5.6.0-report-warning-only.ttl",
+    "jena-5.6.0-report-mixed.ttl",
+    "jena-5.6.0-report-bnode.ttl",
+    "jena-5.6.0-report-multi-bad.ttl",
+];
+
+fn validate_report_command(name: &str, cmd: &str) -> Result<(), String> {
+    let tokens: Vec<&str> = cmd.split_whitespace().collect();
+    if tokens.len() != 6 {
+        return Err(format!(
+            "report command for {name} must have 6 tokens (`shacl validate --shapes <file> --data <file>`), got `{cmd}`"
+        ));
+    }
+    if tokens[0] != "shacl"
+        || tokens[1] != "validate"
+        || tokens[2] != "--shapes"
+        || tokens[4] != "--data"
+    {
+        return Err(format!(
+            "unexpected report command syntax for {name}: `{cmd}`"
+        ));
+    }
+    let shapes_file = tokens[3];
+    let data_file = tokens[5];
+    if !EXPECTED_INPUT_FIXTURES.contains(&shapes_file) || !fixture_dir().join(shapes_file).is_file()
+    {
+        return Err(format!(
+            "command for {name} references missing shapes fixture `{shapes_file}`"
+        ));
+    }
+    if !EXPECTED_INPUT_FIXTURES.contains(&data_file) || !fixture_dir().join(data_file).is_file() {
+        return Err(format!(
+            "command for {name} references missing data fixture `{data_file}`"
+        ));
+    }
+    let case_stem = name
+        .strip_prefix("jena-5.6.0-report-")
+        .and_then(|s| s.strip_suffix(".ttl"))
+        .ok_or_else(|| {
+            format!("report fixture does not match jena-5.6.0-report-<case>.ttl: {name}")
+        })?;
+    let expected_shapes = if case_stem == "multi-bad" {
+        "shapes-multi.ttl"
+    } else {
+        "shapes.ttl"
+    };
+    if shapes_file != expected_shapes {
+        return Err(format!(
+            "command --shapes argument for {name} must be `{expected_shapes}`, got `{shapes_file}`"
+        ));
+    }
+    let expected_data = format!("data-{case_stem}.ttl");
+    if data_file != expected_data {
+        return Err(format!(
+            "command --data argument for {name} must be `{expected_data}`, got `{data_file}`"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_output_command_and_stream(name: &str, cmd: &str, stream: &str) -> Result<(), String> {
+    if name == "jena-5.6.0-version.txt" {
+        if cmd != "shacl --version" {
+            return Err(format!(
+                "version fixture command must be `shacl --version`, got `{cmd}`"
+            ));
+        }
+        if stream != "stderr" {
+            return Err(format!(
+                "version fixture must be pinned to stderr, got `{stream}`"
+            ));
+        }
+        return Ok(());
+    }
+    if stream != "stdout" {
+        return Err(format!(
+            "report fixture {name} must be pinned to stdout, got `{stream}`"
+        ));
+    }
+    validate_report_command(name, cmd)
+}
+
+fn validate_provenance_output_row(
+    row: &[String],
+    date_re: &Regex,
+    seen_outputs: &mut HashSet<String>,
+) -> Result<(), String> {
+    let name = strip_md_code(&row[0]);
+    let cmd = strip_md_code(&row[1]);
+    let stream = strip_md_code(&row[2]);
+    let exit_code = strip_md_code(&row[3]);
+    let date = strip_md_code(&row[4]);
+    let recorded_sha = strip_md_code(&row[5]);
+
+    if !EXPECTED_OUTPUT_FIXTURES.contains(&name) {
+        return Err(format!(
+            "unexpected output fixture in PROVENANCE.md: {name}"
+        ));
+    }
+    if !seen_outputs.insert(name.to_string()) {
+        return Err(format!(
+            "duplicate output fixture row in PROVENANCE.md: {name}"
+        ));
+    }
+    validate_output_command_and_stream(name, cmd, stream)?;
+    if exit_code != "0" {
+        return Err(format!(
+            "unexpected recorded exit code for {name}: `{exit_code}`"
+        ));
+    }
+    if !date_re.is_match(date) {
+        return Err(format!(
+            "capture date for {name} must be YYYY-MM-DD, got `{date}`"
+        ));
+    }
+    let bytes = fixture_bytes(name);
+    let content = std::str::from_utf8(&bytes)
+        .map_err(|e| format!("captured output fixture {name} is not valid UTF-8: {e}"))?;
+    reject_absolute_filesystem_paths(content, &format!("fixture {name}"))?;
+    let actual_sha = sha256_hex(&bytes);
+    if recorded_sha != actual_sha {
+        return Err(format!(
+            "SHA-256 mismatch for captured output fixture {name}: recorded {recorded_sha}, actual {actual_sha}"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_provenance_outputs(prov: &str, date_re: &Regex) -> Result<(), String> {
+    let out_sec = extract_section(prov, "## Captured Output Fixtures")
+        .ok_or_else(|| "PROVENANCE.md missing `## Captured Output Fixtures`".to_string())?;
+    let (out_headers, out_rows) = parse_first_table(out_sec)
+        .map_err(|e| format!("invalid Captured Output Fixtures table: {e}"))?;
+    if out_headers.len() != 6 {
+        return Err(format!(
+            "Captured Output Fixtures expected 6 columns, got {}",
+            out_headers.len()
+        ));
+    }
+    if out_rows.len() != EXPECTED_OUTPUT_FIXTURES.len() {
+        return Err(format!(
+            "PROVENANCE.md Captured Output Fixtures expected {} rows, got {}",
+            EXPECTED_OUTPUT_FIXTURES.len(),
+            out_rows.len()
+        ));
+    }
+    let mut seen_outputs = HashSet::new();
+    for row in &out_rows {
+        validate_provenance_output_row(row, date_re, &mut seen_outputs)?;
+    }
+    if seen_outputs.len() != EXPECTED_OUTPUT_FIXTURES.len() {
+        return Err("PROVENANCE.md Captured Output Fixtures count mismatch".into());
+    }
+    Ok(())
+}
+
+fn validate_provenance_input_row(
+    row: &[String],
+    seen_inputs: &mut HashSet<String>,
+) -> Result<(), String> {
+    let name = strip_md_code(&row[0]);
+    let recorded_sha = strip_md_code(&row[2]);
+    if !EXPECTED_INPUT_FIXTURES.contains(&name) {
+        return Err(format!("unexpected input fixture in PROVENANCE.md: {name}"));
+    }
+    if !seen_inputs.insert(name.to_string()) {
+        return Err(format!(
+            "duplicate input fixture row in PROVENANCE.md: {name}"
+        ));
+    }
+    let content = fixture(name);
+    reject_absolute_filesystem_paths(&content, &format!("fixture {name}"))?;
+    let actual_sha = sha256_hex(content.as_bytes());
+    if recorded_sha != actual_sha {
+        return Err(format!(
+            "SHA-256 mismatch for synthetic input fixture {name}: recorded {recorded_sha}, actual {actual_sha}"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_provenance_inputs(prov: &str) -> Result<(), String> {
+    let in_sec = extract_section(prov, "## Synthetic Input Fixtures")
+        .ok_or_else(|| "PROVENANCE.md missing `## Synthetic Input Fixtures`".to_string())?;
+    let (in_headers, in_rows) = parse_first_table(in_sec)
+        .map_err(|e| format!("invalid Synthetic Input Fixtures table: {e}"))?;
+    if in_headers.len() != 3 {
+        return Err(format!(
+            "Synthetic Input Fixtures expected 3 columns, got {}",
+            in_headers.len()
+        ));
+    }
+    if in_rows.len() != EXPECTED_INPUT_FIXTURES.len() {
+        return Err(format!(
+            "PROVENANCE.md Synthetic Input Fixtures expected {} rows, got {}",
+            EXPECTED_INPUT_FIXTURES.len(),
+            in_rows.len()
+        ));
+    }
+    let mut seen_inputs = HashSet::new();
+    for row in &in_rows {
+        validate_provenance_input_row(row, &mut seen_inputs)?;
+    }
+    if seen_inputs.len() != EXPECTED_INPUT_FIXTURES.len() {
+        return Err("PROVENANCE.md Synthetic Input Fixtures count mismatch".into());
+    }
+    Ok(())
+}
+
 /// Validate `PROVENANCE.md` metadata, per-case `--shapes`/`--data` command
 /// pairing, and fixture SHA-256 digests against the files in `fixture_dir()`.
 ///
@@ -870,204 +1153,8 @@ fn validate_provenance(prov: &str) -> Result<(), String> {
     reject_absolute_filesystem_paths(prov, "PROVENANCE.md")?;
 
     let date_re = Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("valid regex");
-
-    let expected_inputs = [
-        "shapes.ttl",
-        "shapes-multi.ttl",
-        "data-conforms.ttl",
-        "data-violation.ttl",
-        "data-warning-only.ttl",
-        "data-mixed.ttl",
-        "data-bnode.ttl",
-        "data-multi-bad.ttl",
-    ];
-    let expected_outputs = [
-        "jena-5.6.0-version.txt",
-        "jena-5.6.0-report-conforms.ttl",
-        "jena-5.6.0-report-violation.ttl",
-        "jena-5.6.0-report-warning-only.ttl",
-        "jena-5.6.0-report-mixed.ttl",
-        "jena-5.6.0-report-bnode.ttl",
-        "jena-5.6.0-report-multi-bad.ttl",
-    ];
-
-    // Check Captured Output Fixtures table
-    let out_sec = extract_section(prov, "## Captured Output Fixtures")
-        .ok_or_else(|| "PROVENANCE.md missing `## Captured Output Fixtures`".to_string())?;
-    let (out_headers, out_rows) = parse_first_table(out_sec)
-        .map_err(|e| format!("invalid Captured Output Fixtures table: {e}"))?;
-    if out_headers.len() != 6 {
-        return Err(format!(
-            "Captured Output Fixtures expected 6 columns, got {}",
-            out_headers.len()
-        ));
-    }
-    if out_rows.len() != expected_outputs.len() {
-        return Err(format!(
-            "PROVENANCE.md Captured Output Fixtures expected {} rows, got {}",
-            expected_outputs.len(),
-            out_rows.len()
-        ));
-    }
-
-    let mut seen_outputs = HashSet::new();
-    for row in &out_rows {
-        let name = strip_md_code(&row[0]);
-        let cmd = strip_md_code(&row[1]);
-        let stream = strip_md_code(&row[2]);
-        let exit_code = strip_md_code(&row[3]);
-        let date = strip_md_code(&row[4]);
-        let recorded_sha = strip_md_code(&row[5]);
-
-        if !expected_outputs.contains(&name) {
-            return Err(format!(
-                "unexpected output fixture in PROVENANCE.md: {name}"
-            ));
-        }
-        if !seen_outputs.insert(name) {
-            return Err(format!(
-                "duplicate output fixture row in PROVENANCE.md: {name}"
-            ));
-        }
-        if name == "jena-5.6.0-version.txt" {
-            if cmd != "shacl --version" {
-                return Err(format!(
-                    "version fixture command must be `shacl --version`, got `{cmd}`"
-                ));
-            }
-            if stream != "stderr" {
-                return Err(format!(
-                    "version fixture must be pinned to stderr, got `{stream}`"
-                ));
-            }
-        } else {
-            if stream != "stdout" {
-                return Err(format!(
-                    "report fixture {name} must be pinned to stdout, got `{stream}`"
-                ));
-            }
-            let tokens: Vec<&str> = cmd.split_whitespace().collect();
-            if tokens.len() != 6 {
-                return Err(format!(
-                    "report command for {name} must have 6 tokens (`shacl validate --shapes <file> --data <file>`), got `{cmd}`"
-                ));
-            }
-            if tokens[0] != "shacl"
-                || tokens[1] != "validate"
-                || tokens[2] != "--shapes"
-                || tokens[4] != "--data"
-            {
-                return Err(format!(
-                    "unexpected report command syntax for {name}: `{cmd}`"
-                ));
-            }
-            let shapes_file = tokens[3];
-            let data_file = tokens[5];
-            if !expected_inputs.contains(&shapes_file) || !fixture_dir().join(shapes_file).is_file()
-            {
-                return Err(format!(
-                    "command for {name} references missing shapes fixture `{shapes_file}`"
-                ));
-            }
-            if !expected_inputs.contains(&data_file) || !fixture_dir().join(data_file).is_file() {
-                return Err(format!(
-                    "command for {name} references missing data fixture `{data_file}`"
-                ));
-            }
-            let case_stem = name
-                .strip_prefix("jena-5.6.0-report-")
-                .and_then(|s| s.strip_suffix(".ttl"))
-                .ok_or_else(|| {
-                    format!("report fixture does not match jena-5.6.0-report-<case>.ttl: {name}")
-                })?;
-            let expected_shapes = if case_stem == "multi-bad" {
-                "shapes-multi.ttl"
-            } else {
-                "shapes.ttl"
-            };
-            if shapes_file != expected_shapes {
-                return Err(format!(
-                    "command --shapes argument for {name} must be `{expected_shapes}`, got `{shapes_file}`"
-                ));
-            }
-            let expected_data = format!("data-{case_stem}.ttl");
-            if data_file != expected_data {
-                return Err(format!(
-                    "command --data argument for {name} must be `{expected_data}`, got `{data_file}`"
-                ));
-            }
-        }
-        if exit_code != "0" {
-            return Err(format!(
-                "unexpected recorded exit code for {name}: `{exit_code}`"
-            ));
-        }
-        if !date_re.is_match(date) {
-            return Err(format!(
-                "capture date for {name} must be YYYY-MM-DD, got `{date}`"
-            ));
-        }
-
-        let bytes = fixture_bytes(name);
-        let content = std::str::from_utf8(&bytes)
-            .map_err(|e| format!("captured output fixture {name} is not valid UTF-8: {e}"))?;
-        reject_absolute_filesystem_paths(content, &format!("fixture {name}"))?;
-        let actual_sha = sha256_hex(&bytes);
-        if recorded_sha != actual_sha {
-            return Err(format!(
-                "SHA-256 mismatch for captured output fixture {name}: recorded {recorded_sha}, actual {actual_sha}"
-            ));
-        }
-    }
-    if seen_outputs.len() != expected_outputs.len() {
-        return Err("PROVENANCE.md Captured Output Fixtures count mismatch".into());
-    }
-
-    // Check Synthetic Input Fixtures table
-    let in_sec = extract_section(prov, "## Synthetic Input Fixtures")
-        .ok_or_else(|| "PROVENANCE.md missing `## Synthetic Input Fixtures`".to_string())?;
-    let (in_headers, in_rows) = parse_first_table(in_sec)
-        .map_err(|e| format!("invalid Synthetic Input Fixtures table: {e}"))?;
-    if in_headers.len() != 3 {
-        return Err(format!(
-            "Synthetic Input Fixtures expected 3 columns, got {}",
-            in_headers.len()
-        ));
-    }
-    if in_rows.len() != expected_inputs.len() {
-        return Err(format!(
-            "PROVENANCE.md Synthetic Input Fixtures expected {} rows, got {}",
-            expected_inputs.len(),
-            in_rows.len()
-        ));
-    }
-
-    let mut seen_inputs = HashSet::new();
-    for row in &in_rows {
-        let name = strip_md_code(&row[0]);
-        let recorded_sha = strip_md_code(&row[2]);
-        if !expected_inputs.contains(&name) {
-            return Err(format!("unexpected input fixture in PROVENANCE.md: {name}"));
-        }
-        if !seen_inputs.insert(name) {
-            return Err(format!(
-                "duplicate input fixture row in PROVENANCE.md: {name}"
-            ));
-        }
-        let content = fixture(name);
-        reject_absolute_filesystem_paths(&content, &format!("fixture {name}"))?;
-        let actual_sha = sha256_hex(content.as_bytes());
-        if recorded_sha != actual_sha {
-            return Err(format!(
-                "SHA-256 mismatch for synthetic input fixture {name}: recorded {recorded_sha}, actual {actual_sha}"
-            ));
-        }
-    }
-    if seen_inputs.len() != expected_inputs.len() {
-        return Err("PROVENANCE.md Synthetic Input Fixtures count mismatch".into());
-    }
-
-    Ok(())
+    validate_provenance_outputs(prov, &date_re)?;
+    validate_provenance_inputs(prov)
 }
 
 #[test]
@@ -1131,6 +1218,39 @@ not reproducible from this repository
         "audit doc validator must reject Section 1 rows with invalid Stream values"
     );
 
+    // Falsifier 5b: dropping advisory-warning threshold semantics must FAIL validation
+    let bad_advisory_doc =
+        valid_doc.replacen("violations == 0 && warnings > 0", "warnings only", 1);
+    assert_ne!(bad_advisory_doc, valid_doc);
+    assert!(
+        validate_audit_doc(&bad_advisory_doc).is_err(),
+        "audit doc validator must reject Section 1 when --fail-on violation semantics are removed"
+    );
+
+    // Falsifier 5c: dropping Section 1 exit-lattice definition or mismatching Section 4 exit code must FAIL
+    let bad_lattice_doc = valid_doc.replacen("validator exit lattice", "exit notes", 1);
+    assert_ne!(bad_lattice_doc, valid_doc);
+    assert!(
+        validate_audit_doc(&bad_lattice_doc).is_err(),
+        "audit doc validator must reject Section 1 missing validator exit lattice"
+    );
+    let bad_s4_exit_doc = valid_doc.replacen("exit code 3", "exit code 9", 1);
+    assert_ne!(bad_s4_exit_doc, valid_doc);
+    assert!(
+        validate_audit_doc(&bad_s4_exit_doc).is_err(),
+        "audit doc validator must reject Section 4 refusal row with mismatched exit code"
+    );
+
+    // Falsifier 5d: lone pipe line must not panic split_markdown_row / parse_first_table
+    assert!(
+        split_markdown_row("|").is_none(),
+        "lone pipe must return None without panicking"
+    );
+    assert!(
+        parse_first_table("|\n").is_err(),
+        "table parser must reject lone pipe without panicking"
+    );
+
     // Falsifier 6: wrong --shapes fixture name in PROVENANCE.md must FAIL validation
     let valid_prov = fixture("PROVENANCE.md");
     let bad_multi_shapes = valid_prov.replacen(
@@ -1171,6 +1291,8 @@ not reproducible from this repository
         ("run with --data=/srv/x/y", "/srv/x/y"),
         ("path \"/srv/x/y\" in report", "/srv/x/y"),
         ("path:/srv/x", "/srv/x"),
+        ("key:/srv/x", "/srv/x"),
+        ("C:/srv/x", "/srv/x"),
         ("cwd:/srv/x", "/srv/x"),
         ("file:///srv/x", "file:///srv/x"),
         ("<file:///srv/x>", "file:///srv/x"),
@@ -1219,6 +1341,12 @@ not reproducible from this repository
         "stdout/stderr and `SPO`/`POS`/`OSP` and **NM** / **NM**",
         "foo_bar/baz and foo_/bar",
         "file: relative.ttl",
+        " file—",
+        "ab€x",
+        "aé€xyz",
+        "abcdef€x",
+        "http://example.org/é",
+        "urn:example:é",
     ] {
         reject_absolute_filesystem_paths(ok, "synthetic")
             .unwrap_or_else(|err| panic!("helper must accept `{ok}`, got: {err}"));

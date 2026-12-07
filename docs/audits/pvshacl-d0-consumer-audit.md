@@ -15,19 +15,28 @@ This document specifies the target read contracts for three downstream consumer 
 
 Each row specifies only the read contract (stream, exit code, matched pattern, and locked `--fail-on`) for `pv shacl validate` compatibility (external consumer behaviour: **NM**; Jena 5.6.0 report and `--version` output formatting on synthetic inputs: **M**).
 
+**Planned `pv shacl validate` validator exit lattice** (matching `pv`'s existing shapes/ontology refusal convention in `crates/aprender-contracts/src/ontology/shapes.rs` and `crates/aprender-contracts-cli/src/commands/shape_validate.rs`):
+
+- `0` — conforms (or no result at/above `--fail-on`)
+- `1` — `sh:conforms false` at/above `--fail-on` (default `any`; stricter `--fail-on violation` only when requested by a consumer wrapper)
+- `2` — unreadable input (missing file or syntax error)
+- `3` — refused / nothing judged (declaration's fault: unsupported feature such as `owl:imports`, `sh:shapesGraph`, chained/duplicate `sh:prefixes`, malformed query, or zero focus nodes)
+
+Downstream consumer gates translate validator exit codes (and/or report output) into their own caller exit codes: `consumer-A`'s `pv` arm maps any validator exit outside `{0, 1}` (both `2` and `3`) to gate exit `2` (refuse), while its shadow `both` wrapper and parity-check caller map validator exits `> 1` to `NOT_MEASURED` and exit `3`; `consumer-C`'s strict gate maps any non-zero validator exit (including `2` or `3`) to gate exit `2`; and report-parsing gates that ignore the validator exit code exit `2` when no `sh:conforms` report is emitted.
+
 | Consumer & Caller Pattern | Stream | Validator Exit Code Contract | Matched Pattern / Consumer Output Contract | Locked `--fail-on` |
 |---|---|---|---|---|
 | `consumer-A` (primary gate, Jena arm) | `stdout+stderr` | Validator exit code ignored (`shacl validate` exit `0` on violation is recorded in `PROVENANCE.md`, not measured in a fixture file; **NM**) | Empty or missing `sh:conforms` -> gate exits `2` (refuse); `sh:conforms  *true` -> gate exits `0` (pass); else -> gate exits `1` (fail), surfacing `sh:focusNode`, `sh:resultPath`, `sh:resultMessage`, `sh:sourceShape` | `any` |
-| `consumer-A` (primary gate, `pv` arm) | `stdout+stderr` | Validator `0` -> gate exits `0` (pass), `1` -> gate exits `1` (fail), other -> gate exits `2` (refuse) | Does not match `sh:conforms`; relies on `pv` exit code and passes through report output on exit `1` | `any` |
+| `consumer-A` (primary gate, `pv` arm) | `stdout+stderr` | Validator `0` -> gate exits `0` (pass), `1` -> gate exits `1` (fail), other (including `pv` exit `2` unreadable and exit `3` refused/not-judged) -> gate exits `2` (refuse); shadow `both` wrapper exits `3` (`NOT_MEASURED`) if either engine exits `> 1` | Does not match `sh:conforms`; relies on `pv` exit code and passes through report output on exit `1` | `any` |
 | `consumer-A` (TSV query caller) | `stdout` | Non-zero validator exit -> caller exits `1` (fail) or `2` (refuse) | Reads TSV rows from `stdout` (no diagnostic noise on `stdout`); unexpected output -> caller exits `2` (refuse) | `n/a` |
 | `consumer-A` (shape-check caller) | `stdout+stderr` | Validator exit code ignored | `sh:conforms[[:space:]]+true` -> caller exits `0` (pass); `sh:conforms[[:space:]]+false` -> extracts first `sh:resultMessage[[:space:]]*"(([^"\\]\|\\.)*)"` -> caller exits `1` (fail); else -> caller exits `2` (refuse) | `any` |
 | `consumer-A` (version & smoke-check caller) | `stdout+stderr` | Asserts validator exit `0` on `shacl --version` and validation smoke check (exit `0` and `stderr`/`stdout` streams are recorded in `PROVENANCE.md`, not measured in a fixture file; **NM**; `shacl v` alias **NM**) | Exact `"Apache Jena SHACL version 5.6.0"` (**M** in `jena-5.6.0-version.txt`); `sh:conforms[[:space:]]+false;` and `sh:focusNode[[:space:]]+<node>;` (semicolon directly after value; **M** in `jena-5.6.0-report-violation.ttl`) | `any` |
-| `consumer-A` (parity-check caller) | `stdout+stderr` | Validator `rc <= 1` else caller exits `2` (refuse) | Single-line `sh:conforms` plus `sh:focusNode`, `sh:resultPath`, `sh:sourceConstraintComponent`, `sh:resultSeverity`; matches `rdf:type[[:space:]]+sh:ValidationReport` / `rdf:type[[:space:]]+sh:ValidationResult` (fixtures use aligned spacing; **M** in fixtures) | `any` |
+| `consumer-A` (parity-check caller) | `stdout+stderr` | Validator `rc <= 1`, else pair is `NOT_MEASURED` and caller exits `3` (caller exits `2` on zero pairs / bad usage) | Single-line `sh:conforms` plus `sh:focusNode`, `sh:resultPath`, `sh:sourceConstraintComponent`, `sh:resultSeverity`; matches `rdf:type[[:space:]]+sh:ValidationReport` / `rdf:type[[:space:]]+sh:ValidationResult` (fixtures use aligned spacing; **M** in fixtures) | `any` |
 | `consumer-B` (standard gate) | `stdout+stderr` | Validator exit code ignored | Empty or missing `sh:conforms` -> gate exits `2` (refuse); `sh:conforms  *true` -> gate exits `0` (pass); else pairs `sh:focusNode` before `sh:resultMessage` -> gate exits `1` (fail) | `any` |
-| `consumer-B` (advisory-warning gate) | `stdout+stderr` | Validator exit code ignored (gate derives its own exit code from parsed report severity) | Empty or missing `sh:conforms` -> gate exits `2` (refuse); `sh:conforms  *true` -> gate exits `0` (pass); else counts `sh:Violation` and `sh:Warning` lines: **`violations == 0 && warnings > 0` -> gate exits `0`** (advisory warning); **`violations > 0` -> gate exits `1`** (fail). Line-oriented extraction requires **`sh:focusNode` and `sh:resultMessage` before `sh:resultSeverity`** on separate lines | **`violation`** |
+| `consumer-B` (advisory-warning gate) | `stdout+stderr` | Validator exit code ignored (gate derives its own exit code from parsed report severity) | Empty or missing `sh:conforms` -> gate exits `2` (refuse); `sh:conforms  *true` -> gate exits `0` (pass); else counts `sh:Violation` and `sh:Warning` lines: **`violations == 0 && warnings > 0` -> gate exits `0`** (advisory warning); else (**`violations > 0`**, or any other non-conforming report with zero violations/warnings) **-> gate exits `1`** (fail). Line-oriented extraction requires **`sh:focusNode` and `sh:resultMessage` before `sh:resultSeverity`** on separate lines | **`violation`** |
 | `consumer-B` (integration test caller) | `stdout` | Validator exit code ignored | Collapses whitespace on `stdout` and matches `sh:conforms true` | `any` |
 | `consumer-B` (N-Triples caller) | `stdout` | Validator `0` pass, non-zero -> caller exits `1` (fail) | Reads N-Triples from `stdout` (`stderr` discarded) | `n/a` |
-| `consumer-C` (strict two-space gate) | `stdout` | Non-zero validator exit -> gate exits `2` (refuse) | Missing `sh:conforms` -> gate exits `2` (refuse); exact two-space `sh:conforms  true` -> gate exits `0` (pass); else -> gate exits `1` (fail) (`stderr` discarded) | `any` |
+| `consumer-C` (strict two-space gate) | `stdout` | Non-zero validator exit (including `2` or `3`) -> gate exits `2` (refuse) | Missing `sh:conforms` -> gate exits `2` (refuse); exact two-space `sh:conforms  true` -> gate exits `0` (pass); else -> gate exits `1` (fail) (`stderr` discarded) | `any` |
 | `consumer-C` (validation test harness) | `stdout` | Validator exit code ignored | Matches `sh:conforms *true` (pass) and `sh:conforms *false` (fail) on `stdout` (`stderr` discarded) | `any` |
 
 ## 2. Report Formatting Contract for `pv shacl validate`
@@ -57,12 +66,12 @@ External corpus occurrence counts across `consumer-A`, `consumer-B`, and `consum
 
 | Feature | External Corpus Counts (`consumer-A` / `consumer-B` / `consumer-C`) | Synthetic Fixture Coverage | Planned `pv shacl validate` Policy |
 |---|---|---|---|
-| `owl:imports` | **NM** / **NM** / **NM** | **NM** | Refuse with exit code 3 (unsupported import resolution) |
-| `sh:shapesGraph` | **NM** / **NM** / **NM** | **NM** | Refuse with exit code 3 (unsupported indirect shapes graph) |
+| `owl:imports` | **NM** / **NM** / **NM** | **NM** | Refuse with validator exit code 3 (unsupported import resolution; Section 1 exit lattice) |
+| `sh:shapesGraph` | **NM** / **NM** / **NM** | **NM** | Refuse with validator exit code 3 (unsupported indirect shapes graph; Section 1 exit lattice) |
 | `sh:entailment` / `owl:sameAs` / `owl:equivalentClass` / `rdfs:subPropertyOf` | **NM** / **NM** / **NM** | **NM** | Out of scope (not implemented) |
 | `rdfs:subClassOf` | **NM** / **NM** / **NM** | **NM** | Support `rdfs:subClassOf*` transitive closure for `sh:targetClass` and `sh:class` |
 | `rdfs:domain` / `rdfs:range` | **NM** / **NM** / **NM** | **NM** | No RDFS domain/range entailment |
-| `sh:prefixes` chaining / duplicate `sh:prefix` | **NM** / **NM** / **NM** | **NM** | Support flat `sh:declare` lookup; refuse chained or duplicate prefixes |
+| `sh:prefixes` chaining / duplicate `sh:prefix` | **NM** / **NM** / **NM** | **NM** | Support flat `sh:declare` lookup; refuse chained or duplicate prefixes with validator exit code 3 |
 | `sh:Warning` / `sh:Info` / explicit `sh:Violation` | **NM** / **NM** / **NM** | **M** (`sh:Violation` and `sh:Warning` in `shapes.ttl` / `jena-5.6.0-report-{violation,warning-only,mixed}.ttl`; `sh:Info`: **NM**) | Support `--fail-on any` (default) and `--fail-on violation` (exit 0 when `violations == 0 && warnings > 0`) |
 
 ## 5. `NM` Register (Not Measured in This Repository)
