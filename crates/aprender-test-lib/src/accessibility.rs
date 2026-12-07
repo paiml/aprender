@@ -640,6 +640,7 @@ fn is_raw_text_opener(tag: &Tag<'_>, in_foreign: bool) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ForeignFrame {
     Foreign(&'static str),
+    ForeignTemplate,
     HtmlPoint(&'static str),
 }
 
@@ -723,10 +724,14 @@ fn is_foreign_breakout(name: &str) -> bool {
 }
 
 fn current_foreign_ns(stack: &[ForeignFrame]) -> Option<&'static str> {
-    match stack.last() {
-        Some(ForeignFrame::Foreign(ns)) => Some(ns),
-        _ => None,
+    for frame in stack.iter().rev() {
+        match frame {
+            ForeignFrame::Foreign(ns) => return Some(ns),
+            ForeignFrame::ForeignTemplate => {}
+            ForeignFrame::HtmlPoint(_) => return None,
+        }
     }
+    None
 }
 
 fn pop_to_foreign(stack: &mut Vec<ForeignFrame>, target: &str) {
@@ -738,26 +743,56 @@ fn pop_to_foreign(stack: &mut Vec<ForeignFrame>, target: &str) {
     }
 }
 
-fn track_foreign_tag(tag: &mut Tag<'_>, foreign_stack: &mut Vec<ForeignFrame>, ns: &str) {
+fn track_foreign_close(
+    tag: &mut Tag<'_>,
+    foreign_stack: &mut Vec<ForeignFrame>,
+    template_stacks: &mut Vec<usize>,
+) {
+    if tag.name == "template" {
+        if matches!(foreign_stack.last(), Some(ForeignFrame::ForeignTemplate)) {
+            foreign_stack.pop();
+            tag.in_foreign = true;
+            return;
+        }
+        if let Some(saved_len) = template_stacks.pop() {
+            foreign_stack.truncate(saved_len);
+            tag.in_foreign = false;
+            return;
+        }
+    }
+    if let Some(root) = foreign_root_name(&tag.name) {
+        pop_to_foreign(foreign_stack, root);
+    }
+    tag.in_foreign = current_foreign_ns(foreign_stack).is_some();
+}
+
+fn track_foreign_tag(
+    tag: &mut Tag<'_>,
+    foreign_stack: &mut Vec<ForeignFrame>,
+    template_stacks: &mut Vec<usize>,
+    ns: &str,
+) {
     if !tag.closing && is_foreign_breakout(&tag.name) {
-        while matches!(foreign_stack.last(), Some(ForeignFrame::Foreign(_))) {
+        while matches!(
+            foreign_stack.last(),
+            Some(ForeignFrame::Foreign(_) | ForeignFrame::ForeignTemplate)
+        ) {
             foreign_stack.pop();
         }
         tag.in_foreign = false;
         return;
     }
     if tag.closing {
-        if let Some(root) = foreign_root_name(&tag.name) {
-            pop_to_foreign(foreign_stack, root);
-        }
-        tag.in_foreign = current_foreign_ns(foreign_stack).is_some();
+        track_foreign_close(tag, foreign_stack, template_stacks);
         return;
     }
     tag.in_foreign = true;
     if tag.self_closing {
         return;
     }
-    if let Some(pt) = html_integration_point(ns, &tag.name) {
+    if tag.name == "template" {
+        foreign_stack.push(ForeignFrame::ForeignTemplate);
+    } else if let Some(pt) = html_integration_point(ns, &tag.name) {
         foreign_stack.push(ForeignFrame::HtmlPoint(pt));
     } else if let Some(root) = foreign_root_name(&tag.name) {
         foreign_stack.push(ForeignFrame::Foreign(root));
@@ -814,8 +849,9 @@ fn track_tag_context(
     template_stacks: &mut Vec<usize>,
 ) -> bool {
     if let Some(ns) = current_foreign_ns(foreign_stack) {
-        track_foreign_tag(tag, foreign_stack, ns);
-        return template_stacks.is_empty();
+        let was_in_template = !template_stacks.is_empty();
+        track_foreign_tag(tag, foreign_stack, template_stacks, ns);
+        return !was_in_template && template_stacks.is_empty();
     }
     track_html_tag(tag, foreign_stack, template_stacks)
 }
@@ -3761,13 +3797,43 @@ mod seo_and_category_score_tests {
             r#"<template><svg><title/></svg></template><img src="x.png">"#,
             r#"<template><svg><style/></svg></template><img src="x.png">"#,
             r#"<template><svg><template/></svg></template><img src="x.png">"#,
+            r#"<template><svg></template><img src="x.png">"#,
+            r#"<template><svg><path></template><img src="x.png">"#,
+            r#"<template><svg><template></template></svg></template><img src="x.png">"#,
         ] {
             let mut a11y_ft = AccessibilityAudit::new();
             a11y_ft.check_markup(foreign_in_tpl);
             assert!(
                 a11y_ft.issues.iter().any(|i| i.wcag_code == "1.1.1"),
-                "foreign self-closed tag inside <template> must not swallow following <img>: {foreign_in_tpl}"
+                "foreign tag inside <template> must not swallow following <img>: {foreign_in_tpl}"
             );
         }
+        let unclosed_math_tpl = r#"<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"><meta name="viewport" content="width=device-width"></head><body><template><math><mrow></template><h1>Title</h1></body></html>"#;
+        assert!(
+            SeoAudit::run(unclosed_math_tpl)
+                .checks
+                .iter()
+                .find(|c| c.id == "single-h1")
+                .is_some_and(|c| c.passed),
+            "unclosed <math> inside <template> must still close on </template>"
+        );
+        // strip_tags: unclosed <svg> inside <template> closes on </template>, while paired foreign <template></template> stays inert.
+        let mut a11y_btn_ok = AccessibilityAudit::new();
+        a11y_btn_ok.check_markup("<button><template><svg></template>Go</button>");
+        assert!(
+            a11y_btn_ok.issues.is_empty(),
+            "text after </template> closing unclosed <svg> must remain visible"
+        );
+        let mut a11y_btn_hidden = AccessibilityAudit::new();
+        a11y_btn_hidden.check_markup(
+            "<button><template><svg><template></template>Hidden</svg></template></button>",
+        );
+        assert!(
+            a11y_btn_hidden
+                .issues
+                .iter()
+                .any(|i| i.wcag_code == "4.1.2"),
+            "inner foreign </template> must not end outer HTML <template>"
+        );
     }
 }
