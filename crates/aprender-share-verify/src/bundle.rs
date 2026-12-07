@@ -9,7 +9,8 @@ use flate2::Compression;
 use tar::Archive;
 
 use crate::badge::{
-    compact_lowercase_entities, has_inline_event_or_srcdoc, next_tag_attribute, AttrValue,
+    check_svg_active_markup, compact_lowercase_entities, extract_tag_name,
+    has_inline_event_or_srcdoc, next_tag_attribute, AttrValue,
 };
 use crate::manifest::{has_ext, is_safe_rel_path, sha256_hex, BundleLayout, VerifyManifest};
 
@@ -335,6 +336,14 @@ pub fn ensure_no_symlink_components(
     }
 }
 
+fn is_js_ext(path: &str) -> bool {
+    has_ext(path, "js") || has_ext(path, "mjs") || has_ext(path, "cjs")
+}
+
+fn is_html_ext(path: &str) -> bool {
+    has_ext(path, "html") || has_ext(path, "htm") || has_ext(path, "xhtml")
+}
+
 fn collect_dir_extras(
     rel_prefix: &str,
     dir: &Path,
@@ -362,10 +371,9 @@ fn collect_dir_extras(
         }
         if path.is_dir() {
             collect_dir_extras(&rel_str, &path, assets, out)?;
-        } else if (has_ext(&rel_str, "js")
+        } else if (is_js_ext(&rel_str)
             || has_ext(&rel_str, "sh")
-            || has_ext(&rel_str, "html")
-            || has_ext(&rel_str, "htm")
+            || is_html_ext(&rel_str)
             || has_ext(&rel_str, "svg"))
             && !assets.contains_key(&rel_str)
         {
@@ -401,13 +409,88 @@ fn read_bounded_tar_entry<R: Read>(
     Ok(buf)
 }
 
+struct BoundedReader<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R> BoundedReader<R> {
+    const fn new(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            remaining: limit,
+        }
+    }
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            let mut probe = [0u8; 1];
+            if self.inner.read(&mut probe)? == 0 {
+                return Ok(0);
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "decompressed tar stream exceeds safety cap",
+            ));
+        }
+        let allowed = usize::try_from(self.remaining).map_or(buf.len(), |rem| buf.len().min(rem));
+        let n = self.inner.read(&mut buf[..allowed])?;
+        self.remaining = self.remaining.saturating_sub(n as u64);
+        Ok(n)
+    }
+}
+
+fn process_tar_entry<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    archive_rel: &str,
+    max_uncompressed: u64,
+    total_uncompressed: &mut u64,
+    tar_entries: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let entry_type = entry.header().entry_type();
+    if entry_type.is_dir() {
+        if entry.size() > 0 {
+            return Err(format!(
+                "directory tar entry in `{archive_rel}` has non-zero size {}",
+                entry.size()
+            ));
+        }
+        return Ok(());
+    }
+    if !entry_type.is_file() {
+        return Err(format!(
+            "non-regular archive entry type `{entry_type:?}` forbidden in `{archive_rel}`"
+        ));
+    }
+    let path_bytes = entry.path_bytes();
+    let Ok(raw_str) = std::str::from_utf8(path_bytes.as_ref()) else {
+        return Err("invalid archive entry path".to_string());
+    };
+    let norm = normalize_tar_entry_path(raw_str)?;
+    let remaining = max_uncompressed.saturating_sub(*total_uncompressed);
+    let buf = read_bounded_tar_entry(entry, &norm, remaining)?;
+    *total_uncompressed = total_uncompressed.saturating_add(buf.len() as u64);
+    if tar_entries.insert(norm.clone(), buf).is_some() {
+        return Err(format!("duplicate archive entry `{norm}`"));
+    }
+    Ok(())
+}
+
 fn collect_tar_entries(
     archive_bytes: &[u8],
     archive_rel: &str,
     max_uncompressed: u64,
     max_entries: usize,
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
-    let gz = GzDecoder::new(archive_bytes);
+    let max_stream_bytes = max_uncompressed
+        .saturating_add((max_entries as u64).saturating_mul(4096))
+        .saturating_add(4096);
+    let gz = BoundedReader::new(GzDecoder::new(archive_bytes), max_stream_bytes);
     let mut tar = Archive::new(gz);
     let mut tar_entries = BTreeMap::new();
     let mut total_uncompressed = 0u64;
@@ -423,26 +506,13 @@ fn collect_tar_entries(
         let Ok(mut entry) = entry_res else {
             return Err(format!("corrupt tar entry in `{archive_rel}`"));
         };
-        let entry_type = entry.header().entry_type();
-        if entry_type.is_dir() {
-            continue;
-        }
-        if !entry_type.is_file() {
-            return Err(format!(
-                "non-regular archive entry type `{entry_type:?}` forbidden in `{archive_rel}`"
-            ));
-        }
-        let path_bytes = entry.path_bytes();
-        let Ok(raw_str) = std::str::from_utf8(path_bytes.as_ref()) else {
-            return Err("invalid archive entry path".to_string());
-        };
-        let norm = normalize_tar_entry_path(raw_str)?;
-        let remaining = max_uncompressed.saturating_sub(total_uncompressed);
-        let buf = read_bounded_tar_entry(&mut entry, &norm, remaining)?;
-        total_uncompressed = total_uncompressed.saturating_add(buf.len() as u64);
-        if tar_entries.insert(norm.clone(), buf).is_some() {
-            return Err(format!("duplicate archive entry `{norm}`"));
-        }
+        process_tar_entry(
+            &mut entry,
+            archive_rel,
+            max_uncompressed,
+            &mut total_uncompressed,
+            &mut tar_entries,
+        )?;
     }
     Ok(tar_entries)
 }
@@ -650,6 +720,21 @@ fn verify_one_script_element(
     Ok(tag_close + 1 + close_offset + "</script>".len())
 }
 
+fn check_namespaced_script_tags(path: &str, html: &str) -> Result<(), String> {
+    let html_bytes = html.as_bytes();
+    for (idx, _) in html.match_indices('<') {
+        let Some(raw) = extract_tag_name(html_bytes, idx + 1) else {
+            continue;
+        };
+        if raw.contains(':') && raw.rsplit(':').next() == Some("script") {
+            return Err(format!(
+                "HTML `{path}` contains forbidden namespaced script element `<{raw}>`"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Enforce Zero-JS HTML rules (forbidding inline `<script>`, external script origins, event handlers, and `javascript:` URIs).
 ///
 /// # Errors
@@ -674,6 +759,7 @@ pub fn check_html_zero_js(
             ));
         }
     }
+    check_namespaced_script_tags(path, html)?;
 
     let lower = html.to_ascii_lowercase();
     let mut search_from = 0usize;
@@ -699,6 +785,48 @@ fn scan_ident_end(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
+fn skip_block_comment(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
+        i += 1;
+    }
+    (i + 2).min(bytes.len())
+}
+
+fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+fn skip_js_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes[i..].starts_with(b"/*") {
+            i = skip_block_comment(bytes, i + 2);
+        } else if bytes[i..].starts_with(b"//") {
+            i = skip_line_comment(bytes, i + 2);
+        } else {
+            return i;
+        }
+    }
+}
+
+fn classify_forbidden_js_ident(tok: &str, bytes: &[u8], end: usize) -> Option<&'static str> {
+    if tok.eq_ignore_ascii_case("eval") {
+        return Some("eval");
+    }
+    if tok == "Function" {
+        return Some("Function");
+    }
+    if tok == "import" && bytes.get(skip_js_ws_and_comments(bytes, end)) == Some(&b'(') {
+        return Some("import(");
+    }
+    None
+}
+
 fn contains_forbidden_js_construct(text: &str) -> Option<&'static str> {
     let lower = text.to_ascii_lowercase();
     for bad in ["http://", "https://", "\"//", "'//", "`//", "import("] {
@@ -714,12 +842,8 @@ fn contains_forbidden_js_construct(text: &str) -> Option<&'static str> {
             i += 1;
             continue;
         }
-        let tok = &text[i..end];
-        if tok.eq_ignore_ascii_case("eval") {
-            return Some("eval");
-        }
-        if tok == "Function" {
-            return Some("Function");
+        if let Some(bad) = classify_forbidden_js_ident(&text[i..end], bytes, end) {
+            return Some(bad);
         }
         i = end;
     }
@@ -731,11 +855,7 @@ fn check_extra_bundle_paths(extra_paths: &BTreeSet<String>) -> Result<(), String
         if has_ext(extra, "sh") {
             return Err(format!("forbidden shell script `{extra}` in bundle"));
         }
-        if has_ext(extra, "js")
-            || has_ext(extra, "html")
-            || has_ext(extra, "htm")
-            || has_ext(extra, "svg")
-        {
+        if is_js_ext(extra) || is_html_ext(extra) || has_ext(extra, "svg") {
             return Err(format!(
                 "undeclared script/HTML file `{extra}` not listed in VERIFY.toml assets"
             ));
@@ -754,7 +874,7 @@ fn check_declared_script_asset(
             "forbidden shell script `{path}` declared in bundle"
         ));
     }
-    if has_ext(path, "js") {
+    if is_js_ext(path) {
         if !is_allowed_wasm_js_name(path) {
             return Err(format!(
                 "JavaScript `{path}` must follow deterministic `*_web.js` / `*_web_bg.js` / `*_boot.js` naming"
@@ -765,10 +885,14 @@ fn check_declared_script_asset(
         if let Some(banned) = contains_forbidden_js_construct(text) {
             return Err(format!("JavaScript `{path}` contains forbidden `{banned}`"));
         }
-    } else if has_ext(path, "html") || has_ext(path, "htm") || has_ext(path, "svg") {
+    } else if is_html_ext(path) {
         let text =
             std::str::from_utf8(bytes).map_err(|_| format!("HTML `{path}` is not valid UTF-8"))?;
         check_html_zero_js(path, text, declared_assets)?;
+    } else if has_ext(path, "svg") {
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| format!("SVG `{path}` is not valid UTF-8"))?;
+        check_svg_active_markup(text).map_err(|e| format!("SVG `{path}`: {e}"))?;
     }
     Ok(())
 }
@@ -1372,16 +1496,18 @@ mod tests {
             "<a href=\"java&#x73;cript:alert(1)\">x</a>",
             "<a href=\"java&NewLine;script&colon;alert(1)\">n</a>",
             "<a href=\"&#106&#000097;vascript:alert(1)\">y</a>",
-            "&#x; &#999999999999999;",
+            "<!-- a=\" --><img src=x onerror=alert(1)><!-- \" -->",
+            "<!-- a=' --!><img src=x onerror=alert(1)>",
+            "<!--><img src=x onerror=alert(1)>",
+            "<!---><img src=x onerror=alert(1)>",
+            "<!a=\"><img src=x onerror=alert(1)>",
+            "</div a=\"><img src=x onerror=alert(1)>",
+            "<svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:script>alert(1)</s:script></svg>",
         ] {
-            if evil.contains("&#x;") {
-                let _ = compact_lowercase_entities(evil);
-            } else {
-                assert!(
-                    check_html_zero_js("index.html", evil, &assets_map).is_err(),
-                    "{evil}"
-                );
-            }
+            assert!(
+                check_html_zero_js("index.html", evil, &assets_map).is_err(),
+                "{evil}"
+            );
         }
         assert!(
             compact_lowercase_entities("&#xD800; &#x; &#999999999999999;").contains("&#xd800;")
@@ -1395,6 +1521,10 @@ mod tests {
             "const u = \"HTTP://evil\";",
             "const r = \"//evil\";",
             "import(\"./x.js\")",
+            "import (\"./evil.js\")",
+            "import\t(\"./evil.js\")",
+            "import\n(\"./evil.js\")",
+            "import/*c*/(\"./evil.js\")",
         ] {
             assert!(
                 contains_forbidden_js_construct(js_bad).is_some(),
@@ -1402,9 +1532,119 @@ mod tests {
             );
         }
         assert!(contains_forbidden_js_construct(
-            "// comment\nexport default function() { return 1; } export function evaluate() { return 1; }"
+            "// comment\nimport init from './sim_web.js';\nexport default function() { return 1; } export function evaluate() { return 1; }"
         )
         .is_none());
+    }
+
+    #[test]
+    fn must_refuse_active_svg_assets_mjs_cjs_xhtml_and_forged_dir_tar_size() {
+        let assets_map = BTreeMap::from([("sim_boot.js".to_string(), "0".repeat(64))]);
+        let m = sample_manifest(assets_map, None);
+
+        // Finding 1.2: bundled .svg assets must reject foreignObject, animate, set, s:script, and script
+        for bad_svg in [
+            "<svg><foreignObject><div>x</div></foreignObject></svg>",
+            "<svg><animate attributeName=\"x\" from=\"0\" to=\"1\"/></svg>",
+            "<svg><set attributeName=\"x\" to=\"1\"/></svg>",
+            "<svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:script>alert(1)</s:script></svg>",
+            "<svg><script src=\"./sim_boot.js\"></script></svg>",
+            "<svg><!-- a=\" --><rect onload=alert(1)/></svg>",
+        ] {
+            assert!(
+                check_zero_js_and_scripts(
+                    &m,
+                    &BundleAssets {
+                        files: BTreeMap::from([(
+                            "icon.svg".to_string(),
+                            bad_svg.as_bytes().to_vec()
+                        )]),
+                        measured_gzip_bytes: 1,
+                        extra_paths: BTreeSet::new(),
+                    }
+                )
+                .is_err(),
+                "must refuse bundled svg: {bad_svg}"
+            );
+        }
+
+        // Finding 1.6b: .mjs, .cjs, .xhtml extras & declared assets must be refused / inspected
+        for ext_extra in ["stray.mjs", "stray.cjs", "stray.xhtml"] {
+            assert!(
+                check_zero_js_and_scripts(
+                    &m,
+                    &BundleAssets {
+                        files: BTreeMap::new(),
+                        measured_gzip_bytes: 1,
+                        extra_paths: BTreeSet::from([ext_extra.to_string()]),
+                    }
+                )
+                .is_err(),
+                "must refuse undeclared extra {ext_extra}"
+            );
+        }
+        for (decl_name, decl_body) in [
+            ("sim_boot.mjs", b"export const x = 1;".as_slice()),
+            ("sim_boot.cjs", b"module.exports = {};".as_slice()),
+            ("page.xhtml", b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><img src=\"x\" onerror=\"alert(1)\"/></html>".as_slice()),
+        ] {
+            assert!(
+                check_zero_js_and_scripts(
+                    &m,
+                    &BundleAssets {
+                        files: BTreeMap::from([(decl_name.to_string(), decl_body.to_vec())]),
+                        measured_gzip_bytes: 1,
+                        extra_paths: BTreeSet::new(),
+                    }
+                )
+                .is_err(),
+                "must refuse declared {decl_name}"
+            );
+        }
+
+        // Verify collect_dir_extras flags .mjs, .cjs, .xhtml
+        let tmp = tempfile::tempdir().expect("tmp");
+        let layout = BundleLayout {
+            root_dir: tmp.path().to_path_buf(),
+            manifest_path: tmp.path().join("VERIFY.toml"),
+            contract_path: tmp.path().join("contract.yaml"),
+            shapes_path: tmp.path().join("shapes.yaml"),
+            ontology_path: None,
+            is_flat: false,
+        };
+        std::fs::write(tmp.path().join("ok.txt"), b"ok").expect("ok");
+        std::fs::write(tmp.path().join("sneak.mjs"), b"export {}").expect("mjs");
+        std::fs::write(tmp.path().join("sneak.cjs"), b"exports.a=1").expect("cjs");
+        std::fs::write(tmp.path().join("sneak.xhtml"), b"<html/>").expect("xhtml");
+        let dir_m = sample_manifest(
+            BTreeMap::from([("ok.txt".to_string(), sha256_hex(b"ok"))]),
+            None,
+        );
+        let loaded = load_bundle_assets(&layout, &dir_m).expect("load dir");
+        assert!(loaded.extra_paths.contains("sneak.mjs"));
+        assert!(loaded.extra_paths.contains("sneak.cjs"));
+        assert!(loaded.extra_paths.contains("sneak.xhtml"));
+
+        // Finding 1.6c: tar directory entry with forged large size must fail closed without unbounded skip
+        let mut dir_hdr = ustar_header_block(b"bomb/", 65_536);
+        dir_hdr[156] = b'5'; // Directory entry type
+        dir_hdr[148..156].copy_from_slice(b"        ");
+        let sum: u32 = dir_hdr.iter().map(|&b| u32::from(b)).sum();
+        let chk = format!("{sum:06o}\0 ");
+        dir_hdr[148..156].copy_from_slice(chk.as_bytes());
+        let mut raw_tar = Vec::new();
+        raw_tar.extend_from_slice(&dir_hdr);
+        raw_tar.extend(std::iter::repeat_n(0u8, 65_536 + 1024));
+        let mut enc = GzEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(&raw_tar).expect("gz write");
+        let bomb_gz = enc.finish().expect("gz finish");
+        std::fs::write(tmp.path().join("dirbomb.tar.gz"), &bomb_gz).expect("write bomb");
+        let bomb_m = sample_manifest(BTreeMap::new(), Some("dirbomb.tar.gz".to_string()));
+        assert!(
+            read_archive_entries_with_limits(&layout, &bomb_m, "dirbomb.tar.gz", 10_000, 1024, 10)
+                .is_err(),
+            "must refuse directory tar entry with forged non-zero size"
+        );
     }
 
     #[test]

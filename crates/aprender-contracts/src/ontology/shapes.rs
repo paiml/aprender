@@ -1233,6 +1233,8 @@ pub struct StrictShapeReport {
     pub empty_shapes: Vec<String>,
     /// Shape IDs that declared `allowEmpty` (refused under strict bundle audit).
     pub allow_empty_shapes: Vec<String>,
+    /// Shape IDs declaring zero enforceable constraints (vacuous shapes).
+    pub vacuous_shapes: Vec<String>,
     /// Shape IDs declaring `resolves:`, which `validate` does not evaluate.
     pub unresolved_uses: Vec<String>,
     /// Graph class/predicate IRIs that `expand` would rewrite (unnameable in shapes YAML).
@@ -1243,7 +1245,7 @@ pub struct StrictShapeReport {
 
 impl StrictShapeReport {
     /// Returns `true` only when validation conforms, at least one focus node was judged,
-    /// zero shapes are empty or declare `allowEmpty`, zero `resolves:` clauses appear,
+    /// zero shapes are empty, vacuous, or declare `allowEmpty`, zero `resolves:` clauses appear,
     /// and zero unnameable IRIs exist in `graph`.
     #[must_use]
     pub fn is_clean(&self) -> bool {
@@ -1251,9 +1253,39 @@ impl StrictShapeReport {
             && self.report.focus_nodes_n > 0
             && self.empty_shapes.is_empty()
             && self.allow_empty_shapes.is_empty()
+            && self.vacuous_shapes.is_empty()
             && self.unresolved_uses.is_empty()
             && self.unnameable.is_empty()
     }
+}
+
+fn property_has_constraint(p: &PropertyShape) -> bool {
+    p.min_count.is_some_and(|n| n > 0)
+        || p.max_count.is_some()
+        || p.datatype.is_some()
+        || p.class.is_some()
+        || p.node_kind.is_some()
+        || p.r#in.is_some()
+        || p.pattern.is_some()
+        || p.min_length.is_some_and(|n| n > 0)
+        || p.max_length.is_some()
+        || p.node.as_deref().is_some_and(shape_has_constraint)
+        || p.less_than.is_some()
+        || p.less_than_or_equals.is_some()
+        || p.equals.is_some()
+        || p.has_value.is_some()
+        || p.qualified.is_some()
+        || p.min_inclusive.is_some()
+        || p.max_inclusive.is_some()
+        || p.min_exclusive.is_some()
+        || p.max_exclusive.is_some()
+}
+
+fn shape_has_constraint(shape: &NodeShape) -> bool {
+    shape.closed
+        || !shape.or.is_empty()
+        || shape.not.is_some()
+        || shape.properties.iter().any(property_has_constraint)
 }
 
 fn shape_uses_resolves(shape: &NodeShape) -> bool {
@@ -1305,10 +1337,14 @@ pub fn validate_shapes_strict(
     let report = validate(graph, shapes);
     let mut empty_shapes = Vec::new();
     let mut allow_empty_shapes = Vec::new();
+    let mut vacuous_shapes = Vec::new();
     let mut unresolved_uses = Vec::new();
     let mut judged_by_class = BTreeMap::new();
 
     for shape in shapes {
+        if !shape_has_constraint(shape) {
+            vacuous_shapes.push(shape.id.clone());
+        }
         if shape_uses_resolves(shape) {
             unresolved_uses.push(shape.id.clone());
         }
@@ -1330,6 +1366,7 @@ pub fn validate_shapes_strict(
         shapes_checked: shapes.len(),
         empty_shapes,
         allow_empty_shapes,
+        vacuous_shapes,
         unresolved_uses,
         unnameable: unnameable_iris(graph),
         judged_by_class,
@@ -3785,5 +3822,27 @@ shape:
         let r_unn = validate_shapes_strict(&g, &[shape(BASE)]).unwrap();
         assert!(!r_unn.is_clean());
         assert_eq!(r_unn.unnameable, vec!["urn:local:pred"]);
+
+        // Finding 1.6a: vacuous shape (properties: [] or only minCount: 0) must not be clean
+        let g_clean = graph_with("a-1", Some("kernel"));
+        let mut vac_empty = shape(BASE);
+        vac_empty.properties.clear();
+        let r_vac_empty = validate_shapes_strict(&g_clean, &[vac_empty]).unwrap();
+        assert!(
+            !r_vac_empty.is_clean(),
+            "vacuous shape with properties: [] must fail strict validation"
+        );
+        assert_eq!(r_vac_empty.vacuous_shapes, vec!["t"]);
+
+        let min0_doc: serde_yaml::Value = serde_yaml::from_str(
+            "entity: {type: pv-contract}\nshape:\n  properties:\n    - {path: ont:id, minCount: 0}\n",
+        )
+        .unwrap();
+        let min0_shape = parse_shape_with("min0", &min0_doc, &pv_map())
+            .unwrap()
+            .unwrap();
+        let r_min0 = validate_shapes_strict(&g_clean, &[min0_shape]).unwrap();
+        assert!(!r_min0.is_clean());
+        assert_eq!(r_min0.vacuous_shapes, vec!["min0"]);
     }
 }

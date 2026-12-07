@@ -51,8 +51,8 @@ struct LcovAccum {
     covered_lines: u64,
     da_count: u64,
     da_hits: u64,
-    summary_total: u64,
-    summary_hits: u64,
+    summary_total: Option<u64>,
+    summary_hits: Option<u64>,
 }
 
 impl LcovAccum {
@@ -62,51 +62,84 @@ impl LcovAccum {
             covered_lines: 0,
             da_count: 0,
             da_hits: 0,
-            summary_total: 0,
-            summary_hits: 0,
+            summary_total: None,
+            summary_hits: None,
         }
     }
 
-    fn flush_record(&mut self) {
-        if self.da_count > 0 {
-            self.total_lines += self.da_count;
-            self.covered_lines += self.da_hits;
-        } else if self.summary_total > 0 {
-            self.total_lines += self.summary_total;
-            self.covered_lines += self.summary_hits.min(self.summary_total);
+    fn reconcile_da_summary(&self) -> Result<(u64, u64), String> {
+        if let Some(lf) = self.summary_total.filter(|&lf| lf != self.da_count) {
+            return Err(format!(
+                "inconsistent LCOV: LF ({lf}) does not match DA count ({})",
+                self.da_count
+            ));
         }
+        if let Some(lh) = self.summary_hits.filter(|&lh| lh != self.da_hits) {
+            return Err(format!(
+                "inconsistent LCOV: LH ({lh}) does not match DA hits ({})",
+                self.da_hits
+            ));
+        }
+        Ok((self.da_count, self.da_hits))
+    }
+
+    fn apply_summary_only(&self) -> Result<(u64, u64), String> {
+        match (self.summary_total, self.summary_hits) {
+            (Some(lf), Some(lh)) => Ok((lf, lh)),
+            (Some(lf), None) => Ok((lf, 0)),
+            (None, Some(lh)) => Err(format!(
+                "invalid LCOV: LH ({lh}) present without LF or DA records"
+            )),
+            (None, None) => Ok((0, 0)),
+        }
+    }
+
+    fn flush_record(&mut self) -> Result<(), String> {
+        if let (Some(lf), Some(lh)) = (self.summary_total, self.summary_hits) {
+            if lh > lf {
+                return Err(format!("invalid LCOV: LH ({lh}) exceeds LF ({lf})"));
+            }
+        }
+        let (add_total, add_covered) = if self.da_count > 0 {
+            self.reconcile_da_summary()?
+        } else {
+            self.apply_summary_only()?
+        };
+        self.total_lines += add_total;
+        self.covered_lines += add_covered;
         self.da_count = 0;
         self.da_hits = 0;
-        self.summary_total = 0;
-        self.summary_hits = 0;
+        self.summary_total = None;
+        self.summary_hits = None;
+        Ok(())
     }
 }
 
-/// Parse an LCOV report fail-closed, rejecting empty/vacuous coverage logs.
+/// Parse an LCOV report fail-closed, rejecting empty/vacuous coverage logs and forged/inconsistent counts.
 ///
 /// # Errors
 ///
-/// Returns `Err` on malformed LCOV lines or if zero instrumented lines were found.
+/// Returns `Err` on malformed LCOV lines, inconsistent `DA`/`LF`/`LH` counts, `LH > LF`, or zero executable lines.
 pub fn parse_lcov(text: &str) -> Result<LcovSummary, String> {
     let mut acc = LcovAccum::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.starts_with("SF:") {
-            acc.flush_record();
+            acc.flush_record()?;
         } else if line.starts_with("DA:") {
             acc.da_count += 1;
             if parse_da_hits(line)? {
                 acc.da_hits += 1;
             }
         } else if line.starts_with("LF:") {
-            acc.summary_total = parse_summary_count(line, "LF:")?;
+            acc.summary_total = Some(parse_summary_count(line, "LF:")?);
         } else if line.starts_with("LH:") {
-            acc.summary_hits = parse_summary_count(line, "LH:")?;
+            acc.summary_hits = Some(parse_summary_count(line, "LH:")?);
         } else if line == "end_of_record" {
-            acc.flush_record();
+            acc.flush_record()?;
         }
     }
-    acc.flush_record();
+    acc.flush_record()?;
 
     if acc.total_lines == 0 {
         return Err("LCOV contains 0 executable lines (vacuous)".to_string());
@@ -155,5 +188,21 @@ mod tests {
             .percent_x100(),
             0
         );
+    }
+
+    #[test]
+    fn must_refuse_forged_lh_gt_lf_and_da_summary_contradictions() {
+        for forged in [
+            "SF:a.rs\nLF:1\nLH:999\nend_of_record\n",
+            "SF:a.rs\nLF:0\nLH:5\nend_of_record\n",
+            "SF:a.rs\nDA:1,1\nLF:100\nLH:1\nend_of_record\n",
+            "SF:a.rs\nDA:1,1\nDA:2,0\nLF:2\nLH:2\nend_of_record\n",
+            "SF:a.rs\nLH:5\nend_of_record\n",
+        ] {
+            assert!(
+                parse_lcov(forged).is_err(),
+                "must refuse forged/contradictory LCOV: {forged:?}"
+            );
+        }
     }
 }

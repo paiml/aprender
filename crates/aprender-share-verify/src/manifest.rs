@@ -75,6 +75,14 @@ pub struct BundleLayout {
 ///
 /// Returns `Err` if `<target>` has an unsupported extension or empty stem.
 pub fn resolve_bundle_layout(target: &Path) -> Result<BundleLayout, String> {
+    if let Ok(meta) = std::fs::symlink_metadata(target) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "symlink forbidden for bundle target `{}`",
+                target.display()
+            ));
+        }
+    }
     if target.is_dir() {
         let ontology = target.join("ontology.yaml");
         return Ok(BundleLayout {
@@ -82,7 +90,9 @@ pub fn resolve_bundle_layout(target: &Path) -> Result<BundleLayout, String> {
             manifest_path: target.join("VERIFY.toml"),
             contract_path: target.join("contract.yaml"),
             shapes_path: target.join("shapes.yaml"),
-            ontology_path: ontology.is_file().then_some(ontology),
+            ontology_path: std::fs::symlink_metadata(&ontology)
+                .is_ok()
+                .then_some(ontology),
             is_flat: false,
         });
     }
@@ -97,7 +107,9 @@ pub fn resolve_bundle_layout(target: &Path) -> Result<BundleLayout, String> {
         .and_then(|n| n.to_str())
         .ok_or_else(|| format!("invalid bundle target path `{}`", target.display()))?;
     let ontology = root_dir.join("ontology.yaml");
-    let ontology_path = ontology.is_file().then_some(ontology);
+    let ontology_path = std::fs::symlink_metadata(&ontology)
+        .is_ok()
+        .then_some(ontology);
 
     if file_name == "VERIFY.toml" {
         return Ok(BundleLayout {

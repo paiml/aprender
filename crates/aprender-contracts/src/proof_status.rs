@@ -828,42 +828,36 @@ fn count_scanned_theorems_for_contract(contract: &Contract) -> u32 {
 
 #[allow(clippy::cast_possible_truncation)]
 fn resolve_contract_bindings(
+    stem: &str,
     contract: &Contract,
     binding: Option<&BindingRegistry>,
 ) -> (String, (u32, u32)) {
+    let norm_stem = crate::binding::normalize_contract_id(stem).to_string();
     let total = contract.equations.len() as u32;
     let Some(reg) = binding else {
-        return ("contract".to_string(), (0, total));
+        return (norm_stem, (0, total));
     };
-    let mut matched: BTreeMap<String, usize> = BTreeMap::new();
-    let mut unmatched: BTreeMap<String, usize> = BTreeMap::new();
-    for b in &reg.bindings {
-        if b.kernel {
-            continue;
-        }
-        let stem = crate::binding::normalize_contract_id(&b.contract).to_string();
-        if contract.equations.contains_key(&b.equation) {
-            *matched.entry(stem).or_insert(0) += 1;
-        } else {
-            *unmatched.entry(stem).or_insert(0) += 1;
-        }
-    }
-    let Some((best_stem, _)) = matched
-        .into_iter()
-        .filter(|(stem, count)| *count > 0 && unmatched.get(stem).copied().unwrap_or(0) == 0)
-        .max_by_key(|(_, n)| *n)
-    else {
-        return ("contract".to_string(), (0, total));
-    };
-    let (implemented, eq_total) = count_bindings(&best_stem, contract, reg);
-    (best_stem, (implemented, eq_total))
+    let implemented = contract
+        .equations
+        .keys()
+        .filter(|eq| {
+            reg.bindings.iter().any(|b| {
+                !b.kernel
+                    && crate::binding::normalize_contract_id(&b.contract) == norm_stem
+                    && b.equation == **eq
+                    && b.status == ImplStatus::Implemented
+            })
+        })
+        .count() as u32;
+    (norm_stem, (implemented, total))
 }
 
-/// Compute [`ContractProofStatus`] for a single contract using explicit `binding` and optional
-/// `lean_root`, avoiding CWD-global `OnceLock` theorem caches.
+/// Compute [`ContractProofStatus`] for a single contract `stem` using explicit `binding` and
+/// optional `lean_root`, avoiding CWD-global `OnceLock` theorem caches.
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
 pub fn contract_proof_status_in(
+    stem: &str,
     contract: &Contract,
     binding: Option<&BindingRegistry>,
     lean_root: Option<&std::path::Path>,
@@ -897,13 +891,13 @@ pub fn contract_proof_status_in(
     };
     let l4_self_declared = is_l4_self_declared_with_grounding(contract, lean_grounded);
 
-    let (stem, (bindings_implemented, bindings_total)) =
-        resolve_contract_bindings(contract, binding);
+    let (resolved_stem, (bindings_implemented, bindings_total)) =
+        resolve_contract_bindings(stem, contract, binding);
     let binding_status = binding.map(|_| (bindings_implemented, bindings_total));
     let proof_level = compute_proof_level_with_grounding(contract, binding_status, lean_grounded);
 
     ContractProofStatus {
-        stem,
+        stem: resolved_stem,
         proof_level,
         obligations,
         not_applicable,

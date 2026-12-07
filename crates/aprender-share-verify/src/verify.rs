@@ -117,15 +117,33 @@ pub struct VerifyOptions {
     pub lean_root: Option<PathBuf>,
 }
 
+fn read_regular_file_string(path: &Path, label: &str) -> Result<String, String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("missing {label} `{}`: {e}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "symlink forbidden for {label} `{}`",
+            path.display()
+        ));
+    }
+    if !meta.is_file() {
+        return Err(format!(
+            "{label} `{}` must be a regular file",
+            path.display()
+        ));
+    }
+    std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {label} `{}`: {e}", path.display()))
+}
+
 /// Load on-disk `ontology.yaml` if present beside the bundle, otherwise return embedded canonical Sigma.
 ///
 /// # Errors
 ///
-/// Returns `Err` if on-disk `ontology.yaml` cannot be read, parsed, or fails `Sigma::check_integrity()`.
+/// Returns `Err` if on-disk `ontology.yaml` is a symlink, cannot be read/parsed, or fails `Sigma::check_integrity()`.
 pub fn load_bundle_sigma(ontology_path: Option<&Path>) -> Result<Sigma, String> {
     let raw = match ontology_path {
-        Some(path) => std::fs::read_to_string(path)
-            .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?,
+        Some(path) => read_regular_file_string(path, "ontology")?,
         None => CANONICAL_SHARE_SIGMA_YAML.to_string(),
     };
     let sigma = Sigma::from_yaml(&raw).map_err(|e| format!("invalid ontology.yaml: {e}"))?;
@@ -197,19 +215,10 @@ fn check_g1_contract(
     binding_err: Option<&str>,
     lean_root: Option<&Path>,
 ) -> (GateRecord, Option<(Contract, String, String)>) {
-    let raw = match std::fs::read_to_string(&layout.contract_path) {
+    let raw = match read_regular_file_string(&layout.contract_path, "contract") {
         Ok(s) => s,
         Err(e) => {
-            return (
-                GateRecord::fail(
-                    GateId::G1PvContract,
-                    vec![format!(
-                        "missing contract `{}`: {e}",
-                        layout.contract_path.display()
-                    )],
-                ),
-                None,
-            );
+            return (GateRecord::fail(GateId::G1PvContract, vec![e]), None);
         }
     };
     let contract = match parse_contract_str(&raw) {
@@ -253,7 +262,7 @@ fn check_g1_contract(
         Err(e) => findings.push(e),
     }
 
-    let proof_tier = contract_proof_status_in(&contract, binding, lean_root)
+    let proof_tier = contract_proof_status_in(&manifest.slug, &contract, binding, lean_root)
         .proof_level
         .to_string();
     let gate = if findings.is_empty() {
@@ -300,6 +309,9 @@ fn evaluate_shacl_report(
     for id in &strict_rep.empty_shapes {
         findings.push(format!("shape `{id}` judged 0 focus nodes (vacuous)"));
     }
+    for id in &strict_rep.vacuous_shapes {
+        findings.push(format!("shape `{id}` declares 0 constraints (vacuous)"));
+    }
     for id in &strict_rep.unresolved_uses {
         findings.push(format!("shape `{id}` uses unsupported `resolves:`"));
     }
@@ -329,19 +341,10 @@ fn check_g2_shacl(
     assets: Option<&BundleAssets>,
     notebook_cells: &[NotebookCellInfo],
 ) -> (GateRecord, Option<(StrictShapeReport, String)>) {
-    let raw = match std::fs::read_to_string(&layout.shapes_path) {
+    let raw = match read_regular_file_string(&layout.shapes_path, "shapes") {
         Ok(s) => s,
         Err(e) => {
-            return (
-                GateRecord::fail(
-                    GateId::G2ShaclGraph,
-                    vec![format!(
-                        "missing shapes `{}`: {e}",
-                        layout.shapes_path.display()
-                    )],
-                ),
-                None,
-            );
+            return (GateRecord::fail(GateId::G2ShaclGraph, vec![e]), None);
         }
     };
     let shapes = match parse_shapes_str(&manifest.slug, &raw) {
@@ -475,7 +478,7 @@ fn check_human_proven_ban(
         check_contract_proven_ban(c, findings);
     }
     for (path, bytes) in &assets.files {
-        if (has_ext(path, "html") || has_ext(path, "htm"))
+        if (has_ext(path, "html") || has_ext(path, "htm") || has_ext(path, "xhtml"))
             && std::str::from_utf8(bytes).is_ok_and(contains_banned_proven_word)
         {
             findings.push(format!("HTML `{path}` contains forbidden word `proven`"));
@@ -796,15 +799,9 @@ pub fn verify_bundle(target: &Path, options: &VerifyOptions) -> ComplianceReport
         Ok(l) => l,
         Err(e) => return hard_fail_report("unknown", options, e),
     };
-    let manifest_raw = match std::fs::read_to_string(&layout.manifest_path) {
+    let manifest_raw = match read_regular_file_string(&layout.manifest_path, "manifest") {
         Ok(s) => s,
-        Err(e) => {
-            return hard_fail_report(
-                "unknown",
-                options,
-                format!("missing manifest `{}`: {e}", layout.manifest_path.display()),
-            );
-        }
+        Err(e) => return hard_fail_report("unknown", options, e),
     };
     let manifest: VerifyManifest = match toml::from_str(&manifest_raw) {
         Ok(m) => m,
@@ -1728,5 +1725,128 @@ falsification_tests:
         );
         assert!(!r_bad_bind.gates[0].passed);
         assert!(!r_bad_bind.gates[4].passed);
+    }
+
+    #[test]
+    fn must_refuse_vacuous_shacl_shapes_and_symlinked_core_metadata_in_archive_and_flat() {
+        // Finding 1.6a: vacuous SHACL shapes (properties: []) must fail G2
+        let tmp = tempfile::tempdir().expect("tmp");
+        std::fs::write(tmp.path().join("sim.wasm"), VALID_WASM).expect("wasm");
+        let v_toml = make_manifest(
+            "vac-demo",
+            "wasm",
+            &[("sim.wasm", VALID_WASM)],
+            None,
+            &"0".repeat(64),
+        );
+        let vacuous_shapes = r#"shapes:
+  - id: bundle-shape
+    targetClass: ont:Bundle
+    properties: []
+  - id: contract-shape
+    targetClass: ont:Contract
+    properties: []
+  - id: asset-shape
+    targetClass: ont:Asset
+    properties: []
+"#;
+        write_dir_bundle(tmp.path(), &v_toml, VALID_CONTRACT_YAML, vacuous_shapes);
+        let r_vac = verify_bundle(tmp.path(), &VerifyOptions::default());
+        assert!(!r_vac.comply_passed, "vacuous SHACL shapes must not pass");
+        assert!(!r_vac.gates[1].passed, "G2 must fail on vacuous shapes");
+        assert_eq!(r_vac.grade, Grade::F);
+        assert_eq!(r_vac.score, 0);
+
+        // Finding 1.4: symlinked VERIFY.toml, contract.yaml, shapes.yaml, ontology.yaml
+        // must fail in BOTH archive layout and flat layout
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().expect("outside");
+            let gz = build_tar_gz(&[("sim.wasm", VALID_WASM)]);
+            let v_arch = make_manifest(
+                "arch-sym",
+                "wasm",
+                &[("sim.wasm", VALID_WASM)],
+                Some("bundle.tar.gz"),
+                &"0".repeat(64),
+            );
+            std::fs::write(outside.path().join("VERIFY.toml"), &v_arch).expect("v");
+            std::fs::write(outside.path().join("contract.yaml"), VALID_CONTRACT_YAML).expect("c");
+            std::fs::write(outside.path().join("shapes.yaml"), VALID_SHAPES_YAML).expect("s");
+            std::fs::write(
+                outside.path().join("ontology.yaml"),
+                CANONICAL_SHARE_SIGMA_YAML,
+            )
+            .expect("o");
+
+            for sym_file in [
+                "VERIFY.toml",
+                "contract.yaml",
+                "shapes.yaml",
+                "ontology.yaml",
+            ] {
+                let bdir = tempfile::tempdir().expect("bdir");
+                std::fs::write(bdir.path().join("bundle.tar.gz"), &gz).expect("gz");
+                write_dir_bundle(bdir.path(), &v_arch, VALID_CONTRACT_YAML, VALID_SHAPES_YAML);
+                let target_file = bdir.path().join(sym_file);
+                let _ = std::fs::remove_file(&target_file);
+                std::os::unix::fs::symlink(outside.path().join(sym_file), &target_file)
+                    .expect("symlink");
+                let r = verify_bundle(bdir.path(), &VerifyOptions::default());
+                assert!(
+                    !r.comply_passed,
+                    "archive layout must refuse symlinked {sym_file}: {r:?}"
+                );
+            }
+
+            let v_flat = make_manifest(
+                "flat-sym",
+                "wasm",
+                &[("sim.wasm", VALID_WASM)],
+                None,
+                &"0".repeat(64),
+            );
+            std::fs::write(outside.path().join("flat-sym.verify.toml"), &v_flat).expect("vf");
+            std::fs::write(
+                outside.path().join("flat-sym.contract.yaml"),
+                VALID_CONTRACT_YAML,
+            )
+            .expect("cf");
+            std::fs::write(
+                outside.path().join("flat-sym.shapes.yaml"),
+                VALID_SHAPES_YAML,
+            )
+            .expect("sf");
+
+            for sym_file in [
+                "flat-sym.verify.toml",
+                "flat-sym.contract.yaml",
+                "flat-sym.shapes.yaml",
+                "ontology.yaml",
+            ] {
+                let fdir = tempfile::tempdir().expect("fdir");
+                std::fs::write(fdir.path().join("sim.wasm"), VALID_WASM).expect("wasm");
+                std::fs::write(fdir.path().join("flat-sym.verify.toml"), &v_flat).expect("vf");
+                std::fs::write(
+                    fdir.path().join("flat-sym.contract.yaml"),
+                    VALID_CONTRACT_YAML,
+                )
+                .expect("cf");
+                std::fs::write(fdir.path().join("flat-sym.shapes.yaml"), VALID_SHAPES_YAML)
+                    .expect("sf");
+                let target_file = fdir.path().join(sym_file);
+                let _ = std::fs::remove_file(&target_file);
+                std::os::unix::fs::symlink(outside.path().join(sym_file), &target_file)
+                    .expect("symlink");
+                let r = verify_bundle(
+                    &fdir.path().join("flat-sym.verify.toml"),
+                    &VerifyOptions::default(),
+                );
+                assert!(
+                    !r.comply_passed,
+                    "flat layout must refuse symlinked {sym_file}: {r:?}"
+                );
+            }
+        }
     }
 }

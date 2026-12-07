@@ -287,7 +287,16 @@ pub fn validate_badge_slug(slug: &str) -> Result<(), String> {
             "VERIFY.toml `slug` `{slug}` contains CSS color word `{color_word}` incompatible with SVG badges"
         ));
     }
-    Ok(())
+    let probe = render_badge(&BadgeInput {
+        slug,
+        grade: Grade::APlus,
+        score: 100,
+        proof_tier: "L5",
+        passed: true,
+        theme: BadgeTheme::Obsidian,
+    });
+    check_svg_brand_safety(&probe, BadgeTheme::Obsidian)
+        .map_err(|e| format!("VERIFY.toml `slug` `{slug}` incompatible with SVG badges: {e}"))
 }
 
 fn decode_numeric_entity(bytes: &[u8], start: usize) -> Option<(char, usize)> {
@@ -316,7 +325,13 @@ fn decode_numeric_entity(bytes: &[u8], start: usize) -> Option<(char, usize)> {
 }
 
 fn decode_named_entity(rest: &[u8], start: usize) -> Option<(char, usize)> {
-    const NAMED: &[(&[u8], char)] = &[(b"colon;", ':'), (b"newline;", '\n'), (b"tab;", '\t')];
+    const NAMED: &[(&[u8], char)] = &[
+        (b"colon;", ':'),
+        (b"newline;", '\n'),
+        (b"tab;", '\t'),
+        (b"num;", '#'),
+        (b"lpar;", '('),
+    ];
     for &(name, ch) in NAMED {
         if rest.len() >= name.len() && rest[..name.len()].eq_ignore_ascii_case(name) {
             return Some((ch, start + 1 + name.len()));
@@ -335,7 +350,7 @@ fn decode_html_entity(bytes: &[u8], start: usize) -> Option<(char, usize)> {
     decode_named_entity(&bytes[start + 1..], start)
 }
 
-/// Compact ASCII whitespace/control bytes and decode numeric + `&colon;`/`&newline;`/`&tab;` entities lowercased.
+/// Compact ASCII whitespace/control bytes and decode numeric + named entities lowercased.
 #[must_use]
 pub fn compact_lowercase_entities(markup: &str) -> String {
     let bytes = markup.as_bytes();
@@ -350,6 +365,23 @@ pub fn compact_lowercase_entities(markup: &str) -> String {
             out.push(ch.to_ascii_lowercase());
         }
         i = next;
+    }
+    out
+}
+
+fn decode_lowercase_entities(markup: &str) -> String {
+    let bytes = markup.as_bytes();
+    let mut out = String::with_capacity(markup.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some((ch, nxt)) = decode_html_entity(bytes, i) {
+            out.push(ch.to_ascii_lowercase());
+            i = nxt;
+        } else {
+            let ch = markup[i..].chars().next().unwrap_or('\0');
+            out.push(ch.to_ascii_lowercase());
+            i += ch.len_utf8();
+        }
     }
     out
 }
@@ -446,37 +478,110 @@ fn scan_tag_for_event_attr(markup: &str, bytes: &[u8], pos: &mut usize) -> bool 
     false
 }
 
+fn skip_html_comment(bytes: &[u8], i: usize) -> Option<usize> {
+    if bytes[i..].starts_with(b"<!-->") {
+        return Some(i + 5);
+    }
+    if bytes[i..].starts_with(b"<!--->") {
+        return Some(i + 6);
+    }
+    let mut j = i + 4;
+    while j < bytes.len() {
+        if bytes[j..].starts_with(b"-->") {
+            return Some(j + 3);
+        }
+        if bytes[j..].starts_with(b"--!>") {
+            return Some(j + 4);
+        }
+        j += 1;
+    }
+    None
+}
+
+fn has_unclosed_comment(markup: &str) -> bool {
+    let bytes = markup.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"<!--") {
+            match skip_html_comment(bytes, i) {
+                Some(next) => i = next,
+                None => return true,
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
 /// Returns `true` iff any HTML/SVG `<tag ...>` attribute starts with an `on*=` event handler or `srcdoc=`.
 #[must_use]
 pub fn has_inline_event_or_srcdoc(markup: &str) -> bool {
     let bytes = markup.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i] != b'<' {
-            i += 1;
+        if bytes[i..].starts_with(b"<!--") {
+            let Some(next) = skip_html_comment(bytes, i) else {
+                break;
+            };
+            i = next;
             continue;
         }
+        let is_start_tag =
+            bytes[i] == b'<' && bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic);
         i += 1;
-        if scan_tag_for_event_attr(markup, bytes, &mut i) {
+        if is_start_tag && scan_tag_for_event_attr(markup, bytes, &mut i) {
             return true;
         }
     }
     false
 }
 
-fn check_svg_active_markup(svg: &str, lower: &str) -> Result<(), String> {
-    for forbidden_tag in [
-        "<script",
-        "javascript:",
-        "<foreignobject",
-        "<animate",
-        "<set",
-    ] {
-        if lower.contains(forbidden_tag) {
-            return Err(format!(
-                "SVG contains forbidden active element `{forbidden_tag}`"
-            ));
+pub(crate) fn extract_tag_name(bytes: &[u8], start: usize) -> Option<String> {
+    if !bytes.get(start).is_some_and(u8::is_ascii_alphabetic) {
+        return None;
+    }
+    let mut end = start;
+    while end < bytes.len()
+        && !bytes[end].is_ascii_whitespace()
+        && !matches!(bytes[end], b'>' | b'/' | b'<' | b'"' | b'\'')
+    {
+        end += 1;
+    }
+    std::str::from_utf8(&bytes[start..end])
+        .ok()
+        .map(str::to_ascii_lowercase)
+}
+
+fn is_forbidden_svg_local_name(local: &str) -> bool {
+    matches!(local, "script" | "foreignobject" | "set" | "handler") || local.starts_with("animate")
+}
+
+fn find_forbidden_svg_tag(svg: &str) -> Option<String> {
+    let bytes = svg.as_bytes();
+    for (idx, _) in svg.match_indices('<') {
+        if let Some(raw) = extract_tag_name(bytes, idx + 1) {
+            let local = raw.rsplit(':').next().unwrap_or(&raw);
+            if is_forbidden_svg_local_name(local) {
+                return Some(raw);
+            }
         }
+    }
+    None
+}
+
+/// Reject active SVG markup (script/foreignObject/animate/set/handler including namespace-prefixed
+/// elements, inline event handlers, active URI schemes, and unclosed XML comments).
+///
+/// # Errors
+///
+/// Returns `Err` if any active SVG element, event handler, active URI scheme, or unclosed comment appears.
+pub fn check_svg_active_markup(svg: &str) -> Result<(), String> {
+    if has_unclosed_comment(svg) {
+        return Err("SVG contains unclosed XML comment".to_string());
+    }
+    if let Some(tag) = find_forbidden_svg_tag(svg) {
+        return Err(format!("SVG contains forbidden active element `<{tag}>`"));
     }
     if has_inline_event_or_srcdoc(svg) {
         return Err("SVG contains forbidden inline event handler attribute".to_string());
@@ -517,12 +622,32 @@ fn check_svg_palette_hex(lower: &str, theme: BadgeTheme) -> Result<(), String> {
     Ok(())
 }
 
+fn check_svg_brand_tokens(candidate: &str, theme: BadgeTheme) -> Result<(), String> {
+    if crate::manifest::contains_banned_proven_word(candidate) {
+        return Err("SVG contains forbidden word `proven`".to_string());
+    }
+    if let Some(fn_name) = CSS_COLOR_FUNCTIONS
+        .iter()
+        .copied()
+        .find(|f| candidate.contains(*f))
+    {
+        return Err(format!("SVG contains forbidden CSS function `{fn_name}`"));
+    }
+    if let Some(color_word) = candidate
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .find(|w| CSS_COLOR_NAMES.contains(w))
+    {
+        return Err(format!("SVG contains CSS named color `{color_word}`"));
+    }
+    check_svg_palette_hex(candidate, theme)
+}
+
 /// Validate rendered SVG byte budget, active-content exclusion, and CSS color-word/token compliance.
 ///
 /// # Errors
 ///
 /// Returns `Err` if SVG exceeds 3,000 bytes, contains active SVG tags, CSS color functions/names,
-/// `"proven"`, or non-palette hex colors.
+/// `"proven"`, or non-palette hex colors (raw or entity-encoded).
 pub fn check_svg_brand_safety(svg: &str, theme: BadgeTheme) -> Result<(), String> {
     if svg.len() > 3_000 {
         return Err(format!(
@@ -530,25 +655,13 @@ pub fn check_svg_brand_safety(svg: &str, theme: BadgeTheme) -> Result<(), String
             svg.len()
         ));
     }
+    check_svg_active_markup(svg)?;
     let lower = svg.to_ascii_lowercase();
-    check_svg_active_markup(svg, &lower)?;
-    if crate::manifest::contains_banned_proven_word(&lower) {
-        return Err("SVG contains forbidden word `proven`".to_string());
+    let decoded = decode_lowercase_entities(svg);
+    for candidate in [lower.as_str(), decoded.as_str()] {
+        check_svg_brand_tokens(candidate, theme)?;
     }
-    if let Some(fn_name) = CSS_COLOR_FUNCTIONS
-        .iter()
-        .copied()
-        .find(|f| lower.contains(*f))
-    {
-        return Err(format!("SVG contains forbidden CSS function `{fn_name}`"));
-    }
-    if let Some(color_word) = lower
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .find(|w| CSS_COLOR_NAMES.contains(w))
-    {
-        return Err(format!("SVG contains CSS named color `{color_word}`"));
-    }
-    check_svg_palette_hex(&lower, theme)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -605,12 +718,59 @@ mod tests {
             BadgeTheme::Obsidian
         )
         .is_err());
-        assert!(check_svg_brand_safety("<svg><!-- no close", BadgeTheme::Obsidian).is_ok());
+        assert!(check_svg_brand_safety("<svg><!-- no close", BadgeTheme::Obsidian).is_err());
         assert!(check_svg_brand_safety("<svg fill = \"#0a0a0a\"/>", BadgeTheme::Obsidian).is_ok());
         assert!(validate_badge_slug("ok-sim").is_ok());
         assert!(validate_badge_slug("  ").is_err());
         assert!(validate_badge_slug("a#b").is_err());
         assert!(validate_badge_slug("proven-sim").is_err());
         assert!(validate_badge_slug("red-black-tree").is_err());
+    }
+
+    #[test]
+    fn must_refuse_comment_quote_swallowing_namespaced_active_svg_entities_and_bad_slugs() {
+        // Finding 1.1: HTML/XML comment quote-swallowing bypasses
+        for bypass in [
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><!-- a=\" --><rect onload=alert(1)/></svg>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><!-- a=' --!><rect onload=alert(1)/></svg>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><!--><rect onload=alert(1)/></svg>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><!---><rect onload=alert(1)/></svg>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><!a=\"><rect onload=alert(1)/></svg>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><?a=\" ?><rect onload=alert(1)/></svg>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><!-- unclosed",
+        ] {
+            assert!(
+                check_svg_brand_safety(bypass, BadgeTheme::Obsidian).is_err(),
+                "must refuse comment bypass: {bypass}"
+            );
+        }
+
+        // Finding 1.2: XML namespace-prefixed active SVG elements & entity-encoded colors/hex/functions
+        for bypass in [
+            "<svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:script>alert(1)</s:script></svg>",
+            "<svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:foreignObject/></svg>",
+            "<svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:animate/></svg>",
+            "<svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:animateTransform/></svg>",
+            "<svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:set/></svg>",
+            "<svg fill=\"r&#x65;d\"/>",
+            "<svg fill=\"&#x23;123456\"/>",
+            "<svg fill=\"&#35;123456\"/>",
+            "<svg fill=\"r&#x67;b(1,2,3)\"/>",
+            "<svg fill=\"rgb&#x28;1,2,3&#x29;\"/>",
+            "<svg><text>p&#x72;oven</text></svg>",
+        ] {
+            assert!(
+                check_svg_brand_safety(bypass, BadgeTheme::Obsidian).is_err(),
+                "must refuse SVG bypass: {bypass}"
+            );
+        }
+
+        // Finding 2.3: slugs failing check_svg_brand_safety must fail validate_badge_slug
+        for bad_slug in ["rgb(0)", "javascript:x", &"a".repeat(1200)] {
+            assert!(
+                validate_badge_slug(bad_slug).is_err(),
+                "must refuse badge-incompatible slug: {bad_slug}"
+            );
+        }
     }
 }

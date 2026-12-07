@@ -1550,7 +1550,7 @@ fn contract_proof_status_in_reaches_l1_through_l5_without_cwd_globals() {
     let base_yaml = "metadata:\n  version: \"1.0.0\"\n  description: t\n  references: [\"r\"]\nequations:\n  eq_a:\n    formula: \"y = x\"\n    lean_theorem: Theorems.Demo.EqA\n";
     let c_l1 = parse_contract_str(base_yaml).unwrap();
     assert_eq!(
-        contract_proof_status_in(&c_l1, None, None).proof_level,
+        contract_proof_status_in("demo-v1", &c_l1, None, None).proof_level,
         ProofLevel::L1
     );
 
@@ -1559,14 +1559,14 @@ fn contract_proof_status_in_reaches_l1_through_l5_without_cwd_globals() {
     );
     let c_l2 = parse_contract_str(&l2_yaml).unwrap();
     assert_eq!(
-        contract_proof_status_in(&c_l2, None, None).proof_level,
+        contract_proof_status_in("demo-v1", &c_l2, None, None).proof_level,
         ProofLevel::L2
     );
 
     let l3_yaml = format!("{l2_yaml}kani_harnesses:\n  - id: K-1\n    obligation: p\n");
     let c_l3 = parse_contract_str(&l3_yaml).unwrap();
     assert_eq!(
-        contract_proof_status_in(&c_l3, None, None).proof_level,
+        contract_proof_status_in("demo-v1", &c_l3, None, None).proof_level,
         ProofLevel::L3
     );
 
@@ -1579,7 +1579,7 @@ fn contract_proof_status_in_reaches_l1_through_l5_without_cwd_globals() {
     )
     .unwrap();
 
-    let st_l4 = contract_proof_status_in(&c_l3, None, Some(tmp.path()));
+    let st_l4 = contract_proof_status_in("demo-v1", &c_l3, None, Some(tmp.path()));
     assert_eq!(st_l4.proof_level, ProofLevel::L4);
     assert_eq!(st_l4.lean_grounded, 1);
 
@@ -1587,17 +1587,34 @@ fn contract_proof_status_in_reaches_l1_through_l5_without_cwd_globals() {
         "version: \"1.0.0\"\ntarget_crate: demo\nbindings:\n  - contract: demo-v1.yaml\n    equation: eq_a\n    status: implemented\n",
     )
     .unwrap();
-    let st_l5 = contract_proof_status_in(&c_l3, Some(&binding), Some(tmp.path()));
+    let st_l5 = contract_proof_status_in("demo-v1", &c_l3, Some(&binding), Some(tmp.path()));
     assert_eq!(st_l5.proof_level, ProofLevel::L5);
     assert_eq!(st_l5.bindings_implemented, 1);
     assert_eq!(st_l5.bindings_total, 1);
     assert_eq!(st_l5.stem, "demo-v1");
 
-    let conflicting_reg = parse_binding_str(
-        "version: \"1.0.0\"\ntarget_crate: demo\nbindings:\n  - contract: other-v1.yaml\n    equation: eq_a\n    status: implemented\n  - contract: other-v1.yaml\n    equation: only_in_other\n    status: implemented\n",
+    // Finding 1.3 & 3.2: subset-collision must NOT credit unrelated contract's matching equation names
+    let subset_collision_reg = parse_binding_str(
+        "version: \"1.0.0\"\ntarget_crate: demo\nbindings:\n  - contract: other-v1.yaml\n    equation: eq_a\n    status: implemented\n",
     )
     .unwrap();
-    let st_unmatched = contract_proof_status_in(&c_l3, Some(&conflicting_reg), Some(tmp.path()));
-    assert_eq!(st_unmatched.proof_level, ProofLevel::L4);
-    assert_eq!(st_unmatched.bindings_implemented, 0);
+    let st_subset = contract_proof_status_in(
+        "demo-v1",
+        &c_l3,
+        Some(&subset_collision_reg),
+        Some(tmp.path()),
+    );
+    assert_eq!(st_subset.proof_level, ProofLevel::L4);
+    assert_eq!(st_subset.bindings_implemented, 0);
+    assert_eq!(st_subset.stem, "demo-v1");
+
+    // Stale equation entry on the real contract must not zero out its valid implemented bindings
+    let stale_reg = parse_binding_str(
+        "version: \"1.0.0\"\ntarget_crate: demo\nbindings:\n  - contract: demo-v1.yaml\n    equation: eq_a\n    status: implemented\n  - contract: demo-v1.yaml\n    equation: removed_old_eq\n    status: implemented\n",
+    )
+    .unwrap();
+    let st_stale = contract_proof_status_in("demo-v1", &c_l3, Some(&stale_reg), Some(tmp.path()));
+    assert_eq!(st_stale.proof_level, ProofLevel::L5);
+    assert_eq!(st_stale.bindings_implemented, 1);
+    assert_eq!(st_stale.bindings_total, 1);
 }

@@ -226,7 +226,97 @@ mod tests {
             cell_id: "c1".to_string(),
             output_sha256: "b".repeat(64),
         }];
-        let g = extract_bundle_rdf(&manifest, &contract, "L1", 512, &BTreeMap::new(), &cells);
-        assert!(g.len() > 30);
+        let g = extract_bundle_rdf(
+            &manifest,
+            &contract,
+            "L1",
+            512,
+            &BTreeMap::from([("app.wasm".to_string(), 128)]),
+            &cells,
+        );
+        let bundle_iri = ont("bundle/demo-nb");
+        let contract_iri = ont("contract/demo-nb");
+        let has_triple = |s: &str, p: &str, o: Term| {
+            g.iter()
+                .any(|t| t.subject == Term::iri(s) && t.predicate == p && t.object == o)
+        };
+        assert!(has_triple(&bundle_iri, RDF_TYPE, Term::iri(ont("Bundle"))));
+        assert!(has_triple(
+            &bundle_iri,
+            &ont("slug"),
+            Term::string("demo-nb")
+        ));
+        assert!(has_triple(
+            &bundle_iri,
+            &ont("measuredGzipBytes"),
+            Term::integer(512)
+        ));
+        assert!(has_triple(
+            &bundle_iri,
+            &ont("hasContract"),
+            Term::iri(&contract_iri)
+        ));
+        assert!(has_triple(
+            &contract_iri,
+            RDF_TYPE,
+            Term::iri(ont("Contract"))
+        ));
+        assert!(has_triple(
+            &contract_iri,
+            &ont("proofTier"),
+            Term::string("L1")
+        ));
+        assert!(has_triple(
+            &contract_iri,
+            &ont("equationCount"),
+            Term::integer(1)
+        ));
+        // Assets are BTreeMap-ordered: 0=app.wasm, 1=index.html, 2=loader.js, 3=model.apr, 4=nb.ipynb, 5=raw.bin
+        let expected_mimes = [
+            ("app.wasm", "wasm", 128u64),
+            ("index.html", "html", 0),
+            ("loader.js", "js", 0),
+            ("model.apr", "apr", 0),
+            ("nb.ipynb", "ipynb", 0),
+            ("raw.bin", "binary", 0),
+        ];
+        for (idx, (path, mime, size)) in expected_mimes.into_iter().enumerate() {
+            let asset_iri = ont(&format!("asset/demo-nb/{idx}"));
+            assert!(has_triple(
+                &bundle_iri,
+                &ont("hasAsset"),
+                Term::iri(&asset_iri)
+            ));
+            assert!(has_triple(&asset_iri, RDF_TYPE, Term::iri(ont("Asset"))));
+            assert!(has_triple(&asset_iri, &ont("path"), Term::string(path)));
+            assert!(has_triple(&asset_iri, &ont("mimeHint"), Term::string(mime)));
+            assert!(has_triple(
+                &asset_iri,
+                &ont("byteSize"),
+                Term::integer(size)
+            ));
+        }
+        let cell_iri = ont("notebook_cell/demo-nb/0");
+        assert!(has_triple(
+            &bundle_iri,
+            &ont("hasNotebookCell"),
+            Term::iri(&cell_iri)
+        ));
+        assert!(has_triple(
+            &cell_iri,
+            RDF_TYPE,
+            Term::iri(ont("NotebookCell"))
+        ));
+        assert!(has_triple(
+            &cell_iri,
+            &ont("executionCount"),
+            Term::integer(1)
+        ));
+        assert!(has_triple(&cell_iri, &ont("cellId"), Term::string("c1")));
+        assert!(has_triple(
+            &cell_iri,
+            &ont("outputSha256"),
+            Term::string("b".repeat(64))
+        ));
     }
 }

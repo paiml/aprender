@@ -3,8 +3,10 @@
 #![deny(clippy::unwrap_used)]
 #![deny(clippy::disallowed_methods)]
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use aprender_share_verify::{
     check_svg_brand_safety, contains_banned_proven_word, find_satd, render_badge,
@@ -46,6 +48,67 @@ impl From<BadgeThemeArg> for BadgeTheme {
 fn ensure_parent_dir(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
+    }
+    Ok(())
+}
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn sibling_temp_path(target: &Path) -> PathBuf {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stem = target.file_name().and_then(|n| n.to_str()).unwrap_or("out");
+    let pid = std::process::id();
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".{stem}.tmp.{pid}.{seq}"))
+}
+
+fn cleanup_temp_files(staged: &[(PathBuf, &Path)]) {
+    for (tmp, _) in staged {
+        let _ = std::fs::remove_file(tmp);
+    }
+}
+
+/// Stage all output files to sibling temp files first, then atomically rename each target into place.
+/// Guarantees zero partial files on disk if any validation, creation, or write fails.
+fn write_files_atomically(outputs: &[(&Path, &str)]) -> Result<()> {
+    let mut staged: Vec<(PathBuf, &Path)> = Vec::with_capacity(outputs.len());
+    for &(target, contents) in outputs {
+        if target.is_dir() {
+            cleanup_temp_files(&staged);
+            return Err(CliError::InvalidInput(format!(
+                "output path `{}` is a directory",
+                target.display()
+            )));
+        }
+        if let Err(e) = ensure_parent_dir(target) {
+            cleanup_temp_files(&staged);
+            return Err(e);
+        }
+        let tmp = sibling_temp_path(target);
+        let write_res = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .and_then(|mut f| {
+                f.write_all(contents.as_bytes())?;
+                f.sync_all()
+            });
+        if let Err(e) = write_res {
+            let _ = std::fs::remove_file(&tmp);
+            cleanup_temp_files(&staged);
+            return Err(CliError::Io(e));
+        }
+        staged.push((tmp, target));
+    }
+
+    for (idx, (tmp, target)) in staged.iter().enumerate() {
+        if let Err(e) = std::fs::rename(tmp, target) {
+            cleanup_temp_files(&staged[idx..]);
+            return Err(CliError::Io(e));
+        }
     }
     Ok(())
 }
@@ -112,32 +175,6 @@ pub(crate) fn run_score(
     let report = verify_bundle(target, &options);
     let badge_theme = BadgeTheme::from(theme);
 
-    let pending_badge = if let Some(badge_path) = badge {
-        let svg = render_badge(&BadgeInput {
-            slug: &report.slug,
-            grade: report.grade,
-            score: report.score,
-            proof_tier: &report.proof_tier,
-            passed: report.comply_passed,
-            theme: badge_theme,
-        });
-        check_svg_brand_safety(&svg, badge_theme).map_err(CliError::Aprender)?;
-        Some((badge_path, svg))
-    } else {
-        None
-    };
-
-    let pending_attestation = if let Some(att_path) = attestation {
-        let att = report.attestation.as_ref().ok_or_else(|| {
-            CliError::ValidationFailed(
-                "cannot write attestation.json: bundle manifest failed to load".to_string(),
-            )
-        })?;
-        Some((att_path, format!("{}\n", att.to_json_pretty())))
-    } else {
-        None
-    };
-
     if json_global {
         let json = serde_json::to_string_pretty(&report)
             .map_err(|e| CliError::Aprender(format!("JSON serialization failed: {e}")))?;
@@ -168,13 +205,41 @@ pub(crate) fn run_score(
         }
     }
 
-    if let Some((badge_path, svg)) = pending_badge {
-        ensure_parent_dir(badge_path)?;
-        std::fs::write(badge_path, svg)?;
+    let pending_badge = if let Some(badge_path) = badge {
+        let svg = render_badge(&BadgeInput {
+            slug: &report.slug,
+            grade: report.grade,
+            score: report.score,
+            proof_tier: &report.proof_tier,
+            passed: report.comply_passed,
+            theme: badge_theme,
+        });
+        check_svg_brand_safety(&svg, badge_theme).map_err(CliError::Aprender)?;
+        Some((badge_path, svg))
+    } else {
+        None
+    };
+
+    let pending_attestation = if let Some(att_path) = attestation {
+        let att = report.attestation.as_ref().ok_or_else(|| {
+            CliError::ValidationFailed(
+                "cannot write attestation.json: bundle manifest failed to load".to_string(),
+            )
+        })?;
+        Some((att_path, format!("{}\n", att.to_json_pretty())))
+    } else {
+        None
+    };
+
+    let mut outputs: Vec<(&Path, &str)> = Vec::new();
+    if let Some((badge_path, ref svg)) = pending_badge {
+        outputs.push((badge_path, svg.as_str()));
     }
-    if let Some((att_path, body)) = pending_attestation {
-        ensure_parent_dir(att_path)?;
-        std::fs::write(att_path, body)?;
+    if let Some((att_path, ref body)) = pending_attestation {
+        outputs.push((att_path, body.as_str()));
+    }
+    if !outputs.is_empty() {
+        write_files_atomically(&outputs)?;
     }
     Ok(())
 }
@@ -399,5 +464,63 @@ mod tests {
 
         std::fs::write(&pb, "steps:\n  - note: proven\n").expect("write");
         assert!(validate_playbook_yaml(&pb).is_err());
+    }
+
+    #[test]
+    fn score_withholds_partial_badge_when_attestation_write_fails_and_reports_comply_error_on_bad_bundle(
+    ) {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = tmp.path();
+        let wasm = b"\0asm\x01\0\0\0\x01\x04\x01\x60\x00\x00";
+        std::fs::write(dir.join("sim.wasm"), wasm).expect("wasm");
+        let wasm_sha = aprender_share_verify::sha256_hex(wasm);
+        let verify = format!(
+            "slug = \"atomic-sim\"\nkind = \"wasm\"\nversion = \"1.0.0\"\nrev = \"{}\"\nmax_gzip_bytes = 65536\nreplay_seed = 7\nreplay_hash = \"{}\"\nzero_js = true\nno_panic = true\ntitle = \"Sim\"\nsummary = \"Zero-JS\"\ncanonical_url = \"https://example.org/sim\"\nog_image = \"https://example.org/og.png\"\n\n[assets]\n\"sim.wasm\" = \"{wasm_sha}\"\n",
+            "a".repeat(40),
+            "0".repeat(64),
+        );
+        let contract = "metadata:\n  version: \"1.0.0\"\n  kind: wasm\n  description: \"test\"\n  references: [\"R\"]\nentity:\n  type: wasm\nequations:\n  step:\n    formula: \"y = x\"\nproof_obligations:\n  - type: bound\n    property: \"bounded\"\nfalsification_tests:\n  - id: F-1\n    rule: \"r\"\n    prediction: \"p\"\n    test: \"t\"\n    if_fails: \"f\"\n";
+        let shapes = "shapes:\n  - id: b\n    targetClass: ont:Bundle\n    properties:\n      - { path: ont:slug, minCount: 1 }\n  - id: c\n    targetClass: ont:Contract\n    properties:\n      - { path: ont:id, minCount: 1 }\n  - id: a\n    targetClass: ont:Asset\n    properties:\n      - { path: ont:sha256, minCount: 1 }\n";
+        std::fs::write(dir.join("VERIFY.toml"), verify).expect("v");
+        std::fs::write(dir.join("contract.yaml"), contract).expect("c");
+        std::fs::write(dir.join("shapes.yaml"), shapes).expect("s");
+
+        // Finding 2.1: if --attestation points to an existing directory, --badge must NOT be left behind
+        let badge_out = dir.join("out/badge.svg");
+        let att_is_dir = dir.join("out/att_dir");
+        std::fs::create_dir_all(&att_is_dir).expect("mkdir att_dir");
+        let err = run_score(
+            dir,
+            Some(&badge_out),
+            BadgeThemeArg::Obsidian,
+            Some(&att_is_dir),
+            None,
+            None,
+            true,
+        )
+        .expect_err("must fail when attestation path is a directory");
+        assert!(
+            !badge_out.exists(),
+            "partial badge must not be left behind when attestation write fails: {err}"
+        );
+
+        // Finding 2.3: failing bundle with --badge & --attestation must report compliance failure,
+        // not a secondary badge/attestation error
+        let bad_dir = tempfile::tempdir().expect("bad");
+        std::fs::write(bad_dir.path().join("VERIFY.toml"), "not valid toml ===[").expect("bad");
+        let err_bad = run_score(
+            bad_dir.path(),
+            Some(&badge_out),
+            BadgeThemeArg::Obsidian,
+            Some(&dir.join("out/att.json")),
+            None,
+            None,
+            true,
+        )
+        .expect_err("failing bundle must fail");
+        assert!(
+            err_bad.to_string().contains("compliance gates failed"),
+            "expected primary compliance failure error, got: {err_bad}"
+        );
     }
 }
