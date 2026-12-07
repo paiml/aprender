@@ -565,24 +565,55 @@ fn comment_end(html: &str, start: usize) -> Option<usize> {
     if rest.starts_with("->") {
         return Some(body + 2);
     }
-    let end = match (rest.find("-->"), rest.find("--!>")) {
-        (Some(a), Some(b)) => {
-            if a <= b {
-                a + 3
-            } else {
-                b + 4
-            }
-        }
-        (Some(a), None) => a + 3,
-        (None, Some(b)) => b + 4,
-        (None, None) => rest.len(),
+    let end = match rest.find("-->") {
+        Some(a) => match rest[..a].find("--!>") {
+            Some(b) => b + 4,
+            None => a + 3,
+        },
+        None => match rest.find("--!>") {
+            Some(b) => b + 4,
+            None => rest.len(),
+        },
     };
     Some(body + end)
 }
 
+fn is_raw_text_close(bytes: &[u8], i: usize, needle: &[u8]) -> bool {
+    let end = i + 2 + needle.len();
+    end < bytes.len()
+        && bytes[i] == b'<'
+        && bytes[i + 1] == b'/'
+        && bytes[i + 2..end].eq_ignore_ascii_case(needle)
+        && matches!(
+            bytes[end],
+            b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | 0x0c
+        )
+}
+
+/// Byte offset of the matching `</script` or `</style` end tag (HTML5 raw-text
+/// elements §13.2.5.12–13), or `html.len()` if unclosed.
+fn raw_text_end(html: &str, start: usize, tag_name: &str) -> usize {
+    let bytes = html.as_bytes();
+    let needle = tag_name.as_bytes();
+    (start..bytes.len())
+        .find(|&i| is_raw_text_close(bytes, i, needle))
+        .unwrap_or(html.len())
+}
+
+fn skip_until_byte(it: &mut std::iter::Peekable<std::str::CharIndices<'_>>, target: usize) {
+    while it.next_if(|&(j, _)| j < target).is_some() {}
+}
+
+fn is_raw_text_opener(tag: &Tag<'_>) -> bool {
+    !tag.closing
+        && !tag.attrs.trim_end().ends_with('/')
+        && (tag.name.eq_ignore_ascii_case("script") || tag.name.eq_ignore_ascii_case("style"))
+}
+
 /// Every tag in document order. HTML comments (`<!-- ... -->`, `<!-->`,
-/// `<!--->`, `--!>`), a `<` not followed by a letter (or `/` and a letter), or
-/// a tag with no closing `>`, are skipped.
+/// `<!--->`, `--!>`), raw text inside `<script>`/`<style>` elements, a `<` not
+/// followed by a letter (or `/` and a letter), or a tag with no closing `>`,
+/// are skipped.
 fn scan_tags(html: &str) -> Vec<Tag<'_>> {
     let mut tags = Vec::new();
     let mut it = html.char_indices().peekable();
@@ -590,14 +621,19 @@ fn scan_tags(html: &str) -> Vec<Tag<'_>> {
         if c != '<' {
             continue;
         }
-        if let Some(skip_until) = comment_end(html, i) {
-            while it.next_if(|&(j, _)| j < skip_until).is_some() {}
+        if let Some(end_pos) = comment_end(html, i) {
+            skip_until_byte(&mut it, end_pos);
             continue;
         }
         let mut probe = it.clone();
-        if let Some(tag) = read_tag(html, i, &mut probe) {
-            tags.push(tag);
-            it = probe;
+        let Some(tag) = read_tag(html, i, &mut probe) else {
+            continue;
+        };
+        let raw_end = is_raw_text_opener(&tag).then(|| raw_text_end(html, tag.end, &tag.name));
+        tags.push(tag);
+        it = probe;
+        if let Some(end_pos) = raw_end {
+            skip_until_byte(&mut it, end_pos);
         }
     }
     tags
@@ -3155,5 +3191,66 @@ mod seo_and_category_score_tests {
             CategoryScores::from_audits(&measured_clean, &passing_stale_score).seo,
             100
         );
+    }
+
+    #[test]
+    fn raw_text_script_and_style_comment_openers_do_not_hide_following_markup() {
+        let html = r#"<!doctype html><html lang="en"><head>
+<script>const marker = "<!--"; const tag = "<title>fake</title>";</script>
+<style>/* <!-- unterminated inside style */ .a { color: red; }</style>
+<title>Real Page Title</title>
+<meta name="description" content="A clean test fixture page used to verify deterministic accessibility and SEO scoring in Probar.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="canonical" href="https://example.com/">
+</head><body><main><h1>Real Heading</h1><img src="missing-alt.png"></main></body></html>"#;
+
+        let mut a11y = AccessibilityAudit::new();
+        a11y.check_markup(html);
+        assert!(
+            a11y.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+            "missing-alt <img> after <script>/<style> containing `<!--` must still be audited"
+        );
+        let seo = SeoAudit::run(html);
+        assert!(
+            seo.checks
+                .iter()
+                .find(|c| c.id == "title-present")
+                .is_some_and(|c| c.passed),
+            "SEO title-present check must see real <title> after <script>/<style>"
+        );
+        assert!(
+            seo.checks
+                .iter()
+                .find(|c| c.id == "image-alts")
+                .is_some_and(|c| !c.passed),
+            "SEO image-alts check must still catch missing-alt <img> after <script>/<style>"
+        );
+    }
+
+    #[test]
+    fn comment_end_is_linear_when_many_standard_comments_present() {
+        let mut html = String::with_capacity(200_000);
+        for _ in 0..5_000 {
+            html.push_str("<!-- short comment -->");
+        }
+        html.push_str(r#"<img src="x.png">"#);
+        let tags = scan_tags(&html);
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].name, "img");
+        // Verify `--!>` earlier than `-->` still closes first.
+        let mixed = "<!-- a --!><img src='ok.png'><!-- b -->";
+        let mixed_tags = scan_tags(mixed);
+        assert_eq!(mixed_tags.len(), 1);
+        assert_eq!(mixed_tags[0].name, "img");
+    }
+
+    #[test]
+    fn check_target_size_marks_measured_for_non_empty_passing_targets() {
+        let mut audit = AccessibilityAudit::new();
+        assert!(!audit.is_measured());
+        audit.check_target_size(&[(44.0, 44.0, "primary-button")]);
+        assert!(audit.is_measured());
+        assert!(audit.passes());
+        assert!(audit.issues.is_empty());
     }
 }
