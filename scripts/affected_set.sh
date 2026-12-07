@@ -108,6 +108,26 @@ EOF
   check_row 'touched sort failure fails closed to ALL' ALL "$got"
   got="$(PATH="$t/fakebin:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
   check_row 'touched grep rc=2 fails closed to ALL' ALL "$got"
+  # mixed diff: a no-reader docs path sets skipped=1, so only the touched-stage guard can make this ALL (a grep that fails ONLY on the touched call)
+  mkdir -p "$t/fakegrep"
+  cat > "$t/fakegrep/grep" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = -v ] && [ "\${2:-}" = '^\$' ]; then exit 2; fi
+exec $(command -v grep) "\$@"
+EOF
+  chmod +x "$t/fakegrep/grep"
+  printf 'docs/x.md\ncrates/d/src/x.rs\n' > "$t/diff"
+  got="$(PATH="$t/fakegrep:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
+  check_row 'mixed docs+crate diff, touched grep rc=2 fails closed to ALL (not READERS-only)' ALL "$got"
+  mkdir -p "$t/fakesort-mixed"
+  cat > "$t/fakesort-mixed/sort" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = -u ]; then exit 2; fi
+exec $(command -v sort) "\$@"
+EOF
+  chmod +x "$t/fakesort-mixed/sort"
+  got="$(PATH="$t/fakesort-mixed:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r bash "$0" --diff-from "$t/diff" 2>/dev/null | paste -sd' ')"
+  check_row 'mixed docs+crate diff, touched sort rc=2 fails closed to ALL (not READERS-only)' ALL "$got"
   row 'evidence build input is ALL' ALL evidence/verbs/refusals.json
   printf 'evidence/sub/x.json\n' > "$t/diff"
   got="$(AFFECTED_META="$t/meta.json" AFFECTED_ROOT=/w AFFECTED_CORE=c AFFECTED_READERS=r AFFECTED_BUILD_EVIDENCE='sub/x.json' bash "$0" --diff-from "$t/diff" | paste -sd' ')"
