@@ -89,7 +89,7 @@ metadata:
       command: "cargo run -q -p aprender-ci-tools -- dogfood-baseline  # section: totals"
       rows: 936
       covered: 144
-      ratio: 0.1538            # 144/933 -- 15.4%, NOT "about 16%"
+      ratio: 0.1538            # 144/936 -- 15.4%, NOT "about 16%"
       binaries: 33
       binaries_at_zero_coverage: 32
       clusters: 14

@@ -784,7 +784,7 @@ fn build_compliance_report(
     }
 }
 
-/// Verify a shareable bundle (unpacked directory, `VERIFY.toml`, `bundle.tar.gz`, or `<slug>.verify.toml`),
+/// Verify a shareable bundle (unpacked directory, `VERIFY.toml`, or `<slug>.verify.toml`),
 /// returning a deterministic [`ComplianceReport`] and canonical [`Attestation`].
 #[must_use]
 pub fn verify_bundle(target: &Path, options: &VerifyOptions) -> ComplianceReport {

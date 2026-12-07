@@ -343,7 +343,13 @@ fn collect_dir_extras(
 ) -> Result<(), String> {
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("unreadable bundle directory `{}`: {e}", dir.display()))?;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            format!(
+                "unreadable entry in bundle directory `{}`: {e}",
+                dir.display()
+            )
+        })?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         let rel_str = if rel_prefix.is_empty() {
