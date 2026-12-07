@@ -431,10 +431,10 @@ fn has_scheme(s: &str) -> bool {
             .is_some_and(|i| s.as_bytes()[i] == b':')
 }
 
-// A `#` is not evidence of an IRI: IRIREF has no closing `>` here, so `<` is the
-// operator and `#` starts a comment (`?a<?b)#note`). Only a `scheme://` body is refused.
+// A `#` counts as IRI evidence only after a scheme (`urn:x#frag`). Otherwise `<` is the
+// operator and `#` starts a comment (`?a<?b)#note`). A `scheme://` body is always refused.
 fn is_unclosed_iri_candidate(content: &str) -> bool {
-    has_authority_scheme(content)
+    (content.contains('#') && has_scheme(content)) || has_authority_scheme(content)
 }
 
 fn has_authority_scheme(s: &str) -> bool {
@@ -790,7 +790,7 @@ mod tests {
             kinds("?a <=#comment\n?b"),
             vec![Var("a".into()), Punct(LtEq), Var("b".into())]
         );
-        // `<` directly followed by a word and `#` is the operator plus a comment, not an IRI.
+        // A scheme-less body with `#` is the operator plus a comment, not an IRI.
         assert_eq!(
             kinds("FILTER(?a<?b)#note\n"),
             vec![
@@ -802,6 +802,8 @@ mod tests {
                 Punct(RParen),
             ]
         );
+        // A scheme-bearing body with `#` is still an unclosed IRI and must be refused.
+        assert!(lex("<urn:x#frag ?v").is_err());
         assert_eq!(
             kinds("SELECT $this WHERE { $this a ex:. }"),
             vec![
