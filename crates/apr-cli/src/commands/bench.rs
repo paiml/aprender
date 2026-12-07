@@ -109,6 +109,8 @@ struct BenchConfig {
     pub prompt: String,
     /// GH-254: Suppress status output (JSON mode)
     pub quiet: bool,
+    /// Disable GPU acceleration (force CPU execution)
+    pub no_gpu: bool,
 }
 
 impl Default for BenchConfig {
@@ -119,6 +121,7 @@ impl Default for BenchConfig {
             max_tokens: 32,
             prompt: "What is 2+2?".to_string(),
             quiet: false,
+            no_gpu: false,
         }
     }
 }
@@ -173,6 +176,7 @@ pub(crate) fn parse_percentile(s: &str) -> std::result::Result<f64, String> {
     Ok(value)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     path: &Path,
     warmup: usize,
@@ -183,6 +187,33 @@ pub(crate) fn run(
     brick: Option<&str>,
     json: bool,
     percentiles: &[f64],
+) -> Result<()> {
+    run_with_no_gpu(
+        path,
+        warmup,
+        iterations,
+        max_tokens,
+        prompt,
+        fast,
+        brick,
+        json,
+        percentiles,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_with_no_gpu(
+    path: &Path,
+    warmup: usize,
+    iterations: usize,
+    max_tokens: usize,
+    prompt: Option<&str>,
+    fast: bool,
+    brick: Option<&str>,
+    json: bool,
+    percentiles: &[f64],
+    no_gpu: bool,
 ) -> Result<()> {
     // Defence in depth: the clap value_parser rejects out-of-range points, but
     // `run` is also reachable from non-clap callers.
@@ -220,6 +251,7 @@ pub(crate) fn run(
         max_tokens,
         prompt: prompt.unwrap_or("What is 2+2?").to_string(),
         quiet: json,
+        no_gpu,
     };
 
     if !json {
@@ -245,7 +277,7 @@ pub(crate) fn run(
 
     // GH-254: JSON output mode — always exit 0 with results in JSON body
     if json {
-        return print_bench_json(path, &result, percentiles);
+        return print_bench_json(path, &result, percentiles, no_gpu);
     }
 
     // Print results
@@ -280,7 +312,14 @@ pub(crate) fn run(
 ///
 /// Feature gates are read FIRST and are decisive when absent: a build without
 /// the feature cannot take that path, whatever `nvidia-smi` says.
-fn compute_class() -> &'static str {
+fn resolve_use_cuda(no_gpu: bool, cuda_available: bool, cuda_devices: usize) -> bool {
+    !no_gpu && cuda_available && cuda_devices > 0
+}
+
+fn compute_class(no_gpu: bool) -> &'static str {
+    if no_gpu {
+        return "cpu";
+    }
     if cfg!(feature = "cuda") {
         // Built for CUDA. It still only counts as `cuda` if the runtime is
         // actually there; otherwise this build silently fell back and the
@@ -323,7 +362,7 @@ fn file_sha256(path: &Path) -> Option<String> {
 /// unpinned llama.cpp). `reported_version` is recorded SEPARATELY from
 /// `build_commit` because #2384 is exactly the case where they disagree:
 /// two binaries both printed 3.32.0 and only the commit differed.
-fn provenance_json() -> serde_json::Value {
+fn provenance_json(no_gpu: bool) -> serde_json::Value {
     let exe = std::env::current_exe().ok();
     let binary_sha256 = exe.as_deref().and_then(file_sha256);
     let mut features: Vec<&'static str> = Vec::new();
@@ -345,7 +384,7 @@ fn provenance_json() -> serde_json::Value {
         "reported_version": env!("CARGO_PKG_VERSION"),
         "build_commit": option_env!("APR_GIT_SHA").unwrap_or("unknown"),
         "resolution": "path",
-        "compute_class": compute_class(),
+        "compute_class": compute_class(no_gpu),
         "feature_set": features,
     })
 }
@@ -353,9 +392,16 @@ fn provenance_json() -> serde_json::Value {
 /// CRUX-E-07: emits `latency_p<N>_ms` key per requested percentile point.
 // serde_json::json!() macro uses infallible unwrap internally
 #[allow(clippy::disallowed_methods)]
-fn print_bench_json(path: &Path, result: &BenchResult, percentiles: &[f64]) -> Result<()> {
+fn build_bench_json(
+    path: &Path,
+    result: &BenchResult,
+    percentiles: &[f64],
+    no_gpu: bool,
+) -> serde_json::Value {
+    let class = compute_class(no_gpu);
     let mut output = serde_json::json!({
         "model": path.display().to_string(),
+        "compute_class": class,
         "tokens_per_second": (result.tokens_per_second * 10.0).round() / 10.0,
         "total_tokens": result.total_tokens,
         "total_time_ms": result.total_time.as_secs_f64() * 1000.0,
@@ -394,7 +440,7 @@ fn print_bench_json(path: &Path, result: &BenchResult, percentiles: &[f64]) -> R
         // /proc. On a unified-memory device a CUDA allocation need not count
         // toward it, so it is labelled RSS and never called "memory".
         obj.insert("peak_rss_mb".to_string(), serde_json::json!(peak_rss_mb()));
-        obj.insert("provenance".to_string(), provenance_json());
+        obj.insert("provenance".to_string(), provenance_json(no_gpu));
         obj.insert(
             "model_sha256".to_string(),
             serde_json::json!(file_sha256(path)),
@@ -410,6 +456,16 @@ fn print_bench_json(path: &Path, result: &BenchResult, percentiles: &[f64]) -> R
             obj.insert(key, v);
         }
     }
+    output
+}
+
+fn print_bench_json(
+    path: &Path,
+    result: &BenchResult,
+    percentiles: &[f64],
+    no_gpu: bool,
+) -> Result<()> {
+    let output = build_bench_json(path, result, percentiles, no_gpu);
     println!(
         "{}",
         serde_json::to_string_pretty(&output).unwrap_or_default()
@@ -858,7 +914,7 @@ mod parity_001_receipt_tests {
     /// regression: a CPU-only apr side measured against a CUDA comparator.
     #[test]
     fn compute_class_is_cpu_without_a_gpu_feature() {
-        let class = compute_class();
+        let class = compute_class(false);
         if cfg!(feature = "cuda") || cfg!(feature = "wgpu") {
             // Built with a GPU feature: the class may legitimately be a GPU
             // path, or `cpu` if the runtime turned out to be absent.
@@ -876,13 +932,40 @@ mod parity_001_receipt_tests {
         }
     }
 
+    #[test]
+    fn no_gpu_forces_cpu_compute_class_and_disables_cuda() {
+        assert_eq!(compute_class(true), "cpu");
+        assert_eq!(provenance_json(true)["compute_class"], "cpu");
+        assert!(!resolve_use_cuda(true, true, 1));
+        assert!(resolve_use_cuda(false, true, 1));
+        assert!(!resolve_use_cuda(false, false, 1));
+        assert!(!resolve_use_cuda(false, true, 0));
+        assert!(!BenchConfig::default().no_gpu);
+
+        let sample = BenchResult {
+            total_tokens: 64,
+            total_time: Duration::from_secs(2),
+            tokens_per_second: 32.0,
+            time_to_first_token: Duration::from_millis(50),
+            iteration_times: vec![Duration::from_secs(1), Duration::from_secs(1)],
+            mean_time: Duration::from_secs(1),
+            median_time: Duration::from_secs(1),
+            std_dev: Duration::ZERO,
+            passed: true,
+        };
+        let body = build_bench_json(Path::new("model.gguf"), &sample, &[50.0], true);
+        assert_eq!(body["compute_class"], "cpu");
+        assert_eq!(body["provenance"]["compute_class"], "cpu");
+        assert_eq!(body["tokens_per_second"], 32.0);
+    }
+
     /// The class must be one of the values the receipt schema admits. An
     /// unrecognised value is worse than a missing one: it reads as measured.
     #[test]
     fn compute_class_is_in_the_schema_vocabulary() {
         const ALLOWED: [&str; 5] = ["cpu", "cuda", "metal", "wgpu", "unknown"];
         assert!(
-            ALLOWED.contains(&compute_class()),
+            ALLOWED.contains(&compute_class(false)),
             "compute_class must be one of {ALLOWED:?}"
         );
     }
@@ -891,7 +974,7 @@ mod parity_001_receipt_tests {
     /// must never assert a digest it did not compute.
     #[test]
     fn provenance_carries_the_required_fields() {
-        let p = provenance_json();
+        let p = provenance_json(false);
         for key in [
             "binary_path",
             "binary_sha256",
