@@ -19,7 +19,7 @@ equations:
     codomain: "CategoryScores { accessibility: u8, seo: u8, combined: u8 } in [0, 100]^3"
     invariants:
       - "SEO weights sum to 100 and category weights (50, 50) sum to 100"
-      - "Planted failure of any SEO or accessibility audit strictly lowers the score below 100"
+      - "Planted failure of any SEO audit or scoring accessibility audit (Minor, Major, or Critical; Info has deduction 0) strictly lowers the score below 100"
       - "Determinism: auditing the same HTML twice returns identical SeoAudit and CategoryScores"
 
 proof_obligations:

@@ -616,8 +616,11 @@ fn skip_until_byte(it: &mut std::iter::Peekable<std::str::CharIndices<'_>>, targ
 
 fn is_raw_text_opener(tag: &Tag<'_>, in_foreign: bool) -> bool {
     !tag.closing
-        && !(in_foreign && tag.self_closing)
-        && matches!(tag.name.as_str(), "script" | "style" | "textarea" | "title")
+        && !in_foreign
+        && matches!(
+            tag.name.as_str(),
+            "script" | "style" | "textarea" | "title" | "xmp" | "iframe" | "noembed" | "noframes"
+        )
 }
 
 fn is_foreign_root(name: &str) -> bool {
@@ -3342,28 +3345,46 @@ mod seo_and_category_score_tests {
 
     #[test]
     fn foreign_self_close_title_rcdata_comment_button_and_template_edge_cases() {
-        // 1. Self-closed SVG <style/> or <script/> must not swallow following markup.
+        // 1. Foreign (<svg>/<math>) tags are never HTML raw-text/RCDATA: neither
+        //    self-closing <style/>/<script/> nor normal <title>/<style> hides markup.
         for svg_case in [
             r#"<svg><style/></svg><img src="x.png">"#,
             r#"<svg><script/></svg><img src="x.png">"#,
             r#"<math><style/></math><img src="x.png">"#,
+            r#"<svg><title><img src="x.png"></title></svg>"#,
+            r#"<svg><style><!--</style><img src="x.png">-->"#,
         ] {
             let mut a11y = AccessibilityAudit::new();
             a11y.check_markup(svg_case);
-            assert!(
-                a11y.issues.iter().any(|i| i.wcag_code == "1.1.1"),
-                "foreign self-closing tag `{svg_case}` must not hide following <img>"
-            );
+            if svg_case.contains("<!--") {
+                assert!(
+                    a11y.issues.is_empty(),
+                    "foreign <svg><style><!--...--> must treat comment as real comment"
+                );
+            } else {
+                assert!(
+                    a11y.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                    "foreign tag case `{svg_case}` must not hide <img>"
+                );
+            }
         }
 
-        // 2. <title> is RCDATA: `<!--` inside <title> is text, not a comment opener.
-        let rcdata_title = r#"<!doctype html><html lang="en"><head><title><!--</title></head><body><img src="x.png"></body></html>"#;
-        let mut a11y_title = AccessibilityAudit::new();
-        a11y_title.check_markup(rcdata_title);
-        assert!(
-            a11y_title.issues.iter().any(|i| i.wcag_code == "1.1.1"),
-            "<title><!--</title> must not hide following <img>"
-        );
+        // 2. HTML5 raw-text / RCDATA elements (<title>, <xmp>, <iframe>, <noembed>, <noframes>):
+        //    `<!--` inside them is literal content, not an HTML comment opener.
+        for raw_case in [
+            r#"<!doctype html><html lang="en"><head><title><!--</title></head><body><img src="x.png"></body></html>"#,
+            r#"<xmp><!--</xmp><img src="x.png">"#,
+            r#"<iframe><!--</iframe><img src="x.png">"#,
+            r#"<noembed><!--</noembed><img src="x.png">"#,
+            r#"<noframes><!--</noframes><img src="x.png">"#,
+        ] {
+            let mut a11y_raw = AccessibilityAudit::new();
+            a11y_raw.check_markup(raw_case);
+            assert!(
+                a11y_raw.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                "raw-text/RCDATA case `{raw_case}` must not hide following <img>"
+            );
+        }
 
         // 3. SVG <title> must not satisfy document SEO title-present.
         let svg_only_title = CLEAN.replace(
