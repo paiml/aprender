@@ -71,6 +71,16 @@ self_test() {
         fi
     }
 
+    probe_run() {
+        probe "$1" "$2" "jobs:
+  guard:
+    steps:
+      - env:
+          VERSION: 0.76.1
+        run: |
+$3"
+    }
+
     # --- must FAIL: the aprender#2627 defect itself, and its neighbours ----
     probe fail "the #2627 defect: mount interpolates a var the job never defines" \
 'jobs:
@@ -111,47 +121,40 @@ self_test() {
     steps:
       - run: echo "${UNKNOWN_THING:-x}"'
 
-    probe fail "single quotes inside double quotes still expand shell vars" \
-'jobs:
-  guard:
-    steps:
-      - run: echo "'\''$UNDEF'\''"'
-
-    probe fail "apostrophes inside double quotes do not hide an undefined var" \
-'jobs:
-  guard:
-    steps:
-      - run: echo "don'\''t drop $UNDEF, won'\''t skip"'
-
-    probe fail "escaped double quote inside double quotes still keeps single quote literal" \
-'jobs:
-  guard:
-    steps:
-      - run: echo "a\"'\''$UNDEF'\''"'
-
-    probe fail "undefined var alongside a single-quoted jq filter is still caught" \
-'jobs:
-  guard:
-    steps:
-      - run: jq -e --arg v "$UNDEF_VER" '\''.version.num == $v'\'''
-
-    probe fail "undefined var inside command substitution with single-quoted jq filter" \
-'jobs:
-  guard:
-    steps:
-      - run: out="$(jq -r --arg v "$UNDEF_VER" '\''.version.num == $v'\'' f)"'
-
-    probe fail "escaped backslash before a variable still expands the variable" \
-'jobs:
-  guard:
-    steps:
-      - run: test "\\$UNDEF" = ok'
-
-    probe fail "backslash inside single quotes does not escape the closing quote" \
-'jobs:
-  guard:
-    steps:
-      - run: echo '\''foo\'\'' "$UNDEF"'
+    probe_run fail "single quotes inside double quotes still expand shell vars" \
+'          echo "'\''$UNDEF'\''"'
+    probe_run fail "apostrophes inside double quotes do not hide an undefined var" \
+'          echo "don'\''t drop $UNDEF, won'\''t skip"'
+    probe_run fail "escaped double quote inside double quotes still keeps single quote literal" \
+'          echo "a\"'\''$UNDEF'\''"'
+    probe_run fail "undefined var alongside a single-quoted jq filter is still caught" \
+'          jq -e --arg v "$UNDEF_VER" '\''.version.num == $v'\'''
+    probe_run fail "undefined var inside command substitution with single-quoted jq filter" \
+'          out="$(jq -r --arg v "$UNDEF_VER" '\''.version.num == $v'\'' f)"'
+    probe_run fail "escaped backslash before a variable still expands the variable" \
+'          test "\\$UNDEF" = ok'
+    probe_run fail "backslash inside single quotes does not escape the closing quote" \
+'          echo '\''foo\'\'' "$UNDEF"'
+    probe_run fail "unquoted heredoc prose with apostrophe still catches undefined var" \
+'          cat <<EOF
+          it'\''s fine $UNDEF
+          EOF'
+    probe_run fail "multi-line single-quoted arg still catches undefined var on closing line" \
+'          jq '\''
+            .a
+          '\'' --arg v "$UNDEF"'
+    probe_run fail "multi-line double-quoted string with apostrophe still catches undefined var" \
+'          echo "first line
+          line'\''s $UNDEF"'
+    probe_run fail "multi-line command substitution in double quotes catches undefined var" \
+'          out="$(
+            jq -r --arg v "$UNDEF_VER" '\''.a == $v'\''
+          )"'
+    probe_run fail "undefined var after a quoted heredoc closes is still caught" \
+'          cat <<'\''EOF'\''
+          literal $NOT_A_VAR
+          EOF
+          echo "$UNDEF"'
 
     # --- must PASS -------------------------------------------------------
     probe pass "job-level env (the fix)" \
@@ -250,40 +253,30 @@ jobs:
       - run: |
           echo "$1 $? $@ $# $$ $!"'
 
-    probe pass "single-quoted jq variable is literal, not shell-expanded (release.yml)" \
-'jobs:
-  publish-release:
-    steps:
-      - env:
-          VERSION: 0.76.1
-        run: |
-          jq -e --arg v "$VERSION" '\''.version.num == $v and .version.yanked == false'\'''
-
-    probe pass "single-quoted jq variable inside command substitution in double quotes" \
-'jobs:
-  guard:
-    steps:
-      - env:
-          VERSION: 0.76.1
-        run: |
-          out="$(jq -r --arg v "$VERSION" '\''.version.num == $v'\'' f)"
+    probe_run pass "single-quoted jq variable is literal, not shell-expanded (release.yml)" \
+'          jq -e --arg v "$VERSION" '\''.version.num == $v and .version.yanked == false'\'''
+    probe_run pass "single-quoted jq variable inside command substitution in double quotes" \
+'          out="$(jq -r --arg v "$VERSION" '\''.version.num == $v'\'' f)"
           echo "$out"'
-
-    probe pass "ANSI-C single quotes and backslash-escaped dollar signs are literal" \
-'jobs:
-  guard:
-    steps:
-      - run: |
-          printf $'\''literal $NOT_A_VAR\n'\''
+    probe_run pass "ANSI-C single quotes and backslash-escaped dollar signs are literal" \
+'          printf $'\''literal $NOT_A_VAR\n'\''
           echo "\$ESCAPED_IN_DQ" \$ESCAPED_BARE'
-
-    probe pass "shell comments do not expand variables" \
-'jobs:
-  guard:
-    steps:
-      - run: |
-          # don'\''t touch $NOT_A_VAR
+    probe_run pass "shell comments do not expand variables" \
+'          # don'\''t touch $NOT_A_VAR
           echo "ok" # won'\''t expand $ALSO_NOT_A_VAR'
+    probe_run pass "multi-line single-quoted jq filter does not expand jq variables" \
+'          jq '\''
+            .version.num == $v
+          '\'' --arg v "$VERSION"'
+    probe_run pass "quoted heredoc body does not expand shell variables" \
+'          python3 - <<'\''PY'\''
+          # don'\''t treat $NOT_A_VAR as shell
+          print("$ALSO_NOT_A_VAR")
+          PY'
+    probe_run pass "unquoted heredoc ignores apostrophes and respects escaped dollars" \
+'          cat <<EOF
+          it'\''s $VERSION and \$LITERAL
+          EOF'
 
     # --- the enumerator itself must be able to produce a row --------------
     n=$((n + 1))

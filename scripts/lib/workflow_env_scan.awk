@@ -50,98 +50,114 @@
         }
     }
 
-    # Strip shell regions where POSIX sh performs NO parameter expansion:
-    #   - single-quoted strings `'...'` outside double quotes (e.g. jq --arg v "$V" '.a == $v')
-    #   - ANSI-C single-quoted strings `$'...'` outside quotes
-    #   - backslash-escaped characters (`\$`, `\"`, `\\`, etc.) outside single quotes
-    #   - unquoted `#` comments at word start
-    # Tracks double-quote context and nested `$(...)` command substitutions so a
-    # single quote INSIDE double quotes (`echo "'$UNDEF'"`, `echo "don't $UNDEF"`)
-    # stays double-quoted and never hides an undefined variable.
-    function strip_non_expanding(s,   i, n, ch, prev, nextc, in_sq, in_dq, in_ansic, sp, dq_stack, pdepth, out) {
+    function reset_run_state() {
+        r_in_sq = 0; r_in_dq = 0; r_in_ansic = 0; r_sp = 0
+        r_heredoc = 0; r_hd_delim = ""; r_hd_quoted = 0; r_hd_strip = 0; r_hd_pending = 0
+    }
+
+    # Parse `<<[-][ \t]*(['"]?DELIM['"]?|\DELIM)` starting after `<<`.
+    # Sets r_hd_* and returns characters consumed after `<<` (0 if not a heredoc).
+    function parse_heredoc_delim(raw,   rest, strip, q, d, adv) {
+        rest = raw; strip = 0; q = 0; d = ""; adv = 0
+        if (substr(rest, 1, 1) == "-") { strip = 1; rest = substr(rest, 2) }
+        sub(/^[ \t]+/, "", rest)
+        if (match(rest, /^'[A-Za-z_][A-Za-z0-9_-]*'/)) { q = 1; d = substr(rest, 2, RLENGTH - 2) }
+        else if (match(rest, /^"[A-Za-z_][A-Za-z0-9_-]*"/)) { q = 1; d = substr(rest, 2, RLENGTH - 2) }
+        else if (match(rest, /^\\[A-Za-z_][A-Za-z0-9_-]*/)) { q = 1; d = substr(rest, 2, RLENGTH - 1) }
+        else if (match(rest, /^[A-Za-z_][A-Za-z0-9_-]*/)) { q = 0; d = substr(rest, 1, RLENGTH) }
+        if (d == "") return 0
+        if (q) {
+            match(raw, /^-?[ \t]*('[A-Za-z_][A-Za-z0-9_-]*'|"[A-Za-z_][A-Za-z0-9_-]*"|\\[A-Za-z_][A-Za-z0-9_-]*)/)
+            adv = RLENGTH
+        } else {
+            match(raw, /^-?[ \t]*[A-Za-z_][A-Za-z0-9_-]*/)
+            adv = RLENGTH
+        }
+        r_hd_pending = 1; r_hd_delim = d; r_hd_quoted = q; r_hd_strip = strip
+        return adv
+    }
+
+    # Strip shell regions where POSIX sh performs NO parameter expansion.
+    # Quote, ANSI-C, nested `$(...)`/`$((...))`, and heredoc state persists across
+    # physical lines within a `run:` block and resets at block boundaries.
+    function strip_non_expanding(s,   i, n, ch, prev, nextc, hd_check, adv, out) {
         n = length(s)
-        in_sq = 0; in_dq = 0; in_ansic = 0; sp = 0
+        if (r_heredoc) {
+            hd_check = s
+            if (r_hd_strip) sub(/^\t+/, "", hd_check)
+            if (hd_check == r_hd_delim) {
+                r_heredoc = 0; r_hd_delim = ""; r_hd_quoted = 0; r_hd_strip = 0
+                return ""
+            }
+            if (r_hd_quoted) return ""
+            out = ""
+            for (i = 1; i <= n; i++) {
+                ch = substr(s, i, 1)
+                if (ch == "\\" && i < n) {
+                    nextc = substr(s, i + 1, 1)
+                    if (nextc == "$" || nextc == "\\" || nextc == "`") { i++; out = out "  "; continue }
+                }
+                out = out ch
+            }
+            return out
+        }
         out = ""; prev = ""
         for (i = 1; i <= n; i++) {
             ch = substr(s, i, 1)
-            if (in_sq) {
-                if (ch == "'") in_sq = 0
+            if (r_in_sq) {
+                if (ch == "'") r_in_sq = 0
                 out = out " "
-            } else if (in_ansic) {
-                if (ch == "\\" && i < n) {
-                    i++
-                    out = out "  "
-                } else {
-                    if (ch == "'") in_ansic = 0
-                    out = out " "
-                }
-            } else if (in_dq) {
+            } else if (r_in_ansic) {
+                if (ch == "\\" && i < n) { i++; out = out "  " }
+                else { if (ch == "'") r_in_ansic = 0; out = out " " }
+            } else if (r_in_dq) {
                 if (ch == "\\" && i < n) {
                     nextc = substr(s, i + 1, 1)
-                    if (nextc == "\"" || nextc == "\\" || nextc == "$" || nextc == "`") {
-                        i++
-                        out = out "  "
-                    } else {
-                        out = out ch
-                    }
+                    if (nextc == "\"" || nextc == "\\" || nextc == "$" || nextc == "`") { i++; out = out "  " }
+                    else out = out ch
                 } else if (ch == "$" && i < n && substr(s, i + 1, 1) == "(") {
-                    dq_stack[++sp] = 1
-                    pdepth[sp] = 1
-                    in_dq = 0
-                    i++
-                    out = out "$("
-                    prev = "("
-                    continue
-                } else if (ch == "\"") {
-                    in_dq = 0
-                    out = out ch
-                } else {
-                    out = out ch
-                }
+                    r_dq_stack[++r_sp] = 1; r_pdepth[r_sp] = 1; r_arith[r_sp] = 0; r_in_dq = 0
+                    if (i + 2 <= n && substr(s, i + 2, 1) == "(") { r_pdepth[r_sp] = 2; r_arith[r_sp] = 1; i += 2; out = out "$(("; prev = "("; continue }
+                    i++; out = out "$("; prev = "("; continue
+                } else if (ch == "\"") { r_in_dq = 0; out = out ch }
+                else out = out ch
             } else {
-                if (ch == "#" && (i == 1 || prev ~ /[ \t;&|()]/)) {
-                    break
-                } else if (ch == "\\" && i < n) {
-                    i++
-                    out = out "  "
-                } else if (ch == "$" && i < n && substr(s, i + 1, 1) == "'") {
-                    in_ansic = 1
-                    i++
-                    out = out "  "
-                } else if (ch == "$" && i < n && substr(s, i + 1, 1) == "(") {
-                    dq_stack[++sp] = 0
-                    pdepth[sp] = 1
-                    i++
-                    out = out "$("
-                    prev = "("
-                    continue
-                } else if (ch == "(" && sp > 0) {
-                    pdepth[sp]++
+                if (ch == "#" && (i == 1 || prev ~ /[ \t;&|()]/)) break
+                else if (ch == "\\" && i < n) { i++; out = out "  " }
+                else if (ch == "$" && i < n && substr(s, i + 1, 1) == "'") { r_in_ansic = 1; i++; out = out "  " }
+                else if (ch == "$" && i < n && substr(s, i + 1, 1) == "(") {
+                    r_dq_stack[++r_sp] = 0; r_pdepth[r_sp] = 1; r_arith[r_sp] = 0
+                    if (i + 2 <= n && substr(s, i + 2, 1) == "(") { r_pdepth[r_sp] = 2; r_arith[r_sp] = 1; i += 2; out = out "$(("; prev = "("; continue }
+                    i++; out = out "$("; prev = "("; continue
+                } else if (ch == "<" && i < n && substr(s, i + 1, 1) == "<" && (i + 2 > n || substr(s, i + 2, 1) != "<") && !(r_sp > 0 && r_arith[r_sp])) {
+                    out = out "<<"
+                    if (!r_hd_pending) {
+                        adv = parse_heredoc_delim(substr(s, i + 2))
+                        if (adv > 0) { i += 1 + adv; prev = substr(s, i, 1); continue }
+                    }
+                    i++; prev = "<"; continue
+                } else if (ch == "(" && r_sp > 0) { r_pdepth[r_sp]++; out = out ch }
+                else if (ch == ")" && r_sp > 0) {
+                    r_pdepth[r_sp]--
+                    if (r_pdepth[r_sp] == 0) r_in_dq = r_dq_stack[r_sp--]
                     out = out ch
-                } else if (ch == ")" && sp > 0) {
-                    pdepth[sp]--
-                    if (pdepth[sp] == 0) in_dq = dq_stack[sp--]
-                    out = out ch
-                } else if (ch == "'") {
-                    in_sq = 1
-                    out = out " "
-                } else if (ch == "\"") {
-                    in_dq = 1
-                    out = out ch
-                } else {
-                    out = out ch
-                }
+                } else if (ch == "'") { r_in_sq = 1; out = out " " }
+                else if (ch == "\"") { r_in_dq = 1; out = out ch }
+                else out = out ch
             }
             prev = ch
         }
+        if (r_hd_pending) { r_heredoc = 1; r_hd_pending = 0 }
         return out
     }
 
     # One physical line of shell inside a run: block.
     function process_run_line(body, scope,   scan, rest, v) {
         if (skip_block) return
-        harvest_assignments(body, scope)
-        harvest_source(body, scope)
+        if (!r_heredoc) {
+            harvest_assignments(body, scope)
+            harvest_source(body, scope)
+        }
         # `${{ ... }}` is a GitHub expression, substituted before bash ever sees
         # the line. Blank it out so its innards are not read as shell variables.
         scan = body
@@ -175,7 +191,7 @@
         close(path)
     }
 
-    BEGIN { job = ""; in_jobs = 0; env_ind = -1; run_ind = -1; step_shell = "" }
+    BEGIN { job = ""; in_jobs = 0; env_ind = -1; run_ind = -1; step_shell = ""; reset_run_state() }
     {
         line = $0; sub(/\r$/, "", line)
         if (line ~ /^[ \t]*$/) next
@@ -186,6 +202,7 @@
         if (run_ind >= 0) {
             if (ind > run_ind) { process_run_line(body, job); next }
             run_ind = -1
+            reset_run_state()
         }
 
         # ---- inside an env: mapping --------------------------------------
@@ -223,6 +240,7 @@
         if (body ~ /^-[ ]+env[ ]*:/) { env_ind = ind + 2; env_scope = job; next }
         if (match(body, /^-?[ ]*run[ ]*:/)) {
             run_ind = ind
+            reset_run_state()
             # pwsh/powershell/python/cmd have their own variable scoping; a
             # `$archive` there is not a shell variable at all.
             skip_block = (step_shell != "" && step_shell !~ /^(bash|sh)([ \t]|$)/)
@@ -233,6 +251,7 @@
             sub(/^[ \t]*/, "", inline)
             if (inline != "" && inline !~ /^[|>][-+0-9]*[ \t]*(#.*)?$/) {
                 process_run_line(inline, job)
+                reset_run_state()
             }
             next
         }
