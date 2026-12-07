@@ -1197,7 +1197,12 @@ impl CategoryScores {
     ///
     /// An unmeasured `AccessibilityAudit` (no checks or findings recorded) or an empty
     /// `SeoAudit` contributes `0` rather than a default `100`. Category scores are derived
-    /// from recorded `issues` / `checks` so forged public `score` fields cannot inflate them.
+    /// from the recorded `issues` / `checks`, so a stale or forged public `score` field cannot
+    /// raise them.
+    ///
+    /// Trust model: `issues` and `checks` are public `Vec`s and are trusted as recorded. A
+    /// caller that clears `issues` or flips `checks[i].passed` is not detected; audits are
+    /// meant to be produced by `run` / `check_*` / `audit_html`, not hand-edited.
     #[must_use]
     pub fn from_audits(a11y: &AccessibilityAudit, seo: &SeoAudit) -> Self {
         let accessibility = if a11y.is_measured() {
@@ -3031,6 +3036,32 @@ mod seo_and_category_score_tests {
         let mut unclosed = AccessibilityAudit::new();
         unclosed.check_markup(r#"<!---!><img src="x.png">"#);
         assert!(unclosed.issues.is_empty(), "{:?}", unclosed.issues);
+    }
+
+    #[test]
+    fn comment_opener_inside_attribute_value_does_not_hide_live_tags() {
+        // `<!--` inside a quoted attribute value is not a comment (HTML5 tokenizer: attribute
+        // value state), so the `<img>` after it is live markup and must still fail.
+        for html in [
+            r#"<html lang="en"><body><main><p title="<!--"></p><img src="a.png"></main></body></html>"#,
+            r#"<p title='<!--'></p><img src="a.png">"#,
+            r#"<a href=x title="<!-- --!>"></a><img src="a.png">"#,
+        ] {
+            let seo = SeoAudit::run(html);
+            assert!(
+                seo.checks.iter().any(|c| c.id == "image-alts" && !c.passed),
+                "image-alts should fail for {html}"
+            );
+            let mut a11y = AccessibilityAudit::new();
+            a11y.check_markup(html);
+            assert_eq!(a11y.issues.len(), 1, "{html}: {:?}", a11y.issues);
+            assert!(scan_tags(html).iter().any(|t| t.name == "img"), "{html}");
+        }
+        let scores = CategoryScores::audit_html(
+            r#"<html><body><main><p title="<!--"></p><img src="a.png"></main></body></html>"#,
+        );
+        assert!(scores.accessibility < 100, "{scores:?}");
+        assert!(scores.combined < 100, "{scores:?}");
     }
 
     #[test]
