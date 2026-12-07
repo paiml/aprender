@@ -113,6 +113,7 @@ struct StudioState {
     undo_stack: UndoStack,
     drag: Option<DragState>,
     last_hash_sync_ms: f64,
+    badge_error: Option<String>,
 }
 
 impl StudioState {
@@ -120,6 +121,7 @@ impl StudioState {
         match action {
             StudioAction::TogglePlay => self.playing = !self.playing,
             StudioAction::Reset => {
+                self.badge_error = None;
                 self.engine.reset();
                 self.sync_channel_box();
             }
@@ -128,6 +130,7 @@ impl StudioState {
             StudioAction::Undo => self.perform_undo(),
             StudioAction::Repair => match self.engine.repair() {
                 Ok(()) => {
+                    self.badge_error = None;
                     self.sync_channel_box();
                     self.sync_hash_throttled(false);
                 }
@@ -139,14 +142,11 @@ impl StudioState {
         }
     }
 
-    fn show_badge_error(&self, msg: &str) {
-        if let Ok(Some(el)) = self.root.query_selector("[data-sim-contract-badge]") {
-            let mut text = String::with_capacity(14 + msg.len());
-            text.push_str("REPAIR ERROR: ");
-            text.push_str(msg);
-            el.set_text_content(Some(&text));
-            let _ = el.set_attribute("data-sim-status", "falsified");
-        }
+    fn show_badge_error(&mut self, msg: &str) {
+        let mut text = String::with_capacity(14 + msg.len());
+        text.push_str("REPAIR ERROR: ");
+        text.push_str(msg);
+        self.badge_error = Some(text);
     }
 
     fn sync_channel_box(&self) {
@@ -235,6 +235,11 @@ impl StudioState {
 
     fn sync_contract_badge(&self, status: &ContractStatus) {
         if let Ok(Some(el)) = self.root.query_selector("[data-sim-contract-badge]") {
+            if let Some(err) = &self.badge_error {
+                el.set_text_content(Some(err));
+                let _ = el.set_attribute("data-sim-status", "falsified");
+                return;
+            }
             match status {
                 ContractStatus::Ok => {
                     el.set_text_content(Some("OK"));
@@ -449,6 +454,7 @@ fn mount_canvas(window: &Window, document: &Document, canvas: HtmlCanvasElement)
         undo_stack: UndoStack::new(),
         drag: None,
         last_hash_sync_ms: 0.0,
+        badge_error: None,
     };
     state.frame_scene();
     state.apply_initial_hash();
@@ -567,6 +573,7 @@ fn bind_selects_and_pills(root: &Element, state: &Rc<RefCell<StudioState>>) {
                 .and_then(|t| t.dyn_into::<HtmlSelectElement>().ok())
             {
                 let mut s = st.borrow_mut();
+                s.badge_error = None;
                 let _ = s.engine.apply_preset(&sel.value());
                 s.sync_channel_box();
                 s.sync_hash_throttled(false);
@@ -667,6 +674,7 @@ fn bind_channel_box(root: &Element, state: &Rc<RefCell<StudioState>>) {
             {
                 if let Some(v) = parse_decimal_f64(&inp.value()) {
                     let mut s = st.borrow_mut();
+                    s.badge_error = None;
                     if s.engine.set_param(&param, v) {
                         s.sync_hash_throttled(false);
                     }

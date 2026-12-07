@@ -87,13 +87,13 @@ pub trait StudioEngine {
     fn export_yaml(&self) -> String;
 }
 
-type TransformTuple = ([f64; 3], [f64; 3], [f64; 3]);
+type RotScale = ([f64; 3], [f64; 3]);
 
 /// Real `simular_yaml` binary-IR Studio engine adapter (zero `serde`/`sha2` on `wasm32`).
 #[derive(Debug, Clone)]
 pub struct SimYamlStudioEngine {
     rt: SimRuntimeIr,
-    live_overrides: Vec<(String, TransformTuple)>,
+    live_overrides: Vec<(String, RotScale)>,
     base_yaml: Option<String>,
 }
 
@@ -209,6 +209,7 @@ impl SimYamlStudioEngine {
             step: 0,
             tunneled: false,
             contract_status: BinaryContractStatus::Ok,
+            repair_order: Vec::new(),
         };
         rt.reset();
         Self {
@@ -218,14 +219,14 @@ impl SimYamlStudioEngine {
         }
     }
 
-    fn find_override(&self, id: &str) -> Option<TransformTuple> {
+    fn find_override(&self, id: &str) -> Option<RotScale> {
         self.live_overrides
             .iter()
             .find(|(k, _)| k == id)
             .map(|(_, tf)| *tf)
     }
 
-    fn set_override(&mut self, id: &str, tf: TransformTuple) {
+    fn set_override(&mut self, id: &str, tf: RotScale) {
         if let Some((_, dst)) = self.live_overrides.iter_mut().find(|(k, _)| k == id) {
             *dst = tf;
         } else {
@@ -243,11 +244,8 @@ impl StudioEngine for SimYamlStudioEngine {
         if self.rt.kind == 1 {
             for b in &self.rt.bodies {
                 let kind = body_primitive(b, dims);
-                let (pos, rot, scale) = self.find_override(&b.id).unwrap_or((
-                    [b.pos[0], b.pos[1], 0.0],
-                    [0.0; 3],
-                    [1.0; 3],
-                ));
+                let (rot, scale) = self.find_override(&b.id).unwrap_or(([0.0; 3], [1.0; 3]));
+                let pos = [b.pos[0], b.pos[1], 0.0];
                 let color = if b.shape == 0 {
                     [0.22, 0.74, 0.97, 1.0]
                 } else {
@@ -271,11 +269,10 @@ impl StudioEngine for SimYamlStudioEngine {
                 .position(|n| n == "y")
                 .and_then(|i| self.rt.state_vals.get(i).copied())
                 .unwrap_or(0.0);
-            let (pos, rot, scale) = self.find_override(&self.rt.id).unwrap_or((
-                [scene.time_s, y, 0.0],
-                [0.0; 3],
-                [1.0; 3],
-            ));
+            let (rot, scale) = self
+                .find_override(&self.rt.id)
+                .unwrap_or(([0.0; 3], [1.0; 3]));
+            let pos = [scene.time_s, y, 0.0];
             entities.push(SceneEntity {
                 id: self.rt.id.clone(),
                 pos,
@@ -355,10 +352,21 @@ impl StudioEngine for SimYamlStudioEngine {
         scale: [f64; 3],
         as_initial: bool,
     ) -> bool {
-        if as_initial {
-            let _ = self.rt.set_body_pos(id, [pos[0], pos[1]], true);
+        if self.rt.kind == 1 {
+            if !self.rt.set_body_pos(id, [pos[0], pos[1]], as_initial) {
+                return false;
+            }
+        } else {
+            if id != self.rt.id {
+                return false;
+            }
+            if let Some(y_idx) = self.rt.state_names.iter().position(|n| n == "y") {
+                if let Some(dst) = self.rt.state_vals.get_mut(y_idx) {
+                    *dst = pos[1];
+                }
+            }
         }
-        self.set_override(id, (pos, rot, scale));
+        self.set_override(id, (rot, scale));
         true
     }
 
@@ -558,6 +566,42 @@ mod tests {
 
         studio.step(10);
         assert_eq!(studio.snapshot().step, 10);
+
+        // Live perturbation at t > 0 (as_initial = false) moves ball in physics
+        // AND subsequent step() advances it (never frozen!).
+        assert!(studio.apply_entity_transform(
+            "ball",
+            [0.40, 0.35, 0.0],
+            [0.0; 3],
+            [1.0; 3],
+            false
+        ));
+        let pos_perturbed = studio
+            .snapshot()
+            .entities
+            .iter()
+            .find(|e| e.id == "ball")
+            .expect("ball")
+            .pos;
+        assert_eq!(pos_perturbed, [0.40, 0.35, 0.0]);
+        studio.step(5);
+        let pos_after_step = studio
+            .snapshot()
+            .entities
+            .iter()
+            .find(|e| e.id == "ball")
+            .expect("ball")
+            .pos;
+        assert_ne!(pos_after_step, pos_perturbed);
+
+        // Unknown entity ID returns false.
+        assert!(!studio.apply_entity_transform(
+            "missing",
+            [0.1, 0.2, 0.0],
+            [0.0; 3],
+            [1.0; 3],
+            false
+        ));
 
         assert!(studio.apply_entity_transform("ball", [0.25, 0.45, 0.0], [0.0; 3], [1.0; 3], true,));
         let snap_after = studio.snapshot();

@@ -339,6 +339,8 @@ pub struct SimRuntimeIr {
     pub tunneled: bool,
     /// Cached contract status.
     pub contract_status: BinaryContractStatus,
+    /// Topologically sorted contract indices with repair rules.
+    pub repair_order: Vec<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -404,12 +406,17 @@ impl SimRuntimeIr {
         true
     }
 
-    /// Run 8-pass box-clamped fixed-point repair on parameter contracts.
+    /// Run 8-pass topologically-ordered box-clamped fixed-point repair on parameter contracts.
     pub fn repair(&mut self) -> Result<(), &'static str> {
+        let mut converged = false;
         for _ in 0..8 {
             if self.apply_repair_pass()? == 0.0 {
+                converged = true;
                 break;
             }
+        }
+        if !converged {
+            return Err("repair did not reach fixed point");
         }
         self.reset();
         if self.contract_status == BinaryContractStatus::Ok {
@@ -420,12 +427,18 @@ impl SimRuntimeIr {
     }
 
     fn apply_repair_pass(&mut self) -> Result<f64, &'static str> {
-        for p in &mut self.params {
-            p.value = canon_zero(clamp_f64(p.value, p.min, p.max));
-        }
         let mut max_delta = 0.0_f64;
-        for i in 0..self.contracts.len() {
-            let delta = self.apply_single_repair(i)?;
+        for p in &mut self.params {
+            let clamped = canon_zero(clamp_f64(p.value, p.min, p.max));
+            let d = (clamped - p.value).abs();
+            if d > max_delta {
+                max_delta = d;
+            }
+            p.value = clamped;
+        }
+        let order = self.repair_order.clone();
+        for idx in order {
+            let delta = self.apply_single_repair(idx)?;
             if delta > max_delta {
                 max_delta = delta;
             }
@@ -1592,7 +1605,7 @@ pub fn decode_binary_ir(bytes: &[u8]) -> Result<SimRuntimeIr, &'static str> {
     let params = decode_params(&mut r)?;
     let presets = decode_presets(&mut r, params.len())?;
     let contracts = decode_contracts(&mut r, params.len())?;
-    validate_repair_dag_binary(&contracts, params.len())?;
+    let repair_order = validate_repair_dag_binary(&contracts, params.len())?;
 
     let (state_names, state_inits, derived_exprs, deriv_exprs, events) = decode_sim_part(&mut r)?;
     let (bodies, walls, collisions, controls, ai_brain) = decode_game_part(&mut r)?;
@@ -1630,6 +1643,7 @@ pub fn decode_binary_ir(bytes: &[u8]) -> Result<SimRuntimeIr, &'static str> {
         step: 0,
         tunneled: false,
         contract_status: BinaryContractStatus::Ok,
+        repair_order,
     };
     rt.reset();
     Ok(rt)
@@ -1655,16 +1669,28 @@ fn validate_header(
 fn validate_repair_dag_binary(
     contracts: &[BinaryContract],
     n_params: usize,
-) -> Result<(), &'static str> {
+) -> Result<Vec<usize>, &'static str> {
+    let mut owner: Vec<Option<usize>> = vec![None; n_params];
     let mut indeg = vec![0u16; n_params];
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n_params];
-    for c in contracts {
+    for (c_idx, c) in contracts.iter().enumerate() {
+        if let Some((p_idx, _)) = &c.repair {
+            let dst = usize::from(*p_idx);
+            if owner[dst].is_some() {
+                return Err("duplicate repair target in binary IR");
+            }
+            owner[dst] = Some(c_idx);
+        }
         record_repair_edges(c, n_params, &mut adj, &mut indeg);
     }
     let mut queue: Vec<usize> = (0..n_params).filter(|&i| indeg[i] == 0).collect();
     let mut visited = 0usize;
+    let mut order = Vec::new();
     while let Some(u) = queue.pop() {
         visited += 1;
+        if let Some(c_idx) = owner[u] {
+            order.push(c_idx);
+        }
         for &v in &adj[u] {
             indeg[v] -= 1;
             if indeg[v] == 0 {
@@ -1673,7 +1699,7 @@ fn validate_repair_dag_binary(
         }
     }
     if visited == n_params {
-        Ok(())
+        Ok(order)
     } else {
         Err("cyclic repair graph in binary IR")
     }
@@ -2139,9 +2165,11 @@ mod encoder {
         }
     }
 
+    type DerivedGraph = (BTreeMap<String, usize>, BTreeMap<String, Vec<String>>);
+
     fn build_derived_graph(
         derived: &BTreeMap<String, String>,
-    ) -> Result<(BTreeMap<String, usize>, BTreeMap<String, Vec<String>>), &'static str> {
+    ) -> Result<DerivedGraph, &'static str> {
         let mut indeg: BTreeMap<String, usize> =
             derived.keys().map(|k| (k.clone(), 0usize)).collect();
         let mut edges: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -2550,7 +2578,7 @@ mod tests {
         m_vac.apply_preset("vacuum_tsiolkovsky").expect("preset");
         let mut native = SimEngine::new(m_vac, ContractMode::Strict).expect("native vac");
 
-        for _ in 0..2500 {
+        for _ in 0..4200 {
             native
                 .step_once(PlayerInput::default())
                 .expect("native step");
