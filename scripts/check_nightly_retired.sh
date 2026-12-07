@@ -40,7 +40,8 @@ check_root() {
     fails=$((fails+1))
   else
     rc=0
-    grep -qE -- '(dogfood-nightly\.yml|^dogfood;)' "$train" || rc=$?
+    # (^|LANES=['"]): a restored dogfood row may be the FIRST row, on the LANES= line itself.
+    grep -qE -- "(dogfood-nightly\\.yml|(^|LANES=['\"])dogfood;)" "$train" || rc=$?
     case "$rc" in
       0)
         echo "FAIL scripts/release/nightly_train.sh still names dogfood-nightly.yml or a dogfood LANES row"
@@ -95,7 +96,7 @@ self_test() {
     mkdir -p "$d/.github/workflows" "$d/scripts/release" "$d/ci/explicit-test-commands.d"
     printf '%s\n' \
       '#!/usr/bin/env bash' \
-      "LANES='deep-bins-smoke;lab;smoke;.github/workflows/deep-nightly.yml;^(schedule|workflow_dispatch)$;^deep-bins-smoke$'" \
+      "LANES='deep-bins-smoke;lab;smoke;.github/workflows/deep-nightly.yml;^(schedule|workflow_dispatch)\$;^deep-bins-smoke\$'" \
       >"$d/scripts/release/nightly_train.sh"
     printf '%s\n' \
       '# dogfood-nightly.yml was retired in NIGHTLY-001 slice 1' \
@@ -148,6 +149,19 @@ self_test() {
   make_clean "$ST_TD/train_row"
   printf '%s\n' 'dogfood;lab;x;.github/workflows/other.yml;^schedule$;^dogfood$' >>"$ST_TD/train_row/scripts/release/nightly_train.sh"
   expect_rc train-has-dogfood-lanes-row 1 "$ST_TD/train_row"
+
+  # A restored dogfood row placed FIRST sits on the LANES= assignment line, not at ^.
+  make_clean "$ST_TD/train_row_first_sq"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    "LANES='dogfood;lab;x;.github/workflows/other.yml;^schedule\$;^dogfood\$" \
+    >"$ST_TD/train_row_first_sq/scripts/release/nightly_train.sh"
+  expect_rc train-dogfood-row-first-squote 1 "$ST_TD/train_row_first_sq"
+
+  make_clean "$ST_TD/train_row_first_dq"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    "LANES=\"dogfood;lab;x;.github/workflows/other.yml;^schedule\$;^dogfood\$" \
+    >"$ST_TD/train_row_first_dq/scripts/release/nightly_train.sh"
+  expect_rc train-dogfood-row-first-dquote 1 "$ST_TD/train_row_first_dq"
 
   make_clean "$ST_TD/train_missing"
   rm -f "$ST_TD/train_missing/scripts/release/nightly_train.sh"
