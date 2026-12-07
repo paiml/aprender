@@ -1,0 +1,47 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-06'
+  author: PAIML Engineering
+  description: "Probar Lighthouse-equivalent accessibility and SEO weighted category scores (#7556): deterministic SEO audit (title-present=20, meta-description=20 [50..=160 chars], single-h1=15, html-lang=15, viewport-meta=15, image-alts=15) and combined category score (accessibility=50, seo=50)."
+  kind: pattern
+  references:
+    - "crates/aprender-test-lib/src/accessibility.rs — SeoAudit, SeoCheck, CategoryScores, SEO_AUDIT_WEIGHTS"
+    - "paiml/aprender#7556 (part of #6728)"
+
+equations:
+  weighted_seo_and_category_score:
+    formula: |
+      seo_weights = {title-present: 20, meta-description: 20, single-h1: 15, html-lang: 15, viewport-meta: 15, image-alts: 15}, sum = 100
+      seo_score(html) = floor(sum(w_i for passing audit i) * 100 / 100)
+      a11y_score(html) = AccessibilityAudit(markup, landmarks, focus_order).score in [0, 100] (deductions: Critical=30, Major=20, Minor=10, Info=0)
+      combined_score = floor((50 * a11y_score + 50 * seo_score) / 100)
+    domain: "UTF-8 HTML document string"
+    codomain: "CategoryScores { accessibility: u8, seo: u8, combined: u8 } in [0, 100]^3"
+    invariants:
+      - "SEO weights sum to 100 and category weights (50, 50) sum to 100"
+      - "Planted failure of any SEO audit or scoring accessibility audit (Minor, Major, or Critical; Info has deduction 0) strictly lowers the score below 100"
+      - "Determinism: auditing the same HTML twice returns identical SeoAudit and CategoryScores"
+
+proof_obligations:
+  - id: PROBAR-SEO-001
+    type: monotonicity
+    property: "Planted failure of each audit strictly lowers seo_score and combined_score"
+    formal: "forall audit a in SEO_AUDIT_WEIGHTS. fail(a) => seo_score == 100 - weight(a) < 100 && combined < 100"
+    applies_to: weighted_seo_and_category_score
+  - id: PROBAR-SEO-002
+    type: determinism
+    property: "Same page audited twice yields identical scores"
+    formal: "forall html. SeoAudit::run(html) == SeoAudit::run(html) && CategoryScores::audit_html(html) == CategoryScores::audit_html(html)"
+    applies_to: weighted_seo_and_category_score
+
+falsification_tests:
+  - id: FALSIFY-PROBAR-SEO-001
+    rule: "each planted SEO audit failure lowers score by its documented weight"
+    prediction: "failing any of title-present, meta-description (missing/short/long), single-h1 (0/2), html-lang, viewport-meta, image-alts lowers seo.score and combined"
+    test: "cargo test -p aprender-test-lib --lib accessibility::seo_and_category_score_tests::seo_planted_failure_of_each_audit_lowers_score"
+    if_fails: "an SEO audit weight or check predicate is unguarded"
+  - id: FALSIFY-PROBAR-SEO-002
+    rule: "same page produces identical scores across repeated runs"
+    prediction: "two evaluations on clean and degraded pages produce equal SeoAudit and CategoryScores"
+    test: "cargo test -p aprender-test-lib --lib accessibility::seo_and_category_score_tests::seo_and_combined_same_page_same_score_twice"
+    if_fails: "scoring depends on non-deterministic state or iteration order"
