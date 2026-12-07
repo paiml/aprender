@@ -149,6 +149,9 @@ structure() {
       if (!ok) printf "STEPS cleanroom=%d assets=%d preflight=%d publish=%d; file lines %d %d %d %d", p["cleanroom"], p["assets"], p["preflight"], p["publish"], f["cleanroom"], f["assets"], f["preflight"], f["publish"]
     }' "$ap")
   srow structure_publish_after_its_gates "$order"
+  # FS-1540 E: the publish edit marks the release Latest (a draft made public otherwise leaves releases/latest on the old tag)
+  hits=$(awk '/^publish_release\(\) \{/,/^\}/' "$ap" | grep -E 'gh release edit .*--draft=false' | grep -vF -- '--latest' | head -n 3 | tr '\n' ' ')
+  srow structure_publish_marks_the_release_latest "$hits"
   # D4: the receipts reach the preflight only if nothing between resets them. The cascade rows run two
   # extracted lines, so this judges the WHOLE drain and cascade-publish.sh: no `env -i` (or `env -`),
   # and no unset, export, declaration, assignment or `env -u` of MODEL_LADDER_CRUX_DIR or CRUX_CERT
@@ -364,6 +367,7 @@ mutant assets-unchecked    's/^    \[ "\$rc" -eq 0 \] || die "check_release_asse
 mutant assets-env-is-ok    's/^    \[ "\$rc" -eq 0 \] || die "check_release_assets.sh \$t/    [ "$rc" -ne 1 ] || die "check_release_assets.sh $t/'
 mutant draft-unchecked     's/^    \[ "\$d" = true \] || die/    true || die/'
 mutant edit-failure-ignored '/gh release edit "\$t" --repo "\$REPO" --draft=false/s/|| die "publishing the draft \$t failed"/|| true/'
+mutant latest-dropped        '/gh release edit "\$t" --repo "\$REPO" --draft=false/s/ --latest//'
 mutant api-public-in-tag   '/^  say "DRAFTED/i\  gh api -X PATCH "repos/$REPO/releases/1" -f draft=false >> "$LOG" 2>\&1'
 mutant edit-in-dryrun      '/^if run_step dryrun; then$/a\  gh release edit "$T" --repo "$REPO" --draft=false >> "$LOG" 2>\&1'
 mutant publish-in-preflight '/^  printf .PASS %s %s\\n. "\$T" "\$MC" > "\$AP\/preflight-pass"/i\  publish_release "$T" "$MC"'
