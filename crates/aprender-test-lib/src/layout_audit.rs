@@ -7,11 +7,14 @@
 //! - Interactive controls (including `<input type="range">` sliders) escaping
 //!   their containing parent or the viewport
 //! - Sibling interactive elements overlapping each other (excluding ancestor /
-//!   descendant pairs such as `<label><input></label>`)
+//!   descendant pairs, `<label for="X">` + `#X`, `pointer-events: none`,
+//!   `fixed`/`sticky` overlays over normal flow, and subpixel hairline touches)
 //! - Clipped, collapsed (`<= 1px`), or off-screen interactive controls
+//!   (excluding `display: contents` and `.sr-only` / visually-hidden elements)
 //! - `<canvas>` elements with zero size or overflowing their parent / viewport
+//! - Non-finite (`NaN` / `+/-inf`) geometry values (fail-closed)
 //! - Undersized mobile touch targets (`< 44px` on viewports `<= 480px` wide;
-//!   warning by default)
+//!   warning by default, exempting inline `<label>` and inline prose `<a>`)
 //!
 //! The core engine ([`audit_geometry`]) is pure Rust with zero I/O, making it
 //! 100% deterministic and trivially unit-testable. [`DOM_GEOMETRY_PROBE_JS`]
@@ -47,17 +50,23 @@ pub const STANDARD_VIEWPORTS: [ViewportSpec; 3] = [
 /// Self-contained CDP `Runtime.evaluate` snippet returning a JSON object with
 /// the exact [`PageGeometrySnapshot`] schema.
 ///
-/// - Skips elements hidden via `display: none`, `visibility: hidden`/`collapse`,
-///   `opacity: 0`, `[hidden]`, `[inert]`, or `<input type="hidden">`.
-/// - Resolves `parent_rect` from the nearest non-inline, non-`contents`
-///   containing block ancestor.
-/// - Records `node_id` and `ancestor_ids` so nested interactive elements (e.g.
-///   `<label><input></label>`) are never false-flagged as sibling overlap.
+/// - Skips elements hidden via `display: none`, `opacity: 0`, `[hidden]`,
+///   `[inert]`, closed `<details>` (outside its direct `<summary>`), collapsed
+///   `max-height: 0; overflow: hidden` ancestors, `input[type="hidden" i]`, or
+///   `visibility: hidden`/`collapse` on the element itself (preserving CSS
+///   `visibility: visible` overrides on descendants).
+/// - Resolves containing blocks per CSS positioning rules (`fixed` -> viewport,
+///   `absolute` -> nearest non-`static` ancestor, normal flow -> nearest
+///   non-`inline`/non-`contents` block, skipping `body`/`documentElement`) and
+///   records `parent_scrollable_x`/`parent_scrollable_y`.
+/// - Records `position`, `display`, `pointer_events_none`, `html_for`,
+///   `elem_id`, `is_sr_only`, `node_id`, `ancestor_ids`, and page `scroll_x`/
+///   `scroll_y`.
 pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
   const INTERACTIVE_SELECTOR = [
     'a[href]',
     'button',
-    'input:not([type="hidden"])',
+    'input:not([type="hidden" i])',
     'select',
     'textarea',
     'summary',
@@ -69,24 +78,46 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
     '[role="radio"]',
     '[role="switch"]',
     '[role="tab"]',
-    '[tabindex]:not([tabindex="-1"])',
+    '[tabindex]:not([tabindex^="-"])',
     'canvas'
   ].join(', ');
 
-  const isVisible = (el) => {
+  const isScrollable = (ov) => ov === 'auto' || ov === 'scroll';
+
+  const isVisible = (el, selfSt) => {
     if (el.closest('[hidden], [inert]')) return false;
+    if (selfSt.visibility === 'hidden' || selfSt.visibility === 'collapse') {
+      return false;
+    }
     let cur = el;
     while (cur && cur.nodeType === 1) {
-      const st = window.getComputedStyle(cur);
-      if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') {
+      const st = cur === el ? selfSt : window.getComputedStyle(cur);
+      if (st.display === 'none' || parseFloat(st.opacity) === 0) {
         return false;
       }
-      if (parseFloat(st.opacity) === 0) {
+      if (
+        (st.overflow === 'hidden' || st.overflowY === 'hidden') &&
+        parseFloat(st.maxHeight) === 0
+      ) {
         return false;
+      }
+      if (cur !== el && cur.tagName === 'DETAILS' && !cur.open) {
+        const directSummary = Array.from(cur.children).find((c) => c.tagName === 'SUMMARY');
+        if (!directSummary || !directSummary.contains(el)) {
+          return false;
+        }
       }
       cur = cur.parentElement;
     }
     return true;
+  };
+
+  const isSrOnly = (st, r) => {
+    const clipZero = /^rect\(\s*0(?:px)?\s*,?\s*0(?:px)?\s*,?\s*0(?:px)?\s*,?\s*0(?:px)?\s*\)$/i.test(
+      st.clip || ''
+    );
+    const clipInset = /inset\(\s*50%\s*\)/i.test(st.clipPath || '');
+    return (clipZero || clipInset) && r.width <= 1.5 && r.height <= 1.5;
   };
 
   const toRect = (r) => ({
@@ -96,16 +127,27 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
     height: r.height
   });
 
-  const findContainingBlockRect = (el) => {
+  const findContainingBlock = (el, selfSt) => {
+    if (selfSt.position === 'fixed') {
+      return { rect: null, scrollableX: false, scrollableY: false };
+    }
+    const needPositioned = selfSt.position === 'absolute';
     let p = el.parentElement;
-    while (p && p !== document.documentElement) {
+    while (p && p !== document.body && p !== document.documentElement) {
       const st = window.getComputedStyle(p);
-      if (st.display !== 'inline' && st.display !== 'contents') {
-        return toRect(p.getBoundingClientRect());
+      const matches = needPositioned
+        ? st.position !== 'static'
+        : st.display !== 'inline' && st.display !== 'contents';
+      if (matches) {
+        return {
+          rect: toRect(p.getBoundingClientRect()),
+          scrollableX: isScrollable(st.overflowX),
+          scrollableY: isScrollable(st.overflowY)
+        };
       }
       p = p.parentElement;
     }
-    return null;
+    return { rect: null, scrollableX: false, scrollableY: false };
   };
 
   const buildSelector = (el) => {
@@ -128,8 +170,8 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
 
   const elements = [];
   nodes.forEach((el, idx) => {
-    const visible = isVisible(el);
-    if (!visible) return;
+    const selfSt = window.getComputedStyle(el);
+    if (!isVisible(el, selfSt)) return;
     const tag = el.tagName.toLowerCase();
     const isCanvas = tag === 'canvas';
     const inputType = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : null;
@@ -140,17 +182,28 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
       if (nodeIds.has(anc)) ancestorIds.push(nodeIds.get(anc));
       anc = anc.parentElement;
     }
+    const rawRect = el.getBoundingClientRect();
+    const rect = toRect(rawRect);
+    const cb = findContainingBlock(el, selfSt);
     elements.push({
       selector: buildSelector(el),
       tag,
       input_type: inputType,
-      rect: toRect(el.getBoundingClientRect()),
-      parent_rect: findContainingBlockRect(el),
-      visible,
+      rect,
+      parent_rect: cb.rect,
+      visible: true,
       interactive,
       is_canvas: isCanvas,
       node_id: idx,
-      ancestor_ids: ancestorIds
+      ancestor_ids: ancestorIds,
+      position: selfSt.position || 'static',
+      display: selfSt.display || '',
+      pointer_events_none: selfSt.pointerEvents === 'none',
+      parent_scrollable_x: cb.scrollableX,
+      parent_scrollable_y: cb.scrollableY,
+      html_for: tag === 'label' ? (el.getAttribute('for') || null) : null,
+      elem_id: el.id ? el.id : null,
+      is_sr_only: isSrOnly(selfSt, rawRect)
     });
   });
 
@@ -163,9 +216,15 @@ pub const DOM_GEOMETRY_PROBE_JS: &str = r#"(() => {
     viewport: { name: vpName, width: vw, height: vh },
     scroll_width: docEl ? docEl.scrollWidth : vw,
     client_width: docEl ? docEl.clientWidth : vw,
+    scroll_x: window.scrollX || 0,
+    scroll_y: window.scrollY || 0,
     elements
   };
 })()"#;
+
+fn default_position() -> String {
+    "static".to_string()
+}
 
 /// Named viewport dimensions for responsive layout auditing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +297,15 @@ impl Rect {
         }
     }
 
+    /// Returns `true` if all four coordinates/dimensions are finite numbers.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+    }
+
     /// Right edge (`x + width`).
     #[must_use]
     pub fn right(&self) -> f64 {
@@ -262,29 +330,74 @@ impl Rect {
         self.width.min(self.height)
     }
 
+    /// Linear overlap `(width, height)` with `other` (`(0.0, 0.0)` if disjoint).
+    #[must_use]
+    pub fn overlap_dims(&self, other: &Self) -> (f64, f64) {
+        let w = (self.right().min(other.right()) - self.x.max(other.x)).max(0.0);
+        let h = (self.bottom().min(other.bottom()) - self.y.max(other.y)).max(0.0);
+        (w, h)
+    }
+
     /// Intersection area with `other` in CSS px^2 (`0.0` if disjoint).
     #[must_use]
     pub fn intersection_area(&self, other: &Self) -> f64 {
-        let x_overlap = (self.right().min(other.right()) - self.x.max(other.x)).max(0.0);
-        let y_overlap = (self.bottom().min(other.bottom()) - self.y.max(other.y)).max(0.0);
-        x_overlap * y_overlap
+        let (w, h) = self.overlap_dims(other);
+        w * h
+    }
+
+    /// Maximum horizontal pixels by which `self` extends outside `container`.
+    #[must_use]
+    pub fn horizontal_overflow_beyond(&self, container: &Self) -> f64 {
+        let left = (container.x - self.x).max(0.0);
+        let right = (self.right() - container.right()).max(0.0);
+        left.max(right)
+    }
+
+    /// Maximum vertical pixels by which `self` extends outside `container`.
+    #[must_use]
+    pub fn vertical_overflow_beyond(&self, container: &Self) -> f64 {
+        let top = (container.y - self.y).max(0.0);
+        let bottom = (self.bottom() - container.bottom()).max(0.0);
+        top.max(bottom)
     }
 
     /// Maximum pixels by which `self` extends outside `container` on any side.
     #[must_use]
     pub fn overflow_beyond(&self, container: &Self) -> f64 {
-        let left = (container.x - self.x).max(0.0);
-        let right = (self.right() - container.right()).max(0.0);
-        let top = (container.y - self.y).max(0.0);
-        let bottom = (self.bottom() - container.bottom()).max(0.0);
-        left.max(right).max(top).max(bottom)
+        self.horizontal_overflow_beyond(container)
+            .max(self.vertical_overflow_beyond(container))
     }
 
-    /// Maximum horizontal pixels by which `self` extends outside `[0, viewport_w]`.
+    /// Maximum overflow outside `container`, skipping axes where the container
+    /// is scrollable (or has zero height on the vertical axis).
     #[must_use]
-    pub fn horizontal_overflow_beyond_viewport(&self, viewport_w: f64) -> f64 {
-        let left = (-self.x).max(0.0);
-        let right = (self.right() - viewport_w).max(0.0);
+    pub fn overflow_beyond_respecting_scroll(
+        &self,
+        container: &Self,
+        scrollable_x: bool,
+        scrollable_y: bool,
+    ) -> f64 {
+        let horiz = if scrollable_x {
+            0.0
+        } else {
+            self.horizontal_overflow_beyond(container)
+        };
+        let vert = if scrollable_y || container.height <= 0.0 {
+            0.0
+        } else {
+            self.vertical_overflow_beyond(container)
+        };
+        horiz.max(vert)
+    }
+
+    /// Maximum horizontal pixels by which `self` extends outside `[0, client_w]`
+    /// after shifting by `scroll_x`.
+    #[must_use]
+    pub fn horizontal_overflow_beyond_viewport(&self, client_w: f64, scroll_x: f64) -> f64 {
+        let doc_x = self.x + scroll_x;
+        let doc_right = self.right() + scroll_x;
+        let left = (-doc_x).max(0.0);
+        let right = (doc_right - client_w).max(0.0);
         left.max(right)
     }
 }
@@ -301,7 +414,7 @@ pub struct ElementBox {
     pub input_type: Option<String>,
     /// Element bounding box from `getBoundingClientRect()`.
     pub rect: Rect,
-    /// Bounding box of the nearest non-inline containing block, if any.
+    /// Bounding box of the CSS containing block, if any.
     #[serde(default)]
     pub parent_rect: Option<Rect>,
     /// Whether the element is visibly rendered.
@@ -317,6 +430,30 @@ pub struct ElementBox {
     /// Probe-assigned `node_id`s of ancestor elements also present in the snapshot.
     #[serde(default)]
     pub ancestor_ids: Vec<usize>,
+    /// Computed CSS `position` (`static`, `relative`, `absolute`, `fixed`, `sticky`).
+    #[serde(default = "default_position")]
+    pub position: String,
+    /// Computed CSS `display` (e.g. `inline`, `block`, `flex`, `contents`).
+    #[serde(default)]
+    pub display: String,
+    /// Whether computed `pointer-events` is `none`.
+    #[serde(default)]
+    pub pointer_events_none: bool,
+    /// Whether the containing block has `overflow-x: auto|scroll`.
+    #[serde(default)]
+    pub parent_scrollable_x: bool,
+    /// Whether the containing block has `overflow-y: auto|scroll`.
+    #[serde(default)]
+    pub parent_scrollable_y: bool,
+    /// `for` attribute on `<label>` elements, if present.
+    #[serde(default)]
+    pub html_for: Option<String>,
+    /// DOM `id` attribute on the element, if present.
+    #[serde(default)]
+    pub elem_id: Option<String>,
+    /// Whether the element is visually hidden for screen readers (`.sr-only`).
+    #[serde(default)]
+    pub is_sr_only: bool,
 }
 
 impl ElementBox {
@@ -328,6 +465,32 @@ impl ElementBox {
                 .input_type
                 .as_deref()
                 .is_some_and(|t| t.eq_ignore_ascii_case("range"))
+    }
+
+    /// Returns `true` if `position` is `fixed` or `sticky`.
+    #[must_use]
+    pub fn is_fixed_or_sticky(&self) -> bool {
+        self.position.eq_ignore_ascii_case("fixed") || self.position.eq_ignore_ascii_case("sticky")
+    }
+
+    /// Returns `true` if `position` is normal flow (`static`, `relative`, or unset).
+    #[must_use]
+    pub fn is_normal_flow(&self) -> bool {
+        self.position.is_empty()
+            || self.position.eq_ignore_ascii_case("static")
+            || self.position.eq_ignore_ascii_case("relative")
+    }
+
+    /// Returns `true` if `display` is `inline`.
+    #[must_use]
+    pub fn is_inline_display(&self) -> bool {
+        self.display.eq_ignore_ascii_case("inline")
+    }
+
+    /// Returns `true` if `display` is `contents`.
+    #[must_use]
+    pub fn is_display_contents(&self) -> bool {
+        self.display.eq_ignore_ascii_case("contents")
     }
 }
 
@@ -342,6 +505,12 @@ pub struct PageGeometrySnapshot {
     pub scroll_width: f64,
     /// `document.documentElement.clientWidth`.
     pub client_width: f64,
+    /// Horizontal window scroll offset (`window.scrollX`).
+    #[serde(default)]
+    pub scroll_x: f64,
+    /// Vertical window scroll offset (`window.scrollY`).
+    #[serde(default)]
+    pub scroll_y: f64,
     /// Captured interactive elements and `<canvas>` nodes.
     pub elements: Vec<ElementBox>,
 }
@@ -356,6 +525,17 @@ impl PageGeometrySnapshot {
     /// [`PageGeometrySnapshot`].
     pub fn from_json(json: &str) -> ProbarResult<Self> {
         Ok(serde_json::from_str(json)?)
+    }
+
+    /// Deserialize a [`PageGeometrySnapshot`] from a [`serde_json::Value`]
+    /// returned by CDP `Runtime.evaluate`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProbarError::Json`] if `value` does not match the
+    /// [`PageGeometrySnapshot`] schema.
+    pub fn from_value(value: serde_json::Value) -> ProbarResult<Self> {
+        Ok(serde_json::from_value(value)?)
     }
 }
 
@@ -396,7 +576,7 @@ pub enum LayoutDefectKind {
         overflow_px: f64,
     },
     /// Hard-fail: two distinct visible sibling interactive elements overlap by
-    /// more than `overlap_area_threshold_px2`.
+    /// more than `tolerance_px` on both axes and `overlap_area_threshold_px2`.
     InteractiveSiblingOverlap {
         /// Selector of the first element.
         selector_a: String,
@@ -405,8 +585,8 @@ pub enum LayoutDefectKind {
         /// Intersection area in CSS px^2.
         overlap_area_px2: f64,
     },
-    /// Hard-fail: visible interactive element has `width <= 1.0 || height <= 1.0`
-    /// or is pushed completely off-screen horizontally.
+    /// Hard-fail: visible interactive element has `width <= 1.0 || height <= 1.0`,
+    /// is pushed off-screen horizontally, or is top-clipped at `scroll_y == 0`.
     ClippedOrZeroSizeControl {
         /// Selector of the clipped or collapsed control.
         selector: String,
@@ -422,6 +602,11 @@ pub enum LayoutDefectKind {
         selector: String,
         /// Overflow in CSS pixels (`0.0` when zero/collapsed size).
         overflow_px: f64,
+    },
+    /// Hard-fail: non-finite (`NaN` / `+/-inf`) or invalid zero viewport geometry.
+    NonFiniteGeometry {
+        /// Subject (snapshot field, config, viewport, or element selector).
+        subject: String,
     },
     /// Warn-only: on mobile viewports (`<= 480px`), an interactive control's
     /// shortest dimension is below `min_mobile_touch_px`.
@@ -445,7 +630,8 @@ impl LayoutDefectKind {
             | Self::ControlEscapesParent { .. }
             | Self::InteractiveSiblingOverlap { .. }
             | Self::ClippedOrZeroSizeControl { .. }
-            | Self::CanvasOutOfBounds { .. } => DefectSeverity::Error,
+            | Self::CanvasOutOfBounds { .. }
+            | Self::NonFiniteGeometry { .. } => DefectSeverity::Error,
         }
     }
 
@@ -486,6 +672,9 @@ impl LayoutDefectKind {
                 } else {
                     format!("canvas `{selector}` overflows parent/viewport by {overflow_px:.1}px")
                 }
+            }
+            Self::NonFiniteGeometry { subject } => {
+                format!("non-finite or invalid geometry on `{subject}`")
             }
             Self::SmallTouchTarget {
                 selector,
@@ -661,6 +850,18 @@ impl DomGeometryGate {
         let snapshot = PageGeometrySnapshot::from_json(json)?;
         Ok(self.audit(&snapshot))
     }
+
+    /// Parse a [`serde_json::Value`] snapshot from CDP `Runtime.evaluate` and
+    /// audit it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProbarError::Json`] if `value` does not match
+    /// [`PageGeometrySnapshot`].
+    pub fn audit_value(&self, value: serde_json::Value) -> ProbarResult<LayoutAuditReport> {
+        let snapshot = PageGeometrySnapshot::from_value(value)?;
+        Ok(self.audit(&snapshot))
+    }
 }
 
 /// Convenience alias for [`DomGeometryGate`].
@@ -669,30 +870,72 @@ pub type LayoutAudit = DomGeometryGate;
 /// Pure, deterministic DOM geometry audit engine.
 ///
 /// Inspects `snapshot` against `cfg` and returns a [`LayoutAuditReport`]
-/// containing every detected defect across all 6 defect categories.
+/// containing every detected defect. Fails closed on any non-finite (`NaN` /
+/// `+/-inf`) geometry values.
 #[must_use]
 pub fn audit_geometry(
     snapshot: &PageGeometrySnapshot,
     cfg: &LayoutAuditConfig,
 ) -> LayoutAuditReport {
     let mut defects = Vec::new();
-    check_page_horizontal_overflow(snapshot, &mut defects);
+    let header_valid = validate_header_and_config(snapshot, cfg, &mut defects);
 
-    for elem in &snapshot.elements {
-        check_element_geometry(elem, &snapshot.viewport, cfg, &mut defects);
+    if header_valid {
+        check_page_horizontal_overflow(snapshot, &mut defects);
+        let client_w = effective_client_width(snapshot);
+        for elem in &snapshot.elements {
+            check_element_geometry(elem, snapshot, client_w, cfg, &mut defects);
+        }
+        check_interactive_sibling_overlaps(&snapshot.elements, cfg, &mut defects);
     }
-
-    check_interactive_sibling_overlaps(
-        &snapshot.elements,
-        cfg.overlap_area_threshold_px2,
-        &mut defects,
-    );
 
     LayoutAuditReport {
         url: snapshot.url.clone(),
         viewport: snapshot.viewport.clone(),
         defects,
         fail_on_warnings: cfg.fail_on_warnings,
+    }
+}
+
+fn validate_header_and_config(
+    snapshot: &PageGeometrySnapshot,
+    cfg: &LayoutAuditConfig,
+    defects: &mut Vec<LayoutDefect>,
+) -> bool {
+    let mut ok = true;
+    let config_ok = cfg.tolerance_px.is_finite()
+        && cfg.overlap_area_threshold_px2.is_finite()
+        && cfg.min_mobile_touch_px.is_finite();
+    if !config_ok {
+        defects.push(LayoutDefect::new(LayoutDefectKind::NonFiniteGeometry {
+            subject: "config".to_string(),
+        }));
+        ok = false;
+    }
+    if snapshot.viewport.width == 0 || snapshot.viewport.height == 0 {
+        defects.push(LayoutDefect::new(LayoutDefectKind::NonFiniteGeometry {
+            subject: format!("viewport ({})", snapshot.viewport),
+        }));
+        ok = false;
+    }
+    let page_nums_ok = snapshot.scroll_width.is_finite()
+        && snapshot.client_width.is_finite()
+        && snapshot.scroll_x.is_finite()
+        && snapshot.scroll_y.is_finite();
+    if !page_nums_ok {
+        defects.push(LayoutDefect::new(LayoutDefectKind::NonFiniteGeometry {
+            subject: "snapshot".to_string(),
+        }));
+        ok = false;
+    }
+    ok
+}
+
+fn effective_client_width(snapshot: &PageGeometrySnapshot) -> f64 {
+    if snapshot.client_width > 0.0 {
+        snapshot.client_width
+    } else {
+        f64::from(snapshot.viewport.width)
     }
 }
 
@@ -712,29 +955,48 @@ fn check_page_horizontal_overflow(
 
 fn check_element_geometry(
     elem: &ElementBox,
-    viewport: &ViewportSpec,
+    snapshot: &PageGeometrySnapshot,
+    client_w: f64,
     cfg: &LayoutAuditConfig,
     defects: &mut Vec<LayoutDefect>,
 ) {
     if !elem.visible {
         return;
     }
-    let viewport_w = f64::from(viewport.width);
+    if !elem.rect.is_finite() {
+        defects.push(LayoutDefect::new(LayoutDefectKind::NonFiniteGeometry {
+            subject: elem.selector.clone(),
+        }));
+        return;
+    }
+    if elem.parent_rect.is_some_and(|p| !p.is_finite()) {
+        defects.push(LayoutDefect::new(LayoutDefectKind::NonFiniteGeometry {
+            subject: format!("{}.parent_rect", elem.selector),
+        }));
+        return;
+    }
 
     if elem.is_canvas {
-        check_canvas_bounds(elem, viewport_w, cfg.tolerance_px, defects);
+        check_canvas_bounds(elem, client_w, snapshot.scroll_x, cfg.tolerance_px, defects);
     }
 
     if elem.interactive || elem.is_range_input() {
-        check_clipped_or_zero_size(elem, viewport_w, defects);
-        check_control_escapes_parent(elem, viewport_w, cfg.tolerance_px, defects);
-        check_mobile_touch_target(elem, viewport, cfg.min_mobile_touch_px, defects);
+        check_clipped_or_zero_size(
+            elem,
+            client_w,
+            snapshot.scroll_x,
+            snapshot.scroll_y,
+            defects,
+        );
+        check_control_escapes_parent(elem, client_w, snapshot.scroll_x, cfg.tolerance_px, defects);
+        check_mobile_touch_target(elem, &snapshot.viewport, cfg.min_mobile_touch_px, defects);
     }
 }
 
 fn check_canvas_bounds(
     elem: &ElementBox,
-    viewport_w: f64,
+    client_w: f64,
+    scroll_x: f64,
     tolerance_px: f64,
     defects: &mut Vec<LayoutDefect>,
 ) {
@@ -746,12 +1008,7 @@ fn check_canvas_bounds(
         return;
     }
 
-    let parent_overflow = elem
-        .parent_rect
-        .map_or(0.0, |parent| elem.rect.overflow_beyond(&parent));
-    let vp_overflow = elem.rect.horizontal_overflow_beyond_viewport(viewport_w);
-    let overflow_px = parent_overflow.max(vp_overflow);
-
+    let overflow_px = compute_containment_overflow(elem, client_w, scroll_x);
     if overflow_px > tolerance_px {
         defects.push(LayoutDefect::new(LayoutDefectKind::CanvasOutOfBounds {
             selector: elem.selector.clone(),
@@ -760,10 +1017,23 @@ fn check_canvas_bounds(
     }
 }
 
-fn check_clipped_or_zero_size(elem: &ElementBox, viewport_w: f64, defects: &mut Vec<LayoutDefect>) {
+fn check_clipped_or_zero_size(
+    elem: &ElementBox,
+    client_w: f64,
+    scroll_x: f64,
+    scroll_y: f64,
+    defects: &mut Vec<LayoutDefect>,
+) {
+    if elem.is_sr_only || elem.is_display_contents() {
+        return;
+    }
     let collapsed = elem.rect.width <= 1.0 || elem.rect.height <= 1.0;
-    let off_screen = elem.rect.right() <= 0.0 || elem.rect.x >= viewport_w;
-    if collapsed || off_screen {
+    let doc_x = elem.rect.x + scroll_x;
+    let doc_right = elem.rect.right() + scroll_x;
+    let horiz_off_screen = !elem.parent_scrollable_x && (doc_right <= 0.0 || doc_x >= client_w);
+    let top_clipped =
+        scroll_y.abs() <= f64::EPSILON && !elem.parent_scrollable_y && elem.rect.bottom() <= 0.0;
+    if collapsed || horiz_off_screen || top_clipped {
         defects.push(LayoutDefect::new(
             LayoutDefectKind::ClippedOrZeroSizeControl {
                 selector: elem.selector.clone(),
@@ -774,18 +1044,34 @@ fn check_clipped_or_zero_size(elem: &ElementBox, viewport_w: f64, defects: &mut 
     }
 }
 
+fn compute_containment_overflow(elem: &ElementBox, client_w: f64, scroll_x: f64) -> f64 {
+    let parent_overflow = elem.parent_rect.map_or(0.0, |parent| {
+        elem.rect.overflow_beyond_respecting_scroll(
+            &parent,
+            elem.parent_scrollable_x,
+            elem.parent_scrollable_y,
+        )
+    });
+    let vp_overflow = if elem.parent_scrollable_x {
+        0.0
+    } else {
+        elem.rect
+            .horizontal_overflow_beyond_viewport(client_w, scroll_x)
+    };
+    parent_overflow.max(vp_overflow)
+}
+
 fn check_control_escapes_parent(
     elem: &ElementBox,
-    viewport_w: f64,
+    client_w: f64,
+    scroll_x: f64,
     tolerance_px: f64,
     defects: &mut Vec<LayoutDefect>,
 ) {
-    let parent_overflow = elem
-        .parent_rect
-        .map_or(0.0, |parent| elem.rect.overflow_beyond(&parent));
-    let vp_overflow = elem.rect.horizontal_overflow_beyond_viewport(viewport_w);
-    let overflow_px = parent_overflow.max(vp_overflow);
-
+    if elem.is_sr_only || elem.is_display_contents() {
+        return;
+    }
+    let overflow_px = compute_containment_overflow(elem, client_w, scroll_x);
     if overflow_px > tolerance_px {
         defects.push(LayoutDefect::new(LayoutDefectKind::ControlEscapesParent {
             selector: elem.selector.clone(),
@@ -800,7 +1086,12 @@ fn check_mobile_touch_target(
     min_mobile_touch_px: f64,
     defects: &mut Vec<LayoutDefect>,
 ) {
-    if !viewport.is_mobile() {
+    if !viewport.is_mobile() || elem.is_sr_only || elem.is_display_contents() {
+        return;
+    }
+    let is_exempt_inline = elem.is_inline_display()
+        && (elem.tag.eq_ignore_ascii_case("a") || elem.tag.eq_ignore_ascii_case("label"));
+    if is_exempt_inline {
         return;
     }
     if elem.rect.width > 1.0 && elem.rect.height > 1.0 && elem.rect.min_dim() < min_mobile_touch_px
@@ -819,30 +1110,76 @@ fn are_ancestor_descendant(a: &ElementBox, b: &ElementBox) -> bool {
     a_is_ancestor || b_is_ancestor
 }
 
+fn are_associated_label_control(a: &ElementBox, b: &ElementBox) -> bool {
+    let a_for_b = a.tag.eq_ignore_ascii_case("label")
+        && a.html_for
+            .as_deref()
+            .is_some_and(|f| !f.is_empty() && b.elem_id.as_deref() == Some(f));
+    let b_for_a = b.tag.eq_ignore_ascii_case("label")
+        && b.html_for
+            .as_deref()
+            .is_some_and(|f| !f.is_empty() && a.elem_id.as_deref() == Some(f));
+    a_for_b || b_for_a
+}
+
+fn is_overlay_over_normal_flow(a: &ElementBox, b: &ElementBox) -> bool {
+    (a.is_fixed_or_sticky() && b.is_normal_flow()) || (b.is_fixed_or_sticky() && a.is_normal_flow())
+}
+
+fn should_skip_overlap_pair(a: &ElementBox, b: &ElementBox) -> bool {
+    are_ancestor_descendant(a, b)
+        || are_associated_label_control(a, b)
+        || is_overlay_over_normal_flow(a, b)
+}
+
+fn is_overlap_candidate(elem: &ElementBox) -> bool {
+    let active_interactive = elem.interactive || elem.is_range_input();
+    let renderable = elem.visible
+        && !elem.pointer_events_none
+        && !elem.is_sr_only
+        && !elem.is_display_contents();
+    renderable && active_interactive && elem.rect.is_finite() && elem.rect.area() > 0.0
+}
+
+fn detect_sibling_overlap(
+    a: &ElementBox,
+    b: &ElementBox,
+    cfg: &LayoutAuditConfig,
+) -> Option<LayoutDefect> {
+    if should_skip_overlap_pair(a, b) {
+        return None;
+    }
+    let (overlap_w, overlap_h) = a.rect.overlap_dims(&b.rect);
+    let area = overlap_w * overlap_h;
+    if overlap_w > cfg.tolerance_px
+        && overlap_h > cfg.tolerance_px
+        && area > cfg.overlap_area_threshold_px2
+    {
+        return Some(LayoutDefect::new(
+            LayoutDefectKind::InteractiveSiblingOverlap {
+                selector_a: a.selector.clone(),
+                selector_b: b.selector.clone(),
+                overlap_area_px2: area,
+            },
+        ));
+    }
+    None
+}
+
 fn check_interactive_sibling_overlaps(
     elements: &[ElementBox],
-    threshold_px2: f64,
+    cfg: &LayoutAuditConfig,
     defects: &mut Vec<LayoutDefect>,
 ) {
-    let visible_interactive: Vec<&ElementBox> = elements
+    let candidates: Vec<&ElementBox> = elements
         .iter()
-        .filter(|e| e.visible && (e.interactive || e.is_range_input()) && e.rect.area() > 0.0)
+        .filter(|e| is_overlap_candidate(e))
         .collect();
 
-    for (idx, a) in visible_interactive.iter().enumerate() {
-        for b in visible_interactive.iter().skip(idx + 1) {
-            if are_ancestor_descendant(a, b) {
-                continue;
-            }
-            let area = a.rect.intersection_area(&b.rect);
-            if area > threshold_px2 {
-                defects.push(LayoutDefect::new(
-                    LayoutDefectKind::InteractiveSiblingOverlap {
-                        selector_a: a.selector.clone(),
-                        selector_b: b.selector.clone(),
-                        overlap_area_px2: area,
-                    },
-                ));
+    for (idx, a) in candidates.iter().enumerate() {
+        for b in candidates.iter().skip(idx + 1) {
+            if let Some(defect) = detect_sibling_overlap(a, b, cfg) {
+                defects.push(defect);
             }
         }
     }
@@ -853,60 +1190,67 @@ fn check_interactive_sibling_overlaps(
 mod tests {
     use super::*;
 
-    fn make_button(selector: &str, rect: Rect, parent_rect: Option<Rect>) -> ElementBox {
+    fn make_element(
+        selector: &str,
+        tag: &str,
+        rect: Rect,
+        parent_rect: Option<Rect>,
+    ) -> ElementBox {
         ElementBox {
             selector: selector.to_string(),
-            tag: "button".to_string(),
+            tag: tag.to_string(),
             input_type: None,
             rect,
             parent_rect,
             visible: true,
-            interactive: true,
-            is_canvas: false,
+            interactive: tag != "canvas",
+            is_canvas: tag == "canvas",
             node_id: None,
             ancestor_ids: Vec::new(),
+            position: "static".to_string(),
+            display: "block".to_string(),
+            pointer_events_none: false,
+            parent_scrollable_x: false,
+            parent_scrollable_y: false,
+            html_for: None,
+            elem_id: None,
+            is_sr_only: false,
         }
+    }
+
+    fn make_button(selector: &str, rect: Rect, parent_rect: Option<Rect>) -> ElementBox {
+        make_element(selector, "button", rect, parent_rect)
     }
 
     fn make_range_slider(selector: &str, rect: Rect, parent_rect: Option<Rect>) -> ElementBox {
-        ElementBox {
-            selector: selector.to_string(),
-            tag: "input".to_string(),
-            input_type: Some("range".to_string()),
-            rect,
-            parent_rect,
-            visible: true,
-            interactive: true,
-            is_canvas: false,
-            node_id: None,
-            ancestor_ids: Vec::new(),
-        }
+        let mut elem = make_element(selector, "input", rect, parent_rect);
+        elem.input_type = Some("range".to_string());
+        elem
     }
 
     fn make_canvas(selector: &str, rect: Rect, parent_rect: Option<Rect>) -> ElementBox {
-        ElementBox {
-            selector: selector.to_string(),
-            tag: "canvas".to_string(),
-            input_type: None,
-            rect,
-            parent_rect,
-            visible: true,
-            interactive: false,
-            is_canvas: true,
-            node_id: None,
-            ancestor_ids: Vec::new(),
+        make_element(selector, "canvas", rect, parent_rect)
+    }
+
+    fn make_snapshot(viewport: ViewportSpec, elements: Vec<ElementBox>) -> PageGeometrySnapshot {
+        let vp_w = f64::from(viewport.width);
+        PageGeometrySnapshot {
+            url: "https://example.test/demo".to_string(),
+            viewport,
+            scroll_width: vp_w,
+            client_width: vp_w,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            elements,
         }
     }
 
     fn clean_snapshot(viewport: ViewportSpec) -> PageGeometrySnapshot {
         let vp_w = f64::from(viewport.width);
         let container = Rect::new(16.0, 16.0, vp_w - 32.0, 400.0);
-        PageGeometrySnapshot {
-            url: "https://example.test/demo".to_string(),
+        make_snapshot(
             viewport,
-            scroll_width: vp_w,
-            client_width: vp_w,
-            elements: vec![
+            vec![
                 make_button(
                     "button#play",
                     Rect::new(24.0, 24.0, 120.0, 48.0),
@@ -923,7 +1267,7 @@ mod tests {
                     Some(container),
                 ),
             ],
-        }
+        )
     }
 
     #[test]
@@ -978,21 +1322,13 @@ mod tests {
 
     #[test]
     fn test_range_slider_escaping_parent_hard_fails() {
-        let vp = STANDARD_VIEWPORTS[2].clone();
         let parent = Rect::new(16.0, 16.0, 300.0, 120.0);
-        // Slider extends 40px past parent's right edge (16 + 300 = 316, slider right = 356)
         let slider = make_range_slider(
             "input#freq-slider",
             Rect::new(24.0, 40.0, 332.0, 44.0),
             Some(parent),
         );
-        let snap = PageGeometrySnapshot {
-            url: "https://example.test/synth".to_string(),
-            viewport: vp,
-            scroll_width: 375.0,
-            client_width: 375.0,
-            elements: vec![slider],
-        };
+        let snap = make_snapshot(STANDARD_VIEWPORTS[2].clone(), vec![slider]);
 
         let report = audit_geometry(&snap, &LayoutAuditConfig::default());
         assert!(!report.passed());
@@ -1008,48 +1344,125 @@ mod tests {
 
     #[test]
     fn test_control_within_tolerance_does_not_fail() {
-        let vp = STANDARD_VIEWPORTS[0].clone();
         let parent = Rect::new(10.0, 10.0, 200.0, 80.0);
-        // Overflows right edge by 1.0px (<= 1.5px default tolerance)
         let btn = make_button(
             "button#ok",
             Rect::new(11.0, 20.0, 200.0, 48.0),
             Some(parent),
         );
-        let snap = PageGeometrySnapshot {
-            url: "https://example.test/tol".to_string(),
-            viewport: vp,
-            scroll_width: 1440.0,
-            client_width: 1440.0,
-            elements: vec![btn],
-        };
+        let snap = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![btn]);
 
         let report = audit_geometry(&snap, &LayoutAuditConfig::default());
         assert!(report.passed());
     }
 
     #[test]
+    fn test_scrollable_parent_axis_exempts_containment() {
+        let parent = Rect::new(16.0, 16.0, 300.0, 100.0);
+        // Vertically scrollable container: child extends below bottom -> allowed
+        let mut v_btn = make_button(
+            "button#below-fold",
+            Rect::new(24.0, 140.0, 120.0, 48.0),
+            Some(parent),
+        );
+        v_btn.parent_scrollable_y = true;
+
+        // Horizontally scrollable container: child extends past right -> allowed
+        let mut h_btn = make_button(
+            "button#carousel-item",
+            Rect::new(400.0, 24.0, 120.0, 48.0),
+            Some(parent),
+        );
+        h_btn.parent_scrollable_x = true;
+
+        let snap = make_snapshot(STANDARD_VIEWPORTS[2].clone(), vec![v_btn, h_btn]);
+        let report = audit_geometry(&snap, &LayoutAuditConfig::default());
+        assert!(
+            report.passed(),
+            "scrollable parent axes should not false-fail: {}",
+            report.format_summary()
+        );
+    }
+
+    #[test]
+    fn test_client_width_used_for_viewport_overflow_and_scroll_x_offscreen() {
+        // client_width (1425) < viewport.width (1440) due to 15px scrollbar
+        let mut snap = make_snapshot(
+            STANDARD_VIEWPORTS[0].clone(),
+            vec![make_button(
+                "button#under-scrollbar",
+                Rect::new(1350.0, 20.0, 85.0, 48.0),
+                None,
+            )],
+        );
+        snap.client_width = 1425.0;
+        snap.scroll_width = 1425.0;
+
+        let report = audit_geometry(&snap, &LayoutAuditConfig::default());
+        assert!(!report.passed());
+        assert!(matches!(
+            &report.errors()[0].kind,
+            LayoutDefectKind::ControlEscapesParent {
+                selector,
+                overflow_px
+            } if selector == "button#under-scrollbar" && (*overflow_px - 10.0).abs() < 0.01
+        ));
+
+        // Element scrolled off-left of viewport while scroll_x = 200 -> doc_x = 120 (on-screen!)
+        let mut scrolled = make_snapshot(
+            STANDARD_VIEWPORTS[0].clone(),
+            vec![make_button(
+                "button#scrolled-in-doc",
+                Rect::new(-80.0, 20.0, 120.0, 48.0),
+                None,
+            )],
+        );
+        scrolled.scroll_x = 200.0;
+        let scrolled_report = audit_geometry(&scrolled, &LayoutAuditConfig::default());
+        assert!(
+            scrolled_report.passed(),
+            "doc-space position is on-screen when scroll_x=200: {}",
+            scrolled_report.format_summary()
+        );
+    }
+
+    #[test]
+    fn test_vertical_top_clip_at_scroll_y_zero() {
+        let top_clipped = make_button(
+            "button#above-top",
+            Rect::new(20.0, -60.0, 120.0, 48.0),
+            None,
+        );
+        let snap = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![top_clipped.clone()]);
+        let report = audit_geometry(&snap, &LayoutAuditConfig::default());
+        assert!(!report.passed());
+        assert!(matches!(
+            &report.errors()[0].kind,
+            LayoutDefectKind::ClippedOrZeroSizeControl { selector, .. }
+                if selector == "button#above-top"
+        ));
+
+        // When user has scrolled down (scroll_y > 0), elements above viewport are normal
+        let mut scrolled_y = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![top_clipped]);
+        scrolled_y.scroll_y = 300.0;
+        let report_scrolled = audit_geometry(&scrolled_y, &LayoutAuditConfig::default());
+        assert!(report_scrolled.passed());
+    }
+
+    #[test]
     fn test_interactive_sibling_overlap_hard_fails() {
-        let vp = STANDARD_VIEWPORTS[0].clone();
         let parent = Rect::new(0.0, 0.0, 600.0, 200.0);
         let btn_a = make_button(
             "button#save",
             Rect::new(20.0, 20.0, 100.0, 48.0),
             Some(parent),
         );
-        // Overlaps btn_a by 20x48 = 960 px^2
         let btn_b = make_button(
             "button#cancel",
             Rect::new(100.0, 20.0, 100.0, 48.0),
             Some(parent),
         );
-        let snap = PageGeometrySnapshot {
-            url: "https://example.test/form".to_string(),
-            viewport: vp,
-            scroll_width: 1440.0,
-            client_width: 1440.0,
-            elements: vec![btn_a, btn_b],
-        };
+        let snap = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![btn_a, btn_b]);
 
         let report = audit_geometry(&snap, &LayoutAuditConfig::default());
         assert!(!report.passed());
@@ -1067,41 +1480,105 @@ mod tests {
     }
 
     #[test]
-    fn test_ancestor_descendant_overlap_is_not_false_positive() {
-        let vp = STANDARD_VIEWPORTS[0].clone();
-        let parent = Rect::new(0.0, 0.0, 600.0, 200.0);
-        let label = ElementBox {
-            selector: "label#gain-label".to_string(),
-            tag: "label".to_string(),
-            input_type: None,
-            rect: Rect::new(20.0, 20.0, 220.0, 48.0),
-            parent_rect: Some(parent),
-            visible: true,
-            interactive: true,
-            is_canvas: false,
-            node_id: Some(10),
-            ancestor_ids: Vec::new(),
-        };
-        let input = ElementBox {
-            selector: "input#gain".to_string(),
-            tag: "input".to_string(),
-            input_type: Some("range".to_string()),
-            rect: Rect::new(80.0, 24.0, 150.0, 40.0),
-            parent_rect: Some(label.rect),
-            visible: true,
-            interactive: true,
-            is_canvas: false,
-            node_id: Some(11),
-            ancestor_ids: vec![10],
-        };
-        let snap = PageGeometrySnapshot {
-            url: "https://example.test/nested".to_string(),
-            viewport: vp,
-            scroll_width: 1440.0,
-            client_width: 1440.0,
-            elements: vec![label, input],
-        };
+    fn test_subpixel_hairline_overlap_does_not_false_fail() {
+        let parent = Rect::new(0.0, 0.0, 600.0, 400.0);
+        // 0.02px horizontal touch over 343px height => area 6.86 > 4.0, but width 0.02 <= 1.5
+        let btn_a = make_button(
+            "button#left",
+            Rect::new(20.0, 20.0, 100.0, 343.0),
+            Some(parent),
+        );
+        let btn_b = make_button(
+            "button#right",
+            Rect::new(119.98, 20.0, 100.0, 343.0),
+            Some(parent),
+        );
+        let snap = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![btn_a, btn_b]);
 
+        let report = audit_geometry(&snap, &LayoutAuditConfig::default());
+        assert!(
+            report.passed(),
+            "subpixel hairline touch must not trigger overlap: {}",
+            report.format_summary()
+        );
+    }
+
+    #[test]
+    fn test_overlap_exemptions_label_for_pointer_events_and_fixed_overlay() {
+        let parent = Rect::new(0.0, 0.0, 600.0, 200.0);
+
+        // 1. <label for="vol"> overlapping <input id="vol">
+        let mut label = make_element(
+            "label#vol-lbl",
+            "label",
+            Rect::new(20.0, 20.0, 200.0, 48.0),
+            Some(parent),
+        );
+        label.html_for = Some("vol".to_string());
+        let mut input = make_range_slider(
+            "input#vol",
+            Rect::new(40.0, 24.0, 160.0, 40.0),
+            Some(parent),
+        );
+        input.elem_id = Some("vol".to_string());
+
+        // 2. pointer-events: none element overlapping a button
+        let mut ghost = make_button(
+            "button#ghost",
+            Rect::new(260.0, 20.0, 100.0, 48.0),
+            Some(parent),
+        );
+        ghost.pointer_events_none = true;
+        let real_btn = make_button(
+            "button#real",
+            Rect::new(270.0, 20.0, 100.0, 48.0),
+            Some(parent),
+        );
+
+        // 3. fixed/sticky nav overlapping normal-flow button
+        let mut sticky_nav = make_button(
+            "button#sticky-cta",
+            Rect::new(420.0, 20.0, 100.0, 48.0),
+            None,
+        );
+        sticky_nav.position = "sticky".to_string();
+        let flow_btn = make_button(
+            "button#flow",
+            Rect::new(430.0, 20.0, 100.0, 48.0),
+            Some(parent),
+        );
+
+        let snap = make_snapshot(
+            STANDARD_VIEWPORTS[0].clone(),
+            vec![label, input, ghost, real_btn, sticky_nav, flow_btn],
+        );
+        let report = audit_geometry(&snap, &LayoutAuditConfig::default());
+        assert!(
+            report.passed(),
+            "exempt overlap pairs must pass: {}",
+            report.format_summary()
+        );
+    }
+
+    #[test]
+    fn test_ancestor_descendant_overlap_is_not_false_positive() {
+        let parent = Rect::new(0.0, 0.0, 600.0, 200.0);
+        let mut label = make_element(
+            "label#gain-label",
+            "label",
+            Rect::new(20.0, 20.0, 220.0, 48.0),
+            Some(parent),
+        );
+        label.node_id = Some(10);
+        let mut input = make_range_slider(
+            "input#gain",
+            Rect::new(80.0, 24.0, 150.0, 40.0),
+            Some(label.rect),
+        );
+        input.node_id = Some(11);
+        input.ancestor_ids = vec![10];
+
+        let snap = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![label, input]);
         let report = audit_geometry(&snap, &LayoutAuditConfig::default());
         assert!(
             report.passed(),
@@ -1111,8 +1588,7 @@ mod tests {
     }
 
     #[test]
-    fn test_clipped_or_zero_size_control_hard_fails() {
-        let vp = STANDARD_VIEWPORTS[0].clone();
+    fn test_clipped_or_zero_size_control_and_sr_only_exemption() {
         let parent = Rect::new(0.0, 0.0, 1440.0, 900.0);
         let zero_btn = make_button(
             "button#collapsed",
@@ -1124,13 +1600,19 @@ mod tests {
             Rect::new(1500.0, 50.0, 80.0, 44.0),
             None,
         );
-        let snap = PageGeometrySnapshot {
-            url: "https://example.test/clipped".to_string(),
-            viewport: vp,
-            scroll_width: 1440.0,
-            client_width: 1440.0,
-            elements: vec![zero_btn, offscreen_btn],
-        };
+        let mut sr_only = make_button("a.sr-only", Rect::new(0.0, 0.0, 1.0, 1.0), Some(parent));
+        sr_only.is_sr_only = true;
+        let mut contents_el = make_button(
+            "button#contents",
+            Rect::new(0.0, 0.0, 0.0, 0.0),
+            Some(parent),
+        );
+        contents_el.display = "contents".to_string();
+
+        let snap = make_snapshot(
+            STANDARD_VIEWPORTS[0].clone(),
+            vec![zero_btn, offscreen_btn, sr_only, contents_el],
+        );
 
         let report = audit_geometry(&snap, &LayoutAuditConfig::default());
         assert!(!report.passed());
@@ -1144,7 +1626,6 @@ mod tests {
 
     #[test]
     fn test_canvas_zero_size_and_overflow_hard_fail() {
-        let vp = STANDARD_VIEWPORTS[1].clone();
         let parent = Rect::new(16.0, 16.0, 400.0, 300.0);
         let zero_canvas = make_canvas(
             "canvas#empty",
@@ -1156,13 +1637,10 @@ mod tests {
             Rect::new(20.0, 40.0, 500.0, 200.0),
             Some(parent),
         );
-        let snap = PageGeometrySnapshot {
-            url: "https://example.test/canvas".to_string(),
-            viewport: vp,
-            scroll_width: 768.0,
-            client_width: 768.0,
-            elements: vec![zero_canvas, wide_canvas],
-        };
+        let snap = make_snapshot(
+            STANDARD_VIEWPORTS[1].clone(),
+            vec![zero_canvas, wide_canvas],
+        );
 
         let report = audit_geometry(&snap, &LayoutAuditConfig::default());
         assert!(!report.passed());
@@ -1175,21 +1653,33 @@ mod tests {
     }
 
     #[test]
-    fn test_small_touch_target_warns_only_on_mobile_by_default() {
+    fn test_small_touch_target_warns_only_on_mobile_and_exempts_inline_links() {
+        let container = Rect::new(0.0, 0.0, 375.0, 200.0);
         let small_btn = make_button(
             "button#tiny",
             Rect::new(20.0, 20.0, 32.0, 28.0),
-            Some(Rect::new(0.0, 0.0, 375.0, 200.0)),
+            Some(container),
         );
+        let mut inline_link = make_element(
+            "a.prose-link",
+            "a",
+            Rect::new(20.0, 80.0, 80.0, 18.0),
+            Some(container),
+        );
+        inline_link.display = "inline".to_string();
+        let mut inline_label = make_element(
+            "label.inline-lbl",
+            "label",
+            Rect::new(120.0, 80.0, 60.0, 18.0),
+            Some(container),
+        );
+        inline_label.display = "inline".to_string();
 
-        // Mobile: produces warning, passes when fail_on_warnings = false
-        let mobile_snap = PageGeometrySnapshot {
-            url: "https://example.test/mobile".to_string(),
-            viewport: STANDARD_VIEWPORTS[2].clone(),
-            scroll_width: 375.0,
-            client_width: 375.0,
-            elements: vec![small_btn.clone()],
-        };
+        // Mobile: only small_btn warns; inline <a> and inline <label> are exempt
+        let mobile_snap = make_snapshot(
+            STANDARD_VIEWPORTS[2].clone(),
+            vec![small_btn.clone(), inline_link, inline_label],
+        );
         let default_report = audit_geometry(&mobile_snap, &LayoutAuditConfig::default());
         assert!(default_report.passed());
         assert!(default_report.errors().is_empty());
@@ -1204,20 +1694,48 @@ mod tests {
             fail_on_warnings: true,
             ..LayoutAuditConfig::default()
         };
-        let strict_report = audit_geometry(&mobile_snap, &strict_cfg);
-        assert!(!strict_report.passed());
+        assert!(!audit_geometry(&mobile_snap, &strict_cfg).passed());
 
         // Desktop: does NOT warn
-        let desktop_snap = PageGeometrySnapshot {
-            url: "https://example.test/desktop".to_string(),
-            viewport: STANDARD_VIEWPORTS[0].clone(),
-            scroll_width: 1440.0,
-            client_width: 1440.0,
-            elements: vec![small_btn],
-        };
+        let desktop_snap = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![small_btn]);
         let desktop_report = audit_geometry(&desktop_snap, &LayoutAuditConfig::default());
         assert!(desktop_report.passed());
         assert!(desktop_report.warnings().is_empty());
+    }
+
+    #[test]
+    fn test_nan_and_non_finite_geometry_fail_closed() {
+        // NaN in snapshot scroll_width
+        let mut nan_snap = clean_snapshot(STANDARD_VIEWPORTS[0].clone());
+        nan_snap.scroll_width = f64::NAN;
+        let r1 = audit_geometry(&nan_snap, &LayoutAuditConfig::default());
+        assert!(!r1.passed());
+        assert!(matches!(
+            &r1.errors()[0].kind,
+            LayoutDefectKind::NonFiniteGeometry { subject } if subject == "snapshot"
+        ));
+
+        // NaN in element rect
+        let nan_btn = make_button("button#nan", Rect::new(f64::NAN, 10.0, 100.0, 48.0), None);
+        let elem_snap = make_snapshot(STANDARD_VIEWPORTS[0].clone(), vec![nan_btn]);
+        let r2 = audit_geometry(&elem_snap, &LayoutAuditConfig::default());
+        assert!(!r2.passed());
+        assert!(matches!(
+            &r2.errors()[0].kind,
+            LayoutDefectKind::NonFiniteGeometry { subject } if subject == "button#nan"
+        ));
+
+        // Infinite config threshold
+        let inf_cfg = LayoutAuditConfig {
+            tolerance_px: f64::INFINITY,
+            ..LayoutAuditConfig::default()
+        };
+        let r3 = audit_geometry(&clean_snapshot(STANDARD_VIEWPORTS[0].clone()), &inf_cfg);
+        assert!(!r3.passed());
+        assert!(matches!(
+            &r3.errors()[0].kind,
+            LayoutDefectKind::NonFiniteGeometry { subject } if subject == "config"
+        ));
     }
 
     #[test]
@@ -1228,13 +1746,7 @@ mod tests {
             Some(Rect::new(0.0, 0.0, 100.0, 100.0)),
         );
         hidden.visible = false;
-        let snap = PageGeometrySnapshot {
-            url: "https://example.test/hidden".to_string(),
-            viewport: STANDARD_VIEWPORTS[2].clone(),
-            scroll_width: 375.0,
-            client_width: 375.0,
-            elements: vec![hidden],
-        };
+        let snap = make_snapshot(STANDARD_VIEWPORTS[2].clone(), vec![hidden]);
 
         let report = audit_geometry(&snap, &LayoutAuditConfig::default());
         assert!(report.passed());
@@ -1242,12 +1754,14 @@ mod tests {
     }
 
     #[test]
-    fn test_json_deserialization_and_gate_audit_json() {
+    fn test_json_and_value_deserialization_via_gate() {
         let json = r#"{
             "url": "https://noahgift.com/demo",
             "viewport": { "name": "Mobile", "width": 375, "height": 812 },
             "scroll_width": 375.0,
             "client_width": 375.0,
+            "scroll_x": 0.0,
+            "scroll_y": 0.0,
             "elements": [
                 {
                     "selector": "input#rate",
@@ -1265,25 +1779,52 @@ mod tests {
         }"#;
 
         let gate = DomGeometryGate::default();
-        let report = gate.audit_json(json).expect("valid snapshot JSON");
-        assert!(!report.passed());
-        assert_eq!(report.url, "https://noahgift.com/demo");
-        assert_eq!(report.viewport, ViewportSpec::named("Mobile", 375, 812));
-        assert_eq!(report.errors().len(), 1);
+        let report_json = gate.audit_json(json).expect("valid snapshot JSON");
+        assert!(!report_json.passed());
+        assert_eq!(report_json.url, "https://noahgift.com/demo");
+        assert_eq!(
+            report_json.viewport,
+            ViewportSpec::named("Mobile", 375, 812)
+        );
+        assert_eq!(report_json.errors().len(), 1);
         assert!(matches!(
-            &report.errors()[0].kind,
+            &report_json.errors()[0].kind,
             LayoutDefectKind::ControlEscapesParent { selector, .. } if selector == "input#rate"
         ));
+
+        let val: serde_json::Value = serde_json::from_str(json).expect("valid JSON value");
+        let report_val = gate.audit_value(val).expect("valid snapshot Value");
+        assert_eq!(report_json, report_val);
     }
 
     #[test]
-    fn test_dom_geometry_probe_js_is_self_contained_iife() {
+    fn test_dom_geometry_probe_js_contains_required_css_rules() {
         assert!(DOM_GEOMETRY_PROBE_JS.starts_with("(() => {"));
         assert!(DOM_GEOMETRY_PROBE_JS.ends_with("})()"));
-        assert!(DOM_GEOMETRY_PROBE_JS.contains("scroll_width"));
-        assert!(DOM_GEOMETRY_PROBE_JS.contains("client_width"));
-        assert!(DOM_GEOMETRY_PROBE_JS.contains("parent_rect"));
-        assert!(DOM_GEOMETRY_PROBE_JS.contains("ancestor_ids"));
-        assert!(DOM_GEOMETRY_PROBE_JS.contains("is_canvas"));
+        for needle in [
+            r#"input:not([type="hidden" i])"#,
+            r#"[tabindex]:not([tabindex^="-"])"#,
+            "scroll_width",
+            "client_width",
+            "scroll_x",
+            "scroll_y",
+            "parent_rect",
+            "parent_scrollable_x",
+            "parent_scrollable_y",
+            "ancestor_ids",
+            "pointer_events_none",
+            "html_for",
+            "elem_id",
+            "is_sr_only",
+            "is_canvas",
+            "document.body",
+            "DETAILS",
+            "maxHeight",
+        ] {
+            assert!(
+                DOM_GEOMETRY_PROBE_JS.contains(needle),
+                "probe JS missing required token: {needle}"
+            );
+        }
     }
 }
