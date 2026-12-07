@@ -121,20 +121,13 @@ $3"
     steps:
       - run: echo "${UNKNOWN_THING:-x}"'
 
-    probe_run fail "single quotes inside double quotes still expand shell vars" \
-'          echo "'\''$UNDEF'\''"'
-    probe_run fail "apostrophes inside double quotes do not hide an undefined var" \
-'          echo "don'\''t drop $UNDEF, won'\''t skip"'
-    probe_run fail "escaped double quote inside double quotes still keeps single quote literal" \
-'          echo "a\"'\''$UNDEF'\''"'
-    probe_run fail "undefined var alongside a single-quoted jq filter is still caught" \
-'          jq -e --arg v "$UNDEF_VER" '\''.version.num == $v'\'''
-    probe_run fail "undefined var inside command substitution with single-quoted jq filter" \
-'          out="$(jq -r --arg v "$UNDEF_VER" '\''.version.num == $v'\'' f)"'
-    probe_run fail "escaped backslash before a variable still expands the variable" \
-'          test "\\$UNDEF" = ok'
-    probe_run fail "backslash inside single quotes does not escape the closing quote" \
-'          echo '\''foo\'\'' "$UNDEF"'
+    probe_run fail "single quotes inside double quotes still expand shell vars" '          echo "'\''$UNDEF'\''"'
+    probe_run fail "apostrophes inside double quotes do not hide an undefined var" '          echo "don'\''t drop $UNDEF, won'\''t skip"'
+    probe_run fail "escaped double quote inside double quotes still keeps single quote literal" '          echo "a\"'\''$UNDEF'\''"'
+    probe_run fail "undefined var alongside a single-quoted jq filter is still caught" '          jq -e --arg v "$UNDEF_VER" '\''.version.num == $v'\'''
+    probe_run fail "undefined var inside command substitution with single-quoted jq filter" '          out="$(jq -r --arg v "$UNDEF_VER" '\''.version.num == $v'\'' f)"'
+    probe_run fail "escaped backslash before a variable still expands the variable" '          test "\\$UNDEF" = ok'
+    probe_run fail "backslash inside single quotes does not escape the closing quote" '          echo '\''foo\'\'' "$UNDEF"'
     probe_run fail "unquoted heredoc prose with apostrophe still catches undefined var" \
 '          cat <<EOF
           it'\''s fine $UNDEF
@@ -158,6 +151,21 @@ $3"
     probe_run fail "quoted herestring does not open a heredoc that hides later undefined vars" \
 '          read -r x <<< '\''abc'\''
           echo "$UNDEF"'
+    probe_run fail "second heredoc on the same line is tracked so its apostrophe cannot hide a var" \
+'          cat <<A; cat <<B
+          x
+          A
+          it'\''s
+          B
+          echo "$UNDEF"'
+    probe_run fail "quoted heredoc delimiter with punctuation or digits still closes cleanly" \
+'          cat <<'\''END.SQL'\''
+          it'\''s $NOT_A_VAR
+          END.SQL
+          echo "$UNDEF"'
+    probe_run fail "assignment text inside single quotes or comment does not define a shell var" \
+'          echo '\''foo UNDEF_Q=1'\'' # UNDEF_Q=2
+          echo "$UNDEF_Q"'
 
     # --- must PASS -------------------------------------------------------
     probe pass "job-level env (the fix)" \
@@ -256,33 +264,31 @@ jobs:
       - run: |
           echo "$1 $? $@ $# $$ $!"'
 
-    probe_run pass "single-quoted jq variable is literal, not shell-expanded (release.yml)" \
-'          jq -e --arg v "$VERSION" '\''.version.num == $v and .version.yanked == false'\'''
-    probe_run pass "single-quoted jq variable inside command substitution in double quotes" \
-'          out="$(jq -r --arg v "$VERSION" '\''.version.num == $v'\'' f)"
-          echo "$out"'
-    probe_run pass "ANSI-C single quotes and backslash-escaped dollar signs are literal" \
-'          printf $'\''literal $NOT_A_VAR\n'\''
-          echo "\$ESCAPED_IN_DQ" \$ESCAPED_BARE'
-    probe_run pass "shell comments do not expand variables" \
-'          # don'\''t touch $NOT_A_VAR
+    probe_run pass "single-quoted jq, command substitution, ANSI-C, escapes, and comments (release.yml)" \
+'          jq -e --arg v "$VERSION" '\''.version.num == $v and .version.yanked == false'\''
+          out="$(jq -r --arg v "$VERSION" '\''.version.num == $v'\'' f)"
+          echo "$out" "\$ESCAPED_IN_DQ" \$ESCAPED_BARE
+          printf $'\''literal $NOT_A_VAR\n'\''
+          # don'\''t touch $NOT_A_VAR
           echo "ok" # won'\''t expand $ALSO_NOT_A_VAR'
-    probe_run pass "multi-line single-quoted jq filter does not expand jq variables" \
+    probe_run pass "multi-line single quotes, quoted/unquoted heredocs, and herestrings" \
 '          jq '\''
             .version.num == $v
-          '\'' --arg v "$VERSION"'
-    probe_run pass "quoted heredoc body does not expand shell variables" \
-'          python3 - <<'\''PY'\''
+          '\'' --arg v "$VERSION"
+          python3 - <<'\''PY'\''
           # don'\''t treat $NOT_A_VAR as shell
           print("$ALSO_NOT_A_VAR")
-          PY'
-    probe_run pass "unquoted heredoc ignores apostrophes and respects escaped dollars" \
-'          cat <<EOF
+          PY
+          cat <<EOF
           it'\''s $VERSION and \$LITERAL
-          EOF'
-    probe_run pass "unquoted herestring does not open a heredoc" \
-'          read -r x <<< word
-          echo "$x $VERSION"'
+          EOF
+          read -r x <<< word
+          echo "$x $VERSION"
+          cat <<'\''END.SQL'\''; cat <<'\''1X'\''
+          select $NOT_A_VAR
+          END.SQL
+          it'\''s $ALSO_NOT_A_VAR
+          1X'
 
     # --- the enumerator itself must be able to produce a row --------------
     n=$((n + 1))

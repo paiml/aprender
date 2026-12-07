@@ -52,43 +52,46 @@
 
     function reset_run_state() {
         r_in_sq = 0; r_in_dq = 0; r_in_ansic = 0; r_sp = 0
-        r_heredoc = 0; r_hd_delim = ""; r_hd_quoted = 0; r_hd_strip = 0; r_hd_pending = 0
+        r_heredoc = 0; r_hd_delim = ""; r_hd_quoted = 0; r_hd_strip = 0
+        r_hd_q_head = 1; r_hd_q_tail = 0
+    }
+
+    function dequeue_heredoc() {
+        if (r_hd_q_head <= r_hd_q_tail) {
+            r_heredoc = 1
+            r_hd_delim = r_hd_q_delim[r_hd_q_head]; r_hd_quoted = r_hd_q_quoted[r_hd_q_head]; r_hd_strip = r_hd_q_strip[r_hd_q_head]
+            r_hd_q_head++
+        } else {
+            r_heredoc = 0; r_hd_delim = ""; r_hd_quoted = 0; r_hd_strip = 0
+        }
     }
 
     # Parse `<<[-][ \t]*(['"]?DELIM['"]?|\DELIM)` starting after `<<`.
-    # Sets r_hd_* and returns characters consumed after `<<` (0 if not a heredoc).
-    function parse_heredoc_delim(raw,   rest, strip, q, d, adv) {
-        rest = raw; strip = 0; q = 0; d = ""; adv = 0
+    # Enqueues onto the FIFO heredoc queue and returns chars consumed after `<<`.
+    function parse_heredoc_delim(raw,   rest, strip, q, d, lead) {
+        rest = raw; strip = 0; q = 0; d = ""
         if (substr(rest, 1, 1) == "-") { strip = 1; rest = substr(rest, 2) }
         sub(/^[ \t]+/, "", rest)
-        if (match(rest, /^'[A-Za-z_][A-Za-z0-9_-]*'/)) { q = 1; d = substr(rest, 2, RLENGTH - 2) }
-        else if (match(rest, /^"[A-Za-z_][A-Za-z0-9_-]*"/)) { q = 1; d = substr(rest, 2, RLENGTH - 2) }
-        else if (match(rest, /^\\[A-Za-z_][A-Za-z0-9_-]*/)) { q = 1; d = substr(rest, 2, RLENGTH - 1) }
-        else if (match(rest, /^[A-Za-z_][A-Za-z0-9_-]*/)) { q = 0; d = substr(rest, 1, RLENGTH) }
+        lead = length(raw) - length(rest)
+        if (match(rest, /^'[^']+'/))                       { q = 1; d = substr(rest, 2, RLENGTH - 2) }
+        else if (match(rest, /^"[^"]+"/))                  { q = 1; d = substr(rest, 2, RLENGTH - 2) }
+        else if (match(rest, /^\\[^ \t;&|<>()'"#]+/))      { q = 1; d = substr(rest, 2, RLENGTH - 1) }
+        else if (match(rest, /^[A-Za-z_][A-Za-z0-9_.-]*/)) { q = 0; d = substr(rest, 1, RLENGTH) }
         if (d == "") return 0
-        if (q) {
-            match(raw, /^-?[ \t]*('[A-Za-z_][A-Za-z0-9_-]*'|"[A-Za-z_][A-Za-z0-9_-]*"|\\[A-Za-z_][A-Za-z0-9_-]*)/)
-            adv = RLENGTH
-        } else {
-            match(raw, /^-?[ \t]*[A-Za-z_][A-Za-z0-9_-]*/)
-            adv = RLENGTH
-        }
-        r_hd_pending = 1; r_hd_delim = d; r_hd_quoted = q; r_hd_strip = strip
-        return adv
+        r_hd_q_tail++
+        r_hd_q_delim[r_hd_q_tail] = d; r_hd_q_quoted[r_hd_q_tail] = q; r_hd_q_strip[r_hd_q_tail] = strip
+        return lead + RLENGTH
     }
 
     # Strip shell regions where POSIX sh performs NO parameter expansion.
-    # Quote, ANSI-C, nested `$(...)`/`$((...))`, and heredoc state persists across
-    # physical lines within a `run:` block and resets at block boundaries.
+    # Quote, ANSI-C, nested `$(...)`/`$((...))`, and FIFO heredoc state persists
+    # across physical lines within a `run:` block and resets at block boundaries.
     function strip_non_expanding(s,   i, n, ch, prev, nextc, hd_check, adv, out) {
         n = length(s)
         if (r_heredoc) {
             hd_check = s
             if (r_hd_strip) sub(/^\t+/, "", hd_check)
-            if (hd_check == r_hd_delim) {
-                r_heredoc = 0; r_hd_delim = ""; r_hd_quoted = 0; r_hd_strip = 0
-                return ""
-            }
+            if (hd_check == r_hd_delim) { dequeue_heredoc(); return "" }
             if (r_hd_quoted) return ""
             out = ""
             for (i = 1; i <= n; i++) {
@@ -131,10 +134,8 @@
                     i++; out = out "$("; prev = "("; continue
                 } else if (ch == "<" && prev != "<" && i < n && substr(s, i + 1, 1) == "<" && (i + 2 > n || substr(s, i + 2, 1) != "<") && !(r_sp > 0 && r_arith[r_sp])) {
                     out = out "<<"
-                    if (!r_hd_pending) {
-                        adv = parse_heredoc_delim(substr(s, i + 2))
-                        if (adv > 0) { i += 1 + adv; prev = substr(s, i, 1); continue }
-                    }
+                    adv = parse_heredoc_delim(substr(s, i + 2))
+                    if (adv > 0) { i += 1 + adv; prev = substr(s, i, 1); continue }
                     i++; prev = "<"; continue
                 } else if (ch == "(" && r_sp > 0) { r_pdepth[r_sp]++; out = out ch }
                 else if (ch == ")" && r_sp > 0) {
@@ -147,17 +148,15 @@
             }
             prev = ch
         }
-        if (r_hd_pending) { r_heredoc = 1; r_hd_pending = 0 }
+        if (r_hd_q_head <= r_hd_q_tail) dequeue_heredoc()
         return out
     }
 
     # One physical line of shell inside a run: block.
-    function process_run_line(body, scope,   scan, rest, v) {
+    function process_run_line(body, scope,   scan, rest, v, was_heredoc) {
         if (skip_block) return
-        if (!r_heredoc) {
-            harvest_assignments(body, scope)
-            harvest_source(body, scope)
-        }
+        was_heredoc = r_heredoc
+        if (!was_heredoc && !r_in_sq && !r_in_ansic) harvest_source(body, scope)
         # `${{ ... }}` is a GitHub expression, substituted before bash ever sees
         # the line. Blank it out so its innards are not read as shell variables.
         scan = body
@@ -165,6 +164,7 @@
             scan = substr(scan, 1, RSTART - 1) "X" substr(scan, RSTART + RLENGTH)
         }
         scan = strip_non_expanding(scan)
+        if (!was_heredoc) harvest_assignments(scan, scope)
         rest = scan
         while (match(rest, /\$\{[A-Za-z_][A-Za-z0-9_]*[}:#%\/]/)) {
             v = substr(rest, RSTART + 2, RLENGTH - 3)
