@@ -12,15 +12,16 @@
 //!   external consumer will not fail these tests, and helper return values do
 //!   not exercise real process exit codes or stdout/stderr stream separation.
 //! - `validate_audit_doc` checks only Markdown table structure, caveats,
-//!   absence of local path fragments, and the presence of documented literal
-//!   pattern strings in the audit doc; it does not prove that any external
-//!   consumer actually uses those patterns.
+//!   absence of absolute filesystem paths, and the presence of documented
+//!   literal pattern strings in the audit doc; it does not prove that any
+//!   external consumer actually uses those patterns.
 //! - Exit-code and stream cells in `PROVENANCE.md` are recorded capture
 //!   metadata checked for format/consistency, not measured from a capture log.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -233,8 +234,38 @@ fn strip_md_code(cell: &str) -> &str {
     cell.trim().trim_matches('*').trim_matches('`').trim()
 }
 
-/// Validate the Markdown table structure, caveats, absence of local path
-/// fragments, and presence of documented literal contract strings in
+/// Return the first absolute filesystem path token in `text`, if any.
+///
+/// Matches a `/` that starts a token (beginning of text, whitespace, or an
+/// opening quote/delimiter) immediately followed by a path segment. URLs and
+/// IRIs (such as `http://example.org/x` or `<urn:example:record/001>`),
+/// relative paths, slash-separated prose (such as `stdout/stderr` or
+/// `` `SPO`/`POS` ``), and closing XML tags (`</tag>`) are not matched.
+fn find_absolute_filesystem_path(text: &str) -> Option<&str> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r#"(?:^|[\s"'`(\[{=,;|])(/[A-Za-z0-9._-]*[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]*)*)"#,
+        )
+        .expect("valid regex")
+    });
+    re.captures(text)
+        .and_then(|caps| caps.get(1))
+        .map(|m| m.as_str())
+}
+
+/// Reject any text containing an absolute filesystem path token.
+fn reject_absolute_filesystem_paths(text: &str, label: &str) -> Result<(), String> {
+    if let Some(found) = find_absolute_filesystem_path(text) {
+        return Err(format!(
+            "{label} must not contain absolute filesystem path `{found}`"
+        ));
+    }
+    Ok(())
+}
+
+/// Validate the Markdown table structure, caveats, absence of absolute
+/// filesystem paths, and presence of documented literal contract strings in
 /// `docs/audits/pvshacl-d0-consumer-audit.md`.
 ///
 /// Checking `parse_col` for literal strings (such as
@@ -428,14 +459,8 @@ fn validate_audit_doc(doc: &str) -> Result<(), String> {
         );
     }
 
-    // 5. No local filesystem paths
-    for forbidden_path in ["/mnt/", "/home/", "/Users/", "/tmp/"] {
-        if doc.contains(forbidden_path) {
-            return Err(format!(
-                "audit doc contains local path fragment `{forbidden_path}`"
-            ));
-        }
-    }
+    // 5. No absolute filesystem paths
+    reject_absolute_filesystem_paths(doc, "audit doc")?;
 
     Ok(())
 }
@@ -588,13 +613,7 @@ fn validate_provenance(prov: &str) -> Result<(), String> {
     if prov.contains("shacl v ") {
         return Err("PROVENANCE.md must not claim uncaptured `shacl v` equivalence".into());
     }
-    for forbidden_path in ["/mnt/", "/home/", "/Users/", "/tmp/"] {
-        if prov.contains(forbidden_path) {
-            return Err(format!(
-                "PROVENANCE.md must not contain local path `{forbidden_path}`"
-            ));
-        }
-    }
+    reject_absolute_filesystem_paths(prov, "PROVENANCE.md")?;
 
     let date_re = Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("valid regex");
 
@@ -735,7 +754,11 @@ fn validate_provenance(prov: &str) -> Result<(), String> {
             ));
         }
 
-        let actual_sha = sha256_hex(&fixture_bytes(name));
+        let bytes = fixture_bytes(name);
+        let content = std::str::from_utf8(&bytes)
+            .map_err(|e| format!("captured output fixture {name} is not valid UTF-8: {e}"))?;
+        reject_absolute_filesystem_paths(content, &format!("fixture {name}"))?;
+        let actual_sha = sha256_hex(&bytes);
         if recorded_sha != actual_sha {
             return Err(format!(
                 "SHA-256 mismatch for captured output fixture {name}: recorded {recorded_sha}, actual {actual_sha}"
@@ -778,13 +801,7 @@ fn validate_provenance(prov: &str) -> Result<(), String> {
             ));
         }
         let content = fixture(name);
-        for forbidden_path in ["/mnt/", "/home/", "/Users/", "/tmp/"] {
-            if content.contains(forbidden_path) {
-                return Err(format!(
-                    "fixture {name} must not contain local path `{forbidden_path}`"
-                ));
-            }
-        }
+        reject_absolute_filesystem_paths(&content, &format!("fixture {name}"))?;
         let actual_sha = sha256_hex(content.as_bytes());
         if recorded_sha != actual_sha {
             return Err(format!(
@@ -887,6 +904,44 @@ not reproducible from this repository
         single_err.contains("--shapes"),
         "expected --shapes error on conforms, got: {single_err}"
     );
+
+    // Falsifier 7: absolute filesystem path helper refuses made-up absolute paths
+    // and accepts URLs, IRIs, relative paths, prose slashes, and closing XML tags.
+    for bad in [
+        "/srv/x/y",
+        "captured from /srv/x/y on build host",
+        "see `/srv/x/y` for input",
+        "run with --data=/srv/x/y",
+        "path \"/srv/x/y\" in report",
+    ] {
+        let Err(err) = reject_absolute_filesystem_paths(bad, "synthetic") else {
+            panic!("helper must refuse absolute path in `{bad}`");
+        };
+        assert!(
+            err.contains("/srv/x/y"),
+            "error should report offending path `/srv/x/y`, got: {err}"
+        );
+    }
+    let bad_doc_with_path = format!("{valid_doc}\nCaptured from /srv/x/y.\n");
+    assert!(
+        validate_audit_doc(&bad_doc_with_path).is_err(),
+        "audit doc validator must reject absolute filesystem paths"
+    );
+    let bad_prov_with_path = format!("{valid_prov}\nCaptured from /srv/x/y.\n");
+    assert!(
+        validate_provenance(&bad_prov_with_path).is_err(),
+        "provenance validator must reject absolute filesystem paths"
+    );
+    for ok in [
+        "http://example.org/x",
+        "<http://example.org/x> https://www.w3.org/ns/shacl# <urn:example:record/001>",
+        "<tag>body</tag> and </rdf:RDF>",
+        "crates/aprender-contracts/tests/fixtures/pvshacl-d0/PROVENANCE.md",
+        "stdout/stderr and `SPO`/`POS`/`OSP` and **NM** / **NM**",
+    ] {
+        reject_absolute_filesystem_paths(ok, "synthetic")
+            .unwrap_or_else(|err| panic!("helper must accept `{ok}`, got: {err}"));
+    }
 }
 
 #[test]
