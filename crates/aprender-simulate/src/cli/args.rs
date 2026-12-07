@@ -202,7 +202,12 @@ pub enum Commands {
         /// Path to the `sim_version: "1.0"` YAML file.
         experiment_path: PathBuf,
         /// Optional output file path for repaired YAML.
-        #[arg(short = 'o', long = "output", value_name = "PATH")]
+        #[arg(
+            short = 'o',
+            long = "output",
+            value_name = "PATH",
+            conflicts_with = "in_place"
+        )]
         output: Option<PathBuf>,
         /// Overwrite the input file in place.
         #[arg(long = "in-place")]

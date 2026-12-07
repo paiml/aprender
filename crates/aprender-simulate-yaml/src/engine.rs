@@ -723,8 +723,15 @@ impl SimEngine {
         let cmds = compute_ai_outputs(brain, &raw_inputs, self.bodies[brain.target].pos[1], scale)?;
         let target = brain.target;
         let axes = brain.output_axes.clone();
+        if cmds.len() < axes.len() {
+            return Err(SimYamlError::InvalidAprModel(format!(
+                "AI brain produced {} outputs for {} output bindings",
+                cmds.len(),
+                axes.len()
+            )));
+        }
         for (i, axis) in axes.into_iter().enumerate() {
-            let val = cmds.get(i).copied().unwrap_or(0.0).clamp(-scale, scale);
+            let val = cmds[i].clamp(-scale, scale);
             self.bodies[target].vel[axis] = canonicalize_f64(val, "ai_brain.cmd")?;
         }
         Ok(())
@@ -858,15 +865,15 @@ impl SimEngine {
             if rect.shape != BodyShape::Rect {
                 continue;
             }
-            let rel_dx = (ball.vel[0] - rect.vel[0]) * rem_dt;
-            let rel_dy = (ball.vel[1] - rect.vel[1]) * rem_dt;
+            let dx = ball.vel[0] * rem_dt;
+            let dy = ball.vel[1] * rem_dt;
             let hw = 0.5 * rect.size[0] + ball.radius;
             let hh = 0.5 * rect.size[1] + ball.radius;
             if let Some((toi, nx)) = swept_point_aabb(
                 ball.pos[0],
                 ball.pos[1],
-                rel_dx,
-                rel_dy,
+                dx,
+                dy,
                 rect.pos[0] - hw,
                 rect.pos[0] + hw,
                 rect.pos[1] - hh,
@@ -1225,9 +1232,11 @@ fn topo_sort_derived(
     Ok(order)
 }
 
+type CompiledDerivedMap = (BTreeMap<String, CompiledExpr>, BTreeMap<String, usize>);
+
 fn compile_derived_map(
     derived: &BTreeMap<String, String>,
-) -> Result<(BTreeMap<String, CompiledExpr>, BTreeMap<String, usize>), SimYamlError> {
+) -> Result<CompiledDerivedMap, SimYamlError> {
     let mut compiled = BTreeMap::new();
     let mut indegree = BTreeMap::new();
     for (k, v) in derived {
@@ -1322,7 +1331,17 @@ fn load_ai_brain(
                 reason: "apr_mlp_v1 requires weights_b64 or model_path".to_string(),
             });
         };
-        Some(AprMlp::from_bytes(&bytes, brain.sha256.as_deref())?)
+        let parsed = AprMlp::from_bytes(&bytes, brain.sha256.as_deref())?;
+        if parsed.input_dim != brain.inputs.len() || parsed.output_dim != brain.outputs.len() {
+            return Err(SimYamlError::InvalidAprModel(format!(
+                "MLP dims ({} -> {}) do not match inputs/outputs ({} -> {})",
+                parsed.input_dim,
+                parsed.output_dim,
+                brain.inputs.len(),
+                brain.outputs.len()
+            )));
+        }
+        Some(parsed)
     } else {
         None
     };

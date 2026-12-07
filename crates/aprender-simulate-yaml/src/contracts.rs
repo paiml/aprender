@@ -160,11 +160,13 @@ fn collect_repair_rules(
     Ok((param_to_rule, rule_indices))
 }
 
+type RepairGraph = (BTreeMap<usize, usize>, BTreeMap<usize, Vec<usize>>);
+
 fn build_repair_graph(
     manifest: &SimManifest,
     param_to_rule: &BTreeMap<String, usize>,
     rule_indices: &[usize],
-) -> Result<(BTreeMap<usize, usize>, BTreeMap<usize, Vec<usize>>), SimYamlError> {
+) -> Result<RepairGraph, SimYamlError> {
     let mut indegree: BTreeMap<usize, usize> = rule_indices.iter().map(|&i| (i, 0)).collect();
     let mut edges: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for &idx in rule_indices {

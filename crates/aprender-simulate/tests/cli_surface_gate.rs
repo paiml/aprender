@@ -163,3 +163,63 @@ fn unusable_input_is_rejected() {
         assert_rejected(&["emc-validate", b.as_str()]);
     }
 }
+
+#[test]
+fn sim_yaml_v1_validate_run_and_repair_end_to_end() {
+    let examples =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../aprender-simulate-yaml/examples");
+    let rocket = examples.join("staged-rocket.sim.yaml");
+    let pong = examples.join("pong-arena.game.yaml");
+
+    for spec in [&rocket, &pong] {
+        let s = spec.to_str().expect("utf8 path");
+        let val = run(&["validate", s]);
+        assert!(
+            val.status.success(),
+            "validate failed for {s}: {}",
+            String::from_utf8_lossy(&val.stderr)
+        );
+        let exec = run(&["run", s, "--steps", "200", "-v"]);
+        assert!(
+            exec.status.success(),
+            "run failed for {s}: {}",
+            String::from_utf8_lossy(&exec.stderr)
+        );
+        assert!(String::from_utf8_lossy(&exec.stdout).contains("sha256="));
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let broken_path = tmp.path().join("broken-rocket.sim.yaml");
+    let repaired_path = tmp.path().join("repaired-rocket.sim.yaml");
+    let broken_yaml = std::fs::read_to_string(&rocket)
+        .expect("read rocket")
+        .replace("mf_1:    { value: 3000.0", "mf_1:    { value: 12000.0");
+    std::fs::write(&broken_path, broken_yaml).expect("write broken");
+
+    let rep = run(&[
+        "repair",
+        broken_path.to_str().expect("utf8"),
+        "-o",
+        repaired_path.to_str().expect("utf8"),
+    ]);
+    assert!(
+        rep.status.success(),
+        "repair failed: {}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    let val_rep = run(&["validate", repaired_path.to_str().expect("utf8")]);
+    assert!(
+        val_rep.status.success(),
+        "repaired spec failed validate: {}",
+        String::from_utf8_lossy(&val_rep.stderr)
+    );
+
+    // --output and --in-place conflict -> usage error (exit 2)
+    assert_usage_error(&[
+        "repair",
+        broken_path.to_str().expect("utf8"),
+        "-o",
+        repaired_path.to_str().expect("utf8"),
+        "--in-place",
+    ]);
+}

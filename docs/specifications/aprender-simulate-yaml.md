@@ -31,6 +31,7 @@ Every manifest declares:
 - `title`: human-readable title
 - `seed`: `u64` deterministic seed
 - `integrator`: `{ method: rk4 | symplectic_euler | velocity_verlet, dt_ns: u64 in (0, 100_000_000], max_substeps: u32, exact_event_clamping: bool }`
+  - On general first-order ODEs (`kind: simulation`), `rk4` runs 4th-order Runge-Kutta, `symplectic_euler` runs explicit RK2 midpoint (`t + 0.5*dt`), and `velocity_verlet` is rejected with `UnsupportedIntegrator`.
 - `parameters`: map of parameter ID -> `{ value: f64, min: f64, max: f64, unit: String }`
 - `contracts`: list of `{ id, kind: parameter_invariant | runtime_invariant, expr, repair? }`
 
