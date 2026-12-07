@@ -1004,12 +1004,12 @@ workflow_has_pr_or_push_trigger() {
   [ "$matched" = "1" ]
 }
 
-# extract_local_uses FILE -> prints unique local ./.github/... targets
+# extract_local_uses FILE -> prints unique local ./... targets
 # Handles block-style `uses:` keys and flow-style keys inside YAML flow
 # mappings/sequences (`- {uses: ./x}`, `steps: [{uses: ./x}]`, `{name: a, uses: ./x}`).
-# Any local `./.github/` path the caller cannot resolve fails closed there.
-# A line that looks like a `uses:` key naming `./.github/` but from which no
-# target can be extracted fails closed here (rc=2, "unresolved local uses").
+# Any local `./` path the caller cannot resolve fails closed there.
+# A `uses:` key with an empty value or YAML block-scalar indicator (`|`/`>`),
+# or a line naming `./` with an unparseable `uses:` key, fails closed here (rc=2).
 extract_local_uses() {
   local yml_file="$1" stripped
   if ! stripped="$(strip_yaml_comments "$yml_file")"; then
@@ -1019,7 +1019,7 @@ extract_local_uses() {
   PVSHACL_USES_FILE="$yml_file" awk -F'\t' '
     function emit(v) {
       gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", v)
-      if (v ~ /^\.\/\.github\//) {
+      if (v ~ /^\.\//) { # any_local_uses_prefix
         print v
         found++
       }
@@ -1032,7 +1032,15 @@ extract_local_uses() {
       if (code ~ /^[[:space:]]*(-[[:space:]]+)?["\047]?uses["\047]?[[:space:]]*:/) {
         val = code
         sub(/^[[:space:]]*(-[[:space:]]+)?["\047]?uses["\047]?[[:space:]]*:[[:space:]]*/, "", val)
-        emit(val)
+        gsub(/[[:space:]]+$/, "", val)
+        sub(/[\]}]+$/, "", val)
+        gsub(/[[:space:]]+$/, "", val)
+        if (val == "" || val ~ /^[|>][0-9+-]*$/) { # multiline_uses_guard
+          printf "ERROR: unresolved multiline/scalar uses: reference in %s:%s: %s\n", ENVIRON["PVSHACL_USES_FILE"], ln, code > "/dev/stderr"
+          bad = 1
+        } else {
+          emit(val)
+        }
       }
       flow_uses_on = 1 # flow_local_uses_scan
       rest = code
@@ -1042,7 +1050,7 @@ extract_local_uses() {
         sub(/^[[{,][[:space:]]*["\047]?uses["\047]?[[:space:]]*:[[:space:]]*/, "", val)
         emit(val)
       }
-      if (found == 0 && code ~ /\.\/\.github\// && code ~ /(^|[^a-zA-Z0-9_-])["\047]?uses["\047]?[[:space:]]*:/) { # unresolved_local_uses_guard
+      if (found == 0 && code !~ /^[[:space:]]*(-[[:space:]]+)?["\047]?run["\047]?[[:space:]]*:/ && code ~ /(^|[[:space:]{\[,:"\047])\.\// && code ~ /(^|[^a-zA-Z0-9_-])["\047]?uses["\047]?[[:space:]]*:/) { # unresolved_local_uses_guard
         printf "ERROR: unresolved local uses: reference in %s:%s: %s\n", ENVIRON["PVSHACL_USES_FILE"], ln, code > "/dev/stderr"
         bad = 1
       }
@@ -1053,11 +1061,11 @@ extract_local_uses() {
 
 # check_workflow_with_local_uses FILE [WF_DIR]
 # Scans FILE and transitively follows any local reusable workflow
-# (`uses: ./.github/workflows/...`) or composite action (`uses: ./.github/actions/...`).
+# (`uses: ./.github/workflows/...`) or local composite action (`uses: ./...`).
 # Returns: 0 clean, 1 violation, 2 error/vacuity.
 check_workflow_with_local_uses() {
   local root_file="$1" wf_dir="${2:-}" follow_local_uses=1
-  local cur="" uses_list="" ref="" norm_ref="" subpath="" target="" action_dir=""
+  local cur="" uses_list="" ref="" norm_ref="" subpath="" target="" action_dir="" repo_base=""
   local rc=0 viol=0 err=0 q_idx=0
   local -a queue=("$root_file")
   local -A visited=()
@@ -1087,6 +1095,11 @@ check_workflow_with_local_uses() {
         ref="${ref%%@*}"
         norm_ref="$(norm_ws_path "$ref")"
         case "$norm_ref" in
+          ""|/*|..|../*|*/..|*/../*)
+            printf 'ERROR: local uses path escaped repository root: %s\n' "$ref" >&2
+            err=2
+            continue
+            ;;
           .github/workflows/*)
             subpath="${norm_ref#.github/workflows/}"
             if [ -n "$wf_dir" ]; then
@@ -1123,9 +1136,26 @@ check_workflow_with_local_uses() {
             fi
             ;;
           *)
-            printf 'ERROR: local uses path escaped .github/(workflows|actions): %s\n' "$ref" >&2
-            err=2
-            continue
+            if [ -n "$wf_dir" ] && [ "$(basename "$wf_dir")" = "workflows" ] && [ "$(basename "$(dirname "$wf_dir")")" = ".github" ]; then
+              repo_base="$(dirname "$(dirname "$wf_dir")")"
+            else
+              repo_base="${DEFAULT_REPO_ROOT}"
+            fi
+            action_dir="${repo_base}/${norm_ref}"
+            if [ -f "${action_dir}/action.yml" ]; then
+              target="${action_dir}/action.yml"
+            elif [ -f "${action_dir}/action.yaml" ]; then
+              target="${action_dir}/action.yaml"
+            else
+              printf 'ERROR: missing local composite action manifest referenced by %s: %s (%s)\n' "$cur" "$ref" "$action_dir" >&2
+              err=2
+              continue
+            fi
+            if is_file_unreadable "$target"; then
+              printf 'ERROR: unreadable local composite action manifest: %s\n' "$target" >&2
+              err=2
+              continue
+            fi
             ;;
         esac
         if [ -z "${visited[$target]+x}" ]; then
@@ -2050,6 +2080,68 @@ YML
   rc=$?
   assert_case "workflows-dir: unparseable local uses: form fails closed (rc=2)" 2 "unresolved local uses" "$rc" "$out"
 
+  # Next-line and folded-scalar uses: must fail closed (rc=2), and local actions outside .github/ must be followed.
+  mkdir -p "${td}/wf_uses_nextline/.github/workflows" "${td}/wf_uses_nextline/.github/actions/parity"
+  cp "${td}/wf_action_repo/.github/actions/parity/action.yml" "${td}/wf_uses_nextline/.github/actions/parity/action.yml"
+  cat >"${td}/wf_uses_nextline/.github/workflows/ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  g:
+    steps:
+      - uses:
+          ./.github/actions/parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_nextline/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: next-line uses: fails closed (rc=2)" 2 "unresolved multiline/scalar uses" "$rc" "$out"
+
+  mkdir -p "${td}/wf_uses_folded/.github/workflows" "${td}/wf_uses_folded/.github/actions/parity"
+  cp "${td}/wf_action_repo/.github/actions/parity/action.yml" "${td}/wf_uses_folded/.github/actions/parity/action.yml"
+  cat >"${td}/wf_uses_folded/.github/workflows/ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  g:
+    steps:
+      - uses: >-
+          ./.github/actions/parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_folded/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: folded-scalar uses: fails closed (rc=2)" 2 "unresolved multiline/scalar uses" "$rc" "$out"
+
+  mkdir -p "${td}/wf_uses_outside_gh/.github/workflows" "${td}/wf_uses_outside_gh/tools/p"
+  cp "${td}/wf_action_repo/.github/actions/parity/action.yml" "${td}/wf_uses_outside_gh/tools/p/action.yml"
+  cat >"${td}/wf_uses_outside_gh/.github/workflows/ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  g:
+    steps:
+      - uses: ./tools/p
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_outside_gh/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: local action outside .github/ (./tools/p) caught" 1 "action.yml" "$rc" "$out"
+
+  mkdir -p "${td}/wf_uses_run_echo/.github/workflows"
+  cat >"${td}/wf_uses_run_echo/.github/workflows/ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  g:
+    steps:
+      - run: "echo uses: ./.github/actions/parity"
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_run_echo/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "workflows-dir: run: echo uses: ./.github/... does not false-positive" 0 "OK:" "$rc" "$out"
+
   # PR review events are PR-triggered (fail-open fix, #8092 review).
   for review_ev in pull_request_review pull_request_review_comment; do
     mkdir -p "${td}/wf_${review_ev}"
@@ -2238,7 +2330,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 111 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 115 ]
 }
 
 run_mutants() {
@@ -2301,11 +2393,13 @@ m29_drop_flow_local_uses	s/flow_uses_on = 1 # flow_local_uses_scan/flow_uses_on 
 m30_drop_unresolved_uses_guard	s/if \(found == 0 && code ~/if (0 \&\& code ~/
 m31_drop_pr_review_events	s/t == "pull_request_review" \|\| t == "pull_request_review_comment"\) # pr_review_events/0)/
 m32_drop_jena_maven_scan	s/jm = \(lc ~ .*# jena_maven_scan$/jm = 0/
+m33_drop_multiline_uses_guard	s/.*# multiline_uses_guard$/        if (0) {/
+m34_drop_any_local_uses	s/.*# any_local_uses_prefix$/      if (v ~ \/^\\\.\\\/\\\.github\\\/\/) {/
 MUTANTS
 
   _rm_tmp_dir "$td"
   printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
-  [ "$bad" -eq 0 ] && [ "$n" -ge 32 ]
+  [ "$bad" -eq 0 ] && [ "$n" -ge 34 ]
 }
 
 main() {
