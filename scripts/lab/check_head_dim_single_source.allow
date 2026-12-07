@@ -30,11 +30,6 @@ crates/aprender-serve/src/fixtures/mod_gguf_try_model.rs	let head_dim = config.h
 crates/aprender-serve/src/fixtures/mod_gguf_try_model.rs	let kv_dim = config.num_kv_heads * (config.hidden_dim / config.num_heads);	legacy
 crates/aprender-serve/src/gamma.rs	let head_dim = hidden_dim / num_heads;	legacy
 crates/aprender-serve/src/gguf/config_gguf.rs	let head_dim = config.hidden_dim / config.num_heads;	legacy	3
-crates/aprender-serve/src/gguf/cuda/generate_batched_streaming.rs	let head_dim = self.model.config.hidden_dim / self.model.config.num_heads;	known-defect #7285
-crates/aprender-serve/src/gguf/cuda/generate_batched_streaming.rs	* (self.model.config.hidden_dim / self.model.config.num_heads);	known-defect #7285	2
-crates/aprender-serve/src/gguf/cuda/mod_parity_gate.rs	hidden_dim / num_heads	known-defect #7285
-crates/aprender-serve/src/gguf/cuda/mod.rs	let head_dim = model.config.hidden_dim / model.config.num_heads;	known-defect #7285
-crates/aprender-serve/src/gguf/cuda/mod.rs	let head_dim = model.config.hidden_dim / num_heads;	known-defect #7285
 crates/aprender-serve/src/gguf/cuda/speculative.rs	let head_dim = draft_model.model.config.hidden_dim / draft_model.model.config.num_heads;	known-defect #7285
 crates/aprender-serve/src/gguf/cuda/speculative.rs	let head_dim = self.model.config.hidden_dim / self.model.config.num_heads;	known-defect #7285	2
 crates/aprender-serve/src/gguf/inference/forward/acceleration.rs	let head_dim = hidden_dim / num_heads;	legacy
@@ -52,8 +47,6 @@ crates/aprender-serve/src/gpu/scheduler/types.rs	.unwrap_or_else(|| self.hidden_
 crates/aprender-serve/src/infer/batch_wgpu.rs	let head_dim = hidden_dim / num_heads;	legacy
 crates/aprender-serve/src/inference/kv_cache.rs	let head_dim = hidden_dim / num_heads;	legacy	2
 crates/aprender-serve/src/inference/norm.rs	let head_dim = hidden_dim / num_heads;	legacy
-crates/aprender-serve/src/infer/gguf_gpu_generate.rs	config.hidden_dim / config.num_heads,	legacy
-crates/aprender-serve/src/infer/gguf_gpu_generate.rs	let kv_dim = config.num_kv_heads * (config.hidden_dim / config.num_heads);	legacy
 crates/aprender-serve/src/layers/attention_constructor.rs	let head_dim = hidden_dim / num_heads;	legacy
 crates/aprender-serve/src/qwen4_exp_embed.rs	let w = cfg.embed_dim / heads;	legacy
 crates/aprender-serve/src/safetensors_cuda_load_safe_tensors.rs	let head_dim = config.hidden_dim / config.num_heads;	legacy
@@ -65,4 +58,3 @@ crates/aprender-serve/src/safetensors/safetensors_config.rs	if heads > 0 { Some(
 crates/aprender-serve/src/safetensors/safetensors_parser.rs	hidden.checked_div(heads)	legacy
 crates/aprender-serve/src/safetensors/transform.rs	let head_dim = hidden_dim / num_heads;	legacy
 crates/aprender-serve/src/gguf/inference/forward/forward_qwen35.rs	let head_dim = base.config.hidden_dim / num_heads;	legacy
-crates/aprender-serve/src/infer/inference_result.rs	let kv_dim = model.config.num_kv_heads * (model.config.hidden_dim / model.config.num_heads);	legacy

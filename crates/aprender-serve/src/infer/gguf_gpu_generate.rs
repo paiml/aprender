@@ -251,7 +251,7 @@ fn wgpu_kv_caches(
     max_seq: usize,
 ) -> Vec<(Vec<f32>, Vec<f32>)> {
     let config = model.config();
-    let kv_dim = config.num_kv_heads * (config.hidden_dim / config.num_heads);
+    let kv_dim = config.kv_dim();
     (0..config.num_layers)
         .map(|_| (Vec::with_capacity(max_seq * kv_dim), Vec::with_capacity(max_seq * kv_dim)))
         .collect()
@@ -290,7 +290,7 @@ fn wgpu_forward_pass(
         config.hidden_dim,
         config.num_heads,
         config.num_kv_heads,
-        config.hidden_dim / config.num_heads,
+        config.head_dim(),
         config.intermediate_dim,
     );
     fwd.set_rms_norm_eps(config.eps);

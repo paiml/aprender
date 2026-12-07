@@ -128,6 +128,8 @@ pub use inference::{
 #[cfg(test)]
 mod format_factory_tests;
 #[cfg(test)]
+mod head_dim_tests_7285;
+#[cfg(test)]
 mod inference_types_tests;
 #[cfg(test)]
 mod io_tests;

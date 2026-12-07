@@ -914,7 +914,7 @@ fn gpu_probe(
     probe_context: &[u32],
 ) -> Option<(usize, usize, Vec<u32>)> {
     const PROBE_MAX_CTX: usize = 64;
-    let kv_dim = model.config.num_kv_heads * (model.config.hidden_dim / model.config.num_heads);
+    let kv_dim = model.config.kv_dim();
     let probe = if probe_context.is_empty() {
         let Some(id) = model.config.bos_token_id else {
             eprintln!("warning: no prompt context and no BOS token — skipping the GPU-vs-CPU output check");
@@ -2543,5 +2543,42 @@ mod tests_4026_refuse_off_engine {
                 assert!(msg.contains("--logprobs 2") && msg.contains(named), "{msg}");
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "cuda"))]
+mod tests_7285_gpu_probe_head_dim {
+    use super::gpu_probe;
+    use crate::gguf::{test_helpers::create_test_model_with_config, ArchConstraints, GGUFConfig};
+
+    #[test]
+    fn gpu_probe_kv_dim_honours_explicit_head_dim() {
+        // Scaled Qwen3-0.6B shape: hidden/heads = 64/4 = 16, explicit head_dim = 32.
+        let cfg = GGUFConfig {
+            architecture: "qwen3".to_string(),
+            constraints: ArchConstraints::from_architecture("qwen3"),
+            hidden_dim: 64,
+            intermediate_dim: 128,
+            num_layers: 1,
+            num_heads: 4,
+            num_kv_heads: 2,
+            vocab_size: 100,
+            context_length: 256,
+            rope_theta: 1_000_000.0,
+            eps: 1e-6,
+            rope_type: 2,
+            explicit_head_dim: Some(32),
+            query_pre_attn_scalar: None,
+            bos_token_id: Some(1),
+            eos_token_id: Some(2),
+        };
+        let model = create_test_model_with_config(&cfg);
+        let (kv_dim, num_layers, probe) = gpu_probe(&model, &[1, 2]).expect("probe");
+        assert_eq!(num_layers, 1);
+        assert_eq!(probe, vec![1, 2]);
+        assert_eq!(
+            kv_dim, 64,
+            "gpu_probe must use config.head_dim() (2 * 32 = 64), not hidden/heads (2 * 16 = 32)"
+        );
     }
 }
