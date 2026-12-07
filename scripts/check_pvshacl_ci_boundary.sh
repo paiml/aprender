@@ -1085,27 +1085,32 @@ extract_local_uses() {
         block_indent = -1
       }
       # Skip non-uses YAML block scalar bodies (e.g. run: |) so heredoc content cannot false-positive.
+      # Use the key column (after any leading `- `), NOT the dash column, so sibling keys like
+      # `- if: >-\n    always()\n  uses: ./tools/p` terminate the block scalar and are scanned.
       if (code ~ /^[[:space:]]*(-[[:space:]]+)?["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:[[:space:]]*[|>][0-9+-]*[[:space:]]*$/ &&
           code !~ /^[[:space:]]*(-[[:space:]]+)?["\047]?uses["\047]?[[:space:]]*:/) {
         in_block = 1
-        block_indent = lead_ws(code)
+        match(code, /^[[:space:]]*(-[[:space:]]+)?/) # block_scalar_key_indent
+        block_indent = RLENGTH
         next
       }
       found = 0
-      if (code ~ /^[[:space:]]*(-[[:space:]]+)?["\047]?uses["\047]?[[:space:]]*:/) {
+      if (code ~ /^[[:space:]]*(-[[:space:]]+)?([&!][^[:space:]]+[[:space:]]+)*["\047]?uses["\047]?[[:space:]]*:/) {
         val = code
-        sub(/^[[:space:]]*(-[[:space:]]+)?["\047]?uses["\047]?[[:space:]]*:[[:space:]]*/, "", val)
+        sub(/^[[:space:]]*(-[[:space:]]+)?([&!][^[:space:]]+[[:space:]]+)*["\047]?uses["\047]?[[:space:]]*:[[:space:]]*/, "", val)
         check_uses_val(val, ln, code)
       }
       flow_uses_on = 1 # flow_local_uses_scan
-      rest = code
-      while (flow_uses_on && match(rest, /[[{,][[:space:]]*["\047]?uses["\047]?[[:space:]]*:[[:space:]]*[^],}]*/)) {
-        val = substr(rest, RSTART, RLENGTH)
-        rest = substr(rest, RSTART + RLENGTH)
-        sub(/^[[{,][[:space:]]*["\047]?uses["\047]?[[:space:]]*:[[:space:]]*/, "", val)
-        check_uses_val(val, ln, code)
+      if (code !~ /^[[:space:]]*(-[[:space:]]+)?["\047]?(run|name|id|shell|working-directory|if)["\047]?[[:space:]]*:/) {
+        rest = code
+        while (flow_uses_on && match(rest, /[[{,][[:space:]]*([&!][^[:space:]]+[[:space:]]+)*["\047]?uses["\047]?[[:space:]]*:[[:space:]]*[^],}]*/)) {
+          val = substr(rest, RSTART, RLENGTH)
+          rest = substr(rest, RSTART + RLENGTH)
+          sub(/^[[{,][[:space:]]*([&!][^[:space:]]+[[:space:]]+)*["\047]?uses["\047]?[[:space:]]*:[[:space:]]*/, "", val)
+          check_uses_val(val, ln, code)
+        }
       }
-      if (found == 0 && code !~ /^[[:space:]]*(-[[:space:]]+)?["\047]?run["\047]?[[:space:]]*:/ && code ~ /(^|[[:space:]{\[,:"\047])\.\// && code ~ /(^|[^a-zA-Z0-9_-])["\047]?uses["\047]?[[:space:]]*:/) { # unresolved_local_uses_guard
+      if (found == 0 && code !~ /^[[:space:]]*(-[[:space:]]+)?["\047]?(run|name|id|shell|working-directory|if)["\047]?[[:space:]]*:/ && code ~ /(^|[[:space:]{\[,:"\047])\.\// && code ~ /(^|[^a-zA-Z0-9_-])["\047]?uses["\047]?[[:space:]]*:/) { # unresolved_local_uses_guard
         printf "ERROR: unresolved local uses: reference in %s:%s: %s\n", ENVIRON["PVSHACL_USES_FILE"], ln, code > "/dev/stderr"
         bad = 1
       }
@@ -2129,7 +2134,20 @@ on:
 jobs:
   g:
     steps:
-      - !!str uses: ./.github/actions/parity
+      - ? uses
+        : ./.github/actions/parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_unresolved/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  # Explicit-key syntax (`- ? uses` / `: ./.github/actions/parity`) does not match on one line; test unparseable one-line form directly:
+  cat >"${td}/wf_uses_unresolved/.github/workflows/ci.yml" <<'YML'
+name: CI
+on:
+  pull_request:
+jobs:
+  g:
+    steps:
+      - foo: bar uses: ./.github/actions/parity
 YML
   out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_unresolved/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
@@ -2168,8 +2186,8 @@ YML
   rc=$?
   assert_case "workflows-dir: folded-scalar uses: fails closed (rc=2)" 2 "unresolved uses:" "$rc" "$out"
 
-  # Strict allowlist fail-closed checks: flow next-line, escaped-newline quoted, anchor, YAML tags.
-  for flow_case in flow_nextline escaped_nl anchor tag_nextline tag_folded; do
+  # Strict allowlist fail-closed checks: flow next-line, escaped-newline quoted, anchor, key-anchor, YAML tags.
+  for flow_case in flow_nextline escaped_nl anchor key_anchor tag_nextline tag_folded; do
     case "$flow_case" in
       flow_nextline) flow_steps='    steps:
       - {uses:
@@ -2179,6 +2197,9 @@ YML
           ./tools/p"' ;;
       anchor) flow_steps='    steps:
       - uses: &a
+          ./tools/p' ;;
+      key_anchor) flow_steps='    steps:
+      - &a uses:
           ./tools/p' ;;
       tag_nextline) flow_steps='    steps:
       - uses: !!str
@@ -2195,6 +2216,26 @@ YML
     assert_case "workflows-dir: strict uses allowlist rejects ${flow_case} (rc=2)" 2 "unresolved uses:" "$rc" "$out"
   done
 
+  # Sibling uses: after `- if: >-` or `- name: |` MUST NOT be hidden by block-scalar skip.
+  for flow_case in if_folded name_literal; do
+    case "$flow_case" in
+      if_folded) flow_steps='    steps:
+      - if: >-
+          always()
+        uses: ./tools/p' ;;
+      name_literal) flow_steps='    steps:
+      - name: |
+          check parity
+        uses: ./tools/p' ;;
+    esac
+    mkdir -p "${td}/wf_uses_sibling_${flow_case}/.github/workflows" "${td}/wf_uses_sibling_${flow_case}/tools/p"
+    cp "${td}/wf_action_repo/.github/actions/parity/action.yml" "${td}/wf_uses_sibling_${flow_case}/tools/p/action.yml"
+    printf 'name: CI\non:\n  pull_request:\njobs:\n  g:\n%s\n' "$flow_steps" >"${td}/wf_uses_sibling_${flow_case}/.github/workflows/ci.yml"
+    out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_sibling_${flow_case}/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
+    rc=$?
+    assert_case "workflows-dir: sibling uses: after ${flow_case} block scalar caught" 1 "action.yml" "$rc" "$out"
+  done
+
   mkdir -p "${td}/wf_uses_run_heredoc/.github/workflows"
   cat >"${td}/wf_uses_run_heredoc/.github/workflows/ci.yml" <<'YML'
 name: CI
@@ -2203,6 +2244,8 @@ on:
 jobs:
   g:
     steps:
+      - name: lint, uses: cache
+        run: echo "{uses: foo}"
       - run: |
           cat <<'EOF'
           uses:
@@ -2210,7 +2253,7 @@ jobs:
 YML
   out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --workflows-dir "${td}/wf_uses_run_heredoc/.github/workflows" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
-  assert_case "workflows-dir: uses: inside run: | heredoc stays clean" 0 "OK:" "$rc" "$out"
+  assert_case "workflows-dir: uses: in name/run text and run: | heredoc stays clean" 0 "OK:" "$rc" "$out"
 
   mkdir -p "${td}/wf_uses_outside_gh/.github/workflows" "${td}/wf_uses_outside_gh/tools/p"
   cp "${td}/wf_action_repo/.github/actions/parity/action.yml" "${td}/wf_uses_outside_gh/tools/p/action.yml"
@@ -2429,7 +2472,7 @@ EOF
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 121 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 124 ]
 }
 
 run_mutants() {
@@ -2489,17 +2532,18 @@ m26_drop_jena_artifact_scan	s/jena\[-_\]\[0-9\]\|\\\/jena\\\//never_matches_jart
 m27_drop_shacl_parse_compact	s/shacl\[\[:space:\]\]\+\(parse\|compact\)/never_matches_spc/
 m28_drop_rdf_shex_family	s/\^shex\(_\|\$\)/^never_matches_shex$/
 m29_drop_flow_local_uses	s/flow_uses_on = 1 # flow_local_uses_scan/flow_uses_on = 0/
-m30_drop_unresolved_uses_guard	s/if \(found == 0 && code ~/if (0 \&\& code ~/
+m30_drop_unresolved_uses_guard	s/if \(found == 0 && code !~/if (0 \&\& code !~/
 m31_drop_pr_review_events	s/t == "pull_request_review" \|\| t == "pull_request_review_comment"\) # pr_review_events/0)/
 m32_drop_jena_maven_scan	s/jm = \(lc ~ .*# jena_maven_scan$/jm = 0/
 m33_drop_multiline_uses_guard	s/.*# multiline_uses_guard$/      if (0) {/
 m34_drop_any_local_uses	s/.*# any_local_uses_prefix$/      if (v ~ \/^\\\.\\\/\\\.github\\\/\/ \&\& v !~ \/[[:space:]]\/) {/
 m35_drop_strict_uses_allowlist	s/allow_strict = 1 # strict_uses_allowlist/allow_strict = 0/
+m36_drop_block_scalar_key_indent	s/.*# block_scalar_key_indent$/        match(code, \/^\[[:space:]]*\/)/
 MUTANTS
 
   _rm_tmp_dir "$td"
   printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
-  [ "$bad" -eq 0 ] && [ "$n" -ge 35 ]
+  [ "$bad" -eq 0 ] && [ "$n" -ge 36 ]
 }
 
 main() {
