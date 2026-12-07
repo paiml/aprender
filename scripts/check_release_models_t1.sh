@@ -55,15 +55,15 @@
 #   crux-judge-no-policy   judge rc 0 with no POLICY:/SCOPED: line: "the judge judged no CRUX scope".
 #   crux-env-cannot-override  the policy covers 9.9.9 and the caller exports MODELS_T1_MEASURE=ladder: still CRUX smoke.
 #   policy-unreadable-stops   a policy block the reader refuses: autopilot STOPs, nothing built or measured.
-# T-4, R7: rule_r7() is EXTRACTED from scripts/check_publish_preflight.sh and run on a tagged tree
-# with the judge stub and committed receipts -- cargo-free, so every decision can be mutated here.
-# (That the full gate CALLS rule_r7 is proved by that script's own --selftest rows r7_*, which need
-# a Rust-package fixture and run in ci.yml.)
-#   r7-green         both committed receipts green: "ok    R7".
-#   r7-red           a red receipt: "FAIL  R7 model matrix NOT green".
-#   r7-missing       gx10's receipt absent from the tree: FAIL, naming it.
-#   r7-decline       the judge exits 2: "FAIL  R7 the model-matrix judge DECLINED".
-#   r7-no-judge      no judge in the tree: "FAIL  R7 no model-matrix judge".
+# T-4, R7 (R311a, R319a): rule_r7() is EXTRACTED from scripts/check_publish_preflight.sh and run on a
+# tagged tree with the judge stub and committed receipts. CRUX smoke and the model ladder are a main
+# check and NEVER block a tag or publish: rule_r7 must return 0, print "ok    R7 not a tag gate", and
+# never invoke check_model_ladder.sh in any receipt/judge state.
+#   r7-green         both committed receipts green: rc 0, "ok    R7 not a tag gate", judge not run.
+#   r7-red           a red receipt: rc 0, "ok    R7 not a tag gate", judge not run.
+#   r7-missing       gx10's receipt absent from the tree: rc 0, "ok    R7 not a tag gate", judge not run.
+#   r7-decline       the judge exits 2: rc 0, "ok    R7 not a tag gate", judge not run.
+#   r7-no-judge      no judge in the tree: rc 0, "ok    R7 not a tag gate", judge not run.
 # THE MUTANTS -- one per row (each must turn its row RED), plus the autopilot's own STOP
 #   shared-target    gx10 builds into ~/src/aprender/target (#3717's veto)  -> green-pair
 #   no-255-reason    leg_reason's ssh-255 branch deleted                     -> gx10-unreachable
@@ -79,11 +79,8 @@
 #   autopilot-no-die the autopilot `models` step no longer dies on NO-GO     -> red-cell
 #   no-choom         gx10's ladder runs without `choom -n 1000`              -> oom-victim
 #   wrapper-flock    lambda's ladder wrapped in `flock /tmp/apr-gpu.lock`    -> oom-victim
-#   r7-no-version    the judge is called without --version <v>              -> r7-green
-#   r7-red-is-go     the judge's rc 1 read as ok                             -> r7-red
-#   r7-no-fail-lines the judge's FAIL lines dropped from the refusal         -> r7-missing
-#   r7-decline-is-go the judge's rc 2 read as ok                             -> r7-decline
-#   r7-no-judge-ok   a missing judge no longer refuses by itself             -> r7-no-judge
+#   r7-blocks-tag    rule_r7 returns 1 on a tag again (re-introduces R7)    -> r7-red
+#   r7-runs-judge    rule_r7 invokes check_model_ladder.sh at tag time      -> r7-green
 #   crux-bogus-ok         an unknown MODELS_T1_MEASURE falls back to ladder  -> measure-bogus
 #   crux-no-cert-check    the certification precondition deleted             -> crux-no-certification
 #   crux-any-binary       the receipt's version_line check deleted           -> crux-wrong-binary
@@ -134,14 +131,7 @@ A_CHOOM_R='choom -n 1000 -- bash scripts/model_ladder.sh --host $REMOTE_HOST'
 A_CHOOM_L='    choom -n 1000 -- bash scripts/model_ladder.sh --host "$LOCAL_HOST"'
 A_CELLS_R='bash scripts/model_ladder.sh --host $REMOTE_HOST --cells --out'
 A_CELLS_L='bash scripts/model_ladder.sh --host "$LOCAL_HOST" --cells --out'
-R_VER='    out="$(cd "$root" && bash "$judge" --version "$version" 2>&1)"; rc=$?'
-R_RED='        *) printf '"'"'FAIL  R7 model matrix NOT green for %s (rc %s):\n%s\n'"'"' "$version" "$rc" \'
-# The FAIL-lines line also appears on the emergency-scope path (#4046 merge-back), so the
-# anchor carries the matrix path's own printf line above it, which keeps it unique.
-R_LINES_HEAD='        *) printf '"'"'FAIL  R7 model matrix NOT green for %s (rc %s):\n%s\n'"'"' "$version" "$rc" \'
-R_LINES="$R_LINES_HEAD"$'\n''               "$(grep -E '"'"'^FAIL'"'"' <<< "$out" | head -n 10 | sed '"'"'s/^/        /'"'"')" ;;'
-R_DECLINE='        2) echo "FAIL  R7 the model-matrix judge DECLINED'
-R_NOJUDGE='    if [ ! -f "$judge" ]; then'
+R_NOT_GATE='    echo "ok    R7 not a tag gate for $version: CRUX smoke and the model ladder are a main check, not judged at the tag"'
 # crux measure mode anchors, in models_t1.sh
 C_BOGUS='    *) echo "models_t1: MODELS_T1_MEASURE='"'"'$MEASURE'"'"' is neither ladder nor crux" >&2; echo "$USAGE" >&2; exit 2 ;;'
 C_CERT='    git cat-file -e "$sha:$CERT" 2>/dev/null \'
@@ -182,9 +172,7 @@ grep -qF -- "$A_LOCKDEF" "$NIGHTLY" || env_die "models_nightly.sh does not probe
 for a in "$A_DIE" "$A_RDIE" "$A_RNODR"; do
     grep -qF -- "$a" "$AUTOPILOT" || env_die "autopilot.sh has no '$a' line -- the subject moved"
 done
-for a in "$R_VER" "$R_RED" "$R_LINES" "$R_DECLINE" "$R_NOJUDGE"; do
-    grep -qF -- "$a" "$PREFLIGHT" || env_die "check_publish_preflight.sh has no '$a' line -- the subject moved"
-done
+grep -qF -- "$R_NOT_GATE" "$PREFLIGHT" || env_die "check_publish_preflight.sh has no '$R_NOT_GATE' line -- the subject moved"
 grep -q '^rule_r7() {' "$PREFLIGHT" || env_die "check_publish_preflight.sh has no rule_r7() -- the subject moved"
 
 # R34-3: fixtures live under the runner's own temp root, never the shared /tmp a concurrent job can sweep
@@ -770,13 +758,15 @@ for spec in "readiness-pass r_pass" "readiness-warn-stops r_warn" "readiness-fai
     msg=$($2 real "$AUTOPILOT" "$MODELS"); row "$1" "$?" "$msg"
 done
 
-# ---- T-4: R7, extracted and run on a tagged tree's COMMITTED receipts -------------------------
-# r7 FNSRC NAME HOSTS RED [ENV=VAL ...] -> rule_r7's output in $TMP/r7-NAME/out, its rc in .../rc.
+# ---- T-4: R7, extracted and run on a tagged tree (R311a/R319a: never a tag blocker) -----------
+# r7 FNSRC NAME HOSTS RED [ENV=VAL ...] -> rule_r7's output in $TMP/r7-NAME/out, its rc in .../rc,
+# and any unexpected judge invocations in .../judge.log.
 # HOSTS: the hosts whose receipt is committed; RED: the one committed red ("-" for none);
 # "nojudge" as a host drops the judge from the tree.
 r7() {
     local src=$1 d="$TMP/r7-$2" hosts=$3 redh=$4 h; shift 4
     mkdir -p "$d/tree/scripts" "$d/tree/evidence/dogfood/models/9.9.9" || return 2
+    : > "$d/judge.log" || return 2
     sed -n '/^rule_r7() {/,/^}/p' "$src" > "$d/fn.sh" || return 2
     [ -s "$d/fn.sh" ] || return 2
     case " $hosts " in *" nojudge "*) ;; *) cp -- "$TMP/judge-stub.sh" "$d/tree/scripts/check_model_ladder.sh" ;; esac
@@ -785,22 +775,24 @@ r7() {
         printf '{"host":"%s","version":"9.9.9","apr_version":"apr 9.9.9 (fixture)","executed":2,"red":%s}\n' \
             "$h" "$([ "$redh" = "$h" ] && echo 1 || echo 0)" > "$d/tree/evidence/dogfood/models/9.9.9/$h.json"
     done
-    ( for kv in "$@"; do export "${kv?}"; done
+    ( export FX_LOG="$d/judge.log"
+      for kv in "$@"; do export "${kv?}"; done
       unset PUBLISH_PREFLIGHT_LADDER_JUDGE
       . "$d/fn.sh"; cd / && rule_r7 "$d/tree" 9.9.9 ) > "$d/out" 2>&1
     printf '%s\n' "$?" > "$d/rc"
 }
-r7_expect() { # NAME WANT_RC NEEDLE -> 0 when rule_r7 answered WANT_RC and said NEEDLE
+r7_expect() { # NAME WANT_RC NEEDLE -> 0 when rule_r7 answered WANT_RC, said NEEDLE, and never ran the judge
     local d="$TMP/r7-$1"
     [ "$(cat "$d/rc")" = "$2" ] || { printf 'rule_r7 rc=%s, want %s: %s\n' "$(cat "$d/rc")" "$2" "$(head -n 1 "$d/out")"; return 1; }
     grep -qF -- "$3" "$d/out" || { printf 'rule_r7 never said "%s": %s\n' "$3" "$(head -n 2 "$d/out" | tr '\n' ' ')"; return 1; }
+    [ ! -s "$d/judge.log" ] || { printf 'rule_r7 invoked the model-matrix judge at tag time: %s\n' "$(head -n 1 "$d/judge.log")"; return 1; }
     return 0
 }
-r7_green()   { r7 "$2" "green-$1" "lambda gx10" - || return 2; r7_expect "green-$1" 0 "ok    R7 model matrix green for 9.9.9"; }
-r7_red()     { r7 "$2" "red-$1" "lambda gx10" gx10 || return 2; r7_expect "red-$1" 1 "FAIL  R7 model matrix NOT green"; }
-r7_missing() { r7 "$2" "missing-$1" "lambda" - || return 2; r7_expect "missing-$1" 1 "gx10 no receipt at evidence/dogfood/models/9.9.9/gx10.json"; }
-r7_decline() { r7 "$2" "decline-$1" "lambda gx10" - FX_JUDGE_DECLINE=1 || return 2; r7_expect "decline-$1" 1 "FAIL  R7 the model-matrix judge DECLINED"; }
-r7_nojudge() { r7 "$2" "nojudge-$1" "lambda gx10 nojudge" - || return 2; r7_expect "nojudge-$1" 1 "FAIL  R7 no model-matrix judge"; }
+r7_green()   { r7 "$2" "green-$1" "lambda gx10" - || return 2; r7_expect "green-$1" 0 "ok    R7 not a tag gate for 9.9.9"; }
+r7_red()     { r7 "$2" "red-$1" "lambda gx10" gx10 || return 2; r7_expect "red-$1" 0 "ok    R7 not a tag gate for 9.9.9"; }
+r7_missing() { r7 "$2" "missing-$1" "lambda" - || return 2; r7_expect "missing-$1" 0 "ok    R7 not a tag gate for 9.9.9"; }
+r7_decline() { r7 "$2" "decline-$1" "lambda gx10" - FX_JUDGE_DECLINE=1 || return 2; r7_expect "decline-$1" 0 "ok    R7 not a tag gate for 9.9.9"; }
+r7_nojudge() { r7 "$2" "nojudge-$1" "lambda gx10 nojudge" - || return 2; r7_expect "nojudge-$1" 0 "ok    R7 not a tag gate for 9.9.9"; }
 for spec in "r7-green r7_green" "r7-red r7_red" "r7-missing r7_missing" "r7-decline r7_decline" "r7-no-judge r7_nojudge"; do
     set -- $spec
     msg=$($2 real "$PREFLIGHT"); row "$1" "$?" "$msg"
@@ -883,11 +875,8 @@ mutant no-choom         "$MODELS" "$A_CHOOM_R" 'bash scripts/model_ladder.sh --h
 mutant wrapper-flock    "$MODELS" "$A_CHOOM_L" '    flock /tmp/apr-gpu.lock choom -n 1000 -- bash scripts/model_ladder.sh --host "$LOCAL_HOST"' oom_victim
 mutant no-cells-remote   "$MODELS" "$A_CELLS_R" 'bash scripts/model_ladder.sh --host $REMOTE_HOST --out' green_pair
 mutant no-cells-local    "$MODELS" "$A_CELLS_L" 'bash scripts/model_ladder.sh --host "$LOCAL_HOST" --out' green_pair
-mutant r7-no-version    "$PREFLIGHT" "$R_VER" '    out="$(cd "$root" && bash "$judge" 2>&1)"; rc=$?' r7_green preflight
-mutant r7-red-is-go     "$PREFLIGHT" "$R_RED" '        *) return 0; printf '"'"'FAIL  R7 model matrix NOT green for %s (rc %s):\n%s\n'"'"' "$version" "$rc" \' r7_red preflight
-mutant r7-no-fail-lines "$PREFLIGHT" "$R_LINES" "$R_LINES_HEAD"$'\n''               "" ;;' r7_missing preflight
-mutant r7-decline-is-go "$PREFLIGHT" "$R_DECLINE" '        2) return 0; echo "FAIL  R7 the model-matrix judge DECLINED' r7_decline preflight
-mutant r7-no-judge-ok   "$PREFLIGHT" "$R_NOJUDGE" '    if false; then' r7_nojudge preflight
+mutant r7-blocks-tag    "$PREFLIGHT" "$R_NOT_GATE" '    echo "FAIL  R7 model matrix NOT green for $version"; return 1' r7_red preflight
+mutant r7-runs-judge    "$PREFLIGHT" "$R_NOT_GATE" '    bash "$1/scripts/check_model_ladder.sh" --version "$version" >/dev/null 2>&1 || true; echo "ok    R7 not a tag gate for $version"' r7_green preflight
 mutant crux-bogus-ok        "$MODELS" "$C_BOGUS" '    *) MEASURE=ladder ;;' measure_bogus
 mutant crux-no-cert-check   "$MODELS" "$C_CERT" '    true \' crux_nocert
 mutant crux-any-binary      "$MODELS" "$C_VER" '            :' crux_wrongbin
@@ -921,4 +910,4 @@ if [ "$(inh_state)" != "$inh_before" ]; then printf 'FAIL  hermetic: the table c
 # VACUITY FLOOR: a table that ran fewer rows than it declares is not a pass.
 [ "$rows" -ge 60 ] || { printf 'VACUOUS %s row(s) ran, fewer than the 60 declared\n' "$rows" >&2; exit 1; }
 [ "$fails" -eq 0 ] || { printf 'RED   %s of %s row(s) failed\n' "$fails" "$rows" >&2; exit 1; }
-printf 'PASS  %s row(s): the model matrix runs at T-1 on both hosts, every failure to prove the release STOPs before the tag, and R7 refuses the same failures at T-4 (#3717)\n' "$rows"
+printf 'PASS  %s row(s): T-1 model matrix checks hold, and R7 is not a tag blocker at T-4 (R311a/R319a)\n' "$rows"
