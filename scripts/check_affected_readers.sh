@@ -181,7 +181,8 @@ build_inputs() { # $1 = crates dir
   rm -f -- "$tmp"
   if [ -n "$inc_lines" ]; then
     inc="$(g -oE "$p" <<<"$inc_lines")" || return 2
-    inc_join_src="$(sed -E 's#(^|[[:space:],(])//.*#\1#' <<<"$inc_lines")" || return 2
+    # strip // and /* */ comments only outside string literals, so a "//" inside a string cannot drop the rest of the line
+    inc_join_src="$(awk '{ out=""; s=0; n=length($0); for (i=1;i<=n;i++) { c=substr($0,i,1); d=substr($0,i+1,1); if (s) { out=out c; if (c=="\\") { out=out d; i++ } else if (c=="\"") s=0; continue } if (c=="\"") { s=1; out=out c; continue } if (c=="/" && d=="/") break; if (c=="/" && d=="*") { j=index(substr($0,i+2),"*/"); if (j==0) break; i=i+2+j; out=out " "; continue } out=out c } print out }' <<<"$inc_lines")" || return 2
     inc_join_src="$(tr '\n' ' ' <<<"$inc_join_src")" || return 2
     if [ -n "$inc_join_src" ]; then
       inc_join_src="$(sed -E 's/"[[:space:]]*,[[:space:]]*"//g' <<<"$inc_join_src")" || return 2
@@ -684,6 +685,10 @@ EOF
   printf 'const A: &str = include_str!("contracts/a+b.yaml");\n' >"$t/crates/zz-plus/src/x.rs"
   assert_red 'include_str! contracts path with + is read whole, not truncated' 'contracts/a+b.yaml'
   rm -rf -- "${t:?}/contracts"
+  fresh aprender-serve; printf 'const R: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), " //", "/../../evidence/parity/EXPECTED_RECEIPTS"));\n' >"$t/crates/aprender-serve/src/x.rs"
+  assert_red 'concat! with // inside a string literal does not hide the evidence join' 'evidence/parity/EXPECTED_RECEIPTS'
+  fresh aprender-serve; printf 'const R: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../evidence"// c\n, "/parity/EXPECTED_RECEIPTS"));\n' >"$t/crates/aprender-serve/src/x.rs"
+  assert_red 'concat! with // glued to a closing quote' 'evidence/parity/EXPECTED_RECEIPTS'
   [ "$fail" -eq 0 ] && echo "ok: self-test"
   exit "$fail"
 fi
