@@ -155,15 +155,46 @@ fn out_of_range_cell_refuses_and_changes_nothing() {
 
 #[test]
 fn non_finite_value_refuses_and_changes_nothing() {
-    // Mutation: no finite check lets NaN or an infinity into the column (turns red).
+    // Mutation: no infinity check lets ±Inf into the column (turns red).
     // Mutation: writing cell 0 before validating cell 1's value leaves 9.0 behind (turns red).
     let (mut live, mut cache) = setup();
     let before = (live.clone(), cache.clone());
-    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+    for bad in [f32::INFINITY, f32::NEG_INFINITY] {
         let err = live.apply_batch(&mut cache, ACTIVE, 1, &[(0, 9.0), (1, bad)]);
         assert_eq!(err, Err(MapError::NonFinite("value")));
         assert_refused_changed_nothing(&live, &cache, &before);
     }
+}
+
+#[test]
+fn nan_is_accepted_as_explicit_no_data_in_batch_and_snapshot() {
+    let (mut live, mut cache) = setup();
+    let bins = Bins::new(0.0, 10.0, 5).expect("valid bins");
+    live.attach_histogram(ACTIVE, bins).expect("attach hist");
+
+    // Batch with NaN preserves NaN as NO_DATA and increments histogram no_data count.
+    let out = live
+        .apply_batch(&mut cache, ACTIVE, 1, &[(1, f32::NAN), (2, 5.0)])
+        .expect("NaN batch accepted as NO_DATA");
+    assert_eq!(out.renders.lens, 1);
+    let vals = live.values(ACTIVE).expect("registered");
+    assert!(
+        vals[1].is_nan(),
+        "cell 1 should be preserved as NaN NO_DATA"
+    );
+    assert_eq!(vals[2], 5.0);
+    assert_eq!(live.histogram(ACTIVE).expect("hist").no_data(), 1);
+
+    // Snapshot with NaN is accepted and updates histogram no_data accurately.
+    let snap = vec![f32::NAN, 2.0, f32::NAN, 8.0];
+    let hash = hash_values(&snap);
+    live.apply_snapshot(&mut cache, ACTIVE, 2, snap, hash)
+        .expect("NaN snapshot accepted as NO_DATA");
+    let vals = live.values(ACTIVE).expect("registered");
+    assert!(vals[0].is_nan() && vals[2].is_nan());
+    assert_eq!(vals[1], 2.0);
+    assert_eq!(vals[3], 8.0);
+    assert_eq!(live.histogram(ACTIVE).expect("hist").no_data(), 2);
 }
 
 #[test]
@@ -302,14 +333,16 @@ fn snapshot_with_wrong_length_refuses_and_changes_nothing() {
 
 #[test]
 fn snapshot_non_finite_or_unknown_lens_refuses_and_changes_nothing() {
-    // Mutation: no finite check lets the NaN into the column (the Err assertion turns red).
+    // Mutation: no infinity check lets ±Inf into the column (the Err assertion turns red).
     // Mutation: creating the column for an unknown lens instead of refusing (values(9) turns red).
     let (mut live, mut cache) = setup();
     let before = (live.clone(), cache.clone());
-    let nan = vec![1.0f32, f32::NAN, 1.0, 1.0];
-    let err = live.apply_snapshot(&mut cache, ACTIVE, 1, nan.clone(), hash_values(&nan));
-    assert_eq!(err, Err(MapError::NonFinite("value")));
-    assert_refused_changed_nothing(&live, &cache, &before);
+    for bad in [f32::INFINITY, f32::NEG_INFINITY] {
+        let inf = vec![1.0f32, bad, 1.0, 1.0];
+        let err = live.apply_snapshot(&mut cache, ACTIVE, 1, inf.clone(), hash_values(&inf));
+        assert_eq!(err, Err(MapError::NonFinite("value")));
+        assert_refused_changed_nothing(&live, &cache, &before);
+    }
 
     let ok = vec![1.0f32; 4];
     let err = live.apply_snapshot(&mut cache, 9, 1, ok.clone(), hash_values(&ok));

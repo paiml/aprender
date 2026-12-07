@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::build::{build_bundle, BuildInput, ShapesFormat};
+use super::build::{build_bundle, BuildInput, BundleProjection, ShapesFormat};
 use super::decode::BundleError;
 use super::manifest::{Manifest, PartKind};
 
@@ -116,6 +116,8 @@ pub fn run_map_bundle(args: &MapBundleArgs) -> Result<Summary, MapBundleError> {
         key_column: args.key_column,
         value_columns: &columns,
         hex_radius: args.hex_radius,
+        projection: BundleProjection::Mercator,
+        column_modes: &[],
     })?;
 
     // Refuse before anything is written: the manifest, or any part this run would write, already

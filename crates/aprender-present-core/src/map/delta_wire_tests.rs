@@ -236,3 +236,22 @@ fn decoded_delta_applies_the_same_as_the_original() {
     assert_eq!(live_a.values(ACTIVE), live_b.values(ACTIVE));
     assert_eq!(live_a.hash(ACTIVE), live_b.hash(ACTIVE));
 }
+
+#[test]
+fn is_delta_frame_and_decode_capped_enforce_limits() {
+    let d = sample();
+    let bytes = d.encode();
+    assert!(Delta::is_delta_frame(&bytes));
+    assert!(!Delta::is_delta_frame(&[]));
+    assert!(!Delta::is_delta_frame(b"{\"type\":\"data\"}"));
+
+    assert_eq!(Delta::decode_capped(&bytes, bytes.len(), 3), Ok(d));
+    assert_eq!(
+        Delta::decode_capped(&bytes, bytes.len() - 1, 3),
+        Err(MapError::OutOfRange("delta frame bytes"))
+    );
+    assert_eq!(
+        Delta::decode_capped(&bytes, 1024, 2),
+        Err(MapError::OutOfRange("delta cell count"))
+    );
+}
