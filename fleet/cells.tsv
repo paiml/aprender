@@ -1,4 +1,4 @@
-# measured 2026-12-07T15:26:06Z
+# measured 2026-12-07T16:11:07Z
 lambda-labs	apr	GREEN	ok (installed v0.76.0@9db57b2, target v0.76.0@9db57b2)
 lambda-labs	pv	GREEN	ok (installed v0.76.0@9db57b2, target v0.76.0@9db57b2)
 lambda-labs	forjar	GREEN	ok (installed nightly@2eae097, target nightly@2eae097)
@@ -29,6 +29,6 @@ yoga	pmat	GREEN	ok (installed v3.47.0@9958bb1, target v3.47.0@9958bb1)
 yoga	pzsh	GREEN	no-sha (installed nightly@b42cbbc, target nightly@b42cbbc)
 yoga	copia	GREEN	no-sha (installed nightly@d44c12a, target nightly@d44c12a)
 yoga	apex	GREEN	ok (installed v-apex-0.1.0-rc.2@f2e20b6, target v-apex-0.1.0-rc.2@f2e20b6)
-intel	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
+intel	apex	RED	bytes-not-recorded (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
 intel	ollama	GREEN	ok (installed 0.40.21, target v0.40.21)
 mini	apr	GREEN	no-sha (installed nightly@37a5767, target nightly@37a5767)
