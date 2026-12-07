@@ -67,6 +67,7 @@ _rm_tmp_dir() {
     *) return 0 ;;
   esac
   if [ -n "$target" ] && [ "$target" != "/" ] && [ -d "$target" ]; then
+    chmod -R u+rwx -- "$target" 2>/dev/null || true
     rm -rf -- "$target" || true
   fi
 }
@@ -178,7 +179,10 @@ check_metadata_json() {
       ;;
   esac
 
-  jq_prog="$(jq_banned_crates_filter)"
+  if ! jq_prog="$(jq_banned_crates_filter)"; then
+    printf 'ERROR: failed to build banned-crates jq filter\n' >&2
+    return 2
+  fi
   if ! banned="$(jq -r "[.packages[].name] | ${jq_prog}" "$meta_file" 2>/dev/null)"; then
     printf 'ERROR: jq failed while scanning metadata JSON: %s\n' "$meta_file" >&2
     return 2
@@ -231,14 +235,20 @@ check_cargo_lock() {
     printf 'ERROR (vacuity): failed to parse Cargo.lock: %s\n' "$lock_file" >&2
     return 2
   }
-  pkg_count="$(jq -r 'length' <<<"$names_json" 2>/dev/null || echo 0)"
+  if ! pkg_count="$(jq -r 'length' <<<"$names_json" 2>/dev/null)"; then
+    printf 'ERROR (vacuity): failed to count Cargo.lock packages: %s\n' "$lock_file" >&2
+    return 2
+  fi
   case "$pkg_count" in
     ''|*[!0-9]*|0)
       printf 'ERROR (vacuity): Cargo.lock parsed 0 packages: %s\n' "$lock_file" >&2
       return 2
       ;;
   esac
-  jq_prog="$(jq_banned_crates_filter)"
+  if ! jq_prog="$(jq_banned_crates_filter)"; then
+    printf 'ERROR: failed to build banned-crates jq filter\n' >&2
+    return 2
+  fi
   if ! banned="$(jq -r "$jq_prog" <<<"$names_json" 2>/dev/null)"; then
     printf 'ERROR: jq failed while scanning Cargo.lock: %s\n' "$lock_file" >&2
     return 2
@@ -350,11 +360,15 @@ norm_ws_path() {
 check_cargo_toml() {
   local toml_file="$1" oracle_dir="$2" parsed saw_ws=0 m_count=0 e_count=0
   local has_oracle_exclude=0 viol=0 kind val norm oracle_manifest
+  local raw_manifests="" oracle_manifests="" grep_rc=0
   if [ ! -r "$toml_file" ] || [ ! -s "$toml_file" ]; then
     printf 'ERROR (vacuity): Cargo.toml missing, unreadable, or empty: %s\n' "$toml_file" >&2
     return 2
   fi
-  parsed="$(parse_workspace_arrays "$toml_file")"
+  if ! parsed="$(parse_workspace_arrays "$toml_file")"; then
+    printf 'ERROR: failed to parse Cargo.toml workspace arrays: %s\n' "$toml_file" >&2
+    return 2
+  fi
   while IFS=$'\t' read -r kind val; do
     case "$kind" in
       WS) saw_ws=1 ;;
@@ -384,17 +398,40 @@ check_cargo_toml() {
   fi
 
   # When tests/oracle exists on disk with Cargo.toml manifest(s), every manifest
-  # under tests/oracle must be isolated from the root workspace: either
-  # "tests/oracle" is listed in root [workspace].exclude OR the nested manifest
-  # declares its own [workspace] table (detaching it with its own Cargo.lock).
-  if [ -d "$oracle_dir" ] && [ "$has_oracle_exclude" -ne 1 ]; then
-    while IFS= read -r oracle_manifest; do
-      [ -n "$oracle_manifest" ] || continue
-      if ! grep -Eq '^[[:space:]]*\[workspace\][[:space:]]*(#.*)?$' "$oracle_manifest"; then
-        printf 'FAIL: %s is neither in root [workspace].exclude nor detached by its own [workspace] table\n' "$oracle_manifest"
-        viol=1
+  # under tests/oracle (including symlinked manifests) must be isolated from the
+  # root workspace: either "tests/oracle" is listed in root [workspace].exclude
+  # OR the nested manifest declares its own [workspace] table.
+  if { [ -d "$oracle_dir" ] || [ -L "$oracle_dir" ]; } && [ "$has_oracle_exclude" -ne 1 ]; then
+    if [ ! -r "$oracle_dir" ] || [ ! -x "$oracle_dir" ]; then
+      printf 'ERROR: oracle directory unreadable: %s\n' "$oracle_dir" >&2
+      return 2
+    fi
+    if ! raw_manifests="$(find -L "$oracle_dir" -name Cargo.toml -type f 2>/dev/null)"; then
+      printf 'ERROR: failed to scan oracle directory: %s\n' "$oracle_dir" >&2
+      return 2
+    fi
+    if [ -n "$raw_manifests" ]; then
+      if ! oracle_manifests="$(LC_ALL=C sort <<<"$raw_manifests")"; then
+        printf 'ERROR: failed to sort oracle manifests for: %s\n' "$oracle_dir" >&2
+        return 2
       fi
-    done < <(find "$oracle_dir" -name Cargo.toml -type f | LC_ALL=C sort)
+      while IFS= read -r oracle_manifest; do
+        [ -n "$oracle_manifest" ] || continue
+        if [ ! -r "$oracle_manifest" ]; then
+          printf 'ERROR: unreadable oracle manifest: %s\n' "$oracle_manifest" >&2
+          return 2
+        fi
+        grep -Eq '^[[:space:]]*\[workspace\][[:space:]]*(#.*)?$' "$oracle_manifest"
+        grep_rc=$?
+        if [ "$grep_rc" -eq 1 ]; then
+          printf 'FAIL: %s is neither in root [workspace].exclude nor detached by its own [workspace] table\n' "$oracle_manifest"
+          viol=1
+        elif [ "$grep_rc" -ne 0 ]; then
+          printf 'ERROR: grep failed reading oracle manifest: %s\n' "$oracle_manifest" >&2
+          return 2
+        fi
+      done <<<"$oracle_manifests"
+    fi
   fi
 
   if [ "$viol" -ne 0 ]; then
@@ -406,16 +443,31 @@ check_cargo_toml() {
 
 # strip_yaml_comments FILE -> prints "<line_no>\t<non_comment_code>" for every
 # line with non-whitespace code remaining after quote-aware comment stripping.
+# Preserves quote state across lines inside YAML block scalars (|, >) and
+# multi-line YAML quoted scalars so `#` inside an open multi-line string never
+# hides trailing commands on the closing line.
 strip_yaml_comments() {
   local yml_file="$1"
   awk '
-    function strip_comment(s,    i, c, prev, q, out) {
-      q = ""; out = ""
+    BEGIN {
+      in_block = 0
+      block_indent = -1
+      q = ""
+    }
+    function strip_comment(s,    i, c, prev, out) {
+      out = ""
+      # preserve_quote_state
       for (i = 1; i <= length(s); i++) {
         c = substr(s, i, 1)
         prev = (i > 1) ? substr(s, i - 1, 1) : ""
         if (q == "") {
-          if (c == "\"" || c == "\047") {
+          if (in_block && c == "\\" && i < length(s)) {
+            out = out c substr(s, i + 1, 1)
+            i++
+          } else if (in_block && c == "\047" && prev == "$") {
+            q = "$\047"
+            out = out c
+          } else if ((c == "\"" || c == "\047") && (in_block || i == 1 || prev ~ /[ \t:\-,\[{]/)) {
             q = c
             out = out c
           } else if (c == "#" && (i == 1 || prev == " " || prev == "\t")) {
@@ -431,9 +483,21 @@ strip_yaml_comments() {
           } else if (c == "\"") {
             q = ""
           }
+        } else if (q == "$\047") {
+          out = out c
+          if (c == "\\" && i < length(s)) {
+            i++
+            out = out substr(s, i, 1)
+          } else if (c == "\047") {
+            q = ""
+          }
         } else {
           out = out c
-          if (c == "\047") {
+          if (in_block) {
+            if (c == "\047") {
+              q = ""
+            }
+          } else if (c == "\047") {
             if (substr(s, i + 1, 1) == "\047") {
               i++
               out = out "\047"
@@ -446,7 +510,29 @@ strip_yaml_comments() {
       return out
     }
     {
+      match($0, /^[ ]*/)
+      indent = RLENGTH
+      is_blank = ($0 ~ /^[[:space:]]*$/)
+      if (in_block && !is_blank && indent <= block_indent) {
+        in_block = 0
+        block_indent = -1
+        q = ""
+      }
       code = strip_comment($0)
+      if (!in_block && q == "") {
+        if (code ~ /:[[:space:]]*[|>]([+-]?[0-9]*|[0-9]*[+-]?)[[:space:]]*$/) {
+          in_block = 1
+          if (code ~ /^[ ]*-[ ]+/) {
+            match(code, /^[ ]*-[ ]+/)
+            block_indent = RLENGTH
+          } else {
+            block_indent = indent
+          }
+        } else if (code ~ /^[ ]*-[ ]+[|>]([+-]?[0-9]*|[0-9]*[+-]?)[[:space:]]*$/) {
+          in_block = 1
+          block_indent = indent
+        }
+      }
       if (code ~ /[^[:space:]]/) {
         printf "%d\t%s\n", NR, code
       }
@@ -462,14 +548,27 @@ check_ci_workflow() {
     printf 'ERROR (vacuity): CI workflow missing, unreadable, or empty: %s\n' "$yml_file" >&2
     return 2
   fi
-  stripped="$(strip_yaml_comments "$yml_file")"
-  code_lines="$(printf '%s\n' "$stripped" | grep -c . || true)"
-  if [ -z "$stripped" ] || [ "${code_lines:-0}" -eq 0 ]; then
+  if ! stripped="$(strip_yaml_comments "$yml_file")"; then
+    printf 'ERROR: failed to strip YAML comments from %s\n' "$yml_file" >&2
+    return 2
+  fi
+  if [ -z "$stripped" ]; then
     printf 'ERROR (vacuity): CI workflow has 0 non-comment lines: %s\n' "$yml_file" >&2
     return 2
   fi
+  if ! code_lines="$(awk 'NF { n++ } END { print n + 0 }' <<<"$stripped")"; then
+    printf 'ERROR: failed to count non-comment lines in %s\n' "$yml_file" >&2
+    return 2
+  fi
+  case "$code_lines" in
+    ''|*[!0-9]*|0)
+      printf 'ERROR (vacuity): CI workflow has 0 non-comment lines: %s\n' "$yml_file" >&2
+      return 2
+      ;;
+  esac
 
-  hits="$(awk -F'\t' '
+  if ! hits="$(PVSHACL_YML_FILE="$yml_file" awk -F'\t' '
+    BEGIN { f = ENVIRON["PVSHACL_YML_FILE"] }
     {
       ln = $1
       code = substr($0, length(ln) + 2)
@@ -492,7 +591,10 @@ check_ci_workflow() {
         printf "%s:%s\t/bin/shacl\t%s\n", f, ln, code
       }
     }
-  ' f="$yml_file" <<<"$stripped")"
+  ' <<<"$stripped")"; then
+    printf 'ERROR: awk failed while scanning CI workflow: %s\n' "$yml_file" >&2
+    return 2 # awk_hits_fail_closed
+  fi
 
   if [ -n "$hits" ]; then
     while IFS=$'\t' read -r loc pat snippet; do
@@ -705,6 +807,34 @@ TOML
   rc=$?
   assert_case "tests/oracle Cargo.toml isolated via own [workspace] table" 0 "OK:" "$rc" "$out"
 
+  mkdir -p "${td}/external_rdf" "${td}/oracle_symlink"
+  cat >"${td}/external_rdf/Cargo.toml" <<'TOML'
+[package]
+name = "ont-oracle-symlinked"
+version = "0.0.0"
+
+[dependencies]
+oxrdf = "0.2"
+TOML
+  ln -s "${td}/external_rdf/Cargo.toml" "${td}/oracle_symlink/Cargo.toml"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/oracle_symlink" 2>&1)"
+  rc=$?
+  assert_case "tests/oracle symlinked Cargo.toml with RDF crate caught" 1 "detached" "$rc" "$out"
+
+  mkdir -p "${td}/oracle_unreadable"
+  chmod 000 "${td}/oracle_unreadable"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/oracle_unreadable" 2>&1)"
+  rc=$?
+  chmod 700 "${td}/oracle_unreadable"
+  assert_case "unreadable tests/oracle directory fails closed (rc=2)" 2 "unreadable" "$rc" "$out"
+
+  mkdir -p "${td}/oracle_unreadable_sub/nested"
+  chmod 000 "${td}/oracle_unreadable_sub/nested"
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/oracle_unreadable_sub" 2>&1)"
+  rc=$?
+  chmod 700 "${td}/oracle_unreadable_sub/nested"
+  assert_case "unreadable subdir inside tests/oracle fails closed (find -L)" 2 "failed to scan" "$rc" "$out"
+
   # 4. Forbidden parity harness references in ci.yml -> rc=1
   cat >"${td}/ci_shacl_parity.yml" <<'YML'
 jobs:
@@ -773,6 +903,60 @@ YML
   rc=$?
   assert_case "planted make shacl-parity in ci/sections.yml" 1 "shacl-parity" "$rc" "$out"
 
+  # Multi-line quoted strings inside run: | with #-leading line followed by command
+  cat >"${td}/ci_multiline_dq.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - name: sneaky double quote
+        run: |
+          echo "hello
+          # not a comment " && make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_multiline_dq.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "multi-line double-quoted run: | with # line + make shacl-parity" 1 "shacl-parity" "$rc" "$out"
+
+  cat >"${td}/ci_multiline_sq.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - name: sneaky single quote
+        run: |
+          echo 'hello
+          # not a comment ' && make shacl-parity
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_multiline_sq.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "multi-line single-quoted run: | with # line + make shacl-parity" 1 "shacl-parity" "$rc" "$out"
+
+  cat >"${td}/ci_multiline_yaml_dq.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - run: "echo hi
+          # still inside yaml double-quoted scalar
+          && make shacl-parity"
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_multiline_yaml_dq.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "multi-line YAML double-quoted scalar with # + make shacl-parity" 1 "shacl-parity" "$rc" "$out"
+
+  cat >"${td}/ci_plain_apostrophe_clean.yml" <<'YML'
+jobs:
+  p:
+    steps:
+      - name: The PR's own check
+      # shacl-parity comment only after plain scalar apostrophe
+        run: |
+          echo "ok"
+          # shacl-parity comment only inside run block
+          echo done
+YML
+  out="$(bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/ci_plain_apostrophe_clean.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "plain scalar apostrophe + closed-quote block comment stays clean" 0 "OK:" "$rc" "$out"
+
   # 5. Static-only mode (Cargo.lock)
   out="$(bash "$SELF_PATH" --static-only --cargo-lock "${td}/clean_lock.toml" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
   rc=$?
@@ -831,10 +1015,26 @@ LOCK
   rc=$?
   assert_case "vacuity: empty Cargo.lock in static-only mode" 2 "vacuity" "$rc" "$out"
 
+  # Failing awk during CI workflow scan must fail closed (rc=2)
+  local real_awk
+  real_awk="$(command -v awk)"
+  mkdir -p "${td}/fail_awk_bin"
+  cat >"${td}/fail_awk_bin/awk" <<EOF
+#!/usr/bin/env bash
+if [ -n "\${PVSHACL_YML_FILE:-}" ]; then
+  exit 1
+fi
+exec "${real_awk}" "\$@"
+EOF
+  chmod +x "${td}/fail_awk_bin/awk"
+  out="$(PATH="${td}/fail_awk_bin:${PATH}" bash "$SELF_PATH" --metadata-json "${td}/clean_meta.json" --cargo-toml "${td}/clean_cargo.toml" --ci-yml "${td}/clean_ci.yml" --oracle-dir "${td}/no_oracle" 2>&1)"
+  rc=$?
+  assert_case "failing awk in check_ci_workflow fails closed (rc=2)" 2 "awk failed" "$rc" "$out"
+
   _rm_tmp_dir "$td"
 
   printf 'check_pvshacl_ci_boundary self-test: %s passed, %s failed\n' "$passed" "$fails"
-  [ "$fails" -eq 0 ] && [ "$passed" -ge 30 ]
+  [ "$fails" -eq 0 ] && [ "$passed" -ge 47 ]
 }
 
 run_mutants() {
@@ -870,17 +1070,20 @@ m2_drop_shacl_parity	s/code ~ \/shacl-parity\//code ~ \/never_matches_sp\//
 m3_drop_jena_tee	s/code ~ \/jena-tee\//code ~ \/never_matches_jt\//
 m4_drop_jena_home	s/code ~ \/JENA_HOME\//code ~ \/never_matches_jh\//
 m5_drop_oracle_member	s/tests\/oracle\|tests\/oracle\/\*/never_matches_oracle/
-m6_drop_oracle_isolation	s/if \[ -d "\$oracle_dir" \] && \[ "\$has_oracle_exclude" -ne 1 \]; then/if false; then/
+m6_drop_oracle_isolation	s/if \{ \[ -d "\$oracle_dir" \] \|\| \[ -L "\$oracle_dir" \]; \} && \[ "\$has_oracle_exclude" -ne 1 \]; then/if false; then/
 m7_drop_zero_pkg_vacuity	s/''\|\*\[!0-9\]\*\|0\)/''|*[!0-9]*)/
 m8_drop_comment_strip	s/else if \(c == "#" && \(i == 1 \|\| prev == " " \|\| prev == "\\t"\)\) \{/else if (0) {/
 m9_drop_bin_shacl	s/code ~ \/\\\/bin\\\/shacl/code ~ \/never_matches_shacl/
 m10_drop_apache_jena	s/code ~ \/apache-jena\//code ~ \/never_matches_aj\//
 m11_drop_oracle_path_meta	s/\(\^\|\/\)tests\/oracle\(\/\|\$\)/^never_matches_oracle_path$/
+m12_drop_multiline_quote_state	s/# preserve_quote_state/q = ""/
+m13_drop_find_follow_symlinks	s/find -L "\$oracle_dir"/find "\$oracle_dir"/
+m14_drop_awk_hits_rc_check	s/return 2 # awk_hits_fail_closed/hits=""/
 MUTANTS
 
   _rm_tmp_dir "$td"
   printf 'check_pvshacl_ci_boundary mutants: %s/%s killed\n' "$((n - bad))" "$n"
-  [ "$bad" -eq 0 ] && [ "$n" -ge 11 ]
+  [ "$bad" -eq 0 ] && [ "$n" -ge 14 ]
 }
 
 main() {
