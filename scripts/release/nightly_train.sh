@@ -30,7 +30,7 @@
 #   C is taken instead.
 #
 # THE VERDICT covers exactly what release day enforces today: autopilot.sh steps wait..dryrun (deep build checks,
-#   dogfood + preflight R5, the model matrix R7, readiness R8, the milestone cut, clean-room on the tag, the release
+#   preflight R5 (dogfood lane retired, NIGHTLY-001), the model matrix R7, readiness R8, the milestone cut, clean-room on the tag, the release
 #   assets, preflight R1-R8, the publish dry run). Lanes nobody produces nightly yet are listed, so they print
 #   not_measured: the verdict is NOT RELEASABLE until a producer exists for each. The other lanes are information
 #   only, coverage included (operator ruling C291.1: the coverage floor does not gate this release). LAB lanes
@@ -108,7 +108,6 @@ deep-nodefault;verdict;autopilot deep: cargo check --workspace --no-default-feat
 deep-examples;verdict;autopilot deep: cargo build --workspace --examples;.github/workflows/examples-nightly.yml;^(schedule|workflow_dispatch)$;^examples$
 deep-bins-build;verdict;autopilot deep: all-bins cargo build --locked --release;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;-unknown-linux-gnu on 
 deep-bins-smoke;lab;LAB #5148, owner aprender-cd: autopilot deep: nightly_manifest.py smoke;.github/workflows/deep-nightly.yml;^(schedule|workflow_dispatch)$;^deep-bins-smoke$
-dogfood;lab;LAB #5149, owner aprender-cd: dogfood.sh --phase nightly (R5 refuses its receipt);.github/workflows/dogfood-nightly.yml;^(schedule|workflow_dispatch)$;^dogfood$
 models;verdict;models_t1.sh GPU-host ladder legs, preflight R7;.github/workflows/models-nightly.yml;^(schedule|workflow_dispatch)$;^models$
 readiness;lab;LAB #5150, owner aprender-cd: release_readiness.sh, preflight R8;.github/workflows/readiness-nightly.yml;^workflow_run$;^readiness$
 milestone;verdict;check_milestone_cut.sh --must-carry;.github/workflows/release-gates-nightly.yml;^(schedule|workflow_dispatch)$;^milestone$
@@ -906,7 +905,7 @@ self_test() {
         env NIGHTLY_TRAIN_FAULT=judge bash "$SCRIPT_PATH" --from "$d" --out "$tmp/out" --now 2026-10-04T06:00:00Z
     row the_trap_line_is_recorded 0 "NOT RELEASABLE: nightly-train, judge" "" -- cat "$tmp/out/2026-10-04/line"
     st_verdict_lanes_are_release_day_checks() { printf "verdict=%s;lab=%s;coverage=%s\n" "$(printf "%s\n" "$LANES" | awk -F ";" "\$2 == \"verdict\" { printf \"%s%s\", s, \$1; s = \" \" }")" "$(printf "%s\n" "$LANES" | awk -F ";" "\$2 == \"lab\" { printf \"%s%s\", s, \$1; s = \" \" }")" "$(printf "%s\n" "$LANES" | awk -F ";" "\$1 == \"coverage\" { print \$2 }")"; }
-    row verdict_lanes_are_release_day_checks 0 "verdict=ci-main deep-doctests deep-nodefault deep-examples deep-bins-build models milestone cleanroom-gpu preflight;lab=deep-bins-smoke dogfood readiness cleanroom-cpu assets publish-dryrun edge;coverage=info" "" -- \
+    row verdict_lanes_are_release_day_checks 0 "verdict=ci-main deep-doctests deep-nodefault deep-examples deep-bins-build models milestone cleanroom-gpu preflight;lab=deep-bins-smoke readiness cleanroom-cpu assets publish-dryrun edge;coverage=info" "" -- \
         st_verdict_lanes_are_release_day_checks
     st_norm() {
         printf '{"workflows":[{"node_id":"WA","path":".github/workflows/a.yml"},{"node_id":"WC","path":".github/workflows/c.yml"}]}\n' > "$tmp/wf.json"
@@ -1477,7 +1476,7 @@ m85_models_job_misnamed	s/^INRUN_MODELS="models"$/INRUN_MODELS="rehearse"/
 m86_night_c_is_main_head	s/want="\$(cut -f 3 "\$raw\/night")"/want=""/
 m87_any_event_is_a_night	s/select((.event == "schedule" or .event == "workflow_dispatch") and /select(/
 m110_dispatched_night_dropped	s/select((.event == "schedule" or .event == "workflow_dispatch") and /select(.event == "schedule" and /
-m111_lanes_schedule_only	/^dogfood;lab;/s/;\^(schedule|workflow_dispatch)\$;/;^schedule$;/
+m111_lanes_schedule_only	/^deep-bins-smoke;lab;/s/;\^(schedule|workflow_dispatch)\$;/;^schedule$;/
 m112_lanes_run_pick_schedule_only	s/(\$4 == "schedule" || \$4 == "workflow_dispatch") \&\& \$7 > t/\$4 == "schedule" \&\& \$7 > t/
 m88_running_night_counts	s/elif \$r.status != "completed" then/elif false then/
 m89_stale_night_counts	s/>= 86400 then/>= 864000000 then/

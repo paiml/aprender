@@ -405,8 +405,16 @@ impl Brick for Checkbox {
         let aria_label = presentar_core::html::escape_html(
             self.accessible_name_value.as_deref().unwrap_or(&self.label),
         );
+        let label_html = if self.label.is_empty() {
+            String::new()
+        } else {
+            format!(
+                r#"<label for="{test_id}">{}</label>"#,
+                presentar_core::html::escape_html(&self.label)
+            )
+        };
         format!(
-            r#"<input type="checkbox" class="brick-checkbox" data-testid="{test_id}" aria-label="{aria_label}"{checked}{disabled}/>"#
+            r#"<input id="{test_id}" type="checkbox" class="brick-checkbox" data-testid="{test_id}" aria-label="{aria_label}"{checked}{disabled}/>{label_html}"#
         )
     }
 

@@ -4,7 +4,9 @@
 # release-readiness-v1 SHACL shape through scripts/release/release_readiness.sh: the models-t1 receipts, the dogfood
 # receipt, and the surface of an apr built from that commit. This workflow runs THAT command, with the same inputs,
 # on a main commit. Its inputs come from the two producers that measure them on the same commit:
-#   dogfood-receipt  artifact of dogfood-nightly.yml (the dogfood lane, #4672)
+#   dogfood-receipt  previously uploaded by dogfood-nightly.yml (#4672, stopped by #7279 on 2026-11-19 and
+#                    retired in NIGHTLY-001 slice 1 / #8000); absent until readiness-nightly.yml is retired or
+#                    re-pointed in a follow-up (contracts/release-readiness-v1.yaml requires release:dogfoodReceipt)
 #   models-t1        artifact of the models lane's producer (#4721)
 # Each completion of either producer triggers a run. A run that does not find BOTH artifacts, uploaded by main runs
 # of this repository at that exact commit, skips `readiness`, and a skipped job is not_measured to the judge, never a
@@ -17,7 +19,7 @@ name: readiness-nightly
 
 on:
   workflow_run:
-    workflows: [dogfood-nightly, models-nightly]
+    workflows: [models-nightly]
     types: [completed]
     branches: [main]
   workflow_dispatch:

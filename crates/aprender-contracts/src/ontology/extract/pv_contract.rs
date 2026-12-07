@@ -283,7 +283,10 @@ mod tests {
         let mut g = Graph::new();
         extract_one(&mut g, "a", "contracts/a.yaml", &doc);
         let s = iri("contract", "a");
-        assert_eq!(g.instances_of(&ont("Contract")), vec![s.as_str()]);
+        assert_eq!(
+            g.instances_of(&ont("Contract")),
+            vec![&Term::iri(s.clone())]
+        );
         assert_eq!(g.objects(&s, &ont("id"))[0].as_literal().unwrap().0, "a");
         assert_eq!(
             g.objects(&s, &ont("kind"))[0].as_literal().unwrap().0,
@@ -430,10 +433,13 @@ mod tests {
         let none: serde_yaml::Value = serde_yaml::from_str("name: n\n").expect("yaml");
         extract_one(&mut g, "bare", "contracts/bare.yaml", &none);
         let at = |t: &str| crate::ontology::shapes::instances_closed(&g, &entity_class(t));
-        assert_eq!(at("study"), vec![iri("contract", "s")]);
+        assert_eq!(at("study"), vec![Term::iri(iri("contract", "s"))]);
         assert_eq!(
             at("claim"),
-            vec![iri("contract", "c1"), iri("contract", "c2")]
+            vec![
+                Term::iri(iri("contract", "c1")),
+                Term::iri(iri("contract", "c2"))
+            ]
         );
         // ont:Contract still selects all four — the new class is additive, not a re-typing.
         assert_eq!(g.instances_of(&ont("Contract")).len(), 4);

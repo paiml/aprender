@@ -488,7 +488,10 @@ mod tests {
         }
         let a = iri("model", "aaaa");
         assert_eq!(g.instances_of(&model("Model")).len(), 2);
-        assert_eq!(g.instances_of(&model("RequiredModel")), vec![a.as_str()]);
+        assert_eq!(
+            g.instances_of(&model("RequiredModel")),
+            vec![&Term::iri(a.clone())]
+        );
         assert_eq!(g.objects(&a, &model("backend")).len(), 2);
         assert_eq!(
             g.objects(&a, &model("contract"))[0].as_iri(),
@@ -505,7 +508,7 @@ mod tests {
         emit_file(&mut g, "c", "models/m.gguf", &bytes).expect("emitted");
         let sha = hex(&Sha256::digest(&bytes));
         let s = iri("model", &sha);
-        assert_eq!(g.instances_of(&model("Model")), vec![s.as_str()]);
+        assert_eq!(g.instances_of(&model("Model")), vec![&Term::iri(s.clone())]);
         assert_eq!(
             g.objects(&s, &model("arch"))[0].as_literal().map(|l| l.0),
             Some("qwen35")

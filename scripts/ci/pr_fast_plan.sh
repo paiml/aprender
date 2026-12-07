@@ -6,11 +6,13 @@
 # Writes OUTDIR/mode.txt, OUTDIR/crates.txt and OUTDIR/tests.txt (SOME: the non-gated test targets of direct crates).
 #   ALL   the whole workspace (pr_fast_cargo.sh states the commands). Root Cargo.toml, Cargo.lock, toolchain,
 #         .cargo/, .github/, ci/, scripts/, a crate manifest, build.rs or non-.rs crate file, a CORE crate, a
-#         build-input contract or doc, an empty diff, and ANY path that cannot be mapped to a package.
+#         build-input contract/doc/evidence file, an empty diff, and ANY path that cannot be mapped to a package.
 #   SOME  crates.txt holds "<package> direct|dep <lib,bin,test>": the changed packages (direct) and their direct
 #         and transitive reverse dependencies (dep), from scripts/affected_set.sh and cargo metadata.
 #         Root src/**.rs and tests/**.rs map to the root package `aprender`; a contracts/ change owes
-#         aprender-contracts (direct), aprender-contracts-cli and aprender-core.
+#         aprender-contracts (direct), aprender-contracts-cli and aprender-core; a non-embedded evidence/ change
+#         owes all EVIDENCE_READERS from scripts/affected_set.sh (marking aprender-contracts and/or aprender direct
+#         when present in EVIDENCE_READERS, preserving ALL-mode root --tests parity).
 #   NONE  only docs/, .claude/ or root *.md changed: nothing to compile.
 # aprender-gpu and aprender-cuda-edge are dropped, as in CI's workspace-test. A diff whose only changed packages
 # are those two is ALL, never an empty pass.
@@ -50,7 +52,7 @@ fi
 : > "$out/rest.txt"
 : > "$out/direct.txt"
 : > "$out/extra.txt"
-docs_only=1 root_src=0 contracts=0
+docs_only=1 root_src=0 contracts=0 evidence=0
 while IFS= read -r f; do
   case "$f" in
     docs/* | .claude/*) echo "$f" >> "$out/rest.txt"; continue ;;
@@ -64,6 +66,7 @@ while IFS= read -r f; do
     src/*.rs) root_src=1; echo aprender >> "$out/direct.txt" ;;
     tests/*.rs) echo aprender >> "$out/direct.txt" ;;
     contracts/*) contracts=1; echo "$f" >> "$out/rest.txt" ;;
+    evidence/*) evidence=1; echo "$f" >> "$out/rest.txt" ;;
     *) echo "$f" >> "$out/rest.txt" ;;
   esac
 done < "$out/changed.txt"
@@ -87,6 +90,40 @@ done < "$out/rest.txt"
 if [ "$contracts" = 1 ]; then
   echo aprender-contracts >> "$out/direct.txt"
   printf '%s\n' aprender-contracts-cli aprender-core >> "$out/extra.txt"
+fi
+if [ "$evidence" = 1 ]; then
+  if [ -n "${AFFECTED_EVIDENCE_READERS+x}" ]; then
+    ev_raw="$AFFECTED_EVIDENCE_READERS"
+  else
+    ev_raw="$(sed -n 's/^EVIDENCE_READERS="${AFFECTED_EVIDENCE_READERS:-\(.*\)}"$/\1/p' "$here/affected_set.sh")" \
+      || finish ALL "cannot read EVIDENCE_READERS from affected_set.sh: fail closed"
+  fi
+  ev_lines="$(tr '[:space:]' '\n' <<< "$ev_raw")" || finish ALL "cannot split EVIDENCE_READERS: fail closed"
+  ev_rc=0
+  ev_nonempty="$(grep -v '^$' <<< "$ev_lines")" || ev_rc=$?
+  [ "$ev_rc" -le 1 ] || finish ALL "grep failed parsing EVIDENCE_READERS: fail closed"
+  [ -n "$ev_nonempty" ] || finish ALL "EVIDENCE_READERS is empty: fail closed"
+  ev_list="$(sort -u <<< "$ev_nonempty")" || finish ALL "sort failed deduplicating EVIDENCE_READERS: fail closed"
+  [ -n "$ev_list" ] || finish ALL "EVIDENCE_READERS is empty: fail closed"
+  ev_json="$(jq -Rs 'split("\n") | map(select(. != ""))' <<< "$ev_list")" \
+    || finish ALL "cannot serialize EVIDENCE_READERS for metadata validation"
+  ev_ok="$(jq -r --argjson ev "$ev_json" '
+    (.packages | map(.name)) as $m
+    | if (($ev | length) > 0) and ((($ev - $m) | length) == 0) then "OK" else "BAD" end' "$meta_file")" \
+    || finish ALL "cannot validate EVIDENCE_READERS against cargo metadata"
+  [ "$ev_ok" = OK ] || finish ALL "EVIDENCE_READERS contains a non-workspace crate: fail closed"
+  ev_buildable="$(sed '/^aprender-gpu$/d; /^aprender-cuda-edge$/d' <<< "$ev_list")" \
+    || finish ALL "cannot filter GPU exclusions from EVIDENCE_READERS: fail closed"
+  [ -n "$ev_buildable" ] || finish ALL "EVIDENCE_READERS has no buildable crate after GPU exclusions: fail closed"
+  while IFS= read -r er; do
+    grep -qx -- "$er" "$out/affected.txt" || finish ALL "evidence reader $er missing from affected_set output: fail closed"
+  done <<< "$ev_buildable"
+  if grep -qx -- aprender-contracts <<< "$ev_buildable"; then
+    echo aprender-contracts >> "$out/direct.txt"
+  fi
+  if grep -qx -- aprender <<< "$ev_buildable"; then
+    echo aprender >> "$out/direct.txt"
+  fi
 fi
 if [ "$root_src" = 1 ]; then
   jq -r '(.packages | map({name, deps: [.dependencies[].name]})) as $p

@@ -18,7 +18,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # Pure-Rust physics, Yoshida 4th-order integrator, Jidoka guards, EMCs, and OrbitCamera3D.
 # default-features = false avoids native-only zstd so wasm32-unknown-unknown compiles cleanly.
-simular = { path = "../aprender-simulate", version = "0.76.0", package = "aprender-simulate", default-features = false }
+simular = { path = "../aprender-simulate", version = "0.76.1", package = "aprender-simulate", default-features = false }
 
 # Browser WebGL2 + DOM glue: gated on wasm32 so native `cargo test` compiles with zero web-sys deps.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -60,7 +60,7 @@ web-sys = { version = "0.3", features = [
 # Browser E2E harness deps: native-only and gated behind `browser-e2e` so
 # default `cargo test` stays fast and avoids pulling chromiumoxide into pr-light.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-jugar-probar = { path = "../aprender-test-lib", version = "0.76.0", package = "aprender-test-lib", default-features = false, features = ["browser"], optional = true }
+jugar-probar = { path = "../aprender-test-lib", version = "0.76.1", package = "aprender-test-lib", default-features = false, features = ["browser"], optional = true }
 tokio = { version = "1", default-features = false, features = ["net", "io-util", "macros", "rt-multi-thread", "sync", "time"], optional = true }
 
 [features]

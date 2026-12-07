@@ -337,10 +337,17 @@ impl Brick for Image {
     }
 
     fn to_html(&self) -> String {
+        let test_id =
+            presentar_core::html::escape_html(self.test_id_value.as_deref().unwrap_or("image"));
+        let alt_text = if self.alt.is_empty() {
+            self.accessible_name_value.as_deref().unwrap_or("")
+        } else {
+            &self.alt
+        };
         format!(
-            r#"<img class="brick-image" src="{}" alt="{}" />"#,
+            r#"<img class="brick-image" data-testid="{test_id}" src="{}" alt="{}" />"#,
             presentar_core::html::escape_html(&self.source),
-            presentar_core::html::escape_html(&self.alt)
+            presentar_core::html::escape_html(alt_text)
         )
     }
 

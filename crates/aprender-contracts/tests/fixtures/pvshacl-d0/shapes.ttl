@@ -1,0 +1,19 @@
+@prefix sh:  <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex:  <http://example.org/> .
+
+ex:ItemShape a sh:NodeShape ;
+  sh:targetClass ex:Item ;
+  sh:property [
+    sh:path ex:score ;
+    sh:datatype xsd:integer ;
+    sh:maxInclusive 10 ;
+    sh:severity sh:Violation ;
+    sh:message "score exceeds ceiling 10" ;
+  ] ;
+  sh:property [
+    sh:path ex:note ;
+    sh:maxLength 5 ;
+    sh:severity sh:Warning ;
+    sh:message "note exceeds advisory length 5" ;
+  ] .

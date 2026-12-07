@@ -20,7 +20,7 @@ pk() { # name dir kinds(space separated) deps...
 }
 {
   pk aprender "" "lib bin test"
-  for c in aprender-core aprender-compute aprender-contracts aprender-contracts-cli aprender-gpu aprender-cuda-edge; do
+  for c in aprender-core aprender-compute aprender-contracts aprender-contracts-cli aprender-gpu aprender-cuda-edge apr-cli aprender-ci-tools aprender-orchestrate aprender-qa-cli aprender-review-experiment aprender-serve aprender-test-lib; do
     pk "$c" "crates/$c" "lib test"
   done
   pk leaf crates/leaf "lib test"
@@ -40,7 +40,7 @@ plan() { # BASE HEAD -> $t/out
 }
 got() { # "MODE name:role ..." sorted
   local m; m="$(cat "$t/out/mode.txt")"
-  echo "$m $(awk '{print $1 ":" $2}' "$t/out/crates.txt" | sort | paste -sd' ')" | sed 's/ *$//'
+  echo "$m $(awk '{print $1 ":" $2}' "$t/out/crates.txt" | LC_ALL=C sort | paste -sd' ')" | sed 's/ *$//'
 }
 check_head() { # name want
   if plan "$BASE" HEAD && [ "$(got)" = "$2" ]; then ok; else no "$1: want [$2] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
@@ -61,6 +61,113 @@ row "root test fixture is unmapped" ALL tests/fixtures/x.json
 row "contracts yaml" "SOME aprender-contracts-cli:dep aprender-contracts:direct aprender-core:dep" contracts/x-v1.yaml
 row "contracts binding" ALL contracts/binding.yaml
 row "contracts build input" ALL contracts/kernel-fusion-v1.yaml
+EV="apr-cli:dep aprender-ci-tools:dep aprender-contracts-cli:dep aprender-contracts:direct aprender-core:dep aprender-orchestrate:dep aprender-qa-cli:dep aprender-review-experiment:dep aprender-serve:dep aprender-test-lib:dep"
+row "evidence json" "SOME $EV" evidence/crux/0.76.0/lambda-gpu.json
+row "evidence build input" ALL evidence/verbs/refusals.json
+row "evidence plus docs" "SOME $EV" docs/a.md evidence/crux/0.76.0/lambda-gpu.json
+row "evidence plus crate" "SOME $EV leaf:direct mid:dep top:dep" evidence/crux/0.76.0/lambda-gpu.json crates/leaf/src/lib.rs
+row "evidence plus unknown" ALL evidence/crux/0.76.0/lambda-gpu.json somewhere/else.bin
+row "evidence plus root Cargo.toml" ALL evidence/crux/0.76.0/lambda-gpu.json Cargo.toml
+row "evidence plus root Makefile" ALL evidence/crux/0.76.0/lambda-gpu.json Makefile
+row "evidence plus root test fixture" ALL evidence/crux/0.76.0/lambda-gpu.json tests/fixtures/x.json
+row "evidence plus root src" "SOME $EV aprender:direct rootdep:dep" evidence/crux/0.76.0/lambda-gpu.json src/lib.rs
+# empty/stale/excluded-only EVIDENCE_READERS fail closed to ALL on evidence-only diffs
+mkdir -p "$R/evidence/crux/0.76.0"; echo x > "$R/evidence/crux/0.76.0/lambda-gpu.json"
+G add -A -f; G commit -qm ev
+# default evidence diff emits aprender-contracts integration test target in tests.txt
+if plan "$BASE" HEAD && grep -qx 'aprender-contracts test' "$t/out/tests.txt"; then ok
+else no "default evidence diff tests.txt missing aprender-contracts test: $(cat "$t/out/tests.txt" 2>/dev/null)"; fi
+# when aprender is in EVIDENCE_READERS, aprender is marked direct (preserving ALL-mode root --tests parity),
+# emits aprender test in tests.txt, and does not spuriously promote aprender-contracts to direct
+if AFFECTED_EVIDENCE_READERS="aprender apr-cli" plan "$BASE" HEAD \
+  && [ "$(got)" = "SOME apr-cli:dep aprender-contracts:dep aprender:direct" ] \
+  && grep -qx 'aprender test' "$t/out/tests.txt" \
+  && ! grep -q '^aprender-contracts ' "$t/out/tests.txt"; then ok
+else no "evidence with aprender reader: want [SOME apr-cli:dep aprender-contracts:dep aprender:direct + aprender test] got [$(got 2>/dev/null)] tests=[$(tr '\n' ';' <"$t/out/tests.txt" 2>/dev/null)]"; fi
+# when EVIDENCE_READERS omits both aprender-contracts and aprender on an evidence-only diff, do not inject aprender-contracts as direct; fail closed to ALL
+if AFFECTED_EVIDENCE_READERS="apr-cli" plan "$BASE" HEAD && [ "$(got)" = ALL ]; then ok
+else no "evidence without aprender-contracts/aprender direct fails closed to ALL: got [$(got 2>/dev/null)]"; fi
+# when EVIDENCE_READERS omits aprender-contracts beside a changed crate, aprender-contracts stays dep (not direct)
+echo x >> "$R/crates/leaf/src/lib.rs"; G add -A -f; G commit -qm evleaf
+if AFFECTED_EVIDENCE_READERS="apr-cli" plan "$BASE" HEAD \
+  && [ "$(got)" = "SOME apr-cli:dep aprender-contracts:dep leaf:direct mid:dep top:dep" ]; then ok
+else no "evidence without aprender-contracts beside leaf: want [SOME apr-cli:dep aprender-contracts:dep leaf:direct mid:dep top:dep] got [$(got 2>/dev/null)]"; fi
+G reset -q --hard HEAD~1
+for case_spec in \
+  "empty EVIDENCE_READERS|" \
+  "whitespace EVIDENCE_READERS|   " \
+  "stale EVIDENCE_READERS|no-such-crate-8049" \
+  "partially stale EVIDENCE_READERS|apr-cli no-such-crate-8049" \
+  "excluded-only EVIDENCE_READERS|aprender-gpu"; do
+  cname="${case_spec%%|*}"
+  cval="${case_spec#*|}"
+  if AFFECTED_EVIDENCE_READERS="$cval" plan "$BASE" HEAD && [ "$(got)" = ALL ]; then ok
+  else no "$cname: want [ALL] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
+done
+# pr_fast_plan.sh line 104: jq failure during EVIDENCE_READERS metadata validation fails closed to ALL with "cannot validate"
+mkdir -p "$t/fakejq"
+real_jq="$(command -v jq)"
+cat > "$t/fakejq/jq" <<EOF
+#!/usr/bin/env bash
+has_ev=0 has_file=0
+for a in "\$@"; do
+  [ "\$a" = "ev" ] && has_ev=1
+  [ "\$a" = "$t/meta.json" ] && has_file=1
+done
+if [ "\$has_ev" = 1 ] && [ "\$has_file" = 1 ]; then
+  echo "jq: simulated metadata validation failure" >&2
+  exit 5
+fi
+exec "$real_jq" "\$@"
+EOF
+chmod +x "$t/fakejq/jq"
+if PATH="$t/fakejq:$PATH" plan "$BASE" HEAD && [ "$(got)" = ALL ] && grep -q 'cannot validate EVIDENCE_READERS against cargo metadata' "$t/plan.log"; then ok
+else no "cannot validate EVIDENCE_READERS: want [ALL + cannot validate] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
+# pr_fast_plan.sh line 109: affected_set.sh omitting a buildable EVIDENCE_READERS crate fails closed to ALL with "reader ... missing"
+mkdir -p "$t/stub/ci"
+cp "$here/pr_fast_plan.sh" "$t/stub/ci/pr_fast_plan.sh"
+cat > "$t/stub/affected_set.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "aprender-contracts"
+STUB
+chmod +x "$t/stub/affected_set.sh"
+rm -rf -- "${t:?}/out"
+if ( cd "$R" && AFFECTED_META="$t/meta.json" AFFECTED_ROOT="$R" AFFECTED_EVIDENCE_READERS="apr-cli aprender-serve" bash "$t/stub/ci/pr_fast_plan.sh" "$BASE" HEAD "$t/out" ) > "$t/plan.log" 2>&1 \
+  && [ "$(got)" = ALL ] && grep -q 'evidence reader apr-cli missing from affected_set output' "$t/plan.log"; then ok
+else no "evidence reader missing from affected_set output: want [ALL + reader missing] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
+# pr_fast_plan.sh: grep rc=2 and sort failure while parsing EVIDENCE_READERS must fail closed to ALL (never masked by || true)
+cat > "$t/stub/affected_set.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' aprender-contracts apr-cli aprender-serve
+STUB
+chmod +x "$t/stub/affected_set.sh"
+mkdir -p "$t/fakeevgrep" "$t/fakeevsort"
+real_grep="$(command -v grep)"
+cat > "$t/fakeevgrep/grep" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [ "\$a" = '^$' ]; then
+    echo "grep: simulated error" >&2
+    exit 2
+  fi
+done
+exec "$real_grep" "\$@"
+EOF
+cat > "$t/fakeevsort/sort" <<'EOF'
+#!/usr/bin/env bash
+echo "sort: simulated error" >&2
+exit 2
+EOF
+chmod +x "$t/fakeevgrep/grep" "$t/fakeevsort/sort"
+rm -rf -- "${t:?}/out"
+if ( cd "$R" && PATH="$t/fakeevgrep:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT="$R" AFFECTED_EVIDENCE_READERS="apr-cli aprender-serve" bash "$t/stub/ci/pr_fast_plan.sh" "$BASE" HEAD "$t/out" ) > "$t/plan.log" 2>&1 \
+  && [ "$(got)" = ALL ] && grep -q 'grep failed parsing EVIDENCE_READERS' "$t/plan.log"; then ok
+else no "grep rc=2 parsing EVIDENCE_READERS: want [ALL + grep failed] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
+rm -rf -- "${t:?}/out"
+if ( cd "$R" && PATH="$t/fakeevsort:$PATH" AFFECTED_META="$t/meta.json" AFFECTED_ROOT="$R" AFFECTED_EVIDENCE_READERS="apr-cli aprender-serve" bash "$t/stub/ci/pr_fast_plan.sh" "$BASE" HEAD "$t/out" ) > "$t/plan.log" 2>&1 \
+  && [ "$(got)" = ALL ] && grep -q 'sort failed deduplicating EVIDENCE_READERS' "$t/plan.log"; then ok
+else no "sort failure deduplicating EVIDENCE_READERS: want [ALL + sort failed] got [$(got 2>/dev/null)] $(tail -n 3 "$t/plan.log")"; fi
+G reset -q --hard "$BASE"; G clean -qfdx
 row "transitive reverse deps" "SOME $S leaf:direct mid:dep top:dep" crates/leaf/src/lib.rs
 row "crate integration test" "SOME $S mid:direct top:dep" crates/mid/tests/foo.rs
 row "crate manifest" ALL crates/leaf/Cargo.toml

@@ -19,6 +19,7 @@ pub mod list;
 pub mod menu;
 pub mod modal;
 pub mod model_card;
+pub mod prerender;
 pub mod progress_bar;
 pub mod radio_group;
 pub mod row;
@@ -56,6 +57,7 @@ pub use menu::{
 };
 pub use modal::{BackdropBehavior, CloseReason, Modal, ModalClosed, ModalOpened, ModalSize};
 pub use model_card::{ModelCard, ModelMetric, ModelStatus};
+pub use prerender::{prerender, prerender_with_title};
 pub use progress_bar::{ProgressBar, ProgressMode};
 pub use radio_group::{RadioChanged, RadioGroup, RadioOption, RadioOrientation};
 pub use row::Row;

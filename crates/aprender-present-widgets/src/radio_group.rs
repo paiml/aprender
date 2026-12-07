@@ -529,7 +529,32 @@ impl Brick for RadioGroup {
     }
 
     fn to_html(&self) -> String {
-        r#"<div class="brick-radiogroup"></div>"#.to_string()
+        let test_id = presentar_core::html::escape_html(
+            self.test_id_value.as_deref().unwrap_or("radio-group"),
+        );
+        let aria_label =
+            presentar_core::html::escape_html(self.accessible_name_value.as_deref().unwrap_or(""));
+        let items: String = self
+            .options
+            .iter()
+            .enumerate()
+            .map(|(i, opt)| {
+                let val = presentar_core::html::escape_html(&opt.value);
+                let lbl = presentar_core::html::escape_html(&opt.label);
+                let checked = if self.selected == Some(i) {
+                    " checked"
+                } else {
+                    ""
+                };
+                let disabled = if opt.disabled { " disabled" } else { "" };
+                format!(
+                    r#"<input id="{test_id}-{i}" type="radio" name="{test_id}" value="{val}"{checked}{disabled} /><label for="{test_id}-{i}">{lbl}</label>"#
+                )
+            })
+            .collect();
+        format!(
+            r#"<div role="radiogroup" class="brick-radiogroup" data-testid="{test_id}" aria-label="{aria_label}">{items}</div>"#
+        )
     }
 
     fn to_css(&self) -> String {
