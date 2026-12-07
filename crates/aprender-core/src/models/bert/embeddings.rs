@@ -114,9 +114,19 @@ impl BertEmbeddings {
 mod tests {
     use super::*;
 
+    /// Preserves MiniLM-L6 `hidden_dim = 384` and covers fixture token IDs up to 3456
+    /// while reducing the word-embedding allocation from 47 MiB to 6 MiB per test.
+    fn test_config() -> BertConfig {
+        BertConfig {
+            vocab_size: 4096,
+            max_position_embeddings: 16,
+            ..BertConfig::minilm_l6()
+        }
+    }
+
     #[test]
     fn embeddings_shape_correct() {
-        let config = BertConfig::minilm_l6();
+        let config = test_config();
         let emb = BertEmbeddings::new(&config);
         let input_ids = vec![101u32, 2024, 102];
         let token_type_ids = vec![0u32, 0, 0];
@@ -127,7 +137,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "must have the same length")]
     fn embeddings_mismatched_ids_panics() {
-        let config = BertConfig::minilm_l6();
+        let config = test_config();
         let emb = BertEmbeddings::new(&config);
         emb.forward(&[101u32, 2024], &[0u32]);
     }
@@ -135,7 +145,7 @@ mod tests {
     #[test]
     fn embeddings_handles_paired_input() {
         // [CLS] q [SEP] p [SEP] — cross-encoder layout
-        let config = BertConfig::minilm_l6();
+        let config = test_config();
         let emb = BertEmbeddings::new(&config);
         let input_ids = vec![101u32, 2024, 102, 3456, 102];
         // token_type 0 for query, 1 for passage
@@ -152,7 +162,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "out of range for slice")]
     fn embeddings_out_of_range_id_panics_without_a_pre_check() {
-        let config = BertConfig::minilm_l6();
+        let config = test_config();
         let emb = BertEmbeddings::new(&config);
         let _ = emb.forward(&[101u32, 999_999, 102], &[0u32, 0, 0]);
     }

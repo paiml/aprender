@@ -87,34 +87,11 @@ fn has_sibling_repos() -> bool {
         .any(|name| parent.join(name).join("Cargo.toml").exists())
 }
 
-/// Returns true if sibling repos have enough git history for commit-ref scanning.
-/// Shallow clones (`--depth 1`) have too few commits for KAIZEN/C-* pattern discovery.
-fn siblings_have_history() -> bool {
-    let root = repo_root();
-    let parent = match root.parent() {
-        Some(p) => p,
-        None => return false,
-    };
-    // Check a known sibling — if its log has < 10 commits, history is too shallow.
-    let output = std::process::Command::new("git")
-        .args(["rev-list", "--count", "HEAD"])
-        .current_dir(parent.join("aprender"))
-        .output();
-    match output {
-        Ok(o) if o.status.success() => {
-            let count: usize = String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .parse()
-                .unwrap_or(0);
-            count >= 10
-        }
-        _ => false,
-    }
-}
-
 #[test]
 fn discover_real_sibling_projects() {
-    if !has_sibling_repos() { return; }
+    if !has_sibling_repos() {
+        return;
+    }
     let root = repo_root();
     let parent = root.parent().unwrap();
     let projects = discover_projects(parent, &root);
@@ -127,10 +104,87 @@ fn discover_real_sibling_projects() {
     );
 }
 
+/// Hermetic 4-project sibling fixture (`aprender`, `trueno`, `entrenar`, `bashrs`) so cross-project
+/// index tests run deterministically in CI and worktree layouts without scanning 100+ unrelated
+/// sibling worktrees into RAM.
+fn shared_real_xp_index() -> &'static CrossProjectIndex {
+    static INDEX: std::sync::LazyLock<(tempfile::TempDir, CrossProjectIndex)> =
+        std::sync::LazyLock::new(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let self_dir = tmp.path().join("self");
+            std::fs::create_dir_all(&self_dir).unwrap();
+
+            for name in ["aprender", "trueno", "entrenar", "bashrs"] {
+                let dir = tmp.path().join(name);
+                std::fs::create_dir_all(dir.join("src")).unwrap();
+                std::fs::write(
+                    dir.join("Cargo.toml"),
+                    format!("[package]\nname = \"{name}\"\n"),
+                )
+                .unwrap();
+            }
+
+            let aprender = tmp.path().join("aprender");
+            std::fs::create_dir_all(aprender.join("contracts/aprender")).unwrap();
+            std::fs::write(
+                aprender.join("contracts/aprender/binding.yaml"),
+                "version: 1.0.0\ntarget_crate: aprender\nbindings:\n- contract: softmax-kernel-v1.yaml\n  equation: softmax\n  module_path: aprender::nn::softmax\n  function: softmax\n  status: implemented\n",
+            )
+            .unwrap();
+            std::fs::write(
+                aprender.join("src/lib.rs"),
+                concat!(
+                    "#[contract(\"metrics-regression-v1\", equation = \"r_squared\")]\n",
+                    "pub fn r2() {}\n",
+                    "#[contract(\"softmax-kernel-v1\", equation = \"softmax\")]\n",
+                    "pub fn sm() {}\n",
+                    "#[contract(\"rmsnorm-kernel-v1\", equation = \"rmsnorm\")]\n",
+                    "pub fn rn() {}\n",
+                    "#[contract(\"silu-kernel-v1\", equation = \"silu\")]\n",
+                    "pub fn sl() {}\n",
+                    "#[contract(\"gelu-kernel-v1\", equation = \"gelu\")]\n",
+                    "pub fn gl() {}\n",
+                    "#[contract(\"rope-kernel-v1\", equation = \"rope\")]\n",
+                    "pub fn rp() {}\n",
+                ),
+            )
+            .unwrap();
+
+            std::fs::write(
+                tmp.path().join("trueno/src/lib.rs"),
+                "// KAIZEN-015: fused softmax kernel\npub fn fused() {}\n",
+            )
+            .unwrap();
+
+            // Seed one commit with a KAIZEN ref so `scan_commit_refs` is exercised deterministically.
+            let _ = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&aprender)
+                .status();
+            let _ = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "--allow-empty",
+                    "-q",
+                    "-m",
+                    "perf: KAIZEN-050 fused kernel",
+                ])
+                .current_dir(&aprender)
+                .status();
+
+            let index = CrossProjectIndex::build(&self_dir);
+            (tmp, index)
+        });
+    &INDEX.1
+}
+
 #[test]
 fn build_cross_project_index() {
-    if !has_sibling_repos() { return; }
-    let index = CrossProjectIndex::build(&repo_root());
+    let index = shared_real_xp_index();
     assert!(index.project_count() > 0, "Should discover projects");
     assert!(
         index.total_call_sites() > 0,
@@ -140,14 +194,12 @@ fn build_cross_project_index() {
 
 #[test]
 fn call_sites_for_known_contract() {
-    if !has_sibling_repos() { return; }
-    let index = CrossProjectIndex::build(&repo_root());
-    // After monorepo consolidation, source moved from src/ to crates/aprender-core/src/.
-    // CrossProjectIndex scans sibling repos' src/ dirs, so call sites for aprender's
-    // contracts may not be found in the monorepo layout (source is nested under crates/).
-    // This test verifies the index builds without error and can query.
-    let _sites = index.call_sites_for("metrics-regression-v1");
-    // Index builds and queries successfully — monorepo-compatible.
+    let index = shared_real_xp_index();
+    let sites = index.call_sites_for("metrics-regression-v1");
+    assert!(
+        !sites.is_empty(),
+        "Should find call sites for metrics-regression-v1"
+    );
 }
 
 /// Hermetic fixture: `<tmp>/self` (the contracts repo) beside `<tmp>/aprender`
@@ -158,7 +210,11 @@ fn binding_fixture() -> tempfile::TempDir {
     std::fs::create_dir_all(tmp.path().join("self")).unwrap();
     let consumer = tmp.path().join("aprender");
     std::fs::create_dir_all(consumer.join("contracts/aprender")).unwrap();
-    std::fs::write(consumer.join("Cargo.toml"), "[package]\nname = \"aprender\"\n").unwrap();
+    std::fs::write(
+        consumer.join("Cargo.toml"),
+        "[package]\nname = \"aprender\"\n",
+    )
+    .unwrap();
     std::fs::write(
         consumer.join("contracts/aprender/binding.yaml"),
         "version: 1.0.0\ntarget_crate: aprender\nbindings:\n- contract: softmax-kernel-v1.yaml\n  equation: softmax\n  module_path: aprender::nn::softmax\n  function: softmax\n  status: implemented\n",
@@ -178,8 +234,7 @@ fn binding_refs_for_aprender() {
 
 #[test]
 fn kaizen_refs_in_trueno() {
-    if !has_sibling_repos() { return; }
-    let index = CrossProjectIndex::build(&repo_root());
+    let index = shared_real_xp_index();
     let refs = index.kaizen_refs_for("KAIZEN-015");
     assert!(!refs.is_empty(), "Should find KAIZEN-015 in trueno");
 }
@@ -199,7 +254,10 @@ fn parse_contract_annotation_line() {
 fn find_binding_path_real() {
     // The real in-tree binding of this monorepo, no sibling dirs involved.
     let bp = find_binding_path(&repo_root(), "aprender");
-    assert!(bp.is_some(), "Should find contracts/aprender/binding.yaml in-tree");
+    assert!(
+        bp.is_some(),
+        "Should find contracts/aprender/binding.yaml in-tree"
+    );
     let tmp = binding_fixture();
     let bp = find_binding_path(&tmp.path().join("aprender"), "aprender");
     assert!(bp.is_some(), "Should find fixture in-tree binding.yaml");
@@ -207,26 +265,28 @@ fn find_binding_path_real() {
 
 #[test]
 fn call_sites_for_unknown_contract() {
-    let index = CrossProjectIndex::build(&repo_root());
+    let tmp = binding_fixture();
+    let index = CrossProjectIndex::build(&tmp.path().join("self"));
     let sites = index.call_sites_for("nonexistent-contract-v1");
     assert!(sites.is_empty());
 }
 
 #[test]
 fn cross_project_index_accessors() {
-    if !has_sibling_repos() { return; }
-    let index = CrossProjectIndex::build(&repo_root());
-    assert!(index.project_count() >= 4, "Should find aprender, trueno, entrenar, bashrs");
-    assert!(index.total_call_sites() > 5, "aprender has many contract annotations");
+    let index = shared_real_xp_index();
+    assert!(
+        index.project_count() >= 4,
+        "Should find aprender, trueno, entrenar, bashrs"
+    );
+    assert!(
+        index.total_call_sites() > 5,
+        "aprender has many contract annotations"
+    );
 }
 
 #[test]
 fn commit_refs_discovered() {
-    if !has_sibling_repos() { return; }
-    // Shallow clones (CI `--depth 1`) have too few commits for
-    // `git log` to find KAIZEN-NNN / C-*-NNN patterns.
-    if !siblings_have_history() { return; }
-    let index = CrossProjectIndex::build(&repo_root());
+    let index = shared_real_xp_index();
     let total_commit_refs: usize = index.commit_refs.values().map(Vec::len).sum();
     assert!(
         total_commit_refs > 0,
@@ -236,15 +296,16 @@ fn commit_refs_discovered() {
 
 #[test]
 fn commit_refs_for_unknown() {
-    let index = CrossProjectIndex::build(&repo_root());
+    let tmp = binding_fixture();
+    let index = CrossProjectIndex::build(&tmp.path().join("self"));
     let refs = index.commit_refs_for("NONEXISTENT-999");
     assert!(refs.is_empty());
 }
 
 #[test]
 fn build_with_extra_project() {
-    if !has_sibling_repos() { return; }
-    let root = repo_root();
+    let tmp = binding_fixture();
+    let root = tmp.path().join("self");
     // Build with a non-existent extra path — should not crash
     let index = CrossProjectIndex::build_with_extra(&root, Some(Path::new("/tmp/nonexistent")));
     assert!(index.project_count() > 0);
@@ -252,12 +313,15 @@ fn build_with_extra_project() {
 
 #[test]
 fn build_with_extra_duplicate() {
-    let root = repo_root();
+    let tmp = binding_fixture();
+    let root = tmp.path().join("self");
     // Build with an extra path that's already discovered — should not duplicate
-    let aprender = root.parent().unwrap().join("aprender");
-    if aprender.exists() {
-        let index = CrossProjectIndex::build_with_extra(&root, Some(&aprender));
-        let aprender_count = index.projects.iter().filter(|p| p.name == "aprender").count();
-        assert_eq!(aprender_count, 1, "Should not duplicate aprender");
-    }
+    let aprender = tmp.path().join("aprender");
+    let index = CrossProjectIndex::build_with_extra(&root, Some(&aprender));
+    let aprender_count = index
+        .projects
+        .iter()
+        .filter(|p| p.name == "aprender")
+        .count();
+    assert_eq!(aprender_count, 1, "Should not duplicate aprender");
 }

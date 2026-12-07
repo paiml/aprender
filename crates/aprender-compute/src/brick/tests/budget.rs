@@ -168,13 +168,16 @@ fn test_compute_brick_budget_method() {
 
 #[test]
 fn test_compute_brick_enforce_budget_fail() {
-    let brick = ComputeBrick::new(DotOp::new(1000000)) // Very large to take time
+    // 16K scalar dot (~5+ us) exceeds a 1e15 tok/s (1e-9 us/tok -> 0.016 ns total)
+    // budget by >100,000x without allocating 8 MiB.
+    let n = 16_384;
+    let brick = ComputeBrick::new(DotOp::new(n))
         .budget_tok_per_sec(1e15) // Impossibly high target
         .backend(Backend::Scalar)
         .enforce_budget(true);
 
-    let a: Vec<f32> = (0..1000000).map(|i| i as f32).collect();
-    let b: Vec<f32> = (0..1000000).map(|i| i as f32).collect();
+    let a: Vec<f32> = (0..n).map(|i| i as f32).collect();
+    let b: Vec<f32> = (0..n).map(|i| i as f32).collect();
     let result = brick.run((a, b));
 
     // Should fail due to budget exceeded

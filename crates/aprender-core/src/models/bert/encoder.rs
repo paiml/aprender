@@ -81,7 +81,13 @@ mod tests {
 
     #[test]
     fn encoder_preserves_shape() {
-        let config = BertConfig::minilm_l6();
+        // Preserves MiniLM-L6 6-layer / 12-head / 4x-FFN topology without ~260 MiB weights+tape.
+        let config = BertConfig {
+            hidden_dim: 48,
+            num_heads: 12,
+            intermediate_dim: 192,
+            ..BertConfig::minilm_l6()
+        };
         let encoder = BertEncoder::new(&config);
         assert_eq!(encoder.num_layers(), 6);
 
@@ -94,7 +100,13 @@ mod tests {
 
     #[test]
     fn encoder_handles_bert_base_dims() {
-        let config = BertConfig::default();
+        // Preserves BERT-base 12-layer / 12-head / 4x-FFN topology without ~1.7 GiB weights+tape.
+        let config = BertConfig {
+            hidden_dim: 48,
+            num_heads: 12,
+            intermediate_dim: 192,
+            ..BertConfig::default()
+        };
         let encoder = BertEncoder::new(&config);
         assert_eq!(encoder.num_layers(), 12);
 

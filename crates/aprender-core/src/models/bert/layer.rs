@@ -94,9 +94,18 @@ impl BertLayer {
 mod tests {
     use super::*;
 
+    fn test_config() -> BertConfig {
+        BertConfig {
+            hidden_dim: 48,
+            num_heads: 12,
+            intermediate_dim: 192,
+            ..BertConfig::minilm_l6()
+        }
+    }
+
     #[test]
     fn bert_layer_preserves_shape() {
-        let config = BertConfig::minilm_l6();
+        let config = test_config();
         let layer = BertLayer::new(&config);
         let seq_len = 5;
         let h = config.hidden_dim;
@@ -107,7 +116,7 @@ mod tests {
 
     #[test]
     fn bert_layer_handles_long_seq() {
-        let config = BertConfig::minilm_l6();
+        let config = test_config();
         let layer = BertLayer::new(&config);
         let seq_len = 128;
         let h = config.hidden_dim;

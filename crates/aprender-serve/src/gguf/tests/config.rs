@@ -354,11 +354,11 @@ fn test_imp_101b_causal_attention_softmax_normalized() {
 /// IMP-101c: KV cache initializes correctly
 #[test]
 fn test_imp_101c_kv_cache_initialization() {
-    let cache = OwnedQuantizedKVCache::new(12, 768, 2048);
+    let cache = OwnedQuantizedKVCache::new(4, 64, 128);
 
     assert_eq!(cache.len(), 0, "IMP-101c: New cache should be empty");
     assert!(cache.is_empty(), "IMP-101c: is_empty should return true");
-    assert_eq!(cache.max_len(), 2048, "IMP-101c: max_len should match");
+    assert_eq!(cache.max_len(), 128, "IMP-101c: max_len should match");
 }
 
 /// IMP-101c: KV cache from config
@@ -367,13 +367,13 @@ fn test_imp_101c_kv_cache_from_config() {
     let config = GGUFConfig {
         architecture: "test".to_string(),
         constraints: crate::gguf::ArchConstraints::from_architecture("test"),
-        hidden_dim: 512,
-        intermediate_dim: 2048,
-        num_layers: 6,
-        num_heads: 8,
-        num_kv_heads: 8,
-        vocab_size: 32000,
-        context_length: 2048,
+        hidden_dim: 64,
+        intermediate_dim: 128,
+        num_layers: 2,
+        num_heads: 4,
+        num_kv_heads: 4,
+        vocab_size: 256,
+        context_length: 128,
         eps: 1e-5,
         rope_type: 0,
         rope_theta: 10000.0,
@@ -383,10 +383,10 @@ fn test_imp_101c_kv_cache_from_config() {
         eos_token_id: None,
     };
 
-    let cache = OwnedQuantizedKVCache::from_config(&config, 1024);
+    let cache = OwnedQuantizedKVCache::from_config(&config, 64);
 
     assert_eq!(cache.len(), 0);
-    assert_eq!(cache.max_len(), 1024);
+    assert_eq!(cache.max_len(), 64);
 }
 
 /// IMP-101c: KV cache append and retrieve

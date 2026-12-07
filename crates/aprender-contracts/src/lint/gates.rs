@@ -317,16 +317,24 @@ fn map_audit_rule(rule: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) fn shared_real_contracts() -> &'static (Vec<(String, Contract)>, Vec<(String, String)>) {
+    static CACHE: std::sync::LazyLock<(Vec<(String, Contract)>, Vec<(String, String)>)> =
+        std::sync::LazyLock::new(|| {
+            let _guard = super::full_repo_gate_lock();
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
+            load_contracts(&dir)
+        });
+    &CACHE
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn contracts_dir() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts")
-    }
-
     #[test]
     fn load_contracts_real() {
-        let (contracts, errors) = load_contracts(&contracts_dir());
+        let (contracts, errors) = shared_real_contracts();
         assert!(contracts.len() > 100, "Expected 100+ contracts");
         assert!(errors.is_empty(), "No parse errors expected: {errors:?}");
     }
@@ -361,30 +369,30 @@ mod tests {
 
     #[test]
     fn validate_gate_passes() {
-        let (contracts, errors) = load_contracts(&contracts_dir());
-        let (result, _findings) = run_validate_gate(&contracts, &errors);
+        let (contracts, errors) = shared_real_contracts();
+        let (result, _findings) = run_validate_gate(contracts, errors);
         assert!(result.passed);
     }
 
     #[test]
     fn audit_gate_passes() {
-        let (contracts, _) = load_contracts(&contracts_dir());
-        let (result, _findings) = run_audit_gate(&contracts);
+        let (contracts, _) = shared_real_contracts();
+        let (result, _findings) = run_audit_gate(contracts);
         assert!(result.passed);
     }
 
     #[test]
     fn score_gate_passes_zero_threshold() {
-        let (contracts, _) = load_contracts(&contracts_dir());
-        let (result, findings) = run_score_gate(&contracts, None, 0.0);
+        let (contracts, _) = shared_real_contracts();
+        let (result, findings) = run_score_gate(contracts, None, 0.0);
         assert!(result.passed);
         assert!(findings.is_empty());
     }
 
     #[test]
     fn score_gate_fails_high_threshold() {
-        let (contracts, _) = load_contracts(&contracts_dir());
-        let (result, findings) = run_score_gate(&contracts, None, 0.99);
+        let (contracts, _) = shared_real_contracts();
+        let (result, findings) = run_score_gate(contracts, None, 0.99);
         assert!(!result.passed);
         assert!(!findings.is_empty());
         assert!(findings.iter().all(|f| f.rule_id == "PV-SCR-001"));

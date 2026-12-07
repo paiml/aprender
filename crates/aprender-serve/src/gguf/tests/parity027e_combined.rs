@@ -1,4 +1,3 @@
-
 /// PARITY-027e: Combined GPU optimization coverage
 #[test]
 #[cfg(feature = "gpu")]
@@ -113,9 +112,9 @@ fn test_parity028b_scheduler_creation() {
 
     // Create scheduler with 32 slots (optimal for GPU batch threshold)
     let num_slots = 32;
-    let num_layers = 32;
-    let hidden_dim = 2560;
-    let max_seq_len = 2048;
+    let num_layers = 2;
+    let hidden_dim = 64;
+    let max_seq_len = 32;
 
     let scheduler = ContinuousBatchScheduler::new(num_slots, num_layers, hidden_dim, max_seq_len);
 
@@ -150,7 +149,7 @@ fn test_parity028c_request_submission() {
 
     use crate::gguf::ContinuousBatchScheduler;
 
-    let scheduler = ContinuousBatchScheduler::new(4, 32, 2560, 2048);
+    let scheduler = ContinuousBatchScheduler::new(4, 2, 64, 32);
 
     println!("  Submitting requests to scheduler...");
 
@@ -197,7 +196,7 @@ fn test_parity028d_completion_and_recycling() {
 
     use crate::gguf::ContinuousBatchScheduler;
 
-    let scheduler = ContinuousBatchScheduler::new(4, 32, 2560, 2048);
+    let scheduler = ContinuousBatchScheduler::new(4, 2, 64, 32);
 
     // Fill all slots
     let _id1 = scheduler.submit(vec![1], 10, 0.7, 40).expect("test");

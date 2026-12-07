@@ -200,12 +200,13 @@ fn ft_apr_gguf_export_hard_fails_when_head_dim_and_num_heads_absent() {
     let apr_path = dir.path().join("model.apr");
     let gguf_path = dir.path().join("model.gguf");
 
-    // hidden=q_dim=1536 (Qwen2-1.5B), kv_dim=256. NO head_dim, NO num_heads.
-    let hidden = 1536usize;
-    let q_dim = 1536usize;
-    let kv_dim = 256usize;
-    let inter = 8960usize;
-    let vocab = 512usize;
+    // hidden=q_dim=128 (divisible by both 64 and 128 — same head_dim ambiguity
+    // as Qwen2-1.5B q_dim=1536), kv_dim=64. NO head_dim, NO num_heads.
+    let hidden = 128usize;
+    let q_dim = 128usize;
+    let kv_dim = 64usize;
+    let inter = 256usize;
+    let vocab = 256usize;
 
     let metadata = metadata_light("no-head-dim", vocab); // head_dim stays None
     let mut writer = AprV2Writer::new(metadata);

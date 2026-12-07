@@ -1,4 +1,3 @@
-
 /// M33: llama.cpp Completion Endpoint (IMP-086)
 /// Target: /completion returns generated text (llama.cpp compatible)
 ///
@@ -154,17 +153,17 @@ fn test_imp_088_gqa_config_num_kv_heads() {
         intermediate_dim: 8960,
         eps: 1e-6,
         rope_theta: 10000.0,
-            explicit_head_dim: None,
-            layer_types: None,
-            linear_key_head_dim: None,
-            linear_value_head_dim: None,
-            linear_num_key_heads: None,
-            linear_num_value_heads: None,
-            linear_conv_kernel_dim: None,
-            constraints: None,
-    num_experts: None,
-    num_experts_per_tok: None,
-    expert_intermediate_size: None,
+        explicit_head_dim: None,
+        layer_types: None,
+        linear_key_head_dim: None,
+        linear_value_head_dim: None,
+        linear_num_key_heads: None,
+        linear_num_value_heads: None,
+        linear_conv_kernel_dim: None,
+        constraints: None,
+        num_experts: None,
+        num_experts_per_tok: None,
+        expert_intermediate_size: None,
     };
 
     assert_eq!(config.num_heads, 12, "IMP-088: Should have 12 Q heads");
@@ -197,17 +196,17 @@ fn test_imp_089_gqa_attention_forward() {
         intermediate_dim: 256,
         eps: 1e-5,
         rope_theta: 10000.0,
-            explicit_head_dim: None,
-            layer_types: None,
-            linear_key_head_dim: None,
-            linear_value_head_dim: None,
-            linear_num_key_heads: None,
-            linear_num_value_heads: None,
-            linear_conv_kernel_dim: None,
-            constraints: None,
-    num_experts: None,
-    num_experts_per_tok: None,
-    expert_intermediate_size: None,
+        explicit_head_dim: None,
+        layer_types: None,
+        linear_key_head_dim: None,
+        linear_value_head_dim: None,
+        linear_num_key_heads: None,
+        linear_num_value_heads: None,
+        linear_conv_kernel_dim: None,
+        constraints: None,
+        num_experts: None,
+        num_experts_per_tok: None,
+        expert_intermediate_size: None,
     };
 
     let mut model = GpuModel::new(config).expect("Failed to create GQA model");
@@ -244,25 +243,25 @@ fn test_imp_090_cpu_embedding_large_vocab() {
     // Buffer size would be: 151936 * 1536 * 4 = 933MB > 256MB wgpu limit
     // Test with smaller but still "large vocab" threshold (>65536)
     let large_vocab_config = GpuModelConfig {
-        vocab_size: 100_000, // Large vocab - requires CPU embedding fallback
-        hidden_dim: 256,     // Smaller hidden_dim for test speed
+        vocab_size: 70_000, // Large vocab (>65536) - requires CPU embedding fallback
+        hidden_dim: 64,     // Compact hidden_dim to keep unit-test RSS bounded
         num_heads: 4,
         num_kv_heads: 4,
         num_layers: 2,
-        intermediate_dim: 512,
+        intermediate_dim: 128,
         eps: 1e-5,
         rope_theta: 10000.0,
-            explicit_head_dim: None,
-            layer_types: None,
-            linear_key_head_dim: None,
-            linear_value_head_dim: None,
-            linear_num_key_heads: None,
-            linear_num_value_heads: None,
-            linear_conv_kernel_dim: None,
-            constraints: None,
-    num_experts: None,
-    num_experts_per_tok: None,
-    expert_intermediate_size: None,
+        explicit_head_dim: None,
+        layer_types: None,
+        linear_key_head_dim: None,
+        linear_value_head_dim: None,
+        linear_num_key_heads: None,
+        linear_num_value_heads: None,
+        linear_conv_kernel_dim: None,
+        constraints: None,
+        num_experts: None,
+        num_experts_per_tok: None,
+        expert_intermediate_size: None,
     };
 
     // This should NOT fail due to GPU buffer limits
@@ -278,7 +277,7 @@ fn test_imp_090_cpu_embedding_large_vocab() {
     let mut model = model_result.expect("test");
 
     // Forward pass should also work with CPU embedding lookup
-    let tokens = vec![0usize, 1000, 50000, 99999]; // Include edge tokens
+    let tokens = vec![0usize, 1000, 50000, 69999]; // Include edge tokens
     let result = model.forward_gpu(&tokens);
 
     assert!(
@@ -290,7 +289,7 @@ fn test_imp_090_cpu_embedding_large_vocab() {
     let logits = result.expect("test");
     assert_eq!(
         logits.len(),
-        tokens.len() * 100_000,
+        tokens.len() * 70_000,
         "IMP-090: Logits should be seq_len * vocab_size"
     );
 

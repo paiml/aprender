@@ -351,7 +351,7 @@ mod gpu_batch_tests {
 
     #[test]
     fn test_continuous_batch_scheduler_new() {
-        let scheduler = ContinuousBatchScheduler::new(4, 12, 768, 512);
+        let scheduler = ContinuousBatchScheduler::new(4, 2, 64, 64);
 
         assert_eq!(scheduler.num_slots, 4);
         assert_eq!(scheduler.empty_count(), 4);

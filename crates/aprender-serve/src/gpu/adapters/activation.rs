@@ -1,4 +1,3 @@
-
 /// SiLU activation: x * sigmoid(x)
 ///
 /// ONE PATH: Delegates to `trueno::silu_scalar` (UCBD §4).
@@ -47,15 +46,15 @@ mod tests {
                 context_length: 2048,
                 rope_theta: 10000.0,
                 eps: 1e-5,
-            eos_token_id: None,
-            ..Default::default()
+                eos_token_id: None,
+                ..Default::default()
             },
-            token_embedding: vec![0.0; 32000 * 2048],
-            output_norm_weight: vec![1.0; 2048],
+            token_embedding: vec![0.0; 64],
+            output_norm_weight: vec![1.0; 64],
             layer_norms: vec![
                 LayerNorms {
-                    attn_norm: vec![1.0; 2048],
-                    ffn_norm: vec![1.0; 2048],
+                    attn_norm: vec![1.0; 64],
+                    ffn_norm: vec![1.0; 64],
                 };
                 22
             ],
@@ -82,8 +81,8 @@ mod tests {
                 context_length: 128,
                 rope_theta: 10000.0,
                 eps: 1e-5,
-            eos_token_id: None,
-            ..Default::default()
+                eos_token_id: None,
+                ..Default::default()
             },
             token_embedding: vec![0.0; 400],
             output_norm_weight: vec![1.0; 4],
@@ -121,8 +120,8 @@ mod tests {
                 context_length: 128,
                 rope_theta: 10000.0,
                 eps: 1e-5,
-            eos_token_id: None,
-            ..Default::default()
+                eos_token_id: None,
+                ..Default::default()
             },
             token_embedding: vec![0.0; 800],
             output_norm_weight: vec![1.0; 8],
@@ -178,8 +177,8 @@ mod tests {
                 context_length: 128,
                 rope_theta: 10000.0,
                 eps: 1e-5,
-            eos_token_id: None,
-            ..Default::default()
+                eos_token_id: None,
+                ..Default::default()
             },
             token_embedding: vec![0.0; 1000 * 256],
             layers: vec![

@@ -35,34 +35,34 @@ mod tests_pmat_107_gqa_metadata {
         // - kv_dim: 2 * 64 = 128
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
 
-        // Embedding layer: [vocab_size, hidden_size]
+        // Embedding layer: [vocab_size, hidden_size] (infer_model_config_from_tensors reads shapes only)
         tensors.insert(
             "model.embed_tokens.weight".to_string(),
-            (vec![0.0; 32000 * 768], vec![32000, 768]),
+            (vec![], vec![32000, 768]),
         );
 
         // Q projection: [q_dim, hidden_size] = [768, 768]
         tensors.insert(
             "model.layers.0.self_attn.q_proj.weight".to_string(),
-            (vec![0.0; 768 * 768], vec![768, 768]),
+            (vec![], vec![768, 768]),
         );
 
         // K projection: [kv_dim, hidden_size] = [128, 768] (GQA: 2 heads, not 12)
         tensors.insert(
             "model.layers.0.self_attn.k_proj.weight".to_string(),
-            (vec![0.0; 128 * 768], vec![128, 768]),
+            (vec![], vec![128, 768]),
         );
 
         // V projection: [kv_dim, hidden_size] = [128, 768]
         tensors.insert(
             "model.layers.0.self_attn.v_proj.weight".to_string(),
-            (vec![0.0; 128 * 768], vec![128, 768]),
+            (vec![], vec![128, 768]),
         );
 
         // Layer 1 (to detect num_layers = 2)
         tensors.insert(
             "model.layers.1.self_attn.q_proj.weight".to_string(),
-            (vec![0.0; 768 * 768], vec![768, 768]),
+            (vec![], vec![768, 768]),
         );
 
         let config = infer_model_config_from_tensors(&tensors);
@@ -102,21 +102,21 @@ mod tests_pmat_107_gqa_metadata {
 
         tensors.insert(
             "model.embed_tokens.weight".to_string(),
-            (vec![0.0; 32000 * 2048], vec![32000, 2048]),
+            (vec![], vec![32000, 2048]),
         );
 
         // Q and K have same first dimension (MHA)
         tensors.insert(
             "model.layers.0.self_attn.q_proj.weight".to_string(),
-            (vec![0.0; 2048 * 2048], vec![2048, 2048]),
+            (vec![], vec![2048, 2048]),
         );
         tensors.insert(
             "model.layers.0.self_attn.k_proj.weight".to_string(),
-            (vec![0.0; 2048 * 2048], vec![2048, 2048]),
+            (vec![], vec![2048, 2048]),
         );
         tensors.insert(
             "model.layers.1.self_attn.q_proj.weight".to_string(),
-            (vec![0.0; 2048 * 2048], vec![2048, 2048]),
+            (vec![], vec![2048, 2048]),
         );
 
         let config = infer_model_config_from_tensors(&tensors).unwrap();
@@ -139,24 +139,24 @@ mod tests_pmat_107_gqa_metadata {
         // hidden_size: 2048, num_heads: 32, head_dim: 64
         tensors.insert(
             "model.embed_tokens.weight".to_string(),
-            (vec![0.0; 32000 * 2048], vec![32000, 2048]),
+            (vec![], vec![32000, 2048]),
         );
 
         // Q: 32 heads * 64 = 2048
         tensors.insert(
             "model.layers.0.self_attn.q_proj.weight".to_string(),
-            (vec![0.0; 2048 * 2048], vec![2048, 2048]),
+            (vec![], vec![2048, 2048]),
         );
 
         // K: 4 heads * 64 = 256 (GQA 8:1)
         tensors.insert(
             "model.layers.0.self_attn.k_proj.weight".to_string(),
-            (vec![0.0; 256 * 2048], vec![256, 2048]),
+            (vec![], vec![256, 2048]),
         );
 
         tensors.insert(
             "model.layers.1.self_attn.q_proj.weight".to_string(),
-            (vec![0.0; 2048 * 2048], vec![2048, 2048]),
+            (vec![], vec![2048, 2048]),
         );
 
         let config = infer_model_config_from_tensors(&tensors).unwrap();
@@ -178,36 +178,24 @@ mod tests_pmat_107_gqa_metadata {
 
         // GGUF embedding: token_embd.weight [hidden_dim, vocab_size] (GGUF order!)
         // HuggingFace would be [vocab_size, hidden_dim] but GGUF is transposed
-        tensors.insert(
-            "token_embd.weight".to_string(),
-            (vec![0.0; 896 * 32000], vec![896, 32000]),
-        );
+        tensors.insert("token_embd.weight".to_string(), (vec![], vec![896, 32000]));
 
         // GGUF Q projection: blk.0.attn_q.weight [q_dim, hidden_dim]
-        tensors.insert(
-            "blk.0.attn_q.weight".to_string(),
-            (vec![0.0; 896 * 896], vec![896, 896]),
-        );
+        tensors.insert("blk.0.attn_q.weight".to_string(), (vec![], vec![896, 896]));
 
         // GGUF K projection: blk.0.attn_k.weight [kv_dim, hidden_dim]
         // Qwen2-0.5B: 896 hidden, 14 heads, 2 KV heads, head_dim=64
         // kv_dim = 2 * 64 = 128
-        tensors.insert(
-            "blk.0.attn_k.weight".to_string(),
-            (vec![0.0; 128 * 896], vec![128, 896]),
-        );
+        tensors.insert("blk.0.attn_k.weight".to_string(), (vec![], vec![128, 896]));
 
         // GGUF MLP: blk.0.ffn_gate.weight [hidden_size, intermediate_size] in GGUF order
         tensors.insert(
             "blk.0.ffn_gate.weight".to_string(),
-            (vec![0.0; 896 * 4864], vec![896, 4864]),
+            (vec![], vec![896, 4864]),
         );
 
         // Layer 1 for num_layers detection
-        tensors.insert(
-            "blk.1.attn_q.weight".to_string(),
-            (vec![0.0; 896 * 896], vec![896, 896]),
-        );
+        tensors.insert("blk.1.attn_q.weight".to_string(), (vec![], vec![896, 896]));
 
         let config = infer_model_config_from_tensors(&tensors);
         assert!(

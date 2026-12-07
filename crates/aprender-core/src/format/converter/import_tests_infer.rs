@@ -1,4 +1,3 @@
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -13,7 +12,7 @@ mod tests {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         tensors.insert(
             "model.embed_tokens.weight".to_string(),
-            (vec![0.0; 32000 * 4096], vec![32000, 4096]),
+            (vec![], vec![32000, 4096]),
         );
 
         let result = infer_embedding_dims(&tensors);
@@ -24,10 +23,7 @@ mod tests {
     fn test_infer_embedding_dims_gguf_order_gh219() {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         // GGUF: [hidden_size, vocab_size] — smaller first
-        tensors.insert(
-            "token_embd.weight".to_string(),
-            (vec![0.0; 4096 * 32000], vec![4096, 32000]),
-        );
+        tensors.insert("token_embd.weight".to_string(), (vec![], vec![4096, 32000]));
 
         let result = infer_embedding_dims(&tensors);
         assert_eq!(result, Some((32000, 4096)));
@@ -36,10 +32,7 @@ mod tests {
     #[test]
     fn test_infer_embedding_dims_wte_gh219() {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
-        tensors.insert(
-            "wte.weight".to_string(),
-            (vec![0.0; 50257 * 768], vec![50257, 768]),
-        );
+        tensors.insert("wte.weight".to_string(), (vec![], vec![50257, 768]));
 
         let result = infer_embedding_dims(&tensors);
         assert_eq!(result, Some((50257, 768)));
@@ -88,10 +81,7 @@ mod tests {
     fn test_count_transformer_layers_gguf_gh219() {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         for i in 0..8 {
-            tensors.insert(
-                format!("blk.{i}.attn_q.weight"),
-                (vec![1.0], vec![1]),
-            );
+            tensors.insert(format!("blk.{i}.attn_q.weight"), (vec![1.0], vec![1]));
         }
 
         assert_eq!(count_transformer_layers(&tensors), 8);
@@ -101,10 +91,7 @@ mod tests {
     fn test_count_transformer_layers_gpt2_gh219() {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         for i in 0..12 {
-            tensors.insert(
-                format!("h.{i}.attn.c_attn.weight"),
-                (vec![1.0], vec![1]),
-            );
+            tensors.insert(format!("h.{i}.attn.c_attn.weight"), (vec![1.0], vec![1]));
         }
 
         assert_eq!(count_transformer_layers(&tensors), 12);
@@ -119,7 +106,10 @@ mod tests {
     #[test]
     fn test_count_transformer_layers_no_layer_tensors_gh219() {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
-        tensors.insert("model.embed_tokens.weight".to_string(), (vec![1.0], vec![1]));
+        tensors.insert(
+            "model.embed_tokens.weight".to_string(),
+            (vec![1.0], vec![1]),
+        );
         tensors.insert("model.norm.weight".to_string(), (vec![1.0], vec![1]));
 
         assert_eq!(count_transformer_layers(&tensors), 0);
@@ -134,7 +124,7 @@ mod tests {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         tensors.insert(
             "model.layers.0.self_attn.q_proj.weight".to_string(),
-            (vec![0.0; 4096 * 4096], vec![4096, 4096]),
+            (vec![], vec![4096, 4096]),
         );
 
         let result = find_projection_dim(&tensors, &["q_proj"]);
@@ -147,7 +137,7 @@ mod tests {
         // GQA: k_proj has smaller output dim
         tensors.insert(
             "model.layers.0.self_attn.k_proj.weight".to_string(),
-            (vec![0.0; 1024 * 4096], vec![1024, 4096]),
+            (vec![], vec![1024, 4096]),
         );
 
         let result = find_projection_dim(&tensors, &["k_proj"]);
@@ -167,7 +157,7 @@ mod tests {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         tensors.insert(
             "model.layers.0.self_attn.q_proj.bias".to_string(),
-            (vec![0.0; 4096], vec![4096]),
+            (vec![], vec![4096]),
         );
 
         // 1D tensor should return None
@@ -258,7 +248,7 @@ mod tests {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         tensors.insert(
             "model.layers.0.mlp.gate_proj.weight".to_string(),
-            (vec![0.0; 4096 * 11008], vec![11008, 4096]),
+            (vec![], vec![11008, 4096]),
         );
 
         let result = infer_intermediate_size_from_tensors(&tensors);
@@ -270,7 +260,7 @@ mod tests {
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         tensors.insert(
             "blk.0.ffn_gate.weight".to_string(),
-            (vec![0.0; 4096 * 11008], vec![4096, 11008]),
+            (vec![], vec![4096, 11008]),
         );
 
         let result = infer_intermediate_size_from_tensors(&tensors);

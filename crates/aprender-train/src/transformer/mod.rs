@@ -24,6 +24,7 @@ pub(crate) mod weights;
 pub mod wgpu_block;
 
 pub use attention::{LoRAProjection, MultiHeadAttention, MultiHeadAttentionWithLoRA};
+pub(crate) use block::TransformerBlock;
 pub use config::{ModelArchitecture, TransformerConfig};
 #[cfg(feature = "cuda")]
 pub use cuda_block::{
@@ -40,6 +41,7 @@ pub use encoder_block::EncoderBlock;
 pub use feedforward::EncoderFeedForward;
 pub use model::Transformer;
 pub use norm::LayerNorm;
+pub(crate) use norm::RMSNorm;
 pub use weights::{load_safetensors_weights, validate_weights, Architecture};
 #[cfg(feature = "gpu")]
 pub use wgpu_block::WgpuForwardPass;

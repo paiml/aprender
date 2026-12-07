@@ -325,12 +325,19 @@ mod tests {
 
     #[test]
     fn test_accumulator_new() {
-        let sizes = PerBlockGradientAccumulator::compute_block_sizes(1024, 256, 4096);
-        let acc = PerBlockGradientAccumulator::new(24, sizes, 32768, 1024);
+        // Synthetic dims exercise full 24-block layout without allocating ~1.6 GiB
+        // (production 350M size arithmetic is verified separately in
+        // test_accumulator_compute_block_sizes_350m).
+        let (hidden, kv, inter, vocab) = (16, 8, 32, 64);
+        let sizes = PerBlockGradientAccumulator::compute_block_sizes(hidden, kv, inter);
+        let acc = PerBlockGradientAccumulator::new(24, sizes, vocab, hidden);
         assert_eq!(acc.num_blocks(), 24);
-        assert_eq!(acc.lm_head_grad.len(), 32768 * 1024);
-        assert_eq!(acc.final_norm_grad.len(), 1024);
-        assert_eq!(acc.embedding_grad.len(), 32768 * 1024);
+        assert_eq!(acc.lm_head_grad.len(), vocab * hidden);
+        assert_eq!(acc.final_norm_grad.len(), hidden);
+        assert_eq!(acc.embedding_grad.len(), vocab * hidden);
+        for (i, &expected_len) in sizes.iter().enumerate() {
+            assert_eq!(acc.block_grads[0].components[i].len(), expected_len);
+        }
     }
 
     #[test]

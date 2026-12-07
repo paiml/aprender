@@ -99,10 +99,19 @@ impl MappedGGUFModel {
         //
         // Reference: llama.cpp llama-mmap.cpp line 424: flags |= MAP_POPULATE
         //            llama.cpp llama-mmap.cpp line 438: POSIX_MADV_RANDOM
+        // In unit tests, skip eager MAP_POPULATE + mlock on multi-GiB real model
+        // files (> 16 MiB) so header-only and streaming tests do not spike process
+        // VmHWM by the entire file size; small synthetic fixtures (<= 16 MiB) keep
+        // eager population so `release_resident_pages` tests observe resident pages.
+        let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let eager_populate = !cfg!(test) || file_len <= 16 * 1024 * 1024;
+        let mut mmap_opts = memmap2::MmapOptions::new();
+        if eager_populate {
+            mmap_opts.populate();
+        }
         // SAFETY: memory-maps the weight file read-only for the lifetime of the returned `Mmap`; the file handle is kept open and the file is not mutated while mapped, so the mapped pages remain valid for reads.
         let mmap = unsafe {
-            memmap2::MmapOptions::new()
-                .populate()
+            mmap_opts
                 .map(&file)
                 .map_err(|e| RealizarError::UnsupportedOperation {
                     operation: "mmap_model_file".to_string(),
@@ -124,7 +133,9 @@ impl MappedGGUFModel {
                 mmap.len(),
                 libc::MADV_RANDOM,
             );
-            libc::mlock(mmap.as_ptr() as *const libc::c_void, mmap.len());
+            if eager_populate {
+                libc::mlock(mmap.as_ptr() as *const libc::c_void, mmap.len());
+            }
         }
 
         // Parse the memory-mapped data

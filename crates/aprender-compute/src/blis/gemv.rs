@@ -666,10 +666,11 @@ mod tests {
         }
     }
 
-    /// Test tiled path with LLM-size dimensions
+    /// Test tiled path with LLM-size output dimension (N = 11008 > GEMV_TILE_THRESHOLD)
     #[test]
     fn test_gemv_tiled_llm_size() {
-        let k = 256; // reduced from 4096 for test speed
+        // K=32 runs 8 full 4-way K-unroll iterations while keeping b at ~1.4 MiB instead of ~11.3 MiB
+        let k = 32;
         let n = 11008;
 
         let a: Vec<f32> = (0..k).map(|i| ((i * 17 + 31) % 1000) as f32 / 1000.0 - 0.5).collect();

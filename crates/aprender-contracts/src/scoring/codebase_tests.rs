@@ -1,33 +1,39 @@
 use super::*;
 
-fn load_contracts_and_binding() -> (Vec<(String, Contract)>, BindingRegistry) {
-    let binding_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../contracts/aprender/binding.yaml");
-    let content = std::fs::read_to_string(binding_path).unwrap();
-    let binding: BindingRegistry = serde_yaml::from_str(&content).unwrap();
+fn load_contracts_and_binding() -> &'static (Vec<(String, Contract)>, BindingRegistry) {
+    static CACHE: std::sync::LazyLock<(Vec<(String, Contract)>, BindingRegistry)> =
+        std::sync::LazyLock::new(|| {
+            let _guard = crate::lint::full_repo_gate_lock();
+            let binding_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../contracts/aprender/binding.yaml");
+            let content = std::fs::read_to_string(binding_path).unwrap();
+            let binding: BindingRegistry = serde_yaml::from_str(&content).unwrap();
 
-    let contracts_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
-    let mut parsed = Vec::new();
-    for entry in std::fs::read_dir(contracts_dir).unwrap().flatten() {
-        let p = entry.path();
-        if p.extension().and_then(|x| x.to_str()) != Some("yaml") {
-            continue;
-        }
-        let Ok(c) = crate::schema::parse_contract(&p) else {
-            continue;
-        };
-        // Binding uses filename WITH .yaml extension as the stem
-        let stem = p.file_name().unwrap().to_str().unwrap().to_string();
-        parsed.push((stem, c));
-    }
-    (parsed, binding)
+            let contracts_dir =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
+            let mut parsed = Vec::new();
+            for entry in std::fs::read_dir(contracts_dir).unwrap().flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|x| x.to_str()) != Some("yaml") {
+                    continue;
+                }
+                let Ok(c) = crate::schema::parse_contract(&p) else {
+                    continue;
+                };
+                // Binding uses filename WITH .yaml extension as the stem
+                let stem = p.file_name().unwrap().to_str().unwrap().to_string();
+                parsed.push((stem, c));
+            }
+            (parsed, binding)
+        });
+    &CACHE
 }
 
 #[test]
 fn score_codebase_with_binding() {
     let (parsed, binding) = load_contracts_and_binding();
     let contracts: Vec<_> = parsed.iter().map(|(s, c)| (s.clone(), c)).collect();
-    let score = score_codebase(&contracts, &binding);
+    let score = score_codebase(&contracts, binding);
     assert!(score.contract_coverage.unwrap_or(-1.0) > 0.0);
     assert!(score.binding_completeness.unwrap_or(-1.0) > 0.0);
     assert!(score.composite > 0.10, "composite={}", score.composite);
@@ -82,7 +88,7 @@ fn empty_binding_scores_low() {
 fn gap_actions_are_populated() {
     let (parsed, binding) = load_contracts_and_binding();
     let contracts: Vec<_> = parsed.iter().map(|(s, c)| (s.clone(), c)).collect();
-    let score = score_codebase(&contracts, &binding);
+    let score = score_codebase(&contracts, binding);
     for gap in &score.top_gaps {
         assert!(!gap.action.is_empty(), "Gap action should not be empty");
         assert!(gap.impact > 0.0, "Gap impact should be positive");
@@ -94,7 +100,7 @@ fn pagerank_weighted_gaps_differ() {
     let (parsed, binding) = load_contracts_and_binding();
     let contracts: Vec<_> = parsed.iter().map(|(s, c)| (s.clone(), c)).collect();
 
-    let without_pr = score_codebase(&contracts, &binding);
+    let without_pr = score_codebase(&contracts, binding);
 
     // Build a synthetic pagerank map where one contract has high pagerank
     let mut pr = HashMap::new();
@@ -104,7 +110,7 @@ fn pagerank_weighted_gaps_differ() {
     // Give softmax-kernel-v1.yaml a very high pagerank
     pr.insert("softmax-kernel-v1.yaml".into(), 0.50);
 
-    let with_pr = score_codebase_with_pagerank(&contracts, &binding, Some(&pr));
+    let with_pr = score_codebase_with_pagerank(&contracts, binding, Some(&pr));
 
     // The dimensions should still be the same regardless of pagerank
     assert!((without_pr.composite - with_pr.composite).abs() < f64::EPSILON);
@@ -144,8 +150,8 @@ fn drift_override_affects_composite() {
     let (parsed, binding) = load_contracts_and_binding();
     let contracts: Vec<_> = parsed.iter().map(|(s, c)| (s.clone(), c)).collect();
 
-    let fresh = super::score_codebase_full(&contracts, &binding, None, Some(1.0));
-    let stale = super::score_codebase_full(&contracts, &binding, None, Some(0.0));
+    let fresh = super::score_codebase_full(&contracts, binding, None, Some(1.0));
+    let stale = super::score_codebase_full(&contracts, binding, None, Some(0.0));
 
     assert!((fresh.drift.unwrap_or(-1.0) - 1.0).abs() < 1e-9);
     assert!((stale.drift.unwrap_or(-1.0) - 0.0).abs() < 1e-9);

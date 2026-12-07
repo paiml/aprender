@@ -146,7 +146,7 @@ fn create_minimal_transformer() -> AprTransformer {
             rope_theta: 10000.0,
             eps: 1e-5,
             eos_token_id: None,
-        ..Default::default()
+            ..Default::default()
         },
         token_embedding: vec![0.0; 64 * 100],
         layers: vec![
@@ -252,7 +252,7 @@ fn test_to_apr_bytes_creates_valid_header() {
     let bytes = result.unwrap();
     // Check APR magic
     assert_eq!(&bytes[0..4], &[0x41, 0x50, 0x52, 0x00]); // APR\0
-    // Check version
+                                                         // Check version
     assert_eq!(bytes[4], 2); // major
     assert_eq!(bytes[5], 0); // minor
 }
@@ -342,12 +342,12 @@ fn test_from_gguf_transformer_preserves_config() {
         config: GGUFConfig {
             architecture: "llama".to_string(),
             constraints: crate::gguf::ArchConstraints::from_architecture("llama"),
-            hidden_dim: 512,
+            hidden_dim: 64,
             num_layers: 4,
             num_heads: 8,
             num_kv_heads: 8,
-            vocab_size: 32000,
-            intermediate_dim: 2048,
+            vocab_size: 256,
+            intermediate_dim: 128,
             context_length: 2048,
             rope_theta: 10000.0,
             eps: 1e-6,
@@ -357,40 +357,40 @@ fn test_from_gguf_transformer_preserves_config() {
             bos_token_id: None,
             eos_token_id: None,
         },
-        token_embedding: vec![0.0; 512 * 32000],
+        token_embedding: vec![0.0; 64 * 256],
         position_embedding: None,
         layers: vec![GGUFTransformerLayer {
-            attn_norm_weight: vec![1.0; 512],
+            attn_norm_weight: vec![1.0; 64],
             attn_norm_bias: None,
-            qkv_weight: vec![0.0; 512 * 1536],
+            qkv_weight: vec![0.0; 64 * 192],
             qkv_bias: None,
-            attn_output_weight: vec![0.0; 512 * 512],
+            attn_output_weight: vec![0.0; 64 * 64],
             attn_output_bias: None,
-            ffn_gate_weight: Some(vec![0.0; 2048 * 512]),
+            ffn_gate_weight: Some(vec![0.0; 128 * 64]),
             ffn_gate_bias: None,
-            ffn_up_weight: vec![0.0; 2048 * 512],
+            ffn_up_weight: vec![0.0; 128 * 64],
             ffn_up_bias: None,
-            ffn_down_weight: vec![0.0; 512 * 2048],
+            ffn_down_weight: vec![0.0; 64 * 128],
             ffn_down_bias: None,
-            ffn_norm_weight: Some(vec![1.0; 512]),
+            ffn_norm_weight: Some(vec![1.0; 64]),
             ffn_norm_bias: None,
             attn_q_norm_weight: None,
             attn_k_norm_weight: None,
         }],
-        output_norm_weight: vec![1.0; 512],
+        output_norm_weight: vec![1.0; 64],
         output_norm_bias: None,
-        lm_head_weight: vec![0.0; 32000 * 512],
+        lm_head_weight: vec![0.0; 256 * 64],
         lm_head_bias: None,
     };
 
     let apr = GgufToAprConverter::from_gguf_transformer(&gguf);
 
     assert_eq!(apr.config.architecture, "llama");
-    assert_eq!(apr.config.hidden_dim, 512);
+    assert_eq!(apr.config.hidden_dim, 64);
     assert_eq!(apr.config.num_layers, 4);
     assert_eq!(apr.config.num_heads, 8);
-    assert_eq!(apr.config.vocab_size, 32000);
-    assert_eq!(apr.config.intermediate_dim, 2048);
+    assert_eq!(apr.config.vocab_size, 256);
+    assert_eq!(apr.config.intermediate_dim, 128);
     assert_eq!(apr.config.context_length, 2048);
     assert!((apr.config.rope_theta - 10000.0).abs() < 0.001);
     assert!((apr.config.eps - 1e-6).abs() < 1e-10);
@@ -431,7 +431,7 @@ fn test_to_apr_bytes_empty_layers() {
             rope_theta: 10000.0,
             eps: 1e-5,
             eos_token_id: None,
-        ..Default::default()
+            ..Default::default()
         },
         token_embedding: vec![0.0; 32 * 50],
         layers: vec![], // Empty

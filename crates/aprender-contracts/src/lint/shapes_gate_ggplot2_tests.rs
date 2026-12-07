@@ -25,7 +25,11 @@ fn lying_stats() -> ggplot2_core::Ggplot2Stats {
 /// The unscoped corpus run: every row counted, both controls fired, the report honest, the shape unarmed.
 #[test]
 fn the_corpus_counts_49_core_rows_15_bound_0_proven() {
-    let ShapesOutcome::Ran { result, .. } = run_shapes_gate(&corpus()) else {
+    let outcome = {
+        let _guard = crate::lint::full_repo_gate_lock();
+        run_shapes_gate(&corpus())
+    };
+    let ShapesOutcome::Ran { result, .. } = outcome else {
         panic!("the shapes gate did not run over the corpus");
     };
     let Some(GateExtra::Shapes {
@@ -64,7 +68,11 @@ fn the_scoped_run_is_red_with_one_violation_per_unproven_row() {
         only: Some("ggplot2-core".into()),
         release: None,
     };
-    let ShapesOutcome::Ran { result, findings } = run_shapes_gate_with(&corpus(), &opts) else {
+    let outcome = {
+        let _guard = crate::lint::full_repo_gate_lock();
+        run_shapes_gate_with(&corpus(), &opts)
+    };
+    let ShapesOutcome::Ran { result, findings } = outcome else {
         panic!("the scoped shapes gate did not run");
     };
     assert_eq!(result.verdict, Verdict::Fail);

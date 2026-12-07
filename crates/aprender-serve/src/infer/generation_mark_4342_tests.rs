@@ -48,15 +48,16 @@ impl ArchForward for Guarded {
 #[test]
 fn the_f2_guard_runs_once_before_generation_is_marked() {
     let _ = take_generation_start();
-    let mut session = Session::new(Guarded { guard_done: Vec::new() });
+    let mut session = Session::new(Guarded {
+        guard_done: Vec::new(),
+    });
     let config = crate::gguf::QuantizedGenerateConfig {
         max_tokens: 4,
         temperature: 0.0,
         top_k: 1,
         ..Default::default()
     };
-    let turn = generate_after_setup(&mut session, &[7501, 7502], &config)
-        .expect("the turn runs");
+    let turn = generate_after_setup(&mut session, &[7501, 7502], &config).expect("the turn runs");
     assert_eq!(turn.tokens, vec![7501, 7502, 3, 3, 3, 3]);
     let mark = take_generation_start().expect("generation was marked");
     let guard = &session.engine().guard_done;

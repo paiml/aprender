@@ -111,8 +111,12 @@ fn falsify_bpe_qwen_encode_python_does_not_unk_99pct() {
         );
         return;
     }
+    let _guard = super::LARGE_BPE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let json = std::fs::read_to_string(&path).expect("read tokenizer.json");
     let tokenizer = load_from_json(&json).expect("load_from_json succeeds on Qwen2");
+    drop(json);
 
     // Python source: a self-contained, well-formed snippet using only
     // tokens that any Qwen-tokenizer-trained Python corpus should
@@ -216,18 +220,38 @@ fn test_load_from_json_with_special_added_tokens() {
     assert_eq!(tokenizer.token_to_id("normal"), Some(101));
 }
 
+fn build_synthetic_vocab_map_json(count: u32) -> String {
+    use std::fmt::Write as _;
+    let mut json = String::with_capacity(count as usize * 16 + 2);
+    json.push('{');
+    for i in 0..count {
+        if i > 0 {
+            json.push(',');
+        }
+        let _ = write!(json, "\"tok{i}\":{i}");
+    }
+    json.push('}');
+    json
+}
+
+fn build_synthetic_hf_tokenizer_json(count: u32) -> String {
+    use std::fmt::Write as _;
+    let mut json = String::with_capacity(count as usize * 16 + 64);
+    json.push_str("{\"model\":{\"vocab\":{");
+    for i in 0..count {
+        if i > 0 {
+            json.push(',');
+        }
+        let _ = write!(json, "\"tok{i}\":{i}");
+    }
+    json.push_str("},\"merges\":[]},\"added_tokens\":[]}");
+    json
+}
+
 #[test]
 fn test_load_from_json_whisper_vocab_size() {
     // Create vocab with >50000 entries for whisper detection
-    let mut vocab_entries: Vec<String> = Vec::new();
-    for i in 0..51000 {
-        vocab_entries.push(format!("\"tok{i}\": {i}"));
-    }
-    let vocab_str = vocab_entries.join(", ");
-    let json = format!(
-        "{{\"model\": {{\"vocab\": {{ {} }}, \"merges\": []}}, \"added_tokens\": []}}",
-        vocab_str
-    );
+    let json = build_synthetic_hf_tokenizer_json(51_000);
     let result = load_from_json(&json);
     assert!(result.is_ok());
 }
@@ -235,15 +259,8 @@ fn test_load_from_json_whisper_vocab_size() {
 #[test]
 fn test_load_from_json_qwen2_vocab_size() {
     // Create vocab with >150000 entries for qwen2 detection
-    let mut vocab_entries: Vec<String> = Vec::new();
-    for i in 0..151000 {
-        vocab_entries.push(format!("\"tok{i}\": {i}"));
-    }
-    let vocab_str = vocab_entries.join(", ");
-    let json = format!(
-        "{{\"model\": {{\"vocab\": {{ {} }}, \"merges\": []}}, \"added_tokens\": []}}",
-        vocab_str
-    );
+    // cb-2133-allow: exercises config_from_vocab_size >150_000 threshold via load_from_json
+    let json = build_synthetic_hf_tokenizer_json(151_000);
     let result = load_from_json(&json);
     assert!(result.is_ok());
 }
@@ -251,11 +268,7 @@ fn test_load_from_json_qwen2_vocab_size() {
 #[test]
 fn test_load_from_files_whisper_vocab_size() {
     // Create vocab with >50000 entries
-    let mut vocab: HashMap<String, u32> = HashMap::new();
-    for i in 0..51000u32 {
-        vocab.insert(format!("tok{i}"), i);
-    }
-    let vocab_json = serde_json::to_string(&vocab).expect("serialize");
+    let vocab_json = build_synthetic_vocab_map_json(51_000);
     let merges = "";
     let result = load_from_files(&vocab_json, merges);
     assert!(result.is_ok());
@@ -264,11 +277,7 @@ fn test_load_from_files_whisper_vocab_size() {
 #[test]
 fn test_load_from_files_gpt2_vocab_size() {
     // Create vocab with >40000 but <50000 entries
-    let mut vocab: HashMap<String, u32> = HashMap::new();
-    for i in 0..41000u32 {
-        vocab.insert(format!("tok{i}"), i);
-    }
-    let vocab_json = serde_json::to_string(&vocab).expect("serialize");
+    let vocab_json = build_synthetic_vocab_map_json(41_000);
     let merges = "";
     let result = load_from_files(&vocab_json, merges);
     assert!(result.is_ok());
@@ -277,11 +286,8 @@ fn test_load_from_files_gpt2_vocab_size() {
 #[test]
 fn test_load_from_files_qwen2_vocab_size() {
     // Create vocab with >150000 entries
-    let mut vocab: HashMap<String, u32> = HashMap::new();
-    for i in 0..151000u32 {
-        vocab.insert(format!("tok{i}"), i);
-    }
-    let vocab_json = serde_json::to_string(&vocab).expect("serialize");
+    // cb-2133-allow: exercises config_from_vocab_size >150_000 threshold via load_from_files
+    let vocab_json = build_synthetic_vocab_map_json(151_000);
     let merges = "";
     let result = load_from_files(&vocab_json, merges);
     assert!(result.is_ok());

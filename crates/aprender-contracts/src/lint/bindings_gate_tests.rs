@@ -181,18 +181,27 @@ fn the_gate_runs_alone_under_its_name() {
     }
 }
 
+fn shared_repo_bindings_gate() -> &'static (GateResult, Vec<LintFinding>) {
+    static RESULT: std::sync::LazyLock<(GateResult, Vec<LintFinding>)> =
+        std::sync::LazyLock::new(|| {
+            let _guard = crate::lint::full_repo_gate_lock();
+            let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
+            ran(run_bindings_gate(&repo))
+        });
+    &RESULT
+}
+
 /// The enforcing run: CI's `--lib` job is where this gate binds the repo, since no workflow calls `make contracts`.
 /// A new ghost fails here by name, and a fixed ghost fails here until its allowlist entry is removed.
 #[test]
 fn the_repo_corpus_has_no_unallowlisted_ghost_and_no_stale_entry() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
-    let (r, f) = ran(run_bindings_gate(&repo));
+    let (r, f) = shared_repo_bindings_gate();
     assert!(
         f.is_empty(),
         "{:#?}",
         f.iter().map(|x| &x.message).collect::<Vec<_>>()
     );
-    let k = counters(&r);
+    let k = counters(r);
     assert_eq!((k.ghosts, k.stale_allowlist), (0, 0));
     assert!(
         k.resolved > 200 && k.crates_scanned > 1,
@@ -271,7 +280,7 @@ fn the_spec_probe_fields_are_serialized_and_count_only_unallowlisted_ghosts() {
     );
     allow(&c, &format!(r#"{{"entries": [{}]}}"#, entry(GHOST)));
     assert_eq!(json(&c)["unresolved"].as_u64(), Some(0));
-    let repo = json(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts"));
+    let repo = serde_json::to_value(counters(&shared_repo_bindings_gate().0)).unwrap();
     assert_eq!(repo["pc_extract"], "fired");
     assert_eq!(repo["unresolved"], 0);
     assert!(repo["crates_scanned"].as_u64() > Some(1), "{repo}");
@@ -348,9 +357,8 @@ fn an_allowlisted_file_path_ghost_is_exempt_and_counted_by_class() {
 /// class, so the "counted separately" totals add up.
 #[test]
 fn the_repo_corpus_has_no_file_path_row_and_every_allowlisted_ghost_has_a_class() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
-    let (r, _) = ran(run_bindings_gate(&repo));
-    let k = counters(&r);
+    let (r, _) = shared_repo_bindings_gate();
+    let k = counters(r);
     assert_eq!(k.file_path_form, 0);
     assert_eq!(
         k.allowlisted,

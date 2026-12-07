@@ -285,7 +285,9 @@ mod tests {
             return;
         }
 
-        let data = std::fs::read(&fixture_path).expect("failed to read fixture file");
+        let file = std::fs::File::open(&fixture_path).expect("failed to open fixture file");
+        // SAFETY: read-only memory mapping of immutable model fixture file for header/tensor parsing.
+        let data = unsafe { memmap2::Mmap::map(&file) }.expect("failed to mmap fixture file");
         let model = GGUFModel::from_bytes(&data).expect("failed to load fixture");
         let layers = load_qwen35_layers(&model, &data).expect("failed to extract layers");
 
@@ -335,7 +337,9 @@ mod tests {
             eprintln!("SKIP: {MODEL_PATH} is absent");
             return;
         }
-        let data = std::fs::read(MODEL_PATH).expect("read the 4B GGUF");
+        let file = std::fs::File::open(MODEL_PATH).expect("open the 4B GGUF");
+        // SAFETY: read-only memory mapping of immutable model fixture file for header/tensor parsing.
+        let data = unsafe { memmap2::Mmap::map(&file) }.expect("mmap the 4B GGUF");
         let model = GGUFModel::from_bytes(&data).expect("parse the 4B GGUF");
 
         let declared = model

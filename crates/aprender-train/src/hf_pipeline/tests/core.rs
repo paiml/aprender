@@ -219,8 +219,8 @@ fn test_teacher_cache() {
 
 #[test]
 fn test_export_flow() {
-    // 1. Create mock weights
-    let weights = ModelWeights::mock(4, 256);
+    // 1. Create mock weights (small hidden dim avoids ~45 MiB JSON/SafeTensors/GGUF export churn)
+    let weights = ModelWeights::mock(4, 32);
 
     // 2. Export to different formats
     let exporter = Exporter::new().output_dir("/tmp/hf_export_test");

@@ -12,13 +12,32 @@ use crate::session::turn_budget;
 /// The real hybrid file the rest of the Qwen3.5 tests are specified against.
 const MODEL_PATH: &str = "/home/noah/models/Qwen3.5-0.8B-Q4_K_M.gguf";
 
+fn cached_mapped() -> Option<std::sync::Arc<MappedGGUFModel>> {
+    static MAPPED: std::sync::LazyLock<Option<std::sync::Arc<MappedGGUFModel>>> =
+        std::sync::LazyLock::new(|| {
+            if !std::path::Path::new(MODEL_PATH).exists() {
+                return None;
+            }
+            let mapped = MappedGGUFModel::from_path(MODEL_PATH).expect("map the GGUF");
+            let _ = Qwen35Forward::cached_host(std::path::Path::new(MODEL_PATH), &mapped);
+            let _ = mapped.release_resident_pages();
+            Some(std::sync::Arc::new(mapped))
+        });
+    match MAPPED.as_ref() {
+        Some(m) => Some(std::sync::Arc::clone(m)),
+        None => {
+            eprintln!("SKIP: {MODEL_PATH} is absent");
+            None
+        },
+    }
+}
+
 macro_rules! mapped_or_skip {
     () => {{
-        if !std::path::Path::new(MODEL_PATH).exists() {
-            eprintln!("SKIP: {MODEL_PATH} is absent");
+        let Some(mapped) = cached_mapped() else {
             return;
-        }
-        MappedGGUFModel::from_path(MODEL_PATH).expect("map the GGUF")
+        };
+        mapped
     }};
 }
 
@@ -50,8 +69,8 @@ fn one_shot_cpu(
     prompt: &[u32],
     config: &QuantizedGenerateConfig,
 ) -> Vec<u32> {
-    let base = Qwen35Model::create_base_model(&mapped.model, mapped.data()).expect("base");
-    qwen35_reference_generate(mapped, &base, prompt, config).expect("one-shot generate")
+    let qwen = Qwen35Forward::cached_host(std::path::Path::new(MODEL_PATH), mapped).expect("host");
+    qwen35_reference_generate(qwen, prompt, config).expect("one-shot generate")
 }
 
 #[test]
@@ -84,7 +103,8 @@ fn the_budget_is_max_tokens_until_the_declared_context_ends_it() {
 #[test]
 fn a_prompt_the_declared_context_cannot_hold_is_refused_whole() {
     let mapped = mapped_or_skip!();
-    let mut session = Qwen35Session::load(&mapped, true).expect("load");
+    let mut session =
+        Qwen35Session::load_cached(std::path::Path::new(MODEL_PATH), &mapped, true).expect("load");
     let ctx = session.context_length();
     assert!(ctx > 1, "the GGUF declares a context length");
     let prompt = vec![0u32; ctx];
@@ -494,7 +514,9 @@ mod gpu {
             eprintln!("SKIP: no CUDA device");
             return;
         }
-        let mut f = Qwen35Forward::load(&mapped, false).expect("load");
+        let qwen =
+            Qwen35Forward::cached_host(std::path::Path::new(MODEL_PATH), &mapped).expect("host");
+        let mut f = Qwen35Forward::from_host(qwen, &mapped, false, None).expect("load");
         assert!(
             f.on_gpu(),
             "a CUDA build on a CUDA host serves from the GPU"

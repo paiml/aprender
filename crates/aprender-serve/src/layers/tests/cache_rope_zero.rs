@@ -1,4 +1,3 @@
-
 #[test]
 fn test_kv_cache_head_dim_cov() {
     let cache = KVCache::new(4, 512, 128).expect("cache");
@@ -159,14 +158,14 @@ fn test_embedding_zero_dim_cov() {
 
 #[test]
 fn test_embedding_vocab_size_accessor_cov() {
-    let emb = Embedding::new(50000, 768).expect("embedding");
-    assert_eq!(emb.vocab_size(), 50000);
+    let emb = Embedding::new(256, 32).expect("embedding");
+    assert_eq!(emb.vocab_size(), 256);
 }
 
 #[test]
 fn test_embedding_embed_dim_accessor_cov() {
-    let emb = Embedding::new(50000, 768).expect("embedding");
-    assert_eq!(emb.embed_dim(), 768);
+    let emb = Embedding::new(256, 32).expect("embedding");
+    assert_eq!(emb.embed_dim(), 32);
 }
 
 #[test]
@@ -184,8 +183,8 @@ fn test_embedding_weights_mut_cov() {
 
 #[test]
 fn test_transformer_block_hidden_dim_cov() {
-    let block = TransformerBlock::new(256, 4, 1024, 1e-5).expect("block");
-    assert_eq!(block.hidden_dim(), 256);
+    let block = TransformerBlock::new(64, 4, 128, 1e-5).expect("block");
+    assert_eq!(block.hidden_dim(), 64);
 }
 
 // =========================================================================
@@ -258,14 +257,14 @@ fn test_fused_qkv_hidden_dim_accessor_cov() {
 #[test]
 fn test_model_config_accessor_cov() {
     let config = ModelConfig {
-        vocab_size: 32000,
-        hidden_dim: 512,
-        num_layers: 6,
-        num_heads: 8,
-        intermediate_dim: 2048,
+        vocab_size: 256,
+        hidden_dim: 64,
+        num_layers: 2,
+        num_heads: 4,
+        intermediate_dim: 128,
         eps: 1e-5,
     };
     let model = Model::new(config.clone()).expect("model");
-    assert_eq!(model.config().vocab_size, 32000);
-    assert_eq!(model.config().num_layers, 6);
+    assert_eq!(model.config().vocab_size, 256);
+    assert_eq!(model.config().num_layers, 2);
 }

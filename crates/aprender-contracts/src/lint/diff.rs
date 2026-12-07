@@ -124,13 +124,11 @@ mod tests {
     #[test]
     fn expand_dependents_with_real_contracts() {
         // Load real contracts and test expand with actual depends_on
-        use crate::lint::gates::load_contracts;
-        let dir = contracts_dir();
-        let (all, _) = load_contracts(&dir);
+        let (all, _) = crate::lint::gates::shared_real_contracts();
 
         // softmax-kernel-v1 has no deps, but attention-kernel-v1 depends on it
         let changed = vec!["softmax-kernel-v1".to_string()];
-        let expanded = expand_dependents(&changed, &all);
+        let expanded = expand_dependents(&changed, all);
         assert!(expanded.contains(&"softmax-kernel-v1".to_string()));
         // Should have at least the original
         assert!(!expanded.is_empty());

@@ -1250,21 +1250,21 @@ mod boundary_tests {
 
     #[test]
     fn test_owned_large_dimensions() {
-        // Test with realistic model dimensions
-        let cache = OwnedQuantizedKVCache::new(32, 4096, 2048);
+        // Test with scaled-down model dimensions to avoid 2 GiB test allocation
+        let cache = OwnedQuantizedKVCache::new(8, 256, 256);
 
         assert_eq!(cache.len(), 0);
-        assert_eq!(cache.max_len(), 2048);
+        assert_eq!(cache.max_len(), 256);
         assert!(cache.is_empty());
     }
 
     #[test]
     fn test_contiguous_large_dimensions() {
-        // Test with realistic model dimensions
-        let cache = ContiguousKVCache::new(32, 4096, 2048);
+        // Test with scaled-down model dimensions to avoid 2 GiB test allocation
+        let cache = ContiguousKVCache::new(8, 256, 256);
 
         assert_eq!(cache.len(), 0);
-        assert_eq!(cache.max_len(), 2048);
+        assert_eq!(cache.max_len(), 256);
         assert!(cache.is_empty());
         assert!(cache.is_cache_aligned());
     }

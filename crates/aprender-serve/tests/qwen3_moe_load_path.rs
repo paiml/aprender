@@ -63,8 +63,10 @@ fn f_qw3_moe_load_002b_live_qwen3_coder_returns_unsupported_op() {
 
     eprintln!("F-QW3-MOE-FORWARD-002b: probing live qwen3_moe load at {gguf_path}");
 
-    // Memory-map the GGUF (avoids 17 GB f32 expansion).
-    let bytes = std::fs::read(gguf_path).expect("read GGUF bytes");
+    // Memory-map the GGUF (avoids 17 GB heap read / f32 expansion).
+    let file = std::fs::File::open(gguf_path).expect("open GGUF");
+    // SAFETY: read-only memory mapping of immutable cached GGUF fixture.
+    let bytes = unsafe { memmap2::Mmap::map(&file) }.expect("mmap GGUF");
     let model = GGUFModel::from_bytes(&bytes).expect("parse GGUF header");
 
     // M32c.2.1: load now SUCCEEDS via the dispatch to from_gguf_for_moe.

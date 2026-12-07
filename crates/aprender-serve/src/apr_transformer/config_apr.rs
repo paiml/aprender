@@ -1,4 +1,3 @@
-
 // ============================================================================
 // Tests for APR Transformer Configuration (PMAT-802: T-COV-95)
 // ============================================================================
@@ -11,9 +10,20 @@ mod tests {
     // AprKVCache Tests
     // -------------------------------------------------------------------------
 
+    fn small_kv_test_config() -> AprTransformerConfig {
+        AprTransformerConfig {
+            num_layers: 2,
+            num_heads: 4,
+            num_kv_heads: 4,
+            hidden_dim: 64,
+            context_length: 64,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn test_apr_kv_cache_new() {
-        let config = AprTransformerConfig::default();
+        let config = small_kv_test_config();
         let cache = AprKVCache::new(&config);
 
         assert_eq!(cache.len(), 0);
@@ -83,7 +93,7 @@ mod tests {
 
     #[test]
     fn test_apr_kv_cache_clear() {
-        let config = AprTransformerConfig::default();
+        let config = small_kv_test_config();
         let mut cache = AprKVCache::new(&config);
         let kv_size = config.num_kv_heads * (config.hidden_dim / config.num_heads);
 
@@ -98,7 +108,7 @@ mod tests {
 
     #[test]
     fn test_apr_kv_cache_debug() {
-        let config = AprTransformerConfig::default();
+        let config = small_kv_test_config();
         let cache = AprKVCache::new(&config);
         let debug_str = format!("{:?}", cache);
         assert!(debug_str.contains("AprKVCache"));
@@ -106,7 +116,7 @@ mod tests {
 
     #[test]
     fn test_apr_kv_cache_clone() {
-        let config = AprTransformerConfig::default();
+        let config = small_kv_test_config();
         let cache = AprKVCache::new(&config);
         let cloned = cache.clone();
         assert_eq!(cloned.len(), cache.len());
@@ -122,7 +132,7 @@ mod tests {
         let config = GenerateConfig::default();
         assert_eq!(config.max_tokens, 32);
         // #3760: greedy by default; the sampler draws now, so 1.0 would randomize every default caller.
-    assert!((config.temperature - 0.0).abs() < 0.001);
+        assert!((config.temperature - 0.0).abs() < 0.001);
         assert!((config.top_p - 0.9).abs() < 0.001);
         assert_eq!(config.top_k, 0);
         assert!((config.repetition_penalty - 1.0).abs() < 0.001);

@@ -122,12 +122,12 @@ fn f_tnv_002d_live_gguf_inventory_check_when_present() {
 
     // GGUF stores tensor names as length-prefixed UTF-8 in the header
     // section. Their bytes appear contiguously, so a byte-level
-    // substring search of the first ~64 MB of the file (more than enough
-    // to cover the header + tensor info table) reliably finds them.
-    let mut buf = vec![0u8; 64 * 1024 * 1024];
-    let mut f = std::fs::File::open(&path).expect("open GGUF");
-    let n = std::io::Read::read(&mut f, &mut buf).expect("read GGUF header");
-    let head = &buf[..n];
+    // substring search over a demand-paged mmap of the first ~64 MB of
+    // the file reliably finds them without allocating a 64 MiB heap buffer.
+    let f = std::fs::File::open(&path).expect("open GGUF");
+    // SAFETY: read-only memory mapping of immutable cached GGUF fixture.
+    let mmap = unsafe { memmap2::Mmap::map(&f) }.expect("mmap GGUF");
+    let head = &mmap[..mmap.len().min(64 * 1024 * 1024)];
 
     fn contains_subseq(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|w| w == needle)

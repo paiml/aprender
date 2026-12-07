@@ -862,7 +862,12 @@ path = "src/lib.rs"
 #                      what macOS runners emit) and produces ~1900 `.dwo` files
 #                      per target dir for the reaper to walk. Worth its own PR
 #                      with its own measurement on the mac runners.
-# A developer who wants full DWARF for a debugger session overrides locally:
+# Dev/test debuginfo: debug = 0 (aprender#2822 + dev-RAM diet).
+# Drops DWARF completely for both workspace crates and dependencies so dev/test
+# `rustc` peak RAM stays low (matching `rmedia`, `forjar`, `whisper.apr`).
+# Panic messages still include file:line via `core::panic::Location`.
+# A developer who wants DWARF for a debugger or backtrace overrides locally:
+#   CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test
 #   CARGO_PROFILE_DEV_DEBUG=full cargo build
 #
 # NOTE: `debug` and `debug-assertions` are INDEPENDENT settings. This sets only
@@ -870,7 +875,8 @@ path = "src/lib.rs"
 # `debug_assert!` in the workspace still fires and the proptest carve-out below
 # -- the one place we deliberately disable them -- is unaffected.
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
+incremental = false
 
 # ----------------------------------------------------------------------------
 # proptest debug-assertion workaround (Toyota Way: root-cause flaky-test fix)

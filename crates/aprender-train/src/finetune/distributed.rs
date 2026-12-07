@@ -905,13 +905,13 @@ mod tests {
 
     #[test]
     fn test_wire_large_gradient_roundtrip() {
-        // Simulate real LoRA gradient size: ~1.3M params
-        let grad_len = 1_378_050;
+        // Multi-page payload (128 KiB > 64 KiB boundary) without allocating ~22 MiB
+        let grad_len = 32_768;
         let grads: Vec<f32> = (0..grad_len).map(|i| (i as f32) * 0.0001).collect();
         let msg = WireMessage::GradientPayload {
             step: 100,
             worker_id: 0,
-            gradients: grads.clone(),
+            gradients: grads,
             loss: 0.123,
             correct: 95,
             total: 100,

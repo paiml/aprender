@@ -1,4 +1,3 @@
-
 // ============================================================================
 // HybridScheduler Extended Tests
 // ============================================================================
@@ -80,14 +79,14 @@ fn test_hybrid_scheduler_pool_stats() {
 
 #[test]
 fn test_streaming_kv_cache_creation() {
-    let cache = StreamingKVCache::new(4, 2048, 8, 64);
+    let cache = StreamingKVCache::new(4, 128, 8, 32);
 
     assert_eq!(cache.len(), 0);
     assert!(cache.is_empty());
-    assert_eq!(cache.max_positions(), 2048);
+    assert_eq!(cache.max_positions(), 128);
 
-    // Memory calculation: 4 layers * 2048 pos * 8 heads * 64 dim * 2 (K+V) * 4 bytes
-    let expected_bytes = 4 * 2048 * 8 * 64 * 2 * 4;
+    // Memory calculation: 4 layers * 128 pos * 8 heads * 32 dim * 2 (K+V) * 4 bytes
+    let expected_bytes = 4 * 128 * 8 * 32 * 2 * 4;
     assert_eq!(cache.memory_bytes(), expected_bytes);
 }
 
@@ -208,16 +207,15 @@ fn test_streaming_kv_cache_clear() {
 
 #[test]
 fn test_streaming_kv_cache_memory_calculation() {
-    // Simulate 7B model KV cache
-    // 32 layers, 2048 context, 32 heads, 128 head_dim
-    let cache = StreamingKVCache::new(32, 2048, 32, 128);
+    // 4 layers, 256 context, 8 heads, 64 head_dim -> 4 MiB
+    let cache = StreamingKVCache::new(4, 256, 8, 64);
 
-    // Expected: 32 * 2048 * 32 * 128 * 2 * 4 = 2,147,483,648 bytes = 2GB
-    let expected_bytes = 32 * 2048 * 32 * 128 * 2 * 4;
+    // Expected: 4 * 256 * 8 * 64 * 2 * 4 = 4,194,304 bytes = 4 MB
+    let expected_bytes = 4 * 256 * 8 * 64 * 2 * 4;
     assert_eq!(cache.memory_bytes(), expected_bytes);
 
     let memory_mb = cache.memory_mb();
-    assert!((memory_mb - 2048.0).abs() < 1.0); // ~2048 MB = 2GB
+    assert!((memory_mb - 4.0).abs() < 0.01); // 4 MB
 }
 
 #[test]

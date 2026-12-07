@@ -2413,12 +2413,12 @@ fn test_apr_transformer_gqa_config() {
     // Grouped Query Attention: num_kv_heads < num_heads
     let config = AprTransformerConfig {
         architecture: "llama".to_string(),
-        hidden_dim: 4096,
-        num_layers: 32,
+        hidden_dim: 256,
+        num_layers: 2,
         num_heads: 32,
         num_kv_heads: 8, // GQA: 4 query heads per KV head
-        vocab_size: 128256,
-        intermediate_dim: 14336,
+        vocab_size: 256,
+        intermediate_dim: 512,
         context_length: 8192,
         rope_theta: 500000.0,
         eps: 1e-5,
@@ -2427,8 +2427,8 @@ fn test_apr_transformer_gqa_config() {
     let transformer = AprTransformer::new(config);
     assert_eq!(transformer.config().num_heads, 32);
     assert_eq!(transformer.config().num_kv_heads, 8);
-    // head_dim = 4096 / 32 = 128
-    // kv_dim = 8 * 128 = 1024
+    // head_dim = 256 / 32 = 8
+    // kv_dim = 8 * 8 = 64
     assert!(!transformer.layers[0].qkv_weight.is_empty());
 }
 
@@ -2437,12 +2437,12 @@ fn test_apr_transformer_mha_config() {
     // Multi-Head Attention: num_kv_heads == num_heads
     let config = AprTransformerConfig {
         architecture: "gpt2".to_string(),
-        hidden_dim: 768,
-        num_layers: 12,
+        hidden_dim: 96,
+        num_layers: 2,
         num_heads: 12,
         num_kv_heads: 12, // MHA: all heads have own KV
-        vocab_size: 50257,
-        intermediate_dim: 3072,
+        vocab_size: 256,
+        intermediate_dim: 192,
         context_length: 1024,
         rope_theta: 10000.0,
         eps: 1e-5,

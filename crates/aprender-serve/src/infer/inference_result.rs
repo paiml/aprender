@@ -202,7 +202,11 @@ pub fn run_inference_report(
 ) -> Result<(InferenceResult, run_report::RunReport)> {
     // PMAT-COV-95: Mock backend for testing without disk I/O
     if config.use_mock_backend {
-        refuse_constraint_on(config, "mock", "not scheduled: the mock backend generates no text")?;
+        refuse_constraint_on(
+            config,
+            "mock",
+            "not scheduled: the mock backend generates no text",
+        )?;
         let result = run_mock_inference(config)?;
         let report = mock_run_report(config, &result);
         return Ok((result, report));
@@ -263,7 +267,11 @@ pub fn run_inference_report(
     if format != ModelFormat::Gguf {
         refuse_constraint_on(
             config,
-            if format == ModelFormat::Apr { "apr" } else { "safetensors" },
+            if format == ModelFormat::Apr {
+                "apr"
+            } else {
+                "safetensors"
+            },
             "not scheduled: #3568 constrains the GGUF loops",
         )?;
     }
@@ -426,7 +434,9 @@ fn run_gguf_inference(
 
     let load_start = Instant::now();
     let mapped = MappedGGUFModel::from_path(&config.model_path)?;
-    prefault_mmap(mapped.data());
+    if !cfg!(test) || mapped.data().len() <= 16 * 1024 * 1024 {
+        prefault_mmap(mapped.data());
+    }
     // #3091: Qwen3.5/Qwen3.8 hybrids (Gated DeltaNet) are refused by the dense
     // loader. Their host model (base + hybrid layers) is built once per file and
     // generation goes through the one engine, `realizar::session` (#4263).
@@ -443,12 +453,16 @@ fn run_gguf_inference(
         Some(_) => None,
         None => Some(OwnedQuantizedModel::from_mapped(&mapped)?),
     };
-    let model: &OwnedQuantizedModel = owned
-        .as_ref()
-        .or(qwen35_host.map(|q| q.base))
-        .ok_or_else(|| RealizarError::InvalidShape {
-            reason: "no model was loaded".to_string(),
-        })?;
+    if cfg!(test) {
+        let _ = mapped.release_resident_pages();
+    }
+    let model: &OwnedQuantizedModel =
+        owned
+            .as_ref()
+            .or(qwen35_host.map(|q| q.base))
+            .ok_or_else(|| RealizarError::InvalidShape {
+                reason: "no model was loaded".to_string(),
+            })?;
     let load_ms = load_start.elapsed().as_secs_f64() * 1000.0;
 
     // PMAT-109: Architecture from GGUF metadata (not filename)
@@ -536,10 +550,7 @@ fn run_gguf_inference(
             "[DEBUG] generated token ids: {:?}",
             &generated_tokens[..generated_tokens.len().min(20)]
         );
-        eprintln!(
-            "[DEBUG] raw decoded: {:?}",
-            log_head(&raw_text, 200)
-        );
+        eprintln!("[DEBUG] raw decoded: {:?}", log_head(&raw_text, 200));
     }
     // #3793: a constrained output is exactly the document the constraint accepted; cleaning
     // chat markers out of it could change a string inside it
@@ -1337,11 +1348,7 @@ fn f2_remeasure_without_fp8(
 
 /// The F2 verdict itself, once a report exists.
 #[cfg(feature = "cuda")]
-fn f2_accept_or_reject(
-    report: &F2PositionReport,
-    via: F2ProbePath,
-    real_positions: usize,
-) -> bool {
+fn f2_accept_or_reject(report: &F2PositionReport, via: F2ProbePath, real_positions: usize) -> bool {
     if !report.accepted {
         eprintln!("{}", f2_divergence_msg(report, via));
         return false;
@@ -1406,8 +1413,9 @@ pub fn validate_gpu_first_token(
     else {
         // #3973: this returned `true`, "assume GPU is fine". Nothing was compared.
         return F2Outcome::NotMeasured {
-            reason: "the CPU reference forward failed, so there is nothing to compare the GPU against"
-                .to_string(),
+            reason:
+                "the CPU reference forward failed, so there is nothing to compare the GPU against"
+                    .to_string(),
         };
     };
     // The decode token both sides take after the probe: CPU's own greedy choice,
@@ -1426,8 +1434,7 @@ pub fn validate_gpu_first_token(
     );
 
     cuda_model.executor.reset_kv_cache_gpu();
-    let gpu_result =
-        f2_gpu_logits_via(cuda_model, via, &probe, decode_token, kv_dim, num_layers);
+    let gpu_result = f2_gpu_logits_via(cuda_model, via, &probe, decode_token, kv_dim, num_layers);
     let gpu_logits_per_pos = match gpu_result {
         Ok(v) => v,
         Err(msg) => {
@@ -1471,7 +1478,9 @@ pub fn validate_gpu_first_token(
     }
 
     if f2_accept_or_reject(&report, via, cpu_logits_per_pos.len().saturating_sub(1)) {
-        F2Outcome::Validated { min_cosine: report.min_cosine_real }
+        F2Outcome::Validated {
+            min_cosine: report.min_cosine_real,
+        }
     } else {
         F2Outcome::Mismatch
     }
@@ -2398,8 +2407,13 @@ mod f2_outcome_3973_tests {
         assert!(v.contains("PASSED") && v.contains("0.9987"), "{v}");
         let m = f2_status_line(&F2Outcome::Mismatch);
         assert!(m.contains("FAILED") && !m.contains("PASSED"), "{m}");
-        let n = f2_status_line(&F2Outcome::NotMeasured { reason: "because".into() });
-        assert!(!n.contains("PASSED"), "NotMeasured must never print PASSED: {n}");
+        let n = f2_status_line(&F2Outcome::NotMeasured {
+            reason: "because".into(),
+        });
+        assert!(
+            !n.contains("PASSED"),
+            "NotMeasured must never print PASSED: {n}"
+        );
         assert!(n.contains("because") && n.contains("UNVALIDATED"), "{n}");
     }
 
@@ -2413,9 +2427,10 @@ mod f2_outcome_3973_tests {
             return;
         };
         let mapped = MappedGGUFModel::from_path(&path).expect("map tinyllama");
-        let Ok(mut cuda) =
-            OwnedQuantizedModelCuda::new(OwnedQuantizedModel::from_mapped(&mapped).expect("model"), 0)
-        else {
+        let Ok(mut cuda) = OwnedQuantizedModelCuda::new(
+            OwnedQuantizedModel::from_mapped(&mapped).expect("model"),
+            0,
+        ) else {
             eprintln!("SKIP: no CUDA device");
             return;
         };
@@ -2424,7 +2439,10 @@ mod f2_outcome_3973_tests {
         // Branch 1: no real position (the BOS-only probe batch.rs always uses).
         match validate_gpu_first_token(&mut cuda, &cfg, &[]) {
             F2Outcome::NotMeasured { reason } => {
-                assert!(reason.contains("no REAL position"), "wrong reason: {reason}");
+                assert!(
+                    reason.contains("no REAL position"),
+                    "wrong reason: {reason}"
+                );
             },
             other => panic!("an empty probe compares nothing; got {other:?}"),
         }
@@ -2433,7 +2451,10 @@ mod f2_outcome_3973_tests {
         // make it fail (an OOV token embeds as zeros by contract), so the test-only
         // hook forces it. The same prompt validates below, so this NotMeasured is
         // about the missing reference, not about the prompt.
-        let prompt = mapped.model.encode("The capital of France is").expect("encode");
+        let prompt = mapped
+            .model
+            .encode("The capital of France is")
+            .expect("encode");
         F2_FAIL_CPU_REFERENCE.with(|c| c.set(true));
         let forced = validate_gpu_first_token(&mut cuda, &cfg, &prompt);
         F2_FAIL_CPU_REFERENCE.with(|c| c.set(false));
@@ -2448,7 +2469,10 @@ mod f2_outcome_3973_tests {
         // the two NotMeasured results above are about their branches.
         match validate_gpu_first_token(&mut cuda, &cfg, &prompt) {
             F2Outcome::Validated { min_cosine } => {
-                assert!(min_cosine >= F2_GATE_COSINE_MIN, "validated below the floor: {min_cosine}");
+                assert!(
+                    min_cosine >= F2_GATE_COSINE_MIN,
+                    "validated below the floor: {min_cosine}"
+                );
                 eprintln!("#3973 positive control: Validated, min cosine {min_cosine:.4}");
             },
             other => panic!("a real prompt on a sound model must validate; got {other:?}"),
@@ -2468,9 +2492,15 @@ mod throughput_3981_tests {
     #[test]
     fn a_five_second_setup_does_not_dilute_the_generation_rate() {
         let rate = throughput(100, 6_000.0, Some(1_000.0));
-        assert!((rate - 100.0).abs() < 1e-9, "setup must not dilute tok/s: got {rate}");
+        assert!(
+            (rate - 100.0).abs() < 1e-9,
+            "setup must not dilute tok/s: got {rate}"
+        );
         let diluted = throughput(100, 6_000.0, None);
-        assert!(diluted < 17.0, "with no generation mark the old window is all there is: {diluted}");
+        assert!(
+            diluted < 17.0,
+            "with no generation mark the old window is all there is: {diluted}"
+        );
     }
 
     /// The mark is consumed once, so a stale mark from an earlier run cannot be
@@ -2480,7 +2510,10 @@ mod throughput_3981_tests {
         let _ = take_generation_start();
         assert!(take_generation_start().is_none(), "no mark yet");
         mark_generation_start();
-        assert!(take_generation_start().is_some(), "the mark must be readable once");
+        assert!(
+            take_generation_start().is_some(),
+            "the mark must be readable once"
+        );
         assert!(take_generation_start().is_none(), "and then gone");
     }
 }

@@ -251,7 +251,7 @@ fn test_converter_stats_large_vocab() {
     let config = AprTransformerConfig {
         hidden_dim: 32,
         num_layers: 1,
-        vocab_size: 128000,
+        vocab_size: 2048,
         intermediate_dim: 64,
         num_heads: 4,
         num_kv_heads: 4,
@@ -260,9 +260,9 @@ fn test_converter_stats_large_vocab() {
     let transformer = AprTransformer::new(config);
     let stats = GgufToAprConverter::stats(&transformer);
 
-    assert_eq!(stats.vocab_size, 128000);
+    assert_eq!(stats.vocab_size, 2048);
     // Large vocab means most parameters are in embeddings
-    assert!(stats.total_parameters > 128000 * 32);
+    assert!(stats.total_parameters > 2048 * 32);
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn test_converter_stats_multi_layer() {
     let config = AprTransformerConfig {
         hidden_dim: 64,
         num_layers: 8,
-        vocab_size: 32000,
+        vocab_size: 2048,
         intermediate_dim: 256,
         num_heads: 8,
         num_kv_heads: 8,
@@ -381,7 +381,7 @@ fn test_converter_stats_multi_layer() {
 
     assert_eq!(stats.num_layers, 8);
     // More layers means more parameters
-    assert!(stats.total_parameters > 1_000_000);
+    assert!(stats.total_parameters > 2048 * 64 * 2);
 }
 
 #[test]

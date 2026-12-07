@@ -137,9 +137,9 @@ fn j9_cache_efficiency() {
 fn j10_vectorization() {
     use std::time::Instant;
 
-    // Large enough for vectorization to matter
-    let a = Tensor::ones(&[1024, 1024]);
-    let b = Tensor::ones(&[1024, 1024]);
+    // Large enough for vectorization (16K elements = 1024 AVX-512 lanes) without multi-MB bloat
+    let a = Tensor::ones(&[128, 128]);
+    let b = Tensor::ones(&[128, 128]);
 
     let start = Instant::now();
     let c = a.add(&b);

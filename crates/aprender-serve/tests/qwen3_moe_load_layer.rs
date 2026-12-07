@@ -31,6 +31,21 @@ const CANONICAL_QWEN3_CODER_GGUF_PATHS: &[&str] = &[
     "/mnt/nvme-raid0/models/qwen3-coder-30b-q4k.gguf",
 ];
 
+fn shared_qwen3_coder_mmap() -> Option<(&'static str, &'static [u8])> {
+    static MMAP: std::sync::LazyLock<Option<(&'static str, memmap2::Mmap)>> =
+        std::sync::LazyLock::new(|| {
+            let gguf_path = CANONICAL_QWEN3_CODER_GGUF_PATHS
+                .iter()
+                .copied()
+                .find(|p| Path::new(p).exists())?;
+            let file = std::fs::File::open(gguf_path).expect("open GGUF");
+            // SAFETY: read-only memory mapping of immutable cached GGUF fixture.
+            let mmap = unsafe { memmap2::Mmap::map(&file) }.expect("mmap GGUF");
+            Some((gguf_path, mmap))
+        });
+    MMAP.as_ref().map(|(p, m)| (*p, m.as_ref()))
+}
+
 /// Per Qwen3-Coder-30B-A3B-Instruct config (apr inspect):
 /// L=48, hidden=2048, intermediate=6144 (per-expert), N_experts=128.
 const EXPECTED_NUM_LAYERS: usize = 48;
@@ -40,10 +55,7 @@ const EXPECTED_N_EXPERTS: usize = 128;
 
 #[test]
 fn f_qw3_moe_c1_001_load_first_layer_against_live_gguf() {
-    let Some(gguf_path) = CANONICAL_QWEN3_CODER_GGUF_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-    else {
+    let Some((gguf_path, bytes)) = shared_qwen3_coder_mmap() else {
         eprintln!(
             "F-QW3-MOE-C1-001: skipped — no Qwen3-Coder GGUF cached at any of {:?}",
             CANONICAL_QWEN3_CODER_GGUF_PATHS
@@ -53,11 +65,10 @@ fn f_qw3_moe_c1_001_load_first_layer_against_live_gguf() {
 
     eprintln!("F-QW3-MOE-C1-001: loading layer 0 from {gguf_path}");
 
-    let bytes = std::fs::read(gguf_path).expect("read GGUF bytes");
-    let model = GGUFModel::from_bytes(&bytes).expect("parse GGUF header");
+    let model = GGUFModel::from_bytes(bytes).expect("parse GGUF header");
 
     let layer0 =
-        load_qwen3_moe_layer(&model, &bytes, 0).expect("load layer 0 MoE tensor descriptors");
+        load_qwen3_moe_layer(&model, bytes, 0).expect("load layer 0 MoE tensor descriptors");
 
     assert!(
         layer0.router.num_elements > 0,
@@ -107,18 +118,14 @@ fn f_qw3_moe_c1_001_load_first_layer_against_live_gguf() {
 
 #[test]
 fn f_qw3_moe_c1_002_load_all_48_layers_against_live_gguf() {
-    let Some(gguf_path) = CANONICAL_QWEN3_CODER_GGUF_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-    else {
+    let Some((gguf_path, bytes)) = shared_qwen3_coder_mmap() else {
         eprintln!("F-QW3-MOE-C1-002: skipped — no cached GGUF.");
         return;
     };
 
     eprintln!("F-QW3-MOE-C1-002: loading all {EXPECTED_NUM_LAYERS} layers from {gguf_path}");
 
-    let bytes = std::fs::read(gguf_path).expect("read GGUF bytes");
-    let model = GGUFModel::from_bytes(&bytes).expect("parse GGUF header");
+    let model = GGUFModel::from_bytes(bytes).expect("parse GGUF header");
 
     let mut consistent_router_size: Option<usize> = None;
     let mut consistent_expert_size: Option<usize> = None;
@@ -126,7 +133,7 @@ fn f_qw3_moe_c1_002_load_all_48_layers_against_live_gguf() {
     let mut total_expert_bytes: usize = 0;
 
     for layer_idx in 0..EXPECTED_NUM_LAYERS {
-        let layer = load_qwen3_moe_layer(&model, &bytes, layer_idx)
+        let layer = load_qwen3_moe_layer(&model, bytes, layer_idx)
             .unwrap_or_else(|e| panic!("F-QW3-MOE-C1-002: layer {layer_idx} load failed: {e:?}"));
 
         assert!(layer.router.num_elements > 0, "layer {layer_idx} router");
@@ -196,20 +203,16 @@ fn f_qw3_moe_c1_002_load_all_48_layers_against_live_gguf() {
 /// `fused_q4k_parallel_matvec` (M32c.2.2.1) will rely on.
 #[test]
 fn f_qw3_moe_c220_001_expert_byte_slice_partitions_live_gguf() {
-    let Some(gguf_path) = CANONICAL_QWEN3_CODER_GGUF_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-    else {
+    let Some((gguf_path, bytes)) = shared_qwen3_coder_mmap() else {
         eprintln!("F-QW3-MOE-C220-001: skipped — no cached GGUF.");
         return;
     };
 
     eprintln!("F-QW3-MOE-C220-001: slicing experts at {gguf_path}");
 
-    let bytes = std::fs::read(gguf_path).expect("read GGUF bytes");
-    let model = GGUFModel::from_bytes(&bytes).expect("parse GGUF header");
+    let model = GGUFModel::from_bytes(bytes).expect("parse GGUF header");
 
-    let layer0 = load_qwen3_moe_layer(&model, &bytes, 0).expect("layer 0 descriptors");
+    let layer0 = load_qwen3_moe_layer(&model, bytes, 0).expect("layer 0 descriptors");
 
     // Slice each of the 4 stacked tensors per-expert and verify:
     //   - returned slice length is exactly byte_size / num_experts
@@ -226,7 +229,7 @@ fn f_qw3_moe_c220_001_expert_byte_slice_partitions_live_gguf() {
     for (name, tensor) in &stacked {
         let per_expert = tensor.byte_size / n;
         for e in 0..n {
-            let slice = expert_byte_slice(tensor, &bytes, e, n).unwrap_or_else(|err| {
+            let slice = expert_byte_slice(tensor, bytes, e, n).unwrap_or_else(|err| {
                 panic!("F-QW3-MOE-C220-001: {name} expert {e} slice failed: {err}")
             });
             assert_eq!(
@@ -240,8 +243,8 @@ fn f_qw3_moe_c220_001_expert_byte_slice_partitions_live_gguf() {
     // Different experts have different bytes (sanity vs aliasing).
     let mut differs = 0usize;
     for (_, tensor) in &stacked {
-        let s0 = expert_byte_slice(tensor, &bytes, 0, n).unwrap();
-        let s1 = expert_byte_slice(tensor, &bytes, 1, n).unwrap();
+        let s0 = expert_byte_slice(tensor, bytes, 0, n).unwrap();
+        let s1 = expert_byte_slice(tensor, bytes, 1, n).unwrap();
         if s0[..16.min(s0.len())] != s1[..16.min(s1.len())] {
             differs += 1;
         }
@@ -268,20 +271,16 @@ fn f_qw3_moe_c220_001_expert_byte_slice_partitions_live_gguf() {
 /// will compose in M32c.2.2.2.
 #[test]
 fn f_qw3_moe_c221_001_expert_swiglu_quantized_finite_output() {
-    let Some(gguf_path) = CANONICAL_QWEN3_CODER_GGUF_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-    else {
+    let Some((gguf_path, bytes)) = shared_qwen3_coder_mmap() else {
         eprintln!("F-QW3-MOE-C221-001: skipped — no cached GGUF.");
         return;
     };
 
     eprintln!("F-QW3-MOE-C221-001: per-expert SwiGLU on {gguf_path}");
 
-    let bytes = std::fs::read(gguf_path).expect("read GGUF bytes");
-    let model = GGUFModel::from_bytes(&bytes).expect("parse GGUF header");
+    let model = GGUFModel::from_bytes(bytes).expect("parse GGUF header");
 
-    let layer0 = load_qwen3_moe_layer(&model, &bytes, 0).expect("layer 0");
+    let layer0 = load_qwen3_moe_layer(&model, bytes, 0).expect("layer 0");
 
     // Synthetic hidden state with mild magnitude (post-RMSNorm-shaped).
     // Real forward feeds the layer's normed input here; for the per-expert
@@ -298,7 +297,7 @@ fn f_qw3_moe_c221_001_expert_swiglu_quantized_finite_output() {
         EXPECTED_N_EXPERTS,
         EXPECTED_INTERMEDIATE,
         EXPECTED_HIDDEN,
-        &bytes,
+        bytes,
     )
     .expect("F-QW3-MOE-C221-001: expert 0 SwiGLU should succeed");
 
@@ -326,7 +325,7 @@ fn f_qw3_moe_c221_001_expert_swiglu_quantized_finite_output() {
         EXPECTED_N_EXPERTS,
         EXPECTED_INTERMEDIATE,
         EXPECTED_HIDDEN,
-        &bytes,
+        bytes,
     )
     .expect("F-QW3-MOE-C221-001: expert 1 SwiGLU should succeed");
 
@@ -362,20 +361,16 @@ const EXPECTED_K: usize = 8;
 
 #[test]
 fn f_qw3_moe_c2220_001_full_layer_forward_finite_output() {
-    let Some(gguf_path) = CANONICAL_QWEN3_CODER_GGUF_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-    else {
+    let Some((gguf_path, bytes)) = shared_qwen3_coder_mmap() else {
         eprintln!("F-QW3-MOE-C2220-001: skipped — no cached GGUF.");
         return;
     };
 
     eprintln!("F-QW3-MOE-C2220-001: full layer 0 MoE FFN forward on {gguf_path}");
 
-    let bytes = std::fs::read(gguf_path).expect("read GGUF bytes");
-    let model = GGUFModel::from_bytes(&bytes).expect("parse GGUF header");
+    let model = GGUFModel::from_bytes(bytes).expect("parse GGUF header");
 
-    let layer0 = load_qwen3_moe_layer(&model, &bytes, 0).expect("layer 0");
+    let layer0 = load_qwen3_moe_layer(&model, bytes, 0).expect("layer 0");
 
     let hidden: Vec<f32> = (0..EXPECTED_HIDDEN)
         .map(|i| 0.1 * ((i as f32 * 0.7).sin()))
@@ -388,7 +383,7 @@ fn f_qw3_moe_c2220_001_full_layer_forward_finite_output() {
         EXPECTED_K,
         EXPECTED_INTERMEDIATE,
         EXPECTED_HIDDEN,
-        &bytes,
+        bytes,
     )
     .expect("F-QW3-MOE-C2220-001: full layer 0 forward should succeed");
 

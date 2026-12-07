@@ -1,4 +1,3 @@
-
 // ============================================================================
 // EXTREME TDD: Comprehensive Tests
 // ============================================================================
@@ -13,7 +12,7 @@ mod tests {
 
     #[test]
     fn test_kv_cache_new() {
-        let cache = KVCache::new(12, 768, 2048);
+        let cache = KVCache::new(4, 64, 128);
         assert!(cache.is_empty());
         assert_eq!(cache.len(), 0);
     }
@@ -104,10 +103,10 @@ mod tests {
 
     #[test]
     fn test_optimized_cache_new() {
-        let cache = OptimizedKVCache::new(12, 768, 2048);
+        let cache = OptimizedKVCache::new(4, 64, 128);
         assert!(cache.is_empty());
         assert_eq!(cache.len(), 0);
-        assert_eq!(cache.max_len(), 2048);
+        assert_eq!(cache.max_len(), 128);
     }
 
     #[test]

@@ -34,7 +34,9 @@ fn f_qw3_moe_c2_001_from_gguf_for_moe_loads_full_qwen3_coder() {
 
     eprintln!("F-QW3-MOE-C2-001: loading via from_gguf_for_moe at {gguf_path}");
 
-    let bytes = std::fs::read(gguf_path).expect("read GGUF bytes");
+    let file = std::fs::File::open(gguf_path).expect("open GGUF");
+    // SAFETY: read-only memory mapping of immutable cached GGUF fixture.
+    let bytes = unsafe { memmap2::Mmap::map(&file) }.expect("mmap GGUF");
     let model = GGUFModel::from_bytes(&bytes).expect("parse GGUF header");
 
     let transformer = QuantizedGGUFTransformer::from_gguf_for_moe(&model, &bytes)

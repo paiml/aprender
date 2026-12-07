@@ -158,9 +158,24 @@ fn tanh(x: &Tensor) -> Tensor {
 mod tests {
     use super::*;
 
+    /// Compact BERT config preserving MiniLM-L6 structure (GQA/MHA divisibility,
+    /// 4x FFN ratio, paired token types, vocab >= 4096 for fixture token IDs)
+    /// without allocating 120+ MiB per test across parallel threads.
+    fn test_config() -> BertConfig {
+        BertConfig {
+            hidden_dim: 32,
+            num_layers: 2,
+            num_heads: 4,
+            intermediate_dim: 64,
+            vocab_size: 4096,
+            max_position_embeddings: 16,
+            ..BertConfig::minilm_l6()
+        }
+    }
+
     #[test]
     fn cross_encoder_returns_scalar_logit() {
-        let config = BertConfig::minilm_l6();
+        let config = test_config();
         let model = CrossEncoder::new(&config, 1, true);
         let input_ids = vec![101u32, 2024, 102, 3456, 102];
         let token_type_ids = vec![0u32, 0, 0, 1, 1];
@@ -170,7 +185,7 @@ mod tests {
 
     #[test]
     fn cross_encoder_score_returns_finite() {
-        let config = BertConfig::minilm_l6();
+        let config = test_config();
         let model = CrossEncoder::new(&config, 1, true);
         let input_ids = vec![101u32, 2024, 102, 3456, 102];
         let token_type_ids = vec![0u32, 0, 0, 1, 1];
@@ -182,7 +197,7 @@ mod tests {
 
     #[test]
     fn cross_encoder_without_pooler() {
-        let config = BertConfig::minilm_l6();
+        let config = test_config();
         let model = CrossEncoder::new(&config, 1, false);
         let input_ids = vec![101u32, 2024, 102];
         let token_type_ids = vec![0u32, 0, 0];
@@ -193,7 +208,7 @@ mod tests {
     #[test]
     fn cross_encoder_num_labels_dimension() {
         // Some cross-encoders use 2-label classification heads.
-        let config = BertConfig::minilm_l6();
+        let config = test_config();
         let model = CrossEncoder::new(&config, 2, false);
         let input_ids = vec![101u32, 2024, 102];
         let token_type_ids = vec![0u32, 0, 0];

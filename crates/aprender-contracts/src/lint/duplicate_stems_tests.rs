@@ -318,7 +318,10 @@ fn missing_baseline_is_an_empty_baseline() {
 #[test]
 fn real_corpus_matches_its_baseline() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let dups = scan_duplicate_stems(&root.join("contracts"));
+    let dups = {
+        let _guard = crate::lint::full_repo_gate_lock();
+        scan_duplicate_stems(&root.join("contracts"))
+    };
     let found = ambiguous_stems(&dups);
     let baseline = read_baseline(&root);
     assert!(
@@ -464,7 +467,10 @@ fn gate_detail_vocabulary_is_frozen_at_the_0_3_1_variants(detail: &GateDetail) {
 #[test]
 fn real_corpus_census_names_every_baselined_stem() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let dups = scan_duplicate_stems(&root.join("contracts"));
+    let dups = {
+        let _guard = crate::lint::full_repo_gate_lock();
+        scan_duplicate_stems(&root.join("contracts"))
+    };
     let baseline = read_baseline(&root);
     let (result, _) = run_duplicate_stem_gate(&dups, &baseline);
     let Some(GateExtra::DuplicateStems {

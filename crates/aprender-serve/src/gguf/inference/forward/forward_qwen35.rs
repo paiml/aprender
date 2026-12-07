@@ -1796,8 +1796,7 @@ fn add_into(acc: &mut [f32], x: &[f32]) {
 /// An empty prompt, a layer the Qwen3.5 loader cannot read, or a forward-pass failure.
 #[cfg(test)]
 pub(crate) fn qwen35_reference_generate(
-    mapped: &crate::gguf::MappedGGUFModel,
-    base: &OwnedQuantizedModel,
+    qwen: &Qwen35Model<'_>,
     input_tokens: &[u32],
     gen_config: &crate::gguf::QuantizedGenerateConfig,
 ) -> Result<Vec<u32>> {
@@ -1807,8 +1806,7 @@ pub(crate) fn qwen35_reference_generate(
             reason: "qwen35_reference_generate: prompt cannot be empty".to_string(),
         });
     }
-    qwen35_check_context(input_tokens.len(), base.config.context_length)?;
-    let qwen = Qwen35Model::from_model_and_layers(base, &mapped.model, mapped.data())?;
+    qwen35_check_context(input_tokens.len(), qwen.base.config.context_length)?;
     let max_seq_len = input_tokens.len() + gen_config.max_tokens + 1;
     let mut state = qwen.new_state(max_seq_len);
     let mut rng = rand::rngs::StdRng::seed_from_u64(gen_config.seed);
@@ -2453,6 +2451,281 @@ mod qwen35_math_tests {
             "the (0,2) pair was all zeros: {x:?}"
         );
         assert_eq!(&x[4..], &[5.0, 6.0, 7.0, 8.0]);
+    }
+}
+
+/// Layer-streaming test harness for large real Qwen3.5 GGUFs (e.g. 4B = 2.6 GiB):
+/// materializes one layer at a time, dequantizes one embedding row at a time, and
+/// chunks `lm_head` in 4096-row blocks, releasing mmap pages after every step so
+/// greedy parity tests peak at ~150 MiB instead of >5 GiB.
+#[cfg(test)]
+pub(crate) struct Qwen35StreamingTestModel<'a> {
+    pub(crate) mapped: &'a crate::gguf::MappedGGUFModel,
+    pub(crate) base: OwnedQuantizedModel,
+    pub(crate) refs: Vec<crate::gguf::qwen35_load::Qwen35Layer>,
+    dims: Qwen35LayerDims,
+    emb_ref: QuantizedTensorRef,
+    emb_row_bytes: usize,
+    lm_head_ref: QuantizedTensorRef,
+    lm_row_bytes: usize,
+    pub(crate) head_dim: usize,
+    pub(crate) num_kv_heads: usize,
+    pub(crate) num_v_heads: usize,
+    pub(crate) head_v_dim: usize,
+    pub(crate) num_k_heads: usize,
+    pub(crate) head_k_dim: usize,
+    pub(crate) conv_kernel: usize,
+    pub(crate) rope_sections: [usize; 4],
+}
+
+#[cfg(test)]
+impl<'a> Qwen35StreamingTestModel<'a> {
+    pub(crate) fn from_mapped(mapped: &'a crate::gguf::MappedGGUFModel) -> Result<Self> {
+        let data = mapped.data();
+        let model = &mapped.model;
+        qwen35_known_issue::warn_if_known_issue(model);
+        let config = crate::gguf::config::ValidatedModelConfig::from_gguf(model)?.into_inner();
+        let output_norm_weight = model.get_tensor_f32("output_norm.weight", data)?;
+        let refs = crate::gguf::qwen35_load::load_qwen35_layers(model, data)?;
+        let meta = qwen35_ssm_meta(&model.metadata);
+
+        let head_v_dim = meta.head_k_dim;
+        let num_heads = config.num_heads;
+        let num_kv_heads = config.num_kv_heads;
+        let fallback_head_dim = config.hidden_dim / num_heads;
+        let head_dim = refs
+            .iter()
+            .find_map(|l| match l {
+                crate::gguf::qwen35_load::Qwen35Layer::Attention(a) => {
+                    load_f32_vec(&a.attn_q_norm, data).ok().map(|v| v.len())
+                },
+                crate::gguf::qwen35_load::Qwen35Layer::DeltaNet(_) => None,
+            })
+            .unwrap_or(fallback_head_dim);
+
+        let key_dim = meta.head_k_dim * meta.num_k_heads;
+        let value_dim = head_v_dim * meta.num_v_heads;
+        let dims = Qwen35LayerDims {
+            hidden_dim: config.hidden_dim,
+            intermediate_dim: config.intermediate_dim,
+            num_heads,
+            num_kv_heads,
+            num_v_heads: meta.num_v_heads,
+            conv_dim: key_dim * 2 + value_dim,
+            value_dim,
+        };
+
+        let emb_ref = crate::gguf::QuantizedGGUFTransformer::get_tensor_ref(
+            model,
+            data,
+            "token_embd.weight",
+        )?;
+        let emb_rows = emb_ref.num_elements / config.hidden_dim;
+        let emb_row_bytes = emb_ref.byte_size / emb_rows;
+
+        let lm_head_ref =
+            crate::gguf::QuantizedGGUFTransformer::get_tensor_ref(model, data, "output.weight")
+                .or_else(|_| {
+                    crate::gguf::QuantizedGGUFTransformer::get_tensor_ref(
+                        model,
+                        data,
+                        "token_embd.weight",
+                    )
+                })?;
+        let lm_row_bytes = lm_head_ref.byte_size / config.vocab_size;
+
+        let base = OwnedQuantizedModel {
+            config,
+            token_embedding: Vec::new(),
+            position_embedding: None,
+            layers: vec![],
+            encoder_layers: vec![],
+            encoder_output_norm_weight: None,
+            encoder_output_norm_bias: None,
+            output_norm_weight,
+            output_norm_bias: None,
+            lm_head_weight: OwnedQuantizedTensor {
+                data: Vec::new(),
+                in_dim: 0,
+                out_dim: 0,
+                qtype: 0,
+            },
+            lm_head_bias: None,
+            #[cfg(feature = "cuda")]
+            cuda_executor: None,
+            #[cfg(feature = "cuda")]
+            cuda_kernel_count: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(feature = "cuda")]
+            cached_weight_names: std::sync::Mutex::new(std::collections::HashSet::new()),
+        };
+        let _ = mapped.release_resident_pages();
+
+        Ok(Self {
+            mapped,
+            base,
+            refs,
+            dims,
+            emb_ref,
+            emb_row_bytes,
+            lm_head_ref,
+            lm_row_bytes,
+            head_dim,
+            num_kv_heads,
+            num_v_heads: meta.num_v_heads,
+            head_v_dim,
+            num_k_heads: meta.num_k_heads,
+            head_k_dim: meta.head_k_dim,
+            conv_kernel: meta.conv_kernel,
+            rope_sections: meta.rope_sections,
+        })
+    }
+
+    pub(crate) fn first_deltanet_layer(&self) -> Result<Option<Qwen35OwnedDeltaNetLayer>> {
+        let Some(crate::gguf::qwen35_load::Qwen35Layer::DeltaNet(d)) = self
+            .refs
+            .iter()
+            .find(|l| matches!(l, crate::gguf::qwen35_load::Qwen35Layer::DeltaNet(_)))
+        else {
+            return Ok(None);
+        };
+        let owned = own_deltanet_layer(d, self.mapped.data(), &self.dims)?;
+        let _ = self.mapped.release_resident_pages();
+        Ok(Some(owned))
+    }
+
+    pub(crate) fn new_state(&self, max_seq_len: usize) -> Qwen35State {
+        Qwen35State::new(
+            self.refs.len(),
+            max_seq_len,
+            self.head_dim,
+            self.num_kv_heads,
+            self.num_k_heads,
+            self.head_k_dim,
+            self.num_v_heads,
+            self.head_v_dim,
+        )
+    }
+
+    fn embed_row(&self, token_id: u32) -> Result<Vec<f32>> {
+        let start = self.emb_ref.offset + (token_id as usize) * self.emb_row_bytes;
+        let end = start + self.emb_row_bytes;
+        let bytes = self.mapped.data().get(start..end).ok_or_else(|| {
+            crate::error::RealizarError::InvalidShape {
+                reason: format!("qwen35 streaming: token {token_id} out of range"),
+            }
+        })?;
+        let mut out = vec![0.0f32; self.base.config.hidden_dim];
+        qwen35_embedding::dequant_row_bytes(bytes, self.emb_ref.qtype, &mut out)?;
+        Ok(out)
+    }
+
+    fn runner(&self) -> Qwen35Model<'_> {
+        let placeholder = vec![0.0f32; self.base.config.hidden_dim];
+        Qwen35Model {
+            base: &self.base,
+            embedding: qwen35_embedding::Qwen35Embedding::from_f32(
+                &placeholder,
+                self.base.config.hidden_dim,
+            )
+            .expect("placeholder embedding"),
+            layers: Vec::new(),
+            head_dim: self.head_dim,
+            num_kv_heads: self.num_kv_heads,
+            num_v_heads: self.num_v_heads,
+            head_v_dim: self.head_v_dim,
+            num_k_heads: self.num_k_heads,
+            head_k_dim: self.head_k_dim,
+            conv_kernel: self.conv_kernel,
+            rope_sections: self.rope_sections,
+        }
+    }
+
+    fn logits_from_hidden(&self, hidden: &[f32]) -> Result<Vec<f32>> {
+        const CHUNK_ROWS: usize = 4096;
+        let hd = self.base.config.hidden_dim;
+        let vocab = self.base.config.vocab_size;
+        let mut out_normed = vec![0.0f32; hd];
+        crate::gguf::ops::rms_norm_into(
+            hidden,
+            self.base.output_norm_weight(),
+            self.base.config.eps,
+            &mut out_normed,
+        );
+        let data = self.mapped.data();
+        let mut logits = vec![0.0f32; vocab];
+        let mut row = 0;
+        while row < vocab {
+            let rows = (vocab - row).min(CHUNK_ROWS);
+            let start = self.lm_head_ref.offset + row * self.lm_row_bytes;
+            let end = start + rows * self.lm_row_bytes;
+            let chunk = OwnedQuantizedTensor {
+                data: data[start..end].to_vec(),
+                in_dim: hd,
+                out_dim: rows,
+                qtype: self.lm_head_ref.qtype,
+            };
+            self.base
+                .fused_matmul_into(&out_normed, &chunk, &mut logits[row..row + rows])?;
+            row += rows;
+        }
+        let _ = self.mapped.release_resident_pages();
+        Ok(logits)
+    }
+
+    pub(crate) fn forward_tokens_streaming(
+        &self,
+        tokens: &[u32],
+        state: &mut Qwen35State,
+        start_pos: usize,
+    ) -> Result<Vec<Vec<f32>>> {
+        let mut hiddens: Vec<Vec<f32>> = tokens
+            .iter()
+            .map(|&tok| self.embed_row(tok))
+            .collect::<Result<_>>()?;
+        let _ = self.mapped.release_resident_pages();
+
+        let runner = self.runner();
+        let hd = self.base.config.hidden_dim;
+        let mut normed = vec![0.0f32; hd];
+        let mut post_attn_normed = vec![0.0f32; hd];
+        let data = self.mapped.data();
+
+        for (il, layer_ref) in self.refs.iter().enumerate() {
+            match layer_ref {
+                crate::gguf::qwen35_load::Qwen35Layer::DeltaNet(d_ref) => {
+                    let d = own_deltanet_layer(d_ref, data, &self.dims)?;
+                    for (t, hidden) in hiddens.iter_mut().enumerate() {
+                        runner.forward_deltanet(
+                            &d,
+                            hidden,
+                            state,
+                            il,
+                            start_pos + t,
+                            &mut normed,
+                            &mut post_attn_normed,
+                        )?;
+                    }
+                },
+                crate::gguf::qwen35_load::Qwen35Layer::Attention(a_ref) => {
+                    let a = own_attention_layer(a_ref, data, &self.dims)?;
+                    for (t, hidden) in hiddens.iter_mut().enumerate() {
+                        runner.forward_attention(
+                            &a,
+                            hidden,
+                            state,
+                            il,
+                            start_pos + t,
+                            &mut normed,
+                            &mut post_attn_normed,
+                        )?;
+                    }
+                },
+            }
+            let _ = self.mapped.release_resident_pages();
+        }
+        state.kv_cache.advance_by(tokens.len());
+
+        hiddens.iter().map(|h| self.logits_from_hidden(h)).collect()
     }
 }
 

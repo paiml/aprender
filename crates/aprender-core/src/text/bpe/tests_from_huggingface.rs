@@ -398,16 +398,23 @@ fn test_ssc023_byte_encoder_built_correctly() {
 
 #[test]
 fn test_ssc023_config_detection_qwen2_vocab() {
+    let _guard = super::LARGE_BPE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    use std::fmt::Write as _;
     // Build a JSON with >150K vocab entries to trigger Qwen2 config detection
-    let mut vocab_entries: Vec<String> = Vec::new();
+    // cb-2133-allow: exercises config_from_vocab_size >150_000 threshold via from_huggingface_json
+    let mut json = String::with_capacity(151_000 * 16 + 64);
+    json.push_str("{\"model\":{\"vocab\":{");
     for i in 0..151_000u32 {
-        vocab_entries.push(format!("\"tok{i}\": {i}"));
+        if i > 0 {
+            json.push(',');
+        }
+        let _ = write!(json, "\"tok{i}\":{i}");
     }
-    let json = format!(
-        "{{\"model\": {{\"vocab\": {{ {} }}, \"merges\": []}}, \"added_tokens\": []}}",
-        vocab_entries.join(", ")
-    );
+    json.push_str("},\"merges\":[]},\"added_tokens\":[]}");
     let tokenizer = BpeTokenizer::from_huggingface_json(&json).expect("should load large vocab");
+    drop(json);
 
     // Config should be auto-detected as Qwen2 (no prefix space, unk = <|endoftext|>)
     assert!(
@@ -606,18 +613,27 @@ fn test_ssc028_from_vocab_merges_empty_vocab() {
 
 #[test]
 fn test_ssc028_from_vocab_merges_roberta_50k_config() {
+    let _guard = super::LARGE_BPE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // RoBERTa/CodeBERT: ~50265 vocab → should pick GPT-2 config
     let dir = tempfile::tempdir().expect("create temp dir");
     let vocab_path = dir.path().join("vocab.json");
     let merges_path = dir.path().join("merges.txt");
 
-    // Build a vocab with 50265 entries (CodeBERT size)
-    let mut vocab_entries = Vec::new();
-    for i in 0..50265u32 {
-        vocab_entries.push(format!("\"t{i}\": {i}"));
+    // Build a vocab with 50265 entries (CodeBERT size) without intermediate Vec<String>
+    use std::fmt::Write as _;
+    let mut vocab_json = String::with_capacity(50_265 * 14 + 2);
+    vocab_json.push('{');
+    for i in 0..50_265u32 {
+        if i > 0 {
+            vocab_json.push(',');
+        }
+        let _ = write!(vocab_json, "\"t{i}\":{i}");
     }
-    let vocab_json = format!("{{{}}}", vocab_entries.join(","));
+    vocab_json.push('}');
     std::fs::write(&vocab_path, &vocab_json).expect("write vocab");
+    drop(vocab_json);
     std::fs::write(&merges_path, "#version: 0.2\nt0 t1\n").expect("write merges");
 
     let tokenizer =

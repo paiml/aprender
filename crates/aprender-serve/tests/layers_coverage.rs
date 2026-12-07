@@ -152,9 +152,9 @@ fn test_linear_single_feature() {
 
 #[test]
 fn test_linear_large_dimensions() {
-    let linear = Linear::new(1024, 4096).expect("test");
-    assert_eq!(linear.in_features(), 1024);
-    assert_eq!(linear.out_features(), 4096);
+    let linear = Linear::new(128, 512).expect("test");
+    assert_eq!(linear.in_features(), 128);
+    assert_eq!(linear.out_features(), 512);
 }
 
 // ============================================================================
@@ -628,10 +628,10 @@ fn test_alibi_slopes_are_decreasing() {
 
 #[test]
 fn test_kv_cache_all_getters() {
-    let cache = KVCache::new(12, 2048, 64).expect("test");
+    let cache = KVCache::new(4, 256, 64).expect("test");
 
-    assert_eq!(cache.num_layers(), 12);
-    assert_eq!(cache.max_seq_len(), 2048);
+    assert_eq!(cache.num_layers(), 4);
+    assert_eq!(cache.max_seq_len(), 256);
     assert_eq!(cache.head_dim(), 64);
     assert_eq!(cache.current_pos(), 0);
     assert!(!cache.is_full());
@@ -721,10 +721,10 @@ fn test_transformer_block_forward_numerical_stability() {
 
 #[test]
 fn test_embedding_all_getters() {
-    let embedding = Embedding::new(32000, 4096).expect("test");
+    let embedding = Embedding::new(256, 64).expect("test");
 
-    assert_eq!(embedding.vocab_size(), 32000);
-    assert_eq!(embedding.embed_dim(), 4096);
+    assert_eq!(embedding.vocab_size(), 256);
+    assert_eq!(embedding.embed_dim(), 64);
 }
 
 #[test]

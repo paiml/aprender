@@ -331,10 +331,10 @@ fn test_converter_stats_tiny_model() {
 #[test]
 fn test_converter_stats_medium_model() {
     let config = AprTransformerConfig {
-        hidden_dim: 256,
+        hidden_dim: 128,
         num_layers: 6,
-        vocab_size: 10000,
-        intermediate_dim: 1024,
+        vocab_size: 1024,
+        intermediate_dim: 256,
         num_heads: 8,
         num_kv_heads: 8,
         ..Default::default()
@@ -343,18 +343,18 @@ fn test_converter_stats_medium_model() {
     let stats = GgufToAprConverter::stats(&transformer);
 
     assert_eq!(stats.num_layers, 6);
-    assert_eq!(stats.hidden_dim, 256);
-    assert_eq!(stats.vocab_size, 10000);
-    assert!(stats.total_parameters > 1_000_000);
+    assert_eq!(stats.hidden_dim, 128);
+    assert_eq!(stats.vocab_size, 1024);
+    assert!(stats.total_parameters > 100_000);
 }
 
 #[test]
 fn test_converter_stats_gqa_model() {
     let config = AprTransformerConfig {
-        hidden_dim: 128,
+        hidden_dim: 64,
         num_layers: 4,
-        vocab_size: 5000,
-        intermediate_dim: 512,
+        vocab_size: 512,
+        intermediate_dim: 128,
         num_heads: 8,
         num_kv_heads: 2, // GQA: 8 heads, 2 kv heads
         ..Default::default()

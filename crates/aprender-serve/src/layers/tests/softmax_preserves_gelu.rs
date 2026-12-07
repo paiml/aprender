@@ -1,4 +1,3 @@
-
 #[test]
 fn test_softmax_preserves_shape() {
     let input = Tensor::from_vec(vec![2, 3, 4], vec![1.0; 24]).expect("test");
@@ -64,9 +63,9 @@ fn test_gelu_preserves_shape() {
 
 #[test]
 fn test_ffn_creation() {
-    let ffn = FeedForward::new(512, 2048).expect("test");
-    assert_eq!(ffn.hidden_dim(), 512);
-    assert_eq!(ffn.intermediate_dim(), 2048);
+    let ffn = FeedForward::new(64, 256).expect("test");
+    assert_eq!(ffn.hidden_dim(), 64);
+    assert_eq!(ffn.intermediate_dim(), 256);
 }
 
 #[test]

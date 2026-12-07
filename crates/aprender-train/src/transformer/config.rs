@@ -739,7 +739,19 @@ mod tests {
     #[test]
     fn falsify_qwen2_0_5b_named_parameters_count_matches_hf() {
         use super::super::Transformer;
-        let config = TransformerConfig::qwen2_0_5b();
+        let mut config = TransformerConfig::qwen2_0_5b();
+        // Pin structural fields from qwen2_0_5b(), then scale tensor widths down
+        // (param count/names depend only on num_hidden_layers, use_bias, and
+        // tie_word_embeddings — avoids ~1.94 GiB FP32 allocation per test).
+        assert_eq!(config.num_hidden_layers, 24);
+        assert_eq!(config.num_attention_heads, 14);
+        assert_eq!(config.num_kv_heads, 2);
+        assert!(config.use_bias);
+        assert!(config.tie_word_embeddings);
+        config.hidden_size = config.num_attention_heads * 4;
+        config.intermediate_size = 64;
+        config.vocab_size = 64;
+
         let model = Transformer::new(&config);
         let params = model.named_parameters();
         let actual = params.len();
@@ -767,8 +779,17 @@ mod tests {
     #[test]
     fn falsify_qwen2_0_5b_layers_expose_qkv_biases_when_use_bias_true() {
         use super::super::Transformer;
-        let config = TransformerConfig::qwen2_0_5b();
+        let mut config = TransformerConfig::qwen2_0_5b();
         assert!(config.use_bias, "qwen2_0_5b config must declare use_bias=true");
+        assert_eq!(config.num_hidden_layers, 24);
+        assert_eq!(config.num_attention_heads, 14);
+        assert_eq!(config.num_kv_heads, 2);
+        // Scale tensor widths down while preserving all 24 layers + GQA + use_bias
+        // to avoid allocating ~1.94 GiB of FP32 weights just to inspect parameter names.
+        config.hidden_size = config.num_attention_heads * 4;
+        config.intermediate_size = 64;
+        config.vocab_size = 64;
+
         let model = Transformer::new(&config);
         let params = model.named_parameters();
         let names: std::collections::BTreeSet<&str> =

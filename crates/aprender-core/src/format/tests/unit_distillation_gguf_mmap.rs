@@ -1,4 +1,3 @@
-
 // EXTREME TDD: Test ensemble distillation with multiple teachers (spec §6.3.1)
 #[test]
 fn test_distillation_ensemble_multiple_teachers() {
@@ -351,10 +350,11 @@ fn test_load_mmap_large_model() {
         weights: Vec<f64>,
     }
 
-    // Create a model larger than MMAP_THRESHOLD (1MB)
+    // Create a model larger than MMAP_THRESHOLD (1MB = 1_048_576 bytes; 150k f64 = 1.2 MB)
     // Use unique values to prevent compression from reducing size
+    // cb-2133-allow: must exceed MMAP_THRESHOLD (1 MiB) to exercise mmap load path
     let model = LargeModel {
-        weights: (0..250_000)
+        weights: (0..150_000)
             .map(|i| f64::from(i) * std::f64::consts::PI)
             .collect(),
     };
@@ -411,10 +411,11 @@ fn test_load_auto_large_file() {
         weights: Vec<f64>,
     }
 
-    // Create a model larger than MMAP_THRESHOLD (1MB)
+    // Create a model larger than MMAP_THRESHOLD (1MB = 1_048_576 bytes; 150k f64 = 1.2 MB)
     // Use unique values to prevent compression from reducing size
+    // cb-2133-allow: must exceed MMAP_THRESHOLD (1 MiB) to exercise load_auto mmap path
     let model = LargeModel {
-        weights: (0..250_000)
+        weights: (0..150_000)
             .map(|i| f64::from(i) * std::f64::consts::E)
             .collect(),
     };

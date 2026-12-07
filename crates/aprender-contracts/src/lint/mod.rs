@@ -1517,6 +1517,16 @@ fn apply_severity_overrides(findings: &mut [LintFinding], config: &LintConfig) {
     }
 }
 
+/// Serializes full-repo test runs (lint, bindings, shapes, index builds) so
+/// concurrent test threads do not hold multiple full-workspace AST/RDF/YAML
+/// graphs in memory simultaneously.
+#[cfg(test)]
+pub(crate) fn full_repo_gate_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;

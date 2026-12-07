@@ -291,8 +291,14 @@ fn falsify_simd_001b_axpy_remainder() {
 // FALSIFY-PARALLEL-001: Parallel transpose matches serial at boundary
 // ========================================================================
 
+/// Serialize 1M-element parallel transpose tests (8-12 MiB each) so they
+/// do not hold ~20 MiB concurrently under parallel test execution.
+static PARALLEL_TRANSPOSE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn falsify_parallel_001_transpose_boundary() {
+    let _guard =
+        PARALLEL_TRANSPOSE_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // 1000×1000 = 1M elements: right at PARALLEL_THRESHOLD=1M.
     // Both parallel and serial paths must produce identical results.
     let rows = 1000;
@@ -348,6 +354,8 @@ fn falsify_parallel_002_matvec_boundary() {
 
 #[test]
 fn falsify_parallel_003_transpose_deterministic() {
+    let _guard =
+        PARALLEL_TRANSPOSE_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let rows = 1024;
     let cols = 1024;
     let data: Vec<f32> = (0..rows * cols).map(|i| (i as f32) * 0.001).collect();

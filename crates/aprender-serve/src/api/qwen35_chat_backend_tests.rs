@@ -25,18 +25,38 @@ fn model_path() -> String {
         .unwrap_or_else(|| MODEL_PATH.to_string())
 }
 
-fn state_or_skip(no_gpu: bool) -> Option<(AppState, Arc<MappedGGUFModel>)> {
-    let path = model_path();
-    if !std::path::Path::new(&path).exists() {
+fn cached_mapped(path: &str) -> Option<Arc<MappedGGUFModel>> {
+    if !std::path::Path::new(path).exists() {
         eprintln!("SKIP: {path} is absent");
         return None;
     }
-    let mapped = Arc::new(MappedGGUFModel::from_path(&path).expect("map the GGUF"));
+    static CACHE: std::sync::Mutex<Vec<(String, Arc<MappedGGUFModel>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, mapped)) = cache.iter().find(|(k, _)| k == path) {
+        return Some(Arc::clone(mapped));
+    }
+    let mapped = Arc::new(MappedGGUFModel::from_path(path).expect("map the GGUF"));
+    let _ = crate::gguf::qwen35_session::Qwen35Forward::cached_host(
+        std::path::Path::new(path),
+        &mapped,
+    );
+    let _ = mapped.release_resident_pages();
+    cache.push((path.to_string(), Arc::clone(&mapped)));
+    Some(mapped)
+}
+
+fn state_or_skip(no_gpu: bool) -> Option<(AppState, Arc<MappedGGUFModel>)> {
+    let path = model_path();
+    let mapped = cached_mapped(&path)?;
     let vocab = mapped
         .model
         .vocabulary()
         .expect("the GGUF has a vocabulary");
-    let session = Qwen35Session::load(&mapped, no_gpu).expect("load the hybrid");
+    let session = Qwen35Session::load_cached(std::path::Path::new(&path), &mapped, no_gpu)
+        .expect("load the hybrid");
     let state = AppState::with_qwen35_session(session, mapped.clone(), vocab).expect("app state");
     Some((state, mapped))
 }
@@ -279,10 +299,13 @@ async fn a_prompt_past_the_declared_context_is_a_400_naming_both_numbers() {
     // minutes to tokenize in a debug build. The check under test is the
     // handler's, so the served state declares a context of 16 instead.
     const CONTEXT: usize = 16;
+    let path = model_path();
     state.qwen35_session = Some(Arc::new(Qwen35Served {
         context_length: CONTEXT,
         on_gpu: std::sync::atomic::AtomicBool::new(false),
-        session: std::sync::Mutex::new(Qwen35Session::load(&mapped, true).expect("load")),
+        session: std::sync::Mutex::new(
+            Qwen35Session::load_cached(std::path::Path::new(&path), &mapped, true).expect("load"),
+        ),
     }));
     let (status, body) = post(
         create_router(state),
@@ -322,10 +345,13 @@ async fn a_reply_the_context_cuts_short_decodes_the_budget_and_reports_length() 
         ))
         .expect("encode")
         .len();
+    let path = model_path();
     state.qwen35_session = Some(Arc::new(Qwen35Served {
         context_length: prompt_tokens + 2,
         on_gpu: std::sync::atomic::AtomicBool::new(false),
-        session: std::sync::Mutex::new(Qwen35Session::load(&mapped, true).expect("load")),
+        session: std::sync::Mutex::new(
+            Qwen35Session::load_cached(std::path::Path::new(&path), &mapped, true).expect("load"),
+        ),
     }));
     let mut body = chat_body(false, 50);
     body["ignore_eos"] = serde_json::json!(true);
@@ -962,18 +988,33 @@ async fn prompt_ids_are_the_ids_the_chat_path_prefills_4354() {
         assert_eq!(status, StatusCode::OK, "{reply}");
         let json: serde_json::Value = serde_json::from_str(&reply).expect("JSON");
         let ids: Vec<u32> = serde_json::from_value(json["prompt_ids"].clone()).expect("ids");
-        let direct = crate::chat_template::render_official_for_model(&mapped.model, &msgs, Some(thinking))
-            .expect("renders");
-        assert_eq!(json["prompt"].as_str(), Some(direct.as_str()), "thinking={thinking}");
-        assert_eq!(Some(ids.clone()), mapped.model.encode(&direct), "thinking={thinking}");
+        let direct =
+            crate::chat_template::render_official_for_model(&mapped.model, &msgs, Some(thinking))
+                .expect("renders");
+        assert_eq!(
+            json["prompt"].as_str(),
+            Some(direct.as_str()),
+            "thinking={thinking}"
+        );
+        assert_eq!(
+            Some(ids.clone()),
+            mapped.model.encode(&direct),
+            "thinking={thinking}"
+        );
 
         let (status, chat) = post(app.clone(), "/v1/chat/completions", body).await;
         assert_eq!(status, StatusCode::OK, "{chat}");
         let chat: serde_json::Value = serde_json::from_str(&chat).expect("JSON");
-        assert_eq!(chat["usage"]["prompt_tokens"].as_u64(), Some(ids.len() as u64));
+        assert_eq!(
+            chat["usage"]["prompt_tokens"].as_u64(),
+            Some(ids.len() as u64)
+        );
         seen.push(ids);
     }
-    assert_ne!(seen[0], seen[1], "the probe must distinguish the ON and OFF prompts");
+    assert_ne!(
+        seen[0], seen[1],
+        "the probe must distinguish the ON and OFF prompts"
+    );
 }
 
 /// #3991 applied to the new route: it is mounted and listed only where a Qwen3.5
@@ -985,7 +1026,9 @@ fn prompt_ids_route_is_listed_only_with_a_qwen35_session_4354() {
     let listed = |c| crate::api::advertised_routes_for(&config, c);
     assert!(listed(caps).iter().any(|r| r == "POST /v1/chat/prompt-ids"));
     caps.qwen35_prompt_ids = false;
-    assert!(!listed(caps).iter().any(|r| r.contains("/v1/chat/prompt-ids")));
+    assert!(!listed(caps)
+        .iter()
+        .any(|r| r.contains("/v1/chat/prompt-ids")));
 }
 
 // #4274: a chat's second turn, re-rendered through the official template (which
@@ -1031,14 +1074,14 @@ fn turn_4274(
 
 #[test]
 fn second_chat_turn_resumes_from_the_first_turns_checkpoint_4274() {
-    if !std::path::Path::new(MODEL_PATH).exists() {
-        eprintln!("SKIP: {MODEL_PATH} is absent");
+    let Some(mapped) = cached_mapped(MODEL_PATH) else {
         return;
-    }
-    let mapped = MappedGGUFModel::from_path(MODEL_PATH).expect("map the GGUF");
+    };
     let m = &mapped.model;
     for thinking in [Some(false), Some(true)] {
-        let mut session = Qwen35Session::load(&mapped, true).expect("load the hybrid");
+        let mut session =
+            Qwen35Session::load_cached(std::path::Path::new(MODEL_PATH), &mapped, true)
+                .expect("load the hybrid");
         let first = [msg_4274("user", "Name three colors.")];
         let (ids1, turn1) = turn_4274(&mut session, &mapped, &first, thinking);
 
@@ -1066,7 +1109,8 @@ fn second_chat_turn_resumes_from_the_first_turns_checkpoint_4274() {
             turn2.reused
         );
 
-        let mut fresh = Qwen35Session::load(&mapped, true).expect("load the hybrid");
+        let mut fresh = Qwen35Session::load_cached(std::path::Path::new(MODEL_PATH), &mapped, true)
+            .expect("load the hybrid");
         let (_, full) = turn_4274(&mut fresh, &mapped, &second, thinking);
         assert_eq!(full.reused, 0);
         assert_eq!(
@@ -1254,7 +1298,10 @@ async fn falsify_4374_a_gpu_qwen35_serve_reports_cuda_and_its_f2_cosine() {
     assert_eq!(ec.backend_loaded, vec!["cuda"]);
     assert_eq!(ec.compute_class, "cuda");
     if ec.parity.basis.contains("source=receipt") {
-        assert_eq!((ec.parity.status.as_str(), ec.parity.cosine), ("PASS", None));
+        assert_eq!(
+            (ec.parity.status.as_str(), ec.parity.cosine),
+            ("PASS", None)
+        );
     } else {
         assert_eq!(ec.parity.status, "PASS", "{:?}", ec.parity);
         let cosine = ec.parity.cosine.expect("a fresh F2 run carries its cosine");

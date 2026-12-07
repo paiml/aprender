@@ -325,6 +325,16 @@ fn filter_min_level(entry: &types::ContractEntry, min_level: Option<&str>) -> bo
 }
 
 #[cfg(test)]
+pub(crate) fn shared_test_index() -> &'static ContractIndex {
+    static INDEX: std::sync::LazyLock<ContractIndex> = std::sync::LazyLock::new(|| {
+        let _guard = crate::lint::full_repo_gate_lock();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
+        ContractIndex::build_from_directory(&dir).unwrap()
+    });
+    &INDEX
+}
+
+#[cfg(test)]
 mod tests {
     include!("query_tests.rs");
 }

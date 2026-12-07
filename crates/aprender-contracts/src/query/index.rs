@@ -394,16 +394,14 @@ mod tests {
 
     #[test]
     fn index_from_contracts_dir() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
-        let index = ContractIndex::build_from_directory(&dir).unwrap();
+        let index = crate::query::shared_test_index();
         assert!(index.entries.len() > 10, "Should index many contracts");
         assert!(index.get_by_stem("softmax-kernel-v1").is_some());
     }
 
     #[test]
     fn bm25_ranks_relevant_first() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
-        let index = ContractIndex::build_from_directory(&dir).unwrap();
+        let index = crate::query::shared_test_index();
         let results = index.bm25_search("softmax numerical stability");
         assert!(!results.is_empty());
         // Top result should be related to softmax/cross-entropy (both reference softmax)
@@ -417,24 +415,21 @@ mod tests {
 
     #[test]
     fn literal_search_finds_match() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
-        let index = ContractIndex::build_from_directory(&dir).unwrap();
+        let index = crate::query::shared_test_index();
         let matches = index.literal_search("RMSNorm", false);
         assert!(!matches.is_empty());
     }
 
     #[test]
     fn regex_search_finds_patterns() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
-        let index = ContractIndex::build_from_directory(&dir).unwrap();
+        let index = crate::query::shared_test_index();
         let matches = index.regex_search(r"(?i)softmax|log.softmax").unwrap();
         assert!(!matches.is_empty());
     }
 
     #[test]
     fn depended_by_returns_dependents() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
-        let index = ContractIndex::build_from_directory(&dir).unwrap();
+        let index = crate::query::shared_test_index();
         // softmax-kernel-v1 is depended on by several contracts
         let _deps = index.depended_by("softmax-kernel-v1");
         // At minimum attention contracts depend on softmax
@@ -444,8 +439,7 @@ mod tests {
 
     #[test]
     fn pagerank_produces_valid_scores() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
-        let index = ContractIndex::build_from_directory(&dir).unwrap();
+        let index = crate::query::shared_test_index();
         let scores = index.pagerank(20, 0.85);
         // scores is a HashMap keyed by stem — duplicate stems collapse to one entry
         let unique_stems: std::collections::HashSet<_> =

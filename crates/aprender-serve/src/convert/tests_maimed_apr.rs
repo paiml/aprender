@@ -158,7 +158,7 @@ fn test_maimed_apr_truncated_tensor_data() {
 
     // File is only 300 bytes but tensor claims 10000
     let mut data = vec![0u8; data_offset + 50]; // way less than 10000
-    // Valid APR magic
+                                                // Valid APR magic
     data[0..4].copy_from_slice(&MAGIC);
     data[4] = 2;
     data[5] = 0;
@@ -313,8 +313,8 @@ fn test_apr_roundtrip_minimal() {
         context_length: 16,
         rope_theta: 10000.0,
         eps: 1e-5,
-            eos_token_id: None,
-    ..Default::default()
+        eos_token_id: None,
+        ..Default::default()
     };
 
     let layer = AprTransformerLayer {
@@ -384,26 +384,26 @@ fn test_apr_bytes_config_preservation() {
 
     let config = AprTransformerConfig {
         architecture: "custom_arch".to_string(),
-        hidden_dim: 256,
+        hidden_dim: 64,
         num_layers: 6,
         num_heads: 8,
         num_kv_heads: 2, // GQA
-        vocab_size: 32000,
-        intermediate_dim: 512,
+        vocab_size: 256,
+        intermediate_dim: 128,
         context_length: 2048,
         rope_theta: 500000.0, // Custom RoPE
         eps: 1e-6,
-            eos_token_id: None,
-    ..Default::default()
+        eos_token_id: None,
+        ..Default::default()
     };
 
     let transformer = AprTransformer {
         config: config.clone(),
-        token_embedding: vec![0.0; 256 * 32000],
+        token_embedding: vec![0.0; 64 * 256],
         layers: vec![],
-        output_norm_weight: vec![1.0; 256],
+        output_norm_weight: vec![1.0; 64],
         output_norm_bias: None,
-        lm_head_weight: vec![0.0; 256 * 32000],
+        lm_head_weight: vec![0.0; 64 * 256],
         lm_head_bias: None,
         lm_head_tied: false,
         q4k_layers: None,
@@ -416,12 +416,12 @@ fn test_apr_bytes_config_preservation() {
 
     // Verify ALL config fields
     assert_eq!(loaded.config.architecture, "custom_arch");
-    assert_eq!(loaded.config.hidden_dim, 256);
+    assert_eq!(loaded.config.hidden_dim, 64);
     assert_eq!(loaded.config.num_layers, 6);
     assert_eq!(loaded.config.num_heads, 8);
     assert_eq!(loaded.config.num_kv_heads, 2);
-    assert_eq!(loaded.config.vocab_size, 32000);
-    assert_eq!(loaded.config.intermediate_dim, 512);
+    assert_eq!(loaded.config.vocab_size, 256);
+    assert_eq!(loaded.config.intermediate_dim, 128);
     assert_eq!(loaded.config.context_length, 2048);
     assert!((loaded.config.rope_theta - 500000.0).abs() < 1.0);
     assert!((loaded.config.eps - 1e-6).abs() < 1e-9);

@@ -3012,12 +3012,12 @@ fn test_raw_tensor_byte_size_calculations() {
 fn test_metadata_preservation_all_fields() {
     let config = AprTransformerConfig {
         architecture: "metadata_test".to_string(),
-        hidden_dim: 512,
-        num_layers: 16,
+        hidden_dim: 64,
+        num_layers: 4,
         num_heads: 8,
         num_kv_heads: 4,
-        vocab_size: 32000,
-        intermediate_dim: 2048,
+        vocab_size: 256,
+        intermediate_dim: 128,
         context_length: 4096,
         rope_theta: 500000.0,
         eps: 1e-6,
@@ -3026,20 +3026,20 @@ fn test_metadata_preservation_all_fields() {
 
     let apr = AprTransformer {
         config,
-        token_embedding: vec![0.1; 32000 * 512],
-        layers: (0..16)
+        token_embedding: vec![0.1; 256 * 64],
+        layers: (0..4)
             .map(|_| AprTransformerLayer {
-                attn_norm_weight: vec![1.0; 512],
+                attn_norm_weight: vec![1.0; 64],
                 attn_norm_bias: None,
-                qkv_weight: vec![0.01; 512 * 3 * 512],
+                qkv_weight: vec![0.01; 64 * 3 * 64],
                 qkv_bias: None,
-                attn_output_weight: vec![0.01; 512 * 512],
+                attn_output_weight: vec![0.01; 64 * 64],
                 attn_output_bias: None,
-                ffn_gate_weight: Some(vec![0.01; 512 * 2048]),
+                ffn_gate_weight: Some(vec![0.01; 64 * 128]),
                 ffn_gate_bias: None,
-                ffn_up_weight: vec![0.01; 512 * 2048],
+                ffn_up_weight: vec![0.01; 64 * 128],
                 ffn_up_bias: None,
-                ffn_down_weight: vec![0.01; 2048 * 512],
+                ffn_down_weight: vec![0.01; 128 * 64],
                 ffn_down_bias: None,
                 ffn_norm_weight: None,
                 ffn_norm_bias: None,
@@ -3061,9 +3061,9 @@ fn test_metadata_preservation_all_fields() {
                 moe_shared_expert_gate_weight: None,
             })
             .collect(),
-        output_norm_weight: vec![1.0; 512],
+        output_norm_weight: vec![1.0; 64],
         output_norm_bias: None,
-        lm_head_weight: vec![0.01; 512 * 32000],
+        lm_head_weight: vec![0.01; 64 * 256],
         lm_head_bias: None,
         lm_head_tied: false,
         q4k_layers: None,
@@ -3076,12 +3076,12 @@ fn test_metadata_preservation_all_fields() {
 
     // Verify all metadata fields are preserved
     assert_eq!(loaded.config.architecture, "metadata_test");
-    assert_eq!(loaded.config.hidden_dim, 512);
-    assert_eq!(loaded.config.num_layers, 16);
+    assert_eq!(loaded.config.hidden_dim, 64);
+    assert_eq!(loaded.config.num_layers, 4);
     assert_eq!(loaded.config.num_heads, 8);
     assert_eq!(loaded.config.num_kv_heads, 4);
-    assert_eq!(loaded.config.vocab_size, 32000);
-    assert_eq!(loaded.config.intermediate_dim, 2048);
+    assert_eq!(loaded.config.vocab_size, 256);
+    assert_eq!(loaded.config.intermediate_dim, 128);
     assert_eq!(loaded.config.context_length, 4096);
     assert!((loaded.config.rope_theta - 500000.0).abs() < 0.1);
     assert!((loaded.config.eps - 1e-6).abs() < 1e-8);

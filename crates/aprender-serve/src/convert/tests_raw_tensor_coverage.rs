@@ -221,7 +221,7 @@ fn test_conversion_stats_exact_billion() {
 fn test_raw_tensor_embedding_name() {
     let tensor = RawTensor {
         name: "model.embed_tokens.weight".to_string(),
-        data: vec![0; 32000 * 4096 * 2], // F16 embedding
+        data: vec![0; 64], // F16 embedding placeholder
         shape: vec![32000, 4096],
         dtype: 1, // F16
     };
@@ -342,8 +342,8 @@ fn test_raw_tensor_1d_shape() {
 fn test_raw_tensor_2d_shape() {
     let tensor = RawTensor {
         name: "weight".to_string(),
-        data: vec![0; 1024 * 1024 * 4],
-        shape: vec![1024, 1024],
+        data: vec![0; 16 * 16 * 4],
+        shape: vec![16, 16],
         dtype: 0,
     };
     assert_eq!(tensor.shape.len(), 2);

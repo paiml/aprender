@@ -100,14 +100,15 @@ mod tests {
 
     #[test]
     fn test_kahan_sum_many_small_values() {
-        // Sum of 1_000_000 values of 1e-7 should be ~0.1
-        let values: Vec<f32> = vec![1e-7; 1_000_000];
+        // Sum of 100_000 values of 1e-6 should be ~0.1 (naive f32 drifts by ~1e-4,
+        // failing < 1e-6 by 100x while Kahan stays within ~1.5e-9).
+        let values: Vec<f32> = vec![1e-6; 100_000];
         let compensated = kahan_sum(&values);
         let expected = 0.1_f32;
 
         assert!(
             (compensated - expected).abs() < 1e-6,
-            "Kahan sum of 1M * 1e-7 = {compensated}, expected ~{expected}"
+            "Kahan sum of 100k * 1e-6 = {compensated}, expected ~{expected}"
         );
     }
 
@@ -137,10 +138,10 @@ mod tests {
 
     #[test]
     fn test_kahan_sum_f64_precision() {
-        // Many small f64 values where accumulation error matters
-        let values: Vec<f64> = vec![0.1; 1_000_000];
+        // Many small f64 values where naive accumulation drifts by ~1.9e-8 (> 1e-8)
+        let values: Vec<f64> = vec![0.1; 100_000];
         let compensated = kahan_sum_f64(&values);
-        let expected = 100_000.0_f64;
+        let expected = 10_000.0_f64;
         assert!(
             (compensated - expected).abs() < 1e-8,
             "Kahan f64 sum = {compensated}, expected {expected}"

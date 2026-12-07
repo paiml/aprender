@@ -238,10 +238,12 @@ pub fn verify_source_functions(
     if src.exists() {
         scan_source_fns(src, &mut found_fns);
     }
-    // Also check crates/ subdirectory
-    let crates_dir = Path::new("crates");
-    if crates_dir.exists() {
-        scan_source_fns(crates_dir, &mut found_fns);
+    // Also check sibling crates/ subdirectory relative to src_dir (e.g. workspace root when src_dir is "src")
+    if let Some(parent) = src.parent() {
+        let crates_dir = parent.join("crates");
+        if crates_dir.exists() {
+            scan_source_fns(&crates_dir, &mut found_fns);
+        }
     }
 
     let mut missing: Vec<String> = expected_fns
@@ -278,6 +280,35 @@ pub fn verify_source_functions(
     missing
 }
 
+/// Extract lowercase `pub fn` / `pub async fn` / `pub(crate) fn` names from one `.rs` file.
+fn scan_rs_file_fns(path: &Path, found: &mut std::collections::HashSet<String>) {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return;
+    };
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let fn_part = trimmed
+            .strip_prefix("pub async fn ")
+            .or_else(|| trimmed.strip_prefix("pub(crate) fn "))
+            .or_else(|| trimmed.strip_prefix("pub fn "));
+        let Some(rest) = fn_part else {
+            continue;
+        };
+        let fn_name = rest
+            .split('(')
+            .next()
+            .unwrap_or("")
+            .split('<')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        if !fn_name.is_empty() {
+            found.insert(fn_name);
+        }
+    }
+}
+
 /// Recursively scan a directory for `pub fn` declarations.
 fn scan_source_fns(dir: &Path, found: &mut std::collections::HashSet<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -291,32 +322,7 @@ fn scan_source_fns(dir: &Path, found: &mut std::collections::HashSet<String>) {
                 scan_source_fns(&path, found);
             }
         } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.starts_with("pub fn ")
-                        || trimmed.starts_with("pub async fn ")
-                        || trimmed.starts_with("pub(crate) fn ")
-                    {
-                        let fn_part = trimmed
-                            .trim_start_matches("pub async fn ")
-                            .trim_start_matches("pub(crate) fn ")
-                            .trim_start_matches("pub fn ");
-                        let fn_name = fn_part
-                            .split('(')
-                            .next()
-                            .unwrap_or("")
-                            .split('<')
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .to_lowercase();
-                        if !fn_name.is_empty() {
-                            found.insert(fn_name);
-                        }
-                    }
-                }
-            }
+            scan_rs_file_fns(&path, found);
         }
     }
 }

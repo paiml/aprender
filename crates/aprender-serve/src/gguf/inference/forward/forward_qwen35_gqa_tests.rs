@@ -308,6 +308,7 @@ fn qwen35_gqa_state_is_rectangular_k_dim_by_v_dim() {
 /// 198 "\n", 32 "A", 13 ".", 2912 " True", 198 "\n", 33 "B"]`, and all eight are
 /// asserted.
 #[test]
+#[serial_test::serial(heavy_real_model)]
 fn qwen35_gqa_4b_matches_llama_cpp_greedy_tokens() {
     const MODEL_PATH: &str = "/home/noah/models/Qwen3.5-4B-Q4_K_M.gguf";
     if !std::path::Path::new(MODEL_PATH).exists() {
@@ -315,10 +316,9 @@ fn qwen35_gqa_4b_matches_llama_cpp_greedy_tokens() {
         return;
     }
     let mapped = crate::gguf::MappedGGUFModel::from_path(MODEL_PATH).expect("map the 4B GGUF");
-    let base =
-        super::Qwen35Model::create_base_model(&mapped.model, mapped.data()).expect("4B base model");
-    let qwen = super::Qwen35Model::from_model_and_layers(&base, &mapped.model, mapped.data())
-        .expect("4B hybrid layers");
+    let declared_layers = mapped.model.num_layers();
+    let qwen =
+        super::Qwen35StreamingTestModel::from_mapped(&mapped).expect("4B streaming test model");
 
     assert!(
         qwen.num_v_heads > qwen.num_k_heads,
@@ -338,10 +338,9 @@ fn qwen35_gqa_4b_matches_llama_cpp_greedy_tokens() {
     // The per-head value width the gated RMSNorm weight actually carries must be
     // the head_v_dim the recurrence and the state are sized with: a mismatch here
     // is a silently mis-shaped forward, not a crash.
-    if let Some(super::Qwen35OwnedLayer::DeltaNet(d)) = qwen
-        .layers
-        .iter()
-        .find(|l| matches!(l, super::Qwen35OwnedLayer::DeltaNet(_)))
+    if let Some(d) = qwen
+        .first_deltanet_layer()
+        .expect("materialize first DeltaNet layer")
     {
         assert_eq!(
             d.ssm_norm_weight.len(),
@@ -360,14 +359,11 @@ fn qwen35_gqa_4b_matches_llama_cpp_greedy_tokens() {
     // The loader must take the depth from the file, not from a default: 4B is 32 blocks,
     // and a silently-24-deep stack is exactly what produced finite logits and drifting text.
     assert_eq!(
-        qwen.layers.len(),
-        mapped
-            .model
-            .num_layers()
-            .expect("4B GGUF carries qwen35.block_count"),
+        qwen.refs.len(),
+        declared_layers.expect("4B GGUF carries qwen35.block_count"),
         "the hybrid loader built {} layers for a {:?}-block file",
-        qwen.layers.len(),
-        mapped.model.num_layers()
+        qwen.refs.len(),
+        declared_layers
     );
 
     // "The capital of France is" under THIS file's vocabulary.
@@ -375,25 +371,32 @@ fn qwen35_gqa_4b_matches_llama_cpp_greedy_tokens() {
     const WANT: [u32; 8] = [11751, 13, 198, 32, 13, 2912, 198, 33];
 
     let mut state = qwen.new_state(prompt.len() + WANT.len());
-    let mut logits = Vec::new();
-    for (pos, &token) in prompt.iter().enumerate() {
-        logits = qwen
-            .forward_single_qwen35(token, &mut state, pos)
-            .expect("4B forward");
+    let prompt_logits = qwen
+        .forward_tokens_streaming(&prompt, &mut state, 0)
+        .expect("4B prompt forward");
+    for (pos, logits) in prompt_logits.iter().enumerate() {
         assert_eq!(logits.len(), qwen.base.config.vocab_size);
         assert!(
             logits.iter().all(|l| l.is_finite()),
             "position {pos}: the 4B forward produced a non-finite logit"
         );
     }
+    let mut logits = prompt_logits
+        .into_iter()
+        .last()
+        .expect("non-empty prompt logits");
 
     let mut got = Vec::with_capacity(WANT.len());
     for step in 0..WANT.len() {
         let next = crate::gguf::ops::argmax(&logits);
         got.push(next);
-        logits = qwen
-            .forward_single_qwen35(next, &mut state, prompt.len() + step)
-            .expect("4B forward");
+        if step + 1 < WANT.len() {
+            logits = qwen
+                .forward_tokens_streaming(&[next], &mut state, prompt.len() + step)
+                .expect("4B decode forward")
+                .pop()
+                .expect("decode logits");
+        }
     }
 
     assert_eq!(
@@ -440,10 +443,13 @@ fn qwen35_0_8b_matches_llama_cpp_greedy_tokens() {
         return;
     }
     let mapped = crate::gguf::MappedGGUFModel::from_path(MODEL_PATH).expect("map the 0.8B GGUF");
-    let base = super::Qwen35Model::create_base_model(&mapped.model, mapped.data())
-        .expect("0.8B base model");
-    let qwen = super::Qwen35Model::from_model_and_layers(&base, &mapped.model, mapped.data())
-        .expect("0.8B hybrid layers");
+    let qwen = crate::gguf::qwen35_session::Qwen35Forward::cached_host(
+        std::path::Path::new(MODEL_PATH),
+        &mapped,
+    )
+    .expect("0.8B hybrid layers");
+    let _ = mapped.release_resident_pages();
+    drop(mapped);
     assert_eq!(
         qwen.num_v_heads, qwen.num_k_heads,
         "0.8B is supposed to be the ratio-1 control"

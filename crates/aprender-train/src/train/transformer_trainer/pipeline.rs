@@ -339,15 +339,16 @@ mod tests {
 
     #[test]
     fn test_pipeline_activation_buffer() {
-        let mut buf = PipelineActivationBuffer::new(2, 512, 1024);
-        assert_eq!(buf.activation_size, 512 * 1024);
+        let (seq_len, hidden) = (16, 32);
+        let mut buf = PipelineActivationBuffer::new(2, seq_len, hidden);
+        assert_eq!(buf.activation_size, seq_len * hidden);
 
-        let act = vec![1.0f32; 512 * 1024];
-        buf.store_activation(0, act.clone());
-        assert_eq!(buf.get_activation(0).len(), 512 * 1024);
+        let act = vec![1.0f32; seq_len * hidden];
+        buf.store_activation(0, act);
+        assert_eq!(buf.get_activation(0).len(), seq_len * hidden);
         assert_eq!(buf.get_activation(0)[0], 1.0);
 
-        let grad = vec![0.5f32; 512 * 1024];
+        let grad = vec![0.5f32; seq_len * hidden];
         buf.store_gradient(1, grad);
         assert_eq!(buf.get_gradient(1)[0], 0.5);
     }

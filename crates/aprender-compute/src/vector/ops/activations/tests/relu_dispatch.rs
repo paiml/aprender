@@ -276,9 +276,13 @@ fn test_relu_nan_handling() {
 
 // ========== Parallel Path (Refs CB-130) ==========
 
+#[cfg(feature = "parallel")]
+static RELU_PARALLEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 #[cfg(feature = "parallel")]
 fn test_relu_parallel_large_vector() {
+    let _guard = RELU_PARALLEL_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let size = 500_000;
     let data: Vec<f32> = (0..size).map(|i| (i as f32) - (size as f32 / 2.0)).collect();
     let v = Vector::from_slice_with_backend(&data, Backend::Scalar);
@@ -293,34 +297,44 @@ fn test_relu_parallel_large_vector() {
 #[test]
 #[cfg(feature = "parallel")]
 fn test_relu_parallel_boundary() {
-    let size = 499_999;
-    let data: Vec<f32> = (0..size).map(|i| (i as f32) - (size as f32 / 2.0)).collect();
-    let v = Vector::from_slice_with_backend(&data, Backend::Scalar);
-    let result = v.relu().unwrap();
-    assert_eq!(result.as_slice().len(), size);
+    let _guard = RELU_PARALLEL_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    {
+        let size = 499_999;
+        let data: Vec<f32> = (0..size).map(|i| (i as f32) - (size as f32 / 2.0)).collect();
+        let v = Vector::from_slice_with_backend(&data, Backend::Scalar);
+        let result = v.relu().unwrap();
+        assert_eq!(result.as_slice().len(), size);
+    }
 
-    let size = 500_000;
-    let data: Vec<f32> = (0..size).map(|i| (i as f32) - (size as f32 / 2.0)).collect();
-    let v = Vector::from_slice_with_backend(&data, Backend::Scalar);
-    let result = v.relu().unwrap();
-    assert_eq!(result.as_slice().len(), size);
+    {
+        let size = 500_000;
+        let data: Vec<f32> = (0..size).map(|i| (i as f32) - (size as f32 / 2.0)).collect();
+        let v = Vector::from_slice_with_backend(&data, Backend::Scalar);
+        let result = v.relu().unwrap();
+        assert_eq!(result.as_slice().len(), size);
+    }
 }
 
 #[test]
 #[cfg(all(feature = "parallel", target_arch = "x86_64"))]
 fn test_relu_parallel_with_simd_backends() {
-    let size = 600_000;
+    let _guard = RELU_PARALLEL_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let size = 500_000;
     let data: Vec<f32> = (0..size).map(|i| ((i % 100) as f32) - 50.0).collect();
 
-    let v_scalar = Vector::from_slice_with_backend(&data, Backend::Scalar);
-    let expected = v_scalar.relu().unwrap();
+    let expected = {
+        let v_scalar = Vector::from_slice_with_backend(&data, Backend::Scalar);
+        v_scalar.relu().unwrap()
+    };
 
-    let v_sse = Vector::from_slice_with_backend(&data, Backend::SSE2);
-    let result_sse = v_sse.relu().unwrap();
-    for (i, (&got, &exp)) in
-        result_sse.as_slice().iter().zip(expected.as_slice().iter()).enumerate().take(100)
     {
-        assert!((got - exp).abs() < 1e-6, "relu parallel Scalar vs SSE2 [{i}]: {got} vs {exp}",);
+        let v_sse = Vector::from_slice_with_backend(&data, Backend::SSE2);
+        let result_sse = v_sse.relu().unwrap();
+        for (i, (&got, &exp)) in
+            result_sse.as_slice().iter().zip(expected.as_slice().iter()).enumerate().take(100)
+        {
+            assert!((got - exp).abs() < 1e-6, "relu parallel Scalar vs SSE2 [{i}]: {got} vs {exp}",);
+        }
     }
 
     if is_x86_feature_detected!("avx2") {
@@ -337,6 +351,7 @@ fn test_relu_parallel_with_simd_backends() {
 #[test]
 #[cfg(feature = "parallel")]
 fn test_relu_parallel_all_negative() {
+    let _guard = RELU_PARALLEL_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let size = 500_000;
     let data = vec![-1.0; size];
     let v = Vector::from_slice_with_backend(&data, Backend::Scalar);
@@ -349,6 +364,7 @@ fn test_relu_parallel_all_negative() {
 #[test]
 #[cfg(feature = "parallel")]
 fn test_relu_parallel_all_positive() {
+    let _guard = RELU_PARALLEL_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let size = 500_000;
     let data = vec![42.0; size];
     let v = Vector::from_slice_with_backend(&data, Backend::Scalar);

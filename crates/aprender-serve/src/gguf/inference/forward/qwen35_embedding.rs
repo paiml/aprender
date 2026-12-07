@@ -143,29 +143,29 @@ impl Qwen35Embedding {
         }
         let start = token * self.row_bytes;
         let bytes = &self.data[start..start + self.row_bytes];
-        match self.qtype {
-            GGUF_TYPE_F32 if bytes.len() == 4 * out.len() => {
-                for (o, b) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
-                    *o = f32::from_le_bytes(*b);
-                }
-            },
-            GGUF_TYPE_F16 if bytes.len() == 2 * out.len() => {
-                for (o, b) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
-                    *o = f16_to_f32(u16::from_le_bytes(*b));
-                }
-            },
-            GGUF_TYPE_Q8_0 => dequantize_q8_0_into(bytes, out)?,
-            GGUF_TYPE_Q4_K => dequantize_q4_k_into(bytes, out)?,
-            GGUF_TYPE_Q6_K => dequantize_q6_k_into(bytes, out)?,
-            _ => out.copy_from_slice(&GGUFModel::dequantize_at(
-                self.qtype,
-                bytes,
-                0,
-                self.row_len,
-            )?),
-        }
-        Ok(())
+        dequant_row_bytes(bytes, self.qtype, out)
     }
+}
+
+/// Dequantize a single quantized embedding row from `bytes` into `out`.
+pub(crate) fn dequant_row_bytes(bytes: &[u8], qtype: u32, out: &mut [f32]) -> Result<()> {
+    match qtype {
+        GGUF_TYPE_F32 if bytes.len() == 4 * out.len() => {
+            for (o, b) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *o = f32::from_le_bytes(*b);
+            }
+        },
+        GGUF_TYPE_F16 if bytes.len() == 2 * out.len() => {
+            for (o, b) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+                *o = f16_to_f32(u16::from_le_bytes(*b));
+            }
+        },
+        GGUF_TYPE_Q8_0 => dequantize_q8_0_into(bytes, out)?,
+        GGUF_TYPE_Q4_K => dequantize_q4_k_into(bytes, out)?,
+        GGUF_TYPE_Q6_K => dequantize_q6_k_into(bytes, out)?,
+        _ => out.copy_from_slice(&GGUFModel::dequantize_at(qtype, bytes, 0, out.len())?),
+    }
+    Ok(())
 }
 
 #[cfg(test)]

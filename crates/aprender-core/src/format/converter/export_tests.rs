@@ -293,10 +293,10 @@ fn test_qk_norm_roundtrip_import_export_gh279() {
 #[test]
 fn test_infer_vocab_hidden_from_embed_tokens() {
     let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
-    // Qwen2-0.5B: vocab=151936, hidden=896
+    // Qwen2-0.5B: vocab=151936, hidden=896 (infer_vocab_hidden reads shapes only)
     tensors.insert(
         "model.embed_tokens.weight".to_string(),
-        (vec![0.0; 151936 * 896], vec![151936, 896]),
+        (vec![], vec![151936, 896]),
     );
     let (vocab, hidden) = infer_vocab_hidden(&tensors);
     assert_eq!(vocab, 151936);
@@ -307,10 +307,7 @@ fn test_infer_vocab_hidden_from_embed_tokens() {
 fn test_infer_vocab_hidden_from_token_embd() {
     let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
     // GGUF-style naming
-    tensors.insert(
-        "token_embd.weight".to_string(),
-        (vec![0.0; 32000 * 4096], vec![32000, 4096]),
-    );
+    tensors.insert("token_embd.weight".to_string(), (vec![], vec![32000, 4096]));
     let (vocab, hidden) = infer_vocab_hidden(&tensors);
     assert_eq!(vocab, 32000);
     assert_eq!(hidden, 4096);
@@ -324,13 +321,10 @@ fn test_infer_vocab_hidden_from_token_embd() {
 fn test_infer_vocab_hidden_fallback_to_lm_head() {
     let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
     // No embedding tensor, but lm_head present
-    tensors.insert(
-        "lm_head.weight".to_string(),
-        (vec![0.0; 32000 * 4096], vec![32000, 4096]),
-    );
+    tensors.insert("lm_head.weight".to_string(), (vec![], vec![32000, 4096]));
     tensors.insert(
         "model.layers.0.self_attn.q_proj.weight".to_string(),
-        (vec![0.0; 4096 * 4096], vec![4096, 4096]),
+        (vec![], vec![4096, 4096]),
     );
     let (vocab, hidden) = infer_vocab_hidden(&tensors);
     assert_eq!(vocab, 32000);
@@ -341,10 +335,7 @@ fn test_infer_vocab_hidden_fallback_to_lm_head() {
 fn test_infer_vocab_hidden_fallback_to_output_weight() {
     let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
     // GGUF-style output.weight as lm_head equivalent
-    tensors.insert(
-        "output.weight".to_string(),
-        (vec![0.0; 128256 * 4096], vec![128256, 4096]),
-    );
+    tensors.insert("output.weight".to_string(), (vec![], vec![128256, 4096]));
     let (vocab, hidden) = infer_vocab_hidden(&tensors);
     assert_eq!(vocab, 128256);
     assert_eq!(hidden, 4096);
@@ -360,11 +351,11 @@ fn test_infer_vocab_hidden_hidden_from_q_proj() {
     // No embedding or lm_head — only layer weights
     tensors.insert(
         "model.layers.0.self_attn.q_proj.weight".to_string(),
-        (vec![0.0; 4096 * 4096], vec![4096, 4096]),
+        (vec![], vec![4096, 4096]),
     );
     tensors.insert(
         "model.layers.0.mlp.gate_proj.weight".to_string(),
-        (vec![0.0; 11008 * 4096], vec![11008, 4096]),
+        (vec![], vec![11008, 4096]),
     );
     let (vocab, hidden) = infer_vocab_hidden(&tensors);
     // vocab_size cannot be inferred without embedding/lm_head
@@ -398,7 +389,7 @@ fn test_infer_vocab_hidden_ignores_1d_embedding() {
     // 1D tensor should NOT be treated as an embedding
     tensors.insert(
         "model.embed_tokens.weight".to_string(),
-        (vec![0.0; 4096], vec![4096]),
+        (vec![], vec![4096]),
     );
     let (vocab, hidden) = infer_vocab_hidden(&tensors);
     // 1D tensor doesn't satisfy the shape.len() == 2 check
@@ -410,14 +401,11 @@ fn test_infer_vocab_hidden_ignores_1d_embedding() {
 fn test_infer_vocab_hidden_ignores_1d_lm_head() {
     let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
     // 1D lm_head should NOT match
-    tensors.insert(
-        "lm_head.weight".to_string(),
-        (vec![0.0; 32000], vec![32000]),
-    );
+    tensors.insert("lm_head.weight".to_string(), (vec![], vec![32000]));
     // But 2D q_proj should give hidden_dim
     tensors.insert(
         "model.layers.0.self_attn.q_proj.weight".to_string(),
-        (vec![0.0; 2048 * 2048], vec![2048, 2048]),
+        (vec![], vec![2048, 2048]),
     );
     let (vocab, hidden) = infer_vocab_hidden(&tensors);
     assert_eq!(vocab, 0); // 1D lm_head skipped
@@ -436,20 +424,16 @@ fn test_infer_vocab_hidden_ignores_1d_lm_head() {
 fn test_infer_vocab_hidden_embedding_priority_over_lm_head() {
     let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
     // Both present — embedding should win
-    tensors.insert(
-        "lm_head.weight".to_string(),
-        (vec![0.0; 32000 * 4096], vec![32000, 4096]),
-    );
+    tensors.insert("lm_head.weight".to_string(), (vec![], vec![32000, 4096]));
     tensors.insert(
         "model.embed_tokens.weight".to_string(),
-        (vec![0.0; 151936 * 896], vec![151936, 896]),
+        (vec![], vec![151936, 896]),
     );
     let (vocab, hidden) = infer_vocab_hidden(&tensors);
     // Embedding shapes should be used, not lm_head
     assert_eq!(vocab, 151936);
     assert_eq!(hidden, 896);
 }
-
 
 // =========================================================================
 // FALSIFY tests — model-metadata-bounds-v1.yaml rope_theta defaults

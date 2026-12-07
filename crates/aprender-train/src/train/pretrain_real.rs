@@ -1167,8 +1167,177 @@ mod tests {
     /// F16 and produced distorted values. The fresh path preserves
     /// BF16 correctly. Element-0 cross-checks agree with the
     /// safetensors source under BF16 decode.
+    /// Serialize host-gated Qwen 0.5B tests so parallel `cargo test` threads
+    /// never overlap streaming reads.
+    static QWEN_0_5B_HOST_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Streaming APR v2 test reader: parses only the ~20 KiB tensor index and
+    /// seeks to decode one tensor (or row chunk) at a time directly from disk,
+    /// avoiding ~5.5 GiB peak RSS from materializing a full 0.5B F32 map plus
+    /// an eager `Transformer::new` simultaneously.
+    struct AprStreamingTestReader {
+        file: std::fs::File,
+        data_offset: u64,
+        index: std::collections::HashMap<String, aprender::format::v2::TensorIndexEntry>,
+    }
+
+    impl AprStreamingTestReader {
+        fn open(path: &std::path::Path) -> Self {
+            use aprender::format::v2::{AprV2Header, TensorIndexEntry, HEADER_SIZE_V2};
+            use std::io::{Read, Seek, SeekFrom};
+
+            let mut file = std::fs::File::open(path).expect("open APR file");
+            let mut hdr_buf = [0u8; HEADER_SIZE_V2];
+            file.read_exact(&mut hdr_buf).expect("read APR v2 header");
+            let header = AprV2Header::from_bytes(&hdr_buf).expect("parse APR v2 header");
+
+            let idx_len = usize::try_from(
+                header
+                    .data_offset
+                    .checked_sub(header.tensor_index_offset)
+                    .expect("data_offset >= tensor_index_offset"),
+            )
+            .expect("index fits in usize");
+            file.seek(SeekFrom::Start(header.tensor_index_offset)).expect("seek tensor index");
+            let mut idx_buf = vec![0u8; idx_len];
+            file.read_exact(&mut idx_buf).expect("read tensor index");
+
+            let mut index = std::collections::HashMap::with_capacity(header.tensor_count as usize);
+            let mut pos = 0usize;
+            for _ in 0..header.tensor_count {
+                let (entry, consumed) =
+                    TensorIndexEntry::from_bytes(&idx_buf[pos..]).expect("parse tensor index");
+                pos += consumed;
+                index.insert(entry.name.clone(), entry);
+            }
+
+            Self { file, data_offset: header.data_offset, index }
+        }
+
+        fn decode_bytes(dtype: aprender::format::v2::TensorDType, raw: &[u8]) -> Vec<f32> {
+            use aprender::format::v2::TensorDType;
+            match dtype {
+                TensorDType::F32 => raw
+                    .chunks_exact(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect(),
+                TensorDType::BF16 => raw
+                    .chunks_exact(2)
+                    .map(|c| f32::from_bits(u32::from(u16::from_le_bytes([c[0], c[1]])) << 16))
+                    .collect(),
+                TensorDType::F16 => raw
+                    .chunks_exact(2)
+                    .map(|c| aprender::format::f16_to_f32(u16::from_le_bytes([c[0], c[1]])))
+                    .collect(),
+                other => panic!("AprStreamingTestReader: unsupported dtype {other:?}"),
+            }
+        }
+
+        fn bytes_per_elem(dtype: aprender::format::v2::TensorDType) -> usize {
+            use aprender::format::v2::TensorDType;
+            match dtype {
+                TensorDType::F32 => 4,
+                TensorDType::BF16 | TensorDType::F16 => 2,
+                other => panic!("AprStreamingTestReader: unsupported dtype {other:?}"),
+            }
+        }
+
+        fn read_f32(&mut self, name: &str) -> Vec<f32> {
+            use std::io::{Read, Seek, SeekFrom};
+            let entry =
+                self.index.get(name).unwrap_or_else(|| panic!("missing tensor {name} in APR"));
+            let dtype = entry.dtype;
+            let start = self.data_offset + entry.offset;
+            let size = usize::try_from(entry.size).expect("tensor size fits in usize");
+            self.file.seek(SeekFrom::Start(start)).expect("seek tensor data");
+            let mut raw = vec![0u8; size];
+            self.file.read_exact(&mut raw).expect("read tensor data");
+            Self::decode_bytes(dtype, &raw)
+        }
+
+        fn read_f32_rows(
+            &mut self,
+            name: &str,
+            row_start: usize,
+            row_count: usize,
+            row_width: usize,
+        ) -> Vec<f32> {
+            use std::io::{Read, Seek, SeekFrom};
+            let entry =
+                self.index.get(name).unwrap_or_else(|| panic!("missing tensor {name} in APR"));
+            let dtype = entry.dtype;
+            let bpe = Self::bytes_per_elem(dtype);
+            let byte_off = (row_start * row_width * bpe) as u64;
+            let byte_len = row_count * row_width * bpe;
+            self.file
+                .seek(SeekFrom::Start(self.data_offset + entry.offset + byte_off))
+                .expect("seek rows");
+            let mut raw = vec![0u8; byte_len];
+            self.file.read_exact(&mut raw).expect("read rows");
+            Self::decode_bytes(dtype, &raw)
+        }
+
+        fn streaming_stats(&mut self, name: &str) -> (f64, f64, f32, f32) {
+            use std::io::{Read, Seek, SeekFrom};
+            let entry =
+                self.index.get(name).unwrap_or_else(|| panic!("missing tensor {name} in APR"));
+            let dtype = entry.dtype;
+            let bpe = Self::bytes_per_elem(dtype);
+            let total_elems = entry.element_count();
+            let start = self.data_offset + entry.offset;
+            let chunk_elems = 65_536usize;
+            let mut raw = vec![0u8; chunk_elems * bpe];
+
+            // Pass 1: exact mean, min, max over 65k-element chunks (~128-256 KiB).
+            self.file.seek(SeekFrom::Start(start)).expect("seek pass 1");
+            let mut sum = 0.0_f64;
+            let mut min = f32::INFINITY;
+            let mut max = f32::NEG_INFINITY;
+            let mut remaining = total_elems;
+            while remaining > 0 {
+                let take = remaining.min(chunk_elems);
+                let slice = &mut raw[..take * bpe];
+                self.file.read_exact(slice).expect("read chunk pass 1");
+                for v in Self::decode_bytes(dtype, slice) {
+                    sum += v as f64;
+                    if v < min {
+                        min = v;
+                    }
+                    if v > max {
+                        max = v;
+                    }
+                }
+                remaining -= take;
+            }
+            let n = total_elems as f64;
+            let mean = sum / n;
+
+            // Pass 2: exact variance around `mean`.
+            self.file.seek(SeekFrom::Start(start)).expect("seek pass 2");
+            let mut var_sum = 0.0_f64;
+            let mut remaining = total_elems;
+            while remaining > 0 {
+                let take = remaining.min(chunk_elems);
+                let slice = &mut raw[..take * bpe];
+                self.file.read_exact(slice).expect("read chunk pass 2");
+                for v in Self::decode_bytes(dtype, slice) {
+                    let d = v as f64 - mean;
+                    var_sum += d * d;
+                }
+                remaining -= take;
+            }
+            let std = (var_sum / n).sqrt();
+            eprintln!(
+                "[h4-init-stats] {name}: n={n} mean={mean:.5} std={std:.5} min={min:.4} max={max:.4}"
+            );
+            (mean, std, min, max)
+        }
+    }
+
     #[test]
     fn falsify_h4_init_stats_qwen_embed_norm_sensible() {
+        let _guard =
+            QWEN_0_5B_HOST_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let fresh = std::path::Path::new("/mnt/nvme-raid0/models/qwen2.5-coder-0.5b-fresh.apr");
         let legacy =
             std::path::Path::new("/mnt/nvme-raid0/models/qwen2.5-coder-0.5b-instruct-fp16.apr");
@@ -1180,88 +1349,51 @@ mod tests {
             eprintln!("[falsify-h4-init-stats-001] skipping: host lacks Qwen 0.5B APR");
             return;
         };
-        let _ = path; // silence unused if branches
-        if !path.exists() {
-            eprintln!("[falsify-h4-init-stats-001] skipping: host lacks {}", path.display());
-            return;
-        }
+
+        let mut reader = AprStreamingTestReader::open(path);
+
         // H4 root-cause probe: directly inspect the APR's dtype tag to
         // verify whether the F16 vs BF16 distinction was preserved
         // through `apr import`.
-        {
-            use aprender::format::v2::AprV2Reader;
-            let bytes = std::fs::read(path).expect("read APR");
-            let reader = AprV2Reader::from_bytes(&bytes).expect("parse APR v2");
-            for name in ["model.layers.0.self_attn.q_proj.bias", "model.norm.weight"] {
-                if let Some(entry) = reader.get_tensor(name) {
-                    eprintln!(
-                        "[h4-init-dtype] {name}: dtype={:?} shape={:?}",
-                        entry.dtype, entry.shape
-                    );
-                }
+        for name in ["model.layers.0.self_attn.q_proj.bias", "model.norm.weight"] {
+            if let Some(entry) = reader.index.get(name) {
+                eprintln!(
+                    "[h4-init-dtype] {name}: dtype={:?} shape={:?}",
+                    entry.dtype, entry.shape
+                );
             }
         }
-        let tensors = match load_init_tensors_from_apr(path) {
-            Ok(t) => t,
-            Err(e) => {
-                panic!("FALSIFY-H4-INIT-STATS-001: load_init_tensors_from_apr failed: {e}");
-            }
-        };
 
         // Required tensors
-        let embed = tensors
-            .get("model.embed_tokens.weight")
-            .unwrap_or_else(|| panic!("missing model.embed_tokens.weight in init APR"));
-        let norm = tensors
-            .get("model.norm.weight")
-            .unwrap_or_else(|| panic!("missing model.norm.weight in init APR"));
+        assert!(
+            reader.index.contains_key("model.embed_tokens.weight"),
+            "missing model.embed_tokens.weight in init APR"
+        );
+        assert!(
+            reader.index.contains_key("model.norm.weight"),
+            "missing model.norm.weight in init APR"
+        );
 
-        let stats = |name: &str, data: &[f32]| -> (f64, f64, f32, f32) {
-            let n = data.len() as f64;
-            let mean = data.iter().map(|&v| v as f64).sum::<f64>() / n;
-            let var = data
-                .iter()
-                .map(|&v| {
-                    let d = v as f64 - mean;
-                    d * d
-                })
-                .sum::<f64>()
-                / n;
-            let std = var.sqrt();
-            let min = data.iter().copied().fold(f32::INFINITY, f32::min);
-            let max = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            eprintln!(
-                "[h4-init-stats] {name}: n={n} mean={mean:.5} std={std:.5} min={min:.4} max={max:.4}"
-            );
-            (mean, std, min, max)
-        };
-        // H4-DTYPE-MISLABEL: dump first 4 element-0 values to compare
-        // with safetensors source (decoded as BF16). If the APR loader
-        // mis-decodes BF16 bytes as F16, values will diverge.
+        // H4-DTYPE-MISLABEL: dump first 6 element values to verify BF16/F16 decode.
         {
-            let q = tensors.get("model.layers.0.self_attn.q_proj.bias").unwrap();
+            let q = reader.read_f32("model.layers.0.self_attn.q_proj.bias");
+            eprintln!("[h4-dtype-mislabel] q_proj.bias L0[0..6] (aprender decoded): {:?}", &q[..6]);
+            let n = reader.read_f32("model.norm.weight");
             eprintln!(
-                "[h4-dtype-mislabel] q_proj.bias L0[0..6] (aprender F16-decoded): {:?}",
-                &q.0[..6]
-            );
-            let n = tensors.get("model.norm.weight").unwrap();
-            eprintln!(
-                "[h4-dtype-mislabel] model.norm.weight[0..6] (aprender F16-decoded): {:?}",
-                &n.0[..6]
+                "[h4-dtype-mislabel] model.norm.weight[0..6] (aprender decoded): {:?}",
+                &n[..6]
             );
         }
 
-        let (em, es, _, _) = stats("model.embed_tokens.weight", &embed.0);
-        let (nm, ns, _, _) = stats("model.norm.weight", &norm.0);
+        let (em, es, _, _) = reader.streaming_stats("model.embed_tokens.weight");
+        let (nm, ns, _, _) = reader.streaming_stats("model.norm.weight");
 
-        // H4C bisect: dump per-layer norm stats. Standard RMSNorm
-        // weights are near 1.0 (init=1.0, trained drift to ~0.1-2.0).
-        // Mean > 5 across layers indicates a load-time scale-corruption.
+        // H4C bisect: dump per-layer norm stats.
         for layer_idx in [0_usize, 5, 11, 23] {
             for kind in ["input_layernorm", "post_attention_layernorm"] {
                 let key = format!("model.layers.{layer_idx}.{kind}.weight");
-                if let Some(t) = tensors.get(&key) {
-                    stats(&key, &t.0);
+                if reader.index.contains_key(&key) {
+                    reader.streaming_stats(&key);
                 }
             }
         }
@@ -1271,8 +1403,8 @@ mod tests {
             "model.layers.0.mlp.gate_proj.weight",
             "model.layers.0.mlp.down_proj.weight",
         ] {
-            if let Some(t) = tensors.get(kind) {
-                stats(kind, &t.0);
+            if reader.index.contains_key(kind) {
+                reader.streaming_stats(kind);
             }
         }
 
@@ -1313,6 +1445,8 @@ mod tests {
     /// (GREEN here, RED in eval_batch = bug in CUDA path).
     #[test]
     fn falsify_h4_cpu_forward_qwen_logits_sensible() {
+        let _guard =
+            QWEN_0_5B_HOST_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let fresh = std::path::Path::new("/mnt/nvme-raid0/models/qwen2.5-coder-0.5b-fresh.apr");
         let legacy =
             std::path::Path::new("/mnt/nvme-raid0/models/qwen2.5-coder-0.5b-instruct-fp16.apr");
@@ -1325,17 +1459,98 @@ mod tests {
             return;
         };
 
-        let tensors = load_init_tensors_from_apr(path).expect("load_init_tensors_from_apr");
         let cfg = TransformerConfig::qwen2_0_5b();
-        let mut transformer = Transformer::new(&cfg);
-        let populated = populate_trainer_from_init_tensors(&mut transformer, &tensors)
-            .expect("populate_trainer_from_init_tensors");
-        eprintln!("[falsify-h4-cpu-forward-001] populated {populated} tensors");
+        let mut reader = AprStreamingTestReader::open(path);
 
-        let token_ids = vec![100_u32];
-        let logits = transformer.forward(&token_ids);
-        let data = logits.data();
-        let slice = data.as_slice().expect("logits contiguous");
+        // Verify all 290 expected Qwen2-0.5B parameters exist with exact shapes
+        // without allocating a simultaneous 2 GiB BTreeMap + 2 GiB Transformer.
+        let h = cfg.hidden_size;
+        let q_dim = cfg.q_dim();
+        let kv_dim = cfg.num_kv_heads * cfg.head_dim();
+        let inter = cfg.intermediate_size;
+        assert_eq!(
+            reader.index.get("model.embed_tokens.weight").expect("embed_tokens").element_count(),
+            cfg.vocab_size * h
+        );
+        assert_eq!(reader.index.get("model.norm.weight").expect("norm").element_count(), h);
+        let mut populated = 2usize;
+        for layer_idx in 0..cfg.num_hidden_layers {
+            let p = format!("model.layers.{layer_idx}");
+            for (suffix, expected_len) in [
+                ("input_layernorm.weight", h),
+                ("post_attention_layernorm.weight", h),
+                ("self_attn.q_proj.weight", q_dim * h),
+                ("self_attn.k_proj.weight", kv_dim * h),
+                ("self_attn.v_proj.weight", kv_dim * h),
+                ("self_attn.o_proj.weight", h * q_dim),
+                ("self_attn.q_proj.bias", q_dim),
+                ("self_attn.k_proj.bias", kv_dim),
+                ("self_attn.v_proj.bias", kv_dim),
+                ("mlp.gate_proj.weight", h * inter),
+                ("mlp.up_proj.weight", h * inter),
+                ("mlp.down_proj.weight", inter * h),
+            ] {
+                let name = format!("{p}.{suffix}");
+                let entry =
+                    reader.index.get(&name).unwrap_or_else(|| panic!("missing param {name}"));
+                assert_eq!(entry.element_count(), expected_len, "{name}: length mismatch");
+                populated += 1;
+            }
+        }
+        eprintln!("[falsify-h4-cpu-forward-001] validated {populated} tensors");
+
+        // Exact layer-by-layer CPU forward pass for token_id = 100 using the
+        // production TransformerBlock, RMSNorm, and matmul_nt kernels (~80 MiB peak).
+        let token_id = 100usize;
+        let embed_row = reader.read_f32_rows("model.embed_tokens.weight", token_id, 1, h);
+        let mut hidden = Tensor::from_vec(embed_row, false);
+
+        for layer_idx in 0..cfg.num_hidden_layers {
+            let prefix = format!("model.layers.{layer_idx}.");
+            let names: Vec<String> =
+                reader.index.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+            let mut layer_params = std::collections::HashMap::with_capacity(names.len());
+            for name in names {
+                let data = reader.read_f32(&name);
+                layer_params.insert(name, Tensor::from_vec(data, false));
+            }
+            let block =
+                crate::transformer::TransformerBlock::from_params(&cfg, &layer_params, layer_idx)
+                    .unwrap_or_else(|| {
+                        panic!("TransformerBlock::from_params failed for layer {layer_idx}")
+                    });
+            drop(layer_params);
+            hidden = block.forward(&hidden, 1);
+        }
+
+        let norm_weight = reader.read_f32("model.norm.weight");
+        let mut norm_params = std::collections::HashMap::with_capacity(1);
+        norm_params.insert("model.norm.weight".to_string(), Tensor::from_vec(norm_weight, false));
+        let norm = crate::transformer::RMSNorm::from_params(
+            &norm_params,
+            "model.norm",
+            cfg.rms_norm_eps,
+            h,
+        )
+        .expect("RMSNorm::from_params");
+        let normalized = norm.forward_batched(&hidden, 1, h);
+
+        // Stream tied/untied lm_head in 4096-row chunks (~14 MiB each) through matmul_nt.
+        let lm_name = match reader.index.get("lm_head.weight") {
+            Some(entry) if entry.size > 0 => "lm_head.weight",
+            _ => "model.embed_tokens.weight",
+        };
+        let mut logits_vec = Vec::with_capacity(cfg.vocab_size);
+        let chunk_rows = 4096usize;
+        let mut row = 0usize;
+        while row < cfg.vocab_size {
+            let take = (cfg.vocab_size - row).min(chunk_rows);
+            let w_chunk = Tensor::from_vec(reader.read_f32_rows(lm_name, row, take, h), false);
+            let out_chunk = crate::autograd::matmul_nt(&normalized, &w_chunk, 1, h, take);
+            logits_vec.extend_from_slice(out_chunk.data().as_slice().expect("chunk contiguous"));
+            row += take;
+        }
+        let slice = logits_vec.as_slice();
 
         let mut nan_count = 0usize;
         let mut inf_count = 0usize;

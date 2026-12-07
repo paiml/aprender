@@ -1190,8 +1190,7 @@ fn ignored_test_still_counts() {}
     #[test]
     fn no_contract_cites_more_nonexistent_tests_than_its_baseline() {
         let root = repo_root();
-        let (contracts, parse_errors) =
-            super::super::gates::load_contracts(&root.join("contracts"));
+        let (contracts, parse_errors) = super::super::gates::shared_real_contracts();
         assert!(
             parse_errors.is_empty(),
             "contracts failed to parse: {parse_errors:?}"
@@ -1203,7 +1202,10 @@ fn ignored_test_still_counts() {}
             contracts.len()
         );
 
-        let (gate, findings) = run_strict_test_binding_gate(&contracts, &root, true);
+        let (gate, findings) = {
+            let _guard = super::super::full_repo_gate_lock();
+            run_strict_test_binding_gate(contracts, &root, true)
+        };
         let GateDetail::Verify { total_refs, .. } = gate.detail else {
             panic!("strict-test-binding gate did not report Verify detail");
         };

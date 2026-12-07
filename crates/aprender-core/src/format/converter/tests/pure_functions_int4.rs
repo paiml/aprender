@@ -1,4 +1,3 @@
-
 #[test]
 fn test_quantize_int4_asymmetric_range() {
     // INT4 signed range is -8 to 7 (asymmetric)
@@ -252,6 +251,7 @@ fn test_calculate_tensor_size_large_tensor() {
     // 1M elements * 4 bytes = 4MB
     tensors.insert(
         "big".to_string(),
+        // cb-2133-allow: explicitly tests calculate_tensor_size on a 1M-element (4 MiB) tensor
         (vec![0.0_f32; 1_000_000], vec![1000, 1000]),
     );
     assert_eq!(calculate_tensor_size(&tensors), 4_000_000);

@@ -58,8 +58,9 @@ impl KVCache {
     /// * `max_seq_len` - Maximum sequence length to cache
     #[must_use]
     pub fn new(num_layers: usize, hidden_dim: usize, max_seq_len: usize) -> Self {
-        let k_cache = vec![vec![0.0; max_seq_len * hidden_dim]; num_layers];
-        let v_cache = vec![vec![0.0; max_seq_len * hidden_dim]; num_layers];
+        let len = max_seq_len * hidden_dim;
+        let k_cache = (0..num_layers).map(|_| vec![0.0; len]).collect();
+        let v_cache = (0..num_layers).map(|_| vec![0.0; len]).collect();
         Self {
             k_cache,
             v_cache,
@@ -252,8 +253,9 @@ impl OptimizedKVCache {
     /// Create a new optimized KV cache
     #[must_use]
     pub fn new(num_layers: usize, hidden_dim: usize, max_seq_len: usize) -> Self {
-        let k_cache = vec![vec![0.0; max_seq_len * hidden_dim]; num_layers];
-        let v_cache = vec![vec![0.0; hidden_dim * max_seq_len]; num_layers];
+        let len = max_seq_len * hidden_dim;
+        let k_cache = (0..num_layers).map(|_| vec![0.0; len]).collect();
+        let v_cache = (0..num_layers).map(|_| vec![0.0; len]).collect();
         Self {
             k_cache,
             v_cache,

@@ -1347,9 +1347,15 @@ mod tests {
         );
     }
 
+    /// Serialize host-gated Qwen3-4B tests (~2-4 GiB each) so parallel test
+    /// threads never load multiple full 4B models concurrently.
+    static QWEN3_4B_WGPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Load full Qwen3-4B model and verify memory fits in 16GB
     #[test]
     fn test_load_qwen3_4b_full_model() {
+        let _guard =
+            QWEN3_4B_WGPU_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let model_dir = std::path::Path::new("/home/noah/src/models/qwen3-4b");
         if !model_dir.exists() {
             eprintln!("Skipping: Qwen3-4B model not found");
@@ -1384,6 +1390,8 @@ mod tests {
     /// # Contract (C-WGPU-TRAIN-001)
     #[test]
     fn test_qwen3_4b_single_layer_train_step() {
+        let _guard =
+            QWEN3_4B_WGPU_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let model_dir = std::path::Path::new("/home/noah/src/models/qwen3-4b");
         if !model_dir.exists() {
             eprintln!("Skipping: Qwen3-4B model not found");
@@ -1434,6 +1442,8 @@ mod tests {
     /// # Contract (C-WGPU-TRAIN-001): loss must be finite and positive
     #[test]
     fn test_qwen3_4b_full_36_layer_training() {
+        let _guard =
+            QWEN3_4B_WGPU_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let model_dir = std::path::Path::new("/home/noah/src/models/qwen3-4b");
         if !model_dir.exists() {
             eprintln!("Skipping: Qwen3-4B model not found");

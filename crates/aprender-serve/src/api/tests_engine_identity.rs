@@ -182,6 +182,7 @@ async fn every_serve_route_enters_the_one_engine() {
     let vocab = mapped.model.vocabulary().expect("vocabulary");
     let session = Qwen35Session::load_cached(std::path::Path::new(&model), &mapped, true)
         .expect("load the hybrid");
+    let _ = mapped.release_resident_pages();
     let id = session.id();
     let app =
         create_router(AppState::with_qwen35_session(session, mapped, vocab).expect("app state"));
@@ -249,63 +250,247 @@ fn apr_run_enters_the_one_engine() {
     assert_eq!(entries[0].kind, EntryKind::Generate);
 }
 
-/// The dense verb rows (#4268 D1, #4293): `apr run` on a dense GGUF enters the
-/// engine through `DenseForward`. One model per dense arch that is present on
-/// this box; an absent file skips its row, never the others.
-const DENSE_RUN_ROWS: &[(&str, &str)] = &[("qwen3", "Qwen3-1.7B-Q4_K_M.gguf")];
+/// Build a compact synthetic Q4_K GGUF for dense `qwen3` engine-identity tests
+/// (~320 KiB) so the witness exercises `DenseForward` without loading a multi-GiB model.
+fn build_synthetic_qwen3_gguf() -> Vec<u8> {
+    use crate::gguf::test_factory::{
+        create_f32_embedding_data, create_f32_norm_weights, create_q4_k_data_2d, GGUFBuilder,
+    };
 
+    const VOCAB: usize = 64;
+    const HIDDEN: usize = 256;
+    const INTERMEDIATE: usize = 256;
+    const HEADS: usize = 4;
+    const HEAD_DIM: usize = HIDDEN / HEADS;
+
+    let arch = "qwen3";
+    GGUFBuilder::new()
+        .architecture(arch)
+        .hidden_dim(arch, HIDDEN as u32)
+        .num_layers(arch, 1)
+        .num_heads(arch, HEADS as u32)
+        .num_kv_heads(arch, HEADS as u32)
+        .context_length(arch, 64)
+        .rope_freq_base(arch, 1_000_000.0)
+        .rms_epsilon(arch, 1e-6)
+        .ffn_hidden_dim(arch, INTERMEDIATE as u32)
+        .add_f32_tensor(
+            "token_embd.weight",
+            &[VOCAB as u64, HIDDEN as u64],
+            &create_f32_embedding_data(VOCAB, HIDDEN),
+        )
+        .add_f32_tensor(
+            "blk.0.attn_norm.weight",
+            &[HIDDEN as u64],
+            &create_f32_norm_weights(HIDDEN),
+        )
+        .add_q4_k_tensor(
+            "blk.0.attn_q.weight",
+            &[HIDDEN as u64, HIDDEN as u64],
+            &create_q4_k_data_2d(HIDDEN, HIDDEN),
+        )
+        .add_q4_k_tensor(
+            "blk.0.attn_k.weight",
+            &[HIDDEN as u64, HIDDEN as u64],
+            &create_q4_k_data_2d(HIDDEN, HIDDEN),
+        )
+        .add_q4_k_tensor(
+            "blk.0.attn_v.weight",
+            &[HIDDEN as u64, HIDDEN as u64],
+            &create_q4_k_data_2d(HIDDEN, HIDDEN),
+        )
+        .add_f32_tensor(
+            "blk.0.attn_q_norm.weight",
+            &[HEAD_DIM as u64],
+            &create_f32_norm_weights(HEAD_DIM),
+        )
+        .add_f32_tensor(
+            "blk.0.attn_k_norm.weight",
+            &[HEAD_DIM as u64],
+            &create_f32_norm_weights(HEAD_DIM),
+        )
+        .add_q4_k_tensor(
+            "blk.0.attn_output.weight",
+            &[HIDDEN as u64, HIDDEN as u64],
+            &create_q4_k_data_2d(HIDDEN, HIDDEN),
+        )
+        .add_f32_tensor(
+            "blk.0.ffn_norm.weight",
+            &[HIDDEN as u64],
+            &create_f32_norm_weights(HIDDEN),
+        )
+        .add_q4_k_tensor(
+            "blk.0.ffn_gate.weight",
+            &[INTERMEDIATE as u64, HIDDEN as u64],
+            &create_q4_k_data_2d(INTERMEDIATE, HIDDEN),
+        )
+        .add_q4_k_tensor(
+            "blk.0.ffn_up.weight",
+            &[INTERMEDIATE as u64, HIDDEN as u64],
+            &create_q4_k_data_2d(INTERMEDIATE, HIDDEN),
+        )
+        .add_q4_k_tensor(
+            "blk.0.ffn_down.weight",
+            &[HIDDEN as u64, INTERMEDIATE as u64],
+            &create_q4_k_data_2d(HIDDEN, INTERMEDIATE),
+        )
+        .add_f32_tensor(
+            "output_norm.weight",
+            &[HIDDEN as u64],
+            &create_f32_norm_weights(HIDDEN),
+        )
+        .add_q4_k_tensor(
+            "output.weight",
+            &[VOCAB as u64, HIDDEN as u64],
+            &create_q4_k_data_2d(VOCAB, HIDDEN),
+        )
+        .build()
+}
+
+/// Build a compact synthetic Q4_K GGUF for `qwen3moe` engine-identity tests
+/// (~400 KiB) so the witness exercises `Qwen3MoeForward` without loading an 18 GiB model.
+fn build_synthetic_qwen3_moe_gguf() -> Vec<u8> {
+    use crate::gguf::test_factory::{
+        create_f32_embedding_data, create_f32_norm_weights, create_q4_k_data, create_q4_k_data_2d,
+        GGUFBuilder,
+    };
+
+    const VOCAB: usize = 64;
+    const HIDDEN: usize = 256;
+    const INTERMEDIATE: usize = 256;
+    const NUM_EXPERTS: usize = 2;
+    const HEADS: usize = 4;
+    const HEAD_DIM: usize = HIDDEN / HEADS;
+
+    let arch = "qwen3moe";
+    let expert_dims = [NUM_EXPERTS as u64, INTERMEDIATE as u64, HIDDEN as u64];
+    let expert_bytes = create_q4_k_data(NUM_EXPERTS * INTERMEDIATE * HIDDEN);
+    let router_data = vec![0.0f32; NUM_EXPERTS * HIDDEN];
+
+    GGUFBuilder::new()
+        .architecture(arch)
+        .hidden_dim(arch, HIDDEN as u32)
+        .num_layers(arch, 1)
+        .num_heads(arch, HEADS as u32)
+        .num_kv_heads(arch, HEADS as u32)
+        .context_length(arch, 64)
+        .rope_freq_base(arch, 1_000_000.0)
+        .rms_epsilon(arch, 1e-6)
+        .ffn_hidden_dim(arch, INTERMEDIATE as u32)
+        .add_u32("qwen3moe.expert_count", NUM_EXPERTS as u32)
+        .add_u32("qwen3moe.expert_used_count", 1)
+        .add_u32("qwen3moe.expert_feed_forward_length", INTERMEDIATE as u32)
+        .add_f32_tensor(
+            "token_embd.weight",
+            &[VOCAB as u64, HIDDEN as u64],
+            &create_f32_embedding_data(VOCAB, HIDDEN),
+        )
+        .add_f32_tensor(
+            "blk.0.attn_norm.weight",
+            &[HIDDEN as u64],
+            &create_f32_norm_weights(HIDDEN),
+        )
+        .add_q4_k_tensor(
+            "blk.0.attn_q.weight",
+            &[HIDDEN as u64, HIDDEN as u64],
+            &create_q4_k_data_2d(HIDDEN, HIDDEN),
+        )
+        .add_q4_k_tensor(
+            "blk.0.attn_k.weight",
+            &[HIDDEN as u64, HIDDEN as u64],
+            &create_q4_k_data_2d(HIDDEN, HIDDEN),
+        )
+        .add_q4_k_tensor(
+            "blk.0.attn_v.weight",
+            &[HIDDEN as u64, HIDDEN as u64],
+            &create_q4_k_data_2d(HIDDEN, HIDDEN),
+        )
+        .add_f32_tensor(
+            "blk.0.attn_q_norm.weight",
+            &[HEAD_DIM as u64],
+            &create_f32_norm_weights(HEAD_DIM),
+        )
+        .add_f32_tensor(
+            "blk.0.attn_k_norm.weight",
+            &[HEAD_DIM as u64],
+            &create_f32_norm_weights(HEAD_DIM),
+        )
+        .add_q4_k_tensor(
+            "blk.0.attn_output.weight",
+            &[HIDDEN as u64, HIDDEN as u64],
+            &create_q4_k_data_2d(HIDDEN, HIDDEN),
+        )
+        .add_f32_tensor(
+            "blk.0.ffn_norm.weight",
+            &[HIDDEN as u64],
+            &create_f32_norm_weights(HIDDEN),
+        )
+        .add_f32_tensor(
+            "blk.0.ffn_gate_inp.weight",
+            &[NUM_EXPERTS as u64, HIDDEN as u64],
+            &router_data,
+        )
+        .add_q4_k_tensor("blk.0.ffn_gate_exps.weight", &expert_dims, &expert_bytes)
+        .add_q4_k_tensor("blk.0.ffn_up_exps.weight", &expert_dims, &expert_bytes)
+        .add_q4_k_tensor("blk.0.ffn_down_exps.weight", &expert_dims, &expert_bytes)
+        .add_f32_tensor(
+            "output_norm.weight",
+            &[HIDDEN as u64],
+            &create_f32_norm_weights(HIDDEN),
+        )
+        .add_q4_k_tensor(
+            "output.weight",
+            &[VOCAB as u64, HIDDEN as u64],
+            &create_q4_k_data_2d(VOCAB, HIDDEN),
+        )
+        .build()
+}
+
+/// The dense verb rows (#4268 D1, #4293): `apr run` on a dense GGUF enters the
+/// engine through `DenseForward`.
 #[test]
 fn apr_run_on_a_dense_gguf_enters_the_one_engine() {
-    for (i, (arch, file)) in DENSE_RUN_ROWS.iter().enumerate() {
-        let path = &home_model(file);
-        assert!(
-            ARCHES.contains(&(*arch, Arch::Session("DenseForward"))),
-            "{arch} has a dense verb row but its ARCHES row is not DenseForward"
-        );
-        if !std::path::Path::new(path).exists() {
-            eprintln!("SKIP: {path} is absent");
-            continue;
-        }
-        // Ids no other test uses, so the witness answers for this call alone.
-        let base = 9_801 + 10 * i as u32;
-        let prompt: Vec<u32> = (base..base + 5).collect();
-        let mut config = crate::infer::InferenceConfig::new(path);
-        config.input_tokens = Some(prompt.clone());
-        config.max_tokens = 2;
-        config.temperature = 0.0;
-        config.top_k = 1;
-        config.no_gpu = true;
-        crate::infer::run_inference(&config).expect("apr run's inference");
-        let entries = entries_for(&prompt);
-        assert_eq!(
-            entries.len(),
-            1,
-            "apr run on {path} left {entries:?}: it decoded outside the session"
-        );
-        assert_eq!(entries[0].arch, *arch);
-        assert_eq!(entries[0].kind, EntryKind::Generate);
-    }
+    let arch = "qwen3";
+    assert!(
+        ARCHES.contains(&(arch, Arch::Session("DenseForward"))),
+        "{arch} has a dense verb row but its ARCHES row is not DenseForward"
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("qwen3-synthetic.gguf");
+    std::fs::write(&path, build_synthetic_qwen3_gguf()).expect("write synthetic qwen3 GGUF");
+    // Distinct sequence no other test uses, so the witness answers for this call alone.
+    let prompt: Vec<u32> = vec![17, 29, 41, 53, 61];
+    let mut config = crate::infer::InferenceConfig::new(&path);
+    config.input_tokens = Some(prompt.clone());
+    config.max_tokens = 2;
+    config.temperature = 0.0;
+    config.top_k = 1;
+    config.no_gpu = true;
+    crate::infer::run_inference(&config).expect("apr run's inference");
+    let entries = entries_for(&prompt);
+    assert_eq!(
+        entries.len(),
+        1,
+        "apr run on {} left {entries:?}: it decoded outside the session",
+        path.display()
+    );
+    assert_eq!(entries[0].arch, arch);
+    assert_eq!(entries[0].kind, EntryKind::Generate);
 }
 
 /// The MoE verb row (PMAT-4269 M1): `apr run --no-gpu` on a qwen3_moe GGUF
-/// enters the engine through `Qwen3MoeForward`. Skipped when the file is absent.
-fn moe_run_path() -> String {
-    home_model("Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf")
-}
-
+/// enters the engine through `Qwen3MoeForward`.
 #[test]
 fn apr_run_on_a_moe_gguf_enters_the_one_engine() {
     assert!(
         ARCHES.contains(&("qwen3_moe", Arch::Session("Qwen3MoeForward"))),
         "qwen3_moe has a verb row but its ARCHES row is not Qwen3MoeForward"
     );
-    let moe = moe_run_path();
-    if !std::path::Path::new(&moe).exists() {
-        eprintln!("SKIP: {moe} is absent");
-        return;
-    }
-    // Ids no other test uses, so the witness answers for this call alone.
-    let prompt: Vec<u32> = (9_701..9_706).collect();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let moe = dir.path().join("qwen3-moe-synthetic.gguf");
+    std::fs::write(&moe, build_synthetic_qwen3_moe_gguf()).expect("write synthetic qwen3moe GGUF");
+    // Distinct sequence no other test uses, so the witness answers for this call alone.
+    let prompt: Vec<u32> = vec![19, 31, 43, 59, 62];
     let mut config = crate::infer::InferenceConfig::new(&moe);
     config.input_tokens = Some(prompt.clone());
     config.max_tokens = 2;
@@ -317,7 +502,8 @@ fn apr_run_on_a_moe_gguf_enters_the_one_engine() {
     assert_eq!(
         entries.len(),
         1,
-        "apr run on {moe} left {entries:?}: it decoded outside the session"
+        "apr run on {} left {entries:?}: it decoded outside the session",
+        moe.display()
     );
     assert_eq!(entries[0].arch, "qwen3_moe");
     assert_eq!(entries[0].kind, EntryKind::Generate);

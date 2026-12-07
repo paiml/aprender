@@ -1885,6 +1885,23 @@ include!("qwen35_chat_backend.rs");
 include!("chat_completions_stream.rs");
 include!("constrained_chat_backend.rs");
 
+#[cfg(test)]
+fn cached_qwen25_1_5b_header_only() -> Option<std::sync::Arc<crate::gguf::MappedGGUFModel>> {
+    const PATH: &str = "/home/noah/models/qwen2.5-1.5b-instruct-q4_k_m.gguf";
+    static CACHED: std::sync::LazyLock<Option<std::sync::Arc<crate::gguf::MappedGGUFModel>>> =
+        std::sync::LazyLock::new(|| {
+            if !std::path::Path::new(PATH).exists() {
+                return None;
+            }
+            let mapped = crate::gguf::MappedGGUFModel::from_path(PATH).expect("map");
+            // These tests inspect only parsed GGUF header metadata (chat template); release the
+            // 1.06 GiB MAP_POPULATE weight pages immediately.
+            let _ = mapped.release_resident_pages();
+            Some(std::sync::Arc::new(mapped))
+        });
+    CACHED.as_ref().map(std::sync::Arc::clone)
+}
+
 /// #3990 WIRING: the OpenAI chat path tokenizes the GGUF's OWN template when the server
 /// retained one -- not the hand-coded family template. Without this, the helper could be
 /// correct and the handler still call the legacy formatter.
@@ -1894,13 +1911,10 @@ mod chat_template_wiring_3990 {
 
     #[test]
     fn the_openai_chat_path_tokenizes_the_ggufs_own_template_3990() {
-        let path = "/home/noah/models/qwen2.5-1.5b-instruct-q4_k_m.gguf";
-        if !std::path::Path::new(path).exists() {
-            eprintln!("SKIP: {path} not on this host -- the wiring check did NOT run");
+        let Some(mapped) = cached_qwen25_1_5b_header_only() else {
+            eprintln!("SKIP: /home/noah/models/qwen2.5-1.5b-instruct-q4_k_m.gguf not on this host -- the wiring check did NOT run");
             return;
-        }
-        let mapped =
-            std::sync::Arc::new(crate::gguf::MappedGGUFModel::from_path(path).expect("map"));
+        };
         let state = AppState::demo()
             .expect("demo state")
             .with_mapped_gguf_model(mapped.clone());
@@ -1932,13 +1946,10 @@ mod chat_template_wiring_3990 {
     /// ran on into a fabricated `Human:` turn. The GGUF's own template is rendered regardless.
     #[test]
     fn the_clients_model_string_does_not_pick_the_template_4007() {
-        let path = "/home/noah/models/qwen2.5-1.5b-instruct-q4_k_m.gguf";
-        if !std::path::Path::new(path).exists() {
-            eprintln!("SKIP: {path} not on this host -- the #4007 check did NOT run");
+        let Some(mapped) = cached_qwen25_1_5b_header_only() else {
+            eprintln!("SKIP: /home/noah/models/qwen2.5-1.5b-instruct-q4_k_m.gguf not on this host -- the #4007 check did NOT run");
             return;
-        }
-        let mapped =
-            std::sync::Arc::new(crate::gguf::MappedGGUFModel::from_path(path).expect("map"));
+        };
         let state = AppState::demo()
             .expect("demo state")
             .with_mapped_gguf_model(mapped.clone());
@@ -2047,13 +2058,10 @@ mod thinking_on_refusal_3723 {
 
     #[test]
     fn thinking_on_is_refused_by_name_when_the_template_has_no_thinking_mode_3723() {
-        let path = "/home/noah/models/qwen2.5-1.5b-instruct-q4_k_m.gguf";
-        if !std::path::Path::new(path).exists() {
-            eprintln!("SKIP: {path} not on this host -- the refusal check did NOT run");
+        let Some(mapped) = cached_qwen25_1_5b_header_only() else {
+            eprintln!("SKIP: /home/noah/models/qwen2.5-1.5b-instruct-q4_k_m.gguf not on this host -- the refusal check did NOT run");
             return;
-        }
-        let mapped =
-            std::sync::Arc::new(crate::gguf::MappedGGUFModel::from_path(path).expect("map"));
+        };
         let state = AppState::demo()
             .expect("demo state")
             .with_mapped_gguf_model(mapped);

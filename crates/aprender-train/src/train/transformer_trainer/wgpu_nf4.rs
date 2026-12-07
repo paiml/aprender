@@ -460,21 +460,23 @@ mod tests {
             return;
         }
 
-        // Load first shard
-        let shard_path = model_path.join("model-00001-of-00003.safetensors");
-        let data = std::fs::read(&shard_path).expect("read shard");
-        let tensors = safetensors::SafeTensors::deserialize(&data).expect("parse safetensors");
+        // Load first shard and drop the raw multi-GB buffer before GPU dequant.
+        let layer = {
+            let shard_path = model_path.join("model-00001-of-00003.safetensors");
+            let data = std::fs::read(&shard_path).expect("read shard");
+            let tensors = safetensors::SafeTensors::deserialize(&data).expect("parse safetensors");
 
-        let layer = Nf4LayerWeights::from_safetensors(
-            &tensors, 0,    // layer 0
-            2560, // hidden_size
-            9728, // intermediate_size
-            32,   // num_heads
-            8,    // num_kv_heads
-            128,  // head_dim
-            64,   // block_size
-        )
-        .expect("from_safetensors");
+            Nf4LayerWeights::from_safetensors(
+                &tensors, 0,    // layer 0
+                2560, // hidden_size
+                9728, // intermediate_size
+                32,   // num_heads
+                8,    // num_kv_heads
+                128,  // head_dim
+                64,   // block_size
+            )
+            .expect("from_safetensors")
+        };
 
         let mb = layer.memory_bytes() as f64 / 1024.0 / 1024.0;
         eprintln!("Layer 0 NF4: {mb:.1} MB (gate_n={}, q_n={})", layer.gate_n, layer.q_n);

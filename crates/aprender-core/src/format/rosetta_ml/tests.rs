@@ -119,28 +119,20 @@ fn test_hansei_pareto() {
 
 #[test]
 fn test_tensor_canary_regression() {
-    let original = TensorCanary::from_data(
-        "layer.0.weight",
-        vec![512, 768],
-        "f32",
-        &vec![0.1; 512 * 768],
-    );
+    // 16 * 24 = 384 floats >= 256 (covers the full 1024-byte CRC32 window in TensorCanary::from_data)
+    let data = vec![0.1; 16 * 24];
+    let original = TensorCanary::from_data("layer.0.weight", vec![16, 24], "f32", &data);
 
     // Same data - no regression
-    let same = TensorCanary::from_data(
-        "layer.0.weight",
-        vec![512, 768],
-        "f32",
-        &vec![0.1; 512 * 768],
-    );
+    let same = TensorCanary::from_data("layer.0.weight", vec![16, 24], "f32", &data);
     assert!(original.detect_regression(&same).is_none());
 
     // Different shape - regression
     let diff_shape = TensorCanary::from_data(
         "layer.0.weight",
-        vec![768, 512], // Swapped!
+        vec![24, 16], // Swapped!
         "f32",
-        &vec![0.1; 512 * 768],
+        &data,
     );
     let regression = original.detect_regression(&diff_shape);
     assert!(matches!(regression, Some(Regression::ShapeMismatch { .. })));
@@ -445,7 +437,7 @@ fn test_canary_checksum_mismatch() {
     ));
 }
 
-#[path = "tests_jidoka.rs"]
-mod tests_jidoka;
 #[path = "tests_canary.rs"]
 mod tests_canary;
+#[path = "tests_jidoka.rs"]
+mod tests_jidoka;

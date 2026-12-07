@@ -605,6 +605,10 @@ fn test_merge_format_equivalence() {
     assert_eq!(tok_s.vocab_size(), tok_a.vocab_size());
 }
 
+/// Serializes large-vocabulary (50k-151k token) BPE tests so concurrent test threads
+/// never multiply peak tokenizer parse/map allocations.
+static LARGE_BPE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[path = "tests_encode_decode.rs"]
 mod tests_encode_decode;
 

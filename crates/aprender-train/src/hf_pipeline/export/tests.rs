@@ -90,13 +90,13 @@ fn test_weights_tensor_names() {
 
 #[test]
 fn test_weights_mock() {
-    let weights = ModelWeights::mock(4, 256);
+    let weights = ModelWeights::mock(4, 32);
 
     // 4 layers * (4 attention + 2 MLP) = 24 tensors
     assert_eq!(weights.tensors.len(), 24);
     assert!(weights.param_count() > 0);
     assert_eq!(weights.metadata.num_layers, Some(4));
-    assert_eq!(weights.metadata.hidden_size, Some(256));
+    assert_eq!(weights.metadata.hidden_size, Some(32));
 }
 
 #[test]
