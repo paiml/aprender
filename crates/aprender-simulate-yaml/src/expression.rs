@@ -805,7 +805,27 @@ impl<'a> Parser<'a> {
         idx
     }
 
+    /// Refuse to recurse past `MAX_EXPR_DEPTH`.
+    ///
+    /// `push_node` only sees a depth after the recursion below it has returned,
+    /// so `-----…x` or `((((…` would exhaust the native stack before any limit
+    /// fired. Every recursive cycle in this parser passes through `parse_or`
+    /// (parentheses, call arguments) or `parse_unary` (`-`, `!`), so checking
+    /// on entry to those two bounds the recursion. Any node a call at `depth`
+    /// pushes sits at `depth` or deeper, so this rejects nothing `push_node`
+    /// would have accepted.
+    fn enter(&self, depth: usize) -> Result<(), SimYamlError> {
+        if depth > MAX_EXPR_DEPTH {
+            return Err(SimYamlError::ExprLimitExceeded {
+                expr: self.source.to_string(),
+                reason: format!("AST depth/height exceeded maximum {MAX_EXPR_DEPTH}"),
+            });
+        }
+        Ok(())
+    }
+
     fn parse_or(&mut self, depth: usize) -> Result<usize, SimYamlError> {
+        self.enter(depth)?;
         let mut lhs = self.parse_and(depth)?;
         while self.peek() == Some(&Token::OrOr) {
             self.pos += 1;
@@ -898,6 +918,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self, depth: usize) -> Result<usize, SimYamlError> {
+        self.enter(depth)?;
         match self.peek() {
             Some(Token::Minus) => {
                 self.pos += 1;
@@ -1019,5 +1040,65 @@ impl<'a> Parser<'a> {
             }
         };
         self.push_node(node, depth + 1)
+    }
+}
+
+#[cfg(test)]
+mod parser_depth_tests {
+    use super::{CompiledExpr, MAX_EXPR_DEPTH};
+    use crate::error::SimYamlError;
+
+    // 200k levels is far past any test-thread stack (2 MiB): without the
+    // entry check in `parse_or`/`parse_unary` these abort the test binary
+    // with a stack overflow instead of returning an error.
+    const HOSTILE_LEVELS: usize = 200_000;
+
+    fn assert_limit(src: &str) {
+        match CompiledExpr::parse(src) {
+            Err(SimYamlError::ExprLimitExceeded { .. }) => {}
+            other => panic!("expected ExprLimitExceeded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deep_unary_minus_is_rejected_not_overflowed() {
+        let src = format!("{}x", "-".repeat(HOSTILE_LEVELS));
+        assert_limit(&src);
+    }
+
+    #[test]
+    fn deep_unary_bang_is_rejected_not_overflowed() {
+        let src = format!("{}x", "!".repeat(HOSTILE_LEVELS));
+        assert_limit(&src);
+    }
+
+    #[test]
+    fn deep_parentheses_are_rejected_not_overflowed() {
+        let src = format!(
+            "{}1{}",
+            "(".repeat(HOSTILE_LEVELS),
+            ")".repeat(HOSTILE_LEVELS)
+        );
+        assert_limit(&src);
+    }
+
+    #[test]
+    fn deep_call_nesting_is_rejected_not_overflowed() {
+        let src = format!(
+            "{}1{}",
+            "abs(".repeat(HOSTILE_LEVELS),
+            ")".repeat(HOSTILE_LEVELS)
+        );
+        assert_limit(&src);
+    }
+
+    #[test]
+    fn nesting_at_the_limit_still_parses() {
+        // A leaf under (MAX_EXPR_DEPTH - 1) negations sits at depth
+        // MAX_EXPR_DEPTH - 1; the boundary the old push_node check allowed.
+        let ok = format!("{}x", "-".repeat(MAX_EXPR_DEPTH - 1));
+        assert!(CompiledExpr::parse(&ok).is_ok(), "{ok}");
+        let over = format!("{}x", "-".repeat(MAX_EXPR_DEPTH + 1));
+        assert_limit(&over);
     }
 }
