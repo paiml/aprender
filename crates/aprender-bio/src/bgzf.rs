@@ -283,6 +283,9 @@ pub mod deflate {
 
     /// Writes one final stored block (`BFINAL=1`, `BTYPE=00`). `payload` must
     /// fit a 16-bit length field.
+    ///
+    /// # Panics
+    /// Panics if `payload.len() > u16::MAX as usize` (65,535 bytes).
     pub fn stored_block(out: &mut Vec<u8>, payload: &[u8]) {
         let len = u16::try_from(payload.len()).expect("a stored block holds at most 65,535 bytes");
         out.push(0x01);
@@ -473,6 +476,9 @@ pub mod deflate {
         }
         let cl = Huffman::new(&cl_lengths, false, false)?;
         let lengths = read_lengths(reader, &cl, hlit + hdist)?;
+        if lengths[256] == 0 {
+            return Err("BGZF_DEFLATE_TABLE");
+        }
         Ok((
             Huffman::new(&lengths[..hlit], true, false)?,
             Huffman::new(&lengths[hlit..], true, true)?,
@@ -708,9 +714,7 @@ pub mod deflate {
 
         #[test]
         fn refuses_invalid_lit_286_distance_30_and_undecodable_code() {
-            // Fixed Huffman: BFINAL=1, BTYPE=01 (011b = 3).
-            // Lit sym 286 is 8-bit code 11000110 MSB-first -> LSB bit order: 01100011.
-            // Packed after 3-bit header (011): byte0 = 0b00011_011 = 0x1B? Compute directly:
+            // Fixed Huffman: BFINAL=1, BTYPE=01 (LSB header bits), Huffman codes MSB-first.
             let mut bits = 0u32;
             let mut nbits = 0u32;
             let push_lsb = |val: u32, width: u32, b: &mut u32, n: &mut u32| {
@@ -723,7 +727,7 @@ pub mod deflate {
                     *n += 1;
                 }
             };
-            // Case 1: fixed Huffman literal symbol 286 (code 198 in 8 bits).
+            // Case 1: fixed Huffman literal symbol 286 (8-bit code 198 = 0b11000110 MSB-first).
             push_lsb(1, 1, &mut bits, &mut nbits);
             push_lsb(1, 2, &mut bits, &mut nbits);
             push_msb(198, 8, &mut bits, &mut nbits);
@@ -749,6 +753,46 @@ pub mod deflate {
                 cnt: 0,
             };
             assert_eq!(single.decode(&mut r), Err("BGZF_DEFLATE_CODE"));
+        }
+
+        #[test]
+        fn refuses_dynamic_table_missing_eob_symbol_256() {
+            // Build a dynamic block (HLIT=257, HDIST=1, HCLEN=19) whose cl table assigns
+            // length 1 to symbols 18 and 1 (complete), then emits 18 (repeat 0 x 138),
+            // 18 (repeat 0 x 120) -> 258 zeros (symbol 256 has length 0 -> BGZF_DEFLATE_TABLE).
+            let mut buf = Vec::<u8>::new();
+            let mut cur = 0u32;
+            let mut cnt = 0u32;
+            let mut push = |val: u32, w: u32| {
+                cur |= (val & ((1 << w) - 1)) << cnt;
+                cnt += w;
+                while cnt >= 8 {
+                    buf.push((cur & 0xFF) as u8);
+                    cur >>= 8;
+                    cnt -= 8;
+                }
+            };
+            push(1, 1); // BFINAL=1
+            push(2, 2); // BTYPE=10 (dynamic)
+            push(0, 5); // HLIT = 257
+            push(0, 5); // HDIST = 1
+            push(15, 4); // HCLEN = 19
+                         // CODE_LENGTH_ORDER: [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+                         // Give sym 1 (index 17) len 1 -> code 0; sym 18 (index 2) len 1 -> code 1.
+            for &sym in &CODE_LENGTH_ORDER {
+                push(u32::from(sym == 1 || sym == 18), 3);
+            }
+            // Emit sym 1 (len=1 for literal 0 -> code 0), then sym 18 (code 1) x 138 (127+11),
+            // then sym 18 (code 1) x 119 (108+11): total 1 + 138 + 119 = 258 lengths, lengths[256] == 0.
+            push(0, 1);
+            push(1, 1);
+            push(127, 7);
+            push(1, 1);
+            push(108, 7);
+            if cnt > 0 {
+                buf.push(cur as u8);
+            }
+            assert_eq!(inflate(&buf, 16), Err("BGZF_DEFLATE_TABLE"));
         }
 
         #[test]
@@ -844,6 +888,29 @@ mod tests {
         let mut file = compress(b"abc");
         file[14] = 3;
         assert_eq!(refusal(&file), "BGZF_EXTRA_SUBFIELD");
+        // In-bounds BC subfield whose body is 3 bytes (not 2) hits the `_ =>` arm in `extra_bsize`.
+        let extra_bad_len = [b'B', b'C', 3, 0, 1, 2, 3];
+        assert_eq!(extra_bsize(&extra_bad_len), Err("BGZF_EXTRA_SUBFIELD"));
+    }
+
+    #[test]
+    fn skips_non_bc_extra_subfields_before_bc() {
+        // Build a BGZF block with XLEN=12: 6-byte `XX` subfield (SLEN=2) followed by 6-byte `BC`.
+        let cdata = [0x01, 0x03, 0x00, 0xFC, 0xFF, b'a', b'b', b'c'];
+        let xlen: u16 = 12;
+        let total = FIXED_LEN + usize::from(xlen) + cdata.len() + TRAILER_LEN;
+        let bsize = (total - 1) as u16;
+        let [xlo, xhi] = xlen.to_le_bytes();
+        let [blo, bhi] = bsize.to_le_bytes();
+        let mut file = vec![
+            0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, xlo, xhi, b'X', b'X', 2, 0, 0xDE, 0xAD,
+            b'B', b'C', 2, 0, blo, bhi,
+        ];
+        file.extend_from_slice(&cdata);
+        file.extend_from_slice(&crc32(b"abc").to_le_bytes());
+        file.extend_from_slice(&3u32.to_le_bytes());
+        file.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(decompress(&file), Ok(b"abc".to_vec()));
     }
 
     #[test]
