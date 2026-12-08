@@ -1,0 +1,880 @@
+//! BAI index read, deterministic write, and region query (SAMv1 §5.2, §5.3) (`BIO-BAI-001`).
+//!
+//! A BAI file is a flat little-endian index over a coordinate-sorted BAM. For each
+//! reference it lists the *bins* (a fixed 6-level binning of `[0, 2^29)`), each bin
+//! holding the BGZF virtual-offset *chunks* that contain its records, plus a *linear
+//! index* giving, per 16 KiB window, the smallest virtual offset of any record that
+//! overlaps that window. Bin `37450` is the pseudo-bin: it is lifted out into
+//! [`RefIndex::metadata`] and never appears in [`RefIndex::bins`].
+//!
+//! [`read_bai`] refuses any layout it cannot account for, by error code. [`write_bai`]
+//! is a pure function of its input and writes the pseudo-bin after the regular bins,
+//! so reading its output gives back the same [`Bai`]. [`Bai::query_chunks`] answers
+//! "which chunks may hold records overlapping `[beg, end)`" with the standard
+//! `reg2bins` + linear-index pruning + chunk merge.
+//!
+//! Nothing here allocates on untrusted counts beyond what the input actually holds:
+//! every count is followed by that many reads, and a short read is `Truncated`.
+
+use std::fmt;
+
+/// `BAI\1`.
+const MAGIC: [u8; 4] = *b"BAI\x01";
+/// Bin id of the pseudo-bin that carries per-reference mapping statistics.
+const PSEUDO_BIN: u32 = 37_450;
+/// Largest compressed block offset a virtual offset can hold: 48 bits.
+const MAX_COFFSET: u64 = (1 << 48) - 1;
+/// Largest `end` a region can reach: bins cover `[0, 2^29)` (SAMv1 §5.3).
+const MAX_REGION_END: u32 = 1 << 29;
+/// Bin level shifts and base ids, outermost level first (SAMv1 §5.3).
+const BIN_LEVELS: [(u32, u32); 5] = [(26, 1), (23, 9), (20, 73), (17, 585), (14, 4681)];
+
+/// A BGZF virtual offset: the compressed block offset in the high 48 bits and the
+/// uncompressed offset within that block in the low 16 bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VirtualOffset(pub u64);
+
+impl VirtualOffset {
+    /// Packs a compressed block offset and an in-block offset, or `None` when the
+    /// block offset needs more than 48 bits.
+    #[must_use]
+    pub fn new(coffset: u64, uoffset: u16) -> Option<Self> {
+        (coffset <= MAX_COFFSET).then_some(Self((coffset << 16) | u64::from(uoffset)))
+    }
+
+    /// The compressed block offset (`v >> 16`).
+    #[must_use]
+    pub fn coffset(self) -> u64 {
+        self.0 >> 16
+    }
+
+    /// The offset within the decompressed block (`v & 0xFFFF`).
+    #[must_use]
+    pub fn uoffset(self) -> u16 {
+        u16::try_from(self.0 & 0xFFFF).unwrap_or(0)
+    }
+}
+
+/// A half-open range of BAM records, `[begin, end)` in virtual-offset order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chunk {
+    /// Virtual offset of the first record in the chunk.
+    pub begin: VirtualOffset,
+    /// Virtual offset just past the last record in the chunk.
+    pub end: VirtualOffset,
+}
+
+/// One bin of a reference: its id and the chunks that hold its records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bin {
+    /// The bin id in `0..=37449`.
+    pub id: u32,
+    /// The chunks in the order they are stored.
+    pub chunks: Vec<Chunk>,
+}
+
+/// Per-reference statistics stored in the pseudo-bin 37450 (samtools convention).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefMetadata {
+    /// Virtual offset of the first record on the reference.
+    pub ref_beg: VirtualOffset,
+    /// Virtual offset just past the last record on the reference.
+    pub ref_end: VirtualOffset,
+    /// Number of mapped records on the reference.
+    pub n_mapped: u64,
+    /// Number of unmapped records placed on the reference.
+    pub n_unmapped: u64,
+}
+
+/// The index of one reference sequence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefIndex {
+    /// The regular bins, in stored order (pseudo-bin excluded).
+    pub bins: Vec<Bin>,
+    /// The linear index: one virtual offset per 16 KiB window.
+    pub intervals: Vec<VirtualOffset>,
+    /// The pseudo-bin statistics, when the index carries them.
+    pub metadata: Option<RefMetadata>,
+}
+
+/// A whole BAI index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bai {
+    /// One entry per reference sequence, in reference-id order.
+    pub refs: Vec<RefIndex>,
+    /// Count of reads with no coordinate (the optional trailing `u64`).
+    pub n_no_coor: Option<u64>,
+}
+
+/// A refusal while reading, writing, or querying a BAI index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BaiError {
+    /// The payload does not start with `BAI\1`.
+    BadMagic,
+    /// A field needs more bytes than the input holds.
+    Truncated {
+        /// The field that ran past the end.
+        field: &'static str,
+    },
+    /// A count that must be non-negative is negative.
+    NegativeCount {
+        /// The count's field name.
+        field: &'static str,
+        /// The stored value.
+        value: i32,
+    },
+    /// A chunk's begin virtual offset is after its end.
+    ChunkOrder {
+        /// The reference the chunk belongs to.
+        ref_id: usize,
+        /// The bin holding the chunk.
+        bin: u32,
+    },
+    /// The pseudo-bin 37450 has the wrong chunk count, is duplicated, or (writer side)
+    /// appears among the regular bins.
+    PseudoBin {
+        /// The reference the pseudo-bin belongs to.
+        ref_id: usize,
+        /// The chunk count that was found.
+        n_chunk: usize,
+    },
+    /// Bytes follow the index's optional trailing `n_no_coor` field.
+    TrailingBytes {
+        /// How many extra bytes follow.
+        extra: usize,
+    },
+    /// A length does not fit its 32-bit on-disk count (writer side).
+    TooLarge {
+        /// The field whose count overflowed.
+        field: &'static str,
+    },
+    /// A query named a reference id the index does not hold.
+    RefOutOfRange {
+        /// The requested reference id.
+        ref_id: usize,
+        /// How many references the index holds.
+        n_refs: usize,
+    },
+}
+
+impl BaiError {
+    /// The stable error code, `BIO_ERR_BAI_*`.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::BadMagic => "BIO_ERR_BAI_MAGIC",
+            Self::Truncated { .. } => "BIO_ERR_BAI_TRUNCATED",
+            Self::NegativeCount { .. } => "BIO_ERR_BAI_NEGATIVE_COUNT",
+            Self::ChunkOrder { .. } => "BIO_ERR_BAI_CHUNK_ORDER",
+            Self::PseudoBin { .. } => "BIO_ERR_BAI_PSEUDO_BIN",
+            Self::TrailingBytes { .. } => "BIO_ERR_BAI_TRAILING_BYTES",
+            Self::TooLarge { .. } => "BIO_ERR_BAI_TOO_LARGE",
+            Self::RefOutOfRange { .. } => "BIO_ERR_BAI_REF_RANGE",
+        }
+    }
+}
+
+impl fmt::Display for BaiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let code = self.code();
+        match self {
+            Self::BadMagic => write!(f, "{code}: payload does not start with BAI\\1"),
+            Self::Truncated { field } => write!(f, "{code}: {field} runs past the end of the index"),
+            Self::NegativeCount { field, value } => write!(f, "{code}: {field} is negative ({value})"),
+            Self::ChunkOrder { ref_id, bin } => write!(
+                f,
+                "{code}: reference {ref_id} bin {bin} has a chunk whose begin is after its end"
+            ),
+            Self::PseudoBin { ref_id, n_chunk } => write!(
+                f,
+                "{code}: reference {ref_id} pseudo-bin {PSEUDO_BIN} must appear once with 2 chunks (got {n_chunk})"
+            ),
+            Self::TrailingBytes { extra } => write!(f, "{code}: {extra} bytes follow the index"),
+            Self::TooLarge { field } => write!(f, "{code}: {field} does not fit a 32-bit count"),
+            Self::RefOutOfRange { ref_id, n_refs } => {
+                write!(f, "{code}: reference {ref_id} out of range ({n_refs} references)")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BaiError {}
+
+/// Bounds-checked little-endian reader over the index bytes.
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    /// Takes the next `n` bytes, or `Truncated` naming `field`.
+    fn take(&mut self, n: usize, field: &'static str) -> Result<&'a [u8], BaiError> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or(BaiError::Truncated { field })?;
+        let slice = self
+            .bytes
+            .get(self.pos..end)
+            .ok_or(BaiError::Truncated { field })?;
+        self.pos = end;
+        Ok(slice)
+    }
+
+    /// Takes exactly `N` bytes as an array.
+    fn array<const N: usize>(&mut self, field: &'static str) -> Result<[u8; N], BaiError> {
+        let slice = self.take(N, field)?;
+        <[u8; N]>::try_from(slice).map_err(|_| BaiError::Truncated { field })
+    }
+
+    fn read_u32(&mut self, field: &'static str) -> Result<u32, BaiError> {
+        Ok(u32::from_le_bytes(self.array(field)?))
+    }
+
+    fn read_i32(&mut self, field: &'static str) -> Result<i32, BaiError> {
+        Ok(i32::from_le_bytes(self.array(field)?))
+    }
+
+    fn read_u64(&mut self, field: &'static str) -> Result<u64, BaiError> {
+        Ok(u64::from_le_bytes(self.array(field)?))
+    }
+
+    /// Reads a 32-bit count that must not be negative.
+    fn read_count(&mut self, field: &'static str) -> Result<usize, BaiError> {
+        let value = self.read_i32(field)?;
+        usize::try_from(value).map_err(|_| BaiError::NegativeCount { field, value })
+    }
+
+    /// Bytes not yet consumed.
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+}
+
+/// Reads a BAI index from its raw bytes.
+///
+/// # Errors
+///
+/// Returns [`BaiError::BadMagic`] when the magic is wrong, [`BaiError::Truncated`] when
+/// any field runs past the end, [`BaiError::NegativeCount`] for a negative count,
+/// [`BaiError::ChunkOrder`] for a chunk with begin after end, [`BaiError::PseudoBin`]
+/// for a malformed or duplicated pseudo-bin, and [`BaiError::TrailingBytes`] for bytes
+/// after the optional `n_no_coor` field.
+pub fn read_bai(bytes: &[u8]) -> Result<Bai, BaiError> {
+    let mut cur = Cursor { bytes, pos: 0 };
+    if cur.array::<4>("magic")? != MAGIC {
+        return Err(BaiError::BadMagic);
+    }
+    let n_ref = cur.read_count("n_ref")?;
+    let mut refs = Vec::new();
+    for ref_id in 0..n_ref {
+        refs.push(read_ref(&mut cur, ref_id)?);
+    }
+    let n_no_coor = read_trailer(&mut cur)?;
+    Ok(Bai { refs, n_no_coor })
+}
+
+/// Reads one reference's bins and linear index.
+fn read_ref(cur: &mut Cursor<'_>, ref_id: usize) -> Result<RefIndex, BaiError> {
+    let n_bin = cur.read_count("n_bin")?;
+    let mut bins = Vec::new();
+    let mut metadata = None;
+    for _ in 0..n_bin {
+        let id = cur.read_u32("bin")?;
+        let n_chunk = cur.read_count("n_chunk")?;
+        if id == PSEUDO_BIN {
+            if metadata.is_some() || n_chunk != 2 {
+                return Err(BaiError::PseudoBin { ref_id, n_chunk });
+            }
+            metadata = Some(read_metadata(cur)?);
+        } else {
+            let chunks = read_chunks(cur, ref_id, id, n_chunk)?;
+            bins.push(Bin { id, chunks });
+        }
+    }
+    let n_intv = cur.read_count("n_intv")?;
+    let mut intervals = Vec::new();
+    for _ in 0..n_intv {
+        intervals.push(VirtualOffset(cur.read_u64("ioffset")?));
+    }
+    Ok(RefIndex {
+        bins,
+        intervals,
+        metadata,
+    })
+}
+
+/// Reads the body of pseudo-bin 37450: two chunk pairs of `u64`s.
+fn read_metadata(cur: &mut Cursor<'_>) -> Result<RefMetadata, BaiError> {
+    let ref_beg = VirtualOffset(cur.read_u64("pseudo_bin")?);
+    let ref_end = VirtualOffset(cur.read_u64("pseudo_bin")?);
+    let n_mapped = cur.read_u64("pseudo_bin")?;
+    let n_unmapped = cur.read_u64("pseudo_bin")?;
+    Ok(RefMetadata {
+        ref_beg,
+        ref_end,
+        n_mapped,
+        n_unmapped,
+    })
+}
+
+/// Reads `n` chunks of one bin, refusing any with begin after end.
+fn read_chunks(
+    cur: &mut Cursor<'_>,
+    ref_id: usize,
+    bin: u32,
+    n: usize,
+) -> Result<Vec<Chunk>, BaiError> {
+    let mut chunks = Vec::new();
+    for _ in 0..n {
+        let begin = VirtualOffset(cur.read_u64("chunk_beg")?);
+        let end = VirtualOffset(cur.read_u64("chunk_end")?);
+        if begin > end {
+            return Err(BaiError::ChunkOrder { ref_id, bin });
+        }
+        chunks.push(Chunk { begin, end });
+    }
+    Ok(chunks)
+}
+
+/// Reads the optional trailing `n_no_coor`: absent (`None`), exactly 8 bytes, or an error.
+fn read_trailer(cur: &mut Cursor<'_>) -> Result<Option<u64>, BaiError> {
+    match cur.remaining() {
+        0 => Ok(None),
+        1..=7 => Err(BaiError::Truncated { field: "n_no_coor" }),
+        8 => Ok(Some(cur.read_u64("n_no_coor")?)),
+        extra => Err(BaiError::TrailingBytes { extra: extra - 8 }),
+    }
+}
+
+/// Writes a BAI index. The output is a pure function of `bai`.
+///
+/// Each reference's pseudo-bin, if any, is written after its regular bins.
+///
+/// # Errors
+///
+/// Returns [`BaiError::TooLarge`] when a count exceeds `i32::MAX`,
+/// [`BaiError::ChunkOrder`] for a chunk with begin after end, and
+/// [`BaiError::PseudoBin`] when a regular bin carries id 37450.
+pub fn write_bai(bai: &Bai) -> Result<Vec<u8>, BaiError> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&MAGIC);
+    put_count(&mut out, bai.refs.len(), "n_ref")?;
+    for (ref_id, index) in bai.refs.iter().enumerate() {
+        write_ref(&mut out, ref_id, index)?;
+    }
+    if let Some(n) = bai.n_no_coor {
+        out.extend_from_slice(&n.to_le_bytes());
+    }
+    Ok(out)
+}
+
+/// Appends a 32-bit count, refusing values that do not fit.
+fn put_count(out: &mut Vec<u8>, n: usize, field: &'static str) -> Result<(), BaiError> {
+    let value = i32::try_from(n).map_err(|_| BaiError::TooLarge { field })?;
+    out.extend_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+/// Appends one reference: regular bins, pseudo-bin, then the linear index.
+fn write_ref(out: &mut Vec<u8>, ref_id: usize, index: &RefIndex) -> Result<(), BaiError> {
+    let n_bin = index.bins.len() + usize::from(index.metadata.is_some());
+    put_count(out, n_bin, "n_bin")?;
+    for bin in &index.bins {
+        if bin.id == PSEUDO_BIN {
+            return Err(BaiError::PseudoBin {
+                ref_id,
+                n_chunk: bin.chunks.len(),
+            });
+        }
+        out.extend_from_slice(&bin.id.to_le_bytes());
+        put_count(out, bin.chunks.len(), "n_chunk")?;
+        for chunk in &bin.chunks {
+            if chunk.begin > chunk.end {
+                return Err(BaiError::ChunkOrder {
+                    ref_id,
+                    bin: bin.id,
+                });
+            }
+            out.extend_from_slice(&chunk.begin.0.to_le_bytes());
+            out.extend_from_slice(&chunk.end.0.to_le_bytes());
+        }
+    }
+    if let Some(m) = index.metadata {
+        out.extend_from_slice(&PSEUDO_BIN.to_le_bytes());
+        put_count(out, 2, "n_chunk")?;
+        for value in [m.ref_beg.0, m.ref_end.0, m.n_mapped, m.n_unmapped] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    put_count(out, index.intervals.len(), "n_intv")?;
+    for offset in &index.intervals {
+        out.extend_from_slice(&offset.0.to_le_bytes());
+    }
+    Ok(())
+}
+
+/// The bins that may hold records overlapping `[beg, end)` (SAMv1 §5.3, `reg2bins`).
+///
+/// Returns the ids in ascending order. An empty range (`beg >= end`) yields no bins.
+/// `end` is clamped to `2^29`.
+#[must_use]
+pub fn reg2bins(beg: u32, end: u32) -> Vec<u32> {
+    if beg >= end {
+        return Vec::new();
+    }
+    let last = end.min(MAX_REGION_END) - 1;
+    let mut bins: Vec<u32> = vec![0];
+    for (shift, base) in BIN_LEVELS {
+        bins.extend((base + (beg >> shift))..=(base + (last >> shift)));
+    }
+    bins
+}
+
+/// The linear-index floor for a region starting at `beg`. Windows past the index
+/// reuse its last entry, which is conservative; an empty index prunes nothing.
+fn min_offset(intervals: &[VirtualOffset], beg: u32) -> VirtualOffset {
+    let Some(last) = intervals.len().checked_sub(1) else {
+        return VirtualOffset(0);
+    };
+    let window = usize::try_from(beg >> 14).map_or(last, |w| w.min(last));
+    intervals.get(window).copied().unwrap_or(VirtualOffset(0))
+}
+
+/// Sorts chunks by begin and merges every pair that overlaps or touches.
+fn merge_chunks(mut chunks: Vec<Chunk>) -> Vec<Chunk> {
+    chunks.sort_unstable_by_key(|c| c.begin);
+    let mut merged: Vec<Chunk> = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        match merged.last_mut() {
+            Some(last) if chunk.begin <= last.end => {
+                last.end = last.end.max(chunk.end);
+            }
+            _ => merged.push(chunk),
+        }
+    }
+    merged
+}
+
+impl Bai {
+    /// The chunks that may hold records overlapping `[beg, end)` on reference `ref_id`.
+    ///
+    /// Bins come from [`reg2bins`]; chunks ending at or before the linear-index floor
+    /// are dropped; the rest are sorted and merged where they overlap or touch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BaiError::RefOutOfRange`] when `ref_id` names no reference.
+    pub fn query_chunks(&self, ref_id: usize, beg: u32, end: u32) -> Result<Vec<Chunk>, BaiError> {
+        let index = self.refs.get(ref_id).ok_or(BaiError::RefOutOfRange {
+            ref_id,
+            n_refs: self.refs.len(),
+        })?;
+        if beg >= end {
+            return Ok(Vec::new());
+        }
+        let floor = min_offset(&index.intervals, beg);
+        let wanted = reg2bins(beg, end);
+        let mut chunks = Vec::new();
+        for bin in &index.bins {
+            if wanted.binary_search(&bin.id).is_ok() {
+                chunks.extend(bin.chunks.iter().copied().filter(|c| c.end > floor));
+            }
+        }
+        Ok(merge_chunks(chunks))
+    }
+}
+
+/// Round-trip, region-query, and refusal tests.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ok<T, E: fmt::Debug>(r: Result<T, E>) -> T {
+        match r {
+            Ok(v) => v,
+            Err(e) => panic!("expected Ok, got {e:?}"),
+        }
+    }
+
+    fn err<T: fmt::Debug, E>(r: Result<T, E>) -> E {
+        match r {
+            Ok(v) => panic!("expected Err, got Ok({v:?})"),
+            Err(e) => e,
+        }
+    }
+
+    fn cat(parts: &[&[u8]]) -> Vec<u8> {
+        parts.concat()
+    }
+
+    fn vo(v: u64) -> VirtualOffset {
+        VirtualOffset(v)
+    }
+
+    fn chunk(begin: u64, end: u64) -> Chunk {
+        Chunk {
+            begin: vo(begin),
+            end: vo(end),
+        }
+    }
+
+    fn sample_bai() -> Bai {
+        Bai {
+            refs: vec![
+                RefIndex {
+                    bins: vec![Bin {
+                        id: 4681,
+                        chunks: vec![chunk(0x10, 0x90)],
+                    }],
+                    intervals: vec![vo(0x10), vo(0x50)],
+                    metadata: Some(RefMetadata {
+                        ref_beg: vo(0x10),
+                        ref_end: vo(0x90),
+                        n_mapped: 12,
+                        n_unmapped: 3,
+                    }),
+                },
+                RefIndex {
+                    bins: Vec::new(),
+                    intervals: Vec::new(),
+                    metadata: None,
+                },
+            ],
+            n_no_coor: Some(7),
+        }
+    }
+
+    fn one_ref_query_index(bins: Vec<Bin>, intervals: Vec<VirtualOffset>) -> Bai {
+        Bai {
+            refs: vec![RefIndex {
+                bins,
+                intervals,
+                metadata: None,
+            }],
+            n_no_coor: None,
+        }
+    }
+
+    #[test]
+    fn virtual_offset_packs_and_unpacks() {
+        let v = ok_opt(VirtualOffset::new(0x1234, 0xABCD));
+        assert_eq!(v.coffset(), 0x1234);
+        assert_eq!(v.uoffset(), 0xABCD);
+        assert_eq!(v.0, (0x1234 << 16) | 0xABCD);
+    }
+
+    #[test]
+    fn virtual_offset_rejects_48_bit_overflow() {
+        assert!(VirtualOffset::new(MAX_COFFSET, 0).is_some());
+        assert!(VirtualOffset::new(MAX_COFFSET + 1, 0).is_none());
+    }
+
+    fn ok_opt(v: Option<VirtualOffset>) -> VirtualOffset {
+        match v {
+            Some(v) => v,
+            None => panic!("expected Some"),
+        }
+    }
+
+    #[test]
+    fn empty_index_round_trips() {
+        let bai = Bai {
+            refs: Vec::new(),
+            n_no_coor: None,
+        };
+        let bytes = ok(write_bai(&bai));
+        assert_eq!(bytes, cat(&[b"BAI\x01", &0_i32.to_le_bytes()]));
+        assert_eq!(ok(read_bai(&bytes)), bai);
+    }
+
+    #[test]
+    fn multi_ref_round_trip_with_pseudo_bin_and_n_no_coor() {
+        let bai = sample_bai();
+        let bytes = ok(write_bai(&bai));
+        let back = ok(read_bai(&bytes));
+        assert_eq!(back, bai);
+        assert_eq!(
+            back.refs[0].bins.len(),
+            1,
+            "pseudo-bin is not a regular bin"
+        );
+        assert_eq!(back.refs[0].metadata, bai.refs[0].metadata);
+        assert_eq!(back.n_no_coor, Some(7));
+        assert_eq!(ok(write_bai(&back)), bytes, "writer is deterministic");
+    }
+
+    #[test]
+    fn round_trip_without_trailer_gives_none() {
+        let mut bai = sample_bai();
+        bai.n_no_coor = None;
+        let bytes = ok(write_bai(&bai));
+        assert_eq!(ok(read_bai(&bytes)).n_no_coor, None);
+    }
+
+    #[test]
+    fn reg2bins_zero_to_one() {
+        assert_eq!(reg2bins(0, 1), vec![0, 1, 9, 73, 585, 4681]);
+    }
+
+    #[test]
+    fn reg2bins_16384_to_32768() {
+        assert_eq!(reg2bins(16384, 32768), vec![0, 1, 9, 73, 585, 4682]);
+    }
+
+    #[test]
+    fn reg2bins_full_range() {
+        let bins = reg2bins(0, u32::MAX);
+        assert_eq!(bins.len(), 37_449);
+        assert_eq!(bins.first(), Some(&0));
+        assert_eq!(bins.last(), Some(&37_448));
+    }
+
+    #[test]
+    fn reg2bins_empty_range_is_empty() {
+        assert!(reg2bins(10, 10).is_empty());
+        assert!(reg2bins(10, 5).is_empty());
+    }
+
+    #[test]
+    fn query_prunes_by_linear_index_and_merges() {
+        let bai = one_ref_query_index(
+            vec![
+                Bin {
+                    id: 0,
+                    chunks: vec![chunk(10, 20), chunk(25, 30)],
+                },
+                Bin {
+                    id: 4681,
+                    chunks: vec![chunk(5, 12), chunk(14, 18)],
+                },
+            ],
+            vec![vo(15), vo(40)],
+        );
+        let got = ok(bai.query_chunks(0, 0, 16384));
+        assert_eq!(got, vec![chunk(10, 20), chunk(25, 30)]);
+    }
+
+    #[test]
+    fn query_uses_the_window_of_the_region_start() {
+        let bai = one_ref_query_index(
+            vec![Bin {
+                id: 4682,
+                chunks: vec![chunk(3, 50), chunk(30, 35), chunk(60, 70)],
+            }],
+            vec![vo(5), vo(40)],
+        );
+        let got = ok(bai.query_chunks(0, 16384, 20000));
+        assert_eq!(got, vec![chunk(3, 50), chunk(60, 70)]);
+    }
+
+    #[test]
+    fn query_merges_overlapping_and_adjacent_chunks() {
+        let bai = one_ref_query_index(
+            vec![Bin {
+                id: 0,
+                chunks: vec![chunk(1, 5), chunk(5, 9), chunk(8, 12), chunk(20, 25)],
+            }],
+            Vec::new(),
+        );
+        assert_eq!(
+            ok(bai.query_chunks(0, 0, 1)),
+            vec![chunk(1, 12), chunk(20, 25)]
+        );
+    }
+
+    #[test]
+    fn query_with_no_matching_bin_is_empty() {
+        let bai = one_ref_query_index(Vec::new(), Vec::new());
+        assert!(ok(bai.query_chunks(0, 0, 100)).is_empty());
+    }
+
+    #[test]
+    fn query_empty_region_is_empty() {
+        let bai = sample_bai();
+        assert!(ok(bai.query_chunks(0, 10, 10)).is_empty());
+    }
+
+    #[test]
+    fn query_unknown_reference_is_refused() {
+        let bai = sample_bai();
+        assert_eq!(
+            err(bai.query_chunks(5, 0, 10)),
+            BaiError::RefOutOfRange {
+                ref_id: 5,
+                n_refs: 2
+            }
+        );
+    }
+
+    #[test]
+    fn bad_magic_is_refused() {
+        let bytes = cat(&[b"BAM\x01", &0_i32.to_le_bytes()]);
+        assert_eq!(err(read_bai(&bytes)), BaiError::BadMagic);
+    }
+
+    #[test]
+    fn truncated_header_is_refused() {
+        let bytes = cat(&[b"BAI\x01", &[0u8, 0]]);
+        assert_eq!(
+            err(read_bai(&bytes)),
+            BaiError::Truncated { field: "n_ref" }
+        );
+    }
+
+    #[test]
+    fn truncated_bin_is_refused() {
+        let bytes = cat(&[
+            b"BAI\x01",
+            &1_i32.to_le_bytes(),
+            &1_i32.to_le_bytes(),
+            &[0u8, 0],
+        ]);
+        assert_eq!(err(read_bai(&bytes)), BaiError::Truncated { field: "bin" });
+    }
+
+    #[test]
+    fn truncated_chunk_is_refused() {
+        let bytes = cat(&[
+            b"BAI\x01",
+            &1_i32.to_le_bytes(),
+            &1_i32.to_le_bytes(),
+            &0_u32.to_le_bytes(),
+            &1_i32.to_le_bytes(),
+            &5_u64.to_le_bytes(),
+        ]);
+        assert_eq!(
+            err(read_bai(&bytes)),
+            BaiError::Truncated { field: "chunk_end" }
+        );
+    }
+
+    #[test]
+    fn truncated_interval_is_refused() {
+        let bytes = cat(&[
+            b"BAI\x01",
+            &1_i32.to_le_bytes(),
+            &0_i32.to_le_bytes(),
+            &2_i32.to_le_bytes(),
+            &5_u64.to_le_bytes(),
+        ]);
+        assert_eq!(
+            err(read_bai(&bytes)),
+            BaiError::Truncated { field: "ioffset" }
+        );
+    }
+
+    #[test]
+    fn truncated_trailer_is_refused() {
+        let mut bytes = ok(write_bai(&Bai {
+            refs: Vec::new(),
+            n_no_coor: None,
+        }));
+        bytes.extend_from_slice(&[1, 2, 3]);
+        assert_eq!(
+            err(read_bai(&bytes)),
+            BaiError::Truncated { field: "n_no_coor" }
+        );
+    }
+
+    #[test]
+    fn trailing_bytes_are_refused() {
+        let mut bytes = ok(write_bai(&Bai {
+            refs: Vec::new(),
+            n_no_coor: Some(1),
+        }));
+        bytes.push(0);
+        assert_eq!(err(read_bai(&bytes)), BaiError::TrailingBytes { extra: 1 });
+    }
+
+    #[test]
+    fn negative_count_is_refused() {
+        let bytes = cat(&[b"BAI\x01", &(-1_i32).to_le_bytes()]);
+        assert_eq!(
+            err(read_bai(&bytes)),
+            BaiError::NegativeCount {
+                field: "n_ref",
+                value: -1
+            }
+        );
+    }
+
+    #[test]
+    fn chunk_with_begin_after_end_is_refused_on_read() {
+        let bytes = cat(&[
+            b"BAI\x01",
+            &1_i32.to_le_bytes(),
+            &1_i32.to_le_bytes(),
+            &0_u32.to_le_bytes(),
+            &1_i32.to_le_bytes(),
+            &9_u64.to_le_bytes(),
+            &3_u64.to_le_bytes(),
+            &0_i32.to_le_bytes(),
+        ]);
+        assert_eq!(
+            err(read_bai(&bytes)),
+            BaiError::ChunkOrder { ref_id: 0, bin: 0 }
+        );
+    }
+
+    #[test]
+    fn chunk_with_begin_after_end_is_refused_on_write() {
+        let bai = one_ref_query_index(
+            vec![Bin {
+                id: 0,
+                chunks: vec![chunk(9, 3)],
+            }],
+            Vec::new(),
+        );
+        assert_eq!(
+            err(write_bai(&bai)),
+            BaiError::ChunkOrder { ref_id: 0, bin: 0 }
+        );
+    }
+
+    #[test]
+    fn pseudo_bin_with_wrong_chunk_count_is_refused() {
+        let bytes = cat(&[
+            b"BAI\x01",
+            &1_i32.to_le_bytes(),
+            &1_i32.to_le_bytes(),
+            &PSEUDO_BIN.to_le_bytes(),
+            &1_i32.to_le_bytes(),
+            &0_u64.to_le_bytes(),
+        ]);
+        assert_eq!(
+            err(read_bai(&bytes)),
+            BaiError::PseudoBin {
+                ref_id: 0,
+                n_chunk: 1
+            }
+        );
+    }
+
+    #[test]
+    fn pseudo_bin_among_regular_bins_is_refused_on_write() {
+        let bai = one_ref_query_index(
+            vec![Bin {
+                id: PSEUDO_BIN,
+                chunks: Vec::new(),
+            }],
+            Vec::new(),
+        );
+        assert!(matches!(
+            err(write_bai(&bai)),
+            BaiError::PseudoBin { ref_id: 0, .. }
+        ));
+    }
+
+    #[test]
+    fn error_codes_are_bio_err_bai_prefixed() {
+        assert_eq!(BaiError::BadMagic.code(), "BIO_ERR_BAI_MAGIC");
+        assert_eq!(
+            BaiError::TrailingBytes { extra: 2 }.code(),
+            "BIO_ERR_BAI_TRAILING_BYTES"
+        );
+        assert!(BaiError::BadMagic
+            .to_string()
+            .starts_with("BIO_ERR_BAI_MAGIC"));
+    }
+}
