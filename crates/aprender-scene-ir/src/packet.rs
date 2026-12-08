@@ -329,7 +329,7 @@ pub struct HudItem {
 }
 
 /// Reusable arena backing `ScenePacketRef`; capacity survives [`Self::clear`].
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct ScenePacketArena {
     /// Flat 3D PBR instances.
     pub instances_3d: Vec<Instance3d>,
@@ -403,23 +403,34 @@ impl ScenePacketArena {
         monospace: bool,
         text: &str,
     ) -> Result<u32, PacketError> {
-        let text_offset = to_u32(self.text_bytes.len())?;
-        let text_len = to_u32(text.len())?;
-        text_offset
-            .checked_add(text_len)
-            .ok_or(PacketError::IndexOverflow)?;
-        let idx = to_u32(self.text_runs.len())?;
-        self.text_bytes.extend_from_slice(text.as_bytes());
-        self.text_runs.push(TextRun {
+        let run = TextRun {
             x,
             y,
             size_px,
             color,
             monospace,
-            text_offset,
-            text_len,
-        });
-        Ok(idx)
+            text_offset: 0,
+            text_len: 0,
+        };
+        self.push_text_run_at(self.text_bytes.len(), self.text_runs.len(), run, text)
+    }
+
+    /// [`Self::push_text_run`] with the current `text_bytes` and `text_runs` lengths passed in,
+    /// so a test can drive the `u32` bound check without allocating 4 GiB. Every caller outside
+    /// tests passes the arena's real lengths. The check runs before any mutation.
+    pub(crate) fn push_text_run_at(
+        &mut self,
+        bytes_len: usize,
+        runs_len: usize,
+        mut run: TextRun,
+        text: &str,
+    ) -> Result<u32, PacketError> {
+        let span = append_span(bytes_len, text.len(), runs_len)?;
+        run.text_offset = span.offset;
+        run.text_len = span.len;
+        self.text_bytes.extend_from_slice(text.as_bytes());
+        self.text_runs.push(run);
+        Ok(span.index)
     }
 
     /// Append a vector path batch from a slice of `PathOp`s and return its index.
@@ -435,21 +446,32 @@ impl ScenePacketArena {
         stroke_color: RgbaLinear,
         fill_color: Option<RgbaLinear>,
     ) -> Result<u32, PacketError> {
-        let start_op = to_u32(self.path_ops.len())?;
-        let op_count = to_u32(ops.len())?;
-        start_op
-            .checked_add(op_count)
-            .ok_or(PacketError::IndexOverflow)?;
-        let idx = to_u32(self.path_batches.len())?;
-        self.path_ops.extend_from_slice(ops);
-        self.path_batches.push(PathBatch {
-            start_op,
-            op_count,
+        let batch = PathBatch {
+            start_op: 0,
+            op_count: 0,
             stroke_px,
             stroke_color,
             fill_color,
-        });
-        Ok(idx)
+        };
+        self.push_path_batch_at(self.path_ops.len(), self.path_batches.len(), batch, ops)
+    }
+
+    /// [`Self::push_path_batch`] with the current `path_ops` and `path_batches` lengths passed
+    /// in, so a test can drive the `u32` bound check without allocating. Every caller outside
+    /// tests passes the arena's real lengths. The check runs before any mutation.
+    pub(crate) fn push_path_batch_at(
+        &mut self,
+        ops_len: usize,
+        batches_len: usize,
+        mut batch: PathBatch,
+        ops: &[PathOp],
+    ) -> Result<u32, PacketError> {
+        let span = append_span(ops_len, ops.len(), batches_len)?;
+        batch.start_op = span.offset;
+        batch.op_count = span.len;
+        self.path_ops.extend_from_slice(ops);
+        self.path_batches.push(batch);
+        Ok(span.index)
     }
 
     /// Finalize an immutable borrowed `ScenePacketRef` from the arena's current buffers.
@@ -534,7 +556,7 @@ impl<'a> ScenePacketRef<'a> {
     ///
     /// The first [`PacketError::Invalid`] found, in the order listed above.
     pub fn validate(&self, zones: &BroadcastSafeZones) -> Result<(), PacketError> {
-        if self.header.width != zones.width || self.header.height != zones.height {
+        if self.header.width != zones.width() || self.header.height != zones.height() {
             return Err(PacketError::Invalid {
                 item: PacketItem::Header,
                 index: 0,
@@ -638,6 +660,31 @@ fn first_invalid<T>(
 #[inline]
 pub(crate) fn to_u32(n: usize) -> Result<u32, PacketError> {
     u32::try_from(n).map_err(|_| PacketError::IndexOverflow)
+}
+
+/// `u32` offsets for appending `add` elements to a flat buffer holding `cur` elements, plus
+/// one record at position `count` of the list that indexes the buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AppendSpan {
+    /// Start offset of the appended elements (`cur`).
+    pub(crate) offset: u32,
+    /// Number of appended elements (`add`).
+    pub(crate) len: u32,
+    /// Index of the new record (`count`).
+    pub(crate) index: u32,
+}
+
+/// The bound check shared by the arena appends.
+///
+/// # Errors
+///
+/// [`PacketError::IndexOverflow`] if `cur`, `add`, `cur + add` or `count` does not fit `u32`.
+pub(crate) fn append_span(cur: usize, add: usize, count: usize) -> Result<AppendSpan, PacketError> {
+    let offset = to_u32(cur)?;
+    let len = to_u32(add)?;
+    offset.checked_add(len).ok_or(PacketError::IndexOverflow)?;
+    let index = to_u32(count)?;
+    Ok(AppendSpan { offset, len, index })
 }
 
 #[inline]

@@ -414,18 +414,28 @@ pub fn quantize_srgb_dithered_u8(linear: f32, x: u32, y: u32) -> u8 {
 /// Every bound is a whole pixel, rounded inward (left and top edges round up, right and bottom
 /// edges round down), so the rectangles reproduce the `bounds_1080p` and `bounds_4k` tables of
 /// `contracts/visual-theme-v1.yaml` exactly. Containment checks have no tolerance.
+///
+/// The fields are private: the only way to obtain a value is [`Self::for_resolution`], so a
+/// zone set handed to [`crate::ScenePacketRef::validate`] has always passed the 16:9,
+/// resolution-domain and non-degeneracy checks. A struct literal does not compile:
+///
+/// ```compile_fail
+/// use aprender_scene_ir::{BroadcastSafeZones, Rect2d};
+/// let forged = BroadcastSafeZones {
+///     width: 1920,
+///     height: 1080,
+///     action_safe: Rect2d::new(0.0, 0.0, 1920.0, 1080.0),
+///     title_safe: Rect2d::new(0.0, 0.0, 1920.0, 1080.0),
+///     bottom_reserve_max_y: 1080.0,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BroadcastSafeZones {
-    /// Target frame width in pixels.
-    pub width: u32,
-    /// Target frame height in pixels.
-    pub height: u32,
-    /// 93% action-safe rectangle.
-    pub action_safe: Rect2d,
-    /// 90% title-safe rectangle.
-    pub title_safe: Rect2d,
-    /// Maximum Y coordinate above the 12% bottom player chrome reserve.
-    pub bottom_reserve_max_y: f32,
+    width: u32,
+    height: u32,
+    action_safe: Rect2d,
+    title_safe: Rect2d,
+    bottom_reserve_max_y: f32,
 }
 
 /// `ceil(n * num / den)` in `u64`; `n <= MAX_RESOLUTION_*` so nothing overflows.
@@ -485,6 +495,31 @@ impl BroadcastSafeZones {
             title_safe,
             bottom_reserve_max_y,
         })
+    }
+
+    /// Target frame width in pixels.
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Target frame height in pixels.
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The 93% action-safe rectangle.
+    pub const fn action_safe(&self) -> Rect2d {
+        self.action_safe
+    }
+
+    /// The 90% title-safe rectangle.
+    pub const fn title_safe(&self) -> Rect2d {
+        self.title_safe
+    }
+
+    /// Maximum Y coordinate above the 12% bottom player chrome reserve.
+    pub const fn bottom_reserve_max_y(&self) -> f32 {
+        self.bottom_reserve_max_y
     }
 
     /// Returns `true` if `rect` (finite, non-negative size) lies inside the action-safe region.

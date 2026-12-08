@@ -226,8 +226,8 @@ impl AprScene for DemoScene {
         let header = PacketHeader {
             frame_index: self.tick,
             pts_90k: self.tick * 1500,
-            width: theme.safe_zones.width,
-            height: theme.safe_zones.height,
+            width: theme.safe_zones.width(),
+            height: theme.safe_zones.height(),
             kind: self.kind(),
             state_hash: self.state_hash(),
         };
@@ -949,14 +949,14 @@ fn safe_zones_match_contract_tables_and_refuse_degenerate_frames() {
     let z = BroadcastSafeZones::for_resolution(1920, 1080).expect("1080p");
     // contracts/visual-theme-v1.yaml bounds_1080p: action [68,38,1852,1042],
     // title [96,54,1824,1026], bottom reserve 950.
-    assert_eq!(z.action_safe, Rect2d::new(68.0, 38.0, 1784.0, 1004.0));
-    assert_eq!(z.title_safe, Rect2d::new(96.0, 54.0, 1728.0, 972.0));
-    assert_eq!(z.bottom_reserve_max_y, 950.0);
+    assert_eq!(z.action_safe(), Rect2d::new(68.0, 38.0, 1784.0, 1004.0));
+    assert_eq!(z.title_safe(), Rect2d::new(96.0, 54.0, 1728.0, 972.0));
+    assert_eq!(z.bottom_reserve_max_y(), 950.0);
     let z = BroadcastSafeZones::for_resolution(3840, 2160).expect("4K");
     // bounds_4k: action [135,76,3705,2084], title [192,108,3648,2052], bottom 1900.
-    assert_eq!(z.action_safe, Rect2d::new(135.0, 76.0, 3570.0, 2008.0));
-    assert_eq!(z.title_safe, Rect2d::new(192.0, 108.0, 3456.0, 1944.0));
-    assert_eq!(z.bottom_reserve_max_y, 1900.0);
+    assert_eq!(z.action_safe(), Rect2d::new(135.0, 76.0, 3570.0, 2008.0));
+    assert_eq!(z.title_safe(), Rect2d::new(192.0, 108.0, 3456.0, 1944.0));
+    assert_eq!(z.bottom_reserve_max_y(), 1900.0);
 
     for k in 1..=240_u32 {
         let r = BroadcastSafeZones::for_resolution(16 * k, 9 * k);
@@ -965,7 +965,7 @@ fn safe_zones_match_contract_tables_and_refuse_degenerate_frames() {
             continue;
         }
         let z = r.unwrap_or_else(|e| panic!("k={k}: {e:?}"));
-        let (a, t) = (z.action_safe, z.title_safe);
+        let (a, t) = (z.action_safe(), z.title_safe());
         assert!(a.x > 0.0 && a.y > 0.0, "k={k}");
         assert!(t.x > a.x && t.y > a.y, "k={k}");
         assert!(t.right() < a.right() && t.bottom() < a.bottom(), "k={k}");
@@ -974,8 +974,8 @@ fn safe_zones_match_contract_tables_and_refuse_degenerate_frames() {
             "k={k}"
         );
         // bottom_reserve_max_y == floor(0.88 * H), checked in integers.
-        let bottom = z.bottom_reserve_max_y as u32;
-        assert_eq!(bottom as f32, z.bottom_reserve_max_y, "k={k}");
+        let bottom = z.bottom_reserve_max_y() as u32;
+        assert_eq!(bottom as f32, z.bottom_reserve_max_y(), "k={k}");
         assert!(
             bottom * 100 <= 88 * 9 * k && 88 * 9 * k < (bottom + 1) * 100,
             "k={k}"
@@ -1642,5 +1642,413 @@ fn raster_clips_at_frame_edges_and_tiles_partial_frames() {
     assert_eq!(
         roi_ssim(&a, &b, w, h, Rect2d::new(0.0, 0.0, 64.0, 64.0)),
         1.0
+    );
+}
+
+#[test]
+fn append_span_refuses_every_u32_overflow() {
+    use crate::packet::{append_span, AppendSpan};
+    let max = u32::MAX as usize;
+    let span = |offset, len, index| Ok(AppendSpan { offset, len, index });
+    assert_eq!(append_span(3, 4, 5), span(3, 4, 5));
+    // The largest accepted values: the end offset is exactly u32::MAX.
+    assert_eq!(
+        append_span(max - 1, 1, max),
+        span(u32::MAX - 1, 1, u32::MAX)
+    );
+    assert_eq!(append_span(max, 0, 0), span(u32::MAX, 0, 0));
+    assert_eq!(append_span(0, max, 0), span(0, u32::MAX, 0));
+    // The end offset `cur + add` overflows u32 even though each part fits.
+    assert_eq!(append_span(max, 1, 0), Err(PacketError::IndexOverflow));
+    assert_eq!(append_span(1, max, 0), Err(PacketError::IndexOverflow));
+    assert_eq!(
+        append_span(max / 2 + 1, max / 2 + 1, 0),
+        Err(PacketError::IndexOverflow)
+    );
+    // A part that does not fit u32 on its own (only representable on 64-bit targets).
+    if let Ok(over) = usize::try_from(u64::from(u32::MAX) + 1) {
+        assert_eq!(append_span(over, 0, 0), Err(PacketError::IndexOverflow));
+        assert_eq!(append_span(0, over, 0), Err(PacketError::IndexOverflow));
+        assert_eq!(append_span(0, 0, over), Err(PacketError::IndexOverflow));
+    }
+}
+
+#[test]
+fn arena_appends_report_index_overflow_and_leave_the_arena_unchanged() {
+    let white = RgbaLinear::new(1.0, 1.0, 1.0, 1.0);
+    let mut arena = ScenePacketArena::new();
+    assert_eq!(
+        arena.push_text_run(1.0, 2.0, 22.0, white, false, "ab"),
+        Ok(0)
+    );
+    assert_eq!(
+        arena.push_text_run(1.0, 2.0, 22.0, white, true, "cde"),
+        Ok(1)
+    );
+    assert_eq!(
+        (arena.text_runs[1].text_offset, arena.text_runs[1].text_len),
+        (2, 3)
+    );
+    let ops = [PathOp::MoveTo(0.0, 0.0), PathOp::LineTo(4.0, 4.0)];
+    assert_eq!(arena.push_path_batch(&ops, 2.0, white, None), Ok(0));
+    assert_eq!(
+        arena.push_path_batch(&ops[..1], 2.0, white, Some(white)),
+        Ok(1)
+    );
+    assert_eq!(
+        (
+            arena.path_batches[1].start_op,
+            arena.path_batches[1].op_count
+        ),
+        (2, 1)
+    );
+
+    let before = arena.clone();
+    let run = arena.text_runs[0];
+    let batch = arena.path_batches[0];
+    let max = u32::MAX as usize;
+    let (bytes, runs) = (arena.text_bytes.len(), arena.text_runs.len());
+    let (op_len, batches) = (arena.path_ops.len(), arena.path_batches.len());
+
+    // End offset past u32::MAX: the text bytes are not appended and no run is pushed.
+    assert_eq!(
+        arena.push_text_run_at(max, runs, run, "x"),
+        Err(PacketError::IndexOverflow)
+    );
+    assert_eq!(arena, before);
+    assert_eq!(
+        arena.push_path_batch_at(max, batches, batch, &ops),
+        Err(PacketError::IndexOverflow)
+    );
+    assert_eq!(arena, before);
+    if let Ok(over) = usize::try_from(u64::from(u32::MAX) + 1) {
+        // Run or batch index past u32::MAX.
+        assert_eq!(
+            arena.push_text_run_at(bytes, over, run, "x"),
+            Err(PacketError::IndexOverflow)
+        );
+        assert_eq!(arena, before);
+        assert_eq!(
+            arena.push_path_batch_at(op_len, over, batch, &ops),
+            Err(PacketError::IndexOverflow)
+        );
+        assert_eq!(arena, before);
+    }
+
+    // Control: with the arena's real lengths the seam appends exactly like the public API.
+    let mut via_api = arena.clone();
+    assert_eq!(
+        via_api.push_text_run(1.0, 2.0, 22.0, white, false, "fg"),
+        Ok(2)
+    );
+    assert_eq!(arena.push_text_run_at(bytes, runs, run, "fg"), Ok(2));
+    assert_eq!(arena.text_runs[2].text_offset, 5);
+    assert_eq!(arena.text_bytes, via_api.text_bytes);
+    assert_eq!(
+        arena.push_path_batch_at(op_len, batches, batch, &ops),
+        Ok(2)
+    );
+    assert_eq!(arena.path_batches[2].start_op, 3);
+    assert_eq!(arena.path_ops.len(), 5);
+}
+
+#[test]
+fn linear_srgb_to_oklab_clamps_input_and_maps_nan_to_zero() {
+    let base = linear_srgb_to_oklab([0.0, 0.5, 0.25]);
+    // NaN converts as 0.0.
+    assert_eq!(linear_srgb_to_oklab([f32::NAN, 0.5, 0.25]), base);
+    assert_eq!(
+        linear_srgb_to_oklab([f32::NAN; 3]),
+        linear_srgb_to_oklab([0.0; 3])
+    );
+    // Below-range input converts as 0.0, above-range and HDR input as 1.0.
+    assert_eq!(linear_srgb_to_oklab([-3.0, 0.5, 0.25]), base);
+    assert_eq!(
+        linear_srgb_to_oklab([7.0, 0.5, f32::INFINITY]),
+        linear_srgb_to_oklab([1.0, 0.5, 1.0])
+    );
+    assert_eq!(linear_srgb_to_oklab([f32::NEG_INFINITY, 0.5, 0.25]), base);
+    // Clamping keeps the output finite and in the OKLab range of the unit cube.
+    for rgb in [[f32::NAN; 3], [1e30; 3], [-1e30; 3], [f32::INFINITY; 3]] {
+        let lab = linear_srgb_to_oklab(rgb);
+        assert!(lab.iter().all(|c| c.is_finite()), "{rgb:?} -> {lab:?}");
+        assert!((0.0..=1.0 + 1e-6).contains(&lab[0]), "{rgb:?} -> {lab:?}");
+    }
+    // White: L is 1, a and b are 0.
+    let white = linear_srgb_to_oklab([5.0; 3]);
+    assert!((white[0] - 1.0).abs() < 1e-4 && white[1].abs() < 1e-4 && white[2].abs() < 1e-4);
+}
+
+#[test]
+fn safe_zones_are_reachable_only_through_for_resolution() {
+    // The theme's zones are the validated ones, and the getters expose them read-only.
+    let theme = ResolvedTheme::sovereign_default(1280, 720).expect("720p");
+    let z = BroadcastSafeZones::for_resolution(1280, 720).expect("720p");
+    assert_eq!(theme.safe_zones, z);
+    assert_eq!((z.width(), z.height()), (1280, 720));
+    // 3.5% and 5% margins rounded inward: ceil(44.8) = 45, ceil(25.2) = 26, ceil(64) = 64,
+    // ceil(36) = 36; right/bottom edges floor(1235.2) = 1235, floor(694.8) = 694, 1216, 684.
+    assert_eq!(z.action_safe(), Rect2d::new(45.0, 26.0, 1190.0, 668.0));
+    assert_eq!(z.title_safe(), Rect2d::new(64.0, 36.0, 1152.0, 648.0));
+    assert_eq!(z.bottom_reserve_max_y(), 633.0);
+}
+
+#[test]
+fn scene_budget_rejects_each_field_on_its_own() {
+    assert_eq!(
+        SceneBudget::validate_resolution(1920, 0, 4),
+        Err(BudgetError::ZeroDimension)
+    );
+    assert_eq!(
+        SceneBudget::validate_resolution(1920, 1080, 0),
+        Err(BudgetError::ZeroDimension)
+    );
+    assert_eq!(
+        SceneBudget::validate_resolution(1920, MAX_RESOLUTION_HEIGHT + 1, 4),
+        Err(BudgetError::ResolutionExceeded)
+    );
+    assert_eq!(
+        SceneBudget::validate_resolution(1920, 1080, u32::MAX),
+        Err(BudgetError::FramebufferTooLarge)
+    );
+    for (b, c, e, p) in [
+        (0, MAX_COLLISIONS + 1, 0, 0),
+        (0, 0, MAX_EVENTS + 1, 0),
+        (0, 0, 0, MAX_PARAMS + 1),
+    ] {
+        assert_eq!(
+            SceneBudget::validate_cardinality(b, c, e, p),
+            Err(BudgetError::CardinalityExceeded),
+            "{b} {c} {e} {p}"
+        );
+    }
+    for d in [f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+        assert_eq!(
+            SceneBudget::validate_duration_sec(d),
+            Err(BudgetError::InvalidDuration),
+            "{d}"
+        );
+    }
+    assert_eq!(SceneBudget::validate_duration_sec(0.001), Ok(()));
+    for z in [f64::NAN, -1.0, f64::NEG_INFINITY] {
+        assert_eq!(
+            SceneBudget::validate_zoom(z),
+            Err(BudgetError::InvalidZoom),
+            "{z}"
+        );
+    }
+}
+
+#[test]
+fn time_conversions_reject_a_zero_frame_rate_denominator() {
+    assert_eq!(
+        CueAnchor::Frame(1).pts_90k(60, 0, None),
+        Err(TimeError::ZeroFps)
+    );
+    assert_eq!(
+        CueAnchor::Frame(1).audio_sample_48k(0, 1, None),
+        Err(TimeError::ZeroFps)
+    );
+    assert_eq!(
+        CueAnchor::Rational { num: 1, den: 0 }.audio_sample_48k(60, 1, None),
+        Err(TimeError::ZeroDenominator)
+    );
+    assert_eq!(
+        CueAnchor::SrtCue {
+            id: 1,
+            offset_ms: 0
+        }
+        .audio_sample_48k(60, 1, None),
+        Err(TimeError::MissingSrtCueTime)
+    );
+    assert_eq!(shutter_180_substep_ns(60, 0, 4), Err(TimeError::ZeroFps));
+    // The SRT cue id does not enter the conversion.
+    assert_eq!(
+        CueAnchor::SrtCue {
+            id: 99,
+            offset_ms: 0
+        }
+        .pts_90k(60, 1, Some(1000)),
+        Ok(90_000)
+    );
+}
+
+#[test]
+fn non_finite_and_out_of_range_inputs_follow_their_documented_mapping() {
+    // Easing: non-finite t evaluates as 0.0 (including +inf), t is clamped to [0, 1].
+    let cubic = Easing::CubicBezier {
+        x1: 0.42,
+        y1: 0.0,
+        x2: 0.58,
+        y2: 1.0,
+    };
+    for e in [Easing::Linear, Easing::Step, cubic] {
+        assert_eq!(e.eval(f32::INFINITY), 0.0, "{e:?}");
+        assert_eq!(e.eval(f32::NEG_INFINITY), 0.0, "{e:?}");
+        assert_eq!(e.eval(f32::NAN), 0.0, "{e:?}");
+        assert_eq!(e.eval(-1.0), 0.0, "{e:?}");
+        assert_eq!(e.eval(2.0), 1.0, "{e:?}");
+    }
+    // sample_lut: non-finite t samples entry 0.
+    for id in [LutId::Viridis, LutId::Cividis, LutId::RdBu, LutId::OkabeIto] {
+        let lo = sample_lut(id, 0.0);
+        assert_eq!(sample_lut(id, f32::INFINITY), lo, "{id:?}");
+        assert_eq!(sample_lut(id, f32::NEG_INFINITY), lo, "{id:?}");
+    }
+    // linear_to_srgb_u8 and the dithered quantizer clamp to [0, 1]; non-finite is 0.0.
+    assert_eq!(linear_to_srgb_u8(2.0), 255);
+    assert_eq!(linear_to_srgb_u8(-1.0), 0);
+    assert_eq!(linear_to_srgb_u8(f32::INFINITY), 0);
+    for (x, y) in [(0, 0), (1, 0), (31, 17), (1919, 1079)] {
+        assert_eq!(quantize_srgb_dithered_u8(2.0, x, y), 255);
+        assert_eq!(quantize_srgb_dithered_u8(-1.0, x, y), 0);
+        assert_eq!(quantize_srgb_dithered_u8(f32::INFINITY, x, y), 0);
+        assert_eq!(quantize_srgb_dithered_u8(f32::NEG_INFINITY, x, y), 0);
+    }
+}
+
+#[test]
+fn raster_documented_edge_behaviour() {
+    // `FrameTarget::new` keeps only the first `width * height` pixels of a longer buffer.
+    let mut long = vec![RgbaLinear::default(); 100];
+    let target = FrameTarget::new(4, 4, &mut long).expect("4x4 fits");
+    assert_eq!(target.pixels().len(), 16);
+
+    // Non-finite or empty rectangles draw nothing.
+    let mut buf = vec![RgbaLinear::default(); 8 * 8];
+    let mut target = FrameTarget::new(8, 8, &mut buf).expect("8x8");
+    let white = RgbaLinear::new(1.0, 1.0, 1.0, 1.0);
+    for rect in [
+        Rect2d::new(f32::NAN, 0.0, 4.0, 4.0),
+        Rect2d::new(0.0, f32::INFINITY, 4.0, 4.0),
+        Rect2d::new(0.0, 0.0, f32::NAN, 4.0),
+        Rect2d::new(0.0, 0.0, 4.0, f32::INFINITY),
+        Rect2d::new(0.0, 0.0, 0.0, 4.0),
+        Rect2d::new(0.0, 0.0, 4.0, 0.0),
+        Rect2d::new(2.0, 2.0, -1.0, 4.0),
+        Rect2d::new(2.0, 2.0, 4.0, -1.0),
+    ] {
+        SimdSwRaster::fill_rect_linear(&mut target, rect, white);
+        assert!(
+            target.pixels().iter().all(|p| *p == RgbaLinear::default()),
+            "{rect:?}"
+        );
+    }
+    // A NaN or infinite alpha is a firefly too.
+    target.pixels_mut()[3].a = f32::NAN;
+    assert_eq!(SimdSwRaster::check_finite_hdr(&target), Err(3));
+    target.pixels_mut()[3].a = 1.0;
+    target.pixels_mut()[5].b = f32::NEG_INFINITY;
+    assert_eq!(SimdSwRaster::check_finite_hdr(&target), Err(5));
+
+    // worst_tile_ssim_64 returns 0.0 for an undersized buffer with valid dimensions.
+    let a = vec![128_u8; 8 * 8 * 4];
+    assert_eq!(worst_tile_ssim_64(&a, &a, 8, 8), 1.0);
+    assert_eq!(worst_tile_ssim_64(&a[..8 * 8 * 4 - 1], &a, 8, 8), 0.0);
+    assert_eq!(worst_tile_ssim_64(&a, &a[..4], 8, 8), 0.0);
+    assert_eq!(
+        roi_ssim(&a, &a[..4], 8, 8, Rect2d::new(0.0, 0.0, 8.0, 8.0)),
+        0.0
+    );
+}
+
+#[test]
+fn arena_with_capacity_holds_a_frame_that_fits_without_growing() {
+    let mut scene = DemoScene::new();
+    scene.reset(1);
+    let theme = ResolvedTheme::sovereign_default(1920, 1080).expect("theme");
+    let mut arena = ScenePacketArena::with_capacity(8, 4, 8, 16, 64, 4);
+    let caps = |a: &ScenePacketArena| {
+        [
+            a.instances_3d.capacity(),
+            a.lights.capacity(),
+            a.instances_2d.capacity(),
+            a.path_ops.capacity(),
+            a.path_batches.capacity(),
+            a.text_bytes.capacity(),
+            a.text_runs.capacity(),
+            a.hud_layer.capacity(),
+        ]
+    };
+    let reserved = caps(&arena);
+    assert!(reserved.iter().all(|c| *c > 0), "{reserved:?}");
+    let n = scene.extract_scene(&theme, &mut arena).hud_layer.len();
+    assert_eq!(n, 1);
+    // The very first frame already fits the reserved capacity: nothing grew.
+    assert_eq!(caps(&arena), reserved);
+}
+
+#[test]
+fn validate_checks_every_color_field() {
+    let mut scene = DemoScene::new();
+    scene.reset(5);
+    let theme = ResolvedTheme::sovereign_default(1920, 1080).expect("theme");
+    let z = theme.safe_zones;
+    let mut arena = ScenePacketArena::new();
+    let good = scene.extract_scene(&theme, &mut arena);
+    let bad = RgbaLinear::new(0.0, 0.0, f32::NAN, 1.0);
+
+    let v = [crate::TextRun {
+        color: bad,
+        ..good.text_runs[0]
+    }];
+    let p = ScenePacketRef {
+        text_runs: &v,
+        ..good
+    };
+    assert_eq!(
+        p.validate(&z),
+        invalid(PacketItem::TextRun, 0, "invalid color")
+    );
+
+    let v = [crate::PathBatch {
+        stroke_color: bad,
+        ..good.path_batches[0]
+    }];
+    let p = ScenePacketRef {
+        path_batches: &v,
+        ..good
+    };
+    assert_eq!(
+        p.validate(&z),
+        invalid(PacketItem::PathBatch, 0, "invalid color")
+    );
+
+    let v = [HudItem {
+        bg_color: bad,
+        ..good.hud_layer[0]
+    }];
+    let p = ScenePacketRef {
+        hud_layer: &v,
+        ..good
+    };
+    assert_eq!(
+        p.validate(&z),
+        invalid(PacketItem::HudItem, 0, "invalid color")
+    );
+
+    // A NaN border is neither 0 nor at the floor.
+    let v = [HudItem {
+        border_px: f32::NAN,
+        ..good.hud_layer[0]
+    }];
+    let p = ScenePacketRef {
+        hud_layer: &v,
+        ..good
+    };
+    assert_eq!(
+        p.validate(&z),
+        invalid(PacketItem::HudItem, 0, "border below 4:2:0 floor")
+    );
+
+    // Alpha NaN is outside [0, 1].
+    let v = [Light {
+        color: RgbaLinear::new(1.0, 1.0, 1.0, f32::NAN),
+        ..good.lights[0]
+    }];
+    let p = ScenePacketRef { lights: &v, ..good };
+    assert_eq!(
+        p.validate(&z),
+        invalid(PacketItem::Light, 0, "invalid color")
     );
 }
