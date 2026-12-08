@@ -103,7 +103,14 @@ pub enum ExprOp {
     Hypot,
     /// `if(cond, a, b)`.
     Select,
+    /// Unconditional forward jump skipping `u16` ops.
+    Jump(u16),
+    /// Pop condition; if `0.0`, jump forward skipping `u16` ops.
+    JumpIfFalse(u16),
 }
+
+const TAG_JUMP: u8 = 250;
+const TAG_JUMP_IF_FALSE: u8 = 251;
 
 /// Parameter entry stored in `.simbin`.
 #[derive(Debug, Clone, PartialEq)]
@@ -908,7 +915,9 @@ impl SimRuntimeIr {
         let ball = &self.bodies[ball_idx];
         let mut best: Option<(f64, usize, f64)> = None;
         for (col_idx, col) in self.collisions.iter().enumerate() {
-            let other = other_in_pair(col, ball_idx)?;
+            let Some(other) = other_in_pair(col, ball_idx) else {
+                continue;
+            };
             let rect = &self.bodies[other];
             if rect.shape != 1 {
                 continue;
@@ -1141,8 +1150,21 @@ impl SimRuntimeIr {
     ) -> Result<f64, &'static str> {
         let mut stack = [0.0_f64; 64];
         let mut sp = 0usize;
-        for &op in ops {
-            exec_op(op, self, state, derived, t_eval, &mut stack, &mut sp)?;
+        let mut pc = 0usize;
+        while pc < ops.len() {
+            let op = ops[pc];
+            pc += 1;
+            match op {
+                ExprOp::Jump(skip) => {
+                    pc = advance_pc(pc, skip, ops.len())?;
+                }
+                ExprOp::JumpIfFalse(skip) => {
+                    if pop_val(&stack, &mut sp)? == 0.0 {
+                        pc = advance_pc(pc, skip, ops.len())?;
+                    }
+                }
+                _ => exec_op(op, self, state, derived, t_eval, &mut stack, &mut sp)?,
+            }
         }
         if sp == 1 && stack[0].is_finite() {
             Ok(canon_zero(stack[0]))
@@ -1408,6 +1430,16 @@ fn exec_ternary(op: ExprOp, stack: &mut [f64; 64], sp: &mut usize) -> Result<(),
     push_val(stack, sp, res)
 }
 
+fn advance_pc(pc: usize, skip: u16, len: usize) -> Result<usize, &'static str> {
+    let target = pc
+        .checked_add(usize::from(skip))
+        .ok_or("VM jump overflow")?;
+    if target > len {
+        return Err("VM jump out of bounds");
+    }
+    Ok(target)
+}
+
 #[inline]
 fn bool_f64(b: bool) -> f64 {
     if b {
@@ -1419,7 +1451,13 @@ fn bool_f64(b: bool) -> f64 {
 
 #[inline]
 fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
-    v.max(lo).min(hi)
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
 }
 
 #[inline]
@@ -1440,35 +1478,44 @@ fn canon_finite(v: f64) -> Result<f64, &'static str> {
     }
 }
 
-/// Strict pure-byte base64 decoder (`% 4` length + padding validated).
+/// Strict pure-byte base64 decoder (`% 4` length, final-only padding, and zeroed trailing bits).
 pub fn decode_base64_lean(input: &str) -> Result<Vec<u8>, &'static str> {
     let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if !clean.len().is_multiple_of(4) {
         return Err("invalid base64 length");
     }
-    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for chunk in clean.as_chunks::<4>().0 {
-        decode_b64_quad(chunk, &mut out)?;
+    let chunks = clean.as_chunks::<4>().0;
+    let mut out = Vec::with_capacity(chunks.len() * 3);
+    let last = chunks.len().saturating_sub(1);
+    for (idx, chunk) in chunks.iter().enumerate() {
+        decode_b64_quad(chunk, idx == last, &mut out)?;
     }
     Ok(out)
 }
 
-fn decode_b64_quad(quad: &[u8], out: &mut Vec<u8>) -> Result<(), &'static str> {
+fn decode_b64_quad(quad: &[u8], is_last: bool, out: &mut Vec<u8>) -> Result<(), &'static str> {
     let a = b64_val(quad[0])?;
     let b = b64_val(quad[1])?;
-    out.push((a << 2) | (b >> 4));
     if quad[2] == b'=' {
-        if quad[3] != b'=' {
+        if !is_last || quad[3] != b'=' || (b & 0x0F) != 0 {
             return Err("invalid base64 padding");
         }
+        out.push((a << 2) | (b >> 4));
         return Ok(());
     }
     let c = b64_val(quad[2])?;
-    out.push((b << 4) | (c >> 2));
-    if quad[3] != b'=' {
-        let d = b64_val(quad[3])?;
-        out.push((c << 6) | d);
+    if quad[3] == b'=' {
+        if !is_last || (c & 0x03) != 0 {
+            return Err("invalid base64 padding");
+        }
+        out.push((a << 2) | (b >> 4));
+        out.push((b << 4) | (c >> 2));
+        return Ok(());
     }
+    let d = b64_val(quad[3])?;
+    out.push((a << 2) | (b >> 4));
+    out.push((b << 4) | (c >> 2));
+    out.push((c << 6) | d);
     Ok(())
 }
 
@@ -1569,11 +1616,18 @@ impl<'a> Reader<'a> {
             let op = match tag {
                 0 => ExprOp::PushConst(self.f64()?),
                 1 => ExprOp::LoadSlot(self.u16()?),
+                TAG_JUMP => ExprOp::Jump(self.u16()?),
+                TAG_JUMP_IF_FALSE => ExprOp::JumpIfFalse(self.u16()?),
                 _ => *SIMPLE_OPS
                     .get(usize::from(tag - 2))
                     .ok_or("unknown ExprOp tag")?,
             };
             out.push(op);
+        }
+        for (i, &op) in out.iter().enumerate() {
+            if let ExprOp::Jump(skip) | ExprOp::JumpIfFalse(skip) = op {
+                advance_pc(i + 1, skip, out.len())?;
+            }
         }
         Ok(out)
     }
@@ -2068,7 +2122,7 @@ mod encoder {
 
     use super::{
         ExprOp, SIMBIN_MAGIC, SIMBIN_VERSION, SIMPLE_OPS, SLOT_BODY_FLAG, SLOT_CLOCK_STEP,
-        SLOT_CLOCK_T, SLOT_TUNNELED,
+        SLOT_CLOCK_T, SLOT_TUNNELED, TAG_JUMP, TAG_JUMP_IF_FALSE,
     };
     use crate::apr_mlp::{decode_base64, AprMlp};
     use crate::expression::CompiledExpr;
@@ -2104,6 +2158,14 @@ mod encoder {
                 ExprOp::LoadSlot(s) => {
                     out.push(1);
                     out.extend_from_slice(&s.to_le_bytes());
+                }
+                ExprOp::Jump(skip) => {
+                    out.push(TAG_JUMP);
+                    out.extend_from_slice(&skip.to_le_bytes());
+                }
+                ExprOp::JumpIfFalse(skip) => {
+                    out.push(TAG_JUMP_IF_FALSE);
+                    out.extend_from_slice(&skip.to_le_bytes());
                 }
                 other => {
                     let idx = SIMPLE_OPS
@@ -2733,5 +2795,147 @@ mod tests {
         assert!(decode_base64_lean("ABC").is_err());
         assert!(decode_base64_lean("AA=A").is_err());
         assert!(decode_base64_lean("@@@@").is_err());
+    }
+
+    /// A collision pair that does not involve the ball must be skipped rather
+    /// than aborting `find_earliest_paddle_hit` before later ball-paddle pairs.
+    #[test]
+    fn find_earliest_paddle_hit_skips_non_ball_pairs() {
+        let pong = SimManifest::from_yaml_str(PONG_YAML).expect("pong yaml");
+        let mut rt = decode_binary_ir(&encode_binary_ir(&pong).expect("encode")).expect("decode");
+        let ball_idx = rt.bodies.iter().position(|b| b.id == "ball").expect("ball");
+        let paddle_idx = rt.bodies.iter().position(|b| b.shape == 1).expect("paddle");
+        // Insert a non-ball pair at index 0 before the ball-paddle pairs.
+        rt.collisions.insert(
+            0,
+            BinaryCollision {
+                body_a: paddle_idx as u16,
+                body_b: paddle_idx as u16,
+                mode: 1,
+                restitution: vec![ExprOp::PushConst(1.0)],
+                max_deflect_rad: 1.0,
+            },
+        );
+        let pad_pos = rt.bodies[paddle_idx].pos;
+        rt.bodies[ball_idx].pos = [pad_pos[0] + 0.05, pad_pos[1]];
+        rt.bodies[ball_idx].vel = [-5.0, 0.0];
+        let hit = rt.find_earliest_paddle_hit(ball_idx, 0.1);
+        assert!(
+            hit.is_some(),
+            "paddle hit after non-ball pair must be found"
+        );
+    }
+
+    /// `And`, `Or`, and `if(...)` short-circuit in the binary VM just like
+    /// native `expression.rs`, so guarded division-by-zero branches never fault.
+    #[test]
+    fn short_circuit_and_or_if_match_native_on_guarded_div_zero() {
+        use crate::expression::{CompiledExpr, Value};
+        let pong = SimManifest::from_yaml_str(PONG_YAML).expect("pong yaml");
+        let mut rt = decode_binary_ir(&encode_binary_ir(&pong).expect("encode")).expect("decode");
+        rt.params.push(BinaryParam {
+            name: String::from("x"),
+            value: 0.0,
+            default_value: 0.0,
+            min: -10.0,
+            max: 10.0,
+            unit: String::new(),
+        });
+        let x_slot = (rt.params.len() - 1) as u16;
+
+        let cases = [
+            ("if(x != 0, 1 / x, 0)", 0.0, 0.0),
+            ("if(x != 0, 1 / x, 0)", 4.0, 0.25),
+            ("if(x == 0, 7, 1 / x)", 0.0, 7.0),
+            ("if(x == 0, 7, 1 / x)", 2.0, 0.5),
+            ("x != 0 && 1 / x > 0.1", 0.0, 0.0),
+            ("x != 0 && 1 / x > 0.1", 2.0, 1.0),
+            ("x == 0 || 1 / x > 0.1", 0.0, 1.0),
+            ("x == 0 || 1 / x > 0.1", 20.0, 0.0),
+        ];
+        for (src, x_val, want) in cases {
+            rt.params[usize::from(x_slot)].value = x_val;
+            let expr = CompiledExpr::parse(src).expect("parse");
+            let native_val = match expr.eval(&|_| Ok(Value::Num(x_val))).expect("native") {
+                Value::Num(n) => n,
+                Value::Bool(b) => bool_f64(b),
+            };
+            assert_eq!(native_val, want, "native {src} @ x={x_val}");
+
+            let ops = expr.to_binary_ops(&|_| Some(x_slot)).expect("lower");
+            // Round-trip bytecode through binary serialization as well.
+            let mut buf = Vec::new();
+            let count = u16::try_from(ops.len()).expect("len");
+            buf.extend_from_slice(&count.to_le_bytes());
+            for &op in &ops {
+                match op {
+                    ExprOp::PushConst(v) => {
+                        buf.push(0);
+                        buf.extend_from_slice(&v.to_bits().to_le_bytes());
+                    }
+                    ExprOp::LoadSlot(s) => {
+                        buf.push(1);
+                        buf.extend_from_slice(&s.to_le_bytes());
+                    }
+                    ExprOp::Jump(sk) => {
+                        buf.push(TAG_JUMP);
+                        buf.extend_from_slice(&sk.to_le_bytes());
+                    }
+                    ExprOp::JumpIfFalse(sk) => {
+                        buf.push(TAG_JUMP_IF_FALSE);
+                        buf.extend_from_slice(&sk.to_le_bytes());
+                    }
+                    other => {
+                        let idx = SIMPLE_OPS.iter().position(|&c| c == other).expect("op");
+                        buf.push((idx + 2) as u8);
+                    }
+                }
+            }
+            let decoded = Reader::new(&buf).ops().expect("decode ops");
+            let got = rt.eval_ops_at(&decoded, &[], &[], 0.0).expect("vm eval");
+            assert_eq!(got, native_val, "vm {src} @ x={x_val}");
+        }
+
+        // Out-of-bounds jump in untrusted bytecode must be refused at decode time.
+        let bad_jump = [1u8, 0, TAG_JUMP, 5, 0];
+        assert!(Reader::new(&bad_jump).ops().is_err());
+    }
+
+    /// `clamp_f64` matches native `expression.rs` even when `lo > hi`.
+    #[test]
+    fn clamp_f64_matches_native_when_lo_gt_hi() {
+        use crate::expression::{CompiledExpr, Value};
+        let expr = CompiledExpr::parse("clamp(x, lo, hi)").expect("parse");
+        for (x, lo, hi) in [
+            (5.0, 10.0, 2.0),
+            (15.0, 10.0, 2.0),
+            (5.0, 1.0, 10.0),
+            (-1.0, 1.0, 10.0),
+            (20.0, 1.0, 10.0),
+        ] {
+            let native = expr
+                .eval_f64(&|name| {
+                    Ok(Value::Num(match name {
+                        "x" => x,
+                        "lo" => lo,
+                        _ => hi,
+                    }))
+                })
+                .expect("native clamp");
+            assert_eq!(clamp_f64(x, lo, hi), native, "clamp({x}, {lo}, {hi})");
+        }
+    }
+
+    /// Strict base64 rejects non-final padding and non-zero unused trailing bits.
+    #[test]
+    fn decode_base64_lean_strict_padding_and_canonical_bits() {
+        assert_eq!(decode_base64_lean("").expect("empty"), b"");
+        assert_eq!(decode_base64_lean("AA==").expect("1 byte"), b"\x00");
+        assert_eq!(decode_base64_lean("AAA=").expect("2 bytes"), b"\x00\x00");
+        assert!(decode_base64_lean("AA==AAAA").is_err(), "non-final ==");
+        assert!(decode_base64_lean("AAA=AAAA").is_err(), "non-final =");
+        assert!(decode_base64_lean("AB==").is_err(), "non-zero pad bits ==");
+        assert!(decode_base64_lean("AAB=").is_err(), "non-zero pad bits =");
+        assert!(decode_base64_lean("====").is_err(), "all padding");
     }
 }

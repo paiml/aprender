@@ -286,6 +286,20 @@ impl CompiledExpr {
                     UnaryOp::Not => ExprOp::Not,
                 });
             }
+            Node::Binary {
+                op: BinaryOp::And,
+                lhs,
+                rhs,
+            } => {
+                self.emit_short_circuit_and(lhs, rhs, resolve_sym, ops)?;
+            }
+            Node::Binary {
+                op: BinaryOp::Or,
+                lhs,
+                rhs,
+            } => {
+                self.emit_short_circuit_or(lhs, rhs, resolve_sym, ops)?;
+            }
             Node::Binary { op, lhs, rhs } => {
                 self.emit_node(lhs, resolve_sym, ops)?;
                 self.emit_node(rhs, resolve_sym, ops)?;
@@ -300,8 +314,7 @@ impl CompiledExpr {
                     BinaryOp::Ge => ExprOp::Ge,
                     BinaryOp::Eq => ExprOp::Eq,
                     BinaryOp::Ne => ExprOp::Ne,
-                    BinaryOp::And => ExprOp::And,
-                    BinaryOp::Or => ExprOp::Or,
+                    BinaryOp::And | BinaryOp::Or => unreachable!(),
                 });
             }
             Node::Call1 { func, a } => {
@@ -326,17 +339,89 @@ impl CompiledExpr {
                     _ => return Err("unexpected arity-2 builtin"),
                 });
             }
+            Node::Call3 {
+                func: Builtin::If,
+                a,
+                b,
+                c,
+            } => {
+                self.emit_short_circuit_if(a, b, c, resolve_sym, ops)?;
+            }
             Node::Call3 { func, a, b, c } => {
                 self.emit_node(a, resolve_sym, ops)?;
                 self.emit_node(b, resolve_sym, ops)?;
                 self.emit_node(c, resolve_sym, ops)?;
                 ops.push(match func {
                     Builtin::Clamp => ExprOp::Clamp,
-                    Builtin::If => ExprOp::Select,
                     _ => return Err("unexpected arity-3 builtin"),
                 });
             }
         }
+        Ok(())
+    }
+
+    fn emit_short_circuit_and(
+        &self,
+        lhs: usize,
+        rhs: usize,
+        resolve_sym: &dyn Fn(&str) -> Option<u16>,
+        ops: &mut Vec<crate::binary_ir::ExprOp>,
+    ) -> Result<(), &'static str> {
+        use crate::binary_ir::ExprOp;
+        self.emit_node(lhs, resolve_sym, ops)?;
+        let mut rhs_ops = Vec::new();
+        self.emit_node(rhs, resolve_sym, &mut rhs_ops)?;
+        let skip = u16::try_from(rhs_ops.len() + 3).map_err(|_| "bytecode jump overflow")?;
+        ops.push(ExprOp::JumpIfFalse(skip));
+        ops.extend(rhs_ops);
+        ops.push(ExprOp::PushConst(0.0));
+        ops.push(ExprOp::Ne);
+        ops.push(ExprOp::Jump(1));
+        ops.push(ExprOp::PushConst(0.0));
+        Ok(())
+    }
+
+    fn emit_short_circuit_or(
+        &self,
+        lhs: usize,
+        rhs: usize,
+        resolve_sym: &dyn Fn(&str) -> Option<u16>,
+        ops: &mut Vec<crate::binary_ir::ExprOp>,
+    ) -> Result<(), &'static str> {
+        use crate::binary_ir::ExprOp;
+        self.emit_node(lhs, resolve_sym, ops)?;
+        let mut rhs_ops = Vec::new();
+        self.emit_node(rhs, resolve_sym, &mut rhs_ops)?;
+        let skip = u16::try_from(rhs_ops.len() + 2).map_err(|_| "bytecode jump overflow")?;
+        ops.push(ExprOp::JumpIfFalse(2));
+        ops.push(ExprOp::PushConst(1.0));
+        ops.push(ExprOp::Jump(skip));
+        ops.extend(rhs_ops);
+        ops.push(ExprOp::PushConst(0.0));
+        ops.push(ExprOp::Ne);
+        Ok(())
+    }
+
+    fn emit_short_circuit_if(
+        &self,
+        cond: usize,
+        then_node: usize,
+        else_node: usize,
+        resolve_sym: &dyn Fn(&str) -> Option<u16>,
+        ops: &mut Vec<crate::binary_ir::ExprOp>,
+    ) -> Result<(), &'static str> {
+        use crate::binary_ir::ExprOp;
+        self.emit_node(cond, resolve_sym, ops)?;
+        let mut then_ops = Vec::new();
+        self.emit_node(then_node, resolve_sym, &mut then_ops)?;
+        let mut else_ops = Vec::new();
+        self.emit_node(else_node, resolve_sym, &mut else_ops)?;
+        let skip_then = u16::try_from(then_ops.len() + 1).map_err(|_| "bytecode jump overflow")?;
+        let skip_else = u16::try_from(else_ops.len()).map_err(|_| "bytecode jump overflow")?;
+        ops.push(ExprOp::JumpIfFalse(skip_then));
+        ops.extend(then_ops);
+        ops.push(ExprOp::Jump(skip_else));
+        ops.extend(else_ops);
         Ok(())
     }
 
