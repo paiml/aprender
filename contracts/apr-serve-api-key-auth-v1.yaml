@@ -2,8 +2,8 @@
 # apr-serve-api-key-auth-v1
 #
 # HELIX-IDEA-009: constant-time API-key authentication middleware for
-# `apr serve`. Single-key, header-based, header is `Authorization: Bearer
-# <key>`. Comparison is SHA-256 + `subtle::ConstantTimeEq`.
+# `apr serve`. Single-key, header-based: `Authorization: Bearer <key>` or
+# `x-api-key: <key>`. Comparison is SHA-256 + `subtle::ConstantTimeEq`.
 #
 # Source pattern: helix-db `helix_gateway/key_verification.rs`. Re-implemented
 # from scratch for aprender's axum stack — no code lift.
@@ -14,14 +14,15 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 metadata:
-  version: 1.0.0
+  version: 1.1.0
   created: '2026-05-10'
   author: apr-cli team
   kind: registry
   description: >
-    HELIX-IDEA-009 — single-key bearer-token authentication for the
+    HELIX-IDEA-009 — single-key authentication for the
     `apr serve` HTTP surface. Server holds a SHA-256 hash; clients present
-    the plaintext key as `Authorization: Bearer <key>`; comparison is
+    the plaintext key as `Authorization: Bearer <key>` or
+    `x-api-key: <key>`; comparison is
     constant-time via the `subtle` crate. When no hash is configured the
     server starts in `--auth-disabled` mode and prints a one-line warning
     to stderr at startup. This contract pins the three falsification gates
@@ -37,7 +38,7 @@ metadata:
     - apr-serve-v1
 
 name: apr-serve-api-key-auth
-version: "1.0.0"
+version: "1.1.0"
 status: ACTIVE
 scope: "the `apr serve` HTTP surface — every route on every router builder honours the same auth gate"
 binary: "apr serve"
@@ -56,19 +57,23 @@ description: |
     (preferred for deployments — secret never decrypts at rest).
   - Either env var configures auth. Both set → `APR_API_KEY_HASH` wins.
   - Neither set → server starts with `auth_disabled = true` and emits
-    one stderr warning. Routes 200 without an `Authorization` header.
+    one stderr warning. Routes 200 without any key header.
   - `--auth-disabled` CLI flag suppresses the configured hash for local
     dev; mirrors helix-db's escape hatch.
+
+  Accepted headers (either one alone is enough):
+  - `Authorization: Bearer <key>`.
+  - `x-api-key: <key>` — the bare key, no scheme prefix.
 
   Comparison invariants:
   - Plain string `==` is FORBIDDEN. Comparison goes through
     `subtle::ConstantTimeEq::ct_eq`.
-  - The presented bearer token is hashed with SHA-256 first; only the
+  - The presented key is hashed with SHA-256 first; only the
     32-byte digests are compared. This means the ConstantTimeEq path
     runs over fixed-length input regardless of attacker probe length.
 
   Failure mode:
-  - Missing/malformed `Authorization` header → `401 Unauthorized` with
+  - No valid key in either header → `401 Unauthorized` with
     a small JSON envelope `{"error":"unauthorized","message":...}` and
     a `WWW-Authenticate: Bearer` response header.
   - Hash mismatch → identical `401` envelope. The server MUST NOT
@@ -82,7 +87,7 @@ description: |
 falsification_conditions:
   - id: FALSIFY-AUTH-001
     description: >
-      Without an `Authorization: Bearer <key>` header, every protected
+      Without a key header, every protected
       route on every router builder returns HTTP 401 with a JSON envelope
       whose `error` field equals `"unauthorized"`. Health/metrics endpoints
       are NOT exempt — auth applies to the whole surface.
@@ -149,10 +154,15 @@ toyota_way_principles:
 # #7235: falsification tests bound to CI-run tests.
 falsification_tests:
   - id: FALSIFY-APR-SERVE-API-KEY-AUTH-001
-    rule: "[condition FALSIFY-AUTH-001] without an Authorization bearer header every protected route on every router builder returns 401 with error=unauthorized"
+    rule: "[condition FALSIFY-AUTH-001] without a key header every protected route on every router builder returns 401 with error=unauthorized"
     prediction: "missing_bearer_returns_401_on_every_route passes; it fails when any route answers without a bearer token"
     test: "cargo test -p apr-cli --test falsify_auth_001 missing_bearer_returns_401_on_every_route"
   - id: FALSIFY-APR-SERVE-API-KEY-AUTH-002
     rule: "[condition FALSIFY-AUTH-002] a valid bearer token (SHA-256 equal to the configured hash) is accepted on every protected route"
     prediction: "valid_bearer_passes_on_every_route passes; it fails when a correct key is refused on any route"
     test: "cargo test -p apr-cli --test falsify_auth_002 valid_bearer_passes_on_every_route"
+  - id: FALSIFY-APR-SERVE-API-KEY-AUTH-003
+    rule: "a request carrying only x-api-key with the configured key passes the middleware; a wrong or missing key returns 401"
+    prediction: "middleware_reads_x_api_key_header passes; it fails when x-api-key is ignored or a wrong key is let through"
+    test: "cargo test -p apr-cli --lib middleware_reads_x_api_key_header"
+    if_fails: "apply() no longer reads x-api-key, or check_headers accepts a value whose digest differs from the configured hash"
