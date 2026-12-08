@@ -10,6 +10,14 @@
 //! declared by `@SQ`, misplaced clips, zero-length CIGAR operations, and SEQ that
 //! disagrees with CIGAR or QUAL are all refused.
 //!
+//! Header values are printable ASCII, except `DS`, `@PG CL` and `@CO`, which may
+//! hold UTF-8. Where the specification gives a list, pattern or range (`VN`, `SO`,
+//! `GO`, `SS`, `SN`, `LN`, `AN`, `AH`, `TP`, `FO`, `PL`) it is enforced; `PL` may
+//! be all lower-case, as the specification asks of readers. `DT`, `PI` and other
+//! values are not interpreted. `@SQ` names and alternative names are distinct,
+//! `@PG PP` chains name declared programs without looping, and a record's `RG` or
+//! `PG` names a declared `ID` whenever the header has any.
+//!
 //! Integers are accepted with leading zeros (and TLEN or `i` values with a `+`)
 //! and written canonically; everything else is kept exactly as written.
 //!
@@ -17,7 +25,7 @@
 //! file and then re-parses its own output, so anything it returns parses back to
 //! exactly the value it was given.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -28,6 +36,22 @@ const MAX_CIGAR_OP_LEN: u32 = (1 << 28) - 1;
 
 /// Longest QNAME, in bytes.
 const MAX_QNAME_LEN: usize = 254;
+
+/// The `@RG PL` values.
+const PLATFORMS: [&str; 12] = [
+    "CAPILLARY",
+    "DNBSEQ",
+    "ELEMENT",
+    "HELICOS",
+    "ILLUMINA",
+    "IONTORRENT",
+    "LS454",
+    "ONT",
+    "PACBIO",
+    "SINGULAR",
+    "SOLID",
+    "ULTIMA",
+];
 
 /// One `TAG:VALUE` field of a header line, the value kept verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,8 +325,20 @@ fn at(line: usize, column: usize) -> impl Fn(Rule) -> SamError {
 struct HeaderState {
     lines: usize,
     references: HashSet<String>,
+    /// `@SQ AN` names: distinct from every `SN`, never usable in a record.
+    alternates: HashSet<String>,
     read_groups: HashSet<String>,
     programs: HashSet<String>,
+    /// `@PG PP` links in file order; they may point forwards.
+    links: Vec<ProgramLink>,
+}
+
+/// One `@PG` line that names a previous program.
+struct ProgramLink {
+    line: usize,
+    column: usize,
+    id: String,
+    previous: String,
 }
 
 impl HeaderState {
@@ -322,7 +358,70 @@ impl HeaderState {
         if let Some((column, _)) = duplicate {
             return Err(refuse(line, column, rule));
         }
+        match header {
+            HeaderLine::Sq(_) => self.admit_alternates(line, header)?,
+            HeaderLine::Pg(_) => self.admit_link(line, header),
+            _ => {}
+        }
         self.lines += 1;
+        Ok(())
+    }
+
+    fn admit_alternates(&mut self, line: usize, header: &HeaderLine) -> Result<(), SamError> {
+        let duplicate = |column| refuse(line, column, "SAM_DUPLICATE_REFERENCE");
+        let taken =
+            find_field(header.fields(), "SN").filter(|(_, name)| self.alternates.contains(*name));
+        if let Some((column, _)) = taken {
+            return Err(duplicate(column));
+        }
+        if let Some((column, names)) = find_field(header.fields(), "AN") {
+            for name in names.split(',') {
+                if self.references.contains(name) || !self.alternates.insert(name.to_owned()) {
+                    return Err(duplicate(column));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn admit_link(&mut self, line: usize, header: &HeaderLine) {
+        if let (Some(id), Some((column, previous))) =
+            (header.get("ID"), find_field(header.fields(), "PP"))
+        {
+            self.links.push(ProgramLink {
+                line,
+                column,
+                id: id.to_owned(),
+                previous: previous.to_owned(),
+            });
+        }
+    }
+
+    /// Run once the header is complete: every `PP` is declared and no chain loops.
+    fn check_program_chains(&self) -> Result<(), SamError> {
+        let mut next = HashMap::new();
+        for link in &self.links {
+            if !self.programs.contains(&link.previous) {
+                return Err(refuse(
+                    link.line,
+                    link.column,
+                    "SAM_UNKNOWN_PREVIOUS_PROGRAM",
+                ));
+            }
+            next.insert(link.id.as_str(), link.previous.as_str());
+        }
+        let mut ended = HashSet::new();
+        for link in &self.links {
+            let mut path = HashSet::new();
+            let mut id = link.id.as_str();
+            while let Some(&previous) = next.get(id).filter(|_| !ended.contains(id)) {
+                if !path.insert(id) {
+                    return Err(refuse(link.line, link.column, "SAM_PROGRAM_CHAIN_LOOP"));
+                }
+                id = previous;
+            }
+            ended.extend(path);
+        }
         Ok(())
     }
 }
@@ -350,9 +449,14 @@ pub fn parse(text: &str) -> Result<Sam, SamError> {
             state.admit(line, &header)?;
             sam.header.push(header);
         } else {
-            sam.records
-                .push(parse_record(line, raw, &state.references)?);
+            if sam.records.is_empty() {
+                state.check_program_chains()?;
+            }
+            sam.records.push(parse_record(line, raw, &state)?);
         }
+    }
+    if sam.records.is_empty() {
+        state.check_program_chains()?;
     }
     Ok(sam)
 }
@@ -425,7 +529,7 @@ fn parse_header_line(line: usize, raw: &str) -> Result<HeaderLine, SamError> {
     let mut seen = HashSet::new();
     let mut fields = Vec::with_capacity(columns.len() - 1);
     for (idx, column) in columns.iter().enumerate().skip(1) {
-        let field = parse_header_field(column).map_err(at(line, idx + 1))?;
+        let field = parse_header_field(columns[0], column).map_err(at(line, idx + 1))?;
         if !seen.insert(field.tag.clone()) {
             return Err(refuse(line, idx + 1, "SAM_DUPLICATE_HEADER_TAG"));
         }
@@ -436,8 +540,9 @@ fn parse_header_line(line: usize, raw: &str) -> Result<HeaderLine, SamError> {
     Ok(header)
 }
 
-/// `[A-Za-z][A-Za-z0-9]:[ -~]+`.
-fn parse_header_field(field: &str) -> Result<HeaderField, Rule> {
+/// `[A-Za-z][A-Za-z0-9]:[ -~]+`; `DS` and `@PG CL` may hold any UTF-8 that is not
+/// a control character.
+fn parse_header_field(code: &str, field: &str) -> Result<HeaderField, Rule> {
     if field.is_empty() {
         return Err("SAM_EMPTY_FIELD");
     }
@@ -445,14 +550,23 @@ fn parse_header_field(field: &str) -> Result<HeaderField, Rule> {
     let ok = bytes.len() >= 4
         && bytes[0].is_ascii_alphabetic()
         && bytes[1].is_ascii_alphanumeric()
-        && bytes[2] == b':'
-        && bytes[3..].iter().all(|&b| b == b' ' || printable(b));
+        && bytes[2] == b':';
     if !ok {
         return Err("SAM_INVALID_HEADER_FIELD");
     }
+    let (tag, value) = (&field[..2], &field[3..]);
+    let utf8 = matches!((code, tag), ("@SQ" | "@RG" | "@PG", "DS") | ("@PG", "CL"));
+    let value_ok = if utf8 {
+        !value.chars().any(char::is_control)
+    } else {
+        value.bytes().all(|b| b == b' ' || printable(b))
+    };
+    if !value_ok {
+        return Err("SAM_INVALID_HEADER_FIELD");
+    }
     Ok(HeaderField {
-        tag: field[..2].to_owned(),
-        value: field[3..].to_owned(),
+        tag: tag.to_owned(),
+        value: value.to_owned(),
     })
 }
 
@@ -462,6 +576,20 @@ fn require<'a>(
     tag: &str,
 ) -> Result<(usize, &'a str), SamError> {
     find_field(header.fields(), tag).ok_or_else(|| refuse(line, 0, "SAM_MISSING_HEADER_TAG"))
+}
+
+/// Refuses `tag`, when the line carries it, unless `valid` accepts its value.
+fn check_value(
+    line: usize,
+    header: &HeaderLine,
+    tag: &str,
+    rule: Rule,
+    valid: impl Fn(&str) -> bool,
+) -> Result<(), SamError> {
+    match find_field(header.fields(), tag) {
+        Some((column, value)) if !valid(value) => Err(refuse(line, column, rule)),
+        _ => Ok(()),
+    }
 }
 
 /// Required tags and the values the specification constrains.
@@ -475,16 +603,60 @@ fn check_header(line: usize, header: &HeaderLine) -> Result<(), SamError> {
             }
             let (column, length) = require(line, header, "LN")?;
             match parse_number::<i32>(length, "SAM_INVALID_REFERENCE_LENGTH") {
-                Ok(value) if value >= 1 => Ok(()),
+                Ok(value) if value >= 1 => check_sq_optional(line, header),
                 _ => Err(refuse(line, column, "SAM_INVALID_REFERENCE_LENGTH")),
             }
         }
-        HeaderLine::Rg(_) | HeaderLine::Pg(_) => require(line, header, "ID").map(|_| ()),
+        HeaderLine::Rg(_) => {
+            require(line, header, "ID")?;
+            check_value(line, header, "PL", "SAM_INVALID_PLATFORM", is_platform)?;
+            check_value(line, header, "FO", "SAM_INVALID_FLOW_ORDER", is_flow_order)
+        }
+        HeaderLine::Pg(_) => require(line, header, "ID").map(|_| ()),
         HeaderLine::Co(_) => Ok(()),
     }
 }
 
-/// `VN` is `digits.digits`; `SO` and `GO`, when present, are from fixed lists.
+/// `TP`, `AN` and `AH` of an `@SQ` line.
+fn check_sq_optional(line: usize, header: &HeaderLine) -> Result<(), SamError> {
+    check_value(line, header, "TP", "SAM_INVALID_TOPOLOGY", |v| {
+        v == "linear" || v == "circular"
+    })?;
+    check_value(line, header, "AN", "SAM_INVALID_ALTERNATE_NAME", |v| {
+        v.split(',').all(is_reference_name)
+    })?;
+    // `chr:start-end` is itself spelled with reference-name characters.
+    check_value(line, header, "AH", "SAM_INVALID_ALTERNATE_LOCUS", |v| {
+        v == "*" || is_reference_name(v)
+    })
+}
+
+/// A listed platform, upper-case or all lower-case.
+fn is_platform(value: &str) -> bool {
+    PLATFORMS
+        .iter()
+        .any(|&name| value == name || value == name.to_ascii_lowercase())
+}
+
+/// `\*|[ACMGRSVTWYHKDBN]+`.
+fn is_flow_order(value: &str) -> bool {
+    value == "*" || value.bytes().all(|b| b"ACMGRSVTWYHKDBN".contains(&b))
+}
+
+/// `(coordinate|queryname|unsorted)(:[A-Za-z0-9_-]+)+`.
+fn is_sub_sort(value: &str) -> bool {
+    value.split_once(':').is_some_and(|(order, terms)| {
+        matches!(order, "coordinate" | "queryname" | "unsorted")
+            && terms.split(':').all(|term| {
+                !term.is_empty()
+                    && term
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+    })
+}
+
+/// `VN` is `digits.digits`; `SO`, `GO` and `SS`, when present, are constrained.
 fn check_hd(line: usize, header: &HeaderLine) -> Result<(), SamError> {
     let (column, version) = require(line, header, "VN")?;
     let version_ok = version
@@ -493,33 +665,37 @@ fn check_hd(line: usize, header: &HeaderLine) -> Result<(), SamError> {
     if !version_ok {
         return Err(refuse(line, column, "SAM_INVALID_HD_VERSION"));
     }
-    let lists: [(&str, &[&str], Rule); 2] = [
-        (
-            "SO",
-            &["unknown", "unsorted", "queryname", "coordinate"],
-            "SAM_INVALID_SORT_ORDER",
-        ),
-        (
-            "GO",
-            &["none", "query", "reference"],
-            "SAM_INVALID_GROUP_ORDER",
-        ),
-    ];
-    for (tag, allowed, rule) in lists {
-        let invalid =
-            find_field(header.fields(), tag).filter(|(_, value)| !allowed.contains(value));
-        if let Some((column, _)) = invalid {
-            return Err(refuse(line, column, rule));
+    check_value(line, header, "SO", "SAM_INVALID_SORT_ORDER", |v| {
+        matches!(v, "unknown" | "unsorted" | "queryname" | "coordinate")
+    })?;
+    check_value(line, header, "GO", "SAM_INVALID_GROUP_ORDER", |v| {
+        matches!(v, "none" | "query" | "reference")
+    })?;
+    check_value(line, header, "SS", "SAM_INVALID_SUB_SORT", is_sub_sort)
+}
+
+/// `RG` and `PG` name a declared `ID` whenever the header declares any.
+fn check_record_ids(
+    line: usize,
+    tags: &[OptionalField],
+    state: &HeaderState,
+) -> Result<(), SamError> {
+    for (idx, field) in tags.iter().enumerate() {
+        let (declared, rule) = match field.tag.as_str() {
+            "RG" => (&state.read_groups, "SAM_UNKNOWN_READ_GROUP"),
+            "PG" => (&state.programs, "SAM_UNKNOWN_PROGRAM"),
+            _ => continue,
+        };
+        let known = matches!(&field.value, TagValue::String(id) if declared.contains(id));
+        if !declared.is_empty() && !known {
+            return Err(refuse(line, idx + 12, rule));
         }
     }
     Ok(())
 }
 
-fn parse_record(
-    line: usize,
-    raw: &str,
-    references: &HashSet<String>,
-) -> Result<SamRecord, SamError> {
+fn parse_record(line: usize, raw: &str, state: &HeaderState) -> Result<SamRecord, SamError> {
+    let references = &state.references;
     let fields: Vec<&str> = raw.split('\t').collect();
     if fields.len() < 11 {
         return Err(refuse(line, 0, "SAM_COLUMN_COUNT"));
@@ -538,6 +714,8 @@ fn parse_record(
     let tlen = parse_tlen(fields[8]).map_err(at(line, 9))?;
     let seq = parse_seq(fields[9], &cigar).map_err(at(line, 10))?;
     let qual = parse_qual(fields[10], seq.as_deref()).map_err(at(line, 11))?;
+    let tags = parse_tags(line, &fields[11..])?;
+    check_record_ids(line, &tags, state)?;
     Ok(SamRecord {
         qname,
         flag,
@@ -550,7 +728,7 @@ fn parse_record(
         tlen,
         seq,
         qual,
-        tags: parse_tags(line, &fields[11..])?,
+        tags,
     })
 }
 
@@ -1539,6 +1717,133 @@ mod tests {
         assert_eq!(format_refused(&unknown), (2, 3, "SAM_UNKNOWN_REFERENCE"));
     }
 
+    fn roundtrips(text: &str) {
+        let sam = parse(text).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+        assert_eq!(format_sam(&sam).as_deref(), Ok(text));
+    }
+
+    #[test]
+    fn utf8_is_kept_in_free_text_header_fields_only() {
+        roundtrips("@SQ\tSN:c\tLN:5\tDS:génome\n");
+        roundtrips("@RG\tID:a\tDS:é\n");
+        roundtrips("@PG\tID:a\tCL:tool -i données.fq\tDS:прог\n");
+        roundtrips("@CO\té\n");
+        let cases = [
+            ("@RG\tID:é\n", (1, 2, "SAM_INVALID_HEADER_FIELD")),
+            ("@RG\tID:a\tSM:é\n", (1, 3, "SAM_INVALID_HEADER_FIELD")),
+            ("@RG\tID:a\tCL:é\n", (1, 3, "SAM_INVALID_HEADER_FIELD")),
+            ("@HD\tVN:1.6\tDS:é\n", (1, 3, "SAM_INVALID_HEADER_FIELD")),
+            ("@RG\tID:a\tDS:a\u{1}\n", (1, 3, "SAM_INVALID_HEADER_FIELD")),
+            (
+                "@PG\tID:a\tCL:a\u{85}\n",
+                (1, 3, "SAM_INVALID_HEADER_FIELD"),
+            ),
+        ];
+        for (text, want) in cases {
+            assert_eq!(refused(text), want, "input {text:?}");
+        }
+    }
+
+    #[test]
+    fn constrained_header_values_are_enforced() {
+        for name in PLATFORMS {
+            roundtrips(&format!("@RG\tID:a\tPL:{name}\n"));
+            roundtrips(&format!("@RG\tID:a\tPL:{}\n", name.to_ascii_lowercase()));
+        }
+        roundtrips("@HD\tVN:1.6\tSS:coordinate:queryname\n");
+        roundtrips("@HD\tVN:1.6\tSS:unsorted:MI:a_b-1\n");
+        roundtrips("@SQ\tSN:c\tLN:5\tTP:linear\tAN:chrc,C\tAH:*\n");
+        roundtrips("@SQ\tSN:c\tLN:5\tTP:circular\tAH:chr1:1-5\n");
+        roundtrips("@RG\tID:a\tFO:*\n@RG\tID:b\tFO:ACMGRSVTWYHKDBN\n");
+        let cases = [
+            ("@HD\tVN:1.6\tSS:coordinate\n", "SAM_INVALID_SUB_SORT"),
+            ("@HD\tVN:1.6\tSS:unknown:a\n", "SAM_INVALID_SUB_SORT"),
+            ("@HD\tVN:1.6\tSS:queryname:\n", "SAM_INVALID_SUB_SORT"),
+            ("@HD\tVN:1.6\tSS:queryname:a b\n", "SAM_INVALID_SUB_SORT"),
+            ("@SQ\tSN:c\tLN:5\tTP:banana\n", "SAM_INVALID_TOPOLOGY"),
+            ("@SQ\tSN:c\tLN:5\tAN:a,,b\n", "SAM_INVALID_ALTERNATE_NAME"),
+            ("@SQ\tSN:c\tLN:5\tAN:*a\n", "SAM_INVALID_ALTERNATE_NAME"),
+            ("@SQ\tSN:c\tLN:5\tAH:a,b\n", "SAM_INVALID_ALTERNATE_LOCUS"),
+        ];
+        for (text, rule) in cases {
+            let column = text.trim_end().split('\t').count();
+            assert_eq!(refused(text), (1, column, rule), "input {text:?}");
+        }
+        for (value, rule) in [
+            ("PL:banana", "SAM_INVALID_PLATFORM"),
+            ("PL:Illumina", "SAM_INVALID_PLATFORM"),
+            ("FO:ACGU", "SAM_INVALID_FLOW_ORDER"),
+            ("FO:acgt", "SAM_INVALID_FLOW_ORDER"),
+            ("FO:A*", "SAM_INVALID_FLOW_ORDER"),
+        ] {
+            assert_eq!(refused(&format!("@RG\tID:a\t{value}\n")), (1, 3, rule));
+        }
+    }
+
+    #[test]
+    fn reference_names_and_alternatives_are_distinct() {
+        let cases = [
+            ("@SQ\tSN:c\tLN:5\tAN:c\n", (1, 4)),
+            ("@SQ\tSN:c\tLN:5\tAN:d,d\n", (1, 4)),
+            ("@SQ\tSN:c\tLN:5\n@SQ\tSN:d\tLN:5\tAN:c\n", (2, 4)),
+            ("@SQ\tSN:c\tLN:5\tAN:d\n@SQ\tSN:d\tLN:5\n", (2, 2)),
+            ("@SQ\tSN:c\tLN:5\tAN:x\n@SQ\tSN:d\tLN:5\tAN:x\n", (2, 4)),
+        ];
+        for (text, (line, column)) in cases {
+            let want = (line, column, "SAM_DUPLICATE_REFERENCE");
+            assert_eq!(refused(text), want, "input {text:?}");
+        }
+        assert_eq!(
+            refused(&format!("@SQ\tSN:c\tLN:5\tAN:chr1\n{ROW}\n")),
+            (2, 3, "SAM_UNKNOWN_REFERENCE")
+        );
+    }
+
+    #[test]
+    fn program_chains_resolve_without_loops() {
+        // Forward references and shared tails are valid.
+        roundtrips("@PG\tID:c\tPP:b\n@PG\tID:b\tPP:a\n@PG\tID:a\n@PG\tID:d\tPP:b\n");
+        let cases = [
+            ("@PG\tID:a\tPP:z\n", (1, 3, "SAM_UNKNOWN_PREVIOUS_PROGRAM")),
+            ("@PG\tID:a\tPP:a\n", (1, 3, "SAM_PROGRAM_CHAIN_LOOP")),
+            (
+                "@PG\tID:a\tPP:b\n@PG\tID:b\tPP:a\n",
+                (1, 3, "SAM_PROGRAM_CHAIN_LOOP"),
+            ),
+        ];
+        for (text, want) in cases {
+            assert_eq!(refused(text), want, "input {text:?}");
+            let followed = format!("{text}{ROW}\n");
+            assert_eq!(refused(&followed), want, "input {followed:?}");
+        }
+    }
+
+    #[test]
+    fn record_read_group_and_program_must_be_declared() {
+        let head = "@RG\tID:rg\n@PG\tID:pg\n";
+        roundtrips(&format!("{head}{ROW}\tRG:Z:rg\tPG:Z:pg\n"));
+        // Without the matching header lines there is nothing to resolve against.
+        roundtrips(&format!("{ROW}\tRG:Z:any\tPG:Z:any\n"));
+        for (tag, rule) in [
+            ("RG:Z:pg", "SAM_UNKNOWN_READ_GROUP"),
+            ("RG:i:1", "SAM_UNKNOWN_READ_GROUP"),
+            ("PG:Z:rg", "SAM_UNKNOWN_PROGRAM"),
+        ] {
+            let text = format!("{head}{ROW}\tNM:i:0\t{tag}\n");
+            assert_eq!(refused(&text), (3, 13, rule), "tag {tag:?}");
+        }
+        let mut stray = record();
+        stray.tags = vec![OptionalField {
+            tag: "RG".to_owned(),
+            value: TagValue::String("zz".to_owned()),
+        }];
+        let sam = Sam {
+            header: vec![HeaderLine::Rg(vec![field("ID", "rg")])],
+            records: vec![stray],
+        };
+        assert_eq!(format_refused(&sam), (2, 12, "SAM_UNKNOWN_READ_GROUP"));
+    }
+
     #[test]
     fn accessors_report_codes_and_kinds() {
         let codes: Vec<&str> = [
@@ -1674,7 +1979,8 @@ mod tests {
         proptest::collection::vec(("[A-Za-z][A-Za-z0-9]", arb_tag_value()), 0..4).prop_map(|tags| {
             let mut seen = HashSet::new();
             tags.into_iter()
-                .filter(|(tag, _)| seen.insert(tag.clone()))
+                // `RG`/`PG` are cross-checked; a random value would be refused.
+                .filter(|(tag, _)| tag != "RG" && tag != "PG" && seen.insert(tag.clone()))
                 .map(|(tag, value)| OptionalField { tag, value })
                 .collect()
         })
