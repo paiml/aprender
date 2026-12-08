@@ -77,6 +77,8 @@ impl SafeTensorsCudaModel {
             vocab_size: config.vocab_size,
             intermediate_dim: config.intermediate_dim,
             max_seq_len,
+            // #7285: honour config.json `head_dim` (Qwen3: 128 != hidden/heads).
+            head_dim: json_config.head_dim,
         };
 
         let streaming_mode =
