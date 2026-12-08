@@ -1429,6 +1429,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-scene-ir"
+version = "0.76.1"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "aprender-serve"
 version = "0.76.1"
 dependencies = [

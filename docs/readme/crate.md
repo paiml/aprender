@@ -282,6 +282,7 @@ Workspace crates:
 | `aprender-registry` | Model, Data and Recipe Registry with full lineage tracking |
 | `aprender-review-experiment` | REX-001 review-lane experiment: pre-registration lock, corpus, receipts and the frozen analysis code (Wilson, McNemar exact, seeded bootstrap, Holm) |
 | `aprender-rollup` | Rollup bot core: picks small green PRs to land as one merge-queue entry (T-rollup, #5394) |
+| `aprender-scene-ir` | Zero-leak no_std + alloc Scene IR, AprScene trait, Sovereign Visual Design System OKLab LUTs, OKLCh gamut bisection, and broadcast-safe QA primitives |
 | `aprender-serve` | Pure Rust ML inference engine built from scratch - model serving for GGUF and safetensors |
 | `aprender-shell` | AI-powered shell completion trained on your history |
 | `aprender-simulate` | Unified Simulation Engine for the Sovereign AI Stack |

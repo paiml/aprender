@@ -4,6 +4,8 @@ members = [
     "crates/aprender-core",
     # --- APR-2231: sovereign `.apr` container leaf crate ---
     "crates/apr-format",
+    # --- APR-STUDIO-UNIFIED-001: zero-leak no_std+alloc Scene IR leaf crate ---
+    "crates/aprender-scene-ir",
     # --- #4219: shared build.rs helper that stamps APR_GIT_SHA into every [[bin]] ---
     "crates/aprender-build-sha",
     # --- Pre-existing aprender crates ---
@@ -350,6 +352,7 @@ aprender-rag-cli = { path = "crates/aprender-rag-cli", version = "0.76.1" }
 aprender-qa-cli = { path = "crates/aprender-qa-cli", version = "0.76.1" }
 aprender-cgp = { path = "crates/aprender-cgp", version = "0.76.1" }
 aprender-contrastive-data = { path = "crates/aprender-contrastive-data", version = "0.76.1" }
+aprender-scene-ir = { path = "crates/aprender-scene-ir", version = "0.76.1" }
 aprender-contracts-cli = { path = "crates/aprender-contracts-cli", version = "0.76.1" }
 aprender-update = { path = "crates/aprender-update", version = "0.76.1" }
 aprender-data = { path = "crates/aprender-data", version = "0.76.1" }
