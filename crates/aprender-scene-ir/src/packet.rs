@@ -568,18 +568,18 @@ impl<'a> ScenePacketRef<'a> {
             core::slice::from_ref(&self.camera),
             camera_rule,
         )?;
-        first_invalid(PacketItem::Instance3d, &self.instances_3d, instance_3d_rule)?;
-        first_invalid(PacketItem::Light, &self.lights, light_rule)?;
-        first_invalid(PacketItem::Instance2d, &self.instances_2d, |i| {
+        first_invalid(PacketItem::Instance3d, self.instances_3d, instance_3d_rule)?;
+        first_invalid(PacketItem::Light, self.lights, light_rule)?;
+        first_invalid(PacketItem::Instance2d, self.instances_2d, |i| {
             instance_2d_rule(i, zones)
         })?;
-        first_invalid(PacketItem::PathBatch, &self.path_batches, |b| {
+        first_invalid(PacketItem::PathBatch, self.path_batches, |b| {
             self.path_batch_rule(b, zones)
         })?;
-        first_invalid(PacketItem::TextRun, &self.text_runs, |r| {
+        first_invalid(PacketItem::TextRun, self.text_runs, |r| {
             self.text_run_rule(r, zones)
         })?;
-        first_invalid(PacketItem::HudItem, &self.hud_layer, |h| {
+        first_invalid(PacketItem::HudItem, self.hud_layer, |h| {
             self.hud_rule(h, zones)
         })
     }

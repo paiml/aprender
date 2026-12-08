@@ -235,7 +235,8 @@ pub const VIRIDIS_ANCHORS_SRGB: [[u8; 3]; 5] = [
     [0x5e, 0xc9, 0x62],
     [0xfd, 0xe7, 0x25],
 ];
-/// `VIRIDIS_ANCHORS_SRGB` in OKLab (each converts back to its sRGB anchor exactly).
+/// `VIRIDIS_ANCHORS_SRGB` in OKLab, to six decimals (each converts back to its sRGB anchor
+/// after rounding to 8 bits; not bit-exact before rounding).
 pub const VIRIDIS_ANCHORS_OKLAB: [[f32; 3]; 5] = [
     [0.285_018, 0.101_712, -0.091_229],
     [0.448_418, -0.006_839, -0.097_674],
@@ -252,7 +253,8 @@ pub const CIVIDIS_ANCHORS_SRGB: [[u8; 3]; 5] = [
     [0xbc, 0xae, 0x6c],
     [0xfe, 0xe8, 0x38],
 ];
-/// `CIVIDIS_ANCHORS_SRGB` in OKLab (each converts back to its sRGB anchor exactly).
+/// `CIVIDIS_ANCHORS_SRGB` in OKLab, to six decimals (each converts back to its sRGB anchor
+/// after rounding to 8 bits; not bit-exact before rounding).
 pub const CIVIDIS_ANCHORS_OKLAB: [[f32; 3]; 5] = [
     [0.259_347, -0.021_088, -0.087_661],
     [0.427_180, -0.001_245, -0.052_008],
@@ -269,7 +271,8 @@ pub const RDBU_ANCHORS_SRGB: [[u8; 3]; 5] = [
     [0x68, 0xab, 0xd0],
     [0x05, 0x30, 0x61],
 ];
-/// `RDBU_ANCHORS_SRGB` in OKLab (each converts back to its sRGB anchor exactly).
+/// `RDBU_ANCHORS_SRGB` in OKLab, to six decimals (each converts back to its sRGB anchor
+/// after rounding to 8 bits; not bit-exact before rounding).
 pub const RDBU_ANCHORS_OKLAB: [[f32; 3]; 5] = [
     [0.326_872, 0.126_658, 0.032_032],
     [0.710_430, 0.102_619, 0.075_307],
@@ -287,7 +290,8 @@ pub const OKABE_ITO_ANCHORS_SRGB: [[u8; 3]; 6] = [
     [0xd5, 0x5e, 0x00],
     [0xf0, 0xe4, 0x42],
 ];
-/// `OKABE_ITO_ANCHORS_SRGB` in OKLab (each converts back to its sRGB anchor exactly).
+/// `OKABE_ITO_ANCHORS_SRGB` in OKLab, to six decimals (each converts back to its sRGB anchor
+/// after rounding to 8 bits; not bit-exact before rounding).
 pub const OKABE_ITO_ANCHORS_OKLAB: [[f32; 3]; 6] = [
     [0.531_929, -0.057_459, -0.118_068],
     [0.619_770, -0.125_367, 0.032_518],
@@ -309,15 +313,12 @@ pub const RDBU_LUT: [[f32; 3]; 256] = bake_oklab_lut(RDBU_ANCHORS_OKLAB);
 /// Pre-baked 256-entry Okabe-Ito ramp LUT in linear Rec.709 `[0.0, 1.0]^3`.
 pub const OKABE_ITO_LUT: [[f32; 3]; 256] = bake_oklab_lut(OKABE_ITO_ANCHORS_OKLAB);
 
-/// Sample a pre-baked 256-entry LUT at normalized `t`, clamped to `[0.0, 1.0]`
-/// (non-finite `t` samples entry 0).
+/// Sample a pre-baked 256-entry LUT at normalized `t`, clamped to `[0.0, 1.0]`: `-inf`
+/// samples entry 0 and `+inf` entry 255, like every other out-of-range `t`. `NaN` samples
+/// entry 0.
 #[inline]
 pub fn sample_lut(id: LutId, t: f32) -> [f32; 3] {
-    let clamped = if t.is_finite() {
-        t.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let clamped = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
     let idx = (clamped * 255.0 + 0.5) as usize;
     let idx = idx.min(255);
     match id {
@@ -417,9 +418,23 @@ pub fn quantize_srgb_dithered_u8(linear: f32, x: u32, y: u32) -> u8 {
 ///
 /// The fields are private: the only way to obtain a value is [`Self::for_resolution`], so a
 /// zone set handed to [`crate::ScenePacketRef::validate`] has always passed the 16:9,
-/// resolution-domain and non-degeneracy checks. A struct literal does not compile:
+/// resolution-domain and non-degeneracy checks.
 ///
-/// ```compile_fail
+/// The imports and `Rect2d` values the next example uses compile on their own, so the only
+/// thing that can make it fail is the struct literal:
+///
+/// ```
+/// use aprender_scene_ir::{BroadcastSafeZones, Rect2d};
+/// let _full = Rect2d::new(0.0, 0.0, 1920.0, 1080.0);
+/// let _bottom_reserve_max_y: f32 = 1080.0;
+/// let zones = BroadcastSafeZones::for_resolution(1920, 1080);
+/// assert!(zones.is_ok());
+/// ```
+///
+/// A struct literal does not compile (`E0451`, private field; rustdoc checks the code on
+/// nightly toolchains only):
+///
+/// ```compile_fail,E0451
 /// use aprender_scene_ir::{BroadcastSafeZones, Rect2d};
 /// let forged = BroadcastSafeZones {
 ///     width: 1920,

@@ -185,10 +185,11 @@ pub enum Easing {
 }
 
 impl Easing {
-    /// Evaluate the easing curve at normalized time `t` (clamped to `[0.0, 1.0]`; non-finite
-    /// `t` evaluates as `0.0`).
+    /// Evaluate the easing curve at normalized time `t`, clamped to `[0.0, 1.0]`: `-inf`
+    /// evaluates as `0.0` and `+inf` as `1.0`, like every other out-of-range `t`. `NaN`
+    /// evaluates as `0.0`.
     pub fn eval(self, t: f32) -> f32 {
-        if !t.is_finite() || t <= 0.0 {
+        if t.is_nan() || t <= 0.0 {
             return 0.0;
         }
         if t >= 1.0 {

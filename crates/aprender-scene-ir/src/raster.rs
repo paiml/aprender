@@ -150,6 +150,11 @@ impl SimdSwRaster {
 
     /// Resolve linear framebuffer to 8-bit sRGB RGBA with deterministic spatial IGN dithering.
     ///
+    /// The framebuffer holds premultiplied color (see [`over_linear`]); the output is
+    /// straight (non-premultiplied) alpha, as canvas `ImageData` and PNG expect. Each color
+    /// channel is divided by alpha before the sRGB transfer, and a pixel whose alpha is
+    /// `0.0` or non-finite resolves to `(0, 0, 0, 0)`.
+    ///
     /// Returns `false` if `out.len() < width * height * 4`.
     pub fn resolve_to_rgba_u8(target: &FrameTarget<'_>, out: &mut [u8]) -> bool {
         let expected = target.pixels.len().saturating_mul(4);
@@ -163,10 +168,20 @@ impl SimdSwRaster {
                 let idx = row + (x as usize);
                 let px = target.pixels[idx];
                 let o = idx * 4;
-                out[o] = quantize_srgb_dithered_u8(px.r, x, y);
-                out[o + 1] = quantize_srgb_dithered_u8(px.g, x, y);
-                out[o + 2] = quantize_srgb_dithered_u8(px.b, x, y);
-                out[o + 3] = (px.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                let a = if px.a.is_finite() {
+                    px.a.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if a <= 0.0 {
+                    out[o..o + 4].fill(0);
+                    continue;
+                }
+                let inv_a = 1.0 / a;
+                out[o] = quantize_srgb_dithered_u8(px.r * inv_a, x, y);
+                out[o + 1] = quantize_srgb_dithered_u8(px.g * inv_a, x, y);
+                out[o + 2] = quantize_srgb_dithered_u8(px.b * inv_a, x, y);
+                out[o + 3] = (a * 255.0 + 0.5) as u8;
             }
         }
         true

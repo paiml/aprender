@@ -409,7 +409,12 @@ fn scene_packet_arena_capacity_reuse() {
     assert_eq!(pkt1.lights.len(), 1);
     assert_eq!(pkt1.instances_2d.len(), 1);
     assert_eq!(pkt1.path_batches.len(), 1);
-    assert_eq!(pkt1.batch_ops(&pkt1.path_batches[0]).unwrap().len(), 4);
+    assert_eq!(
+        pkt1.batch_ops(&pkt1.path_batches[0])
+            .expect("batch 0 in range")
+            .len(),
+        4
+    );
     assert_eq!(pkt1.text_str(&pkt1.text_runs[0]), Some("OK"));
     assert_eq!(pkt1.hud_layer.len(), 1);
     assert_eq!(pkt1.lighting_rig, LightingRigId::THREE_POINT);
@@ -552,8 +557,8 @@ fn scene_budget_hard_caps() {
 #[test]
 fn rational_time_cue_anchors_and_av_sync() {
     let f60 = CueAnchor::Frame(60);
-    let pts = f60.pts_90k(60, 1, None).unwrap();
-    let smp = f60.audio_sample_48k(60, 1, None).unwrap();
+    let pts = f60.pts_90k(60, 1, None).expect("pts");
+    let smp = f60.audio_sample_48k(60, 1, None).expect("sample");
     assert_eq!(pts, 90_000);
     assert_eq!(smp, 48_000);
     assert_eq!(av_sync_drift_us(pts, smp), Ok(0));
@@ -832,7 +837,7 @@ fn simd_sw_raster_stage_c_post_tone_map() {
     assert!(FrameTarget::new(1, MAX_RESOLUTION_HEIGHT + 1, &mut big).is_none());
 
     let mut hdr_buf = vec![RgbaLinear::default(); 64 * 64];
-    let mut target = FrameTarget::new(64, 64, &mut hdr_buf).unwrap();
+    let mut target = FrameTarget::new(64, 64, &mut hdr_buf).expect("64x64");
     assert_eq!(target.width(), 64);
     assert_eq!(target.height(), 64);
 
@@ -898,7 +903,7 @@ fn simd_sw_raster_stage_c_post_tone_map() {
 #[test]
 fn roi_ssim_and_worst_tile_ssim_falsifiers() {
     let mut hdr_buf = vec![RgbaLinear::default(); 64 * 64];
-    let mut target = FrameTarget::new(64, 64, &mut hdr_buf).unwrap();
+    let mut target = FrameTarget::new(64, 64, &mut hdr_buf).expect("64x64");
     SimdSwRaster::clear(
         &mut target,
         RgbaLinear::opaque(SovereignPalette::SURFACE_BG_LINEAR),
@@ -1318,6 +1323,44 @@ fn scene_packet_validate_enforces_every_written_rule() {
         p.validate(&z),
         invalid(PacketItem::PathBatch, 0, "non-finite path coordinate")
     );
+    // Every coordinate of MoveTo and LineTo is checked, not only QuadTo's.
+    for (i, op) in [
+        PathOp::MoveTo(f32::NAN, 0.0),
+        PathOp::MoveTo(0.0, f32::INFINITY),
+        PathOp::LineTo(f32::NEG_INFINITY, 1.0),
+        PathOp::LineTo(1.0, f32::NAN),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ops = [PathOp::MoveTo(0.0, 0.0), op, PathOp::Close];
+        let v = [crate::PathBatch {
+            start_op: 0,
+            op_count: 3,
+            ..base_b
+        }];
+        let p = ScenePacketRef {
+            path_ops: &ops,
+            path_batches: &v,
+            ..good
+        };
+        assert_eq!(
+            p.validate(&z),
+            invalid(PacketItem::PathBatch, 0, "non-finite path coordinate"),
+            "case {i}: {op:?}"
+        );
+        // Control: the same batch with finite coordinates passes.
+        let ok_ops = [
+            PathOp::MoveTo(0.0, 0.0),
+            PathOp::LineTo(1.0, 1.0),
+            PathOp::Close,
+        ];
+        let p = ScenePacketRef {
+            path_ops: &ok_ops,
+            ..p
+        };
+        assert_eq!(p.validate(&z), Ok(()), "case {i} control");
+    }
     let bad_b = [
         (
             crate::PathBatch {
@@ -1601,7 +1644,7 @@ fn roi_ssim_is_windowed() {
 #[test]
 fn raster_clips_at_frame_edges_and_tiles_partial_frames() {
     let mut buf = vec![RgbaLinear::default(); 10 * 6];
-    let mut target = FrameTarget::new(10, 6, &mut buf).unwrap();
+    let mut target = FrameTarget::new(10, 6, &mut buf).expect("10x6");
     let white = RgbaLinear::new(1.0, 1.0, 1.0, 1.0);
     SimdSwRaster::fill_rect_linear(&mut target, Rect2d::new(7.5, 4.0, 100.0, 100.0), white);
     for y in 0..6 {
@@ -1875,7 +1918,7 @@ fn time_conversions_reject_a_zero_frame_rate_denominator() {
 
 #[test]
 fn non_finite_and_out_of_range_inputs_follow_their_documented_mapping() {
-    // Easing: non-finite t evaluates as 0.0 (including +inf), t is clamped to [0, 1].
+    // Easing: t is clamped to [0, 1], infinities included (+inf -> 1.0, -inf -> 0.0); NaN -> 0.0.
     let cubic = Easing::CubicBezier {
         x1: 0.42,
         y1: 0.0,
@@ -1883,17 +1926,25 @@ fn non_finite_and_out_of_range_inputs_follow_their_documented_mapping() {
         y2: 1.0,
     };
     for e in [Easing::Linear, Easing::Step, cubic] {
-        assert_eq!(e.eval(f32::INFINITY), 0.0, "{e:?}");
+        assert_eq!(e.eval(f32::INFINITY), 1.0, "{e:?}");
+        assert_eq!(e.eval(f32::INFINITY), e.eval(7.0), "{e:?}");
         assert_eq!(e.eval(f32::NEG_INFINITY), 0.0, "{e:?}");
         assert_eq!(e.eval(f32::NAN), 0.0, "{e:?}");
         assert_eq!(e.eval(-1.0), 0.0, "{e:?}");
         assert_eq!(e.eval(2.0), 1.0, "{e:?}");
     }
-    // sample_lut: non-finite t samples entry 0.
-    for id in [LutId::Viridis, LutId::Cividis, LutId::RdBu, LutId::OkabeIto] {
-        let lo = sample_lut(id, 0.0);
-        assert_eq!(sample_lut(id, f32::INFINITY), lo, "{id:?}");
-        assert_eq!(sample_lut(id, f32::NEG_INFINITY), lo, "{id:?}");
+    // sample_lut: t is clamped the same way (+inf -> entry 255, -inf -> entry 0); NaN -> entry 0.
+    for (id, lut) in [
+        (LutId::Viridis, &VIRIDIS_LUT),
+        (LutId::Cividis, &CIVIDIS_LUT),
+        (LutId::RdBu, &RDBU_LUT),
+        (LutId::OkabeIto, &OKABE_ITO_LUT),
+    ] {
+        assert_eq!(sample_lut(id, f32::INFINITY), lut[255], "{id:?}");
+        assert_eq!(sample_lut(id, f32::INFINITY), sample_lut(id, 7.0), "{id:?}");
+        assert_ne!(sample_lut(id, f32::INFINITY), lut[0], "{id:?}");
+        assert_eq!(sample_lut(id, f32::NEG_INFINITY), lut[0], "{id:?}");
+        assert_eq!(sample_lut(id, f32::NAN), lut[0], "{id:?}");
     }
     // linear_to_srgb_u8 and the dithered quantizer clamp to [0, 1]; non-finite is 0.0.
     assert_eq!(linear_to_srgb_u8(2.0), 255);
@@ -2051,4 +2102,43 @@ fn validate_checks_every_color_field() {
         p.validate(&z),
         invalid(PacketItem::Light, 0, "invalid color")
     );
+}
+
+#[test]
+fn resolve_un_premultiplies_to_straight_alpha_rgba8() {
+    let mut buf = vec![RgbaLinear::default(); 4 * 2];
+    let mut target = FrameTarget::new(4, 2, &mut buf).expect("4x2");
+    // Straight linear white at 50% alpha, composited premultiplied onto transparent black.
+    let half_white = RgbaLinear::new(0.5, 0.5, 0.5, 0.5);
+    SimdSwRaster::fill_rect_linear(&mut target, Rect2d::new(0.0, 0.0, 2.0, 2.0), half_white);
+    // Straight linear 0.2 at 25% alpha (premultiplied 0.05).
+    let quarter = RgbaLinear::new(0.05, 0.05, 0.05, 0.25);
+    SimdSwRaster::fill_rect_linear(&mut target, Rect2d::new(2.0, 0.0, 1.0, 1.0), quarter);
+    // An opaque pixel and a premultiplied additive pixel with zero alpha.
+    target.pixels_mut()[7] = RgbaLinear::new(0.2, 0.2, 0.2, 1.0);
+    target.pixels_mut()[6] = RgbaLinear::new(0.3, 0.3, 0.3, 0.0);
+    let mut out = vec![0xAA_u8; 4 * 2 * 4];
+    assert!(SimdSwRaster::resolve_to_rgba_u8(&target, &mut out));
+    for (x, y) in [(0_u32, 0_u32), (1, 0), (0, 1), (1, 1)] {
+        let o = ((y * 4 + x) * 4) as usize;
+        // White stays white (255) when un-premultiplied; read as premultiplied it is ~188.
+        assert_eq!(&out[o..o + 4], &[255, 255, 255, 128], "({x}, {y})");
+    }
+    // Pixel (2, 0): the straight value 0.2 quantizes like an opaque 0.2 at the same pixel.
+    let o = 2 * 4;
+    let q = quantize_srgb_dithered_u8(0.2, 2, 0);
+    assert_eq!(&out[o..o + 4], &[q, q, q, 64]);
+    assert!(q >= 123, "straight 0.2 encodes near 124, got {q}");
+    // Opaque pixel (3, 1) is unchanged by un-premultiplication.
+    let o = 7 * 4;
+    let q = quantize_srgb_dithered_u8(0.2, 3, 1);
+    assert_eq!(&out[o..o + 4], &[q, q, q, 255]);
+    // Zero-alpha pixels resolve to transparent black, including the additive one.
+    for idx in [3_usize, 6] {
+        assert_eq!(&out[idx * 4..idx * 4 + 4], &[0, 0, 0, 0], "pixel {idx}");
+    }
+    // A non-finite alpha is a firefly: transparent black, never a garbage color.
+    target.pixels_mut()[0].a = f32::NAN;
+    assert!(SimdSwRaster::resolve_to_rgba_u8(&target, &mut out));
+    assert_eq!(&out[0..4], &[0, 0, 0, 0]);
 }
