@@ -18,7 +18,11 @@
 //!   `per_layer_token_embd.weight`;
 //! - refuses the vision tower (mmproj / `clip`) and the MTP directory by name;
 //! - lists tensors whose quant type has no CPU dequantizer here
-//!   (UD-IQ1_S and UD-IQ2_XS: IQ1_S and IQ2_XS).
+//!   (UD-IQ1_S and UD-IQ2_XS: IQ1_S and IQ2_XS);
+//! - verifies the header against the canonical Qwen4-35B-A3B profile and applies the
+//!   32K context release gate ([`verify_qwen4_a3b_gguf`], QWEN4-001 #8079). Expected
+//!   values come from [`crate::qwen4_exp::Qwen4Variant`], the one profile shared with the
+//!   config.json check.
 //!
 //! It does not run a forward pass: the MTP head is #7333 and inference refusal
 //! is #7331.
@@ -36,6 +40,7 @@ use crate::error::{RealizarError, Result};
 use crate::gguf::types::{GGUFValue, TensorInfo, GGUF_TYPE_F32};
 use crate::gguf::GGUFModel;
 pub use crate::qwen4_exp::TensorFamily;
+use crate::qwen4_exp::{ConfigMismatch, Qwen4Variant, CTX_REFUSAL_ID, PLE_LAYER_IDS};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -232,6 +237,15 @@ pub struct Qwen4ExpGgufMeta {
     pub ple_conv_kernel: u64,
     /// `max(head_offset + head_vocab_size)`: fewest engram rows the gather needs.
     pub ple_min_rows: u64,
+    /// `qwen4exp.expert_used_count`: routed experts per token (top-k).
+    pub n_expert_used: u64,
+    /// `qwen4exp.attention.indexer.top_k`: the sparse-attention token budget.
+    pub indexer_top_k: u64,
+    /// `qwen4exp.ple.ngram_size` (0 when the PLE group is absent).
+    pub ple_ngram_size: u64,
+    /// `qwen4exp.context_length`: the trained context, `None` when the header omits it.
+    /// Not a dimension, so it is not held to [`MAX_HEADER_VALUE`].
+    pub context_length: Option<u64>,
 }
 
 impl Qwen4ExpGgufMeta {
@@ -295,12 +309,13 @@ impl Qwen4ExpGgufMeta {
         self.n_head_kv = md.nonzero("attention.head_count_kv")?;
         self.head_dim = md.nonzero("attention.key_length")?;
         self.value_dim = md.nonzero("attention.value_length")?;
+        self.context_length = md.opt_u64_unbounded("context_length")?;
         Ok(())
     }
 
     fn read_moe(&mut self, md: &Md<'_>) -> Result<()> {
         self.n_expert = md.nonzero("expert_count")?;
-        md.nonzero("expert_used_count")?;
+        self.n_expert_used = md.nonzero("expert_used_count")?;
         let key = "expert_feed_forward_length";
         let ff = md
             .u64s(key)?
@@ -342,7 +357,7 @@ impl Qwen4ExpGgufMeta {
         self.hc_low_rank = md.nonzero("hyper_connection.low_rank")?;
         self.indexer_n_head = md.nonzero("attention.indexer.head_count")?;
         self.indexer_head_dim = md.nonzero("attention.indexer.key_length")?;
-        md.nonzero("attention.indexer.top_k")?;
+        self.indexer_top_k = md.nonzero("attention.indexer.top_k")?;
         Ok(())
     }
 
@@ -401,6 +416,7 @@ impl Qwen4ExpGgufMeta {
         if !(2..=16).contains(&ngram) {
             return Err(refuse(format!("PLE n-gram size {ngram} is out of range")));
         }
+        self.ple_ngram_size = ngram;
         let per = md.nonzero("ple.heads_per_ngram")?;
         self.ple_conv_kernel = md.nonzero("ple.conv_kernel")?;
         md.opt_u64_unbounded("ple.eos_token_id")?.ok_or_else(|| {
@@ -1072,6 +1088,209 @@ pub fn dense_loader_refusal(model: &GGUFModel) -> RealizarError {
              does not run it (hyper-connections, PLE and MoE are not wired here)"
         )),
     }
+}
+
+// ---------------------------------------------------------------------------
+// QWEN4-001 (#8079): canonical Qwen4-35B-A3B profile and the 32K release gate
+// ---------------------------------------------------------------------------
+
+/// The [`Qwen4Variant`] profile keys a `qwen4exp.*` GGUF header carries, in report order.
+///
+/// Only the key NAMES live here; every expected value comes from
+/// [`Qwen4Variant::expected`] (`qwen4_exp.rs`), the one source of truth shared with the
+/// config.json check. Not compared, because a b12557 header has no key for them:
+/// `indexer_compress_ratio`, `indexer_kv_heads` (pinned to 1 by the `indexer.k_proj`
+/// shape contract) and `ngram_vocab_size_base`. `full_attention_interval` is checked
+/// through the per-layer kinds ([`Qwen4ExpGgufMeta::profile_mismatches`]).
+const GGUF_PROFILE_KEYS: [&str; 22] = [
+    "num_hidden_layers",
+    "hidden_size",
+    "num_attention_heads",
+    "num_key_value_heads",
+    "head_dim",
+    "vocab_size",
+    "linear_conv_kernel_dim",
+    "linear_key_head_dim",
+    "linear_value_head_dim",
+    "linear_num_key_heads",
+    "linear_num_value_heads",
+    "num_experts",
+    "num_experts_per_tok",
+    "moe_intermediate_size",
+    "shared_expert_intermediate_size",
+    "indexer_budget",
+    "indexer_head_dim",
+    "indexer_n_heads",
+    "hc_count",
+    "hc_lowrank",
+    "ngram_size",
+    "mtp_num_hidden_layers",
+];
+
+impl Qwen4ExpGgufMeta {
+    /// The header value behind a trunk / Gated DeltaNet profile key.
+    fn trunk_profile_value(&self, key: &str) -> Option<u64> {
+        match key {
+            "num_hidden_layers" => Some(self.n_layer),
+            "hidden_size" => Some(self.n_embd),
+            "num_attention_heads" => Some(self.n_head),
+            "num_key_value_heads" => Some(self.n_head_kv),
+            "head_dim" => Some(self.head_dim),
+            "vocab_size" => Some(self.n_vocab),
+            "linear_conv_kernel_dim" => Some(self.ssm_d_conv),
+            // ssm.state_size is head_k_dim = head_v_dim.
+            "linear_key_head_dim" | "linear_value_head_dim" => Some(self.ssm_d_state),
+            "linear_num_key_heads" => Some(self.ssm_n_group),
+            "linear_num_value_heads" => Some(self.ssm_dt_rank),
+            "mtp_num_hidden_layers" => Some(self.nextn_predict_layers),
+            _ => self.moe_profile_value(key),
+        }
+    }
+
+    /// The header value behind a MoE / indexer / HC / PLE profile key.
+    fn moe_profile_value(&self, key: &str) -> Option<u64> {
+        match key {
+            "num_experts" => Some(self.n_expert),
+            "num_experts_per_tok" => Some(self.n_expert_used),
+            "moe_intermediate_size" => Some(self.n_ff_exp),
+            "shared_expert_intermediate_size" => Some(self.n_ff_shexp),
+            "indexer_budget" => Some(self.indexer_top_k),
+            "indexer_head_dim" => Some(self.indexer_head_dim),
+            "indexer_n_heads" => Some(self.indexer_n_head),
+            "hc_count" => Some(self.hc_count),
+            "hc_lowrank" => Some(self.hc_low_rank),
+            "ngram_size" => Some(self.ple_ngram_size),
+            _ => None,
+        }
+    }
+
+    /// Layer `i` is Gated DeltaNet iff `i < n_layer && (i + 1) % interval != 0`, for every
+    /// one of `block_count` layers (the MTP layers are not recurrent).
+    fn layer_kinds_match(&self, interval: u64) -> bool {
+        interval != 0
+            && self.recurrent.len() as u64 == self.block_count
+            && self
+                .recurrent
+                .iter()
+                .zip(0u64..)
+                .all(|(r, i)| *r == (i < self.n_layer && (i + 1) % interval != 0))
+    }
+
+    fn shared_profile_mismatches(&self, variant: Qwen4Variant, out: &mut Vec<ConfigMismatch>) {
+        let ple_want: Vec<u64> = PLE_LAYER_IDS.iter().map(|&l| l as u64).collect();
+        if self.ple_layers != ple_want {
+            out.push(ConfigMismatch {
+                key: "ple_layer_ids",
+                expected: format!("{ple_want:?}"),
+                found: format!("{:?}", self.ple_layers),
+            });
+        }
+        let interval = variant.expected("full_attention_interval").unwrap_or(0);
+        if !self.layer_kinds_match(interval) {
+            out.push(ConfigMismatch {
+                key: "full_attention_interval",
+                expected: format!("{interval} (linear x{} + full)", interval.saturating_sub(1)),
+                found: format!(
+                    "a different layer pattern over {} layers",
+                    self.recurrent.len()
+                ),
+            });
+        }
+    }
+
+    /// Every profile key whose GGUF header value differs from `variant`, in a fixed order.
+    #[must_use]
+    pub fn profile_mismatches(&self, variant: Qwen4Variant) -> Vec<ConfigMismatch> {
+        let mut out: Vec<ConfigMismatch> = GGUF_PROFILE_KEYS
+            .iter()
+            .filter_map(|k| {
+                let want = variant.expected(k)?;
+                let got = self.trunk_profile_value(k);
+                (got != Some(want)).then(|| ConfigMismatch {
+                    key: k,
+                    expected: want.to_string(),
+                    found: got.map_or_else(|| "missing".to_string(), |g| g.to_string()),
+                })
+            })
+            .collect();
+        self.shared_profile_mismatches(variant, &mut out);
+        out
+    }
+
+    /// The known variant this header matches on every profile key it carries, if any.
+    #[must_use]
+    pub fn variant(&self) -> Option<Qwen4Variant> {
+        Qwen4Variant::ALL
+            .into_iter()
+            .find(|v| self.profile_mismatches(*v).is_empty())
+    }
+
+    /// Fail closed unless this header is exactly `variant`.
+    ///
+    /// # Errors
+    /// A refusal led by [`crate::qwen4_exp::CONFIG_MISMATCH_ID`] naming every mismatched key
+    /// with its expected and found value (the same text as the config.json check).
+    pub fn check_variant(&self, variant: Qwen4Variant) -> Result<()> {
+        crate::qwen4_exp::mismatch_report(variant, &self.profile_mismatches(variant))
+            .map_err(refuse)
+    }
+
+    /// Fail closed unless this header is the canonical Qwen4-35B-A3B.
+    ///
+    /// # Errors
+    /// See [`Self::check_variant`].
+    pub fn check_canonical_a3b(&self) -> Result<()> {
+        self.check_variant(Qwen4Variant::A3b35b)
+    }
+
+    /// The 32K context release gate on this header: `requested` must be in
+    /// `1..=`[`crate::qwen4_exp::MAX_CONTEXT`] and must not exceed the trained
+    /// `qwen4exp.context_length`, which must be present (no silent default).
+    ///
+    /// # Errors
+    /// A refusal led by [`CTX_REFUSAL_ID`] naming the requested context and the bound it
+    /// breaks.
+    pub fn check_release_context(&self, requested: u64) -> Result<()> {
+        check_release_ctx_bound(requested)?;
+        let key = Md::key("context_length");
+        let trained = self.context_length.ok_or_else(|| {
+            refuse(format!(
+                "{CTX_REFUSAL_ID}: metadata key {key} is missing, so requested context \
+                 {requested} cannot be checked against the trained context"
+            ))
+        })?;
+        if requested > trained {
+            return Err(refuse(format!(
+                "{CTX_REFUSAL_ID}: requested context {requested} exceeds the trained context \
+                 {trained} ({key})"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// [`crate::qwen4_exp::check_context`] on a `u64` request (the one 32K bound).
+fn check_release_ctx_bound(requested: u64) -> Result<()> {
+    let req = usize::try_from(requested).unwrap_or(usize::MAX);
+    crate::qwen4_exp::check_context(req).map_err(refuse)
+}
+
+/// QWEN4-001 (#8079) release gate for a canonical Qwen4-35B-A3B GGUF at `requested_ctx`.
+///
+/// Order: the 32K context bound first (before any header key is read or any weight is
+/// allocated), then the metadata, the canonical profile, then the trained-context bound.
+/// This is a header gate: it does not replace [`load_qwen4exp_gguf`], which still applies
+/// the MTP refusal and the LAYOUT-001 shape contract to a real load.
+///
+/// # Errors
+/// `QWEN4-CTX-REFUSED` for a context outside `1..=32768` or above the trained context;
+/// a metadata refusal naming the key; `QWEN4-CONFIG-MISMATCH` for a non-canonical header.
+pub fn verify_qwen4_a3b_gguf(model: &GGUFModel, requested_ctx: u64) -> Result<Qwen4ExpGgufMeta> {
+    check_release_ctx_bound(requested_ctx)?;
+    let meta = Qwen4ExpGgufMeta::from_model(model)?;
+    meta.check_canonical_a3b()?;
+    meta.check_release_context(requested_ctx)?;
+    Ok(meta)
 }
 
 // ---------------------------------------------------------------------------
