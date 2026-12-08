@@ -1222,6 +1222,22 @@ const GGUF_PROFILE_KEYS: [&str; 22] = [
     "mtp_num_hidden_layers",
 ];
 
+/// 0-based GGUF `qwen4exp.ple.layers` derived from 1-based HF [`PLE_LAYER_IDS`].
+///
+/// `llama.cpp/conversion/qwen4exp.py` writes `ple_layers = [i - 1 for i in ple_layer_ids]`,
+/// so HF `ple_layer_ids: [2]` becomes GGUF `qwen4exp.ple.layers: [1]` (`blk.1.ple_*`),
+/// verified against real `unsloth/Qwen4-35B-A3B-GGUF` headers (#8079, #8080).
+pub const GGUF_PLE_LAYERS: [u64; PLE_LAYER_IDS.len()] = {
+    let mut out = [0u64; PLE_LAYER_IDS.len()];
+    let mut i = 0;
+    while i < PLE_LAYER_IDS.len() {
+        assert!(PLE_LAYER_IDS[i] > 0, "HF ple_layer_ids are 1-based");
+        out[i] = (PLE_LAYER_IDS[i] - 1) as u64;
+        i += 1;
+    }
+    out
+};
+
 impl Qwen4ExpGgufMeta {
     /// The header value behind a trunk / Gated DeltaNet profile key.
     fn trunk_profile_value(&self, key: &str) -> Option<u64> {
@@ -1272,11 +1288,10 @@ impl Qwen4ExpGgufMeta {
     }
 
     fn shared_profile_mismatches(&self, variant: Qwen4Variant, out: &mut Vec<ConfigMismatch>) {
-        let ple_want: Vec<u64> = PLE_LAYER_IDS.iter().map(|&l| l as u64).collect();
-        if self.ple_layers != ple_want {
+        if self.ple_layers != GGUF_PLE_LAYERS {
             out.push(ConfigMismatch {
                 key: "ple_layer_ids",
-                expected: format!("{ple_want:?}"),
+                expected: format!("{GGUF_PLE_LAYERS:?}"),
                 found: format!("{:?}", self.ple_layers),
             });
         }
@@ -1655,6 +1670,39 @@ pub fn dry_run_qwen4exp_gguf(model: &GGUFModel) -> Result<Qwen4ExpDryRun> {
     let meta = meta_or_nextn_refusal(&names, Qwen4ExpGgufMeta::from_model(model))?;
     let tensors: Vec<&TensorInfo> = model.tensors.iter().collect();
     dry_run_of(&tensors, meta)
+}
+
+/// QWEN4-001 (#8079): validate a `gguf-split` shard set's header and full tensor table
+/// without reading or allocating a weight byte, and report EVERY finding instead of the
+/// first.
+///
+/// Orders shards by `split.no`, verifies `split.count` and `split.tensors.count`, then runs
+/// the same header check and LAYOUT-001 dry run as [`dry_run_qwen4exp_gguf`] across all
+/// shards combined (e.g., shard 0 trunk + MTP and shard 1 `per_layer_token_embd.weight` on
+/// real `unsloth/Qwen4-35B-A3B-GGUF` releases). Cross-shard duplicates are reported as
+/// [`TensorIssue::Duplicate`] rather than bailing on the first one; MTP tensors are reported
+/// as [`TensorIssue::Mtp`] while every block's shape contract is still checked.
+///
+/// # Errors
+/// Shard-set framing errors (empty slice, missing or repeated `split.no`, `split.count` or
+/// `split.tensors.count` disagreement) or an unreadable shard-0 header (with `blk.N.nextn.*`
+/// MTP refusal taking precedence over a broken header, matching [`dry_run_qwen4exp_gguf`]).
+pub fn dry_run_qwen4exp_split_set(shards: &[GGUFModel]) -> Result<Qwen4ExpDryRun> {
+    let ordered = order_shards(shards)?;
+    let first = ordered
+        .first()
+        .ok_or_else(|| refuse("an empty shard set has no split.count".to_string()))?;
+    let declared = split_key(first, "split.tensors.count")? as usize;
+    let all: Vec<&TensorInfo> = ordered.iter().flat_map(|s| s.tensors.iter()).collect();
+    if all.len() != declared {
+        return Err(refuse(format!(
+            "split.tensors.count is {declared} but the shards hold {}",
+            all.len()
+        )));
+    }
+    let names: Vec<&str> = all.iter().map(|t| t.name.as_str()).collect();
+    let meta = meta_or_nextn_refusal(&names, Qwen4ExpGgufMeta::from_parts(&first.metadata, &all))?;
+    dry_run_of(&all, meta)
 }
 
 // ---------------------------------------------------------------------------

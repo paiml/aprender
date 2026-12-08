@@ -1266,9 +1266,11 @@ fn gguf_qwen4exp_fuzzed_headers_never_panic() {
 
 use crate::qwen4_exp::{Qwen4Variant, CONFIG_MISMATCH_ID, CTX_REFUSAL_ID, MAX_CONTEXT};
 
-/// A header-only Qwen4-35B-A3B GGUF: QWEN4-001 rev 4 §2 values, written out by hand
-/// (40 trunk layers + 1 MTP, 2048d, 256 experts top-8, PLE on layer 2), trained context
-/// 262144. Only `token_embd.weight` is listed: the profile gate reads the header only.
+/// A header-only Qwen4-35B-A3B GGUF: QWEN4-001 rev 4 §2 values, verified against real
+/// `unsloth/Qwen4-35B-A3B-GGUF` shards (#8080 oracle): 40 trunk layers + 1 MTP, 2048d,
+/// 256 experts top-8, 0-based GGUF `qwen4exp.ple.layers = [1]` (from 1-based HF
+/// `ple_layer_ids = [2]`), trained context 1_048_576. Only `token_embd.weight` is listed:
+/// the profile gate reads the header only.
 fn a3b_fixture() -> Fixture {
     let mut f = Fixture {
         kvs: hparams(),
@@ -1277,8 +1279,8 @@ fn a3b_fixture() -> Fixture {
     for (k, v) in a3b_overrides(41, 2048, 256, 8, 512, 32, 256) {
         f.kv(&format!("qwen4exp.{k}"), Kv::U32(v));
     }
-    f.kv("qwen4exp.context_length", Kv::U32(262_144));
-    f.kv("qwen4exp.ple.layers", Kv::U32s(vec![2]));
+    f.kv("qwen4exp.context_length", Kv::U32(1_048_576));
+    f.kv("qwen4exp.ple.layers", Kv::U32s(vec![1]));
     f.t("token_embd.weight", &[2048, 248_320], Q2_K);
     f
 }
@@ -1331,7 +1333,8 @@ fn gguf_qwen4_a3b_canonical_header_is_accepted() {
         assert_eq!(meta.n_expert_used, 8);
         assert_eq!(meta.indexer_top_k, 2048);
         assert_eq!(meta.ple_ngram_size, 3);
-        assert_eq!(meta.context_length, Some(262_144));
+        assert_eq!(meta.ple_layers, vec![1]);
+        assert_eq!(meta.context_length, Some(1_048_576));
     }
     let meta = meta_of(&f);
     assert_eq!(meta.profile_mismatches(Qwen4Variant::A3b35b), Vec::new());
@@ -1389,10 +1392,10 @@ fn gguf_qwen4_non_canonical_header_is_refused_naming_each_key() {
         ("ssm.time_step_rank", Kv::U32(48), "linear_num_value_heads"),
         ("attention.indexer.top_k", Kv::U32(1024), "indexer_budget"),
         ("hyper_connection.low_rank", Kv::U32(320), "hc_lowrank"),
-        ("ple.layers", Kv::U32s(vec![1]), "ple_layer_ids"),
+        ("ple.layers", Kv::U32s(vec![2]), "ple_layer_ids"),
         (
             "full_attention_interval",
-            Kv::U32(2),
+            Kv::U32(3),
             "full_attention_interval",
         ),
     ];
@@ -1880,4 +1883,241 @@ fn qwen4_dry_run_ple_free_header_reports_a_leftover_engram() {
             (ENGRAM_TENSOR.to_string(), TensorIssue::Unchecked),
         ]
     );
+}
+
+// ---------------------------------------------------------------------------
+// QWEN4-001 (#8079 / #8080): real Qwen4-35B-A3B 2-shard oracle & split dry run
+// ---------------------------------------------------------------------------
+
+const Q8_0: u32 = 8;
+const F16: u32 = 1;
+const BF16: u32 = 30;
+
+/// Exact 2-shard `unsloth/Qwen4-35B-A3B-GGUF` (oracle `0a59041a37`) header + 912-tensor
+/// table (911 tensors in shard 0 including 30 `blk.40.*` MTP tensors, 1 engram tensor in
+/// shard 1), with `include_mtp = false` stripping `blk.40.*` (882 trunk tensors).
+fn real_a3b_oracle_shards(include_mtp: bool) -> (Fixture, Fixture) {
+    let n_blocks: u32 = if include_mtp { 41 } else { 40 };
+    let mut recurrent = Vec::with_capacity(n_blocks as usize);
+    for il in 0..n_blocks {
+        recurrent.push(il < 40 && (il + 1) % 4 != 0);
+    }
+    let mut shard0 = a3b_fixture();
+    shard0.tensors.clear();
+    shard0.kv("qwen4exp.block_count", Kv::U32(n_blocks));
+    shard0.kv(
+        "qwen4exp.nextn_predict_layers",
+        Kv::U32(u32::from(include_mtp)),
+    );
+    shard0.kv("qwen4exp.attention.recurrent_layers", Kv::Bools(recurrent));
+    shard0.kv("qwen4exp.ple.heads_per_ngram", Kv::U32(8));
+    shard0.kv("qwen4exp.ple.conv_kernel", Kv::U32(4));
+    shard0.kv("qwen4exp.ple.eos_token_id", Kv::U32(248_044));
+    shard0.kv("qwen4exp.embedding_length_per_layer_input", Kv::U32(128));
+    shard0.kv(
+        "qwen4exp.ple.layer_multipliers",
+        Kv::U64s(vec![
+            23_703_573_157_769,
+            20_109_073_645_365,
+            8_052_911_324_071,
+        ]),
+    );
+    shard0.kv(
+        "qwen4exp.ple.head_offsets",
+        Kv::U64s(vec![
+            0,
+            10_000_019,
+            20_000_098,
+            30_000_201,
+            40_000_322,
+            50_000_461,
+            60_000_602,
+            70_000_771,
+            80_000_960,
+            90_001_183,
+            100_001_412,
+            110_001_659,
+            120_001_912,
+            130_002_173,
+            140_002_444,
+            150_002_747,
+        ]),
+    );
+    shard0.kv(
+        "qwen4exp.ple.head_vocab_sizes",
+        Kv::U64s(vec![
+            10_000_019, 10_000_079, 10_000_103, 10_000_121, 10_000_139, 10_000_141, 10_000_169,
+            10_000_189, 10_000_223, 10_000_229, 10_000_247, 10_000_253, 10_000_261, 10_000_271,
+            10_000_303, 10_000_339,
+        ]),
+    );
+
+    // Shard 0 globals (5 tensors; Q8_0 has no per_layer_token_embd.scale).
+    shard0.t("output.weight", &[2048, 248_320], Q8_0);
+    shard0.t("output_hc_down.weight", &[8192, 256], Q8_0);
+    shard0.t("output_hc_norm.weight", &[8192], F32);
+    shard0.t("output_hc_up.weight", &[256, 8192], Q8_0);
+    shard0.t("token_embd.weight", &[2048, 248_320], Q8_0);
+
+    for il in 0..u64::from(n_blocks) {
+        let n = |s: &str| format!("blk.{il}.{s}");
+        // HC (6 tensors)
+        shard0.t(&n("hc_attn_down_inject.weight"), &[8192, 260], Q8_0);
+        shard0.t(&n("hc_attn_norm.weight"), &[8192], F32);
+        shard0.t(&n("hc_attn_up.weight"), &[256, 8192], Q8_0);
+        shard0.t(&n("hc_ffn_down_inject.weight"), &[8192, 260], Q8_0);
+        shard0.t(&n("hc_ffn_norm.weight"), &[8192], F32);
+        shard0.t(&n("hc_ffn_up.weight"), &[256, 8192], Q8_0);
+        // MoE (8 tensors, unmerged gate/up)
+        shard0.t(&n("ffn_down_exps.weight"), &[512, 2048, 256], Q8_0);
+        shard0.t(&n("ffn_down_shexp.weight"), &[512, 2048], Q8_0);
+        shard0.t(&n("ffn_gate_exps.weight"), &[2048, 512, 256], Q8_0);
+        shard0.t(&n("ffn_gate_inp.weight"), &[2048, 256], F32);
+        shard0.t(&n("ffn_gate_inp_shexp.weight"), &[2048], F32);
+        shard0.t(&n("ffn_gate_shexp.weight"), &[2048, 512], Q8_0);
+        shard0.t(&n("ffn_up_exps.weight"), &[2048, 512, 256], Q8_0);
+        shard0.t(&n("ffn_up_shexp.weight"), &[2048, 512], Q8_0);
+
+        if il < 40 && (il + 1) % 4 != 0 {
+            // GDN (7 tensors)
+            shard0.t(&n("attn_qkv_gate.weight"), &[2048, 12_288], Q8_0);
+            shard0.t(&n("ssm_a"), &[32], F32);
+            shard0.t(&n("ssm_beta_alpha.weight"), &[2048, 64], Q8_0);
+            shard0.t(&n("ssm_conv1d.weight"), &[4, 8192], F32);
+            shard0.t(&n("ssm_dt.bias"), &[32], F32);
+            shard0.t(&n("ssm_norm.weight"), &[128], F32);
+            shard0.t(&n("ssm_out.weight"), &[4096, 2048], Q8_0);
+        } else {
+            // Full attention (6 tensors) + Indexer (4 tensors)
+            shard0.t(&n("attn_k.weight"), &[2048, 512], Q8_0);
+            shard0.t(&n("attn_k_norm.weight"), &[256], F32);
+            shard0.t(&n("attn_output.weight"), &[4096, 2048], Q8_0);
+            shard0.t(&n("attn_q.weight"), &[2048, 8192], Q8_0);
+            shard0.t(&n("attn_q_norm.weight"), &[256], F32);
+            shard0.t(&n("attn_v.weight"), &[2048, 512], Q8_0);
+            shard0.t(&n("indexer.k_norm.weight"), &[128], F32);
+            shard0.t(&n("indexer.k_proj.weight"), &[2048, 128], BF16);
+            shard0.t(&n("indexer.q_norm.weight"), &[128], F32);
+            shard0.t(&n("indexer.q_proj.weight"), &[2048, 512], BF16);
+        }
+        if il == 1 {
+            // PLE on 0-based blk.1 (6 tensors)
+            shard0.t(&n("ple_conv1d.weight"), &[4, 8192], F16);
+            shard0.t(&n("ple_key.weight"), &[2048, 8192], Q8_0);
+            shard0.t(&n("ple_norm_conv.weight"), &[8192], F32);
+            shard0.t(&n("ple_norm_key.weight"), &[8192], F32);
+            shard0.t(&n("ple_norm_query.weight"), &[8192], F32);
+            shard0.t(&n("ple_value.weight"), &[2048, 2048], Q8_0);
+        }
+        if il == 40 {
+            // MTP nextn (6 tensors)
+            shard0.t(&n("nextn.eh_proj.weight"), &[4096, 2048], Q8_0);
+            shard0.t(&n("nextn.enorm.weight"), &[2048], F32);
+            shard0.t(&n("nextn.hc_head_down.weight"), &[8192, 256], Q8_0);
+            shard0.t(&n("nextn.hc_head_norm.weight"), &[8192], F32);
+            shard0.t(&n("nextn.hc_head_up.weight"), &[256, 8192], Q8_0);
+            shard0.t(&n("nextn.hnorm.weight"), &[8192], F32);
+        }
+    }
+
+    let mut shard1 = Fixture {
+        kvs: Vec::new(),
+        tensors: Vec::new(),
+    };
+    shard1.t(ENGRAM_TENSOR, &[128, 160_003_584], Q8_0);
+
+    let total = (shard0.tensors.len() + shard1.tensors.len()) as i32;
+    split_kvs(&mut shard0, 0, 2, total);
+    split_kvs(&mut shard1, 1, 2, total);
+    (shard0, shard1)
+}
+
+#[test]
+fn gguf_qwen4_a3b_real_oracle_2shard_split_set_matches_contract() {
+    let (s0, s1) = real_a3b_oracle_shards(true);
+    let m0 = s0.model();
+    let m1 = s1.model();
+
+    // Shard-0 profile gate accepts the real 0-based `ple.layers = [1]` at 32K context.
+    let meta = verify_qwen4_a3b_gguf(&m0, MAX_CONTEXT as u64).expect("real A3B header passes");
+    assert_eq!(meta.variant(), Some(Qwen4Variant::A3b35b));
+    assert_eq!(meta.ple_layers, vec![1]);
+    assert_eq!(meta.ple_n_heads, 16);
+    assert_eq!(meta.ple_min_rows, 160_003_086);
+    assert_eq!(meta.context_length, Some(1_048_576));
+
+    // Full 912-tensor split-set dry run: only the 30 blk.40.* MTP tensors are flagged.
+    let run = dry_run_qwen4exp_split_set(&[m0.clone(), m1.clone()]).expect("split dry run");
+    assert_eq!(run.tensors_checked, 912);
+    assert_eq!(run.layers_of(Qwen4LayerKind::GatedDeltaNet), 30);
+    assert_eq!(run.layers_of(Qwen4LayerKind::FullAttention), 10);
+    assert_eq!(run.layers_of(Qwen4LayerKind::Mtp), 1);
+    let ple_layers: Vec<u64> = run
+        .layers
+        .iter()
+        .filter(|l| l.ple)
+        .map(|l| l.layer)
+        .collect();
+    assert_eq!(ple_layers, vec![1]);
+    assert_eq!(run.of_kind(TensorIssue::Mtp).count(), 30);
+    assert_eq!(
+        run.diagnostics.len(),
+        30,
+        "unexpected non-MTP diagnostics: {:?}",
+        run.diagnostics
+            .iter()
+            .filter(|d| d.kind != TensorIssue::Mtp)
+            .collect::<Vec<_>>()
+    );
+    // Order-independent across shards.
+    let rev = dry_run_qwen4exp_split_set(&[m1, m0]).expect("reversed shard order");
+    assert_eq!(rev.tensors_checked, 912);
+    assert_eq!(rev.diagnostics, run.diagnostics);
+
+    // Trunk-only (882 tensors across 2 shards): completely clean on both dry run & split set.
+    let (t0, t1) = real_a3b_oracle_shards(false);
+    let tm0 = t0.model();
+    let tm1 = t1.model();
+    let clean = dry_run_qwen4exp_split_set(&[tm0.clone(), tm1.clone()]).expect("trunk dry run");
+    assert!(clean.is_clean(), "{:?}", clean.diagnostics);
+    assert_eq!(clean.tensors_checked, 882);
+    let set = validate_split_set(&[tm0, tm1]).expect("trunk split set validates");
+    assert_eq!(set.engram_shard, Some(1));
+    assert_eq!(set.total_tensors, 882);
+    assert!(set.unmapped.is_empty(), "{:?}", set.unmapped);
+}
+
+#[test]
+fn qwen4_dry_run_split_set_reports_cross_shard_duplicates_and_missing_engram() {
+    let (mut a, mut b) = split_pair();
+    b.t("token_embd.weight", &[E, V], Q2_K);
+    b.tensors.retain(|t| t.0 != ENGRAM_TENSOR);
+    let total = (a.tensors.len() + b.tensors.len()) as i32;
+    split_kvs(&mut a, 0, 2, total);
+    split_kvs(&mut b, 1, 2, total);
+    let r = dry_run_qwen4exp_split_set(&[a.model(), b.model()]).expect("dry run succeeds");
+    assert_eq!(
+        kinds_of(&r),
+        vec![
+            ("token_embd.weight".to_string(), TensorIssue::Duplicate),
+            (ENGRAM_TENSOR.to_string(), TensorIssue::Missing),
+        ]
+    );
+}
+
+#[test]
+fn qwen4_dry_run_split_set_refuses_framing_errors_and_keeps_mtp_precedence() {
+    assert!(err_text(dry_run_qwen4exp_split_set(&[])).contains("split.count"));
+    let (mut a, b) = split_pair();
+    split_kvs(&mut a, 0, 2, 9999);
+    assert!(
+        err_text(dry_run_qwen4exp_split_set(&[a.model(), b.model()]))
+            .contains("split.tensors.count")
+    );
+    // Broken shard-0 header with MTP tensors still reports QWEN4EXP-MTP-REFUSED first.
+    let (mut m0, m1) = split_of(fixture());
+    m0.drop_kv("qwen4exp.ssm.state_size");
+    let msg = err_text(dry_run_qwen4exp_split_set(&[m0.model(), m1.model()]));
+    assert!(msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
+    assert!(!msg.contains("qwen4exp.ssm.state_size"), "{msg}");
 }
