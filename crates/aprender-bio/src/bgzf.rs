@@ -19,6 +19,65 @@ const FIXED_LEN: usize = 12;
 /// CRC32 and ISIZE.
 const TRAILER_LEN: usize = 8;
 
+/// Largest 48-bit compressed block offset representable in a BGZF virtual offset.
+pub const MAX_COFFSET: u64 = (1u64 << 48) - 1;
+
+/// A 64-bit BGZF virtual file offset: `(coffset << 16) | uoffset` (SAMv1 §4.1.1).
+///
+/// `coffset` is the byte offset of the BGZF block in the compressed file (48 bits);
+/// `uoffset` is the byte offset inside that block's uncompressed payload (16 bits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VirtualOffset(u64);
+
+impl VirtualOffset {
+    /// Packs a compressed block offset (`<= MAX_COFFSET`) and an uncompressed
+    /// in-block offset into a 64-bit BGZF virtual offset. Returns `None` when
+    /// `coffset` exceeds 48 bits.
+    #[must_use]
+    pub const fn pack(coffset: u64, uoffset: u16) -> Option<Self> {
+        if coffset > MAX_COFFSET {
+            None
+        } else {
+            Some(Self((coffset << 16) | (uoffset as u64)))
+        }
+    }
+
+    /// Wraps a raw 64-bit virtual offset value.
+    #[must_use]
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the raw 64-bit virtual offset `(coffset << 16) | uoffset`.
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    /// Byte offset of the BGZF block in the compressed file (upper 48 bits).
+    #[must_use]
+    pub const fn coffset(self) -> u64 {
+        self.0 >> 16
+    }
+
+    /// Byte offset within the block's uncompressed payload (lower 16 bits).
+    #[must_use]
+    pub const fn uoffset(self) -> u16 {
+        (self.0 & 0xFFFF) as u16
+    }
+}
+
+/// Compressed and uncompressed boundaries of one decoded BGZF block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockSpan {
+    /// Byte offset of this block in the compressed BGZF stream (`coffset`).
+    pub coffset: usize,
+    /// Total compressed byte length of this block (`BSIZE + 1`).
+    pub compressed_len: usize,
+    /// Uncompressed payload length of this block (`ISIZE`).
+    pub uncompressed_len: usize,
+}
+
 /// The mandatory 28-byte empty block that ends every BGZF file.
 pub const EOF_BLOCK: [u8; 28] = [
     0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 6, 0, 0x42, 0x43, 2, 0, 0x1b, 0, 3, 0, 0, 0, 0, 0,
@@ -45,27 +104,42 @@ impl fmt::Display for BgzfError {
 
 impl std::error::Error for BgzfError {}
 
-/// Reads a whole BGZF file into its uncompressed payload. The file must end
-/// with an empty block; a file without one is refused as `BGZF_EOF_MISSING`.
-pub fn decompress(bytes: &[u8]) -> Result<Vec<u8>, BgzfError> {
+/// Reads a whole BGZF file into its uncompressed payload and returns the byte
+/// offset and lengths of every decoded block (including the canonical 28-byte
+/// `EOF_BLOCK`). A file that does not end with the exact canonical 28-byte
+/// [`EOF_BLOCK`] is refused as `BGZF_EOF_MISSING`.
+pub fn decompress_with_blocks(bytes: &[u8]) -> Result<(Vec<u8>, Vec<BlockSpan>), BgzfError> {
     let mut out = Vec::new();
+    let mut spans = Vec::new();
     let mut offset = 0;
-    let mut last_empty = false;
+    let mut last_is_eof = false;
     while offset < bytes.len() {
         let before = out.len();
         let consumed =
             read_block(&bytes[offset..], &mut out).map_err(|rule| BgzfError { offset, rule })?;
-        last_empty = out.len() == before;
+        last_is_eof = &bytes[offset..offset + consumed] == EOF_BLOCK.as_slice();
+        spans.push(BlockSpan {
+            coffset: offset,
+            compressed_len: consumed,
+            uncompressed_len: out.len() - before,
+        });
         offset += consumed;
     }
-    if last_empty {
-        Ok(out)
+    if last_is_eof {
+        Ok((out, spans))
     } else {
         Err(BgzfError {
             offset: bytes.len(),
             rule: "BGZF_EOF_MISSING",
         })
     }
+}
+
+/// Reads a whole BGZF file into its uncompressed payload. The file must end
+/// with the canonical 28-byte [`EOF_BLOCK`]; a file without it is refused as
+/// `BGZF_EOF_MISSING`.
+pub fn decompress(bytes: &[u8]) -> Result<Vec<u8>, BgzfError> {
+    decompress_with_blocks(bytes).map(|(out, _)| out)
 }
 
 /// Writes `payload` as BGZF: fixed 65,280-byte slices as stored blocks, then the
@@ -217,8 +291,8 @@ pub mod deflate {
         out.extend_from_slice(payload);
     }
 
-    /// Decodes one raw DEFLATE stream. Refuses by rule name, and refuses any
-    /// output longer than `limit` bytes. Trailing bytes after the final block are ignored.
+    /// Decodes one raw DEFLATE stream. Refuses by rule name, refuses any output
+    /// longer than `limit` bytes, and refuses trailing bytes after the final block.
     pub fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>, Rule> {
         let mut reader = BitReader {
             data,
@@ -245,6 +319,9 @@ pub mod deflate {
                 return Err("BGZF_BLOCK_OVERSIZE");
             }
             if last {
+                if reader.pos != reader.data.len() {
+                    return Err("BGZF_DEFLATE_TRAILING");
+                }
                 return Ok(out);
             }
         }
@@ -297,12 +374,19 @@ pub mod deflate {
     }
 
     impl Huffman {
-        fn new(lengths: &[u8]) -> Result<Self, Rule> {
-            let mut counts = [0u16; 16];
-            for &len in lengths {
-                counts[usize::from(len)] += 1;
+        fn validate_counts(
+            counts: &[u16; 16],
+            allow_single: bool,
+            allow_empty: bool,
+        ) -> Result<u16, Rule> {
+            let total_syms: u16 = counts[1..].iter().sum();
+            if total_syms == 0 {
+                return if allow_empty {
+                    Ok(0)
+                } else {
+                    Err("BGZF_DEFLATE_TABLE")
+                };
             }
-            counts[0] = 0;
             let mut left: i32 = 1;
             for &count in &counts[1..] {
                 left = (left << 1) - i32::from(count);
@@ -310,11 +394,29 @@ pub mod deflate {
                     return Err("BGZF_DEFLATE_TABLE");
                 }
             }
+            let is_single = allow_single && total_syms == 1 && counts[1] == 1;
+            if left > 0 && !is_single {
+                return Err("BGZF_DEFLATE_TABLE");
+            }
+            Ok(total_syms)
+        }
+
+        /// Builds a canonical Huffman table. Rejects over-subscribed codes, and
+        /// rejects incomplete codes except for RFC 1951's single-symbol
+        /// (`counts[1] == 1`) or permitted empty (`allow_empty`, for distance
+        /// tables with zero back-references) cases.
+        fn new(lengths: &[u8], allow_single: bool, allow_empty: bool) -> Result<Self, Rule> {
+            let mut counts = [0u16; 16];
+            for &len in lengths {
+                counts[usize::from(len)] += 1;
+            }
+            counts[0] = 0;
+            let total_syms = Self::validate_counts(&counts, allow_single, allow_empty)?;
             let mut offs = [0usize; 16];
             for len in 1..15 {
                 offs[len + 1] = offs[len] + usize::from(counts[len]);
             }
-            let mut symbols = vec![0u16; lengths.len()];
+            let mut symbols = vec![0u16; usize::from(total_syms)];
             for (sym, &len) in lengths.iter().enumerate() {
                 if len != 0 {
                     let slot = &mut offs[usize::from(len)];
@@ -334,9 +436,8 @@ pub mod deflate {
                 code |= reader.take(1)? as i32;
                 let count = i32::from(self.counts[len]);
                 if code - count < first {
-                    let slot =
-                        usize::try_from(index + code - first).map_err(|_| "BGZF_DEFLATE_CODE")?;
-                    return self.symbols.get(slot).copied().ok_or("BGZF_DEFLATE_CODE");
+                    let slot = (index + code - first) as usize;
+                    return Ok(self.symbols[slot]);
                 }
                 index += count;
                 first += count;
@@ -353,22 +454,28 @@ pub mod deflate {
         lengths[144..256].fill(9);
         lengths[256..280].fill(7);
         lengths[280..].fill(8);
-        Ok((Huffman::new(&lengths)?, Huffman::new(&[5u8; 30])?))
+        Ok((
+            Huffman::new(&lengths, false, false)?,
+            Huffman::new(&[5u8; 32], false, false)?,
+        ))
     }
 
     fn dynamic_tables(reader: &mut BitReader<'_>) -> Result<(Huffman, Huffman), Rule> {
         let hlit = reader.take(5)? as usize + 257;
         let hdist = reader.take(5)? as usize + 1;
         let hclen = reader.take(4)? as usize + 4;
+        if hlit > 286 || hdist > 30 {
+            return Err("BGZF_DEFLATE_TABLE");
+        }
         let mut cl_lengths = [0u8; 19];
         for &slot in &CODE_LENGTH_ORDER[..hclen] {
             cl_lengths[slot] = reader.take(3)? as u8;
         }
-        let cl = Huffman::new(&cl_lengths)?;
+        let cl = Huffman::new(&cl_lengths, false, false)?;
         let lengths = read_lengths(reader, &cl, hlit + hdist)?;
         Ok((
-            Huffman::new(&lengths[..hlit])?,
-            Huffman::new(&lengths[hlit..])?,
+            Huffman::new(&lengths[..hlit], true, false)?,
+            Huffman::new(&lengths[hlit..], true, true)?,
         ))
     }
 
@@ -391,11 +498,10 @@ pub mod deflate {
                     let n = 3 + reader.take(3)? as usize;
                     repeat(&mut lengths, 0, n, total)?;
                 }
-                18 => {
+                _ => {
                     let n = 11 + reader.take(7)? as usize;
                     repeat(&mut lengths, 0, n, total)?;
                 }
-                _ => return Err("BGZF_DEFLATE_TABLE"),
             }
         }
         Ok(lengths)
@@ -467,7 +573,7 @@ pub mod deflate {
     }
 
     #[cfg(test)]
-    mod tests {
+    pub(super) mod tests {
         use super::*;
 
         #[test]
@@ -504,8 +610,9 @@ pub mod deflate {
             assert_eq!(inflate(&[0x01], 16), Err("BGZF_DEFLATE_TRUNCATED"));
         }
 
-        #[test]
-        fn dynamic_huffman_with_lz77_backrefs_decodes() {
+        /// Independent dynamic-Huffman vector produced by Python stdlib:
+        /// `zlib.compressobj(level=9, wbits=-15)` on the FASTQ fixture below (`crc32 = 0x96b8b938`).
+        pub(in crate::bgzf) fn dynamic_fastq_vector() -> (Vec<u8>, &'static [u8], u32) {
             let mut expected = Vec::new();
             for _ in 0..12 {
                 expected.extend_from_slice(
@@ -517,8 +624,7 @@ pub mod deflate {
                     b"@read_002 lane=2\nGGCCAATTCCGGAAttccgg\n+\n!!!!####$$$$%%%%^^^^\n",
                 );
             }
-            // RFC 1951 BTYPE=2 (dynamic Huffman + LZ77 back-references) generated for `expected`.
-            let stream = [
+            const STREAM: &[u8] = &[
                 237, 203, 193, 10, 64, 64, 20, 70, 225, 253, 125, 10, 194, 202, 102, 204, 94, 205,
                 237, 198, 101, 99, 53, 107, 210, 144, 141, 44, 228, 253, 243, 151, 188, 3, 53, 95,
                 157, 229, 113, 231, 58, 47, 147, 49, 85, 178, 207, 199, 90, 87, 196, 162, 254, 109,
@@ -526,8 +632,123 @@ pub mod deflate {
                 102, 75, 170, 34, 204, 222, 139, 168, 50, 95, 87, 8, 219, 134, 57, 133, 12, 114,
                 40, 96, 132, 56, 255, 103, 190, 1,
             ];
+            (expected, STREAM, 0x96b8_b938)
+        }
+
+        #[test]
+        fn dynamic_huffman_with_lz77_backrefs_decodes() {
+            let (expected, stream, _) = dynamic_fastq_vector();
             assert_eq!((stream[0] >> 1) & 0x3, 2);
-            assert_eq!(inflate(&stream, 65_536), Ok(expected));
+            assert_eq!(inflate(stream, 65_536), Ok(expected));
+        }
+
+        #[test]
+        fn refuses_trailing_bytes_after_final_block() {
+            assert_eq!(
+                inflate(&[0x03, 0x00, 0xFF], 16),
+                Err("BGZF_DEFLATE_TRAILING")
+            );
+        }
+
+        #[test]
+        fn refuses_oversubscribed_incomplete_and_empty_huffman_tables() {
+            // Over-subscribed: three length-1 codes exceed 2^1 slots.
+            assert_eq!(
+                Huffman::new(&[1, 1, 1], false, false).err(),
+                Some("BGZF_DEFLATE_TABLE")
+            );
+            // Incomplete multi-symbol code (two length-2 codes leave 2 slots unused).
+            assert_eq!(
+                Huffman::new(&[2, 2], true, true).err(),
+                Some("BGZF_DEFLATE_TABLE")
+            );
+            // Single-symbol length-1 is allowed only when allow_single=true.
+            assert!(Huffman::new(&[1], true, false).is_ok());
+            assert_eq!(
+                Huffman::new(&[1], false, false).err(),
+                Some("BGZF_DEFLATE_TABLE")
+            );
+            // Empty table allowed only when allow_empty=true (distance table).
+            assert!(Huffman::new(&[0, 0], true, true).is_ok());
+            assert_eq!(
+                Huffman::new(&[0, 0], true, false).err(),
+                Some("BGZF_DEFLATE_TABLE")
+            );
+        }
+
+        #[test]
+        fn refuses_hlit_and_hdist_out_of_range() {
+            // BFINAL=1, BTYPE=10 (bits 1,0,1 = 0x05), HLIT=30 (287 > 286), HDIST=0, HCLEN=0.
+            let bad_hlit = [0x05 | (30 << 3), 30 >> 5, 0x00];
+            assert_eq!(inflate(&bad_hlit, 16), Err("BGZF_DEFLATE_TABLE"));
+            // BFINAL=1, BTYPE=10, HLIT=0 (257), HDIST=30 (31 > 30), HCLEN=0.
+            let bad_hdist = [0x05, 30, 0x00];
+            assert_eq!(inflate(&bad_hdist, 16), Err("BGZF_DEFLATE_TABLE"));
+        }
+
+        #[test]
+        fn refuses_repeat_overflow_and_code16_without_prev() {
+            let mut v = Vec::new();
+            assert_eq!(repeat(&mut v, 0, 5, 4), Err("BGZF_DEFLATE_TABLE"));
+            // Minimal cl table: symbol 16 gets len 1, symbol 0 gets len 1 (complete).
+            // Code 0 -> sym 0, code 1 -> sym 16.
+            let mut cl_lens = [0u8; 19];
+            cl_lens[0] = 1;
+            cl_lens[16] = 1;
+            let cl = Huffman::new(&cl_lens, false, false).expect("valid cl");
+            // Bit 1 selects symbol 16 at position 0 (no previous length).
+            let mut r = BitReader {
+                data: &[0x01],
+                pos: 0,
+                buf: 0,
+                cnt: 0,
+            };
+            assert_eq!(read_lengths(&mut r, &cl, 4), Err("BGZF_DEFLATE_TABLE"));
+        }
+
+        #[test]
+        fn refuses_invalid_lit_286_distance_30_and_undecodable_code() {
+            // Fixed Huffman: BFINAL=1, BTYPE=01 (011b = 3).
+            // Lit sym 286 is 8-bit code 11000110 MSB-first -> LSB bit order: 01100011.
+            // Packed after 3-bit header (011): byte0 = 0b00011_011 = 0x1B? Compute directly:
+            let mut bits = 0u32;
+            let mut nbits = 0u32;
+            let push_lsb = |val: u32, width: u32, b: &mut u32, n: &mut u32| {
+                *b |= (val & ((1 << width) - 1)) << *n;
+                *n += width;
+            };
+            let push_msb = |val: u32, width: u32, b: &mut u32, n: &mut u32| {
+                for i in (0..width).rev() {
+                    *b |= ((val >> i) & 1) << *n;
+                    *n += 1;
+                }
+            };
+            // Case 1: fixed Huffman literal symbol 286 (code 198 in 8 bits).
+            push_lsb(1, 1, &mut bits, &mut nbits);
+            push_lsb(1, 2, &mut bits, &mut nbits);
+            push_msb(198, 8, &mut bits, &mut nbits);
+            let bad_lit = bits.to_le_bytes();
+            assert_eq!(inflate(&bad_lit[..2], 16), Err("BGZF_DEFLATE_CODE"));
+
+            // Case 2: fixed Huffman sym 257 (7-bit code 1) followed by dist sym 30 (5-bit code 30).
+            bits = 0;
+            nbits = 0;
+            push_lsb(1, 1, &mut bits, &mut nbits);
+            push_lsb(1, 2, &mut bits, &mut nbits);
+            push_msb(1, 7, &mut bits, &mut nbits);
+            push_msb(30, 5, &mut bits, &mut nbits);
+            let bad_dist30 = bits.to_le_bytes();
+            assert_eq!(inflate(&bad_dist30[..2], 16), Err("BGZF_DEFLATE_DISTANCE"));
+
+            // Case 3: undecodable code in `Huffman::decode` (single-symbol table fed all 1-bits).
+            let single = Huffman::new(&[1], true, false).expect("single");
+            let mut r = BitReader {
+                data: &[0xFF, 0xFF],
+                pos: 0,
+                buf: 0,
+                cnt: 0,
+            };
+            assert_eq!(single.decode(&mut r), Err("BGZF_DEFLATE_CODE"));
         }
 
         #[test]
@@ -651,28 +872,58 @@ mod tests {
 
     #[test]
     fn dynamic_huffman_bgzf_block_reads_back() {
-        let mut expected = Vec::new();
-        for _ in 0..12 {
-            expected.extend_from_slice(
-                b"@read_001 lane=1\nACGTACGTACGTNNNNTGCA\n+\nIIIIHHHHGGGGFFFFEEEE\n",
-            );
-        }
-        for _ in 0..8 {
-            expected.extend_from_slice(
-                b"@read_002 lane=2\nGGCCAATTCCGGAAttccgg\n+\n!!!!####$$$$%%%%^^^^\n",
-            );
-        }
-        let stream = [
-            237, 203, 193, 10, 64, 64, 20, 70, 225, 253, 125, 10, 194, 202, 102, 204, 94, 205, 237,
-            198, 101, 99, 53, 107, 210, 144, 141, 44, 228, 253, 243, 151, 188, 3, 53, 95, 157, 229,
-            113, 231, 58, 47, 147, 49, 85, 178, 207, 199, 90, 87, 196, 162, 254, 109, 0, 175, 194,
-            84, 82, 15, 29, 40, 180, 208, 0, 185, 56, 199, 249, 251, 179, 125, 102, 75, 170, 34,
-            204, 222, 139, 168, 50, 95, 87, 8, 219, 134, 57, 133, 12, 114, 40, 96, 132, 56, 255,
-            103, 190, 1,
-        ];
-        let mut file = block(&stream, 0x96b8_b938, expected.len() as u32);
+        let (expected, stream, crc) = deflate::tests::dynamic_fastq_vector();
+        let mut file = block(stream, crc, expected.len() as u32);
         file.extend_from_slice(&EOF_BLOCK);
         assert_eq!(decompress(&file), Ok(expected));
+    }
+
+    #[test]
+    fn virtual_offset_pack_unpack_and_bounds() {
+        let vo = VirtualOffset::pack(0x1234_5678_9ABC, 0xBEEF).expect("48-bit coffset fits");
+        assert_eq!(vo.coffset(), 0x1234_5678_9ABC);
+        assert_eq!(vo.uoffset(), 0xBEEF);
+        assert_eq!(VirtualOffset::from_raw(vo.raw()), vo);
+        assert_eq!(
+            VirtualOffset::pack(MAX_COFFSET, u16::MAX).map(|v| v.raw()),
+            Some(u64::MAX)
+        );
+        assert_eq!(VirtualOffset::pack(MAX_COFFSET + 1, 0), None);
+    }
+
+    #[test]
+    fn decompress_with_blocks_reports_compressed_offsets() {
+        let payload = vec![b'A'; WRITE_PAYLOAD + 17];
+        let packed = compress(&payload);
+        let (out, spans) = decompress_with_blocks(&packed).expect("valid multi-block BGZF");
+        assert_eq!(out, payload);
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].coffset, 0);
+        assert_eq!(spans[0].uncompressed_len, WRITE_PAYLOAD);
+        assert_eq!(spans[1].coffset, spans[0].compressed_len);
+        assert_eq!(spans[1].uncompressed_len, 17);
+        assert_eq!(spans[2].coffset, spans[1].coffset + spans[1].compressed_len);
+        assert_eq!(spans[2].compressed_len, EOF_BLOCK.len());
+        assert_eq!(spans[2].uncompressed_len, 0);
+    }
+
+    #[test]
+    fn refuses_non_canonical_empty_eof_block_and_trailing_cdata() {
+        // Non-canonical empty block (MTIME=1 instead of 0) is refused as BGZF_EOF_MISSING.
+        let mut file = compress(b"abc");
+        let eof_start = data_end(&file);
+        file[eof_start + 4] = 1;
+        assert_eq!(refusal(&file), "BGZF_EOF_MISSING");
+
+        // Non-canonical empty stored DEFLATE block (5 bytes instead of 2-byte fixed empty) is refused.
+        let mut alt = compress(b"abc")[..eof_start].to_vec();
+        alt.extend_from_slice(&block(&[0x01, 0x00, 0x00, 0xFF, 0xFF], 0, 0));
+        assert_eq!(refusal(&alt), "BGZF_EOF_MISSING");
+
+        // Trailing garbage byte inside CDATA after BFINAL is refused as BGZF_DEFLATE_TRAILING.
+        let mut junk = block(&[0x03, 0x00, 0xAA], 0, 0);
+        junk.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(refusal(&junk), "BGZF_DEFLATE_TRAILING");
     }
 
     #[test]

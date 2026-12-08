@@ -7,7 +7,7 @@ Current surface (`src/seq.rs`):
 - `pack` / `unpack`: 2-bit packing of nucleotide sequences, with a side mask for non-ACGT bytes.
 - `PackedSeq`: the packed representation, with `len`, `is_empty`, `bases_2bit`, `non_acgt_mask` and `aux_bytes`.
 - `fastq::parse` / `fastq::format_records`: strict FASTQ read into `FastqRecord` and deterministic write; every refusal names its rule and line (`BIO-FASTQ-001`).
-- `bgzf::decompress` / `bgzf::compress`: strict BGZF read (BC subfield, CRC32, ISIZE, EOF block, 64 KiB cap) and deterministic write (stored DEFLATE blocks, first-party inflate, no outside codec) (`BIO-BGZF-001`).
+- `bgzf::decompress` / `bgzf::decompress_with_blocks` / `bgzf::compress` / `bgzf::VirtualOffset`: strict BGZF read (BC subfield, CRC32, ISIZE, exact 28-byte EOF marker, zero trailing CDATA, 64 KiB cap), block-offset reporting, 48+16-bit virtual offset packing, and deterministic write (stored DEFLATE blocks, first-party inflate, no outside codec) (`BIO-BGZF-001`).
 - `kmer::canonical_kmers`: canonical k-mer values (`min(w, revcomp(w))`, `1 <= k <= 31`) per unmasked window, with a count of skipped masked windows (`BIO-KMER-001`).
 
 This crate is not published (`publish = false`). It is part of the monorepo: https://github.com/paiml/aprender
