@@ -83,6 +83,10 @@ pub fn parse(text: &str) -> Result<Vec<BedRecord>, BedError> {
     Ok(records)
 }
 
+pub fn format_bed(_records: &[BedRecord]) -> Result<String, BedError> {
+    Ok(String::new())
+}
+
 /// Header and comment lines are not fields, but they still get the BOM and
 /// control-byte refusals. Tab-delimited lines are data and are checked per field.
 fn refuse_bom_and_control_in_header(line: usize, raw: &str) -> Result<(), BedError> {
@@ -345,5 +349,76 @@ mod tests {
             cols.to_string(),
             "BIO_ERR_BED_UNSUPPORTED_COLUMNS: line 1 has 4 columns"
         );
+    }
+
+    fn rec(chrom: &str, start: u64, end: u64, name: Option<&str>) -> BedRecord {
+        let bed6 = name.map(|name| Bed6 {
+            name: name.to_string(),
+            score: 1000,
+            strand: Strand::Minus,
+        });
+        let chrom = chrom.to_string();
+        BedRecord {
+            chrom,
+            start,
+            end,
+            bed6,
+        }
+    }
+
+    #[test]
+    fn format_writes_exact_bytes_that_parse_back() {
+        for text in [
+            "",
+            "chr1\t0\t0\nchr2\t5\t18446744073709551615\n",
+            "chr1\t1\t2\ttrack\t0\t+\nchr1\t3\t4\t#n\t7\t-\nchr1\t5\t6\tbrowser\t1000\t.\n",
+            "track1\t1\t2\nbrowser_x\t1\t2\nchr#1\t1\t2\n",
+        ] {
+            let records = parse(text).expect("valid BED");
+            assert_eq!(format_bed(&records).expect("writable"), text);
+        }
+    }
+
+    #[test]
+    fn format_refuses_chrom_names_that_look_like_headers() {
+        for chrom in ["#", "#chr1", "track", "browser"] {
+            let records = [rec("chr1", 1, 2, None), rec(chrom, 1, 2, None)];
+            let want = Err(malformed(2, "BED_RESERVED_CHROM"));
+            assert_eq!(format_bed(&records), want, "chrom {chrom:?}");
+        }
+    }
+
+    #[test]
+    fn format_refuses_mixed_bed3_and_bed6() {
+        let (three, six) = (rec("chr1", 1, 2, None), rec("chr1", 1, 2, Some("p")));
+        for records in [[three.clone(), six.clone()], [six, three]] {
+            let want = Err(malformed(2, "BED_COLUMN_COUNT"));
+            assert_eq!(format_bed(&records), want);
+        }
+    }
+
+    #[test]
+    fn format_refuses_each_invalid_field_by_name() {
+        let mut high = rec("chr1", 1, 2, Some("p"));
+        high.bed6.as_mut().expect("BED6").score = 1001;
+        let cases = [
+            (rec("", 1, 2, None), "BED_EMPTY_FIELD"),
+            (rec("track x", 1, 2, None), "BED_FIELD_WHITESPACE"),
+            (rec("chr1\n", 1, 2, None), "BED_FIELD_WHITESPACE"),
+            (rec("chr\u{0}", 1, 2, None), "BED_FIELD_CONTROL"),
+            (rec("\u{feff}chr1", 1, 2, None), "BED_FIELD_BOM"),
+            (rec("chr1", 9, 3, None), "BED_END_BEFORE_START"),
+            (rec("chr1", 1, 2, Some("")), "BED_EMPTY_FIELD"),
+            (rec("chr1", 1, 2, Some("a\tb")), "BED_FIELD_WHITESPACE"),
+            (high, "BED_SCORE_RANGE"),
+        ];
+        for (record, rule) in cases {
+            let want = Err(malformed(1, rule));
+            assert_eq!(
+                format_bed(std::slice::from_ref(&record)),
+                want,
+                "{record:?}"
+            );
+        }
     }
 }
