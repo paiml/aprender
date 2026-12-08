@@ -1,0 +1,27 @@
+[package]
+name = "aprender-scene-ir"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "no_std + alloc Scene IR (libm is the only dependency), AprScene trait, Sovereign Visual Design System OKLab LUTs, OKLCh gamut bisection, and broadcast-safe QA primitives"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+keywords = ["scene-ir", "graphics", "no-std", "color-science", "simulation"]
+categories = ["graphics", "no-std", "rendering", "simulation"]
+
+[lib]
+name = "aprender_scene_ir"
+
+[lints]
+workspace = true
+
+# ZERO-LEAK LEAF CRATE (APR-STUDIO-UNIFIED-001):
+# Default dependencies MUST remain `libm`-only. Never add serde, serde_json,
+# serde-saphyr, sha2, thiserror, ahash, getrandom, wgpu, fontdue, or rayon here.
+[dependencies]
+libm = "0.2"
+
+[features]
+default = []
