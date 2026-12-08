@@ -1270,7 +1270,7 @@ jobs:
   ci-paths:
     name: Path filters (book, book-contracts, install-script)
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","clean-room"]') }}
     timeout-minutes: 5
     permissions:
       contents: read
