@@ -451,6 +451,14 @@ fn read_token<'a>(text: &'a str, start: usize, it: &mut CharIt<'_>, stops: &str)
     &text[start..end]
 }
 
+fn skip_attr_sep(it: &mut CharIt<'_>) -> bool {
+    let mut last_slash = false;
+    while let Some((_, c)) = it.next_if(|&(_, c)| c.is_whitespace() || c == '/') {
+        last_slash = c == '/';
+    }
+    last_slash
+}
+
 /// Optional `= value` after a name; empty when valueless. A quote opens a
 /// quoted value only here, right after `=`.
 fn read_attr_value(it: &mut CharIt<'_>) -> String {
@@ -473,14 +481,11 @@ fn read_attr_value(it: &mut CharIt<'_>) -> String {
     value
 }
 
-/// Unquoted value: runs to whitespace or `>` (apostrophes and quotes are
-/// ordinary characters); `/` ends it only as the self-closing slash.
+/// Unquoted value: runs to whitespace or `>` (apostrophes, quotes, and `/`
+/// are ordinary characters per HTML5 §13.2.5.38).
 fn read_unquoted(it: &mut CharIt<'_>, value: &mut String) {
     while let Some(&(_, c)) = it.peek() {
-        let mut ahead = it.clone();
-        ahead.next();
-        let self_close = c == '/' && ahead.peek().is_none_or(|&(_, n)| n == '>');
-        if c.is_whitespace() || c == '>' || self_close {
+        if c.is_whitespace() || c == '>' {
             break;
         }
         value.push(c);
@@ -491,8 +496,9 @@ fn read_unquoted(it: &mut CharIt<'_>, value: &mut String) {
 /// One step of the attribute tokenizer.
 enum AttrStep<'a> {
     Attr(&'a str, String),
-    /// Reached the `>` that ends the tag (not consumed).
-    Close,
+    /// Reached the `>` that ends the tag (not consumed); `bool` is whether
+    /// a standalone `/` immediately preceded `>`.
+    Close(bool),
     /// Ran out of text (an unterminated quote, or no `>`).
     Eof,
 }
@@ -501,12 +507,12 @@ enum AttrStep<'a> {
 /// single-quoted or bare value. Every check reads attributes through it.
 fn next_attr<'a>(attrs: &'a str, it: &mut CharIt<'_>) -> AttrStep<'a> {
     loop {
-        skip_while(it, |c| c.is_whitespace() || c == '/');
+        let last_slash = skip_attr_sep(it);
         let Some(&(start, c)) = it.peek() else {
             return AttrStep::Eof;
         };
         if c == '>' {
-            return AttrStep::Close;
+            return AttrStep::Close(last_slash);
         }
         let name = read_token(attrs, start, it, "=/>");
         if name.is_empty() {
@@ -541,6 +547,20 @@ struct Tag<'a> {
     in_foreign: bool,
 }
 
+/// Scan a tag's attributes up to `>`, returning `Some(self_closing)` per HTML5
+/// rules (`/` inside an unquoted attribute value is consumed by `read_unquoted`,
+/// so `Close(true)` occurs only for a standalone `/` immediately before `>`),
+/// or `None` on EOF.
+fn scan_tag_attrs(html: &str, it: &mut CharIt<'_>) -> Option<bool> {
+    loop {
+        match next_attr(html, it) {
+            AttrStep::Attr(..) => {}
+            AttrStep::Eof => return None,
+            AttrStep::Close(last_slash) => return Some(last_slash),
+        }
+    }
+}
+
 /// Read one tag whose `<` is at `start`; `it` is just after the `<`.
 fn read_tag<'a>(html: &'a str, start: usize, it: &mut CharIt<'_>) -> Option<Tag<'a>> {
     let closing = it.next_if(|&(_, c)| c == '/').is_some();
@@ -550,13 +570,7 @@ fn read_tag<'a>(html: &'a str, start: usize, it: &mut CharIt<'_>) -> Option<Tag<
     }
     let name = read_token(html, ns, it, "/>").to_ascii_lowercase();
     let attrs_start = it.peek().map_or(html.len(), |&(i, _)| i);
-    loop {
-        match next_attr(html, it) {
-            AttrStep::Attr(..) => {}
-            AttrStep::Eof => return None,
-            AttrStep::Close => break,
-        }
-    }
+    let self_close = scan_tag_attrs(html, it)?;
     let gt = it.next()?.0;
     let attrs = &html[attrs_start..gt];
     Some(Tag {
@@ -566,7 +580,7 @@ fn read_tag<'a>(html: &'a str, start: usize, it: &mut CharIt<'_>) -> Option<Tag<
         start,
         end: gt + 1,
         closing,
-        self_closing: !closing && attrs.trim_end().ends_with('/'),
+        self_closing: !closing && self_close,
         in_foreign: false,
     })
 }
@@ -1652,11 +1666,24 @@ mod tests {
         }
 
         #[test]
-        fn markup_unquoted_type_stops_at_slash() {
-            let mut a = AccessibilityAudit::new();
-            a.check_markup("<input type=image/>");
-            assert_eq!(a.issues.len(), 1);
-            assert!(a.issues[0].description.contains("Image button"));
+        fn markup_unquoted_type_keeps_trailing_slash_per_html5() {
+            // Per HTML5 §13.2.5.38, `/` inside an unquoted value is part of the
+            // value: `<input type=image/>` has type="image/" (a text input),
+            // whereas `<input type=image />` has type="image" (an image button).
+            let mut spaced = AccessibilityAudit::new();
+            spaced.check_markup("<input type=image />");
+            assert_eq!(spaced.issues.len(), 1);
+            assert!(spaced.issues[0].description.contains("Image button"));
+
+            let mut attached = AccessibilityAudit::new();
+            attached.check_markup("<input type=image/>");
+            assert_eq!(attached.issues.len(), 1);
+            assert!(attached.issues[0].description.contains("Form control"));
+
+            let mut hidden_slash = AccessibilityAudit::new();
+            hidden_slash.check_markup("<input type=hidden/>");
+            assert_eq!(hidden_slash.issues.len(), 1);
+            assert!(hidden_slash.issues[0].description.contains("Form control"));
         }
 
         #[test]
@@ -3835,5 +3862,60 @@ mod seo_and_category_score_tests {
                 .any(|i| i.wcag_code == "4.1.2"),
             "inner foreign </template> must not end outer HTML <template>"
         );
+    }
+
+    #[test]
+    fn self_closing_unquoted_slash_follows_html5_rules() {
+        let cases = [
+            ("<svg x=/a/>", false),
+            ("<div data-path=a/b/>", false),
+            ("<img src=/foo/bar/>", false),
+            ("<circle r=5/>", false),
+            ("<svg x=/>", false),
+            ("<svg x=/a//>", false),
+            ("<svg / >", false),
+            ("</svg/>", false),
+            (r#"<svg x="a/"/>"#, true),
+            ("<svg x='a/'/>", true),
+            ("<svg x=/a/ />", true),
+            ("<input value=x />", true),
+            ("<svg disabled/>", true),
+            ("<svg x=a =/>", true),
+            ("<br/>", true),
+            ("<svg/>", true),
+            ("<svg />", true),
+        ];
+        for (html, want_self_closing) in cases {
+            let tags = scan_tags(html);
+            assert_eq!(tags.len(), 1, "expected 1 tag for {html}");
+            assert_eq!(
+                tags[0].self_closing, want_self_closing,
+                "self_closing mismatch for {html}"
+            );
+        }
+
+        // Unquoted attribute values preserve their trailing `/` per HTML5 §13.2.5.38.
+        let circle = scan_tags("<circle r=5/>");
+        assert_eq!(markup_attr(circle[0].attrs, "r").as_deref(), Some("5/"));
+        let img = scan_tags("<img src=/foo/bar/>");
+        assert_eq!(
+            markup_attr(img[0].attrs, "src").as_deref(),
+            Some("/foo/bar/")
+        );
+
+        // `<svg x=/a/>` is NOT self-closing, so `<title>` inside it is foreign,
+        // whereas `<svg x="a/"/>` and `<svg/>` ARE self-closing so `<title>` is HTML.
+        let open_svg = scan_tags("<svg x=/a/><title>SVG</title></svg>");
+        assert!(open_svg.iter().any(|t| t.name == "title" && t.in_foreign));
+        for self_closed in [
+            r#"<svg x="a/"/><title>Doc</title>"#,
+            "<svg/><title>Doc</title>",
+        ] {
+            let tags = scan_tags(self_closed);
+            assert!(
+                tags.iter().any(|t| t.name == "title" && !t.in_foreign),
+                "title after self-closed svg must be HTML: {self_closed}"
+            );
+        }
     }
 }
