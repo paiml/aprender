@@ -71,14 +71,14 @@ fn tiny_q4k_llama() -> Vec<u8> {
     bytes
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _file: tempfile::NamedTempFile,
-    mapped: std::sync::Arc<realizar::gguf::MappedGGUFModel>,
-    config: ServerConfig,
-    vocab: Vec<String>,
+    pub(super) mapped: std::sync::Arc<realizar::gguf::MappedGGUFModel>,
+    pub(super) config: ServerConfig,
+    pub(super) vocab: Vec<String>,
 }
 
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let file = tempfile::NamedTempFile::with_suffix(".gguf").expect("temp file");
     std::fs::write(file.path(), tiny_q4k_llama()).expect("write");
     let mapped = std::sync::Arc::new(
@@ -100,7 +100,7 @@ fn fixture() -> Fixture {
 }
 
 impl Fixture {
-    fn owned_model(&self) -> realizar::gguf::OwnedQuantizedModel {
+    pub(super) fn owned_model(&self) -> realizar::gguf::OwnedQuantizedModel {
         build_serve_model(&self.mapped).expect("the dense loader accepts the fixture")
     }
 }

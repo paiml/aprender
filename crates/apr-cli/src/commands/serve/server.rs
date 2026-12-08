@@ -812,3 +812,45 @@ pub(crate) async fn shutdown_signal() {
 #[cfg(all(test, feature = "inference"))]
 #[path = "tests_tags_health_sp13.rs"]
 mod tests_tags_health_sp13;
+
+/// The REAL GGUF router over the SP-13 Q4_K fixture, one per dense serving state
+/// (`cpu` = [`build_cpu_gguf_state`], `batched` = [`build_cached_gguf_state`]).
+///
+/// SERVE-PARITY 0.77.0 (#6570) test seam for `tests_serve_parity_077`. Returned with
+/// the model file the routers measured, which must outlive every request.
+#[cfg(all(test, feature = "inference"))]
+pub(super) struct ParityRouters {
+    _fixture: tests_tags_health_sp13::Fixture,
+    /// Size of the served file in bytes.
+    pub(super) file_len: u64,
+    /// `--context-length` the routers were configured with.
+    pub(super) context_length: usize,
+    /// `(label, router)` for every dense GGUF serving state.
+    pub(super) routers: Vec<(&'static str, axum::Router)>,
+}
+
+#[cfg(all(test, feature = "inference"))]
+pub(super) fn gguf_parity_routers_for_test(gate: &super::auth::AuthGate) -> ParityRouters {
+    let f = tests_tags_health_sp13::fixture();
+    let cpu = build_cpu_gguf_state(
+        f.owned_model(),
+        f.vocab.clone(),
+        Some(f.mapped.clone()),
+        &f.config,
+        None,
+    )
+    .expect("cpu state");
+    let batched =
+        build_cached_gguf_state(f.owned_model(), f.vocab.clone(), f.mapped.clone(), &f.config)
+            .expect("cached state");
+    let path = f.config.model_path.as_ref().expect("fixture path");
+    ParityRouters {
+        file_len: std::fs::metadata(path).expect("stat").len(),
+        context_length: f.config.context_length,
+        routers: vec![
+            ("cpu", build_gguf_router(cpu, &f.config, gate.clone())),
+            ("batched", build_gguf_router(batched, &f.config, gate.clone())),
+        ],
+        _fixture: f,
+    }
+}
