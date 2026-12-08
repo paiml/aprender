@@ -22,6 +22,24 @@ pub const MIN_CONTRAST_UI: f32 = 3.0;
 /// Minimum interactive target size in CSS px (WCAG 2.5.8 AA).
 pub const MIN_TARGET_SIZE_CSS_PX: f32 = 24.0;
 
+/// Minimum character length for `<meta name="description">` (#7556).
+pub const SEO_META_DESC_MIN_LEN: usize = 50;
+/// Maximum character length for `<meta name="description">` (#7556).
+pub const SEO_META_DESC_MAX_LEN: usize = 160;
+/// Documented SEO audit weights summing to 100 (#7556).
+pub const SEO_AUDIT_WEIGHTS: [(&str, u8); 6] = [
+    ("title-present", 20),
+    ("meta-description", 20),
+    ("single-h1", 15),
+    ("html-lang", 15),
+    ("viewport-meta", 15),
+    ("image-alts", 15),
+];
+/// Accessibility category weight in the combined score (sums with `SEO_CATEGORY_WEIGHT` to 100).
+pub const ACCESSIBILITY_CATEGORY_WEIGHT: u8 = 50;
+/// SEO category weight in the combined score (sums with `ACCESSIBILITY_CATEGORY_WEIGHT` to 100).
+pub const SEO_CATEGORY_WEIGHT: u8 = 50;
+
 /// Color represented as RGB values
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Color {
@@ -202,6 +220,11 @@ impl Default for AccessibilityConfig {
 }
 
 /// Result of an accessibility audit
+///
+/// Construct via [`AccessibilityAudit::new`] or [`AccessibilityValidator::audit`].
+/// Callers that populate public fields manually without calling `check_*` or
+/// [`AccessibilityAudit::add_issue`] should call [`AccessibilityAudit::mark_measured`]
+/// so [`CategoryScores::from_audits`] treats the audit as measured.
 #[derive(Debug, Clone)]
 pub struct AccessibilityAudit {
     /// Contrast analysis results
@@ -216,6 +239,8 @@ pub struct AccessibilityAudit {
     pub score: u8,
     /// Issues found
     pub issues: Vec<AccessibilityIssue>,
+    /// True once at least one accessibility check or finding has been recorded.
+    measured: bool,
 }
 
 impl AccessibilityAudit {
@@ -229,7 +254,27 @@ impl AccessibilityAudit {
             keyboard_issues: Vec::new(),
             score: 100,
             issues: Vec::new(),
+            measured: false,
         }
+    }
+
+    /// Mark this audit as having executed at least one accessibility check.
+    ///
+    /// Needed when populating public fields directly instead of calling
+    /// `check_*`, [`Self::add_issue`], or [`AccessibilityValidator::audit`].
+    pub fn mark_measured(&mut self) {
+        self.measured = true;
+    }
+
+    /// Whether at least one accessibility check or finding has been recorded.
+    #[must_use]
+    pub fn is_measured(&self) -> bool {
+        self.measured
+            || !self.issues.is_empty()
+            || self.contrast.pairs_analyzed > 0
+            || !self.has_focus_indicators
+            || !self.respects_reduced_motion
+            || !self.keyboard_issues.is_empty()
     }
 
     /// Check if the audit passes
@@ -241,6 +286,7 @@ impl AccessibilityAudit {
     /// Check markup for accessible names/labels (WCAG 1.1.1, 4.1.2) and
     /// heading order (WCAG 1.3.1). Slice 1 of the axe-parity rules (#7555).
     pub fn check_markup(&mut self, html: &str) {
+        self.measured = true;
         let mut found = Vec::new();
         let tags = scan_tags(html);
         markup_void_issues(&tags, &mut found);
@@ -257,6 +303,9 @@ impl AccessibilityAudit {
     /// that is below the minimum in either dimension. Non-finite sizes
     /// (`NaN`, `±inf`) are refused. Slice of #7889 / #7904.
     pub fn check_target_size(&mut self, targets: &[(f32, f32, &str)]) {
+        if !targets.is_empty() {
+            self.measured = true;
+        }
         for (width, height, context) in targets {
             let valid = width.is_finite()
                 && height.is_finite()
@@ -280,6 +329,7 @@ impl AccessibilityAudit {
     /// `role="main"`). No main landmark is a WCAG 2.4.1 bypass-blocks failure;
     /// more than one is a WCAG 1.3.1 structure failure. Slice of #7889.
     pub fn check_landmarks(&mut self, html: &str) {
+        self.measured = true;
         let tags = scan_tags(html);
         let mains = tags
             .iter()
@@ -312,6 +362,7 @@ impl AccessibilityAudit {
     /// order). `0` and `-1` are allowed. One Major issue per offending element.
     /// Slice of #7889.
     pub fn check_focus_order(&mut self, html: &str) {
+        self.measured = true;
         let tags = scan_tags(html);
         let mut found = Vec::new();
         for t in tags.iter().filter(|t| !t.closing) {
@@ -339,6 +390,9 @@ impl AccessibilityAudit {
     /// floor (`MIN_CONTRAST_NORMAL`). One Major issue is recorded per failing
     /// pair, carrying that pair's context. Slice of #7889.
     pub fn check_contrast(&mut self, pairs: &[(Color, Color, &str)]) {
+        if !pairs.is_empty() {
+            self.measured = true;
+        }
         for (fg, bg, context) in pairs {
             let before = self.contrast.failing_pairs.len();
             self.contrast.add_pair(*fg, *bg, *context);
@@ -358,16 +412,28 @@ impl AccessibilityAudit {
 
     /// Add an issue
     pub fn add_issue(&mut self, issue: AccessibilityIssue) {
+        self.measured = true;
         // Deduct points based on severity
-        let deduction = match issue.severity {
-            Severity::Critical => 30,
-            Severity::Major => 20,
-            Severity::Minor => 10,
-            Severity::Info => 0,
-        };
-        self.score = self.score.saturating_sub(deduction);
+        self.score = self
+            .score
+            .saturating_sub(severity_deduction(issue.severity));
         self.issues.push(issue);
     }
+}
+
+fn severity_deduction(severity: Severity) -> u8 {
+    match severity {
+        Severity::Critical => 30,
+        Severity::Major => 20,
+        Severity::Minor => 10,
+        Severity::Info => 0,
+    }
+}
+
+fn a11y_score_from_issues(issues: &[AccessibilityIssue]) -> u8 {
+    issues.iter().fold(100u8, |score, issue| {
+        score.saturating_sub(severity_deduction(issue.severity))
+    })
 }
 
 type CharIt<'a> = std::iter::Peekable<std::str::CharIndices<'a>>;
@@ -471,6 +537,8 @@ struct Tag<'a> {
     start: usize,
     end: usize,
     closing: bool,
+    self_closing: bool,
+    in_foreign: bool,
 }
 
 /// Read one tag whose `<` is at `start`; `it` is just after the `<`.
@@ -490,29 +558,335 @@ fn read_tag<'a>(html: &'a str, start: usize, it: &mut CharIt<'_>) -> Option<Tag<
         }
     }
     let gt = it.next()?.0;
+    let attrs = &html[attrs_start..gt];
     Some(Tag {
         name,
-        attrs: &html[attrs_start..gt],
+        attrs,
         text: &html[start..=gt],
         start,
         end: gt + 1,
         closing,
+        self_closing: !closing && attrs.trim_end().ends_with('/'),
+        in_foreign: false,
     })
 }
 
-/// Every tag in document order. A `<` not followed by a letter (or `/` and a
-/// letter), or a tag with no closing `>`, is text.
+fn comment_terminator_len(bytes: &[u8], i: usize) -> Option<usize> {
+    if bytes.get(i..i + 3) == Some(b"-->") {
+        Some(3)
+    } else if bytes.get(i..i + 4) == Some(b"--!>") {
+        Some(4)
+    } else {
+        None
+    }
+}
+
+/// If `html[start..]` begins an HTML comment (`<!--`), return the byte offset
+/// immediately after the comment end per HTML5 §13.2.5.42–50 (`<!-->`, `<!--->`,
+/// `-->`, `--!>`, or EOF when unterminated). Single forward scan: O(comment_len)
+/// for both `-->` and `--!>` endings.
+fn comment_end(html: &str, start: usize) -> Option<usize> {
+    let rest = html[start..].strip_prefix("<!--")?;
+    let body = start + 4;
+    if rest.starts_with('>') {
+        return Some(body + 1);
+    }
+    if rest.starts_with("->") {
+        return Some(body + 2);
+    }
+    let bytes = rest.as_bytes();
+    let end = (0..bytes.len())
+        .find_map(|i| comment_terminator_len(bytes, i).map(|len| i + len))
+        .unwrap_or(bytes.len());
+    Some(body + end)
+}
+
+fn is_raw_text_close(bytes: &[u8], i: usize, needle: &[u8]) -> bool {
+    let end = i + 2 + needle.len();
+    end < bytes.len()
+        && bytes[i] == b'<'
+        && bytes[i + 1] == b'/'
+        && bytes[i + 2..end].eq_ignore_ascii_case(needle)
+        && matches!(
+            bytes[end],
+            b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | 0x0c
+        )
+}
+
+/// Byte offset of the matching end tag for an HTML5 raw-text / RCDATA element
+/// (`<script>`, `<style>`, `<textarea>`, `<title>`, `<xmp>`, `<iframe>`,
+/// `<noembed>`, `<noframes>`; HTML5 §13.2.5.12–13), or `html.len()` if unclosed.
+fn raw_text_end(html: &str, start: usize, tag_name: &str) -> usize {
+    let bytes = html.as_bytes();
+    let needle = tag_name.as_bytes();
+    (start..bytes.len())
+        .find(|&i| is_raw_text_close(bytes, i, needle))
+        .unwrap_or(html.len())
+}
+
+fn skip_until_byte(it: &mut std::iter::Peekable<std::str::CharIndices<'_>>, target: usize) {
+    while it.next_if(|&(j, _)| j < target).is_some() {}
+}
+
+fn is_raw_text_opener(tag: &Tag<'_>, in_foreign: bool) -> bool {
+    !tag.closing
+        && !in_foreign
+        && matches!(
+            tag.name.as_str(),
+            "script" | "style" | "textarea" | "title" | "xmp" | "iframe" | "noembed" | "noframes"
+        )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForeignFrame {
+    Foreign(&'static str),
+    ForeignTemplate,
+    HtmlPoint(&'static str),
+}
+
+fn foreign_root_name(name: &str) -> Option<&'static str> {
+    match name {
+        "svg" => Some("svg"),
+        "math" => Some("math"),
+        _ => None,
+    }
+}
+
+/// HTML5 §13.2.6.5 HTML / MathML text integration points inside `<svg>`/`<math>`.
+const HTML_INTEGRATION_POINTS: &[(&str, &str)] = &[
+    ("svg", "foreignobject"),
+    ("svg", "desc"),
+    ("svg", "title"),
+    ("math", "mi"),
+    ("math", "mo"),
+    ("math", "mn"),
+    ("math", "ms"),
+    ("math", "mtext"),
+    ("math", "annotation-xml"),
+];
+
+fn html_integration_point(foreign_ns: &str, name: &str) -> Option<&'static str> {
+    HTML_INTEGRATION_POINTS
+        .iter()
+        .find_map(|&(ns, tag)| (ns == foreign_ns && tag == name).then_some(tag))
+}
+
+/// HTML5 §13.2.6.5 "in foreign content" breakout start tags.
+const FOREIGN_BREAKOUT_TAGS: &[&str] = &[
+    "b",
+    "big",
+    "blockquote",
+    "body",
+    "br",
+    "center",
+    "code",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "embed",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "hr",
+    "i",
+    "img",
+    "li",
+    "listing",
+    "menu",
+    "meta",
+    "nobr",
+    "ol",
+    "p",
+    "pre",
+    "ruby",
+    "s",
+    "small",
+    "span",
+    "strong",
+    "strike",
+    "sub",
+    "sup",
+    "table",
+    "tt",
+    "u",
+    "ul",
+    "var",
+];
+
+fn is_foreign_breakout(name: &str) -> bool {
+    FOREIGN_BREAKOUT_TAGS.contains(&name)
+}
+
+fn current_foreign_ns(stack: &[ForeignFrame]) -> Option<&'static str> {
+    for frame in stack.iter().rev() {
+        match frame {
+            ForeignFrame::Foreign(ns) => return Some(ns),
+            ForeignFrame::ForeignTemplate => {}
+            ForeignFrame::HtmlPoint(_) => return None,
+        }
+    }
+    None
+}
+
+fn pop_to_foreign(stack: &mut Vec<ForeignFrame>, target: &str) {
+    if let Some(pos) = stack
+        .iter()
+        .rposition(|f| matches!(f, ForeignFrame::Foreign(ns) if *ns == target))
+    {
+        stack.truncate(pos);
+    }
+}
+
+fn track_foreign_close(
+    tag: &mut Tag<'_>,
+    foreign_stack: &mut Vec<ForeignFrame>,
+    template_stacks: &mut Vec<usize>,
+) {
+    if tag.name == "template" {
+        if matches!(foreign_stack.last(), Some(ForeignFrame::ForeignTemplate)) {
+            foreign_stack.pop();
+            tag.in_foreign = true;
+            return;
+        }
+        if let Some(saved_len) = template_stacks.pop() {
+            foreign_stack.truncate(saved_len);
+            tag.in_foreign = false;
+            return;
+        }
+    }
+    if let Some(root) = foreign_root_name(&tag.name) {
+        pop_to_foreign(foreign_stack, root);
+    }
+    tag.in_foreign = current_foreign_ns(foreign_stack).is_some();
+}
+
+fn track_foreign_tag(
+    tag: &mut Tag<'_>,
+    foreign_stack: &mut Vec<ForeignFrame>,
+    template_stacks: &mut Vec<usize>,
+    ns: &str,
+) {
+    if !tag.closing && is_foreign_breakout(&tag.name) {
+        while matches!(
+            foreign_stack.last(),
+            Some(ForeignFrame::Foreign(_) | ForeignFrame::ForeignTemplate)
+        ) {
+            foreign_stack.pop();
+        }
+        tag.in_foreign = false;
+        return;
+    }
+    if tag.closing {
+        track_foreign_close(tag, foreign_stack, template_stacks);
+        return;
+    }
+    tag.in_foreign = true;
+    if tag.self_closing {
+        return;
+    }
+    if tag.name == "template" {
+        foreign_stack.push(ForeignFrame::ForeignTemplate);
+    } else if let Some(pt) = html_integration_point(ns, &tag.name) {
+        foreign_stack.push(ForeignFrame::HtmlPoint(pt));
+    } else if let Some(root) = foreign_root_name(&tag.name) {
+        foreign_stack.push(ForeignFrame::Foreign(root));
+    }
+}
+
+fn track_html_tag(
+    tag: &mut Tag<'_>,
+    foreign_stack: &mut Vec<ForeignFrame>,
+    template_stacks: &mut Vec<usize>,
+) -> bool {
+    if tag.name == "template" {
+        if tag.closing {
+            if let Some(saved_len) = template_stacks.pop() {
+                foreign_stack.truncate(saved_len);
+                tag.in_foreign = false;
+                return false;
+            }
+            tag.in_foreign = false;
+            return true;
+        }
+        template_stacks.push(foreign_stack.len());
+        tag.in_foreign = false;
+        return false;
+    }
+    if tag.closing {
+        if matches!(foreign_stack.last(), Some(ForeignFrame::HtmlPoint(pt)) if *pt == tag.name) {
+            foreign_stack.pop();
+            tag.in_foreign = false;
+        } else if let Some(root) = foreign_root_name(&tag.name) {
+            pop_to_foreign(foreign_stack, root);
+            tag.in_foreign = current_foreign_ns(foreign_stack).is_some();
+        } else {
+            tag.in_foreign = false;
+        }
+        return template_stacks.is_empty();
+    }
+    tag.in_foreign = false;
+    if !tag.self_closing {
+        if let Some(root) = foreign_root_name(&tag.name) {
+            foreign_stack.push(ForeignFrame::Foreign(root));
+        }
+    }
+    template_stacks.is_empty()
+}
+
+/// Update `<template>` and foreign (`<svg>`/`<math>`, including HTML integration
+/// points and HTML5 breakout tags) nesting state for `tag`, setting
+/// `tag.in_foreign` and returning `true` when `tag` is active (not inside an
+/// inert HTML `<template>`).
+fn track_tag_context(
+    tag: &mut Tag<'_>,
+    foreign_stack: &mut Vec<ForeignFrame>,
+    template_stacks: &mut Vec<usize>,
+) -> bool {
+    if let Some(ns) = current_foreign_ns(foreign_stack) {
+        let was_in_template = !template_stacks.is_empty();
+        track_foreign_tag(tag, foreign_stack, template_stacks, ns);
+        return !was_in_template && template_stacks.is_empty();
+    }
+    track_html_tag(tag, foreign_stack, template_stacks)
+}
+
+/// Every active tag in document order. HTML comments (`<!-- ... -->`, `<!-->`,
+/// `<!--->`, `--!>`), raw text/RCDATA inside `<script>`, `<style>`, `<textarea>`,
+/// `<title>`, `<xmp>`, `<iframe>`, `<noembed>`, and `<noframes>` elements (when
+/// in HTML parsing mode), inert HTML `<template>` subtrees, a `<` not followed
+/// by a letter (or `/` and a letter), or a tag with no closing `>`, are skipped.
 fn scan_tags(html: &str) -> Vec<Tag<'_>> {
     let mut tags = Vec::new();
+    let mut foreign_stack = Vec::new();
+    let mut template_stacks = Vec::new();
     let mut it = html.char_indices().peekable();
     while let Some((i, c)) = it.next() {
         if c != '<' {
             continue;
         }
+        if let Some(end_pos) = comment_end(html, i) {
+            skip_until_byte(&mut it, end_pos);
+            continue;
+        }
         let mut probe = it.clone();
-        if let Some(tag) = read_tag(html, i, &mut probe) {
+        let Some(mut tag) = read_tag(html, i, &mut probe) else {
+            continue;
+        };
+        let active = track_tag_context(&mut tag, &mut foreign_stack, &mut template_stacks);
+        let raw_end = is_raw_text_opener(&tag, tag.in_foreign)
+            .then(|| raw_text_end(html, tag.end, &tag.name));
+        if active {
             tags.push(tag);
-            it = probe;
+        }
+        it = probe;
+        if let Some(end_pos) = raw_end {
+            skip_until_byte(&mut it, end_pos);
         }
     }
     tags
@@ -561,14 +935,46 @@ fn markup_decode(text: &str) -> String {
     .into_owned()
 }
 
-/// `inner` with every tag removed.
-fn strip_tags(inner: &str) -> String {
-    let (mut out, mut pos) = (String::new(), 0);
-    for t in scan_tags(inner) {
-        out.push_str(&inner[pos..t.start]);
-        pos = t.end;
+fn skip_markup_at(
+    inner: &str,
+    i: usize,
+    it: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    foreign_stack: &mut Vec<ForeignFrame>,
+    template_stacks: &mut Vec<usize>,
+) -> bool {
+    if let Some(end_pos) = comment_end(inner, i) {
+        skip_until_byte(it, end_pos);
+        return true;
     }
-    out.push_str(&inner[pos..]);
+    let mut probe = it.clone();
+    let Some(mut tag) = read_tag(inner, i, &mut probe) else {
+        return false;
+    };
+    let _ = track_tag_context(&mut tag, foreign_stack, template_stacks);
+    let raw_end =
+        is_raw_text_opener(&tag, tag.in_foreign).then(|| raw_text_end(inner, tag.end, &tag.name));
+    *it = probe;
+    if let Some(end_pos) = raw_end {
+        skip_until_byte(it, end_pos);
+    }
+    true
+}
+
+/// `inner` with every tag, HTML comment, inert `<template>` subtree, and HTML
+/// raw-text element body removed.
+fn strip_tags(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut foreign_stack = Vec::new();
+    let mut template_stacks = Vec::new();
+    let mut it = inner.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        if c == '<' && skip_markup_at(inner, i, &mut it, &mut foreign_stack, &mut template_stacks) {
+            continue;
+        }
+        if template_stacks.is_empty() {
+            out.push(c);
+        }
+    }
     out
 }
 
@@ -883,6 +1289,9 @@ impl AccessibilityValidator {
         // Contrast analysis
         if self.config.check_contrast {
             audit.contrast = self.analyze_contrast(colors);
+            if !colors.is_empty() {
+                audit.measured = true;
+            }
             if !audit.contrast.passes_wcag_aa {
                 audit.add_issue(
                     AccessibilityIssue::new(
@@ -896,29 +1305,40 @@ impl AccessibilityValidator {
         }
 
         // Focus indicators
-        if self.config.check_focus && !has_focus_indicators {
-            audit.has_focus_indicators = false;
-            audit.add_issue(
-                AccessibilityIssue::new(
-                    "2.4.7",
-                    "Focus indicators are not visible",
-                    Severity::Critical,
-                )
-                .with_fix("Add visible focus styles using :focus-visible"),
-            );
+        if self.config.check_focus {
+            audit.measured = true;
+            if !has_focus_indicators {
+                audit.has_focus_indicators = false;
+                audit.add_issue(
+                    AccessibilityIssue::new(
+                        "2.4.7",
+                        "Focus indicators are not visible",
+                        Severity::Critical,
+                    )
+                    .with_fix("Add visible focus styles using :focus-visible"),
+                );
+            }
         }
 
         // Reduced motion
-        if self.config.check_reduced_motion && !respects_reduced_motion {
-            audit.respects_reduced_motion = false;
-            audit.add_issue(
-                AccessibilityIssue::new(
-                    "2.3.3",
-                    "Animations do not respect prefers-reduced-motion",
-                    Severity::Major,
-                )
-                .with_fix("Check prefers-reduced-motion media query and disable animations"),
-            );
+        if self.config.check_reduced_motion {
+            audit.measured = true;
+            if !respects_reduced_motion {
+                audit.respects_reduced_motion = false;
+                audit.add_issue(
+                    AccessibilityIssue::new(
+                        "2.3.3",
+                        "Animations do not respect prefers-reduced-motion",
+                        Severity::Major,
+                    )
+                    .with_fix("Check prefers-reduced-motion media query and disable animations"),
+                );
+            }
+        }
+
+        // Keyboard navigation
+        if self.config.check_keyboard {
+            audit.measured = true;
         }
 
         audit
@@ -1008,6 +1428,157 @@ impl FlashDetector {
             warning,
         }
     }
+}
+
+/// Outcome of a single weighted SEO audit check (#7556).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeoCheck {
+    pub id: &'static str,
+    pub weight: u8,
+    pub passed: bool,
+}
+
+/// Deterministic Lighthouse-equivalent SEO audit result (0-100, #7556).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeoAudit {
+    pub checks: Vec<SeoCheck>,
+    pub score: u8,
+}
+
+impl SeoAudit {
+    /// Run all documented SEO checks against `html` and compute the weighted score.
+    #[must_use]
+    pub fn run(html: &str) -> Self {
+        let tags = scan_tags(html);
+        let outcomes = [
+            seo_title_present(html, &tags),
+            meta_content(&tags, "description").is_some_and(|c| {
+                (SEO_META_DESC_MIN_LEN..=SEO_META_DESC_MAX_LEN)
+                    .contains(&markup_decode(&c).trim().chars().count())
+            }),
+            tags.iter().filter(|t| !t.closing && t.name == "h1").count() == 1,
+            tags.iter()
+                .filter(|t| !t.closing && t.name == "html")
+                .any(|t| markup_attr(t.attrs, "lang").is_some_and(|v| !v.trim().is_empty())),
+            meta_content(&tags, "viewport").is_some_and(|c| viewport_has_valid_width(&c)),
+            tags.iter()
+                .filter(|t| !t.closing && t.name == "img")
+                .all(|t| markup_attr(t.attrs, "alt").is_some() || img_exempt(t.attrs)),
+        ];
+        let checks: Vec<SeoCheck> = SEO_AUDIT_WEIGHTS
+            .iter()
+            .zip(outcomes)
+            .map(|(&(id, weight), passed)| SeoCheck { id, weight, passed })
+            .collect();
+        let score = seo_score_from_checks(&checks);
+        Self { checks, score }
+    }
+
+    /// True when at least one weighted SEO check ran and every check passed.
+    #[must_use]
+    pub fn passes(&self) -> bool {
+        !self.checks.is_empty()
+            && self.checks.iter().any(|c| c.weight > 0)
+            && self.checks.iter().all(|c| c.passed)
+    }
+}
+
+fn seo_score_from_checks(checks: &[SeoCheck]) -> u8 {
+    let earned: u32 = checks
+        .iter()
+        .filter(|c| c.passed)
+        .map(|c| u32::from(c.weight))
+        .sum();
+    let total: u32 = checks.iter().map(|c| u32::from(c.weight)).sum();
+    if total == 0 {
+        return 0;
+    }
+    u8::try_from(earned * 100 / total).unwrap_or(100)
+}
+
+fn viewport_has_valid_width(content: &str) -> bool {
+    content.split([',', ';']).any(|part| {
+        let Some((key, val)) = part.split_once('=') else {
+            return false;
+        };
+        if !key.trim().eq_ignore_ascii_case("width") {
+            return false;
+        }
+        let val = val.trim();
+        val.eq_ignore_ascii_case("device-width")
+            || val.parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0)
+    })
+}
+
+/// Weighted accessibility, SEO, and combined category scores (0-100, #7556).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CategoryScores {
+    pub accessibility: u8,
+    pub seo: u8,
+    pub combined: u8,
+}
+
+impl CategoryScores {
+    /// Combine an `AccessibilityAudit` and `SeoAudit` using the documented category weights.
+    ///
+    /// An unmeasured `AccessibilityAudit` (no checks or findings recorded) or an empty
+    /// `SeoAudit` contributes `0` rather than a default `100`. Category scores are derived
+    /// from the recorded `issues` / `checks`, so a stale or forged public `score` field cannot
+    /// raise them.
+    ///
+    /// Trust model: `issues` and `checks` are public `Vec`s and are trusted as recorded. A
+    /// caller that clears `issues` or flips `checks[i].passed` is not detected; audits are
+    /// meant to be produced by `run` / `check_*` / `audit_html`, not hand-edited.
+    #[must_use]
+    pub fn from_audits(a11y: &AccessibilityAudit, seo: &SeoAudit) -> Self {
+        let accessibility = if a11y.is_measured() {
+            a11y_score_from_issues(&a11y.issues).min(a11y.score)
+        } else {
+            0
+        };
+        let seo_score = seo_score_from_checks(&seo.checks);
+        let num = u16::from(accessibility) * u16::from(ACCESSIBILITY_CATEGORY_WEIGHT)
+            + u16::from(seo_score) * u16::from(SEO_CATEGORY_WEIGHT);
+        let den = u16::from(ACCESSIBILITY_CATEGORY_WEIGHT) + u16::from(SEO_CATEGORY_WEIGHT);
+        Self {
+            accessibility,
+            seo: seo_score,
+            combined: u8::try_from(num / den).unwrap_or(100),
+        }
+    }
+
+    /// Run HTML accessibility checks (markup, landmarks, focus order) and SEO audit on `html`.
+    #[must_use]
+    pub fn audit_html(html: &str) -> Self {
+        let mut a11y = AccessibilityAudit::new();
+        a11y.check_markup(html);
+        a11y.check_landmarks(html);
+        a11y.check_focus_order(html);
+        Self::from_audits(&a11y, &SeoAudit::run(html))
+    }
+}
+
+fn seo_title_present(html: &str, tags: &[Tag<'_>]) -> bool {
+    tags.iter().enumerate().any(|(i, open)| {
+        !open.in_foreign
+            && !open.closing
+            && open.name == "title"
+            && tags[i + 1..]
+                .iter()
+                .find(|c| !c.in_foreign && c.closing && c.name == "title")
+                .is_some_and(|close| {
+                    !markup_decode(&html[open.end..close.start])
+                        .trim()
+                        .is_empty()
+                })
+    })
+}
+
+fn meta_content(tags: &[Tag<'_>], name: &str) -> Option<String> {
+    tags.iter()
+        .filter(|t| !t.closing && t.name == "meta")
+        .find(|t| markup_attr(t.attrs, "name").is_some_and(|n| n.trim().eq_ignore_ascii_case(name)))
+        .and_then(|t| markup_attr(t.attrs, "content"))
 }
 
 #[cfg(test)]
@@ -2455,5 +3026,814 @@ mod focus_order_rule_tests {
         b.check_focus_order(html);
         assert_eq!(a.score, b.score);
         assert_eq!(a.issues.len(), b.issues.len());
+    }
+}
+
+#[cfg(test)]
+mod seo_and_category_score_tests {
+    use super::*;
+
+    const CLEAN: &str = concat!(
+        r#"<!doctype html><html lang="en"><head>"#,
+        r#"<title>Probar Demo</title>"#,
+        r#"<meta name="description" content="A clean test fixture page used to verify deterministic accessibility and SEO scoring in Probar.">"#,
+        r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#,
+        r#"</head><body><main><h1>Probar</h1><img src="a.png" alt="Logo"></main></body></html>"#,
+    );
+
+    #[test]
+    fn seo_weights_sum_to_100_and_clean_page_scores_100() {
+        let seo_sum: u16 = SEO_AUDIT_WEIGHTS.iter().map(|(_, w)| u16::from(*w)).sum();
+        assert_eq!(seo_sum, 100);
+        assert_eq!(
+            u16::from(ACCESSIBILITY_CATEGORY_WEIGHT) + u16::from(SEO_CATEGORY_WEIGHT),
+            100
+        );
+        let seo = SeoAudit::run(CLEAN);
+        assert_eq!(seo.score, 100);
+        assert!(seo.passes());
+        assert_eq!(seo.checks.len(), SEO_AUDIT_WEIGHTS.len());
+        assert_eq!(
+            CategoryScores::audit_html(CLEAN),
+            CategoryScores {
+                accessibility: 100,
+                seo: 100,
+                combined: 100
+            }
+        );
+    }
+
+    #[test]
+    fn seo_planted_failure_of_each_audit_lowers_score() {
+        let short = "x".repeat(SEO_META_DESC_MIN_LEN - 1);
+        let long = "x".repeat(SEO_META_DESC_MAX_LEN + 1);
+        let desc = r#"<meta name="description" content="A clean test fixture page used to verify deterministic accessibility and SEO scoring in Probar.">"#;
+        let vp = r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#;
+        let cases: Vec<(&str, u8, String)> = vec![
+            (
+                "title-present",
+                20,
+                CLEAN.replace("<title>Probar Demo</title>", ""),
+            ),
+            ("title-present", 20, CLEAN.replace("Probar Demo", "&nbsp;")),
+            ("meta-description", 20, CLEAN.replace(desc, "")),
+            (
+                "meta-description",
+                20,
+                CLEAN.replace(
+                    desc,
+                    &format!(r#"<meta name="description" content="{short}">"#),
+                ),
+            ),
+            (
+                "meta-description",
+                20,
+                CLEAN.replace(
+                    desc,
+                    &format!(r#"<meta name="description" content="{long}">"#),
+                ),
+            ),
+            (
+                "single-h1",
+                15,
+                CLEAN.replace("<h1>Probar</h1>", "<p>No heading</p>"),
+            ),
+            (
+                "single-h1",
+                15,
+                CLEAN.replace("<h1>Probar</h1>", "<h1>A</h1><h1>B</h1>"),
+            ),
+            ("html-lang", 15, CLEAN.replace(r#" lang="en""#, "")),
+            (
+                "html-lang",
+                15,
+                CLEAN.replace(r#"lang="en""#, r#"lang="  ""#),
+            ),
+            ("viewport-meta", 15, CLEAN.replace(vp, "")),
+            (
+                "viewport-meta",
+                15,
+                CLEAN.replace("width=device-width, ", ""),
+            ),
+            ("image-alts", 15, CLEAN.replace(r#" alt="Logo""#, "")),
+        ];
+        for (id, weight, html) in cases {
+            let seo = SeoAudit::run(&html);
+            assert_eq!(seo.score, 100 - weight, "{id}: {:?}", seo.checks);
+            assert!(!seo.passes());
+            assert!(seo.checks.iter().any(|c| c.id == id && !c.passed), "{id}");
+            assert!(CategoryScores::audit_html(&html).combined < 100, "{id}");
+        }
+    }
+
+    #[test]
+    fn a11y_planted_failure_lowers_combined_score() {
+        let no_main = CLEAN
+            .replace("<main>", "<div>")
+            .replace("</main>", "</div>");
+        let cat = CategoryScores::audit_html(&no_main);
+        assert_eq!(cat.seo, 100);
+        assert!(cat.accessibility < 100 && cat.combined < 100);
+        let mut a11y = AccessibilityAudit::new();
+        a11y.check_contrast(&[(
+            Color::new(0x99, 0x99, 0x99),
+            Color::new(255, 255, 255),
+            "hint",
+        )]);
+        let from_audits = CategoryScores::from_audits(&a11y, &SeoAudit::run(CLEAN));
+        assert_eq!(from_audits.seo, 100);
+        assert!(from_audits.accessibility < 100 && from_audits.combined < 100);
+    }
+
+    #[test]
+    fn seo_and_combined_same_page_same_score_twice() {
+        let partial = CLEAN
+            .replace("<title>Probar Demo</title>", "")
+            .replace("<main>", "<div>")
+            .replace("</main>", "</div>");
+        let cases: &[(&str, CategoryScores)] = &[
+            (
+                CLEAN,
+                CategoryScores {
+                    accessibility: 100,
+                    seo: 100,
+                    combined: 100,
+                },
+            ),
+            (
+                &partial,
+                CategoryScores {
+                    accessibility: 80,
+                    seo: 80,
+                    combined: 80,
+                },
+            ),
+            (
+                r#"<div><img src="x.png"></div>"#,
+                CategoryScores {
+                    accessibility: 50,
+                    seo: 0,
+                    combined: 25,
+                },
+            ),
+        ];
+        for (html, expected) in cases {
+            let s1 = SeoAudit::run(html);
+            let s2 = SeoAudit::run(html);
+            assert_eq!(s1, s2);
+            let c1 = CategoryScores::audit_html(html);
+            let c2 = CategoryScores::audit_html(html);
+            assert_eq!(c1, c2);
+            assert_eq!(c1, *expected);
+        }
+    }
+
+    #[test]
+    fn seo_all_failing_scores_zero_and_decorative_img_passes() {
+        let bad = SeoAudit::run(r#"<div><img src="x.png"></div>"#);
+        assert_eq!(bad.score, 0);
+        assert!(!bad.passes());
+        let decorative = CLEAN.replace(
+            r#"<img src="a.png" alt="Logo">"#,
+            r#"<img src="a.png" alt=""><img src="b.png" role="presentation">"#,
+        );
+        assert_eq!(SeoAudit::run(&decorative).score, 100);
+    }
+
+    #[test]
+    fn unrun_a11y_audit_does_not_score_100_or_inflate_combined() {
+        let bad = SeoAudit::run(r#"<div><img src="x.png"></div>"#);
+        assert_eq!(bad.score, 0);
+        let unrun = AccessibilityAudit::new();
+        let scores = CategoryScores::from_audits(&unrun, &bad);
+        assert_eq!(scores.accessibility, 0);
+        assert_eq!(scores.seo, 0);
+        assert_eq!(scores.combined, 0);
+
+        let clean_seo = SeoAudit::run(CLEAN);
+        let half = CategoryScores::from_audits(&unrun, &clean_seo);
+        assert_eq!(half.accessibility, 0);
+        assert_eq!(half.seo, 100);
+        assert_eq!(half.combined, 50);
+
+        // Empty-slice checks measure nothing and must not credit 100.
+        let mut empty_checks = AccessibilityAudit::new();
+        empty_checks.check_contrast(&[]);
+        empty_checks.check_target_size(&[]);
+        assert_eq!(CategoryScores::from_audits(&empty_checks, &bad).combined, 0);
+
+        // Validator with all checks disabled measures nothing.
+        let disabled = AccessibilityValidator::with_config(AccessibilityConfig {
+            check_contrast: false,
+            check_focus: false,
+            check_reduced_motion: false,
+            check_keyboard: false,
+            ..Default::default()
+        });
+        let unmeasured_validator = disabled.audit(&[], true, true);
+        assert_eq!(
+            CategoryScores::from_audits(&unmeasured_validator, &bad).combined,
+            0
+        );
+
+        // Once a real check runs and passes, from_audits credits 100.
+        let mut measured = AccessibilityAudit::new();
+        measured.check_contrast(&[(Color::new(0, 0, 0), Color::new(255, 255, 255), "body")]);
+        assert_eq!(
+            CategoryScores::from_audits(&measured, &clean_seo),
+            CategoryScores {
+                accessibility: 100,
+                seo: 100,
+                combined: 100,
+            }
+        );
+
+        // Validator with default checks enabled is measured.
+        let measured_validator = AccessibilityValidator::new().audit(
+            &[(Color::new(0, 0, 0), Color::new(255, 255, 255), "body")],
+            true,
+            true,
+        );
+        assert_eq!(
+            CategoryScores::from_audits(&measured_validator, &clean_seo),
+            CategoryScores {
+                accessibility: 100,
+                seo: 100,
+                combined: 100,
+            }
+        );
+
+        // An unrun SeoAudit (empty checks) must not pass or credit 100.
+        let empty_seo = SeoAudit {
+            checks: Vec::new(),
+            score: 100,
+        };
+        assert!(!empty_seo.passes());
+        assert_eq!(
+            CategoryScores::from_audits(&measured, &empty_seo),
+            CategoryScores {
+                accessibility: 100,
+                seo: 0,
+                combined: 50,
+            }
+        );
+    }
+
+    #[test]
+    fn commented_out_tags_are_not_credited() {
+        let commented_title = CLEAN.replace(
+            "<title>Probar Demo</title>",
+            "<!--<title>Probar Demo</title>-->",
+        );
+        let seo = SeoAudit::run(&commented_title);
+        assert_eq!(seo.score, 80, "{:?}", seo.checks);
+        assert!(seo
+            .checks
+            .iter()
+            .any(|c| c.id == "title-present" && !c.passed));
+
+        let commented_h1 = CLEAN.replace("<h1>Probar</h1>", "<!--<h1>Probar</h1>-->");
+        assert!(SeoAudit::run(&commented_h1)
+            .checks
+            .iter()
+            .any(|c| c.id == "single-h1" && !c.passed));
+
+        let commented_main = CLEAN
+            .replace("<main>", "<!--<main>-->")
+            .replace("</main>", "<!--</main>-->");
+        assert!(CategoryScores::audit_html(&commented_main).accessibility < 100);
+
+        let extra_commented = format!(r#"{CLEAN}<!-- <h1>Extra</h1><img src="x.png"> -->"#);
+        assert_eq!(
+            CategoryScores::audit_html(&extra_commented),
+            CategoryScores {
+                accessibility: 100,
+                seo: 100,
+                combined: 100,
+            }
+        );
+
+        let unterminated = CLEAN.replace(
+            "<title>Probar Demo</title>",
+            "<!--<title>Probar Demo</title>",
+        );
+        assert!(SeoAudit::run(&unterminated)
+            .checks
+            .iter()
+            .any(|c| c.id == "title-present" && !c.passed));
+    }
+
+    #[test]
+    fn html5_comment_end_forms_do_not_hide_live_tags() {
+        // HTML5 §13.2.5.42–50: <!-->, <!--->, <!---->, <!----!>, and --!> close comments.
+        for html in [
+            r#"<!--><img src="x.png">"#,
+            r#"<!---><img src="x.png">"#,
+            r#"<!----><img src="x.png">"#,
+            r#"<!----!><img src="x.png">"#,
+            r#"<!-- x --!><img src="x.png"><!-- y -->"#,
+        ] {
+            let seo = SeoAudit::run(html);
+            assert!(
+                seo.checks.iter().any(|c| c.id == "image-alts" && !c.passed),
+                "image-alts should fail for {html}"
+            );
+            let mut a11y = AccessibilityAudit::new();
+            a11y.check_markup(html);
+            assert_eq!(
+                a11y.issues.len(),
+                1,
+                "check_markup should flag missing alt for {html}: {:?}",
+                a11y.issues
+            );
+        }
+
+        // Same check for nameless buttons after abrupt/bang comment closes.
+        for html in [
+            "<!--><button></button>",
+            "<!---><button></button>",
+            "<!-- x --!><button></button><!-- y -->",
+        ] {
+            let mut a11y = AccessibilityAudit::new();
+            a11y.check_markup(html);
+            assert_eq!(a11y.issues.len(), 1, "{html}: {:?}", a11y.issues);
+        }
+
+        // Single dash before `!>` (`<!---!>`) does NOT close an HTML5 comment.
+        let mut unclosed = AccessibilityAudit::new();
+        unclosed.check_markup(r#"<!---!><img src="x.png">"#);
+        assert!(unclosed.issues.is_empty(), "{:?}", unclosed.issues);
+    }
+
+    #[test]
+    fn comment_opener_inside_attribute_value_does_not_hide_live_tags() {
+        // `<!--` inside a quoted attribute value is not a comment (HTML5 tokenizer: attribute
+        // value state), so the `<img>` after it is live markup and must still fail.
+        for html in [
+            r#"<html lang="en"><body><main><p title="<!--"></p><img src="a.png"></main></body></html>"#,
+            r#"<p title='<!--'></p><img src="a.png">"#,
+            r#"<a href=x title="<!-- --!>"></a><img src="a.png">"#,
+        ] {
+            let seo = SeoAudit::run(html);
+            assert!(
+                seo.checks.iter().any(|c| c.id == "image-alts" && !c.passed),
+                "image-alts should fail for {html}"
+            );
+            let mut a11y = AccessibilityAudit::new();
+            a11y.check_markup(html);
+            assert_eq!(a11y.issues.len(), 1, "{html}: {:?}", a11y.issues);
+            assert!(scan_tags(html).iter().any(|t| t.name == "img"), "{html}");
+        }
+        let scores = CategoryScores::audit_html(
+            r#"<html><body><main><p title="<!--"></p><img src="a.png"></main></body></html>"#,
+        );
+        assert!(scores.accessibility < 100, "{scores:?}");
+        assert!(scores.combined < 100, "{scores:?}");
+    }
+
+    #[test]
+    fn viewport_width_directive_rejects_substrings_and_non_positive_values() {
+        let vp = r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#;
+        for bad_content in [
+            "min-width=0",
+            "maximum-width=1",
+            "width=0",
+            "width=-100",
+            "width=NaN",
+            "width=inf",
+            "width=",
+            "width=auto",
+        ] {
+            let html = CLEAN.replace(
+                vp,
+                &format!(r#"<meta name="viewport" content="{bad_content}">"#),
+            );
+            let seo = SeoAudit::run(&html);
+            assert_eq!(seo.score, 85, "{bad_content}: {:?}", seo.checks);
+            assert!(
+                seo.checks
+                    .iter()
+                    .any(|c| c.id == "viewport-meta" && !c.passed),
+                "{bad_content}"
+            );
+        }
+
+        for good_content in [
+            "width=device-width, initial-scale=1",
+            "initial-scale=1; WIDTH = 320",
+            "width=1024",
+        ] {
+            let html = CLEAN.replace(
+                vp,
+                &format!(r#"<meta name="viewport" content="{good_content}">"#),
+            );
+            let seo = SeoAudit::run(&html);
+            assert_eq!(seo.score, 100, "{good_content}: {:?}", seo.checks);
+        }
+    }
+
+    #[test]
+    fn from_audits_ignores_forged_public_score_fields() {
+        let mut measured_clean = AccessibilityAudit::new();
+        measured_clean.check_contrast(&[(Color::new(0, 0, 0), Color::new(255, 255, 255), "body")]);
+
+        // Forged SeoAudit with failing checks but score set to 100.
+        let mut forged_seo = SeoAudit::run(r#"<div><img src="x.png"></div>"#);
+        forged_seo.score = 100;
+        assert!(!forged_seo.passes());
+        let scores = CategoryScores::from_audits(&measured_clean, &forged_seo);
+        assert_eq!(scores.seo, 0);
+        assert_eq!(scores.combined, 50);
+
+        // Forged AccessibilityAudit with a Critical issue but score raised back to 100.
+        let mut forged_a11y = AccessibilityAudit::new();
+        forged_a11y.add_issue(AccessibilityIssue::new(
+            "2.4.7",
+            "No focus",
+            Severity::Critical,
+        ));
+        forged_a11y.score = 100;
+        let clean_seo = SeoAudit::run(CLEAN);
+        let scores_a11y = CategoryScores::from_audits(&forged_a11y, &clean_seo);
+        assert_eq!(scores_a11y.accessibility, 70);
+        assert_eq!(scores_a11y.seo, 100);
+        assert_eq!(scores_a11y.combined, 85);
+
+        // Zero-weight checks cannot pass or score 100.
+        let zero_weight_seo = SeoAudit {
+            checks: vec![SeoCheck {
+                id: "zero",
+                weight: 0,
+                passed: true,
+            }],
+            score: 100,
+        };
+        assert!(!zero_weight_seo.passes());
+        assert_eq!(
+            CategoryScores::from_audits(&measured_clean, &zero_weight_seo).seo,
+            0
+        );
+
+        // All weighted checks passing -> passes() does not rely on a stale score field.
+        let mut passing_stale_score = SeoAudit::run(CLEAN);
+        passing_stale_score.score = 0;
+        assert!(passing_stale_score.passes());
+        assert_eq!(
+            CategoryScores::from_audits(&measured_clean, &passing_stale_score).seo,
+            100
+        );
+    }
+
+    #[test]
+    fn raw_text_script_and_style_comment_openers_do_not_hide_following_markup() {
+        let html = r#"<!doctype html><html lang="en"><head>
+<script>const marker = "<!--"; const tag = "<title>fake</title>";</script>
+<style>/* <!-- unterminated inside style */ .a { color: red; }</style>
+<title>Real Page Title</title>
+<meta name="description" content="A clean test fixture page used to verify deterministic accessibility and SEO scoring in Probar.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="canonical" href="https://example.com/">
+</head><body><main><h1>Real Heading</h1><img src="missing-alt.png"></main></body></html>"#;
+
+        let mut a11y = AccessibilityAudit::new();
+        a11y.check_markup(html);
+        assert!(
+            a11y.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+            "missing-alt <img> after <script>/<style> containing `<!--` must still be audited"
+        );
+        let seo = SeoAudit::run(html);
+        assert!(
+            seo.checks
+                .iter()
+                .find(|c| c.id == "title-present")
+                .is_some_and(|c| c.passed),
+            "SEO title-present check must see real <title> after <script>/<style>"
+        );
+        assert!(
+            seo.checks
+                .iter()
+                .find(|c| c.id == "image-alts")
+                .is_some_and(|c| !c.passed),
+            "SEO image-alts check must still catch missing-alt <img> after <script>/<style>"
+        );
+        // HTML5 ignores trailing `/` on HTML <script>/<style> (and unquoted URLs ending in `/`),
+        // and <textarea> RCDATA must not treat `<!--` as an HTML comment either.
+        for raw_case in [
+            r#"<script/>var a="<!--";</script><img src="a.png">"#,
+            r#"<script data-base=/a/>var a="<!--";</script><img src="a.png">"#,
+            r#"<textarea><!--</textarea><img src="a.png">"#,
+        ] {
+            let mut raw_a11y = AccessibilityAudit::new();
+            raw_a11y.check_markup(raw_case);
+            assert!(
+                raw_a11y.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                "case `{raw_case}` must still audit following <img>"
+            );
+        }
+    }
+
+    #[test]
+    fn comment_end_handles_many_standard_and_bang_closed_comments() {
+        for (comment, expected_end) in [("<!-- x -->", 10), ("<!-- x --!>", 11)] {
+            let mut html = String::with_capacity(comment.len() * 20_000 + 32);
+            for _ in 0..20_000 {
+                html.push_str(comment);
+            }
+            html.push_str(r#"<img src="x.png">"#);
+            assert_eq!(comment_end(&html, 0), Some(expected_end));
+            let tags = scan_tags(&html);
+            assert_eq!(tags.len(), 1);
+            assert_eq!(tags[0].name, "img");
+        }
+        // Verify `--!>` earlier than `-->` still closes first.
+        let mixed = "<!-- a --!><img src='ok.png'><!-- b -->";
+        let mixed_tags = scan_tags(mixed);
+        assert_eq!(mixed_tags.len(), 1);
+        assert_eq!(mixed_tags[0].name, "img");
+    }
+
+    #[test]
+    fn check_target_size_marks_measured_for_non_empty_passing_targets() {
+        let mut audit = AccessibilityAudit::new();
+        assert!(!audit.is_measured());
+        audit.check_target_size(&[(44.0, 44.0, "primary-button")]);
+        assert!(audit.is_measured());
+        assert!(audit.passes());
+        assert!(audit.issues.is_empty());
+    }
+
+    #[test]
+    fn foreign_self_close_title_rcdata_comment_button_and_template_edge_cases() {
+        // 1. Foreign (<svg>/<math>) tags are never HTML raw-text/RCDATA: neither
+        //    self-closing <style/>/<script/> nor normal <title>/<style> hides markup.
+        for svg_case in [
+            r#"<svg><style/></svg><img src="x.png">"#,
+            r#"<svg><script/></svg><img src="x.png">"#,
+            r#"<math><style/></math><img src="x.png">"#,
+            r#"<svg><title><img src="x.png"></title></svg>"#,
+            r#"<svg><style><!--</style><img src="x.png">-->"#,
+        ] {
+            let mut a11y = AccessibilityAudit::new();
+            a11y.check_markup(svg_case);
+            if svg_case.contains("<!--") {
+                assert!(
+                    a11y.issues.is_empty(),
+                    "foreign <svg><style><!--...--> must treat comment as real comment"
+                );
+            } else {
+                assert!(
+                    a11y.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                    "foreign tag case `{svg_case}` must not hide <img>"
+                );
+            }
+        }
+
+        // 2. HTML5 raw-text / RCDATA elements (<title>, <xmp>, <iframe>, <noembed>, <noframes>):
+        //    `<!--` inside them is literal content, not an HTML comment opener.
+        for raw_case in [
+            r#"<!doctype html><html lang="en"><head><title><!--</title></head><body><img src="x.png"></body></html>"#,
+            r#"<xmp><!--</xmp><img src="x.png">"#,
+            r#"<iframe><!--</iframe><img src="x.png">"#,
+            r#"<noembed><!--</noembed><img src="x.png">"#,
+            r#"<noframes><!--</noframes><img src="x.png">"#,
+        ] {
+            let mut a11y_raw = AccessibilityAudit::new();
+            a11y_raw.check_markup(raw_case);
+            assert!(
+                a11y_raw.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                "raw-text/RCDATA case `{raw_case}` must not hide following <img>"
+            );
+        }
+
+        // 3. SVG <title> must not satisfy document SEO title-present.
+        let svg_only_title = CLEAN.replace(
+            "<title>Probar Demo</title>",
+            "<svg><title>icon</title></svg>",
+        );
+        assert_ne!(
+            svg_only_title, CLEAN,
+            "fixture must contain <title>Probar Demo</title>"
+        );
+        let seo_svg = SeoAudit::run(&svg_only_title);
+        assert!(
+            seo_svg
+                .checks
+                .iter()
+                .find(|c| c.id == "title-present")
+                .is_some_and(|c| !c.passed),
+            "SVG <title> must not satisfy document title-present"
+        );
+
+        // 4. HTML comments inside <button>/<a> do not count as accessible names.
+        for empty_btn in [
+            "<button><!----></button>",
+            r#"<a href="/go"><!-- placeholder --></a>"#,
+        ] {
+            let mut a11y_btn = AccessibilityAudit::new();
+            a11y_btn.check_markup(empty_btn);
+            assert!(
+                a11y_btn.issues.iter().any(|i| i.wcag_code == "4.1.2"),
+                "comment-only `{empty_btn}` must fail accessible-name check"
+            );
+        }
+
+        // 5. Inert <template> content must not satisfy landmarks or single-h1.
+        let template_html = r#"<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"><meta name="viewport" content="width=device-width"></head><body><template><main><h1>Inert</h1></main></template></body></html>"#;
+        let mut a11y_tpl = AccessibilityAudit::new();
+        a11y_tpl.check_landmarks(template_html);
+        assert!(
+            !a11y_tpl.issues.is_empty(),
+            "inert <template><main> must not satisfy main landmark"
+        );
+        let seo_tpl = SeoAudit::run(template_html);
+        assert!(
+            seo_tpl
+                .checks
+                .iter()
+                .find(|c| c.id == "single-h1")
+                .is_some_and(|c| !c.passed),
+            "inert <template><h1> must not satisfy single-h1"
+        );
+    }
+
+    #[test]
+    fn html_integration_points_and_breakout_tags_restore_html_mode() {
+        for integration_case in [
+            r#"<svg><foreignObject><style>/* <!-- */</style></foreignObject></svg><img src="x.png">"#,
+            r#"<svg><desc><style><!--</style><img src="x.png"></desc></svg>"#,
+            r#"<math><mtext><style><!--</style><img src="x.png"></mtext></math>"#,
+            r#"<math><annotation-xml><style><!--</style><img src="x.png"></annotation-xml></math>"#,
+        ] {
+            let mut a11y_int = AccessibilityAudit::new();
+            a11y_int.check_markup(integration_case);
+            assert!(
+                a11y_int.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                "HTML integration point `{integration_case}` must not hide <img>"
+            );
+            let seo_int = SeoAudit::run(integration_case);
+            assert!(
+                seo_int
+                    .checks
+                    .iter()
+                    .find(|c| c.id == "image-alts")
+                    .is_some_and(|c| !c.passed),
+                "HTML integration point `{integration_case}` must fail SEO image-alts"
+            );
+        }
+
+        let breakout_raw = r#"<svg><p><style><!--</style><img src="x.png">"#;
+        let mut a11y_bo = AccessibilityAudit::new();
+        a11y_bo.check_markup(breakout_raw);
+        assert!(
+            a11y_bo.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+            "breakout <p> after unclosed <svg> must restore HTML raw-text mode"
+        );
+        let breakout_title = r#"<!doctype html><html lang="en"><head><svg><p>unclosed</p><title>Doc Title</title></head><body><h1>Hi</h1></body></html>"#;
+        let seo_bo = SeoAudit::run(breakout_title);
+        assert!(
+            seo_bo
+                .checks
+                .iter()
+                .find(|c| c.id == "title-present")
+                .is_some_and(|c| c.passed),
+            "breakout <p> after unclosed <svg> must not mark later document <title> as foreign"
+        );
+
+        let foreign_tpl = r#"<svg><template><img src="x.png"></svg>"#;
+        let mut a11y_ftpl = AccessibilityAudit::new();
+        a11y_ftpl.check_markup(foreign_tpl);
+        assert!(
+            a11y_ftpl.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+            "foreign <svg><template> must not swallow following <img>"
+        );
+    }
+
+    #[test]
+    fn strip_tags_skips_inert_template_and_raw_text_and_keyboard_audit_is_measured() {
+        for hidden_name in [
+            r#"<a href="/x"><template>Go</template></a>"#,
+            r#"<button><template>OK</template></button>"#,
+            r#"<button><style>.x{color:red}</style></button>"#,
+            r#"<button><script>alert(1)</script></button>"#,
+        ] {
+            let mut a11y_hn = AccessibilityAudit::new();
+            a11y_hn.check_markup(hidden_name);
+            assert!(
+                a11y_hn.issues.iter().any(|i| i.wcag_code == "4.1.2"),
+                "inert/raw-text `{hidden_name}` must fail WCAG 4.1.2"
+            );
+        }
+        let mut a11y_svg_btn = AccessibilityAudit::new();
+        a11y_svg_btn.check_markup("<button><svg><title>Close</title></svg></button>");
+        assert!(
+            a11y_svg_btn.issues.is_empty(),
+            "SVG <title> inside <button> should remain an accessible name"
+        );
+
+        let kb_only = AccessibilityValidator::with_config(AccessibilityConfig {
+            check_contrast: false,
+            check_focus: false,
+            check_reduced_motion: false,
+            check_keyboard: true,
+            ..AccessibilityConfig::default()
+        });
+        let kb_audit = kb_only.audit(&[], true, true);
+        assert!(
+            kb_audit.is_measured(),
+            "keyboard-only audit must be marked measured"
+        );
+        let kb_scores = CategoryScores::from_audits(&kb_audit, &SeoAudit::run(CLEAN));
+        assert_eq!(kb_scores.accessibility, 100);
+
+        let mut manual = AccessibilityAudit::new();
+        assert!(!manual.is_measured());
+        manual.mark_measured();
+        assert!(manual.is_measured());
+    }
+
+    #[test]
+    fn template_raw_text_and_trailing_slash_edge_cases() {
+        // Raw-text elements inside <template> must skip literal "<template>" / "</template>".
+        for case in [
+            r#"<template><script>var s="<template>";</script></template><img src="x.png">"#,
+            r#"<template><script>var s="</template>";</script><h1>inert</h1></template><img src="x.png">"#,
+        ] {
+            let mut a11y = AccessibilityAudit::new();
+            a11y.check_markup(case);
+            assert!(
+                a11y.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                "raw-text inside <template> must not corrupt template depth: {case}"
+            );
+        }
+        let early_close = r#"<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"><meta name="viewport" content="width=device-width"></head><body><template><script>var s="</template>";</script><h1>inert</h1></template></body></html>"#;
+        let seo_ec = SeoAudit::run(early_close);
+        assert!(
+            seo_ec
+                .checks
+                .iter()
+                .find(|c| c.id == "single-h1")
+                .is_some_and(|c| !c.passed),
+            "literal </template> inside <script> must not close <template> early"
+        );
+
+        // HTML ignores trailing '/' on <template/> and unquoted slash attributes <template data-base=/a/>.
+        for slash_tpl in [
+            r#"<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"><meta name="viewport" content="width=device-width"></head><body><template/><h1>inert</h1></template></body></html>"#,
+            r#"<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"><meta name="viewport" content="width=device-width"></head><body><template data-base=/a/><h1>inert</h1></template></body></html>"#,
+        ] {
+            let seo_sl = SeoAudit::run(slash_tpl);
+            assert!(
+                seo_sl
+                    .checks
+                    .iter()
+                    .find(|c| c.id == "single-h1")
+                    .is_some_and(|c| !c.passed),
+                "HTML <template/> must still open an inert template: {slash_tpl}"
+            );
+        }
+
+        // Self-closed foreign elements inside <template> must not enter HTML raw-text mode or corrupt depth.
+        for foreign_in_tpl in [
+            r#"<template><svg><title/></svg></template><img src="x.png">"#,
+            r#"<template><svg><style/></svg></template><img src="x.png">"#,
+            r#"<template><svg><template/></svg></template><img src="x.png">"#,
+            r#"<template><svg></template><img src="x.png">"#,
+            r#"<template><svg><path></template><img src="x.png">"#,
+            r#"<template><svg><template></template></svg></template><img src="x.png">"#,
+        ] {
+            let mut a11y_ft = AccessibilityAudit::new();
+            a11y_ft.check_markup(foreign_in_tpl);
+            assert!(
+                a11y_ft.issues.iter().any(|i| i.wcag_code == "1.1.1"),
+                "foreign tag inside <template> must not swallow following <img>: {foreign_in_tpl}"
+            );
+        }
+        let unclosed_math_tpl = r#"<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"><meta name="viewport" content="width=device-width"></head><body><template><math><mrow></template><h1>Title</h1></body></html>"#;
+        assert!(
+            SeoAudit::run(unclosed_math_tpl)
+                .checks
+                .iter()
+                .find(|c| c.id == "single-h1")
+                .is_some_and(|c| c.passed),
+            "unclosed <math> inside <template> must still close on </template>"
+        );
+        // strip_tags: unclosed <svg> inside <template> closes on </template>, while paired foreign <template></template> stays inert.
+        let mut a11y_btn_ok = AccessibilityAudit::new();
+        a11y_btn_ok.check_markup("<button><template><svg></template>Go</button>");
+        assert!(
+            a11y_btn_ok.issues.is_empty(),
+            "text after </template> closing unclosed <svg> must remain visible"
+        );
+        let mut a11y_btn_hidden = AccessibilityAudit::new();
+        a11y_btn_hidden.check_markup(
+            "<button><template><svg><template></template>Hidden</svg></template></button>",
+        );
+        assert!(
+            a11y_btn_hidden
+                .issues
+                .iter()
+                .any(|i| i.wcag_code == "4.1.2"),
+            "inner foreign </template> must not end outer HTML <template>"
+        );
     }
 }
