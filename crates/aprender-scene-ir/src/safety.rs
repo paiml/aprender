@@ -42,9 +42,14 @@ pub enum AssetPathError {
     InvalidSegment,
 }
 
-/// A sandboxed relative asset path guaranteed to stay within `scene_root`.
+/// A relative asset path whose *string form* cannot name a location outside `scene_root`.
 ///
 /// Forbids absolute paths, `..`, `\`, NUL bytes, empty segments, and `.` segments.
+///
+/// This is a lexical check only. It does not touch the filesystem, so it cannot see a
+/// symlink under `scene_root` that points elsewhere. A loader that opens the path must
+/// still resolve it (for example with `canonicalize`) and confirm the result is under
+/// the canonical `scene_root` before reading.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SafeAssetPath(String);
 
