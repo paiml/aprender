@@ -12,8 +12,11 @@
 //! `"-inf"` or `"nan"` instead of being refused. Those strings appear only in the numeric
 //! keys of a bound rule (`value`, `measured`).
 //!
-//! In the text form each item stays on its own line: a control character inside a reported
-//! string is written escaped (`\n`), so a value cannot add a line of its own.
+//! In the text form each item stays on its own line, and the escape is reversible: a
+//! backslash is written `\\`; a control character, a Unicode line or paragraph separator or a
+//! format character (the bidi overrides and isolates, zero-width marks, …) is written `\n`,
+//! `\r`, `\t` or `\u{hex}`. So a value can neither add a line of its own nor reorder what a
+//! terminal shows, and every `\` in a text report starts an escape.
 
 use crate::engine::{
     AppliedRule, EngineError, OutputReceipt, OutputStatus, Plan, PlannedStep, RunRecord,
@@ -111,14 +114,53 @@ pub trait Report {
     }
 }
 
-/// Append `line`, escaping what would break it or drive a terminal: control characters and
-/// the Unicode line and paragraph separators.
+/// Unicode general category `Cf` (format characters), Unicode 15.1: invisible characters
+/// that change how the text around them is shown, such as the bidi embeddings, overrides and
+/// isolates (U+202A–U+202E, U+2066–U+2069) and the zero-width and directional marks.
+const FORMAT_CHARS: &[(char, char)] = &[
+    ('\u{00AD}', '\u{00AD}'),
+    ('\u{0600}', '\u{0605}'),
+    ('\u{061C}', '\u{061C}'),
+    ('\u{06DD}', '\u{06DD}'),
+    ('\u{070F}', '\u{070F}'),
+    ('\u{0890}', '\u{0891}'),
+    ('\u{08E2}', '\u{08E2}'),
+    ('\u{180E}', '\u{180E}'),
+    ('\u{200B}', '\u{200F}'),
+    ('\u{202A}', '\u{202E}'),
+    ('\u{2060}', '\u{206F}'), // with U+2065, unassigned, so the block is one range
+    ('\u{FEFF}', '\u{FEFF}'),
+    ('\u{FFF9}', '\u{FFFB}'),
+    ('\u{110BD}', '\u{110BD}'),
+    ('\u{110CD}', '\u{110CD}'),
+    ('\u{13430}', '\u{1343F}'),
+    ('\u{1BCA0}', '\u{1BCA3}'),
+    ('\u{1D173}', '\u{1D17A}'),
+    ('\u{E0001}', '\u{E0001}'),
+    ('\u{E0020}', '\u{E007F}'),
+];
+
+/// True for a character the text form writes as an escape.
+fn needs_escape(c: char) -> bool {
+    c == '\\'
+        || c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}')
+        || FORMAT_CHARS.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
+}
+
+/// Append `line` with the reversible escape of the module docs: `\\`, `\n`, `\r`, `\t`,
+/// else `\u{hex}` for every character [`needs_escape`] names.
 fn push_escaped(out: &mut String, line: &str) {
     for c in line.chars() {
-        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
-            out.extend(c.escape_default());
-        } else {
-            out.push(c);
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if needs_escape(c) => {
+                let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+            }
+            c => out.push(c),
         }
     }
 }
@@ -199,50 +241,57 @@ impl Report for Plan {
     }
 }
 
-// The entry readers below see only lines of a [`RunRecord`], which `ChainWriter::append`
-// has already checked and the engine has filled; a `prose` or `inert` entry has no
-// `output_hashes`.
-fn entry_str<'a>(line: &'a RecordLine, key: &str) -> &'a str {
-    line.entry.get(key).and_then(Value::as_str).unwrap_or("")
+// The `run` report copies the entry fields it shows as they are written, never a default.
+// `ChainWriter::append` refuses an entry without a non-empty string `step_id` or a known
+// `step_kind` and sets `seq` itself (`record.rs`, `check_caller_fields`); the engine writes
+// `output_hashes` on compute entries only. So a well-formed entry shows its values, and a
+// malformed one shows what it holds, identically in both forms: a non-string value as its
+// JSON, an absent field as `null`. Nothing is blanked.
+fn entry_field(line: &RecordLine, key: &str) -> Value {
+    line.entry.get(key).cloned().unwrap_or(Value::Null)
 }
 
-fn entry_outputs(line: &RecordLine) -> Map<String, Value> {
-    line.entry
-        .get("output_hashes")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default()
+/// `output_hashes` as written; a declaration-only (`prose`, `inert`) entry has none, which
+/// is `{}`. Absent on any other entry, it is `null`.
+fn entry_outputs(line: &RecordLine) -> Value {
+    match line.entry.get("output_hashes") {
+        Some(v) => v.clone(),
+        None => match line.entry.get("step_kind").and_then(Value::as_str) {
+            Some("prose" | "inert") => Value::Object(Map::new()),
+            _ => Value::Null,
+        },
+    }
+}
+
+/// A value in the text form: a string as itself, anything else as its JSON.
+fn value_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
 }
 
 fn entry_value(line: &RecordLine) -> Value {
     let mut m = Map::new();
-    let seq = line.entry.get("seq").cloned().unwrap_or(Value::Null);
-    m.insert("seq".into(), seq);
-    m.insert(
-        "step_id".into(),
-        Value::String(entry_str(line, "step_id").into()),
-    );
-    let kind = entry_str(line, "step_kind");
-    m.insert("step_kind".into(), Value::String(kind.into()));
+    for key in ["seq", "step_id", "step_kind"] {
+        m.insert(key.into(), entry_field(line, key));
+    }
     m.insert("entry_hash".into(), Value::String(line.entry_hash.clone()));
-    m.insert("output_hashes".into(), Value::Object(entry_outputs(line)));
+    m.insert("output_hashes".into(), entry_outputs(line));
     Value::Object(m)
 }
 
 fn entry_lines(line: &RecordLine) -> Vec<String> {
-    let seq = line
-        .entry
-        .get("seq")
-        .map_or_else(String::new, ToString::to_string);
-    let mut lines = vec![format!(
-        "  #{seq} {} ({}) {}",
-        entry_str(line, "step_id"),
-        entry_str(line, "step_kind"),
-        line.entry_hash
-    )];
-    for (id, hash) in entry_outputs(line) {
-        let hash = hash.as_str().unwrap_or("");
-        lines.push(format!("      {id} = {hash}"));
+    let [seq, id, kind] =
+        ["seq", "step_id", "step_kind"].map(|k| value_text(&entry_field(line, k)));
+    let mut lines = vec![format!("  #{seq} {id} ({kind}) {}", line.entry_hash)];
+    match entry_outputs(line) {
+        Value::Object(outputs) => {
+            for (id, hash) in &outputs {
+                lines.push(format!("      {id} = {}", value_text(hash)));
+            }
+        }
+        other => lines.push(format!("      output_hashes = {}", value_text(&other))),
     }
     lines
 }
@@ -878,18 +927,150 @@ steps:
         assert_eq!(plan.to_text().lines().count(), 3);
     }
 
-    /// What the `run` report reads is present in every entry the engine writes.
+    /// The inverse of [`push_escaped`], for the round-trip test only.
+    fn unescape(text: &str) -> String {
+        let mut out = String::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match chars.next().expect("escape") {
+                '\\' => out.push('\\'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    assert_eq!(chars.next(), Some('{'));
+                    let hex: String = chars.by_ref().take_while(|&h| h != '}').collect();
+                    let n = u32::from_str_radix(&hex, 16).expect("hex");
+                    out.push(char::from_u32(n).expect("char"));
+                }
+                other => panic!("unknown escape \\{other}"),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn text_escape_is_reversible_and_neutralises_bidi() {
+        let cases = [
+            "plain",
+            r"a\nb",
+            "a\nb",
+            r"\\",
+            "\\u{41}",
+            "tab\there\r\u{0}\u{7f}\u{85}",
+            "\u{202e}evil\u{202c}",
+            "\u{2066}x\u{2069}\u{200e}\u{200f}\u{200b}\u{feff}\u{ad}",
+            "\u{e0041}\u{2028}\u{2029}",
+            "caf\u{e9} \u{65e5}\u{672c}",
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for s in cases {
+            let mut e = String::new();
+            push_escaped(&mut e, s);
+            assert_eq!(unescape(&e), s, "{e}");
+            assert!(seen.insert(e.clone()), "two values escape to {e}");
+            for c in e.chars() {
+                assert!(c == '\\' || !needs_escape(c), "{c:?} left raw in {e}");
+            }
+        }
+        let mut e = String::new();
+        push_escaped(&mut e, r"a\nb");
+        assert_eq!(e, r"a\\nb");
+        e.clear();
+        push_escaped(&mut e, "a\nb\u{202e}");
+        assert_eq!(e, r"a\nb\u{202e}");
+        e.clear();
+        push_escaped(&mut e, "caf\u{e9}");
+        assert_eq!(e, "caf\u{e9}", "printable non-ASCII stays as is");
+        for (lo, hi) in FORMAT_CHARS {
+            assert!(lo <= hi && needs_escape(*lo) && needs_escape(*hi));
+        }
+    }
+
+    #[test]
+    fn a_report_value_cannot_forge_an_escape() {
+        let shapes = ShapeReport {
+            violations: vec![
+                violation(Rule::Order, Some("a"), r"x\ny"),
+                violation(Rule::Order, Some("a"), "x\ny"),
+            ],
+        };
+        let text = shapes.to_text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        assert_ne!(lines[1], lines[2]);
+        assert_eq!(unescape(lines[1]), "  NB-ORDER-001 step a: x\\ny");
+        assert_eq!(unescape(lines[2]), "  NB-ORDER-001 step a: x\ny");
+    }
+
+    fn line_of(entry: Value) -> RecordLine {
+        let Value::Object(entry) = entry else {
+            unreachable!("object literal")
+        };
+        RecordLine {
+            entry,
+            entry_hash: "h".into(),
+            observed: Map::new(),
+        }
+    }
+
+    /// A malformed entry shows what it holds, the same in both forms; nothing is blanked.
+    #[test]
+    fn malformed_entry_fields_show_as_written() {
+        let line = line_of(json!({
+            "seq": "7", "step_id": 42, "step_kind": "primitive",
+            "output_hashes": { "out": 5, "ok": "abc" }
+        }));
+        assert_eq!(
+            entry_value(&line),
+            json!({ "seq": "7", "step_id": 42, "step_kind": "primitive", "entry_hash": "h",
+                    "output_hashes": { "out": 5, "ok": "abc" } })
+        );
+        assert_eq!(
+            entry_lines(&line),
+            vec!["  #7 42 (primitive) h", "      ok = abc", "      out = 5"]
+        );
+
+        let missing = line_of(json!({ "step_kind": "primitive" }));
+        assert_eq!(
+            entry_value(&missing),
+            json!({ "seq": null, "step_id": null, "step_kind": "primitive", "entry_hash": "h",
+                    "output_hashes": null })
+        );
+        assert_eq!(
+            entry_lines(&missing),
+            vec!["  #null null (primitive) h", "      output_hashes = null"]
+        );
+
+        let not_object = line_of(json!({
+            "seq": 1, "step_id": "s", "step_kind": "prose", "output_hashes": ["x"]
+        }));
+        assert_eq!(entry_value(&not_object)["output_hashes"], json!(["x"]));
+        assert_eq!(entry_lines(&not_object)[1], "      output_hashes = [\"x\"]");
+
+        let prose = line_of(json!({ "seq": 1, "step_id": "s", "step_kind": "inert" }));
+        assert_eq!(entry_value(&prose)["output_hashes"], json!({}));
+        assert_eq!(entry_lines(&prose), vec!["  #1 s (inert) h"]);
+    }
+
+    /// What the `run` report reads is present, and typed, in every entry the engine writes.
     #[test]
     fn run_entries_carry_every_field_the_report_reads() {
         let fx = Fx::new();
         let run = fx.engine().run(&nb(), &inputs(b"abc")).expect("run");
         for line in run.lines() {
-            assert!(!entry_str(line, "step_id").is_empty());
-            assert!(!entry_str(line, "step_kind").is_empty());
-            assert!(line.entry.get("seq").is_some_and(Value::is_u64));
-            let computes = entry_str(line, "step_kind") == "primitive";
-            assert_eq!(!entry_outputs(line).is_empty(), computes);
-            assert!(entry_outputs(line).values().all(Value::is_string));
+            assert!(entry_field(line, "step_id").is_string());
+            assert!(entry_field(line, "step_kind").is_string());
+            assert!(entry_field(line, "seq").is_u64());
+            let computes = entry_field(line, "step_kind") == "primitive";
+            let outputs = entry_outputs(line);
+            let outputs = outputs.as_object().expect("output_hashes is an object");
+            assert_eq!(!outputs.is_empty(), computes);
+            assert!(outputs.values().all(Value::is_string));
         }
     }
 
