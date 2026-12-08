@@ -107,8 +107,8 @@ pub trait Report {
     }
 }
 
-fn strings<'a>(items: impl IntoIterator<Item = &'a String>) -> Value {
-    Value::Array(items.into_iter().cloned().map(Value::String).collect())
+fn strings(items: &std::collections::BTreeSet<String>) -> Value {
+    Value::Array(items.iter().cloned().map(Value::String).collect())
 }
 
 fn red_value(red: &[(String, String)]) -> Value {
@@ -124,7 +124,7 @@ fn red_value(red: &[(String, String)]) -> Value {
     )
 }
 
-fn red_lines(red: &[(String, String)]) -> impl Iterator<Item = String> + '_ {
+fn red_lines(red: &'_ [(String, String)]) -> impl Iterator<Item = String> + '_ {
     red.iter()
         .map(|(step, contract)| format!("  RED {step}: {contract}"))
 }
