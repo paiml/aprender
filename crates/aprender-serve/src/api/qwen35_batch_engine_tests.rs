@@ -126,14 +126,46 @@ impl Drop for Scheduler {
     }
 }
 
-/// The scheduler, or `None` (the test skips) without the file or a device.
+/// Env var that makes the GPU fixtures fail-closed (#8025 QM-01): set to `1` on
+/// the gx10 gate, so a missing model or device panics instead of skipping.
+const REQUIRE_ENV: &str = "APR_QM01_REQUIRE_CUDA";
+
+/// Whether [`REQUIRE_ENV`] asks for the fail-closed mode.
+fn gpu_required() -> bool {
+    std::env::var(REQUIRE_ENV).is_ok_and(|v| v == "1")
+}
+
+/// Whether a GPU fixture holds. When it does not: with `required` it panics, so
+/// a run that never reached the GPU cannot pass vacuously; otherwise it prints
+/// `SKIP` and the caller returns early.
+fn fixture_holds(holds: bool, reason: &str, required: bool) -> bool {
+    if holds {
+        return true;
+    }
+    assert!(
+        !required,
+        "{REQUIRE_ENV}=1 but {reason}: refusing to skip the GPU test"
+    );
+    eprintln!("SKIP: {reason}");
+    false
+}
+
+/// The scheduler, or `None` (the test skips) without the file or a device. Under
+/// [`REQUIRE_ENV`] a missing file or device panics instead.
 fn scheduler() -> Option<Scheduler> {
-    if !std::path::Path::new(MODEL_PATH).exists() {
-        eprintln!("SKIP: {MODEL_PATH} is absent");
+    let required = gpu_required();
+    if !fixture_holds(
+        std::path::Path::new(MODEL_PATH).exists(),
+        &format!("{MODEL_PATH} is absent"),
+        required,
+    ) {
         return None;
     }
-    if crate::cuda::CudaExecutor::new(0).is_err() {
-        eprintln!("SKIP: no CUDA device");
+    if !fixture_holds(
+        crate::cuda::CudaExecutor::new(0).is_ok(),
+        "no CUDA device",
+        required,
+    ) {
         return None;
     }
     let mapped = crate::gguf::MappedGGUFModel::from_path(MODEL_PATH).expect("map the GGUF");
@@ -393,4 +425,22 @@ fn cold_batch_of_four_binds_context_before_any_solo_turn_8025() {
         );
     }
     eprintln!("[#8025] cold m=4: 4 requests x {STEPS} tokens equal their solo turns (0 refused)");
+}
+
+/// FALSIFY (#8025 QM-01): with the fail-closed mode on, an absent model file
+/// must panic rather than let the GPU test skip and pass.
+#[test]
+#[should_panic(expected = "refusing to skip the GPU test")]
+fn fail_closed_panics_on_absent_model_when_required() {
+    let absent = std::path::Path::new("/nonexistent/apr-qm01/absent.gguf").exists();
+    fixture_holds(absent, "model is absent", true);
+}
+
+/// FALSIFY (#8025 QM-01): without the fail-closed mode the same absence is a
+/// `SKIP` (`false`), and a present fixture holds either way.
+#[test]
+fn fail_closed_skips_when_not_required() {
+    assert!(!fixture_holds(false, "model is absent", false));
+    assert!(fixture_holds(true, "model is absent", true));
+    assert!(fixture_holds(true, "model is absent", false));
 }
