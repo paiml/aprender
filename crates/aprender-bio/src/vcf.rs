@@ -648,13 +648,11 @@ mod tests {
 
     #[test]
     fn parses_a_full_file_with_samples() {
-        let text = format!(
-            "##fileformat=VCFv4.2\n##source=test suite é\n##INFO=<ID=DP,Number=1,Type=Integer,Description=\"Depth\">\n\
+        let text = "##fileformat=VCFv4.2\n##source=test suite é\n##INFO=<ID=DP,Number=1,Type=Integer,Description=\"Depth\">\n\
              #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\tS2\n\
              chr1\t100\trs1;rs2\tA\tG,<DEL>,*\t50.5\tPASS\tDP=10;DB;AF=0.5,0.25\tGT:DP\t0/1:12\t./.\n\
-             chr2\t0\t.\tN\t.\t.\tq10;s50\t.\tGT\t1|1\t0|0\n"
-        );
-        let vcf = parse(&text).expect("valid VCF");
+             chr2\t0\t.\tN\t.\t.\tq10;s50\t.\tGT\t1|1\t0|0\n";
+        let vcf = parse(text).expect("valid VCF");
         assert_eq!(vcf.header.version, VcfVersion::V4_2);
         assert_eq!(vcf.header.meta.len(), 2);
         assert_eq!(vcf.header.meta[0], "source=test suite é");
@@ -1031,7 +1029,14 @@ mod tests {
             arb_info(),
         );
         let genotype = (
-            proptest::collection::vec("[A-Z][A-Z0-9]{0,3}", 1..4).prop_map(dedup),
+            proptest::collection::vec("[A-Z][A-Z0-9]{0,3}", 1..4).prop_map(|v| {
+                let mut keys = dedup(v);
+                if let Some(pos) = keys.iter().position(|k| k == "GT").filter(|&p| p > 0) {
+                    let gt = keys.remove(pos);
+                    keys.insert(0, gt);
+                }
+                keys
+            }),
             proptest::collection::vec(
                 proptest::collection::vec("[0-9./|]{1,4}", 1..4),
                 samples..=samples,
