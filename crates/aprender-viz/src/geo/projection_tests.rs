@@ -566,3 +566,34 @@ fn wrap180_stays_half_open_just_below_minus_180() {
     let w = crate::geo::projection::wrap180(below);
     assert!((-180.0..180.0).contains(&w), "wrap180({below}) = {w}");
 }
+
+#[test]
+fn albers_usa_projects_alaska_western_aleutians_across_antimeridian() {
+    let usa = AlbersUsa::new(1.0).expect("valid");
+    // Aleutians West (west of -170, east of antimeridian) and Attu Island (across antimeridian).
+    let aleutians = [
+        (-179.15, 51.25),
+        (173.2, 52.9),
+        (-180.0, 52.0),
+        (180.0, 52.0),
+        (170.0, 51.0),
+        (179.9, 51.5),
+        (-179.9, 51.5),
+    ];
+    for (lon, lat) in aleutians {
+        let (x, y) = usa
+            .forward(lon, lat)
+            .unwrap_or_else(|e| panic!("({lon}, {lat}) should project in Alaska: {e}"));
+        assert!(x.is_finite() && y.is_finite(), "({lon}, {lat}) -> ({x}, {y}) not finite");
+        assert_round_trip(&usa, lon, lat);
+    }
+    // Points on opposite sides of the antimeridian at the same latitude project near each other.
+    let (x_w, y_w) = usa.forward(-179.9, 51.5).expect("west of antimeridian");
+    let (x_e, y_e) = usa.forward(179.9, 51.5).expect("east of antimeridian");
+    assert!(
+        (x_w - x_e).hypot(y_w - y_e) < 0.01,
+        "antimeridian seam jump: ({x_w},{y_w}) vs ({x_e},{y_e})"
+    );
+    // Just west of the Aleutians box (169 E) is still outside Alaska.
+    assert_eq!(usa.forward(169.0, 52.0), Err(GeoError::NoSubRegion { lon: 169.0, lat: 52.0 }));
+}

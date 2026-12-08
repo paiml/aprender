@@ -8,7 +8,9 @@ use std::io::Write;
 
 use arrow_array::{Array, Float64Array, Int64Array, RecordBatch, StringArray};
 
-use crate::bundle::build::{build_bundle, BuildInput, BuiltBundle, ShapesFormat};
+use crate::bundle::build::{
+    build_bundle, BuildInput, BuiltBundle, BundleProjection, ColumnMode, ShapesFormat,
+};
 use crate::bundle::decode::BundleError;
 use crate::bundle::manifest::PartKind;
 use crate::bundle::source::{MemorySource, PartSource};
@@ -66,6 +68,8 @@ fn input<'a>(shapes: &'a str, csv: &'a str, value_columns: &'a [&'a str]) -> Bui
         key_column: "iso_a3",
         value_columns,
         hex_radius: 0.01,
+        projection: BundleProjection::Mercator,
+        column_modes: &[],
     }
 }
 
@@ -220,8 +224,10 @@ fn an_unknown_key_column_is_refused_naming_it() {
 #[test]
 fn a_non_finite_or_unparseable_value_names_the_row_and_column() {
     let cols = ["pop"];
-    let nan = reason_of(&input(SQUARES, "iso_a3,pop\nAAA,NaN\nBBB,2.5\n", &cols));
-    assert!(nan.contains("row 1") && nan.contains("`pop`"), "NaN: {nan}");
+    let inf = reason_of(&input(SQUARES, "iso_a3,pop\nAAA,inf\nBBB,2.5\n", &cols));
+    assert!(inf.contains("row 1") && inf.contains("`pop`"), "inf: {inf}");
+    let neg_inf = reason_of(&input(SQUARES, "iso_a3,pop\nAAA,-inf\nBBB,2.5\n", &cols));
+    assert!(neg_inf.contains("row 1") && neg_inf.contains("`pop`"), "-inf: {neg_inf}");
     let text = reason_of(&input(SQUARES, "iso_a3,pop\nAAA,1\nBBB,abc\n", &cols));
     assert!(text.contains("row 2") && text.contains("`abc`"), "text: {text}");
 }
@@ -359,4 +365,99 @@ fn a_two_part_multipolygon_with_a_hole_and_a_bom_csv_conserve_mass_and_join_the_
         (total - matched).abs() <= 1e-9 * matched,
         "cells sum {total} must equal the matched values {matched}"
     );
+}
+
+/// Two US-domain squares: one in the contiguous US and one in the Western Aleutians (Alaska).
+const US_SQUARES: &str = r#"{"type":"FeatureCollection","features":[
+ {"type":"Feature","properties":{"fips":"06001"},"geometry":{"type":"Polygon","coordinates":[[[-100,35],[-99,35],[-99,36],[-100,36],[-100,35]]]}},
+ {"type":"Feature","properties":{"fips":"02016"},"geometry":{"type":"Polygon","coordinates":[[[173.0,52.5],[174.0,52.5],[174.0,53.5],[173.0,53.5],[173.0,52.5]]]}}
+]}"#;
+
+#[test]
+fn albers_usa_projection_builds_cleanly_and_records_manifest_projection() {
+    let cols = ["income"];
+    let csv = "fips,income\n06001,80000\n02016,65000\n";
+    let built = build_bundle(&BuildInput {
+        shapes: US_SQUARES,
+        shapes_format: ShapesFormat::GeoJson,
+        join_property: "fips",
+        csv,
+        key_column: "fips",
+        value_columns: &cols,
+        hex_radius: 0.005,
+        projection: BundleProjection::AlbersUsa,
+        column_modes: &[ColumnMode::IntensiveAreaWeighted],
+    })
+    .expect("AlbersUsa bundle including Western Aleutians builds cleanly");
+    let manifest = crate::bundle::manifest::Manifest::parse(&built.manifest).expect("parses");
+    assert_eq!(manifest.hex.projection, "albers_usa");
+    let bundle = Bundle::open(&built.manifest, MemorySource::new(built.parts.clone()))
+        .expect("bundle opens");
+    let cells = bundle.eager("cells").expect("cells present");
+    let vals: Vec<f64> = f64_column(cells, "income").into_iter().flatten().collect();
+    assert!(vals.len() >= 2, "expected multiple hex cells, got {}", vals.len());
+    for v in vals {
+        assert!(
+            (v - 80_000.0).abs() < 1e-6 || (v - 65_000.0).abs() < 1e-6,
+            "unexpected diluted intensive value {v}"
+        );
+    }
+}
+
+#[test]
+fn intensive_area_weighted_does_not_dilute_across_multiple_hex_cells() {
+    // A single square spanning many hex cells with intensive median_income = $80,000.
+    // Every hex cell covered by AAA must retain $80,000 (never diluted to $80,000 / N).
+    let cols = ["median_income", "pop"];
+    let csv = "iso_a3,median_income,pop\nAAA,80000,1000\nBBB,40000,500\n";
+    let modes = [ColumnMode::IntensiveAreaWeighted, ColumnMode::ExtensiveSum];
+    let built = build_bundle(&BuildInput {
+        column_modes: &modes,
+        hex_radius: 0.004,
+        ..input(SQUARES, csv, &cols)
+    })
+    .expect("mixed intensive + extensive bundle builds");
+    let bundle = Bundle::open(&built.manifest, MemorySource::new(built.parts.clone()))
+        .expect("bundle opens");
+    let cells = bundle.eager("cells").expect("cells present");
+    let incomes: Vec<f64> = f64_column(cells, "median_income").into_iter().flatten().collect();
+    // SQUARES spans ~20+ hexes at hex_radius = 0.004.
+    assert!(incomes.len() >= 10, "expected >= 10 hex cells, got {}", incomes.len());
+    for inc in &incomes {
+        assert!(
+            (*inc - 80_000.0).abs() < 1e-6 || (*inc - 40_000.0).abs() < 1e-6,
+            "intensive value diluted: got {inc}"
+        );
+    }
+    // Extensive column still conserves total mass.
+    let total_pop: f64 = f64_column(cells, "pop").into_iter().flatten().sum();
+    assert!((total_pop - 1500.0).abs() <= 1e-6, "pop mass {total_pop}");
+}
+
+#[test]
+fn nullable_and_suppressed_csv_values_decode_as_null_without_error() {
+    let cols = ["a", "b", "c", "d", "e", "f"];
+    let csv = concat!(
+        "iso_a3,a,b,c,d,e,f\n",
+        "AAA,,NA,NaN,-666666666,-888888888,-999999999\n",
+        "BBB,10,20,30,40,50,60\n",
+    );
+    let built = build_bundle(&input(SQUARES, csv, &cols))
+        .expect("nullable and Census-suppressed values parse without error");
+    let bundle = Bundle::open(&built.manifest, MemorySource::new(built.parts.clone()))
+        .expect("bundle opens");
+    let values = bundle.lazy("values").expect("values decode");
+    for col in cols {
+        let col_vals = f64_column(values, col);
+        assert_eq!(col_vals[0], None, "AAA.{col} should be null");
+        assert!(col_vals[1].is_some(), "BBB.{col} should be present");
+    }
+}
+
+#[test]
+fn column_modes_length_mismatch_is_refused() {
+    let cols = ["pop"];
+    let modes = [ColumnMode::ExtensiveSum, ColumnMode::IntensiveAreaWeighted];
+    let i = BuildInput { column_modes: &modes, ..input(SQUARES, CSV, &cols) };
+    assert!(reason_of(&i).contains("column_modes"));
 }
