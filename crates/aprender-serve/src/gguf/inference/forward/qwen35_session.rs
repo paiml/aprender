@@ -346,6 +346,10 @@ impl crate::session::Session<Qwen35Forward> {
         probe: &[u32],
     ) -> Result<Option<&mut crate::gguf::cuda::Qwen35CudaModel<'static>>> {
         let forward = self.engine_mut();
+        // #8025 (QM-01): the CUDA batch scheduler runs on its own OS thread, so
+        // bind the context to THIS thread before any F2 probe or state alloc
+        // when a cold server's first traffic is a concurrent batch (m > 1).
+        forward.bind_cuda_context_or_fall_back()?;
         crate::session::ArchForward::validate(forward, probe)?;
         Ok(match &mut forward.backend {
             Backend::Gpu(gpu) => Some(&mut gpu.model),
@@ -601,7 +605,6 @@ impl Qwen35Forward {
         new: &[u32],
         pos0: usize,
     ) -> std::result::Result<Option<Vec<f32>>, Step> {
-        let qwen = self.qwen;
         let Backend::Gpu(gpu) = &mut self.backend else {
             return Ok(None);
         };
@@ -609,7 +612,7 @@ impl Qwen35Forward {
             return Ok(None);
         }
         let end = pos0 + new.len();
-        if let Err(why) = fit_prefill_plan(qwen, &mut gpu.model, end) {
+        if let Err(why) = fit_prefill_plan(&mut gpu.model, end) {
             eprintln!(
                 "[qwen35] batched prefill: {} tokens at position {pos0} would not fit ({why}); \
                  prefilling one token at a time on the GPU",
@@ -954,8 +957,7 @@ impl crate::session::ArchForward for Qwen35Forward {
 /// free NOW — the resident weights and the session's decode state are already
 /// allocated, so only the prefill's own workspace and the overhead are asked for.
 #[cfg(feature = "cuda")]
-fn fit_prefill_plan(
-    qwen: &Qwen35Model<'_>,
+pub(crate) fn fit_prefill_plan(
     model: &mut crate::gguf::cuda::Qwen35CudaModel<'static>,
     end: usize,
 ) -> std::result::Result<(), String> {
@@ -970,10 +972,7 @@ fn fit_prefill_plan(
             &[crate::gguf::cuda::PREFILL_MAX_CHUNK_ROWS]
         },
     };
-    let attentions = crate::gguf::cuda::Qwen35CudaModel::prefill_attention_candidates_for(
-        qwen,
-        model.executor_mut(),
-    );
+    let attentions = model.prefill_attention_candidates();
     let (attention, rows) = choose_prefill_plan(
         free,
         &attentions,

@@ -242,6 +242,27 @@ fn seeded(config: &QuantizedGenerateConfig) -> StdRng {
     StdRng::seed_from_u64(config.seed)
 }
 
+/// Prefill `tokens` at `pos0..pos0 + tokens.len()` into `state` using the
+/// session's capacity-planned batched prefill when `tokens.len() > 1` and the
+/// workspace fits, falling back to per-token GPU forward otherwise (#8025).
+fn prefill_span(
+    model: &mut Qwen35CudaModel<'static>,
+    tokens: &[u32],
+    state: &mut Qwen35CudaState,
+    pos0: usize,
+) -> Result<()> {
+    if tokens.len() > 1
+        && crate::gguf::qwen35_session::fit_prefill_plan(model, pos0 + tokens.len()).is_ok()
+    {
+        let _ = model.prefill(tokens, state, pos0)?;
+        return Ok(());
+    }
+    for (i, &token) in tokens.iter().enumerate() {
+        let _ = model.forward_single(token, state, pos0 + i)?;
+    }
+    Ok(())
+}
+
 /// `held` advanced to hold `head`, a prompt's every token but the last: the
 /// first decode step runs the last one, at position `head.len()`, as the
 /// dense batched path does. A copy whose tokens begin `head` is restored and
@@ -268,13 +289,13 @@ fn prefilled_state(
     };
     let mut pos = start;
     if let Some(k) = split.filter(|&k| k > start && k <= head.len()) {
-        model.prefill(&head[start..k], &mut held.state, start)?;
+        prefill_span(model, &head[start..k], &mut held.state, start)?;
         model.save_checkpoint(&held.state, &mut held.copy)?;
         held.tokens = head[..k].to_vec();
         pos = k;
     }
     if pos < head.len() {
-        model.prefill(&head[pos..], &mut held.state, pos)?;
+        prefill_span(model, &head[pos..], &mut held.state, pos)?;
     }
     Ok((held, start))
 }

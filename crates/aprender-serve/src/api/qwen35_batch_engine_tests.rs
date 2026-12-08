@@ -363,3 +363,34 @@ fn sampled_requests_batch_and_draw_what_their_seeded_solo_turns_draw() {
     }
     eprintln!("[#5312] m=4 sampled: 4 requests x {STEPS} tokens equal their seeded solo turns");
 }
+
+/// FALSIFY (#8025 QM-01): a cold batch scheduler receiving m = 4 concurrent
+/// requests FIRST (with no prior solo request to bind the CUDA context on the
+/// scheduler thread) must bind the context, prefill on GPU with 0 refused, and
+/// match the solo turns bitwise.
+#[test]
+#[serial_test::serial]
+fn cold_batch_of_four_binds_context_before_any_solo_turn_8025() {
+    let Some(s) = scheduler() else {
+        return;
+    };
+    let together = band(s.tx(), &PROMPTS, None);
+    assert_eq!(
+        s.counter.peak_in_flight(),
+        4,
+        "a cold band of 4 must form one GPU batch of m = 4"
+    );
+    let served = s.served.upgrade().expect("scheduler holds session");
+    assert!(
+        served.on_gpu.load(std::sync::atomic::Ordering::Relaxed),
+        "cold batch-4 must stay on GPU, not fall back to CPU"
+    );
+    let alone: Vec<Vec<u32>> = solo(s.tx(), None).into_iter().map(|r| r.0).collect();
+    for (i, (got, _)) in together.iter().enumerate() {
+        assert_eq!(
+            got, &alone[i],
+            "cold batch-4 request {i} diverged from solo"
+        );
+    }
+    eprintln!("[#8025] cold m=4: 4 requests x {STEPS} tokens equal their solo turns (0 refused)");
+}
