@@ -433,7 +433,7 @@ pub fn reg2bins(beg: u32, end: u32) -> Vec<u32> {
 
 /// The linear-index floor for a region starting at `beg`. Windows past the index
 /// reuse its last entry, which is conservative; an empty index prunes nothing.
-fn min_offset(intervals: &[VirtualOffset], beg: u32) -> VirtualOffset {
+pub(crate) fn min_offset(intervals: &[VirtualOffset], beg: u32) -> VirtualOffset {
     let Some(last) = intervals.len().checked_sub(1) else {
         return VirtualOffset(0);
     };
@@ -442,7 +442,7 @@ fn min_offset(intervals: &[VirtualOffset], beg: u32) -> VirtualOffset {
 }
 
 /// Sorts chunks by begin and merges every pair that overlaps or touches.
-fn merge_chunks(mut chunks: Vec<Chunk>) -> Vec<Chunk> {
+pub(crate) fn merge_chunks(mut chunks: Vec<Chunk>) -> Vec<Chunk> {
     chunks.sort_unstable_by_key(|c| c.begin);
     let mut merged: Vec<Chunk> = Vec::with_capacity(chunks.len());
     for chunk in chunks {
