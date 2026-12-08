@@ -103,14 +103,14 @@ check_workflow() {
   # nightly.yml hosts other lanes, and publish, assets-verify and andon use continue-on-error, so the ban reads only the
   # three preflight-lane jobs. The trigger checks above stay file-wide: `on:` fires every job, this lane's included.
   chk no_continue_on_error "! awk '/^  (preflight-scope|nightly-preflight|preflight-verdict):/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0} j&&/continue-on-error/{f=1} END{exit f?0:1}'"
-  chk aggregator_named "grep -Eq '^    name: nightly-preflight\$'"
+  chk aggregator_named "awk '/^  preflight-verdict:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0} j&&/^    name: nightly-preflight\$/{f=1} END{exit f?0:1}'"
   chk aggregator_always "awk '/^  preflight-verdict:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0} j&&/^    if: always\\(\\)/{f=1} END{exit f?0:1}'"
   export PRE_RUNS_ON
   chk preflight_runs_on_event_split "awk -v r=\"\$PRE_RUNS_ON\" '/^  nightly-preflight:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0} j&&index(\$0, r)>0{f=1} END{exit f?0:1}'"
   chk preflight_gated_on_scope "awk '/^  nightly-preflight:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0} j&&/needs.preflight-scope.outputs.applicable == .yes./{f=1} END{exit f?0:1}'"
-  chk runs_preflight_script "grep -Eq '^ +bash scripts/ci/nightly_preflight\\.sh\$'"
-  chk runs_scope_script "grep -Eq 'nightly_preflight_scope\\.sh \"\\\$BASE_SHA\"'"
-  chk aggregator_uses_verdict "grep -Eq 'nightly_preflight\\.sh --verdict'"
+  chk runs_preflight_script "awk '/^  nightly-preflight:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0} j&&/^ +bash scripts\\/ci\\/nightly_preflight\\.sh\$/{f=1} END{exit f?0:1}'"
+  chk runs_scope_script "awk '/^  preflight-scope:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0} j&&/nightly_preflight_scope\\.sh \"\\\$BASE_SHA\"/{f=1} END{exit f?0:1}'"
+  chk aggregator_uses_verdict "awk '/^  preflight-verdict:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0} j&&/nightly_preflight\\.sh --verdict/{f=1} END{exit f?0:1}'"
   [ "$bad" = 0 ]
 }
 
@@ -217,11 +217,11 @@ jobs:
   preflight-verdict:
     name: nightly-preflight
     steps:
-      - run: echo noop
+      - run: bash scripts/ci/nightly_preflight.sh --verdict
   preflight-verdict_Helper:
     if: always()
     steps:
-      - run: bash scripts/ci/nightly_preflight.sh --verdict
+      - run: echo noop
 WF
   fill "$d/wf_boundary_verdict.yml"
   t wf_job_boundary_verdict_red 1 bash "$SELF" --check-workflow "$d/wf_boundary_verdict.yml"
@@ -276,6 +276,118 @@ jobs:
 WF
   fill "$d/wf_boundary_gate.yml"
   t wf_job_boundary_preflight_gate_red 1 bash "$SELF" --check-workflow "$d/wf_boundary_gate.yml"
+  # Cross-lane isolation: another job in multi-lane nightly.yml carrying the name or script call must NOT satisfy the preflight-lane job
+  cat > "$d/wf_cross_name.yml" <<'WF'
+on:
+  schedule:
+    - cron: '0 3 * * *'
+jobs:
+  preflight-scope:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          out="$(bash scripts/ci/nightly_preflight_scope.sh "$BASE_SHA" HEAD)"
+  nightly-preflight:
+    if: needs.preflight-scope.outputs.applicable == 'yes'
+    runs-on: @RO@
+    steps:
+      - run: |
+          bash scripts/ci/nightly_preflight.sh
+  preflight-verdict:
+    name: wrong-name
+    if: always()
+    steps:
+      - run: bash scripts/ci/nightly_preflight.sh --verdict
+  other-lane:
+    name: nightly-preflight
+    runs-on: ubuntu-latest
+WF
+  fill "$d/wf_cross_name.yml"
+  t wf_cross_lane_aggregator_name_red 1 bash "$SELF" --check-workflow "$d/wf_cross_name.yml"
+  cat > "$d/wf_cross_preflight_script.yml" <<'WF'
+on:
+  schedule:
+    - cron: '0 3 * * *'
+jobs:
+  preflight-scope:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          out="$(bash scripts/ci/nightly_preflight_scope.sh "$BASE_SHA" HEAD)"
+  nightly-preflight:
+    if: needs.preflight-scope.outputs.applicable == 'yes'
+    runs-on: @RO@
+    steps:
+      - run: echo skipped
+  preflight-verdict:
+    name: nightly-preflight
+    if: always()
+    steps:
+      - run: bash scripts/ci/nightly_preflight.sh --verdict
+  other-lane:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          bash scripts/ci/nightly_preflight.sh
+WF
+  fill "$d/wf_cross_preflight_script.yml"
+  t wf_cross_lane_preflight_script_red 1 bash "$SELF" --check-workflow "$d/wf_cross_preflight_script.yml"
+  cat > "$d/wf_cross_scope_script.yml" <<'WF'
+on:
+  schedule:
+    - cron: '0 3 * * *'
+jobs:
+  preflight-scope:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo skipped
+  nightly-preflight:
+    if: needs.preflight-scope.outputs.applicable == 'yes'
+    runs-on: @RO@
+    steps:
+      - run: |
+          bash scripts/ci/nightly_preflight.sh
+  preflight-verdict:
+    name: nightly-preflight
+    if: always()
+    steps:
+      - run: bash scripts/ci/nightly_preflight.sh --verdict
+  other-lane:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          out="$(bash scripts/ci/nightly_preflight_scope.sh "$BASE_SHA" HEAD)"
+WF
+  fill "$d/wf_cross_scope_script.yml"
+  t wf_cross_lane_scope_script_red 1 bash "$SELF" --check-workflow "$d/wf_cross_scope_script.yml"
+  cat > "$d/wf_cross_verdict_script.yml" <<'WF'
+on:
+  schedule:
+    - cron: '0 3 * * *'
+jobs:
+  preflight-scope:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          out="$(bash scripts/ci/nightly_preflight_scope.sh "$BASE_SHA" HEAD)"
+  nightly-preflight:
+    if: needs.preflight-scope.outputs.applicable == 'yes'
+    runs-on: @RO@
+    steps:
+      - run: |
+          bash scripts/ci/nightly_preflight.sh
+  preflight-verdict:
+    name: nightly-preflight
+    if: always()
+    steps:
+      - run: echo skipped
+  other-lane:
+    runs-on: ubuntu-latest
+    steps:
+      - run: bash scripts/ci/nightly_preflight.sh --verdict
+WF
+  fill "$d/wf_cross_verdict_script.yml"
+  t wf_cross_lane_verdict_script_red 1 bash "$SELF" --check-workflow "$d/wf_cross_verdict_script.yml"
   echo "$PROG self-test: $bad broke"
   [ "$bad" = 0 ]
 }
@@ -315,6 +427,10 @@ sub(/(^|[[:space:]]+)#.*$/, "");	if (/^[[:space:]]*#/) next;
 chk aggregator_always "awk '/^  preflight-verdict:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0}	chk aggregator_always "awk '/^  preflight-verdict:/{j=1;next} /^  [a-z0-9-]+:\$/{j=0}
 chk preflight_runs_on_event_split "awk -v r=\"\$PRE_RUNS_ON\" '/^  nightly-preflight:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0}	chk preflight_runs_on_event_split "awk -v r=\"\$PRE_RUNS_ON\" '/^  nightly-preflight:/{j=1;next} /^  [a-z0-9-]+:\$/{j=0}
 chk preflight_gated_on_scope "awk '/^  nightly-preflight:/{j=1;next} /^  [A-Za-z0-9_-]+:/{j=0}	chk preflight_gated_on_scope "awk '/^  nightly-preflight:/{j=1;next} /^  [a-z0-9-]+:\$/{j=0}
+j&&/^    name: nightly-preflight\$/	/^    name: nightly-preflight\$/
+j&&/^ +bash scripts\\/ci\\/nightly_preflight\\.sh\$/	/^ +bash scripts\\/ci\\/nightly_preflight\\.sh\$/
+j&&/nightly_preflight_scope\\.sh \"\\\$BASE_SHA\"/	/nightly_preflight_scope\\.sh \"\\\$BASE_SHA\"/
+j&&/nightly_preflight\\.sh --verdict/	/nightly_preflight\\.sh --verdict/
 M
   echo "$PROG mutants: $n planted, $bad not killed"
   [ "$bad" = 0 ]
