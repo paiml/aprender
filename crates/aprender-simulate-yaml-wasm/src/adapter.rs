@@ -8,7 +8,7 @@ use simular_yaml::binary_ir::{
     BinaryWall, ExprOp, SimRuntimeIr,
 };
 
-use crate::url_codec::push_f64_trim;
+use crate::url_codec::{parse_decimal_f64, push_f64_trim};
 
 /// Visual primitive geometry for a rendered entity.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -112,6 +112,19 @@ impl SimYamlStudioEngine {
     pub fn from_binary_ir_base64(b64: &str) -> Result<Self, &'static str> {
         let bytes = decode_base64_lean(b64)?;
         Self::from_binary_ir(&bytes)
+    }
+
+    /// Load the page's embedded spec. With no spec, the built-in demo is used.
+    /// With a spec that fails to decode, the demo is still mounted so the page
+    /// is usable, but the decode error is returned so the caller can show it
+    /// instead of passing the demo off as the requested simulation.
+    #[must_use]
+    pub fn load_embedded(spec_b64: Option<&str>, dims: u8) -> (Self, Option<&'static str>) {
+        match spec_b64.map(Self::from_binary_ir_base64) {
+            None => (Self::default_demo(dims), None),
+            Some(Ok(engine)) => (engine, None),
+            Some(Err(msg)) => (Self::default_demo(dims), Some(msg)),
+        }
     }
 
     /// Attach the original YAML source so `export_yaml()` emits a complete valid document.
@@ -336,8 +349,13 @@ impl StudioEngine for SimYamlStudioEngine {
     }
 
     fn apply_preset(&mut self, id: &str) -> bool {
-        self.live_overrides.clear();
-        self.rt.apply_preset(id)
+        // Only a preset that exists resets the scene, so only then are the
+        // gizmo overrides dropped.
+        let applied = self.rt.apply_preset(id);
+        if applied {
+            self.live_overrides.clear();
+        }
+        applied
     }
 
     fn repair(&mut self) -> Result<(), String> {
@@ -352,6 +370,11 @@ impl StudioEngine for SimYamlStudioEngine {
         scale: [f64; 3],
         as_initial: bool,
     ) -> bool {
+        // Refuse NaN/Inf before touching anything: they would reach physics
+        // state (pos) or renderer state (rot, scale).
+        if !pos.iter().chain(&rot).chain(&scale).all(|v| v.is_finite()) {
+            return false;
+        }
         if self.rt.kind == 1 {
             if !self.rt.set_body_pos(id, [pos[0], pos[1]], as_initial) {
                 return false;
@@ -371,9 +394,16 @@ impl StudioEngine for SimYamlStudioEngine {
     }
 
     fn export_yaml(&self) -> String {
-        if let Some(base) = &self.base_yaml {
-            return patch_yaml_params(base, &self.rt.params);
+        if let Some(patched) = self
+            .base_yaml
+            .as_deref()
+            .and_then(|base| patch_yaml_params(base, &self.rt.params))
+        {
+            return patched;
         }
+        // Every string comes from the decoded `.simbin`, which may be
+        // untrusted, so each one is written as an escaped double-quoted
+        // scalar (keys included).
         let mut out = String::with_capacity(256);
         out.push_str("sim_version: \"1.0\"\nkind: ");
         out.push_str(if self.rt.kind == 0 {
@@ -381,58 +411,190 @@ impl StudioEngine for SimYamlStudioEngine {
         } else {
             "game"
         });
-        out.push_str("\nid: \"");
-        out.push_str(&self.rt.id);
-        out.push_str("\"\ntitle: \"");
-        out.push_str(&self.rt.title);
-        out.push_str("\"\nparameters:\n");
+        out.push_str("\nid: ");
+        push_yaml_quoted(&mut out, &self.rt.id);
+        out.push_str("\ntitle: ");
+        push_yaml_quoted(&mut out, &self.rt.title);
+        out.push_str("\nparameters:\n");
         for p in &self.rt.params {
             out.push_str("  ");
-            out.push_str(&p.name);
+            push_yaml_quoted(&mut out, &p.name);
             out.push_str(": { value: ");
             push_f64_trim(&mut out, p.value);
             out.push_str(", min: ");
             push_f64_trim(&mut out, p.min);
             out.push_str(", max: ");
             push_f64_trim(&mut out, p.max);
-            out.push_str(", unit: \"");
-            out.push_str(&p.unit);
-            out.push_str("\" }\n");
+            out.push_str(", unit: ");
+            push_yaml_quoted(&mut out, &p.unit);
+            out.push_str(" }\n");
         }
         out
     }
 }
 
-fn patch_yaml_params(base: &str, params: &[BinaryParam]) -> String {
-    let mut out = String::with_capacity(base.len() + 64);
-    for line in base.lines() {
-        let trimmed = line.trim_start();
-        let mut replaced = false;
-        for p in params {
-            if let Some(rest) = trimmed.strip_prefix(&p.name) {
-                if rest.starts_with(':') && line.contains("value:") {
-                    out.push_str("  ");
-                    out.push_str(&p.name);
-                    out.push_str(": { value: ");
-                    push_f64_trim(&mut out, p.value);
-                    out.push_str(", min: ");
-                    push_f64_trim(&mut out, p.min);
-                    out.push_str(", max: ");
-                    push_f64_trim(&mut out, p.max);
-                    out.push_str(", unit: \"");
-                    out.push_str(&p.unit);
-                    out.push_str("\" }\n");
-                    replaced = true;
-                    break;
-                }
+/// Append `s` as a YAML double-quoted scalar. `"` and `\` are escaped, and
+/// control characters (newline, tab, C0/C1, DEL) use escape sequences so the
+/// value cannot end the scalar or start a new key.
+fn push_yaml_quoted(out: &mut String, s: &str) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let b = c as u32; // C0/C1/DEL: all <= 0x9F
+                out.push_str("\\x");
+                out.push(HEX[(b >> 4) as usize & 0xF] as char);
+                out.push(HEX[b as usize & 0xF] as char);
             }
-        }
-        if !replaced {
-            out.push_str(line);
-            out.push('\n');
+            c => out.push(c),
         }
     }
-    out
+    out.push('"');
+}
+
+/// Rewrite only the `value:` scalar of each parameter in the top-level
+/// `parameters:` block of `base`. Every other byte is kept: alignment,
+/// min/max/unit, comments, line endings, and same-named keys in other
+/// sections. Handles flow form (`name: { value: 1.0, ... }`) and block form
+/// (`name:` then an indented `value: 1.0` line).
+///
+/// Returns `None` unless every runtime parameter's value was patched exactly
+/// once; the caller then exports a generated document rather than a base
+/// that would silently keep stale values.
+fn patch_yaml_params(base: &str, params: &[BinaryParam]) -> Option<String> {
+    let mut out = String::with_capacity(base.len() + 64);
+    let mut patched = vec![0_u8; params.len()];
+    let mut cursor = ParamsCursor::default();
+    for line in base.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\n', '\r']);
+        let trimmed = content.trim_start();
+        let target = if trimmed.is_empty() || trimmed.starts_with('#') {
+            None
+        } else {
+            cursor.target(content.len() - trimmed.len(), trimmed, params)
+        };
+        match target.and_then(|i| replace_value_scalar(line, params[i].value).map(|l| (i, l))) {
+            Some((i, new_line)) => {
+                patched[i] = patched[i].saturating_add(1);
+                out.push_str(&new_line);
+            }
+            None => out.push_str(line),
+        }
+    }
+    patched.iter().all(|&n| n == 1).then_some(out)
+}
+
+/// Where a line sits relative to the top-level `parameters:` block.
+#[derive(Default)]
+struct ParamsCursor {
+    in_params: bool,
+    key_indent: Option<usize>,
+    child_indent: Option<usize>,
+    current: Option<usize>,
+}
+
+impl ParamsCursor {
+    /// The index of the parameter whose `value:` may be on this non-blank,
+    /// non-comment line: the parameter's own line (flow form) or its direct
+    /// children (block form).
+    fn target(&mut self, indent: usize, trimmed: &str, params: &[BinaryParam]) -> Option<usize> {
+        if indent == 0 {
+            *self = Self {
+                in_params: yaml_key(trimmed) == Some("parameters"),
+                ..Self::default()
+            };
+            return None;
+        }
+        if !self.in_params {
+            return None;
+        }
+        let ki = *self.key_indent.get_or_insert(indent);
+        if indent == ki {
+            self.current = yaml_key(trimmed).and_then(|k| params.iter().position(|p| p.name == k));
+            self.child_indent = None;
+            return self.current;
+        }
+        let is_child = indent > ki && indent == *self.child_indent.get_or_insert(indent);
+        self.current.filter(|_| is_child)
+    }
+}
+
+/// The mapping key at the start of `trimmed` (`key:` or `"key":`), if any.
+fn yaml_key(trimmed: &str) -> Option<&str> {
+    let (key, _) = trimmed.split_once(':')?;
+    let key = key.trim_end();
+    let key = key
+        .strip_prefix('"')
+        .and_then(|k| k.strip_suffix('"'))
+        .unwrap_or(key);
+    (!key.is_empty()).then_some(key)
+}
+
+/// Byte offset just past the first `value:` key in `b`. A key position is
+/// the start of the line or right after `{`, `,` or blank, so
+/// `default_value:` does not match; quoted text is skipped and a comment
+/// ends the search.
+fn find_value_key(b: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while let Some(&c) = b.get(i) {
+        let after_blank = i == 0 || b[i - 1].is_ascii_whitespace();
+        let key_pos = after_blank || matches!(b[i - 1], b'{' | b',');
+        if c == b'"' || c == b'\'' {
+            i = closing_quote(b, i);
+        } else if c == b'#' && after_blank {
+            return None;
+        } else if key_pos && b[i..].starts_with(b"value:") {
+            return Some(i + "value:".len());
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Index of the quote that closes the one at `open`, or `b.len()`. Inside
+/// double quotes a backslash escapes the next byte.
+fn closing_quote(b: &[u8], open: usize) -> usize {
+    let q = b[open];
+    let mut i = open + 1;
+    while let Some(&c) = b.get(i) {
+        if c == q {
+            return i;
+        }
+        i += if q == b'"' && c == b'\\' { 2 } else { 1 };
+    }
+    b.len()
+}
+
+/// Replace the numeric scalar after the first `value:` key in `line`.
+fn replace_value_scalar(line: &str, value: f64) -> Option<String> {
+    let b = line.as_bytes();
+    let start = find_value_key(b)?;
+    let tok_start = start
+        + b[start..]
+            .iter()
+            .take_while(|c| matches!(c, b' ' | b'\t'))
+            .count();
+    let tok_end = tok_start
+        + b[tok_start..]
+            .iter()
+            .take_while(|c| !matches!(c, b',' | b'}' | b' ' | b'\t' | b'\r' | b'\n'))
+            .count();
+    let old = parse_decimal_f64(&line[tok_start..tok_end])?;
+    // Unchanged values keep their original spelling (`3000.0` stays `3000.0`).
+    if (old - value).abs() <= 4.0 * f64::EPSILON * value.abs() {
+        return Some(String::from(line));
+    }
+    let mut out = String::with_capacity(line.len() + 8);
+    out.push_str(&line[..tok_start]);
+    push_f64_trim(&mut out, value);
+    out.push_str(&line[tok_end..]);
+    Some(out)
 }
 
 fn body_primitive(b: &BinaryBody, dims: u8) -> PrimitiveKind {
@@ -623,6 +785,188 @@ mod tests {
         assert!(!studio.set_param("restitution", f64::NAN));
         assert!(!studio.set_param("unknown_key", 1.0));
         assert!(SimYamlStudioEngine::from_binary_ir(b"BAD").is_err());
+    }
+
+    fn pong_studio() -> SimYamlStudioEngine {
+        let manifest = SimManifest::from_yaml_str(PONG_YAML).expect("parse pong yaml");
+        let bin = encode_binary_ir(&manifest).expect("encode pong binary IR");
+        SimYamlStudioEngine::from_binary_ir(&bin).expect("decode pong studio")
+    }
+
+    fn rocket_studio() -> SimYamlStudioEngine {
+        let manifest = SimManifest::from_yaml_str(ROCKET_YAML).expect("parse rocket yaml");
+        let bin = encode_binary_ir(&manifest).expect("encode rocket binary IR");
+        SimYamlStudioEngine::from_binary_ir(&bin).expect("decode rocket studio")
+    }
+
+    fn entity(studio: &SimYamlStudioEngine, id: &str) -> SceneEntity {
+        studio
+            .snapshot()
+            .entities
+            .into_iter()
+            .find(|e| e.id == id)
+            .expect("entity present")
+    }
+
+    /// A failed preset lookup must not discard gizmo rot/scale overrides.
+    #[test]
+    fn apply_preset_unknown_id_keeps_overrides() {
+        let mut studio = pong_studio();
+        assert!(studio.apply_entity_transform(
+            "ball",
+            [0.4, 0.3, 0.0],
+            [0.5, 0.0, 0.0],
+            [2.0, 2.0, 2.0],
+            false
+        ));
+        assert!(!studio.apply_preset("nonexistent"));
+        let ball = entity(&studio, "ball");
+        assert_eq!(ball.rot, [0.5, 0.0, 0.0]);
+        assert_eq!(ball.scale, [2.0, 2.0, 2.0]);
+    }
+
+    /// NaN/Inf in any of pos/rot/scale is refused before any state changes,
+    /// for both the game (body) path and the simulation (state `y`) path.
+    #[test]
+    fn apply_entity_transform_rejects_non_finite() {
+        let mut studio = pong_studio();
+        let before = entity(&studio, "ball");
+        for (pos, rot, scale) in [
+            ([f64::NAN, 0.3, 0.0], [0.0; 3], [1.0; 3]),
+            ([0.4, 0.3, 0.0], [f64::INFINITY, 0.0, 0.0], [1.0; 3]),
+            ([0.4, 0.3, 0.0], [0.0; 3], [1.0, f64::NAN, 1.0]),
+        ] {
+            assert!(!studio.apply_entity_transform("ball", pos, rot, scale, false));
+            assert_eq!(entity(&studio, "ball"), before);
+        }
+
+        let mut rocket = rocket_studio();
+        let id = rocket.rt.id.clone();
+        let y_before = entity(&rocket, &id).pos[1];
+        assert!(!rocket.apply_entity_transform(
+            &id,
+            [0.0, f64::NAN, 0.0],
+            [0.0; 3],
+            [1.0; 3],
+            true
+        ));
+        assert_eq!(entity(&rocket, &id).pos[1], y_before);
+    }
+
+    /// `export_yaml` (no base) must emit valid YAML for hostile id/title/unit
+    /// strings, and the document must reload with the same strings.
+    #[test]
+    fn export_yaml_escapes_strings_and_reloads() {
+        let mut studio = rocket_studio();
+        let hostile_title = "Rocket \"Heavy\"\nid: injected\\ \t\u{7}";
+        studio.rt.title = String::from(hostile_title);
+        studio.rt.params[0].unit = String::from("m\"/s\nmin: 0");
+        studio.rt.id = String::from("a\"b");
+        let doc = studio.export_yaml();
+        assert!(doc.contains("\nid: \"a\\\"b\"\n"), "{doc}");
+        assert!(
+            doc.contains("\ntitle: \"Rocket \\\"Heavy\\\"\\nid: injected\\\\ \\t\\x07\"\n"),
+            "{doc}"
+        );
+
+        // Reload: the exported header + parameters, then the rocket's other
+        // sections. A valid id is restored first because the manifest
+        // validator checks its format.
+        studio.rt.id = String::from("staged-rocket");
+        let doc = studio.export_yaml();
+        let integ = ROCKET_YAML.find("integrator:").expect("integrator");
+        let params = ROCKET_YAML.find("parameters:").expect("parameters");
+        let state = ROCKET_YAML.find("state:").expect("state");
+        let full = format!(
+            "{doc}seed: 42\n{}{}",
+            &ROCKET_YAML[integ..params],
+            &ROCKET_YAML[state..]
+        );
+        let reloaded = SimManifest::from_yaml_str(&full).expect("exported YAML reloads");
+        assert_eq!(reloaded.title, hostile_title);
+        let first = &studio.rt.params[0];
+        assert_eq!(reloaded.parameters[&first.name].unit, "m\"/s\nmin: 0");
+        assert_eq!(reloaded.parameters[&first.name].value, first.value);
+    }
+
+    /// With a base YAML attached, only the `value:` scalar of each parameter
+    /// inside the top-level `parameters:` block changes; every other byte
+    /// (alignment, min/max/unit, other sections) is kept.
+    #[test]
+    fn export_yaml_patches_base_values_in_place() {
+        let mut studio = rocket_studio();
+        studio.set_base_yaml(String::from(ROCKET_YAML));
+        assert!(studio.set_param("ve1", 3500.0));
+        let doc = studio.export_yaml();
+        let changed: Vec<(&str, &str)> = ROCKET_YAML
+            .lines()
+            .zip(doc.lines())
+            .filter(|(a, b)| a != b)
+            .collect();
+        assert_eq!(
+            changed,
+            vec![(
+                "  ve1:     { value: 3000.0, min: 1500.0, max: 4500.0, unit: \"m/s\" }",
+                "  ve1:     { value: 3500, min: 1500.0, max: 4500.0, unit: \"m/s\" }"
+            )]
+        );
+        assert_eq!(doc.lines().count(), ROCKET_YAML.lines().count());
+        let reloaded = SimManifest::from_yaml_str(&doc).expect("patched YAML reloads");
+        assert_eq!(reloaded.parameters["ve1"].value, 3500.0);
+    }
+
+    #[test]
+    fn export_yaml_patch_is_scoped_to_parameters_block() {
+        let base = "\
+sim_version: \"1.0\"
+extra:
+  speed: { value: 9.0 }   # same key, other section: untouched
+parameters:
+  speed: { default_value: 7.0, value: 0.65, min: 0.1, max: 2.0, unit: \"value: x\" }
+  restitution:
+    value: 1.0   # block form, comment kept
+    min: 0.5
+later:
+  restitution: { value: 3.0 }
+";
+        let mut studio = SimYamlStudioEngine::default_demo(2);
+        studio.set_base_yaml(String::from(base));
+        assert!(studio.set_param("speed", 1.25));
+        assert!(studio.set_param("restitution", 0.75));
+        let doc = studio.export_yaml();
+        let want = base
+            .replace("value: 0.65,", "value: 1.25,")
+            .replace("value: 1.0   #", "value: 0.75   #");
+        assert_eq!(doc, want);
+    }
+
+    /// If the base YAML does not carry every runtime parameter, a patched
+    /// export would silently keep stale values, so the generated document
+    /// is emitted instead.
+    #[test]
+    fn export_yaml_falls_back_when_base_lacks_a_parameter() {
+        let mut studio = SimYamlStudioEngine::default_demo(2);
+        studio.set_base_yaml(String::from(
+            "parameters:\n  speed: { value: 0.65, min: 0.1, max: 2.0 }\n",
+        ));
+        let doc = studio.export_yaml();
+        assert!(doc.starts_with("sim_version: \"1.0\"\n"), "{doc}");
+        assert!(doc.contains("\"restitution\": { value: 1,"), "{doc}");
+    }
+
+    /// A corrupt embedded spec still mounts the demo, but reports why.
+    #[test]
+    fn load_embedded_reports_decode_errors() {
+        let (_, err) = SimYamlStudioEngine::load_embedded(None, 2);
+        assert_eq!(err, None);
+        let (demo, err) = SimYamlStudioEngine::load_embedded(Some("@@@@"), 3);
+        assert_eq!(err, Some("invalid base64 character"));
+        assert_eq!(demo.snapshot().dimensions, 3);
+        let pong = SimManifest::from_yaml_str(PONG_YAML).expect("pong yaml");
+        let b64 = encode_base64(&encode_binary_ir(&pong).expect("encode"));
+        let (real, err) = SimYamlStudioEngine::load_embedded(Some(&b64), 2);
+        assert_eq!(err, None);
+        assert_eq!(real.snapshot().entities.len(), 3);
     }
 
     #[test]

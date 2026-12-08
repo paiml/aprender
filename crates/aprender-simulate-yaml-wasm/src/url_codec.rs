@@ -203,7 +203,7 @@ pub(crate) fn parse_decimal_f64(raw: &str) -> Option<f64> {
     }
     if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
         i += 1;
-        acc *= pow10_f64(parse_signed_exp(bytes, &mut i)?);
+        acc = scale_pow10(acc, parse_signed_exp(bytes, &mut i)?);
     }
     if i != bytes.len() {
         return None;
@@ -258,6 +258,25 @@ fn consume_frac_digits(bytes: &[u8], i: &mut usize) -> (f64, usize) {
     }
 }
 
+/// `acc * 10^exp` for any `exp`. `pow10_f64` alone is inf/0 outside
+/// [-308, 308], which turned `0e400` into `0 * inf = NaN` and `0.0001e310`
+/// into inf. Zero stays zero; otherwise the exponent is applied in 1e±308
+/// chunks until it is in range, stopping early once the value saturates.
+fn scale_pow10(mut acc: f64, mut exp: i32) -> f64 {
+    if acc == 0.0 {
+        return acc;
+    }
+    while exp > 308 && acc.is_finite() {
+        acc *= 1e308;
+        exp -= 308;
+    }
+    while exp < -308 && acc != 0.0 {
+        acc *= 1e-308;
+        exp += 308;
+    }
+    acc * pow10_f64(exp)
+}
+
 fn pow10_f64(exp: i32) -> f64 {
     if !(-308..=308).contains(&exp) {
         return if exp > 0 { f64::INFINITY } else { 0.0 };
@@ -308,23 +327,32 @@ fn parse_signed_exp(bytes: &[u8], i: &mut usize) -> Option<i32> {
 }
 
 /// Lean zero-`core::fmt::float` decimal formatter rounded to 6 fractional digits.
+///
+/// The whole part and the fraction are split before scaling: scaling first
+/// (`v * 1e6` cast to `u64`) saturated for |v| >= ~1.8e13 and printed a wrong
+/// number. The whole part is printed exactly for every finite `f64`.
 pub(crate) fn push_f64_trim(out: &mut String, v: f64) {
     if !v.is_finite() {
         out.push('0');
         return;
     }
-    let scaled = libm::round(v * 1_000_000.0);
-    if scaled == 0.0 {
+    let a = v.abs();
+    let mut whole = libm::trunc(a);
+    // `a - whole` is exact; rounding the fraction can carry into the whole part.
+    let mut frac_units = libm::round((a - whole) * 1_000_000.0);
+    if frac_units >= 1_000_000.0 {
+        whole += 1.0;
+        frac_units = 0.0;
+    }
+    if whole == 0.0 && frac_units == 0.0 {
         out.push('0');
         return;
     }
-    if scaled < 0.0 {
+    if v < 0.0 {
         out.push('-');
     }
-    let mag = scaled.abs() as u64;
-    let whole = mag / 1_000_000;
-    let frac = (mag % 1_000_000) as u32;
-    push_u64(out, whole);
+    push_whole_f64(out, whole);
+    let frac = frac_units as u32;
     if frac != 0 {
         out.push('.');
         let mut div = 100_000_u32;
@@ -333,6 +361,56 @@ pub(crate) fn push_f64_trim(out: &mut String, v: f64) {
             let d = (rem / div) as u8;
             out.push((b'0' + d) as char);
             rem %= div;
+            div /= 10;
+        }
+    }
+}
+
+/// Append a non-negative integral `f64` exactly in decimal.
+///
+/// Below 2^64 the `u64` cast is exact. Above it the value is
+/// `mantissa * 2^shift` with `shift > 0`, expanded in base-1e9 limbs
+/// (at most 35 limbs for `f64::MAX`).
+fn push_whole_f64(out: &mut String, whole: f64) {
+    const TWO_POW_64: f64 = 18_446_744_073_709_551_616.0;
+    if whole < TWO_POW_64 {
+        push_u64(out, whole as u64);
+        return;
+    }
+    const LIMB: u64 = 1_000_000_000;
+    let bits = whole.to_bits();
+    let mut shift = ((bits >> 52) & 0x7FF) as u32 - 1075;
+    let mantissa = (bits & ((1_u64 << 52) - 1)) | (1_u64 << 52);
+    let mut limbs: Vec<u64> = vec![
+        mantissa % LIMB,
+        mantissa / LIMB % LIMB,
+        mantissa / LIMB / LIMB,
+    ];
+    while shift > 0 {
+        let s = shift.min(30);
+        shift -= s;
+        let mut carry = 0_u64;
+        for limb in &mut limbs {
+            let x = (*limb << s) + carry;
+            *limb = x % LIMB;
+            carry = x / LIMB;
+        }
+        while carry > 0 {
+            limbs.push(carry % LIMB);
+            carry /= LIMB;
+        }
+    }
+    while limbs.len() > 1 && limbs.last() == Some(&0) {
+        limbs.pop();
+    }
+    let mut iter = limbs.iter().rev();
+    if let Some(&top) = iter.next() {
+        push_u64(out, top);
+    }
+    for &limb in iter {
+        let mut div = LIMB / 10;
+        while div > 0 {
+            out.push((b'0' + (limb / div % 10) as u8) as char);
             div /= 10;
         }
     }
@@ -432,6 +510,44 @@ mod tests {
             decode_hash("p=k=2", &["k"]).expect("no leading #").params,
             vec![(String::from("k"), 2.0)]
         );
+    }
+
+    /// Values whose `v * 1e6` exceeds `u64::MAX` (|v| >= ~1.8e13) used to
+    /// saturate to `18446744073709.551615`. They must round-trip.
+    #[test]
+    fn push_f64_trim_large_magnitudes_round_trip() {
+        let fmt = |v: f64| {
+            let mut s = String::new();
+            push_f64_trim(&mut s, v);
+            s
+        };
+        assert_eq!(fmt(1e14), "100000000000000");
+        assert_eq!(fmt(-1e14), "-100000000000000");
+        assert_eq!(fmt(18_446_744_073_709_551_616.0), "18446744073709551616");
+        assert_eq!(
+            fmt(1_180_591_620_717_411_303_424.0),
+            "1180591620717411303424"
+        );
+        assert_eq!(fmt(12_345_678_901_234.5), "12345678901234.5");
+        assert_eq!(fmt(2.9999999), "3");
+        for v in [1.8e13, 1e14, -3.5e15, 9.007e15, 1e20, -4.2e100, 1e300] {
+            let back = parse_decimal_f64(&fmt(v)).expect("parses");
+            assert!((back - v).abs() <= 1e-12 * v.abs(), "{v} -> {back}");
+        }
+    }
+
+    /// Exponents outside [-308, 308] are valid when the mantissa brings the
+    /// value back into range; `0eN` is zero for every `N`.
+    #[test]
+    fn parse_decimal_f64_out_of_range_exponents() {
+        assert_eq!(parse_decimal_f64("0e400"), Some(0.0));
+        assert_eq!(parse_decimal_f64("-0.0e999999"), Some(0.0));
+        let big = parse_decimal_f64("0.0001e310").expect("1e306 is finite");
+        assert!((big - 1e306).abs() <= 1e-12 * 1e306);
+        let small = parse_decimal_f64("1000e-310").expect("1e-307 is finite");
+        assert!((small - 1e-307).abs() <= 1e-12 * 1e-307);
+        assert_eq!(parse_decimal_f64("1e400"), None);
+        assert_eq!(parse_decimal_f64("1e-400"), Some(0.0));
     }
 
     #[test]

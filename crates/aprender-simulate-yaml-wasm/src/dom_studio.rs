@@ -114,6 +114,9 @@ struct StudioState {
     drag: Option<DragState>,
     last_hash_sync_ms: f64,
     badge_error: Option<String>,
+    /// Set once at mount when the embedded spec failed to decode. Unlike
+    /// `badge_error`, Reset and Repair never clear it.
+    spec_error: Option<String>,
 }
 
 impl StudioState {
@@ -235,7 +238,7 @@ impl StudioState {
 
     fn sync_contract_badge(&self, status: &ContractStatus) {
         if let Ok(Some(el)) = self.root.query_selector("[data-sim-contract-badge]") {
-            if let Some(err) = &self.badge_error {
+            if let Some(err) = self.spec_error.as_ref().or(self.badge_error.as_ref()) {
                 el.set_text_content(Some(err));
                 let _ = el.set_attribute("data-sim-status", "falsified");
                 return;
@@ -361,7 +364,15 @@ impl StudioState {
                 a.click();
             }
         }
-        let _ = Url::revoke_object_url(&url);
+        // The download starts asynchronously after `click()`; revoking in the
+        // same task can cancel it (Firefox, Safari). Revoke after a delay; if
+        // the timer cannot be scheduled the URL is left for page unload.
+        let cb = Closure::once_into_js(move || {
+            let _ = Url::revoke_object_url(&url);
+        });
+        let _ = self
+            .window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 1000);
     }
 
     fn request_fullscreen(&self) {
@@ -430,7 +441,7 @@ fn mount_canvas(window: &Window, document: &Document, canvas: HtmlCanvasElement)
         return;
     };
 
-    let engine = load_studio_engine(&root, &canvas, is_3d);
+    let (engine, spec_error) = load_studio_engine(&root, &canvas, is_3d);
     let first_id = engine.snapshot().entities.first().map(|e| e.id.clone());
 
     let mut state = StudioState {
@@ -455,6 +466,7 @@ fn mount_canvas(window: &Window, document: &Document, canvas: HtmlCanvasElement)
         drag: None,
         last_hash_sync_ms: 0.0,
         badge_error: None,
+        spec_error,
     };
     state.frame_scene();
     state.apply_initial_hash();
@@ -466,11 +478,13 @@ fn mount_canvas(window: &Window, document: &Document, canvas: HtmlCanvasElement)
     start_raf_loop(&shared);
 }
 
+/// Returns the engine and, when the embedded spec failed to decode, the
+/// badge text that says so.
 fn load_studio_engine(
     root: &Element,
     canvas: &HtmlCanvasElement,
     is_3d: bool,
-) -> SimYamlStudioEngine {
+) -> (SimYamlStudioEngine, Option<String>) {
     let spec_b64 = root
         .query_selector("script[data-sim-bin]")
         .ok()
@@ -478,20 +492,29 @@ fn load_studio_engine(
         .and_then(|el| el.text_content())
         .or_else(|| canvas.get_attribute("data-sim-bin"));
 
-    let mut engine = spec_b64
-        .as_deref()
-        .and_then(|b64| SimYamlStudioEngine::from_binary_ir_base64(b64).ok())
-        .unwrap_or_else(|| SimYamlStudioEngine::default_demo(if is_3d { 3 } else { 2 }));
+    let (mut engine, spec_error) =
+        SimYamlStudioEngine::load_embedded(spec_b64.as_deref(), if is_3d { 3 } else { 2 });
+    let spec_error = spec_error.map(|msg| {
+        let mut text = String::with_capacity(32 + msg.len());
+        text.push_str("SPEC ERROR: ");
+        text.push_str(msg);
+        text.push_str(" (showing demo)");
+        text
+    });
 
-    if let Some(yaml) = root
-        .query_selector("script[data-sim-yaml]")
-        .ok()
-        .flatten()
-        .and_then(|el| el.text_content())
-    {
-        engine.set_base_yaml(yaml);
+    // The YAML source belongs to the embedded spec; it does not describe the
+    // demo, so it is only attached when the spec decoded.
+    if spec_error.is_none() {
+        if let Some(yaml) = root
+            .query_selector("script[data-sim-yaml]")
+            .ok()
+            .flatten()
+            .and_then(|el| el.text_content())
+        {
+            engine.set_base_yaml(yaml);
+        }
     }
-    engine
+    (engine, spec_error)
 }
 
 fn build_renderer(canvas: &HtmlCanvasElement, dims: u8) -> Option<(ViewportRenderer, bool)> {

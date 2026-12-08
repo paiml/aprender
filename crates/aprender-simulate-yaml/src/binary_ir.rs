@@ -462,7 +462,11 @@ impl SimRuntimeIr {
     }
 
     /// Update a body's position (and optionally its initial position at `t = 0`).
+    /// Non-finite coordinates are refused, as in `set_param`.
     pub fn set_body_pos(&mut self, id: &str, pos: [f64; 2], as_initial: bool) -> bool {
+        if !pos.iter().all(|v| v.is_finite()) {
+            return false;
+        }
         let Some(body) = self.bodies.iter_mut().find(|b| b.id == id) else {
             return false;
         };
@@ -2113,6 +2117,16 @@ mod encoder {
         Ok(())
     }
 
+    /// Bodies addressable by a `LoadSlot`: `SLOT_BODY_FLAG | b_idx << 3 | field`
+    /// must stay below `SLOT_CLOCK_T` (0xFF00), so `b_idx < 0xFE0` (4064).
+    const MAX_BODY_SLOTS: usize = ((SLOT_CLOCK_T - SLOT_BODY_FLAG) >> 3) as usize;
+
+    /// Param/state/derived slots must stay below `SLOT_BODY_FLAG`, or the VM
+    /// would read them as body fields.
+    fn scalar_slot(i: usize) -> Option<u16> {
+        u16::try_from(i).ok().filter(|&s| s < SLOT_BODY_FLAG)
+    }
+
     struct SymTable<'a> {
         params: Vec<&'a str>,
         states: Vec<&'a str>,
@@ -2138,16 +2152,22 @@ mod encoder {
                 _ => {}
             }
             if let Some(i) = self.params.iter().position(|&k| k == sym) {
-                return u16::try_from(i).ok();
+                return scalar_slot(i);
             }
             if let Some(i) = self.states.iter().position(|&k| k == sym) {
-                return u16::try_from(self.params.len() + i).ok();
+                return scalar_slot(self.params.len() + i);
             }
             if let Some(i) = self.derived.iter().position(|k| k == sym) {
-                return u16::try_from(self.params.len() + self.states.len() + i).ok();
+                return scalar_slot(self.params.len() + self.states.len() + i);
             }
             let (b_id, field) = sym.split_once('.')?;
             let b_idx = self.bodies.iter().position(|&k| k == b_id)?;
+            // `load_slot_at` tests the clock slots before the body flag, so a
+            // body slot must stay below SLOT_CLOCK_T, and `b_idx << 3` must not
+            // spill into the flag bit. Unaddressable bodies fail to resolve.
+            if b_idx >= MAX_BODY_SLOTS {
+                return None;
+            }
             let f_code: u16 = match field {
                 "x" => 0,
                 "y" => 1,
@@ -2550,6 +2570,53 @@ mod encoder {
         encode_game_part(&mut out, manifest, &syms)?;
         Ok(out)
     }
+
+    #[cfg(test)]
+    mod slot_range_tests {
+        use super::*;
+
+        fn table(names: &[String], n_bodies: usize) -> (Vec<&str>, Vec<String>) {
+            let bodies: Vec<String> = (0..n_bodies).map(|i| format!("b{i}")).collect();
+            (names.iter().map(String::as_str).collect(), bodies)
+        }
+
+        /// A body slot must never alias the clock slots (0xFF00..) or another
+        /// body: `b_idx << 3` only has 12 bits below the body flag.
+        #[test]
+        fn body_slots_never_alias_clock_or_wrap() {
+            let (params, bodies) = table(&[], 4097);
+            let syms = SymTable {
+                params,
+                states: Vec::new(),
+                derived: Vec::new(),
+                bodies: bodies.iter().map(String::as_str).collect(),
+            };
+            let last_ok = syms.resolve("b4063.speed").expect("last addressable body");
+            assert!(last_ok < SLOT_CLOCK_T);
+            // 4064 << 3 | 0x8000 == 0xFF00 == SLOT_CLOCK_T: must be refused.
+            assert_eq!(syms.resolve("b4064.x"), None);
+            // 4096 << 3 overflows into the flag bit and would alias body 0.
+            assert_eq!(syms.resolve("b4096.x"), None);
+            assert_eq!(syms.resolve("b0.x"), Some(SLOT_BODY_FLAG));
+        }
+
+        /// A scalar slot at or above `SLOT_BODY_FLAG` would be read as a body.
+        #[test]
+        fn scalar_slots_stay_below_body_flag() {
+            let names: Vec<String> = (0..=usize::from(SLOT_BODY_FLAG))
+                .map(|i| format!("p{i}"))
+                .collect();
+            let (params, _) = table(&names, 0);
+            let syms = SymTable {
+                params,
+                states: Vec::new(),
+                derived: Vec::new(),
+                bodies: Vec::new(),
+            };
+            assert_eq!(syms.resolve("p32767"), Some(0x7FFF));
+            assert_eq!(syms.resolve("p32768"), None);
+        }
+    }
 }
 
 #[cfg(feature = "json")]
@@ -2626,6 +2693,19 @@ mod tests {
         for (side, &cnt) in native.scores() {
             assert_eq!(rt.score(side), cnt);
         }
+    }
+
+    /// `set_body_pos` refuses NaN/Inf like `set_param` does, leaving the body untouched.
+    #[test]
+    fn set_body_pos_rejects_non_finite() {
+        let pong = SimManifest::from_yaml_str(PONG_YAML).expect("pong yaml");
+        let mut rt = decode_binary_ir(&encode_binary_ir(&pong).expect("encode")).expect("decode");
+        let before = rt.bodies[0].clone();
+        assert!(!rt.set_body_pos("ball", [f64::NAN, 0.3], false));
+        assert!(!rt.set_body_pos("ball", [0.3, f64::INFINITY], true));
+        assert_eq!(rt.bodies[0], before);
+        assert!(rt.set_body_pos("ball", [0.25, 0.35], true));
+        assert_eq!(rt.bodies[0].init_pos, [0.25, 0.35]);
     }
 
     #[test]
