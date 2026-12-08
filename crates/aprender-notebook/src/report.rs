@@ -9,7 +9,11 @@
 //! Both carry the `apr` exit code ([`ExitCode`], Part II, Section 8) of the result, so the
 //! printed report and the process status never disagree. A float that has no JSON number
 //! (an infinite distance from a length mismatch, say) is written as the string `"inf"`,
-//! `"-inf"` or `"nan"` instead of being refused.
+//! `"-inf"` or `"nan"` instead of being refused. Those strings appear only in the numeric
+//! keys of a bound rule (`value`, `measured`).
+//!
+//! In the text form each item stays on its own line: a control character inside a reported
+//! string is written escaped (`\n`), so a value cannot add a line of its own.
 
 use crate::engine::{
     AppliedRule, EngineError, OutputReceipt, OutputStatus, Plan, PlannedStep, RunRecord,
@@ -74,7 +78,7 @@ pub trait Report {
     /// The report body, without `report` and `exit` (added by [`Report::to_value`]).
     fn body(&self) -> Map<String, Value>;
 
-    /// The text lines above the exit line.
+    /// The text lines above the exit line, one per item; [`Report::to_text`] escapes them.
     fn text_lines(&self) -> Vec<String>;
 
     /// The full JSON object: the body plus `report` and `exit`.
@@ -98,12 +102,24 @@ pub trait Report {
     fn to_text(&self) -> String {
         let mut out = String::new();
         for line in self.text_lines() {
-            out.push_str(&line);
+            push_escaped(&mut out, &line);
             out.push('\n');
         }
         out.push_str(&exit_line(self.exit_code()));
         out.push('\n');
         out
+    }
+}
+
+/// Append `line`, escaping what would break it or drive a terminal: control characters and
+/// the Unicode line and paragraph separators.
+fn push_escaped(out: &mut String, line: &str) {
+    for c in line.chars() {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
     }
 }
 
@@ -183,6 +199,9 @@ impl Report for Plan {
     }
 }
 
+// The entry readers below see only lines of a [`RunRecord`], which `ChainWriter::append`
+// has already checked and the engine has filled; a `prose` or `inert` entry has no
+// `output_hashes`.
 fn entry_str<'a>(line: &'a RecordLine, key: &str) -> &'a str {
     line.entry.get(key).and_then(Value::as_str).unwrap_or("")
 }
@@ -210,21 +229,22 @@ fn entry_value(line: &RecordLine) -> Value {
     Value::Object(m)
 }
 
-fn entry_line(line: &RecordLine) -> String {
+fn entry_lines(line: &RecordLine) -> Vec<String> {
     let seq = line
         .entry
         .get("seq")
         .map_or_else(String::new, ToString::to_string);
-    let mut text = format!(
+    let mut lines = vec![format!(
         "  #{seq} {} ({}) {}",
         entry_str(line, "step_id"),
         entry_str(line, "step_kind"),
         line.entry_hash
-    );
+    )];
     for (id, hash) in entry_outputs(line) {
-        let _ = write!(text, "\n      {id} = {}", hash.as_str().unwrap_or(""));
+        let hash = hash.as_str().unwrap_or("");
+        lines.push(format!("      {id} = {hash}"));
     }
-    text
+    lines
 }
 
 impl Report for RunRecord {
@@ -248,7 +268,7 @@ impl Report for RunRecord {
     fn text_lines(&self) -> Vec<String> {
         let n = count(self.lines().len(), "entry", "entries");
         let mut lines = vec![format!("run: {n}, chain head {}", self.head())];
-        lines.extend(self.lines().iter().map(entry_line));
+        lines.extend(self.lines().iter().flat_map(entry_lines));
         lines.extend(red_lines(self.red_contracts()));
         lines
     }
@@ -817,6 +837,60 @@ steps:
             report.to_text(),
             "error: input raw is missing\nexit 3 (input-missing)\n"
         );
+    }
+
+    #[test]
+    fn control_characters_cannot_add_a_text_line() {
+        let forged = "x\nexit 0 (pass)\r\u{1b}[2K\u{2028}y";
+        let escaped = r"x\nexit 0 (pass)\r\u{1b}[2K\u{2028}y";
+
+        let err = EngineError::InputMissing(forged.into());
+        let text = ErrorReport(&err).to_text();
+        assert_eq!(
+            text,
+            format!("error: input {escaped} is missing\nexit 3 (input-missing)\n")
+        );
+
+        let shapes = ShapeReport {
+            violations: vec![violation(Rule::Order, Some(forged), forged)],
+        };
+        assert_eq!(shapes.to_text().lines().count(), 3);
+
+        let verify = VerifyReport {
+            head: forged.into(),
+            receipts: vec![receipt(
+                OutputStatus::NotMeasured(forged.into()),
+                bound(None),
+            )],
+            red_contracts: vec![(forged.into(), forged.into())],
+        };
+        assert_eq!(verify.to_text().lines().count(), 4);
+
+        let plan = Plan {
+            steps: vec![PlannedStep {
+                index: 0,
+                id: forged.into(),
+                kind: StepKind::Inert,
+                refs: BTreeSet::from([forged.to_string()]),
+                deps: BTreeSet::new(),
+            }],
+        };
+        assert_eq!(plan.to_text().lines().count(), 3);
+    }
+
+    /// What the `run` report reads is present in every entry the engine writes.
+    #[test]
+    fn run_entries_carry_every_field_the_report_reads() {
+        let fx = Fx::new();
+        let run = fx.engine().run(&nb(), &inputs(b"abc")).expect("run");
+        for line in run.lines() {
+            assert!(!entry_str(line, "step_id").is_empty());
+            assert!(!entry_str(line, "step_kind").is_empty());
+            assert!(line.entry.get("seq").is_some_and(Value::is_u64));
+            let computes = entry_str(line, "step_kind") == "primitive";
+            assert_eq!(!entry_outputs(line).is_empty(), computes);
+            assert!(entry_outputs(line).values().all(Value::is_string));
+        }
     }
 
     #[test]
