@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# check_nightly_train_pool.sh -- the train and andon jobs of nightly.yml (nightly-train.yml until
-# #8065 folded it in) must pin the intel X64 clean-room pool and run the no-token preflight
-# before judging (#7375).
+# check_nightly_train_pool.sh -- nightly-train.yml must pin the intel X64 clean-room pool
+# and run the no-token preflight before judging (#7375).
 #
 # Incident (#7375, run 44906158865): `train` asked for [self-hosted, Linux, X64, clean-room]
 # and landed on `kfocus-mq` (labels self-hosted,Linux,X64,clean-room,tier2,kfocus), whose
