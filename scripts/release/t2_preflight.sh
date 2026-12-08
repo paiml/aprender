@@ -358,12 +358,20 @@ if [ -n "$commit" ]; then
     git merge-base --is-ancestor "$sha" origin/main || { echo "t2_preflight: --commit $sha is not on origin/main" >&2; exit 2; }
 else
     git rev-list --first-parent -n 60 origin/main > "$AP/preflight.fp" || exit 2
-    gh run list --repo paiml/aprender --workflow coverage-nightly.yml --branch main --status completed --limit 30 \
-        --json headSha --jq '.[].headSha' > "$AP/preflight.runs" \
-        || { echo "t2_preflight: not_measured: coverage-nightly's runs were not read" >&2; exit 2; }
+    : > "$AP/preflight.runs"
+    nq_runs=$(gh run list --repo paiml/aprender --workflow nightly-quality.yml --branch main --status completed --limit 50 \
+        --json databaseId,headSha --jq '.[] | "\(.databaseId)\t\(.headSha)"') \
+        || { echo "t2_preflight: not_measured: nightly-quality's runs were not read" >&2; exit 2; }
+    while IFS=$'\t' read -r rid rsha; do
+        [ -n "$rid" ] || continue
+        has_cov=$(gh api "repos/paiml/aprender/actions/runs/$rid/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name == "coverage" and .conclusion != null and .conclusion != "skipped")] | length') \
+            || { echo "t2_preflight: not_measured: nightly-quality run $rid jobs were not read" >&2; exit 2; }
+        [ "${has_cov:-0}" -gt 0 ] && printf '%s\n' "$rsha" >> "$AP/preflight.runs"
+    done <<< "$nq_runs"
     sha=$(t2_pick "$AP/preflight.fp" "$AP/preflight.runs") \
-        || { echo "t2_preflight: not_measured: no commit in main's newest 60 first-parent commits has a completed coverage-nightly run; T-2 judges a measured commit, never main's head (#5082)" >&2; exit 2; }
-    echo "t2_preflight: judging $sha, the newest main commit coverage-nightly measured (main's head: $(git rev-parse origin/main))"
+        || { echo "t2_preflight: not_measured: no commit in main's newest 60 first-parent commits has a completed coverage run in nightly-quality.yml; T-2 judges a measured commit, never main's head (#5082)" >&2; exit 2; }
+    echo "t2_preflight: judging $sha, the newest main commit coverage measured (main's head: $(git rev-parse origin/main))"
 fi
 # Outside the checkout: cargo reads every ancestor .cargo/config.toml, and the main checkout's
 # gitignored one carries [patch.crates-io] path overrides. Under $AP (inside it) they leaked in,

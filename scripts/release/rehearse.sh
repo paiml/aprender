@@ -81,7 +81,7 @@ IDS_TREE=scripts/release
 IDS_STOP=contracts/release-ready-v1.yaml
 IDS_POLICY=contracts/model-capability-ladder-v1.yaml
 # The workflow whose scheduled and dispatched runs on main are the counting nights, and the floor its REST reads keep.
-WORKFLOW=release-rehearsal-nightly.yml
+WORKFLOW=nightly.yml
 RATE_FLOOR=1000
 # That workflow's file, and the train that reads its run (--in-run): wiring() holds the one to the other.
 REHEARSAL_WF="$SCRIPT_DIR/../../.github/workflows/$WORKFLOW"

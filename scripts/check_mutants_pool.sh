@@ -95,4 +95,4 @@ if [ "${1:-}" = "--self-test" ]; then
     [ "$bad" = 0 ] && { echo "SELF-TEST PASSED"; exit 0; }
     echo "SELF-TEST FAILED" >&2; exit 1
 fi
-table "${1:-$ROOT/.github/workflows/mutants-nightly.yml}"
+table "${1:-$ROOT/.github/workflows/nightly-quality.yml}"

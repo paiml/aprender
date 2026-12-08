@@ -437,7 +437,7 @@ one `NNN-<slug>.cmd` file per command, run in sorted order (beats, `cli_commands
 `monorepo_invariants`, `readme_contract`, …). A new `tests/*.rs` file is dark until
 a fragment names it; take a free ordinal between two others, never renumber.
 
-Mutation testing runs ONLY in the scheduled `.github/workflows/mutants-nightly.yml` (infra#3828; operator, 2026-11-10 16:50Z, verbatim: "NO build can do mutation outside of nightly; the end. FOREVER"). No PR, push, merge queue, train or local seat runs `cargo mutants`, and no PR or merge waits on a mutation score: the nightly reports it. `make mutants*` refuses.
+Mutation testing runs ONLY in the scheduled `mutants` job of `.github/workflows/nightly-quality.yml` (infra#3828; operator, 2026-11-10 16:50Z, verbatim: "NO build can do mutation outside of nightly; the end. FOREVER"). No PR, push, merge queue, train or local seat runs `cargo mutants`, and no PR or merge waits on a mutation score: the nightly reports it. `make mutants*` refuses.
 
 ## Linting
 
@@ -451,7 +451,7 @@ under that one clippy and nothing else.
 | End | Guard | Runs |
 |-----|-------|------|
 | FLOOR — declared `rust-version` still builds | `scripts/check_msrv.sh` | on demand |
-| CEILING — current stable clippy is clean | `scripts/check_clippy_current_stable.sh` / `make lint-current` | `toolchain-ceiling.yml`, daily 05:00 UTC |
+| CEILING — current stable clippy is clean | `scripts/check_clippy_current_stable.sh` / `make lint-current` | `nightly-quality.yml` (`clippy-current-stable`), daily 00:00 UTC |
 
 Without the ceiling gate, findings from newer clippy releases accumulate invisibly:
 #2370 was a fresh mbp whose homebrew rustc is not rustup-managed (so the pin is
@@ -470,7 +470,7 @@ Clippy's lint set is **not monotonic**: the #2370 tree is clean on 1.93/1.96/1.9
 - **benchmark.yml**: criterion benchmarks on PR/weekly, auto PR comments
 - **security.yml**: cargo-audit, cargo-deny (license/banned crates), cargo-outdated (weekly)
 - **dependabot.yml**: weekly Rust deps, monthly GH Actions
-- **book.yml**: EXTREME TDD book to GitHub Pages
+- **ci.yml (`book-build`/`book-deploy`)**: EXTREME TDD book to GitHub Pages
 - **binary-release.yml**: `pv` binaries on `release: published` (the release itself is cut by hand: `scripts/bump-version.sh`, tag, `gh release create`; see docs/specifications/PP-LLAMA-001-MASTER.md §7.2)
 
 ## Modules
@@ -528,10 +528,10 @@ still carries a header comment claiming it was "Updated for PMAT v2.215.0".
 | Gate | Configured as | Where |
 |------|---------------|-------|
 | Coverage (aspirational) | `min_coverage = 95.0` | `.pmat-gates.toml` |
-| Coverage (**enforced**) | `COV_FLOOR := 89` — a ratchet under the last *measured* value, and the one that actually fails a build | `Makefile` (`COV_FLOOR`), `.github/workflows/coverage-nightly.yml` |
+| Coverage (**enforced**) | `COV_FLOOR := 89` — a ratchet under the last *measured* value, and the one that actually fails a build | `Makefile` (`COV_FLOOR`), `.github/workflows/nightly-quality.yml` |
 | Cyclomatic complexity | `max_complexity = 10` per fn | `.pmat-gates.toml` |
 | TDG | `min_grade = "B"` — **not** "≥95" | `.pmat-gates.toml` `[tdg]` |
-| Mutation | **not a PR or merge gate** (infra#3828): the scheduled nightly runs `scripts/mutants_diff_gate.sh --max-missed 0` over main's merges and reports survivors | `.github/workflows/mutants-nightly.yml` |
+| Mutation | **not a PR or merge gate** (infra#3828): the scheduled nightly runs `scripts/mutants_diff_gate.sh --max-missed 0` over main's merges and reports survivors | `.github/workflows/nightly-quality.yml` |
 | Verification ladder | `min_level = "L3"` | `.pmat-gates.toml` |
 | `unwrap()` | banned outright | `.clippy.toml` disallowed-methods |
 

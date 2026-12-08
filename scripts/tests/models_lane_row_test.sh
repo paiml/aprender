@@ -38,8 +38,8 @@
 set -uo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd -- "$HERE/../.." && pwd)"
-ROW='models;verdict;models_t1.sh GPU-host ladder legs, preflight R7;.github/workflows/models-nightly.yml;^(schedule|workflow_dispatch)$;^models$'
-WF=.github/workflows/models-nightly.yml
+ROW='models;verdict;models_t1.sh GPU-host ladder legs, preflight R7;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^models$'
+WF=.github/workflows/nightly.yml
 C=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 X=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 T=cccccccccccccccccccccccccccccccccccccccc
@@ -158,7 +158,7 @@ mutants() {
     done <<'EOF'
 m1_job_pattern_unanchored	s/^(models;.*;)\^models\$$/\1^models/
 m2_dispatch_not_a_night	s/^(models;.*;)\^\(schedule\|workflow_dispatch\)\$(;\^models\$)$/\1^schedule$\2/
-m3_wrong_producer	s#^(models;[^;]*;[^;]*;)[^;]*#\1.github/workflows/nightly.yml#
+m3_wrong_producer	s#^(models;[^;]*;[^;]*;)[^;]*#\1.github/workflows/nightly-quality.yml#
 m4_info_lane_does_not_vote	s/^models;verdict;/models;info;/
 m5_no_producer	s/^(models;verdict;[^;]*;).*$/\1-;-;-/
 EOF

@@ -1159,17 +1159,17 @@ examples-list: ## List all available examples
 
 # infra#3828 (operator ruling, Noah 2026-11-10 16:50Z, verbatim): "NO build can do mutation outside of nightly;
 # the end. FOREVER". A local seat never runs `cargo mutants`: these targets refuse, and
-# .github/workflows/mutants-nightly.yml (schedule only) is the one mutation run. It reports the score; no PR or merge
+# .github/workflows/nightly-quality.yml (mutants job, schedule only) is the one mutation run. It reports the score; no PR or merge
 # waits on it. Guard: scripts/lab/mutation_nightly_only.sh (MN4 reads this file).
-MUTATION_NIGHTLY_ONLY = echo "REFUSED: mutation testing runs only in the scheduled .github/workflows/mutants-nightly.yml (infra\#3828). Read its report there." >&2; exit 1
+MUTATION_NIGHTLY_ONLY = echo "REFUSED: mutation testing runs only in the scheduled .github/workflows/nightly-quality.yml (mutants job, infra\#3828). Read its report there." >&2; exit 1
 
-mutants: ## REFUSED: mutation testing runs only in the scheduled mutants-nightly.yml (infra#3828)
+mutants: ## REFUSED: mutation testing runs only in the scheduled nightly-quality.yml (infra#3828)
 	@$(MUTATION_NIGHTLY_ONLY)
 
-mutants-fast: ## REFUSED: mutation testing runs only in the scheduled mutants-nightly.yml (infra#3828)
+mutants-fast: ## REFUSED: mutation testing runs only in the scheduled nightly-quality.yml (infra#3828)
 	@$(MUTATION_NIGHTLY_ONLY)
 
-mutants-file: ## REFUSED: mutation testing runs only in the scheduled mutants-nightly.yml (infra#3828)
+mutants-file: ## REFUSED: mutation testing runs only in the scheduled nightly-quality.yml (infra#3828)
 	@$(MUTATION_NIGHTLY_ONLY)
 
 mutants-list: ## List mutants without running tests

@@ -3,8 +3,8 @@
 # a concurrent job can sweep (C61-7 adds book, deploy-apr-install, qwen-story-daily; mutants-nightly keeps /tmp/mi.log because it runs inside a private docker container where RUNNER_TEMP is unset); they live under $RUNNER_TEMP. --mutants proves each check can fail.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-FILES=(.github/workflows/cuda-nightly.yml .github/workflows/coverage-nightly.yml .github/workflows/nightly-bench.yml scripts/check_coverage_receipt.sh
-       .github/workflows/book.yml .github/workflows/deploy-apr-install.yml .github/workflows/qwen-story-daily.yml)
+FILES=(.github/workflows/nightly-gpu.yml .github/workflows/nightly-quality.yml .github/workflows/ci.yml
+       .github/workflows/binary-release.yml scripts/check_coverage_receipt.sh)
 M=scripts/release/models_t1.sh
 BAD='/tmp/(cov\.log|gaps\.txt|bench\.log|pp26-prev-witness|bashrs\.log|deployed-install\.sh|story\.log|qwen-story-artifacts|prev([/[:space:]]|$)|issue-body\.md)'
 
@@ -37,8 +37,8 @@ mutants() {
         sed -E 's#"\$RUNNER_TEMP"/#/tmp/#g; s#\$\{\{ runner\.temp \}\}/#/tmp/#g' "$f" > "$d/m"
         if scan "$d/m" >/dev/null; then echo "MUTANT SURVIVED: $f"; rc=1; fi
         # one line at a time: a name hidden behind another hit in the same file must still be caught
-        case "$f" in .github/workflows/book.yml|.github/workflows/deploy-apr-install.yml|.github/workflows/qwen-story-daily.yml) ;; *) continue ;; esac
-        for n in $(grep -nE '"\$RUNNER_TEMP"/|\$\{\{ runner\.temp \}\}/' "$f" | cut -d: -f1); do
+        case "$f" in .github/workflows/ci.yml|.github/workflows/binary-release.yml|.github/workflows/nightly-gpu.yml) ;; *) continue ;; esac
+        for n in $(grep -nE '"\$RUNNER_TEMP"/|\$\{\{ runner\.temp \}\}/' "$f" | grep -E '(cov\.log|gaps\.txt|bench\.log|pp26-prev-witness|bashrs\.log|deployed-install\.sh|story\.log|qwen-story-artifacts|prev([/[:space:]]|$)|issue-body\.md)' | cut -d: -f1); do
             sed -E "${n}s#\"\\\$RUNNER_TEMP\"/#/tmp/#g; ${n}s#\\\$\\{\\{ runner\\.temp \\}\\}/#/tmp/#g" "$f" > "$d/m"
             if scan "$d/m" >/dev/null; then echo "MUTANT SURVIVED: $f:$n"; rc=1; fi
         done

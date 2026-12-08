@@ -512,10 +512,10 @@ fi
 #     (book.yml owns it, has no cargo/apr on the bare --no-cargo runner).
 # ---------------------------------------------------------------------------
 real_elsewhere="$(cd "$REPO_ROOT" && bash scripts/guard_tree.sh --no-cargo --dry-run 2>&1)"
-n_real_book="$(grep -c '^skipped: scripts/check_book_cli_parity\.sh -- wired-elsewhere book\.yml$' <<<"$real_elsewhere")"
+n_real_book="$(grep -c '^skipped: scripts/check_book_cli_parity\.sh -- wired-elsewhere ci\.yml(book-build)$' <<<"$real_elsewhere")"
 
 if [ "${n_real_book:-0}" -eq 1 ]; then
-    pass_row "17: real --no-cargo --dry-run reports check_book_cli_parity.sh as wired-elsewhere book.yml"
+    pass_row "17: real --no-cargo --dry-run reports check_book_cli_parity.sh as wired-elsewhere ci.yml(book-build)"
 else
     fail_row "17: real --no-cargo --dry-run reports check_book_cli_parity.sh as wired-elsewhere" \
         "matches=${n_real_book:-0}"

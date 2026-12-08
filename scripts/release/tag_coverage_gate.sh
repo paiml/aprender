@@ -50,7 +50,7 @@ SELF=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_S
 GH=${GH:-gh}
 GIT=${GIT:-git}
 REPO=${TCG_REPO:-paiml/aprender}
-WF='coverage-nightly.yml'
+WF='nightly-quality.yml'
 ART='coverage-receipt'
 SURFACE='^(Cargo\.toml|Cargo\.lock|CHANGELOG\.md|crates/[^/]+/Cargo\.toml|crates/facades/[^/]+/Cargo\.toml|crates/facades/Cargo\.lock)$'
 
@@ -111,17 +111,30 @@ version_only() {
       "$(grep -E '^\+' <<< "$d" | grep -vE '^\+\+\+ ' | cut -c2- | blank_versions)" ]
 }
 
-# find_run SHA -> "<run id> <commit>" of the newest completed nightly on SHA or on a commit SHA
+# run_has_coverage_job RUN_ID -> 0 iff run had a non-skipped `coverage` job, 1 if not, 2 if gh failed
+run_has_coverage_job() {
+    local n
+    n=$("$GH" api "repos/$REPO/actions/runs/$1/jobs?per_page=100" \
+        --jq '[.jobs[] | select(.name == "coverage" and .conclusion != null and .conclusion != "skipped")] | length' 2>/dev/null) || return 2
+    [[ $n =~ ^[0-9]+$ ]] || return 2
+    [ "$n" -gt 0 ]
+}
+
+# find_run SHA -> "<run id> <commit>" of the newest completed coverage run on SHA or on a commit SHA
 # is a version-only bump of; '' if none; rc 1 if gh failed or answered garbage.
 find_run() {
-    local runs id h
-    runs=$("$GH" run list --repo "$REPO" --workflow "$WF" --status completed --limit 30 \
+    local runs id h rc
+    runs=$("$GH" run list --repo "$REPO" --workflow "$WF" --status completed --limit 50 \
         --json databaseId,headSha,createdAt 2>/dev/null) || return 1
     runs=$(jq -er 'sort_by(.createdAt) | reverse | .[] | "\(.databaseId) \(.headSha)"' <<< "$runs" 2>/dev/null) \
         || jq -e 'length == 0' <<< "$runs" > /dev/null 2>&1 || return 1
     while read -r id h; do
         [ -n "$id" ] || continue
-        if version_only "$h" "$1"; then echo "$id $h"; return 0; fi
+        if version_only "$h" "$1"; then
+            rc=0; run_has_coverage_job "$id" || rc=$?
+            [ "$rc" -eq 2 ] && return 1
+            [ "$rc" -eq 0 ] && { echo "$id $h"; return 0; }
+        fi
     done <<< "$runs"
 }
 
@@ -192,6 +205,9 @@ case "$1 $2" in
         id=$3; dir=''; while [ "$#" -gt 0 ]; do [ "$1" = -D ] && dir=$2; shift; done
         [ -d "$FIX/art/$id" ] || { echo "no artifact" >&2; exit 1; }
         cp "$FIX/art/$id/"* "$dir/" 2>/dev/null; exit 0 ;;
+    api\ *)
+        id=$(printf '%s' "$2" | sed -nE 's#.*/runs/([0-9]+)/jobs.*#\1#p')
+        if [ -e "$FIX/nocov/$id" ]; then echo 0; else echo 1; fi ;;
 esac
 STUB
     chmod +x "$d/gh"
@@ -252,6 +268,7 @@ STUB
           done; printf ']'; } > "$d/runs.json"
         for a in "$@"; do
             if [ "$a" = down ]; then : > "$d/down"; continue; fi
+            if [[ "$a" == nocov:* ]]; then mkdir -p "$d/nocov"; : > "$d/nocov/${a#nocov:}"; continue; fi
             rid=${a%%:*}; rest=${a#*:}; fsha=${rest%%:*}; js=${rest#*:}
             mkdir -p "$d/art/$rid"; printf '%s\n' "$js" > "$d/art/$rid/coverage-receipt-$fsha.json"
         done
@@ -281,6 +298,7 @@ STUB
     e2e 1 "e2e: the newest qualifying run wins -- a newer failing receipt is not skipped for an older passing one" "$B" \
         "7:$C:$T1,8:$B:$T2" "8:$B:$(rec "$B" 80.00 87772 8 10)" "7:$C:$OK"
     e2e 0 "e2e: an unrelated newer run is skipped for the qualifying one" "$B" "8:$A:$T2,7:$C:$T1" "7:$C:$OK"
+    e2e 0 "e2e: a newer nightly-quality run without a coverage job is skipped for the coverage run" "$C" "9:$C:$T2,7:$C:$T1" "nocov:9" "7:$C:$OK"
     e2e 1 "e2e: no COV_FLOOR at the release commit refuses" "$N" "7:$N:$T1" "7:$N:$(rec "$N" 90.00 87772 9 10)"
     echo "$PROG self-test: the version surface (#4735)"
     e2e 0 "e2e: an ADDED model-ladder receipt for the version cut rides on the bump" "$EA" "7:$C:$T1" "7:$C:$OK"

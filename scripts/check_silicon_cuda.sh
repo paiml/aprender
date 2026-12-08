@@ -37,7 +37,7 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-WF="${SILICON_WF:-$HERE/.github/workflows/silicon-nightly.yml}"
+WF="${SILICON_WF:-$HERE/.github/workflows/nightly-gpu.yml}"
 FIXTURES="${SILICON_CUDA_FIXTURES:-$HERE/.github/fixtures/silicon-cuda-guard}"
 
 # Does this job block invoke CUDA? Reads the block, answers yes/no.

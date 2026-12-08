@@ -22,7 +22,7 @@
 set -uo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd -- "$HERE/../.." && pwd)"
-WFREL=.github/workflows/models-nightly.yml
+WFREL=.github/workflows/nightly.yml
 LAB_JOBS="$WFREL:models-ladder"
 
 command -v yq > /dev/null 2>&1 || { echo "NOT_MEASURED: yq is not installed"; exit 2; }
@@ -88,7 +88,7 @@ ladder_shape() {
     name=$(yq -r '.jobs.models-ladder.name // "models-ladder"' "$wf")
     printf 'if=%s\n' "$(yq -r '.jobs.models-ladder.if' "$wf")"
     printf 'needed-by=%s\n' "$(yq -r '[.jobs[] | select(.needs != null) | [.needs] | flatten | .[]] | map(select(. == "models-ladder")) | length' "$wf")"
-    printf 'continue-on-error=%s\n' "$(yq -r '[.. | select(tag == "!!map") | select(has("continue-on-error"))] | length' "$wf")"
+    printf 'continue-on-error=%s\n' "$(yq -r '[.jobs["models-evidence", "models", "models-ladder"] | .. | select(tag == "!!map") | select(has("continue-on-error"))] | length' "$wf")"
     printf 'or-true=%s\n' "$(yq -r '.jobs.models-ladder.steps[].run // ""' "$wf" | grep -c '|| true')"
     lanes "$2" verdict | awk -F '\t' -v w="$WFREL" '$2 == w { print $3 }' | while IFS= read -r re; do
         [[ $name =~ $re ]] && printf 'name-is-a-verdict-lane=%s\n' "$name"
@@ -129,7 +129,7 @@ w4_models_continue_on_error	$WFREL	s/^    timeout-minutes: 15\$/    timeout-minu
 w5_ladder_named_models	$WFREL	s/^    name: models-ladder-tickets\$/    name: models/
 w6_ladder_or_true	$WFREL	s/--out \"\\\$RUNNER_TEMP\\/models-ladder\"\$/--out \"\$RUNNER_TEMP\\/models-ladder\" || true/
 w7_ladder_files_nothing	$WFREL	s/--tickets --commit/--relay --commit/
-t1_gate_needs_a_lab_lane_job	.github/workflows/release-lanes-nightly.yml	s/^    needs: \\[pick, measure-cleanroom-gpu\\]\$/    needs: [pick, measure-cleanroom-gpu, cleanroom-cpu]/
+t1_gate_needs_a_lab_lane_job	.github/workflows/nightly.yml	s/^    needs: \\[pick, measure-cleanroom-gpu\\]\$/    needs: [pick, measure-cleanroom-gpu, cleanroom-cpu]/
 t2_gate_lane_on_lab_job	scripts/release/nightly_train.sh	s/^(models;verdict;.*;)\\^models\\\$\$/\\1^(models|models-ladder-tickets)\$/"
 
 case "${1:-}" in

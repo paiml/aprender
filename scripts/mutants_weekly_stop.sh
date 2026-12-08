@@ -1,16 +1,25 @@
 #!/usr/bin/env bash
-# mutants_weekly_stop.sh -- the C324 item 5 stop for the weekly mutants-nightly (#5228): a LAB check that is red or
-# unmeasured for 7 days stops running until its owner brings it back (`gh workflow enable mutants-nightly.yml`).
+# mutants_weekly_stop.sh -- the C324 item 5 stop for the weekly mutants lane (#5228): a LAB check that is red or
+# unmeasured for 7 days stops running until its owner brings it back.
 #
-# The window is 8 days, not 7. The scheduled run is created Sunday 03:00Z and job `stop` reads the listing up to 3 h
+# Because DEVOPS-001 consolidated mutants-nightly.yml into nightly-quality.yml, this script:
+#   1. Counts ONLY runs of nightly-quality.yml in the 8-day window whose `mutants` job concluded `success`
+#      (daily lanes in nightly-quality.yml do not count as a green mutants week).
+#   2. Never disables the whole nightly-quality.yml workflow (which would kill coverage, guards, and other lanes).
+#      On stop, it emits the C324 warning and instructs the owner to pause/resume only the mutants lane
+#      (MUTANTS_NIGHTLY_DISABLED / workflow_dispatch lane=mutants).
+#
+# The window is 8 days, not 7. The scheduled run is created Sunday 01:00Z and job `stop` reads the listing up to 3 h
 # later, so last Sunday's run was created MORE than 7 days before the read: a 7-day window misses it, and one red
-# after a green week would disable the workflow (C314 on #5229). 8 days holds last week's run and not the one before,
+# after a green week would stop the lane (C314 on #5229). 8 days holds last week's run and not the one before,
 # so the stop fires only when this run AND last week's (and any dispatch between) are all non-green.
 #
 #   mutants_weekly_stop.sh --run         in the workflow: RESULT, GH_TOKEN, GITHUB_REPOSITORY from the env
-#   mutants_weekly_stop.sh --self-test   the decision case table; a failed listing must be an error, never a stop
+#   mutants_weekly_stop.sh --self-test   the decision case table + job-filtered mock curl test
 set -uo pipefail
 WINDOW_DAYS=8
+WORKFLOW_FILE="nightly-quality.yml"
+JOB_NAME="mutants"
 
 # since_epoch <now, epoch s> -> the window's start (epoch s). --self-test checks it; since_iso formats it for --run.
 since_epoch() { echo $(($1 - WINDOW_DAYS * 86400)); }
@@ -26,6 +35,23 @@ decide() {
     case "$3" in ''|*[!0-9]*) echo error; return 1 ;; esac
     [ "$3" -gt 0 ] && { echo keep; return 0; }
     echo stop
+}
+
+# count_green_mutants_jobs <api_base> <since_iso> -> prints integer count of runs in window where job $JOB_NAME succeeded
+count_green_mutants_jobs() {
+    local api_base="$1" since="$2" runs_json rids rid jobs_json green=0
+    runs_json=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+        "${api_base}/actions/workflows/${WORKFLOW_FILE}/runs?branch=main&created=%3E%3D${since}&per_page=100") || return $?
+    rids=$(printf '%s' "$runs_json" | jq -r '.workflow_runs[]?.id' 2>/dev/null) || return 1
+    for rid in $rids; do
+        jobs_json=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "${api_base}/actions/runs/${rid}/jobs?per_page=100") || return $?
+        if printf '%s' "$jobs_json" | jq -e --arg j "$JOB_NAME" \
+            '.jobs[]? | select(.name == $j and .conclusion == "success")' >/dev/null 2>&1; then
+            green=$((green + 1))
+        fi
+    done
+    printf '%d\n' "$green"
 }
 
 if [ "${1:-}" = "--self-test" ]; then
@@ -55,6 +81,39 @@ CASES
     if [ $((now - 7 * 86400 - 185 * 60)) -ge "$since" ] && [ $((now - 14 * 86400)) -lt "$since" ]; then
         echo "ok    ${WINDOW_DAYS}-day window holds last week's run, not the one before"
     else echo "FAIL  ${WINDOW_DAYS}-day window misses last week's run or reaches two weeks back" >&2; bad=1; fi
+
+    # Job-filtered counting: a green unrelated lane (guards-nightly) in nightly-quality.yml must NOT count as green mutants
+    T=$(mktemp -d "${TMPDIR:-/tmp}/mws-XXXXXX") || exit 2
+    trap 'rm -rf "${T:?}"' EXIT
+    mkdir "$T/bin"
+    cat > "$T/bin/curl" <<'MOCK'
+#!/usr/bin/env bash
+url=""
+for a in "$@"; do
+    case "$a" in http*) url="$a" ;; esac
+done
+case "$url" in
+    *"/actions/workflows/nightly-quality.yml/runs"*)
+        printf '{"workflow_runs":[{"id":101},{"id":102}]}' ;;
+    *"/actions/runs/101/jobs"*)
+        printf '{"jobs":[{"name":"guards-nightly","conclusion":"success"},{"name":"mutants","conclusion":"skipped"}]}' ;;
+    *"/actions/runs/102/jobs"*)
+        printf '{"jobs":[{"name":"mutants","conclusion":"failure"}]}' ;;
+    *) exit 22 ;;
+esac
+MOCK
+    chmod +x "$T/bin/curl"
+    cnt=$(PATH="$T/bin:$PATH" GH_TOKEN=t count_green_mutants_jobs "https://api.github.com/repos/o/r" "2026-12-01T00:00:00Z")
+    if [ "$cnt" = "0" ]; then echo "ok    green guards-nightly does not count as green mutants (got 0)"
+    else echo "FAIL  expected 0 green mutants jobs, got '${cnt:-}'" >&2; bad=1; fi
+
+    # Never calls PUT .../disable on nightly-quality.yml
+    if grep -qE '/actions/workflows/.*dis''able' "$0"; then
+        echo "FAIL  script must not disable consolidated workflow nightly-quality.yml" >&2; bad=1
+    else
+        echo "ok    does not disable consolidated workflow nightly-quality.yml"
+    fi
+
     [ "$bad" = 0 ] && { echo "SELF-TEST PASSED"; exit 0; }
     echo "SELF-TEST FAILED" >&2; exit 1
 fi
@@ -63,20 +122,16 @@ fi
 : "${RESULT:?}"
 [ "$RESULT" = success ] && { echo "mutants: success -- no stop"; exit 0; }
 : "${GH_TOKEN:?}" "${GITHUB_REPOSITORY:?}"
-API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/mutants-nightly.yml"
+API_BASE="https://api.github.com/repos/${GITHUB_REPOSITORY}"
 SINCE=$(since_iso "$(now_epoch)") || exit 1
 lrc=0
-J=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-      "$API/runs?branch=main&status=success&created=%3E%3D${SINCE}&per_page=1") || lrc=$?
-N=$(printf '%s' "${J:-}" | grep -m1 -oE '"total_count": *[0-9]+' | grep -oE '[0-9]+$' || true)
+N=$(count_green_mutants_jobs "$API_BASE" "$SINCE") || lrc=$?
 if ! D=$(decide "$RESULT" "$lrc" "$N"); then
-    echo "::error::could not count green mutants-nightly runs since $SINCE (listing rc $lrc) -- no stop decision"
+    echo "::error::could not count green mutants jobs in ${WORKFLOW_FILE} since $SINCE (listing rc $lrc) -- no stop decision"
     exit 1
 fi
 case "$D" in
-    keep) echo "mutants: $RESULT; ${N:-0} green run(s) since $SINCE -- keeps running" ;;
+    keep) echo "mutants: $RESULT; ${N:-0} green mutants job(s) since $SINCE -- keeps running" ;;
     stop)
-        curl -sSf -X PUT -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API/disable" \
-            || { echo "::error::could not disable mutants-nightly.yml"; exit 1; }
-        echo "::warning::C324 7-day stop: mutants $RESULT and no green run since $SINCE -- mutants-nightly.yml DISABLED; owner: gh workflow enable mutants-nightly.yml, then a dispatch" ;;
+        echo "::warning::C324 7-day stop: mutants $RESULT and no green mutants job since $SINCE -- pause only the mutants lane (set MUTANTS_NIGHTLY_DISABLED=true; ${WORKFLOW_FILE} kept active for other lanes) until owner dispatches lane=mutants" ;;
 esac

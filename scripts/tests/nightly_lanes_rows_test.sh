@@ -48,14 +48,14 @@ set -uo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd -- "$HERE/../.." && pwd)"
 # lane@row@workflow@event@job@sibling ('-': none; '@', since a row's event pattern carries '|')
-LANES='deep-doctests@deep-doctests;verdict;autopilot deep: cargo test --doc --workspace;.github/workflows/deep-nightly.yml;^(schedule|workflow_dispatch)$;^deep-doctests$@.github/workflows/deep-nightly.yml@schedule@deep-doctests@-
-deep-nodefault@deep-nodefault;verdict;autopilot deep: cargo check --workspace --no-default-features;.github/workflows/deep-nightly.yml;^(schedule|workflow_dispatch)$;^deep-nodefault$@.github/workflows/deep-nightly.yml@schedule@deep-nodefault@-
-deep-bins-smoke@deep-bins-smoke;lab;LAB #5148, owner aprender-cd: autopilot deep: nightly_manifest.py smoke;.github/workflows/deep-nightly.yml;^(schedule|workflow_dispatch)$;^deep-bins-smoke$@.github/workflows/deep-nightly.yml@schedule@deep-bins-smoke@-
-milestone@milestone;verdict;check_milestone_cut.sh --must-carry;.github/workflows/release-gates-nightly.yml;^(schedule|workflow_dispatch)$;^milestone$@.github/workflows/release-gates-nightly.yml@schedule@milestone@-
-cleanroom-cpu@cleanroom-cpu;lab;LAB #5151, owner aprender-cd: clean-room (aprender) on the tag;.github/workflows/release-lanes-nightly.yml;^(schedule|workflow_dispatch)$;^cleanroom-cpu$@.github/workflows/release-lanes-nightly.yml@schedule@cleanroom-cpu@measure: cleanroom-cpu
-cleanroom-gpu@cleanroom-gpu;verdict;b2-gpu.yml on the tag;.github/workflows/release-lanes-nightly.yml;^(schedule|workflow_dispatch)$;^cleanroom-gpu$@.github/workflows/release-lanes-nightly.yml@schedule@cleanroom-gpu@measure: cleanroom-gpu
-preflight@preflight;verdict;check_publish_preflight.sh R1-R8;.github/workflows/release-gates-nightly.yml;^(schedule|workflow_dispatch)$;^preflight$@.github/workflows/release-gates-nightly.yml@schedule@preflight@-
-publish-dryrun@publish-dryrun;lab;LAB #5153, owner aprender-cd: rc_publish_gate.sh --verify + cascade-publish.sh --check;.github/workflows/release-lanes-nightly.yml;^(schedule|workflow_dispatch)$;^publish-dryrun$@.github/workflows/release-lanes-nightly.yml@schedule@publish-dryrun@measure: publish-dryrun'
+LANES='deep-doctests@deep-doctests;verdict;autopilot deep: cargo test --doc --workspace;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-doctests$@.github/workflows/nightly.yml@schedule@deep-doctests@-
+deep-nodefault@deep-nodefault;verdict;autopilot deep: cargo check --workspace --no-default-features;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-nodefault$@.github/workflows/nightly.yml@schedule@deep-nodefault@-
+deep-bins-smoke@deep-bins-smoke;lab;LAB #5148, owner aprender-cd: autopilot deep: nightly_manifest.py smoke;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-bins-smoke$@.github/workflows/nightly.yml@schedule@deep-bins-smoke@-
+milestone@milestone;verdict;check_milestone_cut.sh --must-carry;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^milestone$@.github/workflows/nightly.yml@schedule@milestone@-
+cleanroom-cpu@cleanroom-cpu;lab;LAB #5151, owner aprender-cd: clean-room (aprender) on the tag;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^cleanroom-cpu$@.github/workflows/nightly.yml@schedule@cleanroom-cpu@measure: cleanroom-cpu
+cleanroom-gpu@cleanroom-gpu;verdict;b2-gpu.yml on the tag;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^cleanroom-gpu$@.github/workflows/nightly.yml@schedule@cleanroom-gpu@measure: cleanroom-gpu
+preflight@preflight;verdict;check_publish_preflight.sh R1-R8;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^preflight$@.github/workflows/nightly.yml@schedule@preflight@-
+publish-dryrun@publish-dryrun;lab;LAB #5153, owner aprender-cd: rc_publish_gate.sh --verify + cascade-publish.sh --check;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^publish-dryrun$@.github/workflows/nightly.yml@schedule@publish-dryrun@measure: publish-dryrun'
 C=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 X=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 T=cccccccccccccccccccccccccccccccccccccccc
@@ -207,7 +207,7 @@ mutants() {
         done <<EOF
 m1_job_pattern_unanchored	s/^(${q};.*;)\\^${q}\\\$\$/\\1${ln}/
 m2_push_counts_as_a_night	s/^(${q};.*;)\\^[(]${trig}[|]workflow_dispatch[)]\\\$(;\\^${q}\\\$)\$/\\1^(${trig}|workflow_dispatch|push)\$\\2/
-m3_wrong_producer	s#^(${q};[^;]*;[^;]*;)[^;]*#\\1.github/workflows/nightly.yml#
+m3_wrong_producer	s#^(${q};[^;]*;[^;]*;)[^;]*#\\1.github/workflows/nightly-quality.yml#
 m4_kind_flipped_to_${flip}	s/^${q};${kind};/${ln};${flip};/
 m5_no_producer	s/^(${q};${kind};[^;]*;).*\$/\\1-;-;-/
 m6_dispatch_is_not_a_night	s/^(${q};.*;)\\^[(]${trig}[|]workflow_dispatch[)]\\\$(;\\^${q}\\\$)\$/\\1^${trig}\$\\2/

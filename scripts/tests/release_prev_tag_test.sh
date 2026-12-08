@@ -53,8 +53,8 @@ if [ "$rc" -eq 2 ] && grep -q "is not an ancestor" <<<"$err"; then pass
 else fail "negative: want rc 2 refusal naming the ancestor, got rc=${rc} err='${err}'"; fi
 
 # 4. the workflow really calls the helper
-if grep -qF 'prev=$(bash scripts/release/prev_final_tag.sh "$last" "v$last")' "${here}/.github/workflows/release-gates-nightly.yml"; then pass
-else fail "wiring: release-gates-nightly.yml does not call prev_final_tag.sh"; fi
+if grep -qF 'prev=$(bash scripts/release/prev_final_tag.sh "$last" "v$last")' "${here}/.github/workflows/nightly.yml"; then pass
+else fail "wiring: nightly.yml does not call prev_final_tag.sh"; fi
 
 printf 'release_prev_tag_test: %s case(s), %s failure(s)\n' "$cases" "$fails"
 [ "$fails" -eq 0 ]

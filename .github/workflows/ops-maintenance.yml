@@ -1,128 +1,265 @@
-# mini-probe — STEP (1) PROBE of the MINI doctrine change (APR-RELEASE-001).
-#
-# WHY THIS EXISTS
-# ---------------
-# Operator ruling 2026-09-16: mini-m4 is a general, OS-NEUTRAL pull-request
-# runner, not a macOS-only side lane. The ruling's own step (1) is a PROBE, and
-# this file is it:
-#
-#   "workflow_dispatch the full PR job set on mini-m4 against a sha green on
-#    intel; diff verdict + duration per job; the matching set becomes the
-#    measured 'neutral' list."
-#
-# So this workflow MEASURES, it does not gate. Nothing here is a required check,
-# nothing is wired into `ci / gate`, every probe job is `continue-on-error: true`,
-# and it runs ONLY when a human dispatches it. Its output — one TSV row per job,
-# `job / verdict / duration_s / first_error_line` — is the evidence for the later
-# `rust-neutral` label PR, which is the change that actually lets these jobs land
-# on mini. Until that evidence exists the label would be a guess.
-#
-# WHAT IT MEASURES, AND WHAT IT CANNOT
-# ------------------------------------
-# The neutral set is READ FROM ci.yml, not restated here: the jobs whose
-# `runs-on:` is `[self-hosted, Linux, clean-room]` and whose comment says
-# "arch-neutral: intel, yoga or gx10 (#3100)" — guard-tree, guard-cargo,
-# vendored-schemas, pr-review-shadow, pr-review-sign, mutants, gate — plus
-# workspace-test. Each probe job below extracts THAT job's steps from the
-# checked-out `.github/workflows/ci.yml` at `inputs.ref` and runs them in order,
-# host-native. Extraction rather than transcription is deliberate: a hand-copied
-# 170-step list is stale the day after it is written, and a probe that measures a
-# stale copy of CI measures nothing.
-#
-# A step that CANNOT exist on Darwin is recorded, never substituted:
-#   * SKIP(container)  — the step is `docker run/pull/image` against
-#                        localhost:5000/sovereign-ci:stable, a linux amd64+arm64
-#                        image. There is no Docker on mini and no registry; the
-#                        probe does NOT re-run the inner command host-native,
-#                        because that would be a different environment reported
-#                        under the same name.
-#   * SKIP(tool:<name>) — the step died because a binary is absent (gsed,
-#                        gtimeout, gsha256sum, … — mini has `shasum` and BSD
-#                        userland). That is paiml/infra#645's job, NOT a defect in
-#                        the job, and the probe must tell the two apart: a missing
-#                        GNU tool is a SKIP, a failed assertion is a FAIL.
-#   * SKIP(expr)       — the step's text interpolates a workflow expression the
-#                        probe cannot evaluate (a PR number, needs.*.result).
-#   * SKIP(cond)       — the step carries an `if:` that is false, or unevaluatable,
-#                        outside a pull_request event.
-#   * SKIP(write)      — the step mutates the world (a branch push, a PR comment).
-#                        A probe publishes nothing.
-# The values above appear in the per-STEP detail artifact. The per-JOB row uses
-# exactly the four verdicts the ruling asked for — PASS | FAIL | SKIP(container) |
-# SKIP(tool:<name>) — aggregated by this precedence:
-#   FAIL (any step failed) > SKIP(tool:…) (any step lost a binary) >
-#   SKIP(container) (nothing was executable and the reason was the container) >
-#   PASS.
-#
-# RUNS-ON SHAPE: a LITERAL list, and why not fromJSON
-# ---------------------------------------------------
-# `scripts/check_runner_labels.sh` greps `^\s*runs-on:.*self-hosted` and requires
-# a discriminating label on that same line. The `runs-on:` + fromJSON shape used
-# near `gpu-quick` in ci.yml HIDES a job from that guard — ci.yml says so in its
-# own comment. So every job here spells a LITERAL list containing `apple-silicon`,
-# which is both a discriminating label the guard accepts and a real label mini-m4
-# carries (`self-hosted, macOS, ARM64, apple-silicon, m4, mini`).
-# `inputs.runner_label` (default `mini`) narrows it to one box without removing
-# the literal. Per the ruling, this workflow never names clean-room, cuda, or any
-# guard-labelled runner.
-#
-# ONE COPY OF THE RUNNER
-# ----------------------
-# GitHub Actions supports no YAML anchors, so a second job would be a second copy
-# of the ~150-line planner+runner, and the copies would drift. Every probed job is
-# therefore a leg of ONE matrix — workspace-test included, held behind
-# `inputs.include_workspace_test` at the step level because a job-level `if:`
-# cannot read `matrix`.
-#
-# REFERENCES
-#   aprender#3205  — the mini ticket (macos-arm64 leg on mini-m4)
-#   aprender#3402  — the rust-neutral label this probe's output justifies
-#   paiml/infra#645 — GNU tool gaps on mini (a SKIP(tool:) here is that ticket)
-#   APR-RELEASE-001 — release doctrine; this is step (1) PROBE only
-#
-# DISPATCH IT BY HAND:
-#   gh workflow run mini-probe.yml -f ref=c1cd0d02d -f runner_label=mini
-# The reference sha green on intel is origin/main c1cd0d02d (merged through the
-# queue, every job green). NOTE: the workflow FILE runs from the dispatching
-# branch; `inputs.ref` is only what gets checked out and tested.
----
-name: mini-probe
-
-# `"on":` is quoted deliberately. Every other workflow here spells it bare, and a
-# bare `on` is a BOOLEAN in YAML 1.1 — `yaml.safe_load(...)["on"]` raises
-# KeyError and the reader has to know to look under the key `True`. This file's
-# acceptance check reads it by name, and a workflow whose trigger is unreadable
-# to the tooling that audits it is the same defect class as a guard nothing runs.
-"on":
+# Consolidated Ops & Maintenance workflows (DEVOPS-001: folds advisory-andon.yml,
+# ci-unwedge.yml, kfocus-shadow-lab.yml, mini-probe.yml into 1 workflow).
+name: Ops Maintenance
+on:
+  schedule:
+    # advisory-andon: every 2 hours at :17
+    - cron: "17 */2 * * *"
+    # ci-unwedge: every 10 minutes (night X64 pool / day ARM64 pool)
+    - cron: "*/10 0-5,20-23 * * *"
+    - cron: "*/10 6-19 * * *"
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
-      ref:
-        description: "sha/branch to CHECK OUT and test (the workflow file itself runs from the dispatching branch)"
+      lane:
+        description: "Maintenance lane to run (advisory-andon | ci-unwedge | kfocus-shadow-lab | mini-probe)"
         required: false
-        default: "main"
-      runner_label:
-        description: "one-box label appended to [self-hosted, macOS, ARM64, apple-silicon]"
-        required: false
-        default: "mini"
-      include_workspace_test:
-        description: "also probe workspace-test (mini has 16 GiB; intel peak RSS must be <= 24 GB first)"
-        type: boolean
+        default: "ci-unwedge"
+        type: choice
+        options:
+          - advisory-andon
+          - ci-unwedge
+          - kfocus-shadow-lab
+          - mini-probe
+      dry_run:
+        description: "ci-unwedge: report what would be freed and change nothing"
         required: false
         default: false
-
+        type: boolean
+      sha:
+        description: "kfocus-shadow-lab: commit to test (full 40-char sha)"
+        required: false
+        default: ""
+        type: string
+      ref:
+        description: "mini-probe: sha/branch to checkout and test"
+        required: false
+        default: "main"
+        type: string
+      runner_label:
+        description: "mini-probe: one-box label appended to [self-hosted, macOS, ARM64, apple-silicon]"
+        required: false
+        default: "mini"
+        type: string
+      include_workspace_test:
+        description: "mini-probe: also probe workspace-test"
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
-
 concurrency:
-  group: mini-probe-${{ github.ref }}
+  group: ops-maintenance-${{ github.event.schedule || inputs.lane || github.event_name }}
   cancel-in-progress: false
-
 jobs:
-  # ── one leg per ci.yml job in the neutral set ──────────────────────────────
-  # `fail-fast: false` so one red leg never hides the measurement of the others:
-  # the whole point is the DIFF across jobs.
+  andon:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Install cargo-deny (if absent)
+        env:
+          CARGO_INSTALL_ROOT: ${{ runner.temp }}/cargo-deny
+        run: |
+          if ! cargo-deny --version 2>/dev/null | grep -q "cargo-deny 0\.21\.0"; then
+            cargo install cargo-deny --version 0.21.0 --locked
+            echo "$CARGO_INSTALL_ROOT/bin" >> "$GITHUB_PATH"
+            export PATH="$CARGO_INSTALL_ROOT/bin:$PATH"
+          fi
+          cargo deny --version
+      - name: Scan main and open or age the P0 issues
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          export GIT_CONFIG_VALUE_0
+          bash scripts/ci/advisory_andon.sh --self-test
+          out="${RUNNER_TEMP:?}/andon.ndjson"
+          rc=0
+          cargo deny --locked --all-features --format json check advisories >/dev/null 2>"$out" || rc=$?
+          bash scripts/ci/advisory_andon.sh emit "$out" "$rc"
+    if: github.event_name == 'push' || (github.event_name == 'schedule' && github.event.schedule == '17 */2 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'advisory-andon')
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: advisory-andon
+      cancel-in-progress: false
+  unwedge:
+    name: unwedge
+    # R326b: gx10 is opt-in (generic clean-room dropped); route ARM64 unwedge to gx10 build/docker/ephemeral pool.
+    runs-on: ${{ github.event.schedule == '*/10 0-5,20-23 * * *' && fromJSON('["self-hosted", "X64", "Linux", "clean-room"]') || fromJSON('["self-hosted", "Linux", "ARM64", "gx10", "build", "docker", "ephemeral"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Predicate falsifier (must pass before anything is cancelled)
+        run: setsid --wait bash scripts/check_ci_unwedge.sh --self-test
+      - name: Scan and free
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "${DRY_RUN:-false}" = "true" ]; then
+            setsid --wait bash scripts/check_ci_unwedge.sh --scan --repo "$GITHUB_REPOSITORY" --limit 20 --dry-run
+          else
+            setsid --wait bash scripts/check_ci_unwedge.sh --scan --repo "$GITHUB_REPOSITORY" --limit 20
+          fi
+    if: (github.event_name == 'schedule' && (github.event.schedule == '*/10 0-5,20-23 * * *' || github.event.schedule == '*/10 6-19 * * *')) || (github.event_name == 'workflow_dispatch' && inputs.lane == 'ci-unwedge')
+    permissions:
+      actions: write
+      contents: read
+    concurrency:
+      group: ci-unwedge
+      cancel-in-progress: false
+  x86-main-shadow:
+    runs-on: [self-hosted, Linux, X64, mq]
+    timeout-minutes: 360
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      FAT_VARS_JSON: ${{ toJSON(vars) }}
+      FAT_SECRET_PR_REVIEW_SIGNING_KEY_B64: ${{ secrets.PR_REVIEW_SIGNING_KEY_B64 }}
+    steps:
+      - name: Guard inputs.sha (40-hex and an ancestor of main)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHADOW_SHA: ${{ inputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ $SHADOW_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::inputs.sha is not a full 40-char lowercase sha"; exit 1; }
+          st=$(gh api "repos/${REPO}/compare/main...${SHADOW_SHA}" --jq .status) || { echo "::error::compare main...${SHADOW_SHA} failed; not checking out an unverified sha"; exit 1; }
+          case "$st" in
+            behind|identical) echo "inputs.sha is an ancestor of main (compare status: $st)" ;;
+            *) echo "::error::inputs.sha is not an ancestor of main (compare status: $st)"; exit 1 ;;
+          esac
+      - name: Pin jq 1.8.2 (sha256-verified, fail closed)
+        env:
+          JQ_URL: https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64
+          JQ_SHA256: b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/jq-1.8.2"
+          mkdir -p "$d"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$d/jq" "$JQ_URL"
+          printf '%s  %s\n' "$JQ_SHA256" "$d/jq" | sha256sum -c -
+          chmod +x "$d/jq"
+          v=$("$d/jq" --version)
+          [ "$v" = "jq-1.8.2" ] || { echo "::error::the pinned jq reports '$v', not jq-1.8.2"; exit 1; }
+          rc=0; "$d/jq" -e . < /dev/null > /dev/null || rc=$?
+          [ "$rc" = 4 ] || { echo "::error::the pinned jq exits $rc on empty input with -e, not 4"; exit 1; }
+          echo "$d" >> "$GITHUB_PATH"
+      - name: jq on PATH is the pinned one
+        run: |
+          set -euo pipefail
+          command -v jq; jq --version
+          [ "$(command -v jq)" = "$RUNNER_TEMP/jq-1.8.2/jq" ] || { echo "::error::jq on PATH is $(command -v jq), not the pinned one"; exit 1; }
+          [ "$(jq --version)" = "jq-1.8.2" ] || { echo "::error::jq on PATH reports $(jq --version)"; exit 1; }
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+      - name: Cheap checks (fmt, falsification-ID order, guard case tables)
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/fail_fast.py self-test
+          python3 scripts/ci/fail_fast.py ids --base origin/main
+          docker run --rm -v "$GITHUB_WORKSPACE:/w:ro" -w /w \
+            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            cargo fmt --all -- --check
+          bash scripts/tests/guard_tree_test.sh
+          bash scripts/bump-version.sh --self-test
+          setsid --wait bash scripts/check_no_claim_literals.sh --selftest
+          setsid --wait bash scripts/check_hardcoded_paths.sh --self-test
+          setsid --wait bash scripts/check_pr_review_wiring.sh --self-test
+          setsid --wait bash scripts/ci/fixture_quiet.sh --self-test
+          setsid --wait bash scripts/ci/fetch_p6.sh --self-test
+          setsid --wait bash scripts/ci/fetch_p6.sh --check-wiring
+      - name: fat_driver case table must still turn RED
+        run: setsid --wait bash scripts/ci/fixture_quiet.sh "fat_driver self-test" -- python3 scripts/ci/fat_driver.py self-test
+      - name: FAT_SECRET plumbing guard case table
+        run: setsid --wait bash scripts/check_ci_fat_secrets_plumbed.sh --self-test
+      - name: every section secret is plumbed under its full name
+        run: setsid --wait bash scripts/check_ci_fat_secrets_plumbed.sh
+      - name: install the toolchain rust-toolchain.toml pins (case table)
+        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh --self-test
+      - name: install the toolchain rust-toolchain.toml pins
+        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
+      - name: Pin the tier to full (dispatch must never reuse or skip)
+        run: |
+          set -euo pipefail
+          out=$(bash scripts/ci_test_tier.sh --event workflow_dispatch)
+          printf "%s\n" "$out"
+          printf "%s\n" "$out" | grep -qx "tier=full" || { echo "::error::workflow_dispatch no longer yields tier=full; this shadow run would test nothing"; exit 1; }
+      - name: Sections (the determinism raster returns first; the rest keep running)
+        run: >-
+          python3 scripts/ci/fat_driver.py run --sections 'sov.*,guard-tree,guard-cargo-shard?*,guard-cargo,vendored-schemas,pr-review-sign,workspace-test-shard*,determinism[X64]' --results "$RUNNER_TEMP/fat/results.json" --background-until 'determinism[X64]'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: determinism-X64
+          path: ${{ runner.temp }}/fat/artifacts/determinism-X64/
+          if-no-files-found: error
+      - name: Sections (wait for every one to finish)
+        id: wait
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/fat_driver.py wait --results "$RUNNER_TEMP/fat/results.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sigma-shard-junit
+          path: ${{ runner.temp }}/fat/artifacts/sigma-shard-*/lib.junit.xml
+          retention-days: 90
+          if-no-files-found: error
+      - name: Remove this job's section containers (runs on cancel too)
+        if: always()
+        run: if [ -f scripts/ci/fat_teardown.sh ]; then bash scripts/ci/fat_teardown.sh "$GITHUB_RUN_ID" "$RUNNER_TEMP"; fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pr-review-shadow-sample
+          path: ${{ runner.temp }}/fat/artifacts/pr-review-shadow-sample/
+          retention-days: 90
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bench-${{ github.event.repository.name }}
+          path: ${{ runner.temp }}/fat/artifacts/bench-${{ github.event.repository.name }}/
+          retention-days: 90
+          if-no-files-found: ignore
+      - name: Free this job's own cargo target dir
+        if: always()
+        env:
+          PR_OR_REF: ${{ github.event.pull_request.number || github.ref_name }}
+        run: if [ -f scripts/ci/free_own_target_dir.sh ]; then bash scripts/ci/free_own_target_dir.sh "${PR_OR_REF}" "$GITHUB_RUN_ID"; fi
+      - name: Shadow verdict
+        if: always()
+        env:
+          SHADOW_SHA: ${{ inputs.sha }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          result=failure; [ "$JOB_STATUS" = success ] && result=success
+          echo "SHADOW-VERDICT sha=${SHADOW_SHA//[^0-9a-f]/} runner=${RUNNER_NAME} result=${result}"
+    if: github.event_name == 'workflow_dispatch' && inputs.lane == 'kfocus-shadow-lab'
+    permissions:
+      contents: read
+    concurrency:
+      group: kfocus-shadow-${{ inputs.sha }}
+      cancel-in-progress: false
   probe:
-    name: "probe / ${{ matrix.job }}"
+    name: probe / ${{ matrix.job }}
     strategy:
       fail-fast: false
       matrix:
@@ -134,7 +271,7 @@ jobs:
           - pr-review-sign
           - mutants
           - workspace-test
-    runs-on: [self-hosted, macOS, ARM64, apple-silicon, "${{ inputs.runner_label }}"]
+    runs-on: [self-hosted, macOS, ARM64, apple-silicon, mini]
     continue-on-error: true
     timeout-minutes: 90
     env:
@@ -146,8 +283,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
-
-      - name: "This leg was not dispatched (workspace-test is opt-in)"
+      - name: This leg was not dispatched (workspace-test is opt-in)
         if: matrix.job == 'workspace-test' && inputs.include_workspace_test != 'true'
         shell: bash
         run: |
@@ -157,8 +293,7 @@ jobs:
           # as "not dispatched", which is not a PASS and not a SKIP.
           echo "include_workspace_test=false — workspace-test was not probed" \
             > "${RUNNER_TEMP}/probe/not-dispatched-workspace-test.txt"
-
-      - name: "Plan + run this ci.yml job's steps, host-native"
+      - name: Plan + run this ci.yml job's steps, host-native
         if: matrix.job != 'workspace-test' || inputs.include_workspace_test == 'true'
         continue-on-error: true
         shell: bash
@@ -456,7 +591,6 @@ jobs:
           printf '%s\t%s\t%s\t%s\n' "$PROBE_JOB" "$verdict" "$job_dur" "$first_err" > "$ROW"
           echo "ran=${n_ran} pass=${n_pass} fail=${n_fail} container=${n_container} other_skip=${n_other}"
           cat "$ROW"
-
       - name: Row + per-step detail leave the runner (always)
         if: always()
         uses: actions/upload-artifact@v7
@@ -465,17 +599,15 @@ jobs:
           path: ${{ runner.temp }}/probe/
           retention-days: 30
           if-no-files-found: warn
-
-  # ── gate, the aggregator ──────────────────────────────────────────────────
-  # ci.yml's `gate` reads `needs.*.result` and nothing else, so its probe is the
-  # same predicate over the probe's ROWS. It cannot read `needs.probe.result`:
-  # every probe leg is `continue-on-error: true`, which reports success even for a
-  # red leg — reading it would be a gate that cannot fail.
+    if: github.event_name == 'workflow_dispatch' && inputs.lane == 'mini-probe'
+    permissions:
+      contents: read
   probe-gate:
-    name: "probe / gate"
-    needs: [probe]
-    if: always()
-    runs-on: [self-hosted, macOS, ARM64, apple-silicon, "${{ inputs.runner_label }}"]
+    name: probe / gate
+    needs:
+      - probe
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.lane == 'mini-probe'
+    runs-on: [self-hosted, macOS, ARM64, apple-silicon, mini]
     continue-on-error: true
     timeout-minutes: 22
     steps:
@@ -485,8 +617,7 @@ jobs:
           pattern: mini-probe-*
           merge-multiple: true
           path: rows
-
-      - name: "Apply ci.yml gate's predicate to the probe rows"
+      - name: Apply ci.yml gate's predicate to the probe rows
         shell: bash
         run: |
           set -uo pipefail
@@ -527,7 +658,6 @@ jobs:
             printf 'gate\tPASS\t%s\t\n' "$dur" > "${PROBE_OUT}/row-gate.tsv"
           fi
           cat "${PROBE_OUT}/row-gate.tsv"
-
       - name: Row leaves the runner (always)
         if: always()
         uses: actions/upload-artifact@v7
@@ -536,27 +666,25 @@ jobs:
           path: ${{ runner.temp }}/probe/
           retention-days: 30
           if-no-files-found: warn
-
-  # ── the measurement itself ────────────────────────────────────────────────
+    permissions:
+      contents: read
   summary:
-    name: "probe / summary"
-    needs: [probe, probe-gate]
-    if: always()
-    runs-on: [self-hosted, macOS, ARM64, apple-silicon, "${{ inputs.runner_label }}"]
+    name: probe / summary
+    needs:
+      - probe
+      - probe-gate
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.lane == 'mini-probe'
+    runs-on: [self-hosted, macOS, ARM64, apple-silicon, mini]
     timeout-minutes: 20
     steps:
-      # The DISPATCHING branch, not inputs.ref: scripts/mini_probe_summary.sh is
-      # new in this pull request and does not exist at the reference sha.
       - name: Checkout the dispatching branch (for the renderer)
         uses: actions/checkout@v7
-
       - name: Collect every row
         uses: actions/download-artifact@v4
         with:
           pattern: mini-probe-*
           merge-multiple: true
           path: rows
-
       - name: Render the table
         shell: bash
         run: |
@@ -568,7 +696,6 @@ jobs:
           cat "${RUNNER_TEMP}/summary.md" >> "$GITHUB_STEP_SUMMARY"
           cat "${RUNNER_TEMP}/summary.md"
           exit "$rc"
-
       - name: Upload the measured neutral list
         if: always()
         uses: actions/upload-artifact@v7
@@ -579,3 +706,5 @@ jobs:
             rows/
           retention-days: 90
           if-no-files-found: warn
+    permissions:
+      contents: read

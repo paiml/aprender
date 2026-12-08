@@ -67,7 +67,7 @@ check() { # check <file...> -> 0 iff every file is readable, holds a mutation ru
 }
 
 # The files a bare run judges. The self-test proves every workflow file with a mutation run is listed here.
-defaults=("$ROOT/.github/workflows/mutants-nightly.yml")
+defaults=("$ROOT/.github/workflows/nightly-quality.yml")
 uncovered() { # uncovered <listed file...> -> each workflow file holding a mutation run that is not listed
     local f l hit
     for f in "$ROOT"/.github/workflows/*.yml "$ROOT/ci/sections.yml"; do
