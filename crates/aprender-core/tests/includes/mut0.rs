@@ -183,8 +183,10 @@ fn mut_pr_path_text() -> String {
 }
 
 /// Extract a YAML mapping section whose header matches `header` verbatim (after
-/// trimming trailing whitespace) and all subsequent lines indented strictly
-/// deeper than `indent` (plus blank/comment lines).
+/// trimming trailing whitespace) and all subsequent non-comment lines indented
+/// strictly deeper than `indent` (plus blank lines). YAML comment lines
+/// (`trim_start().starts_with('#')`) are omitted so commented-out steps or
+/// keys cannot satisfy downstream assertions.
 fn extract_yaml_section(yaml: &str, header: &str, indent: usize) -> String {
     let mut out = Vec::new();
     let mut in_section = false;
@@ -197,7 +199,10 @@ fn extract_yaml_section(yaml: &str, header: &str, indent: usize) -> String {
             continue;
         }
         let trimmed = line.trim_start();
-        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        if !trimmed.is_empty() {
             let line_indent = line.len() - trimmed.len();
             if line_indent <= indent {
                 break;
@@ -208,22 +213,48 @@ fn extract_yaml_section(yaml: &str, header: &str, indent: usize) -> String {
     out.join("\n")
 }
 
+/// Extracted slices of `.github/workflows/nightly-quality.yml` plus
+/// `scripts/mutants_diff_gate.sh`.
+struct NightlyMutantsSources {
+    on_header: String,
+    mutants_job: String,
+    gate_script: String,
+}
+
+impl NightlyMutantsSources {
+    fn combined(&self) -> String {
+        format!(
+            "{}\n{}\n{}",
+            self.on_header, self.mutants_job, self.gate_script
+        )
+    }
+}
+
 /// Where mutation testing runs since #4912: a scheduled job (`mutants:`) in
 /// `.github/workflows/nightly-quality.yml`, off the PR path (a check that
 /// cannot block a merge never runs on one). Only the `on:` header and the
 /// `mutants:` job block are extracted so sibling jobs in the consolidated
 /// workflow cannot satisfy `mut05`/`mut06`/`mut07` by accident. The job runs
 /// `scripts/mutants_diff_gate.sh`, which holds the `cargo mutants` command
-/// line, so the two are read together.
-fn mut_nightly_text() -> String {
+/// line, so the two are read together while keeping the job block distinct
+/// for assertions that must not match the script's own usage comments.
+fn mut_nightly_sources() -> NightlyMutantsSources {
     let root = mut_workspace_root();
     let wf = std::fs::read_to_string(root.join(".github/workflows/nightly-quality.yml"))
         .expect("read nightly-quality.yml");
     let on_header = extract_yaml_section(&wf, "on:", 0);
     let mutants_job = extract_yaml_section(&wf, "  mutants:", 2);
-    let gate = std::fs::read_to_string(root.join("scripts/mutants_diff_gate.sh"))
+    let gate_script = std::fs::read_to_string(root.join("scripts/mutants_diff_gate.sh"))
         .expect("read scripts/mutants_diff_gate.sh");
-    format!("{on_header}\n{mutants_job}\n{gate}")
+    NightlyMutantsSources {
+        on_header,
+        mutants_job,
+        gate_script,
+    }
+}
+
+fn mut_nightly_text() -> String {
+    mut_nightly_sources().combined()
 }
 
 /// MUT-05: CI mutation testing workflow exists, scheduled (`nightly-quality.yml`) and off the PR path
@@ -235,9 +266,10 @@ fn mut05_ci_mutation_workflow_exists() {
         "MUT-05 FALSIFIED: No CI configuration found"
     );
 
-    let ci_content = mut_nightly_text();
+    let sources = mut_nightly_sources();
+    let ci_content = sources.combined();
 
-    let has_mutants_job = ci_content.contains("mutants:");
+    let has_mutants_job = sources.mutants_job.contains("mutants:");
     assert!(has_mutants_job, "MUT-05 FALSIFIED: No mutants job in CI");
 
     let has_cargo_mutants = ci_content.contains("cargo-mutants");
@@ -252,8 +284,13 @@ fn mut05_ci_mutation_workflow_exists() {
         "MUT-05 FALSIFIED: cargo mutants not executed in CI"
     );
 
+    // Assert the gate invocation against the `mutants:` job block alone so
+    // the script's own usage comment cannot satisfy this check.
     assert!(
-        ci_content.contains("schedule:") && ci_content.contains("bash scripts/mutants_diff_gate.sh"),
+        sources.on_header.contains("schedule:")
+            && sources
+                .mutants_job
+                .contains("bash scripts/mutants_diff_gate.sh"),
         "MUT-05 FALSIFIED: the mutants workflow is not a scheduled run of scripts/mutants_diff_gate.sh"
     );
 
@@ -305,5 +342,86 @@ fn mut07_mutation_timeout_configured() {
             .lines()
             .any(|l| l.contains("mutants --workspace") && l.contains("--timeout")),
         "MUT-07 FALSIFIED: the cargo mutants command line carries no --timeout"
+    );
+}
+
+#[test]
+fn extract_yaml_section_strips_comment_lines() {
+    let yaml = "\
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    steps:
+      # - uses: actions/upload-artifact@v7
+      #   with:
+      #     path: mutants-gate/
+# top-level comment inside section should not terminate it
+      - name: Run gate
+        run: bash scripts/mutants_diff_gate.sh
+  after:
+    runs-on: ubuntu-latest
+";
+    let section = extract_yaml_section(yaml, "  mutants:", 2);
+    assert!(section.contains("mutants:"));
+    assert!(section.contains("bash scripts/mutants_diff_gate.sh"));
+    assert!(
+        !section.contains("upload-artifact"),
+        "commented-out upload-artifact must be stripped"
+    );
+    assert!(
+        !section.contains("path: mutants-gate/"),
+        "commented-out path must be stripped"
+    );
+    assert!(
+        !section.contains("top-level comment"),
+        "comment lines must be stripped"
+    );
+    assert!(
+        !section.contains("after:"),
+        "subsequent sibling job must not be included"
+    );
+}
+
+#[test]
+fn extract_yaml_section_isolates_sibling_jobs() {
+    let yaml = "\
+jobs:
+  before:
+    steps:
+      - uses: actions/upload-artifact@v7
+        with:
+          path: mutants-gate/
+  mutants:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo mutants-only
+  after:
+    steps:
+      - uses: actions/upload-artifact@v7
+        with:
+          path: mutants-gate/
+";
+    let section = extract_yaml_section(yaml, "  mutants:", 2);
+    assert!(section.contains("mutants:"));
+    assert!(section.contains("echo mutants-only"));
+    assert!(!section.contains("before:"));
+    assert!(!section.contains("after:"));
+    assert!(!section.contains("upload-artifact"));
+    assert!(!section.contains("path: mutants-gate/"));
+}
+
+#[test]
+fn extract_yaml_section_returns_empty_when_missing() {
+    let yaml = "\
+jobs:
+  other-job:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+";
+    let section = extract_yaml_section(yaml, "  mutants:", 2);
+    assert!(
+        section.is_empty(),
+        "missing section should return empty string, got: {section:?}"
     );
 }
