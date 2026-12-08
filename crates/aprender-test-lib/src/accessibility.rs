@@ -451,48 +451,41 @@ fn read_token<'a>(text: &'a str, start: usize, it: &mut CharIt<'_>, stops: &str)
     &text[start..end]
 }
 
-fn skip_attr_sep(it: &mut CharIt<'_>) -> (bool, bool) {
-    let mut had_ws = false;
+fn skip_attr_sep(it: &mut CharIt<'_>) -> bool {
     let mut last_slash = false;
     while let Some((_, c)) = it.next_if(|&(_, c)| c.is_whitespace() || c == '/') {
-        had_ws |= c.is_whitespace();
         last_slash = c == '/';
     }
-    (had_ws, last_slash)
+    last_slash
 }
 
 /// Optional `= value` after a name; empty when valueless. A quote opens a
-/// quoted value only here, right after `=`. Returns `(value, unquoted)`.
-fn read_attr_value(it: &mut CharIt<'_>) -> (String, bool) {
+/// quoted value only here, right after `=`.
+fn read_attr_value(it: &mut CharIt<'_>) -> String {
     skip_while(it, char::is_whitespace);
     if it.next_if(|&(_, c)| c == '=').is_none() {
-        return (String::new(), false);
+        return String::new();
     }
     skip_while(it, char::is_whitespace);
     let mut value = String::new();
-    let unquoted = if let Some((_, q)) = it.next_if(|&(_, c)| c == '"' || c == '\'') {
+    if let Some((_, q)) = it.next_if(|&(_, c)| c == '"' || c == '\'') {
         for (_, c) in it.by_ref() {
             if c == q {
                 break;
             }
             value.push(c);
         }
-        false
     } else {
         read_unquoted(it, &mut value);
-        true
-    };
-    (value, unquoted)
+    }
+    value
 }
 
-/// Unquoted value: runs to whitespace or `>` (apostrophes and quotes are
-/// ordinary characters); `/` ends it only as the self-closing slash.
+/// Unquoted value: runs to whitespace or `>` (apostrophes, quotes, and `/`
+/// are ordinary characters per HTML5 §13.2.5.38).
 fn read_unquoted(it: &mut CharIt<'_>, value: &mut String) {
     while let Some(&(_, c)) = it.peek() {
-        let mut ahead = it.clone();
-        ahead.next();
-        let self_close = c == '/' && ahead.peek().is_none_or(|&(_, n)| n == '>');
-        if c.is_whitespace() || c == '>' || self_close {
+        if c.is_whitespace() || c == '>' {
             break;
         }
         value.push(c);
@@ -502,10 +495,10 @@ fn read_unquoted(it: &mut CharIt<'_>, value: &mut String) {
 
 /// One step of the attribute tokenizer.
 enum AttrStep<'a> {
-    Attr(&'a str, String, bool),
-    /// Reached the `>` that ends the tag (not consumed): `(had_ws, last_slash)`
-    /// record whether whitespace intervened and whether `/` immediately preceded `>`.
-    Close(bool, bool),
+    Attr(&'a str, String),
+    /// Reached the `>` that ends the tag (not consumed); `bool` is whether
+    /// a standalone `/` immediately preceded `>`.
+    Close(bool),
     /// Ran out of text (an unterminated quote, or no `>`).
     Eof,
 }
@@ -514,20 +507,19 @@ enum AttrStep<'a> {
 /// single-quoted or bare value. Every check reads attributes through it.
 fn next_attr<'a>(attrs: &'a str, it: &mut CharIt<'_>) -> AttrStep<'a> {
     loop {
-        let (had_ws, last_slash) = skip_attr_sep(it);
+        let last_slash = skip_attr_sep(it);
         let Some(&(start, c)) = it.peek() else {
             return AttrStep::Eof;
         };
         if c == '>' {
-            return AttrStep::Close(had_ws, last_slash);
+            return AttrStep::Close(last_slash);
         }
         let name = read_token(attrs, start, it, "=/>");
         if name.is_empty() {
             it.next(); // stray `=`: guarantee progress
             continue;
         }
-        let (value, unquoted) = read_attr_value(it);
-        return AttrStep::Attr(name, value, unquoted);
+        return AttrStep::Attr(name, read_attr_value(it));
     }
 }
 
@@ -535,7 +527,7 @@ fn next_attr<'a>(attrs: &'a str, it: &mut CharIt<'_>) -> AttrStep<'a> {
 /// A name inside another attribute's quoted value never matches.
 fn markup_attr(attrs: &str, name: &str) -> Option<String> {
     let mut it = attrs.char_indices().peekable();
-    while let AttrStep::Attr(n, v, _) = next_attr(attrs, &mut it) {
+    while let AttrStep::Attr(n, v) = next_attr(attrs, &mut it) {
         if n.eq_ignore_ascii_case(name) {
             return Some(v);
         }
@@ -556,17 +548,15 @@ struct Tag<'a> {
 }
 
 /// Scan a tag's attributes up to `>`, returning `Some(self_closing)` per HTML5
-/// rules (`/` immediately after an unquoted attribute value is part of that
-/// value, not a self-closing marker), or `None` on EOF.
+/// rules (`/` inside an unquoted attribute value is consumed by `read_unquoted`,
+/// so `Close(true)` occurs only for a standalone `/` immediately before `>`),
+/// or `None` on EOF.
 fn scan_tag_attrs(html: &str, it: &mut CharIt<'_>) -> Option<bool> {
-    let mut last_unquoted = false;
     loop {
         match next_attr(html, it) {
-            AttrStep::Attr(_, _, unquoted) => last_unquoted = unquoted,
+            AttrStep::Attr(..) => {}
             AttrStep::Eof => return None,
-            AttrStep::Close(had_ws, last_slash) => {
-                return Some(last_slash && (had_ws || !last_unquoted));
-            }
+            AttrStep::Close(last_slash) => return Some(last_slash),
         }
     }
 }
@@ -1676,11 +1666,24 @@ mod tests {
         }
 
         #[test]
-        fn markup_unquoted_type_stops_at_slash() {
-            let mut a = AccessibilityAudit::new();
-            a.check_markup("<input type=image/>");
-            assert_eq!(a.issues.len(), 1);
-            assert!(a.issues[0].description.contains("Image button"));
+        fn markup_unquoted_type_keeps_trailing_slash_per_html5() {
+            // Per HTML5 §13.2.5.38, `/` inside an unquoted value is part of the
+            // value: `<input type=image/>` has type="image/" (a text input),
+            // whereas `<input type=image />` has type="image" (an image button).
+            let mut spaced = AccessibilityAudit::new();
+            spaced.check_markup("<input type=image />");
+            assert_eq!(spaced.issues.len(), 1);
+            assert!(spaced.issues[0].description.contains("Image button"));
+
+            let mut attached = AccessibilityAudit::new();
+            attached.check_markup("<input type=image/>");
+            assert_eq!(attached.issues.len(), 1);
+            assert!(attached.issues[0].description.contains("Form control"));
+
+            let mut hidden_slash = AccessibilityAudit::new();
+            hidden_slash.check_markup("<input type=hidden/>");
+            assert_eq!(hidden_slash.issues.len(), 1);
+            assert!(hidden_slash.issues[0].description.contains("Form control"));
         }
 
         #[test]
@@ -3867,6 +3870,7 @@ mod seo_and_category_score_tests {
             ("<svg x=/a/>", false),
             ("<div data-path=a/b/>", false),
             ("<img src=/foo/bar/>", false),
+            ("<circle r=5/>", false),
             ("<svg x=/>", false),
             ("<svg x=/a//>", false),
             ("<svg / >", false),
@@ -3874,7 +3878,10 @@ mod seo_and_category_score_tests {
             (r#"<svg x="a/"/>"#, true),
             ("<svg x='a/'/>", true),
             ("<svg x=/a/ />", true),
+            ("<input value=x />", true),
             ("<svg disabled/>", true),
+            ("<svg x=a =/>", true),
+            ("<br/>", true),
             ("<svg/>", true),
             ("<svg />", true),
         ];
@@ -3886,6 +3893,15 @@ mod seo_and_category_score_tests {
                 "self_closing mismatch for {html}"
             );
         }
+
+        // Unquoted attribute values preserve their trailing `/` per HTML5 §13.2.5.38.
+        let circle = scan_tags("<circle r=5/>");
+        assert_eq!(markup_attr(circle[0].attrs, "r").as_deref(), Some("5/"));
+        let img = scan_tags("<img src=/foo/bar/>");
+        assert_eq!(
+            markup_attr(img[0].attrs, "src").as_deref(),
+            Some("/foo/bar/")
+        );
 
         // `<svg x=/a/>` is NOT self-closing, so `<title>` inside it is foreign,
         // whereas `<svg x="a/"/>` and `<svg/>` ARE self-closing so `<title>` is HTML.
