@@ -367,6 +367,7 @@ pub fn declaration_fields(step: &Step) -> Result<Map<String, Value>, RecordError
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // `json!` expands to `to_value(..).unwrap()`
 mod tests {
     use super::*;
     use crate::manifest::tests::registry;

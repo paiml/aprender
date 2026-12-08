@@ -1,4 +1,4 @@
-//! APR-NB-001 declarative notebook core (Slice 1).
+//! APR-NB-001 declarative notebook core (Slices 1 and 2).
 //!
 //! Spec: `docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md`, Part II.
 //!
@@ -12,13 +12,16 @@
 //! - [`shapes`]: the declaration checks run before step one (Part II, Section 5);
 //! - [`jcs`]: first-party RFC 8785 canonical JSON, the hashed form of the record;
 //! - [`record`]: the append-only SHA-256 hash chain and its verifier (Part II, Section 7);
-//! - [`blob`]: the content-addressed output store `.apr-nb/blobs/sha256-<hex>`.
+//! - [`blob`]: the content-addressed output store `.apr-nb/blobs/sha256-<hex>`;
+//! - [`engine`]: the deterministic plan/run/verify engine (Slice 2): DAG order, primitive
+//!   dispatch, blob persistence, the hash-chained record, and replay with tamper detection.
 //!
-//! Running steps, `verify` re-runs and the `apr notebook` CLI are later slices.
+//! The `apr notebook` CLI is a later slice.
 
 #![forbid(unsafe_code)]
 
 pub mod blob;
+pub mod engine;
 pub mod hash;
 pub mod jcs;
 pub mod manifest;
@@ -27,6 +30,7 @@ pub mod schema;
 pub mod shapes;
 
 pub use blob::{BlobError, BlobStore};
+pub use engine::{Engine, EngineError, Handlers, Primitive, RunEnv, RunRecord, VerifyReport};
 pub use manifest::{ParamType, PrimitiveManifest, Registry};
 pub use record::{verify_chain, ChainError, ChainWriter, RecordLine};
 pub use schema::{Notebook, State, Step, StepKind};

@@ -379,6 +379,7 @@ impl Registry {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // `json!` expands to `to_value(..).unwrap()`
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;

@@ -225,6 +225,7 @@ fn write_string(out: &mut String, s: &str) -> Result<(), JcsError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // `json!` expands to `to_value(..).unwrap()`
 mod tests {
     use super::*;
     use serde_json::json;

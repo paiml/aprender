@@ -835,7 +835,7 @@ mod tests {
             (pca("{ id: pcs, metric: { name: acc, value: 0.1 } }"), vec![Rule::Compare]),
             (pca("{ id: pcs, bound: { name: subspace, value: -1.0 } }"), vec![Rule::Compare]),
             (
-                format!("  - {{ id: d, primitive: bio.featurize.dosage, with: {{ variants: inputs.cohort, haploid_policy: refuse }}, outputs: [{{ id: matrix, bound: {{ name: n, value: 1.0 }} }}] }}\n"),
+                "  - { id: d, primitive: bio.featurize.dosage, with: { variants: inputs.cohort, haploid_policy: refuse }, outputs: [{ id: matrix, bound: { name: n, value: 1.0 } }] }\n".to_string(),
                 vec![Rule::Compare],
             ),
         ];
