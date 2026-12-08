@@ -23,11 +23,10 @@ impl SafeTensorsCudaModel {
     )> {
         let hidden_dim = config.hidden_dim;
         let num_layers = config.num_layers;
-        let num_kv_heads = config.num_kv_heads;
-        let num_heads = config.num_heads;
         let vocab_size = config.vocab_size;
-        let head_dim = hidden_dim / num_heads;
-        let kv_dim = num_kv_heads * head_dim;
+        // #7285: honour explicit head_dim (q_dim may differ from hidden_dim).
+        let q_dim = config.q_dim();
+        let kv_dim = config.kv_dim();
 
         let mut gamma_cache = std::collections::HashMap::new();
         let mut qkv_bias_cache = std::collections::HashMap::new();
@@ -94,14 +93,14 @@ impl SafeTensorsCudaModel {
             // Cache biases on CPU (small)
             let q_bias = st_model
                 .get_tensor_auto(&format!("{prefix}.self_attn.q_proj.bias"))
-                .unwrap_or_else(|_| vec![0.0f32; hidden_dim]);
+                .unwrap_or_else(|_| vec![0.0f32; q_dim]);
             let k_bias = st_model
                 .get_tensor_auto(&format!("{prefix}.self_attn.k_proj.bias"))
                 .unwrap_or_else(|_| vec![0.0f32; kv_dim]);
             let v_bias = st_model
                 .get_tensor_auto(&format!("{prefix}.self_attn.v_proj.bias"))
                 .unwrap_or_else(|_| vec![0.0f32; kv_dim]);
-            let mut qkv_bias = Vec::with_capacity(hidden_dim + 2 * kv_dim);
+            let mut qkv_bias = Vec::with_capacity(q_dim + 2 * kv_dim);
             qkv_bias.extend_from_slice(&q_bias);
             qkv_bias.extend_from_slice(&k_bias);
             qkv_bias.extend_from_slice(&v_bias);
@@ -280,11 +279,10 @@ impl SafeTensorsCudaModel {
         let st_model = MappedSafeTensorsModel::load(model_path)?;
 
         let hidden_dim = self.config.hidden_dim;
-        let num_heads = self.config.num_heads;
-        let num_kv_heads = self.config.num_kv_heads;
         let intermediate_dim = self.config.intermediate_dim;
-        let head_dim = hidden_dim / num_heads;
-        let kv_dim = num_kv_heads * head_dim;
+        // #7285: honour explicit head_dim (q_dim may differ from hidden_dim).
+        let q_dim = self.config.q_dim();
+        let kv_dim = self.config.kv_dim();
 
         let prefix = format!("model.layers.{layer_idx}");
 
@@ -292,7 +290,7 @@ impl SafeTensorsCudaModel {
         let q = st_model.get_tensor_auto(&format!("{prefix}.self_attn.q_proj.weight"))?;
         let k = st_model.get_tensor_auto(&format!("{prefix}.self_attn.k_proj.weight"))?;
         let v = st_model.get_tensor_auto(&format!("{prefix}.self_attn.v_proj.weight"))?;
-        let qkv = Self::concat_qkv_transposed(&q, &k, &v, hidden_dim, kv_dim);
+        let qkv = Self::concat_qkv_transposed(&q, &k, &v, hidden_dim, q_dim, kv_dim);
         self.executor
             .load_weights(&format!("blk.{layer_idx}.attn_qkv"), &qkv)
             .map_err(|e| RealizarError::UnsupportedOperation {
@@ -300,9 +298,9 @@ impl SafeTensorsCudaModel {
                 reason: format!("Failed to upload layer {layer_idx} qkv: {e}"),
             })?;
 
-        // Upload O projection
+        // Upload O projection: HF [hidden_dim, q_dim] -> GEMM [q_dim, hidden_dim] (#7285)
         let o_raw = st_model.get_tensor_auto(&format!("{prefix}.self_attn.o_proj.weight"))?;
-        let o = Self::transpose_for_gemm(&o_raw, hidden_dim, hidden_dim);
+        let o = Self::transpose_for_gemm(&o_raw, hidden_dim, q_dim);
         self.executor
             .load_weights(&format!("blk.{layer_idx}.attn_output"), &o)
             .map_err(|e| RealizarError::UnsupportedOperation {

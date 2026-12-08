@@ -78,7 +78,7 @@ impl SafeTensorsCudaModel {
             intermediate_dim: config.intermediate_dim,
             max_seq_len,
             // #7285: honour config.json `head_dim` (Qwen3: 128 != hidden/heads).
-            head_dim: json_config.head_dim,
+            head_dim: config.head_dim,
         };
 
         let streaming_mode =
@@ -101,7 +101,8 @@ impl SafeTensorsCudaModel {
             };
 
         // 5. Initialize GPU KV cache (F-PERF-085)
-        let head_dim = config.hidden_dim / config.num_heads;
+        // #7285: explicit config.json `head_dim` (Qwen3-0.6B: 128, not 1024/16).
+        let head_dim = streaming_config.head_dim();
         executor
             .init_kv_cache_gpu(
                 config.num_layers,
@@ -166,8 +167,8 @@ impl SafeTensorsCudaModel {
     /// Memory components:
     /// - LM head: hidden_dim × vocab_size × 4 bytes
     /// - Per layer (×num_layers):
-    ///   - QKV weights: hidden_dim × (hidden_dim + 2×kv_dim) × 4
-    ///   - O projection: hidden_dim × hidden_dim × 4
+    ///   - QKV weights: hidden_dim × (q_dim + 2×kv_dim) × 4
+    ///   - O projection: q_dim × hidden_dim × 4
     ///   - FFN gate: intermediate_dim × hidden_dim × 4
     ///   - FFN up: intermediate_dim × hidden_dim × 4
     ///   - FFN down: hidden_dim × intermediate_dim × 4
@@ -176,12 +177,11 @@ impl SafeTensorsCudaModel {
     fn estimate_vram_bytes(config: &SafeTensorsCudaConfig, max_seq_len: usize) -> usize {
         let hidden_dim = config.hidden_dim;
         let num_layers = config.num_layers;
-        let num_kv_heads = config.num_kv_heads;
-        let num_heads = config.num_heads;
         let intermediate_dim = config.intermediate_dim;
         let vocab_size = config.vocab_size;
-        let head_dim = hidden_dim / num_heads;
-        let kv_dim = num_kv_heads * head_dim;
+        // #7285: honour explicit head_dim (q_dim may differ from hidden_dim).
+        let q_dim = config.q_dim();
+        let kv_dim = config.kv_dim();
 
         // F32 = 4 bytes per element
         const F32_SIZE: usize = 4;
@@ -193,12 +193,12 @@ impl SafeTensorsCudaModel {
         let output_norm_bytes = hidden_dim * F32_SIZE;
 
         // Per-layer weights
-        let qkv_out_dim = hidden_dim + 2 * kv_dim;
+        let qkv_out_dim = q_dim + 2 * kv_dim;
         let per_layer_bytes = {
             // QKV (transposed: hidden_dim × qkv_out_dim)
             let qkv = hidden_dim * qkv_out_dim * F32_SIZE;
-            // O projection (transposed: hidden_dim × hidden_dim)
-            let o_proj = hidden_dim * hidden_dim * F32_SIZE;
+            // O projection (transposed: q_dim × hidden_dim)
+            let o_proj = q_dim * hidden_dim * F32_SIZE;
             // FFN gate (transposed: hidden_dim × intermediate_dim)
             let ffn_gate = hidden_dim * intermediate_dim * F32_SIZE;
             // FFN up (transposed: hidden_dim × intermediate_dim)
@@ -260,6 +260,8 @@ impl SafeTensorsCudaModel {
             has_qk_norm: arch_constraints.has_qk_norm,
             has_bias: arch_constraints.has_bias,
             eos_token_id: json.eos_token_id.map(|v| v as u32),
+            // #7285: keep config.json `head_dim` (Qwen3: 128 != hidden/heads).
+            head_dim: json.head_dim,
         })
     }
 
@@ -358,15 +360,19 @@ impl SafeTensorsCudaModel {
     }
 
     /// GH-316: Split fused QKV tensor into separate Q, K, V components.
+    ///
+    /// #7285: Q has `q_dim = num_heads * head_dim` rows, which may differ
+    /// from `hidden_dim` (Qwen3-0.6B: q_dim=2048, hidden_dim=1024).
     fn split_fused_qkv(
         fused_qkv: &[f32],
         hidden_dim: usize,
+        q_dim: usize,
         kv_dim: usize,
     ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        let total_out = hidden_dim + kv_dim + kv_dim;
+        let total_out = q_dim + kv_dim + kv_dim;
         if fused_qkv.len() >= total_out * hidden_dim {
             // Fused weight is [total_out, hidden_dim] — split by rows
-            let q_end = hidden_dim * hidden_dim;
+            let q_end = q_dim * hidden_dim;
             let k_end = q_end + kv_dim * hidden_dim;
             let v_end = k_end + kv_dim * hidden_dim;
             (
@@ -376,10 +382,11 @@ impl SafeTensorsCudaModel {
             )
         } else {
             // Fallback: treat as concat of bias-sized vectors
-            let k_end = hidden_dim + kv_dim;
+            let q_end = q_dim.min(fused_qkv.len());
+            let k_end = (q_dim + kv_dim).min(fused_qkv.len());
             (
-                fused_qkv[..hidden_dim].to_vec(),
-                fused_qkv[hidden_dim..k_end].to_vec(),
+                fused_qkv[..q_end].to_vec(),
+                fused_qkv[q_end..k_end].to_vec(),
                 fused_qkv[k_end..].to_vec(),
             )
         }
@@ -393,6 +400,7 @@ impl SafeTensorsCudaModel {
         arch: &str,
         layer_idx: usize,
         hidden_dim: usize,
+        q_dim: usize,
         kv_dim: usize,
         intermediate_dim: usize,
         gamma_cache: &mut std::collections::HashMap<String, Vec<f32>>,
@@ -414,7 +422,7 @@ impl SafeTensorsCudaModel {
 
         // QKV: try fused first, then separate
         let (q, k, v) = if let Some(fused) = resolve_fused(st_model, arch, layer_idx, FusedTensorRole::FusedQkv) {
-            Self::split_fused_qkv(&fused, hidden_dim, kv_dim)
+            Self::split_fused_qkv(&fused, hidden_dim, q_dim, kv_dim)
         } else {
             (
                 resolve_layer(st_model, arch, layer_idx, LayerTensorRole::QProjWeight)?,
@@ -422,19 +430,19 @@ impl SafeTensorsCudaModel {
                 resolve_layer(st_model, arch, layer_idx, LayerTensorRole::VProjWeight)?,
             )
         };
-        let qkv = Self::concat_qkv_transposed(&q, &k, &v, hidden_dim, kv_dim);
+        let qkv = Self::concat_qkv_transposed(&q, &k, &v, hidden_dim, q_dim, kv_dim);
         executor
             .load_weights(&format!("blk.{layer_idx}.attn_qkv"), &qkv)
             .map_err(|e| Self::cuda_err("load_weights", layer_idx, "qkv", e))?;
 
         // QKV bias
         let q_bias = resolve_layer_optional(st_model, arch, layer_idx, LayerTensorRole::QProjBias)
-            .unwrap_or_else(|| vec![0.0f32; hidden_dim]);
+            .unwrap_or_else(|| vec![0.0f32; q_dim]);
         let k_bias = resolve_layer_optional(st_model, arch, layer_idx, LayerTensorRole::KProjBias)
             .unwrap_or_else(|| vec![0.0f32; kv_dim]);
         let v_bias = resolve_layer_optional(st_model, arch, layer_idx, LayerTensorRole::VProjBias)
             .unwrap_or_else(|| vec![0.0f32; kv_dim]);
-        let mut qkv_bias = Vec::with_capacity(hidden_dim + 2 * kv_dim);
+        let mut qkv_bias = Vec::with_capacity(q_dim + 2 * kv_dim);
         qkv_bias.extend_from_slice(&q_bias);
         qkv_bias.extend_from_slice(&k_bias);
         qkv_bias.extend_from_slice(&v_bias);
@@ -454,9 +462,9 @@ impl SafeTensorsCudaModel {
                 .map_err(|e| Self::cuda_err("cache_rmsnorm_gamma", layer_idx, "k_norm", e))?;
         }
 
-        // Output projection
+        // Output projection: HF [hidden_dim, q_dim] -> GEMM [q_dim, hidden_dim] (#7285)
         let o_raw = resolve_layer(st_model, arch, layer_idx, LayerTensorRole::OProjWeight)?;
-        let o = Self::transpose_for_gemm(&o_raw, hidden_dim, hidden_dim);
+        let o = Self::transpose_for_gemm(&o_raw, hidden_dim, q_dim);
         executor
             .load_weights(&format!("blk.{layer_idx}.attn_output"), &o)
             .map_err(|e| Self::cuda_err("load_weights", layer_idx, "attn_output", e))?;
@@ -524,12 +532,11 @@ impl SafeTensorsCudaModel {
 
         let hidden_dim = config.hidden_dim;
         let num_layers = config.num_layers;
-        let num_heads = config.num_heads;
-        let num_kv_heads = config.num_kv_heads;
         let intermediate_dim = config.intermediate_dim;
         let vocab_size = config.vocab_size;
-        let head_dim = hidden_dim / num_heads;
-        let kv_dim = num_kv_heads * head_dim;
+        // #7285: honour explicit head_dim (q_dim may differ from hidden_dim).
+        let q_dim = config.q_dim();
+        let kv_dim = config.kv_dim();
         let arch = &config.architecture;
 
         // Gamma cache for CPU RMS norm
@@ -575,7 +582,7 @@ impl SafeTensorsCudaModel {
         for layer_idx in 0..num_layers {
             Self::upload_layer_weights(
                 executor, st_model, arch, layer_idx,
-                hidden_dim, kv_dim, intermediate_dim,
+                hidden_dim, q_dim, kv_dim, intermediate_dim,
                 &mut gamma_cache, &mut qkv_bias_cache,
                 &mut o_bias_cache, &mut qk_norm_cache,
             )?;

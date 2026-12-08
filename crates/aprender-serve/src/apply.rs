@@ -13,10 +13,12 @@ impl SafeTensorsCudaModel {
         let hidden_dim = self.config.hidden_dim;
         let num_heads = self.config.num_heads;
         let num_kv_heads = self.config.num_kv_heads;
-        let head_dim = hidden_dim / num_heads;
-        let kv_dim = num_kv_heads * head_dim;
+        // #7285: explicit head_dim; q_dim = num_heads * head_dim may != hidden_dim.
+        let head_dim = self.config.head_dim();
+        let q_dim = self.config.q_dim();
+        let kv_dim = self.config.kv_dim();
         let intermediate_dim = self.config.intermediate_dim;
-        let qkv_out_dim = hidden_dim + 2 * kv_dim;
+        let qkv_out_dim = q_dim + 2 * kv_dim;
 
         // 1. Pre-attention norm (CPU for now)
         let normed = self.apply_rms_norm_layer_cpu(hidden, layer_idx, "attn")?;
@@ -45,9 +47,9 @@ impl SafeTensorsCudaModel {
         }
 
         // 3. Split Q, K, V
-        let mut q = qkv[..hidden_dim].to_vec();
-        let mut k = qkv[hidden_dim..hidden_dim + kv_dim].to_vec();
-        let v = qkv[hidden_dim + kv_dim..].to_vec();
+        let mut q = qkv[..q_dim].to_vec();
+        let mut k = qkv[q_dim..q_dim + kv_dim].to_vec();
+        let v = qkv[q_dim + kv_dim..].to_vec();
 
         // 3b. GH-279: Per-head QK RMSNorm (Qwen3) — after bias, before RoPE
         if let Some(q_norm) = self.qk_norm_cache.get(&format!("q_norm.{layer_idx}")) {
@@ -100,7 +102,7 @@ impl SafeTensorsCudaModel {
         }
 
         // 5. Attention with KV cache (GPU)
-        let mut attn_output = vec![0.0f32; hidden_dim];
+        let mut attn_output = vec![0.0f32; q_dim];
         self.executor
             .incremental_attention_gpu(layer_idx, &q, &k, &v, &mut attn_output)
             .map_err(|e| RealizarError::UnsupportedOperation {
@@ -108,7 +110,7 @@ impl SafeTensorsCudaModel {
                 reason: format!("Layer {layer_idx} attention failed: {e}"),
             })?;
 
-        // 5. Output projection
+        // 5. Output projection: [1, q_dim] × [q_dim, hidden_dim]
         let mut attn_proj = vec![0.0f32; hidden_dim];
         self.executor
             .gemm_b_cached_f16(
@@ -117,7 +119,7 @@ impl SafeTensorsCudaModel {
                 &mut attn_proj,
                 1,
                 hidden_dim as u32,
-                hidden_dim as u32,
+                q_dim as u32,
             )
             .map_err(|e| RealizarError::UnsupportedOperation {
                 operation: "attn_output".to_string(),
