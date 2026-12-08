@@ -26,6 +26,8 @@ members = [
     "crates/aprender-sparse",
     # --- APR-BIO-001 Phase 1: first-party genomic formats and sequence kernels ---
     "crates/aprender-bio",
+    # --- APR-NB-001 Slice 1: declarative notebook core (schema, shapes, record) ---
+    "crates/aprender-notebook",
     "crates/aprender-fft",
     "crates/aprender-solve",
     "crates/aprender-rand",
