@@ -643,7 +643,15 @@ fn is_flow_order(value: &str) -> bool {
     value == "*" || value.bytes().all(|b| b"ACMGRSVTWYHKDBN".contains(&b))
 }
 
-/// `(coordinate|queryname|unsorted)(:[A-Za-z0-9_-]+)+`.
+/// `@HD SS`, SAMv1.tex at samtools/hts-specs commit
+/// `510c107ba89aa13113818c9e4fa3071283cb7f7b`:
+///
+/// > Regular expression: `(coordinate|queryname|unsorted)(:[A-Za-z0-9_-]+)+`
+///
+/// `unknown` is a valid `SO` value but is not an `SS` sort order, although the
+/// same row says the sort order repeats `SO`. The row also says: "If the
+/// primary sort is not one of the predefined primary sort orders, then
+/// unsorted should be used".
 fn is_sub_sort(value: &str) -> bool {
     value.split_once(':').is_some_and(|(order, terms)| {
         matches!(order, "coordinate" | "queryname" | "unsorted")
@@ -1757,7 +1765,6 @@ mod tests {
         roundtrips("@RG\tID:a\tFO:*\n@RG\tID:b\tFO:ACMGRSVTWYHKDBN\n");
         let cases = [
             ("@HD\tVN:1.6\tSS:coordinate\n", "SAM_INVALID_SUB_SORT"),
-            ("@HD\tVN:1.6\tSS:unknown:a\n", "SAM_INVALID_SUB_SORT"),
             ("@HD\tVN:1.6\tSS:queryname:\n", "SAM_INVALID_SUB_SORT"),
             ("@HD\tVN:1.6\tSS:queryname:a b\n", "SAM_INVALID_SUB_SORT"),
             ("@SQ\tSN:c\tLN:5\tTP:banana\n", "SAM_INVALID_TOPOLOGY"),
@@ -1778,6 +1785,26 @@ mod tests {
         ] {
             assert_eq!(refused(&format!("@RG\tID:a\t{value}\n")), (1, 3, rule));
         }
+    }
+
+    /// The `SS` rule quoted at `is_sub_sort`:
+    /// `(coordinate|queryname|unsorted)(:[A-Za-z0-9_-]+)+`.
+    #[test]
+    fn sub_sort_prefixes_follow_the_spec_expression() {
+        for order in ["coordinate", "queryname", "unsorted"] {
+            roundtrips(&format!("@HD\tVN:1.6\tSS:{order}:a\n"));
+        }
+        // `unknown` is an `SO` value only; matching is exact and case-sensitive.
+        for order in ["unknown", "", "Coordinate", "coordinates", "query"] {
+            let text = format!("@HD\tVN:1.6\tSS:{order}:a\n");
+            let want = (1, 3, "SAM_INVALID_SUB_SORT");
+            assert_eq!(refused(&text), want, "input {text:?}");
+        }
+        // Repeating `SO:unknown` in `SS` does not make it valid.
+        assert_eq!(
+            refused("@HD\tVN:1.6\tSO:unknown\tSS:unknown:a\n"),
+            (1, 4, "SAM_INVALID_SUB_SORT")
+        );
     }
 
     #[test]
