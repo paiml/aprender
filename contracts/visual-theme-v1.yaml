@@ -131,8 +131,8 @@ equations:
     codomain: "[0.0, 1.0)"
     invariants:
       - "Purely spatial function of (x, y) with zero temporal frame seed"
-      - "Deterministic across CPU, GPU, and WASM delegates"
-      - "Eliminates 8-bit banding without injecting temporal encoding noise"
+      - "Same value for the same (x, y) on every target that evaluates the formula in IEEE-754 f64 and rounds once to f32 (as crates/aprender-scene-ir does)"
+      - "Dither offset IGN - 0.5 spans 1 LSB peak-to-peak and adds no temporal noise"
   broadcast_safe_zones_16_9:
     formula: "action_margin = (1 - 0.93)/2 = 3.5%, title_margin = (1 - 0.90)/2 = 5.0%, bottom_reserve = 12% * H"
     domain: "16:9 frame (W, H) with W <= 3840, H <= 2160"
@@ -193,8 +193,8 @@ falsification_tests:
     if_fails: "Gamut mapper clamps RGB channels independently or omits bisection"
   - id: FALSIFY-VTH-003
     rule: "Spatial IGN dithering is frame-invariant and bounded"
-    prediction: "ign_dither_f32(x, y) returns identical values in [0.0, 1.0) across repeated calls"
-    test: "crates/aprender-scene-ir unit test across 1080p coordinate samples"
+    prediction: "ign_dither_f32(x, y) equals reference values computed independently from the formula and stays in [0.0, 1.0) at every 1920x1080 pixel"
+    test: "crates/aprender-scene-ir unit test with bit-exact reference values plus a full 1080p sweep"
     if_fails: "IGN formula introduces temporal jitter or produces NaN/out-of-range values"
   - id: FALSIFY-VTH-004
     rule: "4:2:0 stroke floor and 16:9 safe zone validators reject sub-floor strokes and out-of-bounds HUD"
@@ -202,7 +202,7 @@ falsification_tests:
     test: "crates/aprender-scene-ir unit tests on BroadcastSafeZones and stroke floor checks"
     if_fails: "Broadcast legibility thresholds are unenforced"
   - id: FALSIFY-VTH-005
-    rule: "ROI-masked SSIM and NaN/Inf detector catch visual regressions and HDR fireflies"
+    rule: "Windowed SSIM over a rectangular ROI and the NaN/Inf detector catch visual regressions and HDR fireflies"
     prediction: "Identical frames score roi_ssim == 1.0; inverted ROI fails < 0.97; NaN pixel fails finite check"
     test: "crates/aprender-scene-ir unit tests on SimdSwRaster QA helpers"
     if_fails: "QA verification cannot detect corrupted renders or fireflies"

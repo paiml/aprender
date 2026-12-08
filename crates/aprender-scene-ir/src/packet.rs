@@ -1,10 +1,67 @@
-//! Immutable, zero-allocation-per-frame `ScenePacket` IR and `ScenePacketArena`.
+//! Immutable `ScenePacketRef` IR, its reusable `ScenePacketArena`, and the packet validator.
+//!
+//! The arena keeps its `Vec` capacities across [`ScenePacketArena::clear`], so a frame whose
+//! contents fit the capacity reserved by [`ScenePacketArena::with_capacity`] (or by earlier
+//! frames) appends without allocating. A frame that outgrows it allocates like any `Vec`.
+//!
+//! Field-level rules written on the types below (ranges, floors, indexes) are enforced by
+//! [`ScenePacketRef::validate`]; constructing the plain-data structs does not check them.
 
 use alloc::vec::Vec;
+use core::fmt;
 
+use crate::color::{rect_is_valid, BroadcastSafeZones};
 use crate::scene::SceneKind;
 
+/// Packet item class named by a [`PacketError::Invalid`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacketItem {
+    /// The packet header.
+    Header,
+    /// The camera rig.
+    Camera,
+    /// An entry of `instances_3d`.
+    Instance3d,
+    /// An entry of `lights`.
+    Light,
+    /// An entry of `instances_2d`.
+    Instance2d,
+    /// An entry of `path_batches`.
+    PathBatch,
+    /// An entry of `text_runs`.
+    TextRun,
+    /// An entry of `hud_layer`.
+    HudItem,
+}
+
+/// Errors from arena appends and from [`ScenePacketRef::validate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacketError {
+    /// An offset, length or index would not fit the `u32` fields of the IR.
+    IndexOverflow,
+    /// Item `index` of class `item` breaks `rule`.
+    Invalid {
+        /// Item class.
+        item: PacketItem,
+        /// Index within its slice (`0` for header and camera).
+        index: usize,
+        /// The rule that failed (stable text, used by tests).
+        rule: &'static str,
+    },
+}
+
+impl fmt::Display for PacketError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IndexOverflow => f.write_str("packet index exceeds u32"),
+            Self::Invalid { item, index, rule } => write!(f, "{item:?}[{index}]: {rule}"),
+        }
+    }
+}
+
 /// Linear Rec.709 / sRGB RGBA color (premultiplied when used in compositing).
+///
+/// [`ScenePacketRef::validate`] requires finite, non-negative channels and alpha in `[0, 1]`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RgbaLinear {
     /// Red channel in linear light.
@@ -90,13 +147,13 @@ pub struct CameraRig {
     pub target: [f32; 3],
     /// Camera up vector.
     pub up: [f32; 3],
-    /// Vertical field of view in radians.
+    /// Vertical field of view in radians; must be in `(0, pi)`.
     pub fov_y_rad: f32,
-    /// Near clipping plane distance.
+    /// Near clipping plane distance; must be finite and `> 0.0`.
     pub near: f32,
-    /// Far clipping plane distance.
+    /// Far clipping plane distance; must be finite and `> near`.
     pub far: f32,
-    /// Positive zoom factor (`> 0.0`).
+    /// Zoom factor; must be finite and `> 0.0`.
     pub zoom: f32,
 }
 
@@ -162,11 +219,12 @@ pub struct Light {
     pub kind: LightKind,
     /// World-space position (unused for directional lights).
     pub position: [f32; 3],
-    /// Normalized world-space direction.
+    /// World-space direction; must be finite and non-zero (it need not be unit length,
+    /// renderers normalize it).
     pub direction: [f32; 3],
     /// Linear emission color.
     pub color: RgbaLinear,
-    /// Radiant intensity multiplier.
+    /// Radiant intensity multiplier; must be finite and `>= 0.0`.
     pub intensity: f32,
 }
 
@@ -177,7 +235,7 @@ pub enum Shape2d {
     Rect,
     /// Rounded rectangle with corner radius in pixels.
     RoundedRect {
-        /// Corner radius in pixels.
+        /// Corner radius in pixels; must be finite and `>= 0.0`.
         radius: f32,
     },
     /// Filled ellipse/circle inscribed in `rect`.
@@ -188,7 +246,7 @@ pub enum Shape2d {
         x2: f32,
         /// End Y coordinate in pixels.
         y2: f32,
-        /// Stroke width in pixels (must satisfy 4:2:0 floor).
+        /// Stroke width in pixels; must meet [`BroadcastSafeZones::min_stroke_px`].
         stroke_px: f32,
     },
 }
@@ -226,7 +284,7 @@ pub struct PathBatch {
     pub start_op: u32,
     /// Number of operations in this batch.
     pub op_count: u32,
-    /// Stroke width in pixels.
+    /// Stroke width in pixels; must meet [`BroadcastSafeZones::min_stroke_px`].
     pub stroke_px: f32,
     /// Stroke linear color.
     pub stroke_color: RgbaLinear,
@@ -241,7 +299,7 @@ pub struct TextRun {
     pub x: f32,
     /// Baseline Y coordinate in pixels.
     pub y: f32,
-    /// Font size in pixels.
+    /// Font size in pixels; must meet [`BroadcastSafeZones::min_text_px`].
     pub size_px: f32,
     /// Text linear color.
     pub color: RgbaLinear,
@@ -256,19 +314,21 @@ pub struct TextRun {
 /// Broadcast-safe HUD overlay card (Stage C post-tone-map).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HudItem {
-    /// HUD card rectangle in pixel coordinates.
+    /// HUD card rectangle in pixel coordinates; must lie inside title-safe and above the
+    /// bottom player reserve.
     pub rect: Rect2d,
     /// Background fill linear color.
     pub bg_color: RgbaLinear,
     /// Border stroke linear color.
     pub border_color: RgbaLinear,
-    /// Border stroke width in pixels.
+    /// Border stroke width in pixels: `0.0` (no border) or at least
+    /// [`BroadcastSafeZones::min_stroke_px`].
     pub border_px: f32,
-    /// Optional index into `ScenePacketRef::text_runs`.
+    /// Optional index into `ScenePacketRef::text_runs`; must be in range.
     pub label_run: Option<u32>,
 }
 
-/// Reusable, pre-allocated arena backing `ScenePacketRef` with zero per-frame heap allocations.
+/// Reusable arena backing `ScenePacketRef`; capacity survives [`Self::clear`].
 #[derive(Debug, Default, Clone)]
 pub struct ScenePacketArena {
     /// Flat 3D PBR instances.
@@ -295,7 +355,7 @@ impl ScenePacketArena {
         Self::default()
     }
 
-    /// Pre-allocate arena capacities so steady-state frame extraction performs zero allocations.
+    /// Pre-allocate arena capacities. Frames that stay within them append without allocating.
     pub fn with_capacity(
         instances_3d: usize,
         lights: usize,
@@ -329,6 +389,11 @@ impl ScenePacketArena {
     }
 
     /// Append a UTF-8 text run and return its index in `text_runs`.
+    ///
+    /// # Errors
+    ///
+    /// [`PacketError::IndexOverflow`] if the byte offset, the end offset or the run index would
+    /// not fit `u32`; the arena is left unchanged.
     pub fn push_text_run(
         &mut self,
         x: f32,
@@ -337,11 +402,14 @@ impl ScenePacketArena {
         color: RgbaLinear,
         monospace: bool,
         text: &str,
-    ) -> u32 {
-        let text_offset = self.text_bytes.len() as u32;
+    ) -> Result<u32, PacketError> {
+        let text_offset = to_u32(self.text_bytes.len())?;
+        let text_len = to_u32(text.len())?;
+        text_offset
+            .checked_add(text_len)
+            .ok_or(PacketError::IndexOverflow)?;
+        let idx = to_u32(self.text_runs.len())?;
         self.text_bytes.extend_from_slice(text.as_bytes());
-        let text_len = text.len() as u32;
-        let idx = self.text_runs.len() as u32;
         self.text_runs.push(TextRun {
             x,
             y,
@@ -351,21 +419,29 @@ impl ScenePacketArena {
             text_offset,
             text_len,
         });
-        idx
+        Ok(idx)
     }
 
     /// Append a vector path batch from a slice of `PathOp`s and return its index.
+    ///
+    /// # Errors
+    ///
+    /// [`PacketError::IndexOverflow`] if the op offset, the end offset or the batch index would
+    /// not fit `u32`; the arena is left unchanged.
     pub fn push_path_batch(
         &mut self,
         ops: &[PathOp],
         stroke_px: f32,
         stroke_color: RgbaLinear,
         fill_color: Option<RgbaLinear>,
-    ) -> u32 {
-        let start_op = self.path_ops.len() as u32;
+    ) -> Result<u32, PacketError> {
+        let start_op = to_u32(self.path_ops.len())?;
+        let op_count = to_u32(ops.len())?;
+        start_op
+            .checked_add(op_count)
+            .ok_or(PacketError::IndexOverflow)?;
+        let idx = to_u32(self.path_batches.len())?;
         self.path_ops.extend_from_slice(ops);
-        let op_count = ops.len() as u32;
-        let idx = self.path_batches.len() as u32;
         self.path_batches.push(PathBatch {
             start_op,
             op_count,
@@ -373,7 +449,7 @@ impl ScenePacketArena {
             stroke_color,
             fill_color,
         });
-        idx
+        Ok(idx)
     }
 
     /// Finalize an immutable borrowed `ScenePacketRef` from the arena's current buffers.
@@ -399,7 +475,7 @@ impl ScenePacketArena {
     }
 }
 
-/// Immutable borrowed scene packet consumed by any `RenderDelegate`.
+/// Immutable borrowed scene packet handed from a scene to a renderer.
 #[derive(Debug, Clone, Copy)]
 pub struct ScenePacketRef<'a> {
     /// Frame metadata header.
@@ -440,5 +516,234 @@ impl<'a> ScenePacketRef<'a> {
         let start = batch.start_op as usize;
         let end = start.checked_add(batch.op_count as usize)?;
         self.path_ops.get(start..end)
+    }
+
+    /// Check every rule written on the packet's types against the target `zones`.
+    ///
+    /// Header resolution must equal `zones`. Colors: finite, non-negative RGB, alpha in
+    /// `[0, 1]`. Camera: finite vectors, non-zero `up`, `eye != target`, `fov_y_rad` in
+    /// `(0, pi)`, `0 < near < far`, finite `zoom > 0`. 3D instances: finite transform, metallic
+    /// in `[0, 1]`, roughness in `[0.04, 1]`. Lights: finite position, finite non-zero
+    /// direction, finite intensity `>= 0`. 2D instances: valid rect, finite non-negative radius,
+    /// finite line end and stroke floor. Path batches: in-range ops with finite coordinates,
+    /// stroke floor. Text runs: in-range UTF-8, finite position, size floor. HUD items: inside
+    /// title-safe and above the bottom reserve, border `0` or at the stroke floor, in-range
+    /// label.
+    ///
+    /// # Errors
+    ///
+    /// The first [`PacketError::Invalid`] found, in the order listed above.
+    pub fn validate(&self, zones: &BroadcastSafeZones) -> Result<(), PacketError> {
+        if self.header.width != zones.width || self.header.height != zones.height {
+            return Err(PacketError::Invalid {
+                item: PacketItem::Header,
+                index: 0,
+                rule: "resolution differs from safe zones",
+            });
+        }
+        first_invalid(
+            PacketItem::Camera,
+            core::slice::from_ref(&self.camera),
+            camera_rule,
+        )?;
+        first_invalid(PacketItem::Instance3d, &self.instances_3d, instance_3d_rule)?;
+        first_invalid(PacketItem::Light, &self.lights, light_rule)?;
+        first_invalid(PacketItem::Instance2d, &self.instances_2d, |i| {
+            instance_2d_rule(i, zones)
+        })?;
+        first_invalid(PacketItem::PathBatch, &self.path_batches, |b| {
+            self.path_batch_rule(b, zones)
+        })?;
+        first_invalid(PacketItem::TextRun, &self.text_runs, |r| {
+            self.text_run_rule(r, zones)
+        })?;
+        first_invalid(PacketItem::HudItem, &self.hud_layer, |h| {
+            self.hud_rule(h, zones)
+        })
+    }
+
+    fn path_batch_rule(&self, b: &PathBatch, z: &BroadcastSafeZones) -> Option<&'static str> {
+        let Some(ops) = self.batch_ops(b) else {
+            return Some("op range out of bounds");
+        };
+        if !ops.iter().all(path_op_is_finite) {
+            return Some("non-finite path coordinate");
+        }
+        if !z.validate_stroke_px(b.stroke_px) {
+            return Some("stroke below 4:2:0 floor");
+        }
+        if !color_is_valid(b.stroke_color) || !b.fill_color.is_none_or(color_is_valid) {
+            return Some("invalid color");
+        }
+        None
+    }
+
+    fn text_run_rule(&self, r: &TextRun, z: &BroadcastSafeZones) -> Option<&'static str> {
+        if self.text_str(r).is_none() {
+            return Some("text range out of bounds or not UTF-8");
+        }
+        if !r.x.is_finite() || !r.y.is_finite() {
+            return Some("non-finite position");
+        }
+        if !z.validate_text_px(r.size_px, r.monospace) {
+            return Some("text below size floor");
+        }
+        if !color_is_valid(r.color) {
+            return Some("invalid color");
+        }
+        None
+    }
+
+    fn hud_rule(&self, h: &HudItem, z: &BroadcastSafeZones) -> Option<&'static str> {
+        if !z.contains_title(h.rect) {
+            return Some("outside title-safe");
+        }
+        if !z.respects_bottom_reserve(h.rect) {
+            return Some("inside bottom player reserve");
+        }
+        if !(h.border_px == 0.0 || z.validate_stroke_px(h.border_px)) {
+            return Some("border below 4:2:0 floor");
+        }
+        if !color_is_valid(h.bg_color) || !color_is_valid(h.border_color) {
+            return Some("invalid color");
+        }
+        if let Some(label) = h.label_run {
+            if usize::try_from(label)
+                .ok()
+                .is_none_or(|l| l >= self.text_runs.len())
+            {
+                return Some("label_run out of range");
+            }
+        }
+        None
+    }
+}
+
+/// The first element of `items` that breaks a rule, as [`PacketError::Invalid`].
+fn first_invalid<T>(
+    item: PacketItem,
+    items: &[T],
+    rule: impl Fn(&T) -> Option<&'static str>,
+) -> Result<(), PacketError> {
+    match items
+        .iter()
+        .enumerate()
+        .find_map(|(i, t)| rule(t).map(|r| (i, r)))
+    {
+        Some((index, rule)) => Err(PacketError::Invalid { item, index, rule }),
+        None => Ok(()),
+    }
+}
+
+#[inline]
+pub(crate) fn to_u32(n: usize) -> Result<u32, PacketError> {
+    u32::try_from(n).map_err(|_| PacketError::IndexOverflow)
+}
+
+#[inline]
+fn color_is_valid(c: RgbaLinear) -> bool {
+    [c.r, c.g, c.b].iter().all(|v| v.is_finite() && *v >= 0.0) && (0.0..=1.0).contains(&c.a)
+}
+
+#[inline]
+fn vec3_finite(v: [f32; 3]) -> bool {
+    v.iter().all(|c| c.is_finite())
+}
+
+#[inline]
+fn vec3_nonzero(v: [f32; 3]) -> bool {
+    v.iter().any(|c| *c != 0.0)
+}
+
+fn path_op_is_finite(op: &PathOp) -> bool {
+    match *op {
+        PathOp::MoveTo(x, y) | PathOp::LineTo(x, y) => x.is_finite() && y.is_finite(),
+        PathOp::QuadTo(cx, cy, x, y) => [cx, cy, x, y].iter().all(|v| v.is_finite()),
+        PathOp::Close => true,
+    }
+}
+
+fn camera_rule(c: &CameraRig) -> Option<&'static str> {
+    if !vec3_finite(c.eye) || !vec3_finite(c.target) || !vec3_finite(c.up) {
+        return Some("non-finite camera vector");
+    }
+    if !vec3_nonzero(c.up) {
+        return Some("zero up vector");
+    }
+    if c.eye == c.target {
+        return Some("eye equals target");
+    }
+    if !(c.fov_y_rad > 0.0 && c.fov_y_rad < core::f32::consts::PI) {
+        return Some("fov_y_rad outside (0, pi)");
+    }
+    if !(c.near.is_finite() && c.far.is_finite() && c.near > 0.0 && c.far > c.near) {
+        return Some("near/far not 0 < near < far");
+    }
+    if !(c.zoom.is_finite() && c.zoom > 0.0) {
+        return Some("zoom not finite and > 0");
+    }
+    None
+}
+
+fn instance_3d_rule(i: &Instance3d) -> Option<&'static str> {
+    if !i.transform.iter().all(|v| v.is_finite()) {
+        return Some("non-finite transform");
+    }
+    if !color_is_valid(i.base_color) {
+        return Some("invalid color");
+    }
+    if !(0.0..=1.0).contains(&i.metallic) {
+        return Some("metallic outside [0, 1]");
+    }
+    if !(0.04..=1.0).contains(&i.roughness) {
+        return Some("roughness outside [0.04, 1]");
+    }
+    None
+}
+
+fn light_rule(l: &Light) -> Option<&'static str> {
+    if !vec3_finite(l.position) {
+        return Some("non-finite position");
+    }
+    if !vec3_finite(l.direction) || !vec3_nonzero(l.direction) {
+        return Some("direction not finite and non-zero");
+    }
+    if !(l.intensity.is_finite() && l.intensity >= 0.0) {
+        return Some("intensity not finite and >= 0");
+    }
+    if !color_is_valid(l.color) {
+        return Some("invalid color");
+    }
+    None
+}
+
+fn instance_2d_rule(i: &Instance2d, z: &BroadcastSafeZones) -> Option<&'static str> {
+    if !rect_is_valid(i.rect) {
+        return Some("invalid rect");
+    }
+    if let Some(rule) = shape_2d_rule(i.shape, z) {
+        return Some(rule);
+    }
+    if !color_is_valid(i.color) {
+        return Some("invalid color");
+    }
+    None
+}
+
+fn shape_2d_rule(shape: Shape2d, z: &BroadcastSafeZones) -> Option<&'static str> {
+    match shape {
+        Shape2d::Rect | Shape2d::Circle => None,
+        Shape2d::RoundedRect { radius } => {
+            (!(radius.is_finite() && radius >= 0.0)).then_some("radius not finite and >= 0")
+        }
+        Shape2d::Line { x2, y2, stroke_px } => {
+            if !x2.is_finite() || !y2.is_finite() {
+                Some("non-finite line end")
+            } else if !z.validate_stroke_px(stroke_px) {
+                Some("stroke below 4:2:0 floor")
+            } else {
+                None
+            }
+        }
     }
 }

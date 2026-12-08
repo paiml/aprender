@@ -2,13 +2,17 @@
 //!
 //! Includes:
 //! - Canonical Sovereign palette (`#0d0d0d`, `#161616`, `#f59e0b`, `#10b981`, `#ef4444`, `#38bdf8`)
-//! - Pre-baked `const` 256-entry OKLab LUTs (`Viridis`, `Cividis`, `RdBu`, `Okabe-Ito`)
+//! - Pre-baked `const` 256-entry LUTs, each interpolated in OKLab between anchor colors
+//!   sampled from the named colormap (`Viridis`, `Cividis`, `RdBu`, `Okabe-Ito`); they are
+//!   OKLab approximations of those colormaps, not copies of their published tables
 //! - 12-step OKLCh chroma-bisection gamut mapper (`libm`)
 //! - Deterministic spatial Interleaved Gradient Noise (IGN) dithering `f(x, y)`
-//! - 16:9 broadcast safe zone (`93%` action, `90%` title, `12%` bottom player reserve) and
-//!   4:2:0 stroke floor validators (`>= 2.0px` @1080p, `>= 3.0px` @4K)
+//! - 16:9 broadcast safe zones (`93%` action, `90%` title, `12%` bottom player reserve),
+//!   rounded inward to whole pixels, and the 4:2:0 stroke and text-size floors
+//!   (`>= 2.0px` strokes @1080p, `>= 3.0px` above 1080p)
 
 use crate::packet::{Rect2d, RgbaLinear};
+use crate::safety::{BudgetError, SceneBudget};
 
 /// Canonical Sovereign Visual Design System palette (sRGB hex and linear Rec.709).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,16 +46,21 @@ impl SovereignPalette {
     pub const ACCENT_SKY_LINEAR: [f32; 3] = [0.039_546, 0.508_881, 0.938_686];
 }
 
-/// Perceptual colormap identifier backed by a pre-baked `const` 256-entry OKLab LUT.
+/// Colormap identifier backed by a pre-baked `const` 256-entry LUT interpolated in OKLab.
+///
+/// Each LUT is piecewise-linear in OKLab between a handful of anchor colors taken from the
+/// named colormap, so it approximates that colormap; it is not a copy of the published table,
+/// and properties of the original (such as perceptual uniformity) are not claimed for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LutId {
-    /// Perceptually uniform Viridis colormap.
+    /// Viridis approximation: 5 anchors, matplotlib `viridis` at `t = 0, 0.25, 0.5, 0.75, 1`.
     Viridis,
-    /// Color-vision-deficiency-safe Cividis colormap.
+    /// Cividis approximation: 5 anchors, matplotlib `cividis` at `t = 0, 0.25, 0.5, 0.75, 1`.
     Cividis,
-    /// Diverging Red-White-Blue colormap.
+    /// Diverging red-white-blue: 5 anchors, matplotlib `RdBu` at `t = 0, 0.25, 0.5, 0.75, 1`.
     RdBu,
-    /// Categorical/ordinal Okabe-Ito colorblind-safe ramp.
+    /// Ramp through the six Okabe-Ito colors; only LUT entries `0, 51, 102, 153, 204, 255`
+    /// are Okabe-Ito colors, the entries between them are OKLab blends.
     OkabeIto,
 }
 
@@ -80,11 +89,14 @@ pub const fn oklab_to_linear_srgb(lab: [f32; 3]) -> [f32; 3] {
 }
 
 /// Convert linear Rec.709 / sRGB `[r, g, b]` to OKLab `(L, a, b)` using `libm::cbrtf`.
+///
+/// Each input channel is clamped to `[0.0, 1.0]` first, so out-of-gamut or HDR input is
+/// converted as its clamped color, and `NaN` channels convert as `0.0`.
 #[inline]
 pub fn linear_srgb_to_oklab(rgb: [f32; 3]) -> [f32; 3] {
-    let r = rgb[0].clamp(0.0, 1.0);
-    let g = rgb[1].clamp(0.0, 1.0);
-    let b = rgb[2].clamp(0.0, 1.0);
+    let r = clamp01(rgb[0]);
+    let g = clamp01(rgb[1]);
+    let b = clamp01(rgb[2]);
 
     let l = 0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b;
     let m = 0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b;
@@ -111,9 +123,10 @@ const fn in_unit_gamut(rgb: [f32; 3]) -> bool {
         && rgb[2] <= 1.0
 }
 
+/// Clamp to `[0.0, 1.0]`, mapping `NaN` to `0.0`.
 #[inline]
 const fn clamp01(v: f32) -> f32 {
-    if v < 0.0 {
+    if v.is_nan() || v < 0.0 {
         0.0
     } else if v > 1.0 {
         1.0
@@ -214,44 +227,90 @@ pub const fn bake_oklab_lut<const N: usize>(stops: [[f32; 3]; N]) -> [[f32; 3]; 
     lut
 }
 
-/// Pre-baked 256-entry Viridis OKLab LUT in linear Rec.709 `[0.0, 1.0]^3`.
-pub const VIRIDIS_LUT: [[f32; 3]; 256] = bake_oklab_lut([
-    [0.245, 0.082, -0.095],  // #440154 deep violet
-    [0.395, -0.005, -0.105], // #3b528b indigo
-    [0.575, -0.090, -0.025], // #21918c teal
-    [0.755, -0.125, 0.105],  // #5ec962 green
-    [0.925, -0.030, 0.180],  // #fde725 yellow
-]);
+/// Viridis anchor colors (sRGB 8-bit), matplotlib `viridis` at `t = 0, 0.25, 0.5, 0.75, 1`.
+pub const VIRIDIS_ANCHORS_SRGB: [[u8; 3]; 5] = [
+    [0x44, 0x01, 0x54],
+    [0x3b, 0x52, 0x8b],
+    [0x21, 0x91, 0x8c],
+    [0x5e, 0xc9, 0x62],
+    [0xfd, 0xe7, 0x25],
+];
+/// `VIRIDIS_ANCHORS_SRGB` in OKLab (each converts back to its sRGB anchor exactly).
+pub const VIRIDIS_ANCHORS_OKLAB: [[f32; 3]; 5] = [
+    [0.285_018, 0.101_712, -0.091_229],
+    [0.448_418, -0.006_839, -0.097_674],
+    [0.596_471, -0.093_528, -0.017_048],
+    [0.748_981, -0.140_470, 0.100_999],
+    [0.917_692, -0.038_997, 0.181_727],
+];
 
-/// Pre-baked 256-entry Cividis OKLab LUT in linear Rec.709 `[0.0, 1.0]^3`.
-pub const CIVIDIS_LUT: [[f32; 3]; 256] = bake_oklab_lut([
-    [0.255, -0.012, -0.095], // #00224e deep navy
-    [0.445, -0.015, -0.060], // #3b5272 slate blue
-    [0.600, -0.005, 0.010],  // #7c7b78 warm gray
-    [0.765, 0.005, 0.095],   // #bdaf6f muted gold
-    [0.905, -0.010, 0.160],  // #fee838 bright yellow
-]);
+/// Cividis anchor colors (sRGB 8-bit), matplotlib `cividis` at `t = 0, 0.25, 0.5, 0.75, 1`.
+pub const CIVIDIS_ANCHORS_SRGB: [[u8; 3]; 5] = [
+    [0x00, 0x22, 0x4e],
+    [0x43, 0x4e, 0x6c],
+    [0x7d, 0x7c, 0x78],
+    [0xbc, 0xae, 0x6c],
+    [0xfe, 0xe8, 0x38],
+];
+/// `CIVIDIS_ANCHORS_SRGB` in OKLab (each converts back to its sRGB anchor exactly).
+pub const CIVIDIS_ANCHORS_OKLAB: [[f32; 3]; 5] = [
+    [0.259_347, -0.021_088, -0.087_661],
+    [0.427_180, -0.001_245, -0.052_008],
+    [0.585_940, -0.000_550, 0.006_099],
+    [0.747_675, -0.011_693, 0.086_732],
+    [0.921_365, -0.036_498, 0.175_642],
+];
 
-/// Pre-baked 256-entry diverging RdBu OKLab LUT in linear Rec.709 `[0.0, 1.0]^3`.
-pub const RDBU_LUT: [[f32; 3]; 256] = bake_oklab_lut([
-    [0.420, 0.165, 0.075],   // deep crimson
-    [0.680, 0.115, 0.055],   // salmon red
-    [0.960, 0.000, 0.000],   // neutral white midpoint
-    [0.680, -0.045, -0.110], // sky blue
-    [0.420, -0.040, -0.145], // deep cobalt blue
-]);
+/// RdBu anchor colors (sRGB 8-bit), matplotlib `RdBu` at `t = 0, 0.25, 0.5, 0.75, 1`.
+pub const RDBU_ANCHORS_SRGB: [[u8; 3]; 5] = [
+    [0x67, 0x00, 0x1f],
+    [0xe5, 0x83, 0x68],
+    [0xf6, 0xf7, 0xf7],
+    [0x68, 0xab, 0xd0],
+    [0x05, 0x30, 0x61],
+];
+/// `RDBU_ANCHORS_SRGB` in OKLab (each converts back to its sRGB anchor exactly).
+pub const RDBU_ANCHORS_OKLAB: [[f32; 3]; 5] = [
+    [0.326_872, 0.126_658, 0.032_032],
+    [0.710_430, 0.102_619, 0.075_307],
+    [0.975_379, -0.001_018, -0.000_314],
+    [0.710_765, -0.051_156, -0.070_477],
+    [0.313_015, -0.024_548, -0.094_725],
+];
 
-/// Pre-baked 256-entry Okabe-Ito colorblind-safe OKLab LUT in linear Rec.709 `[0.0, 1.0]^3`.
-pub const OKABE_ITO_LUT: [[f32; 3]; 256] = bake_oklab_lut([
-    [0.480, -0.035, -0.115], // blue #0072b2
-    [0.640, -0.105, 0.015],  // bluish green #009e73
-    [0.740, -0.055, -0.095], // sky blue #56b4e9
-    [0.760, 0.065, 0.145],   // orange #e69f00
-    [0.610, 0.145, 0.095],   // vermilion #d55e00
-    [0.910, -0.025, 0.145],  // yellow #f0e442
-]);
+/// Okabe-Ito anchor colors (sRGB 8-bit): blue, bluish green, sky blue, orange, vermilion, yellow.
+pub const OKABE_ITO_ANCHORS_SRGB: [[u8; 3]; 6] = [
+    [0x00, 0x72, 0xb2],
+    [0x00, 0x9e, 0x73],
+    [0x56, 0xb4, 0xe9],
+    [0xe6, 0x9f, 0x00],
+    [0xd5, 0x5e, 0x00],
+    [0xf0, 0xe4, 0x42],
+];
+/// `OKABE_ITO_ANCHORS_SRGB` in OKLab (each converts back to its sRGB anchor exactly).
+pub const OKABE_ITO_ANCHORS_OKLAB: [[f32; 3]; 6] = [
+    [0.531_929, -0.057_459, -0.118_068],
+    [0.619_770, -0.125_367, 0.032_518],
+    [0.734_520, -0.065_333, -0.097_509],
+    [0.752_664, 0.036_076, 0.153_426],
+    [0.621_282, 0.115_137, 0.125_715],
+    [0.901_598, -0.044_664, 0.166_221],
+];
 
-/// Sample a pre-baked 256-entry OKLab LUT at normalized `t` in `[0.0, 1.0]`.
+/// Pre-baked 256-entry Viridis-approximation LUT in linear Rec.709 `[0.0, 1.0]^3`.
+pub const VIRIDIS_LUT: [[f32; 3]; 256] = bake_oklab_lut(VIRIDIS_ANCHORS_OKLAB);
+
+/// Pre-baked 256-entry Cividis-approximation LUT in linear Rec.709 `[0.0, 1.0]^3`.
+pub const CIVIDIS_LUT: [[f32; 3]; 256] = bake_oklab_lut(CIVIDIS_ANCHORS_OKLAB);
+
+/// Pre-baked 256-entry diverging RdBu LUT in linear Rec.709 `[0.0, 1.0]^3`.
+pub const RDBU_LUT: [[f32; 3]; 256] = bake_oklab_lut(RDBU_ANCHORS_OKLAB);
+
+/// Pre-baked 256-entry Okabe-Ito ramp LUT in linear Rec.709 `[0.0, 1.0]^3`.
+pub const OKABE_ITO_LUT: [[f32; 3]; 256] = bake_oklab_lut(OKABE_ITO_ANCHORS_OKLAB);
+
+/// Sample a pre-baked 256-entry LUT at normalized `t`, clamped to `[0.0, 1.0]`
+/// (non-finite `t` samples entry 0).
 #[inline]
 pub fn sample_lut(id: LutId, t: f32) -> [f32; 3] {
     let clamped = if t.is_finite() {
@@ -296,21 +355,39 @@ pub fn linear_to_srgb_u8(linear: f32) -> u8 {
     (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 }
 
+/// IGN outer multiplier from `contracts/visual-theme-v1.yaml` (`52.9829189`).
+const IGN_OUTER: f64 = 52.982_918_9;
+/// IGN `x` coefficient from `contracts/visual-theme-v1.yaml` (`0.06711056`).
+const IGN_KX: f64 = 0.067_110_56;
+/// IGN `y` coefficient from `contracts/visual-theme-v1.yaml` (`0.00583715`).
+const IGN_KY: f64 = 0.005_837_15;
+/// Largest `f32` below `1.0`.
+const ONE_BELOW: f32 = 1.0 - f32::EPSILON / 2.0;
+
 /// Deterministic spatial Interleaved Gradient Noise (Jimenez 2014) in `[0.0, 1.0)`.
 ///
-/// Purely spatial function of pixel coordinates `(x, y)` with zero temporal seed so
-/// video encoders do not waste bitrate on frame-to-frame dither jitter.
+/// `IGN(x, y) = fract(52.9829189 * fract(0.06711056 * x + 0.00583715 * y))`, evaluated in
+/// `f64` with the contract's constants and rounded once to `f32`. It is a pure function of
+/// the pixel coordinates `(x, y)`, with no temporal seed.
 #[inline]
 pub fn ign_dither_f32(x: u32, y: u32) -> f32 {
-    let fx = x as f32;
-    let fy = y as f32;
-    let inner = 0.067_110_56 * fx + 0.005_837_15 * fy;
-    let inner_fract = inner - libm::floorf(inner);
-    let outer = 52.982_918 * inner_fract;
-    outer - libm::floorf(outer)
+    let inner = IGN_KX * f64::from(x) + IGN_KY * f64::from(y);
+    let inner_fract = inner - libm::floor(inner);
+    let outer = IGN_OUTER * inner_fract;
+    let v = (outer - libm::floor(outer)) as f32;
+    // Rounding to `f32` can carry a value just below 1.0 up to 1.0; keep the range half-open.
+    if v >= 1.0 {
+        ONE_BELOW
+    } else {
+        v
+    }
 }
 
-/// Quantize a linear Rec.709 channel value to 8-bit sRGB with `+/- 0.5 LSB` spatial IGN dithering.
+/// Quantize a linear Rec.709 channel value to 8-bit sRGB with spatial IGN dithering.
+///
+/// The dither offset is `IGN(x, y) - 0.5`, in `[-0.5, +0.5)` LSB: an amplitude of
+/// 1 LSB peak-to-peak (`amplitude_lsb: 1.0` in the contract). Non-finite input quantizes as
+/// `0.0`; input is clamped to `[0.0, 1.0]`.
 #[inline]
 pub fn quantize_srgb_dithered_u8(linear: f32, x: u32, y: u32) -> u8 {
     let c = if linear.is_finite() {
@@ -318,8 +395,12 @@ pub fn quantize_srgb_dithered_u8(linear: f32, x: u32, y: u32) -> u8 {
     } else {
         0.0
     };
+    // `1.055 * 1.0 - 0.055` is 0.99999994 in f32, so full white is pinned to exactly 1.0;
+    // otherwise a pixel with the minimum dither offset quantizes white to 254.
     let s = if c <= 0.003_130_8 {
         12.92 * c
+    } else if c >= 1.0 {
+        1.0
     } else {
         1.055 * libm::powf(c, 1.0 / 2.4) - 0.055
     };
@@ -327,8 +408,12 @@ pub fn quantize_srgb_dithered_u8(linear: f32, x: u32, y: u32) -> u8 {
     (s * 255.0 + 0.5 + dither).clamp(0.0, 255.0) as u8
 }
 
-/// 16:9 broadcast safe zone boundaries (`93%` action, `90%` title, `12%` bottom player reserve)
-/// and 4:2:0 chroma-safe stroke floors.
+/// 16:9 broadcast safe zones (`93%` action, `90%` title, `12%` bottom player reserve) and the
+/// 4:2:0 chroma-safe stroke and text-size floors.
+///
+/// Every bound is a whole pixel, rounded inward (left and top edges round up, right and bottom
+/// edges round down), so the rectangles reproduce the `bounds_1080p` and `bounds_4k` tables of
+/// `contracts/visual-theme-v1.yaml` exactly. Containment checks have no tolerance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BroadcastSafeZones {
     /// Target frame width in pixels.
@@ -343,55 +428,104 @@ pub struct BroadcastSafeZones {
     pub bottom_reserve_max_y: f32,
 }
 
+/// `ceil(n * num / den)` in `u64`; `n <= MAX_RESOLUTION_*` so nothing overflows.
+#[inline]
+const fn ceil_frac(n: u32, num: u64, den: u64) -> u64 {
+    (n as u64 * num).div_ceil(den)
+}
+
+/// `floor(n * num / den)` in `u64`.
+#[inline]
+const fn floor_frac(n: u32, num: u64, den: u64) -> u64 {
+    n as u64 * num / den
+}
+
+/// Inward-rounded rectangle keeping `margin_per_mille` on each edge, as `Rect2d`.
+///
+/// Every value is at most 3840, so the `u64 -> f32` conversions are exact.
+const fn inset_rect(width: u32, height: u32, margin_per_mille: u64) -> Rect2d {
+    let x0 = ceil_frac(width, margin_per_mille, 1000);
+    let x1 = floor_frac(width, 1000 - margin_per_mille, 1000);
+    let y0 = ceil_frac(height, margin_per_mille, 1000);
+    let y1 = floor_frac(height, 1000 - margin_per_mille, 1000);
+    Rect2d::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32)
+}
+
 impl BroadcastSafeZones {
-    /// Compute broadcast safe zones for a frame of dimensions `(width, height)`.
-    pub fn for_resolution(width: u32, height: u32) -> Self {
-        let w = width as f32;
-        let h = height as f32;
-
-        // 93% action safe -> 3.5% margin on each edge.
-        let ax = 0.035 * w;
-        let ay = 0.035 * h;
-        let action_safe = Rect2d::new(ax, ay, 0.93 * w, 0.93 * h);
-
-        // 90% title safe -> 5.0% margin on each edge.
-        let tx = 0.05 * w;
-        let ty = 0.05 * h;
-        let title_safe = Rect2d::new(tx, ty, 0.90 * w, 0.90 * h);
-
-        // 12% bottom player chrome reserve -> content must end at <= 88% height.
-        let bottom_reserve_max_y = 0.88 * h;
-
-        Self {
+    /// Compute broadcast safe zones for a 16:9 frame of dimensions `(width, height)`.
+    ///
+    /// # Errors
+    ///
+    /// - [`BudgetError::ZeroDimension`] / [`BudgetError::ResolutionExceeded`] outside
+    ///   `1..=3840 x 1..=2160` (the contract domain `W <= 3840, H <= 2160`);
+    /// - [`BudgetError::NotSixteenByNine`] unless `width * 9 == height * 16`;
+    /// - [`BudgetError::SafeZoneDegenerate`] when the whole-pixel title-safe rectangle is not
+    ///   strictly inside the action-safe rectangle (16x9, 32x18 and 64x36).
+    pub fn for_resolution(width: u32, height: u32) -> Result<Self, BudgetError> {
+        SceneBudget::validate_resolution(width, height, 1)?;
+        if u64::from(width) * 9 != u64::from(height) * 16 {
+            return Err(BudgetError::NotSixteenByNine);
+        }
+        // 93% action safe -> 3.5% margin on each edge; 90% title safe -> 5.0%.
+        let action_safe = inset_rect(width, height, 35);
+        let title_safe = inset_rect(width, height, 50);
+        if !(title_safe.x > action_safe.x
+            && title_safe.y > action_safe.y
+            && title_safe.right() < action_safe.right()
+            && title_safe.bottom() < action_safe.bottom())
+        {
+            return Err(BudgetError::SafeZoneDegenerate);
+        }
+        // 12% bottom player chrome reserve -> content must end at <= floor(0.88 * H).
+        let bottom_reserve_max_y = floor_frac(height, 88, 100) as f32;
+        Ok(Self {
             width,
             height,
             action_safe,
             title_safe,
             bottom_reserve_max_y,
-        }
+        })
     }
 
-    /// Returns `true` if `rect` fits completely inside the 93% action-safe region.
+    /// Returns `true` if `rect` (finite, non-negative size) lies inside the action-safe region.
     pub fn contains_action(&self, rect: Rect2d) -> bool {
         rect_contains(self.action_safe, rect)
     }
 
-    /// Returns `true` if `rect` fits completely inside the 90% title-safe region.
+    /// Returns `true` if `rect` (finite, non-negative size) lies inside the title-safe region.
     pub fn contains_title(&self, rect: Rect2d) -> bool {
         rect_contains(self.title_safe, rect)
     }
 
-    /// Returns `true` if `rect` does not intrude into the 12% bottom player chrome reserve.
+    /// Returns `true` if `rect` is finite, starts at `y >= 0`, has non-negative height and
+    /// ends at or above `bottom_reserve_max_y` (no tolerance).
     pub fn respects_bottom_reserve(&self, rect: Rect2d) -> bool {
-        rect.y >= 0.0 && rect.h >= 0.0 && rect.bottom() <= self.bottom_reserve_max_y + 0.5
+        rect_is_valid(rect) && rect.y >= 0.0 && rect.bottom() <= self.bottom_reserve_max_y
     }
 
-    /// Minimum 4:2:0 chroma-safe colored stroke width in pixels (`2.0px` @<=1080p, `3.0px` @4K).
+    /// `true` above 1080p in either dimension, where the 4K floors apply.
+    const fn above_1080p(&self) -> bool {
+        self.height > 1080 || self.width > 1920
+    }
+
+    /// Minimum 4:2:0 chroma-safe colored stroke width in pixels: `2.0` up to 1920x1080 and
+    /// the 4K floor `3.0` above it.
     pub const fn min_stroke_px(&self) -> f32 {
-        if self.height > 1080 || self.width > 1920 {
+        if self.above_1080p() {
             3.0
         } else {
             2.0
+        }
+    }
+
+    /// Minimum text size in pixels: body `22` / mono `18` up to 1920x1080 and the 4K floors
+    /// body `44` / mono `36` above it.
+    pub const fn min_text_px(&self, monospace: bool) -> f32 {
+        match (self.above_1080p(), monospace) {
+            (false, false) => 22.0,
+            (false, true) => 18.0,
+            (true, false) => 44.0,
+            (true, true) => 36.0,
         }
     }
 
@@ -399,16 +533,33 @@ impl BroadcastSafeZones {
     pub fn validate_stroke_px(&self, stroke_px: f32) -> bool {
         stroke_px.is_finite() && stroke_px >= self.min_stroke_px()
     }
+
+    /// Validate that a text size meets the body or mono floor.
+    pub fn validate_text_px(&self, size_px: f32, monospace: bool) -> bool {
+        size_px.is_finite() && size_px >= self.min_text_px(monospace)
+    }
+}
+
+/// Finite position and finite, non-negative size.
+#[inline]
+pub(crate) fn rect_is_valid(r: Rect2d) -> bool {
+    r.x.is_finite()
+        && r.y.is_finite()
+        && r.w.is_finite()
+        && r.h.is_finite()
+        && r.w >= 0.0
+        && r.h >= 0.0
+        && r.right().is_finite()
+        && r.bottom().is_finite()
 }
 
 #[inline]
 fn rect_contains(outer: Rect2d, inner: Rect2d) -> bool {
-    inner.w >= 0.0
-        && inner.h >= 0.0
-        && inner.x >= outer.x - 0.5
-        && inner.y >= outer.y - 0.5
-        && inner.right() <= outer.right() + 0.5
-        && inner.bottom() <= outer.bottom() + 0.5
+    rect_is_valid(inner)
+        && inner.x >= outer.x
+        && inner.y >= outer.y
+        && inner.right() <= outer.right()
+        && inner.bottom() <= outer.bottom()
 }
 
 /// Resolved runtime visual theme passed to `AprScene::extract_scene`.
@@ -434,8 +585,12 @@ pub struct ResolvedTheme {
 
 impl ResolvedTheme {
     /// Construct the canonical Sovereign Visual Design System theme for `(width, height)`.
-    pub fn sovereign_default(width: u32, height: u32) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`BroadcastSafeZones::for_resolution`] error for a frame outside its domain.
+    pub fn sovereign_default(width: u32, height: u32) -> Result<Self, BudgetError> {
+        Ok(Self {
             canvas_bg: RgbaLinear::opaque(SovereignPalette::CANVAS_BG_LINEAR),
             surface_bg: RgbaLinear::opaque(SovereignPalette::SURFACE_BG_LINEAR),
             accent_amber: RgbaLinear::opaque(SovereignPalette::ACCENT_AMBER_LINEAR),
@@ -443,7 +598,7 @@ impl ResolvedTheme {
             status_err: RgbaLinear::opaque(SovereignPalette::STATUS_ERR_LINEAR),
             accent_sky: RgbaLinear::opaque(SovereignPalette::ACCENT_SKY_LINEAR),
             active_lut: LutId::Viridis,
-            safe_zones: BroadcastSafeZones::for_resolution(width, height),
-        }
+            safe_zones: BroadcastSafeZones::for_resolution(width, height)?,
+        })
     }
 }

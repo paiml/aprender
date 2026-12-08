@@ -39,11 +39,13 @@ PR 1 ships only the string-level `SafeAssetPath` check and the `SceneBudget` cap
 
 ## 2. Three `RenderDelegate` Backends & Zero-Leak Crate Graph
 
+Only item 1 (`aprender-scene-ir`) ships in PR 1. The three delegate backends below are planned for PR 2 onward and do not exist yet.
+
 1. **`aprender-scene-ir` (`TIERS[1]` publishable leaf, `libm` only):** `AprScene`, `ScenePacket` (flat `instances_3d`, `lights`, `instances_2d`, `path_batches`, `text_runs`, `hud_layer`), pre-baked `const` 256-entry OKLab LUTs (`Viridis`, `Cividis`, `RdBu`, `Okabe-Ito`), 12-step OKLCh chroma-bisection gamut mapper, `Keyframe`/`Easing`. Planned, not in PR 1: a `.simbin` binary decoder, and an optional native-only `compile` feature adding `serde-saphyr` to compile `.apr.yaml` + `contracts/visual-theme-v1.yaml` -> `.simbin`.
 2. **Backend 1 — `Wgpu4kPbrDelegate` (`aprender-render-wgpu`, `wgpu = "27"` + `Backends::PRIMARY`):**
    - **Stage A (HDR 3D):** `Rgba16Float` linear light (PBR metallic-roughness, distance fog, separable bloom, premultiplied `over_linear`).
    - **Stage B (Tone Map):** ACES Filmic (Narkowicz/Hill) applied ONLY to Stage A.
-   - **Stage C (2D UI / Typography / LUTs):** Composited post-tone-map in linear space (exact `#f59e0b`/`#10b981`/`#ef4444`/`#38bdf8` & OKLab LUT fidelity) + deterministic spatial IGN dithering `f(x, y)` (`±1 LSB`, zero temporal seed).
+   - **Stage C (2D UI / Typography / LUTs):** Composited post-tone-map in linear space (exact `#f59e0b`/`#10b981`/`#ef4444`/`#38bdf8` & OKLab LUT fidelity) + deterministic spatial IGN dithering `f(x, y)` (1 LSB peak-to-peak, zero temporal seed).
    - **Zero-Stall 4K Readback:** WGSL compute RGBA->BT.709 limited-range (`Y: 16..235`, `UV: 16..240`, `Range::MPEG`) `YUV420p` (`12.44 MB/frame` = `746.5 MB/s` @60fps, `-62.5%` vs RGBA) into a **3-slot async `MAP_READ` staging ring** -> `FileConsumer::encode_avframe()`.
 3. **Backend 2 — `SimdSwDelegate` (`aprender-render-sw`, zero `wgpu`):** Pre-allocated row-SIMD `Framebuffer` (`0` per-frame heap allocs) for 2D/UI/vector (`sim`/`term`/`map`/`gfx2d`) and deterministic headless CI.
 4. **Backend 3 — `WasmThinDelegate` (Per-Kind Feature-Sliced `<= 58,368 B` gz EACH):** Feature-gated per kind (`kind-sim`, `kind-term`, `kind-map`, `kind-gfx2d`, `kind-gfx3d`, `kind-game`), zero `wgpu`/`serde`/`ahash`/`core::fmt::float`, persistent WebGL2 `texSubImage2D` or cached `ImageData` (`<= 8.4 ms` p95 on SwiftShader, `< 15 ms` cold start), safe baseline `wasm-opt` (never `--all-features`; `WebAssembly.validate() == true`).
@@ -65,6 +67,6 @@ PR 1 ships only the string-level `SafeAssetPath` check and the `SceneBudget` cap
 
 ## 4. Phased Implementation Plan (Under `/goal`)
 
-- **PR 1 (`paiml/aprender`):** Commit canonical `docs/specifications/APR-STUDIO-UNIFIED-001-build-once-deploy-many.md`, `contracts/visual-theme-v1.yaml` (`pv validate`), and `crates/aprender-scene-ir` (`no_std`+`alloc`, `libm`-only leaf crate: `AprScene`, `ScenePacket`, `SafeAssetPath`, `Copy` `ContractStatus`, `Keyframe`/`CueAnchor`, pre-baked OKLab LUTs, 12-step OKLCh bisection, `0` clippy warnings, Neon `PASS`).
+- **PR 1 (`paiml/aprender`):** Commit canonical `docs/specifications/APR-STUDIO-UNIFIED-001-build-once-deploy-many.md`, `contracts/visual-theme-v1.yaml` (`pv validate`), and `crates/aprender-scene-ir` (`no_std`+`alloc`, `libm`-only leaf crate: `AprScene`, `ScenePacket`, `SafeAssetPath`, `Copy` `ContractStatus`, `Keyframe`/`CueAnchor`, pre-baked OKLab LUTs, 12-step OKLCh bisection, `ScenePacketRef::validate`).
 - **PR 2 (`paiml/aprender`):** Implement `crates/aprender-render-sw` (zero-alloc row-SIMD `Framebuffer` + spatial IGN dithering + ROI-SSIM QA) + `apr render` CLI driver.
 - **PR 3 (`paiml/rmedia`):** Add `ContentMode::AprScene` (`kind: apr_scene`) + BT.709 VUI / `Y=16` / `movflags=+faststart` / `verify_faststart` + `board-receipt-v2` (`map|gfx2d|gfx3d|apr_scene` + mastering telemetry) + 1080p/4K MP4 end-to-end proof.

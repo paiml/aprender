@@ -124,11 +124,18 @@ fn scale_rational_round(num: u64, den: u64, rate_hz: u64) -> Result<u64, TimeErr
     u64::try_from(rounded).map_err(|_| TimeError::Overflow)
 }
 
-/// Signed A/V sync drift in microseconds (`video_us - audio_us`).
-pub fn av_sync_drift_us(pts_90k: u64, sample_48k: u64) -> i64 {
+/// Signed A/V sync drift in microseconds (`video_us - audio_us`), each side rounded half-up
+/// to whole microseconds.
+///
+/// # Errors
+///
+/// [`TimeError::Overflow`] if the drift does not fit `i64` (possible only when the two clocks
+/// are more than about 292,000 years apart).
+pub fn av_sync_drift_us(pts_90k: u64, sample_48k: u64) -> Result<i64, TimeError> {
+    // u64::MAX * 1e6 < 2^84, so neither product overflows i128.
     let video_us = (i128::from(pts_90k) * 1_000_000 + 45_000) / i128::from(PTS_TIMEBASE_HZ);
     let audio_us = (i128::from(sample_48k) * 1_000_000 + 24_000) / i128::from(AUDIO_SAMPLE_RATE_HZ);
-    (video_us - audio_us) as i64
+    i64::try_from(video_us - audio_us).map_err(|_| TimeError::Overflow)
 }
 
 /// Compute nanosecond sub-step duration for a 180-degree motion-blur shutter window.
@@ -161,6 +168,10 @@ pub enum Easing {
     /// Step function (`0.0` for `t < 1.0`, `1.0` for `t >= 1.0`).
     Step,
     /// CSS-compatible cubic Bezier curve with endpoints `(0, 0)` and `(1, 1)`.
+    ///
+    /// `x1` and `x2` are clamped to `[0.0, 1.0]` when evaluated (as CSS requires), which keeps
+    /// the curve's X monotonic. If any control point is non-finite the curve evaluates as
+    /// [`Easing::Linear`].
     CubicBezier {
         /// First control point X in `[0.0, 1.0]`.
         x1: f32,
@@ -174,7 +185,8 @@ pub enum Easing {
 }
 
 impl Easing {
-    /// Evaluate the easing curve at normalized time `t` (clamped to `[0.0, 1.0]`).
+    /// Evaluate the easing curve at normalized time `t` (clamped to `[0.0, 1.0]`; non-finite
+    /// `t` evaluates as `0.0`).
     pub fn eval(self, t: f32) -> f32 {
         if !t.is_finite() || t <= 0.0 {
             return 0.0;
@@ -186,6 +198,9 @@ impl Easing {
             Self::Linear => t,
             Self::Step => 0.0,
             Self::CubicBezier { x1, y1, x2, y2 } => {
+                if ![x1, y1, x2, y2].iter().all(|v| v.is_finite()) {
+                    return t;
+                }
                 let cx1 = x1.clamp(0.0, 1.0);
                 let cx2 = x2.clamp(0.0, 1.0);
                 // Solve B_x(u) = t via 16-step binary search (monotonic for x1, x2 in [0, 1]).

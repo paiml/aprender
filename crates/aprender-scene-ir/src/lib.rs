@@ -1,9 +1,10 @@
 //! Sovereign Scene Intermediate Representation (`APR-STUDIO-UNIFIED-001`).
 //!
-//! `aprender-scene-ir` is a zero-leak `#![no_std]` + `alloc` leaf crate with `libm` as its
-//! sole runtime dependency. It decouples deterministic simulation (`AprScene`) from rendering
-//! delegates (`Wgpu4kPbrDelegate`, `SimdSwDelegate`, `WasmThinDelegate`) via an immutable,
-//! zero-allocation-per-frame `ScenePacket` IR.
+//! `aprender-scene-ir` is a `#![no_std]` + `alloc` leaf crate with `libm` as its only runtime
+//! dependency. It separates deterministic simulation (`AprScene`) from rendering through an
+//! immutable `ScenePacketRef` IR built in a reusable `ScenePacketArena`, and ships the color,
+//! timing, budget and QA primitives the renderers share. No renderer lives in this crate;
+//! `SimdSwRaster` is a scalar reference used for QA.
 
 #![no_std]
 #![deny(unsafe_code)]
@@ -25,12 +26,15 @@ mod tests;
 pub use color::{
     bake_oklab_lut, ign_dither_f32, linear_srgb_to_oklab, linear_to_srgb_u8, oklab_to_linear_srgb,
     oklch_to_linear_srgb_gamut_mapped, quantize_srgb_dithered_u8, sample_lut, srgb_u8_to_linear,
-    BroadcastSafeZones, LutId, ResolvedTheme, SovereignPalette, CIVIDIS_LUT, OKABE_ITO_LUT,
-    RDBU_LUT, VIRIDIS_LUT,
+    BroadcastSafeZones, LutId, ResolvedTheme, SovereignPalette, CIVIDIS_ANCHORS_OKLAB,
+    CIVIDIS_ANCHORS_SRGB, CIVIDIS_LUT, OKABE_ITO_ANCHORS_OKLAB, OKABE_ITO_ANCHORS_SRGB,
+    OKABE_ITO_LUT, RDBU_ANCHORS_OKLAB, RDBU_ANCHORS_SRGB, RDBU_LUT, VIRIDIS_ANCHORS_OKLAB,
+    VIRIDIS_ANCHORS_SRGB, VIRIDIS_LUT,
 };
 pub use packet::{
-    CameraRig, HudItem, Instance2d, Instance3d, Light, LightKind, LightingRigId, PacketHeader,
-    PathBatch, PathOp, Rect2d, RgbaLinear, ScenePacketArena, ScenePacketRef, Shape2d, TextRun,
+    CameraRig, HudItem, Instance2d, Instance3d, Light, LightKind, LightingRigId, PacketError,
+    PacketHeader, PacketItem, PathBatch, PathOp, Rect2d, RgbaLinear, ScenePacketArena,
+    ScenePacketRef, Shape2d, TextRun,
 };
 pub use raster::{
     aces_narkowicz, aces_narkowicz_rgb, over_linear, roi_ssim, worst_tile_ssim_64, FrameTarget,

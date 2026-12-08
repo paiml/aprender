@@ -8,7 +8,7 @@ pub const MAX_YAML_BYTES: usize = 1024 * 1024;
 pub const MAX_RESOLUTION_WIDTH: u32 = 3840;
 /// Maximum vertical render resolution (4K UHD).
 pub const MAX_RESOLUTION_HEIGHT: u32 = 2160;
-/// Maximum framebuffer allocation in bytes: one 4K linear `f32` RGBA frame.
+/// Maximum framebuffer allocation in bytes: one 4K linear `f32` RGBA frame (16 bytes/pixel).
 pub const MAX_FRAMEBUFFER_BYTES: u64 =
     MAX_RESOLUTION_WIDTH as u64 * MAX_RESOLUTION_HEIGHT as u64 * 16;
 /// Minimum allowed frame rate (1 fps).
@@ -116,6 +116,10 @@ pub enum BudgetError {
     ResolutionExceeded,
     /// Checked framebuffer size exceeds `MAX_FRAMEBUFFER_BYTES`.
     FramebufferTooLarge,
+    /// Broadcast safe zones need a 16:9 frame (`width * 9 == height * 16`).
+    NotSixteenByNine,
+    /// Frame too small for a whole-pixel title-safe rectangle strictly inside action-safe.
+    SafeZoneDegenerate,
     /// Frame rate outside `[MIN_FPS, MAX_FPS]`.
     InvalidFps,
     /// Duration is non-finite, `<= 0.0`, or `> MAX_DURATION_SEC`.

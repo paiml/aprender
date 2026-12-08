@@ -19,6 +19,11 @@ use crate::{
     MAX_RESOLUTION_HEIGHT, MAX_RESOLUTION_WIDTH, MAX_YAML_BYTES, MIN_FPS, OKABE_ITO_LUT, RDBU_LUT,
     VIRIDIS_LUT,
 };
+use crate::{
+    PacketError, PacketItem, CIVIDIS_ANCHORS_OKLAB, CIVIDIS_ANCHORS_SRGB, OKABE_ITO_ANCHORS_OKLAB,
+    OKABE_ITO_ANCHORS_SRGB, RDBU_ANCHORS_OKLAB, RDBU_ANCHORS_SRGB, VIRIDIS_ANCHORS_OKLAB,
+    VIRIDIS_ANCHORS_SRGB,
+};
 
 struct DemoScene {
     seed: u64,
@@ -75,9 +80,7 @@ impl AprScene for DemoScene {
     }
 
     fn apply_keyframe(&mut self, kf: &Keyframe) -> Result<(), SceneError> {
-        if !kf.value.is_finite() {
-            return Err(SceneError::InvalidKeyframe);
-        }
+        kf.validate()?;
         match kf.target {
             KeyframeTarget::Param(id) => self.set_param_live(id, kf.value),
             KeyframeTarget::CameraYaw => {
@@ -89,9 +92,6 @@ impl AprScene for DemoScene {
                 Ok(())
             }
             KeyframeTarget::CameraZoom => {
-                if kf.value <= 0.0 {
-                    return Err(SceneError::OutOfRange);
-                }
                 self.camera_zoom = kf.value;
                 Ok(())
             }
@@ -200,18 +200,22 @@ impl AprScene for DemoScene {
             color: theme.surface_bg,
             z_order: 1,
         });
-        let _ = arena.push_path_batch(
-            &[
-                PathOp::MoveTo(100.0, 100.0),
-                PathOp::LineTo(200.0, 100.0),
-                PathOp::QuadTo(220.0, 120.0, 200.0, 140.0),
-                PathOp::Close,
-            ],
-            theme.safe_zones.min_stroke_px(),
-            theme.accent_sky,
-            None,
-        );
-        let label = arena.push_text_run(110.0, 125.0, 22.0, theme.status_ok, true, "OK");
+        arena
+            .push_path_batch(
+                &[
+                    PathOp::MoveTo(100.0, 100.0),
+                    PathOp::LineTo(200.0, 100.0),
+                    PathOp::QuadTo(220.0, 120.0, 200.0, 140.0),
+                    PathOp::Close,
+                ],
+                theme.safe_zones.min_stroke_px(),
+                theme.accent_sky,
+                None,
+            )
+            .expect("path batch index fits u32");
+        let label = arena
+            .push_text_run(110.0, 125.0, 22.0, theme.status_ok, true, "OK")
+            .expect("text run index fits u32");
         arena.hud_layer.push(HudItem {
             rect: Rect2d::new(96.0, 54.0, 300.0, 60.0),
             bg_color: theme.surface_bg,
@@ -294,6 +298,25 @@ fn apr_scene_params_keyframes_and_steps() {
             value: f64::INFINITY,
             ..kf
         }),
+        Err(SceneError::NonFiniteValue)
+    );
+    assert_eq!(
+        scene.apply_keyframe(&Keyframe {
+            anchor: CueAnchor::Rational { num: 1, den: 0 },
+            ..kf
+        }),
+        Err(SceneError::InvalidKeyframe)
+    );
+    assert_eq!(
+        scene.apply_keyframe(&Keyframe {
+            easing: Easing::CubicBezier {
+                x1: f32::NAN,
+                y1: 0.0,
+                x2: 1.0,
+                y2: 1.0
+            },
+            ..kf
+        }),
         Err(SceneError::InvalidKeyframe)
     );
     assert_eq!(
@@ -360,16 +383,26 @@ fn apr_scene_repair_checkpoint_and_error_display() {
         SceneError::BudgetExceeded,
         SceneError::ContractUnrepairable(5),
     ];
-    for e in errs {
-        assert!(!format!("{e}").is_empty());
+    let expected = [
+        "unknown param id 3",
+        "non-finite value",
+        "value out of range",
+        "invalid keyframe",
+        "snapshot corrupt",
+        "snapshot version mismatch",
+        "scene budget exceeded",
+        "contract rule 5 unrepairable",
+    ];
+    for (e, want) in errs.into_iter().zip(expected) {
+        assert_eq!(format!("{e}"), want);
     }
 }
 
 #[test]
-fn scene_packet_arena_zero_alloc_reuse() {
+fn scene_packet_arena_capacity_reuse() {
     let mut scene = DemoScene::new();
     scene.reset(7);
-    let theme = ResolvedTheme::sovereign_default(1920, 1080);
+    let theme = ResolvedTheme::sovereign_default(1920, 1080).expect("1080p theme");
     let mut arena = ScenePacketArena::with_capacity(8, 4, 8, 16, 64, 4);
     let pkt1 = scene.extract_scene(&theme, &mut arena);
     assert_eq!(pkt1.instances_3d.len(), 1);
@@ -381,7 +414,20 @@ fn scene_packet_arena_zero_alloc_reuse() {
     assert_eq!(pkt1.hud_layer.len(), 1);
     assert_eq!(pkt1.lighting_rig, LightingRigId::THREE_POINT);
 
-    let cap_before = arena.text_bytes.capacity();
+    assert_eq!(pkt1.validate(&theme.safe_zones), Ok(()));
+    let caps = |a: &ScenePacketArena| {
+        [
+            a.instances_3d.capacity(),
+            a.lights.capacity(),
+            a.instances_2d.capacity(),
+            a.path_ops.capacity(),
+            a.path_batches.capacity(),
+            a.text_bytes.capacity(),
+            a.text_runs.capacity(),
+            a.hud_layer.capacity(),
+        ]
+    };
+    let cap_before = caps(&arena);
     let pkt2 = scene.extract_scene(&theme, &mut arena);
     assert_eq!(pkt2.text_str(&pkt2.text_runs[0]), Some("OK"));
 
@@ -391,10 +437,8 @@ fn scene_packet_arena_zero_alloc_reuse() {
     let mut bad_batch = pkt2.path_batches[0];
     bad_batch.start_op = 9999;
     assert_eq!(pkt2.batch_ops(&bad_batch), None);
-    assert_eq!(arena.text_bytes.capacity(), cap_before);
-
-    let empty_arena = ScenePacketArena::new();
-    assert!(empty_arena.instances_3d.is_empty());
+    // A second frame of the same size reuses every buffer: no capacity changed.
+    assert_eq!(caps(&arena), cap_before);
 }
 
 #[test]
@@ -512,13 +556,7 @@ fn rational_time_cue_anchors_and_av_sync() {
     let smp = f60.audio_sample_48k(60, 1, None).unwrap();
     assert_eq!(pts, 90_000);
     assert_eq!(smp, 48_000);
-    assert_eq!(av_sync_drift_us(pts, smp), 0);
-
-    // 23.976 fps (24000/1001) at 1 hour: A/V sync drift <= +/- 15 ms.
-    let ntsc = CueAnchor::Frame(86_314);
-    let pts_ntsc = ntsc.pts_90k(24_000, 1001, None).unwrap();
-    let smp_ntsc = ntsc.audio_sample_48k(24_000, 1001, None).unwrap();
-    assert!(av_sync_drift_us(pts_ntsc, smp_ntsc).abs() <= 15_000);
+    assert_eq!(av_sync_drift_us(pts, smp), Ok(0));
 
     let r = CueAnchor::Rational { num: 3, den: 2 };
     assert_eq!(r.pts_90k(60, 1, None), Ok(135_000));
@@ -572,6 +610,29 @@ fn shutter_180_substepping_and_easing() {
         y2: 1.0,
     };
     assert!((ease.eval(0.5) - 0.5).abs() < 1e-3);
+    // Non-finite control points fall back to Linear instead of returning NaN.
+    for bad in [f32::NAN, f32::INFINITY] {
+        let e = Easing::CubicBezier {
+            x1: 0.42,
+            y1: bad,
+            x2: 0.58,
+            y2: 1.0,
+        };
+        assert_eq!(e.eval(0.25), 0.25);
+    }
+    // x1/x2 outside [0, 1] are clamped, so the curve stays monotonic in t.
+    let wild = Easing::CubicBezier {
+        x1: -3.0,
+        y1: 0.0,
+        x2: 4.0,
+        y2: 1.0,
+    };
+    let mut prev = 0.0_f32;
+    for i in 0..=100 {
+        let v = wild.eval(i as f32 / 100.0);
+        assert!(v.is_finite() && v >= prev - 1e-6, "i={i} v={v} prev={prev}");
+        prev = v;
+    }
 }
 
 #[test]
@@ -605,7 +666,8 @@ fn sovereign_palette_and_prebaked_oklab_luts() {
     for (srgb, linear) in palette_pairs {
         for (ch, lin) in srgb.into_iter().zip(linear) {
             assert_eq!(linear_to_srgb_u8(srgb_u8_to_linear(ch)), ch);
-            assert_eq!(linear_to_srgb_u8(lin), ch);
+            // The linear constant is the sRGB value decoded, to 6 decimals.
+            assert!((lin - srgb_u8_to_linear(ch)).abs() <= 1e-6, "{ch} {lin}");
         }
     }
     assert_eq!(linear_to_srgb_u8(f32::NAN), 0);
@@ -629,7 +691,34 @@ fn sovereign_palette_and_prebaked_oklab_luts() {
         let lo = sample_lut(id, 0.0);
         let hi = sample_lut(id, 1.0);
         assert_eq!(sample_lut(id, f32::NAN), lo);
+        assert_eq!(sample_lut(id, -2.0), lo);
+        assert_eq!(sample_lut(id, 7.0), hi);
         assert_ne!(lo, hi);
+    }
+
+    let to_u8 = |rgb: [f32; 3]| rgb.map(linear_to_srgb_u8);
+    // Every OKLab anchor converts back to its published sRGB color.
+    let five: [(&[[f32; 3]; 5], &[[u8; 3]; 5], &[[f32; 3]; 256]); 3] = [
+        (&VIRIDIS_ANCHORS_OKLAB, &VIRIDIS_ANCHORS_SRGB, &VIRIDIS_LUT),
+        (&CIVIDIS_ANCHORS_OKLAB, &CIVIDIS_ANCHORS_SRGB, &CIVIDIS_LUT),
+        (&RDBU_ANCHORS_OKLAB, &RDBU_ANCHORS_SRGB, &RDBU_LUT),
+    ];
+    for (lab, srgb, lut) in five {
+        for (l, s) in lab.iter().zip(srgb) {
+            assert_eq!(to_u8(oklab_to_linear_srgb(*l)), *s);
+        }
+        // Only the endpoints of a 5-anchor LUT fall exactly on an anchor.
+        assert_eq!(to_u8(lut[0]), srgb[0]);
+        assert_eq!(to_u8(lut[255]), srgb[4]);
+    }
+    for (k, (l, s)) in OKABE_ITO_ANCHORS_OKLAB
+        .iter()
+        .zip(&OKABE_ITO_ANCHORS_SRGB)
+        .enumerate()
+    {
+        assert_eq!(to_u8(oklab_to_linear_srgb(*l)), *s);
+        // Six anchors over 255 steps: entries 0, 51, ..., 255 are the Okabe-Ito colors.
+        assert_eq!(to_u8(OKABE_ITO_LUT[k * 51]), *s, "okabe-ito anchor {k}");
     }
 }
 
@@ -641,16 +730,22 @@ fn oklch_chroma_bisection_ign_dithering_and_safe_zones() {
         assert!((b - expected).abs() < 1e-4);
     }
 
-    for l_i in 0..=10 {
-        let l = l_i as f32 * 0.1;
-        for h_i in 0..12 {
-            let h = (h_i as f32) * core::f32::consts::FRAC_PI_6;
-            let mapped = oklch_to_linear_srgb_gamut_mapped(l, 0.4, h);
-            for ch in mapped {
-                assert!(ch.is_finite() && (0.0..=1.0).contains(&ch));
+    for l_i in 0..=20 {
+        let l = l_i as f32 * 0.05;
+        for c_i in 0..=10 {
+            let c = c_i as f32 * 0.05;
+            for h_i in -12..=12 {
+                let h = (h_i as f32) * core::f32::consts::FRAC_PI_6 / 2.0;
+                let mapped = oklch_to_linear_srgb_gamut_mapped(l, c, h);
+                for ch in mapped {
+                    assert!(ch.is_finite() && (0.0..=1.0).contains(&ch), "{l} {c} {h}");
+                }
             }
         }
     }
+    // An out-of-gamut request keeps its lightness after chroma reduction.
+    let mapped = oklch_to_linear_srgb_gamut_mapped(0.7, 0.4, 2.0);
+    assert!((linear_srgb_to_oklab(mapped)[0] - 0.7).abs() < 1e-3);
     assert_eq!(
         oklch_to_linear_srgb_gamut_mapped(f32::NAN, 0.2, 0.0),
         [0.0, 0.0, 0.0]
@@ -666,16 +761,46 @@ fn oklch_chroma_bisection_ign_dithering_and_safe_zones() {
         assert!((ch - 1.0).abs() < 1e-5);
     }
 
-    for y in [0, 1, 17, 540, 1079] {
-        for x in [0, 1, 31, 960, 1919] {
-            let d1 = ign_dither_f32(x, y);
-            assert_eq!(d1, ign_dither_f32(x, y));
-            assert!((0.0..1.0).contains(&d1));
+    // Reference values computed independently from the contract formula in f64, rounded to f32.
+    let reference = [
+        ((0, 0), 0x0000_0000),
+        ((1, 0), 0x3f0e_433b),
+        ((0, 1), 0x3e9e_588a),
+        ((31, 17), 0x3f04_d395),
+        ((960, 540), 0x3f22_7864),
+        ((1919, 1079), 0x3ed7_c16c),
+        ((3839, 2159), 0x3f35_30ec),
+    ];
+    for ((x, y), bits) in reference {
+        assert_eq!(ign_dither_f32(x, y).to_bits(), bits, "IGN({x}, {y})");
+    }
+    let mut sum = 0.0_f64;
+    for y in 0..1080 {
+        for x in 0..1920 {
+            let d = ign_dither_f32(x, y);
+            assert!((0.0..1.0).contains(&d), "IGN({x}, {y}) = {d}");
+            sum += f64::from(d);
         }
     }
-    assert_eq!(quantize_srgb_dithered_u8(f32::NAN, 1, 2), 0);
+    let mean = sum / (1920.0 * 1080.0);
+    assert!((mean - 0.5).abs() < 0.01, "IGN mean {mean}");
 
-    let z1080 = BroadcastSafeZones::for_resolution(1920, 1080);
+    assert_eq!(quantize_srgb_dithered_u8(f32::NAN, 1, 2), 0);
+    for (x, y) in [(0, 0), (1, 0), (31, 17), (1919, 1079)] {
+        assert_eq!(quantize_srgb_dithered_u8(0.0, x, y), 0);
+        assert_eq!(quantize_srgb_dithered_u8(1.0, x, y), 255);
+        // 1 LSB peak-to-peak: the output is one of the two codes around the exact value.
+        for lin in [0.001_f32, 0.18, 0.5, 0.73] {
+            let exact = f32::from(linear_to_srgb_u8(lin));
+            let q = f32::from(quantize_srgb_dithered_u8(lin, x, y));
+            assert!(
+                (q - exact).abs() <= 1.0,
+                "{lin} at ({x}, {y}): {q} vs {exact}"
+            );
+        }
+    }
+
+    let z1080 = BroadcastSafeZones::for_resolution(1920, 1080).expect("1080p");
     assert_eq!(z1080.min_stroke_px(), 2.0);
     assert!(z1080.validate_stroke_px(2.0));
     assert!(!z1080.validate_stroke_px(1.5));
@@ -686,7 +811,7 @@ fn oklch_chroma_bisection_ign_dithering_and_safe_zones() {
     assert!(z1080.respects_bottom_reserve(Rect2d::new(100.0, 800.0, 200.0, 150.0)));
     assert!(!z1080.respects_bottom_reserve(Rect2d::new(100.0, 800.0, 200.0, 160.0)));
 
-    let z4k = BroadcastSafeZones::for_resolution(3840, 2160);
+    let z4k = BroadcastSafeZones::for_resolution(3840, 2160).expect("4K");
     assert_eq!(z4k.min_stroke_px(), 3.0);
     assert!(z4k.validate_stroke_px(3.0));
     assert!(!z4k.validate_stroke_px(2.5));
@@ -743,6 +868,17 @@ fn simd_sw_raster_stage_c_post_tone_map() {
     assert_eq!(aces_narkowicz(f32::MAX), 1.0);
     assert_eq!(aces_narkowicz(f32::INFINITY), 1.0);
     assert_eq!(aces_narkowicz(f32::NEG_INFINITY), 0.0);
+    // Monotonic non-decreasing across the HDR range, including across the 1e5 shortcut.
+    let mut prev = 0.0_f32;
+    let mut x = 1e-4_f32;
+    while x < 1e7 {
+        let v = aces_narkowicz(x);
+        assert!(v >= prev && (0.0..=1.0).contains(&v), "x={x}");
+        prev = v;
+        x *= 1.01;
+    }
+    assert_eq!(aces_narkowicz(7.3), 1.0);
+    assert_eq!(aces_narkowicz(99_999.0), 1.0);
     let mapped = aces_narkowicz_rgb([0.0, 1.0, 10.0]);
     assert_eq!(mapped[0], 0.0);
     assert!(mapped[1] > 0.7 && mapped[2] <= 1.0);
@@ -806,4 +942,705 @@ fn roi_ssim_and_worst_tile_ssim_falsifiers() {
     assert_eq!(worst_tile_ssim_64(&rgba_a, &rgba_a, 0, 64), 0.0);
     assert_eq!(worst_tile_ssim_64(&[], &[], u32::MAX, 64), 0.0);
     assert_eq!(worst_tile_ssim_64(&[], &[], u32::MAX, u32::MAX), 0.0);
+}
+
+#[test]
+fn safe_zones_match_contract_tables_and_refuse_degenerate_frames() {
+    let z = BroadcastSafeZones::for_resolution(1920, 1080).expect("1080p");
+    // contracts/visual-theme-v1.yaml bounds_1080p: action [68,38,1852,1042],
+    // title [96,54,1824,1026], bottom reserve 950.
+    assert_eq!(z.action_safe, Rect2d::new(68.0, 38.0, 1784.0, 1004.0));
+    assert_eq!(z.title_safe, Rect2d::new(96.0, 54.0, 1728.0, 972.0));
+    assert_eq!(z.bottom_reserve_max_y, 950.0);
+    let z = BroadcastSafeZones::for_resolution(3840, 2160).expect("4K");
+    // bounds_4k: action [135,76,3705,2084], title [192,108,3648,2052], bottom 1900.
+    assert_eq!(z.action_safe, Rect2d::new(135.0, 76.0, 3570.0, 2008.0));
+    assert_eq!(z.title_safe, Rect2d::new(192.0, 108.0, 3456.0, 1944.0));
+    assert_eq!(z.bottom_reserve_max_y, 1900.0);
+
+    for k in 1..=240_u32 {
+        let r = BroadcastSafeZones::for_resolution(16 * k, 9 * k);
+        if matches!(k, 1 | 2 | 4) {
+            assert_eq!(r, Err(BudgetError::SafeZoneDegenerate), "k={k}");
+            continue;
+        }
+        let z = r.unwrap_or_else(|e| panic!("k={k}: {e:?}"));
+        let (a, t) = (z.action_safe, z.title_safe);
+        assert!(a.x > 0.0 && a.y > 0.0, "k={k}");
+        assert!(t.x > a.x && t.y > a.y, "k={k}");
+        assert!(t.right() < a.right() && t.bottom() < a.bottom(), "k={k}");
+        assert!(
+            a.right() < (16 * k) as f32 && a.bottom() < (9 * k) as f32,
+            "k={k}"
+        );
+        // bottom_reserve_max_y == floor(0.88 * H), checked in integers.
+        let bottom = z.bottom_reserve_max_y as u32;
+        assert_eq!(bottom as f32, z.bottom_reserve_max_y, "k={k}");
+        assert!(
+            bottom * 100 <= 88 * 9 * k && 88 * 9 * k < (bottom + 1) * 100,
+            "k={k}"
+        );
+        assert!(z.contains_title(t) && z.contains_action(a) && z.contains_action(t));
+    }
+    assert_eq!(
+        BroadcastSafeZones::for_resolution(1920, 1200),
+        Err(BudgetError::NotSixteenByNine)
+    );
+    assert_eq!(
+        BroadcastSafeZones::for_resolution(0, 0),
+        Err(BudgetError::ZeroDimension)
+    );
+    assert_eq!(
+        BroadcastSafeZones::for_resolution(16 * 241, 9 * 241),
+        Err(BudgetError::ResolutionExceeded)
+    );
+    assert!(ResolvedTheme::sovereign_default(1920, 1200).is_err());
+
+    // No tolerance: half a pixel past an edge is outside.
+    let z = BroadcastSafeZones::for_resolution(1920, 1080).expect("1080p");
+    assert!(z.respects_bottom_reserve(Rect2d::new(100.0, 800.0, 200.0, 150.0)));
+    assert!(!z.respects_bottom_reserve(Rect2d::new(100.0, 800.0, 200.0, 150.5)));
+    assert!(!z.respects_bottom_reserve(Rect2d::new(100.0, -1.0, 200.0, 10.0)));
+    assert!(!z.respects_bottom_reserve(Rect2d::new(100.0, f32::NAN, 200.0, 10.0)));
+    assert!(!z.contains_title(Rect2d::new(95.5, 54.0, 10.0, 10.0)));
+    assert!(!z.contains_title(Rect2d::new(1814.5, 54.0, 10.0, 10.0)));
+    assert!(!z.contains_title(Rect2d::new(100.0, 100.0, -5.0, 10.0)));
+    assert!(!z.contains_title(Rect2d::new(100.0, 100.0, f32::INFINITY, 10.0)));
+    assert!(!z.contains_action(Rect2d::new(f32::NAN, 100.0, 5.0, 10.0)));
+}
+
+#[test]
+fn stroke_and_text_floors() {
+    let z1080 = BroadcastSafeZones::for_resolution(1920, 1080).expect("1080p");
+    let z720 = BroadcastSafeZones::for_resolution(1280, 720).expect("720p");
+    let z1440 = BroadcastSafeZones::for_resolution(2560, 1440).expect("1440p");
+    let z4k = BroadcastSafeZones::for_resolution(3840, 2160).expect("4K");
+    for z in [z720, z1080] {
+        assert_eq!(z.min_stroke_px(), 2.0);
+        assert_eq!(z.min_text_px(false), 22.0);
+        assert_eq!(z.min_text_px(true), 18.0);
+    }
+    for z in [z1440, z4k] {
+        assert_eq!(z.min_stroke_px(), 3.0);
+        assert_eq!(z.min_text_px(false), 44.0);
+        assert_eq!(z.min_text_px(true), 36.0);
+    }
+    assert!(z1080.validate_text_px(22.0, false));
+    assert!(!z1080.validate_text_px(21.9, false));
+    assert!(z1080.validate_text_px(18.0, true));
+    assert!(!z1080.validate_text_px(17.9, true));
+    assert!(!z1080.validate_text_px(f32::NAN, true));
+    assert!(!z4k.validate_text_px(43.9, false));
+    assert!(!z4k.validate_text_px(35.9, true));
+    assert!(!z4k.validate_stroke_px(2.99));
+    assert!(!z4k.validate_stroke_px(f32::INFINITY));
+    assert!(z4k.validate_stroke_px(3.0));
+}
+
+fn invalid(item: PacketItem, index: usize, rule: &'static str) -> Result<(), PacketError> {
+    Err(PacketError::Invalid { item, index, rule })
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn scene_packet_validate_enforces_every_written_rule() {
+    let mut scene = DemoScene::new();
+    scene.reset(3);
+    let theme = ResolvedTheme::sovereign_default(1920, 1080).expect("theme");
+    let z = theme.safe_zones;
+    let mut arena = ScenePacketArena::new();
+    let good = scene.extract_scene(&theme, &mut arena);
+    assert_eq!(good.validate(&z), Ok(()));
+
+    // Header resolution.
+    let z4k = BroadcastSafeZones::for_resolution(3840, 2160).expect("4K");
+    assert_eq!(
+        good.validate(&z4k),
+        invalid(PacketItem::Header, 0, "resolution differs from safe zones")
+    );
+
+    // Camera.
+    let cams = [
+        (
+            CameraRig {
+                eye: [f32::NAN, 0.0, 0.0],
+                ..CameraRig::default()
+            },
+            "non-finite camera vector",
+        ),
+        (
+            CameraRig {
+                up: [0.0; 3],
+                ..CameraRig::default()
+            },
+            "zero up vector",
+        ),
+        (
+            CameraRig {
+                eye: [0.0; 3],
+                target: [0.0; 3],
+                ..CameraRig::default()
+            },
+            "eye equals target",
+        ),
+        (
+            CameraRig {
+                fov_y_rad: 0.0,
+                ..CameraRig::default()
+            },
+            "fov_y_rad outside (0, pi)",
+        ),
+        (
+            CameraRig {
+                fov_y_rad: core::f32::consts::PI,
+                ..CameraRig::default()
+            },
+            "fov_y_rad outside (0, pi)",
+        ),
+        (
+            CameraRig {
+                near: 0.0,
+                ..CameraRig::default()
+            },
+            "near/far not 0 < near < far",
+        ),
+        (
+            CameraRig {
+                far: 0.05,
+                ..CameraRig::default()
+            },
+            "near/far not 0 < near < far",
+        ),
+        (
+            CameraRig {
+                far: f32::INFINITY,
+                ..CameraRig::default()
+            },
+            "near/far not 0 < near < far",
+        ),
+        (
+            CameraRig {
+                zoom: 0.0,
+                ..CameraRig::default()
+            },
+            "zoom not finite and > 0",
+        ),
+        (
+            CameraRig {
+                zoom: f32::NAN,
+                ..CameraRig::default()
+            },
+            "zoom not finite and > 0",
+        ),
+    ];
+    for (camera, rule) in cams {
+        let p = ScenePacketRef { camera, ..good };
+        assert_eq!(p.validate(&z), invalid(PacketItem::Camera, 0, rule));
+    }
+
+    // 3D instances.
+    let base3 = good.instances_3d[0];
+    let mut t = base3.transform;
+    t[5] = f32::INFINITY;
+    let bad3 = [
+        (
+            Instance3d {
+                transform: t,
+                ..base3
+            },
+            "non-finite transform",
+        ),
+        (
+            Instance3d {
+                base_color: RgbaLinear::new(-0.1, 0.0, 0.0, 1.0),
+                ..base3
+            },
+            "invalid color",
+        ),
+        (
+            Instance3d {
+                base_color: RgbaLinear::new(0.1, 0.0, 0.0, 1.5),
+                ..base3
+            },
+            "invalid color",
+        ),
+        (
+            Instance3d {
+                metallic: 1.01,
+                ..base3
+            },
+            "metallic outside [0, 1]",
+        ),
+        (
+            Instance3d {
+                roughness: 0.03,
+                ..base3
+            },
+            "roughness outside [0.04, 1]",
+        ),
+        (
+            Instance3d {
+                roughness: f32::NAN,
+                ..base3
+            },
+            "roughness outside [0.04, 1]",
+        ),
+    ];
+    for (inst, rule) in bad3 {
+        let v = [base3, inst];
+        let p = ScenePacketRef {
+            instances_3d: &v,
+            ..good
+        };
+        assert_eq!(p.validate(&z), invalid(PacketItem::Instance3d, 1, rule));
+    }
+
+    // Lights.
+    let base_l = good.lights[0];
+    let bad_l = [
+        (
+            Light {
+                position: [0.0, f32::NAN, 0.0],
+                ..base_l
+            },
+            "non-finite position",
+        ),
+        (
+            Light {
+                direction: [0.0; 3],
+                ..base_l
+            },
+            "direction not finite and non-zero",
+        ),
+        (
+            Light {
+                intensity: -1.0,
+                ..base_l
+            },
+            "intensity not finite and >= 0",
+        ),
+        (
+            Light {
+                color: RgbaLinear::new(f32::NAN, 1.0, 1.0, 1.0),
+                ..base_l
+            },
+            "invalid color",
+        ),
+    ];
+    for (light, rule) in bad_l {
+        let v = [light];
+        let p = ScenePacketRef { lights: &v, ..good };
+        assert_eq!(p.validate(&z), invalid(PacketItem::Light, 0, rule));
+    }
+    // A non-unit direction is accepted; renderers normalize it.
+    let v = [Light {
+        direction: [0.0, -3.0, 0.0],
+        ..base_l
+    }];
+    assert_eq!(ScenePacketRef { lights: &v, ..good }.validate(&z), Ok(()));
+
+    // 2D instances.
+    let base2 = good.instances_2d[0];
+    let bad2 = [
+        (
+            Instance2d {
+                rect: Rect2d::new(0.0, 0.0, -1.0, 1.0),
+                ..base2
+            },
+            "invalid rect",
+        ),
+        (
+            Instance2d {
+                shape: Shape2d::RoundedRect { radius: -1.0 },
+                ..base2
+            },
+            "radius not finite and >= 0",
+        ),
+        (
+            Instance2d {
+                shape: Shape2d::Line {
+                    x2: f32::NAN,
+                    y2: 0.0,
+                    stroke_px: 2.0,
+                },
+                ..base2
+            },
+            "non-finite line end",
+        ),
+        (
+            Instance2d {
+                shape: Shape2d::Line {
+                    x2: 10.0,
+                    y2: 0.0,
+                    stroke_px: 1.5,
+                },
+                ..base2
+            },
+            "stroke below 4:2:0 floor",
+        ),
+        (
+            Instance2d {
+                color: RgbaLinear::new(0.0, 0.0, 0.0, -0.1),
+                ..base2
+            },
+            "invalid color",
+        ),
+    ];
+    for (inst, rule) in bad2 {
+        let v = [inst];
+        let p = ScenePacketRef {
+            instances_2d: &v,
+            ..good
+        };
+        assert_eq!(p.validate(&z), invalid(PacketItem::Instance2d, 0, rule));
+    }
+
+    // Path batches.
+    let base_b = good.path_batches[0];
+    let bad_ops = [
+        PathOp::MoveTo(0.0, 0.0),
+        PathOp::QuadTo(1.0, f32::NAN, 2.0, 2.0),
+    ];
+    let p = ScenePacketRef {
+        path_ops: &bad_ops,
+        ..good
+    };
+    let v = [crate::PathBatch {
+        start_op: 0,
+        op_count: 2,
+        ..base_b
+    }];
+    let p = ScenePacketRef {
+        path_batches: &v,
+        ..p
+    };
+    assert_eq!(
+        p.validate(&z),
+        invalid(PacketItem::PathBatch, 0, "non-finite path coordinate")
+    );
+    let bad_b = [
+        (
+            crate::PathBatch {
+                op_count: 99,
+                ..base_b
+            },
+            "op range out of bounds",
+        ),
+        (
+            crate::PathBatch {
+                stroke_px: 1.9,
+                ..base_b
+            },
+            "stroke below 4:2:0 floor",
+        ),
+        (
+            crate::PathBatch {
+                fill_color: Some(RgbaLinear::new(0.0, 0.0, 0.0, 2.0)),
+                ..base_b
+            },
+            "invalid color",
+        ),
+    ];
+    for (batch, rule) in bad_b {
+        let v = [batch];
+        let p = ScenePacketRef {
+            path_batches: &v,
+            ..good
+        };
+        assert_eq!(p.validate(&z), invalid(PacketItem::PathBatch, 0, rule));
+    }
+
+    // Text runs.
+    let base_t = good.text_runs[0];
+    let bad_t = [
+        (
+            crate::TextRun {
+                text_len: 99,
+                ..base_t
+            },
+            "text range out of bounds or not UTF-8",
+        ),
+        (
+            crate::TextRun {
+                x: f32::INFINITY,
+                ..base_t
+            },
+            "non-finite position",
+        ),
+        (
+            crate::TextRun {
+                size_px: 17.0,
+                ..base_t
+            },
+            "text below size floor",
+        ),
+        (
+            crate::TextRun {
+                size_px: 20.0,
+                monospace: false,
+                ..base_t
+            },
+            "text below size floor",
+        ),
+    ];
+    for (run, rule) in bad_t {
+        let v = [run];
+        let p = ScenePacketRef {
+            text_runs: &v,
+            ..good
+        };
+        assert_eq!(p.validate(&z), invalid(PacketItem::TextRun, 0, rule));
+    }
+    let not_utf8 = [0xff_u8, 0xfe];
+    let p = ScenePacketRef {
+        text_bytes: &not_utf8,
+        ..good
+    };
+    assert_eq!(
+        p.validate(&z),
+        invalid(
+            PacketItem::TextRun,
+            0,
+            "text range out of bounds or not UTF-8"
+        )
+    );
+
+    // HUD items.
+    let base_h = good.hud_layer[0];
+    let bad_h = [
+        (
+            HudItem {
+                rect: Rect2d::new(95.0, 54.0, 100.0, 50.0),
+                ..base_h
+            },
+            "outside title-safe",
+        ),
+        (
+            HudItem {
+                rect: Rect2d::new(100.0, 940.0, 100.0, 20.0),
+                ..base_h
+            },
+            "inside bottom player reserve",
+        ),
+        (
+            HudItem {
+                border_px: 1.0,
+                ..base_h
+            },
+            "border below 4:2:0 floor",
+        ),
+        (
+            HudItem {
+                border_color: RgbaLinear::new(0.0, f32::INFINITY, 0.0, 1.0),
+                ..base_h
+            },
+            "invalid color",
+        ),
+        (
+            HudItem {
+                label_run: Some(1),
+                ..base_h
+            },
+            "label_run out of range",
+        ),
+    ];
+    for (hud, rule) in bad_h {
+        let v = [hud];
+        let p = ScenePacketRef {
+            hud_layer: &v,
+            ..good
+        };
+        assert_eq!(p.validate(&z), invalid(PacketItem::HudItem, 0, rule));
+    }
+    let v = [HudItem {
+        border_px: 0.0,
+        label_run: None,
+        ..base_h
+    }];
+    assert_eq!(
+        ScenePacketRef {
+            hud_layer: &v,
+            ..good
+        }
+        .validate(&z),
+        Ok(())
+    );
+
+    assert_eq!(
+        format!(
+            "{}",
+            PacketError::Invalid {
+                item: PacketItem::TextRun,
+                index: 2,
+                rule: "text below size floor"
+            }
+        ),
+        "TextRun[2]: text below size floor"
+    );
+    assert_eq!(
+        format!("{}", PacketError::IndexOverflow),
+        "packet index exceeds u32"
+    );
+    assert_eq!(crate::packet::to_u32(u32::MAX as usize), Ok(u32::MAX));
+    assert_eq!(
+        crate::packet::to_u32(u32::MAX as usize + 1),
+        Err(PacketError::IndexOverflow)
+    );
+}
+
+#[test]
+fn av_sync_within_contract_over_one_hour_at_every_rate() {
+    // contracts/visual-theme-v1.yaml: |A/V drift| <= 15 ms over a 3600 s timeline. Checked
+    // exactly in integers: each side is off by at most half a tick, so
+    // |pts / 90000 - smp / 48000| <= 1/180000 + 1/96000 s, i.e.
+    // |pts * 48000 - smp * 90000| <= 24000 + 45000.
+    let rates: [(u64, u64); 8] = [
+        (24_000, 1001),
+        (24, 1),
+        (25, 1),
+        (30_000, 1001),
+        (30, 1),
+        (50, 1),
+        (60_000, 1001),
+        (60, 1),
+    ];
+    for (num, den) in rates {
+        let frames = 3600 * num / den;
+        for f in 0..=frames {
+            let a = CueAnchor::Frame(f);
+            let pts = a.pts_90k(num, den, None).expect("pts");
+            let smp = a.audio_sample_48k(num, den, None).expect("smp");
+            let err = (i128::from(pts) * 48_000 - i128::from(smp) * 90_000).abs();
+            assert!(err <= 69_000, "{num}/{den} frame {f}: {err}");
+            let drift = av_sync_drift_us(pts, smp).expect("drift fits i64");
+            assert!(drift.abs() <= 15_000, "{num}/{den} frame {f}: {drift} us");
+        }
+    }
+    assert_eq!(av_sync_drift_us(90_000, 0), Ok(1_000_000));
+    assert_eq!(av_sync_drift_us(0, 48_000), Ok(-1_000_000));
+}
+
+#[test]
+fn timeline_overflow_is_reported_not_wrapped() {
+    assert_eq!(
+        CueAnchor::Frame(u64::MAX).pts_90k(60, 2, None),
+        Err(TimeError::Overflow)
+    );
+    assert_eq!(
+        CueAnchor::Rational {
+            num: u64::MAX,
+            den: 1
+        }
+        .pts_90k(60, 1, None),
+        Err(TimeError::Overflow)
+    );
+    assert_eq!(
+        CueAnchor::Rational {
+            num: u64::MAX,
+            den: 1
+        }
+        .audio_sample_48k(60, 1, None),
+        Err(TimeError::Overflow)
+    );
+    assert_eq!(
+        CueAnchor::SrtCue {
+            id: 1,
+            offset_ms: 1
+        }
+        .pts_90k(60, 1, Some(u64::MAX)),
+        Err(TimeError::Overflow)
+    );
+    assert_eq!(
+        shutter_180_substep_ns(1, u64::MAX, 1),
+        Err(TimeError::Overflow)
+    );
+    assert_eq!(av_sync_drift_us(u64::MAX, 0), Err(TimeError::Overflow));
+    assert_eq!(av_sync_drift_us(0, u64::MAX), Err(TimeError::Overflow));
+}
+
+/// Grey test card: `v(x, y) = (4x + 3y) mod 256`, optionally with the `[20, 24)^2` block inverted.
+fn ssim_card(defect: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64_u32 {
+        for x in 0..64_u32 {
+            let mut v = ((x * 4 + y * 3) % 256) as u8;
+            if defect && (20..24).contains(&x) && (20..24).contains(&y) {
+                v = 255 - v;
+            }
+            out.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    out
+}
+
+#[test]
+fn roi_ssim_is_windowed() {
+    let a = ssim_card(false);
+    let b = ssim_card(true);
+    // Reference values from an independent implementation of the documented windowing.
+    // Whole frame: 225 windows. A single global window would give 0.99920, hiding the defect.
+    let full = roi_ssim(&a, &b, 64, 64, Rect2d::new(0.0, 0.0, 64.0, 64.0));
+    assert!((full - 0.988_025_311_460_699_4).abs() < 1e-12, "{full}");
+    // 13x6 ROI around the defect: three 8x6 windows (last one edge-aligned).
+    let local = roi_ssim(&a, &b, 64, 64, Rect2d::new(18.0, 18.0, 13.0, 6.0));
+    assert!((local - 0.440_711_554_445_793_8).abs() < 1e-12, "{local}");
+    // An ROI that misses the defect is identical.
+    assert_eq!(
+        roi_ssim(&a, &b, 64, 64, Rect2d::new(0.0, 0.0, 13.0, 6.0)),
+        1.0
+    );
+    // A 1x1 ROI is one 1x1 window.
+    assert_eq!(
+        roi_ssim(&a, &a, 64, 64, Rect2d::new(5.0, 5.0, 1.0, 1.0)),
+        1.0
+    );
+    // The worst 64x64 tile is the whole frame here.
+    assert_eq!(worst_tile_ssim_64(&a, &b, 64, 64), full);
+}
+
+#[test]
+fn raster_clips_at_frame_edges_and_tiles_partial_frames() {
+    let mut buf = vec![RgbaLinear::default(); 10 * 6];
+    let mut target = FrameTarget::new(10, 6, &mut buf).unwrap();
+    let white = RgbaLinear::new(1.0, 1.0, 1.0, 1.0);
+    SimdSwRaster::fill_rect_linear(&mut target, Rect2d::new(7.5, 4.0, 100.0, 100.0), white);
+    for y in 0..6 {
+        for x in 0..10 {
+            let hit = target.pixels()[y * 10 + x].a == 1.0;
+            assert_eq!(hit, x >= 7 && y >= 4, "({x}, {y})");
+        }
+    }
+    SimdSwRaster::clear(&mut target, RgbaLinear::default());
+    SimdSwRaster::fill_rect_linear(&mut target, Rect2d::new(-5.0, -5.0, 6.5, 6.0), white);
+    for y in 0..6 {
+        for x in 0..10 {
+            let hit = target.pixels()[y * 10 + x].a == 1.0;
+            assert_eq!(hit, x < 1 && y < 1, "({x}, {y})");
+        }
+    }
+
+    // 100x70 frame: tiles are 64x64, 36x64, 64x6 and 36x6. Damage only the 36x6 corner tile.
+    let (w, h) = (100_u32, 70_u32);
+    let a: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            let v = ((i % w) * 2 + (i / w) * 3) as u8;
+            [v, v, v, 255]
+        })
+        .collect();
+    let mut b = a.clone();
+    for y in 64..70 {
+        for x in 64..100 {
+            let o = ((y * w + x) * 4) as usize;
+            for c in 0..3 {
+                b[o + c] = 255 - b[o + c];
+            }
+        }
+    }
+    let corner = roi_ssim(&a, &b, w, h, Rect2d::new(64.0, 64.0, 36.0, 6.0));
+    assert!(corner < 0.5, "{corner}");
+    assert_eq!(worst_tile_ssim_64(&a, &b, w, h), corner);
+    assert_eq!(
+        roi_ssim(&a, &b, w, h, Rect2d::new(0.0, 0.0, 64.0, 64.0)),
+        1.0
+    );
 }

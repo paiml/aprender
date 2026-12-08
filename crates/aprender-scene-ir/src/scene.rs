@@ -57,7 +57,7 @@ pub enum StepOutcome {
     },
 }
 
-/// Copy-only contract invariant status (zero heap allocation, WASM-safe).
+/// Copy-only contract invariant status (a `Copy` value; producing it needs no allocation).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ContractStatus {
     /// All scene invariants hold.
@@ -100,7 +100,7 @@ pub enum SceneError {
     SnapshotVersionMismatch,
     /// Operation exceeded a hard scene budget cap.
     BudgetExceeded,
-    /// Contract repair failed to converge within `<= 8` passes.
+    /// Contract repair did not restore `ContractStatus::Ok` (rule id of the failing invariant).
     ContractUnrepairable(u16),
 }
 
@@ -143,7 +143,7 @@ pub enum KeyframeTarget {
     CameraYaw,
     /// Camera pitch angle (radians).
     CameraPitch,
-    /// Camera zoom multiplier (`> 0.0`).
+    /// Camera zoom multiplier (`> 0.0`; checked by [`Keyframe::validate`]).
     CameraZoom,
     /// Stage A HDR exposure EV.
     Exposure,
@@ -156,10 +156,38 @@ pub struct Keyframe {
     pub anchor: CueAnchor,
     /// Parameter or camera property targeted by this keyframe.
     pub target: KeyframeTarget,
-    /// Finite target value.
+    /// Target value; [`Keyframe::validate`] requires it finite (and `> 0.0` for zoom).
     pub value: f64,
     /// Interpolation curve leading into this keyframe.
     pub easing: Easing,
+}
+
+impl Keyframe {
+    /// Check the target-independent keyframe rules.
+    ///
+    /// # Errors
+    ///
+    /// - [`SceneError::NonFiniteValue`] if `value` is `NaN` or infinite;
+    /// - [`SceneError::OutOfRange`] if a [`KeyframeTarget::CameraZoom`] value is not `> 0.0`;
+    /// - [`SceneError::InvalidKeyframe`] if a [`CueAnchor::Rational`] anchor has `den == 0` or a
+    ///   cubic Bezier control point is non-finite.
+    pub fn validate(&self) -> Result<(), SceneError> {
+        if !self.value.is_finite() {
+            return Err(SceneError::NonFiniteValue);
+        }
+        if matches!(self.target, KeyframeTarget::CameraZoom) && self.value <= 0.0 {
+            return Err(SceneError::OutOfRange);
+        }
+        if let CueAnchor::Rational { den: 0, .. } = self.anchor {
+            return Err(SceneError::InvalidKeyframe);
+        }
+        if let Easing::CubicBezier { x1, y1, x2, y2 } = self.easing {
+            if ![x1, y1, x2, y2].iter().all(|v| v.is_finite()) {
+                return Err(SceneError::InvalidKeyframe);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Unified deterministic scene interface decoupled from all rendering backends.
@@ -173,16 +201,21 @@ pub trait AprScene {
     /// Update a live parameter without resetting simulation continuity.
     fn set_param_live(&mut self, param_id: u16, value: f64) -> Result<(), SceneError>;
 
-    /// Apply a timeline keyframe update.
+    /// Apply a timeline keyframe update. Implementations must reject a keyframe that fails
+    /// [`Keyframe::validate`].
     fn apply_keyframe(&mut self, kf: &Keyframe) -> Result<(), SceneError>;
 
     /// Advance simulation by one fixed tick of duration `dt_ns` nanoseconds.
     fn step(&mut self, tick: SimTick, dt_ns: u64, input: &SceneInput) -> StepOutcome;
 
-    /// Evaluate scene invariant contracts (copy-only, zero allocation).
+    /// Evaluate scene invariant contracts. Implementations should not allocate here.
     fn contract_status(&self) -> ContractStatus;
 
-    /// Attempt deterministic self-repair (`<= 8` passes; postcondition `ContractStatus::Ok`).
+    /// Attempt deterministic self-repair.
+    ///
+    /// Implementor requirements (this crate cannot enforce them): at most 8 repair passes, and
+    /// on `Ok(())` a following `contract_status()` returns `ContractStatus::Ok`. On failure,
+    /// return the id of the rule that is still falsified.
     fn repair(&mut self) -> Result<(), u16>;
 
     /// Capture a complete deterministic checkpoint (including PRNG state).
