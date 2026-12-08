@@ -12,14 +12,14 @@
 #   1. LIST with --workspace. A list that fails is RED: the gate cannot say what it would judge.
 #   2. 0 mutants listed -> pass, saying so. (A diff of tests, docs or data has nothing to mutate.)
 #   3. more than --cap mutants -> RED "too many to judge": the job's hour holds about 60 at -j 4. Split the PR.
-#      The nightly run (mutants-nightly.yml, --cap 0 = no cap) judges main's day of merges in full.
+#      The scheduled run (nightly-quality.yml `mutants` job, --cap 0 = no cap) judges main's merges in full.
 #   4. RUN with --workspace -j N (copies, not --in-place). No outcomes.json is RED, whatever the exit code: the
 #      list said there were mutants, so a run that wrote nothing died.
 #   5. An unparseable outcomes.json is RED (not being able to measure is not measuring zero), and so is a
 #      TESTED count that differs from the LISTED count.
 #   6. missed + timeout > --max-missed is RED, naming each survivor.
 #   0. (operator 2026-09-27, verbatim "exempt the car") a release car -- head ref car/* pushed to THIS repo, not a
-#      fork -- is not judged here: `--exempt-ref REF HEAD_REPO BASE_REPO` exits 0 and says so, and mutants-nightly.yml
+#      fork -- is not judged here: `--exempt-ref REF HEAD_REPO BASE_REPO` exits 0 and says so, and nightly-quality.yml's `mutants` job
 #      (uncapped) judges the car's content once it lands on main. Every other PR keeps the cap. The repo check is
 #      load-bearing: a fork chooses its own branch name and could call it car/anything.
 #   --exclude-crate NAME (repeatable) keeps crates/NAME/** out of mutation, for the crates CI's workspace-test also
