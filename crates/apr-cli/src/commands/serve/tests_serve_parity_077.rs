@@ -1,6 +1,7 @@
 //! SERVE-PARITY 0.77.0 (#6570, `contracts/serve-parity-077-v1.yaml`): the HTTP surface
 //! every S1/S5 receipt is read from, checked on the REAL GGUF router over both dense
-//! serving states (CPU and batched-GPU) without a socket.
+//! router builders (single-request and batched-router state; both run on CPU in
+//! non-CUDA test builds) without a socket.
 //!
 //! SP077-INV-003 says no cell is scored from intent: device from `/health`, model facts
 //! from `/v1/effective-config` and `/api/tags`, and every failure as a JSON envelope a
@@ -182,15 +183,16 @@ fn check_build_commit_against(ec: &Value, stamp: &str) -> Result<(), String> {
     })
 }
 
-/// An axum rejection frame, or `serde_json`'s `line <L> column <C>` parse position.
+/// An axum rejection frame, or `serde_json`'s `line <L>[, ] column <C>` parse position.
 fn leaks_parser_internals(text: &str) -> bool {
     let digits = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     text.contains("Failed to parse")
         || text.contains("Failed to deserialize")
         || text.split("line ").skip(1).any(|rest| {
             let n = digits(rest);
+            let after_line = rest[n..].strip_prefix(',').unwrap_or(&rest[n..]);
             n > 0
-                && rest[n..]
+                && after_line
                     .strip_prefix(" column ")
                     .is_some_and(|col| digits(col) > 0)
         })
@@ -468,6 +470,7 @@ fn every_check_rejects_a_broken_input() {
         "Failed to deserialize the JSON body into the target type: missing field",
         "n must be 1 at line 1 column 84",
         "expected value, line 12 column 3",
+        "expected value at line 3, column 5",
     ] {
         assert!(leaks_parser_internals(text), "{text}");
     }
