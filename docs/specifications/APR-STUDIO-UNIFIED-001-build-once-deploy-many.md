@@ -29,14 +29,17 @@ pub trait AprScene {
 ```
 
 ### Security & Sandboxing (`SafeAssetLoader` + Schema Caps)
+
+PR 1 ships only the string-level `SafeAssetPath` check and the `SceneBudget` caps. `SafeAssetLoader` (symlink, canonicalize, read-cap and SHA-256 checks) is not implemented yet and must land before any asset is read from disk.
+
 - **Path containment:** Forbid absolute paths, `..`, `\`, NUL bytes, and symlinks (`symlink_metadata` chain check); canonicalize inside `scene_root`; cap reads via `File::take(CAP + 1)`; verify SHA-256 on external weights/bundles.
-- **Hard schema caps (checked `u64` math):** `MAX_YAML_BYTES = 1 MiB` (via `serde-saphyr` only, zero `serde_yaml`), `MAX_RESOLUTION = 3840×2160` (`<= 64 MiB` framebuffer), `1 <= fps <= 240`, `0 < duration_sec <= 3600`, `MAX_BODIES <= 256`, `MAX_COLLISIONS <= 1024`, `MAX_EVENTS <= 64`, `MAX_PARAMS <= 128`, strict ascending finite `at_sec` / rational `CueAnchor` (`Frame | Rational | SrtCue`), reject `NaN`/`Inf`/`zoom <= 0.0`.
+- **Hard schema caps (checked `u64` math):** `MAX_YAML_BYTES = 1 MiB` (via `serde-saphyr` only, zero `serde_yaml`), `MAX_RESOLUTION = 3840×2160` (`<= 132,710,400 B` framebuffer: one 4K linear `f32` RGBA frame), `1 <= fps <= 240`, `0 < duration_sec <= 3600`, `MAX_BODIES <= 256`, `MAX_COLLISIONS <= 1024`, `MAX_EVENTS <= 64`, `MAX_PARAMS <= 128`, strict ascending finite `at_sec` / rational `CueAnchor` (`Frame | Rational | SrtCue`), reject `NaN`/`Inf`/`zoom <= 0.0`.
 
 ---
 
 ## 2. Three `RenderDelegate` Backends & Zero-Leak Crate Graph
 
-1. **`aprender-scene-ir` (`TIERS[1]` publishable leaf, `libm` only):** `AprScene`, `ScenePacket` (flat `instances_3d`, `lights`, `instances_2d`, `path_batches`, `text_runs`, `hud_layer`), pre-baked `const` 256-entry OKLab LUTs (`Viridis`, `Cividis`, `RdBu`, `Okabe-Ito`), 12-step OKLCh chroma-bisection gamut mapper, `Keyframe`/`Easing`, `.simbin` binary decoder. Optional native-only `compile` feature adds `serde-saphyr` to compile `.apr.yaml` + `contracts/visual-theme-v1.yaml` -> `.simbin`.
+1. **`aprender-scene-ir` (`TIERS[1]` publishable leaf, `libm` only):** `AprScene`, `ScenePacket` (flat `instances_3d`, `lights`, `instances_2d`, `path_batches`, `text_runs`, `hud_layer`), pre-baked `const` 256-entry OKLab LUTs (`Viridis`, `Cividis`, `RdBu`, `Okabe-Ito`), 12-step OKLCh chroma-bisection gamut mapper, `Keyframe`/`Easing`. Planned, not in PR 1: a `.simbin` binary decoder, and an optional native-only `compile` feature adding `serde-saphyr` to compile `.apr.yaml` + `contracts/visual-theme-v1.yaml` -> `.simbin`.
 2. **Backend 1 — `Wgpu4kPbrDelegate` (`aprender-render-wgpu`, `wgpu = "27"` + `Backends::PRIMARY`):**
    - **Stage A (HDR 3D):** `Rgba16Float` linear light (PBR metallic-roughness, distance fog, separable bloom, premultiplied `over_linear`).
    - **Stage B (Tone Map):** ACES Filmic (Narkowicz/Hill) applied ONLY to Stage A.
@@ -62,6 +65,6 @@ pub trait AprScene {
 
 ## 4. Phased Implementation Plan (Under `/goal`)
 
-- **PR 1 (`paiml/aprender`):** Commit canonical `docs/specifications/APR-STUDIO-UNIFIED-001-build-once-deploy-many.md`, `contracts/visual-theme-v1.yaml` (`pv validate`), and `crates/aprender-scene-ir` (`no_std`+`alloc`, `libm`-only leaf crate: `AprScene`, `ScenePacket`, `SafeAssetLoader`, `Copy` `ContractStatus`, `Keyframe`/`CueAnchor`, pre-baked OKLab LUTs, 12-step OKLCh bisection, `100.00%` line coverage, `0` clippy warnings, Neon `PASS`).
+- **PR 1 (`paiml/aprender`):** Commit canonical `docs/specifications/APR-STUDIO-UNIFIED-001-build-once-deploy-many.md`, `contracts/visual-theme-v1.yaml` (`pv validate`), and `crates/aprender-scene-ir` (`no_std`+`alloc`, `libm`-only leaf crate: `AprScene`, `ScenePacket`, `SafeAssetPath`, `Copy` `ContractStatus`, `Keyframe`/`CueAnchor`, pre-baked OKLab LUTs, 12-step OKLCh bisection, `0` clippy warnings, Neon `PASS`).
 - **PR 2 (`paiml/aprender`):** Implement `crates/aprender-render-sw` (zero-alloc row-SIMD `Framebuffer` + spatial IGN dithering + ROI-SSIM QA) + `apr render` CLI driver.
 - **PR 3 (`paiml/rmedia`):** Add `ContentMode::AprScene` (`kind: apr_scene`) + BT.709 VUI / `Y=16` / `movflags=+faststart` / `verify_faststart` + `board-receipt-v2` (`map|gfx2d|gfx3d|apr_scene` + mastering telemetry) + 1080p/4K MP4 end-to-end proof.

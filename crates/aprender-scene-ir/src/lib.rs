@@ -9,6 +9,8 @@
 #![deny(unsafe_code)]
 
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
 pub mod color;
 pub mod packet;
@@ -16,6 +18,9 @@ pub mod raster;
 pub mod safety;
 pub mod scene;
 pub mod time;
+
+#[cfg(test)]
+mod tests;
 
 pub use color::{
     bake_oklab_lut, ign_dither_f32, linear_srgb_to_oklab, linear_to_srgb_u8, oklab_to_linear_srgb,

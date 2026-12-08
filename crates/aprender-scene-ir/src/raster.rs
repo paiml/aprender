@@ -3,6 +3,7 @@
 
 use crate::color::quantize_srgb_dithered_u8;
 use crate::packet::{Rect2d, RgbaLinear};
+use crate::safety::SceneBudget;
 
 /// Premultiplied linear alpha composite (`src over dst`).
 #[inline]
@@ -17,9 +18,12 @@ pub fn over_linear(dst: RgbaLinear, src: RgbaLinear) -> RgbaLinear {
 }
 
 /// ACES Filmic tone mapping curve (Narkowicz 2016) for a single linear HDR channel.
+///
+/// `+inf` saturates to `1.0`; `NaN` and values `<= 0.0` map to `0.0`. Run
+/// [`SimdSwRaster::check_finite_hdr`] before tone mapping to detect non-finite input.
 #[inline]
 pub fn aces_narkowicz(x: f32) -> f32 {
-    if !x.is_finite() || x <= 0.0 {
+    if x.is_nan() || x <= 0.0 {
         return 0.0;
     }
     if x >= 1e5 {
@@ -50,11 +54,16 @@ pub struct FrameTarget<'a> {
 
 impl<'a> FrameTarget<'a> {
     /// Wrap a caller-owned pixel buffer of at least `width * height` elements.
+    ///
+    /// Returns `None` if the buffer is short or [`SceneBudget::validate_resolution`] refuses
+    /// the frame.
     pub fn new(width: u32, height: u32, pixels: &'a mut [RgbaLinear]) -> Option<Self> {
+        let bytes_per_pixel = u32::try_from(core::mem::size_of::<RgbaLinear>()).ok()?;
+        SceneBudget::validate_resolution(width, height, bytes_per_pixel).ok()?;
         let len = usize::try_from(width)
             .ok()?
             .checked_mul(usize::try_from(height).ok()?)?;
-        if len == 0 || pixels.len() < len {
+        if pixels.len() < len {
             return None;
         }
         Some(Self {

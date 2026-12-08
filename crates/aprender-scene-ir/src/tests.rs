@@ -1,6 +1,10 @@
 //! Comprehensive unit & falsification test suite for `aprender-scene-ir`.
+//!
+//! In-lib so that the `--workspace --lib` CI tier runs it.
 
-use aprender_scene_ir::{
+use std::{format, vec, vec::Vec};
+
+use crate::{
     aces_narkowicz, aces_narkowicz_rgb, av_sync_drift_us, bake_oklab_lut, ign_dither_f32,
     linear_srgb_to_oklab, linear_to_srgb_u8, oklab_to_linear_srgb,
     oklch_to_linear_srgb_gamut_mapped, over_linear, quantize_srgb_dithered_u8, rational_to_pts_90k,
@@ -11,8 +15,9 @@ use aprender_scene_ir::{
     ResolvedTheme, RgbaLinear, SafeAssetPath, SceneBudget, SceneError, SceneInput, SceneKind,
     ScenePacketArena, ScenePacketRef, SceneSnapshot, Shape2d, SimTick, SimdSwRaster,
     SovereignPalette, StepOutcome, TimeError, CIVIDIS_LUT, MAX_BODIES, MAX_COLLISIONS,
-    MAX_DURATION_SEC, MAX_EVENTS, MAX_FPS, MAX_PARAMS, MAX_RESOLUTION_HEIGHT, MAX_RESOLUTION_WIDTH,
-    MAX_YAML_BYTES, MIN_FPS, OKABE_ITO_LUT, RDBU_LUT, VIRIDIS_LUT,
+    MAX_DURATION_SEC, MAX_EVENTS, MAX_FPS, MAX_FRAMEBUFFER_BYTES, MAX_PARAMS,
+    MAX_RESOLUTION_HEIGHT, MAX_RESOLUTION_WIDTH, MAX_YAML_BYTES, MIN_FPS, OKABE_ITO_LUT, RDBU_LUT,
+    VIRIDIS_LUT,
 };
 
 struct DemoScene {
@@ -452,8 +457,13 @@ fn scene_budget_hard_caps() {
         SceneBudget::validate_resolution(MAX_RESOLUTION_WIDTH + 1, 1080, 4),
         Err(BudgetError::ResolutionExceeded)
     );
+    // A 4K linear `f32` RGBA frame is exactly at the cap; one more byte per pixel is over it.
     assert_eq!(
         SceneBudget::validate_resolution(MAX_RESOLUTION_WIDTH, MAX_RESOLUTION_HEIGHT, 16),
+        Ok(MAX_FRAMEBUFFER_BYTES)
+    );
+    assert_eq!(
+        SceneBudget::validate_resolution(MAX_RESOLUTION_WIDTH, MAX_RESOLUTION_HEIGHT, 17),
         Err(BudgetError::FramebufferTooLarge)
     );
     assert_eq!(SceneBudget::validate_fps(MIN_FPS), Ok(()));
@@ -688,6 +698,14 @@ fn simd_sw_raster_stage_c_post_tone_map() {
     assert!(FrameTarget::new(0, 4, &mut small).is_none());
     assert!(FrameTarget::new(4, 4, &mut small).is_none());
 
+    // `FrameTarget::new` enforces the schema caps even when the buffer is large enough.
+    let uhd_w = MAX_RESOLUTION_WIDTH as usize;
+    let uhd_h = MAX_RESOLUTION_HEIGHT as usize;
+    let mut big = vec![RgbaLinear::default(); uhd_w * uhd_h];
+    assert!(FrameTarget::new(MAX_RESOLUTION_WIDTH, MAX_RESOLUTION_HEIGHT, &mut big).is_some());
+    assert!(FrameTarget::new(MAX_RESOLUTION_WIDTH + 1, 1, &mut big).is_none());
+    assert!(FrameTarget::new(1, MAX_RESOLUTION_HEIGHT + 1, &mut big).is_none());
+
     let mut hdr_buf = vec![RgbaLinear::default(); 64 * 64];
     let mut target = FrameTarget::new(64, 64, &mut hdr_buf).unwrap();
     assert_eq!(target.width(), 64);
@@ -712,9 +730,19 @@ fn simd_sw_raster_stage_c_post_tone_map() {
     assert!((i16::from(rgba[o + 2]) - 0x0b).abs() <= 1);
     assert_eq!(rgba[o + 3], 255);
 
+    // FALSIFY-VTH-001 control: the same amber composited BEFORE ACES is visibly distorted.
+    SimdSwRaster::clear(&mut target, amber);
+    SimdSwRaster::apply_aces_stage_b(&mut target);
+    let mut wrong_order = vec![0u8; 64 * 64 * 4];
+    assert!(SimdSwRaster::resolve_to_rgba_u8(&target, &mut wrong_order));
+    assert!((0..3).any(|c| (i16::from(wrong_order[o + c]) - i16::from(rgba[o + c])).abs() > 1));
+    SimdSwRaster::clear(&mut target, RgbaLinear::default());
+
     assert_eq!(aces_narkowicz(-1.0), 0.0);
     assert_eq!(aces_narkowicz(f32::NAN), 0.0);
     assert_eq!(aces_narkowicz(f32::MAX), 1.0);
+    assert_eq!(aces_narkowicz(f32::INFINITY), 1.0);
+    assert_eq!(aces_narkowicz(f32::NEG_INFINITY), 0.0);
     let mapped = aces_narkowicz_rgb([0.0, 1.0, 10.0]);
     assert_eq!(mapped[0], 0.0);
     assert!(mapped[1] > 0.7 && mapped[2] <= 1.0);

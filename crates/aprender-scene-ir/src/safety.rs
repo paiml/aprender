@@ -1,4 +1,4 @@
-//! Security sandboxing, path containment, and hard schema budget caps.
+//! Lexical asset-path checks and hard schema budget caps.
 
 use alloc::string::{String, ToString};
 
@@ -8,8 +8,9 @@ pub const MAX_YAML_BYTES: usize = 1024 * 1024;
 pub const MAX_RESOLUTION_WIDTH: u32 = 3840;
 /// Maximum vertical render resolution (4K UHD).
 pub const MAX_RESOLUTION_HEIGHT: u32 = 2160;
-/// Maximum framebuffer allocation in bytes (64 MiB).
-pub const MAX_FRAMEBUFFER_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum framebuffer allocation in bytes: one 4K linear `f32` RGBA frame.
+pub const MAX_FRAMEBUFFER_BYTES: u64 =
+    MAX_RESOLUTION_WIDTH as u64 * MAX_RESOLUTION_HEIGHT as u64 * 16;
 /// Minimum allowed frame rate (1 fps).
 pub const MIN_FPS: u32 = 1;
 /// Maximum allowed frame rate (240 fps).
@@ -113,7 +114,7 @@ pub enum BudgetError {
     ZeroDimension,
     /// Resolution exceeds `MAX_RESOLUTION_WIDTH x MAX_RESOLUTION_HEIGHT`.
     ResolutionExceeded,
-    /// Checked framebuffer size exceeds `MAX_FRAMEBUFFER_BYTES` (64 MiB).
+    /// Checked framebuffer size exceeds `MAX_FRAMEBUFFER_BYTES`.
     FramebufferTooLarge,
     /// Frame rate outside `[MIN_FPS, MAX_FPS]`.
     InvalidFps,
@@ -138,7 +139,7 @@ impl SceneBudget {
         Ok(())
     }
 
-    /// Enforce resolution bounds and checked `u64` framebuffer byte cap (`<= 64 MiB`).
+    /// Enforce resolution bounds and checked `u64` framebuffer byte cap (`<= MAX_FRAMEBUFFER_BYTES`).
     pub fn validate_resolution(
         width: u32,
         height: u32,
