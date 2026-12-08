@@ -40,6 +40,14 @@ use super::native_routes_2376::quantized_state;
 /// two different token sequences MUST pool to two different vectors.
 #[cfg(feature = "gpu")]
 fn varied_quantized_state() -> AppState {
+    AppState::with_quantized_model(varied_quantized_model())
+        .expect("build varied quantized AppState")
+}
+
+/// The weights behind [`varied_quantized_state`], so the same GGUF can be served
+/// through a different `AppState` backend and compared number for number.
+#[cfg(feature = "gpu")]
+fn varied_quantized_model() -> crate::gguf::OwnedQuantizedModel {
     use crate::api::test_helpers::create_test_quantized_model;
     use crate::gguf::{ArchConstraints, GGUFConfig};
 
@@ -69,7 +77,7 @@ fn varied_quantized_state() -> AppState {
                 0.1 + (token as f32) * 0.01 + (i as f32) * 0.001;
         }
     }
-    AppState::with_quantized_model(model).expect("build varied quantized AppState")
+    model
 }
 
 /// Parse `{"data":[{"embedding":[...]}, ...]}` into the raw vectors.
@@ -213,8 +221,12 @@ async fn test_v1_embeddings_matches_realize_embed_on_quantized_server() {
         r#"{"input":["token5"]}"#,
     )
     .await;
-    let (openai_status, openai) =
-        post(quantized_state(), "/v1/embeddings", r#"{"input":["token5"]}"#).await;
+    let (openai_status, openai) = post(
+        quantized_state(),
+        "/v1/embeddings",
+        r#"{"input":["token5"]}"#,
+    )
+    .await;
 
     assert_eq!(native_status, StatusCode::OK, "body: {native}");
     assert_eq!(openai_status, StatusCode::OK, "body: {openai}");
@@ -254,7 +266,12 @@ async fn test_api_embeddings_is_mounted_and_ollama_shaped() {
     assert_eq!(vector.len(), 64, "width must be the model hidden_dim");
 
     // And it must be the SAME vector the other two routes give for that text.
-    let (_, native) = post(quantized_state(), "/realize/embed", r#"{"input":["token5"]}"#).await;
+    let (_, native) = post(
+        quantized_state(),
+        "/realize/embed",
+        r#"{"input":["token5"]}"#,
+    )
+    .await;
     assert_eq!(
         vector,
         embeddings_from(&native).remove(0),
@@ -462,7 +479,12 @@ async fn test_success_bodies_are_not_rewritten() {
 #[tokio::test]
 #[cfg(feature = "gpu")]
 async fn test_v1_predict_error_names_no_internal_rust_api() {
-    let (status, body) = post(quantized_state(), "/v1/predict", r#"{"features":[1.0,2.0]}"#).await;
+    let (status, body) = post(
+        quantized_state(),
+        "/v1/predict",
+        r#"{"features":[1.0,2.0]}"#,
+    )
+    .await;
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "body: {body}");
     assert!(
@@ -563,5 +585,74 @@ async fn test_registry_unknown_model_id_is_404_not_a_silent_substitution() {
         unknown_status,
         StatusCode::NOT_FOUND,
         "an unknown model id must not be answered by another model, body: {unknown_body}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// SP-14 (aprender#6570): `/v1/embeddings` on the GPU GGUF serve paths
+//
+// `apr serve run model.gguf` on a GPU host builds its state with
+// `with_cuda_model_and_*` or `with_cached_model_and_vocab`; both leave
+// `quantized_model` empty, so the embedding resolver found no backend and
+// answered 503 "No model available: /v1/embeddings needs a loaded model" while
+// `/v1/chat/completions` on the same server answered 200.
+// ---------------------------------------------------------------------------
+
+/// The cached-scheduler GGUF server (IMP-116) must answer `/v1/embeddings` with
+/// the same vector a CPU quantized server gives for the same weights and text.
+#[tokio::test]
+#[cfg(feature = "gpu")]
+async fn test_sp14_v1_embeddings_answers_on_cached_gguf_server() {
+    let cached_state = || {
+        let cached = crate::gguf::OwnedQuantizedModelCachedSync::new(varied_quantized_model());
+        AppState::with_cached_model(cached).expect("build cached-model AppState")
+    };
+
+    let (status, body) = post(cached_state(), "/v1/embeddings", r#"{"input":["token5"]}"#).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a loaded cached GGUF model must embed, not 503; body: {body}"
+    );
+    let cached_vec = embeddings_from(&body).remove(0);
+    assert_eq!(cached_vec.len(), 64, "width is the model hidden_dim");
+    let norm: f32 = cached_vec.iter().map(|x| x * x).sum::<f32>().sqrt();
+    assert!((norm - 1.0).abs() < 1e-3, "L2-normalized, got norm {norm}");
+
+    let (_, cpu_body) = post(
+        varied_quantized_state(),
+        "/v1/embeddings",
+        r#"{"input":["token5"]}"#,
+    )
+    .await;
+    assert_eq!(
+        cached_vec,
+        embeddings_from(&cpu_body).remove(0),
+        "one GGUF, two serve backends: the embedding must not depend on which one holds it"
+    );
+
+    let (_, other) = post(
+        cached_state(),
+        "/v1/embeddings",
+        r#"{"input":["token9 token9 token9"]}"#,
+    )
+    .await;
+    assert_ne!(
+        cached_vec,
+        embeddings_from(&other).remove(0),
+        "different text must embed differently on the cached backend"
+    );
+}
+
+/// The fix must not turn "no model" into a fabricated vector: a model-less server
+/// still answers 503 and names the route the client called.
+#[tokio::test]
+async fn test_sp14_v1_embeddings_still_503_without_a_model() {
+    let state = AppState::demo_mock().expect("model-less AppState");
+    let (status, body) = post(state, "/v1/embeddings", r#"{"input":["token5"]}"#).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "body: {body}");
+    assert!(
+        body.contains("No model available: /v1/embeddings needs a loaded model"),
+        "body: {body}"
     );
 }

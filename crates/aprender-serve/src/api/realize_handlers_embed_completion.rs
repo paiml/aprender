@@ -1,4 +1,3 @@
-
 /// PMAT-803: mean-pool the per-token final-layer hidden states into one
 /// `hidden_dim`-length vector, skipping special tokens (BOS/EOS/PAD) when any are
 /// registered. This is the standard sentence-embedding pooling: it produces a
@@ -77,6 +76,32 @@ enum EmbedBackend {
     Quantized(std::sync::Arc<crate::gguf::OwnedQuantizedModel>),
     /// f32 `AprTransformer` — the APR / SafeTensors CPU serve path.
     Apr(std::sync::Arc<crate::apr_transformer::AprTransformer>),
+    /// SP-14 (aprender#6570): the CUDA GGUF serve path (`apr serve run model.gguf`
+    /// on a GPU host) holds its weights in `OwnedQuantizedModelCuda`, and
+    /// `quantized_model` is `None` there — so `/v1/embeddings` answered 503 "needs a
+    /// loaded model" next to a working `/v1/chat/completions`. The wrapper keeps the
+    /// CPU quantized copy (`free_cpu_weights` is never called on the serve path), so
+    /// the embedding is that model's CPU `forward_hidden_states`: the same numbers a
+    /// CPU-only server returns for the same GGUF.
+    #[cfg(feature = "cuda")]
+    Cuda(std::sync::Arc<std::sync::RwLock<crate::gguf::OwnedQuantizedModelCuda>>),
+    /// SP-14: the IMP-116 cached-scheduler GGUF path (`with_cached_model_and_vocab`),
+    /// which likewise leaves `quantized_model` empty.
+    #[cfg(feature = "gpu")]
+    Cached(std::sync::Arc<crate::gguf::OwnedQuantizedModelCachedSync>),
+}
+
+/// SP-14: read the CUDA wrapper without failing on a poisoned lock.
+///
+/// The embedding path only reads the wrapper's CPU-side `OwnedQuantizedModel`,
+/// which the GPU decode loop never writes, so a panic elsewhere that poisoned
+/// the lock cannot have left those weights half-updated.
+#[cfg(feature = "cuda")]
+fn read_cuda(
+    lock: &std::sync::RwLock<crate::gguf::OwnedQuantizedModelCuda>,
+) -> std::sync::RwLockReadGuard<'_, crate::gguf::OwnedQuantizedModelCuda> {
+    lock.read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl EmbedBackend {
@@ -86,6 +111,10 @@ impl EmbedBackend {
             Self::Dense(m) => m.config().hidden_dim,
             Self::Quantized(m) => m.config.hidden_dim,
             Self::Apr(m) => m.config.hidden_dim,
+            #[cfg(feature = "cuda")]
+            Self::Cuda(m) => read_cuda(m).model().config.hidden_dim,
+            #[cfg(feature = "gpu")]
+            Self::Cached(m) => m.model().config.hidden_dim,
         }
     }
 
@@ -98,8 +127,34 @@ impl EmbedBackend {
             },
             Self::Quantized(m) => m.forward_hidden_states(token_ids),
             Self::Apr(m) => m.forward_hidden_states(token_ids),
+            #[cfg(feature = "cuda")]
+            Self::Cuda(m) => read_cuda(m).model().forward_hidden_states(token_ids),
+            #[cfg(feature = "gpu")]
+            Self::Cached(m) => m.model().forward_hidden_states(token_ids),
         }
     }
+}
+
+/// The single-model backend resident in `state`, if any.
+///
+/// Order: CPU quantized GGUF, CUDA GGUF (SP-14), cached-scheduler GGUF (SP-14),
+/// then the f32 `AprTransformer`. Only one of these is populated by any
+/// `AppState` constructor, so the order only matters for hand-built states.
+fn resident_embed_backend(state: &AppState) -> Option<EmbedBackend> {
+    if let Some(quantized) = state.quantized_model() {
+        return Some(EmbedBackend::Quantized(quantized.clone()));
+    }
+    #[cfg(feature = "cuda")]
+    if let Some(cuda) = state.cuda_model() {
+        return Some(EmbedBackend::Cuda(cuda.clone()));
+    }
+    #[cfg(feature = "gpu")]
+    if let Some(cached) = state.cached_model() {
+        return Some(EmbedBackend::Cached(cached.clone()));
+    }
+    state
+        .apr_transformer()
+        .map(|apr| EmbedBackend::Apr(apr.clone()))
 }
 
 /// Resolve the backend + tokenizer that will answer an embedding request.
@@ -127,7 +182,7 @@ fn resolve_embed_backend(
         },
         Err(_) => {},
     }
-    if let Some(quantized) = state.quantized_model() {
+    if let Some(backend) = resident_embed_backend(state) {
         let tokenizer = state.get_tokenizer(model_id).map_err(|e| {
             (
                 super::model_resolution_status(&e),
@@ -136,18 +191,7 @@ fn resolve_embed_backend(
                 }),
             )
         })?;
-        return Ok((EmbedBackend::Quantized(quantized.clone()), tokenizer));
-    }
-    if let Some(apr) = state.apr_transformer() {
-        let tokenizer = state.get_tokenizer(model_id).map_err(|e| {
-            (
-                super::model_resolution_status(&e),
-                Json(ErrorResponse {
-                    error: e.to_string(),
-                }),
-            )
-        })?;
-        return Ok((EmbedBackend::Apr(apr.clone()), tokenizer));
+        return Ok((backend, tokenizer));
     }
     Err((
         StatusCode::SERVICE_UNAVAILABLE,
@@ -258,8 +302,13 @@ pub(super) fn embed_for_route(
     request: EmbeddingRequest,
     route: &str,
 ) -> Result<Json<EmbeddingResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let (embeddings, prompt_tokens) =
-        embed_inputs(&state, request.model.as_deref(), &request.input, request.dimensions, route)?;
+    let (embeddings, prompt_tokens) = embed_inputs(
+        &state,
+        request.model.as_deref(),
+        &request.input,
+        request.dimensions,
+        route,
+    )?;
 
     let data = embeddings
         .into_iter()
@@ -346,7 +395,12 @@ pub async fn realize_model_handler(
     let lineage = source
         .and_then(crate::api::ModelSourceInfo::content_hash)
         .map(|hash| ModelLineage {
-            uri: format!("file://{}", source.and_then(crate::api::ModelSourceInfo::path).unwrap_or_default()),
+            uri: format!(
+                "file://{}",
+                source
+                    .and_then(crate::api::ModelSourceInfo::path)
+                    .unwrap_or_default()
+            ),
             version: env!("CARGO_PKG_VERSION").to_string(),
             recipe: None,
             parent: None,
@@ -587,12 +641,20 @@ async fn try_batch_completion(
 /// These are the special-token half of `clean_chat_output`'s list, and only that
 /// half: the native routes are RAW completions, where `"\nUser:"` can be
 /// legitimate text.
-pub(crate) const SPECIAL_TOKEN_MARKERS: &[&str] =
-    &["<|im_end|>", "<|endoftext|>", "<|end|>", "</s>", "<|im_start|>"];
+pub(crate) const SPECIAL_TOKEN_MARKERS: &[&str] = &[
+    "<|im_end|>",
+    "<|endoftext|>",
+    "<|end|>",
+    "</s>",
+    "<|im_start|>",
+];
 
 /// Byte offset of the earliest [`SPECIAL_TOKEN_MARKERS`] match in `text`.
 pub(crate) fn first_special_marker(text: &str) -> Option<usize> {
-    SPECIAL_TOKEN_MARKERS.iter().filter_map(|m| text.find(m)).min()
+    SPECIAL_TOKEN_MARKERS
+        .iter()
+        .filter_map(|m| text.find(m))
+        .min()
 }
 
 /// Cut `text` (prompt echo + completion) at the first special-token marker
@@ -917,7 +979,8 @@ fn try_quantized_completions(
     // in (`with_moe_gpu`) and reports which backend actually ran. Qwen3.5-MoE spellings
     // are left alone: the capability refusal names them (#3714 fold).
     let moe_arch = state.model_architecture().filter(|a| {
-        crate::gguf::moe_forward_handles(a) && crate::capability::no_cuda_forward_reason(a).is_none()
+        crate::gguf::moe_forward_handles(a)
+            && crate::capability::no_cuda_forward_reason(a).is_none()
     });
     // aprender#2376(9): a context-budget rejection is a client error (400), not a
     // server failure — same classification as /generate.
@@ -974,7 +1037,10 @@ mod pmat754_stop_truncation_tests {
 
     #[test]
     fn no_stops_returns_unchanged() {
-        assert_eq!(truncate_at_stop("hello world".to_string(), None), "hello world");
+        assert_eq!(
+            truncate_at_stop("hello world".to_string(), None),
+            "hello world"
+        );
         assert_eq!(truncate_at_stop("hello".to_string(), Some(&[])), "hello");
     }
 
@@ -982,7 +1048,10 @@ mod pmat754_stop_truncation_tests {
     fn truncates_at_earliest_position_not_first_listed() {
         // "hello" (pos 0) is earlier than "world" (pos 6) despite being listed second.
         let stops = vec!["world".to_string(), "hello".to_string()];
-        assert_eq!(truncate_at_stop("hello world".to_string(), Some(&stops)), "");
+        assert_eq!(
+            truncate_at_stop("hello world".to_string(), Some(&stops)),
+            ""
+        );
         let one = vec!["END".to_string()];
         assert_eq!(
             truncate_at_stop("keep thisENDdrop that".to_string(), Some(&one)),
