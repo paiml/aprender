@@ -242,6 +242,8 @@ mod tests {
         assert!(g.check_bearer(None));
         assert!(g.check_bearer(Some("Bearer anything")));
         assert!(g.check_bearer(Some("garbage")));
+        assert!(g.check_headers(None, None));
+        assert!(g.check_headers(Some("garbage"), Some("wrong")));
         assert!(!g.is_enabled());
     }
 

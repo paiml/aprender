@@ -164,5 +164,5 @@ falsification_tests:
   - id: FALSIFY-APR-SERVE-API-KEY-AUTH-003
     rule: "a request carrying only x-api-key with the configured key passes the middleware; a wrong or missing key returns 401"
     prediction: "middleware_reads_x_api_key_header passes; it fails when x-api-key is ignored or a wrong key is let through"
-    test: "cargo test -p apr-cli --lib middleware_reads_x_api_key_header"
+    test: "cargo test -p apr-cli --features inference --lib commands::serve::auth::tests::middleware_reads_x_api_key_header -- --exact"
     if_fails: "apply() no longer reads x-api-key, or check_headers accepts a value whose digest differs from the configured hash"
