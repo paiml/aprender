@@ -485,7 +485,8 @@ const A3B_VALUES: [u64; 26] = [
 /// Shared by both variants: partial RoPE 0.25, theta 1e7, untied embeddings, PLE on layer 2.
 const PARTIAL_ROTARY_FACTOR: f64 = 0.25;
 const ROPE_THETA: f64 = 1.0e7;
-const PLE_LAYER_IDS: [usize; 1] = [2];
+/// The one PLE layer of every known variant (`ple_layer_ids`, GGUF `qwen4exp.ple.layers`).
+pub const PLE_LAYER_IDS: [usize; 1] = [2];
 
 impl Qwen4Variant {
     /// Every known variant, in classification order.
@@ -683,20 +684,30 @@ impl Qwen4ExpConfig {
     /// A message led by [`CONFIG_MISMATCH_ID`] naming every mismatched key with its
     /// expected and found value.
     pub fn check_variant(&self, variant: Qwen4Variant) -> Result<(), String> {
-        let bad = self.mismatches(variant);
-        if bad.is_empty() {
-            return Ok(());
-        }
-        let parts: Vec<String> = bad
-            .iter()
-            .map(|m| format!("{} expected {} found {}", m.key, m.expected, m.found))
-            .collect();
-        Err(format!(
-            "{CONFIG_MISMATCH_ID}: config is not {}: {}",
-            variant.name(),
-            parts.join("; ")
-        ))
+        mismatch_report(variant, &self.mismatches(variant))
     }
+}
+
+/// The one variant-mismatch refusal, shared by the config.json profile
+/// ([`Qwen4ExpConfig::check_variant`]) and the GGUF header profile
+/// (`gguf::qwen4exp_load::Qwen4ExpGgufMeta::check_variant`).
+///
+/// # Errors
+/// `bad` is non-empty: a message led by [`CONFIG_MISMATCH_ID`] naming every key with its
+/// expected and found value.
+pub fn mismatch_report(variant: Qwen4Variant, bad: &[ConfigMismatch]) -> Result<(), String> {
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let parts: Vec<String> = bad
+        .iter()
+        .map(|m| format!("{} expected {} found {}", m.key, m.expected, m.found))
+        .collect();
+    Err(format!(
+        "{CONFIG_MISMATCH_ID}: config is not {}: {}",
+        variant.name(),
+        parts.join("; ")
+    ))
 }
 
 /// Refuse a requested context above [`MAX_CONTEXT`] by name, before any weight is
