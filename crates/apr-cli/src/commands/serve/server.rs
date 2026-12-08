@@ -158,23 +158,31 @@ fn build_cpu_gguf_state(
 /// or format — the one GGUF route where FALSIFY-SP077-007 could only read `null` —
 /// while `/health` on the same process said `gpu`. The source is the same
 /// [`measured_model_source`] every other dense route attaches.
+///
+/// `offload` is the loader's resolution, as in [`build_cpu_gguf_state`]: without it
+/// `/v1/effective-config` on this route had no `server.build_commit` (#6570).
 #[cfg(all(feature = "inference", any(test, feature = "cuda")))]
 fn build_cached_gguf_state(
     quantized_model: realizar::gguf::OwnedQuantizedModel,
     vocab: Vec<String>,
     mapped_model: std::sync::Arc<realizar::gguf::MappedGGUFModel>,
     config: &ServerConfig,
+    offload: Option<realizar::api::OffloadReport>,
 ) -> Result<realizar::api::AppState> {
     use realizar::api::AppState;
     use realizar::gguf::OwnedQuantizedModelCachedSync;
 
     let model_source = measured_model_source(&quantized_model, Some(&mapped_model), config);
     let cached_model = OwnedQuantizedModelCachedSync::new(quantized_model);
-    Ok(AppState::with_cached_model_and_vocab(cached_model, vocab)
+    let mut state = AppState::with_cached_model_and_vocab(cached_model, vocab)
         .map_err(|e| CliError::InferenceFailed(format!("Failed to create app state: {e}")))?
         .with_model_source(model_source)
         .with_mapped_gguf_model(mapped_model)
-        .with_verbose(config.verbose)) // GH-152: Pass verbose flag
+        .with_verbose(config.verbose); // GH-152: Pass verbose flag
+    if let Some(offload) = offload {
+        state = state.with_offload_report(offload);
+    }
+    Ok(state)
 }
 
 /// #3571: serve the Qwen3.5 hybrid from a resident session.
@@ -698,6 +706,7 @@ fn start_gguf_server_gpu_batched(
     vocab: Vec<String>,
     mapped_model: std::sync::Arc<realizar::gguf::MappedGGUFModel>,
     config: &ServerConfig,
+    offload: realizar::api::OffloadReport,
 ) -> Result<()> {
     use realizar::api::{spawn_batch_processor, BatchConfig};
 
@@ -714,7 +723,8 @@ fn start_gguf_server_gpu_batched(
     // the mapped GGUF (aprender#1789 Option B: qwen3_moe chat dispatch via
     // `try_qwen3_moe_backend` borrows per-expert tensors from it).
     // OwnedQuantizedModelCachedSync handles GPU caching internally via warmup_gpu_cache().
-    let state = build_cached_gguf_state(quantized_model, vocab, mapped_model, config)?;
+    let state =
+        build_cached_gguf_state(quantized_model, vocab, mapped_model, config, Some(offload))?;
 
     // Get Arc'd model for batch processor
     let cached_model_arc = state
@@ -832,17 +842,24 @@ pub(super) struct ParityRouters {
 #[cfg(all(test, feature = "inference"))]
 pub(super) fn gguf_parity_routers_for_test(gate: &super::auth::AuthGate) -> ParityRouters {
     let f = tests_tags_health_sp13::fixture();
+    let total_layers = u32::try_from(f.owned_model().layers().len()).expect("layer count");
+    let offload = || Some(super::offload_report(&f.config, 0, total_layers));
     let cpu = build_cpu_gguf_state(
         f.owned_model(),
         f.vocab.clone(),
         Some(f.mapped.clone()),
         &f.config,
-        None,
+        offload(),
     )
     .expect("cpu state");
-    let batched =
-        build_cached_gguf_state(f.owned_model(), f.vocab.clone(), f.mapped.clone(), &f.config)
-            .expect("cached state");
+    let batched = build_cached_gguf_state(
+        f.owned_model(),
+        f.vocab.clone(),
+        f.mapped.clone(),
+        &f.config,
+        offload(),
+    )
+    .expect("cached state");
     let path = f.config.model_path.as_ref().expect("fixture path");
     ParityRouters {
         file_len: std::fs::metadata(path).expect("stat").len(),

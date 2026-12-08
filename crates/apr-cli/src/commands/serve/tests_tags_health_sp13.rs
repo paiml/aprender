@@ -167,9 +167,14 @@ fn cpu_route_tags_carry_the_file_quantization_and_health_says_cpu_sp13() {
 #[test]
 fn batched_gpu_route_tags_carry_the_measured_source_sp13() {
     let f = fixture();
-    let state =
-        build_cached_gguf_state(f.owned_model(), f.vocab.clone(), f.mapped.clone(), &f.config)
-            .expect("cached state");
+    let state = build_cached_gguf_state(
+        f.owned_model(),
+        f.vocab.clone(),
+        f.mapped.clone(),
+        &f.config,
+        None,
+    )
+    .expect("cached state");
     let [tags, health, ec]: [Value; 3] = get_all(state, &f.config, &PROBES)
         .try_into()
         .expect("three bodies");
