@@ -1,4 +1,4 @@
-//! BED3 and BED6 read (`BIO-BED-001`, slice 1: parse; write follows).
+//! BED3 and BED6 read and deterministic write (`BIO-BED-001`).
 //!
 //! Columns 4, 5 and 7 to 12 are refused by name. Tab-delimited lines are data.
 
@@ -83,8 +83,54 @@ pub fn parse(text: &str) -> Result<Vec<BedRecord>, BedError> {
     Ok(records)
 }
 
-pub fn format_bed(_records: &[BedRecord]) -> Result<String, BedError> {
-    Ok(String::new())
+/// Writes one LF-terminated, tab-delimited line per record, in slice order,
+/// with no header lines. [`parse`] reads the output back to the same records.
+///
+/// A refusal names its rule and the 1-based line the record would occupy. All
+/// records must have the first record's width (`BED_COLUMN_COUNT`). A `chrom`
+/// that starts with `#` or equals `track` or `browser` is refused
+/// (`BED_RESERVED_CHROM`): [`parse`] keeps such a tab-delimited line as data,
+/// but a reader that tests only the line's start would drop it as a header.
+pub fn format_bed(records: &[BedRecord]) -> Result<String, BedError> {
+    let mut out = String::new();
+    let six = records.first().is_some_and(|r| r.bed6.is_some());
+    for (index, record) in records.iter().enumerate() {
+        let line = index + 1;
+        if record.bed6.is_some() != six {
+            return Err(malformed(line, "BED_COLUMN_COUNT"));
+        }
+        out.push_str(&format_bed3(line, record)?);
+        if let Some(bed6) = &record.bed6 {
+            out.push_str(&format_bed6(line, bed6)?);
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn format_bed3(line: usize, record: &BedRecord) -> Result<String, BedError> {
+    let chrom = name_field(line, &record.chrom)?;
+    if chrom.starts_with('#') || chrom == "track" || chrom == "browser" {
+        return Err(malformed(line, "BED_RESERVED_CHROM"));
+    }
+    if record.end < record.start {
+        return Err(malformed(line, "BED_END_BEFORE_START"));
+    }
+    Ok(format!("{chrom}\t{}\t{}", record.start, record.end))
+}
+
+/// Columns 4 to 6, each with its leading tab.
+fn format_bed6(line: usize, bed6: &Bed6) -> Result<String, BedError> {
+    let name = name_field(line, &bed6.name)?;
+    if bed6.score > 1000 {
+        return Err(malformed(line, "BED_SCORE_RANGE"));
+    }
+    let strand = match bed6.strand {
+        Strand::Plus => '+',
+        Strand::Minus => '-',
+        Strand::Unstranded => '.',
+    };
+    Ok(format!("\t{name}\t{}\t{strand}", bed6.score))
 }
 
 /// Header and comment lines are not fields, but they still get the BOM and
