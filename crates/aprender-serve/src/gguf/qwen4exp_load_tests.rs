@@ -1454,8 +1454,8 @@ fn kinds_of(r: &Qwen4ExpDryRun) -> Vec<(String, TensorIssue)> {
 
 #[test]
 fn qwen4_dry_run_trunk_only_header_is_clean_without_tensor_data() {
-    // The fixture carries no tensor bytes at all: every offset points past the end of the
-    // file, so a clean dry run proves no weight buffer is read or allocated.
+    // The dry run takes the parsed header and tensor table only, never the file bytes; the
+    // fixture carries no tensor bytes at all.
     let f = fixture_without_mtp();
     let r = dry(&f);
     assert!(r.is_clean(), "{:?}", r.diagnostics);
@@ -1563,6 +1563,66 @@ fn qwen4_dry_run_shape_mismatch_reports_row_major_expected_and_found() {
         engram.expected,
         Some(vec![PLE_ROWS as usize, PLE_DIM as usize])
     );
+    assert!(engram.rows_are_minimum);
+    assert!(!q.rows_are_minimum);
+}
+
+#[test]
+fn qwen4_dry_run_checks_every_copy_of_a_duplicated_name() {
+    // The bad copy comes first (router) and after a good one (engram, scale type). The router
+    // is used because no header value is derived from it, unlike `token_embd.weight`.
+    const ROUTER: &str = "blk.0.ffn_gate_inp.weight";
+    let mut f = fixture_without_mtp();
+    f.reshape(ROUTER, &[E, N_EXPERT + 1]);
+    f.t(ROUTER, &[E, N_EXPERT], F32);
+    f.t(ENGRAM_TENSOR, &[PLE_DIM, 39], F32);
+    f.t("per_layer_token_embd.scale", &[1], Q2_K);
+    let r = dry(&f);
+    let of = |kind| -> Vec<&str> { r.of_kind(kind).map(|d| d.tensor.as_str()).collect() };
+    assert_eq!(
+        of(TensorIssue::Duplicate),
+        vec![ROUTER, ENGRAM_TENSOR, "per_layer_token_embd.scale"]
+    );
+    // Walk order: globals before blocks.
+    assert_eq!(
+        of(TensorIssue::ShapeMismatch),
+        vec![ENGRAM_TENSOR, ROUTER],
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(
+        of(TensorIssue::WrongType),
+        vec!["per_layer_token_embd.scale"]
+    );
+}
+
+#[test]
+fn qwen4_load_and_dry_run_agree_on_a_duplicated_name() {
+    let mut f = fixture_without_mtp();
+    f.t("token_embd.weight", &[E, V], Q2_K);
+    let r = dry(&f);
+    assert_eq!(
+        kinds_of(&r),
+        vec![("token_embd.weight".to_string(), TensorIssue::Duplicate)]
+    );
+    let load = err_text(load_qwen4exp_gguf(&f.model()));
+    assert_eq!(load, refuse(r.diagnostics[0].message.clone()).to_string());
+}
+
+#[test]
+fn qwen4_dry_run_is_stricter_than_the_load_on_unmapped_names() {
+    let mut f = fixture_without_mtp();
+    f.t("blk.9.ffn_gate_inp.weight", &[E, N_EXPERT], F32);
+    load_qwen4exp_gguf(&f.model()).expect("a load ignores a name it never looks up");
+    let r = dry(&f);
+    assert_eq!(
+        kinds_of(&r),
+        vec![(
+            "blk.9.ffn_gate_inp.weight".to_string(),
+            TensorIssue::Unmapped
+        )]
+    );
+    assert!(r.into_result().is_err());
 }
 
 #[test]
