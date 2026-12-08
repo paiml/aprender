@@ -162,12 +162,23 @@ fn check_one_clock(before: &Value, ec: &Value, after: &Value) -> Result<(), Stri
 /// `apr` records its commit at build time, so `build_commit` is exactly that stamp:
 /// not absent, not `null`, not a placeholder.
 fn check_build_commit(ec: &Value) -> Result<(), String> {
+    check_build_commit_against(ec, env!("APR_GIT_SHA"))
+}
+
+/// Values that name no commit. Rejected on their own, so a build whose stamp is
+/// itself a placeholder (`APR_GIT_SHA_OVERRIDE=unknown`) cannot pass by equality.
+const COMMIT_PLACEHOLDERS: [&str; 4] = ["unknown", "none", "null", "n/a"];
+
+/// [`check_build_commit`] against an explicit build stamp, so the placeholder rule is
+/// testable whatever this build was stamped with.
+fn check_build_commit_against(ec: &Value, stamp: &str) -> Result<(), String> {
     let commit = str_at(ec, "/server/build_commit")?;
-    ensure(commit == env!("APR_GIT_SHA"), || {
-        format!(
-            "build_commit {commit:?} is not the build's {:?}",
-            env!("APR_GIT_SHA")
-        )
+    ensure(
+        !COMMIT_PLACEHOLDERS.contains(&commit.to_ascii_lowercase().as_str()),
+        || format!("build_commit {commit:?} is a placeholder, not a commit"),
+    )?;
+    ensure(commit == stamp, || {
+        format!("build_commit {commit:?} is not the build's {stamp:?}")
     })
 }
 
@@ -435,6 +446,16 @@ fn every_check_rejects_a_broken_input() {
         let ec = broken(&ec, "/server/build_commit", commit);
         assert!(check_build_commit(&ec).is_err(), "{ec}");
     }
+    // A placeholder is refused even when the build itself was stamped with it, so the
+    // rule does not depend on what `APR_GIT_SHA` happens to be in this build.
+    for placeholder in ["unknown", "UNKNOWN", "none", "null", "n/a"] {
+        let ec = broken(&ec, "/server/build_commit", Some(json!(placeholder)));
+        assert!(
+            check_build_commit_against(&ec, placeholder).is_err(),
+            "{placeholder}"
+        );
+    }
+    check_build_commit_against(&ec, env!("APR_GIT_SHA")).expect("good");
     // `created`: the request time, on the first or on a later request; an empty list.
     let request_time = json!({"data": [{"created": started + 2}]});
     assert!(check_created(&[&request_time, &request_time], &ec).is_err());
