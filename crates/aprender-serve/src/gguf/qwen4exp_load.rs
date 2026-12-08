@@ -671,17 +671,23 @@ pub fn mtp_tensors(model: &GGUFModel, meta: &Qwen4ExpGgufMeta) -> Vec<String> {
     mtp_names(model.tensors.iter().map(|t| t.name.as_str()), meta)
 }
 
-/// The MTP refusal for a tensor set whose metadata may not parse (a lone shard, a broken
-/// header): named `blk.N.nextn.*` tensors are refused first, else the metadata error.
+/// The header, or, when it does not parse (a lone shard, a broken header), the MTP refusal
+/// for named `blk.N.nextn.*` tensors ahead of the metadata error. The load and the dry run
+/// both read the header through here, so they fail the same way on the same file.
+fn meta_or_nextn_refusal(
+    names: &[&str],
+    meta: Result<Qwen4ExpGgufMeta>,
+) -> Result<Qwen4ExpGgufMeta> {
+    meta.or_else(|e| {
+        let nextn: Vec<&str> = names.iter().copied().filter(|n| is_nextn_name(n)).collect();
+        crate::qwen4_exp::mtp_refusal(&nextn).map_err(refuse)?;
+        Err(e)
+    })
+}
+
+/// [`meta_or_nextn_refusal`], then the MTP refusal for every MTP tensor the header implies.
 fn meta_or_mtp_refusal(names: &[&str], meta: Result<Qwen4ExpGgufMeta>) -> Result<Qwen4ExpGgufMeta> {
-    let meta = match meta {
-        Ok(m) => m,
-        Err(e) => {
-            let nextn: Vec<&str> = names.iter().copied().filter(|n| is_nextn_name(n)).collect();
-            crate::qwen4_exp::mtp_refusal(&nextn).map_err(refuse)?;
-            return Err(e);
-        },
-    };
+    let meta = meta_or_nextn_refusal(names, meta)?;
     crate::qwen4_exp::mtp_refusal(&mtp_names(names.iter().copied(), &meta)).map_err(refuse)?;
     Ok(meta)
 }
@@ -718,6 +724,10 @@ struct Shapes<'a> {
     /// dry run walks them all, so each copy is checked.
     by_name: HashMap<&'a str, Vec<&'a TensorInfo>>,
     sink: Option<RefCell<Vec<TensorDiagnostic>>>,
+    /// Every present name the walk looked up. A mapped name outside it is never shape-checked
+    /// (a merged form is present, or the contract has no shape for it); the dry run reports
+    /// it as [`TensorIssue::Unchecked`] instead of leaving it out of the diagnostics.
+    examined: RefCell<HashSet<&'a str>>,
 }
 
 impl<'a> Shapes<'a> {
@@ -726,11 +736,22 @@ impl<'a> Shapes<'a> {
         for &t in tensors {
             by_name.entry(t.name.as_str()).or_default().push(t);
         }
-        Self { by_name, sink }
+        Self {
+            by_name,
+            sink,
+            examined: RefCell::new(HashSet::new()),
+        }
     }
 
+    /// Every copy of `name`; marks it examined. Every `check_*` reads tensors through here.
     fn copies(&self, name: &str) -> &[&'a TensorInfo] {
-        self.by_name.get(name).map_or(&[], Vec::as_slice)
+        match self.by_name.get_key_value(name) {
+            Some((key, copies)) => {
+                self.examined.borrow_mut().insert(key);
+                copies.as_slice()
+            },
+            None => &[],
+        }
     }
 
     fn get(&self, name: &str) -> Option<&'a TensorInfo> {
@@ -1386,6 +1407,10 @@ pub enum TensorIssue {
     Mtp,
     /// The name appears more than once in the tensor table.
     Duplicate,
+    /// The name maps to a family, but no LAYOUT-001 check reads it: the merged form of a
+    /// split pair is present too, or the contract has no shape for it (e.g. `attn_q.bias`).
+    /// A load never looks it up and so accepts any shape for it.
+    Unchecked,
 }
 
 /// One finding of [`dry_run_qwen4exp_gguf`].
@@ -1402,7 +1427,8 @@ pub struct TensorDiagnostic {
     /// The row-major shape in the file, when the finding is about a shape.
     pub found: Option<Vec<usize>>,
     /// The finding in words. For duplicate, shape, missing and type findings it is the text
-    /// a load refuses with; a load words MTP differently and does not refuse unmapped names.
+    /// a load refuses with; a load words MTP differently and does not refuse unmapped or
+    /// unchecked names.
     pub message: String,
 }
 
@@ -1460,14 +1486,15 @@ pub struct Qwen4ExpDryRun {
     pub family_counts: BTreeMap<TensorFamily, usize>,
     /// Tensor-table entries examined.
     pub tensors_checked: usize,
-    /// Every finding: duplicates, MTP tensors, unmapped names, then the shape contract
-    /// (globals, then blocks in layer order).
+    /// Every finding: duplicates, MTP tensors, unmapped names, unchecked names, then the
+    /// shape contract (globals, then blocks in layer order).
     pub diagnostics: Vec<TensorDiagnostic>,
 }
 
 impl Qwen4ExpDryRun {
     /// No finding: a load would pass the MTP refusal and the shape contract. The converse
-    /// does not hold: [`TensorIssue::Unmapped`] is a dry-run finding a load ignores.
+    /// does not hold: [`TensorIssue::Unmapped`] and [`TensorIssue::Unchecked`] are dry-run
+    /// findings a load ignores.
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.diagnostics.is_empty()
@@ -1559,6 +1586,31 @@ fn name_diagnostics(names: &[&str], meta: &Qwen4ExpGgufMeta) -> Vec<TensorDiagno
     out
 }
 
+/// Mapped names the contract walk never read, once per name in file order. MTP and unmapped
+/// names are left out: they already have a name-level finding.
+fn unchecked_diagnostics(
+    names: &[&str],
+    meta: &Qwen4ExpGgufMeta,
+    examined: &HashSet<&str>,
+) -> Vec<TensorDiagnostic> {
+    let mut reported = HashSet::new();
+    names
+        .iter()
+        .copied()
+        .filter(|n| !examined.contains(n) && !is_nextn_name(n))
+        .filter_map(|n| Some((n, map_gguf_tensor(n, meta)?)))
+        .filter(|(_, fam)| *fam != TensorFamily::Mtp)
+        .filter(|(n, _)| reported.insert(*n))
+        .map(|(n, fam)| {
+            let msg = format!(
+                "tensor {n} maps to the {fam:?} family but no LAYOUT-001 check reads it (its \
+                 merged form is present, or the contract has no shape for it); a load ignores it"
+            );
+            TensorDiagnostic::named(n, TensorIssue::Unchecked, msg)
+        })
+        .collect()
+}
+
 fn dry_run_of(tensors: &[&TensorInfo], meta: Qwen4ExpGgufMeta) -> Result<Qwen4ExpDryRun> {
     let names: Vec<&str> = tensors.iter().map(|t| t.name.as_str()).collect();
     let mut family_counts = BTreeMap::new();
@@ -1569,6 +1621,7 @@ fn dry_run_of(tensors: &[&TensorInfo], meta: Qwen4ExpGgufMeta) -> Result<Qwen4Ex
     // In sink mode every check records and returns Ok, so the walk covers every tensor.
     walk_contract(&s, &meta)?;
     let mut diagnostics = name_diagnostics(&names, &meta);
+    diagnostics.extend(unchecked_diagnostics(&names, &meta, &s.examined.borrow()));
     diagnostics.extend(s.sink.map(RefCell::into_inner).unwrap_or_default());
     Ok(Qwen4ExpDryRun {
         layers: layer_plan(&meta),
@@ -1587,14 +1640,19 @@ fn dry_run_of(tensors: &[&TensorInfo], meta: Qwen4ExpGgufMeta) -> Result<Qwen4Ex
 /// and adds the name-level findings (duplicates, MTP tensors, unmapped names). The MTP
 /// refusal is not lifted: MTP tensors are reported as [`TensorIssue::Mtp`] and make the run
 /// unclean, so [`Qwen4ExpDryRun::into_result`] refuses whenever a load would. It is also
-/// stricter than a load in one way: it refuses [`TensorIssue::Unmapped`] names, which a load
-/// never looks up and so accepts.
+/// stricter than a load in two ways: it refuses [`TensorIssue::Unmapped`] names and
+/// [`TensorIssue::Unchecked`] names (mapped, but read by no shape check). A load never looks
+/// either up and so accepts them. Every tensor-table entry therefore either passes a shape
+/// check or carries a finding.
 ///
 /// # Errors
 /// Only a header that cannot be read (not qwen4exp, a missing or malformed key, no
-/// `token_embd.weight`): without hyperparameters there is no contract to check.
+/// `token_embd.weight`): without hyperparameters there is no contract to check. As in a load,
+/// a file that carries `blk.N.nextn.*` tensors is refused with `QWEN4EXP-MTP-REFUSED` ahead of
+/// the header error, so the two entry points return the same error on the same file.
 pub fn dry_run_qwen4exp_gguf(model: &GGUFModel) -> Result<Qwen4ExpDryRun> {
-    let meta = Qwen4ExpGgufMeta::from_model(model)?;
+    let names: Vec<&str> = model.tensors.iter().map(|t| t.name.as_str()).collect();
+    let meta = meta_or_nextn_refusal(&names, Qwen4ExpGgufMeta::from_model(model))?;
     let tensors: Vec<&TensorInfo> = model.tensors.iter().collect();
     dry_run_of(&tensors, meta)
 }
