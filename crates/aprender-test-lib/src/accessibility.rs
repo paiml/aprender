@@ -451,26 +451,38 @@ fn read_token<'a>(text: &'a str, start: usize, it: &mut CharIt<'_>, stops: &str)
     &text[start..end]
 }
 
+fn skip_attr_sep(it: &mut CharIt<'_>) -> (bool, bool) {
+    let mut had_ws = false;
+    let mut last_slash = false;
+    while let Some((_, c)) = it.next_if(|&(_, c)| c.is_whitespace() || c == '/') {
+        had_ws |= c.is_whitespace();
+        last_slash = c == '/';
+    }
+    (had_ws, last_slash)
+}
+
 /// Optional `= value` after a name; empty when valueless. A quote opens a
-/// quoted value only here, right after `=`.
-fn read_attr_value(it: &mut CharIt<'_>) -> String {
+/// quoted value only here, right after `=`. Returns `(value, unquoted)`.
+fn read_attr_value(it: &mut CharIt<'_>) -> (String, bool) {
     skip_while(it, char::is_whitespace);
     if it.next_if(|&(_, c)| c == '=').is_none() {
-        return String::new();
+        return (String::new(), false);
     }
     skip_while(it, char::is_whitespace);
     let mut value = String::new();
-    if let Some((_, q)) = it.next_if(|&(_, c)| c == '"' || c == '\'') {
+    let unquoted = if let Some((_, q)) = it.next_if(|&(_, c)| c == '"' || c == '\'') {
         for (_, c) in it.by_ref() {
             if c == q {
                 break;
             }
             value.push(c);
         }
+        false
     } else {
         read_unquoted(it, &mut value);
-    }
-    value
+        true
+    };
+    (value, unquoted)
 }
 
 /// Unquoted value: runs to whitespace or `>` (apostrophes and quotes are
@@ -490,9 +502,10 @@ fn read_unquoted(it: &mut CharIt<'_>, value: &mut String) {
 
 /// One step of the attribute tokenizer.
 enum AttrStep<'a> {
-    Attr(&'a str, String),
-    /// Reached the `>` that ends the tag (not consumed).
-    Close,
+    Attr(&'a str, String, bool),
+    /// Reached the `>` that ends the tag (not consumed): `(had_ws, last_slash)`
+    /// record whether whitespace intervened and whether `/` immediately preceded `>`.
+    Close(bool, bool),
     /// Ran out of text (an unterminated quote, or no `>`).
     Eof,
 }
@@ -501,19 +514,20 @@ enum AttrStep<'a> {
 /// single-quoted or bare value. Every check reads attributes through it.
 fn next_attr<'a>(attrs: &'a str, it: &mut CharIt<'_>) -> AttrStep<'a> {
     loop {
-        skip_while(it, |c| c.is_whitespace() || c == '/');
+        let (had_ws, last_slash) = skip_attr_sep(it);
         let Some(&(start, c)) = it.peek() else {
             return AttrStep::Eof;
         };
         if c == '>' {
-            return AttrStep::Close;
+            return AttrStep::Close(had_ws, last_slash);
         }
         let name = read_token(attrs, start, it, "=/>");
         if name.is_empty() {
             it.next(); // stray `=`: guarantee progress
             continue;
         }
-        return AttrStep::Attr(name, read_attr_value(it));
+        let (value, unquoted) = read_attr_value(it);
+        return AttrStep::Attr(name, value, unquoted);
     }
 }
 
@@ -521,7 +535,7 @@ fn next_attr<'a>(attrs: &'a str, it: &mut CharIt<'_>) -> AttrStep<'a> {
 /// A name inside another attribute's quoted value never matches.
 fn markup_attr(attrs: &str, name: &str) -> Option<String> {
     let mut it = attrs.char_indices().peekable();
-    while let AttrStep::Attr(n, v) = next_attr(attrs, &mut it) {
+    while let AttrStep::Attr(n, v, _) = next_attr(attrs, &mut it) {
         if n.eq_ignore_ascii_case(name) {
             return Some(v);
         }
@@ -541,6 +555,22 @@ struct Tag<'a> {
     in_foreign: bool,
 }
 
+/// Scan a tag's attributes up to `>`, returning `Some(self_closing)` per HTML5
+/// rules (`/` immediately after an unquoted attribute value is part of that
+/// value, not a self-closing marker), or `None` on EOF.
+fn scan_tag_attrs(html: &str, it: &mut CharIt<'_>) -> Option<bool> {
+    let mut last_unquoted = false;
+    loop {
+        match next_attr(html, it) {
+            AttrStep::Attr(_, _, unquoted) => last_unquoted = unquoted,
+            AttrStep::Eof => return None,
+            AttrStep::Close(had_ws, last_slash) => {
+                return Some(last_slash && (had_ws || !last_unquoted));
+            }
+        }
+    }
+}
+
 /// Read one tag whose `<` is at `start`; `it` is just after the `<`.
 fn read_tag<'a>(html: &'a str, start: usize, it: &mut CharIt<'_>) -> Option<Tag<'a>> {
     let closing = it.next_if(|&(_, c)| c == '/').is_some();
@@ -550,13 +580,7 @@ fn read_tag<'a>(html: &'a str, start: usize, it: &mut CharIt<'_>) -> Option<Tag<
     }
     let name = read_token(html, ns, it, "/>").to_ascii_lowercase();
     let attrs_start = it.peek().map_or(html.len(), |&(i, _)| i);
-    loop {
-        match next_attr(html, it) {
-            AttrStep::Attr(..) => {}
-            AttrStep::Eof => return None,
-            AttrStep::Close => break,
-        }
-    }
+    let self_close = scan_tag_attrs(html, it)?;
     let gt = it.next()?.0;
     let attrs = &html[attrs_start..gt];
     Some(Tag {
@@ -566,7 +590,7 @@ fn read_tag<'a>(html: &'a str, start: usize, it: &mut CharIt<'_>) -> Option<Tag<
         start,
         end: gt + 1,
         closing,
-        self_closing: !closing && attrs.trim_end().ends_with('/'),
+        self_closing: !closing && self_close,
         in_foreign: false,
     })
 }
@@ -3835,5 +3859,47 @@ mod seo_and_category_score_tests {
                 .any(|i| i.wcag_code == "4.1.2"),
             "inner foreign </template> must not end outer HTML <template>"
         );
+    }
+
+    #[test]
+    fn self_closing_unquoted_slash_follows_html5_rules() {
+        let cases = [
+            ("<svg x=/a/>", false),
+            ("<div data-path=a/b/>", false),
+            ("<img src=/foo/bar/>", false),
+            ("<svg x=/>", false),
+            ("<svg x=/a//>", false),
+            ("<svg / >", false),
+            ("</svg/>", false),
+            (r#"<svg x="a/"/>"#, true),
+            ("<svg x='a/'/>", true),
+            ("<svg x=/a/ />", true),
+            ("<svg disabled/>", true),
+            ("<svg/>", true),
+            ("<svg />", true),
+        ];
+        for (html, want_self_closing) in cases {
+            let tags = scan_tags(html);
+            assert_eq!(tags.len(), 1, "expected 1 tag for {html}");
+            assert_eq!(
+                tags[0].self_closing, want_self_closing,
+                "self_closing mismatch for {html}"
+            );
+        }
+
+        // `<svg x=/a/>` is NOT self-closing, so `<title>` inside it is foreign,
+        // whereas `<svg x="a/"/>` and `<svg/>` ARE self-closing so `<title>` is HTML.
+        let open_svg = scan_tags("<svg x=/a/><title>SVG</title></svg>");
+        assert!(open_svg.iter().any(|t| t.name == "title" && t.in_foreign));
+        for self_closed in [
+            r#"<svg x="a/"/><title>Doc</title>"#,
+            "<svg/><title>Doc</title>",
+        ] {
+            let tags = scan_tags(self_closed);
+            assert!(
+                tags.iter().any(|t| t.name == "title" && !t.in_foreign),
+                "title after self-closed svg must be HTML: {self_closed}"
+            );
+        }
     }
 }
