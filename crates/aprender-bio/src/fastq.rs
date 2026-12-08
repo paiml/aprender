@@ -45,7 +45,13 @@ pub fn parse(text: &str) -> Result<Vec<FastqRecord>, FastqError> {
     for (index, chunk) in lines.chunks(4).enumerate() {
         let start = index * 4 + 1;
         match chunk {
-            [h, s, p, q] => records.push(record(start, h, s, p, q)?),
+            [h, s, p, q] => records.push(record(
+                start,
+                h.as_bytes(),
+                s.as_bytes(),
+                p.as_bytes(),
+                q.as_bytes(),
+            )?),
             _ => return Err(refuse(start, "FASTQ_RECORD_LINES")),
         }
     }
@@ -61,11 +67,12 @@ pub fn format_records(records: &[FastqRecord]) -> Result<String, FastqError> {
     let mut out = String::new();
     for (index, rec) in records.iter().enumerate() {
         let header = format!("@{}", rec.name);
-        // A lossy conversion only adds non-ASCII bytes, which `record` refuses.
-        let seq = String::from_utf8_lossy(&rec.seq);
-        let qual = String::from_utf8_lossy(&rec.qual);
-        record(index * 4 + 1, &header, &seq, "+", &qual)?;
-        for line in [header.as_str(), &seq, "+", &qual] {
+        record(index * 4 + 1, header.as_bytes(), &rec.seq, b"+", &rec.qual)?;
+        let seq =
+            std::str::from_utf8(&rec.seq).map_err(|_| refuse(index * 4 + 2, "FASTQ_NON_ASCII"))?;
+        let qual =
+            std::str::from_utf8(&rec.qual).map_err(|_| refuse(index * 4 + 4, "FASTQ_NON_ASCII"))?;
+        for line in [header.as_str(), seq, "+", qual] {
             out.push_str(line);
             out.push('\n');
         }
@@ -79,8 +86,8 @@ fn refuse(line: usize, rule: &'static str) -> FastqError {
 
 /// Only the header may carry a space, and only an interior one: a trailing
 /// space in a header is refused. Tab, CR and LF are refused everywhere.
-fn check_line(line: usize, raw: &str, allow_space: bool) -> Result<(), FastqError> {
-    for b in raw.bytes() {
+fn check_bytes(line: usize, raw: &[u8], allow_space: bool) -> Result<(), FastqError> {
+    for &b in raw {
         match b {
             b'\t' | b'\r' | b'\n' => return Err(refuse(line, "FASTQ_WHITESPACE")),
             b' ' if !allow_space => return Err(refuse(line, "FASTQ_WHITESPACE")),
@@ -89,46 +96,48 @@ fn check_line(line: usize, raw: &str, allow_space: bool) -> Result<(), FastqErro
             _ => {}
         }
     }
-    if allow_space && raw.ends_with(' ') {
+    if allow_space && raw.ends_with(b" ") {
         return Err(refuse(line, "FASTQ_WHITESPACE"));
     }
     Ok(())
 }
 
-fn record(start: usize, h: &str, s: &str, p: &str, q: &str) -> Result<FastqRecord, FastqError> {
+fn record(start: usize, h: &[u8], s: &[u8], p: &[u8], q: &[u8]) -> Result<FastqRecord, FastqError> {
     let (seq_line, plus_line, qual_line) = (start + 1, start + 2, start + 3);
-    check_line(start, h, true)?;
-    let Some(name) = h.strip_prefix('@') else {
+    check_bytes(start, h, true)?;
+    let Some(name_bytes) = h.strip_prefix(b"@") else {
         return Err(refuse(start, "FASTQ_HEADER"));
     };
-    if name.is_empty() {
+    if name_bytes.is_empty() {
         return Err(refuse(start, "FASTQ_EMPTY_FIELD"));
     }
-    if name.starts_with(' ') {
+    if name_bytes.starts_with(b" ") {
         return Err(refuse(start, "FASTQ_WHITESPACE"));
     }
-    check_line(seq_line, s, false)?;
+    check_bytes(seq_line, s, false)?;
     if s.is_empty() {
         return Err(refuse(seq_line, "FASTQ_EMPTY_FIELD"));
     }
-    if !s.bytes().all(|b| b.is_ascii_alphabetic()) {
+    if !s.iter().all(u8::is_ascii_alphabetic) {
         return Err(refuse(seq_line, "FASTQ_SEQUENCE_BYTE"));
     }
-    check_line(plus_line, p, true)?;
-    if !(p == "+" || p.strip_prefix('+') == Some(name)) {
+    check_bytes(plus_line, p, true)?;
+    if !(p == b"+" || p.strip_prefix(b"+") == Some(name_bytes)) {
         return Err(refuse(plus_line, "FASTQ_SEPARATOR"));
     }
-    check_line(qual_line, q, false)?;
+    check_bytes(qual_line, q, false)?;
     if q.is_empty() {
         return Err(refuse(qual_line, "FASTQ_EMPTY_FIELD"));
     }
     if q.len() != s.len() {
         return Err(refuse(qual_line, "FASTQ_LENGTH_MISMATCH"));
     }
+    let name =
+        String::from_utf8(name_bytes.to_vec()).map_err(|_| refuse(start, "FASTQ_NON_ASCII"))?;
     Ok(FastqRecord {
-        name: name.to_owned(),
-        seq: s.as_bytes().to_vec(),
-        qual: q.as_bytes().to_vec(),
+        name,
+        seq: s.to_vec(),
+        qual: q.to_vec(),
     })
 }
 
@@ -277,9 +286,11 @@ mod tests {
             (rec("r", b"", b""), 6, "FASTQ_EMPTY_FIELD"),
             (rec("r", b"A-", b"II"), 6, "FASTQ_SEQUENCE_BYTE"),
             (rec("r", b"A\xFF", b"II"), 6, "FASTQ_NON_ASCII"),
+            (rec("r", b"A\xFF", b"I"), 6, "FASTQ_NON_ASCII"),
             (rec("r", b"AC", b"I\n"), 8, "FASTQ_WHITESPACE"),
             (rec("r", b"A", b"\x00"), 8, "FASTQ_CONTROL_BYTE"),
             (rec("r", b"A", b"\xFF"), 8, "FASTQ_NON_ASCII"),
+            (rec("r", b"A", b"I\xFF"), 8, "FASTQ_NON_ASCII"),
             (rec("r", b"AC", b"I"), 8, "FASTQ_LENGTH_MISMATCH"),
         ] {
             let got = format_records(&[good.clone(), bad.clone()]);
