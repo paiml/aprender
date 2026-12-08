@@ -97,9 +97,10 @@ falsification_conditions:
 
   - id: FALSIFY-AUTH-002
     description: >
-      A valid bearer token (one whose SHA-256 hash equals the configured
-      hash) is accepted on every protected route. Hash comparison happens
-      AFTER the bearer is hashed — the configured hash is never compared
+      A valid API key (presented via `Authorization: Bearer <key>` or
+      `x-api-key: <key>`, whose SHA-256 hash equals the configured hash)
+      is accepted on every protected route. Hash comparison happens
+      AFTER the key is hashed — the configured hash is never compared
       against plaintext.
     test_file: crates/apr-cli/tests/falsify_auth_002.rs
     test_name: valid_bearer_passes_on_every_route
@@ -162,7 +163,7 @@ falsification_tests:
     prediction: "valid_bearer_passes_on_every_route passes; it fails when a correct key is refused on any route"
     test: "cargo test -p apr-cli --test falsify_auth_002 valid_bearer_passes_on_every_route"
   - id: FALSIFY-APR-SERVE-API-KEY-AUTH-003
-    rule: "a valid x-api-key header is accepted on every protected route and a wrong x-api-key returns 401 with error=unauthorized and WWW-Authenticate: Bearer"
-    prediction: "valid_x_api_key_passes_on_every_route and wrong_x_api_key_returns_401_on_every_route pass under default features (which enable inference)"
-    test: "cargo test -p apr-cli --test falsify_auth_001 --test falsify_auth_002 x_api_key"
+    rule: "[condition FALSIFY-AUTH-001, FALSIFY-AUTH-002] a valid x-api-key header is accepted on every protected route and a wrong x-api-key returns 401 with error=unauthorized and WWW-Authenticate: Bearer"
+    prediction: "x_api_key_header_is_accepted, middleware_reads_x_api_key_header, wrong_x_api_key_returns_401_on_every_route, and valid_x_api_key_passes_on_every_route all pass"
+    test: "cargo test -p apr-cli --features inference --lib --test falsify_auth_001 --test falsify_auth_002 -- x_api_key"
     if_fails: "apply() no longer reads x-api-key, or check_headers accepts a value whose digest differs from the configured hash"

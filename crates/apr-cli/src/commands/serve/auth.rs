@@ -121,12 +121,7 @@ impl AuthGate {
     /// return `false`.
     #[must_use]
     pub fn check_bearer(&self, header: Option<&str>) -> bool {
-        let Some(expected) = self.expected_hash.as_ref() else {
-            return true;
-        };
-        header
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .is_some_and(|token| digest_eq(expected, token))
+        self.check_headers(header, None)
     }
 
     /// Verify the two header values a client may carry the key in.
