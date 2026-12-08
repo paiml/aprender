@@ -26,7 +26,7 @@ use crate::domains::physics::{
     RK4Integrator, VerletIntegrator,
 };
 use crate::engine::state::Vec3;
-use crate::error::SimResult;
+use crate::error::{SimError, SimResult};
 
 /// Simulation time representation.
 ///
@@ -119,6 +119,36 @@ impl std::fmt::Display for SimTime {
     }
 }
 
+/// Build the named integrator. An unimplemented name is refused, never substituted.
+fn integrator_for(kind: &IntegratorType) -> SimResult<Box<dyn Integrator + Send + Sync>> {
+    let name = match kind {
+        IntegratorType::Euler => return Ok(Box::new(EulerIntegrator::new())),
+        IntegratorType::Verlet => return Ok(Box::new(VerletIntegrator::new())),
+        IntegratorType::Rk4 => return Ok(Box::new(RK4Integrator::new())),
+        IntegratorType::Rk78 => "rk78",
+        IntegratorType::SymplecticEuler => "symplectic-euler",
+    };
+    Err(SimError::config(format!(
+        "integrator '{name}' is not implemented; use 'euler', 'verlet' or 'rk4'"
+    )))
+}
+
+/// Build the force field of the named physics engine. Same rule as [`integrator_for`].
+fn force_field_for(engine: &ConfigPhysicsEngine) -> SimResult<Box<dyn ForceField + Send + Sync>> {
+    let name = match engine {
+        ConfigPhysicsEngine::RigidBody => return Ok(Box::new(GravityField::default())),
+        // Default mu=1.0 for now
+        ConfigPhysicsEngine::Orbital => {
+            return Ok(Box::new(CentralForceField::new(1.0, Vec3::zero())))
+        }
+        ConfigPhysicsEngine::Fluid => "fluid",
+        ConfigPhysicsEngine::Discrete => "discrete",
+    };
+    Err(SimError::config(format!(
+        "physics engine '{name}' is not implemented; use 'rigid-body' or 'orbital'"
+    )))
+}
+
 /// Main simulation engine.
 ///
 /// Coordinates all subsystems:
@@ -150,7 +180,8 @@ impl SimEngine {
     ///
     /// # Errors
     ///
-    /// Returns error if configuration validation fails.
+    /// Returns [`SimError::Config`] if physics is enabled and the configured
+    /// integrator or physics engine is not implemented here.
     pub fn new(config: SimConfig) -> SimResult<Self> {
         let seed = config.reproducibility.seed;
         let rng = SimRng::new(seed);
@@ -159,20 +190,8 @@ impl SimEngine {
 
         // Initialize Physics Engine based on config
         let physics = if config.domains.physics.enabled {
-            let integrator: Box<dyn Integrator + Send + Sync> =
-                match config.domains.physics.integrator.integrator_type {
-                    IntegratorType::Euler => Box::new(EulerIntegrator::new()),
-                    IntegratorType::Rk4 => Box::new(RK4Integrator::new()),
-                    // Default to Verlet for Verlet, Rk78, SymplecticEuler, etc.
-                    _ => Box::new(VerletIntegrator::new()),
-                };
-
-            let force_field: Box<dyn ForceField + Send + Sync> = match config.domains.physics.engine
-            {
-                ConfigPhysicsEngine::Orbital => Box::new(CentralForceField::new(1.0, Vec3::zero())), // Default mu=1.0 for now
-                // Default to GravityField for RigidBody, Fluid, Discrete, etc.
-                _ => Box::new(GravityField::default()),
-            };
+            let integrator = integrator_for(&config.domains.physics.integrator.integrator_type)?;
+            let force_field = force_field_for(&config.domains.physics.engine)?;
 
             Some(PhysicsEngine::new_boxed(force_field, integrator))
         } else {
@@ -487,5 +506,94 @@ mod tests {
         let result = engine.run_until(|_state| true);
         assert!(result.is_ok());
         assert_eq!(engine.current_time(), SimTime::ZERO);
+    }
+
+    fn physics_config(line: &str) -> SimConfig {
+        let yaml = format!("reproducibility:\n  seed: 42\ndomains:\n  physics:\n    {line}\n");
+        SimConfig::from_yaml(&yaml).expect(line)
+    }
+
+    /// Every value of a config enum. The match is built from the same list, so
+    /// a new variant does not compile until it is listed here, and so tested.
+    macro_rules! every_variant {
+        ($ty:ident: $($variant:ident),+) => {{
+            let all = [$($ty::$variant),+];
+            match all[0] {
+                $($ty::$variant)|+ => {}
+            }
+            all
+        }};
+    }
+
+    /// The only values `SimEngine::new` refuses, spelled as in YAML.
+    const REFUSED: [&str; 4] = ["rk78", "symplectic-euler", "fluid", "discrete"];
+
+    /// `(name, YAML line)` for every integrator and every physics engine.
+    fn every_physics_choice() -> Vec<(String, String)> {
+        fn name<T: serde::Serialize>(value: &T) -> String {
+            let yaml = serde_yaml::to_string(value).expect("unit variant");
+            yaml.trim().to_owned()
+        }
+        let integrators = every_variant!(IntegratorType: Euler, Verlet, Rk4, Rk78, SymplecticEuler)
+            .map(|kind| {
+                let name = name(&kind);
+                let line = format!("integrator: {{ integrator_type: {name} }}");
+                (name, line)
+            });
+        let engines = every_variant!(ConfigPhysicsEngine: RigidBody, Orbital, Fluid, Discrete).map(
+            |engine| {
+                let name = name(&engine);
+                let line = format!("engine: {name}");
+                (name, line)
+            },
+        );
+        integrators.into_iter().chain(engines).collect()
+    }
+
+    #[test]
+    fn test_sim_engine_refuses_unimplemented_choice_by_name() {
+        let (refused, _): (Vec<_>, Vec<_>) = every_physics_choice()
+            .into_iter()
+            .partition(|(name, _)| REFUSED.contains(&name.as_str()));
+        assert_eq!(refused.len(), REFUSED.len(), "{refused:?}");
+
+        for (name, line) in refused {
+            let config = physics_config(&line);
+            assert!(config.domains.physics.enabled, "{line}");
+            let err = SimEngine::new(config).err().expect(&line);
+            assert!(matches!(err, SimError::Config { .. }), "{line}: {err}");
+            assert!(
+                err.to_string().contains(&format!("'{name}'")),
+                "{line}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_sim_engine_accepts_implemented_choices() {
+        for (name, line) in every_physics_choice() {
+            if !REFUSED.contains(&name.as_str()) {
+                let engine = SimEngine::new(physics_config(&line)).expect(&line);
+                assert!(engine.physics.is_some(), "{line}");
+            }
+        }
+        // Physics off: nothing is built, so nothing is substituted.
+        let off = physics_config("enabled: false\n    engine: fluid");
+        assert!(SimEngine::new(off).is_ok());
+    }
+
+    #[test]
+    fn test_sim_engine_default_config_builds_physics() {
+        let config = SimConfig::default();
+        let physics = &config.domains.physics;
+        assert!(physics.enabled);
+        assert!(matches!(physics.engine, ConfigPhysicsEngine::RigidBody));
+        assert!(matches!(
+            physics.integrator.integrator_type,
+            IntegratorType::Verlet
+        ));
+
+        let engine = SimEngine::new(config).expect("default config");
+        assert!(engine.physics.is_some());
     }
 }
