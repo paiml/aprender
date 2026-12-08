@@ -1738,3 +1738,39 @@ fn qwen4_dry_run_ple_free_header_needs_no_engram() {
     assert!(r.layers.iter().all(|l| !l.ple));
     assert_eq!(r.family_counts.get(&TensorFamily::PerLayerEmbedding), None);
 }
+
+#[test]
+fn qwen4_dry_run_ple_header_without_engram_reports_it_missing() {
+    // The PLE group is in the header, so `check_engram` must find the engram; with it gone
+    // the dry run records one Missing finding and the load refuses with the same text.
+    let mut f = fixture_without_mtp();
+    f.tensors.retain(|t| t.0 != ENGRAM_TENSOR);
+    let r = dry(&f);
+    assert_eq!(
+        kinds_of(&r),
+        vec![(ENGRAM_TENSOR.to_string(), TensorIssue::Missing)]
+    );
+    let d = &r.diagnostics[0];
+    assert!(d.expected.is_none() && d.found.is_none(), "{d:?}");
+    assert_eq!(
+        d.message,
+        format!("missing required tensor {ENGRAM_TENSOR}")
+    );
+    let load = err_text(load_qwen4exp_gguf(&f.model()));
+    assert_eq!(load, refuse(d.message.clone()).to_string());
+}
+
+#[test]
+fn qwen4_dry_run_without_token_embd_is_an_error_not_a_finding() {
+    // `n_vocab` comes from `token_embd.weight`, so without it there is no header to check
+    // against: the dry run errors (as documented) instead of returning a Missing finding.
+    let mut f = fixture_without_mtp();
+    f.tensors.retain(|t| t.0 != "token_embd.weight");
+    let msg = err_text(dry_run_qwen4exp_gguf(&f.model()));
+    assert!(
+        msg.contains("missing required tensor token_embd.weight"),
+        "{msg}"
+    );
+    let load = err_text(load_qwen4exp_gguf(&f.model()));
+    assert_eq!(load, msg);
+}
