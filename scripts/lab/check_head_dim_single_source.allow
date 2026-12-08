@@ -3,6 +3,9 @@
 # (default 1); a repeated (path, text) pair is an error, so use the count column.
 # status: legacy | known-defect #NNNN (anything else, or none, is an error).
 # A NEW site is red; an entry with unused count is red (remove or lower it).
+# Note: LAB-only allowlist (scripts/lab/, non-gating). Multi-line chains like
+# `.hidden_dim\n.checked_div(...)` normalize with a single space. All 7
+# `known-defect #7285` rows were resolved on main by #8124, #8134, and #8144.
 crates/aprender-serve/src/apr/cuda_model_init.rs	hidden_dim / num_heads	legacy
 crates/aprender-serve/src/apr/cuda_streaming_weights.rs	hidden_dim / num_heads	legacy
 crates/aprender-serve/src/apr/forward_cuda.rs	let head_dim = hidden_dim / num_heads;	legacy
