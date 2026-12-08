@@ -1409,6 +1409,14 @@ fn gguf_qwen4_non_canonical_header_is_refused_naming_each_key() {
         let m = meta.profile_mismatches(Qwen4Variant::A3b35b);
         assert_eq!(m.len(), 1, "{k}: {m:?}");
         assert_eq!(m[0].key, key, "{k}");
+        if key == "ple_layer_ids" {
+            assert!(
+                m[0].expected.contains("0-based GGUF qwen4exp.ple.layers")
+                    && m[0].expected.contains("HF ple_layer_ids=[2]"),
+                "expected message should clarify both conventions: {}",
+                m[0].expected
+            );
+        }
         assert_eq!(meta.variant(), None, "{k}");
         let msg = err_text(verify_qwen4_a3b_gguf(&f.model(), 4096));
         assert!(msg.contains(CONFIG_MISMATCH_ID), "{k}: {msg}");
@@ -2112,18 +2120,26 @@ fn qwen4_dry_run_split_set_reports_cross_shard_duplicates_and_missing_engram() {
 #[test]
 fn qwen4_dry_run_split_set_refuses_framing_errors_and_keeps_mtp_precedence() {
     assert!(err_text(dry_run_qwen4exp_split_set(&[])).contains("split.count"));
-    let (mut a, b) = split_pair();
+    // Repeated `split.no` is refused by `order_shards`.
+    let (a, mut b) = split_pair();
+    let total = (a.tensors.len() + b.tensors.len()) as i32;
+    split_kvs(&mut b, 0, 2, total);
+    assert!(err_text(dry_run_qwen4exp_split_set(&[a.model(), b.model()])).contains("split.no"));
+    // Both shards agree on a wrong `split.tensors.count` -> total-count check fires.
+    let (mut a, mut b) = split_pair();
     split_kvs(&mut a, 0, 2, 9999);
+    split_kvs(&mut b, 1, 2, 9999);
+    let msg = err_text(dry_run_qwen4exp_split_set(&[a.model(), b.model()]));
     assert!(
-        err_text(dry_run_qwen4exp_split_set(&[a.model(), b.model()]))
-            .contains("split.tensors.count")
+        msg.contains("split.tensors.count is 9999") && msg.contains("but the shards hold"),
+        "{msg}"
     );
-    // Disagreement on a later shard (shard 1) is also refused.
+    // Disagreement on a later shard (shard 1) is refused before the total-count check.
     let (a, mut b) = split_pair();
     split_kvs(&mut b, 1, 2, 9999);
     let msg = err_text(dry_run_qwen4exp_split_set(&[a.model(), b.model()]));
     assert!(
-        msg.contains("split.tensors.count") && msg.contains("shard 1"),
+        msg.contains("split.tensors.count disagrees") && msg.contains("shard 1"),
         "{msg}"
     );
     // Broken shard-0 header with MTP tensors still reports QWEN4EXP-MTP-REFUSED first.

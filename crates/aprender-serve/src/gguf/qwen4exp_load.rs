@@ -1691,6 +1691,7 @@ pub fn dry_run_qwen4exp_gguf(model: &GGUFModel) -> Result<Qwen4ExpDryRun> {
 /// MTP refusal taking precedence over a broken header, matching [`dry_run_qwen4exp_gguf`]).
 pub fn dry_run_qwen4exp_split_set(shards: &[GGUFModel]) -> Result<Qwen4ExpDryRun> {
     let ordered = order_shards(shards)?;
+    // `order_shards(&[])` returns `Ok(vec![])`, so this guard is live and tested by `&[]`.
     let first = ordered
         .first()
         .ok_or_else(|| refuse("an empty shard set has no split.count".to_string()))?;
