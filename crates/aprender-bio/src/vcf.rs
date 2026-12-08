@@ -329,12 +329,7 @@ fn parse_pos(field: &str) -> Result<u64, Rule> {
 }
 
 /// Splits a non-missing list, refusing empty items and duplicates.
-fn split_unique<'a>(
-    field: &'a str,
-    sep: char,
-    invalid: Rule,
-    dup: Rule,
-) -> Result<Vec<&'a str>, Rule> {
+fn split_unique(field: &str, sep: char, invalid: Rule, dup: Rule) -> Result<Vec<&str>, Rule> {
     let mut seen = HashSet::new();
     let mut items = Vec::new();
     for item in field.split(sep) {
