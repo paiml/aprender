@@ -8,7 +8,7 @@ use simular_yaml::binary_ir::{
     BinaryWall, ExprOp, SimRuntimeIr,
 };
 
-use crate::url_codec::{parse_decimal_f64, push_f64_trim};
+use crate::url_codec::{parse_decimal_f64, push_f64_yaml};
 
 /// Visual primitive geometry for a rendered entity.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -420,11 +420,11 @@ impl StudioEngine for SimYamlStudioEngine {
             out.push_str("  ");
             push_yaml_quoted(&mut out, &p.name);
             out.push_str(": { value: ");
-            push_f64_trim(&mut out, p.value);
+            push_f64_yaml(&mut out, p.value);
             out.push_str(", min: ");
-            push_f64_trim(&mut out, p.min);
+            push_f64_yaml(&mut out, p.min);
             out.push_str(", max: ");
-            push_f64_trim(&mut out, p.max);
+            push_f64_yaml(&mut out, p.max);
             out.push_str(", unit: ");
             push_yaml_quoted(&mut out, &p.unit);
             out.push_str(" }\n");
@@ -592,7 +592,7 @@ fn replace_value_scalar(line: &str, value: f64) -> Option<String> {
     }
     let mut out = String::with_capacity(line.len() + 8);
     out.push_str(&line[..tok_start]);
-    push_f64_trim(&mut out, value);
+    push_f64_yaml(&mut out, value);
     out.push_str(&line[tok_end..]);
     Some(out)
 }
@@ -952,6 +952,48 @@ later:
         let doc = studio.export_yaml();
         assert!(doc.starts_with("sim_version: \"1.0\"\n"), "{doc}");
         assert!(doc.contains("\"restitution\": { value: 1,"), "{doc}");
+    }
+
+    /// Sub-1e-6 scientific parameters (e.g. G = 6.674e-11, eps = 1e-7) must
+    /// round-trip to the exact same `f64` through both generated and patched
+    /// YAML export, never rounding to `0`.
+    #[test]
+    fn export_yaml_preserves_small_scientific_parameters_and_reloads() {
+        let mut studio = rocket_studio();
+        studio.rt.params[0].value = 6.674e-11;
+        studio.rt.params[0].min = 1e-12;
+        studio.rt.params[0].max = 1e-9;
+        let doc = studio.export_yaml();
+        assert!(doc.contains("value: 6.674e-11,"), "{doc}");
+        assert!(doc.contains("min: 1e-12,"), "{doc}");
+        assert!(doc.contains("max: 1e-9,"), "{doc}");
+
+        let integ = ROCKET_YAML.find("integrator:").expect("integrator");
+        let params = ROCKET_YAML.find("parameters:").expect("parameters");
+        let state = ROCKET_YAML.find("state:").expect("state");
+        let full = format!(
+            "{doc}seed: 42\n{}{}",
+            &ROCKET_YAML[integ..params],
+            &ROCKET_YAML[state..]
+        );
+        let reloaded = SimManifest::from_yaml_str(&full).expect("small-param YAML reloads");
+        let name = &studio.rt.params[0].name;
+        assert_eq!(reloaded.parameters[name].value, 6.674e-11);
+        assert_eq!(reloaded.parameters[name].min, 1e-12);
+        assert_eq!(reloaded.parameters[name].max, 1e-9);
+
+        // Base-YAML patch path (`replace_value_scalar`) also preserves small magnitudes.
+        let mut patched_studio = rocket_studio();
+        patched_studio.set_base_yaml(String::from(ROCKET_YAML));
+        assert!(patched_studio.set_param("ve1", 6.674e-11));
+        assert!(patched_studio.set_param("g0", 1e-7));
+        let patched = patched_studio.export_yaml();
+        assert!(patched.contains("value: 6.674e-11,"), "{patched}");
+        assert!(patched.contains("value: 1e-7,"), "{patched}");
+        let reloaded_patched =
+            SimManifest::from_yaml_str(&patched).expect("patched small-param YAML reloads");
+        assert_eq!(reloaded_patched.parameters["ve1"].value, 6.674e-11);
+        assert_eq!(reloaded_patched.parameters["g0"].value, 1e-7);
     }
 
     /// A corrupt embedded spec still mounts the demo, but reports why.

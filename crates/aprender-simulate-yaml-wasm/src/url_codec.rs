@@ -9,6 +9,7 @@
 //! - Rejects `NaN`, `±Inf`, empty keys, and malformed `cam=` payloads.
 //! - Canonicalizes `-0.0` to `+0.0`.
 
+use core::cmp::Ordering;
 use core::fmt;
 
 use crate::maya_camera::{canon_zero, Camera2D, Camera3D};
@@ -416,6 +417,337 @@ fn push_whole_f64(out: &mut String, whole: f64) {
     }
 }
 
+/// Lean zero-`core::fmt::float` shortest-round-trip decimal formatter for YAML.
+///
+/// Emits the shortest decimal representation (Dragon4) that parses back to the
+/// exact same `f64` bit pattern, using scientific notation for magnitudes below
+/// `1e-4` or at/above `1e15` so small constants like `6.674e-11` never round to `0`.
+pub(crate) fn push_f64_yaml(out: &mut String, v: f64) {
+    if !v.is_finite() || v == 0.0 {
+        out.push('0');
+        return;
+    }
+    if v < 0.0 {
+        out.push('-');
+    }
+    let a = v.abs();
+    if a >= 1.0 && a < 1e15 && libm::trunc(a) == a {
+        push_u64(out, a as u64);
+        return;
+    }
+    let (digits, len, k) = dragon4_digits(a);
+    let exp = k - 1;
+    if (-4..15).contains(&exp) {
+        push_plain_decimal(out, &digits[..len], exp);
+    } else {
+        push_scientific_decimal(out, &digits[..len], exp);
+    }
+}
+
+fn push_plain_decimal(out: &mut String, digits: &[u8], exp: i32) {
+    if exp >= 0 {
+        let int_digits = (exp + 1) as usize;
+        for i in 0..int_digits {
+            let d = digits.get(i).copied().unwrap_or(0);
+            out.push((b'0' + d) as char);
+        }
+        if digits.len() > int_digits {
+            out.push('.');
+            for &d in &digits[int_digits..] {
+                out.push((b'0' + d) as char);
+            }
+        }
+    } else {
+        out.push_str("0.");
+        for _ in 0..((-exp - 1) as usize) {
+            out.push('0');
+        }
+        for &d in digits {
+            out.push((b'0' + d) as char);
+        }
+    }
+}
+
+fn push_scientific_decimal(out: &mut String, digits: &[u8], exp: i32) {
+    out.push((b'0' + digits[0]) as char);
+    if digits.len() > 1 {
+        out.push('.');
+        for &d in &digits[1..] {
+            out.push((b'0' + d) as char);
+        }
+    }
+    out.push('e');
+    if exp < 0 {
+        out.push('-');
+        push_u64(out, (-exp) as u64);
+    } else {
+        push_u64(out, exp as u64);
+    }
+}
+
+fn dragon4_digits(a: f64) -> ([u8; 20], usize, i32) {
+    let bits = a.to_bits();
+    let raw_exp = ((bits >> 52) & 0x7FF) as i32;
+    let raw_mant = bits & ((1_u64 << 52) - 1);
+    let (mant, e2, low_half) = if raw_exp == 0 {
+        (raw_mant, -1074, false)
+    } else {
+        (
+            raw_mant | (1_u64 << 52),
+            raw_exp - 1075,
+            raw_mant == 0 && raw_exp > 1,
+        )
+    };
+    let even = (mant & 1) == 0;
+    let mut r = bu_from_u64(mant);
+    let mut s = bu_from_u64(1);
+    let mut m_plus = bu_from_u64(1);
+    let mut m_minus = bu_from_u64(1);
+    let scale_shift = if low_half { 2 } else { 1 };
+    bu_shl(&mut r, scale_shift);
+    bu_shl(&mut s, scale_shift);
+    if low_half {
+        bu_shl(&mut m_plus, 1);
+    }
+    if e2 >= 0 {
+        let sh = e2 as u32;
+        bu_shl(&mut r, sh);
+        bu_shl(&mut m_plus, sh);
+        bu_shl(&mut m_minus, sh);
+    } else {
+        bu_shl(&mut s, (-e2) as u32);
+    }
+    let k = dragon4_scale(&mut r, &mut s, &mut m_plus, &mut m_minus, a, even);
+    let (digits, len) = dragon4_emit(r, &s, m_plus, m_minus, even);
+    (digits, len, k)
+}
+
+fn dragon4_scale(
+    r: &mut Vec<u32>,
+    s: &mut Vec<u32>,
+    m_plus: &mut Vec<u32>,
+    m_minus: &mut Vec<u32>,
+    a: f64,
+    even: bool,
+) -> i32 {
+    let mut k = libm::ceil(libm::log10(a)) as i32;
+    if k >= 0 {
+        bu_mul_pow10(s, k as u32);
+    } else {
+        let p = (-k) as u32;
+        bu_mul_pow10(r, p);
+        bu_mul_pow10(m_plus, p);
+        bu_mul_pow10(m_minus, p);
+    }
+    let hi = bu_add(r, m_plus);
+    while bu_ge(&hi, s, even) {
+        bu_mul_u32(s, 10);
+        k += 1;
+    }
+    loop {
+        let mut hi10 = bu_add(r, m_plus);
+        bu_mul_u32(&mut hi10, 10);
+        if bu_ge(&hi10, s, even) {
+            break;
+        }
+        bu_mul_u32(r, 10);
+        bu_mul_u32(m_plus, 10);
+        bu_mul_u32(m_minus, 10);
+        k -= 1;
+    }
+    k
+}
+
+fn dragon4_emit(
+    mut r: Vec<u32>,
+    s: &[u32],
+    mut m_plus: Vec<u32>,
+    mut m_minus: Vec<u32>,
+    even: bool,
+) -> ([u8; 20], usize) {
+    let mut digits = [0_u8; 20];
+    let mut len = 0_usize;
+    loop {
+        bu_mul_u32(&mut r, 10);
+        bu_mul_u32(&mut m_plus, 10);
+        bu_mul_u32(&mut m_minus, 10);
+        let mut d = 0_u8;
+        while bu_cmp(&r, s) != Ordering::Less {
+            bu_sub_assign(&mut r, s);
+            d += 1;
+        }
+        let low = bu_le(&r, &m_minus, even);
+        let hi = bu_add(&r, &m_plus);
+        let high = bu_ge(&hi, s, even);
+        if !low && !high {
+            digits[len] = d;
+            len += 1;
+        } else {
+            digits[len] = pick_final_digit(d, low, high, &r, s);
+            len += 1;
+            break;
+        }
+    }
+    (digits, len)
+}
+
+fn pick_final_digit(d: u8, low: bool, high: bool, r: &[u32], s: &[u32]) -> u8 {
+    if low && !high {
+        return d;
+    }
+    if !low && high {
+        return d + 1;
+    }
+    let mut r2 = r.to_vec();
+    bu_shl(&mut r2, 1);
+    match bu_cmp(&r2, s) {
+        Ordering::Less => d,
+        Ordering::Greater => d + 1,
+        Ordering::Equal => {
+            if d % 2 == 0 {
+                d
+            } else {
+                d + 1
+            }
+        }
+    }
+}
+
+fn bu_ge(a: &[u32], b: &[u32], inclusive: bool) -> bool {
+    match bu_cmp(a, b) {
+        Ordering::Greater => true,
+        Ordering::Equal => inclusive,
+        Ordering::Less => false,
+    }
+}
+
+fn bu_le(a: &[u32], b: &[u32], inclusive: bool) -> bool {
+    match bu_cmp(a, b) {
+        Ordering::Less => true,
+        Ordering::Equal => inclusive,
+        Ordering::Greater => false,
+    }
+}
+
+fn bu_from_u64(v: u64) -> Vec<u32> {
+    let lo = v as u32;
+    let hi = (v >> 32) as u32;
+    if hi != 0 {
+        vec![lo, hi]
+    } else if lo != 0 {
+        vec![lo]
+    } else {
+        Vec::new()
+    }
+}
+
+fn bu_shl(a: &mut Vec<u32>, shift: u32) {
+    if a.is_empty() || shift == 0 {
+        return;
+    }
+    let words = (shift / 32) as usize;
+    let bits = shift % 32;
+    if bits != 0 {
+        let mut carry = 0_u32;
+        for limb in a.iter_mut() {
+            let next = *limb >> (32 - bits);
+            *limb = (*limb << bits) | carry;
+            carry = next;
+        }
+        if carry != 0 {
+            a.push(carry);
+        }
+    }
+    if words > 0 {
+        a.splice(0..0, core::iter::repeat(0_u32).take(words));
+    }
+}
+
+fn bu_mul_u32(a: &mut Vec<u32>, m: u32) {
+    if a.is_empty() || m == 1 {
+        return;
+    }
+    let m64 = u64::from(m);
+    let mut carry = 0_u64;
+    for limb in a.iter_mut() {
+        let prod = u64::from(*limb) * m64 + carry;
+        *limb = prod as u32;
+        carry = prod >> 32;
+    }
+    if carry != 0 {
+        a.push(carry as u32);
+    }
+}
+
+fn bu_mul_pow10(a: &mut Vec<u32>, mut p: u32) {
+    const POW10: [u32; 10] = [
+        1,
+        10,
+        100,
+        1_000,
+        10_000,
+        100_000,
+        1_000_000,
+        10_000_000,
+        100_000_000,
+        1_000_000_000,
+    ];
+    while p >= 9 {
+        bu_mul_u32(a, POW10[9]);
+        p -= 9;
+    }
+    if p > 0 {
+        bu_mul_u32(a, POW10[p as usize]);
+    }
+}
+
+fn bu_add(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let n = a.len().max(b.len());
+    let mut out = Vec::with_capacity(n + 1);
+    let mut carry = 0_u64;
+    for i in 0..n {
+        let av = u64::from(a.get(i).copied().unwrap_or(0));
+        let bv = u64::from(b.get(i).copied().unwrap_or(0));
+        let sum = av + bv + carry;
+        out.push(sum as u32);
+        carry = sum >> 32;
+    }
+    if carry != 0 {
+        out.push(carry as u32);
+    }
+    out
+}
+
+fn bu_sub_assign(a: &mut Vec<u32>, b: &[u32]) {
+    let mut borrow = 0_i64;
+    for i in 0..a.len() {
+        let bv = i64::from(b.get(i).copied().unwrap_or(0));
+        let diff = i64::from(a[i]) - bv - borrow;
+        if diff < 0 {
+            a[i] = (diff + (1_i64 << 32)) as u32;
+            borrow = 1;
+        } else {
+            a[i] = diff as u32;
+            borrow = 0;
+        }
+    }
+    while a.last() == Some(&0) {
+        a.pop();
+    }
+}
+
+fn bu_cmp(a: &[u32], b: &[u32]) -> Ordering {
+    if a.len() != b.len() {
+        return a.len().cmp(&b.len());
+    }
+    for i in (0..a.len()).rev() {
+        if a[i] != b[i] {
+            return a[i].cmp(&b[i]);
+        }
+    }
+    Ordering::Equal
+}
+
 /// Lean zero-`core::fmt` unsigned decimal integer appender.
 pub(crate) fn push_u64(out: &mut String, mut n: u64) {
     if n == 0 {
@@ -548,6 +880,54 @@ mod tests {
         assert!((small - 1e-307).abs() <= 1e-12 * 1e-307);
         assert_eq!(parse_decimal_f64("1e400"), None);
         assert_eq!(parse_decimal_f64("1e-400"), Some(0.0));
+    }
+
+    #[test]
+    fn push_f64_yaml_shortest_round_trip() {
+        let fmt = |v: f64| {
+            let mut s = String::new();
+            push_f64_yaml(&mut s, v);
+            s
+        };
+        assert_eq!(fmt(0.0), "0");
+        assert_eq!(fmt(-0.0), "0");
+        assert_eq!(fmt(f64::NAN), "0");
+        assert_eq!(fmt(f64::INFINITY), "0");
+        assert_eq!(fmt(6.674e-11), "6.674e-11");
+        assert_eq!(fmt(1e-7), "1e-7");
+        assert_eq!(fmt(-1e-7), "-1e-7");
+        assert_eq!(fmt(0.0001), "0.0001");
+        assert_eq!(fmt(3500.0), "3500");
+        assert_eq!(fmt(1.25), "1.25");
+        assert_eq!(fmt(9.81), "9.81");
+        for v in [
+            6.674e-11,
+            -6.674e-11,
+            1e-7,
+            1e-6,
+            1e-5,
+            1e-4,
+            0.1,
+            0.3,
+            1.0,
+            core::f64::consts::PI,
+            3500.0,
+            1e14,
+            1e15,
+            1e20,
+            1e300,
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+            f64::MAX,
+            f64::MIN,
+            2.0_f64.powi(-1022),
+            2.0_f64.powi(53),
+            0.999_999_999_999_999_9,
+        ] {
+            let s = fmt(v);
+            let parsed: f64 = s.parse().expect("std parse");
+            assert_eq!(parsed.to_bits(), v.to_bits(), "{v} -> {s} -> {parsed}");
+        }
     }
 
     #[test]
