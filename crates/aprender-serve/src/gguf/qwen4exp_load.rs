@@ -1445,7 +1445,6 @@ impl Qwen4ExpDryRun {
     }
 
     /// The findings of one kind.
-    #[must_use]
     pub fn of_kind(&self, kind: TensorIssue) -> impl Iterator<Item = &TensorDiagnostic> {
         self.diagnostics.iter().filter(move |d| d.kind == kind)
     }
