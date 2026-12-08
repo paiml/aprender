@@ -188,19 +188,6 @@ pub(crate) struct OllamaDeleteRequest {
     pub name: String,
 }
 
-/// Ollama `/api/embeddings` request.
-#[derive(Debug, Deserialize)]
-pub(crate) struct OllamaEmbeddingsRequest {
-    pub model: String,
-    pub prompt: String,
-}
-
-/// Ollama `/api/embeddings` response.
-#[derive(Debug, Serialize)]
-pub(crate) struct OllamaEmbeddingsResponse {
-    pub embedding: Vec<f32>,
-}
-
 /// Ollama's wire default for `stream` is `true` — a client that omits the field
 /// expects a streamed (NDJSON) response. serde's `bool::default()` is `false`,
 /// which would WRONGLY coalesce by default, so we override it (PMAT-928).
@@ -704,10 +691,34 @@ pub(crate) fn ollama_pull_body(req: &OllamaPullRequest) -> OllamaPullResponse {
     }
 }
 
-pub(crate) fn ollama_embeddings_body(_req: &OllamaEmbeddingsRequest) -> OllamaEmbeddingsResponse {
-    OllamaEmbeddingsResponse {
-        embedding: vec![0.0; 128], // Stub embedding
-    }
+/// The embedding routes these routers mount. None of them can embed: the APR-CPU,
+/// SafeTensors and GPU-fallback backends have no pooled-hidden-state path. The
+/// GGUF server that CAN embed is realizar's router (`server_embedding.rs`).
+pub(crate) const UNSUPPORTED_EMBEDDING_ROUTES: [&str; 3] =
+    ["/v1/embeddings", "/api/embeddings", "/api/embed"];
+
+/// SP-14 (#6570): an explicit 501 for an embedding request this router cannot serve.
+///
+/// This replaced a 200 carrying `vec![0.0; 128]` — a vector of the wrong width with
+/// zero norm, which a client would index as a real embedding (every cosine NaN or 0).
+/// FALSIFY-SP077-008 (`contracts/serve-parity-077-v1.yaml`) scores only a real,
+/// llama.cpp-agreeing vector; an honest refusal is RED there but never a silent lie.
+pub(crate) fn ollama_embeddings_unsupported(
+    path: &str,
+) -> (
+    axum::http::StatusCode,
+    axum::Json<super::types::ErrorResponse>,
+) {
+    (
+        axum::http::StatusCode::NOT_IMPLEMENTED,
+        axum::Json(super::types::ErrorResponse::new(
+            "not_implemented",
+            format!(
+                "{path}: embeddings are not implemented for this model backend \
+                 (APR/SafeTensors); serve a GGUF model to use embeddings"
+            ),
+        )),
+    )
 }
 
 /// #3979: the Ollama stub routes, as ONE table. `add_ollama_stubs` mounts it on a plain
@@ -724,7 +735,7 @@ where
         routing::{delete, post},
         Json,
     };
-    vec![
+    [
         (
             "POST",
             "/api/show",
@@ -742,21 +753,16 @@ where
                 |Json(_req): Json<OllamaDeleteRequest>| async move { axum::http::StatusCode::OK },
             ),
         ),
-        (
-            "POST",
-            "/v1/embeddings",
-            post(|Json(req): Json<OllamaEmbeddingsRequest>| async move {
-                Json(ollama_embeddings_body(&req))
-            }),
-        ),
-        (
-            "POST",
-            "/api/embeddings",
-            post(|Json(req): Json<OllamaEmbeddingsRequest>| async move {
-                Json(ollama_embeddings_body(&req))
-            }),
-        ),
     ]
+    .into_iter()
+    .chain(UNSUPPORTED_EMBEDDING_ROUTES.into_iter().map(|path| {
+        (
+            "POST",
+            path,
+            post(move || async move { ollama_embeddings_unsupported(path) }),
+        )
+    }))
+    .collect()
 }
 
 pub(crate) fn add_ollama_stubs<S>(router: axum::Router<S>) -> axum::Router<S>
@@ -771,6 +777,33 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SP-14 (#6570): the refusal is a 501 JSON error, never a 200 vector.
+    #[test]
+    fn embeddings_unsupported_is_501_and_carries_no_vector() {
+        for path in UNSUPPORTED_EMBEDDING_ROUTES {
+            let (status, axum::Json(body)) = ollama_embeddings_unsupported(path);
+            assert_eq!(status, axum::http::StatusCode::NOT_IMPLEMENTED, "{path}");
+            assert_eq!(body.error, "not_implemented", "{path}");
+            assert!(body.message.contains(path), "{path}: {}", body.message);
+            let v = serde_json::to_value(&body).expect("serialize");
+            for key in ["embedding", "embeddings", "data"] {
+                assert!(v.get(key).is_none(), "{path}: fabricated `{key}` in {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn stub_table_mounts_every_embedding_route_once() {
+        let table = ollama_stub_table::<()>();
+        for path in UNSUPPORTED_EMBEDDING_ROUTES {
+            let n = table
+                .iter()
+                .filter(|(m, p, _)| *m == "POST" && *p == path)
+                .count();
+            assert_eq!(n, 1, "{path} must be mounted exactly once");
+        }
+    }
 
     #[test]
     fn model_label_defaults_to_apr_when_absent() {

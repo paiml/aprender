@@ -80,48 +80,52 @@ impl SafeTensorsCudaModel {
     /// Concatenate Q, K, V weights and transpose for GEMM.
     ///
     /// HuggingFace stores separately:
-    /// - Q: [hidden_dim, hidden_dim] (n=hidden, k=hidden)
+    /// - Q: [q_dim, hidden_dim] (n=q_dim, k=hidden)
     /// - K: [kv_dim, hidden_dim] (n=kv_dim, k=hidden)
     /// - V: [kv_dim, hidden_dim] (n=kv_dim, k=hidden)
     ///
-    /// GEMM needs combined QKV as [hidden_dim, hidden_dim + kv_dim + kv_dim].
+    /// `q_dim = num_heads * head_dim`, which is NOT always `hidden_dim`
+    /// (#7285: Qwen3-0.6B has q_dim=2048, hidden_dim=1024).
+    ///
+    /// GEMM needs combined QKV as [hidden_dim, q_dim + kv_dim + kv_dim].
     fn concat_qkv_transposed(
         q: &[f32],
         k: &[f32],
         v: &[f32],
         hidden_dim: usize,
+        q_dim: usize,
         kv_dim: usize,
     ) -> Vec<f32> {
         // Transpose each weight matrix
-        let q_t = Self::transpose_for_gemm(q, hidden_dim, hidden_dim);
+        let q_t = Self::transpose_for_gemm(q, q_dim, hidden_dim);
         let k_t = Self::transpose_for_gemm(k, kv_dim, hidden_dim);
         let v_t = Self::transpose_for_gemm(v, kv_dim, hidden_dim);
 
         // After transpose:
-        // q_t: [hidden_dim, hidden_dim] row-major
+        // q_t: [hidden_dim, q_dim] row-major
         // k_t: [hidden_dim, kv_dim] row-major
         // v_t: [hidden_dim, kv_dim] row-major
 
         // Concatenate along columns (output dimension):
-        // Result: [hidden_dim, hidden_dim + kv_dim + kv_dim]
-        let total_out = hidden_dim + kv_dim + kv_dim;
+        // Result: [hidden_dim, q_dim + kv_dim + kv_dim]
+        let total_out = q_dim + kv_dim + kv_dim;
         let mut qkv = vec![0.0f32; hidden_dim * total_out];
 
         for row in 0..hidden_dim {
             let dst_start = row * total_out;
 
-            // Copy Q row (hidden_dim elements)
-            let q_src = row * hidden_dim;
-            qkv[dst_start..dst_start + hidden_dim].copy_from_slice(&q_t[q_src..q_src + hidden_dim]);
+            // Copy Q row (q_dim elements)
+            let q_src = row * q_dim;
+            qkv[dst_start..dst_start + q_dim].copy_from_slice(&q_t[q_src..q_src + q_dim]);
 
             // Copy K row (kv_dim elements)
             let k_src = row * kv_dim;
-            qkv[dst_start + hidden_dim..dst_start + hidden_dim + kv_dim]
+            qkv[dst_start + q_dim..dst_start + q_dim + kv_dim]
                 .copy_from_slice(&k_t[k_src..k_src + kv_dim]);
 
             // Copy V row (kv_dim elements)
             let v_src = row * kv_dim;
-            qkv[dst_start + hidden_dim + kv_dim..dst_start + hidden_dim + 2 * kv_dim]
+            qkv[dst_start + q_dim + kv_dim..dst_start + q_dim + 2 * kv_dim]
                 .copy_from_slice(&v_t[v_src..v_src + kv_dim]);
         }
 
@@ -205,6 +209,36 @@ pub struct SafeTensorsCudaConfig {
     pub has_bias: bool,
     /// GH-330: EOS token ID from config.json (Design by Contract)
     pub eos_token_id: Option<u32>,
+    /// #7285: Explicit per-head dimension from config.json `head_dim`.
+    ///
+    /// `None` derives `hidden_dim / num_heads`. Qwen3-0.6B decouples it
+    /// (hidden_dim=1024, num_heads=16, head_dim=128 => q_dim=2048).
+    pub head_dim: Option<usize>,
+}
+
+#[cfg(feature = "cuda")]
+impl SafeTensorsCudaConfig {
+    /// #7285: Per-head dimension — explicit value if present, else `hidden_dim / num_heads`.
+    #[must_use]
+    pub fn head_dim(&self) -> usize {
+        let derived = self
+            .hidden_dim
+            .checked_div(self.num_heads)
+            .unwrap_or(self.hidden_dim);
+        self.head_dim.unwrap_or(derived)
+    }
+
+    /// #7285: Total Q projection width, `num_heads * head_dim` (may differ from `hidden_dim`).
+    #[must_use]
+    pub fn q_dim(&self) -> usize {
+        self.num_heads * self.head_dim()
+    }
+
+    /// #7285: Total KV projection width, `num_kv_heads * head_dim`.
+    #[must_use]
+    pub fn kv_dim(&self) -> usize {
+        self.num_kv_heads * self.head_dim()
+    }
 }
 
 include!("apply.rs");

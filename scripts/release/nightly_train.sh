@@ -103,35 +103,35 @@ UNIT="aprender-nightly-train"
 # ('-' producer: none yet; --producers is RED while any row has one, or names a workflow not on the commit: #5080).
 # A run with fewer distinct matched job names than required measures nothing (void).
 LANES='ci-main;verdict;ci / gate + workspace-test (merge, autopilot wait);.github/workflows/ci.yml;^push$;^(ci / gate|workspace-test)$;2
-deep-doctests;verdict;autopilot deep: cargo test --doc --workspace;.github/workflows/deep-nightly.yml;^(schedule|workflow_dispatch)$;^deep-doctests$
-deep-nodefault;verdict;autopilot deep: cargo check --workspace --no-default-features;.github/workflows/deep-nightly.yml;^(schedule|workflow_dispatch)$;^deep-nodefault$
-deep-examples;verdict;autopilot deep: cargo build --workspace --examples;.github/workflows/examples-nightly.yml;^(schedule|workflow_dispatch)$;^examples$
+deep-doctests;verdict;autopilot deep: cargo test --doc --workspace;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-doctests$
+deep-nodefault;verdict;autopilot deep: cargo check --workspace --no-default-features;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-nodefault$
+deep-examples;verdict;autopilot deep: cargo build --workspace --examples;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^examples$
 deep-bins-build;verdict;autopilot deep: all-bins cargo build --locked --release;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;-unknown-linux-gnu on 
-deep-bins-smoke;lab;LAB #5148, owner aprender-cd: autopilot deep: nightly_manifest.py smoke;.github/workflows/deep-nightly.yml;^(schedule|workflow_dispatch)$;^deep-bins-smoke$
-models;verdict;models_t1.sh GPU-host ladder legs, preflight R7;.github/workflows/models-nightly.yml;^(schedule|workflow_dispatch)$;^models$
-readiness;lab;LAB #5150, owner aprender-cd: release_readiness.sh, preflight R8;.github/workflows/readiness-nightly.yml;^workflow_run$;^readiness$
-milestone;verdict;check_milestone_cut.sh --must-carry;.github/workflows/release-gates-nightly.yml;^(schedule|workflow_dispatch)$;^milestone$
-cleanroom-cpu;lab;LAB #5151, owner aprender-cd: clean-room (aprender) on the tag;.github/workflows/release-lanes-nightly.yml;^(schedule|workflow_dispatch)$;^cleanroom-cpu$
-cleanroom-gpu;verdict;b2-gpu.yml on the tag;.github/workflows/release-lanes-nightly.yml;^(schedule|workflow_dispatch)$;^cleanroom-gpu$
-assets;lab;LAB #5152, owner aprender-cd: binary-release.yml + check_release_assets.sh;.github/workflows/assets-rehearsal-nightly.yml;^(schedule|workflow_dispatch)$;^(Rehearsal tag, and the rehearsal is still the release.s build|The rehearsal built every asset the release owes)$;2
-preflight;verdict;check_publish_preflight.sh R1-R8;.github/workflows/release-gates-nightly.yml;^(schedule|workflow_dispatch)$;^preflight$
-publish-dryrun;lab;LAB #5153, owner aprender-cd: rc_publish_gate.sh --verify + cascade-publish.sh --check;.github/workflows/release-lanes-nightly.yml;^(schedule|workflow_dispatch)$;^publish-dryrun$
-edge;lab;LAB #5254, owner aprender-cd: edge-fast-verbs-nightly.yml, CRUX verbs + tok/s on the edge seat;.github/workflows/edge-fast-verbs-nightly.yml;^(schedule|workflow_dispatch)$;^edge$
-coverage;info;tag_coverage_gate.sh (C291.1: not gating);.github/workflows/coverage-nightly.yml;^(schedule|workflow_dispatch)$;^coverage$
-guards;info;guards-nightly;.github/workflows/guards-nightly.yml;^(schedule|workflow_dispatch)$;
-mutants;info;mutants-nightly;.github/workflows/mutants-nightly.yml;^(schedule|workflow_dispatch)$;
-toolchain-ceiling;info;toolchain-ceiling;.github/workflows/toolchain-ceiling.yml;^(schedule|workflow_dispatch)$;
-cuda;info;cuda-nightly;.github/workflows/cuda-nightly.yml;^(schedule|workflow_dispatch)$;
-silicon;info;silicon-nightly;.github/workflows/silicon-nightly.yml;^(schedule|workflow_dispatch)$;
-qwen-story;info;qwen-story-daily;.github/workflows/qwen-story-daily.yml;^(schedule|workflow_dispatch)$;
-beat-speed;info;beat-speed-nightly;.github/workflows/beat-speed-nightly.yml;^(schedule|workflow_dispatch)$;
-conleche;info;conleche-nightly;.github/workflows/conleche-nightly.yml;^(schedule|workflow_dispatch)$;
-bench;info;nightly-bench;.github/workflows/nightly-bench.yml;^(schedule|workflow_dispatch)$;
-book;info;book;.github/workflows/book.yml;^(schedule|workflow_dispatch)$;
-book-contracts;info;book-contracts;.github/workflows/book-contracts.yml;^(schedule|workflow_dispatch)$;
-install-script;info;install-script;.github/workflows/install-script.yml;^(schedule|workflow_dispatch)$;
-fleet-toolset;info;fleet-toolset;.github/workflows/fleet-toolset.yml;^(schedule|workflow_dispatch)$;
-provable-ladder;info;provable-ladder full run, pv discharge run (#4578: info until green 3 nights);.github/workflows/provable-ladder-nightly.yml;^(schedule|workflow_dispatch)$;^provable-ladder-nightly$'
+deep-bins-smoke;lab;LAB #5148, owner aprender-cd: autopilot deep: nightly_manifest.py smoke;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-bins-smoke$
+models;verdict;models_t1.sh GPU-host ladder legs, preflight R7;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^models$
+readiness;lab;LAB #5150, owner aprender-cd: release_readiness.sh, preflight R8;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^readiness$
+milestone;verdict;check_milestone_cut.sh --must-carry;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^milestone$
+cleanroom-cpu;lab;LAB #5151, owner aprender-cd: clean-room (aprender) on the tag;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^cleanroom-cpu$
+cleanroom-gpu;verdict;b2-gpu.yml on the tag;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^cleanroom-gpu$
+assets;lab;LAB #5152, owner aprender-cd: binary-release.yml + check_release_assets.sh;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^(Rehearsal tag, and the rehearsal is still the release.s build|The rehearsal built every asset the release owes)$;2
+preflight;verdict;check_publish_preflight.sh R1-R8;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^preflight$
+publish-dryrun;lab;LAB #5153, owner aprender-cd: rc_publish_gate.sh --verify + cascade-publish.sh --check;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^publish-dryrun$
+edge;lab;LAB #5254, owner aprender-cd: edge-fast-verbs-nightly.yml, CRUX verbs + tok/s on the edge seat;.github/workflows/nightly-gpu.yml;^(schedule|workflow_dispatch)$;^edge$
+coverage;info;tag_coverage_gate.sh (C291.1: not gating);.github/workflows/nightly-quality.yml;^(schedule|workflow_dispatch)$;^coverage$
+guards;info;guards-nightly;.github/workflows/nightly-quality.yml;^(schedule|workflow_dispatch)$;
+mutants;info;mutants-nightly;.github/workflows/nightly-quality.yml;^(schedule|workflow_dispatch)$;
+toolchain-ceiling;info;toolchain-ceiling;.github/workflows/nightly-quality.yml;^(schedule|workflow_dispatch)$;
+cuda;info;cuda-nightly;.github/workflows/nightly-gpu.yml;^(schedule|workflow_dispatch)$;
+silicon;info;silicon-nightly;.github/workflows/nightly-gpu.yml;^(schedule|workflow_dispatch)$;
+qwen-story;info;qwen-story-daily;.github/workflows/nightly-gpu.yml;^(schedule|workflow_dispatch)$;
+beat-speed;info;beat-speed-nightly;.github/workflows/nightly-quality.yml;^(schedule|workflow_dispatch)$;
+conleche;info;conleche-nightly;.github/workflows/nightly-quality.yml;^(schedule|workflow_dispatch)$;
+bench;info;nightly-bench;.github/workflows/nightly-quality.yml;^(schedule|workflow_dispatch)$;
+book;info;book;.github/workflows/ci.yml;^(schedule|workflow_dispatch)$;
+book-contracts;info;book-contracts;.github/workflows/ci.yml;^(schedule|workflow_dispatch)$;
+install-script;info;install-script;.github/workflows/ci.yml;^(schedule|workflow_dispatch)$;
+fleet-toolset;info;fleet-toolset;.github/workflows/nightly-quality.yml;^(schedule|workflow_dispatch)$;
+provable-ladder;info;provable-ladder full run, pv discharge run (#4578: info until green 3 nights);.github/workflows/nightly-quality.yml;^(schedule|workflow_dispatch)$;^provable-ladder-nightly$'
 caller_error() { printf 'NOT RELEASABLE: nightly-train, caller error: %s\n' "$*"; exit 3; }
 # ---------------------------------------------------------------- judgement (pure: files in, files out) ----------
 # evaluate LANESFILE RAW MODE -> MODE=cand: run ids of green verdict candidates; MODE=final: lanes.tsv rows and
@@ -487,13 +487,16 @@ night_head() {
 # ---------------------------------------------------------------- the rehearsal's own lanes (--in-run) ------------
 # INRUN_FROM's run calls INRUN_WF as its job INRUN_CALLER, at the pick C (B1 Q3). GitHub names each called job
 #   "<caller> / <job>"; inrun_rows strips the prefix, so the lane rows match the rest unchanged.
-INRUN_WF=".github/workflows/release-lanes-nightly.yml"
-INRUN_FROM=".github/workflows/release-rehearsal-nightly.yml"
+INRUN_WF=".github/workflows/nightly.yml"
+INRUN_FROM=".github/workflows/nightly.yml"
 INRUN_CALLER="lanes"
+# DEVOPS-001 folded release-lanes-nightly.yml inline into nightly.yml; match both
+# caller-prefixed (`lanes / <job>`) and inline consolidated lane job names.
+INRUN_INLINE_LANES="cleanroom-gpu|cleanroom-cpu|publish-dryrun"
 # The run's own job INRUN_MODELS relays C's models-crux bundle (C332 a): it is the models lane in place of
 #   INRUN_MODELS_WF's runs, so its rows carry that producer and the lane row is unchanged.
 INRUN_MODELS="models"
-INRUN_MODELS_WF=".github/workflows/models-nightly.yml"
+INRUN_MODELS_WF=".github/workflows/nightly.yml"
 # inrun_read RAW RUN -> RAW/inrun.run (id, event, branch, attempt, created, head, workflow path) and RAW/inrun.jobs.tsv
 #   (per job of that attempt: name, status, conclusion, started, completed, the sha of its succeeded step
 #   `Assert HEAD is <sha>`, and the sha of its succeeded step `Relayed the models-crux bundle of <sha>`, each else
@@ -531,12 +534,13 @@ inrun_rows() {
     [ "$pa" = "$INRUN_FROM" ] || { printf 'failed: run %s is a run of %s, not %s\n' "$id" "${pa:-no workflow}" "$INRUN_FROM" > "$raw/read"; return 1; }
     [ -f "$raw/inrun.jobs.tsv" ] || { printf 'failed: in-run run %s jobs unread\n' "$id" > "$raw/read"; return 1; }
     awk -F '\t' -v W="$INRUN_WF" -v MW="$INRUN_MODELS_WF" -v R="$id" '$2 != W && $2 != MW && $3 != R' "$raw/runs.tsv" > "$raw/runs.next" || return 1
-    awk -F '\t' -v OFS='\t' -v P="$INRUN_CALLER / " -v M="$INRUN_MODELS" -v C="$c" -v W="$INRUN_WF" -v MW="$INRUN_MODELS_WF" -v R="$id" -v EV="$ev" -v BR="$br" -v CR="$cr" -v HD="$hd" '
+    awk -F '\t' -v OFS='\t' -v P="$INRUN_CALLER / " -v IL="$INRUN_INLINE_LANES" -v M="$INRUN_MODELS" -v C="$c" -v W="$INRUN_WF" -v MW="$INRUN_MODELS_WF" -v R="$id" -v EV="$ev" -v BR="$br" -v CR="$cr" -v HD="$hd" '
         $1 == "#truncated" { cut = 1; next }
-        # a called lane job votes for W on its assert; the models job (by its exact name) for MW on its assert and its relay
-        index($1, P) == 1 { nm = substr($1, length(P) + 1); pw = W; on = ($6 == C) }
+        # a called or inline consolidated lane job votes for W on its assert; the models job (by its exact name) for MW on its assert and its relay
+        index($1, P) == 1 { nm = substr($1, length(P) + 1); if (nm == M) next; pw = W; on = ($6 == C) }
+        index($1, P) != 1 && $1 ~ "^(" IL ")$" { nm = $1; pw = W; on = ($6 == C) }
         $1 == M { nm = M; pw = MW; on = ($6 == C && $7 == C) }
-        index($1, P) != 1 && $1 != M { next }
+        index($1, P) != 1 && $1 !~ "^(" IL ")$" && $1 != M { next }
         { n++; N[n] = nm; PW[n] = pw; ON[n] = on; S[n] = toupper($2); K[n] = toupper($3); B[n] = $4; E[n] = $5; cnt[pw, nm]++
           if (S[n] != "COMPLETED") pend = 1
           else if (K[n] ~ /^(FAILURE|TIMED_OUT|STARTUP_FAILURE)$/) bad = 1
@@ -932,7 +936,7 @@ self_test() {
     # the assets row reads the rehearsal's first job too: its verify job is skipped when that job fails, and a night
     #   of only skipped jobs is void, so a failed rehearsal would fall to an older green run on C (#5080 seat 2)
     st_assets_row() {
-        local w=.github/workflows/assets-rehearsal-nightly.yml t="Rehearsal tag, and the rehearsal is still the release's build" v="The rehearsal built every asset the release owes"
+        local w=.github/workflows/nightly.yml t="Rehearsal tag, and the rehearsal is still the release's build" v="The rehearsal built every asset the release owes"
         printf '%s\n' "$ST_C" > "$d/C"; printf 'ok\n' > "$d/read"
         {
             printf 'wf\t%s\t501\tschedule\tmain\t%s\t2026-10-04T00:37:00Z\tCOMPLETED\tSUCCESS\t%s\tCOMPLETED\tSUCCESS\t2026-10-04T00:38:00Z\t2026-10-04T00:40:00Z\t1\n' "$w" "$ST_C" "$t"
@@ -1196,9 +1200,9 @@ v-e;verdict;check E;-;-;-" "$d"
     # ---- --commit C and --in-run RUN (B1 Q1, Q3): C by oid, and the rehearsal's own lane jobs, each on C only where it
     #      asserted C. Against a stub gh (no network); the replay rows read a jobs TSV fixture.
     ST_IR_LANES='v-a;verdict;check A;.github/workflows/a.yml;^(schedule|workflow_dispatch)$;^job-a$
-l-gpu;verdict;check G;.github/workflows/release-lanes-nightly.yml;^(schedule|workflow_dispatch)$;^cleanroom-gpu$
-l-dry;verdict;check P;.github/workflows/release-lanes-nightly.yml;^(schedule|workflow_dispatch)$;^publish-dryrun$
-l-mod;verdict;check M;.github/workflows/models-nightly.yml;^(schedule|workflow_dispatch)$;^models$'
+l-gpu;verdict;check G;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^cleanroom-gpu$
+l-dry;verdict;check P;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^publish-dryrun$
+l-mod;verdict;check M;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^models$'
     mkdir -p "$tmp/ir/bin"
     printf '%s\n' '#!/bin/bash' 'q=""; n=""; for a in "$@"; do [ -z "$n" ] || q="$a"; n=""; [ "$a" != --jq ] || n=1; done' 'case "$*" in' \
         '  *rate_limit*) echo "5000 5000" ;;' \
@@ -1208,14 +1212,22 @@ l-mod;verdict;check M;.github/workflows/models-nightly.yml;^(schedule|workflow_d
         '  *actions/runs/900/jobs*) [ -n "${STUB_LJOBS:-}" ] || exit 1; echo "$*" >> "$STUB_LJOBS.log"; jq -r "$q" "$STUB_LJOBS" ;;' \
         '  *"actions/runs/7001 "*) jq -r "$q" "$STUB_RUN" ;;' \
         '  *) echo 1 ;;' 'esac' > "$tmp/ir/bin/gh"; chmod +x "$tmp/ir/bin/gh"
-    printf '{"workflows":[{"node_id":"WA","path":".github/workflows/a.yml"},{"node_id":"WL","path":"%s"},{"node_id":"WM","path":"%s"}]}\n' "$INRUN_WF" "$INRUN_MODELS_WF" > "$tmp/ir/wf.json"
+    if [ "$INRUN_WF" = "$INRUN_MODELS_WF" ]; then
+        printf '{"workflows":[{"node_id":"WA","path":".github/workflows/a.yml"},{"node_id":"WL","path":"%s"}]}\n' "$INRUN_WF" > "$tmp/ir/wf.json"
+    else
+        printf '{"workflows":[{"node_id":"WA","path":".github/workflows/a.yml"},{"node_id":"WL","path":"%s"},{"node_id":"WM","path":"%s"}]}\n' "$INRUN_WF" "$INRUN_MODELS_WF" > "$tmp/ir/wf.json"
+    fi
     # ir_gql OID -> the GraphQL reply: OID by oid; a.yml green on C; INRUN_WF's own scheduled run 900 and INRUN_MODELS_WF's
     #   own scheduled run 950, each green on C, which --in-run must not read
     ir_gql() {
         printf '%s' '{"data":{"repository":{"defaultBranchRef":{"name":"main"},"object":{"oid":"'"$1"'","tree":{"oid":"t"},"statusCheckRollup":null}},'
         printf '%s' '"w0":{"id":"WA","runs":{"nodes":[{"databaseId":101,"createdAt":"2026-10-04T01:00:00Z","event":"schedule","checkSuite":{"status":"COMPLETED","conclusion":"SUCCESS","branch":{"name":"main"},"commit":{"oid":"'"$ST_C"'"},"checkRuns":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"job-a","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"}]}}}]}},'
-        printf '%s\n' '"w1":{"id":"WL","runs":{"nodes":[{"databaseId":900,"createdAt":"2026-10-03T23:17:00Z","event":"schedule","checkSuite":{"status":"COMPLETED","conclusion":"SUCCESS","branch":{"name":"main"},"commit":{"oid":"'"$ST_C"'"},"checkRuns":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"cleanroom-gpu","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"},{"name":"publish-dryrun","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"}]}}}]}},'
-        printf '%s\n' '"w2":{"id":"WM","runs":{"nodes":[{"databaseId":950,"createdAt":"2026-10-04T01:30:00Z","event":"schedule","checkSuite":{"status":"COMPLETED","conclusion":"SUCCESS","branch":{"name":"main"},"commit":{"oid":"'"$ST_C"'"},"checkRuns":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"models","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"}]}}}]}}}}'
+        if [ "$INRUN_WF" = "$INRUN_MODELS_WF" ]; then
+            printf '%s\n' '"w1":{"id":"WL","runs":{"nodes":[{"databaseId":900,"createdAt":"2026-10-04T02:00:00Z","event":"schedule","checkSuite":{"status":"COMPLETED","conclusion":"SUCCESS","branch":{"name":"main"},"commit":{"oid":"'"$ST_C"'"},"checkRuns":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"cleanroom-gpu","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"},{"name":"publish-dryrun","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"}]}}},{"databaseId":950,"createdAt":"2026-10-04T01:30:00Z","event":"schedule","checkSuite":{"status":"COMPLETED","conclusion":"SUCCESS","branch":{"name":"main"},"commit":{"oid":"'"$ST_C"'"},"checkRuns":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"models","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"}]}}}]}}}}'
+        else
+            printf '%s\n' '"w1":{"id":"WL","runs":{"nodes":[{"databaseId":900,"createdAt":"2026-10-03T23:17:00Z","event":"schedule","checkSuite":{"status":"COMPLETED","conclusion":"SUCCESS","branch":{"name":"main"},"commit":{"oid":"'"$ST_C"'"},"checkRuns":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"cleanroom-gpu","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"},{"name":"publish-dryrun","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"}]}}}]}},'
+            printf '%s\n' '"w2":{"id":"WM","runs":{"nodes":[{"databaseId":950,"createdAt":"2026-10-04T01:30:00Z","event":"schedule","checkSuite":{"status":"COMPLETED","conclusion":"SUCCESS","branch":{"name":"main"},"commit":{"oid":"'"$ST_C"'"},"checkRuns":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"models","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"s","completedAt":"e"}]}}}]}}}}'
+        fi
     }
     ir_gql "$ST_C" > "$tmp/ir/gql.json"; ir_gql "$ST_X" > "$tmp/ir/gqlx.json"
     # ir_job NAME STATUS CONCLUSION-JSON [ASSERTED-SHA ASSERT-CONCLUSION [RELAYED-SHA RELAY-CONCLUSION]] -> one REST job
@@ -1268,8 +1280,12 @@ l-mod;verdict;check M;.github/workflows/models-nightly.yml;^(schedule|workflow_d
         "$(ir_job 'lanes / publish-dryrun' completed '"success"' "$ST_X" success)" "$J_SELF"
     row inrun_an_assert_of_another_commit_is_not_measured 0 "newest run 7001 on bbbbbbbbbb" "RELEASABLE H=" -- st_ir otherc
     ir_case unprefixed schedule 1 7001 "$IRP" = "$J_PICK" "$(ir_job 'lanes / cleanroom-gpu' completed '"skipped"')" \
-        "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" "$J_DRY" "$J_MOD" "$J_SELF"
+        "$(ir_job 'other / cleanroom-gpu' completed '"success"' "$ST_C" success)" "$J_DRY" "$J_MOD" "$J_SELF"
     row inrun_only_the_callers_jobs_vote 0 "NOT RELEASABLE: l-gpu, not_measured" "RELEASABLE H=" -- st_ir unprefixed
+    ir_case inline schedule 1 7001 "$IRP" = "$J_PICK" "$J_CASE" "$J_MGPU" \
+        "$(ir_job cleanroom-gpu completed '"success"' "$ST_C" success)" \
+        "$(ir_job publish-dryrun completed '"success"' "$ST_C" success)" "$J_MOD" "$J_SELF"
+    row inrun_inline_consolidated_lanes_vote 0 "RELEASABLE H=$ST_C" "NOT RELEASABLE" -- st_ir inline
     ir_case running schedule 1 7001 "$IRP" = "$J_PICK" "$J_GPU" "$(ir_job 'lanes / publish-dryrun' in_progress null)" "$J_MOD" "$J_SELF"
     row inrun_a_called_job_still_running_is_not_measured 0 "in progress: run 7001 is in_progress" "RELEASABLE H=" -- st_ir running
     ir_case retry schedule 2 7001 "$IRP" = "$J_PICK" "$J_CASE" "$J_MGPU" "$J_GPU" "$J_DRY" "$J_MOD" "$J_SELF"
@@ -1280,8 +1296,8 @@ l-mod;verdict;check M;.github/workflows/models-nightly.yml;^(schedule|workflow_d
     row inrun_a_pushed_rehearsal_is_not_measured 0 "NOT RELEASABLE: l-gpu, not_measured" "RELEASABLE H=" -- st_ir push
     ir_case cut schedule 1 7001 "$IRP" 10 "$J_PICK" "$J_CASE" "$J_MGPU" "$J_GPU" "$J_DRY" "$J_MOD" "$J_SELF"
     row inrun_a_cut_job_list_is_not_measured 0 "its job list was cut" "RELEASABLE H=" -- st_ir cut
-    ir_case path schedule 1 7001 "$INRUN_WF" = "$J_PICK" "$J_CASE" "$J_MGPU" "$J_GPU" "$J_DRY" "$J_MOD" "$J_SELF"
-    row inrun_a_run_of_another_workflow_fails_the_read 0 "read=failed: run 7001 is a run of $INRUN_WF" "RELEASABLE H=" -- st_ir path
+    ir_case path schedule 1 7001 ".github/workflows/other.yml" = "$J_PICK" "$J_CASE" "$J_MGPU" "$J_GPU" "$J_DRY" "$J_MOD" "$J_SELF"
+    row inrun_a_run_of_another_workflow_fails_the_read 0 "read=failed: run 7001 is a run of .github/workflows/other.yml" "RELEASABLE H=" -- st_ir path
     ir_case otherrun schedule 1 7002 "$IRP" = "$J_PICK" "$J_CASE" "$J_MGPU" "$J_GPU" "$J_DRY" "$J_MOD" "$J_SELF"
     row inrun_a_read_of_another_run_fails 0 "read=failed: the in-run read is of run 7002, not 7001" "RELEASABLE H=" -- st_ir otherrun
     # ---- the models lane in-run (C332 a): the run's own job INRUN_MODELS, on C only where it asserted C and relayed C's
@@ -1439,7 +1455,7 @@ m48_commit_read_from_the_head	s/(.data.repository.object \/\/ .data.repository.d
 m49_inrun_never_read	s/^    if \[ -n "\$INRUN" \]; then inrun_read "\$raw" "\$INRUN" && inrun_rows "\$raw" || return 0; fi$/    :/
 m50_assert_not_required	s/on = (\$6 == C) }/on = 1 }/
 m51_prefix_kept	s/{ nm = substr(\$1, length(P) + 1);/{ nm = $1;/
-m52_unprefixed_jobs_vote	s/^        index(\$1, P) != 1 && \$1 != M { next }$/        0 { next }/
+m52_unprefixed_jobs_vote	s/^        index(\$1, P) != 1 && \$1 !~ "\^(" IL ")\$" && \$1 != M { next }$/        0 { next }/
 m53_lanes_own_runs_kept	s/\$2 != W && \$2 != MW && \$3 != R/$2 != MW \&\& $3 != R/
 m54_run_path_unchecked	s/^    \[ "\$pa" = "\$INRUN_FROM" \] ||/    true ||/
 m55_run_id_unchecked	s/^    \[ "\$id" = "\$INRUN" \] ||/    true ||/

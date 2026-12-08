@@ -7,7 +7,7 @@ metadata:
   references:
     - "scripts/qwen-story.sh — the runnable story"
     - "README.md ## A Qwen story — the user-facing narrative"
-    - ".github/workflows/qwen-story-daily.yml — nightly cron"
+    - ".github/workflows/nightly-gpu.yml — nightly cron (qwen-story job, folded from qwen-story-daily.yml under DEVOPS-001)"
     - "paiml/aprender#1864 (7B Q4K GPU regression; Beat 7 deliberately avoids apr qa on 7B)"
     - "paiml/aprender#1865 (apr export panic; Beat 4 detects the regression)"
     - "paiml/aprender#1866 (validate --quality threshold; Beat 2 hits the fixed gate)"
@@ -119,8 +119,8 @@ falsification_tests:
 
   - id: FALSIFY-QWEN-STORY-006
     rule: "Daily cron exists"
-    prediction: "GitHub Actions workflow .github/workflows/qwen-story-daily.yml exists"
-    test: "test -f .github/workflows/qwen-story-daily.yml"
+    prediction: "GitHub Actions workflow .github/workflows/nightly-gpu.yml exists (with story job for qwen-story lane)"
+    test: "test -f .github/workflows/nightly-gpu.yml && grep -q '^  story:' .github/workflows/nightly-gpu.yml && grep -q \"inputs.lane == 'qwen-story'\" .github/workflows/nightly-gpu.yml"
     if_fails: "Regression-detection cron not configured — story can drift between sessions"
 
   - id: FALSIFY-QWEN-STORY-007
@@ -131,8 +131,8 @@ falsification_tests:
 
   - id: FALSIFY-QWEN-STORY-009
     rule: "The daily cron reports the STORY's exit code, not the pipeline's last element"
-    prediction: "qwen-story-daily.yml captures ${PIPESTATUS[0]}, never a bare $? after the tee pipeline"
-    test: "grep -qF 'exit_code=${PIPESTATUS[0]}' .github/workflows/qwen-story-daily.yml"
+    prediction: "nightly-gpu.yml captures ${PIPESTATUS[0]}, never a bare $? after the tee pipeline"
+    test: "grep -qF 'exit_code=${PIPESTATUS[0]}' .github/workflows/nightly-gpu.yml"
     if_fails: "The cron captures tee's status instead of the story's. exit_code is then permanently 0, the 'Fail the job' step and the issue-filing step are both unreachable, and every run is green regardless of how many beats FAILed - the story becomes a daily light that cannot turn red."
 
   - id: FALSIFY-QWEN-STORY-010
@@ -144,7 +144,7 @@ falsification_tests:
   - id: FALSIFY-QWEN-STORY-011
     rule: "The cron runs the apr it just built, not whatever PATH happens to resolve"
     prediction: "The install step prepends $HOME/.cargo/bin to GITHUB_PATH and asserts `apr --version` contains the workspace version from Cargo.toml"
-    test: "grep -q 'GITHUB_PATH' .github/workflows/qwen-story-daily.yml && grep -q 'STALE apr' .github/workflows/qwen-story-daily.yml"
+    test: "grep -q 'GITHUB_PATH' .github/workflows/nightly-gpu.yml && grep -q 'STALE apr' scripts/apr_bin.sh"
     if_fails: "cargo install writes to ~/.cargo/bin but ~/.local/bin precedes it in PATH on the cuda runner, which held a 24-day-old apr 0.60.0. Without the guard the story installs a fresh binary and validates a stale one - every beat, silently. Detected when format_parity reported its OLD result shape (17/17, a token id) on a commit whose source reports 64/64 decode steps."
 
   - id: FALSIFY-QWEN-STORY-012

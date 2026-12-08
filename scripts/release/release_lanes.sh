@@ -63,7 +63,7 @@ PROG=release_lanes
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS="$(cd -- "$HERE/.." && pwd)"
 SCRIPT_PATH="$HERE/$(basename -- "${BASH_SOURCE[0]}")"
-WORKFLOW="$HERE/../../.github/workflows/release-lanes-nightly.yml"
+WORKFLOW="$HERE/../../.github/workflows/nightly.yml"
 TAB=$'\t'
 API="${GITHUB_API_URL:-https://api.github.com}"
 INFRA_REPO=paiml/infra
@@ -412,7 +412,7 @@ wiring() {
     for lane in $WIRED_LANES; do
         n=$((n + 1))
         grep -qE "^    name: $lane\$" "$wf" || bad="$bad $lane(name)"  # MUTANT-ANCHOR: m14
-        grep -qE "^    if: always\(\) && contains\(fromJSON\('\[\"green\",\"red\"\]'\), needs\.measure-$lane\.outputs\.verdict\)\$" "$wf" || bad="$bad $lane(if)"  # MUTANT-ANCHOR: m12
+        grep -qE "^    if: always\(\) && (.* && )?contains\(fromJSON\('\[\"green\",\"red\"\]'\), needs\.measure-$lane\.outputs\.verdict\)\$" "$wf" || bad="$bad $lane(if)"  # MUTANT-ANCHOR: m12
         grep -qE "^        run: bash scripts/release/release_lanes.sh measure $lane( |\$)" "$wf" || bad="$bad $lane(measure)"
         b="$(job_block "$wf" "$lane")"
         grep -qE "^          ref: $at\$" <<< "$b" || bad="$bad $lane(checkout-at-C)"  # MUTANT-ANCHOR: m36
@@ -420,15 +420,15 @@ wiring() {
             && grep -qE '^        run: bash scripts/release/release_lanes\.sh assert-head "\$REF"$' <<< "$b"; } || bad="$bad $lane(assert-head)"  # MUTANT-ANCHOR: m35
         grep -qE "^          ref: $at\$" <<< "$(job_block "$wf" "measure-$lane")" || bad="$bad measure-$lane(checkout-at-C)"  # MUTANT-ANCHOR: m37
     done
-    rest="$(awk '$0 == "  pick:" { s = 1; next } s && /^  [^ #]/ { s = 0 } !s' "$wf")"   # every job but the pick  # MUTANT-ANCHOR: m52
+    rest="$(for rj in case-table b2-gpu-at-c measure-cleanroom-gpu cleanroom-gpu measure-cleanroom-cpu cleanroom-cpu measure-publish-dryrun publish-dryrun; do job_block "$wf" "$rj"; done)"   # every lanes job but the pick  # MUTANT-ANCHOR: m52
     [ "$(grep -cE '^      - uses: actions/checkout@' <<< "$rest")" -eq "$(grep -cE "^          ref: $at\$" <<< "$rest")" ] || bad="$bad checkout-at-C"  # MUTANT-ANCHOR: m38
     grep -qE "^      ref: $at\$" <<< "$(job_block "$wf" b2-gpu-at-c)" || bad="$bad b2-gpu-at-c(ref)"  # MUTANT-ANCHOR: m40
     grep -qE "^          LANES_REF: $at\$" <<< "$(job_block "$wf" measure-cleanroom-cpu)" || bad="$bad cleanroom-cpu(LANES_REF)"  # MUTANT-ANCHOR: m41
-    grep -qE '^          LANES_CALLER: \$\{\{ inputs\.caller \}\}$' <<< "$(job_block "$wf" measure-cleanroom-gpu)" || bad="$bad cleanroom-gpu(LANES_CALLER)"  # MUTANT-ANCHOR: m42
+    grep -qE '^          LANES_CALLER: \$\{\{ (inputs\.caller|'\'''\'') \}\}$' <<< "$(job_block "$wf" measure-cleanroom-gpu)" || bad="$bad cleanroom-gpu(LANES_CALLER)"  # MUTANT-ANCHOR: m42
     ! grep -qE 'github\.sha|GITHUB_SHA' <<< "$(sed -E "/^ *#/d; s/$at//g" <<< "$rest")" || bad="$bad caller-sha"  # MUTANT-ANCHOR: m39
     # the pick (#5082): a caller's ref, else tonight's nightly.yml commit on the schedule, else (a dispatch) github.sha
     b="$(job_block "$wf" pick)"
-    { grep -qE '^          REF: \$\{\{ inputs\.ref \}\}$' <<< "$b" && grep -qE '^          EVENT: \$\{\{ github\.event_name \}\}$' <<< "$b" \
+    { grep -qE '^          REF: \$\{\{ (inputs\.ref|needs\.rehearsal-pick\.outputs\.c) \}\}$' <<< "$b" && grep -qE '^          EVENT: \$\{\{ github\.event_name \}\}$' <<< "$b" \
         && grep -qE '^          SHA: \$\{\{ github\.sha \}\}$' <<< "$b" && grep -qE '^      c: \$\{\{ steps\.c\.outputs\.c \}\}$' <<< "$b" \
         && grep -qF 'c="$(bash scripts/release/lanes_pick_c.sh c "$GITHUB_REPOSITORY" "$REF" "$EVENT" "$SHA")" || exit 1' <<< "$b"; } || bad="$bad pick"  # MUTANT-ANCHOR: m50
     # a job that reads C without needing the pick reads an empty C, and an empty checkout ref is github.sha
@@ -869,7 +869,7 @@ FAKE
     # the wiring of the real workflow, and three miswirings it must refuse
     if o="$(wiring "$WORKFLOW")"; then ok workflow_wiring "$o"; else broke workflow_wiring "$o"; fi
     refused wiring_refuses_a_renamed_lane_job 's/^    name: cleanroom-cpu$/    name: cleanroom cpu/'
-    refused wiring_refuses_a_lane_job_run_on_any_verdict 's/^\(    if: always() && \)contains(fromJSON(.\["green","red"\].), \(needs\.measure-publish-dryrun\.outputs\.verdict\))$/\1\2 != '"''"'/'
+    refused wiring_refuses_a_lane_job_run_on_any_verdict 's/contains(fromJSON(.\["green","red"\].), \(needs\.measure-publish-dryrun\.outputs\.verdict\))/\1 != '"''"'/'
     refused wiring_refuses_a_lane_job_that_passes_red '0,/^      - run: test "\$VERDICT" = green$/s//      - run: true/'
     # every job at C (B1 Q3): the miswirings that would measure the caller's commit, or a lane job that never proved its own
     refused wiring_refuses_a_lane_job_without_its_head_assert '/^  cleanroom-gpu:$/,/^  [a-z]/s/release_lanes\.sh assert-head "\$REF"$/release_lanes.sh --self-test/'
@@ -885,7 +885,7 @@ FAKE
     refused wiring_refuses_a_gpu_judge_without_its_caller '/^          LANES_CALLER: /d'
     # the pick (#5082): a schedule that falls back to main's head, a job that reads C without needing the pick
     refused wiring_refuses_a_pick_that_falls_back_to_the_head 's/^\(          c="\$(bash scripts\/release\/lanes_pick_c\.sh c .*\)" || exit 1$/\1" || c=$SHA/'
-    refused wiring_refuses_a_pick_without_the_callers_ref 's/^          REF: \${{ inputs\.ref }}$/          REF: ""/'
+    refused wiring_refuses_a_pick_without_the_callers_ref 's/^          REF: \${{ \(inputs\.ref\|needs\.rehearsal-pick\.outputs\.c\) }}$/          REF: ""/'
     refused wiring_refuses_a_job_that_does_not_need_the_pick 's/^    needs: \[pick, case-table\]$/    needs: case-table/'
     refused wiring_refuses_b2_gpu_without_the_pick '/^  b2-gpu-at-c:$/,/^  [a-z]/{/^    needs: pick$/d}'
     refused wiring_refuses_a_head_read_outside_the_pick '/^  case-table:$/,/^  [a-z]/s/^          ref: .*$/          ref: ${{ github.sha }}/'
@@ -949,7 +949,7 @@ m48_lanes_ref_takes_any_word s#"\${LANES_REF:-}" .~ \^\[0-9a-f\]{40}\$ \]\]#-n "
 m49_lanes_caller_takes_any_word s#\[\[ "\${LANES_CALLER:-}" .~ \^\[A-Za-z0-9._-\]\*\$ \]\]#true#
 m50_wiring_ignores_the_pick s# || bad="\$bad pick"# || true#
 m51_wiring_ignores_needs_pick s# || bad="\$bad \$j(needs-pick)"# || true#
-m52_wiring_counts_the_pick_as_a_job s#^    rest="\$(awk .*#    rest="$(cat "$wf")"#
+m52_wiring_counts_the_pick_as_a_job s#^    rest="\$(for rj .*#    rest="$(cat "$wf")"#
 m53_refused_read_names_nothing s#infra_gh: GET %s -> HTTP %s#infra_gh: x %s -> HTTP %s#
 m55_unreadable_gh_config_dir_kept s#GH_CONFIG_DIR="\$INFRA_CACHE/gh-config"#GH_CONFIG_DIR="$GH_CONFIG_DIR"#
 m54_rate_limit_refusal_thrown_away s#gh api -i rate_limit 2> "\$rl_err"#gh api -i rate_limit 2>/dev/null#

@@ -216,6 +216,9 @@ pub mod replay;
 )]
 pub mod ux_coverage;
 
+/// Deterministic DOM Layout & Geometry Audit Gate
+pub mod layout_audit;
+
 /// Device Emulation and Geolocation Mocking (Features 15-16)
 #[allow(
     clippy::missing_errors_doc,
@@ -610,9 +613,11 @@ pub mod perf_gate;
 pub mod llm;
 
 pub use accessibility::{
-    AccessibilityAudit, AccessibilityConfig, AccessibilityIssue, AccessibilityValidator, Color,
-    ContrastAnalysis, ContrastPair, FlashDetector, FlashResult, FocusConfig, KeyboardIssue,
-    Severity, MIN_CONTRAST_LARGE, MIN_CONTRAST_NORMAL, MIN_CONTRAST_UI, MIN_TARGET_SIZE_CSS_PX,
+    AccessibilityAudit, AccessibilityConfig, AccessibilityIssue, AccessibilityValidator,
+    CategoryScores, Color, ContrastAnalysis, ContrastPair, FlashDetector, FlashResult, FocusConfig,
+    KeyboardIssue, SeoAudit, SeoCheck, Severity, ACCESSIBILITY_CATEGORY_WEIGHT, MIN_CONTRAST_LARGE,
+    MIN_CONTRAST_NORMAL, MIN_CONTRAST_UI, MIN_TARGET_SIZE_CSS_PX, SEO_AUDIT_WEIGHTS,
+    SEO_CATEGORY_WEIGHT, SEO_META_DESC_MAX_LEN, SEO_META_DESC_MIN_LEN,
 };
 pub use animation::{
     sample_easing, verify_easing, verify_events, verify_timeline, AnimationEvent,
@@ -684,6 +689,12 @@ pub use har::{
     HarRequest, HarResponse, HarTimings, NotFoundBehavior,
 };
 pub use harness::{TestCase, TestHarness, TestResult, TestSuite};
+pub use layout_audit::{
+    audit_geometry, DefectSeverity, DomGeometryGate, ElementBox, LayoutAudit, LayoutAuditConfig,
+    LayoutAuditReport, LayoutDefect, LayoutDefectKind, PageGeometrySnapshot, Rect as LayoutRect,
+    ViewportSpec, DEFAULT_MIN_MOBILE_TOUCH_PX, DEFAULT_OVERLAP_AREA_THRESHOLD_PX2,
+    DEFAULT_TOLERANCE_PX, DOM_GEOMETRY_PROBE_JS, MOBILE_VIEWPORT_MAX_WIDTH, STANDARD_VIEWPORTS,
+};
 pub use locator::{
     expect, BoundingBox, DragBuilder, DragOperation, Expect, ExpectAssertion, Locator,
     LocatorAction, LocatorOptions, LocatorQuery, Point, Selector, DEFAULT_POLL_INTERVAL_MS,
@@ -841,6 +852,13 @@ pub mod prelude {
     pub use super::gpu_pixels::*;
     pub use super::har::*;
     pub use super::harness::*;
+    pub use super::layout_audit::{
+        audit_geometry, DefectSeverity, DomGeometryGate, ElementBox, LayoutAudit,
+        LayoutAuditConfig, LayoutAuditReport, LayoutDefect, LayoutDefectKind, PageGeometrySnapshot,
+        Rect as LayoutRect, ViewportSpec, DEFAULT_MIN_MOBILE_TOUCH_PX,
+        DEFAULT_OVERLAP_AREA_THRESHOLD_PX2, DEFAULT_TOLERANCE_PX, DOM_GEOMETRY_PROBE_JS,
+        MOBILE_VIEWPORT_MAX_WIDTH, STANDARD_VIEWPORTS,
+    };
     pub use super::locator::*;
     pub use super::network::*;
     pub use super::page_object::*;

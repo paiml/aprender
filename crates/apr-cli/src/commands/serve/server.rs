@@ -113,6 +113,20 @@ fn run_cpu_server(
     config: &ServerConfig,
     offload: Option<realizar::api::OffloadReport>,
 ) -> Result<()> {
+    let state = build_cpu_gguf_state(quantized_model, vocab, mapped_model, config, offload)?;
+    serve_router(state, config)
+}
+
+/// The CPU serving state: the owned model, its measured source and the loader's
+/// resolution — everything [`run_cpu_server`] serves, short of the socket.
+#[cfg(feature = "inference")]
+fn build_cpu_gguf_state(
+    quantized_model: realizar::gguf::OwnedQuantizedModel,
+    vocab: Vec<String>,
+    mapped_model: Option<std::sync::Arc<realizar::gguf::MappedGGUFModel>>,
+    config: &ServerConfig,
+    offload: Option<realizar::api::OffloadReport>,
+) -> Result<realizar::api::AppState> {
     use realizar::api::AppState;
 
     // Measure the model BEFORE it is moved into AppState. Anything not
@@ -133,7 +147,34 @@ fn run_cpu_server(
     if let Some(offload) = offload {
         state = state.with_offload_report(offload);
     }
-    serve_router(state, config)
+    Ok(state)
+}
+
+/// SP-13 (#6570): the batched-GPU serving state, its source measured BEFORE the
+/// weights move into the cache.
+///
+/// [`start_gguf_server_gpu_batched`] used to build its state from the cached model
+/// and vocab alone, so `/api/tags` on `--gpu --batch` named no quantization, family
+/// or format — the one GGUF route where FALSIFY-SP077-007 could only read `null` —
+/// while `/health` on the same process said `gpu`. The source is the same
+/// [`measured_model_source`] every other dense route attaches.
+#[cfg(all(feature = "inference", any(test, feature = "cuda")))]
+fn build_cached_gguf_state(
+    quantized_model: realizar::gguf::OwnedQuantizedModel,
+    vocab: Vec<String>,
+    mapped_model: std::sync::Arc<realizar::gguf::MappedGGUFModel>,
+    config: &ServerConfig,
+) -> Result<realizar::api::AppState> {
+    use realizar::api::AppState;
+    use realizar::gguf::OwnedQuantizedModelCachedSync;
+
+    let model_source = measured_model_source(&quantized_model, Some(&mapped_model), config);
+    let cached_model = OwnedQuantizedModelCachedSync::new(quantized_model);
+    Ok(AppState::with_cached_model_and_vocab(cached_model, vocab)
+        .map_err(|e| CliError::InferenceFailed(format!("Failed to create app state: {e}")))?
+        .with_model_source(model_source)
+        .with_mapped_gguf_model(mapped_model)
+        .with_verbose(config.verbose)) // GH-152: Pass verbose flag
 }
 
 /// #3571: serve the Qwen3.5 hybrid from a resident session.
@@ -658,8 +699,7 @@ fn start_gguf_server_gpu_batched(
     mapped_model: std::sync::Arc<realizar::gguf::MappedGGUFModel>,
     config: &ServerConfig,
 ) -> Result<()> {
-    use realizar::api::{spawn_batch_processor, AppState, BatchConfig};
-    use realizar::gguf::OwnedQuantizedModelCachedSync;
+    use realizar::api::{spawn_batch_processor, BatchConfig};
 
     println!(
         "{}",
@@ -670,13 +710,21 @@ fn start_gguf_server_gpu_batched(
     let runtime = tokio::runtime::Runtime::new()
         .map_err(|e| CliError::InferenceFailed(format!("Failed to create runtime: {e}")))?;
 
-    // Create cached model for scheduler reuse
-    // OwnedQuantizedModelCachedSync handles GPU caching internally via warmup_gpu_cache()
-    let cached_model = OwnedQuantizedModelCachedSync::new(quantized_model);
+    // Cached model for scheduler reuse, with its measured source (SP-13), real vocab and
+    // the mapped GGUF (aprender#1789 Option B: qwen3_moe chat dispatch via
+    // `try_qwen3_moe_backend` borrows per-expert tensors from it).
+    // OwnedQuantizedModelCachedSync handles GPU caching internally via warmup_gpu_cache().
+    let state = build_cached_gguf_state(quantized_model, vocab, mapped_model, config)?;
+
+    // Get Arc'd model for batch processor
+    let cached_model_arc = state
+        .cached_model()
+        .expect("cached_model should exist")
+        .clone();
 
     // Warmup GPU cache
     println!("  Warming up GPU cache...");
-    match cached_model.warmup_gpu_cache() {
+    match cached_model_arc.warmup_gpu_cache() {
         Ok((memory_bytes, num_layers)) => {
             println!(
                 "  GPU cache ready: {:.2} GB ({} layers)",
@@ -688,20 +736,6 @@ fn start_gguf_server_gpu_batched(
             eprintln!("  Warning: GPU cache warmup failed: {e}");
         }
     }
-
-    // Create state with cached model and real vocab
-    // aprender#1789 Option B: attach mapped GGUF so qwen3_moe chat dispatch
-    // via `try_qwen3_moe_backend` can borrow per-expert tensors.
-    let state = AppState::with_cached_model_and_vocab(cached_model, vocab)
-        .map_err(|e| CliError::InferenceFailed(format!("Failed to create app state: {e}")))?
-        .with_mapped_gguf_model(mapped_model)
-        .with_verbose(config.verbose); // GH-152: Pass verbose flag
-
-    // Get Arc'd model for batch processor
-    let cached_model_arc = state
-        .cached_model()
-        .expect("cached_model should exist")
-        .clone();
 
     // Configure batch processing
     let batch_config = BatchConfig::default();
@@ -774,3 +808,7 @@ pub(crate) async fn shutdown_signal() {
         .await
         .expect("Failed to install Ctrl+C handler");
 }
+
+#[cfg(all(test, feature = "inference"))]
+#[path = "tests_tags_health_sp13.rs"]
+mod tests_tags_health_sp13;

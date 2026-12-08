@@ -141,6 +141,7 @@
                 prompt,
                 fast,
                 brick,
+                no_gpu,
                 ..
             }) => {
                 assert_eq!(warmup, 3);
@@ -149,6 +150,41 @@
                 assert!(prompt.is_none());
                 assert!(!fast);
                 assert!(brick.is_none());
+                assert!(!no_gpu);
+            }
+            _ => panic!("Expected Bench command"),
+        }
+    }
+
+    #[test]
+    fn test_parse_bench_no_gpu() {
+        let args = vec![
+            "apr",
+            "bench",
+            "model.gguf",
+            "--no-gpu",
+            "--json",
+            "--warmup",
+            "3",
+            "--iterations",
+            "5",
+            "--max-tokens",
+            "64",
+        ];
+        let cli = parse_cli(args).expect("Failed to parse");
+        assert!(cli.json);
+        match *cli.command {
+            Commands::Extended(ExtendedCommands::Bench {
+                no_gpu,
+                warmup,
+                iterations,
+                max_tokens,
+                ..
+            }) => {
+                assert!(no_gpu);
+                assert_eq!(warmup, 3);
+                assert_eq!(iterations, 5);
+                assert_eq!(max_tokens, 64);
             }
             _ => panic!("Expected Bench command"),
         }

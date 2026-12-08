@@ -112,34 +112,27 @@ fn run_realizar_benchmark(path: &Path, config: &BenchConfig) -> Result<BenchResu
         eprintln!("{} {}", "Format:".cyan().bold(), format.to_string().green());
     }
 
-    // Check CUDA availability (only used for GGUF currently)
+    // Check CUDA availability (skipped when --no-gpu is set)
     #[cfg(feature = "cuda")]
-    let (cuda_available, cuda_devices) = {
+    let (cuda_available, cuda_devices) = probe_cuda_if_enabled(config.no_gpu, || {
         use realizar::cuda::CudaExecutor;
         (CudaExecutor::is_available(), CudaExecutor::num_devices())
-    };
+    });
     #[cfg(not(feature = "cuda"))]
-    let (cuda_available, cuda_devices) = (false, 0usize);
+    let (cuda_available, cuda_devices) = probe_cuda_if_enabled(config.no_gpu, || (false, 0usize));
 
     if !config.quiet {
-        if cuda_available && cuda_devices > 0 {
-            eprintln!(
-                "{} {} GPU(s) detected",
-                "CUDA:".cyan().bold(),
-                cuda_devices.to_string().green()
-            );
+        let status = cuda_status_label(config.no_gpu, cuda_available, cuda_devices);
+        if !config.no_gpu && cuda_available && cuda_devices > 0 {
+            eprintln!("{} {}", "CUDA:".cyan().bold(), status.green());
         } else {
-            eprintln!(
-                "{} {}",
-                "CUDA:".cyan().bold(),
-                "Not available (CPU mode)".yellow()
-            );
+            eprintln!("{} {}", "CUDA:".cyan().bold(), status.yellow());
         }
     }
 
     // Route to format-specific benchmark
     // GH-192: All formats now support CUDA acceleration
-    let use_cuda = cuda_available && cuda_devices > 0;
+    let use_cuda = resolve_use_cuda(config.no_gpu, cuda_available, cuda_devices);
     let tracer = TracerImpl::new_local();
     match format {
         ModelFormat::Gguf => run_gguf_benchmark(path, config, use_cuda, &tracer),

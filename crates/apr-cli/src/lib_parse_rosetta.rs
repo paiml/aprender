@@ -285,6 +285,7 @@
             fast: false,
             brick: None,
             percentiles: vec![50.0, 95.0, 99.0],
+            no_gpu: false,
         });
         let paths = extract_model_paths(&bench_cmd);
         assert_eq!(paths, vec![PathBuf::from("model.apr")]);

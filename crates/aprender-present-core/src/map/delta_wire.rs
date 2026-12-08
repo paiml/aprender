@@ -65,6 +65,12 @@ impl Reader<'_> {
 }
 
 impl Delta {
+    /// Returns `true` when `bytes` begins with the `0xD1` delta frame magic byte.
+    #[must_use]
+    pub fn is_delta_frame(bytes: &[u8]) -> bool {
+        bytes.first() == Some(&MAGIC)
+    }
+
     /// Encodes the delta in the layout documented at the top of this module.
     pub fn encode(&self) -> Vec<u8> {
         let body = self
@@ -132,6 +138,41 @@ impl Delta {
             cells,
             values,
         })
+    }
+
+    /// Decodes one delta frame while enforcing `max_bytes` and `max_cells` caps before allocating.
+    ///
+    /// Returns [`MapError::OutOfRange`] when the raw frame exceeds `max_bytes` or the declared
+    /// cell count exceeds `max_cells`; otherwise behaves identically to [`Self::decode`].
+    pub fn decode_capped(
+        bytes: &[u8],
+        max_bytes: usize,
+        max_cells: usize,
+    ) -> Result<Self, MapError> {
+        if bytes.len() > max_bytes {
+            return Err(MapError::OutOfRange("delta frame bytes"));
+        }
+        let mut r = Reader(bytes);
+        let [magic] = r.take::<1>()?;
+        if magic != MAGIC {
+            return Err(MapError::Malformed("delta magic"));
+        }
+        let [version] = r.take::<1>()?;
+        if version != VERSION {
+            return Err(MapError::Malformed("delta version"));
+        }
+        let _lens = u32::from_le_bytes(r.take()?);
+        let _seq = u64::from_le_bytes(r.take()?);
+        let cell_count = u32::from_le_bytes(r.take()?);
+        let value_count = u32::from_le_bytes(r.take()?);
+        if cell_count != value_count {
+            return Err(MapError::LengthMismatch);
+        }
+        let n = usize::try_from(cell_count).map_err(|_| MapError::Malformed("delta count"))?;
+        if n > max_cells {
+            return Err(MapError::OutOfRange("delta cell count"));
+        }
+        Self::decode(bytes)
     }
 }
 

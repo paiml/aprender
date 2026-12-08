@@ -414,6 +414,318 @@ pub fn mtp_refusal<S: AsRef<str>>(mtp: &[S]) -> Result<(), String> {
     ))
 }
 
+// ---------------------------------------------------------------------------
+// QWEN4-001 P0-B (#8079): checkpoint variant profile and context refusal
+// ---------------------------------------------------------------------------
+
+/// Stable error id when a config does not match the variant it is checked against.
+pub const CONFIG_MISMATCH_ID: &str = "QWEN4-CONFIG-MISMATCH";
+
+/// Stable error id of the context-length refusal.
+pub const CTX_REFUSAL_ID: &str = "QWEN4-CTX-REFUSED";
+
+/// Largest context the 0.77.0 Qwen4 path accepts; `ctx > 32768` is deferred to 0.78+
+/// (`docs/roadmaps/releases/0.77.0-release-plan.md`, refused by name).
+pub const MAX_CONTEXT: usize = 32_768;
+
+/// A known `qwen4_exp` checkpoint shape. Both share the config keys; only values differ
+/// (QWEN4-001 rev 4 §0: "Qwen4-35B-A3B config = same keys, new values").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Qwen4Variant {
+    /// `Qwen/Qwen3.8-Flash-Next` preview (48L / 2560d / 512 experts), the
+    /// `tests/fixtures/qwen4_exp/` checkpoint.
+    FlashNextPreview,
+    /// Qwen4-35B-A3B (40L = 10 x (3 GDN + 1 QSA) / 2048d / 256 experts top-8).
+    A3b35b,
+}
+
+/// Keys compared by [`Qwen4ExpConfig::mismatches`], in report order.
+const VARIANT_KEYS: [&str; 26] = [
+    "num_hidden_layers",
+    "hidden_size",
+    "num_attention_heads",
+    "num_key_value_heads",
+    "head_dim",
+    "vocab_size",
+    "full_attention_interval",
+    "linear_conv_kernel_dim",
+    "linear_key_head_dim",
+    "linear_value_head_dim",
+    "linear_num_key_heads",
+    "linear_num_value_heads",
+    "num_experts",
+    "num_experts_per_tok",
+    "moe_intermediate_size",
+    "shared_expert_intermediate_size",
+    "indexer_budget",
+    "indexer_compress_ratio",
+    "indexer_head_dim",
+    "indexer_n_heads",
+    "indexer_kv_heads",
+    "hc_count",
+    "hc_lowrank",
+    "ngram_size",
+    "ngram_vocab_size_base",
+    "mtp_num_hidden_layers",
+];
+
+/// Expected values, index-aligned with [`VARIANT_KEYS`].
+const PREVIEW_VALUES: [u64; 26] = [
+    48, 2560, 24, 2, 256, 248_320, 4, 4, 128, 128, 16, 48, 512, 10, 640, 640, 2048, 4, 128, 4, 1,
+    4, 320, 3, 20_000_000, 1,
+];
+
+/// Expected values, index-aligned with [`VARIANT_KEYS`] (QWEN4-001 rev 4 §2, verified
+/// from config.json and the model card).
+const A3B_VALUES: [u64; 26] = [
+    40, 2048, 16, 2, 256, 248_320, 4, 4, 128, 128, 16, 32, 256, 8, 512, 512, 2048, 4, 128, 4, 1, 4,
+    256, 3, 10_000_000, 1,
+];
+
+/// Shared by both variants: partial RoPE 0.25, theta 1e7, untied embeddings, PLE on layer 2.
+const PARTIAL_ROTARY_FACTOR: f64 = 0.25;
+const ROPE_THETA: f64 = 1.0e7;
+/// The one PLE layer of every known variant (`ple_layer_ids`, GGUF `qwen4exp.ple.layers`).
+pub const PLE_LAYER_IDS: [usize; 1] = [2];
+
+impl Qwen4Variant {
+    /// Every known variant, in classification order.
+    pub const ALL: [Self; 2] = [Self::FlashNextPreview, Self::A3b35b];
+
+    /// Stable name used in messages.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::FlashNextPreview => "Qwen3.8-Flash-Next (qwen4_exp preview)",
+            Self::A3b35b => "Qwen4-35B-A3B",
+        }
+    }
+
+    const fn values(self) -> &'static [u64; 26] {
+        match self {
+            Self::FlashNextPreview => &PREVIEW_VALUES,
+            Self::A3b35b => &A3B_VALUES,
+        }
+    }
+
+    /// Expected value of an integer config key, `None` for a key not in the profile.
+    #[must_use]
+    pub fn expected(self, key: &str) -> Option<u64> {
+        VARIANT_KEYS
+            .iter()
+            .position(|k| *k == key)
+            .map(|i| self.values()[i])
+    }
+}
+
+/// One config key whose value differs from the variant profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigMismatch {
+    /// Config key (`rope_parameters.*` for the nested RoPE keys).
+    pub key: &'static str,
+    /// Expected value, rendered.
+    pub expected: String,
+    /// Value found, rendered (`missing` when absent).
+    pub found: String,
+}
+
+fn render<T: std::fmt::Debug>(v: Option<T>) -> String {
+    v.map_or_else(|| "missing".to_string(), |x| format!("{x:?}"))
+}
+
+impl Qwen4ExpConfig {
+    /// The integer value of a profile key, `None` when absent or not in the profile.
+    fn int_key(&self, key: &str) -> Option<u64> {
+        let v = match key {
+            "num_hidden_layers" => self.num_hidden_layers,
+            "hidden_size" => self.hidden_size,
+            "num_attention_heads" => self.num_attention_heads,
+            "num_key_value_heads" => self.num_key_value_heads,
+            "head_dim" => self.head_dim,
+            "vocab_size" => self.vocab_size,
+            "full_attention_interval" => self.full_attention_interval,
+            "linear_conv_kernel_dim" => self.linear_conv_kernel_dim,
+            "linear_key_head_dim" => self.linear_key_head_dim,
+            "linear_value_head_dim" => self.linear_value_head_dim,
+            "linear_num_key_heads" => self.linear_num_key_heads,
+            "linear_num_value_heads" => self.linear_num_value_heads,
+            _ => self.moe_attn_key(key),
+        };
+        v.and_then(|x| u64::try_from(x).ok())
+    }
+
+    fn moe_attn_key(&self, key: &str) -> Option<usize> {
+        match key {
+            "num_experts" => self.num_experts,
+            "num_experts_per_tok" => self.num_experts_per_tok,
+            "moe_intermediate_size" => self.moe_intermediate_size,
+            "shared_expert_intermediate_size" => self.shared_expert_intermediate_size,
+            "indexer_budget" => self.indexer_budget,
+            "indexer_compress_ratio" => self.indexer_compress_ratio,
+            "indexer_head_dim" => self.indexer_head_dim,
+            "indexer_n_heads" => self.indexer_n_heads,
+            "indexer_kv_heads" => self.indexer_kv_heads,
+            "hc_count" => self.hc_count,
+            "hc_lowrank" => self.hc_lowrank,
+            "ngram_size" => self.ngram_size,
+            "ngram_vocab_size_base" => self.ngram_vocab_size_base,
+            "mtp_num_hidden_layers" => self
+                .mtp_num_hidden_layers
+                .or_else(|| self.mtp.as_ref().and_then(|m| m.num_hidden_layers)),
+            _ => None,
+        }
+    }
+
+    /// `rope_parameters.partial_rotary_factor`, else the top-level key.
+    fn partial_rotary(&self) -> Option<f64> {
+        self.rope_parameters
+            .as_ref()
+            .and_then(|r| r.partial_rotary_factor)
+            .or(self.partial_rotary_factor)
+            .map(f64::from)
+    }
+
+    /// `layer_types` has `num_hidden_layers` entries and layer `i` is `full_attention`
+    /// iff `(i + 1) % full_attention_interval == 0`, every other one `linear_attention`.
+    #[must_use]
+    pub fn layer_pattern_ok(&self) -> bool {
+        let (Some(types), Some(n), Some(interval)) = (
+            self.layer_types.as_ref(),
+            self.num_hidden_layers,
+            self.full_attention_interval,
+        ) else {
+            return false;
+        };
+        interval != 0
+            && types.len() == n
+            && types.iter().enumerate().all(|(i, t)| {
+                let want = if (i + 1) % interval == 0 {
+                    "full_attention"
+                } else {
+                    "linear_attention"
+                };
+                t == want
+            })
+    }
+
+    /// Every key whose value differs from `variant`'s profile, in a fixed order.
+    #[must_use]
+    pub fn mismatches(&self, variant: Qwen4Variant) -> Vec<ConfigMismatch> {
+        let mut out: Vec<ConfigMismatch> = VARIANT_KEYS
+            .iter()
+            .zip(variant.values())
+            .filter(|(k, want)| self.int_key(k) != Some(**want))
+            .map(|(k, want)| ConfigMismatch {
+                key: k,
+                expected: want.to_string(),
+                found: render(self.int_key(k)),
+            })
+            .collect();
+        self.shared_mismatches(&mut out);
+        out
+    }
+
+    fn shared_mismatches(&self, out: &mut Vec<ConfigMismatch>) {
+        let theta = self.rope_parameters.as_ref().and_then(|r| r.rope_theta);
+        let checks = [
+            (
+                "rope_parameters.partial_rotary_factor",
+                self.partial_rotary() == Some(PARTIAL_ROTARY_FACTOR),
+                format!("{PARTIAL_ROTARY_FACTOR:?}"),
+                render(self.partial_rotary()),
+            ),
+            (
+                "rope_parameters.rope_theta",
+                theta == Some(ROPE_THETA),
+                format!("{ROPE_THETA:?}"),
+                render(theta),
+            ),
+            (
+                "tie_word_embeddings",
+                self.tie_word_embeddings == Some(false),
+                "false".to_string(),
+                render(self.tie_word_embeddings),
+            ),
+            (
+                "ple_layer_ids",
+                self.ple_layer_ids.as_deref() == Some(&PLE_LAYER_IDS[..]),
+                format!("{PLE_LAYER_IDS:?}"),
+                render(self.ple_layer_ids.as_ref()),
+            ),
+            (
+                "layer_types",
+                self.layer_pattern_ok(),
+                "linear x3 + full, every full_attention_interval".to_string(),
+                self.layer_types
+                    .as_ref()
+                    .map_or_else(|| "missing".to_string(), |t| format!("{} entries", t.len())),
+            ),
+        ];
+        out.extend(checks.into_iter().filter(|(_, ok, _, _)| !ok).map(
+            |(key, _, expected, found)| ConfigMismatch {
+                key,
+                expected,
+                found,
+            },
+        ));
+    }
+
+    /// The known variant this config matches on every profile key, if any.
+    #[must_use]
+    pub fn variant(&self) -> Option<Qwen4Variant> {
+        Qwen4Variant::ALL
+            .into_iter()
+            .find(|v| self.mismatches(*v).is_empty())
+    }
+
+    /// Fail closed unless this config is exactly `variant`.
+    ///
+    /// # Errors
+    /// A message led by [`CONFIG_MISMATCH_ID`] naming every mismatched key with its
+    /// expected and found value.
+    pub fn check_variant(&self, variant: Qwen4Variant) -> Result<(), String> {
+        mismatch_report(variant, &self.mismatches(variant))
+    }
+}
+
+/// The one variant-mismatch refusal, shared by the config.json profile
+/// ([`Qwen4ExpConfig::check_variant`]) and the GGUF header profile
+/// (`gguf::qwen4exp_load::Qwen4ExpGgufMeta::check_variant`).
+///
+/// # Errors
+/// `bad` is non-empty: a message led by [`CONFIG_MISMATCH_ID`] naming every key with its
+/// expected and found value.
+pub fn mismatch_report(variant: Qwen4Variant, bad: &[ConfigMismatch]) -> Result<(), String> {
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let parts: Vec<String> = bad
+        .iter()
+        .map(|m| format!("{} expected {} found {}", m.key, m.expected, m.found))
+        .collect();
+    Err(format!(
+        "{CONFIG_MISMATCH_ID}: config is not {}: {}",
+        variant.name(),
+        parts.join("; ")
+    ))
+}
+
+/// Refuse a requested context above [`MAX_CONTEXT`] by name, before any weight is
+/// allocated. A request of 0 is refused too: it has no prompt room.
+///
+/// # Errors
+/// A message led by [`CTX_REFUSAL_ID`] naming the requested and the supported context.
+pub fn check_context(requested: usize) -> Result<(), String> {
+    if (1..=MAX_CONTEXT).contains(&requested) {
+        return Ok(());
+    }
+    Err(format!(
+        "{CTX_REFUSAL_ID}: requested context {requested} is outside 1..={MAX_CONTEXT}; \
+         qwen4 ctx > {MAX_CONTEXT} is deferred to 0.78+. This is a refusal, not a \
+         fallback: no weights were allocated."
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,5 +818,239 @@ mod tests {
         // `mtpx.` and a layer path containing "mtp" are not the MTP head.
         let names = ["mtpx.weight", "model.language_model.layers.0.mtp.weight"];
         assert!(check_mtp_tensors(names.iter().copied()).is_ok());
+    }
+
+    // --- QWEN4-001 P0-B (#8079): variant profile and context refusal ---
+
+    /// A flat Qwen4-35B-A3B text config with the given key overrides.
+    fn a3b_json(overrides: &[(&str, serde_json::Value)]) -> String {
+        let types: Vec<&str> = (0..40)
+            .map(|i| {
+                if (i + 1) % 4 == 0 {
+                    "full_attention"
+                } else {
+                    "linear_attention"
+                }
+            })
+            .collect();
+        let mut v = serde_json::json!({
+            "model_type": "qwen4_exp_text",
+            "layer_types": types,
+            "tie_word_embeddings": false,
+            "ple_layer_ids": [2],
+            "output_gate_type": "sigmoid",
+            "rope_parameters": {"partial_rotary_factor": 0.25, "rope_theta": 10_000_000.0},
+            "mtp": {"num_hidden_layers": 1},
+        });
+        let obj = v.as_object_mut().expect("object");
+        for (k, x) in VARIANT_KEYS.iter().zip(A3B_VALUES) {
+            obj.insert((*k).to_string(), serde_json::json!(x));
+        }
+        for (k, x) in overrides {
+            obj.insert((*k).to_string(), x.clone());
+        }
+        v.to_string()
+    }
+
+    fn parse(s: &str) -> Qwen4ExpConfig {
+        Qwen4ExpConfig::parse_config_json(s).expect("parses")
+    }
+
+    #[test]
+    fn qwen4_a3b_profile_matches_spec_facts() {
+        let v = Qwen4Variant::A3b35b;
+        for (k, want) in [
+            ("num_hidden_layers", 40),
+            ("hidden_size", 2048),
+            ("num_attention_heads", 16),
+            ("num_key_value_heads", 2),
+            ("head_dim", 256),
+            ("linear_num_key_heads", 16),
+            ("linear_num_value_heads", 32),
+            ("num_experts", 256),
+            ("num_experts_per_tok", 8),
+            ("moe_intermediate_size", 512),
+            ("hc_count", 4),
+            ("hc_lowrank", 256),
+            ("indexer_n_heads", 4),
+            ("indexer_kv_heads", 1),
+            ("indexer_head_dim", 128),
+            ("ngram_vocab_size_base", 10_000_000),
+            ("vocab_size", 248_320),
+        ] {
+            assert_eq!(v.expected(k), Some(want), "{k}");
+        }
+        assert_eq!(v.expected("bogus"), None);
+        assert_eq!(
+            Qwen4Variant::FlashNextPreview.expected("num_experts"),
+            Some(512)
+        );
+    }
+
+    #[test]
+    fn qwen4_a3b_config_is_recognised_as_a3b() {
+        let cfg = parse(&a3b_json(&[]));
+        assert!(cfg.layer_pattern_ok());
+        assert_eq!(cfg.mismatches(Qwen4Variant::A3b35b), Vec::new());
+        assert_eq!(cfg.variant(), Some(Qwen4Variant::A3b35b));
+        assert!(cfg.check_variant(Qwen4Variant::A3b35b).is_ok());
+        // Same keys, new values: it is still refused for inference by name.
+        assert_eq!(cfg.unsupported_ops().len(), 6);
+    }
+
+    #[test]
+    fn qwen4_preview_values_classify_as_preview_not_a3b() {
+        let types: Vec<&str> = (0..48)
+            .map(|i| {
+                if (i + 1) % 4 == 0 {
+                    "full_attention"
+                } else {
+                    "linear_attention"
+                }
+            })
+            .collect();
+        let overrides: Vec<(&str, serde_json::Value)> = VARIANT_KEYS
+            .iter()
+            .zip(PREVIEW_VALUES)
+            .map(|(k, x)| (*k, serde_json::json!(x)))
+            .chain([("layer_types", serde_json::json!(types))])
+            .collect();
+        let cfg = parse(&a3b_json(&overrides));
+        assert_eq!(cfg.variant(), Some(Qwen4Variant::FlashNextPreview));
+        let err = cfg
+            .check_variant(Qwen4Variant::A3b35b)
+            .expect_err("preview is not A3B");
+        assert!(err.starts_with(CONFIG_MISMATCH_ID), "{err}");
+        assert!(err.contains("Qwen4-35B-A3B"), "{err}");
+        assert!(
+            err.contains("num_hidden_layers expected 40 found 48"),
+            "{err}"
+        );
+        assert!(err.contains("num_experts expected 256 found 512"), "{err}");
+        // The preview's 48-entry layer pattern is valid, so it is not a mismatch.
+        assert!(!err.contains("layer_types"), "{err}");
+        assert_eq!(cfg.mismatches(Qwen4Variant::A3b35b).len(), 10, "{err}");
+    }
+
+    #[test]
+    fn qwen4_a3b_single_key_mutation_is_named() {
+        for (k, bad) in [
+            ("num_experts_per_tok", serde_json::json!(10)),
+            ("hc_lowrank", serde_json::json!(320)),
+            ("ngram_vocab_size_base", serde_json::json!(20_000_000)),
+        ] {
+            let cfg = parse(&a3b_json(&[(k, bad)]));
+            let m = cfg.mismatches(Qwen4Variant::A3b35b);
+            assert_eq!(m.len(), 1, "{k}: {m:?}");
+            assert_eq!(m[0].key, k);
+            assert_eq!(cfg.variant(), None, "{k}");
+        }
+    }
+
+    #[test]
+    fn qwen4_a3b_missing_key_reports_missing() {
+        let mut v: serde_json::Value = serde_json::from_str(&a3b_json(&[])).expect("json");
+        v.as_object_mut()
+            .expect("obj")
+            .remove("shared_expert_intermediate_size");
+        let cfg = parse(&v.to_string());
+        let err = cfg
+            .check_variant(Qwen4Variant::A3b35b)
+            .expect_err("missing");
+        assert!(
+            err.contains("shared_expert_intermediate_size expected 512 found missing"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn qwen4_a3b_mtp_layers_read_from_mtp_subobject() {
+        let mut v: serde_json::Value = serde_json::from_str(&a3b_json(&[])).expect("json");
+        v.as_object_mut()
+            .expect("obj")
+            .remove("mtp_num_hidden_layers");
+        assert_eq!(parse(&v.to_string()).variant(), Some(Qwen4Variant::A3b35b));
+        v.as_object_mut().expect("obj").remove("mtp");
+        let cfg = parse(&v.to_string());
+        let m = cfg.mismatches(Qwen4Variant::A3b35b);
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!(m[0].key, "mtp_num_hidden_layers");
+    }
+
+    #[test]
+    fn qwen4_a3b_shared_keys_are_checked() {
+        let cases: [(&str, serde_json::Value, &str); 4] = [
+            (
+                "tie_word_embeddings",
+                serde_json::json!(true),
+                "tie_word_embeddings",
+            ),
+            ("ple_layer_ids", serde_json::json!([3]), "ple_layer_ids"),
+            (
+                "rope_parameters",
+                serde_json::json!({"partial_rotary_factor": 0.5, "rope_theta": 10_000_000.0}),
+                "rope_parameters.partial_rotary_factor",
+            ),
+            (
+                "rope_parameters",
+                serde_json::json!({"partial_rotary_factor": 0.25, "rope_theta": 1_000_000.0}),
+                "rope_parameters.rope_theta",
+            ),
+        ];
+        for (k, bad, key) in cases {
+            let cfg = parse(&a3b_json(&[(k, bad)]));
+            let m = cfg.mismatches(Qwen4Variant::A3b35b);
+            assert_eq!(m.len(), 1, "{key}: {m:?}");
+            assert_eq!(m[0].key, key);
+        }
+        // Top-level partial_rotary_factor is the fallback when rope_parameters lacks it.
+        let cfg = parse(&a3b_json(&[
+            (
+                "rope_parameters",
+                serde_json::json!({"rope_theta": 10_000_000.0}),
+            ),
+            ("partial_rotary_factor", serde_json::json!(0.25)),
+        ]));
+        assert_eq!(cfg.variant(), Some(Qwen4Variant::A3b35b));
+    }
+
+    #[test]
+    fn qwen4_layer_pattern_rejects_shifted_short_and_zero_interval() {
+        let mut shifted: Vec<&str> = vec!["linear_attention"; 40];
+        shifted[0] = "full_attention";
+        let cfg = parse(&a3b_json(&[("layer_types", serde_json::json!(shifted))]));
+        assert!(!cfg.layer_pattern_ok());
+        let short = parse(&a3b_json(&[(
+            "layer_types",
+            serde_json::json!(vec!["linear_attention"; 39]),
+        )]));
+        assert!(!short.layer_pattern_ok());
+        let err = short
+            .check_variant(Qwen4Variant::A3b35b)
+            .expect_err("short");
+        assert!(
+            err.contains("layer_types") && err.contains("39 entries"),
+            "{err}"
+        );
+        let zero = parse(&a3b_json(&[(
+            "full_attention_interval",
+            serde_json::json!(0),
+        )]));
+        assert!(!zero.layer_pattern_ok());
+        assert!(!Qwen4ExpConfig::default().layer_pattern_ok());
+    }
+
+    #[test]
+    fn qwen4_context_refusal_bounds() {
+        assert!(check_context(1).is_ok());
+        assert!(check_context(2048).is_ok());
+        assert!(check_context(MAX_CONTEXT).is_ok());
+        assert_eq!(MAX_CONTEXT, 32_768);
+        for bad in [0, MAX_CONTEXT + 1, 262_144] {
+            let err = check_context(bad).expect_err("refused");
+            assert!(err.starts_with(CTX_REFUSAL_ID), "{err}");
+            assert!(err.contains(&bad.to_string()), "{err}");
+            assert!(err.contains("refusal, not a fallback"), "{err}");
+        }
     }
 }

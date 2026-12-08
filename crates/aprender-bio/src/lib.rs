@@ -2,6 +2,9 @@
 //! aprender-bio: first-party bioinformatics formats and sequence kernels.
 
 pub mod bed;
+pub mod fasta;
 pub mod fastq;
+pub mod gff;
 pub mod kmer;
 pub mod seq;
+pub mod vcf;

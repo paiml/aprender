@@ -39,6 +39,8 @@ pub struct WebSocketClient {
     rate_limiter: Rc<RefCell<RateLimiter>>,
     /// Message handlers by subscription ID
     handlers: Rc<RefCell<HashMap<String, Box<dyn Fn(serde_json::Value)>>>>,
+    /// Binary (`ArrayBuffer`) frame handlers (e.g. `0xD1` map delta wire frames)
+    binary_handlers: Rc<RefCell<Vec<Box<dyn Fn(&[u8])>>>>,
     /// Error handlers
     error_handlers: Rc<RefCell<Vec<Box<dyn Fn(&str)>>>>,
     /// State change handlers
@@ -77,6 +79,7 @@ impl WebSocketClient {
             stream: Rc::new(RefCell::new(DataStream::new(config.clone()))),
             rate_limiter: Rc::new(RefCell::new(RateLimiter::new(100, Duration::from_secs(1)))),
             handlers: Rc::new(RefCell::new(HashMap::new())),
+            binary_handlers: Rc::new(RefCell::new(Vec::new())),
             error_handlers: Rc::new(RefCell::new(Vec::new())),
             state_handlers: Rc::new(RefCell::new(Vec::new())),
             reconnect_handle: Rc::new(RefCell::new(None)),
@@ -191,6 +194,14 @@ impl WebSocketClient {
         self.flush_outbox();
     }
 
+    /// Add a binary (`ArrayBuffer`) frame handler (e.g. for `0xD1` delta wire frames).
+    pub fn on_binary<F>(&self, handler: F)
+    where
+        F: Fn(&[u8]) + 'static,
+    {
+        self.binary_handlers.borrow_mut().push(Box::new(handler));
+    }
+
     /// Add an error handler.
     pub fn on_error<F>(&self, handler: F)
     where
@@ -248,6 +259,7 @@ impl WebSocketClient {
             url: self.url.clone(),
             stream: self.stream.clone(),
             handlers: self.handlers.clone(),
+            binary_handlers: self.binary_handlers.clone(),
             error_handlers: self.error_handlers.clone(),
             state_handlers: self.state_handlers.clone(),
             reconnect_handle: self.reconnect_handle.clone(),
@@ -342,6 +354,7 @@ struct SocketWiring {
     url: String,
     stream: Rc<RefCell<DataStream>>,
     handlers: Rc<RefCell<HashMap<String, Box<dyn Fn(serde_json::Value)>>>>,
+    binary_handlers: Rc<RefCell<Vec<Box<dyn Fn(&[u8])>>>>,
     error_handlers: Rc<RefCell<Vec<Box<dyn Fn(&str)>>>>,
     state_handlers: Rc<RefCell<Vec<Box<dyn Fn(ConnectionState)>>>>,
     reconnect_handle: Rc<RefCell<Option<i32>>>,
@@ -420,10 +433,12 @@ impl SocketWiring {
     fn setup_message_handler(&self, ws: &WebSocket) {
         let stream = self.stream.clone();
         let handlers = self.handlers.clone();
+        let binary_handlers = self.binary_handlers.clone();
         let socket = self.socket.clone();
 
         let onmessage = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
-            if let Ok(txt) = e.data().dyn_into::<js_sys::JsString>() {
+            let data = e.data();
+            if let Ok(txt) = data.clone().dyn_into::<js_sys::JsString>() {
                 let s: String = txt.into();
                 if let Ok(msg) = serde_json::from_str::<StreamMessage>(&s) {
                     // Handle response messages (like pong)
@@ -441,6 +456,11 @@ impl SocketWiring {
                             handler(payload);
                         }
                     }
+                }
+            } else if let Ok(buf) = data.dyn_into::<js_sys::ArrayBuffer>() {
+                let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                for handler in binary_handlers.borrow().iter() {
+                    handler(&bytes);
                 }
             }
         });

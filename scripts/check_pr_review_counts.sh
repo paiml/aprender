@@ -253,7 +253,7 @@ quorum_rows|tests/pr-review-quorum.bats|1|expected @N@ q-*
 falsification_tests|contracts/pr-review-skill-v2.yaml|1|All @N@ falsification tests
 shadow_rows|ci/sections.yml|1|Shadow recorder case table: @N@ rows
 publish_rows|ci/sections.yml|1|Publisher case table: @N@ rows
-arm4_rows|.github/workflows/pr-review-quorum.yml|1|Arm 4 case table: @N@ rows
+arm4_rows|.github/workflows/nightly-quality.yml|1|Arm 4 case table: @N@ rows
 signer_rows|ci/sections.yml|1|Signer case table: @N@ rows
 '
 
@@ -378,7 +378,7 @@ self_test() {
     # nothing to do with what it is measuring.
     ( cd "$REPO_ROOT" && \
       tar -cf - .claude/skills/pr-review/SKILL.md contracts/binding.yaml \
-                ci/sections.yml .github/workflows/pr-review-quorum.yml tests/pr-review.bats \
+                ci/sections.yml .github/workflows/nightly-quality.yml tests/pr-review.bats \
                 schemas scripts/pr_review_duplication_scan.sh \
                 scripts/mutate-guard.sh scripts/check_pr_review_receipt.sh \
                 scripts/check_pr_review_counts.sh tests/fixtures/pr-review \

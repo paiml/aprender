@@ -19,7 +19,7 @@ use super::decode::BundleError;
 use super::manifest::PartKind;
 use super::write::BundleWriter;
 use crate::geo::hex::{rasterise, spread, AxialWindow, Cell, HexLayout};
-use crate::geo::projection::{Mercator, Projection};
+use crate::geo::projection::{AlbersUsa, Mercator, Projection};
 use crate::geo::reader::{read_geojson, read_topojson, Feature, Geometry, Ring};
 
 /// Which shapes format the input text is in.
@@ -29,6 +29,39 @@ pub enum ShapesFormat {
     GeoJson,
     /// TopoJSON text.
     TopoJson,
+}
+
+/// Projection applied to input shapes before hex rasterisation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BundleProjection {
+    /// Spherical Mercator (origin longitude 0, radius 1). Default for existing callers.
+    #[default]
+    Mercator,
+    /// Composite Albers USA (contiguous 48, Alaska inset, Hawaii inset; radius 1).
+    AlbersUsa,
+}
+
+impl BundleProjection {
+    /// Manifest `hex.projection` name for this projection.
+    #[must_use]
+    pub const fn manifest_name(self) -> &'static str {
+        match self {
+            Self::Mercator => "mercator",
+            Self::AlbersUsa => "albers_usa",
+        }
+    }
+}
+
+/// How a CSV value column is aggregated when rasterised across hex cells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ColumnMode {
+    /// Extensive quantity (e.g. population, counts): each region's value is spread across its
+    /// overlapping hex cells proportional to overlap area so total mass is conserved.
+    #[default]
+    ExtensiveSum,
+    /// Intensive quantity (e.g. median income, unemployment rate, temperature): per-cell
+    /// area-weighted mean `Σ(v_i * a_{i,c}) / Σ(a_{i,c})` over regions with non-null values.
+    IntensiveAreaWeighted,
 }
 
 /// Everything the builder needs.
@@ -48,6 +81,11 @@ pub struct BuildInput<'a> {
     pub value_columns: &'a [&'a str],
     /// Hex circumradius, in projected units.
     pub hex_radius: f64,
+    /// Projection applied to shapes (defaults to [`BundleProjection::Mercator`]).
+    pub projection: BundleProjection,
+    /// Per-column aggregation modes, parallel to `value_columns`.
+    /// When empty, every column defaults to [`ColumnMode::ExtensiveSum`].
+    pub column_modes: &'a [ColumnMode],
 }
 
 /// A built bundle: the manifest bytes and every part, keyed by part name.
@@ -61,7 +99,6 @@ pub struct BuiltBundle {
     pub eager_gzip_bytes: u64,
 }
 
-const PROJECTION: &str = "mercator";
 const SHAPES_PART: &str = "shapes.parquet";
 const CELLS_PART: &str = "cells.parquet";
 const VALUES_PART: &str = "values.parquet";
@@ -90,18 +127,19 @@ pub fn build_bundle(input: &BuildInput) -> Result<BuiltBundle, BundleError> {
         return Err(refuse(format!("hex_radius must be > 0 and finite, got {radius}")));
     }
     check_value_columns(input)?;
+    let modes = resolve_column_modes(input)?;
     let features = read_shapes(input)?;
     if features.is_empty() {
         return Err(refuse("shapes holds no features"));
     }
-    let regions = project_regions(&features, input.join_property)?;
+    let regions = project_regions(&features, input.join_property, input.projection)?;
     let values = read_values(input, &regions)?;
     let layout =
         HexLayout::new((0.0, 0.0), radius).map_err(|e| refuse(format!("hex_radius: {e}")))?;
     let window = window_for(&layout, &regions)?;
-    let cells = build_cells(&layout, &window, &regions, &values, input.value_columns.len())?;
+    let cells = build_cells(&layout, &window, &regions, &values, &modes)?;
 
-    let mut writer = BundleWriter::new(radius, PROJECTION);
+    let mut writer = BundleWriter::new(radius, input.projection.manifest_name());
     writer.add_part(SHAPES_PART, PartKind::Eager, "regions", &[regions_batch(&regions)?])?;
     writer.add_part(CELLS_PART, PartKind::Eager, "cells", &[cells_batch(&cells, input)?])?;
     writer.add_part(VALUES_PART, PartKind::Lazy, "values", &[values_batch(&values, input)?])?;
@@ -139,6 +177,20 @@ fn check_value_columns(input: &BuildInput) -> Result<(), BundleError> {
     Ok(())
 }
 
+fn resolve_column_modes(input: &BuildInput) -> Result<Vec<ColumnMode>, BundleError> {
+    if input.column_modes.is_empty() {
+        return Ok(vec![ColumnMode::ExtensiveSum; input.value_columns.len()]);
+    }
+    if input.column_modes.len() != input.value_columns.len() {
+        return Err(refuse(format!(
+            "column_modes length {} does not match value_columns length {}",
+            input.column_modes.len(),
+            input.value_columns.len()
+        )));
+    }
+    Ok(input.column_modes.to_vec())
+}
+
 fn read_shapes(input: &BuildInput) -> Result<Vec<Feature>, BundleError> {
     let read = match input.shapes_format {
         ShapesFormat::GeoJson => read_geojson(input.shapes),
@@ -148,8 +200,19 @@ fn read_shapes(input: &BuildInput) -> Result<Vec<Feature>, BundleError> {
 }
 
 /// Project every feature and sort the regions by key, so the input's feature order cannot leak.
-fn project_regions(features: &[Feature], join: &str) -> Result<Vec<Region>, BundleError> {
-    let proj = Mercator::new(0.0, 1.0).map_err(|e| refuse(format!("projection: {e}")))?;
+fn project_regions(
+    features: &[Feature],
+    join: &str,
+    projection: BundleProjection,
+) -> Result<Vec<Region>, BundleError> {
+    let proj: Box<dyn Projection> = match projection {
+        BundleProjection::Mercator => {
+            Box::new(Mercator::new(0.0, 1.0).map_err(|e| refuse(format!("projection: {e}")))?)
+        }
+        BundleProjection::AlbersUsa => {
+            Box::new(AlbersUsa::new(1.0).map_err(|e| refuse(format!("projection: {e}")))?)
+        }
+    };
     let mut seen = BTreeSet::new();
     let mut regions = Vec::with_capacity(features.len());
     for (i, feature) in features.iter().enumerate() {
@@ -186,12 +249,38 @@ fn project_regions(features: &[Feature], join: &str) -> Result<Vec<Region>, Bund
     Ok(regions)
 }
 
+/// Returns true when a trimmed CSV cell text represents missing or Census-suppressed data.
+fn is_missing_csv_value(trimmed: &str) -> bool {
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("na")
+        || trimmed.eq_ignore_ascii_case("nan")
+        || matches!(trimmed, "-666666666" | "-888888888" | "-999999999")
+}
+
+/// Parses one CSV cell into `Ok(None)` for missing/suppressed sentinels, `Ok(Some(v))` for a
+/// finite number, or a descriptive [`BundleError::Build`] refusal otherwise.
+fn parse_csv_value(text: &str, row: usize, col: &str) -> Result<Option<f64>, BundleError> {
+    let trimmed = text.trim();
+    if is_missing_csv_value(trimmed) {
+        return Ok(None);
+    }
+    let v: f64 = trimmed
+        .parse()
+        .map_err(|_| refuse(format!("row {row} column `{col}`: `{text}` is not a number")))?;
+    if !v.is_finite() {
+        return Err(refuse(format!("row {row} column `{col}`: `{text}` is not finite")));
+    }
+    Ok(Some(v))
+}
+
 /// The CSV values keyed by join key, in `value_columns` order. Refuses unknown columns, bad
-/// numbers, duplicate keys and keys with no shape. Shapes with no row are fine.
+/// numbers, infinite values, duplicate keys and keys with no shape. Nullable/suppressed cells
+/// (`""`, `"NA"`, `"NaN"`, `"-666666666"`, `"-888888888"`, `"-999999999"`) decode as `None`.
+/// Shapes with no row are fine.
 fn read_values(
     input: &BuildInput,
     regions: &[Region],
-) -> Result<BTreeMap<String, Vec<f64>>, BundleError> {
+) -> Result<BTreeMap<String, Vec<Option<f64>>>, BundleError> {
     let mut reader = csv::ReaderBuilder::new().from_reader(input.csv.as_bytes());
     let headers = reader.headers().map_err(|e| refuse(format!("csv header: {e}")))?.clone();
     let key_idx = column_index(&headers, input.key_column, "key")?;
@@ -215,13 +304,7 @@ fn read_values(
         let mut row_values = Vec::with_capacity(value_idx.len());
         for (col, &idx) in input.value_columns.iter().zip(&value_idx) {
             let text = field(&record, idx, row, col)?;
-            let v: f64 = text.trim().parse().map_err(|_| {
-                refuse(format!("row {row} column `{col}`: `{text}` is not a number"))
-            })?;
-            if !v.is_finite() {
-                return Err(refuse(format!("row {row} column `{col}`: `{text}` is not finite")));
-            }
-            row_values.push(v);
+            row_values.push(parse_csv_value(text, row, col)?);
         }
         values.insert(key, row_values);
     }
@@ -267,27 +350,98 @@ fn window_for(layout: &HexLayout, regions: &[Region]) -> Result<AxialWindow, Bun
     AxialWindow::new(q_min, q_max, r_min, r_max).map_err(|e| refuse(format!("window: {e}")))
 }
 
-/// Area-weighted sums per cell. A region's value is spread over its own overlap areas, so each
-/// matched region contributes its full value. Every cell any region reaches gets a row, and a
-/// cell is null in a column until a matched region with a value reaches it.
+/// Rasterises every polygon of `region` into a sorted `(Cell, area)` list.
+fn rasterise_region(
+    layout: &HexLayout,
+    window: &AxialWindow,
+    region: &Region,
+) -> Result<Vec<(Cell, f64)>, BundleError> {
+    let mut areas: BTreeMap<Cell, f64> = BTreeMap::new();
+    for polygon in &region.polygons {
+        let hits = rasterise(layout, window, polygon)
+            .map_err(|e| refuse(format!("feature `{}`: {e}", region.key)))?;
+        for (cell, area) in hits {
+            *areas.entry(cell).or_insert(0.0) += area;
+        }
+    }
+    Ok(areas.into_iter().collect())
+}
+
+/// Applies one region's CSV row across its rasterised `(Cell, area)` overlaps.
+fn apply_region_row(
+    cells: &mut Cells,
+    intensive_acc: &mut BTreeMap<(i64, i64), Vec<(f64, f64)>>,
+    region_key: &str,
+    areas: &[(Cell, f64)],
+    row: &[Option<f64>],
+    modes: &[ColumnMode],
+) -> Result<(), BundleError> {
+    let width = modes.len();
+    for (col, (&opt_value, &mode)) in row.iter().zip(modes).enumerate() {
+        let Some(value) = opt_value else { continue };
+        match mode {
+            ColumnMode::ExtensiveSum => {
+                let shares = spread(value, areas)
+                    .map_err(|e| refuse(format!("feature `{region_key}`: {e}")))?;
+                for (cell, share) in shares {
+                    let entry = cells.entry((cell.r, cell.q)).or_insert_with(|| vec![None; width]);
+                    entry[col] = Some(entry[col].unwrap_or(0.0) + share);
+                }
+            }
+            ColumnMode::IntensiveAreaWeighted => {
+                for &(cell, area) in areas {
+                    if area > 0.0 {
+                        let acc = intensive_acc
+                            .entry((cell.r, cell.q))
+                            .or_insert_with(|| vec![(0.0, 0.0); width]);
+                        acc[col].0 += value * area;
+                        acc[col].1 += area;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Divides accumulated `(weighted_num, weight_den)` pairs into final per-cell intensive means.
+fn finalize_intensive_cells(
+    cells: &mut Cells,
+    intensive_acc: BTreeMap<(i64, i64), Vec<(f64, f64)>>,
+    modes: &[ColumnMode],
+) {
+    for (coord, acc) in intensive_acc {
+        let Some(entry) = cells.get_mut(&coord) else { continue };
+        for (col, &mode) in modes.iter().enumerate() {
+            if mode == ColumnMode::IntensiveAreaWeighted && acc[col].1 > 0.0 {
+                entry[col] = Some(acc[col].0 / acc[col].1);
+            }
+        }
+    }
+}
+
+/// Per-cell aggregation according to each column's [`ColumnMode`].
+///
+/// - [`ColumnMode::ExtensiveSum`]: a region's value is spread over its own overlap areas, so each
+///   matched region with a non-null value contributes its full mass.
+/// - [`ColumnMode::IntensiveAreaWeighted`]: accumulates weighted numerator `Σ(v_i * a_{i,c})` and
+///   denominator `Σ(a_{i,c})` per cell so intensive rates are never diluted across multi-hex
+///   regions.
+///
+/// Every cell any region reaches gets a row, and a cell is null in a column until a matched region
+/// with a non-null value reaches it.
 fn build_cells(
     layout: &HexLayout,
     window: &AxialWindow,
     regions: &[Region],
-    values: &BTreeMap<String, Vec<f64>>,
-    width: usize,
+    values: &BTreeMap<String, Vec<Option<f64>>>,
+    modes: &[ColumnMode],
 ) -> Result<Cells, BundleError> {
+    let width = modes.len();
     let mut cells: Cells = BTreeMap::new();
+    let mut intensive_acc: BTreeMap<(i64, i64), Vec<(f64, f64)>> = BTreeMap::new();
     for region in regions {
-        let mut areas: BTreeMap<Cell, f64> = BTreeMap::new();
-        for polygon in &region.polygons {
-            let hits = rasterise(layout, window, polygon)
-                .map_err(|e| refuse(format!("feature `{}`: {e}", region.key)))?;
-            for (cell, area) in hits {
-                *areas.entry(cell).or_insert(0.0) += area;
-            }
-        }
-        let areas: Vec<(Cell, f64)> = areas.into_iter().collect();
+        let areas = rasterise_region(layout, window, region)?;
         for (cell, _) in &areas {
             cells.entry((cell.r, cell.q)).or_insert_with(|| vec![None; width]);
         }
@@ -298,15 +452,9 @@ fn build_cells(
                 region.key
             )));
         }
-        for (col, &value) in row.iter().enumerate() {
-            let shares = spread(value, &areas)
-                .map_err(|e| refuse(format!("feature `{}`: {e}", region.key)))?;
-            for (cell, share) in shares {
-                let entry = cells.entry((cell.r, cell.q)).or_insert_with(|| vec![None; width]);
-                entry[col] = Some(entry[col].unwrap_or(0.0) + share);
-            }
-        }
+        apply_region_row(&mut cells, &mut intensive_acc, &region.key, &areas, row, modes)?;
     }
+    finalize_intensive_cells(&mut cells, intensive_acc, modes);
     Ok(cells)
 }
 
@@ -360,15 +508,15 @@ fn cells_batch(cells: &Cells, input: &BuildInput) -> Result<RecordBatch, BundleE
 }
 
 fn values_batch(
-    values: &BTreeMap<String, Vec<f64>>,
+    values: &BTreeMap<String, Vec<Option<f64>>>,
     input: &BuildInput,
 ) -> Result<RecordBatch, BundleError> {
     let keys: Vec<&str> = values.keys().map(String::as_str).collect();
     let mut fields = vec![Field::new("key", DataType::Utf8, false)];
     let mut columns: Vec<ArrayRef> = vec![Arc::new(StringArray::from(keys))];
     for (col, name) in input.value_columns.iter().enumerate() {
-        let column: Vec<f64> = values.values().map(|row| row[col]).collect();
-        fields.push(Field::new(*name, DataType::Float64, false));
+        let column: Vec<Option<f64>> = values.values().map(|row| row[col]).collect();
+        fields.push(Field::new(*name, DataType::Float64, true));
         columns.push(Arc::new(Float64Array::from(column)));
     }
     batch(fields, columns)

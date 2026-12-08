@@ -1259,3 +1259,180 @@ fn gguf_qwen4exp_fuzzed_headers_never_panic() {
         &failures[..failures.len().min(8)]
     );
 }
+
+// ---------------------------------------------------------------------------
+// QWEN4-001 (#8079): canonical Qwen4-35B-A3B profile and the 32K release gate
+// ---------------------------------------------------------------------------
+
+use crate::qwen4_exp::{Qwen4Variant, CONFIG_MISMATCH_ID, CTX_REFUSAL_ID, MAX_CONTEXT};
+
+/// A header-only Qwen4-35B-A3B GGUF: QWEN4-001 rev 4 §2 values, written out by hand
+/// (40 trunk layers + 1 MTP, 2048d, 256 experts top-8, PLE on layer 2), trained context
+/// 262144. Only `token_embd.weight` is listed: the profile gate reads the header only.
+fn a3b_fixture() -> Fixture {
+    let mut f = Fixture {
+        kvs: hparams(),
+        tensors: Vec::new(),
+    };
+    for (k, v) in a3b_overrides(41, 2048, 256, 8, 512, 32, 256) {
+        f.kv(&format!("qwen4exp.{k}"), Kv::U32(v));
+    }
+    f.kv("qwen4exp.context_length", Kv::U32(262_144));
+    f.kv("qwen4exp.ple.layers", Kv::U32s(vec![2]));
+    f.t("token_embd.weight", &[2048, 248_320], Q2_K);
+    f
+}
+
+/// The profile keys that differ between the two known variants, plus the shared ones.
+fn a3b_overrides(
+    blocks: u32,
+    embd: u32,
+    experts: u32,
+    used: u32,
+    ff: u32,
+    v_heads: u32,
+    low_rank: u32,
+) -> Vec<(&'static str, u32)> {
+    vec![
+        ("block_count", blocks),
+        ("nextn_predict_layers", 1),
+        ("embedding_length", embd),
+        ("attention.head_count", embd / 128),
+        ("attention.head_count_kv", 2),
+        ("attention.key_length", 256),
+        ("attention.value_length", 256),
+        ("expert_count", experts),
+        ("expert_used_count", used),
+        ("expert_feed_forward_length", ff),
+        ("expert_shared_feed_forward_length", ff),
+        ("ssm.conv_kernel", 4),
+        ("ssm.inner_size", 128 * v_heads),
+        ("ssm.state_size", 128),
+        ("ssm.time_step_rank", v_heads),
+        ("ssm.group_count", 16),
+        ("hyper_connection.count", 4),
+        ("hyper_connection.low_rank", low_rank),
+        ("attention.indexer.head_count", 4),
+        ("attention.indexer.key_length", 128),
+        ("attention.indexer.top_k", 2048),
+        ("full_attention_interval", 4),
+        ("ple.ngram_size", 3),
+    ]
+}
+
+#[test]
+fn gguf_qwen4_a3b_canonical_header_is_accepted() {
+    let f = a3b_fixture();
+    let model = f.model();
+    for ctx in [1, 4096, MAX_CONTEXT as u64] {
+        let meta = verify_qwen4_a3b_gguf(&model, ctx).expect("canonical A3B passes");
+        assert_eq!(meta.n_layer, 40);
+        assert_eq!(meta.n_vocab, 248_320);
+        assert_eq!(meta.n_expert_used, 8);
+        assert_eq!(meta.indexer_top_k, 2048);
+        assert_eq!(meta.ple_ngram_size, 3);
+        assert_eq!(meta.context_length, Some(262_144));
+    }
+    let meta = meta_of(&f);
+    assert_eq!(meta.profile_mismatches(Qwen4Variant::A3b35b), Vec::new());
+    assert_eq!(meta.variant(), Some(Qwen4Variant::A3b35b));
+    assert!(meta.check_canonical_a3b().is_ok());
+    assert!(meta.is_recurrent(2) && !meta.is_recurrent(3) && !meta.is_recurrent(40));
+}
+
+#[test]
+fn gguf_qwen4_a3b_over_32k_context_is_refused_by_name() {
+    let model = a3b_fixture().model();
+    for bad in [0, MAX_CONTEXT as u64 + 1, 65_536, 262_144, u64::MAX] {
+        let msg = err_text(verify_qwen4_a3b_gguf(&model, bad));
+        assert!(msg.contains(CTX_REFUSAL_ID), "{bad}: {msg}");
+        assert!(msg.contains("refusal, not a fallback"), "{bad}: {msg}");
+        let msg = err_text(meta_of(&a3b_fixture()).check_release_context(bad));
+        assert!(msg.contains(CTX_REFUSAL_ID), "{bad}: {msg}");
+    }
+}
+
+#[test]
+fn gguf_qwen4_a3b_context_gate_runs_before_the_header_is_read() {
+    // A non-qwen4exp header at 64K: the context refusal fires first, not the arch one.
+    let mut f = a3b_fixture();
+    f.kv("general.architecture", Kv::Str("qwen35"));
+    let msg = err_text(verify_qwen4_a3b_gguf(&f.model(), 65_536));
+    assert!(msg.contains(CTX_REFUSAL_ID), "{msg}");
+    assert!(!msg.contains("general.architecture"), "{msg}");
+    // Within 32K the same file is refused by architecture.
+    let msg = err_text(verify_qwen4_a3b_gguf(&f.model(), 4096));
+    assert!(msg.contains("general.architecture"), "{msg}");
+}
+
+#[test]
+fn gguf_qwen4_a3b_context_above_trained_or_missing_is_refused() {
+    let mut f = a3b_fixture();
+    f.kv("qwen4exp.context_length", Kv::U32(16_384));
+    let model = f.model();
+    assert!(verify_qwen4_a3b_gguf(&model, 16_384).is_ok());
+    let msg = err_text(verify_qwen4_a3b_gguf(&model, 16_385));
+    assert!(msg.contains(CTX_REFUSAL_ID), "{msg}");
+    assert!(msg.contains("trained context 16384"), "{msg}");
+
+    f.drop_kv("qwen4exp.context_length");
+    let msg = err_text(verify_qwen4_a3b_gguf(&f.model(), 4096));
+    assert!(msg.contains(CTX_REFUSAL_ID), "{msg}");
+    assert!(msg.contains("qwen4exp.context_length is missing"), "{msg}");
+}
+
+#[test]
+fn gguf_qwen4_non_canonical_header_is_refused_naming_each_key() {
+    // One key at a time, each mutation names exactly its profile key.
+    let cases: [(&str, Kv, &str); 6] = [
+        ("expert_used_count", Kv::U32(10), "num_experts_per_tok"),
+        ("ssm.time_step_rank", Kv::U32(48), "linear_num_value_heads"),
+        ("attention.indexer.top_k", Kv::U32(1024), "indexer_budget"),
+        ("hyper_connection.low_rank", Kv::U32(320), "hc_lowrank"),
+        ("ple.layers", Kv::U32s(vec![1]), "ple_layer_ids"),
+        (
+            "full_attention_interval",
+            Kv::U32(2),
+            "full_attention_interval",
+        ),
+    ];
+    for (k, v, key) in cases {
+        let mut f = a3b_fixture();
+        f.kv(&format!("qwen4exp.{k}"), v);
+        let meta = meta_of(&f);
+        let m = meta.profile_mismatches(Qwen4Variant::A3b35b);
+        assert_eq!(m.len(), 1, "{k}: {m:?}");
+        assert_eq!(m[0].key, key, "{k}");
+        assert_eq!(meta.variant(), None, "{k}");
+        let msg = err_text(verify_qwen4_a3b_gguf(&f.model(), 4096));
+        assert!(msg.contains(CONFIG_MISMATCH_ID), "{k}: {msg}");
+        assert!(msg.contains(key), "{k}: {msg}");
+    }
+    // The tiny loader fixture is a qwen4exp file but not the 35B-A3B.
+    let msg = err_text(meta_of(&fixture()).check_canonical_a3b());
+    assert!(msg.contains(CONFIG_MISMATCH_ID), "{msg}");
+    assert!(msg.contains("Qwen4-35B-A3B"), "{msg}");
+    assert!(msg.contains("hidden_size expected 2048 found 8"), "{msg}");
+}
+
+#[test]
+fn gguf_qwen4_preview_header_classifies_as_preview_not_a3b() {
+    let mut f = a3b_fixture();
+    for (k, v) in a3b_overrides(49, 3072, 512, 10, 640, 48, 320) {
+        f.kv(&format!("qwen4exp.{k}"), Kv::U32(v));
+    }
+    // The preview is 2560d with 24 heads; a3b_overrides derives heads from embd / 128.
+    f.kv("qwen4exp.embedding_length", Kv::U32(2560));
+    f.kv("qwen4exp.attention.head_count", Kv::U32(24));
+    f.reshape("token_embd.weight", &[2560, 248_320]);
+    let meta = meta_of(&f);
+    assert_eq!(meta.variant(), Some(Qwen4Variant::FlashNextPreview));
+    let msg = err_text(verify_qwen4_a3b_gguf(&f.model(), 4096));
+    assert!(msg.contains(CONFIG_MISMATCH_ID), "{msg}");
+    assert!(
+        msg.contains("num_hidden_layers expected 40 found 48"),
+        "{msg}"
+    );
+    assert!(msg.contains("num_experts expected 256 found 512"), "{msg}");
+    assert!(!msg.contains("full_attention_interval"), "{msg}");
+}

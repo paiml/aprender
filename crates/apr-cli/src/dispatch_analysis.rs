@@ -1408,8 +1408,9 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             fast,
             brick,
             percentiles,
+            no_gpu,
         } => crate::error::resolve_model_path(file).and_then(|r| {
-            bench::run(
+            bench::run_with_no_gpu(
                 &r,
                 *warmup,
                 *iterations,
@@ -1419,6 +1420,7 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                 brick.as_deref(),
                 cli.json,
                 percentiles,
+                *no_gpu,
             )
         }),
 

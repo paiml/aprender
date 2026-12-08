@@ -436,6 +436,12 @@ impl Qwen35CudaModel<'_> {
         prefill_attention_candidates(executor, Self::dims_of(model))
     }
 
+    /// The attention paths [`Self::prefill`] may run on this model's device and heads.
+    #[must_use]
+    pub(crate) fn prefill_attention_candidates(&self) -> Vec<PrefillAttention> {
+        prefill_attention_candidates(&self.executor, self.dims)
+    }
+
     /// The attention this model's [`Self::prefill`] runs.
     #[must_use]
     pub fn prefill_attention_mode(&self) -> PrefillAttention {

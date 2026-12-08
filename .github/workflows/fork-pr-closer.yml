@@ -6,6 +6,9 @@ name: Fork PR Closer
 on:
   pull_request_target:
     types: [opened, reopened]
+concurrency:
+  group: fork-pr-closer-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 permissions: {}
 jobs:
   close:

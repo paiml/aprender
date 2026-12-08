@@ -46,9 +46,9 @@ STUB
     chk "tag read fails -> blocked rc 1" "${out%% *}:${out##*rc=}" "NIGHTLY-BUMP-BLOCKED:1"
     out=$(NGB_TAG= NGB_RUN=success run)
     chk "no tag at all -> blocked, not guessed" "${out%% *}" "NIGHTLY-BUMP-BLOCKED"
-    # --workflow: which nightly decides green (default unchanged: nightly-train.yml)
-    out=$(NGB_RUN=success run); chk "default nightly is nightly-train.yml" "$(cat "$d/wf")" nightly-train.yml
-    out=$(NGB_RUN=success run --workflow nightly.yml); chk "--workflow nightly.yml reads that workflow" "$(cat "$d/wf")" nightly.yml
+    # --workflow: which nightly decides green (default: nightly.yml)
+    out=$(NGB_RUN=success run); chk "default nightly is nightly.yml" "$(cat "$d/wf")" nightly.yml
+    out=$(NGB_RUN=success run --workflow nightly-quality.yml); chk "--workflow nightly-quality.yml reads that workflow" "$(cat "$d/wf")" nightly-quality.yml
     out=$(NGB_RUN=success run --workflow '../x'); chk "--workflow outside [a-z0-9-].yml -> usage rc 2" "${out##*rc=}" 2
     chk "bad --workflow opens nothing" "$([ -e "$d/calls" ] && echo called || echo none)" none
     # --to: an explicit target (a minor train, e.g. 0.73.0) handed to cleanroom_red_bump.sh as CRB_NEXT
@@ -76,7 +76,7 @@ ngb_gt() {
     [ "$a2" -ne "$b2" ] && { [ "$a2" -gt "$b2" ]; return; }
     [ "$a3" -gt "$b3" ]
 }
-to="" wf=nightly-train.yml
+to="" wf=nightly.yml
 while [ $# -gt 0 ]; do
     case "$1" in
         --to) [ $# -ge 2 ] || usage "--to needs a value"; to=$2; shift 2 ;;
@@ -91,7 +91,7 @@ tag=$($GH api "repos/$REPO/git/matching-refs/tags/v" --jq '[.[].ref | ltrimstr("
     || blocked "cannot read tags (not_measured)"
 [ -n "$tag" ] || blocked "no vX.Y.Z tag found; will not guess a base version"
 if [ -n "$to" ]; then ngb_gt "$to" "$tag" || blocked "--to $to is not above the latest tag $tag; will not open a bump that goes down or sideways"; fi
-if [ "$wf" = nightly-train.yml ]; then wname="Nightly Train"; else wname="nightly $wf"; fi
+if [ "$wf" = nightly.yml ]; then wname="Nightly Train"; else wname="nightly $wf"; fi
 concl=$($GH api "repos/$REPO/actions/workflows/$wf/runs?branch=main&event=schedule&per_page=1" --jq '.workflow_runs[0] | if . == null then "" elif .status != "completed" then "in_progress" else .conclusion end') \
     || blocked "cannot read the $wname run (not_measured)"
 [ "$concl" = success ] || { echo "NIGHTLY-BUMP: newest scheduled $wname on main is '${concl:-absent}', not success; nothing opened"; exit 0; }

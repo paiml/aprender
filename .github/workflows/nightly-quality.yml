@@ -1,0 +1,1582 @@
+# Consolidated CPU Quality, Bench & LAB Nightly workflows (DEVOPS-001: folds 15
+# quality/bench/LAB workflows into 1 workflow; mutants remains schedule-only).
+name: Nightly Quality
+on:
+  schedule:
+    # provable-ladder-nightly
+    - cron: "7 20 * * *"
+    # conleche-nightly
+    - cron: "23 21 * * *"
+    # guards-nightly
+    - cron: "47 21 * * *"
+    # coverage-nightly
+    - cron: "0 22 * * *"
+    # spec-proposed-dated-nightly
+    - cron: "40 22 * * *"
+    # toolchain-ceiling
+    - cron: "0 0 * * *"
+    # nightly-bench
+    - cron: "30 0 * * *"
+    # beat-speed-nightly
+    - cron: "45 0 * * *"
+    # mutants-nightly (Sunday weekly, schedule-ONLY — never PR/push/dispatch)
+    - cron: "0 1 * * 0"
+    # pr-review-quorum
+    - cron: "41 2 * * *"
+    # mg-reuse-lab-nightly
+    - cron: "40 3 * * *"
+    # plan-review-lanes-nightly & spec-status-lab-nightly
+    - cron: "50 3 * * *"
+    # spec-sweep-lab-nightly
+    - cron: "55 3 * * *"
+    # fleet-toolset
+    - cron: "35 4 * * *"
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: "Quality lane to run (mutants is schedule-only and never dispatched)"
+        required: false
+        default: "guards-nightly"
+        type: choice
+        options:
+          - guards-nightly
+          - coverage
+          - toolchain-ceiling
+          - provable-ladder
+          - conleche
+          - nightly-bench
+          - beat-speed
+          - fleet-toolset
+          - mg-reuse-lab
+          - plan-review-lanes
+          - spec-proposed-dated
+          - spec-status-lab
+          - spec-sweep-lab
+          - pr-review-quorum
+      since:
+        description: "pr-review-quorum: git date where the window starts"
+        required: false
+        default: "26 hours ago"
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: nightly-quality-${{ github.event.schedule || inputs.lane || github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  guards-nightly:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    timeout-minutes: 60
+    concurrency:
+      group: perf-intel
+      cancel-in-progress: false
+    env:
+      IMAGE: localhost:5000/sovereign-ci:stable
+      PR_OR_REF: ${{ github.ref_name }}
+      GUARD_TARGET_DIR: /mnt/nvme-raid0/targets/aprender-ci/${{ github.ref_name }}/run-${{ github.run_id }}-guards-nightly
+      GUARD_CARGO_HOME: /mnt/nvme-raid0/cargo-ci/home/${{ github.ref_name }}
+    steps:
+      - name: Pre-checkout ownership restore (EACCES self-heal)
+        run: |
+          if docker image inspect "$IMAGE" > /dev/null 2>&1; then
+            docker run --rm -v "${GITHUB_WORKSPACE}:/workspace" "$IMAGE" \
+              bash -c 'chown -R 1000:1000 /workspace 2>/dev/null || true'
+          else
+            echo "Image not cached — no prior docker job on this runner, nothing to restore"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+      - name: Manifest-vs-workflow case table (PMAT-3234, both directions)
+        run: setsid --wait bash scripts/check_guards_nightly_manifest.sh --self-test
+      - name: Every step the manifest says moved here must exist here
+        run: setsid --wait bash scripts/check_guards_nightly_manifest.sh
+      - name: Fetch origin/main as the comparand for every ratchet in this job
+        run: |
+          git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+      - name: Create this job's own target dir and CARGO_HOME (before any bind mount)
+        run: |
+          heal_path() {
+            local root=$1 path=$2 cur=$1 rel part
+            rel=${path#"$root"/}
+            IFS=/ read -ra parts <<< "$rel"
+            for part in "${parts[@]}"; do
+              cur="$cur/$part"
+              if [ -d "$cur" ] && [ ! -w "$cur" ]; then
+                docker run --rm -v "$(dirname "$cur"):/p" "$IMAGE" chown "$(id -u):$(id -g)" "/p/$(basename "$cur")"
+              fi
+            done
+            mkdir -p "$path"
+          }
+          heal_path /mnt/nvme-raid0/targets/aprender-ci "$GUARD_TARGET_DIR"
+          heal_path /mnt/nvme-raid0/cargo-ci/home "$GUARD_CARGO_HOME/registry"
+          printf 'target dir: %s\n' "$GUARD_TARGET_DIR"
+          printf 'cargo home: %s (registry/ .package-cache .package-cache-mutate travel together)\n' "$GUARD_CARGO_HOME"
+      - name: pmat/bashrs must match the pinned fleet versions (never install)
+        run: setsid --wait bash scripts/check_tool_versions.sh
+      - name: 'Test-tier decision case table (BSE-17): quick/full/reuse, drift is ENV'
+        run: bash scripts/ci_test_tier.sh --self-test
+      - name: flake_kpi case table (#6446, LAB)
+        run: bash scripts/flake_kpi.sh --self-test
+      - name: Fleet-cells gate case table and mutants (#5064, LAB)
+        run: setsid --wait bash scripts/release/fleet_cells_gate.sh --self-test
+      - name: compute row zero-tests case table and mutants (#5048, LAB)
+        run: setsid --wait bash scripts/tests/compute_row_zero_tests_test.sh --mutants
+      - name: shared-checkout shallow lock case table and mutants (#5025, LAB)
+        run: setsid --wait bash scripts/shared_checkout_no_shallow.sh --mutants
+      - name: "Parity-receipt count equals EXPECTED_RECEIPTS (verify mode, #5502, LAB)"
+        id: lab_parity_receipts
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/parity-receipts.log") 2>&1
+          setsid --wait bash scripts/parity_receipt_denominator.sh
+      - name: nextest list-wrapper case table (#5298, LAB)
+        run: setsid --wait bash scripts/ci/nextest_list_wrapper.sh --self-test
+      - name: affected_set.sh case table and mutants (FLOW-010 E5, LAB)
+        id: lab_affected_set
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/affected-set.log") 2>&1
+          setsid --wait bash scripts/affected_set.sh --self-test
+      - name: Mutation runs only on schedule (infra#3828, LAB)
+        id: lab_mutation_nightly_only
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/mutation-nightly-only.log") 2>&1
+          bash scripts/lab/mutation_nightly_only.sh --self-test
+          bash scripts/lab/check_pr_skill_advisory.sh --self-test
+          bash scripts/lab/mutation_nightly_only.sh
+          bash scripts/lab/check_pr_skill_advisory.sh
+      - name: MQ feeder required-set check (#6175, LAB)
+        id: lab_mq_feeder
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/mq-feeder.log") 2>&1
+          setsid --wait bash scripts/check_mq_feeder_required_set.sh
+      # PVSHACL-001 rev3 (§2 R-13, §4 F-JENA R251, §5 D4, §8, §10 P2; #8039):
+      # LAB, nightly only (C324 rules 5/7): never on a PR or merge path until
+      # three green nights on main, an operator yes, and one retired gate.
+      - name: PVSHACL-001 CI boundary check (#8039, LAB)
+        id: lab_pvshacl_ci_boundary
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/pvshacl-ci-boundary.log") 2>&1
+          setsid --wait bash scripts/check_pvshacl_ci_boundary.sh --self-test
+          setsid --wait bash scripts/check_pvshacl_ci_boundary.sh --mutants
+          setsid --wait bash scripts/check_pvshacl_ci_boundary.sh
+      - name: Guard-lane stop history cache (#5920, GH-1)
+        if: ${{ !cancelled() }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/guard-lane-stop-cache
+          key: guard-lane-stop-${{ github.run_id }}
+          restore-keys: guard-lane-stop-
+      - name: Guard-lane stop decision (#5920, C324 item 5)
+        id: lab_guard_lane_stop
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GUARD_LANE_STOP_CACHE: ${{ runner.temp }}/guard-lane-stop-cache
+        run: |
+          # the log is the LAB ticket's evidence: a stop step that dies (unmeasured) opens the same ticket as a red lane
+          exec > >(tee -a "$RUNNER_TEMP/guard-lane.log") 2>&1
+          bash scripts/guard_lane_stop.sh --self-test
+          bash scripts/guard_lane_stop.sh --run
+      - name: ci_guards cargo-free lane self-test (#5920, LAB)
+        id: lab_guard_lane
+        if: ${{ !cancelled() && steps.lab_guard_lane_stop.outputs.decision == 'run' }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/guard-lane.log") 2>&1
+          setsid --wait bash scripts/check_guard_lane.sh
+      - name: aprender-core builds for wasm32
+        run: setsid --wait bash scripts/check_wasm32_core_builds.sh
+      - name: No test may assert about the fd 0 it inherited
+        run: setsid --wait bash scripts/check_hermetic_stdin_tests.sh
+      - name: Publish safety (binary/oversize files in published packages)
+        run: setsid --wait bash scripts/check_publish_safety.sh
+      - name: Perf gate can still discriminate (APR-PERF-GATE-001, case table)
+        run: bash scripts/perf_gate.sh --selftest
+      - name: Book rust examples compile
+        run: setsid --wait bash scripts/check_book_examples_compile.sh
+      - name: "Harness fixture servers die with their harness (LAB, quarantined from the merge path, #5873)"
+        run: setsid --wait bash scripts/check_harness_server_cleanup.sh
+      - name: "Coverage scan files no per-function ticket (LAB, #5879)"
+        id: lab_cov_scan
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          { setsid --wait bash scripts/check_coverage_single_report.sh --self-test && setsid --wait bash scripts/check_coverage_single_report.sh; } 2>&1 | tee "$RUNNER_TEMP/cov-scan.log"
+      - name: aprender-profile lib tests (was gated by nothing)
+        if: ${{ !cancelled() }}
+        run: cargo test -p aprender-profile --lib
+      - name: model-tests falsification suites (was gated by nothing, aprender#2522) -- SATD ceiling measured on the comparand (BSE-03)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          # The warm sccache lives under the runner user's data dir on the persistent intel
+          # runners; an ephemeral container has no such dir and gets a cold cache in its
+          # own temp instead. Derived, never a literal: the shipped-tier hardcoded-path
+          # ratchet (check_hardcoded_paths.sh) refused this file for `/home/<user>/…`
+          # (aprender run 34641537515, guard-tree step 43).
+          SCCACHE_HOST_DIR="$HOME/data/sccache"
+          [ -d "$SCCACHE_HOST_DIR" ] || SCCACHE_HOST_DIR="$RUNNER_TEMP/sccache"
+          mkdir -p "$SCCACHE_HOST_DIR"
+          dr() { # dr <dir mounted as /workspace> <cmd...>
+            local ws=$1; shift
+            docker run --rm \
+              --user "$(id -u):$(id -g)" \
+              -v "${ws}:/workspace" \
+              -v "${GUARD_CARGO_HOME}:/cargo-home" \
+              -v "${GUARD_TARGET_DIR}:/workspace/target" \
+              -e CARGO_HOME=/cargo-home \
+              -v "${SCCACHE_HOST_DIR}:/sccache" \
+              -w /workspace \
+              -e CARGO_TARGET_DIR=/workspace/target \
+              -e RUSTC_WRAPPER=rustc-sccache \
+              -e SCCACHE_DIR=/sccache \
+              -e SCCACHE_CACHE_SIZE=50G \
+              -e CARGO_INCREMENTAL=0 \
+              -e CARGO_BUILD_JOBS="${RUNNER_THREAD_CAP:-4}" \
+              -e CARGO_TERM_COLOR=never \
+              "${DR_ENV[@]}" \
+              "$IMAGE" "$@"
+          }
+          DR_ENV=()
+          # 1. build the checklist suite once, at HEAD, and learn its executable
+          dr "$GITHUB_WORKSPACE" cargo test -p aprender-core --features model-tests \
+            --test falsification_spec_v10_tests --no-run 2>&1 | tee "$RUNNER_TEMP/satd-build.log"
+          bin=$(sed -e 's/\x1b\[[0-9;]*m//g' -e 's/\r$//' "$RUNNER_TEMP/satd-build.log" | sed -n 's|.*Executable tests/falsification_spec_v10_tests\.rs (\(.*\))$|\1|p' | tail -1)
+          [ -n "$bin" ] || { echo "FAIL: cargo did not name the falsification suite executable"; exit 1; }
+          # 2. measure the comparand with that same binary
+          # A detached worktree, not `git archive`: archive honours .gitattributes
+          # export-ignore, so an ignored source file would vanish from the
+          # comparand and lower the measured count (review m2-prb-review, 4/5 lanes).
+          comparand="$RUNNER_TEMP/comparand"; git worktree remove --force "$comparand" 2>/dev/null || rm -rf "$comparand"
+          git worktree prune && git worktree add --detach "$comparand" origin/main
+          trap 'git worktree remove --force "$comparand" 2>/dev/null || true' EXIT
+          DR_ENV=(-e SATD_BASELINE=0)
+          set +e
+          out=$(dr "$comparand" "$bin" f_dod_001_satd_count_is_zero --exact --nocapture 2>&1); mrc=$?
+          set -e
+          n=$(printf '%s\n' "$out" | sed -n 's/.*BROKEN -- \([0-9][0-9]*\) markers in production source.*/\1/p' | head -1)
+          if [ "$mrc" -eq 0 ] && [ -z "$n" ] && printf '%s\n' "$out" | grep -q '^test result: ok'; then n=0; fi
+          case "$n" in ''|*[!0-9]*) printf '%s\n' "$out" | tail -20; echo "FAIL: the comparand measurement did not yield a count (rc=$mrc)"; exit 1 ;; esac
+          echo "SATD_BASELINE=$n measured on origin/main $(git rev-parse --short origin/main) by the HEAD-built suite"
+          # 3. the suites, judged against the measured ceiling
+          DR_ENV=(-e "SATD_BASELINE=$n")
+          dr "$GITHUB_WORKSPACE" cargo test -p aprender-core --features model-tests \
+            --test falsification_spec_v10_tests \
+            --test falsification_stress_tests \
+            --test falsification_gpu_state_tests
+          # 4. the satd class of the ratchet-semantics case table (rebuilds nothing)
+          DR_ENV=()
+          dr "$GITHUB_WORKSPACE" bash scripts/tests/ratchet_semantics_test.sh --class satd
+      - name: Release surfaces may not hand-list apr verbs or flags (#3745 S3)
+        id: lab_hand_list
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/hand-list.log") 2>&1
+          cargo test -p apr-cli --lib -- --ignored --exact hand_list_guard::tests::no_release_surface_hand_lists_apr_verbs_or_flags
+      - name: The model ladder owes cells to every model-cell command (#5231)
+        id: lab_ladder_gap
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/ladder-gap.log") 2>&1
+          cargo test -p apr-cli --lib -- --ignored --exact hand_list_guard::tests::the_ladder_owes_every_model_cell_command
+      - name: A red hand-list night opens or updates its one LAB ticket (#3745)
+        if: failure() && steps.lab_hand_list.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-hand-list --title "LAB: a release surface hand-lists apr verbs or flags (#3745)" \
+            --owner rex --log "$RUNNER_TEMP/hand-list.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: A red ladder-gap night opens or updates its one LAB ticket (#5231)
+        if: failure() && steps.lab_ladder_gap.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-ladder-gap --title "LAB: the model ladder owes cells to model-cell commands (ladder-gap, #3745)" \
+            --owner aprender-a7 --log "$RUNNER_TEMP/ladder-gap.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: A red coverage-scan night opens or updates its one LAB ticket (#5879)
+        if: failure() && steps.lab_cov_scan.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-cov-scan --title "LAB: an open per-function coverage ticket is not rolled into epic #5875 (#5879)" \
+            --owner aprender-flow --log "$RUNNER_TEMP/cov-scan.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: Main as it was 24 h earlier, the comparand for the nightly ratchets (#5182)
+        id: ratchet_base
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/ratchets.log") 2>&1
+          git fetch --no-tags --shallow-since='3 days ago' origin +refs/heads/main:refs/remotes/origin/main
+          base=$(git rev-list -1 --before='24 hours ago' origin/main)
+          if [ -z "$base" ]; then
+            base=$(git rev-list origin/main | tail -1)
+            echo "no main commit older than 24 h in the fetched window; comparand = oldest fetched"
+          fi
+          printf 'comparand %s  %s\n' "$base" "$(git log -1 --format=%cI "$base")"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - name: Per-function complexity may only fall (shrink-only)
+        id: ratchet_cx
+        if: ${{ !cancelled() }}
+        env:
+          RATCHET_24H_BASE: ${{ steps.ratchet_base.outputs.base }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/ratchets.log") 2>&1
+          setsid --wait bash scripts/check_complexity_ratchet.sh --selftest
+          BASELINE_RATCHET_BASE_REF="${RATCHET_24H_BASE:?no 24 h comparand (#5182)}" setsid --wait bash scripts/check_complexity_ratchet.sh
+      - name: No shrink-only baseline in scripts/ grew (check_baseline_ratchets --ratchet)
+        id: ratchet_br
+        if: ${{ !cancelled() }}
+        env:
+          RATCHET_24H_BASE: ${{ steps.ratchet_base.outputs.base }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/ratchets.log") 2>&1
+          BASELINE_RATCHET_BASE_REF="${RATCHET_24H_BASE:?no 24 h comparand (#5182)}" setsid --wait bash scripts/check_baseline_ratchets.sh --ratchet
+      - name: The pv census bound share may only rise (#4709)
+        id: ratchet_census
+        if: ${{ !cancelled() }}
+        env:
+          RATCHET_24H_BASE: ${{ steps.ratchet_base.outputs.base }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/census.log") 2>&1
+          setsid --wait bash scripts/census_ratchet.sh --self-test
+          CENSUS_BASE_REF="${RATCHET_24H_BASE:?no 24 h comparand (#5182)}" setsid --wait bash scripts/census_ratchet.sh
+      - name: "Affected-set tool and readers guards (FLOW-010 E5, #5809)"
+        id: affected_set
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/affected.log") 2>&1
+          setsid --wait bash scripts/check_affected_set.sh
+          setsid --wait bash scripts/check_affected_readers.sh --self-test
+          setsid --wait bash scripts/check_affected_readers.sh
+      - name: A red affected-set night opens or updates the one LAB ticket (#5809)
+        if: failure() && steps.affected_set.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-affected-readers --title "LAB: nightly affected-set guards red (#5809)" \
+            --owner aprender-w5018 --log "$RUNNER_TEMP/affected.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: A red mutation-nightly-only night opens or updates its one LAB ticket (infra#3828)
+        if: failure() && steps.lab_mutation_nightly_only.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-mutation-nightly-only --title "LAB: mutation runs outside the nightly (infra#3828)" \
+            --owner aprender-cop --log "$RUNNER_TEMP/mutation-nightly-only.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: A red parity-receipt night opens or updates its one LAB ticket (#5502)
+        if: failure() && steps.lab_parity_receipts.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-parity-receipts --title "LAB: parity-receipt count differs from EXPECTED_RECEIPTS (#5502)" \
+            --owner aprender-w5018 --log "$RUNNER_TEMP/parity-receipts.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: A red census night opens or updates the one LAB ticket (#4709)
+        if: failure() && steps.ratchet_census.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-census-ratchet --title "LAB: nightly pv census ratchet red (#4709)" \
+            --owner la-0.72 --log "$RUNNER_TEMP/census.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: A red ratchet night opens or updates the one LAB ticket (#5182)
+        if: failure() && (steps.ratchet_base.outcome == 'failure' || steps.ratchet_cx.outcome == 'failure' || steps.ratchet_br.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --self-test
+          bash scripts/lab_ticket.sh --label lab-nightly-ratchets --title "LAB: nightly shrink-only ratchets red (#5182)" \
+            --owner aprender-cd --log "$RUNNER_TEMP/ratchets.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: A red affected_set night opens or updates its one LAB ticket (FLOW-010 E5)
+        if: failure() && steps.lab_affected_set.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-affected-set --title "LAB: affected_set.sh case table red (FLOW-010 E5)" \
+            --owner aprender-cd --log "$RUNNER_TEMP/affected-set.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: A red MQ feeder night opens or updates its one LAB ticket (#6175)
+        if: failure() && steps.lab_mq_feeder.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-mq-feeder --title "LAB: MQ feeder required-set check red (#6175)" \
+            --owner aprender-cd --log "$RUNNER_TEMP/mq-feeder.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: A red PVSHACL-001 CI boundary night opens or updates its one LAB ticket (#8039)
+        if: failure() && steps.lab_pvshacl_ci_boundary.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-pvshacl-ci-boundary --title "LAB: PVSHACL-001 CI boundary check red (#8039)" \
+            --owner aprender-cop --log "$RUNNER_TEMP/pvshacl-ci-boundary.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: A red guard-lane night opens or updates its one LAB ticket (#5920)
+        if: failure() && (steps.lab_guard_lane.outcome == 'failure' || steps.lab_guard_lane_stop.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-guard-lane --title "LAB: ci_guards cargo-free lane self-test red (#5920)" \
+            --owner aprender-cd --log "$RUNNER_TEMP/guard-lane.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            printf '## guards-nightly\n\n'
+            printf 'The tree-universe guards that left the PR path under the 20-minute\n'
+            printf 'budget (PMAT-1098, row 67-E3). Manifest: `scripts/guards_nightly_manifest.txt`.\n\n'
+            printf '| fact | value |\n|---|---|\n'
+            printf '| ref | `%s` |\n' "${GITHUB_REF_NAME}"
+            printf '| commit | `%s` |\n' "${GITHUB_SHA}"
+            printf '| steps moved here | %s |\n' "$(grep -cvE '^[[:space:]]*(#|$)' scripts/guards_nightly_manifest.txt)"
+            printf '| result | %s |\n' "${JOB_STATUS}"
+            printf '\nA red run here is a defect that reached main: the PR path no longer\n'
+            printf 'runs these. Fix it or move the step back -- do not disarm it.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          JOB_STATUS: ${{ job.status }}
+    if: ((github.event_name == 'schedule' && github.event.schedule == '47 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'guards-nightly'))
+  wasm32-viz-lab:
+    needs:
+      - guards-nightly
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.schedule == '47 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'guards-nightly')) }}
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    concurrency:
+      group: perf-intel
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    timeout-minutes: 45
+    env:
+      IMAGE: localhost:5000/sovereign-ci:stable
+    steps:
+      - name: Pre-checkout ownership restore (EACCES self-heal)
+        run: |
+          if docker image inspect "$IMAGE" > /dev/null 2>&1; then
+            docker run --rm -v "${GITHUB_WORKSPACE}:/workspace" "$IMAGE" \
+              bash -c 'chown -R 1000:1000 /workspace 2>/dev/null || true'
+          else
+            echo "Image not cached — no prior docker job on this runner, nothing to restore"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: viz, present and db release builds for wasm32, and their .wasm sizes (LAB,
+        id: lab_wasm32_viz
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/wasm32-viz-target" TMPDIR="$RUNNER_TEMP"
+          setsid --wait bash scripts/check_wasm32_viz_builds.sh --self-test 2>&1 | tee -a "$RUNNER_TEMP/wasm32-viz.log"
+          setsid --wait bash scripts/check_wasm32_viz_builds.sh 2>&1 | tee -a "$RUNNER_TEMP/wasm32-viz.log"
+      - name: A red wasm32-viz night opens or updates its one LAB ticket (#7510)
+        if: ${{ always() && job.status != 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-wasm32-viz --title "LAB: viz/present/db wasm32 build or .wasm size is red (#7510)" \
+            --owner aprender-cop --log "$RUNNER_TEMP/wasm32-viz.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+  coverage:
+    runs-on: [self-hosted, Linux, X64, clean-room, yoga]
+    timeout-minutes: 150
+    env:
+      IMAGE: localhost:5000/sovereign-ci:stable
+      COV_TOOLS: ${{ github.workspace }}/../apr-cov-tools
+      CARGO_INSTALL_ROOT: ${{ github.workspace }}/../apr-cov-tools
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: false
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Provision cargo-llvm-cov into the job-private root
+        run: |
+          set -euo pipefail
+          mkdir -p "$COV_TOOLS/bin"
+          src="none"
+          if docker image inspect "$IMAGE" > /dev/null 2>&1; then
+            # --user: without it the copy lands root-owned and the cleanup step
+            # (running as the runner user) cannot remove it.
+            if docker run --rm --user "$(id -u):$(id -g)" \
+                 -v "$COV_TOOLS/bin:/out" --entrypoint sh "$IMAGE" \
+                 -c 'cp /usr/local/cargo/bin/cargo-llvm-cov /out/'; then
+              src="image"
+            else
+              echo "::warning::could not copy cargo-llvm-cov out of $IMAGE — will build it"
+            fi
+          else
+            echo "sovereign-ci image not cached on this runner — will build the tool"
+          fi
+          if [ "$src" = "image" ]; then
+            if ! "$COV_TOOLS/bin/cargo-llvm-cov" llvm-cov --version; then
+              echo "::warning::baked cargo-llvm-cov does not run on this host — falling back to cargo install"
+              rm -f "$COV_TOOLS/bin/cargo-llvm-cov"
+              src="none"
+            fi
+          fi
+          if [ "$src" = "none" ]; then
+            export PATH="$COV_TOOLS/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+            cargo install cargo-llvm-cov --locked --root "$COV_TOOLS"
+            src="cargo-install"
+          fi
+          # Prove the mechanism engaged: name the file that will actually run.
+          # Under `set -e` this last check is the fail-closed gate — no working
+          # tool here means a RED job, never a green one reporting no number.
+          echo "provisioned from: $src"
+          ls -l "$COV_TOOLS/bin/cargo-llvm-cov"
+          "$COV_TOOLS/bin/cargo-llvm-cov" llvm-cov --version
+          # Ahead of ~/.cargo/bin for every later step in this job.
+          echo "$COV_TOOLS/bin" >> "$GITHUB_PATH"
+      - name: Mark the coverage step start (receipt freshness)
+        run: touch "$RUNNER_TEMP/cov-start"
+      - name: Coverage (cargo llvm-cov via make)
+        id: cov
+        run: |
+          set -o pipefail
+          # The 15 intel runners aren't uniformly provisioned: cargo may be off
+          # PATH for a raw `run:` step, so put it there for the make subshell.
+          # $COV_TOOLS/bin goes FIRST so the Makefile's `which cargo-llvm-cov`
+          # short-circuits on the private copy — if ~/.cargo/bin led here, the
+          # private root would be decorative and #2353 would still be live.
+          export PATH="$COV_TOOLS/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+          # Assert it, don't assume it: a measurement run must prove which
+          # binary it is about to use, not describe its intent.
+          resolved="$(command -v cargo-llvm-cov || true)"
+          echo "cargo-llvm-cov resolves to: ${resolved:-<none>}"
+          case "$resolved" in
+            "$COV_TOOLS/bin/"*) ;;
+            *)
+              echo "::error::cargo-llvm-cov resolved to '${resolved:-<none>}', not the job-private root $COV_TOOLS/bin"
+              echo "::error::a concurrent job could replace that path mid-run (aprender#2353)"
+              exit 1
+              ;;
+          esac
+          # ARMED (was `|| true`). `make coverage` now enforces a RATCHET floor
+          # (COV_FLOOR, the last measured value) rather than the aspirational 95%
+          # target, so a red here means coverage went DOWN - not that we have not
+          # reached 95% yet. set -o pipefail above makes the tee transparent.
+          # Do NOT let a failing `make` abort before the output is written.
+          # The default shell here is `bash -e`, so with `set -o pipefail` a
+          # coverage failure killed this step at the `make` line -- the two
+          # lines below never ran, `steps.cov.outputs.pct` stayed UNSET, and
+          # the report steps (`if: always()`) rendered a BLANK figure:
+          #     **Line coverage: ** (target >= 95%)
+          # An empty number where a percentage belongs reads as "nothing to
+          # see"; the whole point of the `${pct:-unknown}` fallback was to say
+          # so out loud. Observed on the 2026-08-19 run, where the real cause
+          # was a corrupted llvm-cov target dir after the power outage.
+          #
+          # ${PIPESTATUS[0]} is `make`'s status, NOT tee's -- reading `$?`
+          # through a pipe is the recurring defect this repo has shipped twice
+          # (#2336 qwen-story-daily, #2360 make publish).
+          set +e
+          make coverage COV_TARGET_DIR= 2>&1 | tee "$RUNNER_TEMP"/cov.log
+          cov_rc=${PIPESTATUS[0]}
+          set -e
+          pct="$(grep -oE 'TOTAL: [0-9]+/[0-9]+ lines covered \([0-9]+%\)' "$RUNNER_TEMP"/cov.log | tail -1 | grep -oE '[0-9]+%' || true)"
+          echo "pct=${pct:-unknown}" >> "$GITHUB_OUTPUT"
+          # Still fails the job on a real coverage regression: the gate stays
+          # ARMED, it just reports a value first.
+          exit "$cov_rc"
+      - name: Export coverage JSON for the qwen-story pmat hunt
+        if: always() && steps.cov.outcome != 'skipped'
+        continue-on-error: true
+        run: |
+          export PATH="$COV_TOOLS/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+          make coverage-json COV_TARGET_DIR=
+      - name: Upload coverage JSON
+        if: always() && hashFiles('target/coverage/coverage.json') != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-json
+          path: |
+            target/coverage/coverage.json
+            target/coverage/coverage.sha
+          retention-days: 7
+          if-no-files-found: error
+      - name: Coverage receipt keyed by sha (read by the release gate; never blocks the nightly)
+        if: always()
+        continue-on-error: true   # shadow (L31): it reports, it never turns the nightly red
+        run: |
+          set -uo pipefail
+          # shellcheck disable=SC2016 # $(COV_FLOOR) is for make, not the shell
+          floor="$(make -s --eval='print-floor: ; @echo $(COV_FLOOR)' print-floor 2>/dev/null || echo unknown)"
+          bash scripts/coverage_receipt.sh "$RUNNER_TEMP"/cov.log "$(git rev-parse HEAD)" "$floor" \
+            "$RUNNER_TEMP/cov-receipt" "$RUNNER_TEMP/cov-start"
+      - name: Publish the coverage receipt
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-receipt
+          path: ${{ runner.temp }}/cov-receipt/coverage-receipt-*.json
+          if-no-files-found: error
+      - name: pmat must match the fleet pin (never install)
+        run: |
+          # Was: `command -v pmat || cargo install pmat … || true` — two fail-opens on
+          # one line. The fleet pin (infra machines/*/forjar.yaml) is the only
+          # installer this repo may rely on; assert it and fail CLOSED.
+          export PATH="$COV_TOOLS/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+          setsid --wait bash scripts/check_tool_versions.sh
+      - name: Gap analysis (pmat --coverage-gaps)
+        id: gaps
+        if: always()
+        run: |
+          export PATH="$COV_TOOLS/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+          if command -v pmat >/dev/null 2>&1; then
+            pmat query --coverage-gaps --exclude-tests --limit 30 > "$RUNNER_TEMP"/gaps.txt 2>/dev/null \
+              || echo "(pmat --coverage-gaps returned no data — coverage profile missing?)" > "$RUNNER_TEMP"/gaps.txt
+          else
+            echo "(pmat unavailable on runner — gap ranking skipped; coverage % above is authoritative)" > "$RUNNER_TEMP"/gaps.txt
+          fi
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## Coverage — $(date -u +%Y-%m-%d)"
+            echo ""
+            # aprender#2627: this read `${COV_THRESHOLD:-95}`. COV_THRESHOLD is
+            # a *Makefile* variable; it is not exported, so the shell here never
+            # had it and the `:-95` fallback fired on every run since the line
+            # was written. The summary therefore always printed the aspirational
+            # 95% while `make coverage` enforces COV_FLOOR (88) -- the report
+            # named a gate that is not the gate. Read both from the Makefile so
+            # the summary cannot drift from what is enforced.
+            COV_FLOOR="$(make -s --eval='print-floor: ; @echo $(COV_FLOOR)' print-floor 2>/dev/null || echo unknown)"
+            COV_THRESHOLD="$(make -s --eval='print-target: ; @echo $(COV_THRESHOLD)' print-target 2>/dev/null || echo unknown)"
+            echo "**Line coverage: ${{ steps.cov.outputs.pct }}** (enforced floor ${COV_FLOOR}%, target ${COV_THRESHOLD}%)"
+            echo ""
+            echo "### Top uncovered functions (\`pmat query --coverage-gaps --exclude-tests\`)"
+            echo '```'
+            head -30 "$RUNNER_TEMP"/gaps.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Update coverage tracking issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          title="Nightly coverage report"
+          body="$(printf '%s\n' \
+            "_Auto-updated by Coverage Nightly — $(date -u +%Y-%m-%dT%H:%MZ)._" \
+            "" \
+            "**Line coverage: ${{ steps.cov.outputs.pct }}** (target ≥ 95%)" \
+            "" \
+            "### Top uncovered (pmat --coverage-gaps --exclude-tests)" \
+            '```' \
+            "$(head -30 "$RUNNER_TEMP"/gaps.txt)" \
+            '```' \
+            "" \
+            "The autonomous loop fixes top gaps as small \`test(...)\` PRs. Per Rule 7, coverage and contracts co-evolve — each gap fix also adds/strengthens a contract." )"
+          num="$(gh issue list --search "$title in:title" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$num" ]; then
+            gh issue edit "$num" --body "$body" && echo "updated issue #$num"
+          else
+            gh issue create --title "$title" --body "$body" && echo "created tracking issue"
+          fi
+      - name: Remove the job-private tool root
+        if: always()
+        run: |
+          # Never `rm -rf` an unvalidated variable: if the resolve step above
+          # died, COV_TOOLS is unset and this would be `rm -rf ""`.
+          if [ -n "${COV_TOOLS:-}" ]; then rm -rf "$COV_TOOLS"; fi
+          # Legacy sweep: roots left under /tmp by runs from before the move to
+          # $RUNNER_TEMP. Nothing new lands there — $RUNNER_TEMP is wiped per
+          # job — so this only reaps what earlier runs abandoned.
+          find /tmp -maxdepth 1 -name 'apr-cov-tools-*' -uid "$(id -u)" -mtime +1 \
+            -exec rm -rf {} + 2>/dev/null || true
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'coverage')
+    permissions:
+      contents: read
+      issues: write
+  mutants:
+    runs-on: [self-hosted, Linux, X64, clean-room, yoga]
+    timeout-minutes: 180
+    env:
+      IMAGE: localhost:5000/sovereign-ci:stable
+      MUTANTS_JOBS: ${{ vars.MUTANTS_NIGHTLY_JOBS || '8' }}
+    steps:
+      - name: Pre-checkout ownership restore (EACCES self-heal)
+        run: |
+          if docker image inspect "$IMAGE" > /dev/null 2>&1; then
+            docker run --rm -v "${GITHUB_WORKSPACE}:/workspace" "$IMAGE" \
+              bash -c 'chown -R 1000:1000 /workspace 2>/dev/null || true'
+          else
+            echo "Image not cached — no prior docker job on this runner, nothing to restore"
+          fi
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Everything merged since the last nightly that JUDGED main, as a diff
+        id: day
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          if ! RUNS=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                   "$API/actions/workflows/nightly-quality.yml/runs?branch=main&status=completed&per_page=100"); then
+            echo "::error::could not list completed nightly-quality runs -- refusing to guess a base"
+            exit 1
+          fi
+          if ! RUNS_TSV=$(printf '%s' "$RUNS" | jq -r '.workflow_runs[]? | "\(.id)\t\(.head_sha)"'); then
+            echo "::error::could not parse nightly-quality runs JSON -- refusing to guess a base"
+            exit 1
+          fi
+          LAST=""
+          while IFS=$'\t' read -r rid rsha; do
+            [ -n "$rid" ] || continue
+            if ! JOBS=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                     "$API/actions/runs/${rid}/jobs?per_page=100"); then
+              echo "::error::could not read jobs for nightly-quality run $rid -- refusing to guess a base"
+              exit 1
+            fi
+            if ! HAS_MUTANTS=$(printf '%s' "$JOBS" | jq -r 'any(.jobs[]?; .name == "mutants" and .conclusion == "success")'); then
+              echo "::error::could not parse jobs JSON for nightly-quality run $rid -- refusing to guess a base"
+              exit 1
+            fi
+            if [ "$HAS_MUTANTS" = "true" ]; then
+              LAST="$rsha"
+              break
+            fi
+          done <<<"$RUNS_TSV"
+          if [ -n "$LAST" ] && git merge-base --is-ancestor "$LAST" HEAD 2>/dev/null; then
+            SINCE=$LAST; WHY="the newest successful mutants-nightly run judged ${LAST:0:9}"
+          else
+            SINCE=$(git rev-list -n1 --before='7 days ago' HEAD)
+            WHY="no successful prior run whose head is an ancestor of HEAD (got '${LAST:0:9}'): falling back to 7 days"
+          fi
+          if [ -z "$SINCE" ]; then
+            echo "::error::no base commit for the nightly diff ($WHY) -- refusing rather than judging nothing"
+            exit 1
+          fi
+          git diff "$SINCE" HEAD > day.diff
+          echo "day.diff: ${SINCE:0:9}..$(git rev-parse --short=9 HEAD) -- $WHY; $(wc -l < day.diff) lines"
+      - name: Pull sovereign-ci image (with retry + local-cache fallback)
+        run: |
+          if docker image inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "Image $IMAGE already cached locally — skipping pull"
+            exit 0
+          fi
+          for i in $(seq 1 15); do
+            if docker pull "$IMAGE"; then exit 0; fi
+            sleep $((4 + 6 * i))
+          done
+          echo "::error::Registry localhost:5000 unreachable after 15 attempts AND image not in local cache"
+          exit 1
+      - name: Mutate the day's merges across the workspace (no cap)
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --memory=16g --memory-swap=16g \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -w /workspace \
+            -e MUTANTS_JOBS \
+            "$IMAGE" \
+            bash -c '
+              set -uo pipefail
+              # Private install root, per scripts/check_cargo_install_private_root.sh.
+              export CARGO_INSTALL_ROOT=/usr/local/cargo-mutants-root
+              export PATH="$CARGO_INSTALL_ROOT/bin:$PATH"
+              if ! cargo mutants --version > /dev/null 2>&1; then
+                cargo install cargo-mutants --locked --version 27.1.0 > /tmp/mi.log 2>&1 || {
+                  echo "::error::cargo-mutants install failed; the nightly cannot run"
+                  tail -20 /tmp/mi.log
+                  exit 1
+                }
+              fi
+              cargo mutants --version || { echo "::error::cargo-mutants not runnable after install"; exit 1; }
+              # the crates workspace-test --excludes, derived from its nextest line. That line moved from
+              # ci.yml into ci/sections.yml (#4655); reading the old file found nothing and failed every night.
+              EXCL=$(grep -m1 -E "^[[:space:]]+cargo nextest run --profile ci --workspace --lib" ci/sections.yml \
+                | grep -oE -- "--exclude [a-z0-9_-]+" | sed "s/^--exclude /--exclude-crate /" | tr "\n" " ")
+              [ -n "$EXCL" ] || { echo "::error::no --exclude list found on the workspace-test nextest line"; exit 1; }
+              # shellcheck disable=SC2086
+              bash scripts/mutants_diff_gate.sh day.diff --cap 0 --jobs "$MUTANTS_JOBS" --max-missed 0 --out mutants-gate $EXCL
+            '
+      - name: Upload mutation results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutants-nightly
+          path: mutants-gate/
+    if: (github.event_name == 'schedule' && github.event.schedule == '0 1 * * 0' && vars.MUTANTS_NIGHTLY_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'mutants')
+    permissions:
+      contents: read
+      actions: read
+  stop:
+    needs: mutants
+    if: always() && github.event_name == 'schedule' && github.event.schedule == '0 1 * * 0' && vars.MUTANTS_NIGHTLY_DISABLED != 'true'
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+      - name: Red or unmeasured with last week's run also not green disables this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.mutants.result }}
+        run: bash scripts/mutants_weekly_stop.sh --run
+  msrv-floor:
+    runs-on: [self-hosted, X64, Linux, clean-room]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Workspace builds on its DECLARED MSRV
+        run: setsid --wait bash scripts/check_msrv.sh
+    if: ((github.event_name == 'schedule' && github.event.schedule == '0 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'toolchain-ceiling'))
+    permissions:
+      contents: read
+  clippy-current-stable:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: false
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Clippy on current stable (ceiling gate)
+        run: |
+          # Explicit `shell: run` default here is `bash -e`, NOT `bash -eo pipefail`
+          # (see memory: feedback_gh_default_shell_no_pipefail). No pipes below, and
+          # the script's own exit status is the verdict — do not tee it.
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+          setsid --wait bash scripts/check_clippy_current_stable.sh
+    if: ((github.event_name == 'schedule' && github.event.schedule == '0 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'toolchain-ceiling'))
+    permissions:
+      contents: read
+  clippy-feature-matrix:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: false
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Self-test — an unreached feature is refused, and a planted cuda-only finding reddens only the cuda-reaching axes
+        run: |
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+          setsid --wait bash scripts/check_clippy_feature_matrix.sh --self-test
+      - name: Strict clippy on every feature axis — the axis table must reach every apr-cli feature (derived)
+        run: |
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+          setsid --wait bash scripts/check_clippy_feature_matrix.sh
+    if: ((github.event_name == 'schedule' && github.event.schedule == '0 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'toolchain-ceiling'))
+    permissions:
+      contents: read
+  provable-ladder-nightly:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 100
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      FAT_VARS_JSON: ${{ toJSON(vars) }}
+    steps:
+      - name: Pin jq 1.8.2 (sha256-verified, fail closed)
+        env:
+          JQ_URL: https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64
+          JQ_SHA256: b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/jq-1.8.2"
+          mkdir -p "$d"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$d/jq" "$JQ_URL"
+          printf '%s  %s\n' "$JQ_SHA256" "$d/jq" | sha256sum -c -
+          chmod +x "$d/jq"
+          v=$("$d/jq" --version)
+          [ "$v" = "jq-1.8.2" ] || { echo "::error::the pinned jq reports '$v', not jq-1.8.2"; exit 1; }
+          echo "$d" >> "$GITHUB_PATH"
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Pinned elan when the host has none (sha256-checked, job-local)
+        env:
+          ELAN_VERSION: v4.2.4
+          ELAN_SHA256: 42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63
+        run: |
+          set -euo pipefail
+          if command -v elan >/dev/null 2>&1 || [ -x "${ELAN_HOME:-$HOME/.elan}/bin/elan" ]; then
+            echo "elan already on this host; not installing"; exit 0
+          fi
+          export ELAN_HOME="$(cd "$GITHUB_WORKSPACE/../.." && pwd)/cache-ladder/elan"
+          mkdir -p "$ELAN_HOME"
+          tgz="$RUNNER_TEMP/elan.tgz"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$tgz" "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$ELAN_SHA256  $tgz" | sha256sum -c -
+          tar xzf "$tgz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/elan-init" -y --no-modify-path --default-toolchain none
+          echo "ELAN_HOME=$ELAN_HOME" >> "$GITHUB_ENV"
+          echo "$ELAN_HOME/bin" >> "$GITHUB_PATH"
+      - name: The event split's case table (stubs, seconds)
+        run: bash scripts/ci/ladder_pr_skips_leanchecker.sh
+      - name: provable-ladder, full run (the leanchecker's replay included)
+        id: run
+        run: >-
+          python3 scripts/ci/fat_driver.py run --sections 'provable-ladder' --results "$RUNNER_TEMP/fat/results.json"
+      - name: The ladder's verdict is the section's result, not the job status
+        if: ${{ !cancelled() }}
+        env:
+          SEC: provable-ladder
+        run: |
+          set -euo pipefail
+          r=$(jq -r '(. // {})[env.SEC].result // "missing"' "$RUNNER_TEMP/fat/results.json" 2>/dev/null || echo unreadable)
+          echo "### provable-ladder-nightly: $SEC = $r (info lane, #4578)" >> "$GITHUB_STEP_SUMMARY"
+          [ "$r" = success ] || { echo "::error::provable-ladder: $r"; exit 1; }
+    if: (github.event_name == 'schedule' && github.event.schedule == '7 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'provable-ladder')
+    permissions:
+      contents: read
+  conleche:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 90
+    env:
+      ELAN_VERSION: v4.2.4
+      ELAN_SHA256: 42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63
+      LEAN_NUM_THREADS: "8"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - name: Verdict case table (the classifier this job trusts)
+        run: bash crates/aprender-contracts-staging/lean/conleche.sh --self-test
+      - name: Pinned elan in the job's own directory (sha256-checked, never a host install)
+        run: |
+          set -euo pipefail
+          # The cache lives beside the runner's _work dir, as nightly.yml's cache-nightly does. The old
+          # /mnt/nvme-raid0/ci-cache path exists only on lambda; on the clean-room hosts /mnt/nvme-raid0 is
+          # root-owned, so mkdir failed and the job never ran (runs 37082537768, 37163229207).
+          CI_CACHE="$(cd "$GITHUB_WORKSPACE/../.." && pwd)/cache-conleche"
+          echo "CI_CACHE=$CI_CACHE" >> "$GITHUB_ENV"
+          export ELAN_HOME="$CI_CACHE/elan"
+          mkdir -p "$CI_CACHE"
+          if [ ! -x "$ELAN_HOME/bin/elan" ] || ! "$ELAN_HOME/bin/elan" --version | grep -q "${ELAN_VERSION#v}"; then
+            tgz="$RUNNER_TEMP/elan.tgz"
+            curl -fsSL -o "$tgz" "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz"
+            echo "$ELAN_SHA256  $tgz" | sha256sum -c -
+            tar xzf "$tgz" -C "$RUNNER_TEMP"
+            "$RUNNER_TEMP/elan-init" -y --no-modify-path --default-toolchain none
+          fi
+          echo "ELAN_HOME=$ELAN_HOME" >> "$GITHUB_ENV"
+          echo "$ELAN_HOME/bin" >> "$GITHUB_PATH"
+      - name: con-leche re-check (advisory)
+        run: |
+          set -uo pipefail
+          rc=0
+          PVL_CONLECHE_CACHE="$CI_CACHE/pins" bash crates/aprender-contracts-staging/lean/conleche.sh || rc=$?
+          case "$rc" in
+            0) ;;
+            1) echo "::error title=con-leche RED::a declaration was rejected or an escape axiom is present -- file it against #3142" ;;
+            *) echo "::warning title=con-leche NOT A VERDICT::exit $rc -- the tree was not checked (see the log above); not a pass" ;;
+          esac
+          exit "$rc"
+    if: (github.event_name == 'schedule' && github.event.schedule == '23 21 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'conleche')
+    permissions:
+      contents: read
+  measure:
+    # #7076: on HOLD while targeting intel,perf-solo (scripts/check_nightly_hold_7076.sh)
+    if: false
+    concurrency:
+      group: perf-intel
+      cancel-in-progress: false
+    runs-on: [self-hosted, X64, Linux, intel, perf-solo]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Bench receipt validator discriminates
+        run: setsid --wait bash scripts/check_bench_receipt.sh
+      - name: Bench threshold derivation holds
+        run: setsid --wait bash scripts/check_bench_threshold.sh
+      - name: llama.cpp comparator pin discriminates
+        run: setsid --wait bash scripts/check_llama_pin.sh
+      - name: Q4_K GEMV parallel-vs-serial (#2567)
+        run: |
+          set -o pipefail
+          cargo test -p aprender-compute --lib issue_2567_measure --release \
+            -- --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP"/bench.log
+          grep -q '^speedup' "$RUNNER_TEMP"/bench.log || {
+            echo "::error::the measurement produced no speedup line — silence is red"
+            exit 1
+          }
+      - name: Declare the coverage this lane does NOT have
+        run: |
+          cat <<'EOS'
+          NOT measured by this lane, stated rather than implied:
+            · the other criterion targets under crates/*/benches (120 files).
+              Running them nightly on a 150 W-capped, 16-runner box would evict
+              the merge queue; see aprender#2673.
+            · any apr-vs-llama.cpp ratio. That is pre-publish and needs
+              --features cuda from the tree (aprender#2677).
+            · aarch64 and macOS. This runner is x86_64 Linux; the four-host
+              numbers come from the post-publish receipts (aprender#2670).
+          EOS
+    permissions:
+      contents: read
+  beat-speed:
+    concurrency:
+      group: perf-intel
+      cancel-in-progress: false
+    runs-on: [self-hosted, X64, Linux, intel, perf-solo]
+    timeout-minutes: 45
+    env:
+      BEAT_LOG: ${{ github.workspace }}/beat-speed-measurements.log
+    steps:
+      - uses: actions/checkout@v7
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Receipt — measurement environment (before)
+        id: env_before
+        run: |
+          set -uo pipefail
+          n=$(ps -eo stat=,comm= | awk '$1 !~ /^Z/ && $2 == "Runner.Worker" { c++ } END { print c+0 }')
+          neighbours=$(( n > 0 ? n - 1 : 0 ))
+          echo "neighbours=$neighbours" >> "$GITHUB_OUTPUT"
+          printf 'BEAT-ENV before runner=%s neighbours=%s load=%s host=%s\n' \
+            "${RUNNER_NAME:-unknown}" "$neighbours" \
+            "$(cut -d' ' -f1-3 /proc/loadavg)" "$(hostname)" \
+            | tee -a "$BEAT_LOG"
+      - name: Ensure uv is available (for scikit-learn baselines)
+        run: |
+          if command -v uv >/dev/null 2>&1; then
+            echo "uv present: $(uv --version)"
+          else
+            echo "Installing uv to ~/.local/bin"
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Preflight — scikit-learn/numpy baseline must be importable
+        id: preflight
+        run: setsid --wait bash scripts/check_beat_baseline_env.sh
+      - name: Pillar-1 — apr vs scikit-learn LinearRegression speed beat
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          cargo test -p aprender-core --release \
+            --test beat_sklearn_linreg_speed -- --ignored --nocapture 2>&1 | tee -a "$BEAT_LOG"
+      - name: Pillar-1 — apr vs scikit-learn GaussianNB speed beat
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          cargo test -p aprender-core --release \
+            --test beat_sklearn_gaussiannb_speed -- --ignored --nocapture 2>&1 | tee -a "$BEAT_LOG"
+      - name: Pillar-1 — apr vs scikit-learn ComplementNB speed beat
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          cargo test -p aprender-core --release \
+            --test beat_sklearn_complementnb_speed -- --ignored --nocapture 2>&1 | tee -a "$BEAT_LOG"
+      - name: Pillar-1 — apr vs scikit-learn BernoulliNB speed beat
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          cargo test -p aprender-core --release \
+            --test beat_sklearn_bernoullinb_speed -- --ignored --nocapture 2>&1 | tee -a "$BEAT_LOG"
+      - name: Pillar-1 — apr vs scikit-learn MultinomialNB speed beat
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          cargo test -p aprender-core --release \
+            --test beat_sklearn_multinomialnb_speed -- --ignored --nocapture 2>&1 | tee -a "$BEAT_LOG"
+      - name: Pillar-1 — apr vs scikit-learn GaussianMixture (GMM) speed beat
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          cargo test -p aprender-core --release \
+            --test beat_sklearn_gmm_speed -- --ignored --nocapture 2>&1 | tee -a "$BEAT_LOG"
+      - name: Pillar-2 — apr vs PyTorch one-shot cold-start training speed beat
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          cargo test -p aprender-core --release \
+            --test beat_pytorch_coldstart_speed -- --ignored --nocapture 2>&1 | tee -a "$BEAT_LOG"
+      - name: Pillar-3 — apr vs Unsloth one-shot cold-start LoRA-adapter speed beat
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          cargo test -p aprender-train --release \
+            --test beat_unsloth_coldstart_speed -- --ignored --nocapture 2>&1 | tee -a "$BEAT_LOG"
+      - name: Pillar-1 — apr vs scikit-learn one-shot cold-start speed beat
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          cargo test -p aprender-core --release \
+            --test beat_sklearn_coldstart_speed -- --ignored --nocapture 2>&1 | tee -a "$BEAT_LOG"
+      - name: Pillar-4 — apr vs HuggingFace transformers one-shot inference cold-start speed beat
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          cargo test -p aprender-core --release \
+            --test beat_hf_inference_coldstart_speed -- --ignored --nocapture 2>&1 | tee -a "$BEAT_LOG"
+      - name: Every beat must have reported a measurement
+        if: ${{ !cancelled() }}
+        run: setsid --wait bash scripts/check_beat_measurements.sh "$BEAT_LOG"
+      - name: Receipt — measurement environment (after)
+        if: ${{ !cancelled() }}
+        env:
+          BEFORE_NEIGHBOURS: ${{ steps.env_before.outputs.neighbours }}
+        run: |
+          set -uo pipefail
+          n=$(ps -eo stat=,comm= | awk '$1 !~ /^Z/ && $2 == "Runner.Worker" { c++ } END { print c+0 }')
+          after=$(( n > 0 ? n - 1 : 0 ))
+          printf 'BEAT-ENV after runner=%s neighbours=%s (before %s)\n' \
+            "${RUNNER_NAME:-unknown}" "$after" "${BEFORE_NEIGHBOURS:-unknown}" \
+            | tee -a "$BEAT_LOG"
+          if [ "$after" != "${BEFORE_NEIGHBOURS:-unknown}" ]; then
+            printf 'BEAT-ENV UNSTABLE: neighbour count moved %s -> %s during the run\n' \
+              "${BEFORE_NEIGHBOURS:-unknown}" "$after" | tee -a "$BEAT_LOG"
+          fi
+    if: (github.event_name == 'schedule' && github.event.schedule == '45 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'beat-speed')
+    permissions:
+      contents: read
+  probe:
+    name: toolset on ${{ matrix.name }}
+    runs-on: ${{ fromJSON(matrix.labels) }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: clean-room
+            cuda: false
+            labels: '["self-hosted", "Linux", "X64", "clean-room"]'
+          - name: gx10
+            cuda: true
+            labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10", "ephemeral", "docker"]'
+          - name: yoga
+            cuda: true
+            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga", "ephemeral", "docker"]'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Preflight — this box has the tools this job assumes
+        env:
+          PREFLIGHT_OUT: ${{ runner.temp }}/preflight.json
+        run: |
+          if [ "${{ matrix.cuda }}" = "true" ]; then
+            bash scripts/ci_self_hosted_preflight.sh --cuda
+          else
+            bash scripts/ci_self_hosted_preflight.sh
+          fi
+      - name: Upload this box's toolset record
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: toolset-${{ matrix.name }}
+          path: ${{ runner.temp }}/preflight.json
+          retention-days: 90
+          if-no-files-found: error
+    if: ((github.event_name == 'schedule' && github.event.schedule == '35 4 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'fleet-toolset'))
+    permissions:
+      contents: read
+  rollup:
+    name: Fleet toolset summary
+    needs: probe
+    if: always() && ((github.event_name == 'schedule' && github.event.schedule == '35 4 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'fleet-toolset'))
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Preflight — this box has the tools this job assumes
+        run: bash scripts/ci_self_hosted_preflight.sh
+      - name: Download every box's record
+        uses: actions/download-artifact@v4
+        with:
+          pattern: toolset-*
+          path: fleet
+      - name: Render the fleet table
+        run: |
+          python3 - fleet >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, os, sys
+
+          root = sys.argv[1]
+          rows = []
+          for dirpath, _dirs, files in os.walk(root):
+              for fn in files:
+                  if fn != "preflight.json":
+                      continue
+                  p = os.path.join(dirpath, fn)
+                  label = os.path.basename(dirpath)
+                  try:
+                      d = json.load(open(p))
+                  except Exception as e:                      # noqa: BLE001
+                      rows.append((label, "UNPARSEABLE", "-", "-", "-", str(e)[:60]))
+                      continue
+                  miss = d.get("missing") or []
+                  rows.append((
+                      label,
+                      "MISSING: " + " ".join(miss) if miss else "ok",
+                      d.get("runner") or "-",
+                      d.get("arch") or "-",
+                      str(d.get("cuda_devices", "-")),
+                      (d.get("glibc") or "-")[:48],
+                  ))
+
+          print("### Fleet toolset")
+          print("")
+          if not rows:
+              # Zero rows is a BROKEN PROBE, not a clean fleet. Saying so is the
+              # difference between a record and a green square.
+              print("**No preflight.json was downloaded — the probe produced nothing.**")
+              print("")
+              print("This is a finding about this workflow, not about the fleet.")
+              sys.exit(1)
+          print("| artifact | verdict | runner | arch | cuda devices | glibc |")
+          print("|---|---|---|---|---|---|")
+          for r in sorted(rows):
+              print("| " + " | ".join(r) + " |")
+          print("")
+          print("Records are artifacts, not a pull request — see `evidence/fleet/README.md`.")
+          PY
+      - name: Upload the merged fleet record
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fleet-toolset
+          path: fleet
+          retention-days: 90
+          if-no-files-found: error
+    permissions:
+      contents: read
+  mg-reuse-self-test:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: The reuse key's case table and the fat-wait cancel check (hermetic)
+        id: lab
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/mg-reuse.log") 2>&1
+          bash scripts/ci_mg_reuse.sh --self-test
+          setsid --wait bash scripts/check_ci_wait_cancel.sh --self-test
+          setsid --wait bash scripts/check_ci_wait_cancel.sh
+      - name: A red night opens or updates the one LAB ticket (#6193)
+        if: failure() && steps.lab.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-mg-reuse --title "LAB: ci_mg_reuse / ci_wait_cancel self-tests red (#6193)" \
+            --owner aprender-w5382 --log "$RUNNER_TEMP/mg-reuse.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+    if: (github.event_name == 'schedule' && github.event.schedule == '40 3 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'mg-reuse-lab')
+  plan-review-lanes:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Self-test (planted violation RED) then audit the real specs
+        id: lab
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/plan-review-lanes.log") 2>&1
+          bash scripts/lab/plan_review_lanes_audit.sh --self-test
+          bash scripts/lab/plan_review_lanes_audit.sh
+      - name: A red night opens or updates the one LAB ticket
+        if: failure() && steps.lab.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-plan-review-lanes --title "LAB: single-family plan-review lanes not labeled ADVISORY" \
+            --owner aprender-f20-i5 --log "$RUNNER_TEMP/plan-review-lanes.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+    if: (github.event_name == 'schedule' && github.event.schedule == '50 3 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'plan-review-lanes')
+  check:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: setsid --wait bash scripts/check_spec_proposed_dated_test.sh
+    if: (github.event_name == 'schedule' && github.event.schedule == '40 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'spec-proposed-dated')
+    permissions:
+      contents: read
+  spec-status-headers:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Status headers valid (falsifier first, then the real tree)
+        id: lab
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/spec-status.log") 2>&1
+          bash scripts/lab/spec_status_headers.sh --self-test
+          bash scripts/lab/spec_status_headers.sh .
+      - name: A red night opens or updates the one LAB ticket
+        if: failure() && steps.lab.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-spec-status --title "LAB: spec Status headers red (spec-sweep S1)" \
+            --owner aprender-cop --log "$RUNNER_TEMP/spec-status.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+    if: (github.event_name == 'schedule' && github.event.schedule == '50 3 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'spec-status-lab')
+  spec-sweep-rules:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Spec-sweep rules (falsifier first, then the real tree)
+        id: lab
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$RUNNER_TEMP/spec-sweep.log") 2>&1
+          bash scripts/lab/spec_sweep_rules.sh --self-test
+          bash scripts/lab/spec_sweep_rules.sh .
+      - name: A red night opens or updates the one LAB ticket
+        if: failure() && steps.lab.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/lab_ticket.sh --label lab-spec-sweep --title "LAB: spec-sweep rules red (epic 6809)" \
+            --owner aprender-cop --log "$RUNNER_TEMP/spec-sweep.log" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL"
+    if: (github.event_name == 'schedule' && github.event.schedule == '55 3 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'spec-sweep-lab')
+  present:
+    runs-on: [self-hosted, review-light]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+      issues: write
+      actions: write
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    env:
+      LAB_TICKET_TITLE: 'LAB: pr-review-quorum present - nightly receipt check of merged PRs'
+    steps:
+      - name: Checkout main
+        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *' && vars.PR_REVIEW_QUORUM_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install the tools Arm 4 refuses to run without
+        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *' && vars.PR_REVIEW_QUORUM_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/install_pr_review_tools.sh "$RUNNER_TEMP/pr-review-tools/bin"
+          echo "$RUNNER_TEMP/pr-review-tools/bin" >> "$GITHUB_PATH"
+      - name: 'Arm 4 case table: 39 rows, both polarities of the cutoff, the patch-id binding and the check-run signature'
+        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *' && vars.PR_REVIEW_QUORUM_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
+        shell: bash
+        run: setsid --wait bash scripts/check_pr_review_arm4.sh --self-test
+      - name: 'Nightly case table: 15 rows, the window walk and the seven-night stop'
+        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *' && vars.PR_REVIEW_QUORUM_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
+        shell: bash
+        run: bash scripts/review_receipts_nightly.sh --self-test
+      - name: Judge every pull request that merged in the window
+        if: (github.event_name == 'schedule' && github.event.schedule == '41 2 * * *' && vars.PR_REVIEW_QUORUM_DISABLED != 'true') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'pr-review-quorum')
+        shell: bash
+        env:
+          SINCE: ${{ inputs.since || '26 hours ago' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          rc=0
+          bash scripts/review_receipts_nightly.sh --since "$SINCE" > "$RUNNER_TEMP/receipts.md" || rc=$?
+          cat "$RUNNER_TEMP/receipts.md"
+          cat "$RUNNER_TEMP/receipts.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: A red or unmeasured night rewrites the night section of the one LAB ticket
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          marker='<!-- pr-review-quorum.yml rewrites everything below this line each red night -->'
+          night="$RUNNER_TEMP/night.md"
+          {
+            printf '%s\n\n### Night of %s: not green\n\nRun: %s\n\n' "$marker" "$(date -u +%Y-%m-%d)" "$RUN_URL"
+            if [ -s "$RUNNER_TEMP/receipts.md" ]; then cat "$RUNNER_TEMP/receipts.md"
+            else echo 'No table: the run failed before the judge wrote one (not measured).'; fi
+          } > "$night"
+          num=$(T="$LAB_TICKET_TITLE" gh issue list --state open --search "\"$LAB_TICKET_TITLE\" in:title" \
+                  --json number,title --jq '[.[] | select(.title == env.T)][0].number // empty')
+          if [ -n "$num" ]; then
+            gh issue view "$num" --json body --jq .body > "$RUNNER_TEMP/body.md"
+            awk -v m="$marker" '$0 == m { exit } { print }' "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/new.md"
+            cat "$night" >> "$RUNNER_TEMP/new.md"
+            gh issue edit "$num" --body-file "$RUNNER_TEMP/new.md"
+          else
+            gh issue create --title "$LAB_TICKET_TITLE" --label owner:aprender-a7 --body-file "$night"
+          fi
+      - name: Seven nights in a row not green record a per-lane stop (never disabling nightly-quality.yml)
+        if: failure() && github.event_name == 'schedule'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # This night is not green (the step runs on failure only); collect the six newest
+          # completed scheduled runs of nightly-quality.yml where the `present` job actually ran.
+          prev=()
+          while read -r rid; do
+            [ -n "$rid" ] || continue
+            concl=$(gh api "repos/$GH_REPO/actions/runs/$rid/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name == "present" and .conclusion != null and .conclusion != "skipped" and any(.steps[]?; .name == "Checkout main" and .conclusion != "skipped"))][0].conclusion // empty')
+            if [ -n "$concl" ]; then
+              prev+=("$concl")
+              [ "${#prev[@]}" -ge 6 ] && break
+            fi
+          done < <(gh run list --workflow nightly-quality.yml --event schedule \
+                    --status completed --limit 200 --json databaseId --jq '.[].databaseId')
+          if bash scripts/review_receipts_nightly.sh --seven-nights failure "${prev[@]}"; then
+            echo "::warning::seven nights not green in a row: pr-review-quorum lane reached 7-night stop (set repo variable PR_REVIEW_QUORUM_DISABLED=true to pause only this lane; nightly-quality.yml kept active for other lanes)"
+          fi

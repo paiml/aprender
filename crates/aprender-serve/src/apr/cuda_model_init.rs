@@ -84,6 +84,8 @@ impl AprV2ModelCuda {
             vocab_size,
             intermediate_dim,
             max_seq_len,
+            // APR metadata carries no explicit head_dim; derive hidden/heads.
+            head_dim: None,
         };
 
         let (free_vram, total_vram) = memory_info;

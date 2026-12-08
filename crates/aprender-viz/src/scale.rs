@@ -157,9 +157,14 @@ pub struct ColorScale {
     colors: Vec<Rgba>,
     domain_min: f32,
     domain_max: f32,
+    missing_color: Rgba,
 }
 
 impl ColorScale {
+    /// Default neutral color returned for missing (`NaN`) values (`#808080`), distinct from stop
+    /// `0.0` on standard scales.
+    pub const DEFAULT_MISSING_COLOR: Rgba = Rgba::rgb(128, 128, 128);
+
     /// Create a new color scale.
     ///
     /// # Errors
@@ -174,7 +179,25 @@ impl ColorScale {
             return Err(Error::ScaleDomain("Domain min and max cannot be equal".to_string()));
         }
 
-        Ok(Self { colors, domain_min: domain.0, domain_max: domain.1 })
+        Ok(Self {
+            colors,
+            domain_min: domain.0,
+            domain_max: domain.1,
+            missing_color: Self::DEFAULT_MISSING_COLOR,
+        })
+    }
+
+    /// Set the color returned when scaling `NaN` (missing data).
+    #[must_use]
+    pub fn with_missing_color(mut self, color: Rgba) -> Self {
+        self.missing_color = color;
+        self
+    }
+
+    /// Get the color returned when scaling `NaN` (missing data).
+    #[must_use]
+    pub fn missing_color(&self) -> Rgba {
+        self.missing_color
     }
 
     /// Create a sequential blue scale.
@@ -282,6 +305,9 @@ impl ColorScale {
 
 impl Scale<f32, Rgba> for ColorScale {
     fn scale(&self, value: f32) -> Rgba {
+        if value.is_nan() {
+            return self.missing_color;
+        }
         let t = ((value - self.domain_min) / (self.domain_max - self.domain_min)).clamp(0.0, 1.0);
 
         if self.colors.len() == 1 {
@@ -563,5 +589,21 @@ mod tests {
         assert!(lum.windows(2).all(|w| w[0] < w[1]), "{lum:?}");
         assert_eq!(scale.scale(0.0), scale.colors[0]);
         assert_eq!(scale.scale(1.0), scale.colors[3]);
+    }
+
+    #[test]
+    fn test_color_scale_nan_returns_missing_color_not_stop_zero() {
+        let viridis = ColorScale::viridis((0.0, 1.0)).expect("viridis builds");
+        let nan_color = viridis.scale(f32::NAN);
+        assert_eq!(nan_color, ColorScale::DEFAULT_MISSING_COLOR);
+        assert_ne!(nan_color, viridis.scale(0.0), "NaN must not silently clamp to stop 0.0");
+
+        let single = ColorScale::new(vec![Rgba::RED], (0.0, 1.0)).expect("single color");
+        assert_eq!(single.scale(f32::NAN), ColorScale::DEFAULT_MISSING_COLOR);
+        assert_ne!(single.scale(f32::NAN), Rgba::RED);
+
+        let custom = viridis.with_missing_color(Rgba::rgb(30, 36, 48));
+        assert_eq!(custom.missing_color(), Rgba::rgb(30, 36, 48));
+        assert_eq!(custom.scale(f32::NAN), Rgba::rgb(30, 36, 48));
     }
 }
