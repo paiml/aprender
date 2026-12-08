@@ -256,6 +256,7 @@ Workspace crates:
 | `aprender-legacy-codec` | serde codec that reads and writes the bincode 1.x legacy layout byte-for-byte (fixint, little-endian), without the unmaintained bincode crate (RUSTSEC-2025-0141) |
 | `aprender-mcp` | Model Context Protocol (MCP) server for aprender — exposes apr CLI as MCP tools |
 | `aprender-monte-carlo` | Monte Carlo simulations for finance, stock market, and business forecasting |
+| `aprender-notebook` | APR-NB-001 declarative notebook core: schema, shapes, canonical JSON and the hash-chained record |
 | `aprender-orchestrate` | Sovereign AI orchestration: autonomous agents, ML serving, code analysis, and transpilation pipelines |
 | `aprender-present-cli` | CLI for Presentar WASM apps - serve and bundle |
 | `aprender-present-core` | Core types and traits for Presentar UI framework |
