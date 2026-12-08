@@ -188,8 +188,8 @@ fn mut_pr_path_text() -> String {
 /// line, so the two are read together.
 fn mut_nightly_text() -> String {
     let root = mut_workspace_root();
-    let wf = std::fs::read_to_string(root.join(".github/workflows/mutants-nightly.yml"))
-        .expect("read mutants-nightly.yml");
+    let wf = std::fs::read_to_string(root.join(".github/workflows/nightly-quality.yml"))
+        .expect("read nightly-quality.yml");
     let gate = std::fs::read_to_string(root.join("scripts/mutants_diff_gate.sh"))
         .expect("read scripts/mutants_diff_gate.sh");
     format!("{wf}\n{gate}")
