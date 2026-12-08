@@ -230,7 +230,7 @@ mod tests {
         let k = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]; // 2x4
         let v = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]; // 2x4
 
-        let qkv = SafeTensorsCudaModel::concat_qkv_transposed(&q, &k, &v, 4, 2);
+        let qkv = SafeTensorsCudaModel::concat_qkv_transposed(&q, &k, &v, 4, 4, 2);
 
         // Output should be [hidden_dim, hidden_dim + kv_dim + kv_dim] = [4, 8]
         assert_eq!(qkv.len(), 4 * 8);
@@ -246,7 +246,8 @@ mod tests {
         let k = vec![0.2f32; kv_dim * hidden_dim];
         let v = vec![0.3f32; kv_dim * hidden_dim];
 
-        let qkv = SafeTensorsCudaModel::concat_qkv_transposed(&q, &k, &v, hidden_dim, kv_dim);
+        let qkv =
+            SafeTensorsCudaModel::concat_qkv_transposed(&q, &k, &v, hidden_dim, hidden_dim, kv_dim);
 
         let expected_len = hidden_dim * (hidden_dim + 2 * kv_dim);
         assert_eq!(qkv.len(), expected_len);
@@ -269,6 +270,7 @@ mod tests {
             has_qk_norm: false,
             has_bias: true,
             eos_token_id: None,
+            head_dim: None,
         };
 
         let debug_str = format!("{:?}", config);
@@ -294,6 +296,7 @@ mod tests {
             has_qk_norm: false,
             has_bias: false,
             eos_token_id: None,
+            head_dim: None,
         };
 
         let cloned = config.clone();
@@ -354,6 +357,7 @@ mod tests {
             has_qk_norm: false,
             has_bias: true,
             eos_token_id: None,
+            head_dim: None,
         };
 
         let vram = SafeTensorsCudaModel::estimate_vram_bytes(&config, 2048);
@@ -395,6 +399,7 @@ mod tests {
             has_qk_norm: false,
             has_bias: false,
             eos_token_id: None,
+            head_dim: None,
         };
 
         let config_24 = SafeTensorsCudaConfig {
@@ -432,6 +437,7 @@ mod tests {
             has_qk_norm: false,
             has_bias: false,
             eos_token_id: None,
+            head_dim: None,
         };
 
         let vram_1k = SafeTensorsCudaModel::estimate_vram_bytes(&config, 1024);
@@ -510,7 +516,7 @@ mod tests {
         let k = vec![5.0, 6.0];            // 1×2 K weight
         let v = vec![7.0, 8.0];            // 1×2 V weight
 
-        let qkv = SafeTensorsCudaModel::concat_qkv_transposed(&q, &k, &v, 2, 1);
+        let qkv = SafeTensorsCudaModel::concat_qkv_transposed(&q, &k, &v, 2, 2, 1);
 
         // Output: [hidden_dim, hidden_dim + 2*kv_dim] = [2, 4]
         assert_eq!(qkv.len(), 8);
@@ -537,8 +543,157 @@ mod tests {
         let k = vec![2.0f32; kv_dim * hidden_dim];
         let v = vec![3.0f32; kv_dim * hidden_dim];
 
-        let qkv = SafeTensorsCudaModel::concat_qkv_transposed(&q, &k, &v, hidden_dim, kv_dim);
+        let qkv =
+            SafeTensorsCudaModel::concat_qkv_transposed(&q, &k, &v, hidden_dim, hidden_dim, kv_dim);
         let expected_len = hidden_dim * (hidden_dim + 2 * kv_dim);
         assert_eq!(qkv.len(), expected_len);
+    }
+
+    // ========================================================================
+    // #7285: explicit head_dim (Qwen3-0.6B: hidden=1024, heads=16, kv=8, head_dim=128)
+    // ========================================================================
+
+    fn qwen3_0_6b_json() -> SafetensorsConfig {
+        SafetensorsConfig {
+            hidden_size: Some(1024),
+            num_hidden_layers: Some(28),
+            num_attention_heads: Some(16),
+            num_key_value_heads: Some(8),
+            head_dim: Some(128),
+            vocab_size: Some(151936),
+            intermediate_size: Some(3072),
+            architectures: Some(vec!["Qwen3ForCausalLM".to_string()]),
+            model_type: Some("qwen3".to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_7285_extract_config_keeps_explicit_head_dim() {
+        let config = SafeTensorsCudaModel::extract_config(&qwen3_0_6b_json()).expect("config");
+        assert_eq!(config.head_dim, Some(128));
+        assert_eq!(config.head_dim(), 128);
+        // Derived value would be 1024 / 16 = 64 — the bug #7285 fixes.
+        assert_ne!(config.head_dim(), config.hidden_dim / config.num_heads);
+        assert_eq!(config.q_dim(), 2048);
+        assert_eq!(config.kv_dim(), 1024);
+    }
+
+    #[test]
+    fn test_7285_head_dim_derives_when_absent() {
+        let mut json = qwen3_0_6b_json();
+        json.head_dim = None;
+        let config = SafeTensorsCudaModel::extract_config(&json).expect("config");
+        assert_eq!(config.head_dim, None);
+        assert_eq!(config.head_dim(), 64);
+        assert_eq!(config.q_dim(), config.hidden_dim);
+        assert_eq!(config.kv_dim(), 8 * 64);
+    }
+
+    #[test]
+    fn test_7285_head_dim_zero_heads_does_not_panic() {
+        let mut config = SafeTensorsCudaModel::extract_config(&qwen3_0_6b_json()).expect("config");
+        config.head_dim = None;
+        config.num_heads = 0;
+        assert_eq!(config.head_dim(), config.hidden_dim);
+        assert_eq!(config.q_dim(), 0);
+    }
+
+    #[test]
+    fn test_7285_head_dim_matches_streaming_config() {
+        let config = SafeTensorsCudaModel::extract_config(&qwen3_0_6b_json()).expect("config");
+        let streaming = crate::cuda::StreamingConfig {
+            hidden_dim: config.hidden_dim,
+            num_layers: config.num_layers,
+            num_heads: config.num_heads,
+            num_kv_heads: config.num_kv_heads,
+            vocab_size: config.vocab_size,
+            intermediate_dim: config.intermediate_dim,
+            max_seq_len: 2048,
+            head_dim: config.head_dim,
+        };
+        assert_eq!(streaming.head_dim(), config.head_dim());
+        assert_eq!(streaming.q_dim(), config.q_dim());
+        assert_eq!(streaming.kv_dim(), config.kv_dim());
+    }
+
+    #[test]
+    fn test_7285_estimate_vram_uses_explicit_head_dim() {
+        let explicit = SafeTensorsCudaModel::extract_config(&qwen3_0_6b_json()).expect("config");
+        let derived = SafeTensorsCudaConfig {
+            head_dim: None,
+            ..explicit.clone()
+        };
+        let max_seq_len = 2048;
+        let delta = SafeTensorsCudaModel::estimate_vram_bytes(&explicit, max_seq_len)
+            - SafeTensorsCudaModel::estimate_vram_bytes(&derived, max_seq_len);
+
+        // explicit: q=2048 kv=1024 ; derived: q=1024 kv=512
+        let (h, l) = (1024usize, 28usize);
+        let qkv_delta = h * ((2048 + 2 * 1024) - (1024 + 2 * 512)) * 4;
+        let o_delta = (2048 - 1024) * h * 4;
+        let kv_cache_delta = 2 * l * max_seq_len * (1024 - 512) * 4;
+        assert_eq!(delta, l * (qkv_delta + o_delta) + kv_cache_delta);
+    }
+
+    #[test]
+    fn test_7285_concat_qkv_transposed_q_dim_wider_than_hidden() {
+        // hidden=2, q_dim=4 (2 heads × head_dim 2), kv_dim=2 (1 kv head)
+        let (hidden, q_dim, kv_dim) = (2usize, 4usize, 2usize);
+        let q: Vec<f32> = (0..q_dim * hidden).map(|x| x as f32).collect(); // [4,2]
+        let k: Vec<f32> = (0..kv_dim * hidden).map(|x| 100.0 + x as f32).collect(); // [2,2]
+        let v: Vec<f32> = (0..kv_dim * hidden).map(|x| 200.0 + x as f32).collect(); // [2,2]
+
+        let qkv = SafeTensorsCudaModel::concat_qkv_transposed(&q, &k, &v, hidden, q_dim, kv_dim);
+        let total_out = q_dim + 2 * kv_dim;
+        assert_eq!(qkv.len(), hidden * total_out);
+
+        // Row r, col c of the GEMM layout == HF weight[c][r] for each block.
+        for r in 0..hidden {
+            for c in 0..q_dim {
+                assert_eq!(qkv[r * total_out + c], q[c * hidden + r], "Q r={r} c={c}");
+            }
+            for c in 0..kv_dim {
+                assert_eq!(qkv[r * total_out + q_dim + c], k[c * hidden + r], "K r={r} c={c}");
+                assert_eq!(
+                    qkv[r * total_out + q_dim + kv_dim + c],
+                    v[c * hidden + r],
+                    "V r={r} c={c}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_7285_split_fused_qkv_weight_q_dim_wider_than_hidden() {
+        let (hidden, q_dim, kv_dim) = (2usize, 4usize, 2usize);
+        let fused: Vec<f32> = (0..(q_dim + 2 * kv_dim) * hidden).map(|x| x as f32).collect();
+        let (q, k, v) = SafeTensorsCudaModel::split_fused_qkv(&fused, hidden, q_dim, kv_dim);
+        assert_eq!(q.len(), q_dim * hidden);
+        assert_eq!(k.len(), kv_dim * hidden);
+        assert_eq!(v.len(), kv_dim * hidden);
+        assert_eq!(q[..], fused[..8]);
+        assert_eq!(k[..], fused[8..12]);
+        assert_eq!(v[..], fused[12..16]);
+    }
+
+    #[test]
+    fn test_7285_split_fused_qkv_bias_q_dim_wider_than_hidden() {
+        // Bias-sized fused vector: q_dim + 2*kv_dim = 8 < (q_dim+2kv)*hidden
+        let (hidden, q_dim, kv_dim) = (2usize, 4usize, 2usize);
+        let fused: Vec<f32> = (0..q_dim + 2 * kv_dim).map(|x| x as f32).collect();
+        let (q, k, v) = SafeTensorsCudaModel::split_fused_qkv(&fused, hidden, q_dim, kv_dim);
+        assert_eq!(q, vec![0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(k, vec![4.0, 5.0]);
+        assert_eq!(v, vec![6.0, 7.0]);
+    }
+
+    #[test]
+    fn test_7285_split_fused_qkv_short_input_does_not_panic() {
+        let fused = vec![1.0f32, 2.0, 3.0];
+        let (q, k, v) = SafeTensorsCudaModel::split_fused_qkv(&fused, 2, 4, 2);
+        assert_eq!(q, vec![1.0, 2.0, 3.0]);
+        assert!(k.is_empty());
+        assert!(v.is_empty());
     }
 }
