@@ -55,6 +55,8 @@ pub mod parity;
 mod quantized;
 pub mod qwen35_load;
 pub mod qwen3_moe_load;
+/// QWEN4-001 (#8079): Qwen4-35B-A3B GGUF architecture metadata keys & tensor validation.
+pub mod qwen4_arch;
 pub mod qwen4exp_load;
 mod runtime;
 mod transformer;
