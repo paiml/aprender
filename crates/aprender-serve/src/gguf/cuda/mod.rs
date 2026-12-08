@@ -500,7 +500,9 @@ impl OwnedQuantizedModelCuda {
         let num_layers = model.layers.len();
         let num_heads = model.config.num_heads;
         let num_kv_heads = model.config.num_kv_heads; // PAR-021 GQA support
-        let head_dim = model.config.hidden_dim / num_heads;
+
+        // #7285: explicit head_dim (Qwen3-0.6B: 128, not hidden 1024 / 16 heads = 64).
+        let head_dim = model.config.head_dim();
 
         executor
             .init_kv_cache_gpu(num_layers, num_heads, num_kv_heads, head_dim, max_seq_len)
@@ -773,7 +775,7 @@ impl OwnedQuantizedModelCuda {
         // the KV-cache budget below.
         let num_layers = model.layers.len();
         let num_kv_heads = model.config.num_kv_heads; // PAR-021 GQA support
-        let head_dim = model.config.hidden_dim / model.config.num_heads;
+        let head_dim = model.config.head_dim(); // #7285
 
         if let Err(error) = Self::configure_executor(&mut executor, &model, max_seq_len) {
             return Err(CudaInitError {
@@ -1047,3 +1049,67 @@ include!("gemm_layout_tests_3975.rs");
 #[cfg(all(test, feature = "gpu"))]
 #[path = "moe_refusal_tests_3992.rs"]
 mod moe_refusal_tests_3992;
+
+/// #7285: the CUDA load path sizes its KV caches from the explicit `head_dim`.
+#[cfg(test)]
+mod head_dim_tests_7285 {
+    use super::parity_gate_head_dim;
+    use crate::gguf::{ArchConstraints, GGUFConfig};
+
+    fn config(
+        hidden_dim: usize,
+        num_heads: usize,
+        num_kv_heads: usize,
+        explicit: Option<usize>,
+    ) -> GGUFConfig {
+        GGUFConfig {
+            architecture: "qwen3".to_string(),
+            constraints: ArchConstraints::from_architecture("qwen3"),
+            hidden_dim,
+            intermediate_dim: 3072,
+            num_layers: 28,
+            num_heads,
+            num_kv_heads,
+            vocab_size: 151_936,
+            context_length: 4096,
+            rope_theta: 1_000_000.0,
+            eps: 1e-6,
+            rope_type: 2,
+            explicit_head_dim: explicit,
+            query_pre_attn_scalar: None,
+            bos_token_id: None,
+            eos_token_id: None,
+        }
+    }
+
+    #[test]
+    fn qwen3_0_6b_uses_explicit_head_dim_not_hidden_over_heads() {
+        let c = config(1024, 16, 8, Some(128));
+        assert_eq!(
+            parity_gate_head_dim(&c),
+            128,
+            "must not re-derive 1024/16 = 64"
+        );
+        assert_eq!(c.num_kv_heads * parity_gate_head_dim(&c), 1024);
+        assert_eq!(c.kv_dim(), 1024);
+        assert_eq!(c.q_dim(), 2048);
+    }
+
+    #[test]
+    fn derived_head_dim_unchanged_when_no_explicit_value() {
+        // TinyLlama-style: hidden=2048, heads=32, kv_heads=4 → head_dim 64, kv_dim 256.
+        let c = config(2048, 32, 4, None);
+        assert_eq!(parity_gate_head_dim(&c), 64);
+        assert_eq!(c.kv_dim(), 256);
+        // Explicit value equal to the derived one is a no-op.
+        let same = config(2048, 32, 4, Some(64));
+        assert_eq!(parity_gate_head_dim(&same), parity_gate_head_dim(&c));
+        assert_eq!(same.kv_dim(), c.kv_dim());
+    }
+
+    #[test]
+    fn zero_heads_has_zero_kv_width() {
+        assert_eq!(parity_gate_head_dim(&config(1024, 0, 0, None)), 0);
+        assert_eq!(parity_gate_head_dim(&config(1024, 0, 0, Some(128))), 0);
+    }
+}

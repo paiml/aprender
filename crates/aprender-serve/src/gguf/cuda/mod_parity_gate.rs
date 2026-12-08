@@ -17,11 +17,7 @@ fn parity_gate(cuda_model: &mut OwnedQuantizedModelCuda) -> Result<f32> {
     let hidden_dim = cuda_model.model.config.hidden_dim;
     let num_heads = cuda_model.model.config.num_heads;
     let num_kv_heads = cuda_model.model.config.num_kv_heads;
-    let head_dim = if num_heads > 0 {
-        hidden_dim / num_heads
-    } else {
-        0
-    };
+    let head_dim = parity_gate_head_dim(&cuda_model.model.config);
     let kv_dim = num_kv_heads * head_dim;
     let num_layers = cuda_model.model.config.num_layers;
 
@@ -153,12 +149,25 @@ fn parity_gate(cuda_model: &mut OwnedQuantizedModelCuda) -> Result<f32> {
              CPU argmax: {cpu_argmax} | GPU argmax: {gpu_argmax}\n\
              Max absolute logit difference: {max_diff:.4}\n\
              \n\
-             This model's dimensions (hidden={hidden_dim}, heads={num_heads}, kv_heads={num_kv_heads}) cause\n\
+             This model's dimensions (hidden={hidden_dim}, heads={num_heads}, kv_heads={num_kv_heads}, head_dim={head_dim}) cause\n\
              GPU forward pass to diverge from CPU. The GPU CANNOT serve this model.\n\
              \n\
              Run `apr parity <model>` for full SPC diagnosis.\n\
              Set SKIP_PARITY_GATE=1 to bypass (for debugging only).",
         )))
+    }
+}
+
+/// #7285: the per-head dimension the gate sizes its CPU/GPU KV caches with.
+///
+/// Honours an explicit `head_dim` (Qwen3-0.6B: 128 with hidden=1024, heads=16) instead of
+/// re-deriving `hidden_dim / num_heads` (64), which sized the caches for half the K/V
+/// width and failed the gate at cosine 0.45. A model with no heads has no KV width.
+fn parity_gate_head_dim(config: &crate::gguf::GGUFConfig) -> usize {
+    if config.num_heads == 0 {
+        0
+    } else {
+        config.head_dim()
     }
 }
 
