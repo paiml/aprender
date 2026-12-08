@@ -418,15 +418,11 @@ impl OwnedQuantizedModelCuda {
     /// # Theory (Five-Whys Root Cause)
     ///
     /// WHY does draft model help?
-    /// → Draft model is 3x smaller = 3x faster = 3x fewer weight reads
-    /// → Verification with target model amortizes quality check
+    /// → A smaller draft model reads fewer weights for each drafted token
+    /// → Verification with the target model amortizes the quality check
     ///
-    /// Expected speedup with 0.5B draft + 1.5B target:
-    /// - Draft 4 tokens: 4 × (2.5ms/3) = 3.3ms
-    /// - Verify 4 tokens: 1 × 2.5ms = 2.5ms (batched)
-    /// - Total: 5.8ms for ~3 accepted tokens = 517 tok/s (1.3x improvement)
-    ///
-    /// With k=8, 80% acceptance: theoretical ~700-800 tok/s
+    /// No speedup figure is given here: the gain depends on the acceptance rate
+    /// and has to be measured for the model pair in use.
     ///
     /// # Arguments
     ///
