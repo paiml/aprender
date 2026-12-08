@@ -33,6 +33,9 @@ mod tests_contract_enforcement;
 mod tests_response_format_3568;
 #[cfg(all(test, feature = "inference"))]
 mod tests_route_index_3979;
+// #6570 (SP-14): no router answers an embedding request with a fabricated vector.
+#[cfg(all(test, feature = "inference"))]
+mod tests_embeddings_stub_6570;
 // #4971: the chat routes outside realizar's router refuse logprobs (ASOC-INV-021).
 #[cfg(all(test, feature = "inference"))]
 mod tests_logprobs_4971;
