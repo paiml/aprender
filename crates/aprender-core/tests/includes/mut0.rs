@@ -182,20 +182,51 @@ fn mut_pr_path_text() -> String {
     format!("{ci}\n{sections}")
 }
 
-/// Where mutation testing runs since #4912: a nightly workflow, off the PR
-/// path (a check that cannot block a merge never runs on one). The workflow
-/// runs scripts/mutants_diff_gate.sh, which holds the `cargo mutants` command
+/// Extract a YAML mapping section whose header matches `header` verbatim (after
+/// trimming trailing whitespace) and all subsequent lines indented strictly
+/// deeper than `indent` (plus blank/comment lines).
+fn extract_yaml_section(yaml: &str, header: &str, indent: usize) -> String {
+    let mut out = Vec::new();
+    let mut in_section = false;
+    for line in yaml.lines() {
+        if !in_section {
+            if line.trim_end() == header {
+                in_section = true;
+                out.push(line);
+            }
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            let line_indent = line.len() - trimmed.len();
+            if line_indent <= indent {
+                break;
+            }
+        }
+        out.push(line);
+    }
+    out.join("\n")
+}
+
+/// Where mutation testing runs since #4912: a scheduled job (`mutants:`) in
+/// `.github/workflows/nightly-quality.yml`, off the PR path (a check that
+/// cannot block a merge never runs on one). Only the `on:` header and the
+/// `mutants:` job block are extracted so sibling jobs in the consolidated
+/// workflow cannot satisfy `mut05`/`mut06`/`mut07` by accident. The job runs
+/// `scripts/mutants_diff_gate.sh`, which holds the `cargo mutants` command
 /// line, so the two are read together.
 fn mut_nightly_text() -> String {
     let root = mut_workspace_root();
     let wf = std::fs::read_to_string(root.join(".github/workflows/nightly-quality.yml"))
         .expect("read nightly-quality.yml");
+    let on_header = extract_yaml_section(&wf, "on:", 0);
+    let mutants_job = extract_yaml_section(&wf, "  mutants:", 2);
     let gate = std::fs::read_to_string(root.join("scripts/mutants_diff_gate.sh"))
         .expect("read scripts/mutants_diff_gate.sh");
-    format!("{wf}\n{gate}")
+    format!("{on_header}\n{mutants_job}\n{gate}")
 }
 
-/// MUT-05: CI mutation testing workflow exists, nightly and off the PR path
+/// MUT-05: CI mutation testing workflow exists, scheduled (`nightly-quality.yml`) and off the PR path
 #[test]
 fn mut05_ci_mutation_workflow_exists() {
     let ci_path = &mut_workspace_root().join(".github/workflows/ci.yml");
@@ -230,7 +261,7 @@ fn mut05_ci_mutation_workflow_exists() {
     for on_pr in ["mutants:", "cargo mutants", "mutants_diff_gate"] {
         assert!(
             !pr_path.contains(on_pr),
-            "MUT-05 FALSIFIED: `{on_pr}` is back on the PR path (ci.yml / ci/sections.yml); mutation testing runs nightly (#4912)"
+            "MUT-05 FALSIFIED: `{on_pr}` is back on the PR path (ci.yml / ci/sections.yml); mutation testing runs on schedule in nightly-quality.yml (#4912)"
         );
     }
 }
