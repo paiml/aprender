@@ -421,9 +421,6 @@ impl ByteLevelBpe {
     /// the vocabulary is emitted directly, matching llama.cpp `src/llama-vocab.cpp:740`.
     /// Otherwise lowest rank merges first; among equal ranks, the leftmost pair.
     fn encode_piece(&self, piece: &str, out: &mut Vec<u32>) {
-        if piece.is_empty() {
-            return;
-        }
         if self.pre.ignore_merges() {
             let glyphs = byte_glyphs();
             let encoded: String = piece.bytes().map(|b| glyphs[usize::from(b)]).collect();
