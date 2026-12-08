@@ -287,7 +287,12 @@ fn entry_lines(line: &RecordLine) -> Vec<String> {
     let mut lines = vec![format!("  #{seq} {id} ({kind}) {}", line.entry_hash)];
     match entry_outputs(line) {
         Value::Object(outputs) => {
-            for (id, hash) in &outputs {
+            // The canonical JSON's key order (RFC 8785: UTF-16 code units), never the map's
+            // own: `serde_json::Map` iterates in insertion order when any crate in the build
+            // turns on `preserve_order`, so its order is a feature setting, not a contract.
+            let mut outputs: Vec<(&String, &Value)> = outputs.iter().collect();
+            outputs.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+            for (id, hash) in outputs {
                 lines.push(format!("      {id} = {}", value_text(hash)));
             }
         }
@@ -1055,6 +1060,52 @@ steps:
         let prose = line_of(json!({ "seq": 1, "step_id": "s", "step_kind": "inert" }));
         assert_eq!(entry_value(&prose)["output_hashes"], json!({}));
         assert_eq!(entry_lines(&prose), vec!["  #1 s (inert) h"]);
+    }
+
+    /// The text form lists outputs in the canonical JSON's key order (UTF-16), whatever
+    /// order the map was built in and whether or not `preserve_order` is on: U+1F600 sorts
+    /// before U+FF61 in UTF-16, after it in UTF-8 bytes and in insertion order here.
+    #[test]
+    fn output_lines_follow_canonical_key_order() {
+        let mut outputs = Map::new();
+        outputs.insert("\u{FF61}".into(), json!("b"));
+        outputs.insert("\u{1F600}".into(), json!("a"));
+        outputs.insert("z".into(), json!("c"));
+        let mut entry = Map::new();
+        entry.insert("seq".into(), json!(1));
+        entry.insert("step_id".into(), json!("s"));
+        entry.insert("step_kind".into(), json!("primitive"));
+        entry.insert("output_hashes".into(), Value::Object(outputs));
+        let line = line_of(Value::Object(entry));
+        let want = [
+            "  #1 s (primitive) h",
+            "      z = c",
+            "      \u{1F600} = a",
+            "      \u{FF61} = b",
+        ];
+        assert_eq!(entry_lines(&line), want);
+        let canon = to_canonical_string(&entry_value(&line)["output_hashes"]).expect("canon");
+        assert_eq!(
+            canon,
+            "{\"z\":\"c\",\"\u{1F600}\":\"a\",\"\u{FF61}\":\"b\"}"
+        );
+    }
+
+    /// A float in a bound rule is written as RFC 8785 number text, byte for byte.
+    #[test]
+    fn bound_rule_floats_are_rfc8785_text() {
+        let report = VerifyReport {
+            head: "h".into(),
+            receipts: vec![receipt(OutputStatus::Within, bound(Some(1.0e-7)))],
+            red_contracts: vec![],
+        };
+        let text = report.to_canonical_json().expect("canonical");
+        assert!(
+            text.contains(
+                "\"rule\":{\"kind\":\"bound\",\"measured\":1e-7,\"name\":\"max_abs\",\"value\":0.000001}"
+            ),
+            "{text}"
+        );
     }
 
     /// What the `run` report reads is present, and typed, in every entry the engine writes.
