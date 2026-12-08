@@ -1291,7 +1291,9 @@ impl Qwen4ExpGgufMeta {
         if self.ple_layers != GGUF_PLE_LAYERS {
             out.push(ConfigMismatch {
                 key: "ple_layer_ids",
-                expected: format!("{GGUF_PLE_LAYERS:?}"),
+                expected: format!(
+                    "{GGUF_PLE_LAYERS:?} (0-based GGUF qwen4exp.ple.layers; HF ple_layer_ids={PLE_LAYER_IDS:?})"
+                ),
                 found: format!("{:?}", self.ple_layers),
             });
         }
@@ -1693,6 +1695,14 @@ pub fn dry_run_qwen4exp_split_set(shards: &[GGUFModel]) -> Result<Qwen4ExpDryRun
         .first()
         .ok_or_else(|| refuse("an empty shard set has no split.count".to_string()))?;
     let declared = split_key(first, "split.tensors.count")? as usize;
+    for (idx, shard) in ordered.iter().enumerate().skip(1) {
+        let other = split_key(shard, "split.tensors.count")? as usize;
+        if other != declared {
+            return Err(refuse(format!(
+                "split.tensors.count disagrees: shard 0 declares {declared} but shard {idx} declares {other}"
+            )));
+        }
+    }
     let all: Vec<&TensorInfo> = ordered.iter().flat_map(|s| s.tensors.iter()).collect();
     if all.len() != declared {
         return Err(refuse(format!(

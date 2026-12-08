@@ -1393,6 +1393,9 @@ fn gguf_qwen4_non_canonical_header_is_refused_naming_each_key() {
         ("attention.indexer.top_k", Kv::U32(1024), "indexer_budget"),
         ("hyper_connection.low_rank", Kv::U32(320), "hc_lowrank"),
         ("ple.layers", Kv::U32s(vec![2]), "ple_layer_ids"),
+        // Use 3 rather than 2: with 0-based `ple.layers = [1]`, interval=2 turns
+        // layer 1 into full-attention and trips the PLE-must-be-linear guard in
+        // `from_model` before reaching `profile_mismatches`.
         (
             "full_attention_interval",
             Kv::U32(3),
@@ -1893,10 +1896,11 @@ const Q8_0: u32 = 8;
 const F16: u32 = 1;
 const BF16: u32 = 30;
 
-/// Exact 2-shard `unsloth/Qwen4-35B-A3B-GGUF` (oracle `0a59041a37`) header + 912-tensor
-/// table (911 tensors in shard 0 including 30 `blk.40.*` MTP tensors, 1 engram tensor in
-/// shard 1), with `include_mtp = false` stripping `blk.40.*` (882 trunk tensors).
-fn real_a3b_oracle_shards(include_mtp: bool) -> (Fixture, Fixture) {
+/// Synthetic in-memory 2-shard fixture matching the 912-tensor layout observed on
+/// `unsloth/Qwen4-35B-A3B-GGUF` shards (911 tensors in shard 0 including 30 `blk.40.*`
+/// MTP tensors, 1 engram tensor in shard 1); no on-disk GGUF file is read by unit tests.
+/// With `include_mtp = false`, `blk.40.*` is omitted (882 trunk tensors).
+fn synthetic_a3b_two_shard_layout(include_mtp: bool) -> (Fixture, Fixture) {
     let n_blocks: u32 = if include_mtp { 41 } else { 40 };
     let mut recurrent = Vec::with_capacity(n_blocks as usize);
     for il in 0..n_blocks {
@@ -2033,8 +2037,8 @@ fn real_a3b_oracle_shards(include_mtp: bool) -> (Fixture, Fixture) {
 }
 
 #[test]
-fn gguf_qwen4_a3b_real_oracle_2shard_split_set_matches_contract() {
-    let (s0, s1) = real_a3b_oracle_shards(true);
+fn gguf_qwen4_a3b_synthetic_2shard_split_set_matches_contract() {
+    let (s0, s1) = synthetic_a3b_two_shard_layout(true);
     let m0 = s0.model();
     let m1 = s1.model();
 
@@ -2075,7 +2079,7 @@ fn gguf_qwen4_a3b_real_oracle_2shard_split_set_matches_contract() {
     assert_eq!(rev.diagnostics, run.diagnostics);
 
     // Trunk-only (882 tensors across 2 shards): completely clean on both dry run & split set.
-    let (t0, t1) = real_a3b_oracle_shards(false);
+    let (t0, t1) = synthetic_a3b_two_shard_layout(false);
     let tm0 = t0.model();
     let tm1 = t1.model();
     let clean = dry_run_qwen4exp_split_set(&[tm0.clone(), tm1.clone()]).expect("trunk dry run");
@@ -2113,6 +2117,14 @@ fn qwen4_dry_run_split_set_refuses_framing_errors_and_keeps_mtp_precedence() {
     assert!(
         err_text(dry_run_qwen4exp_split_set(&[a.model(), b.model()]))
             .contains("split.tensors.count")
+    );
+    // Disagreement on a later shard (shard 1) is also refused.
+    let (a, mut b) = split_pair();
+    split_kvs(&mut b, 1, 2, 9999);
+    let msg = err_text(dry_run_qwen4exp_split_set(&[a.model(), b.model()]));
+    assert!(
+        msg.contains("split.tensors.count") && msg.contains("shard 1"),
+        "{msg}"
     );
     // Broken shard-0 header with MTP tensors still reports QWEN4EXP-MTP-REFUSED first.
     let (mut m0, m1) = split_of(fixture());
