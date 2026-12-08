@@ -130,9 +130,25 @@ impl Drop for Scheduler {
 /// the gx10 gate, so a missing model or device panics instead of skipping.
 const REQUIRE_ENV: &str = "APR_QM01_REQUIRE_CUDA";
 
+/// Pure parser for [`REQUIRE_ENV`]: only exact `"1"` enables fail-closed mode.
+fn gpu_required_from(val: Option<&str>) -> bool {
+    val == Some("1")
+}
+
 /// Whether [`REQUIRE_ENV`] asks for the fail-closed mode.
 fn gpu_required() -> bool {
-    std::env::var(REQUIRE_ENV).is_ok_and(|v| v == "1")
+    gpu_required_from(std::env::var(REQUIRE_ENV).ok().as_deref())
+}
+
+/// Check both GPU prerequisites (`model_exists` and `cuda_ok`) under the given
+/// [`REQUIRE_ENV`] value: panics on missing fixture when fail-closed, skips
+/// (`false`) otherwise.
+fn check_gpu_fixtures(model_exists: bool, cuda_ok: bool, env_val: Option<&str>) -> bool {
+    let required = gpu_required_from(env_val);
+    if !fixture_holds(model_exists, &format!("{MODEL_PATH} is absent"), required) {
+        return false;
+    }
+    fixture_holds(cuda_ok, "no CUDA device", required)
 }
 
 /// Whether a GPU fixture holds. When it does not: with `required` it panics, so
@@ -153,18 +169,11 @@ fn fixture_holds(holds: bool, reason: &str, required: bool) -> bool {
 /// The scheduler, or `None` (the test skips) without the file or a device. Under
 /// [`REQUIRE_ENV`] a missing file or device panics instead.
 fn scheduler() -> Option<Scheduler> {
-    let required = gpu_required();
-    if !fixture_holds(
+    let env_val = std::env::var(REQUIRE_ENV).ok();
+    if !check_gpu_fixtures(
         std::path::Path::new(MODEL_PATH).exists(),
-        &format!("{MODEL_PATH} is absent"),
-        required,
-    ) {
-        return None;
-    }
-    if !fixture_holds(
         crate::cuda::CudaExecutor::new(0).is_ok(),
-        "no CUDA device",
-        required,
+        env_val.as_deref(),
     ) {
         return None;
     }
@@ -427,20 +436,114 @@ fn cold_batch_of_four_binds_context_before_any_solo_turn_8025() {
     eprintln!("[#8025] cold m=4: 4 requests x {STEPS} tokens equal their solo turns (0 refused)");
 }
 
-/// FALSIFY (#8025 QM-01): with the fail-closed mode on, an absent model file
-/// must panic rather than let the GPU test skip and pass.
+/// FALSIFY (#8025 QM-01): `gpu_required_from` enables fail-closed mode ONLY
+/// when `APR_QM01_REQUIRE_CUDA == "1"`.
+#[test]
+fn fail_closed_env_parser_requires_exact_one() {
+    assert!(gpu_required_from(Some("1")));
+    assert!(!gpu_required_from(Some("0")));
+    assert!(!gpu_required_from(Some("true")));
+    assert!(!gpu_required_from(Some("")));
+    assert!(!gpu_required_from(None));
+    // Exercise the real env reader too (matches whatever ambient env has).
+    let expected = std::env::var(REQUIRE_ENV).ok().as_deref() == Some("1");
+    assert_eq!(gpu_required(), expected);
+}
+
+/// FALSIFY (#8025 QM-01): with `APR_QM01_REQUIRE_CUDA=1`, an absent model file
+/// in `check_gpu_fixtures` (the exact gate called by `scheduler()`) must panic
+/// rather than let the GPU test skip and pass.
 #[test]
 #[should_panic(expected = "refusing to skip the GPU test")]
 fn fail_closed_panics_on_absent_model_when_required() {
-    let absent = std::path::Path::new("/nonexistent/apr-qm01/absent.gguf").exists();
-    fixture_holds(absent, "model is absent", true);
+    let _ = check_gpu_fixtures(false, true, Some("1"));
 }
 
-/// FALSIFY (#8025 QM-01): without the fail-closed mode the same absence is a
-/// `SKIP` (`false`), and a present fixture holds either way.
+/// FALSIFY (#8025 QM-01): with `APR_QM01_REQUIRE_CUDA=1`, an absent CUDA device
+/// in `check_gpu_fixtures` must also panic rather than skip.
+#[test]
+#[should_panic(expected = "no CUDA device")]
+fn fail_closed_panics_on_absent_cuda_when_required() {
+    let _ = check_gpu_fixtures(true, false, Some("1"));
+}
+
+/// FALSIFY (#8025 QM-01): without `APR_QM01_REQUIRE_CUDA=1`, missing model or
+/// CUDA device returns `false` (skip), and present fixtures hold either way.
 #[test]
 fn fail_closed_skips_when_not_required() {
-    assert!(!fixture_holds(false, "model is absent", false));
-    assert!(fixture_holds(true, "model is absent", true));
-    assert!(fixture_holds(true, "model is absent", false));
+    assert!(!check_gpu_fixtures(false, true, None));
+    assert!(!check_gpu_fixtures(true, false, Some("0")));
+    assert!(check_gpu_fixtures(true, true, Some("1")));
+    assert!(check_gpu_fixtures(true, true, None));
+}
+
+/// FALSIFY (#8025): `prefill_span_with` runs batched prefill when the plan fits,
+/// and on `Err(why)` returns the diagnostic message and falls back to per-token
+/// `single` across all tokens in order.
+#[test]
+fn prefill_span_with_logs_nofit_and_falls_back_per_token() {
+    let mut log = (Vec::<(Vec<u32>, usize)>::new(), Vec::<(u32, usize)>::new());
+    let msg = prefill_span_with(
+        &mut log,
+        &[10, 20, 30],
+        4,
+        |_, end_pos| {
+            assert_eq!(end_pos, 7);
+            Ok(())
+        },
+        |(batched_calls, _), toks, p0| {
+            batched_calls.push((toks.to_vec(), p0));
+            Ok(())
+        },
+        |(_, single_calls), tok, p| {
+            single_calls.push((tok, p));
+            Ok(())
+        },
+    )
+    .expect("fit ok");
+    assert!(msg.is_none());
+    assert_eq!(log.0, vec![(vec![10, 20, 30], 4)]);
+    assert!(log.1.is_empty());
+
+    log.0.clear();
+    let msg = prefill_span_with(
+        &mut log,
+        &[10, 20, 30],
+        4,
+        |_, _| Err("workspace exceeds VRAM budget".to_string()),
+        |(batched_calls, _), toks, p0| {
+            batched_calls.push((toks.to_vec(), p0));
+            Ok(())
+        },
+        |(_, single_calls), tok, p| {
+            single_calls.push((tok, p));
+            Ok(())
+        },
+    )
+    .expect("fallback ok");
+    let msg = msg.expect("Err(why) must produce a no-fit diagnostic");
+    assert!(
+        msg.contains("3 tokens at position 4")
+            && msg.contains("workspace exceeds VRAM budget")
+            && msg.contains("one token at a time"),
+        "unexpected no-fit diagnostic: {msg}"
+    );
+    assert!(log.0.is_empty());
+    assert_eq!(log.1, vec![(10, 4), (20, 5), (30, 6)]);
+
+    log.1.clear();
+    let msg = prefill_span_with(
+        &mut log,
+        &[99],
+        0,
+        |_, _| panic!("1-token span must not call fit"),
+        |_, _, _| panic!("1-token span must not call batched"),
+        |(_, single_calls), tok, p| {
+            single_calls.push((tok, p));
+            Ok(())
+        },
+    )
+    .expect("1-token ok");
+    assert!(msg.is_none());
+    assert_eq!(log.1, vec![(99, 0)]);
 }

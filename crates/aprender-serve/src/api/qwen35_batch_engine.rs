@@ -242,6 +242,46 @@ fn seeded(config: &QuantizedGenerateConfig) -> StdRng {
     StdRng::seed_from_u64(config.seed)
 }
 
+/// Dispatch a prompt span to batched prefill when `tokens.len() > 1` and `fit`
+/// accepts `pos0 + tokens.len()`, otherwise fall back to `single` per token and
+/// return the observability diagnostic describing why batched prefill did not
+/// fit (#8025).
+fn prefill_span_with<C, F, B, S>(
+    ctx: &mut C,
+    tokens: &[u32],
+    pos0: usize,
+    fit: F,
+    mut batched: B,
+    mut single: S,
+) -> Result<Option<String>>
+where
+    F: FnOnce(&mut C, usize) -> std::result::Result<(), String>,
+    B: FnMut(&mut C, &[u32], usize) -> Result<()>,
+    S: FnMut(&mut C, u32, usize) -> Result<()>,
+{
+    let mut fallback_msg = None;
+    if tokens.len() > 1 {
+        match fit(ctx, pos0 + tokens.len()) {
+            Ok(()) => {
+                batched(ctx, tokens, pos0)?;
+                return Ok(None);
+            },
+            // Log the no-fit reason so a per-token fallback is never silent (#8025).
+            Err(why) => {
+                fallback_msg = Some(format!(
+                    "[qwen35] batched prefill: {} tokens at position {pos0} would not fit ({why}); \
+                     prefilling one token at a time on the GPU",
+                    tokens.len()
+                ));
+            },
+        }
+    }
+    for (i, &token) in tokens.iter().enumerate() {
+        single(ctx, token, pos0 + i)?;
+    }
+    Ok(fallback_msg)
+}
+
 /// Prefill `tokens` at `pos0..pos0 + tokens.len()` into `state` using the
 /// session's capacity-planned batched prefill when `tokens.len() > 1` and the
 /// workspace fits, falling back to per-token GPU forward otherwise (#8025).
@@ -251,22 +291,16 @@ fn prefill_span(
     state: &mut Qwen35CudaState,
     pos0: usize,
 ) -> Result<()> {
-    if tokens.len() > 1 {
-        match crate::gguf::qwen35_session::fit_prefill_plan(model, pos0 + tokens.len()) {
-            Ok(_) => {
-                let _ = model.prefill(tokens, state, pos0)?;
-                return Ok(());
-            },
-            // The line `try_batched_prefill` prints: a silent per-token prefill is visible (#8025).
-            Err(why) => eprintln!(
-                "[qwen35] batched prefill: {} tokens at position {pos0} would not fit ({why}); \
-                 prefilling one token at a time on the GPU",
-                tokens.len()
-            ),
-        }
-    }
-    for (i, &token) in tokens.iter().enumerate() {
-        let _ = model.forward_single(token, state, pos0 + i)?;
+    let mut ctx = (model, state);
+    if let Some(msg) = prefill_span_with(
+        &mut ctx,
+        tokens,
+        pos0,
+        |(m, _), end_pos| crate::gguf::qwen35_session::fit_prefill_plan(m, end_pos).map(|_| ()),
+        |(m, s), toks, p0| m.prefill(toks, s, p0).map(|_| ()),
+        |(m, s), tok, p| m.forward_single(tok, s, p).map(|_| ()),
+    )? {
+        eprintln!("{msg}");
     }
     Ok(())
 }
