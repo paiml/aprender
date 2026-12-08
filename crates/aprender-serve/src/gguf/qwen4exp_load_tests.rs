@@ -1436,3 +1436,245 @@ fn gguf_qwen4_preview_header_classifies_as_preview_not_a3b() {
     assert!(msg.contains("num_experts expected 256 found 512"), "{msg}");
     assert!(!msg.contains("full_attention_interval"), "{msg}");
 }
+
+// ---------------------------------------------------------------------------
+// QWEN4-001 (#8079): header + tensor-table dry run with structured diagnostics
+// ---------------------------------------------------------------------------
+
+fn dry(f: &Fixture) -> Qwen4ExpDryRun {
+    dry_run_qwen4exp_gguf(&f.model()).expect("dry run reads the header")
+}
+
+fn kinds_of(r: &Qwen4ExpDryRun) -> Vec<(String, TensorIssue)> {
+    r.diagnostics
+        .iter()
+        .map(|d| (d.tensor.clone(), d.kind))
+        .collect()
+}
+
+#[test]
+fn qwen4_dry_run_trunk_only_header_is_clean_without_tensor_data() {
+    // The fixture carries no tensor bytes at all: every offset points past the end of the
+    // file, so a clean dry run proves no weight buffer is read or allocated.
+    let f = fixture_without_mtp();
+    let r = dry(&f);
+    assert!(r.is_clean(), "{:?}", r.diagnostics);
+    assert_eq!(r.tensors_checked, f.tensors.len());
+    assert_eq!(
+        r.family_counts.values().sum::<usize>(),
+        f.tensors.len(),
+        "every tensor of a clean trunk maps to a family"
+    );
+    let meta = load_qwen4exp_gguf(&f.model()).expect("load contract passes");
+    assert_eq!(r.clone().into_result().expect("clean run"), meta);
+}
+
+#[test]
+fn qwen4_dry_run_layer_plan_names_gdn_full_ple_and_mtp_blocks() {
+    let plan = dry(&fixture()).layers;
+    let got: Vec<(u64, Qwen4LayerKind, bool)> =
+        plan.iter().map(|l| (l.layer, l.kind, l.ple)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (0, Qwen4LayerKind::GatedDeltaNet, false),
+            (1, Qwen4LayerKind::GatedDeltaNet, true),
+            (2, Qwen4LayerKind::GatedDeltaNet, false),
+            (3, Qwen4LayerKind::FullAttention, false),
+            (4, Qwen4LayerKind::Mtp, false),
+        ]
+    );
+    let r = dry(&fixture());
+    assert_eq!(r.layers_of(Qwen4LayerKind::GatedDeltaNet), 3);
+    assert_eq!(r.layers_of(Qwen4LayerKind::FullAttention), 1);
+    assert_eq!(r.layers_of(Qwen4LayerKind::Mtp), 1);
+}
+
+#[test]
+fn qwen4_dry_run_family_counts_cover_every_family_of_the_trunk() {
+    let c = dry(&fixture_without_mtp()).family_counts;
+    assert_eq!(c.get(&TensorFamily::Embedding), Some(&2));
+    assert_eq!(c.get(&TensorFamily::NgramEmbedding), Some(&2));
+    assert_eq!(c.get(&TensorFamily::PerLayerEmbedding), Some(&6));
+    assert_eq!(c.get(&TensorFamily::Indexer), Some(&4));
+    // Layer 3, unmerged q/k/v: q, k, v, output, q_norm, k_norm.
+    assert_eq!(c.get(&TensorFamily::FullAttention), Some(&6));
+    // 4 blocks x (router, down, shared gate-inp/gate/up/down) + gate_up (even) or gate+up (odd).
+    assert_eq!(c.get(&TensorFamily::Moe), Some(&(4 * 6 + 1 + 2 + 1 + 2)));
+    assert_eq!(c.get(&TensorFamily::Mtp), None);
+    assert_eq!(c.get(&TensorFamily::Vision), None);
+}
+
+#[test]
+fn qwen4_dry_run_collects_every_finding_across_layer_kinds() {
+    // One required tensor gone from each layer family: a fail-fast check names only the
+    // first, the dry run names all six, in contract order.
+    let gone = [
+        "blk.0.hc_attn_up.weight",     // HC
+        "blk.1.attn_gate.weight",      // GDN (unmerged half)
+        "blk.1.ple_conv1d.weight",     // PLE
+        "blk.2.ffn_gate_inp.weight",   // MoE
+        "blk.3.attn_k_norm.weight",    // full attention
+        "blk.3.indexer.k_proj.weight", // indexer
+    ];
+    let mut f = fixture_without_mtp();
+    f.tensors.retain(|t| !gone.contains(&t.0.as_str()));
+    let r = dry(&f);
+    let want: Vec<(String, TensorIssue)> = gone
+        .iter()
+        .map(|n| ((*n).to_string(), TensorIssue::Missing))
+        .collect();
+    assert_eq!(kinds_of(&r), want);
+    // One contract definition: the load refuses with exactly the first finding's text.
+    let load = err_text(load_qwen4exp_gguf(&f.model()));
+    assert_eq!(load, refuse(r.diagnostics[0].message.clone()).to_string());
+    let all = err_text(r.into_result());
+    assert!(all.contains("6 tensor-table finding(s)"), "{all}");
+    for n in gone {
+        assert!(all.contains(n), "{n} missing from: {all}");
+    }
+}
+
+#[test]
+fn qwen4_dry_run_shape_mismatch_reports_row_major_expected_and_found() {
+    let mut f = fixture_without_mtp();
+    // ggml [16, E] is the transpose of the contract's ggml [E, 16].
+    f.reshape("blk.3.attn_q.weight", &[HEAD_DIM * HEADS * 2, E]);
+    f.reshape("per_layer_token_embd.weight", &[PLE_DIM, 39]);
+    let r = dry(&f);
+    assert_eq!(
+        kinds_of(&r),
+        vec![
+            (ENGRAM_TENSOR.to_string(), TensorIssue::ShapeMismatch),
+            (
+                "blk.3.attn_q.weight".to_string(),
+                TensorIssue::ShapeMismatch
+            ),
+        ]
+    );
+    let q = &r.diagnostics[1];
+    let q_out = (HEAD_DIM * HEADS * 2) as usize;
+    assert_eq!(q.expected, Some(vec![q_out, E as usize]));
+    assert_eq!(q.found, Some(vec![E as usize, q_out]));
+    assert!(q.message.contains("LAYOUT-001"), "{}", q.message);
+    let engram = &r.diagnostics[0];
+    assert_eq!(engram.found, Some(vec![39, PLE_DIM as usize]));
+    assert_eq!(
+        engram.expected,
+        Some(vec![PLE_ROWS as usize, PLE_DIM as usize])
+    );
+}
+
+#[test]
+fn qwen4_dry_run_keeps_the_mtp_refusal() {
+    let f = fixture();
+    let r = dry(&f);
+    assert!(!r.is_clean());
+    let mtp: Vec<&str> = r
+        .of_kind(TensorIssue::Mtp)
+        .map(|d| d.tensor.as_str())
+        .collect();
+    assert_eq!(mtp, mtp_tensors(&f.model(), &meta_of(&f)));
+    assert!(mtp.contains(&"blk.4.nextn.eh_proj.weight"));
+    assert!(mtp.iter().all(|n| n.starts_with("blk.4.")), "{mtp:?}");
+    // The MTP block's own shape contract still passes: the only findings are MTP ones.
+    assert_eq!(r.diagnostics.len(), mtp.len(), "{:?}", r.diagnostics);
+    let msg = err_text(r.into_result());
+    assert!(msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
+    // The load path is unchanged.
+    let load = err_text(load_qwen4exp_gguf(&f.model()));
+    assert!(load.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{load}");
+}
+
+#[test]
+fn qwen4_dry_run_stray_nextn_tensor_is_mtp_not_unmapped() {
+    let mut f = fixture_without_mtp();
+    f.t("blk.3.nextn.eh_proj.weight", &[2 * E, E], Q2_K);
+    let r = dry(&f);
+    assert_eq!(
+        kinds_of(&r),
+        vec![("blk.3.nextn.eh_proj.weight".to_string(), TensorIssue::Mtp)]
+    );
+}
+
+#[test]
+fn qwen4_dry_run_reports_unmapped_duplicate_and_wrong_type() {
+    let mut f = fixture_without_mtp();
+    f.t("blk.0.attn_q.weight", &[E, 16], Q2_K); // full-attention name on a GDN layer
+    f.t("blk.9.ffn_gate_inp.weight", &[E, N_EXPERT], F32); // beyond block_count
+    f.t("token_embd.weight", &[E, V], Q2_K); // second copy
+    f.retype("per_layer_token_embd.scale", Q2_K);
+    let r = dry(&f);
+    assert_eq!(
+        kinds_of(&r),
+        vec![
+            ("token_embd.weight".to_string(), TensorIssue::Duplicate),
+            ("blk.0.attn_q.weight".to_string(), TensorIssue::Unmapped),
+            (
+                "blk.9.ffn_gate_inp.weight".to_string(),
+                TensorIssue::Unmapped
+            ),
+            (
+                "per_layer_token_embd.scale".to_string(),
+                TensorIssue::WrongType
+            ),
+        ]
+    );
+    assert_eq!(r.of_kind(TensorIssue::Unmapped).count(), 2);
+    assert_eq!(r.tensors_checked, f.tensors.len());
+}
+
+#[test]
+fn qwen4_dry_run_missing_merged_and_unmerged_halves_are_named() {
+    // Layer 0 uses the merged spellings; with the merged tensor gone, both halves are
+    // required and both are reported.
+    let mut f = fixture_without_mtp();
+    f.tensors.retain(|t| t.0 != "blk.0.attn_qkv_gate.weight");
+    let r = dry(&f);
+    assert_eq!(
+        kinds_of(&r),
+        vec![
+            ("blk.0.attn_qkv.weight".to_string(), TensorIssue::Missing),
+            ("blk.0.attn_gate.weight".to_string(), TensorIssue::Missing),
+        ]
+    );
+    assert!(r
+        .diagnostics
+        .iter()
+        .all(|d| d.expected.is_none() && d.found.is_none()));
+}
+
+#[test]
+fn qwen4_dry_run_unreadable_header_is_an_error_naming_the_key() {
+    let mut f = fixture_without_mtp();
+    f.drop_kv("qwen4exp.ssm.state_size");
+    let msg = err_text(dry_run_qwen4exp_gguf(&f.model()));
+    assert!(msg.contains("qwen4exp.ssm.state_size"), "{msg}");
+    let mut g = fixture_without_mtp();
+    g.kv("general.architecture", Kv::Str("qwen35"));
+    let msg = err_text(dry_run_qwen4exp_gguf(&g.model()));
+    assert!(msg.contains("qwen4exp"), "{msg}");
+}
+
+#[test]
+fn qwen4_dry_run_ple_free_header_needs_no_engram() {
+    let mut f = fixture_without_mtp();
+    for k in [
+        "qwen4exp.ple.layers",
+        "qwen4exp.ple.ngram_size",
+        "qwen4exp.ple.heads_per_ngram",
+        "qwen4exp.ple.conv_kernel",
+        "qwen4exp.ple.eos_token_id",
+        "qwen4exp.ple.layer_multipliers",
+        "qwen4exp.ple.head_offsets",
+        "qwen4exp.ple.head_vocab_sizes",
+    ] {
+        f.drop_kv(k);
+    }
+    f.tensors
+        .retain(|t| !t.0.starts_with("per_layer_token_embd") && !t.0.starts_with("blk.1.ple_"));
+    let r = dry(&f);
+    assert!(r.is_clean(), "{:?}", r.diagnostics);
+    assert!(r.layers.iter().all(|l| !l.ple));
+    assert_eq!(r.family_counts.get(&TensorFamily::PerLayerEmbedding), None);
+}
