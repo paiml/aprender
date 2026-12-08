@@ -121,32 +121,36 @@ impl AuthGate {
     /// return `false`.
     #[must_use]
     pub fn check_bearer(&self, header: Option<&str>) -> bool {
-        if !self.is_enabled() {
+        let Some(expected) = self.expected_hash.as_ref() else {
             return true;
-        }
+        };
         header
             .and_then(|value| value.strip_prefix("Bearer "))
-            .is_some_and(|token| self.matches_key(token))
+            .is_some_and(|token| digest_eq(expected, token))
     }
 
     /// Verify the two header values a client may carry the key in.
     ///
-    /// Returns `true` iff [`Self::check_bearer`] accepts `authorization`, or
-    /// `x_api_key` is the bare key (no scheme prefix). Either header alone is
-    /// enough, so a wrong value in one does not veto a right one in the other.
+    /// Returns `true` iff the gate is disabled, `authorization` is
+    /// `Bearer <key>` matching `expected_hash`, or `x_api_key` is the bare
+    /// `<key>` (no scheme prefix) matching `expected_hash`. Either header
+    /// alone is enough, so a wrong value in one does not veto a right one
+    /// in the other.
     #[must_use]
     pub fn check_headers(&self, authorization: Option<&str>, x_api_key: Option<&str>) -> bool {
-        self.check_bearer(authorization) || x_api_key.is_some_and(|key| self.matches_key(key))
+        let Some(expected) = self.expected_hash.as_ref() else {
+            return true;
+        };
+        authorization
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .is_some_and(|token| digest_eq(expected, token))
+            || x_api_key.is_some_and(|key| digest_eq(expected, key))
     }
+}
 
-    /// Constant-time digest compare of `key` against the configured hash.
-    /// `false` when no hash is configured.
-    fn matches_key(&self, key: &str) -> bool {
-        self.expected_hash.as_ref().is_some_and(|expected| {
-            let presented = sha256_32(key.as_bytes());
-            bool::from(expected.ct_eq(&presented))
-        })
-    }
+fn digest_eq(expected: &[u8; 32], key: &str) -> bool {
+    let presented = sha256_32(key.as_bytes());
+    bool::from(expected.ct_eq(&presented))
 }
 
 fn sha256_32(input: &[u8]) -> [u8; 32] {
@@ -369,7 +373,12 @@ mod tests {
     #[cfg(feature = "inference")]
     #[tokio::test]
     async fn middleware_reads_x_api_key_header() {
-        use axum::{body::Body, extract::Request, http::StatusCode, routing::get};
+        use axum::{
+            body::{to_bytes, Body},
+            extract::Request,
+            http::{header, StatusCode},
+            routing::get,
+        };
         use tower::ServiceExt;
 
         for (key, expected) in [
@@ -387,6 +396,26 @@ mod tests {
                 .await
                 .expect("response");
             assert_eq!(resp.status(), expected, "x-api-key: {key:?}");
+            if expected == StatusCode::UNAUTHORIZED {
+                assert_eq!(
+                    resp.headers()
+                        .get(header::WWW_AUTHENTICATE)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("Bearer"),
+                    "401 must include WWW-Authenticate: Bearer for x-api-key={key:?}",
+                );
+                let bytes = to_bytes(resp.into_body(), 64 * 1024).await.expect("body");
+                let json: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+                assert_eq!(
+                    json["error"].as_str(),
+                    Some("unauthorized"),
+                    "401 JSON envelope must carry error=unauthorized for x-api-key={key:?}",
+                );
+                assert!(
+                    json["message"].as_str().is_some_and(|m| !m.is_empty()),
+                    "401 JSON envelope must carry non-empty message for x-api-key={key:?}",
+                );
+            }
         }
     }
 }

@@ -98,6 +98,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wrong_x_api_key_returns_401_on_every_route() {
+        for (method, path) in [
+            ("GET", "/"),
+            ("GET", "/health"),
+            ("POST", "/predict"),
+            ("POST", "/v1/chat/completions"),
+        ] {
+            let req = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("x-api-key", "the-wrong-key")
+                .body(Body::empty())
+                .unwrap();
+            let resp = protected_router().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {path}: expected 401 with wrong x-api-key",
+            );
+            assert_eq!(
+                resp.headers()
+                    .get(axum::http::header::WWW_AUTHENTICATE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer"),
+                "{method} {path}: 401 must carry WWW-Authenticate: Bearer",
+            );
+            let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                body["error"].as_str(),
+                Some("unauthorized"),
+                "{method} {path}: wrong x-api-key must return error=unauthorized",
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn unauthenticated_response_carries_www_authenticate_header() {
         let req = Request::builder()
             .method("GET")
