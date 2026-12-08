@@ -1,4 +1,4 @@
-//! APR-NB-001 declarative notebook core (Slices 1 and 2).
+//! APR-NB-001 declarative notebook core (Slices 1 to 3).
 //!
 //! Spec: `docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md`, Part II.
 //!
@@ -16,6 +16,9 @@
 //! - [`engine`]: the deterministic plan/run/verify engine (Slice 2): DAG order, primitive
 //!   dispatch, blob persistence, the hash-chained record, and replay with tamper detection.
 //!
+//! - [`report`]: canonical-JSON and text renderings of plans, runs, verifications and shape
+//!   reports, each ending in its `apr` exit code (Slice 3).
+//!
 //! The `apr notebook` CLI is a later slice.
 
 #![forbid(unsafe_code)]
@@ -26,6 +29,7 @@ pub mod hash;
 pub mod jcs;
 pub mod manifest;
 pub mod record;
+pub mod report;
 pub mod schema;
 pub mod shapes;
 
@@ -33,6 +37,7 @@ pub use blob::{BlobError, BlobStore};
 pub use engine::{Engine, EngineError, Handlers, Primitive, RunEnv, RunRecord, VerifyReport};
 pub use manifest::{ParamType, PrimitiveManifest, Registry};
 pub use record::{verify_chain, ChainError, ChainWriter, RecordLine};
+pub use report::{exit_line, exit_name, ErrorReport, Report};
 pub use schema::{Notebook, State, Step, StepKind};
 pub use shapes::{check, CheckContext, Rule, ShapeReport, Violation};
 
