@@ -2142,3 +2142,141 @@ fn resolve_un_premultiplies_to_straight_alpha_rgba8() {
     assert!(SimdSwRaster::resolve_to_rgba_u8(&target, &mut out));
     assert_eq!(&out[0..4], &[0, 0, 0, 0]);
 }
+
+#[test]
+fn validate_rejects_straight_alpha_stage_c_colors() {
+    let mut scene = DemoScene::new();
+    scene.reset(7);
+    let theme = ResolvedTheme::sovereign_default(1920, 1080).expect("theme");
+    let z = theme.safe_zones;
+    let mut arena = ScenePacketArena::new();
+    let good = scene.extract_scene(&theme, &mut arena);
+    assert_eq!(good.validate(&z), Ok(()));
+    // Straight white at 50% alpha: over_linear would add 1.0 on top of half the destination.
+    let straight = RgbaLinear::new(1.0, 1.0, 1.0, 0.5);
+    let premul = RgbaLinear::new(0.5, 0.5, 0.5, 0.5);
+    let non_premul = Err(PacketError::Invalid {
+        item: PacketItem::Instance2d,
+        index: 0,
+        rule: "non-premultiplied color",
+    });
+
+    // Instance2d: the documented premultiplied field. Only one channel over alpha suffices.
+    let rect = Rect2d::new(200.0, 200.0, 40.0, 40.0);
+    for color in [straight, RgbaLinear::new(0.0, 0.0, 0.51, 0.5)] {
+        let v = [Instance2d {
+            rect,
+            shape: Shape2d::Rect,
+            color,
+            z_order: 0,
+        }];
+        let p = ScenePacketRef {
+            instances_2d: &v,
+            ..good
+        };
+        assert_eq!(p.validate(&z), non_premul, "{color:?}");
+    }
+    let v = [Instance2d {
+        rect,
+        shape: Shape2d::Rect,
+        color: premul,
+        z_order: 0,
+    }];
+    let p = ScenePacketRef {
+        instances_2d: &v,
+        ..good
+    };
+    assert_eq!(p.validate(&z), Ok(()));
+
+    let rule = |item| invalid(item, 0, "non-premultiplied color");
+    let v = [crate::TextRun {
+        color: straight,
+        ..good.text_runs[0]
+    }];
+    let p = ScenePacketRef {
+        text_runs: &v,
+        ..good
+    };
+    assert_eq!(p.validate(&z), rule(PacketItem::TextRun));
+
+    let v = [crate::PathBatch {
+        stroke_color: straight,
+        ..good.path_batches[0]
+    }];
+    let p = ScenePacketRef {
+        path_batches: &v,
+        ..good
+    };
+    assert_eq!(p.validate(&z), rule(PacketItem::PathBatch));
+    let v = [crate::PathBatch {
+        fill_color: Some(straight),
+        ..good.path_batches[0]
+    }];
+    let p = ScenePacketRef {
+        path_batches: &v,
+        ..good
+    };
+    assert_eq!(p.validate(&z), rule(PacketItem::PathBatch));
+
+    for (bg_color, border_color) in [
+        (straight, good.hud_layer[0].border_color),
+        (good.hud_layer[0].bg_color, straight),
+    ] {
+        let v = [HudItem {
+            bg_color,
+            border_color,
+            ..good.hud_layer[0]
+        }];
+        let p = ScenePacketRef {
+            hud_layer: &v,
+            ..good
+        };
+        assert_eq!(p.validate(&z), rule(PacketItem::HudItem));
+    }
+
+    // Stage A HDR colors are not premultiplied composites: channels above alpha stay legal.
+    let hdr = RgbaLinear::new(4.0, 2.0, 1.5, 1.0);
+    let v = [Light {
+        color: hdr,
+        ..good.lights[0]
+    }];
+    let p = ScenePacketRef { lights: &v, ..good };
+    assert_eq!(p.validate(&z), Ok(()));
+    let v = [Instance3d {
+        base_color: RgbaLinear::new(0.8, 0.8, 0.8, 0.5),
+        ..good.instances_3d[0]
+    }];
+    let p = ScenePacketRef {
+        instances_3d: &v,
+        ..good
+    };
+    assert_eq!(p.validate(&z), Ok(()));
+}
+
+#[test]
+fn oklch_gamut_map_returns_black_for_each_non_finite_input() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        // Hue: the early return answers black. (Without it, cos/sin are NaN, `0 * NaN` keeps the
+        // final OKLab a/b NaN and `clamp01` also lands on black, so this pins the contract.)
+        // Chroma: without the early return, the bisection keeps chroma 0 and returns the
+        // grey of L, not black, so this case fails if the guard is removed.
+        assert_eq!(
+            oklch_to_linear_srgb_gamut_mapped(0.7, 0.1, bad),
+            [0.0; 3],
+            "h={bad}"
+        );
+        assert_eq!(
+            oklch_to_linear_srgb_gamut_mapped(0.7, bad, 1.0),
+            [0.0; 3],
+            "c={bad}"
+        );
+        assert_eq!(
+            oklch_to_linear_srgb_gamut_mapped(bad, 0.1, 1.0),
+            [0.0; 3],
+            "l={bad}"
+        );
+    }
+    // A finite input at the same L is not black, so the assertions above are not vacuous.
+    let grey = oklch_to_linear_srgb_gamut_mapped(0.7, 0.0, 0.0);
+    assert!(grey.iter().all(|c| *c > 0.1), "{grey:?}");
+}

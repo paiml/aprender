@@ -62,6 +62,9 @@ impl fmt::Display for PacketError {
 /// Linear Rec.709 / sRGB RGBA color (premultiplied when used in compositing).
 ///
 /// [`ScenePacketRef::validate`] requires finite, non-negative channels and alpha in `[0, 1]`.
+/// Stage C colors (2D instances, path batches, text runs, HUD items) are composited
+/// post-tone-map with the premultiplied [`crate::raster::over_linear`], so for them it also
+/// requires each of `r`, `g`, `b` to be `<= a`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RgbaLinear {
     /// Red channel in linear light.
@@ -258,7 +261,7 @@ pub struct Instance2d {
     pub rect: Rect2d,
     /// Primitive shape variant.
     pub shape: Shape2d,
-    /// Linear premultiplied color.
+    /// Linear premultiplied color; each of `r`, `g`, `b` must be `<= a`.
     pub color: RgbaLinear,
     /// Draw order (higher draws on top).
     pub z_order: i16,
@@ -286,9 +289,9 @@ pub struct PathBatch {
     pub op_count: u32,
     /// Stroke width in pixels; must meet [`BroadcastSafeZones::min_stroke_px`].
     pub stroke_px: f32,
-    /// Stroke linear color.
+    /// Stroke linear premultiplied color; each of `r`, `g`, `b` must be `<= a`.
     pub stroke_color: RgbaLinear,
-    /// Optional fill linear color.
+    /// Optional fill linear premultiplied color; each of `r`, `g`, `b` must be `<= a`.
     pub fill_color: Option<RgbaLinear>,
 }
 
@@ -301,7 +304,7 @@ pub struct TextRun {
     pub y: f32,
     /// Font size in pixels; must meet [`BroadcastSafeZones::min_text_px`].
     pub size_px: f32,
-    /// Text linear color.
+    /// Text linear premultiplied color; each of `r`, `g`, `b` must be `<= a`.
     pub color: RgbaLinear,
     /// `true` for monospace telemetry font, `false` for body sans.
     pub monospace: bool,
@@ -317,9 +320,9 @@ pub struct HudItem {
     /// HUD card rectangle in pixel coordinates; must lie inside title-safe and above the
     /// bottom player reserve.
     pub rect: Rect2d,
-    /// Background fill linear color.
+    /// Background fill linear premultiplied color; each of `r`, `g`, `b` must be `<= a`.
     pub bg_color: RgbaLinear,
-    /// Border stroke linear color.
+    /// Border stroke linear premultiplied color; each of `r`, `g`, `b` must be `<= a`.
     pub border_color: RgbaLinear,
     /// Border stroke width in pixels: `0.0` (no border) or at least
     /// [`BroadcastSafeZones::min_stroke_px`].
@@ -543,8 +546,9 @@ impl<'a> ScenePacketRef<'a> {
     /// Check every rule written on the packet's types against the target `zones`.
     ///
     /// Header resolution must equal `zones`. Colors: finite, non-negative RGB, alpha in
-    /// `[0, 1]`. Camera: finite vectors, non-zero `up`, `eye != target`, `fov_y_rad` in
-    /// `(0, pi)`, `0 < near < far`, finite `zoom > 0`. 3D instances: finite transform, metallic
+    /// `[0, 1]`; Stage C colors (2D instances, path batches, text runs, HUD items) are also
+    /// premultiplied, each RGB channel `<= alpha`. Camera: finite vectors, non-zero `up`,
+    /// `eye != target`, `fov_y_rad` in `(0, pi)`, `0 < near < far`, finite `zoom > 0`. 3D instances: finite transform, metallic
     /// in `[0, 1]`, roughness in `[0.04, 1]`. Lights: finite position, finite non-zero
     /// direction, finite intensity `>= 0`. 2D instances: valid rect, finite non-negative radius,
     /// finite line end and stroke floor. Path batches: in-range ops with finite coordinates,
@@ -594,10 +598,7 @@ impl<'a> ScenePacketRef<'a> {
         if !z.validate_stroke_px(b.stroke_px) {
             return Some("stroke below 4:2:0 floor");
         }
-        if !color_is_valid(b.stroke_color) || !b.fill_color.is_none_or(color_is_valid) {
-            return Some("invalid color");
-        }
-        None
+        stage_c_color_rule(b.stroke_color).or_else(|| b.fill_color.and_then(stage_c_color_rule))
     }
 
     fn text_run_rule(&self, r: &TextRun, z: &BroadcastSafeZones) -> Option<&'static str> {
@@ -610,10 +611,7 @@ impl<'a> ScenePacketRef<'a> {
         if !z.validate_text_px(r.size_px, r.monospace) {
             return Some("text below size floor");
         }
-        if !color_is_valid(r.color) {
-            return Some("invalid color");
-        }
-        None
+        stage_c_color_rule(r.color)
     }
 
     fn hud_rule(&self, h: &HudItem, z: &BroadcastSafeZones) -> Option<&'static str> {
@@ -626,8 +624,10 @@ impl<'a> ScenePacketRef<'a> {
         if !(h.border_px == 0.0 || z.validate_stroke_px(h.border_px)) {
             return Some("border below 4:2:0 floor");
         }
-        if !color_is_valid(h.bg_color) || !color_is_valid(h.border_color) {
-            return Some("invalid color");
+        if let Some(rule) =
+            stage_c_color_rule(h.bg_color).or_else(|| stage_c_color_rule(h.border_color))
+        {
+            return Some(rule);
         }
         if let Some(label) = h.label_run {
             if usize::try_from(label)
@@ -690,6 +690,22 @@ pub(crate) fn append_span(cur: usize, add: usize, count: usize) -> Result<Append
 #[inline]
 fn color_is_valid(c: RgbaLinear) -> bool {
     [c.r, c.g, c.b].iter().all(|v| v.is_finite() && *v >= 0.0) && (0.0..=1.0).contains(&c.a)
+}
+
+/// The rule a Stage C color breaks, if any: `"invalid color"` when it fails
+/// [`color_is_valid`], `"non-premultiplied color"` when a channel of `r`, `g`, `b` exceeds `a`.
+///
+/// A straight color such as `(1, 1, 1, 0.5)` is not premultiplied: [`crate::raster::over_linear`]
+/// would add the full `1.0` on top of half the destination, over-brightening the composite.
+#[inline]
+pub(crate) fn stage_c_color_rule(c: RgbaLinear) -> Option<&'static str> {
+    if !color_is_valid(c) {
+        Some("invalid color")
+    } else if c.r > c.a || c.g > c.a || c.b > c.a {
+        Some("non-premultiplied color")
+    } else {
+        None
+    }
 }
 
 #[inline]
@@ -771,10 +787,7 @@ fn instance_2d_rule(i: &Instance2d, z: &BroadcastSafeZones) -> Option<&'static s
     if let Some(rule) = shape_2d_rule(i.shape, z) {
         return Some(rule);
     }
-    if !color_is_valid(i.color) {
-        return Some("invalid color");
-    }
-    None
+    stage_c_color_rule(i.color)
 }
 
 fn shape_2d_rule(shape: Shape2d, z: &BroadcastSafeZones) -> Option<&'static str> {

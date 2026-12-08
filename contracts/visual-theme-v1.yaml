@@ -2,7 +2,7 @@ metadata:
   version: 1.0.0
   created: '2026-12-07'
   author: PAIML Engineering
-  description: "Sovereign Visual Design System contract (APR-STUDIO-UNIFIED-001): canonical palette, 256-entry OKLab LUTs, Rgba16Float linear HDR -> ACES -> post-tone-map 2D UI pipeline, 12-step OKLCh chroma bisection, deterministic spatial IGN dithering, Rec.709 VUI + legal Y=16 black, >= 2.0px/3.0px 4:2:0 stroke floors, 93%/90%/12% 16:9 broadcast safe zones, 180-degree shutter sub-stepping, 48 kHz rational CueAnchor A/V sync, and 1080p/4K broadcast encoding ladder."
+  description: "Sovereign Visual Design System contract (APR-STUDIO-UNIFIED-001): canonical palette, 256-entry OKLab LUTs, Rgba32Float linear HDR -> ACES -> post-tone-map 2D UI pipeline, 12-step OKLCh chroma bisection, deterministic spatial IGN dithering, Rec.709 VUI + legal Y=16 black, >= 2.0px/3.0px 4:2:0 stroke floors, 93%/90%/12% 16:9 broadcast safe zones, 180-degree shutter sub-stepping, 48 kHz rational CueAnchor A/V sync, and 1080p/4K broadcast encoding ladder."
   kind: pattern
   references:
     - "docs/specifications/APR-STUDIO-UNIFIED-001-build-once-deploy-many.md"
@@ -23,7 +23,7 @@ palette:
 
 color_pipeline:
   working_space: "linear-rec709"
-  hdr_stage_format: "Rgba16Float"
+  hdr_stage_format: "Rgba32Float"
   tone_mapper: "aces_filmic_narkowicz"
   tone_map_scope: "stage_a_3d_only"
   ui_2d_compositing: "post_tone_map_linear_over"
@@ -105,7 +105,7 @@ broadcast_mastering:
 equations:
   aces_filmic_narkowicz:
     formula: "f(x) = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0)"
-    domain: "x >= 0.0 (linear Rec.709 HDR radiance from Stage A Rgba16Float)"
+    domain: "x >= 0.0 (linear Rec.709 HDR radiance from Stage A Rgba32Float)"
     codomain: "[0.0, 1.0] (linear SDR ready for Stage C 2D UI compositing)"
     invariants:
       - "Applied ONLY to Stage A (3D HDR), never to Stage C (2D UI/HUD/OKLab LUTs)"
