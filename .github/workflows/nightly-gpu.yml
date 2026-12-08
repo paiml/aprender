@@ -15,6 +15,8 @@ on:
         default: "2500"
         type: string
   schedule:
+    # cuda-nightly (re-enabled per #8025 after 100% green lane=cuda receipt 48174093584)
+    - cron: "30 20 * * *"
     # gpu-lab-nightly
     - cron: "0 21 * * *"
     # silicon-nightly
@@ -149,7 +151,7 @@ jobs:
     concurrency:
       group: perf-gx10
       cancel-in-progress: false
-    if: ${{ vars.CUDA_RUNNER_READY == 'true' && github.event_name == 'workflow_dispatch' && inputs.lane == 'cuda' }}
+    if: ${{ vars.CUDA_RUNNER_READY == 'true' && ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'cuda')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -589,7 +591,7 @@ jobs:
       contents: read
   ada-yoga:
     name: ada-yoga (x86_64, sm_89)
-    if: ${{ vars.CUDA_RUNNER_READY == 'true' && github.event_name == 'workflow_dispatch' && inputs.lane == 'cuda' }}
+    if: ${{ vars.CUDA_RUNNER_READY == 'true' && ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'cuda')) }}
     concurrency:
       group: perf-yoga
       cancel-in-progress: false
