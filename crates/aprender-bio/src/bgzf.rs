@@ -1056,12 +1056,20 @@ mod tests {
 
     #[test]
     fn compress_matches_canonical_golden_bytes() {
-        let mut expected = vec![
+        let mut expected_abc = vec![
             0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0, 33, 0, 0x01, 0x03,
             0x00, 0xfc, 0xff, b'a', b'b', b'c', 0xc2, 0x41, 0x24, 0x35, 0x03, 0x00, 0x00, 0x00,
         ];
-        expected.extend_from_slice(&EOF_BLOCK);
-        assert_eq!(compress(b"abc"), expected);
+        expected_abc.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(compress(b"abc"), expected_abc);
+
+        let mut expected_hello = vec![
+            0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0, 35, 0, 0x01, 0x05,
+            0x00, 0xfa, 0xff, b'h', b'e', b'l', b'l', b'o', 0x86, 0xa6, 0x10, 0x36, 0x05, 0x00,
+            0x00, 0x00,
+        ];
+        expected_hello.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(compress(b"hello"), expected_hello);
     }
 
     proptest! {
@@ -1069,11 +1077,6 @@ mod tests {
         fn round_trip_is_exact(payload in proptest::collection::vec(any::<u8>(), 0..140_000)) {
             let packed = compress(&payload);
             prop_assert_eq!(decompress(&packed).expect("valid BGZF"), payload);
-        }
-
-        #[test]
-        fn write_is_deterministic(payload in proptest::collection::vec(any::<u8>(), 0..4096)) {
-            prop_assert_eq!(compress(&payload), compress(&payload));
         }
     }
 }
