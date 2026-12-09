@@ -270,7 +270,7 @@ impl Kernel for QsaBlockScoreKernel {
             .param(PtxType::U32, "block_size")
             .param(PtxType::F32, "inv_sqrt_d") // 1 / sqrt(head_dim), computed by the host
             .shared_memory(0)
-            .build(|ctx| emit_qsa_body(ctx))
+            .build(emit_qsa_body)
     }
 }
 
