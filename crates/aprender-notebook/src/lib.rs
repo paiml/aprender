@@ -28,6 +28,7 @@
 
 pub mod audit;
 pub mod blob;
+pub mod bundle;
 pub mod engine;
 pub mod extract;
 pub mod hash;
