@@ -1029,10 +1029,28 @@ mod tests {
     #[test]
     fn refuses_truncated_block_and_names_its_offset() {
         let file = compress(b"abc");
+        // Shorter than 12-byte fixed header (`bytes.get(..FIXED_LEN)` arm).
+        let short_hdr = &file[..4];
+        assert_eq!(refusal(short_hdr), "BGZF_TRUNCATED");
+        assert_eq!(decompress(short_hdr).expect_err("short hdr").offset, 0);
+
+        // Truncated inside XLEN extra field (`bytes.get(FIXED_LEN..FIXED_LEN + xlen)` arm).
+        let short_xlen = &file[..FIXED_LEN + 2];
+        assert_eq!(refusal(short_xlen), "BGZF_TRUNCATED");
+        assert_eq!(decompress(short_xlen).expect_err("short xlen").offset, 0);
+
+        // Truncated inside block body past extra field.
         let cut = &file[..20];
         assert_eq!(refusal(cut), "BGZF_TRUNCATED");
         assert_eq!(decompress(cut).expect_err("truncated").offset, 0);
-        assert_eq!(refusal(&file[..file.len() - 1]), "BGZF_TRUNCATED");
+
+        // Truncated inside trailing EOF block names the second block's offset.
+        let eof_cut = &file[..file.len() - 1];
+        assert_eq!(refusal(eof_cut), "BGZF_TRUNCATED");
+        assert_eq!(
+            decompress(eof_cut).expect_err("truncated eof").offset,
+            data_end(&file)
+        );
     }
 
     #[test]
