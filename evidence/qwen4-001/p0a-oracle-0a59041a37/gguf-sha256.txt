@@ -1,0 +1,4 @@
+d37d19099ff3c2eebc58c0bea9e0919fb4a1a4697d61e6081660762489b5f433  /mnt/unas/models/gx10-home/qwen4-35b-a3b/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
+419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4  /mnt/unas/models/gx10-home/qwen4-35b-a3b/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf
+6c05843b3969dfe5cddd363859390cbd3c945442feee71928c03a15ac539ba04  /mnt/unas/models/gx10-home/qwen4-35b-a3b/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf
+537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e  /mnt/unas/models/gx10-home/qwen4-35b-a3b/Q8_0/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf

@@ -1,0 +1,8 @@
+# Positive normal-dependency allowlist for crates/aprender-bio (APR-BIO-NB-001 Part I §4.1).
+# Checked by scripts/check_bio_allowed_deps.sh against:
+#   cargo tree -p aprender-bio -e normal --prefix none --no-dedupe
+#
+# Every crate appearing in aprender-bio's transitive normal dependency closure
+# must be listed here (one crate name per line; '#' comments and blank lines ignored).
+# aprender-bio has zero external runtime dependencies.
+aprender-bio

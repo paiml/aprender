@@ -90,8 +90,8 @@ pub struct ExecutionSummary {
     /// Execution duration in milliseconds
     pub duration_ms: u64,
 
-    /// Hash of stdout content (for integrity)
-    pub stdout_hash: u64,
+    /// SHA-256 of stdout content, as 64 lowercase hex chars (for integrity)
+    pub stdout_hash: String,
 }
 
 impl From<&ExecutionResult> for ExecutionSummary {
@@ -457,29 +457,14 @@ impl AuditCollector {
         let mut entries_verified = 0;
 
         for (i, entry) in self.entries.iter().enumerate() {
-            // Verify prev_hash linkage
-            if i == 0 {
-                if entry.prev_hash != [0u8; 32] {
-                    return ChainVerification {
-                        valid: false,
-                        entries_verified,
-                        first_break: Some(0),
-                    };
-                }
+            let expected_prev = if i == 0 {
+                [0u8; 32]
             } else {
-                let expected_prev = self.entries[i - 1].hash;
-                if entry.prev_hash != expected_prev {
-                    return ChainVerification {
-                        valid: false,
-                        entries_verified,
-                        first_break: Some(i),
-                    };
-                }
-            }
-
-            // Verify entry hash
+                self.entries[i - 1].hash
+            };
+            let index_ok = entry.sequence == i as u64 && entry.trace.sequence == entry.sequence;
             let computed_hash = self.compute_hash(&entry.trace, &entry.prev_hash);
-            if entry.hash != computed_hash {
+            if entry.prev_hash != expected_prev || !index_ok || entry.hash != computed_hash {
                 return ChainVerification {
                     valid: false,
                     entries_verified,
@@ -609,14 +594,14 @@ fn canonicalize_json(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
-/// Simple string hash for integrity checking.
-fn hash_string(s: &str) -> u64 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
+/// SHA-256 of a string as 64 lowercase hex chars (256-bit cryptographic digest).
+fn hash_string(s: &str) -> String {
+    use sha2::{Digest, Sha256};
 
-    let mut hasher = DefaultHasher::new();
-    s.hash(&mut hasher);
-    hasher.finish()
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Create a new audit collector with generated suite ID.
@@ -845,7 +830,7 @@ mod tests {
                     stdout_len: 1,
                     stderr_len: 0,
                     duration_ms: 3,
-                    stdout_hash: 7,
+                    stdout_hash: hash_string("x"),
                 });
             }),
             ("target_result", |t| {
@@ -854,7 +839,7 @@ mod tests {
                     stdout_len: 1,
                     stderr_len: 0,
                     duration_ms: 3,
-                    stdout_hash: 7,
+                    stdout_hash: hash_string("x"),
                 });
             }),
             ("metadata", |t| {
@@ -873,6 +858,69 @@ mod tests {
                 "editing `{name}` in a recorded entry must break verify_chain"
             );
         }
+    }
+
+    /// SHA-256 known answer for the stdout digest, plus the 64-lowercase-hex shape.
+    #[test]
+    fn test_hash_string_is_sha256_hex() {
+        assert_eq!(
+            hash_string("hello"),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        let h = hash_string("anything");
+        assert_eq!(h.len(), 64);
+        assert!(h
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert_eq!(hash_string("anything"), h, "must be deterministic");
+    }
+
+    /// Every hashed field and `prev_hash` in a multi-entry chain: flipping one byte
+    /// anywhere in the chain must make `verify_chain` fail.
+    #[test]
+    fn test_audit_chain_single_byte_tamper_is_detected_multi_entry() {
+        let build = || {
+            let mut c = AuditCollector::new("suite");
+            for i in 0..3 {
+                c.record(
+                    VerificationPath::new(format!("t{i}"))
+                        .with_verdict(Verdict::Pass)
+                        .with_source_result(&ExecutionResult {
+                            stdout: format!("out{i}"),
+                            stderr: String::new(),
+                            exit_code: 0,
+                            duration_ms: 1,
+                        }),
+                );
+            }
+            c
+        };
+        assert!(build().verify_chain().valid);
+
+        // Tamper the entry's own sequence (outside the trace) and each prev_hash byte.
+        let mut c = build();
+        c.entries[1].sequence ^= 1;
+        assert!(
+            !c.verify_chain().valid,
+            "entry.sequence edit must break chain"
+        );
+
+        for byte in 0..32 {
+            let mut c = build();
+            c.entries[2].prev_hash[byte] ^= 0x01;
+            assert!(
+                !c.verify_chain().valid,
+                "prev_hash byte {byte} edit must break chain"
+            );
+        }
+
+        // Stdout digest byte flip (one hex char) in the second entry.
+        let mut c = build();
+        let s = c.entries[1].trace.path.source_result.as_mut().expect("set");
+        let first = s.stdout_hash.remove(0);
+        s.stdout_hash
+            .insert(0, if first == '0' { '1' } else { '0' });
+        assert!(!c.verify_chain().valid, "stdout_hash edit must break chain");
     }
 
     /// Metadata is a HashMap: insertion order must not change the hash, and a
