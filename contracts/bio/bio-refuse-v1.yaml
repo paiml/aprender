@@ -1,0 +1,38 @@
+# Contract BIO-REFUSE-001: unsupported inputs return their named refusal code.
+# Source: docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md (Part I, section 8.3)
+
+contract_id: BIO-REFUSE-001
+version: 1.0.0
+status: PROPOSED
+statement: "Every unsupported version, tag, codec, ploidy, or lossy-flag omission returns its named refusal code"
+checked_by: "Dedicated negative fixture per refusal code"
+planted_defect: "A reader that accepts a VCF v4.4 header"
+spec_ref: "docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md#8.3"
+bound_modules:
+  - crates/aprender-bio/src/vcf.rs
+  - crates/aprender-bio/src/bcf.rs
+
+metadata:
+  version: "1.0.0"
+  created: "2026-12-09"
+  author: "PAIML Engineering"
+  kind: "bio-contract"
+  layer: "3"
+  description: "Refusal codes for everything the bio readers do not support. Unsupported input is refused, never guessed."
+
+equations:
+  refusal_total:
+    description: "Each unsupported feature maps to exactly one refusal code"
+    formula: "unsupported(feature) implies refuse(feature) == code(feature)"
+
+falsification_tests:
+  - id: FALSIFY-BIO-REFUSE-001a
+    description: "VCF v4.4 header is refused with its named code"
+    test: "planted: reader accepts VCF v4.4 header; negative fixture must go red"
+    prediction: "reader returns the unsupported-version refusal code for the v4.4 fixture"
+    if_fails: "Reader accepts an unsupported VCF version"
+  - id: FALSIFY-BIO-REFUSE-001b
+    description: "Each refusal code has a dedicated negative fixture"
+    test: "one negative fixture per refusal code in the registry"
+    prediction: "every fixture returns exactly its own code"
+    if_fails: "A refusal code is unreachable or shared"

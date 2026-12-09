@@ -1,0 +1,40 @@
+# Contract BIO-ALLOC-001: zero per-record heap allocation after warm-up.
+# Source: docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md (Part I, section 8.3)
+
+contract_id: BIO-ALLOC-001
+version: 1.0.0
+status: PROPOSED
+statement: "After staging-buffer warm-up, decoding a record performs zero heap allocations; records larger than max_record_bytes fail cleanly"
+checked_by: "Counting GlobalAlloc test"
+planted_defect: "A decoder that clones the record name"
+spec_ref: "docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md#8.3"
+bound_modules:
+  - crates/aprender-bio/src/fastq.rs
+
+metadata:
+  version: "1.0.0"
+  created: "2026-12-09"
+  author: "PAIML Engineering"
+  kind: "bio-contract"
+  layer: "3"
+  description: "Allocation budget for the decode hot path. Featurizers must carry this contract."
+
+equations:
+  zero_alloc:
+    description: "Steady-state decode allocates nothing per record"
+    formula: "allocs(decode_record) == 0 after warm-up"
+  record_bound:
+    description: "Oversize records are refused, not allocated"
+    formula: "record_bytes > max_record_bytes implies Err without allocation"
+
+falsification_tests:
+  - id: FALSIFY-BIO-ALLOC-001a
+    description: "Counting allocator sees zero allocations per decoded record"
+    test: "planted: decoder clones the record name; counting GlobalAlloc must go red"
+    prediction: "allocation count per record is 0 after warm-up"
+    if_fails: "Decoder allocates per record"
+  - id: FALSIFY-BIO-ALLOC-001b
+    description: "Oversize record fails cleanly"
+    test: "decode a record larger than max_record_bytes"
+    prediction: "returns a typed error and performs no allocation"
+    if_fails: "Oversize record is buffered without bound"

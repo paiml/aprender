@@ -1,0 +1,48 @@
+# Contract BIO-CSR-001: CSR invariants for sparse k-mer matrices.
+# Source: docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md (Part I, section 8.3)
+
+contract_id: BIO-CSR-001
+version: 1.0.0
+status: PROPOSED
+statement: "All CSR invariants hold: u64 offsets are monotone, col_indices are sorted and in bounds, and the mask is in bounds and disjoint from the observed pattern; otherwise a typed SparseError is returned"
+checked_by: "Malformed-CSR adversarial table and Kani harness"
+planted_defect: "One malformed matrix per invariant"
+spec_ref: "docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md#8.3"
+bound_modules:
+  - crates/aprender-sparse/src/csr.rs
+
+metadata:
+  version: "1.0.0"
+  created: "2026-12-09"
+  author: "PAIML Engineering"
+  kind: "bio-contract"
+  layer: "3"
+  description: "CSR construction invariants for the bio sparse path. Invalid CSR cannot be constructed."
+
+equations:
+  offsets_monotone:
+    description: "Offsets are u64 and non-decreasing"
+    formula: "offsets[i] <= offsets[i+1] for all i"
+  cols_sorted_in_bounds:
+    description: "Column indices are sorted within each row and below the column count"
+    formula: "col_indices strictly increasing per row and col_indices[k] < cols"
+  mask_disjoint:
+    description: "Mask is in bounds and disjoint from the observed pattern"
+    formula: "mask ⊆ [0, rows) x [0, cols) and mask ∩ pattern == empty"
+
+falsification_tests:
+  - id: FALSIFY-BIO-CSR-001a
+    description: "Non-monotone offsets are rejected with a typed error"
+    test: "malformed-CSR table: non-monotone offsets row"
+    prediction: "constructor returns SparseError, never a matrix"
+    if_fails: "Non-monotone offsets are accepted"
+  - id: FALSIFY-BIO-CSR-001b
+    description: "Out-of-bounds or unsorted column index is rejected"
+    test: "malformed-CSR table: column index equal to cols, and unsorted row"
+    prediction: "constructor returns SparseError"
+    if_fails: "Column index invariant is not enforced"
+  - id: FALSIFY-BIO-CSR-001c
+    description: "Mask overlapping the observed pattern is rejected"
+    test: "malformed-CSR table: mask entry equal to an observed entry"
+    prediction: "constructor returns SparseError"
+    if_fails: "Mask disjointness is not enforced"

@@ -1,0 +1,41 @@
+# Contract BIO-STRICT-001: grammar-invalid input is refused with a location, never a panic.
+# Source: docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md (Part I, section 8.3)
+
+contract_id: BIO-STRICT-001
+version: 1.0.0
+status: PROPOSED
+statement: "Grammar-invalid input returns (byte_offset, record_index, rule_id); the parser has zero panics and emits zero partial records"
+checked_by: "Grammar-mutated invalid corpus and cargo-fuzz"
+planted_defect: "One mutated input per grammar rule and per semantic rule"
+spec_ref: "docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md#8.3"
+bound_modules:
+  - crates/aprender-bio/src/fasta.rs
+  - crates/aprender-bio/src/fastq.rs
+
+metadata:
+  version: "1.0.0"
+  created: "2026-12-09"
+  author: "PAIML Engineering"
+  kind: "bio-contract"
+  layer: "3"
+  description: "Strict parsing: every invalid input yields a located error, never a panic or a partial record."
+
+equations:
+  located_error:
+    description: "Each rejection names where and which rule failed"
+    formula: "invalid(x) implies Err(byte_offset, record_index, rule_id)"
+  no_partial_output:
+    description: "A rejected input emits no records"
+    formula: "invalid(x) implies emitted_records(x) == 0"
+
+falsification_tests:
+  - id: FALSIFY-BIO-STRICT-001a
+    description: "One mutated input per grammar rule is rejected with a located error"
+    test: "planted: mutated corpus, one input per grammar rule; each must be refused"
+    prediction: "every mutated input returns the matching rule_id and offset"
+    if_fails: "A grammar rule is not enforced"
+  - id: FALSIFY-BIO-STRICT-001b
+    description: "Fuzzing finds no panic and no partial record"
+    test: "cargo-fuzz run over the parser entry points"
+    prediction: "zero panics and zero partial records across the fuzz budget"
+    if_fails: "Parser panics or emits a record before the error"

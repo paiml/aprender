@@ -1,0 +1,40 @@
+# Contract BIO-BGZF-001: BGZF block framing and EOF marker.
+# Source: docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md (Part I, section 8.3)
+
+contract_id: BIO-BGZF-001
+version: 1.0.0
+status: PROPOSED
+statement: "Every written BGZF block is at most 65536 bytes, carries an accurate BSIZE, uses deterministic uncompressed framing, and ends with the 28-byte EOF block"
+checked_by: "Binary layout inspector and samtools/bgzip -t fixture"
+planted_defect: "An encoder with the stored-block fallback removed; a writer that omits the EOF block"
+spec_ref: "docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md#8.3"
+bound_modules:
+  - crates/aprender-bio/src/bgzf.rs
+
+metadata:
+  version: "1.0.0"
+  created: "2026-12-09"
+  author: "PAIML Engineering"
+  kind: "bio-contract"
+  layer: "3"
+  description: "BGZF framing invariants for every BGZF writer in the bio crate."
+
+equations:
+  block_size:
+    description: "Each block fits the BGZF payload limit"
+    formula: "for every block b: size(b) <= 65536 bytes and BSIZE(b) == size(b) - 1"
+  eof_block:
+    description: "Stream ends with the canonical 28-byte EOF block"
+    formula: "last 28 bytes of stream == BGZF EOF marker"
+
+falsification_tests:
+  - id: FALSIFY-BIO-BGZF-001a
+    description: "Encoder without stored-block fallback is rejected on incompressible input"
+    test: "planted: stored-block fallback removed; incompressible fixture must fail"
+    prediction: "block exceeds 65536 bytes or BSIZE is wrong, and the checker reports it"
+    if_fails: "Writer emits oversize blocks for incompressible data"
+  - id: FALSIFY-BIO-BGZF-001b
+    description: "Writer without EOF block is rejected by bgzip -t"
+    test: "planted: EOF block omitted; bgzip -t fixture must fail"
+    prediction: "bgzip -t reports a truncated stream"
+    if_fails: "Output is accepted without the EOF marker"
