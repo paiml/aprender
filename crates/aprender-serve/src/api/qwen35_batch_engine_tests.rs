@@ -496,6 +496,10 @@ fn fail_closed_skips_when_not_required() {
 /// called by `scheduler()`) reads `APR_QM01_REQUIRE_CUDA` from the live process
 /// environment, skipping when unset and panicking on missing model or CUDA when
 /// set to `"1"`.
+///
+/// Safe under `#[serial_test::serial]` because all five GPU tests that call
+/// `scheduler()` in this module (lines 234, 270, 312, 382, 423) also carry
+/// `#[serial_test::serial]`, so no test reads `REQUIRE_ENV` concurrently.
 #[test]
 #[serial_test::serial]
 fn fail_closed_env_wiring_reads_process_env() {
