@@ -1,0 +1,26 @@
+; fastq.abnf: FASTQ grammar (BIO-FASTQ-001), APR-BIO-NB-001 Part I section 8.2.
+; Reader: crates/aprender-bio/src/fastq.rs. A violation is reported as BIO_ERR_FASTQ_<RULE>
+; with the 1-based line (BIO-STRICT-001).
+; Round-trip equivalence (BIO-RT-001): records are equal when name, sequence and quality bytes are equal.
+; Narrowing: this grammar writes LF after every line. The reader also accepts a
+; missing final LF at end of file.
+;
+; semantic_rules:
+;   - id: FASTQ_LENGTH_MISMATCH
+;     fields: seq-line, qual-line
+;     predicate: length_equal
+;     message: the quality line is not as long as the sequence line
+;     fixture: a quality line one byte shorter than its sequence line
+;   - id: FASTQ_SEPARATOR
+;     fields: plus-line, header-line
+;     predicate: handwritten
+;     message: the separator line is neither a bare plus nor plus followed by the header name
+;     fixture: a separator plus-other after header r1
+
+fastq-file   = *( record LF ) [ record ]
+record       = header-line LF seq-line LF plus-line LF qual-line
+header-line  = "@" name
+name         = %x21-7E [ *( %x21-7E / SP ) %x21-7E ]
+seq-line     = 1*ALPHA
+plus-line    = "+" [ name ]
+qual-line    = 1*%x21-7E

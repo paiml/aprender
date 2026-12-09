@@ -1,0 +1,39 @@
+; bed.abnf: BED3 and BED6 grammar (BIO-BED-001), APR-BIO-NB-001 Part I section 8.2.
+; Reader: crates/aprender-bio/src/bed.rs. A violation is reported as BIO_ERR_BED_<RULE>
+; with the 1-based line (BIO-STRICT-001).
+; Columns 4, 5 and 7 to 12 are not in this grammar. Those lines are refused as
+; BIO_ERR_BED_UNSUPPORTED_COLUMNS (bed.rs UnsupportedColumns). Its exit code is a
+; mapping choice recorded in contracts/bio/refusal-codes.yaml, not a spec-stated value.
+; Round-trip equivalence (BIO-RT-001): chrom, start and end, and for BED6 name, score and
+; strand, are equal.
+; Narrowing: header text is ASCII here. The reader accepts any non-control character.
+; Narrowing: this grammar writes LF after every line. The reader also accepts a
+; missing final LF at end of file.
+; A line that starts with "#" and has no tab is a header. It is never a record.
+;
+; semantic_rules:
+;   - id: BED_END_BEFORE_START
+;     fields: start, end
+;     predicate: handwritten
+;     message: end is smaller than start
+;     fixture: chr1 10 5
+;   - id: BED_SCORE_RANGE
+;     fields: score
+;     predicate: handwritten
+;     message: score is not in the range 0 to 1000
+;     fixture: a BED6 score of 1001
+;   - id: BED_COLUMN_COUNT
+;     fields: record
+;     predicate: count_equal
+;     message: a record has a different column count from the first record of the file
+;     fixture: a BED3 line followed by a BED6 line
+
+bed-file     = *( ( header-line / record ) LF )
+header-line  = "#" *%x20-7E / "track" [ SP *%x20-7E ] / "browser" [ SP *%x20-7E ]
+record       = bed3 [ HTAB name HTAB score HTAB strand ]
+bed3         = chrom HTAB coord HTAB coord
+chrom        = 1*%x21-7E
+name         = 1*%x21-7E
+coord        = 1*DIGIT
+score        = 1*DIGIT
+strand       = "+" / "-" / "."

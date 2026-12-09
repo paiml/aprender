@@ -1,0 +1,65 @@
+; vcf.abnf: VCF v4.2 and v4.3 grammar (BIO-VCF-001), APR-BIO-NB-001 Part I section 8.2.
+; Reader: crates/aprender-bio/src/vcf.rs. A violation is reported as BIO_ERR_VCF_<RULE>
+; with the 1-based line and 1-based column (0 when the whole line is at fault).
+; Round-trip equivalence (BIO-RT-001): equal after canonical QUAL spelling. Missing
+; values are "." and are kept as missing.
+; Narrowing: meta-line values may contain spaces and UTF-8 in the reader. This grammar
+; accepts only the printable form.
+; Narrowing: this grammar writes LF after every line. The reader also accepts a
+; missing final LF at end of file.
+; RFC 5234 string literals are case-insensitive, which matches the reader for bases.
+; RFC 7405: %s"..." is case-sensitive, used for the fixed header column names.
+;
+; semantic_rules:
+;   - id: VCF_COLUMN_COUNT
+;     fields: record, #CHROM sample columns
+;     predicate: count_equal
+;     message: the record has a different number of sample columns from the header
+;     fixture: two sample columns in the record, one in the header
+;   - id: VCF_SAMPLE_FIELD_COUNT
+;     fields: sample, FORMAT
+;     predicate: handwritten
+;     message: a sample has more colon-separated values than the FORMAT keys
+;     fixture: GT:DP with the sample 0/1:12:3
+;   - id: VCF_FORMAT_WITHOUT_SAMPLES
+;     fields: FORMAT, #CHROM
+;     predicate: handwritten
+;     message: a FORMAT column is declared with no sample name after it
+;     fixture: a #CHROM line ending in FORMAT
+;   - id: VCF_DUPLICATE_SAMPLE
+;     fields: #CHROM sample columns
+;     predicate: handwritten
+;     message: two sample names in the header are the same
+;     fixture: S1 twice
+; Not in this table, so they do not exist here (see contracts/bio/refusal-codes.yaml):
+; the FILTER and FORMAT list checks are not enumerated, and no INFO Number/Type check
+; exists in vcf.rs.
+
+vcf-file        = fileformat-line LF *( meta-line LF ) column-line LF *( record-line LF )
+fileformat-line = %s"##fileformat=" ( %s"VCFv4.2" / %s"VCFv4.3" )
+meta-line       = "##" meta-key "=" 1*%x20-7E
+meta-key        = 1*( ALPHA / DIGIT / "_" / "." / "-" )
+column-line     = %s"#CHROM" HTAB %s"POS" HTAB %s"ID" HTAB %s"REF" HTAB %s"ALT" HTAB %s"QUAL" HTAB %s"FILTER" HTAB %s"INFO" [ HTAB %s"FORMAT" 1*( HTAB sample-name ) ]
+sample-name     = 1*%x21-7E
+record-line     = chrom HTAB pos HTAB ids HTAB ref HTAB alts HTAB qual HTAB filter HTAB info [ HTAB format HTAB sample *( HTAB sample ) ]
+chrom           = 1*%x21-7E
+pos             = 1*DIGIT
+ids             = "." / id-value *( ";" id-value )
+id-value        = 1*( %x21-3A / %x3C-7E )
+ref             = 1*base
+alts            = "." / alt-allele *( "," alt-allele )
+alt-allele      = 1*base / "*" / "<" symbolic-id ">"
+base            = "A" / "C" / "G" / "T" / "N"
+symbolic-id     = 1*( %x21-3B / %x3D / %x3F-7E )
+qual            = "." / qnumber
+qnumber         = ( 1*DIGIT [ "." *DIGIT ] / "." 1*DIGIT ) [ ( "e" / "E" ) [ "+" / "-" ] 1*DIGIT ]
+filter          = "." / filter-code *( ";" filter-code )
+filter-code     = 1*( %x21-3A / %x3C-7E )
+info            = "." / info-item *( ";" info-item )
+info-item       = info-key [ "=" info-value ]
+info-key        = ( ALPHA / "_" ) *( ALPHA / DIGIT / "_" / "." ) / "1000G"
+info-value      = 1*( %x21-3A / %x3C / %x3E-7E )
+format          = format-key *( ":" format-key )
+format-key      = ( ALPHA / "_" ) *( ALPHA / DIGIT / "_" / "." )
+sample          = sample-value *( ":" sample-value )
+sample-value    = 1*%x21-39 / 1*%x3B-7E

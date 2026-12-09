@@ -1,0 +1,63 @@
+; gff3.abnf: GFF3 grammar (BIO-GFF-001), APR-BIO-NB-001 Part I section 8.2.
+; Reader: crates/aprender-bio/src/gff.rs. A violation is reported as BIO_ERR_GFF_<RULE>
+; with the 1-based line and 1-based column (0 when the whole line is at fault).
+; Round-trip equivalence (BIO-RT-001): lines are equal, with attribute escapes kept
+; verbatim (a %3B stays %3B).
+; Narrowing: directive arguments are ASCII here. The reader accepts other non-control text.
+; Narrowing: this grammar writes LF after every line. The reader also accepts a
+; missing final LF at end of file.
+; Ordering: "###" is a resolve line, a line starting "##" is a directive, and "#"
+; alone is a comment. The reader tests them in that order.
+; RFC 7405: %s"..." is case-sensitive. GFF3 has no keywords, so none is used.
+;
+; semantic_rules:
+;   - id: GFF_END_BEFORE_START
+;     fields: start, end
+;     predicate: handwritten
+;     message: end is smaller than start
+;     fixture: start 10 and end 5
+;   - id: GFF_CDS_PHASE_MISSING
+;     fields: feature type, phase
+;     predicate: handwritten
+;     message: a CDS feature has no phase
+;     fixture: a CDS line with phase "."
+;   - id: GFF_INVALID_COORD
+;     fields: start, end
+;     predicate: handwritten
+;     message: a coordinate is 0 or does not fit an unsigned 64-bit integer
+;     fixture: start 0
+;   - id: GFF_INVALID_SEQUENCE_REGION
+;     fields: sequence-region directive
+;     predicate: handwritten
+;     message: the sequence-region arguments are not seqid start end with start at most end
+;     fixture: sequence-region chr1 9 3
+;   - id: GFF_DUPLICATE_VERSION
+;     fields: directive, gff-version line
+;     predicate: handwritten
+;     message: a second gff-version directive appears after the first line
+;     fixture: a second ##gff-version 3 line
+
+gff-file         = gff-version-line LF *( gff-line LF )
+gff-version-line = "##gff-version " gff-version
+gff-version      = "3" [ "." 1*DIGIT [ "." 1*DIGIT ] ]
+gff-line         = resolve-line / directive-line / comment-line / feature-line
+resolve-line     = "###"
+directive-line   = "##" directive-name [ SP directive-args ]
+directive-name   = ( ALPHA / DIGIT ) *( ALPHA / DIGIT / "-" / "_" / "." )
+directive-args   = *%x20-7E
+comment-line     = "#" *( HTAB / %x20-7E )
+feature-line     = seqid HTAB source HTAB feature-type HTAB start HTAB end HTAB score HTAB strand HTAB phase HTAB attributes
+seqid            = ( %x21-3D / %x3F-7E ) *( %x21-7E )
+source           = 1*%x21-7E
+feature-type     = 1*%x21-7E
+start            = 1*DIGIT
+end              = 1*DIGIT
+score            = "." / [ "+" / "-" ] ( 1*DIGIT [ "." *DIGIT ] / "." 1*DIGIT ) [ ( "e" / "E" ) [ "+" / "-" ] 1*DIGIT ]
+strand           = "+" / "-" / "." / "?"
+phase            = "." / "0" / "1" / "2"
+attributes       = "." / attribute *( ";" attribute )
+attribute        = attr-tag "=" attr-value *( "," attr-value )
+attr-tag         = 1*attr-char
+attr-value       = 1*( attr-char / SP )
+attr-char        = pct-esc / %x21-24 / %x27-2B / %x2D-3A / %x3C / %x3E-7E
+pct-esc          = "%" HEXDIG HEXDIG

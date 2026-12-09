@@ -1,0 +1,297 @@
+#!/usr/bin/env bash
+# check_bio_grammars.sh: verify the BIO-GRAMMAR-001 tables (APR-BIO-NB-001 section 8.2).
+#
+# Checks, for --dir (default contracts/bio):
+#   - the directory and grammars/ exist and hold .abnf files (anti-vacuity);
+#   - the seven required grammars exist;
+#   - each .abnf: no duplicate rule (case-insensitive), no undefined reference
+#     (RFC 5234 core rules allowed), balanced quotes, parentheses and brackets;
+#   - lenient-rules.yaml: every entry is scope: read-only (BIO-Q4);
+#   - refusal-codes.yaml: non-empty, unique codes, positive exit_code, status is
+#     implemented or planned, and every implemented code appears in --src.
+#
+# Zero dependencies: bash and awk only (no Python).
+# Exit: 0 pass, 1 violation, 2 usage, 3 missing input.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SELF="$ROOT/scripts/check_bio_grammars.sh"
+REQUIRED_GRAMMARS="bed fai fasta fastq gff3 sam vcf"
+REAL_SRC="$ROOT/crates/aprender-bio/src"
+FAILS=0
+SRC=""
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  FAILS=$((FAILS + 1))
+}
+
+usage() {
+  printf 'usage: %s [--dir DIR] [--src DIR] [--self-test]\n' "$(basename "$0")"
+}
+
+# check_abnf FILE: ABNF structure of one grammar. The awk prints one line per violation.
+check_abnf() {
+  local file=$1 msgs m
+  msgs="$(awk -v F="$(basename "$file")" '
+    BEGIN {
+      n = split("ALPHA BIT CHAR CR CRLF CTL DIGIT DQUOTE HEXDIG HTAB LF LWSP OCTET SP VCHAR WSP", c, " ")
+      for (i = 1; i <= n; i++) core[c[i]] = 1
+      nr = 0; cur = ""; body = ""; po = 0; pc = 0; bo = 0; bc = 0
+    }
+    function flush() {
+      if (cur == "") return
+      nr++; rname[nr] = cur; rbody[nr] = body
+      cur = ""; body = ""
+    }
+    {
+      s = ""; inq = 0
+      for (i = 1; i <= length($0); i++) {
+        ch = substr($0, i, 1)
+        if (ch == "\"") inq = 1 - inq
+        if (ch == ";" && !inq) break
+        s = s ch
+      }
+      t = s
+      if (gsub(/"/, "", t) % 2 == 1) print "unbalanced quotes in " F " line " NR
+      t = s; gsub(/"[^"]*"/, "", t)
+      po += gsub(/\(/, "", t); pc += gsub(/\)/, "", t)
+      bo += gsub(/\[/, "", t); bc += gsub(/\]/, "", t)
+      if (s ~ /^[ \t]*$/) next
+      if (s ~ /^[A-Za-z][A-Za-z0-9-]*[ \t]*=/) {
+        flush()
+        cur = s; sub(/[ \t]*=.*$/, "", cur)
+        body = substr(s, index(s, "=") + 1)
+      } else if (s ~ /^[ \t]/ && cur != "") {
+        body = body " " s
+      }
+    }
+    END {
+      flush()
+      for (k = 1; k <= nr; k++) {
+        key = tolower(rname[k])
+        if (key in seen) print "duplicate ABNF rule " rname[k] " in " F
+        seen[key] = 1
+      }
+      for (k = 1; k <= nr; k++) {
+        b = rbody[k]
+        gsub(/"[^"]*"/, " ", b)
+        gsub(/%[xXdDbB][0-9A-Fa-f.-]*/, " ", b)
+        gsub(/%[sSiI]/, " ", b)
+        while (match(b, /[A-Za-z][A-Za-z0-9-]*/)) {
+          tok = substr(b, RSTART, RLENGTH)
+          if (!(tolower(tok) in seen) && !(toupper(tok) in core))
+            print "undefined reference " tok " in " F " (rule " rname[k] ")"
+          b = substr(b, RSTART + RLENGTH)
+        }
+      }
+      if (po != pc) print "unbalanced parentheses in " F ": " po " open, " pc " close"
+      if (bo != bc) print "unbalanced brackets in " F ": " bo " open, " bc " close"
+    }
+  ' "$file")"
+  while IFS= read -r m; do
+    if [ -n "$m" ]; then fail "$m"; fi
+  done <<<"$msgs"
+}
+
+# check_lenient FILE: every lenient deviation is read-only (BIO-Q4).
+check_lenient() {
+  local file=$1 msgs m
+  if [ ! -f "$file" ]; then
+    fail "missing lenient-rules.yaml: $file"
+    return 0
+  fi
+  msgs="$(awk '
+    /^[ \t]*- id:/ { id = $0; sub(/^[ \t]*- id:[ \t]*/, "", id); n++; ids[n] = id; scope[n] = ""; next }
+    /^[ \t]*scope:/ { v = $0; sub(/^[ \t]*scope:[ \t]*/, "", v); scope[n] = v; next }
+    END {
+      for (k = 1; k <= n; k++) {
+        if (scope[k] == "") print "lenient rule " ids[k] " has no scope"
+        else if (scope[k] != "read-only") print "lenient rule " ids[k] " has scope " scope[k] "; BIO-Q4 requires read-only"
+      }
+    }' "$file")"
+  while IFS= read -r m; do
+    if [ -n "$m" ]; then fail "$m"; fi
+  done <<<"$msgs"
+}
+
+# check_refusals FILE: refusal table is non-empty, unique, positive exit codes,
+# valid status, and every implemented code is named in the source tree.
+check_refusals() {
+  local file=$1 rows dupes d row_code row_exit row_status
+  if [ ! -f "$file" ]; then
+    fail "missing refusal-codes.yaml: $file"
+    return 0
+  fi
+  rows="$(awk '
+    /^[ \t]*- code:/ { c = $0; sub(/^[ \t]*- code:[ \t]*/, "", c); n++; code[n] = c; ex[n] = "-"; st[n] = "-"; next }
+    /^[ \t]*exit_code:/ { v = $0; sub(/^[ \t]*exit_code:[ \t]*/, "", v); if (v != "") ex[n] = v; next }
+    /^[ \t]*status:/ { v = $0; sub(/^[ \t]*status:[ \t]*/, "", v); if (v != "") st[n] = v; next }
+    END { for (k = 1; k <= n; k++) print code[k] "\t" ex[k] "\t" st[k] }' "$file")"
+  if [ -z "$rows" ]; then
+    fail "empty refusal table: $file lists no codes"
+    return 0
+  fi
+  dupes="$(printf '%s\n' "$rows" | cut -f1 | sort | uniq -d)"
+  while IFS= read -r d; do
+    if [ -n "$d" ]; then fail "duplicate BIO_ERR code $d in $file"; fi
+  done <<<"$dupes"
+  while IFS=$'\t' read -r row_code row_exit row_status; do
+    case "$row_exit" in
+      ''|-|*[!0-9]*|0) fail "non-positive exit_code for $row_code: '$row_exit'" ;;
+    esac
+    case "$row_status" in
+      implemented|planned) ;;
+      *) fail "invalid status for $row_code: '$row_status'" ;;
+    esac
+    if [ "$row_status" = implemented ] && [ -n "$SRC" ]; then
+      if ! grep -rqF -- "$row_code" "$SRC"; then
+        fail "implemented code $row_code not found in source $SRC"
+      fi
+    fi
+  done <<<"$rows"
+}
+
+# check_dir DIR SRC: run every check. Returns 3 on missing input, 0 otherwise;
+# violations are counted in FAILS.
+check_dir() {
+  local dir=$1 g f name nrules=0 nlen=0 ncodes=0
+  local files=()
+  SRC="$2"
+  if [ ! -d "$dir" ]; then
+    printf 'missing directory: %s\n' "$dir" >&2
+    return 3
+  fi
+  g="$dir/grammars"
+  if [ ! -d "$g" ]; then
+    printf 'missing directory: %s\n' "$g" >&2
+    return 3
+  fi
+  shopt -s nullglob
+  files=("$g"/*.abnf)
+  shopt -u nullglob
+  if [ "${#files[@]}" -eq 0 ]; then
+    printf 'no .abnf grammar files in %s\n' "$g" >&2
+    return 3
+  fi
+  for name in $REQUIRED_GRAMMARS; do
+    if [ ! -f "$g/$name.abnf" ]; then fail "missing required grammar: $name.abnf"; fi
+  done
+  for f in "${files[@]}"; do
+    check_abnf "$f"
+    nrules=$((nrules + $(grep -cE '^[A-Za-z][A-Za-z0-9-]*[[:space:]]*=' "$f" || true)))
+  done
+  check_lenient "$dir/lenient-rules.yaml"
+  check_refusals "$dir/refusal-codes.yaml"
+  if [ -f "$dir/lenient-rules.yaml" ]; then
+    nlen=$(grep -c '^[[:space:]]*- id:' "$dir/lenient-rules.yaml" || true)
+  fi
+  if [ -f "$dir/refusal-codes.yaml" ]; then
+    ncodes=$(grep -c '^[[:space:]]*- code:' "$dir/refusal-codes.yaml" || true)
+  fi
+  printf 'checked %d grammar files, %d rule definitions, %d lenient rules, %d refusal codes\n' \
+    "${#files[@]}" "$nrules" "$nlen" "$ncodes"
+  return 0
+}
+
+self_test() {
+  local base="$ROOT/contracts/bio" d cases=0 passed=0
+  BIO_SELFTEST_TMP="$(mktemp -d)"
+  trap '[ -n "${BIO_SELFTEST_TMP:-}" ] && rm -rf "${BIO_SELFTEST_TMP:?}"' EXIT
+  local tmp="$BIO_SELFTEST_TMP"
+
+  # fresh NAME: a private copy of the real contract tree, printed as its path.
+  fresh() {
+    rm -rf "${tmp:?}/$1"
+    mkdir -p "$tmp/$1"
+    cp -r "$base/." "$tmp/$1/"
+    printf '%s' "$tmp/$1"
+  }
+
+  # expect NAME WANT_RC TEXT ARGS...: run this script with ARGS; rc and output must match.
+  expect() {
+    local name=$1 want=$2 text=$3 out rc=0
+    shift 3
+    cases=$((cases + 1))
+    out="$(bash "$SELF" "$@" 2>&1)" || rc=$?
+    if [ "$rc" -eq "$want" ] && grep -qF -- "$text" <<<"$out"; then
+      passed=$((passed + 1))
+    else
+      printf 'self-test FAIL: %s: want rc %s with "%s", got rc %s:\n%s\n' \
+        "$name" "$want" "$text" "$rc" "$out" >&2
+    fi
+  }
+
+  expect "real tree passes" 0 "bio grammars: PASS" --dir "$base" --src "$REAL_SRC"
+  expect "missing directory" 3 "missing directory" --dir "$tmp/absent" --src "$REAL_SRC"
+
+  d="$(fresh no-grammars)"; rm -f "$d"/grammars/*.abnf
+  expect "zero grammar files" 3 "no .abnf grammar files" --dir "$d" --src "$REAL_SRC"
+
+  d="$(fresh no-sam)"; rm -f "$d/grammars/sam.abnf"
+  expect "missing required grammar" 1 "missing required grammar: sam.abnf" --dir "$d" --src "$REAL_SRC"
+
+  d="$(fresh dup-rule)"; printf 'zz-dup = SP\nZZ-DUP = SP\n' >>"$d/grammars/fasta.abnf"
+  expect "duplicate ABNF rule" 1 "duplicate ABNF rule ZZ-DUP" --dir "$d" --src "$REAL_SRC"
+
+  d="$(fresh undef-ref)"; printf 'zz-ref = no-such-rule\n' >>"$d/grammars/fasta.abnf"
+  expect "undefined reference" 1 "undefined reference no-such-rule" --dir "$d" --src "$REAL_SRC"
+
+  d="$(fresh unbal-quote)"; printf 'zz-quote = "abc\n' >>"$d/grammars/fasta.abnf"
+  expect "unbalanced quotes" 1 "unbalanced quotes" --dir "$d" --src "$REAL_SRC"
+
+  d="$(fresh unbal-paren)"; printf 'zz-br = ( SP\n' >>"$d/grammars/fasta.abnf"
+  expect "unbalanced parentheses" 1 "unbalanced parentheses" --dir "$d" --src "$REAL_SRC"
+
+  d="$(fresh lenient-rw)"; printf '  - id: test.rw\n    scope: read-write\n' >>"$d/lenient-rules.yaml"
+  expect "lenient scope read-write" 1 "lenient rule test.rw has scope read-write" --dir "$d" --src "$REAL_SRC"
+
+  d="$(fresh dup-code)"; printf '  - code: BED_COLUMN_COUNT\n    exit_code: 4\n    status: implemented\n' >>"$d/refusal-codes.yaml"
+  expect "duplicate BIO_ERR code" 1 "duplicate BIO_ERR code BED_COLUMN_COUNT" --dir "$d" --src "$REAL_SRC"
+
+  d="$(fresh empty-codes)"; printf 'codes: []\n' >"$d/refusal-codes.yaml"
+  expect "empty refusal table" 1 "empty refusal table" --dir "$d" --src "$REAL_SRC"
+
+  d="$(fresh zero-exit)"; printf '  - code: ZZ_ZERO\n    exit_code: 0\n    status: planned\n' >>"$d/refusal-codes.yaml"
+  expect "non-positive exit_code" 1 "non-positive exit_code for ZZ_ZERO" --dir "$d" --src "$REAL_SRC"
+
+  d="$(fresh bad-status)"; printf '  - code: ZZ_STATUS\n    exit_code: 4\n    status: maybe\n' >>"$d/refusal-codes.yaml"
+  expect "invalid status" 1 "invalid status for ZZ_STATUS" --dir "$d" --src "$REAL_SRC"
+
+  mkdir -p "$tmp/emptysrc"
+  expect "implemented code absent from source" 1 "not found in source" --dir "$base" --src "$tmp/emptysrc"
+
+  printf 'self-test: %d/%d cases passed\n' "$passed" "$cases"
+  [ "$passed" -eq "$cases" ]
+}
+
+main() {
+  local dir="$ROOT/contracts/bio" src="$REAL_SRC" selftest=0 rc=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --dir)
+        [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+        dir="$2"; shift 2 ;;
+      --src)
+        [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+        src="$2"; shift 2 ;;
+      --self-test) selftest=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) usage >&2; exit 2 ;;
+    esac
+  done
+  if [ "$selftest" -eq 1 ]; then
+    self_test
+    exit $?
+  fi
+  check_dir "$dir" "$src" || rc=$?
+  if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+  if [ "$FAILS" -ne 0 ]; then
+    printf 'bio grammars: %d violation(s)\n' "$FAILS" >&2
+    exit 1
+  fi
+  printf 'bio grammars: PASS\n'
+}
+
+main "$@"

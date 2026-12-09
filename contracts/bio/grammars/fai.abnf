@@ -1,0 +1,16 @@
+; fai.abnf: samtools .fai index grammar. PLANNED: no reader exists in aprender-bio yet
+; (there is no fai.rs). The grammar is written now so the seven-grammar set is complete.
+; The FAI row that lands its reader adds its refusal codes and semantic rules.
+; Layout: name, length, offset, line bases and line width, tab-separated, one line per sequence.
+; Round-trip equivalence (BIO-RT-001): equal when all five columns are equal.
+; Narrowing: this grammar writes LF after every line.
+;
+; semantic_rules: none yet (planned with the FAI reader row).
+
+fai-file    = 1*fai-line
+fai-line    = seq-name HTAB length HTAB offset HTAB line-bases HTAB line-width LF
+seq-name    = 1*%x21-7E
+length      = 1*DIGIT
+offset      = 1*DIGIT
+line-bases  = 1*DIGIT
+line-width  = 1*DIGIT
