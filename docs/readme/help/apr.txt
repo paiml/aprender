@@ -149,6 +149,8 @@ Commands:
   readme                   README.md rendered from docs/readme/: render, comply, score
   map                      Map artefacts (APR-MAP-001 MAP-4): `bundle` writes a parquet bundle from
                            shapes and a CSV
+  bio                      Bioinformatics file operations (BIO-CLI-001): inspect, validate, convert,
+                           index, featurize. Pure Rust; the logic is `aprender_bio::cli_ops`
   help                     Print this message or the help of the given subcommand(s)
 
 Options:

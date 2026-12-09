@@ -110,6 +110,7 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         Commands::Map(MapCommand::Bundle(args)) => {
             Some(map_bundle_result(args, cli.json))
         }
+        Commands::Bio(command) => Some(crate::commands::bio::run(command, cli.json)),
         _ => None,
     }
 }

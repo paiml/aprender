@@ -946,6 +946,15 @@ commands:
     side_effects: [filesystem]
     subcommands: [bundle]
 
+  # APR-BIO-001 BIO-CLI-001 (#7806): pure-Rust bioinformatics file operations (aprender_bio::cli_ops).
+  - name: bio
+    category: tools
+    description: "Bioinformatics formats and sequence kernels: inspect, validate, convert, index, featurize"
+    requires_model: false
+    kinds: {generative: no-model, embedding: no-model}
+    side_effects: [filesystem]
+    subcommands: [inspect, validate, convert, index, featurize]
+
   # Hidden (#[command(hide = true)]): a gate input, not a user command, so it is
   # absent from `apr --help` and from cli_commands.rs registered_commands().
   - name: surface

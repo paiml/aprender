@@ -1039,6 +1039,82 @@ pub enum Commands {
     #[cfg(feature = "visualization")]
     #[command(subcommand)]
     Map(MapCommand),
+    /// Bioinformatics file operations (BIO-CLI-001): inspect, validate, convert, index, featurize.
+    /// Pure Rust; the logic is `aprender_bio::cli_ops`.
+    #[command(subcommand)]
+    Bio(BioCommands),
+}
+
+/// Subcommands for `apr bio` (BIO-CLI-001). Each one parses its flags here and
+/// hands the work to `aprender_bio::cli_ops` through `commands::bio`.
+#[derive(clap::Subcommand, Debug, Clone)]
+pub enum BioCommands {
+    /// Summarise a sequence or alignment file: its format and record count.
+    Inspect {
+        /// The file to read.
+        #[arg(value_name = "FILE")]
+        file: InputFile,
+        /// The format name (fasta, fastq, bed, sam, vcf, gff3, bgzf). Default: from the extension.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<FreeText>,
+    },
+    /// Check that a file parses in its format; exit 4 when it does not.
+    Validate {
+        /// The file to check.
+        #[arg(value_name = "FILE")]
+        file: InputFile,
+        /// The format name. Default: from the extension.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<FreeText>,
+    },
+    /// Convert between two formats.
+    Convert {
+        /// The input file.
+        #[arg(value_name = "FILE")]
+        file: InputFile,
+        /// Source format name. Default: from the extension.
+        #[arg(long, value_name = "FORMAT")]
+        from: Option<FreeText>,
+        /// Target format name.
+        #[arg(long, value_name = "FORMAT")]
+        to: FreeText,
+        /// Output file. Without it the converted bytes go to stdout.
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<OutputPath>,
+        /// Permit a lossy conversion (e.g. FASTQ to FASTA drops the qualities).
+        #[arg(long)]
+        allow_lossy: bool,
+        /// Overwrite the output file when it exists.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Write an index beside a FASTA (`.fai`) or BGZF (`.gzi`) file.
+    Index {
+        /// The FASTA or BGZF file to index.
+        #[arg(value_name = "FILE")]
+        file: InputFile,
+        /// Index format: fasta or bgzf. Default: from the extension.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<FreeText>,
+        /// Output index file. Default: the input path with `.fai` or `.gzi` appended.
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<OutputPath>,
+        /// Overwrite the index when it exists.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Count k-mers in a FASTA or FASTQ file and print `kmer_index,count` rows.
+    Featurize {
+        /// The FASTA or FASTQ file.
+        #[arg(value_name = "FILE")]
+        file: InputFile,
+        /// The format name (fasta or fastq). Default: from the extension.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<FreeText>,
+        /// k-mer length, 1 to 31.
+        #[arg(long, value_name = "K")]
+        k: usize,
+    },
 }
 
 /// Subcommands for `apr map` (APR-MAP-001 MAP-4).
