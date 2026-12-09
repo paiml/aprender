@@ -2066,6 +2066,10 @@ jobs:
         run: setsid --wait bash scripts/check_lockfile_current.sh
       - name: "lockfile guard must still turn RED (case table)"
         run: setsid --wait bash scripts/check_lockfile_current.sh --self-test
+      - name: "BIO-DEPS-001 / BIO-NONET-001 allowlist & no-network gate (self-test)"
+        run: setsid --wait bash scripts/check_bio_allowed_deps.sh --self-test
+      - name: "BIO-DEPS-001 / BIO-NONET-001 allowlist & no-network gate (live)"
+        run: setsid --wait bash scripts/check_bio_allowed_deps.sh
       # #2640: the SAME defect class as the two steps above, one level up. The
       # dogfood release runner existed as two 1170-line copies whose divergence
       # was, in every hunk, a pin for a release verifier that one copy had and

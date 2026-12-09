@@ -493,7 +493,11 @@ fn render_yaml(notebook: &Notebook) -> Result<String, ImportError> {
 }
 
 fn emit_pairs(fields: &Map<String, Value>, indent: usize, out: &mut String) {
-    for (key, value) in fields {
+    // Sort keys explicitly so rendering is identical whether or not workspace
+    // feature unification enables `serde_json/preserve_order` (`IndexMap`).
+    let mut entries: Vec<(&String, &Value)> = fields.iter().collect();
+    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+    for (key, value) in entries {
         push_pad(out, indent);
         out.push_str(&key_text(key));
         out.push(':');
@@ -793,7 +797,21 @@ mod tests {
         let (yaml, report) = import_ipynb_to_yaml(&sample(), "study").expect("import");
         let back = Notebook::from_yaml_str(&yaml).expect("strict parse");
         assert_eq!(back, report.notebook);
+        // Sorted top-level keys put `inputs:` before `notebook:` regardless of
+        // `serde_json/preserve_order` feature unification.
+        assert!(yaml.starts_with("inputs: []\n"), "{yaml}");
         assert!(yaml.contains("\nnotebook: \"study\"\n"), "{yaml}");
+    }
+
+    #[test]
+    fn emit_pairs_sorts_keys_regardless_of_map_order() {
+        let mut map = Map::new();
+        map.insert("z_last".into(), Value::from(1));
+        map.insert("a_first".into(), Value::from(2));
+        map.insert("m_mid".into(), Value::from(3));
+        let mut out = String::new();
+        emit_pairs(&map, 0, &mut out);
+        assert_eq!(out, "a_first: 2\nm_mid: 3\nz_last: 1\n");
     }
 
     #[test]

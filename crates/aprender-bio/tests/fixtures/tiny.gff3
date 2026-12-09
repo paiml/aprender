@@ -1,0 +1,6 @@
+##gff-version 3
+##sequence-region chr1 1 1000
+chr1	synthetic	gene	100	500	.	+	.	ID=gene1;Name=geneA
+chr1	synthetic	mRNA	100	500	.	+	.	ID=mrna1;Parent=gene1
+chr1	synthetic	exon	100	200	.	+	.	ID=exon1;Parent=mrna1
+chr1	synthetic	exon	300	500	.	+	.	ID=exon2;Parent=mrna1

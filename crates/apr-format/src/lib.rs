@@ -45,6 +45,7 @@
 
 pub mod core_io;
 pub mod crc32;
+pub mod csr_layout;
 pub mod error;
 pub mod f16;
 pub mod falsifiers;
