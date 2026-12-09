@@ -1924,7 +1924,8 @@ impl EngramSliceDescriptor {
     /// `(file_offset, row_bytes)` of row `row_index`: one quantized row, for a single-row read.
     ///
     /// # Errors
-    /// `row_index >= vocab_rows`, or an offset that overflows `u64`.
+    /// `row_index >= vocab_rows`, `hidden_dim == 0`, inconsistent `byte_len != vocab_rows * row_bytes`,
+    /// unsupported/misaligned `qtype`, or an offset that overflows `u64`.
     pub fn row_byte_range(&self, row_index: u64) -> Result<(u64, u64)> {
         if row_index >= self.vocab_rows {
             return Err(refuse(format!(
@@ -1933,6 +1934,16 @@ impl EngramSliceDescriptor {
             )));
         }
         let row_bytes = row_bytes_of(self.qtype, self.hidden_dim)?;
+        let expected_len = self
+            .vocab_rows
+            .checked_mul(row_bytes)
+            .ok_or_else(|| refuse(format!("{ENGRAM_TENSOR}: payload size overflows u64")))?;
+        if self.byte_len != expected_len {
+            return Err(refuse(format!(
+                "{ENGRAM_TENSOR}: inconsistent byte_len {} (expected {} for {} rows x {} bytes)",
+                self.byte_len, expected_len, self.vocab_rows, row_bytes
+            )));
+        }
         let offset = row_index
             .checked_mul(row_bytes)
             .and_then(|o| self.file_offset.checked_add(o))
@@ -1945,18 +1956,25 @@ impl EngramSliceDescriptor {
     }
 }
 
-/// Bytes of one quantized row of `width` elements of ggml type `qtype`. The width must be a
-/// whole number of blocks, so a row is exactly its block count times the block size.
+/// Bytes of one quantized row of `width` elements of ggml type `qtype`. The width must be
+/// non-zero and a whole number of blocks, so a row is exactly its block count times the
+/// block size. Divisibility is checked before calling `ggml_type_table::byte_size` so the
+/// refusal path does not depend on `byte_size`'s own error text.
 fn row_bytes_of(qtype: u32, width: u64) -> Result<u64> {
+    if width == 0 {
+        return Err(refuse(format!("{ENGRAM_TENSOR} has a zero-width row")));
+    }
+    if let Some(tr) = ggml_type_table::traits(qtype) {
+        let blck = tr.blck_size as u64;
+        if blck > 1 && !width.is_multiple_of(blck) {
+            return Err(refuse(format!(
+                "{ENGRAM_TENSOR}: row width {width} is not a whole number of {} blocks of {blck} elements",
+                ggml_type_table::name(qtype).unwrap_or("unknown")
+            )));
+        }
+    }
     let bytes = ggml_type_table::byte_size(qtype, &[1, width])
         .map_err(|e| refuse(format!("{ENGRAM_TENSOR}: {e}")))?;
-    let blck = ggml_type_table::traits(qtype).map_or(1, |t| t.blck_size);
-    if width % blck as u64 != 0 {
-        return Err(refuse(format!(
-            "{ENGRAM_TENSOR}: row width {width} is not a whole number of {} blocks of {blck} elements",
-            ggml_type_table::name(qtype).unwrap_or("unknown")
-        )));
-    }
     u64::try_from(bytes).map_err(|_| refuse(format!("{ENGRAM_TENSOR}: row size overflows u64")))
 }
 

@@ -2302,3 +2302,86 @@ fn engram_slice_refuses_u64_max_offset_overflow() {
     ));
     assert!(msg.contains("overflows u64"), "{msg}");
 }
+
+#[test]
+fn engram_slice_refuses_zero_width_and_handles_zero_rows() {
+    // ggml [0, 3] parses to row-major [3, 0] (zero-width row) -> refused.
+    let msg = err_text(describe_engram_slice(&engram_model(&[0, 3], F32), 0));
+    assert!(msg.contains("zero-width row"), "{msg}");
+    // ggml [32, 0] parses to row-major [0, 32] (0 rows, valid width): empty slice, row 0 OOB.
+    let empty = describe_engram_slice(&engram_model(&[32, 0], 8), 0).expect("zero rows allowed");
+    assert_eq!(
+        (empty.vocab_rows, empty.hidden_dim, empty.byte_len),
+        (0, 32, 0)
+    );
+    let oob = err_text(empty.row_byte_range(0));
+    assert!(oob.contains("out of range for 0 rows"), "{oob}");
+}
+
+#[test]
+fn engram_slice_refuses_payload_size_row_offset_overflow_and_inconsistent_byte_len() {
+    // `rows * row_bytes` overflow in `describe_engram_slice`: ggml [2048, u64::MAX] -> rows=u64::MAX.
+    let msg = err_text(describe_engram_slice(
+        &engram_model(&[2048, u64::MAX], F32),
+        0,
+    ));
+    assert!(msg.contains("payload size overflows u64"), "{msg}");
+
+    // Hand-built descriptor whose `file_offset + row_index * row_bytes` overflows u64.
+    let near_max = EngramSliceDescriptor {
+        tensor_name: ENGRAM_TENSOR.to_string(),
+        file_offset: u64::MAX - 4,
+        byte_len: 32,
+        vocab_rows: 2,
+        hidden_dim: 4,
+        qtype: F32,
+    };
+    let msg = err_text(near_max.row_byte_range(1));
+    assert!(msg.contains("byte offset of row 1 overflows u64"), "{msg}");
+
+    // Hand-built descriptor with inconsistent `byte_len != vocab_rows * row_bytes`.
+    let bad_len = EngramSliceDescriptor {
+        tensor_name: ENGRAM_TENSOR.to_string(),
+        file_offset: 64,
+        byte_len: 999,
+        vocab_rows: 2,
+        hidden_dim: 4,
+        qtype: F32,
+    };
+    let msg = err_text(bad_len.row_byte_range(0));
+    assert!(msg.contains("inconsistent byte_len 999"), "{msg}");
+
+    // Hand-built descriptor whose `vocab_rows * row_bytes` overflows in `row_byte_range`.
+    let huge_rows = EngramSliceDescriptor {
+        tensor_name: ENGRAM_TENSOR.to_string(),
+        file_offset: 0,
+        byte_len: u64::MAX,
+        vocab_rows: u64::MAX,
+        hidden_dim: 4,
+        qtype: F32,
+    };
+    let msg = err_text(huge_rows.row_byte_range(1));
+    assert!(msg.contains("payload size overflows u64"), "{msg}");
+}
+
+#[test]
+fn engram_slice_confirms_row_major_dims_order_and_fails_if_swapped() {
+    // GGUFModel::from_bytes reverses on-disk ggml [ne0, ne1] into row-major [rows, width].
+    // ggml [32, 2] -> TensorInfo.dims == [2, 32] -> 2 rows x width 32 (valid Q8_0 block).
+    let valid = engram_model(&[32, 2], 8);
+    assert_eq!(valid.tensors[1].dims, vec![2, 32]);
+    let desc = describe_engram_slice(&valid, 0).expect("row-major [2, 32] Q8_0 is valid");
+    assert_eq!(
+        (desc.vocab_rows, desc.hidden_dim, desc.byte_len),
+        (2, 32, 68)
+    );
+
+    // Swapping the dims to ggml [2, 32] -> TensorInfo.dims == [32, 2] -> width 2 fails Q8_0.
+    let swapped = engram_model(&[2, 32], 8);
+    assert_eq!(swapped.tensors[1].dims, vec![32, 2]);
+    let msg = err_text(describe_engram_slice(&swapped, 0));
+    assert!(
+        msg.contains("row width 2 is not a whole number of Q8_0 blocks of 32"),
+        "{msg}"
+    );
+}
