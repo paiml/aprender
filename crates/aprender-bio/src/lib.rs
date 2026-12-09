@@ -12,4 +12,5 @@ pub mod gff;
 pub mod kmer;
 pub mod sam;
 pub mod seq;
+pub mod tbi;
 pub mod vcf;
