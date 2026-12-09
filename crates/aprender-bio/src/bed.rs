@@ -29,6 +29,10 @@ pub struct BedRecord {
     pub bed6: Option<Bed6>,
 }
 
+/// Refusal code of [`BedError::UnsupportedColumns`], an exact literal so the
+/// refusal-table verifier (`scripts/check_bio_grammars.sh`) finds it.
+const UNSUPPORTED_COLUMNS_CODE: &str = "BED_UNSUPPORTED_COLUMNS";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BedError {
     Malformed { line: usize, rule: &'static str },
@@ -43,7 +47,7 @@ impl fmt::Display for BedError {
             }
             Self::UnsupportedColumns { line, columns } => write!(
                 f,
-                "BIO_ERR_BED_UNSUPPORTED_COLUMNS: line {line} has {columns} columns"
+                "BIO_ERR_{UNSUPPORTED_COLUMNS_CODE}: line {line} has {columns} columns"
             ),
         }
     }

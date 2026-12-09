@@ -50,6 +50,14 @@ check_abnf() {
       rbo = gsub(/\[/, "", t); rbc = gsub(/\]/, "", t)
       if (rpo != rpc) print "unbalanced parentheses in " F " (rule " cur "): " rpo " open, " rpc " close"
       if (rbo != rbc) print "unbalanced brackets in " F " (rule " cur "): " rbo " open, " rbc " close"
+      u = body
+      while (match(u, /"[^"]*"/)) {
+        lit = substr(u, RSTART, RLENGTH)
+        pre = (RSTART >= 3) ? substr(u, RSTART - 2, 2) : ""
+        if (lit ~ /[A-Za-z][A-Za-z]/ && pre !~ /%[sSiI]/)
+          print "case-insensitive keyword literal " lit " in " F " (rule " cur "): use %s" lit " (RFC 7405)"
+        u = substr(u, RSTART + RLENGTH)
+      }
       cur = ""; body = ""
     }
     {
@@ -137,7 +145,7 @@ src_emits_code() {
   if [ "${#rs_files[@]}" -eq 0 ]; then
     return 1
   fi
-  awk -v pat="\"(BIO_ERR_)?${code}[\" :]" '
+  awk -v pat="\"(BIO_ERR_)?${code}\"" '
     FNR == 1 { in_block = 0; in_test = 0; pend = 0; raw = -1; depth = 0 }
     {
       if (!in_test && !pend && !in_block && raw < 0 && $0 ~ /^[ \t]*#\[cfg\(test\)\]/) { pend = 1; next }
@@ -369,6 +377,23 @@ self_test() {
   expect "code after a cfg(test) item and in a raw string is found" 0 "bio grammars: PASS" --dir "$d" --src "$tmp/aftersrc"
   d="$(fresh test-only)"; printf 'codes:\n  - code: ZZ_TESTONLY\n    exit_code: 4\n    status: implemented\n' >"$d/refusal-codes.yaml"
   expect "code only inside a cfg(test) item is not found" 1 "implemented code ZZ_TESTONLY not emitted" --dir "$d" --src "$tmp/aftersrc"
+
+  # A message literal that merely starts with the code ("CODE is ...", "CODE: ...") is
+  # free text, not the code: only the exact literal "CODE" or "BIO_ERR_CODE" counts.
+  mkdir -p "$tmp/msgsrc"
+  printf 'const A: &str = "ZZ_MSG is too wide";\nconst B: &str = "BIO_ERR_ZZ_MSG: details";\nconst C: &str = "ZZ_MSG details";\n' >"$tmp/msgsrc/fake.rs"
+  d="$(fresh msg-free-text)"; printf 'codes:\n  - code: ZZ_MSG\n    exit_code: 4\n    status: implemented\n' >"$d/refusal-codes.yaml"
+  expect "free-text message starting with the code does not satisfy it" 1 "implemented code ZZ_MSG not emitted" --dir "$d" --src "$tmp/msgsrc"
+  mkdir -p "$tmp/exactsrc"
+  printf 'const A: &str = "ZZ_EXACT";\nconst B: &str = "BIO_ERR_ZZ_PFX";\n' >"$tmp/exactsrc/fake.rs"
+  d="$(fresh exact-literal)"; printf 'codes:\n  - code: ZZ_EXACT\n    exit_code: 4\n    status: implemented\n  - code: ZZ_PFX\n    exit_code: 4\n    status: implemented\n' >"$d/refusal-codes.yaml"
+  expect "exact CODE and BIO_ERR_CODE literals are found" 0 "bio grammars: PASS" --dir "$d" --src "$tmp/exactsrc"
+
+  # RFC 7405 (spec section 8.2): a keyword literal is case-sensitive, so it is %s"...".
+  d="$(fresh kw-plain)"; printf 'zz-kw = "track"\n' >>"$d/grammars/bed.abnf"
+  expect "plain keyword literal is case-insensitive" 1 "case-insensitive keyword literal \"track\" in bed.abnf (rule zz-kw)" --dir "$d" --src "$REAL_SRC"
+  d="$(fresh kw-sensitive)"; printf 'zz-kw = %%s"track" / %%i"Track"\n' >>"$d/grammars/bed.abnf"
+  expect "%s and %i keyword literals are accepted" 0 "bio grammars: PASS" --dir "$d" --src "$REAL_SRC"
 
   printf 'self-test: %d/%d cases passed\n' "$passed" "$cases"
   [ "$passed" -eq "$cases" ]

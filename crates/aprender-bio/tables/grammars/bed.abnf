@@ -29,7 +29,7 @@
 ;     fixture: a BED3 line followed by a BED6 line
 
 bed-file     = *( ( header-line / record ) LF )
-header-line  = "#" *%x20-7E / "track" [ SP *%x20-7E ] / "browser" [ SP *%x20-7E ]
+header-line  = "#" *%x20-7E / %s"track" [ SP *%x20-7E ] / %s"browser" [ SP *%x20-7E ]
 record       = bed3 [ HTAB name HTAB score HTAB strand ]
 bed3         = chrom HTAB coord HTAB coord
 chrom        = 1*%x21-7E
