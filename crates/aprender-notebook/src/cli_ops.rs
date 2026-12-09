@@ -1,0 +1,514 @@
+//! `apr notebook` command dispatch (NB-CLI-001; APR-BIO-NB-001 Phase 1).
+//!
+//! `lint`, `score`, `comply` and `plan` each take the notebook text and the primitive
+//! [`Registry`] and return a [`CommandOutcome`]: the exit code the process exits with and the
+//! exact text it prints. Nothing here reads a file, a clock or the environment, and no process
+//! is spawned, so two calls with the same inputs return the same bytes.
+//!
+//! Exit codes (Part II, Section 8):
+//!
+//! - `0` ([`ExitCode::Pass`]): the command passed;
+//! - `4` ([`ExitCode::InputUnusable`]): the file is not a notebook, or a shape is violated;
+//! - `12` ([`ExitCode::NotImplemented`]): the only shape violations are `external` steps;
+//! - `5` ([`ExitCode::GateRejected`]): a lint error, or a failed `comply` part.
+//!
+//! `lint`, `score` and `plan` stop at the shape gate and print its report. `comply` runs the
+//! shapes as one of its parts, so a shape violation there is reported as a failed part (`5`).
+//!
+//! Output: [`OutputFormat::Text`] is the report's text form, ending in its `exit` line.
+//! [`OutputFormat::Json`] is the RFC 8785 canonical form of the same report, on one line
+//! followed by a newline. A report whose strings cannot be canonicalised is refused as
+//! [`ExitCode::InputUnusable`] with a one-line JSON error, never printed unhashed.
+//!
+//! Contract ids are not indexed by these commands, so `NB-CONTRACT-001` is not checked here.
+
+use crate::audit::{comply, lint, score, ComplyConfig, VerifyOutcome};
+use crate::engine::{Plan, PlannedStep};
+use crate::manifest::{parse_ref, ParamType, Registry};
+use crate::report::Report;
+use crate::schema::{Notebook, Step};
+use crate::shapes::{check, CheckContext};
+use crate::ExitCode;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// How a command prints its report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFormat {
+    /// The human-readable listing, ending in its `exit` line.
+    Text,
+    /// The RFC 8785 canonical JSON of the report, on one line.
+    Json,
+}
+
+/// What a command returns: the process exit code and the exact stdout text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandOutcome {
+    /// The `apr` exit code.
+    pub exit_code: ExitCode,
+    /// Everything the command prints on stdout.
+    pub stdout: String,
+}
+
+/// A notebook refused at parse time (exit `4`).
+struct ParseFailure {
+    message: String,
+}
+
+impl Report for ParseFailure {
+    fn kind(&self) -> &'static str {
+        "error"
+    }
+
+    fn exit_code(&self) -> ExitCode {
+        ExitCode::InputUnusable
+    }
+
+    fn body(&self) -> Map<String, Value> {
+        let mut m = Map::new();
+        m.insert("error".into(), Value::String(self.message.clone()));
+        m
+    }
+
+    fn text_lines(&self) -> Vec<String> {
+        vec![format!("error: {}", self.message)]
+    }
+}
+
+/// The one-line JSON error used when a report cannot be canonicalised.
+fn error_json(message: &str) -> String {
+    let mut m = Map::new();
+    m.insert("error".into(), Value::String(message.into()));
+    Value::Object(m).to_string()
+}
+
+/// Render `report` in `fmt`, with the report's own exit code.
+fn render(report: &dyn Report, fmt: OutputFormat) -> CommandOutcome {
+    let exit_code = report.exit_code();
+    let stdout = match fmt {
+        OutputFormat::Text => report.to_text(),
+        OutputFormat::Json => match report.to_canonical_json() {
+            Ok(json) => format!("{json}\n"),
+            Err(refusal) => {
+                return CommandOutcome {
+                    exit_code: ExitCode::InputUnusable,
+                    stdout: format!("{}\n", error_json(&refusal.to_string())),
+                };
+            }
+        },
+    };
+    CommandOutcome { exit_code, stdout }
+}
+
+/// Parse `yaml` as a notebook, or the rendered parse failure.
+fn parse(yaml: &str, fmt: OutputFormat) -> Result<Notebook, CommandOutcome> {
+    Notebook::from_yaml_str(yaml).map_err(|e| {
+        render(
+            &ParseFailure {
+                message: e.to_string(),
+            },
+            fmt,
+        )
+    })
+}
+
+/// Parse `yaml`, refuse it at the shape gate, then hand the notebook to `run`.
+fn gated(
+    yaml: &str,
+    registry: &Registry,
+    fmt: OutputFormat,
+    run: impl FnOnce(&Notebook) -> CommandOutcome,
+) -> CommandOutcome {
+    let nb = match parse(yaml, fmt) {
+        Ok(nb) => nb,
+        Err(outcome) => return outcome,
+    };
+    let shapes = check(
+        &nb,
+        CheckContext {
+            registry,
+            contract_ids: None,
+        },
+    );
+    if shapes.is_ok() {
+        run(&nb)
+    } else {
+        render(&shapes, fmt)
+    }
+}
+
+/// `apr notebook lint`: the Section 8 lint rules over a notebook that passes the shapes.
+///
+/// Exits `5` on any error-level finding, `0` otherwise (warnings do not fail).
+#[must_use]
+pub fn run_lint(yaml: &str, registry: &Registry, fmt: OutputFormat) -> CommandOutcome {
+    gated(yaml, registry, fmt, |nb| render(&lint(nb, registry), fmt))
+}
+
+/// `apr notebook score`: the fixed 0–100 rubric, both the total and the owned score.
+///
+/// Exits `0` on any notebook that passes the shapes; the record is empty, so the contract
+/// component counts only what the declaration alone shows.
+#[must_use]
+pub fn run_score(yaml: &str, registry: &Registry, fmt: OutputFormat) -> CommandOutcome {
+    gated(yaml, registry, fmt, |nb| {
+        render(&score(nb, registry, &[], &BTreeMap::new()), fmt)
+    })
+}
+
+/// `apr notebook comply`: every failing gate part, against `config` and `verify`.
+///
+/// Exits `0` only when every part passes, `5` otherwise. The record is empty, so every
+/// `external` step fails its record part.
+#[must_use]
+pub fn run_comply(
+    yaml: &str,
+    registry: &Registry,
+    config: &ComplyConfig,
+    verify: VerifyOutcome<'_>,
+    fmt: OutputFormat,
+) -> CommandOutcome {
+    let nb = match parse(yaml, fmt) {
+        Ok(nb) => nb,
+        Err(outcome) => return outcome,
+    };
+    let ctx = CheckContext {
+        registry,
+        contract_ids: None,
+    };
+    let report = comply(&nb, ctx, &[], verify, config, &BTreeMap::new());
+    render(&report, fmt)
+}
+
+/// `apr notebook plan`: the steps in the order they run, with what each reads.
+///
+/// Exits `0` on any notebook that passes the shapes.
+#[must_use]
+pub fn run_plan(yaml: &str, registry: &Registry, fmt: OutputFormat) -> CommandOutcome {
+    gated(yaml, registry, fmt, |nb| {
+        render(&plan_of(nb, registry), fmt)
+    })
+}
+
+/// The plan of a notebook that passed the shapes: file order, which the shapes already make
+/// a dependency order, with each step's `ref` parameters and the positions they read.
+fn plan_of(nb: &Notebook, registry: &Registry) -> Plan {
+    let positions: BTreeMap<&str, usize> = nb
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| (step.id.as_str(), index))
+        .collect();
+    let steps = nb
+        .steps
+        .iter()
+        .enumerate()
+        .filter_map(|(index, step)| {
+            let kind = step.kind()?;
+            let refs = read_refs(step, registry);
+            let deps = refs
+                .iter()
+                .filter_map(|r| parse_ref(r))
+                .filter_map(|(scope, _)| positions.get(scope).copied())
+                .collect::<BTreeSet<usize>>();
+            Some(PlannedStep {
+                index,
+                id: step.id.clone(),
+                kind,
+                refs,
+                deps,
+            })
+        })
+        .collect();
+    Plan { steps }
+}
+
+/// The references a step reads through its `ref`-typed parameters. A list of references is
+/// not followed here; the shapes check its targets.
+fn read_refs(step: &Step, registry: &Registry) -> BTreeSet<String> {
+    let Some(manifest) = step.primitive.as_deref().and_then(|n| registry.get(n)) else {
+        return BTreeSet::new();
+    };
+    step.params
+        .iter()
+        .filter(|(name, _)| {
+            manifest
+                .params
+                .get(*name)
+                .is_some_and(|spec| spec.ty == ParamType::Ref)
+        })
+        .filter_map(|(_, value)| value.as_str().map(str::to_string))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::PrimitiveManifest;
+    use crate::VerifyReport;
+
+    const FORMATS: [OutputFormat; 2] = [OutputFormat::Text, OutputFormat::Json];
+
+    const COPY: &str = r"
+primitive: t.copy
+binds: t::copy
+provider: owned
+params:
+  src: { type: ref }
+outputs:
+  out: { kind: blob, compare: bytes }
+wasm_replay: exact
+contracts: [T-COPY-001]
+";
+
+    const PROSE: &str = r"
+notebook: prose-only
+version: 1
+state: draft
+steps:
+  - id: intro
+    prose: Reverse the bytes.
+";
+
+    const COPY_NB: &str = r"
+notebook: copy-demo
+version: 1
+state: draft
+inputs:
+  - { id: raw, path: raw.bin }
+steps:
+  - id: intro
+    prose: Copy the raw bytes.
+  - id: copy
+    primitive: t.copy
+    with: { src: inputs.raw }
+    outputs: [ { id: out } ]
+";
+
+    const INERT: &str = r#"
+notebook: imported
+version: 1
+state: draft
+steps:
+  - id: cell
+    inert: { language: python, source: "print(1)" }
+"#;
+
+    const UNKNOWN_PRIMITIVE: &str = r"
+notebook: broken
+version: 1
+state: draft
+steps:
+  - id: step
+    primitive: nope.missing
+";
+
+    fn registry() -> Registry {
+        let mut registry = Registry::new();
+        registry
+            .register(PrimitiveManifest::from_yaml_str(COPY).expect("manifest"))
+            .expect("register");
+        registry
+    }
+
+    /// A config whose score floor cannot be the reason a `comply` run fails.
+    fn floor_zero() -> ComplyConfig {
+        ComplyConfig {
+            score_floor: 0,
+            ..ComplyConfig::default()
+        }
+    }
+
+    fn parsed(stdout: &str) -> Value {
+        serde_json::from_str(stdout).expect("json")
+    }
+
+    #[test]
+    fn valid_prose_and_primitive_notebooks_pass_in_both_formats() {
+        let registry = registry();
+        let verified = VerifyReport {
+            head: "h".into(),
+            ..VerifyReport::default()
+        };
+        let config = floor_zero();
+        for yaml in [PROSE, COPY_NB] {
+            for fmt in FORMATS {
+                let outcomes = [
+                    run_lint(yaml, &registry, fmt),
+                    run_score(yaml, &registry, fmt),
+                    run_comply(
+                        yaml,
+                        &registry,
+                        &config,
+                        VerifyOutcome::Report(&verified),
+                        fmt,
+                    ),
+                    run_plan(yaml, &registry, fmt),
+                ];
+                for out in outcomes {
+                    assert_eq!(out.exit_code, ExitCode::Pass, "{out:?}");
+                    if fmt == OutputFormat::Json {
+                        parsed(&out.stdout);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_calls_are_byte_identical() {
+        let registry = registry();
+        for fmt in FORMATS {
+            assert_eq!(
+                run_lint(COPY_NB, &registry, fmt),
+                run_lint(COPY_NB, &registry, fmt)
+            );
+            assert_eq!(
+                run_score(COPY_NB, &registry, fmt),
+                run_score(COPY_NB, &registry, fmt)
+            );
+            assert_eq!(
+                run_plan(COPY_NB, &registry, fmt),
+                run_plan(COPY_NB, &registry, fmt)
+            );
+        }
+    }
+
+    #[test]
+    fn json_outputs_parse_and_name_their_report() {
+        let registry = registry();
+        let out = run_lint(COPY_NB, &registry, OutputFormat::Json);
+        let value = parsed(&out.stdout);
+        assert_eq!(value["report"], "lint");
+        assert_eq!(value["exit"]["code"], 0);
+        let score = run_score(COPY_NB, &registry, OutputFormat::Json);
+        assert!(parsed(&score.stdout)["total"]["grade"].is_u64());
+    }
+
+    #[test]
+    fn malformed_yaml_is_input_unusable_with_an_error_line() {
+        let registry = registry();
+        let verified = VerifyReport::default();
+        for yaml in [":::", "notebook: ["] {
+            for fmt in FORMATS {
+                let outcomes = [
+                    run_lint(yaml, &registry, fmt),
+                    run_score(yaml, &registry, fmt),
+                    run_comply(
+                        yaml,
+                        &registry,
+                        &ComplyConfig::default(),
+                        VerifyOutcome::Report(&verified),
+                        fmt,
+                    ),
+                    run_plan(yaml, &registry, fmt),
+                ];
+                for out in outcomes {
+                    assert_eq!(out.exit_code, ExitCode::InputUnusable, "{yaml:?}");
+                    assert!(!out.stdout.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shape_violation_is_input_unusable_for_lint_score_and_plan() {
+        let registry = registry();
+        for fmt in FORMATS {
+            let outcomes = [
+                run_lint(UNKNOWN_PRIMITIVE, &registry, fmt),
+                run_score(UNKNOWN_PRIMITIVE, &registry, fmt),
+                run_plan(UNKNOWN_PRIMITIVE, &registry, fmt),
+            ];
+            for out in outcomes {
+                assert_eq!(out.exit_code, ExitCode::InputUnusable);
+                assert!(out.stdout.contains("NB-PRIM-001"), "{}", out.stdout);
+            }
+        }
+    }
+
+    #[test]
+    fn comply_reports_a_shape_violation_as_a_failed_part() {
+        let registry = registry();
+        let verified = VerifyReport::default();
+        let out = run_comply(
+            UNKNOWN_PRIMITIVE,
+            &registry,
+            &floor_zero(),
+            VerifyOutcome::Report(&verified),
+            OutputFormat::Text,
+        );
+        assert_eq!(out.exit_code, ExitCode::GateRejected);
+        assert!(out.stdout.contains("shapes"), "{}", out.stdout);
+    }
+
+    #[test]
+    fn inert_step_fails_lint_and_names_the_rule() {
+        let registry = registry();
+        for fmt in FORMATS {
+            let out = run_lint(INERT, &registry, fmt);
+            assert_eq!(out.exit_code, ExitCode::GateRejected);
+            if fmt == OutputFormat::Text {
+                assert!(out.stdout.contains("NB-LINT-INERT"), "{}", out.stdout);
+            }
+        }
+    }
+
+    #[test]
+    fn inert_step_fails_comply_and_names_the_lint_part() {
+        let registry = registry();
+        let verified = VerifyReport::default();
+        let out = run_comply(
+            INERT,
+            &registry,
+            &floor_zero(),
+            VerifyOutcome::Report(&verified),
+            OutputFormat::Text,
+        );
+        assert_eq!(out.exit_code, ExitCode::GateRejected);
+        assert!(out.stdout.contains("lint"), "{}", out.stdout);
+    }
+
+    #[test]
+    fn unverified_comply_names_the_verify_part() {
+        let registry = registry();
+        let out = run_comply(
+            COPY_NB,
+            &registry,
+            &floor_zero(),
+            VerifyOutcome::Error("chain head does not match"),
+            OutputFormat::Json,
+        );
+        assert_eq!(out.exit_code, ExitCode::GateRejected);
+        let value = parsed(&out.stdout);
+        assert_eq!(value["report"], "comply");
+        assert!(out.stdout.contains("verify"), "{}", out.stdout);
+    }
+
+    #[test]
+    fn comply_fails_the_score_part_below_the_floor() {
+        let registry = registry();
+        let verified = VerifyReport::default();
+        let out = run_comply(
+            PROSE,
+            &registry,
+            &ComplyConfig::default(),
+            VerifyOutcome::Report(&verified),
+            OutputFormat::Text,
+        );
+        assert_eq!(out.exit_code, ExitCode::GateRejected);
+        assert!(out.stdout.contains("score"), "{}", out.stdout);
+    }
+
+    #[test]
+    fn plan_lists_steps_in_order_with_their_reads() {
+        let registry = registry();
+        let out = run_plan(COPY_NB, &registry, OutputFormat::Text);
+        assert!(out.stdout.contains("plan: 2 steps"), "{}", out.stdout);
+        assert!(
+            out.stdout.contains("[1] copy (primitive) reads inputs.raw"),
+            "{}",
+            out.stdout
+        );
+    }
+}
