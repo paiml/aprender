@@ -17,15 +17,16 @@
 //!
 //! [`Qwen4SplitReader::open`] checks the generic `gguf-split` framing (`split.no`,
 //! `split.count`, `split.tensors.count`, no tensor name in two shards). It does not need a
-//! qwen4exp header, so it works on any split set. This module is the generic reader only: it
-//! makes no claim about the canonical Qwen4-35B-A3B profile, the 32K context bound or the
-//! LAYOUT-001 shape contract. Those gates return with the Qwen4 open entry point once the
-//! split-set validator accepts the profile's tensors.
+//! qwen4exp header, so it works on any split set, and it makes no claim about the canonical
+//! Qwen4-35B-A3B profile. [`open_qwen4_a3b`] is the Qwen4 entry point: it adds the split-set
+//! validator, the A3B profile gate and the 32K context bound, and leaves the MTP tensors out
+//! of the index.
 //!
-//! The reader is safe Rust throughout. It makes no GPU, forward-pass or MTP claim.
+//! The reader is safe Rust throughout. It makes no GPU or forward-pass claim, and it does not
+//! enable MTP.
 
 use super::ggml_type_table;
-use super::qwen4exp_load::{refuse_non_text_file, validate_split_set, verify_qwen4_a3b_gguf};
+use super::qwen4exp_load::{plan_qwen4exp_split_load, refuse_non_text_file, verify_qwen4_a3b_gguf};
 use super::types::{
     GGUFModel, GGUFValue, TensorInfo, GGUF_MAGIC, GGUF_VERSION_V2, GGUF_VERSION_V3,
 };
@@ -264,23 +265,30 @@ impl Qwen4SplitReader {
 ///
 /// Refusals, in order: a `ctx` outside the validator's bound (`QWEN4-CTX-REFUSED`, checked
 /// before any shard is read), then everything [`Qwen4SplitReader::open`] refuses, then the
-/// split-set validator ([`validate_split_set`]), then the A3B header gate
-/// ([`verify_qwen4_a3b_gguf`]) over shard 0's metadata with every shard's tensors. MTP
-/// tensors are validated and kept in the index, not refused.
+/// load plan ([`plan_qwen4exp_split_load`], which runs the split-set validator and checks
+/// every tensor's alignment and bounds), then the A3B header gate
+/// ([`verify_qwen4_a3b_gguf`]) over shard 0's metadata with every shard's tensors.
+///
+/// MTP tensors are validated and skipped, not refused: the plan checks each one, and the
+/// returned reader does not index them, so their payload cannot be read through it. A set
+/// with no MTP tensor is not the canonical A3B profile and is refused by the header gate.
 ///
 /// # Errors
 ///
 /// Every refusal of [`Qwen4SplitReader::open`], plus `QWEN4-CTX-REFUSED` for a `ctx` outside
-/// `1..=32768`, a split set the validator rejects, and a header that is not the canonical
-/// A3B profile (`QWEN4-CONFIG-MISMATCH`).
+/// `1..=32768`, a split set the validator rejects, a tensor (MTP included) at a misaligned
+/// offset, and a header that is not the canonical A3B profile (`QWEN4-CONFIG-MISMATCH`).
 pub fn open_qwen4_a3b(shard_paths: &[impl AsRef<Path>], ctx: usize) -> Result<Qwen4SplitReader> {
     crate::qwen4_exp::check_context(ctx).map_err(refuse)?;
     let (paths, lens, models) = unzip_shards(read_shards(shard_paths)?);
     check_framing(&models)?;
-    let tensors = index_tensors(&lens, &models)?;
-    validate_split_set(&models)?;
+    let mut tensors = index_tensors(&lens, &models)?;
+    let plan = plan_qwen4exp_split_load(&models, &lens)?;
     let merged = merged_header(&models)?;
     verify_qwen4_a3b_gguf(&merged, u64::try_from(ctx).unwrap_or(u64::MAX))?;
+    for skipped in &plan.skipped_mtp {
+        tensors.remove(&skipped.name);
+    }
     Ok(Qwen4SplitReader {
         shard_paths: paths,
         shard_file_lens: lens,
@@ -847,8 +855,9 @@ mod tests {
     }
 
     /// The canonical synthetic A3B two-shard layout (with MTP) opens through `open_qwen4_a3b`
-    /// at 4096 tokens, and the index places one trunk tensor and one MTP tensor in shard 0 and
-    /// the engram tensor in shard 1. The payload is sparse and never read.
+    /// at 4096 tokens. The index places a trunk tensor in shard 0 and the engram tensor in
+    /// shard 1, and holds none of the 30 MTP tensors (`blk.40.*`) that the generic open does
+    /// index from the same files. The payload is sparse and never read.
     #[test]
     fn open_qwen4_a3b_happy_path_indexes_the_canonical_synthetic_split() {
         let (s0, s1) = crate::gguf::qwen4exp_load::tests::synthetic_a3b_two_shard_layout(true);
@@ -864,14 +873,26 @@ mod tests {
             .expect("shard 1 holds the engram tensor")
             .name
             .clone();
+        let is_mtp = |n: &&str| n.starts_with("blk.40.");
+        let generic = Qwen4SplitReader::open(&[&p0, &p1]).expect("generic open");
+        assert_eq!(generic.tensor_count(), 912);
+        assert_eq!(generic.tensor_names().filter(is_mtp).count(), 30);
+
         let r = open_qwen4_a3b(&[p0, p1], 4096).expect("canonical A3B split opens");
         assert_eq!(r.shard_count(), 2);
+        assert_eq!(r.tensor_count(), 912 - 30);
+        let mtp: Vec<&str> = r.tensor_names().filter(is_mtp).collect();
+        assert!(mtp.is_empty(), "MTP tensors indexed: {mtp:?}");
+        let msg = r
+            .read_tensor_bytes("blk.40.nextn.eh_proj.weight")
+            .expect_err("a skipped MTP tensor is not readable")
+            .to_string();
+        assert!(
+            msg.contains("no tensor named blk.40.nextn.eh_proj.weight"),
+            "{msg}"
+        );
         let trunk = r.locate("token_embd.weight").expect("trunk tensor indexed");
         assert_eq!(trunk.shard_index, 0);
-        let mtp = r
-            .locate("blk.40.nextn.eh_proj.weight")
-            .expect("MTP tensor indexed");
-        assert_eq!(mtp.shard_index, 0);
         let engram = r.locate(&engram_name).expect("engram tensor indexed");
         assert_eq!(engram.shard_index, 1);
     }
