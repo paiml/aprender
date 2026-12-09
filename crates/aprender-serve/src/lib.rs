@@ -371,6 +371,7 @@ pub mod qwen4_exp_attn;
 pub mod qwen4_exp_embed;
 /// Qwen 4 Gated DeltaNet (GDN) pure-fp32 CPU reference: recurrent step, exact chunkwise prefill, padded batch and causal conv1d (#8269)
 pub mod qwen4_gdn_cpu;
+pub mod qwen4_hc_cpu;
 #[cfg(feature = "server")]
 pub mod registry;
 #[cfg(all(test, feature = "server"))]

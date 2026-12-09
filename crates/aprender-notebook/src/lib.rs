@@ -31,6 +31,7 @@ pub mod blob;
 pub mod engine;
 pub mod extract;
 pub mod hash;
+pub mod import;
 pub mod jcs;
 pub mod manifest;
 pub mod record;
@@ -49,6 +50,10 @@ pub use engine::{Engine, EngineError, Handlers, Primitive, RunEnv, RunRecord, Ve
 pub use extract::{
     extract_graph, ContractCheck, ExtractInput, ExtractedGraph, Object, Subject,
     ToolManifestSummary, Triple, NB_NS, RDF_NS, XSD_NS,
+};
+pub use import::{
+    import_ipynb, import_ipynb_to_yaml, ImportError, ImportReport, ImportedAttachment,
+    IMPORTED_STATUS,
 };
 pub use manifest::{ParamType, PrimitiveManifest, Registry};
 pub use record::{verify_chain, ChainError, ChainWriter, RecordLine};
