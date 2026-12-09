@@ -727,7 +727,7 @@ jobs:
   no-pull-request-target:
     # P0 guard: a workflow that reintroduces the pull_request_target trigger fails here.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, tier2]
+    runs-on: [self-hosted, Linux, X64, tier2]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -757,7 +757,9 @@ jobs:
           bash scripts/guards/workflow-budget-guard.sh --self-test && bash scripts/guards/workflow-budget-guard.sh
       # ORDER 146: every pull_request job runs on tier2; release/tag/publish/sign jobs stay on clean-room.
       - name: PR runner-label guard and its fixture test
-        run: sh scripts/check-pr-runner-labels-test.sh && sh scripts/check-pr-runner-labels.sh
+        run: |
+          sh scripts/check-pr-runner-labels-test.sh && sh scripts/check-pr-runner-labels.sh
+          bash scripts/check_ci_arch_neutral_pr_jobs.sh --self-test && bash scripts/check_ci_arch_neutral_pr_jobs.sh
 
   x86-main-advisories:
     needs: [mg-reuse]
@@ -1270,7 +1272,7 @@ jobs:
   ci-paths:
     name: Path filters (book, book-contracts, install-script)
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","clean-room"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -1555,8 +1557,8 @@ jobs:
     name: Contract Enforcement
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","clean-room"]') }}
-    timeout-minutes: 60
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -1614,8 +1616,8 @@ jobs:
     name: Namespace Discipline
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","clean-room"]') }}
-    timeout-minutes: 60
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -1656,8 +1658,8 @@ jobs:
     name: SUMMARY.md Integrity
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","clean-room"]') }}
-    timeout-minutes: 60
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
