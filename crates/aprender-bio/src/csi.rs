@@ -16,9 +16,11 @@
 //! is a pure function of its input, and reading its output gives back the same [`Csi`]
 //! (except that the pseudo-bin's `loffset` is not represented and is always written as
 //! zero). [`Csi::query_chunks`] answers "which chunks may hold records overlapping
-//! `[beg, end)`" by computing the query's `min_off` from the deepest present bin along
-//! the leaf-to-root ancestor chain covering `beg` (matching htslib `hts_itr_query`),
-//! pruning chunks with `end <= min_off`, and sorting and merging the rest.
+//! `[beg, end)`" by computing the query's `min_off` starting at the leaf bin covering
+//! `beg`, walking left across preceding siblings within the same parent (`bin - 1` down
+//! to `(parent << 3) + 1`), and ascending to `parent = (bin - 1) >> 3` up to the root
+//! bin `0` until a present bin is found (per CSIv1 §2), pruning chunks with
+//! `end <= min_off`, and sorting and merging the rest.
 //!
 //! [`read_csi`] decompresses the BGZF stream first; once decompressed, nothing here
 //! allocates on untrusted index counts beyond what the payload actually holds: every
@@ -133,20 +135,24 @@ fn bin_overlaps(id: u32, beg: u64, end: u64, min_shift: u8, depth: u8) -> bool {
     })
 }
 
-/// Computes the query-level minimum virtual offset for `[beg, ..)` matching htslib
-/// `hts_itr_query` (CSIv1 §2): walks from the leaf bin covering `beg` upward to the
-/// root and returns the `loffset` of the first (deepest) bin present in `bins`, or
-/// `VirtualOffset(0)` if no ancestor bin is present.
+/// Computes the query-level minimum virtual offset for `[beg, ..)` per CSIv1 §2:
+/// starts at the leaf bin covering `beg`, walks left across preceding siblings within
+/// the same parent (`bin - 1` down to `(parent << 3) + 1`), and ascends to
+/// `parent = (bin - 1) >> 3` up to the root bin `0`. Returns the `loffset` of the
+/// first present bin encountered, or `VirtualOffset(0)` if none is present.
 fn min_offset_for_beg(bins: &[CsiBin], beg: u64, min_shift: u8, depth: u8) -> VirtualOffset {
-    let top = u32::from(min_shift) + 3 * u32::from(depth);
-    for level in (0..=u32::from(depth)).rev() {
-        let shift = top - 3 * level;
-        let ancestor = bin_id(level_base(level) + (beg >> shift));
-        if let Some(bin) = bins.iter().find(|b| b.id == ancestor) {
-            return bin.loffset;
+    let mut bin = bin_id(level_base(u32::from(depth)) + (beg >> u32::from(min_shift)));
+    loop {
+        if let Some(found) = bins.iter().find(|b| b.id == bin) {
+            return found.loffset;
         }
+        if bin == 0 {
+            return VirtualOffset(0);
+        }
+        let parent = (bin - 1) >> 3;
+        let first_sibling = (parent << 3) + 1;
+        bin = if bin > first_sibling { bin - 1 } else { parent };
     }
-    VirtualOffset(0)
 }
 
 /// One bin of a reference: its id, its `loffset`, and the chunks that hold its records.
@@ -694,11 +700,14 @@ impl Csi {
     /// The chunks that may hold records overlapping `[beg, end)` on reference `ref_id`.
     ///
     /// A bin is selected when it covers some base of the range. The query lower bound
-    /// `min_off` is the `loffset` of the deepest present bin along the leaf-to-root
-    /// ancestor chain covering `beg` (matching htslib `hts_itr_query` and CSIv1 §2,
-    /// where `loffset` is the virtual offset of the first record overlapping that bin).
-    /// Chunks with `end <= min_off` are pruned, and the remaining chunks are sorted by
-    /// `begin` and merged where they overlap or touch. An empty range (`beg >= end`) or a
+    /// `min_off` follows CSIv1 §2: starting at the leaf bin covering `beg`, it walks
+    /// left across preceding siblings within the same parent (`bin - 1` down to
+    /// `(parent << 3) + 1`) and ascends to `parent = (bin - 1) >> 3` up to root bin `0`,
+    /// taking the `loffset` of the first present bin (where `loffset` is the lowest
+    /// virtual offset of any record overlapping that bin). Chunks with `end <= min_off`
+    /// are pruned, and the remaining chunks are sorted by `(begin, end)` and merged
+    /// where they overlap or touch, yielding strictly ordered, disjoint chunks
+    /// independent of stored bin or chunk order. An empty range (`beg >= end`) or a
     /// range starting at or past `2^(min_shift + 3 * depth)` yields no chunks.
     ///
     /// # Errors
@@ -716,12 +725,13 @@ impl Csi {
             return Ok(Vec::new());
         }
         let min_off = min_offset_for_beg(&index.bins, beg, self.min_shift, self.depth);
-        let chunks: Vec<Chunk> = index
+        let mut chunks: Vec<Chunk> = index
             .bins
             .iter()
             .filter(|bin| bin_overlaps(bin.id, beg, end, self.min_shift, self.depth))
             .flat_map(|bin| bin.chunks.iter().copied().filter(move |c| c.end > min_off))
             .collect();
+        chunks.sort_unstable_by_key(|c| (c.begin, c.end));
         Ok(merge_chunks(chunks))
     }
 }
@@ -1253,66 +1263,458 @@ mod tests {
         );
     }
 
-    #[test]
-    fn query_preserves_spanning_ancestors_prunes_by_deepest_present_loffset_and_sorts_unsorted_bins(
-    ) {
-        // Physically consistent CSIv1 (min_shift=14, depth=5) index with bins stored in
-        // non-ascending order to verify both htslib leaf-to-root min_off lookup and sorting:
-        // - Record A: [0, 2^26 + 100) at 0x010..0x040 -> stored in root bin 0 (crosses 2^26).
-        // - Record B: [2^26 + 100, 2^26 + 16000) at 0x100..0x140 -> stored in ancestor bin 2.
-        // - Record C: [2^26 + 16384, 2^26 + 20000) at 0x150..0x220 -> stored in leaf 8778.
-        // - Record D: [2^26 + 16000, 2^26 + 40000) at 0x160..0x240 -> stored in root bin 0.
-        const HALF: u64 = 1 << 26;
-        let leaf_at_half: u32 = 4681 + 4096; // 8777: [2^26, 2^26 + 16384)
-        let leaf_next = leaf_at_half + 1; // 8778: [2^26 + 16384, 2^26 + 32768)
-        let csi = Csi {
-            min_shift: 14,
-            depth: 5,
+    /// A coordinate-sorted record `[start, end)` at virtual offsets `[voff_beg, voff_end)`.
+    #[derive(Debug, Clone, Copy)]
+    struct SynthRecord {
+        start: u64,
+        end: u64,
+        voff_beg: u64,
+        voff_end: u64,
+    }
+
+    /// CSIv1 `reg2bin`: smallest bin completely containing `[beg, end)` (`beg < end <= span`).
+    fn reg2bin(beg: u64, end: u64, min_shift: u8, depth: u8) -> u32 {
+        let last = end - 1;
+        for level in (1..=u32::from(depth)).rev() {
+            let shift = u32::from(min_shift) + 3 * (u32::from(depth) - level);
+            if (beg >> shift) == (last >> shift) {
+                return bin_id(level_base(level) + (beg >> shift));
+            }
+        }
+        0
+    }
+
+    /// Genomic span `[start, end)` covered by regular bin `id`.
+    fn bin_span(id: u32, min_shift: u8, depth: u8) -> (u64, u64) {
+        let top = u32::from(min_shift) + 3 * u32::from(depth);
+        let id = u64::from(id);
+        for level in 0..=u32::from(depth) {
+            let base = level_base(level);
+            let count = 1_u64 << (3 * level);
+            if id >= base && id - base < count {
+                let shift = top - 3 * level;
+                let start = (id - base) << shift;
+                return (start, start + (1_u64 << shift));
+            }
+        }
+        panic!("bin id {id} out of range for depth {depth}");
+    }
+
+    /// Verifies synthetic records are valid, non-empty, and coordinate/offset sorted.
+    fn assert_sorted_records(records: &[SynthRecord], span: u64) {
+        for (i, r) in records.iter().enumerate() {
+            assert!(r.start < r.end && r.end <= span, "bad coords at record {i}");
+            assert!(r.voff_beg < r.voff_end, "bad voffs at record {i}");
+            if let Some(prev) = i.checked_sub(1).and_then(|p| records.get(p)) {
+                assert!(
+                    prev.start <= r.start,
+                    "records not coordinate-sorted at {i}"
+                );
+                assert!(prev.voff_end <= r.voff_beg, "voffs overlap/reversed at {i}");
+            }
+        }
+    }
+
+    /// Builds a physically consistent single-reference CSIv1 index from coordinate-sorted
+    /// records: assigns each record via `reg2bin`, coalesces touching chunks in each bin,
+    /// computes each present bin's exact CSIv1 `loffset` as `min(voff_beg)` across all
+    /// records overlapping that bin's genomic span, and populates pseudo-bin metadata.
+    fn build_synthetic_csi(min_shift: u8, depth: u8, records: &[SynthRecord]) -> Csi {
+        use std::collections::BTreeMap;
+
+        let span = 1_u64 << (u32::from(min_shift) + 3 * u32::from(depth));
+        assert_sorted_records(records, span);
+        let mut by_bin: BTreeMap<u32, Vec<Chunk>> = BTreeMap::new();
+        for r in records {
+            let id = reg2bin(r.start, r.end, min_shift, depth);
+            let chunks = by_bin.entry(id).or_default();
+            let next = chunk(r.voff_beg, r.voff_end);
+            match chunks.last_mut() {
+                Some(last) if last.end == next.begin => last.end = next.end,
+                _ => chunks.push(next),
+            }
+        }
+        let bins = by_bin
+            .into_iter()
+            .map(|(id, chunks)| {
+                let (bin_start, bin_end) = bin_span(id, min_shift, depth);
+                let loffset = records
+                    .iter()
+                    .filter(|r| r.start < bin_end && bin_start < r.end)
+                    .map(|r| r.voff_beg)
+                    .min()
+                    .unwrap_or(0);
+                bin(id, loffset, chunks)
+            })
+            .collect();
+        let metadata = records
+            .first()
+            .zip(records.last())
+            .map(|(first, last)| RefMetadata {
+                ref_beg: vo(first.voff_beg),
+                ref_end: vo(last.voff_end),
+                n_mapped: u64::try_from(records.len()).unwrap_or(u64::MAX),
+                n_unmapped: 0,
+            });
+        Csi {
+            min_shift,
+            depth,
             aux: Vec::new(),
-            refs: vec![CsiRefIndex {
-                // Intentionally unsorted bin & chunk order.
-                bins: vec![
-                    bin(leaf_next, 0x150, vec![chunk(0x150, 0x220)]),
-                    // Ancestor bin 2 covers [2^26, 2 * 2^26); Record A overlaps it,
-                    // while Record B at 0x100..0x140 is stored in bin 2.
-                    bin(2, 0x100, vec![chunk(0x100, 0x140)]),
-                    // Leaf 8777 covers [2^26, 2^26 + 16384): Record A overlaps it, so its
-                    // CSIv1 loffset is 0x010 (even though ancestor bin 2 has loffset 0x100).
-                    bin(leaf_at_half, 0x010, vec![chunk(0x110, 0x130)]),
-                    bin(0, 0x010, vec![chunk(0x160, 0x240), chunk(0x010, 0x040)]),
-                ],
-                metadata: None,
-            }],
+            refs: vec![CsiRefIndex { bins, metadata }],
             n_no_coor: None,
-        };
-        // (1) Query [2^26, 2^26 + 100): deepest present bin is leaf 8777 (loffset=0x010, NOT
-        //     max with ancestor bin 2's 0x100). Record A (0x010..0x040) in root bin 0 is KEPT,
-        //     and output chunks are sorted and merged despite unsorted bin/chunk storage.
+        }
+    }
+
+    /// Clones `csi` and reverses bin order and per-bin chunk order to test order invariance.
+    fn reverse_bins_and_chunks(csi: &Csi) -> Csi {
+        let mut reversed = csi.clone();
+        for r in &mut reversed.refs {
+            r.bins.reverse();
+            for b in &mut r.bins {
+                b.chunks.reverse();
+            }
+        }
+        reversed
+    }
+
+    /// Verifies returned chunks are well-ordered, disjoint, and non-touching.
+    fn assert_chunks_sorted_disjoint(chunks: &[Chunk]) {
+        for c in chunks {
+            assert!(c.begin <= c.end, "chunk begin > end: {c:?}");
+        }
+        for pair in chunks.windows(2) {
+            assert!(
+                pair[0].end < pair[1].begin,
+                "chunks not strictly sorted/merged: {pair:?}"
+            );
+        }
+    }
+
+    /// Queries `[beg, end)` against `csi`, verifies zero false negatives against the
+    /// brute-force record overlap oracle, verifies `min_off` soundness and pruning,
+    /// verifies order invariance under reversed bin/chunk storage, and returns the chunks.
+    fn assert_query_matches_oracle(
+        csi: &Csi,
+        records: &[SynthRecord],
+        beg: u64,
+        end: u64,
+    ) -> Vec<Chunk> {
+        let chunks = ok(csi.query_chunks(0, beg, end));
+        assert_chunks_sorted_disjoint(&chunks);
         assert_eq!(
-            ok(csi.query_chunks(0, HALF, HALF + 100)),
+            ok(reverse_bins_and_chunks(csi).query_chunks(0, beg, end)),
+            chunks,
+            "query_chunks must be independent of stored bin/chunk order"
+        );
+        let span = 1_u64 << (u32::from(csi.min_shift) + 3 * u32::from(csi.depth));
+        if beg >= end || beg >= span {
+            assert!(chunks.is_empty());
+            return chunks;
+        }
+        let min_off = min_offset_for_beg(&csi.refs[0].bins, beg, csi.min_shift, csi.depth);
+        for c in &chunks {
+            assert!(
+                c.end > min_off,
+                "chunk {c:?} should have been pruned by {min_off:?}"
+            );
+        }
+        for r in records {
+            if r.start < end && beg < r.end {
+                assert!(
+                    min_off <= vo(r.voff_beg),
+                    "unsound min_off {min_off:?} > record {r:?} for [{beg}, {end})"
+                );
+                let covered = chunks
+                    .iter()
+                    .any(|c| c.begin <= vo(r.voff_beg) && vo(r.voff_end) <= c.end);
+                assert!(
+                    covered,
+                    "false negative: record {r:?} overlapping [{beg}, {end}) missing from {chunks:?}"
+                );
+            }
+        }
+        chunks
+    }
+
+    #[test]
+    fn query_preserves_spanning_ancestors_walks_siblings_and_sorts_unsorted_bins() {
+        // Physically consistent CSIv1 (min_shift=14, depth=5) index built from exact
+        // coordinate-sorted records:
+        // - Record A: [0, HALF + 100)              at 0x010..0x040 -> root bin 0 (crosses 2^26).
+        // - Record B: [HALF + 100, HALF + 16_000)  at 0x100..0x140 -> leaf 8777 (loffset=0x010).
+        // - Record C: [HALF + 16_384, HALF + 20_000) at 0x150..0x190 -> leaf 8778 (loffset=0x150).
+        // - Record D: [HALF + 32_768, HALF + 35_000) at 0x200..0x240 -> leaf 8779 (loffset=0x200).
+        // - Record E: [HALF + 40_000, HALF + 200_000) at 0x250..0x300 -> level-3 bin 137 (loffset=0x010).
+        // - Record F: [HALF + 45_000, 2*HALF + 100) at 0x310..0x380 -> root bin 0 (crosses 2^27).
+        const HALF: u64 = 1 << 26;
+        let records = [
+            SynthRecord {
+                start: 0,
+                end: HALF + 100,
+                voff_beg: 0x010,
+                voff_end: 0x040,
+            },
+            SynthRecord {
+                start: HALF + 100,
+                end: HALF + 16_000,
+                voff_beg: 0x100,
+                voff_end: 0x140,
+            },
+            SynthRecord {
+                start: HALF + 16_384,
+                end: HALF + 20_000,
+                voff_beg: 0x150,
+                voff_end: 0x190,
+            },
+            SynthRecord {
+                start: HALF + 32_768,
+                end: HALF + 35_000,
+                voff_beg: 0x200,
+                voff_end: 0x240,
+            },
+            SynthRecord {
+                start: HALF + 40_000,
+                end: HALF + 200_000,
+                voff_beg: 0x250,
+                voff_end: 0x300,
+            },
+            SynthRecord {
+                start: HALF + 45_000,
+                end: 2 * HALF + 100,
+                voff_beg: 0x310,
+                voff_end: 0x380,
+            },
+        ];
+        let csi = build_synthetic_csi(14, 5, &records);
+        // Round-trip preserves bins, exact loffsets, and pseudo-bin RefMetadata.
+        assert_eq!(ok(read_csi(&ok(write_csi(&csi)))), csi);
+        assert!(csi.refs[0].metadata.is_some());
+        let present_ids: Vec<u32> = csi.refs[0].bins.iter().map(|b| b.id).collect();
+        assert_eq!(present_ids, vec![0, 137, 8777, 8778, 8779]);
+
+        // (1) Spanning ancestor preserved: leaf 8777 has loffset 0x010 (Record A overlaps it),
+        //     so Record A (0x010..0x040) in root bin 0 is kept.
+        assert_eq!(
+            assert_query_matches_oracle(&csi, &records, HALF, HALF + 100),
             vec![
                 chunk(0x010, 0x040),
                 chunk(0x100, 0x140),
-                chunk(0x160, 0x240)
+                chunk(0x250, 0x300),
+                chunk(0x310, 0x380),
             ]
         );
-        // (2) Query [2^26 + 16384, 2^26 + 20000): deepest present bin is leaf 8778 (loffset=0x150).
-        //     Record A (0x010..0x040) and Record B (0x100..0x140) end <= 0x150 and are pruned;
-        //     Record C (0x150..0x220) and Record D (0x160..0x240) survive and merge.
+        // (2) Present leaf 8778 (loffset 0x150) prunes strictly earlier Record A (0x010..0x040).
         assert_eq!(
-            ok(csi.query_chunks(0, HALF + 16_384, HALF + 20_000)),
-            vec![chunk(0x150, 0x240)]
+            assert_query_matches_oracle(&csi, &records, HALF + 16_384, HALF + 20_000),
+            vec![
+                chunk(0x150, 0x190),
+                chunk(0x250, 0x300),
+                chunk(0x310, 0x380),
+            ]
         );
-        // (3) Query [2^26 + 32768, 2^26 + 40000): leaf 8779 is absent, so min_off walks up to
-        //     ancestor bin 2 (loffset=0x100), pruning Record A (0x010..0x040) while keeping
-        //     Record B (0x100..0x140) and Record D (0x160..0x240).
+        // (3) Absent leaf 8780: sibling walk steps left 8780 -> 8779 (loffset 0x200),
+        //     pruning Record A (0x010..0x040) even though ancestor bin 137 has loffset 0x010.
         assert_eq!(
-            ok(csi.query_chunks(0, HALF + 32_768, HALF + 40_000)),
-            vec![chunk(0x100, 0x140), chunk(0x160, 0x240)]
+            assert_query_matches_oracle(&csi, &records, HALF + 49_152, HALF + 60_000),
+            vec![chunk(0x250, 0x300), chunk(0x310, 0x380)]
         );
         // (4) Querying past the index span (2^29) returns empty.
-        assert!(ok(csi.query_chunks(0, 1 << 29, (1 << 29) + 100)).is_empty());
+        assert!(assert_query_matches_oracle(&csi, &records, 1 << 29, (1 << 29) + 100).is_empty());
         assert!(reg2bins(1 << 29, (1 << 29) + 100, 14, 5).is_empty());
+    }
+
+    #[test]
+    fn query_sibling_walk_ascends_parent_and_steps_to_interior_sibling() {
+        // min_shift=3 (leaf size 8), depth=2 (level-1 size 64, span 512):
+        // - R0: [0, 65)    at 0x010..0x040 -> root bin 0 (crosses 64; does not touch bin 3).
+        // - R1: [128, 140) at 0x100..0x140 -> level-1 bin 3 [128, 192), loffset=0x100.
+        // - R2: [200, 260) at 0x200..0x240 -> root bin 0 (crosses 256).
+        let records = [
+            SynthRecord {
+                start: 0,
+                end: 65,
+                voff_beg: 0x010,
+                voff_end: 0x040,
+            },
+            SynthRecord {
+                start: 128,
+                end: 140,
+                voff_beg: 0x100,
+                voff_end: 0x140,
+            },
+            SynthRecord {
+                start: 200,
+                end: 260,
+                voff_beg: 0x200,
+                voff_end: 0x240,
+            },
+        ];
+        let csi = build_synthetic_csi(3, 2, &records);
+        let present_ids: Vec<u32> = csi.refs[0].bins.iter().map(|b| b.id).collect();
+        assert_eq!(present_ids, vec![0, 3]);
+        // Query [200, 220) starts in absent leaf 34 (child of absent bin 4):
+        // walk is 34 -> 33 -> ascend to 4 -> interior sibling 3 (loffset 0x100),
+        // pruning R0 (0x010..0x040) while keeping R2 (0x200..0x240).
+        assert_eq!(min_offset_for_beg(&csi.refs[0].bins, 200, 3, 2), vo(0x100));
+        assert_eq!(
+            assert_query_matches_oracle(&csi, &records, 200, 220),
+            vec![chunk(0x200, 0x240)]
+        );
+        // Empty reference (root bin 0 absent) returns VirtualOffset(0) and empty chunks.
+        let empty = build_synthetic_csi(3, 2, &[]);
+        assert_eq!(min_offset_for_beg(&empty.refs[0].bins, 200, 3, 2), vo(0));
+        assert!(assert_query_matches_oracle(&empty, &[], 200, 220).is_empty());
+    }
+
+    #[test]
+    fn max_span_boundary_min_shift_32_depth_10_round_trip_reg2bins_and_query() {
+        const SPAN: u64 = 1_u64 << 62;
+        const LEAF: u64 = 1_u64 << 32;
+        assert_eq!(bin_limit(10), 1_227_133_513);
+        assert_eq!(pseudo_bin(10), 1_227_133_514);
+        assert_eq!(
+            reg2bins(0, 1, 32, 10),
+            vec![
+                0,
+                1,
+                9,
+                73,
+                585,
+                4_681,
+                37_449,
+                299_593,
+                2_396_745,
+                19_173_961,
+                153_391_689,
+            ]
+        );
+        let top_end_bins = vec![
+            0,
+            8,
+            72,
+            584,
+            4_680,
+            37_448,
+            299_592,
+            2_396_744,
+            19_173_960,
+            153_391_688,
+            1_227_133_512,
+        ];
+        assert_eq!(reg2bins(SPAN - 1, SPAN, 32, 10), top_end_bins);
+        assert_eq!(reg2bins(SPAN - 1, u64::MAX, 32, 10), top_end_bins);
+        assert!(reg2bins(SPAN, SPAN + 1, 32, 10).is_empty());
+
+        let records = [
+            SynthRecord {
+                start: 0,
+                end: (1_u64 << 61) + 10,
+                voff_beg: 0x010,
+                voff_end: 0x040,
+            },
+            SynthRecord {
+                start: SPAN - 3 * LEAF,
+                end: SPAN - 2 * LEAF,
+                voff_beg: 0x100,
+                voff_end: 0x140,
+            },
+            SynthRecord {
+                start: SPAN - 2 * LEAF,
+                end: SPAN - LEAF,
+                voff_beg: 0x200,
+                voff_end: 0x240,
+            },
+            SynthRecord {
+                start: SPAN - 2 * LEAF + 100,
+                end: SPAN,
+                voff_beg: 0x250,
+                voff_end: 0x290,
+            },
+        ];
+        let mut csi = build_synthetic_csi(32, 10, &records);
+        csi.aux = b"span62-d10".to_vec();
+        csi.n_no_coor = Some(99);
+        let bytes = ok(write_csi(&csi));
+        let back = ok(read_csi(&bytes));
+        assert_eq!(back, csi);
+
+        assert_eq!(
+            assert_query_matches_oracle(&back, &records, 0, 100),
+            vec![chunk(0x010, 0x040)]
+        );
+        // Last leaf 1_227_133_512 is absent; sibling walk hits 1_227_133_511 (loffset 0x200),
+        // pruning the early root chunk 0x010..0x040 while keeping level-9 record 0x250..0x290.
+        assert_eq!(
+            assert_query_matches_oracle(&back, &records, SPAN - 10, SPAN),
+            vec![chunk(0x250, 0x290)]
+        );
+        assert_eq!(
+            assert_query_matches_oracle(&back, &records, SPAN - 3 * LEAF, SPAN - 2 * LEAF),
+            vec![chunk(0x100, 0x140), chunk(0x250, 0x290)]
+        );
+        assert!(assert_query_matches_oracle(&back, &records, SPAN, SPAN + 1).is_empty());
+    }
+
+    #[test]
+    fn max_span_boundary_min_shift_59_depth_1_round_trip_reg2bins_and_query() {
+        const SPAN: u64 = 1_u64 << 62;
+        const LEAF: u64 = 1_u64 << 59;
+        assert_eq!(bin_limit(1), 9);
+        assert_eq!(pseudo_bin(1), 10);
+        assert_eq!(reg2bins(0, 1, 59, 1), vec![0, 1]);
+        assert_eq!(reg2bins(LEAF - 1, LEAF + 1, 59, 1), vec![0, 1, 2]);
+        assert_eq!(reg2bins(SPAN - 1, SPAN, 59, 1), vec![0, 8]);
+        assert_eq!(reg2bins(SPAN - 1, u64::MAX, 59, 1), vec![0, 8]);
+        assert_eq!(reg2bins(0, SPAN, 59, 1), vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(reg2bins(SPAN, SPAN + 1, 59, 1).is_empty());
+
+        let records = [
+            SynthRecord {
+                start: 0,
+                end: LEAF + 10,
+                voff_beg: 0x010,
+                voff_end: 0x040,
+            },
+            SynthRecord {
+                start: 2 * LEAF,
+                end: 3 * LEAF - 10,
+                voff_beg: 0x100,
+                voff_end: 0x140,
+            },
+            SynthRecord {
+                start: 5 * LEAF,
+                end: 6 * LEAF,
+                voff_beg: 0x200,
+                voff_end: 0x240,
+            },
+            SynthRecord {
+                start: 6 * LEAF + 10,
+                end: SPAN,
+                voff_beg: 0x250,
+                voff_end: 0x300,
+            },
+        ];
+        let mut csi = build_synthetic_csi(59, 1, &records);
+        csi.aux = b"span62-d1".to_vec();
+        csi.n_no_coor = Some(42);
+        let bytes = ok(write_csi(&csi));
+        let back = ok(read_csi(&bytes));
+        assert_eq!(back, csi);
+
+        assert_eq!(
+            assert_query_matches_oracle(&back, &records, 0, 100),
+            vec![chunk(0x010, 0x040), chunk(0x250, 0x300)]
+        );
+        assert_eq!(
+            assert_query_matches_oracle(&back, &records, 2 * LEAF, 2 * LEAF + 100),
+            vec![chunk(0x100, 0x140), chunk(0x250, 0x300)]
+        );
+        // Absent leaf 8 walks 8 -> 7 -> 6 (loffset 0x200), pruning 0x010..0x040.
+        assert_eq!(
+            assert_query_matches_oracle(&back, &records, 7 * LEAF, SPAN),
+            vec![chunk(0x250, 0x300)]
+        );
+        assert!(assert_query_matches_oracle(&back, &records, SPAN, SPAN + 1).is_empty());
     }
 
     #[test]
@@ -1483,6 +1885,166 @@ mod tests {
         use super::*;
         use proptest::prelude::*;
 
+        fn arb_geometry() -> impl Strategy<Value = (u8, u8)> {
+            (1_u8..=10_u8).prop_flat_map(|depth| {
+                let max_shift = (62 - 3 * depth).min(59);
+                (1_u8..=max_shift, Just(depth))
+            })
+        }
+
+        fn arb_chunk() -> impl Strategy<Value = Chunk> {
+            (any::<u64>(), any::<u64>()).prop_map(|(a, b)| Chunk {
+                begin: VirtualOffset(a.min(b)),
+                end: VirtualOffset(a.max(b)),
+            })
+        }
+
+        fn arb_metadata() -> impl Strategy<Value = RefMetadata> {
+            (any::<u64>(), any::<u64>(), any::<u64>(), any::<u64>()).prop_map(
+                |(a, b, n_mapped, n_unmapped)| RefMetadata {
+                    ref_beg: VirtualOffset(a.min(b)),
+                    ref_end: VirtualOffset(a.max(b)),
+                    n_mapped,
+                    n_unmapped,
+                },
+            )
+        }
+
+        fn arb_ref_index(depth: u8) -> impl Strategy<Value = CsiRefIndex> {
+            let limit = bin_limit(depth);
+            let raw_bin = (
+                0..limit,
+                any::<u64>(),
+                proptest::collection::vec(arb_chunk(), 0..6),
+            );
+            (
+                proptest::collection::vec(raw_bin, 0..8),
+                proptest::option::of(arb_metadata()),
+            )
+                .prop_map(|(raw_bins, metadata)| {
+                    let mut seen = BTreeSet::new();
+                    let bins = raw_bins
+                        .into_iter()
+                        .filter(|(id, _, _)| seen.insert(*id))
+                        .map(|(id, loff, chunks)| CsiBin {
+                            id,
+                            loffset: VirtualOffset(loff),
+                            chunks,
+                        })
+                        .collect();
+                    CsiRefIndex { bins, metadata }
+                })
+        }
+
+        fn arb_csi() -> impl Strategy<Value = Csi> {
+            arb_geometry().prop_flat_map(|(min_shift, depth)| {
+                (
+                    Just(min_shift),
+                    Just(depth),
+                    proptest::collection::vec(any::<u8>(), 0..64),
+                    proptest::collection::vec(arb_ref_index(depth), 0..4),
+                    proptest::option::of(any::<u64>()),
+                )
+                    .prop_map(|(min_shift, depth, aux, refs, n_no_coor)| Csi {
+                        min_shift,
+                        depth,
+                        aux,
+                        refs,
+                        n_no_coor,
+                    })
+            })
+        }
+
+        fn scale_to_span(raw: u16, limit: u64) -> u64 {
+            if limit <= 1 {
+                return 0;
+            }
+            let scaled = (u128::from(raw) * u128::from(limit)) >> 16;
+            u64::try_from(scaled).unwrap_or(0)
+        }
+
+        fn build_oracle_records(
+            base: u64,
+            cluster: u64,
+            span: u64,
+            raw_records: Vec<(u16, u16, bool)>,
+            root_spanner_end: Option<u64>,
+        ) -> Vec<SynthRecord> {
+            let mut intervals: Vec<(u64, u64, bool)> = raw_records
+                .into_iter()
+                .map(|(start_raw, len_raw, touching)| {
+                    let start = base + scale_to_span(start_raw, cluster);
+                    let avail = span - start;
+                    let len = scale_to_span(len_raw, cluster.min(avail)) + 1;
+                    (start, start + len, touching)
+                })
+                .collect();
+            if let Some(end) = root_spanner_end {
+                intervals.push((0, end, false));
+            }
+            intervals.sort_unstable_by_key(|&(start, end, _)| (start, end));
+            let mut records = Vec::with_capacity(intervals.len());
+            let mut cursor: u64 = 0x10;
+            for (start, end, touching) in intervals {
+                let voff_beg = cursor;
+                let voff_end = voff_beg + 0x20;
+                records.push(SynthRecord {
+                    start,
+                    end,
+                    voff_beg,
+                    voff_end,
+                });
+                cursor = if touching { voff_end } else { voff_end + 0x10 };
+            }
+            records
+        }
+
+        #[derive(Debug)]
+        struct OracleCase {
+            min_shift: u8,
+            depth: u8,
+            records: Vec<SynthRecord>,
+            q_beg: u64,
+            q_end: u64,
+        }
+
+        fn arb_oracle_case() -> impl Strategy<Value = OracleCase> {
+            (
+                arb_geometry(),
+                any::<u16>(),
+                proptest::collection::vec((any::<u16>(), any::<u16>(), any::<bool>()), 0..20),
+                any::<u16>(),
+                any::<u16>(),
+                any::<bool>(),
+            )
+                .prop_map(
+                    |((min_shift, depth), anchor_raw, raw_records, qa_raw, qb_raw, spanner)| {
+                        let top = u32::from(min_shift) + 3 * u32::from(depth);
+                        let span = 1_u64 << top;
+                        let leaf = 1_u64 << u32::from(min_shift);
+                        let cluster = leaf.saturating_mul(64).min(span);
+                        let max_base = span - cluster;
+                        let base = if max_base == 0 {
+                            0
+                        } else {
+                            scale_to_span(anchor_raw, max_base + 1)
+                        };
+                        let qa = base + scale_to_span(qa_raw, cluster);
+                        let qb = base + scale_to_span(qb_raw, cluster);
+                        let spanner_end = spanner.then_some(qb + 1);
+                        let records =
+                            build_oracle_records(base, cluster, span, raw_records, spanner_end);
+                        OracleCase {
+                            min_shift,
+                            depth,
+                            records,
+                            q_beg: qa.min(qb),
+                            q_end: qa.max(qb) + 1,
+                        }
+                    },
+                )
+        }
+
         proptest! {
             #[test]
             fn read_csi_never_panics_on_arbitrary_bytes(data in proptest::collection::vec(any::<u8>(), 0..256)) {
@@ -1495,6 +2057,25 @@ mod tests {
                 payload.extend_from_slice(&tail);
                 let compressed = bgzf::compress(&payload);
                 let _ = read_csi(&compressed);
+            }
+
+            #[test]
+            fn write_csi_then_read_csi_round_trips(csi in arb_csi()) {
+                let bytes = ok(write_csi(&csi));
+                let decoded = ok(read_csi(&bytes));
+                prop_assert_eq!(&decoded, &csi);
+                prop_assert_eq!(ok(write_csi(&decoded)), bytes);
+            }
+
+            #[test]
+            fn query_chunks_matches_brute_force_oracle(case in arb_oracle_case()) {
+                let csi = build_synthetic_csi(case.min_shift, case.depth, &case.records);
+                let round = ok(read_csi(&ok(write_csi(&csi))));
+                prop_assert_eq!(&round, &csi);
+                assert_query_matches_oracle(&round, &case.records, case.q_beg, case.q_end);
+                assert_query_matches_oracle(&round, &case.records, case.q_beg, case.q_beg);
+                let span = 1_u64 << (u32::from(case.min_shift) + 3 * u32::from(case.depth));
+                assert_query_matches_oracle(&round, &case.records, span, span + 1);
             }
         }
     }
