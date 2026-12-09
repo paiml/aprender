@@ -369,7 +369,13 @@ pub mod qwen4_exp;
 pub mod qwen4_exp_attn;
 /// `qwen4_exp` gated norm, n-gram embedding and PLE (#7175)
 pub mod qwen4_exp_embed;
+/// Qwen 4 Gated DeltaNet (GDN) pure-fp32 CPU reference: recurrent step, exact chunkwise prefill, padded batch and causal conv1d (#8269)
+pub mod qwen4_gdn_cpu;
 pub mod qwen4_hc_cpu;
+/// QWEN4-001 P1 per-request decode state: GDN/QSA state, n-gram/PLE, slot pool (#8265)
+pub mod qwen4_p1_state;
+/// `qwen4` scale-sensitive parity metrics and the CPU reference MoE router (QWEN4-001 §4, §7.2, §7.4).
+pub mod qwen4_parity;
 pub mod qwen4_qsa_ref;
 #[cfg(feature = "server")]
 pub mod registry;

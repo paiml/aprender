@@ -1,0 +1,40 @@
+# Contract BIO-RT-001: read/write round-trip for every bio format.
+# Source: docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md (Part I, section 8.3)
+
+contract_id: BIO-RT-001
+version: 1.0.0
+status: PROPOSED
+statement: "Within each read/write format, decode(write(decode(x))) equals decode(x) under canonical tag and NaN equivalence; cross-family lossy conversions are excluded"
+checked_by: "Round-trip suite over golden fixtures and generated inputs"
+planted_defect: "A writer that drops one optional tag"
+spec_ref: "docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md#8.3"
+bound_modules:
+  - crates/aprender-bio/src/fasta.rs
+  - crates/aprender-bio/src/fastq.rs
+
+metadata:
+  version: "1.0.0"
+  created: "2026-12-09"
+  author: "PAIML Engineering"
+  kind: "schema"
+  layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
+  description: "Round-trip identity for every read+write bio format. A format without this contract fails the shape check."
+
+equations:
+  roundtrip:
+    description: "Decode after write-then-decode is a fixed point"
+    formula: "decode(write(decode(x))) == decode(x)"
+
+falsification_tests:
+  - id: FALSIFY-BIO-RT-001
+    description: "Writer that drops one optional tag breaks the round trip"
+    test: "planted: writer omits one optional tag; round-trip suite must go red"
+    prediction: "decode(write(decode(x))) differs from decode(x) on the tagged fixture"
+    if_fails: "Optional tags are silently lost on write"
+  - id: FALSIFY-BIO-RT-002
+    description: "Canonical NaN and tag equivalence accepted; real differences rejected"
+    test: "round-trip suite over golden fixtures"
+    prediction: "every golden fixture is a fixed point under canonical equivalence"
+    if_fails: "Writer changes record content beyond canonical equivalence"

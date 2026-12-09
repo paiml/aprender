@@ -1292,10 +1292,10 @@ matrix:
 algorithm:
   method: "grasp"
   params:
-rcl_size: 3
-restarts: 10
-two_opt: true
-seed: 42
+    rcl_size: 3
+    restarts: 10
+    two_opt: true
+    seed: 42
 "#;
 
 // Full 20-city California instance from file
