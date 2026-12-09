@@ -1,0 +1,110 @@
+# Contract BIO-EDIT-001: exact unit-cost edit distance and bounded edit distance.
+# Source: docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md (Part I, section 6)
+# Truth: crates/aprender-bio/src/sequence_distance.rs
+
+contract_id: BIO-EDIT-001
+version: 1.0.0
+status: PROPOSED
+statement: "edit_distance(a, b) equals the naive Wagner-Fischer distance, and bounded_edit_distance(a, b, k) equals Some(d) iff d <= k, otherwise None"
+checked_by: "proptest equivalence against naive_edit_distance, plus word-boundary and hand-worked tests"
+planted_defect: "A multi-word kernel that drops the horizontal carry between 64-bit blocks; a bounded kernel that returns Some(d) for d > k"
+spec_ref: "docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md#6"
+bound_modules:
+  - crates/aprender-bio/src/sequence_distance.rs
+
+metadata:
+  version: "1.0.0"
+  created: "2026-12-09"
+  author: "PAIML Engineering"
+  kind: "schema"
+  layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
+    - "Myers, G. (1999). A fast bit-vector algorithm for approximate string matching based on dynamic programming. JACM 46(3)."
+  description: "Unit-cost Levenshtein edit distance (insert, delete, substitute each cost 1) over byte slices, exact and bounded. Pure, deterministic, panic-free."
+
+equations:
+  exact_equals_reference:
+    description: "edit_distance returns the naive O(M*N) Wagner-Fischer distance for every input, single-word (pattern <= 64) and multi-word (pattern > 64)"
+    formula: "edit_distance(a, b) == naive_edit_distance(a, b)"
+  symmetry:
+    description: "The distance does not depend on argument order (the kernel swaps so the shorter slice is the pattern)"
+    formula: "edit_distance(a, b) == edit_distance(b, a)"
+  empty_boundary:
+    description: "Distance to the empty sequence is the length of the other sequence"
+    formula: "edit_distance(empty, t) == |t| and edit_distance(s, empty) == |s|"
+  bounded_contract:
+    description: "bounded_edit_distance is the exact distance gated by the threshold"
+    formula: "bounded_edit_distance(a, b, k) == (d <= k ? Some(d) : None), where d = edit_distance(a, b)"
+  length_refusal:
+    description: "O(1) refusal: if the length difference exceeds k the true distance must exceed k, so the kernel returns None without computing"
+    formula: "| |a| - |b| | > k  =>  bounded_edit_distance(a, b, k) == None"
+  zero_threshold:
+    description: "With k = 0 the bounded distance is Some(0) exactly when the inputs are equal"
+    formula: "bounded_edit_distance(a, b, 0) == (a == b ? Some(0) : None)"
+
+preconditions:
+  - id: PRE-EDIT-001
+    description: "Inputs are arbitrary byte slices; no alphabet restriction. Empty slices are valid."
+    enforced_by: "edit_distance, bounded_edit_distance (byte-indexed peq tables of size 256)"
+  - id: PRE-EDIT-002
+    description: "Single-word path is used only for 1 <= pattern.len() <= 64; the empty pattern is answered before dispatch"
+    enforced_by: "edit_distance (pattern.is_empty() early return; pattern.len() <= 64 dispatch to myers_single_word)"
+  - id: PRE-EDIT-003
+    description: "Multi-word path is used only for pattern.len() > 64, with n_blocks = ceil(m / 64)"
+    enforced_by: "edit_distance dispatch to myers_multi_word"
+  - id: PRE-EDIT-004
+    description: "The banded path is used only when max_distance < shorter.len(); otherwise the exact kernel answers"
+    enforced_by: "bounded_edit_distance (max_distance >= shorter.len() branch)"
+
+refusals:
+  - id: REF-EDIT-001
+    description: "bounded_edit_distance returns None (not a panic) when the true distance exceeds max_distance"
+    returns: "None"
+  - id: REF-EDIT-002
+    description: "bounded_edit_distance returns None when the length difference alone exceeds max_distance"
+    returns: "None"
+  - id: REF-EDIT-003
+    description: "The banded DP aborts early when every cell of a row exceeds max_distance"
+    returns: "None (from banded_levenshtein)"
+
+falsification_tests:
+  - id: FALSIFY-BIO-EDIT-001
+    description: "Exact distance matches the naive Wagner-Fischer reference across single-word and multi-word lengths, in both argument orders"
+    test: "sequence_distance::tests::edit_and_bounded_distance_match_naive_reference_across_single_and_multi_word (proptest, inputs 0..160 bytes over ACGTN)"
+    prediction: "edit_distance(a, b) == naive_edit_distance(a, b) == edit_distance(b, a) for every generated pair"
+    if_fails: "The bit-parallel recurrence or block carry is wrong for some input shape"
+  - id: FALSIFY-BIO-EDIT-002
+    description: "Block boundaries at 63, 64, 65, 127, 128, 129 and 195 bytes agree with the naive reference, including the bounded threshold edge k = expected and k = expected - 1"
+    test: "sequence_distance::tests::word_boundaries_63_64_65_127_128_129_match_naive_dp"
+    prediction: "edit_distance equals the naive distance at every listed length; bounded returns Some at k = d and None at k = d - 1"
+    if_fails: "A carry or block-seam error appears exactly at a 64-bit word boundary"
+  - id: FALSIFY-BIO-EDIT-003
+    description: "Hand-worked examples, empty boundaries, and the k = 0 and length-refusal cases hold"
+    test: "sequence_distance::tests::hand_worked_examples_and_empty_boundaries"
+    prediction: "edit_distance(kitten, sitting) == 3; bounded(kitten, sitting, 2) == None; bounded(ACGT, ACGA, 0) == None; bounded(empty, ACGT, 3) == None"
+    if_fails: "A boundary case (empty input, k = 0, or length refusal) returns the wrong value"
+  - id: FALSIFY-BIO-EDIT-004
+    description: "Planted defect: multi-word kernel drops the horizontal carry between blocks; the boundary and proptest tests must go red"
+    test: "planted (not executed in this PR): mutate myers_multi_word so ph_in and mh_in are fixed at 1 and 0; expect word_boundaries_63_64_65_127_128_129_match_naive_dp and the proptest to fail"
+    prediction: "For a pattern longer than 64 bytes, the computed distance differs from the naive reference for some input"
+    if_fails: "Cross-block carry is not propagated; the kernel is wrong for every sequence longer than 64 bytes"
+  - id: FALSIFY-BIO-EDIT-005
+    description: "Planted defect: bounded kernel returns Some(d) for d > k; the threshold tests must go red"
+    test: "planted (not executed in this PR): replace the final (dist <= max_distance).then_some(dist) with Some(dist); expect hand_worked_examples_and_empty_boundaries (bounded(kitten, sitting, 2) == None) and the proptest bounded assertion to fail"
+    prediction: "bounded_edit_distance(kitten, sitting, 2) returns Some(3) instead of None"
+    if_fails: "Threshold gate is missing; callers would accept over-threshold matches"
+
+proof_obligations:
+  - id: PO-EDIT-001
+    property: "Equivalence to the naive reference"
+    status: "tested"
+    evidence: "FALSIFY-BIO-EDIT-001, FALSIFY-BIO-EDIT-002"
+  - id: PO-EDIT-002
+    property: "Threshold gate"
+    status: "tested"
+    evidence: "FALSIFY-BIO-EDIT-002, FALSIFY-BIO-EDIT-003"
+  - id: PO-EDIT-003
+    property: "Panic-freedom on all byte inputs"
+    status: "stated, not separately tested in sequence_distance.rs"
+    evidence: "module doc claims panic-free; no dedicated test exists"
