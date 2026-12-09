@@ -112,7 +112,7 @@ mod tests {
         for (deltas, n) in cases {
             let events = message_events("id", "m", 1, deltas, "end_turn", 1);
             let mut expected = vec!["message_start", "content_block_start"];
-            expected.extend(std::iter::repeat("content_block_delta").take(n));
+            expected.extend(std::iter::repeat_n("content_block_delta", n));
             expected.extend(["content_block_stop", "message_delta", "message_stop"]);
             assert_eq!(names(&events), expected, "deltas={n}");
         }
@@ -124,10 +124,33 @@ mod tests {
             name: "content_block_stop",
             data: json!({"type": "content_block_stop", "index": 0}),
         };
+        // Compare against the serializer's own output so the test does not
+        // depend on serde_json's map key order (sorted or insertion, per feature
+        // unification in the workspace graph).
         assert_eq!(
             event.to_sse(),
-            "event: content_block_stop\ndata: {\"index\":0,\"type\":\"content_block_stop\"}\n\n"
+            format!(
+                "event: content_block_stop\ndata: {}\n\n",
+                serde_json::to_string(&event.data).expect("serialize")
+            )
         );
+    }
+
+    #[test]
+    fn message_start_and_delta_payloads_carry_their_fields() {
+        let events = message_events("msg_9", "claude-x", 7, &["a"], "max_tokens", 4);
+        let start = &events[0].data["message"];
+        assert_eq!(start["id"], "msg_9");
+        assert_eq!(start["model"], "claude-x");
+        assert_eq!(start["usage"]["input_tokens"], 7);
+        assert_eq!(start["usage"]["output_tokens"], 0);
+        assert_eq!(start["content"], json!([]));
+        assert!(start["stop_reason"].is_null());
+
+        let delta = &events[events.len() - 2];
+        assert_eq!(delta.name, "message_delta");
+        assert_eq!(delta.data["delta"]["stop_reason"], "max_tokens");
+        assert_eq!(delta.data["usage"]["output_tokens"], 4);
     }
 
     #[test]
