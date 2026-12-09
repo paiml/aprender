@@ -5,6 +5,7 @@ pub mod bai;
 pub mod bcf;
 pub mod bed;
 pub mod bgzf;
+pub mod csi;
 pub mod fasta;
 pub mod fastq;
 pub mod gff;
