@@ -230,7 +230,7 @@ pub struct ExtractInput<'a> {
     pub contracts: &'a BTreeMap<String, ContractCheck>,
     /// External tool manifests (Phase 3; may be empty in Phases 1–2).
     pub tools: &'a [ToolManifestSummary],
-    /// Optional `apr-notebook.toml` allow-list (adds `nb:AllowedTool` and `nb:versions`).
+    /// Optional `apr-notebook.toml` allow-list (adds `nb:AllowedTool` and `nb:allowedVersions`).
     pub config: Option<&'a ComplyConfig>,
     /// Optional parsed pinned config objects keyed by reference (`inputs.<id>`), used to lift
     /// `nb:seed`, `nb:integrator`, and `nb:simKind` when `with.config` points to a pinned input.
@@ -387,6 +387,7 @@ fn extract_steps(
     input_nodes: &BTreeMap<String, String>,
     output_nodes: &BTreeMap<(String, String), String>,
 ) {
+    let step_ids: BTreeSet<&str> = input.notebook.steps.iter().map(|s| s.id.as_str()).collect();
     for (idx, step) in input.notebook.steps.iter().enumerate() {
         let s_iri = step_iri(nb_iri, &step.id);
         let s_subj = Subject::Iri(s_iri.clone());
@@ -416,7 +417,16 @@ fn extract_steps(
                 Object::iri(contract_iri(contract)),
             );
         }
-        emit_step_params(g, &s_subj, idx, step, manifest, input_nodes, output_nodes);
+        emit_step_params(
+            g,
+            &s_subj,
+            idx,
+            step,
+            manifest,
+            &step_ids,
+            input_nodes,
+            output_nodes,
+        );
         emit_lifted_params(g, &s_subj, step, input.pinned_configs);
         emit_step_outputs(
             g,
@@ -475,30 +485,39 @@ fn external_tool_name(step: &Step) -> Option<&str> {
     ext.as_object()?.get("tool")?.as_str()
 }
 
-fn param_is_ref_like(spec: Option<&ParamSpec>, val: &Value) -> bool {
+fn is_known_scope_ref(raw: &str, step_ids: &BTreeSet<&str>) -> bool {
+    parse_ref(raw).is_some_and(|(scope, _)| scope == "inputs" || step_ids.contains(scope))
+}
+
+fn param_is_ref_like(spec: Option<&ParamSpec>, val: &Value, step_ids: &BTreeSet<&str>) -> bool {
     if let Some(s) = spec {
         return s.ty == ParamType::Ref
             || (s.ty == ParamType::List && s.items == Some(ParamType::Ref))
             || (s.ty == ParamType::Config && val.is_string());
     }
     match val {
-        Value::String(s) => parse_ref(s).is_some(),
+        Value::String(s) => is_known_scope_ref(s, step_ids),
         Value::Array(items) => {
             !items.is_empty()
                 && items
                     .iter()
                     .all(|v| v.as_str().is_some_and(|s| parse_ref(s).is_some()))
+                && items
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|s| is_known_scope_ref(s, step_ids)))
         }
         _ => false,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_step_params(
     g: &mut ExtractedGraph,
     s_subj: &Subject,
     step_idx: usize,
     step: &Step,
     manifest: Option<&PrimitiveManifest>,
+    step_ids: &BTreeSet<&str>,
     input_nodes: &BTreeMap<String, String>,
     output_nodes: &BTreeMap<(String, String), String>,
 ) {
@@ -510,7 +529,7 @@ fn emit_step_params(
         g.insert(p_subj.clone(), nb_term("key"), Object::string(key));
 
         let spec = manifest.and_then(|m| m.params.get(key));
-        if param_is_ref_like(spec, val) {
+        if param_is_ref_like(spec, val, step_ids) {
             emit_ref_param(g, &p_subj, val, input_nodes, output_nodes);
         } else {
             g.insert(p_subj, nb_term("value"), json_to_object(val));
@@ -596,21 +615,22 @@ fn emit_lifted_params(
         .as_deref()
         .is_some_and(|p| p.starts_with("sim."));
     if is_sim {
-        let integrator = step
-            .params
-            .get("integrator")
-            .and_then(Value::as_str)
-            .or_else(|| config_val.and_then(lift_config_integrator));
+        let integrator = match step.params.get("integrator") {
+            Some(v) => v.as_str(),
+            None => config_val.and_then(lift_config_integrator),
+        };
         if let Some(name) = integrator {
             g.insert(s_subj.clone(), nb_term("integrator"), Object::string(name));
         }
 
-        let sim_kind = step
+        let sim_kind = match step
             .params
             .get("sim_kind")
             .or_else(|| step.params.get("kind"))
-            .and_then(Value::as_str)
-            .or_else(|| config_val.and_then(lift_config_sim_kind));
+        {
+            Some(v) => v.as_str(),
+            None => config_val.and_then(lift_config_sim_kind),
+        };
         if let Some(kind) = sim_kind {
             g.insert(s_subj.clone(), nb_term("simKind"), Object::string(kind));
         }
@@ -656,6 +676,12 @@ fn emit_step_outputs(
     }
 }
 
+/// Emit output RDF classes (`nb:FloatOutput`, `nb:MetricOutput`, `nb:FrameSetOutput`) using the
+/// authoritative manifest spec when registered, falling back to the notebook's `compare` field
+/// when unregistered. Because [`emit_output_fields`] still emits the notebook's own `nb:compare`
+/// literal verbatim, a manifest-vs-notebook mismatch (e.g. manifest `float` with notebook
+/// `compare: bytes`) produces both `rdf:type nb:FloatOutput` and `nb:compare "bytes"` so
+/// downstream ontology shapes can flag the contradiction.
 fn emit_output_classes(
     g: &mut ExtractedGraph,
     o_subj: &Subject,

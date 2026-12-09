@@ -193,7 +193,6 @@ record:
         pinned_configs: &pinned_configs,
     });
     assert!(!g.is_empty());
-    assert_eq!(g.len(), g.triples().len());
 
     let nb_iri = format!("{NB_NS}notebook/cohort-1");
     let nb_subj = Subject::Iri(nb_iri.clone());
@@ -537,14 +536,12 @@ record:
         Object::boolean(true),
     ));
 
-    // Deterministic canonical N-Triples output
-    let nt1 = g.to_ntriples();
-    let nt2 = g.to_ntriples();
-    assert_eq!(nt1, nt2);
-    assert_eq!(nt1.lines().count(), g.len());
-    assert!(nt1.contains("^^<http://www.w3.org/2001/XMLSchema#integer> ."));
-    assert!(nt1.contains("^^<http://www.w3.org/2001/XMLSchema#boolean> ."));
-    assert!(nt1.contains("^^<http://www.w3.org/2001/XMLSchema#double> ."));
+    // Canonical N-Triples output has one line per triple and emits all three XSD datatypes
+    let nt = g.to_ntriples();
+    assert_eq!(nt.lines().count(), g.len());
+    assert!(nt.contains("^^<http://www.w3.org/2001/XMLSchema#integer> ."));
+    assert!(nt.contains("^^<http://www.w3.org/2001/XMLSchema#boolean> ."));
+    assert!(nt.contains("^^<http://www.w3.org/2001/XMLSchema#double> ."));
 }
 
 #[test]
@@ -561,7 +558,7 @@ steps:
     primitive: sim.run
     with:
       config: inputs.cfg
-      direct_bad: missing.out
+      direct_bad: inputs.missing
       mixed_refs: [inputs.cfg, ghost.out]
       empty_arr: []
     outputs:
@@ -594,6 +591,9 @@ steps:
       - id: bad_fps
         metric:
           fps: "fast"
+      - id: float_fps
+        metric:
+          fps: 24.5
 "#;
     let nb = Notebook::from_yaml_str(nb_yaml).expect("draft nb");
     let reg = full_registry();
@@ -684,7 +684,7 @@ steps:
         &g,
         p_direct_bad,
         &nb_term("readsUnresolved"),
-        Object::string("missing.out"),
+        Object::string("inputs.missing"),
     ));
     let p_mixed = Subject::Blank("p_0_3".into());
     assert!(has(
@@ -764,6 +764,16 @@ steps:
         bad_fps_out,
         &nb_term("fps"),
         Object::string("fast")
+    ));
+    let float_fps_out = Subject::Iri(format!("{nb_iri}/step/s5/output/float_fps"));
+    assert!(has(
+        &g,
+        float_fps_out,
+        &nb_term("fps"),
+        Object::Literal {
+            value: "2.45E1".into(),
+            datatype: Some(XSD_DOUBLE.into()),
+        },
     ));
 
     // N-Triples literal escaping for \n, \r, \t, \", \\, and control char U+0007
@@ -893,4 +903,190 @@ fn xsd_double_canonical_lexical_forms_cover_finite_and_non_finite() {
             "xsd:double lexical form mismatch for {input:?}"
         );
     }
+}
+
+#[test]
+fn ntriples_canonical_order_is_independent_of_insertion_order() {
+    let triples = vec![
+        (
+            Subject::Iri(format!("{NB_NS}notebook/z")),
+            RDF_TYPE.to_string(),
+            Object::iri(nb_term("Notebook")),
+        ),
+        (
+            Subject::Iri(format!("{NB_NS}notebook/a")),
+            nb_term("version"),
+            Object::integer(1),
+        ),
+        (
+            Subject::Blank("p_0_1".into()),
+            nb_term("value"),
+            Object::double(0.25),
+        ),
+        (
+            Subject::Blank("p_0_0".into()),
+            nb_term("key"),
+            Object::string("alpha"),
+        ),
+        (
+            Subject::Iri(format!("{NB_NS}notebook/a")),
+            nb_term("hasParam"),
+            Object::blank("p_0_0"),
+        ),
+        (
+            Subject::Iri(format!("{NB_NS}notebook/a")),
+            nb_term("flag"),
+            Object::boolean(true),
+        ),
+    ];
+
+    let mut g_fwd = ExtractedGraph::default();
+    for (s, p, o) in &triples {
+        g_fwd.insert(s.clone(), p.clone(), o.clone());
+    }
+    let mut g_rev = ExtractedGraph::default();
+    for (s, p, o) in triples.iter().rev() {
+        g_rev.insert(s.clone(), p.clone(), o.clone());
+    }
+
+    assert_eq!(g_fwd.len(), 6);
+    assert_eq!(g_rev.len(), 6);
+    assert_eq!(g_fwd.triples(), g_rev.triples());
+    assert_eq!(g_fwd.to_ntriples(), g_rev.to_ntriples());
+    let expected = [
+        format!("<{NB_NS}notebook/a> <{NB_NS}flag> \"true\"^^<{XSD_BOOLEAN}> ."),
+        format!("<{NB_NS}notebook/a> <{NB_NS}hasParam> _:p_0_0 ."),
+        format!("<{NB_NS}notebook/a> <{NB_NS}version> \"1\"^^<{XSD_INTEGER}> ."),
+        format!("<{NB_NS}notebook/z> <{RDF_TYPE}> <{NB_NS}Notebook> ."),
+        format!("_:p_0_0 <{NB_NS}key> \"alpha\" ."),
+        format!("_:p_0_1 <{NB_NS}value> \"2.5E-1\"^^<{XSD_DOUBLE}> ."),
+    ]
+    .join("\n")
+        + "\n";
+    assert_eq!(g_fwd.to_ntriples(), expected);
+}
+
+#[test]
+fn no_spec_dotted_strings_stay_values_and_overrides_and_compare_mismatch_preserved() {
+    let nb_yaml = r#"
+notebook: edge-cases
+version: 1
+state: draft
+inputs:
+  - id: cfg
+    path: cfg.yaml
+steps:
+  - id: producer
+    primitive: sim.run
+    with:
+      config: inputs.cfg
+      integrator: 99
+      sim_kind: 123
+    outputs:
+      - id: trajectory
+        compare: bytes
+  - id: unregistered
+    primitive: custom.op
+    with:
+      a_ver: "v0.77.0"
+      b_file: "data.csv"
+      c_num: "1.5"
+      d_list: ["v0.77.0", "data.csv"]
+      e_bad_in: "inputs.missing"
+      f_bad_step: "producer.missing"
+"#;
+    let nb = Notebook::from_yaml_str(nb_yaml).expect("edge-cases nb");
+    let reg = full_registry();
+    let contracts = BTreeMap::new();
+    let pinned_configs = BTreeMap::from([(
+        "inputs.cfg".to_string(),
+        json!({
+            "integrator": "verlet",
+            "simulation": { "type": "edd_v2_sim" }
+        }),
+    )]);
+    let g = extract_graph(&ExtractInput {
+        notebook: &nb,
+        registry: &reg,
+        contracts: &contracts,
+        tools: &[],
+        config: None,
+        pinned_configs: &pinned_configs,
+    });
+    let nb_iri = format!("{NB_NS}notebook/edge-cases");
+
+    // Non-string direct overrides (`integrator: 99`, `sim_kind: 123`) must NOT fall back to config
+    let prod_subj = Subject::Iri(format!("{nb_iri}/step/producer"));
+    assert!(!has(
+        &g,
+        prod_subj.clone(),
+        &nb_term("integrator"),
+        Object::string("verlet"),
+    ));
+    assert!(!has(
+        &g,
+        prod_subj,
+        &nb_term("simKind"),
+        Object::string("edd_v2_sim"),
+    ));
+
+    // Manifest `float` + notebook `compare: bytes` emits BOTH FloatOutput AND nb:compare "bytes"
+    let traj_subj = Subject::Iri(format!("{nb_iri}/step/producer/output/trajectory"));
+    assert!(has(
+        &g,
+        traj_subj.clone(),
+        RDF_TYPE,
+        Object::iri(nb_term("FloatOutput")),
+    ));
+    assert!(has(
+        &g,
+        traj_subj,
+        &nb_term("compare"),
+        Object::string("bytes"),
+    ));
+
+    // Dotted non-ref strings on unregistered primitive stay plain nb:value literals (NOT Reference)
+    for (idx, expected) in [
+        (0, "v0.77.0"),
+        (1, "data.csv"),
+        (2, "1.5"),
+        (3, r#"["v0.77.0","data.csv"]"#),
+    ] {
+        let p = Subject::Blank(format!("p_1_{idx}"));
+        assert!(has(
+            &g,
+            p.clone(),
+            &nb_term("value"),
+            Object::string(expected)
+        ));
+        assert!(!has(&g, p, RDF_TYPE, Object::iri(nb_term("Reference"))));
+    }
+
+    // Known-scope (`inputs.*` and `<step_id>.*`) refs on unregistered primitive still emit Reference + readsUnresolved
+    let p_bad_in = Subject::Blank("p_1_4".into());
+    assert!(has(
+        &g,
+        p_bad_in.clone(),
+        RDF_TYPE,
+        Object::iri(nb_term("Reference")),
+    ));
+    assert!(has(
+        &g,
+        p_bad_in,
+        &nb_term("readsUnresolved"),
+        Object::string("inputs.missing"),
+    ));
+    let p_bad_step = Subject::Blank("p_1_5".into());
+    assert!(has(
+        &g,
+        p_bad_step.clone(),
+        RDF_TYPE,
+        Object::iri(nb_term("Reference")),
+    ));
+    assert!(has(
+        &g,
+        p_bad_step,
+        &nb_term("readsUnresolved"),
+        Object::string("producer.missing"),
+    ));
 }
