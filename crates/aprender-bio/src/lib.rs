@@ -8,6 +8,7 @@ pub mod bgzf;
 pub mod fasta;
 pub mod fastq;
 pub mod gff;
+pub mod gzi;
 pub mod kmer;
 pub mod sam;
 pub mod seq;
