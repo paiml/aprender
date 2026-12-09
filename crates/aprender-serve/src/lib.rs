@@ -372,6 +372,8 @@ pub mod qwen4_exp_embed;
 /// Qwen 4 Gated DeltaNet (GDN) pure-fp32 CPU reference: recurrent step, exact chunkwise prefill, padded batch and causal conv1d (#8269)
 pub mod qwen4_gdn_cpu;
 pub mod qwen4_hc_cpu;
+/// QWEN4-001 P1 one decoder layer (GDN or QSA) wired from the reference ops (#8079)
+pub mod qwen4_layer_cpu;
 pub mod qwen4_mtp_cpu;
 /// QWEN4-001 P1 per-request decode state: GDN/QSA state, n-gram/PLE, slot pool (#8265)
 pub mod qwen4_p1_state;
