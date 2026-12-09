@@ -729,6 +729,53 @@ pub mod deflate {
                 cnt: 0,
             };
             assert_eq!(read_lengths(&mut r, &cl, 4), Err("BGZF_DEFLATE_TABLE"));
+
+            // Bit 0 emits sym 0, bit 1 selects sym 16 with 2-bit count 00 -> repeats prev 3 times.
+            let mut r_ok = BitReader {
+                data: &[0x02],
+                pos: 0,
+                buf: 0,
+                cnt: 0,
+            };
+            assert_eq!(read_lengths(&mut r_ok, &cl, 4), Ok(vec![0, 0, 0, 0]));
+        }
+
+        #[test]
+        fn fixed_huffman_backref_multi_block_and_huffman_limit() {
+            // 1. Multi-block stream: BFINAL=0 stored "ab" followed by BFINAL=1 fixed Huffman "hello".
+            let mut multi = vec![0x00, 0x02, 0x00, 0xfd, 0xff, b'a', b'b'];
+            multi.extend_from_slice(&[0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]);
+            assert_eq!(inflate(&multi, 16), Ok(b"abhello".to_vec()));
+
+            // 2. Successful fixed-Huffman LZ77 back-reference: literal 'a' + match(len=3, dist=1) -> "aaaa".
+            let mut bits = 0u64;
+            let mut nbits = 0u32;
+            let push_lsb = |val: u64, width: u32, b: &mut u64, n: &mut u32| {
+                *b |= (val & ((1 << width) - 1)) << *n;
+                *n += width;
+            };
+            let push_msb = |val: u64, width: u32, b: &mut u64, n: &mut u32| {
+                for i in (0..width).rev() {
+                    *b |= ((val >> i) & 1) << *n;
+                    *n += 1;
+                }
+            };
+            push_lsb(1, 1, &mut bits, &mut nbits); // BFINAL=1
+            push_lsb(1, 2, &mut bits, &mut nbits); // BTYPE=01 (fixed)
+            push_msb(u64::from(b'a') + 48, 8, &mut bits, &mut nbits); // literal 'a'
+            push_msb(1, 7, &mut bits, &mut nbits); // sym 257 (length 3, 0 extra bits)
+            push_msb(0, 5, &mut bits, &mut nbits); // dist sym 0 (distance 1, 0 extra bits)
+            push_msb(0, 7, &mut bits, &mut nbits); // sym 256 (EOB)
+            let nbytes = (nbits as usize).div_ceil(8);
+            let fixed_lz77 = &bits.to_le_bytes()[..nbytes];
+            assert_eq!(inflate(fixed_lz77, 16), Ok(b"aaaa".to_vec()));
+
+            // 3. Output limit check inside Huffman symbol loop (`codes`).
+            assert_eq!(
+                inflate(&[0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00], 3),
+                Err("BGZF_BLOCK_OVERSIZE")
+            );
+            assert_eq!(inflate(fixed_lz77, 3), Err("BGZF_BLOCK_OVERSIZE"));
         }
 
         #[test]
@@ -869,6 +916,7 @@ mod tests {
 
     #[test]
     fn crc32_matches_the_standard_check_value() {
+        assert_eq!(crc_table(), CRC_TABLE);
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     }
 
@@ -877,6 +925,13 @@ mod tests {
         let mut file = block(&[0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00], 0x3610_a686, 5);
         file.extend_from_slice(&EOF_BLOCK);
         assert_eq!(decompress(&file), Ok(b"hello".to_vec()));
+
+        // Multi-DEFLATE-block (BFINAL=0 stored "ab" + BFINAL=1 fixed "hello") inside one BGZF block.
+        let mut multi = vec![0x00, 0x02, 0x00, 0xfd, 0xff, b'a', b'b'];
+        multi.extend_from_slice(&[0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]);
+        let mut bgzf_multi = block(&multi, crc32(b"abhello"), 7);
+        bgzf_multi.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(decompress(&bgzf_multi), Ok(b"abhello".to_vec()));
     }
 
     #[test]
