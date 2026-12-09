@@ -9,12 +9,14 @@
 #![allow(clippy::too_many_lines)]
 
 mod batched;
+mod hc_output_merge;
 mod per_head_rmsnorm;
 mod rmsnorm;
 #[cfg(test)]
 mod tests;
 
 pub use batched::{BatchedVectorizedRmsNormKernel, PreciseRmsNormKernel};
+pub use hc_output_merge::HcOutputMergeKernel;
 pub use per_head_rmsnorm::PerHeadRmsNormKernel;
 pub use rmsnorm::{RmsNormKernel, RowsRmsNormKernel, VectorizedRmsNormKernel};
 
