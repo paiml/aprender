@@ -684,11 +684,30 @@ pub mod deflate {
 
         #[test]
         fn refuses_hlit_and_hdist_out_of_range() {
-            // BFINAL=1, BTYPE=10 (bits 1,0,1 = 0x05), HLIT=30 (287 > 286), HDIST=0, HCLEN=0.
-            let bad_hlit = [0x05 | (30 << 3), 30 >> 5, 0x00];
+            // BFINAL=1, BTYPE=10 (0x05), HLIT=30 -> 287 (>286), HDIST=0 -> 1 (valid), HCLEN=0.
+            let bad_hlit = [0x05 | (30 << 3), 0x00, 0x00];
+            let mut r = BitReader {
+                data: &bad_hlit,
+                pos: 0,
+                buf: 0,
+                cnt: 0,
+            };
+            assert_eq!(r.take(3), Ok(0x05));
+            assert_eq!(r.take(5).map(|v| v + 257), Ok(287));
+            assert_eq!(r.take(5).map(|v| v + 1), Ok(1));
             assert_eq!(inflate(&bad_hlit, 16), Err("BGZF_DEFLATE_TABLE"));
-            // BFINAL=1, BTYPE=10, HLIT=0 (257), HDIST=30 (31 > 30), HCLEN=0.
+
+            // BFINAL=1, BTYPE=10 (0x05), HLIT=0 -> 257 (valid), HDIST=30 -> 31 (>30), HCLEN=0.
             let bad_hdist = [0x05, 30, 0x00];
+            let mut r2 = BitReader {
+                data: &bad_hdist,
+                pos: 0,
+                buf: 0,
+                cnt: 0,
+            };
+            assert_eq!(r2.take(3), Ok(0x05));
+            assert_eq!(r2.take(5).map(|v| v + 257), Ok(257));
+            assert_eq!(r2.take(5).map(|v| v + 1), Ok(31));
             assert_eq!(inflate(&bad_hdist, 16), Err("BGZF_DEFLATE_TABLE"));
         }
 
@@ -1033,6 +1052,16 @@ mod tests {
             e.to_string(),
             "BIO_ERR_BGZF_CRC: byte offset 7 is not valid BGZF"
         );
+    }
+
+    #[test]
+    fn compress_matches_canonical_golden_bytes() {
+        let mut expected = vec![
+            0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0, 33, 0, 0x01, 0x03,
+            0x00, 0xfc, 0xff, b'a', b'b', b'c', 0xc2, 0x41, 0x24, 0x35, 0x03, 0x00, 0x00, 0x00,
+        ];
+        expected.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(compress(b"abc"), expected);
     }
 
     proptest! {
