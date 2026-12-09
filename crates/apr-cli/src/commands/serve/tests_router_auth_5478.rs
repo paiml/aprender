@@ -142,43 +142,75 @@ fn shipping_lines(src: &str) -> Vec<(usize, &str)> {
     out
 }
 
+fn is_env_bypass(code: &str) -> bool {
+    code.contains("AuthGate::from_env(")
+        || code.contains("AuthGate::try_from_env(")
+        || code.contains("from_config_and_env(None)")
+        || code.contains("try_from_config_and_env(None)")
+}
+
+fn advance_gguf_helper_scope(
+    code: &str,
+    line: &str,
+    in_helper: &mut bool,
+    depth: &mut usize,
+) -> bool {
+    if *in_helper {
+        update_brace_depth(line, depth);
+        if *depth == 0 && line.contains('}') {
+            *in_helper = false;
+        }
+        return false;
+    }
+    if code.starts_with("fn build_gguf_router_from_config(") {
+        *in_helper = true;
+        *depth = 0;
+        update_brace_depth(line, depth);
+        return true;
+    }
+    false
+}
+
+fn is_ungated_st_or_wgpu(lines: &[(usize, &str)], i: usize, code: &str) -> bool {
+    let is_target = (code.contains("safetensors_app(") && !code.contains("gated_safetensors_app("))
+        || code.contains("build_wgpu_router(");
+    if !is_target {
+        return false;
+    }
+    let start = i.saturating_sub(WINDOW);
+    !lines[start..=i].iter().any(|(_, l)| l.contains(GATE))
+}
+
+fn is_bare_gguf_router_call(code: &str, in_gguf_helper: bool) -> bool {
+    !in_gguf_helper
+        && code.contains("build_gguf_router(")
+        && !code.contains("build_gguf_router_from_config(")
+}
+
 /// 1-based line numbers of non-test, non-comment calls that bypass `config.api_key`
 /// (`AuthGate::from_env(`, `AuthGate::try_from_env(`, `from_config_and_env(None)`,
 /// `try_from_config_and_env(None)`), call `safetensors_app(` / `build_wgpu_router(`
-/// outside `auth::layer(`, or call bare `build_gguf_router(` without `config.api_key`.
+/// outside `auth::layer(`, or call bare `build_gguf_router(` outside
+/// `fn build_gguf_router_from_config`.
 fn unthreaded_api_key_sites(src: &str) -> Vec<usize> {
     let lines = shipping_lines(src);
     let mut out = Vec::new();
+    let mut in_gguf_helper = false;
+    let mut gguf_helper_depth: usize = 0;
     for (i, &(lineno, line)) in lines.iter().enumerate() {
         let code = line.trim_start();
-        if code.starts_with("//") || code.starts_with("fn ") || code.starts_with("pub") {
+        if advance_gguf_helper_scope(code, line, &mut in_gguf_helper, &mut gguf_helper_depth)
+            || code.starts_with("//")
+            || code.starts_with("fn ")
+            || code.starts_with("pub")
+        {
             continue;
         }
-        if code.contains("AuthGate::from_env(")
-            || code.contains("AuthGate::try_from_env(")
-            || code.contains("from_config_and_env(None)")
-            || code.contains("try_from_config_and_env(None)")
+        if is_env_bypass(code)
+            || is_ungated_st_or_wgpu(&lines, i, code)
+            || is_bare_gguf_router_call(code, in_gguf_helper)
         {
             out.push(lineno);
-            continue;
-        }
-        if (code.contains("safetensors_app(") && !code.contains("gated_safetensors_app("))
-            || code.contains("build_wgpu_router(")
-        {
-            let start = i.saturating_sub(WINDOW);
-            if !lines[start..=i].iter().any(|(_, l)| l.contains(GATE)) {
-                out.push(lineno);
-            }
-            continue;
-        }
-        if code.contains("build_gguf_router(") && !code.contains("build_gguf_router_from_config(") {
-            let end = (i + WINDOW).min(lines.len().saturating_sub(1));
-            if !lines[i..=end]
-                .iter()
-                .any(|(_, l)| l.contains("from_config_and_env(config.api_key"))
-            {
-                out.push(lineno);
-            }
         }
     }
     out
@@ -223,8 +255,13 @@ fn unthreaded_api_key_sites_case_table() {
             1,
         ),
         (
+            "bare build_gguf_router followed by unrelated config gate (no proximity bypass)",
+            "let bad = build_gguf_router(state, config, AuthGate::disabled());\nlet g = AuthGate::from_config_and_env(config.api_key.as_deref());",
+            1,
+        ),
+        (
             "build_gguf_router inside config helper",
-            "build_gguf_router(\n    state,\n    config,\n    super::auth::AuthGate::from_config_and_env(config.api_key.as_deref()),\n)",
+            "fn build_gguf_router_from_config(state: AppState, config: &ServerConfig) -> Router {\n    build_gguf_router(\n        state,\n        config,\n        super::auth::AuthGate::from_config_and_env(config.api_key.as_deref()),\n    )\n}",
             0,
         ),
         (
