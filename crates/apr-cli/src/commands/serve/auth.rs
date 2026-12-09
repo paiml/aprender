@@ -385,7 +385,7 @@ mod tests {
     #[test]
     fn from_flag_and_values_cli_flag_overrides_env_and_refuses_empty() {
         let other_hash = "a".repeat(64);
-        // Explicit --api-key overrides both env hash and env plain key.
+        // Explicit --api-key overrides both env hash (even malformed) and env plain key.
         let g = AuthGate::from_flag_and_values(
             Some("cli-secret"),
             Some(&other_hash),
@@ -397,6 +397,29 @@ mod tests {
         assert!(g.check_headers(None, Some("cli-secret")));
         assert!(!g.check_headers(Some("Bearer env-secret"), None));
         assert!(!g.check_headers(None, Some("env-secret")));
+
+        let g_over_bad_hash = AuthGate::from_flag_and_values(
+            Some("cli-secret"),
+            Some("malformed-not-64-hex"),
+            Some("env-secret"),
+        )
+        .expect("explicit --api-key supersedes malformed APR_API_KEY_HASH");
+        assert!(g_over_bad_hash.check_headers(None, Some("cli-secret")));
+
+        // ServerConfig Debug must redact plaintext api_key.
+        let cfg = super::super::types::ServerConfig {
+            api_key: Some("super-secret-flag-key".to_string()),
+            ..Default::default()
+        };
+        let dbg = format!("{cfg:?}");
+        assert!(
+            dbg.contains("<redacted>"),
+            "Debug must show <redacted>: {dbg}"
+        );
+        assert!(
+            !dbg.contains("super-secret-flag-key"),
+            "Debug must never leak plaintext api_key: {dbg}"
+        );
 
         // Empty --api-key "" fails closed even when env vars are set or absent.
         assert_eq!(
@@ -491,6 +514,50 @@ mod tests {
                     "401 JSON envelope must carry non-empty message for x-api-key={key:?}",
                 );
             }
+        }
+    }
+
+    #[cfg(feature = "inference")]
+    #[tokio::test]
+    async fn server_config_api_key_enforces_auth_on_safetensors_router() {
+        use axum::{body::Body, extract::Request, http::StatusCode};
+        use tower::ServiceExt;
+
+        let cfg = super::super::types::ServerConfig {
+            api_key: Some("flag-secret".to_string()),
+            ..Default::default()
+        };
+        let gate = AuthGate::try_from_config_and_env(cfg.api_key.as_deref())
+            .expect("flag key builds enabled gate");
+        let state = super::super::safetensors::SafeTensorsState {
+            transformer: None,
+            tokenizer_info: None,
+            model_path: "model.safetensors".to_string(),
+        };
+        let base_app = super::super::safetensors::safetensors_app(
+            serde_json::json!({"count": 0}),
+            false,
+            state,
+            "model".to_string(),
+        );
+        let app = layer(gate, base_app);
+
+        for (hdr, val, expected) in [
+            (None, "", StatusCode::UNAUTHORIZED),
+            (Some("x-api-key"), "wrong", StatusCode::UNAUTHORIZED),
+            (Some("x-api-key"), "flag-secret", StatusCode::OK),
+            (Some("authorization"), "Bearer flag-secret", StatusCode::OK),
+        ] {
+            let mut req = Request::builder().uri("/health");
+            if let Some(h) = hdr {
+                req = req.header(h, val);
+            }
+            let resp = app
+                .clone()
+                .oneshot(req.body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(resp.status(), expected, "header={hdr:?} val={val:?}");
         }
     }
 }

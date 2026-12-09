@@ -109,8 +109,8 @@ fn run_prompt_and_chat(
 
 /// Build server config and launch serve.
 #[allow(clippy::too_many_arguments)]
-fn dispatch_serve(
-    file: &Path,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_serve_config(
     port: u16,
     host: &str,
     no_cors: bool,
@@ -128,13 +128,14 @@ fn dispatch_serve(
     context_length: usize,
     no_fp8_cache: bool,
     ollama_compat: bool,
-    api_key: &Option<String>,
-) -> Result<(), CliError> {
-    if let Some(ref endpoint) = otlp_endpoint {
-        eprintln!("OTLP tracing enabled → {endpoint}");
-        eprintln!("  Spans exported as W3C Trace Context (PMAT-485)");
+    api_key: Option<&str>,
+) -> Result<serve::ServerConfig, CliError> {
+    if let Some("") = api_key {
+        return Err(CliError::InvalidInput(
+            "--api-key must not be empty".to_string(),
+        ));
     }
-    let config = serve::ServerConfig {
+    Ok(serve::ServerConfig {
         port: if ollama_compat && port == 8080 { 11434 } else { port },
         host: host.to_owned(),
         cors: !no_cors,
@@ -160,9 +161,58 @@ fn dispatch_serve(
         context_length,
         no_fp8_cache,
         ollama_compat,
-        api_key: api_key.clone(),
+        api_key: api_key.map(str::to_owned),
         ..Default::default()
-    };
+    })
+}
+
+/// Dispatch `apr serve run` command.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_serve(
+    file: &Path,
+    port: u16,
+    host: &str,
+    no_cors: bool,
+    no_metrics: bool,
+    no_gpu: bool,
+    gpu: bool,
+    gpu_layers: &Option<String>,
+    batch: bool,
+    trace: bool,
+    trace_level: &str,
+    profile: bool,
+    verbose: bool,
+    backend: &Option<String>,
+    otlp_endpoint: &Option<String>,
+    context_length: usize,
+    no_fp8_cache: bool,
+    ollama_compat: bool,
+    api_key: Option<&str>,
+) -> Result<(), CliError> {
+    if let Some(ref endpoint) = otlp_endpoint {
+        eprintln!("OTLP tracing enabled → {endpoint}");
+        eprintln!("  Spans exported as W3C Trace Context (PMAT-485)");
+    }
+    let config = build_serve_config(
+        port,
+        host,
+        no_cors,
+        no_metrics,
+        no_gpu,
+        gpu,
+        gpu_layers,
+        batch,
+        trace,
+        trace_level,
+        profile,
+        verbose,
+        backend,
+        otlp_endpoint,
+        context_length,
+        no_fp8_cache,
+        ollama_compat,
+        api_key,
+    )?;
     serve::run(file, &config)
 }
 
@@ -245,7 +295,7 @@ fn dispatch_serve_command(command: &ServeCommands, cli: &Cli) -> Result<(), CliE
                 *context_length,
                 *no_fp8_cache,
                 *ollama_compat,
-                &api_key.as_deref().map(str::to_string),
+                api_key.as_deref(),
             )
         })
         },

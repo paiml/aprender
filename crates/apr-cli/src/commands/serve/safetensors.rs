@@ -127,6 +127,8 @@ pub(crate) fn start_safetensors_server(model_path: &Path, config: &ServerConfig)
         .map_err(|e| CliError::InferenceFailed(format!("Failed to create runtime: {e}")))?;
 
     let bind_addr = config.bind_addr();
+    let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
+        .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
     let model_path_str = model_path.display().to_string();
     let inference_enabled = transformer.is_some();
 
@@ -154,7 +156,11 @@ pub(crate) fn start_safetensors_server(model_path: &Path, config: &ServerConfig)
         };
 
         // #3979: one assembly for both server shapes, so the index cannot drift between them.
-        let app = safetensors_app(info, inference_enabled, state, model_path_str.clone());
+        // FX-14: gate SafeTensors HTTP routes with the same AuthGate as GGUF/APR routers.
+        let app = super::auth::layer(
+            auth_gate,
+            safetensors_app(info, inference_enabled, state, model_path_str.clone()),
+        );
 
         let listener = tokio::net::TcpListener::bind(&bind_addr)
             .await
@@ -286,6 +292,8 @@ pub(crate) fn start_sharded_safetensors_server(
         .map_err(|e| CliError::InferenceFailed(format!("Failed to create runtime: {e}")))?;
 
     let bind_addr = config.bind_addr();
+    let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
+        .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
     let model_path_str = model_path.display().to_string();
     let inference_enabled = transformer.is_some();
     let tensor_count = sharded.tensor_count();
@@ -315,7 +323,11 @@ pub(crate) fn start_sharded_safetensors_server(
         };
 
         // #3979: one assembly for both server shapes, so the index cannot drift between them.
-        let app = safetensors_app(info, inference_enabled, state, model_path_str.clone());
+        // FX-14: gate sharded SafeTensors HTTP routes with AuthGate.
+        let app = super::auth::layer(
+            auth_gate,
+            safetensors_app(info, inference_enabled, state, model_path_str.clone()),
+        );
 
         let listener = tokio::net::TcpListener::bind(&bind_addr)
             .await

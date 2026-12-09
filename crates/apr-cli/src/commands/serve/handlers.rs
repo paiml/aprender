@@ -854,7 +854,12 @@ fn serve_wgpu_backend(
         hidden_dim: dims.hidden_dim,
     });
 
-    run_wgpu_server(build_wgpu_router(wgpu_state), config)?;
+    let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
+        .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
+    run_wgpu_server(
+        super::auth::layer(auth_gate, build_wgpu_router(wgpu_state)),
+        config,
+    )?;
     Ok(true)
 }
 

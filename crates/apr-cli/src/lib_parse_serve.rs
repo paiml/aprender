@@ -372,7 +372,8 @@
     // #2583: `apr serve run --backend` must validate like `apr run` / `apr chat`
     // ========================================================================
 
-    /// FX-14: `apr serve run --api-key <KEY>` parses the explicit key and defaults to `None`.
+    /// FX-14: `apr serve run --api-key <KEY>` parses the explicit key, threads it through
+    /// `build_serve_config` into `ServerConfig.api_key`, and rejects `--api-key ""` before model load.
     #[test]
     fn test_serve_run_parses_api_key_flag() {
         let cli = parse_cli(vec![
@@ -386,8 +387,77 @@
         .expect("`apr serve run --api-key <KEY>` must parse");
         match *cli.command {
             Commands::Serve {
-                command: ServeCommands::Run { ref api_key, .. },
-            } => assert_eq!(api_key.as_deref(), Some("my-secret-key")),
+                command:
+                    ServeCommands::Run {
+                        port,
+                        ref host,
+                        no_cors,
+                        no_metrics,
+                        no_gpu,
+                        gpu,
+                        ref gpu_layers,
+                        batch,
+                        trace,
+                        ref trace_level,
+                        profile,
+                        backend: BackendArg { ref backend },
+                        ref otlp_endpoint,
+                        context_length,
+                        no_fp8_cache,
+                        ollama_compat,
+                        ref api_key,
+                        ..
+                    },
+            } => {
+                assert_eq!(api_key.as_deref(), Some("my-secret-key"));
+                let cfg = crate::build_serve_config(
+                    port,
+                    host,
+                    no_cors,
+                    no_metrics,
+                    no_gpu,
+                    gpu,
+                    &gpu_layers.as_deref().map(str::to_string),
+                    batch,
+                    trace,
+                    trace_level,
+                    profile,
+                    false,
+                    backend,
+                    &otlp_endpoint.as_deref().map(str::to_string),
+                    context_length,
+                    no_fp8_cache,
+                    ollama_compat,
+                    api_key.as_deref(),
+                )
+                .expect("non-empty --api-key builds ServerConfig");
+                assert_eq!(cfg.api_key.as_deref(), Some("my-secret-key"));
+                let err = crate::build_serve_config(
+                    port,
+                    host,
+                    no_cors,
+                    no_metrics,
+                    no_gpu,
+                    gpu,
+                    &gpu_layers.as_deref().map(str::to_string),
+                    batch,
+                    trace,
+                    trace_level,
+                    profile,
+                    false,
+                    backend,
+                    &otlp_endpoint.as_deref().map(str::to_string),
+                    context_length,
+                    no_fp8_cache,
+                    ollama_compat,
+                    Some(""),
+                )
+                .expect_err("empty --api-key must fail closed before model load");
+                assert!(
+                    err.to_string().contains("--api-key must not be empty"),
+                    "unexpected error: {err}"
+                );
+            }
             _ => panic!("Expected Serve Run command"),
         }
 
