@@ -715,16 +715,18 @@ mod moe_load_tests {
     /// Test MOE router under concurrent routing load.
     ///
     /// Correctness only (#8372): every route completes OK. The routes/sec floor is a wall-clock
-    /// number that fails on loaded shared runners, so it lives in
-    /// `test_moe_router_throughput_floor` behind `bench-gates` (never in the PR tier).
+    /// number that fails on loaded shared runners, so it is not asserted here. It lives in
+    /// `test_moe_router_throughput_floor`, compiled only with `--features bench-gates`.
     #[test]
     fn test_moe_router_concurrent_load() {
         let (total_success, total_requests, _throughput, _duration) = run_moe_router_load();
         assert_eq!(total_success, total_requests);
     }
 
-    /// Wall-clock routes/sec floor, moved out of the PR path (#8372). Run on a quiet box with
-    /// `--features bench-gates` (same placement as `benchmark_parity_safetensors`).
+    /// Wall-clock routes/sec floor, moved out of the PR path (#8372). It is switched on only by
+    /// `--features bench-gates`, and no CI job runs it yet (tracked in issue 8374). Run it by hand
+    /// on a quiet box: `cargo test -p aprender-serve --features bench-gates --test load_test
+    /// test_moe_router_throughput_floor`. Same placement as `benchmark_parity_safetensors`.
     #[cfg(feature = "bench-gates")]
     #[test]
     fn test_moe_router_throughput_floor() {
