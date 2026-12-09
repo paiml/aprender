@@ -49,6 +49,7 @@ use crate::{
     tokenizer::BPETokenizer,
 };
 
+pub mod anthropic_stream;
 // aprender#2376(3): request-scoped cancellation for the generate handlers.
 mod cancel_scope;
 pub(crate) use cancel_scope::cancel_on_disconnect;
