@@ -66,7 +66,7 @@ lane() { sleep "$2"; [ "$3" = 0 ] || die "$1 red"; say "$1 GO"; }
 t1_dogfood() {
     : > "$AP/dogfood-ran"
     if [ "${DT:-0}" = 1 ]; then trap 'exit 1' TERM; sleep 5 & wait; exit 1; fi
-    sleep "$GD" & echo "$!" > "$AP/dogfood-child"; wait; lane dogfood 0 "$GR"
+    sleep "$GD" & printf '%s\n' "$!" > "$AP/dogfood-child.tmp" && mv "$AP/dogfood-child.tmp" "$AP/dogfood-child"; wait; lane dogfood 0 "$GR"
 }
 t1_models() { lane models "$MD" "$MR"; }
 # shellcheck disable=SC1090
@@ -74,15 +74,24 @@ t1_models() { lane models "$MD" "$MR"; }
 say AFTER-JOIN
 EOF
 
-# case_run JOIN NAME SEL GD GR MD MR [TERM-AFTER-S] -> C_RC C_SECS; the run's AP is $TMP/NAME
+# case_run JOIN NAME SEL GD GR MD MR [TERM-ON-READY] -> C_RC C_SECS; the run's AP is $TMP/NAME
 case_run() {
-    local j=$1 n=$2 t0 pid
+    local j=$1 n=$2 t0 pid w
     mkdir -p "$TMP/$n" || return 2
     t0=$SECONDS
     ( export APD="$TMP/$n" JOIN="$j" SEL="$3" GD=$4 GR=$5 MD=$6 MR=$7 DT="${DT:-0}" AP_POLICY="${AP_POLICY:-0}"
       exec bash "$TMP/harness.sh" ) > "$TMP/$n/out.log" 2>&1 &
     pid=$!
-    if [ -n "${8:-}" ]; then sleep "${8}"; kill -TERM "$pid" 2>/dev/null; fi
+    if [ -n "${8:-}" ]; then
+        w=0
+        while kill -0 "$pid" 2>/dev/null; do
+            [ -s "$TMP/$n/dogfood-child" ] && [ -f "$TMP/$n/t1-steps.tsv" ] && break
+            w=$((w + 1))
+            [ "$w" -lt 100 ] || break
+            sleep 0.05
+        done
+        kill -TERM "$pid" 2>/dev/null
+    fi
     wait "$pid"; C_RC=$?; C_SECS=$((SECONDS - t0))
 }
 verdict() { awk -F'\t' -v s="$2" '$1==s {print $5}' "$TMP/$1/t1-steps.tsv" 2>/dev/null; }
@@ -91,7 +100,17 @@ ran() { [ -f "$TMP/$1/dogfood-ran" ]; }
 notrun() { [ "$(grep -c 'STEP dogfood NOT-RUN: the standing release policy' "$TMP/$1/STATUS" 2>/dev/null)" = 1 ]; }
 rows() { tail -n +2 "$TMP/$1/t1-steps.tsv" 2>/dev/null | wc -l; }
 after() { grep -q 'AFTER-JOIN' "$TMP/$1/STATUS" 2>/dev/null; }
-child_gone() { local c; c=$(cat "$TMP/$1/dogfood-child" 2>/dev/null); [ -n "$c" ] && ! kill -0 "$c" 2>/dev/null; }
+child_gone() {
+    local c i=0
+    c=$(cat "$TMP/$1/dogfood-child" 2>/dev/null)
+    [ -n "$c" ] || return 1
+    while kill -0 "$c" 2>/dev/null; do
+        i=$((i + 1))
+        [ "$i" -lt 40 ] || return 1
+        sleep 0.05
+    done
+    return 0
+}
 
 # table JOIN TAG -> 0 when every case holds, else 1 with the first broken case printed
 table() {

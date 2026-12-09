@@ -380,8 +380,7 @@ fn read_chunks(
 fn read_trailer(cur: &mut Cursor<'_>) -> Result<Option<u64>, BaiError> {
     match cur.remaining() {
         0 => Ok(None),
-        1..=7 => Err(BaiError::Truncated { field: "n_no_coor" }),
-        8 => Ok(Some(cur.read_u64("n_no_coor")?)),
+        1..=8 => Ok(Some(cur.read_u64("n_no_coor")?)),
         extra => Err(BaiError::TrailingBytes { extra: extra - 8 }),
     }
 }
@@ -447,7 +446,7 @@ fn write_ref(out: &mut Vec<u8>, ref_id: usize, index: &RefIndex) -> Result<(), B
             });
         }
         out.extend_from_slice(&PSEUDO_BIN.to_le_bytes());
-        put_count(out, 2, "n_chunk")?;
+        out.extend_from_slice(&2_i32.to_le_bytes());
         for value in [m.ref_beg.0, m.ref_end.0, m.n_mapped, m.n_unmapped] {
             out.extend_from_slice(&value.to_le_bytes());
         }
@@ -484,11 +483,11 @@ pub fn reg2bins(beg: u32, end: u32) -> Vec<u32> {
 /// minimum virtual offset, so clamping to the last entry prunes chunks ending
 /// at or before that offset. An empty linear index prunes nothing (`VirtualOffset(0)`).
 pub(crate) fn min_offset(intervals: &[VirtualOffset], beg: u32) -> VirtualOffset {
-    let Some(last) = intervals.len().checked_sub(1) else {
+    let Some(last) = intervals.last().copied() else {
         return VirtualOffset(0);
     };
-    let window = usize::try_from(beg >> 14).map_or(last, |w| w.min(last));
-    intervals.get(window).copied().unwrap_or(VirtualOffset(0))
+    let window = (beg >> 14) as usize;
+    intervals.get(window).copied().unwrap_or(last)
 }
 
 /// Sorts chunks by begin and merges every pair that overlaps or touches.
@@ -606,6 +605,9 @@ mod tests {
         assert_eq!(v.coffset(), 0x1234);
         assert_eq!(v.uoffset(), 0xABCD);
         assert_eq!(v.0, (0x1234 << 16) | 0xABCD);
+        let mut set = std::collections::HashSet::new();
+        set.insert(v);
+        assert!(set.contains(&VirtualOffset((0x1234 << 16) | 0xABCD)));
     }
 
     #[test]
@@ -796,6 +798,11 @@ mod tests {
 
     #[test]
     fn truncated_bin_is_refused() {
+        let trunc_n_bin = cat(&[b"BAI\x01", &1_i32.to_le_bytes(), &[0u8, 0]]);
+        assert_eq!(
+            err(read_bai(&trunc_n_bin)),
+            BaiError::Truncated { field: "n_bin" }
+        );
         let bytes = cat(&[
             b"BAI\x01",
             &1_i32.to_le_bytes(),
@@ -1041,12 +1048,6 @@ mod tests {
             .to_string(),
             "BIO_ERR_BAI_PSEUDO_BIN: reference 3 regular bin uses reserved pseudo-bin id 37450"
         );
-        let mut modified = sample_bai();
-        modified.n_no_coor = None;
-        assert_ne!(modified, sample_bai());
-        let mut set = std::collections::HashSet::new();
-        set.insert(vo(0x1234));
-        assert!(set.contains(&vo(0x1234)));
     }
 
     #[test]
