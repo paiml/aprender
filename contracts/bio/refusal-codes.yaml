@@ -94,7 +94,7 @@ codes:
     format_or_kernel: sam
     exit_code: 15
     status: implemented
-    reason: writer refusal: rendered SAM parses back to different records
+    reason: "writer refusal: rendered SAM parses back to different records"
     planted_defect: a Z tag value that changes on reparse
 
   # ---- FASTA (crates/aprender-bio/src/fasta.rs) ----
@@ -102,14 +102,14 @@ codes:
     format_or_kernel: fasta
     exit_code: 15
     status: implemented
-    reason: writer refusal: a sequence line is wider than the configured width
+    reason: "writer refusal: a sequence line is wider than the configured width"
     planted_defect: a 61-column line with width 60
   - code: FASTA_EMPTY_DESCRIPTION
     format_or_kernel: fasta
     exit_code: 15
     status: implemented
-    reason: writer refusal: a header has a separator and an empty description
-    planted_defect: "> name " with a trailing space and no description
+    reason: "writer refusal: a header has a separator and an empty description"
+    planted_defect: "\"> name \" with a trailing space and no description"
 
   # ---- FASTQ (crates/aprender-bio/src/fastq.rs) ----
   - code: FASTQ_LENGTH_MISMATCH
@@ -123,7 +123,7 @@ codes:
     exit_code: 4
     status: implemented
     reason: the third line does not begin with +
-    planted_defect: - in place of +
+    planted_defect: "- in place of +"
 
   # ---- GFF3 (crates/aprender-bio/src/gff.rs) ----
   - code: GFF_END_BEFORE_START
@@ -155,14 +155,14 @@ codes:
     exit_code: 4
     status: implemented
     reason: a second gff-version directive appears after the first line (handwritten)
-    planted_defect: a second ##gff-version 3 line
+    planted_defect: "a second ##gff-version 3 line"
 
   # ---- VCF (crates/aprender-bio/src/vcf.rs) ----
   - code: VCF_COLUMN_COUNT
     format_or_kernel: vcf
     exit_code: 4
     status: implemented
-    reason: a record has a different sample-column count from the #CHROM header (count_equal)
+    reason: "a record has a different sample-column count from the #CHROM header (count_equal)"
     planted_defect: two sample columns in a record and one in the header
   - code: VCF_SAMPLE_FIELD_COUNT
     format_or_kernel: vcf
@@ -175,13 +175,13 @@ codes:
     exit_code: 4
     status: implemented
     reason: a FORMAT column is declared with no sample name after it (handwritten)
-    planted_defect: a #CHROM line ending in FORMAT
+    planted_defect: "a #CHROM line ending in FORMAT"
   - code: VCF_DUPLICATE_SAMPLE
     format_or_kernel: vcf
     exit_code: 4
     status: implemented
     reason: two sample names in the header are the same (handwritten)
-    planted_defect: S1 twice in #CHROM
+    planted_defect: "S1 twice in #CHROM"
   - code: VCF_INVALID_FILTER
     format_or_kernel: vcf
     exit_code: 4
@@ -266,7 +266,7 @@ codes:
     format_or_kernel: bed
     exit_code: 15
     status: implemented
-    reason: writer refusal: a chrom starts with # or equals track or browser
+    reason: "writer refusal: a chrom starts with # or equals track or browser"
     planted_defect: a chrom named track
   - code: BED_UNSUPPORTED_COLUMNS
     format_or_kernel: bed

@@ -30,7 +30,7 @@ pub fn parse_contract(path: &Path) -> Result<Contract, ContractError> {
 /// tree does NOT hold (`contracts/external-corpora.yaml`). Adding a file here is
 /// how the corpus keeps ONE definition of "a contract file" — the census, the
 /// linter and the validator all read this list.
-const NON_CONTRACT_FILENAMES: [&str; 4] = [
+const NON_CONTRACT_FILENAMES: [&str; 6] = [
     "binding.yaml",
     "binding.yml",
     "external-corpora.yaml",
@@ -39,6 +39,11 @@ const NON_CONTRACT_FILENAMES: [&str; 4] = [
     // contracts / 0 errors to 1793 / 1, i.e. the corpus failed because its own vocabulary was parsed as a
     // member of it.
     "ontology.yaml",
+    // BIO-GRAMMAR-001 (#8244, APR-BIO-NB-001 Layer 2): bio grammar refusal-code and lenient-mode
+    // registries live under `contracts/bio/` and are validated by `scripts/check_bio_grammars.sh`,
+    // not as `pv` equation contracts.
+    "lenient-rules.yaml",
+    "refusal-codes.yaml",
 ];
 
 /// Is `path` a `.yaml` file the contract schema owns?
