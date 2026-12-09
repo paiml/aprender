@@ -54,6 +54,7 @@ mod owned;
 pub mod parity;
 mod quantized;
 pub mod qwen35_load;
+pub mod qwen35moe_load;
 pub mod qwen3_moe_load;
 pub mod qwen4exp_load;
 mod runtime;
