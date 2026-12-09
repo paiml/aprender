@@ -14,6 +14,7 @@ use crate::orbit::prelude::*;
 use crate::orbit::render::OrbitTrail;
 use crate::tui::compute_blocks::SimulationMetrics;
 use crossterm::event::KeyCode;
+use std::time::Instant;
 
 /// Embedded default Earth-Sun YAML configuration.
 const DEFAULT_ORBIT_YAML: &str = include_str!("../../examples/experiments/orbit_earth_sun.yaml");
@@ -126,9 +127,51 @@ impl OrbitApp {
             return;
         }
 
-        // Execute physics with Heijunka time budget
-        if let Ok(result) = self.heijunka.execute_frame(&mut self.state) {
-            self.sim_time_days += result.sim_time_advanced / 86400.0;
+        // Execute physics with Heijunka time budget (deterministic, no wall clock)
+        let advanced = self
+            .heijunka
+            .execute_frame(&mut self.state)
+            .ok()
+            .map(|result| result.sim_time_advanced);
+        self.finish_frame(advanced);
+    }
+
+    /// Update the simulation for one frame, timing the physics step with the wall clock.
+    ///
+    /// The measured duration is fed to [`HeijunkaScheduler::observe_frame_time`]
+    /// so `status().used_ms` and the quality adaptation reflect real frame cost.
+    /// Use this from interactive loops only; [`Self::update`] stays deterministic.
+    pub fn update_interactive(&mut self) {
+        if self.paused {
+            return;
+        }
+
+        let start = Instant::now();
+        let advanced = self
+            .heijunka
+            .execute_frame(&mut self.state)
+            .ok()
+            .map(|result| result.sim_time_advanced);
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        if advanced.is_some() {
+            self.heijunka.observe_frame_time(elapsed_ms);
+        }
+        self.finish_frame(advanced);
+    }
+
+    /// Record an externally measured physics frame duration (ms).
+    ///
+    /// Call before [`Self::update`] to have the observation reflected in that
+    /// frame's budget status, or use [`Self::update_interactive`] to time it
+    /// automatically. Non-finite or negative values are ignored by the scheduler.
+    pub fn observe_frame_time(&mut self, duration_ms: f64) {
+        self.heijunka.observe_frame_time(duration_ms);
+    }
+
+    /// Apply the results of a physics step, then run trails, Jidoka and metrics.
+    fn finish_frame(&mut self, sim_time_advanced: Option<f64>) {
+        if let Some(advanced) = sim_time_advanced {
+            self.sim_time_days += advanced / 86400.0;
 
             // Update trails
             for (i, body) in self.state.bodies.iter().enumerate() {
@@ -366,5 +409,62 @@ mod tests {
         let initial_time = app.sim_time_days;
         app.update();
         assert!(app.sim_time_days > initial_time || app.paused);
+    }
+
+    #[test]
+    fn test_observe_frame_time_updates_used_ms_and_ignores_invalid() {
+        let mut app = OrbitApp::new();
+        app.observe_frame_time(3.0);
+        assert!((app.heijunka_status().used_ms - 3.0).abs() < 1e-10);
+
+        // Non-finite and negative observations are ignored by the scheduler.
+        app.observe_frame_time(f64::NAN);
+        app.observe_frame_time(-2.0);
+        assert!((app.heijunka_status().used_ms - 3.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_observe_frame_time_over_budget_degrades_quality() {
+        let mut app = OrbitApp::new();
+        let before = app.heijunka.quality();
+        // Budget is 33 ms * 0.5 = 16.5 ms for the orbit app.
+        app.observe_frame_time(100.0);
+        assert_eq!(app.heijunka.quality(), before.degrade());
+        assert!(app.heijunka_status().utilization > 1.0);
+    }
+
+    #[test]
+    fn test_update_interactive_advances_frame_and_records_finite_used_ms() {
+        let mut app = OrbitApp::new();
+        app.update_interactive();
+        assert_eq!(app.frame_count, 1);
+        let used = app.heijunka_status().used_ms;
+        assert!(used.is_finite());
+        assert!(used >= 0.0);
+        assert!(app.sim_time_days > 0.0);
+    }
+
+    #[test]
+    fn test_update_interactive_skipped_when_paused() {
+        let mut app = OrbitApp::new();
+        app.paused = true;
+        app.update_interactive();
+        assert_eq!(app.frame_count, 0);
+        assert!(app.heijunka_status().used_ms.abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_update_stays_deterministic_and_never_writes_used_ms() {
+        let mut a = OrbitApp::new();
+        let mut b = OrbitApp::new();
+        for _ in 0..3 {
+            a.update();
+            b.update();
+        }
+        assert_eq!(a.frame_count, 3);
+        assert_eq!(a.frame_count, b.frame_count);
+        assert_eq!(a.sim_time_days.to_bits(), b.sim_time_days.to_bits());
+        // update() reads no wall clock, so the timing field stays at its default.
+        assert!(a.heijunka_status().used_ms.abs() < f64::EPSILON);
     }
 }
