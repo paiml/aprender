@@ -646,6 +646,22 @@ pub fn causal_conv1d_silu(
     Ok(y)
 }
 
+/// Convenience wrapper for [`causal_conv1d_silu`] using `cfg.conv_kernel` after
+/// validating `cfg`, ensuring the layer config and conv kernel width stay in sync.
+///
+/// # Errors
+/// Propagates [`GdnConfig::validate`] and [`causal_conv1d_silu`].
+pub fn causal_conv1d_silu_for_config(
+    cfg: &GdnConfig,
+    x: &[f32],
+    weight: &[f32],
+    seq_len: usize,
+    channels: usize,
+) -> Result<Vec<f32>, GdnError> {
+    cfg.validate()?;
+    causal_conv1d_silu(x, weight, seq_len, channels, cfg.conv_kernel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,6 +774,22 @@ mod tests {
             let (cos, mx) = cos_and_max_abs(active, &solo);
             assert!(cos >= 0.9999, "seq {b}: cos {cos}");
             assert!(mx <= 1e-4, "seq {b}: batch4 vs batch1 max_abs {mx}");
+            // Also compare directly against the independent token-by-token reference.
+            let mut ref_state = GdnState::new(&cfg).expect("cfg");
+            let ref_out = gdn_prefill_token_by_token(
+                &cfg,
+                &mut ref_state,
+                len,
+                &q[qo..qo + len * ql],
+                &k[qo..qo + len * ql],
+                &v[vo..vo + len * vl],
+                &decay[go..go + len * nv],
+                &beta[go..go + len * nv],
+            )
+            .expect("token-by-token ref");
+            let (rcos, rmx) = cos_and_max_abs(active, &ref_out);
+            assert!(rcos >= 0.9999, "seq {b}: vs token-by-token cos {rcos}");
+            assert!(rmx <= 1e-4, "seq {b}: vs token-by-token max_abs {rmx}");
             assert!(
                 out[vo + len * vl..vo + max * vl].iter().all(|&x| x == 0.0),
                 "seq {b}: padded outputs must be zero"
@@ -955,5 +987,84 @@ mod tests {
         pos[0] = 0.5;
         let r = gdn_prefill_chunkwise(&cfg, &mut st, 3, 2, &q, &k, &v, &pos, &b);
         assert!(matches!(r, Err(GdnError::InvalidConfig(_))));
+    }
+
+    #[test]
+    fn causal_conv1d_silu_matches_hand_computed_taps_and_padding() {
+        // Non-symmetric taps [1.0, -2.0, 3.0, 0.5] discriminate tap order and left zero-padding.
+        let cfg = cfg(); // conv_kernel = 4
+        let x = [1.0f32, 2.0, -1.0, 4.0, 0.5]; // seq_len = 5, channels = 1
+        let w = [1.0f32, -2.0, 3.0, 0.5];
+        let got = causal_conv1d_silu_for_config(&cfg, &x, &w, 5, 1).expect("conv");
+        let silu = |z: f64| (z / (1.0 + (-z).exp())) as f32;
+        // t=0: [0, 0, 0, 1.0] . w = 0.5
+        // t=1: [0, 0, 1.0, 2.0] . w = 3.0 + 1.0 = 4.0
+        // t=2: [0, 1.0, 2.0, -1.0] . w = -2.0 + 6.0 - 0.5 = 3.5
+        // t=3: [1.0, 2.0, -1.0, 4.0] . w = 1.0 - 4.0 - 3.0 + 2.0 = -4.0
+        // t=4: [2.0, -1.0, 4.0, 0.5] . w = 2.0 + 2.0 + 12.0 + 0.25 = 16.25
+        let want = [silu(0.5), silu(4.0), silu(3.5), silu(-4.0), silu(16.25)];
+        for (t, (&g, &e)) in got.iter().zip(&want).enumerate() {
+            assert!((g - e).abs() <= 1e-5, "t={t}: got {g} vs want {e}");
+        }
+        // Reversed taps must disagree significantly (non-tautological tap-order check).
+        let w_rev = [0.5f32, 3.0, -2.0, 1.0];
+        let rev = causal_conv1d_silu(&x, &w_rev, 5, 1, 4).expect("rev");
+        let (_, diff) = cos_and_max_abs(&got, &rev);
+        assert!(diff > 0.5, "reversed taps did not differ: {diff}");
+    }
+
+    #[test]
+    fn refuses_overflow_beta_range_zero_dims_and_bad_state_len() {
+        let cfg = cfg();
+        let mut st = GdnState::new(&cfg).expect("cfg");
+        // Overflow in checked_product
+        let ov = gdn_prefill_chunkwise(&cfg, &mut st, usize::MAX, 1, &[], &[], &[], &[], &[]);
+        assert!(matches!(ov, Err(GdnError::InvalidConfig(_))));
+        let ov_conv = causal_conv1d_silu(&[], &[], usize::MAX, 2, 1);
+        assert!(matches!(ov_conv, Err(GdnError::InvalidConfig(_))));
+        // key_dim == 0, val_dim == 0
+        assert!(matches!(
+            GdnConfig { key_dim: 0, ..cfg }.validate(),
+            Err(GdnError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            GdnConfig { val_dim: 0, ..cfg }.validate(),
+            Err(GdnError::InvalidConfig(_))
+        ));
+        // beta out of [0, 1]
+        let q = vec![0.1f32; cfg.q_len()];
+        let v = vec![0.1f32; cfg.v_len()];
+        let g = vec![-0.1f32; cfg.num_v_heads];
+        let neg_b = vec![-0.01f32; cfg.num_v_heads];
+        let big_b = vec![1.01f32; cfg.num_v_heads];
+        assert!(matches!(
+            gdn_recurrent_step(&cfg, &mut st, &q, &q, &v, &g, &neg_b),
+            Err(GdnError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            gdn_recurrent_step(&cfg, &mut st, &q, &q, &v, &g, &big_b),
+            Err(GdnError::InvalidConfig(_))
+        ));
+        // Bad state length even when seq_len == 0
+        let mut bad_st = GdnState {
+            recurrent: vec![0.0; 1],
+        };
+        assert!(matches!(
+            gdn_prefill_token_by_token(&cfg, &mut bad_st, 0, &[], &[], &[], &[], &[]),
+            Err(GdnError::LengthMismatch { .. })
+        ));
+        // causal_conv1d_silu refusals: channels == 0, kernel == 0, non-finite weight
+        assert!(matches!(
+            causal_conv1d_silu(&[], &[], 1, 0, 1),
+            Err(GdnError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            causal_conv1d_silu(&[], &[], 1, 1, 0),
+            Err(GdnError::InvalidConfig(_))
+        ));
+        assert_eq!(
+            causal_conv1d_silu(&[1.0], &[f32::NAN], 1, 1, 1),
+            Err(GdnError::NonFiniteInput)
+        );
     }
 }
