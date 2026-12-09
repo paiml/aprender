@@ -21,8 +21,11 @@
 //! is the speculative verifier: it accepts the longest prefix of draft tokens that matches
 //! the target's greedy argmax, then emits the target's correction (or bonus) token.
 //!
-//! Every entry point validates its shapes and finiteness before it computes anything, so a
-//! refused call never returns a partial result. Reductions accumulate in `f64`.
+//! [`mtp_step_forward`] and [`verify_mtp_greedy`] validate their shapes and finiteness before
+//! they compute anything. [`mtp_draft_chain`] validates the config, `embed_table` and anchor
+//! token up front, but each step's weights and inputs are validated when that step runs, so
+//! earlier steps may already have been computed. In every case a refused call returns `Err`
+//! and never a partial result. Reductions accumulate in `f64`.
 
 use thiserror::Error;
 
@@ -48,8 +51,9 @@ pub enum MtpError {
     },
 }
 
-/// Shape and epsilon of one MTP head. Qwen4-35B-A3B uses `hidden_dim = 2048`,
-/// `vocab_size = 248_320`, `rms_norm_eps = 1e-6`.
+/// Shape and epsilon of one MTP head. [`MtpConfig::qwen4_35b_a3b`] carries
+/// `hidden_dim = 2048`, `vocab_size = 248_320`, `rms_norm_eps = 1e-6`; these are declared
+/// values, not verified against a model file or an in-repo spec.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MtpConfig {
     /// Hidden width `D`.
@@ -61,7 +65,8 @@ pub struct MtpConfig {
 }
 
 impl MtpConfig {
-    /// The exact Qwen4-35B-A3B MTP constants.
+    /// The Qwen4-35B-A3B MTP constants as declared here. No spec or config in this repository
+    /// defines them (see the module doc), so they are unverified against any source.
     #[must_use]
     pub fn qwen4_35b_a3b() -> Self {
         Self {
@@ -704,7 +709,8 @@ mod tests {
     }
 
     #[test]
-    fn qwen4_35b_a3b_config_matches_spec() {
+    fn qwen4_35b_a3b_config_pins_declared_constants() {
+        // Pins the declared values against accidental edits; it is not a spec check.
         let cfg = MtpConfig::qwen4_35b_a3b();
         assert_eq!(cfg.hidden_dim, 2048);
         assert_eq!(cfg.vocab_size, 248_320);
