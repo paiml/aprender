@@ -1,4 +1,4 @@
-//! APR-NB-001 declarative notebook core (Slices 1 to 3).
+//! APR-NB-001 declarative notebook core (Slices 1 to 4).
 //!
 //! Spec: `docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md`, Part II.
 //!
@@ -14,15 +14,17 @@
 //! - [`record`]: the append-only SHA-256 hash chain and its verifier (Part II, Section 7);
 //! - [`blob`]: the content-addressed output store `.apr-nb/blobs/sha256-<hex>`;
 //! - [`engine`]: the deterministic plan/run/verify engine (Slice 2): DAG order, primitive
-//!   dispatch, blob persistence, the hash-chained record, and replay with tamper detection.
-//!
+//!   dispatch, blob persistence, the hash-chained record, and replay with tamper detection;
 //! - [`report`]: canonical-JSON and text renderings of plans, runs, verifications and shape
-//!   reports, each ending in its `apr` exit code (Slice 3).
+//!   reports, each ending in its `apr` exit code (Slice 3);
+//! - [`audit`]: `lint`, `score`, `comply` and strict `apr-notebook.toml` parsing (Slice 4;
+//!   Part II, Section 8).
 //!
 //! The `apr notebook` CLI is a later slice.
 
 #![forbid(unsafe_code)]
 
+pub mod audit;
 pub mod blob;
 pub mod engine;
 pub mod hash;
@@ -33,6 +35,12 @@ pub mod report;
 pub mod schema;
 pub mod shapes;
 
+pub use audit::{
+    comply, lint, score, version_matches, ComplyConfig, ComplyFailure, ComplyReport, ConfigError,
+    ExternalAllow, ExternalDeterminism, ExternalReceipt, LintFinding, LintLevel, LintReport,
+    LintRule, PluginPin, ScoreBreakdown, ScoreReport, VerifyOutcome, DEFAULT_SCORE_FLOOR,
+    MAX_PROSE_GAP,
+};
 pub use blob::{BlobError, BlobStore};
 pub use engine::{Engine, EngineError, Handlers, Primitive, RunEnv, RunRecord, VerifyReport};
 pub use manifest::{ParamType, PrimitiveManifest, Registry};
