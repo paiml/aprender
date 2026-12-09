@@ -39,7 +39,7 @@ The command takes no model and only reads the file you name.
 
 ## Examples
 
-```text
+```bash
 apr bio inspect reads.fastq
 apr bio inspect --json variants.vcf
 apr bio inspect --format fasta contigs.txt
