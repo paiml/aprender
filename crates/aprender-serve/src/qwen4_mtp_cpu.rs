@@ -269,6 +269,59 @@ pub fn mtp_step_forward(
     Ok(logits)
 }
 
+/// Outcome of checking one MTP draft position against the main model's logits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MtpDraftVerdict {
+    /// True when the draft's greedy token equals the main model's greedy token.
+    pub accepted: bool,
+    /// The main model's greedy token: the draft token when accepted, the correction when not.
+    pub token: usize,
+}
+
+/// Index of the first maximal element. Ties resolve to the lowest index.
+fn argmax_f32(xs: &[f32]) -> usize {
+    let mut best = 0;
+    for (i, &v) in xs.iter().enumerate().skip(1) {
+        if v > xs[best] {
+            best = i;
+        }
+    }
+    best
+}
+
+/// Greedy verification of one MTP draft position, following [`verify_mtp_greedy`] for a single
+/// row: the draft token is the argmax of `draft_logits`, the target token is the argmax of
+/// `target_logits`, and the draft is accepted when the two agree. The accepted token is always
+/// the target's token, which is the draft token on accept and the correction on reject.
+///
+/// Tie rule: both argmaxes take the lowest index among equal maxima, so a tie on the draft
+/// side and a tie on the target side are each resolved before the comparison.
+///
+/// # Errors
+/// [`MtpError::ShapeMismatch`] when either slice is empty or the two lengths differ,
+/// and [`MtpError::NonFinite`] for a NaN or infinite element in either slice.
+pub fn verify_mtp_draft(
+    draft_logits: &[f32],
+    target_logits: &[f32],
+) -> Result<MtpDraftVerdict, MtpError> {
+    if draft_logits.is_empty() || target_logits.is_empty() {
+        return Err(MtpError::ShapeMismatch("verify logits are empty"));
+    }
+    ensure_len(
+        target_logits.len(),
+        draft_logits.len(),
+        "draft and target logits differ in length",
+    )?;
+    ensure_finite(draft_logits, "draft_logits")?;
+    ensure_finite(target_logits, "target_logits")?;
+    let draft_token = argmax_f32(draft_logits);
+    let token = argmax_f32(target_logits);
+    Ok(MtpDraftVerdict {
+        accepted: draft_token == token,
+        token,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,6 +597,87 @@ mod tests {
         assert_eq!(
             mtp_step_forward(&c, &short_head, &ok, &emb),
             Err(MtpError::ShapeMismatch("lm_head"))
+        );
+    }
+
+    #[test]
+    fn verify_mtp_draft_accepts_matching_argmax() {
+        // Draft argmax is index 1 (2.0); target argmax is index 1 (0.5). Agreement: accept.
+        let draft = [0.1, 2.0, -1.0];
+        let target = [-3.0, 0.5, 0.25];
+        assert_eq!(
+            verify_mtp_draft(&draft, &target),
+            Ok(MtpDraftVerdict {
+                accepted: true,
+                token: 1
+            })
+        );
+    }
+
+    #[test]
+    fn verify_mtp_draft_rejects_and_emits_target_token() {
+        // Draft argmax is index 1 (2.0); target argmax is index 0 (4.0). Disagreement: reject,
+        // and the emitted token is the target's correction, index 0.
+        let draft = [0.1, 2.0, -1.0];
+        let target = [4.0, 0.5, 0.25];
+        assert_eq!(
+            verify_mtp_draft(&draft, &target),
+            Ok(MtpDraftVerdict {
+                accepted: false,
+                token: 0
+            })
+        );
+    }
+
+    #[test]
+    fn verify_mtp_draft_tie_resolves_to_lowest_index() {
+        // Tie rule: the lowest index among equal maxima. Draft [1, 1, 0] has argmax 0.
+        // Target [0.5, 0.5, -2] has argmax 0 as well: both sides agree, accept, token 0.
+        let draft = [1.0, 1.0, 0.0];
+        assert_eq!(
+            verify_mtp_draft(&draft, &[0.5, 0.5, -2.0]),
+            Ok(MtpDraftVerdict {
+                accepted: true,
+                token: 0
+            })
+        );
+        // Target [0, 2, 2] has argmax 1 (lowest of its two maxima): 0 != 1, reject, token 1.
+        assert_eq!(
+            verify_mtp_draft(&draft, &[0.0, 2.0, 2.0]),
+            Ok(MtpDraftVerdict {
+                accepted: false,
+                token: 1
+            })
+        );
+    }
+
+    #[test]
+    fn verify_mtp_draft_refuses_empty_logits() {
+        let empty = MtpError::ShapeMismatch("verify logits are empty");
+        assert_eq!(verify_mtp_draft(&[], &[1.0]), Err(empty.clone()));
+        assert_eq!(verify_mtp_draft(&[1.0], &[]), Err(empty));
+    }
+
+    #[test]
+    fn verify_mtp_draft_refuses_mismatched_lengths() {
+        let mismatch = MtpError::ShapeMismatch("draft and target logits differ in length");
+        assert_eq!(verify_mtp_draft(&[1.0, 2.0], &[1.0]), Err(mismatch.clone()));
+        assert_eq!(verify_mtp_draft(&[1.0], &[1.0, 2.0]), Err(mismatch));
+    }
+
+    #[test]
+    fn verify_mtp_draft_refuses_non_finite_draft() {
+        assert_eq!(
+            verify_mtp_draft(&[f32::NAN, 1.0], &[1.0, 0.0]),
+            Err(MtpError::NonFinite("draft_logits"))
+        );
+    }
+
+    #[test]
+    fn verify_mtp_draft_refuses_non_finite_target() {
+        assert_eq!(
+            verify_mtp_draft(&[1.0, 0.0], &[0.0, f32::INFINITY]),
+            Err(MtpError::NonFinite("target_logits"))
         );
     }
 }
