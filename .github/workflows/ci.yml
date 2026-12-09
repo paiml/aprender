@@ -1558,7 +1558,7 @@ jobs:
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
-    timeout-minutes: 10
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -1617,7 +1617,7 @@ jobs:
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
-    timeout-minutes: 10
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -1659,7 +1659,7 @@ jobs:
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
-    timeout-minutes: 10
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:

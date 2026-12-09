@@ -9,7 +9,7 @@ allow attr ci.yml mg-reuse-self-test runs-on -- ORDER 238: pull_request runs on 
 allow attr ci.yml ci-paths runs-on -- FS-1640: pull_request runs on arch-neutral tier2 seats (pure shell + git); push/merge_group stay on clean-room X64; split asserted by scripts/check_ci_arch_neutral_pr_jobs.sh
 allow mg-only ci.yml guards - -- merge_group-only guard suite (PMAT-5971); --live verifies active merge_queue ruleset
 allow mg-only ci.yml mg-reuse-wt - -- merge_group-only workspace-test reuse lookup (T43b); --live verifies active merge_queue ruleset
-allow not-required ci.yml ci-paths - -- path-filter fan-out for folded book/book-contracts/install-script jobs; runs symmetrically on PR and push
+allow not-required ci.yml ci-paths - -- path-filter fan-out for folded book/book-contracts/install-script jobs; runs on PR (arch-neutral tier2) and push (clean-room X64)
 allow not-required ci.yml runner-smells - -- runs on PR and push identically; joins gate needs after 3 green nights (C324 rule 7)
 allow step ci.yml gate actions/checkout@v7 -- push-only by design: a checkout on pull_request is refused by falsification_pr_spot_labels.rs (step_needs_pr_skip); the gate job holds no repo token on PR
 allow step ci.yml gate GATE-TRUTH-001_classifier_self-test_(ORDER_143) -- push-only: needs the repo checkout (the step's checkout is skipped on pull_request per falsification_pr_spot_labels.rs); runs on push and merge_group
