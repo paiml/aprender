@@ -4,8 +4,9 @@
 //! whose records are BGZF-compressed. The index is itself a BGZF stream whose payload
 //! carries `min_shift` (log2 of the leaf bin size), `depth` (bin levels below the
 //! root), an opaque auxiliary header, and per reference a list of bins. Each bin
-//! holds an `loffset` (the lowest virtual offset of any record in it) and the chunks
-//! that hold its records.
+//! holds an `loffset` (the lowest virtual file offset of any record overlapping that
+//! bin per CSIv1 §2, not merely records stored in that bin) and the chunks that hold
+//! the records assigned to that bin.
 //!
 //! A depth `d` index has bin ids `0..bin_limit(d)`, where `bin_limit(d)` is the total
 //! number of bins `(8^(d+1) - 1) / 7`. The pseudo-bin, which carries [`RefMetadata`],
@@ -15,10 +16,13 @@
 //! is a pure function of its input, and reading its output gives back the same [`Csi`]
 //! (except that the pseudo-bin's `loffset` is not represented and is always written as
 //! zero). [`Csi::query_chunks`] answers "which chunks may hold records overlapping
-//! `[beg, end)`" by pruning with each matching bin's `loffset` and merging the rest.
+//! `[beg, end)`" by computing the query's `min_off` from the deepest present bin along
+//! the leaf-to-root ancestor chain covering `beg` (matching htslib `hts_itr_query`),
+//! pruning chunks with `end <= min_off`, and sorting and merging the rest.
 //!
-//! Nothing here allocates on untrusted counts beyond what the input actually holds:
-//! every count is followed by that many reads, and a short read is `Truncated`.
+//! [`read_csi`] decompresses the BGZF stream first; once decompressed, nothing here
+//! allocates on untrusted index counts beyond what the payload actually holds: every
+//! count is followed by that many reads, and a short read is `Truncated`.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -129,22 +133,20 @@ fn bin_overlaps(id: u32, beg: u64, end: u64, min_shift: u8, depth: u8) -> bool {
     })
 }
 
-/// Computes the query-level minimum virtual offset for `[beg, ..)` per CSIv1 §2:
-/// the maximum `loffset` among all bins present in `bins` along the root-to-leaf
-/// ancestor chain covering `beg`.
+/// Computes the query-level minimum virtual offset for `[beg, ..)` matching htslib
+/// `hts_itr_query` (CSIv1 §2): walks from the leaf bin covering `beg` upward to the
+/// root and returns the `loffset` of the first (deepest) bin present in `bins`, or
+/// `VirtualOffset(0)` if no ancestor bin is present.
 fn min_offset_for_beg(bins: &[CsiBin], beg: u64, min_shift: u8, depth: u8) -> VirtualOffset {
     let top = u32::from(min_shift) + 3 * u32::from(depth);
-    let mut floor = VirtualOffset(0);
-    for level in 0..=u32::from(depth) {
+    for level in (0..=u32::from(depth)).rev() {
         let shift = top - 3 * level;
         let ancestor = bin_id(level_base(level) + (beg >> shift));
-        for bin in bins {
-            if bin.id == ancestor && bin.loffset > floor {
-                floor = bin.loffset;
-            }
+        if let Some(bin) = bins.iter().find(|b| b.id == ancestor) {
+            return bin.loffset;
         }
     }
-    floor
+    VirtualOffset(0)
 }
 
 /// One bin of a reference: its id, its `loffset`, and the chunks that hold its records.
@@ -152,7 +154,7 @@ fn min_offset_for_beg(bins: &[CsiBin], beg: u64, min_shift: u8, depth: u8) -> Vi
 pub struct CsiBin {
     /// The bin id, in `0..bin_limit(depth)`.
     pub id: u32,
-    /// The lowest virtual offset of any record in this bin.
+    /// The lowest virtual file offset of any record overlapping this bin (CSIv1 §2).
     pub loffset: VirtualOffset,
     /// The chunks in the order they are stored.
     pub chunks: Vec<Chunk>,
@@ -225,8 +227,8 @@ pub enum CsiError {
         /// The bin holding the chunk.
         bin: u32,
     },
-    /// The pseudo-bin has the wrong chunk count, is duplicated, or (writer side)
-    /// appears among the regular bins.
+    /// The pseudo-bin has the wrong chunk count or (writer side) appears among the
+    /// regular bins.
     PseudoBin {
         /// The reference the pseudo-bin belongs to.
         ref_id: usize,
@@ -417,8 +419,9 @@ impl<'a> Cursor<'a> {
 /// for a wrong magic, [`CsiError::MinShift`], [`CsiError::Depth`], or [`CsiError::Span`]
 /// for an out-of-range geometry, [`CsiError::Truncated`] when any field runs past the end,
 /// [`CsiError::NegativeCount`] for a negative count, [`CsiError::ChunkOrder`] for a chunk
-/// with begin after end, [`CsiError::PseudoBin`] or [`CsiError::BinRange`] for a bad bin
-/// id, and [`CsiError::TrailingBytes`] for bytes after the optional `n_no_coor` field.
+/// with begin after end, [`CsiError::PseudoBin`], [`CsiError::DuplicatePseudoBin`],
+/// [`CsiError::DuplicateBin`], or [`CsiError::BinRange`] for a bad or duplicate bin id,
+/// and [`CsiError::TrailingBytes`] for bytes after the optional `n_no_coor` field.
 pub fn read_csi(bytes: &[u8]) -> Result<Csi, CsiError> {
     let payload = bgzf::decompress(bytes).map_err(CsiError::Bgzf)?;
     let mut cur = Cursor {
@@ -571,8 +574,9 @@ fn read_trailer(cur: &mut Cursor<'_>) -> Result<Option<u64>, CsiError> {
 /// Returns [`CsiError::MinShift`], [`CsiError::Depth`], or [`CsiError::Span`] for an
 /// invalid geometry, [`CsiError::TooLarge`] when a count exceeds `i32::MAX`,
 /// [`CsiError::ChunkOrder`] for a chunk with begin after end, [`CsiError::PseudoBin`]
-/// when a regular bin carries the pseudo-bin id, and [`CsiError::BinRange`] for a bin id
-/// at or above `bin_limit(depth)`.
+/// when a regular bin carries the pseudo-bin id, [`CsiError::DuplicateBin`] when a
+/// regular bin id appears more than once in a reference, and [`CsiError::BinRange`] for
+/// a bin id at or above `bin_limit(depth)`.
 pub fn write_csi(csi: &Csi) -> Result<Vec<u8>, CsiError> {
     validate_geometry(csi.min_shift, csi.depth)?;
     let mut payload = Vec::new();
@@ -689,12 +693,13 @@ fn write_metadata(
 impl Csi {
     /// The chunks that may hold records overlapping `[beg, end)` on reference `ref_id`.
     ///
-    /// A bin is selected when it covers some base of the range. Chunks that end at or
-    /// before the query's CSIv1 `loffset` lower bound (the maximum `loffset` along the
-    /// root-to-leaf ancestor chain covering `beg`) or at or before their own bin's
-    /// `loffset` are pruned, and the rest are sorted and merged where they overlap or
-    /// touch. An empty range (`beg >= end`) or a range past `2^(min_shift + 3 * depth)`
-    /// yields no chunks.
+    /// A bin is selected when it covers some base of the range. The query lower bound
+    /// `min_off` is the `loffset` of the deepest present bin along the leaf-to-root
+    /// ancestor chain covering `beg` (matching htslib `hts_itr_query` and CSIv1 §2,
+    /// where `loffset` is the virtual offset of the first record overlapping that bin).
+    /// Chunks with `end <= min_off` are pruned, and the remaining chunks are sorted by
+    /// `begin` and merged where they overlap or touch. An empty range (`beg >= end`) or a
+    /// range starting at or past `2^(min_shift + 3 * depth)` yields no chunks.
     ///
     /// # Errors
     ///
@@ -715,10 +720,7 @@ impl Csi {
             .bins
             .iter()
             .filter(|bin| bin_overlaps(bin.id, beg, end, self.min_shift, self.depth))
-            .flat_map(|bin| {
-                let floor = min_off.max(bin.loffset);
-                bin.chunks.iter().copied().filter(move |c| c.end > floor)
-            })
+            .flat_map(|bin| bin.chunks.iter().copied().filter(move |c| c.end > min_off))
             .collect();
         Ok(merge_chunks(chunks))
     }
@@ -920,18 +922,22 @@ mod tests {
             aux: Vec::new(),
             refs: vec![CsiRefIndex {
                 bins: vec![
-                    bin(0, 0, vec![chunk(0x100, 0x200)]),
+                    // Root bin covers [0, 2^29): early chunk 0x010..0x080 holds records
+                    // ending before 16384; later chunk 0x100..0x200 spans past 16384.
+                    bin(0, 0x010, vec![chunk(0x010, 0x080), chunk(0x100, 0x200)]),
+                    // Leaf 4681 covers [0, 16384): first overlapping record is at 0x010.
                     bin(
                         4681,
-                        0x150,
+                        0x010,
                         vec![
-                            chunk(0x010, 0x080),
-                            chunk(0x100, 0x180),
                             chunk(0x170, 0x200),
+                            chunk(0x100, 0x180),
                             chunk(0x300, 0x400),
                         ],
                     ),
-                    bin(4682, 0, vec![chunk(0x500, 0x600)]),
+                    // Leaf 4682 covers [16384, 32768): first overlapping record is at 0x100
+                    // (the spanning root record), so early root chunk 0x010..0x080 is pruned.
+                    bin(4682, 0x100, vec![chunk(0x500, 0x600)]),
                 ],
                 metadata: None,
             }],
@@ -942,17 +948,23 @@ mod tests {
     #[test]
     fn query_prunes_by_loffset_and_merges_overlaps() {
         let csi = query_csi();
-        // Leaf 4681 covers [0, 16384): its chunk ending at 0x80 is below loffset 0x150.
+        // Query [0, 100): leaf 4681 has loffset 0x010; early root chunk 0x010..0x080
+        // (end > 0x010) is kept alongside merged 0x100..0x200 and 0x300..0x400.
         assert_eq!(
             ok(csi.query_chunks(0, 0, 100)),
-            vec![chunk(0x100, 0x200), chunk(0x300, 0x400)]
+            vec![
+                chunk(0x010, 0x080),
+                chunk(0x100, 0x200),
+                chunk(0x300, 0x400)
+            ]
         );
     }
 
     #[test]
     fn query_selects_only_bins_that_cover_the_range() {
         let csi = query_csi();
-        // Leaf 4682 covers [16384, 32768); the root always overlaps.
+        // Leaf 4682 covers [16384, 32768) with loffset 0x100: root chunk 0x010..0x080
+        // (end <= 0x100) is pruned while spanning root chunk 0x100..0x200 and leaf 4682 survive.
         assert_eq!(
             ok(csi.query_chunks(0, 16_384, 20_000)),
             vec![chunk(0x100, 0x200), chunk(0x500, 0x600)]
@@ -1025,11 +1037,13 @@ mod tests {
 
     #[test]
     fn accepts_the_largest_geometry() {
-        // min_shift 30 + 3 * depth 10 = 60 <= 62.
-        let mut p = header(30, 10, 0, &[]);
-        push_i32(&mut p, 0);
-        let csi = ok(read_csi(&bgzf::compress(&p)));
-        assert_eq!((csi.min_shift, csi.depth), (30, 10));
+        // Exact MAX_SPAN = 62 boundaries: (32, 10) and (59, 1), plus (30, 10).
+        for (min_shift, depth) in [(32_u8, 10_u8), (59, 1), (30, 10)] {
+            let mut p = header(i32::from(min_shift), i32::from(depth), 0, &[]);
+            push_i32(&mut p, 0);
+            let csi = ok(read_csi(&bgzf::compress(&p)));
+            assert_eq!((csi.min_shift, csi.depth), (min_shift, depth));
+        }
     }
 
     #[test]
@@ -1240,37 +1254,63 @@ mod tests {
     }
 
     #[test]
-    fn query_prunes_root_chunks_by_leaf_loffset_and_handles_out_of_span() {
+    fn query_preserves_spanning_ancestors_prunes_by_deepest_present_loffset_and_sorts_unsorted_bins(
+    ) {
+        // Physically consistent CSIv1 (min_shift=14, depth=5) index with bins stored in
+        // non-ascending order to verify both htslib leaf-to-root min_off lookup and sorting:
+        // - Record A: [0, 2^26 + 100) at 0x010..0x040 -> stored in root bin 0 (crosses 2^26).
+        // - Record B: [2^26 + 100, 2^26 + 16000) at 0x100..0x140 -> stored in ancestor bin 2.
+        // - Record C: [2^26 + 16384, 2^26 + 20000) at 0x150..0x220 -> stored in leaf 8778.
+        // - Record D: [2^26 + 16000, 2^26 + 40000) at 0x160..0x240 -> stored in root bin 0.
+        const HALF: u64 = 1 << 26;
+        let leaf_at_half: u32 = 4681 + 4096; // 8777: [2^26, 2^26 + 16384)
+        let leaf_next = leaf_at_half + 1; // 8778: [2^26 + 16384, 2^26 + 32768)
         let csi = Csi {
             min_shift: 14,
             depth: 5,
             aux: Vec::new(),
             refs: vec![CsiRefIndex {
+                // Intentionally unsorted bin & chunk order.
                 bins: vec![
-                    // Root bin has an early chunk ending at 0x090 (below leaf 4681's loffset 0x150)
-                    // and a spanning chunk ending at 0x200.
-                    bin(0, 0, vec![chunk(0x010, 0x090), chunk(0x100, 0x200)]),
-                    // Parent bin 1 covers [0, 2^26), leaf 4681 covers [0, 16384).
-                    bin(1, 0x050, vec![chunk(0x020, 0x040), chunk(0x160, 0x220)]),
-                    bin(4681, 0x150, vec![chunk(0x010, 0x080), chunk(0x300, 0x400)]),
+                    bin(leaf_next, 0x150, vec![chunk(0x150, 0x220)]),
+                    // Ancestor bin 2 covers [2^26, 2 * 2^26); Record A overlaps it,
+                    // while Record B at 0x100..0x140 is stored in bin 2.
+                    bin(2, 0x100, vec![chunk(0x100, 0x140)]),
+                    // Leaf 8777 covers [2^26, 2^26 + 16384): Record A overlaps it, so its
+                    // CSIv1 loffset is 0x010 (even though ancestor bin 2 has loffset 0x100).
+                    bin(leaf_at_half, 0x010, vec![chunk(0x110, 0x130)]),
+                    bin(0, 0x010, vec![chunk(0x160, 0x240), chunk(0x010, 0x040)]),
                 ],
                 metadata: None,
             }],
             n_no_coor: None,
         };
-        // Querying [0, 100): min_off = max(bin 0: 0, bin 1: 0x050, bin 4681: 0x150) = 0x150.
-        // Root chunk 0x010..0x090 and parent chunk 0x020..0x040 are pruned by min_off.
+        // (1) Query [2^26, 2^26 + 100): deepest present bin is leaf 8777 (loffset=0x010, NOT
+        //     max with ancestor bin 2's 0x100). Record A (0x010..0x040) in root bin 0 is KEPT,
+        //     and output chunks are sorted and merged despite unsorted bin/chunk storage.
         assert_eq!(
-            ok(csi.query_chunks(0, 0, 100)),
-            vec![chunk(0x100, 0x220), chunk(0x300, 0x400)]
+            ok(csi.query_chunks(0, HALF, HALF + 100)),
+            vec![
+                chunk(0x010, 0x040),
+                chunk(0x100, 0x140),
+                chunk(0x160, 0x240)
+            ]
         );
-        // Querying [16384, 20000): leaf 4682 is absent, so min_off falls back to ancestor bin 1 (0x050).
-        // Root chunk 0x010..0x090 survives (> 0x050), parent chunk 0x020..0x040 is pruned (<= 0x050).
+        // (2) Query [2^26 + 16384, 2^26 + 20000): deepest present bin is leaf 8778 (loffset=0x150).
+        //     Record A (0x010..0x040) and Record B (0x100..0x140) end <= 0x150 and are pruned;
+        //     Record C (0x150..0x220) and Record D (0x160..0x240) survive and merge.
         assert_eq!(
-            ok(csi.query_chunks(0, 16_384, 20_000)),
-            vec![chunk(0x010, 0x090), chunk(0x100, 0x220)]
+            ok(csi.query_chunks(0, HALF + 16_384, HALF + 20_000)),
+            vec![chunk(0x150, 0x240)]
         );
-        // Querying past the index span (2^29) returns empty.
+        // (3) Query [2^26 + 32768, 2^26 + 40000): leaf 8779 is absent, so min_off walks up to
+        //     ancestor bin 2 (loffset=0x100), pruning Record A (0x010..0x040) while keeping
+        //     Record B (0x100..0x140) and Record D (0x160..0x240).
+        assert_eq!(
+            ok(csi.query_chunks(0, HALF + 32_768, HALF + 40_000)),
+            vec![chunk(0x100, 0x140), chunk(0x160, 0x240)]
+        );
+        // (4) Querying past the index span (2^29) returns empty.
         assert!(ok(csi.query_chunks(0, 1 << 29, (1 << 29) + 100)).is_empty());
         assert!(reg2bins(1 << 29, (1 << 29) + 100, 14, 5).is_empty());
     }
