@@ -20,11 +20,17 @@
 //! BGZF block framing on write. Error offsets are positions in the decompressed
 //! payload.
 //!
-//! Deliberate bounded-memory conformance cap: cumulative FORMAT sample slots
-//! across all fields and records in a file are capped at
-//! [`MAX_FORMAT_SAMPLE_SLOTS`] (`262_144`, ~8 MiB for the 32-byte `BcfValue`
-//! slot array) symmetrically on read and write, which is narrower than the
-//! VCFv4.3 §6 24-bit `n_sample` ceiling (`16_777_215`).
+//! Memory-model & zero-width conformance note: [`read_bcf`] is an eager
+//! in-memory parser ([`bgzf::decompress`] materializes the full payload, and
+//! non-zero-width elements expand 1..4 payload bytes to a 32-byte [`BcfValue`]
+//! slot across alleles, INFO, and FORMAT; callers reading untrusted input
+//! should bound compressed/decompressed size externally). For zero-width
+//! FORMAT fields (which consume 0 payload bytes per sample and would otherwise
+//! allow unbounded `2^24`-slot allocation from 3 input bytes), per-record
+//! zero-width FORMAT sample slots are capped at [`MAX_ZERO_WIDTH_SAMPLES`]
+//! (`262_144`, ~8 MiB/record) symmetrically on read and write — a deliberate
+//! per-record cap narrower than VCFv4.3 §6's 24-bit `n_sample` ceiling
+//! (`16_777_215`) that still allows arbitrarily many records per file.
 
 use crate::bgzf::{self, BgzfError};
 use std::fmt;
@@ -216,16 +222,15 @@ fn unwritable(code: &'static str) -> BcfError {
 /// Returns [`BcfError::Bgzf`] when the BGZF framing is refused, and
 /// [`BcfError::Malformed`] for any BCF rule violation (magic, version, header
 /// NUL, truncated or inconsistent records, invalid type tags, bad overflow
-/// lengths, non-integer keys, non-UTF-8 strings, or cumulative FORMAT sample
-/// slots exceeding [`MAX_FORMAT_SAMPLE_SLOTS`]).
+/// lengths, non-integer keys, non-UTF-8 strings, or per-record zero-width
+/// FORMAT sample slots exceeding [`MAX_ZERO_WIDTH_SAMPLES`]).
 pub fn read_bcf(bytes: &[u8]) -> Result<Bcf, BcfError> {
     let payload = bgzf::decompress(bytes)?;
     let mut cur = Cursor::new(&payload, 0);
     let header = read_header(&mut cur)?;
     let mut records = Vec::new();
-    let mut format_slots_total = 0usize;
     while !cur.at_end() {
-        records.push(read_record(&mut cur, &mut format_slots_total)?);
+        records.push(read_record(&mut cur)?);
     }
     Ok(Bcf { header, records })
 }
@@ -240,14 +245,13 @@ pub fn read_bcf(bytes: &[u8]) -> Result<Bcf, BcfError> {
 /// `filter` not `Missing`/integer vector), a negative INFO/FORMAT dictionary
 /// key, more samples than the 24-bit field holds, a present FORMAT field whose
 /// `samples.len() != n_sample` or whose per-sample values differ in type or
-/// length, cumulative FORMAT sample slots exceeding
-/// [`MAX_FORMAT_SAMPLE_SLOTS`], or a count exceeding its on-disk width.
+/// length, per-record zero-width FORMAT sample slots exceeding
+/// [`MAX_ZERO_WIDTH_SAMPLES`], or a count exceeding its on-disk width.
 pub fn write_bcf(bcf: &Bcf) -> Result<Vec<u8>, BcfError> {
     let mut payload = Vec::new();
     write_header(&mut payload, &bcf.header)?;
-    let mut format_slots_total = 0usize;
     for rec in &bcf.records {
-        write_record(&mut payload, rec, &mut format_slots_total)?;
+        write_record(&mut payload, rec)?;
     }
     Ok(bgzf::compress(&payload))
 }
@@ -539,7 +543,7 @@ fn is_valid_filter(value: &BcfValue) -> bool {
     )
 }
 
-fn read_record(cur: &mut Cursor<'_>, format_slots_total: &mut usize) -> Result<Record, BcfError> {
+fn read_record(cur: &mut Cursor<'_>) -> Result<Record, BcfError> {
     let l_shared = to_len(cur.u32()?);
     let l_indiv = to_len(cur.u32()?);
     let mut shared = cur.sub(l_shared)?;
@@ -558,11 +562,12 @@ fn read_record(cur: &mut Cursor<'_>, format_slots_total: &mut usize) -> Result<R
     }
     let info = read_info(&mut shared, core.n_info)?;
     expect_end(&shared)?;
+    let mut zero_width_record_total = 0usize;
     let format = read_format(
         &mut indiv,
         core.n_fmt,
         to_len(core.n_sample),
-        format_slots_total,
+        &mut zero_width_record_total,
     )?;
     expect_end(&indiv)?;
     Ok(Record {
@@ -606,35 +611,34 @@ fn read_format(
     cur: &mut Cursor<'_>,
     n_fmt: usize,
     n_sample: usize,
-    format_slots_total: &mut usize,
+    zero_width_total: &mut usize,
 ) -> Result<Vec<FormatField>, BcfError> {
     let mut out = Vec::new();
     for _ in 0..n_fmt {
         let at = cur.offset();
         let key = key_of(&read_typed(cur)?, at)?;
-        let samples = read_samples(cur, n_sample, format_slots_total)?;
+        let samples = read_samples(cur, n_sample, zero_width_total)?;
         out.push(FormatField { key, samples });
     }
     Ok(out)
 }
 
-/// Cumulative file-wide cap on per-sample FORMAT value allocations across all
-/// fields and records (covering both zero-width and non-zero-width FORMAT
-/// types), preventing OOM from crafted files advertising up to `2^24` samples
-/// with either 0-byte or 1-byte per-sample payloads. Enforced symmetrically on
-/// read and write.
+/// Per-record cap on zero-width FORMAT sample slots (summed across FORMAT
+/// fields within a single record), blocking unbounded `2^24`-slot allocation
+/// from a 3-byte zero-width FORMAT field while allowing arbitrarily many
+/// records per file (e.g. 100,000 records x 3 samples) and unrestricted
+/// non-zero-width FORMAT fields (which are already bounded by payload size).
 ///
-/// Sized at `262_144` slots (`~8 MiB` for the 32-byte [`BcfValue`] slot array,
-/// plus payload bytes bounded by the decompressed stream), which accommodates
-/// multi-record cohorts (e.g. 100 records x 1,000 samples = 100,000 slots)
-/// while bounding crafted DoS payloads. Deliberate conformance cap narrower
-/// than VCFv4.3 §6's 24-bit `n_sample` ceiling (`16_777_215`): files exceeding
-/// `262_144` cumulative FORMAT sample slots are refused with `BIO_ERR_BCF_LIMIT`.
-pub const MAX_FORMAT_SAMPLE_SLOTS: usize = 262_144;
+/// Sized at `262_144` slots (`~8 MiB` per record for the 32-byte [`BcfValue`]
+/// slot array) and enforced symmetrically on read and write. Deliberate
+/// per-record cap narrower than VCFv4.3 §6's 24-bit `n_sample` ceiling
+/// (`16_777_215`): a single record exceeding `262_144` zero-width FORMAT sample
+/// slots is refused with `BIO_ERR_BCF_LIMIT`.
+pub const MAX_ZERO_WIDTH_SAMPLES: usize = 262_144;
 
-fn charge_format_slots(total: &mut usize, n_sample: usize) -> Result<(), &'static str> {
+fn charge_zero_width(total: &mut usize, n_sample: usize) -> Result<(), &'static str> {
     match total.checked_add(n_sample) {
-        Some(next) if next <= MAX_FORMAT_SAMPLE_SLOTS => {
+        Some(next) if next <= MAX_ZERO_WIDTH_SAMPLES => {
             *total = next;
             Ok(())
         }
@@ -646,14 +650,14 @@ fn charge_format_slots(total: &mut usize, n_sample: usize) -> Result<(), &'stati
 fn read_samples(
     cur: &mut Cursor<'_>,
     n_sample: usize,
-    format_slots_total: &mut usize,
+    zero_width_total: &mut usize,
 ) -> Result<Vec<BcfValue>, BcfError> {
     let (ty, len) = read_descriptor(cur)?;
     let at = cur.offset();
     let per_sample = byte_count(ty, len, 1, at)?;
     let data = cur.take(byte_count(ty, len, n_sample, at)?)?;
-    charge_format_slots(format_slots_total, n_sample).map_err(|code| malformed(at, code))?;
     if per_sample == 0 {
+        charge_zero_width(zero_width_total, n_sample).map_err(|code| malformed(at, code))?;
         return (0..n_sample)
             .map(|_| decode(ty, &[]).map_err(|code| malformed(at, code)))
             .collect();
@@ -691,11 +695,7 @@ fn write_header(out: &mut Vec<u8>, text: &str) -> Result<(), BcfError> {
     Ok(())
 }
 
-fn write_record(
-    out: &mut Vec<u8>,
-    rec: &Record,
-    format_slots_total: &mut usize,
-) -> Result<(), BcfError> {
+fn write_record(out: &mut Vec<u8>, rec: &Record) -> Result<(), BcfError> {
     if rec.chrom < 0 || rec.pos < -1 || rec.rlen < 0 {
         return Err(unwritable(E_RECORD));
     }
@@ -727,8 +727,14 @@ fn write_record(
     }
 
     let mut indiv = Vec::new();
+    let mut zero_width_record_total = 0usize;
     for field in &rec.format {
-        write_format_field(&mut indiv, field, rec.n_sample, format_slots_total)?;
+        write_format_field(
+            &mut indiv,
+            field,
+            rec.n_sample,
+            &mut zero_width_record_total,
+        )?;
     }
 
     out.extend_from_slice(&u32_len(shared.len() as u64)?.to_le_bytes());
@@ -757,7 +763,7 @@ fn write_format_field(
     out: &mut Vec<u8>,
     field: &FormatField,
     n_sample: u32,
-    format_slots_total: &mut usize,
+    zero_width_total: &mut usize,
 ) -> Result<(), BcfError> {
     if field.key < 0 {
         return Err(unwritable(E_KEY));
@@ -769,7 +775,9 @@ fn write_format_field(
     if field.samples.iter().any(|s| shape(s) != shape_of_first) {
         return Err(unwritable(E_SHAPE));
     }
-    charge_format_slots(format_slots_total, field.samples.len()).map_err(unwritable)?;
+    if shape_of_first.1 == 0 {
+        charge_zero_width(zero_width_total, field.samples.len()).map_err(unwritable)?;
+    }
     write_typed(out, &int_value(field.key))?;
     write_descriptor(out, shape_of_first.0, shape_of_first.1)?;
     for sample in &field.samples {
@@ -1313,8 +1321,8 @@ mod tests {
         assert_eq!(code_of(key_of(&BcfValue::Int16(vec![1, 2]), 0)), E_KEY);
         assert_eq!(code_of(key_of(&BcfValue::Int32(vec![1, 2]), 0)), E_KEY);
 
-        // Zero-width FORMAT field refuses n_sample > MAX_FORMAT_SAMPLE_SLOTS with E_LIMIT.
-        let shared = core(0, 0, (MAX_FORMAT_SAMPLE_SLOTS + 1) as u32, 1)
+        // Zero-width FORMAT field refuses n_sample > MAX_ZERO_WIDTH_SAMPLES with E_LIMIT.
+        let shared = core(0, 0, (MAX_ZERO_WIDTH_SAMPLES + 1) as u32, 1)
             .into_iter()
             .chain([0x00, 0x00]) // id=Missing, filter=Missing
             .collect::<Vec<u8>>();
@@ -1322,9 +1330,9 @@ mod tests {
         let payload = with_record(with_header(2, 2, b"x\0"), &shared, &[0x11, 0x01, 0x00]);
         assert_eq!(code_of(read_bcf(&bgzf::compress(&payload))), E_LIMIT);
 
-        // Overflow in charge_format_slots and byte_count are also refused cleanly.
+        // Overflow in charge_zero_width and byte_count are also refused cleanly.
         let mut saturated = usize::MAX;
-        assert_eq!(charge_format_slots(&mut saturated, 1), Err(E_LIMIT));
+        assert_eq!(charge_zero_width(&mut saturated, 1), Err(E_LIMIT));
         assert_eq!(
             code_of(byte_count(TYPE_INT32, usize::MAX, 1, 0)),
             E_TRUNCATED
@@ -1346,30 +1354,30 @@ mod tests {
     }
 
     #[test]
-    fn format_sample_slot_budget_is_cumulative_and_symmetric_on_read_and_write() {
-        // Exact boundary (262_144) succeeds on both write and read.
+    fn zero_width_sample_budget_is_per_record_and_symmetric_on_read_and_write() {
+        // Exact per-record boundary (262_144) succeeds on both write and read.
         let mut at_cap = plain_record();
-        at_cap.n_sample = MAX_FORMAT_SAMPLE_SLOTS as u32;
+        at_cap.n_sample = MAX_ZERO_WIDTH_SAMPLES as u32;
         at_cap.format = vec![FormatField {
             key: 1,
-            samples: vec![BcfValue::Missing; MAX_FORMAT_SAMPLE_SLOTS],
+            samples: vec![BcfValue::Missing; MAX_ZERO_WIDTH_SAMPLES],
         }];
         let bcf_at_cap = Bcf {
             header: "##".into(),
             records: vec![at_cap],
         };
-        let bytes = write_bcf(&bcf_at_cap).expect("262_144 FORMAT sample slots must write");
+        let bytes = write_bcf(&bcf_at_cap).expect("262_144 zero-width samples must write");
         assert_eq!(
-            read_bcf(&bytes).expect("262_144 FORMAT sample slots must read"),
+            read_bcf(&bytes).expect("262_144 zero-width samples must read"),
             bcf_at_cap
         );
 
         // Single zero-width field at 262_145 fails symmetrically on write (read tested above).
         let mut over_cap = plain_record();
-        over_cap.n_sample = (MAX_FORMAT_SAMPLE_SLOTS + 1) as u32;
+        over_cap.n_sample = (MAX_ZERO_WIDTH_SAMPLES + 1) as u32;
         over_cap.format = vec![FormatField {
             key: 1,
-            samples: vec![BcfValue::Missing; MAX_FORMAT_SAMPLE_SLOTS + 1],
+            samples: vec![BcfValue::Missing; MAX_ZERO_WIDTH_SAMPLES + 1],
         }];
         assert_eq!(
             code_of(write_bcf(&Bcf {
@@ -1379,39 +1387,9 @@ mod tests {
             E_LIMIT
         );
 
-        // Single non-zero-width 1-byte (TYPE_INT8, len=1) FORMAT field at 262_145 fails
-        // symmetrically on BOTH write and read (bounds per-sample Vec allocation DoS).
-        let mut over_cap_i8 = plain_record();
-        over_cap_i8.n_sample = (MAX_FORMAT_SAMPLE_SLOTS + 1) as u32;
-        over_cap_i8.format = vec![FormatField {
-            key: 1,
-            samples: vec![BcfValue::Int8(vec![7]); MAX_FORMAT_SAMPLE_SLOTS + 1],
-        }];
-        assert_eq!(
-            code_of(write_bcf(&Bcf {
-                header: "##".into(),
-                records: vec![over_cap_i8],
-            })),
-            E_LIMIT
-        );
-        let shared_i8 = core(0, 0, (MAX_FORMAT_SAMPLE_SLOTS + 1) as u32, 1)
-            .into_iter()
-            .chain([0x00, 0x00])
-            .collect::<Vec<u8>>();
-        let mut indiv_i8 = Vec::with_capacity(3 + MAX_FORMAT_SAMPLE_SLOTS + 1);
-        indiv_i8.extend_from_slice(&[0x11, 0x01, 0x11]); // key=1, Int8 len=1 per sample
-        indiv_i8.resize(3 + MAX_FORMAT_SAMPLE_SLOTS + 1, 7u8);
-        let payload_i8 = with_record(with_header(2, 2, b"x\0"), &shared_i8, &indiv_i8);
-        assert_eq!(
-            read_bcf(&bgzf::compress(&payload_i8)),
-            Err(BcfError::Malformed {
-                offset: 11 + 8 + 26 + 3,
-                code: E_LIMIT,
-            })
-        );
-
-        // Cumulative multi-field budget (2 fields x 131_073 = 262_146 > 262_144) fails on write & read.
-        let half_plus = MAX_FORMAT_SAMPLE_SLOTS / 2 + 1;
+        // Per-record multi-field zero-width budget (2 fields x 131_073 = 262_146 > 262_144
+        // in ONE record) fails symmetrically on write & read.
+        let half_plus = MAX_ZERO_WIDTH_SAMPLES / 2 + 1;
         let mut two_fields = plain_record();
         two_fields.n_sample = half_plus as u32;
         two_fields.format = vec![
@@ -1442,30 +1420,24 @@ mod tests {
         );
         assert_eq!(code_of(read_bcf(&bgzf::compress(&payload_2f))), E_LIMIT);
 
-        // Cumulative multi-record budget (2 records x 131_073 = 262_146 > 262_144) fails on write & read.
+        // Multi-record files exceeding 262_144 slots cumulatively across records
+        // (e.g., 2 records x 131_073 = 262_146 zero-width slots) SUCCEED because the
+        // budget resets per record, so ordinary many-record BCF files are never refused.
         let mut one_rec = plain_record();
         one_rec.n_sample = half_plus as u32;
         one_rec.format = vec![FormatField {
             key: 1,
             samples: vec![BcfValue::Missing; half_plus],
         }];
+        let two_rec_bcf = Bcf {
+            header: "##".into(),
+            records: vec![one_rec.clone(), one_rec],
+        };
+        let encoded_2r = write_bcf(&two_rec_bcf).expect("multi-record zero-width must write");
         assert_eq!(
-            code_of(write_bcf(&Bcf {
-                header: "##".into(),
-                records: vec![one_rec.clone(), one_rec],
-            })),
-            E_LIMIT
+            read_bcf(&encoded_2r).expect("multi-record zero-width must read"),
+            two_rec_bcf
         );
-        let shared_1f = core(0, 0, half_plus as u32, 1)
-            .into_iter()
-            .chain([0x00, 0x00])
-            .collect::<Vec<u8>>();
-        let payload_2r = with_record(
-            with_record(with_header(2, 2, b"x\0"), &shared_1f, &[0x11, 0x01, 0x00]),
-            &shared_1f,
-            &[0x11, 0x01, 0x00],
-        );
-        assert_eq!(code_of(read_bcf(&bgzf::compress(&payload_2r))), E_LIMIT);
     }
 
     #[test]
@@ -1790,26 +1762,23 @@ mod tests {
         #[test]
         fn read_bcf_never_panics_on_structured_format_bytes(
             n_sample in 0u32..8,
-            fields in proptest::collection::vec(
-                (0u8..=127, proptest::collection::vec(proptest::prelude::any::<u8>(), 0..32)),
-                1..=4,
-            ),
+            key0 in 0u8..=127,
+            tail in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..96),
         ) {
-            // Always-valid shared section (id=Missing, alleles=[], filter=Missing, info=[])
-            // AND guaranteed-valid non-negative Int8 key prefix (0x11, k) per FORMAT field so
-            // 100% of iterations pass key_of and enter read_samples with arbitrary descriptors
-            // and sample payloads.
-            let n_fmt = fields.len() as u8;
-            let mut shared = core(0, 0, n_sample, n_fmt);
+            // Valid shared section (26 bytes) + valid non-negative Int8 key prefix (0x11, key0)
+            // for FORMAT field 0 guarantees every iteration passes key_of at offset 47 (header
+            // "##x\0" = 13 bytes + 8-byte record prefix + 26-byte shared) and enters read_samples.
+            let mut shared = core(0, 0, n_sample, 1);
             shared.extend_from_slice(&[0x00, 0x00]);
-            let mut indiv_body = Vec::new();
-            for (key, field_tail) in fields {
-                indiv_body.push(0x11); // TYPE_INT8, count=1
-                indiv_body.push(key);  // 0..=127 (valid non-negative key)
-                indiv_body.extend_from_slice(&field_tail);
-            }
+            let mut indiv_body = Vec::with_capacity(2 + tail.len());
+            indiv_body.extend_from_slice(&[0x11, key0]);
+            indiv_body.extend_from_slice(&tail);
             let payload = with_record(with_header(2, 2, b"##x\0"), &shared, &indiv_body);
-            let _ = read_bcf(&bgzf::compress(&payload));
+            let res = read_bcf(&bgzf::compress(&payload));
+            // Prove field 0 always passed key_of and reached read_samples (offset >= 13+8+26+2 = 49).
+            if let Err(BcfError::Malformed { offset, .. }) = res {
+                proptest::prop_assert!(offset >= 49, "expected offset >= 49 inside read_samples, got {offset}");
+            }
         }
 
         #[test]
