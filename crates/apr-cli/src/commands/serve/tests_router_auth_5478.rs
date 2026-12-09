@@ -173,29 +173,69 @@ fn match_helper_decl(code: &str) -> Option<GatedHelper> {
     }
 }
 
-fn advance_helper_scope(
-    code: &str,
-    line: &str,
-    helper: &mut GatedHelper,
-    depth: &mut usize,
-) -> bool {
-    if *helper != GatedHelper::None {
-        update_brace_depth(line, depth);
-        if *depth == 0 && line.contains('}') {
-            *helper = GatedHelper::None;
+struct HelperScope {
+    kind: GatedHelper,
+    depth: usize,
+    start_line: usize,
+    saw_config_gate: bool,
+    saw_auth_layer: bool,
+}
+
+impl HelperScope {
+    fn new() -> Self {
+        Self {
+            kind: GatedHelper::None,
+            depth: 0,
+            start_line: 0,
+            saw_config_gate: false,
+            saw_auth_layer: false,
         }
-        return false;
     }
-    if let Some(kind) = match_helper_decl(code) {
-        *helper = kind;
-        *depth = 0;
-        update_brace_depth(line, depth);
-        if *depth == 0 && line.contains('}') {
-            *helper = GatedHelper::None;
+
+    fn record_body(&mut self, body: &str) {
+        if body.contains("try_from_config_and_env(config.api_key") {
+            self.saw_config_gate = true;
         }
-        return true;
+        if body.contains(GATE) {
+            self.saw_auth_layer = true;
+        }
     }
-    false
+
+    fn check_on_close(&self, out: &mut Vec<usize>) {
+        let needs_layer = matches!(self.kind, GatedHelper::SafeTensors | GatedHelper::Wgpu);
+        if !self.saw_config_gate || (needs_layer && !self.saw_auth_layer) {
+            out.push(self.start_line);
+        }
+    }
+
+    fn advance(&mut self, code: &str, line: &str, lineno: usize, out: &mut Vec<usize>) -> bool {
+        if self.kind != GatedHelper::None {
+            self.record_body(code);
+            update_brace_depth(line, &mut self.depth);
+            if self.depth == 0 && line.contains('}') {
+                self.check_on_close(out);
+                self.kind = GatedHelper::None;
+            }
+            return false;
+        }
+        if let Some(kind) = match_helper_decl(code) {
+            self.kind = kind;
+            self.depth = 0;
+            self.start_line = lineno;
+            self.saw_config_gate = false;
+            self.saw_auth_layer = false;
+            if let Some((_, body)) = code.split_once('{') {
+                self.record_body(body);
+            }
+            update_brace_depth(line, &mut self.depth);
+            if self.depth == 0 && line.contains('}') {
+                self.check_on_close(out);
+                self.kind = GatedHelper::None;
+            }
+            return true;
+        }
+        false
+    }
 }
 
 /// For `fn ` / `pub ` declarations, skips the signature but still inspects any
@@ -224,23 +264,24 @@ fn is_bare_router_call(code: &str, helper: GatedHelper) -> bool {
 
 /// 1-based line numbers of non-test, non-comment calls that bypass `config.api_key`
 /// (`AuthGate::from_env(`, `AuthGate::try_from_env(`, `from_config_and_env(None)`,
-/// `try_from_config_and_env(None)`), or call bare `build_gguf_router(` / `safetensors_app(` /
+/// `try_from_config_and_env(None)`), call bare `build_gguf_router(` / `safetensors_app(` /
 /// `build_wgpu_router(` outside their dedicated config-aware gated helpers
-/// (`build_gguf_router_from_config`, `gated_safetensors_app`, `gated_wgpu_router`).
+/// (`build_gguf_router_from_config`, `gated_safetensors_app`, `gated_wgpu_router`),
+/// or define one of those helpers without `try_from_config_and_env(config.api_key`
+/// (and `auth::layer(` for SafeTensors/WGPU).
 fn unthreaded_api_key_sites(src: &str) -> Vec<usize> {
     let lines = shipping_lines(src);
     let mut out = Vec::new();
-    let mut helper = GatedHelper::None;
-    let mut helper_depth: usize = 0;
+    let mut scope = HelperScope::new();
     for &(lineno, line) in &lines {
         let code = line.trim_start();
-        if advance_helper_scope(code, line, &mut helper, &mut helper_depth) {
+        if scope.advance(code, line, lineno, &mut out) {
             continue;
         }
         let Some(body) = checkable_code(code) else {
             continue;
         };
-        if is_env_bypass(body) || is_bare_router_call(body, helper) {
+        if is_env_bypass(body) || is_bare_router_call(body, scope.kind) {
             out.push(lineno);
         }
     }
@@ -307,7 +348,7 @@ fn unthreaded_api_key_sites_case_table() {
         ),
         (
             "build_gguf_router inside config helper",
-            "fn build_gguf_router_from_config(state: AppState, config: &ServerConfig) -> Router {\n    build_gguf_router(\n        state,\n        config,\n        super::auth::AuthGate::from_config_and_env(config.api_key.as_deref()),\n    )\n}",
+            "fn build_gguf_router_from_config(state: AppState, config: &ServerConfig) -> Result<Router> {\n    let gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())?;\n    Ok(build_gguf_router(state, config, gate))\n}",
             0,
         ),
         (
@@ -326,8 +367,13 @@ fn unthreaded_api_key_sites_case_table() {
             0,
         ),
         (
+            "gated_wgpu_router missing auth::layer must be flagged",
+            "fn gated_wgpu_router(state: Arc<WgpuInferenceState>, config: &ServerConfig) -> Result<Router> {\n    let _gate = AuthGate::try_from_config_and_env(config.api_key.as_deref())?;\n    Ok(build_wgpu_router(state))\n}",
+            1,
+        ),
+        (
             "bare build_wgpu_router after one-line gated_wgpu_router helper (no scope leak)",
-            "pub(crate) fn gated_wgpu_router(s: S, c: &C) -> Result<R> { Ok(super::auth::layer(g, build_wgpu_router(s))) }\nrun_wgpu_server(build_wgpu_router(state), config)?;",
+            "pub(crate) fn gated_wgpu_router(s: S, c: &C) -> Result<R> { let g = AuthGate::try_from_config_and_env(config.api_key.as_deref())?; Ok(super::auth::layer(g, build_wgpu_router(s))) }\nrun_wgpu_server(build_wgpu_router(state), config)?;",
             1,
         ),
         (

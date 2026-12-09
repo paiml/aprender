@@ -561,5 +561,29 @@ mod tests {
                 .expect("response");
             assert_eq!(resp.status(), expected, "header={hdr:?} val={val:?}");
         }
+
+        // Refusal path: empty and whitespace-only config.api_key fail closed on SafeTensors startup.
+        for bad in ["", "   ", "\t\n"] {
+            let bad_cfg = super::super::types::ServerConfig {
+                api_key: Some(bad.to_string()),
+                ..Default::default()
+            };
+            let bad_state = super::super::safetensors::SafeTensorsState {
+                transformer: None,
+                tokenizer_info: None,
+                model_path: "model.safetensors".to_string(),
+            };
+            assert!(
+                super::super::safetensors::gated_safetensors_app(
+                    serde_json::json!({"count": 0}),
+                    false,
+                    bad_state,
+                    "model".to_string(),
+                    &bad_cfg,
+                )
+                .is_err(),
+                "gated_safetensors_app must refuse bad api_key={bad:?}"
+            );
+        }
     }
 }
