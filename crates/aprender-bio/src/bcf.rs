@@ -1149,4 +1149,39 @@ mod tests {
         );
         assert!(std::error::Error::source(&e_unw).is_none());
     }
+
+    #[test]
+    fn covers_wide_keys_zero_width_sample_cap_and_defensive_decoders() {
+        // Int16 (300) and Int32 (40_000) dictionary keys round-trip cleanly.
+        let mut rec = plain_record();
+        rec.info = vec![
+            (300, BcfValue::Int8(vec![7])),
+            (40_000, BcfValue::Int8(vec![9])),
+        ];
+        let bcf = Bcf {
+            header: "##".to_string(),
+            records: vec![rec],
+        };
+        let bytes = write_bcf(&bcf).expect("write wide keys");
+        assert_eq!(read_bcf(&bytes).expect("read wide keys"), bcf);
+
+        // Multi-element Int8/Int16/Int32 keys are refused with E_KEY.
+        assert_eq!(code_of(key_of(&BcfValue::Int8(vec![1, 2]), 0)), E_KEY);
+        assert_eq!(code_of(key_of(&BcfValue::Int16(vec![1, 2]), 0)), E_KEY);
+        assert_eq!(code_of(key_of(&BcfValue::Int32(vec![1, 2]), 0)), E_KEY);
+
+        // Zero-width FORMAT field refuses n_sample > MAX_ZERO_WIDTH_SAMPLES with E_LIMIT.
+        let shared = core(0, 0, (MAX_ZERO_WIDTH_SAMPLES + 1) as u32, 1)
+            .into_iter()
+            .chain([0x00, 0x00]) // id=Missing, filter=Missing
+            .collect::<Vec<u8>>();
+        // indiv: key=1 (0x11, 0x01), value descriptor=0x00 (Missing, 0 bytes per sample)
+        let payload = with_record(with_header(2, 2, b"x\0"), &shared, &[0x11, 0x01, 0x00]);
+        assert_eq!(code_of(read_bcf(&bgzf::compress(&payload))), E_LIMIT);
+
+        // Non-UTF-8 TYPE_CHAR string returns E_STRING, unknown type hits defensive Err/None.
+        assert_eq!(decode(TYPE_CHAR, &[0xFF]), Err(E_STRING));
+        assert_eq!(decode(0x04, &[]), Err(E_TYPE));
+        assert_eq!(scalar_int(0x04, &[]), None);
+    }
 }
