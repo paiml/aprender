@@ -1,9 +1,8 @@
-# lenient-rules.yaml: every named deviation a reader accepts under --lenient (BIO-Q4).
-# A deviation absent from this table does not exist and always errors.
-# Every entry is read-only: writers are unconditionally strict.
+# lenient-rules.yaml: named deviations a reader accepts under --lenient (BIO-Q4).
 #
-# Empty on purpose. A reader that accepts input its format grammar does not describe
-# is default behaviour, not an opt-in lenient rule, so it does not belong here. No
-# --lenient flag is verified in the reader source. Add an entry only when a reader
-# implements the opt-in and a test proves it.
+# This table is empty. The in-crate test lenient_rules_table_is_empty
+# (crates/aprender-bio/src/lib.rs) fails on any entry, so adding one means changing
+# that test in the same PR and giving the entry a test that runs its opt-in. The test
+# checks this file only. It does not check that any reader has, or lacks, a --lenient
+# option. Input a format grammar does not describe is not an entry here.
 rules: []
