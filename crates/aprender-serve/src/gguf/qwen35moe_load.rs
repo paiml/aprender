@@ -436,8 +436,7 @@ mod tests {
     fn refusal(data: &[u8]) -> String {
         let model = GGUFModel::from_bytes(data).expect("synthetic GGUF parses");
         load_qwen35moe_layers(&model, data)
-            .err()
-            .expect("the loader must refuse this file")
+            .expect_err("the loader must refuse this file")
             .to_string()
     }
 

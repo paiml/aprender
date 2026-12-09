@@ -250,6 +250,7 @@ name = "apr-cli"
 version = "0.76.1"
 dependencies = [
  "anyhow",
+ "aprender-bio",
  "aprender-build-sha",
  "aprender-cgp",
  "aprender-common",

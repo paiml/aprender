@@ -49,6 +49,7 @@ use crate::{
     tokenizer::BPETokenizer,
 };
 
+pub mod anthropic_stream;
 // aprender#2376(3): request-scoped cancellation for the generate handlers.
 mod cancel_scope;
 pub(crate) use cancel_scope::cancel_on_disconnect;
@@ -70,6 +71,8 @@ pub mod apr_q4k_scheduler;
 // select in the default feature set — the same dark-target reasoning as the
 // comment above `apr_q4k_scheduler`.
 pub mod batch_admission;
+// #8353 (G-01): pure mapping of a chat reply to the Anthropic message body.
+pub mod anthropic_response;
 #[cfg(feature = "cuda")]
 pub mod cuda_batch_scheduler;
 #[cfg(feature = "cuda")]
@@ -84,6 +87,7 @@ pub use chat_logprobs::{
     TopLogprobs, MAX_TOP_LOGPROBS,
 };
 mod openai_handlers;
+pub mod openai_responses;
 mod serve_trace;
 // #4918: tool calls on the streaming chat path (both SSE builders).
 mod stream_tool_calls;

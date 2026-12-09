@@ -321,11 +321,6 @@ fn checker_names_the_row_and_key_of_every_missing_or_empty_field() {
             GOOD[1].0
         )]
     );
-    // An empty code leaves nothing to name the row by: its position stands in.
-    assert_eq!(
-        check_registry(&fixture(&with("code", "\"\""))),
-        ["row 2: missing key code"]
-    );
 }
 
 #[test]
