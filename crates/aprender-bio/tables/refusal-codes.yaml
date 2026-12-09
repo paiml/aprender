@@ -1,0 +1,285 @@
+# refusal-codes.yaml: every refusal code a reader or writer emits (BIO-REFUSE-001).
+# A code absent from this table does not exist. Readers emit BIO_ERR_<code>.
+#
+# status: implemented = the source emits the code today. A later check,
+#         scripts/check_bio_grammars.sh (lands in #8315), verifies the bare name
+#         appears in crates/aprender-bio/src.
+#         planned = named by the spec, not in the source yet.
+# exit_code: 4 = grammar, layout or semantic violation (spec 8.2, exit 4).
+#            15 = a stated constraint refuses the input (writer refusals, unsupported
+#            version). 12 = BED_UNSUPPORTED_COLUMNS. 12 and 15 are MAPPING CHOICES
+#            inferred from spec 8.2 and line 207, not values the spec states per code.
+# BGZF, BAM, BAI, BCF, TBI and CSI codes are only partly enumerated here; the
+# binary layout rows are not yet written.
+codes:
+  # ---- SAM (crates/aprender-bio/src/sam.rs) ----
+  - code: SAM_CIGAR_SEQ_LENGTH
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: CIGAR query-consuming length differs from the SEQ length (sum_equal)
+    planted_defect: CIGAR 4M on a SEQ of length 5
+  - code: SAM_SEQ_QUAL_LENGTH
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: QUAL length differs from SEQ length (length_equal)
+    planted_defect: QUAL one character shorter than SEQ
+  - code: SAM_UNKNOWN_REFERENCE
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: RNAME names a reference not declared by an @SQ line (declared_in_header)
+    planted_defect: RNAME chrX with no @SQ SN:chrX
+  - code: SAM_UNKNOWN_READ_GROUP
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: RG tag names a read group not declared by @RG (declared_in_header)
+    planted_defect: RG:Z:missing with no matching @RG ID
+  - code: SAM_UNKNOWN_PROGRAM
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: PG tag names a program not declared by @PG (declared_in_header)
+    planted_defect: PG:Z:missing with no matching @PG ID
+  - code: SAM_INVALID_TAG_VALUE
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: optional tag value does not match its declared type (value_of_declared_type)
+    planted_defect: an i-typed tag whose value is abc
+  - code: SAM_INVALID_TAG_TYPE
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: optional tag type letter is not in the SAM set
+    planted_defect: tag type Q
+  - code: SAM_INVALID_TAG
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: optional tag name is not two characters starting with a letter
+    planted_defect: tag name 1X
+  - code: SAM_DUPLICATE_TAG
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the same optional tag appears twice in one record
+    planted_defect: NM:i:0 written twice
+  - code: SAM_HD_NOT_FIRST
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the @HD line is not the first header line (handwritten)
+    planted_defect: an @SQ line placed before @HD
+  - code: SAM_INVALID_CLIP
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: H is not at either end, or S is not next to an end (handwritten)
+    planted_defect: a hard clip between two match operations (2M1H2M)
+  - code: SAM_QUAL_WITHOUT_SEQ
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: QUAL is present while SEQ is * (handwritten)
+    planted_defect: SEQ * with QUAL ABC
+  - code: SAM_INVALID_TLEN
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: TLEN does not parse as a signed 32-bit integer in [-2147483647, 2147483647] (handwritten)
+    planted_defect: TLEN -2147483648 (or non-integer 1.5)
+  - code: SAM_NOT_ROUNDTRIP
+    format_or_kernel: sam
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: rendered SAM parses back to different records"
+    planted_defect: a Z tag value that changes on reparse
+
+  # ---- FASTA (crates/aprender-bio/src/fasta.rs) ----
+  - code: FASTA_LINE_WIDTH
+    format_or_kernel: fasta
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: a sequence line is wider than the configured width"
+    planted_defect: a 61-column line with width 60
+  - code: FASTA_EMPTY_DESCRIPTION
+    format_or_kernel: fasta
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: a header has a separator and an empty description"
+    planted_defect: "\"> name \" with a trailing space and no description"
+
+  # ---- FASTQ (crates/aprender-bio/src/fastq.rs) ----
+  - code: FASTQ_LENGTH_MISMATCH
+    format_or_kernel: fastq
+    exit_code: 4
+    status: implemented
+    reason: quality line length differs from sequence line length (length_equal)
+    planted_defect: a quality line one byte shorter
+  - code: FASTQ_SEPARATOR
+    format_or_kernel: fastq
+    exit_code: 4
+    status: implemented
+    reason: the third line is neither a bare + nor + followed by the header name (handwritten)
+    planted_defect: "+other after @r1 (or - in place of +)"
+
+  # ---- GFF3 (crates/aprender-bio/src/gff.rs) ----
+  - code: GFF_END_BEFORE_START
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: end is smaller than start (handwritten)
+    planted_defect: start 10 and end 5
+  - code: GFF_CDS_PHASE_MISSING
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: a CDS feature has no phase (handwritten)
+    planted_defect: a CDS line with phase .
+  - code: GFF_INVALID_COORD
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: a coordinate is 0 or does not fit an unsigned 64-bit integer (handwritten)
+    planted_defect: start 0
+  - code: GFF_INVALID_SEQUENCE_REGION
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: sequence-region arguments are not seqid start end with start at most end (handwritten)
+    planted_defect: sequence-region chr1 9 3
+  - code: GFF_DUPLICATE_VERSION
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: a second gff-version directive appears after the first line (handwritten)
+    planted_defect: "a second ##gff-version 3 line"
+
+  # ---- VCF (crates/aprender-bio/src/vcf.rs) ----
+  - code: VCF_COLUMN_COUNT
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: "a record has a different sample-column count from the #CHROM header (count_equal)"
+    planted_defect: two sample columns in a record and one in the header
+  - code: VCF_SAMPLE_FIELD_COUNT
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: a sample has more colon-separated values than the FORMAT keys (handwritten)
+    planted_defect: GT:DP with the sample 0/1:12:3
+  - code: VCF_FORMAT_WITHOUT_SAMPLES
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: a FORMAT column is declared with no sample name after it (handwritten)
+    planted_defect: "a #CHROM line ending in FORMAT"
+  - code: VCF_DUPLICATE_SAMPLE
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: two sample names in the header are the same (handwritten)
+    planted_defect: "S1 twice in #CHROM"
+  - code: VCF_INVALID_FILTER
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: the FILTER column is not a valid filter list
+    planted_defect: PASS inside a list of failed filter codes
+  - code: VCF_INVALID_FORMAT
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: the FORMAT column is not a valid key list
+    planted_defect: DP:GT with GT not first
+  - code: VCF_UNSUPPORTED_VERSION
+    format_or_kernel: vcf
+    exit_code: 15
+    status: implemented
+    reason: the fileformat version is not VCFv4.2 or VCFv4.3 (BIO-REFUSE-001)
+    planted_defect: a VCFv4.4 header
+  - code: VCF_VERSION_UNSUPPORTED
+    format_or_kernel: vcf
+    exit_code: 15
+    status: planned
+    reason: spec 8.2 names BIO_ERR_VCF_VERSION_UNSUPPORTED; the source emits VCF_UNSUPPORTED_VERSION. Reconcile the name in a follow-up, do not implement both
+    planted_defect: a VCFv4.4 header
+
+  # ---- BED (crates/aprender-bio/src/bed.rs) ----
+  - code: BED_END_BEFORE_START
+    format_or_kernel: bed
+    exit_code: 4
+    status: implemented
+    reason: end is smaller than start (handwritten)
+    planted_defect: chr1 10 5
+  - code: BED_SCORE_RANGE
+    format_or_kernel: bed
+    exit_code: 4
+    status: implemented
+    reason: score is not in the range 0 to 1000 (handwritten)
+    planted_defect: a BED6 score of 1001
+  - code: BED_COLUMN_COUNT
+    format_or_kernel: bed
+    exit_code: 4
+    status: implemented
+    reason: a record has a different column count from the first record (count_equal)
+    planted_defect: a BED3 line followed by a BED6 line
+  - code: BED_FIELD_WHITESPACE
+    format_or_kernel: bed
+    exit_code: 4
+    status: implemented
+    reason: a field contains whitespace, or a line contains a carriage return
+    planted_defect: a space inside a name field
+  - code: BED_FIELD_BOM
+    format_or_kernel: bed
+    exit_code: 4
+    status: implemented
+    reason: a field or header contains a byte-order mark
+    planted_defect: a BOM before chr1
+  - code: BED_FIELD_CONTROL
+    format_or_kernel: bed
+    exit_code: 4
+    status: implemented
+    reason: a field or header contains a control character
+    planted_defect: a control byte in a track line
+  - code: BED_EMPTY_FIELD
+    format_or_kernel: bed
+    exit_code: 4
+    status: implemented
+    reason: a field is empty
+    planted_defect: two adjacent tabs
+  - code: BED_COORD_NOT_INTEGER
+    format_or_kernel: bed
+    exit_code: 4
+    status: implemented
+    reason: a coordinate is not ASCII digits only
+    planted_defect: a start of +5
+  - code: BED_STRAND
+    format_or_kernel: bed
+    exit_code: 4
+    status: implemented
+    reason: a BED6 strand is not +, - or .
+    planted_defect: strand x
+  - code: BED_RESERVED_CHROM
+    format_or_kernel: bed
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: a chrom starts with # or equals track or browser"
+    planted_defect: a chrom named track
+  - code: BED_UNSUPPORTED_COLUMNS
+    format_or_kernel: bed
+    exit_code: 12
+    status: implemented
+    reason: a line has 4, 5 or 7 to 12 columns, which no row covers yet. The exit code is a mapping choice (bed.rs UnsupportedColumns)
+    planted_defect: a BED4 line
+
+  # ---- BGZF (crates/aprender-bio/src/bgzf.rs), partial ----
+  - code: BGZF_EOF_MISSING
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: the file does not end with the canonical 28-byte EOF block
+    planted_defect: a file with its EOF block removed

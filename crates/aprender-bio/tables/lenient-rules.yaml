@@ -1,0 +1,9 @@
+# lenient-rules.yaml: every named deviation a reader accepts under --lenient (BIO-Q4).
+# A deviation absent from this table does not exist and always errors.
+# Every entry is read-only: writers are unconditionally strict.
+#
+# Empty on purpose. The "reader accepts X, grammar does not describe X" notes in
+# crates/aprender-bio/tables/grammars/*.abnf are default reader behaviour, not opt-in lenient
+# rules, and no --lenient flag is verified in the reader source. Add an entry only
+# when a reader implements the opt-in and a test proves it.
+rules: []
