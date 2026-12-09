@@ -1,5 +1,10 @@
-head=0a59041a37667478c8dd35f5b37ed264455372ef
-head_subject=server : normalize single Anthropic text blocks for prompt caching (#33948)
-forjar_pin=74e7f44650e264c311e777cd894e24f9847dc050
-forjar_pin_is_ancestor=yes
-commits_ahead_of_forjar_pin=143
+# gx10-recorded command transcript (not independently re-runnable from this repository alone without a llama.cpp clone)
+# Ancestor pin 74e7f44650e264c311e777cd894e24f9847dc050 matches scripts/qwen4-oracle/forjar.yaml:31 in this repository
+$ pwd
+/home/noah/src/llama.cpp-qwen4-0a59041a
+$ git rev-parse HEAD
+0a59041a37667478c8dd35f5b37ed264455372ef
+$ git merge-base --is-ancestor 74e7f44650e264c311e777cd894e24f9847dc050 HEAD && echo exit=0
+exit=0
+$ git rev-list --count 74e7f44650e264c311e777cd894e24f9847dc050..HEAD
+143
