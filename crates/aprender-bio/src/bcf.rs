@@ -12,8 +12,11 @@
 //! count follows as a typed integer ("overflow").
 //!
 //! Missing and end-of-vector sentinels stay as their raw bit patterns inside
-//! vectors, so a file read here and written again is byte-identical. Error
-//! offsets are positions in the decompressed payload.
+//! vectors. Canonical BCF v2.2 files written by [`write_bcf`] round-trip
+//! byte-identically; arbitrary BCF v2.1/v2.2 inputs preserve all typed values
+//! and sentinel bit patterns while normalizing header minor version,
+//! dictionary-key/overflow integer widths, and BGZF block framing on write.
+//! Error offsets are positions in the decompressed payload.
 
 use crate::bgzf::{self, BgzfError};
 use std::fmt;
@@ -209,9 +212,11 @@ pub fn read_bcf(bytes: &[u8]) -> Result<Bcf, BcfError> {
 ///
 /// # Errors
 ///
-/// Returns [`BcfError::Unwritable`] when the header contains a NUL, a record has
-/// more samples than the 24-bit field holds, a FORMAT field's per-sample values
-/// differ in type or length, or a count exceeds its on-disk width.
+/// Returns [`BcfError::Unwritable`] when the header contains a NUL, a record
+/// has invalid core coordinates (`chrom < 0`, `pos < -1`, or `rlen < 0`), a
+/// negative INFO/FORMAT dictionary key, more samples than the 24-bit field
+/// holds, a FORMAT field's per-sample values differ in type or length, or a
+/// count exceeds its on-disk width.
 pub fn write_bcf(bcf: &Bcf) -> Result<Vec<u8>, BcfError> {
     let mut payload = Vec::new();
     write_header(&mut payload, &bcf.header)?;
@@ -424,19 +429,19 @@ fn read_typed(cur: &mut Cursor<'_>) -> Result<BcfValue, BcfError> {
     decode(ty, bytes).map_err(|code| malformed(at, code))
 }
 
-/// Reads an integer key, which must be a one-element integer vector.
+/// Reads a non-negative integer dictionary key (a one-element integer vector).
 fn key_of(value: &BcfValue, at: usize) -> Result<i32, BcfError> {
     let key = match value {
         BcfValue::Int8(v) => match v.as_slice() {
-            [k] => Some(i32::from(*k)),
+            [k] if *k >= 0 => Some(i32::from(*k)),
             _ => None,
         },
         BcfValue::Int16(v) => match v.as_slice() {
-            [k] => Some(i32::from(*k)),
+            [k] if *k >= 0 => Some(i32::from(*k)),
             _ => None,
         },
         BcfValue::Int32(v) => match v.as_slice() {
-            [k] => Some(*k),
+            [k] if *k >= 0 => Some(*k),
             _ => None,
         },
         _ => None,
@@ -445,6 +450,7 @@ fn key_of(value: &BcfValue, at: usize) -> Result<i32, BcfError> {
 }
 
 fn read_core(cur: &mut Cursor<'_>) -> Result<Core, BcfError> {
+    let at = cur.offset();
     let chrom = cur.i32()?;
     let pos = cur.i32()?;
     let rlen = cur.i32()?;
@@ -453,6 +459,10 @@ fn read_core(cur: &mut Cursor<'_>) -> Result<Core, BcfError> {
     let n_allele = u16::from_le_bytes(cur.array()?);
     let [s0, s1, s2] = cur.array::<3>()?;
     let n_fmt = cur.u8()?;
+    // VCFv4.3 §6.3.3: chrom >= 0, rlen >= 0, pos >= -1 (-1 encodes 1-based telomeric POS=0).
+    if chrom < 0 || pos < -1 || rlen < 0 {
+        return Err(malformed(at, E_RECORD));
+    }
     Ok(Core {
         chrom,
         pos,
@@ -574,6 +584,9 @@ fn write_header(out: &mut Vec<u8>, text: &str) -> Result<(), BcfError> {
 }
 
 fn write_record(out: &mut Vec<u8>, rec: &Record) -> Result<(), BcfError> {
+    if rec.chrom < 0 || rec.pos < -1 || rec.rlen < 0 {
+        return Err(unwritable(E_RECORD));
+    }
     if rec.n_sample > MAX_SAMPLES {
         return Err(unwritable(E_LIMIT));
     }
@@ -588,6 +601,9 @@ fn write_record(out: &mut Vec<u8>, rec: &Record) -> Result<(), BcfError> {
     }
     write_typed(&mut shared, &rec.filter)?;
     for (key, value) in &rec.info {
+        if *key < 0 {
+            return Err(unwritable(E_KEY));
+        }
         write_typed(&mut shared, &int_value(*key))?;
         write_typed(&mut shared, value)?;
     }
@@ -628,6 +644,9 @@ fn write_format_field(
     field: &FormatField,
     n_sample: u32,
 ) -> Result<(), BcfError> {
+    if field.key < 0 {
+        return Err(unwritable(E_KEY));
+    }
     if !usize::try_from(n_sample).is_ok_and(|n| n == field.samples.len()) {
         return Err(unwritable(E_SAMPLES));
     }
@@ -875,11 +894,18 @@ mod tests {
         assert_eq!(back.records[0].info[0].1, bcf.records[0].info[0].1);
         assert_eq!(back.records[0].info[4].1, BcfValue::Int8(vec![]));
         assert_eq!(back.records[0].info[5].1, BcfValue::Missing);
-        let BcfValue::Float(floats) = &back.records[0].info[3].1 else {
-            panic!("float vector expected");
-        };
-        assert_eq!(floats[0].to_bits(), FLOAT_MISSING_BITS);
-        assert_eq!(floats[1].to_bits(), FLOAT_END_OF_VECTOR_BITS);
+        assert_eq!(
+            float_bits(&back.records[0].info[3].1),
+            Some(vec![FLOAT_MISSING_BITS, FLOAT_END_OF_VECTOR_BITS])
+        );
+        assert_eq!(float_bits(&back.records[0].info[5].1), None);
+    }
+
+    fn float_bits(v: &BcfValue) -> Option<Vec<u32>> {
+        match v {
+            BcfValue::Float(fs) => Some(fs.iter().map(|f| f.to_bits()).collect()),
+            _ => None,
+        }
     }
 
     #[test]
@@ -1183,5 +1209,147 @@ mod tests {
         assert_eq!(decode(TYPE_CHAR, &[0xFF]), Err(E_STRING));
         assert_eq!(decode(0x04, &[]), Err(E_TYPE));
         assert_eq!(scalar_int(0x04, &[]), None);
+        assert_eq!(code_of(Ok::<(), BcfError>(())), "OK");
+    }
+
+    #[test]
+    fn rejects_negative_keys_and_invalid_core_coords_and_allows_telomeric_pos() {
+        // Negative keys rejected on read (all widths) and write (INFO & FORMAT).
+        assert_eq!(code_of(key_of(&BcfValue::Int8(vec![-1]), 0)), E_KEY);
+        assert_eq!(code_of(key_of(&BcfValue::Int16(vec![-1]), 0)), E_KEY);
+        assert_eq!(code_of(key_of(&BcfValue::Int32(vec![-1]), 0)), E_KEY);
+
+        let mut bad_info = plain_record();
+        bad_info.info = vec![(-1, BcfValue::Missing)];
+        assert_eq!(
+            code_of(write_bcf(&Bcf {
+                header: "##".into(),
+                records: vec![bad_info],
+            })),
+            E_KEY
+        );
+
+        let mut bad_fmt = plain_record();
+        bad_fmt.format = vec![FormatField {
+            key: -1,
+            samples: vec![],
+        }];
+        assert_eq!(
+            code_of(write_bcf(&Bcf {
+                header: "##".into(),
+                records: vec![bad_fmt],
+            })),
+            E_KEY
+        );
+
+        // Telomeric POS=-1 (VCF 1-based POS=0) round-trips cleanly.
+        let mut telo = plain_record();
+        telo.pos = -1;
+        let telo_bcf = Bcf {
+            header: "##".into(),
+            records: vec![telo],
+        };
+        let telo_bytes = write_bcf(&telo_bcf).expect("write telomeric");
+        assert_eq!(read_bcf(&telo_bytes).expect("read telomeric"), telo_bcf);
+
+        // Invalid core coordinates (chrom < 0, pos < -1, rlen < 0) rejected on write & read.
+        for (chrom, pos, rlen) in [(-1, 0, 1), (0, -2, 1), (0, 0, -1)] {
+            let mut bad = plain_record();
+            bad.chrom = chrom;
+            bad.pos = pos;
+            bad.rlen = rlen;
+            assert_eq!(
+                code_of(write_bcf(&Bcf {
+                    header: "##".into(),
+                    records: vec![bad],
+                })),
+                E_RECORD
+            );
+
+            let mut shared = Vec::new();
+            shared.extend_from_slice(&chrom.to_le_bytes());
+            shared.extend_from_slice(&pos.to_le_bytes());
+            shared.extend_from_slice(&rlen.to_le_bytes());
+            shared.extend_from_slice(&0.0f32.to_le_bytes());
+            shared.extend_from_slice(&[0u8; 8]); // n_info=0, n_allele=0, n_sample=0, n_fmt=0
+            shared.extend_from_slice(&[0x00, 0x00]); // id=Missing, filter=Missing
+            let payload = with_record(with_header(2, 2, b"x\0"), &shared, &[]);
+            assert_eq!(code_of(read_bcf(&bgzf::compress(&payload))), E_RECORD);
+        }
+
+        // >255 FORMAT fields exceeds u8 n_fmt width -> E_LIMIT.
+        let mut many_fmt = plain_record();
+        many_fmt.format = (0..256)
+            .map(|k| FormatField {
+                key: k,
+                samples: vec![],
+            })
+            .collect();
+        assert_eq!(
+            code_of(write_bcf(&Bcf {
+                header: "##".into(),
+                records: vec![many_fmt],
+            })),
+            E_LIMIT
+        );
+    }
+
+    #[test]
+    fn trait_impls_clone_debug_and_eq_are_consistent() {
+        let bcf = Bcf {
+            header: header_text(),
+            records: vec![rich_record()],
+        };
+        let cloned = bcf.clone();
+        assert_eq!(cloned, bcf);
+        assert!(format!("{bcf:?}").contains("Bcf"));
+        assert!(format!("{:?}", bcf.records[0]).contains("Record"));
+        assert!(format!("{:?}", bcf.records[0].format[0]).contains("FormatField"));
+        assert!(format!("{:?}", bcf.records[0].id).contains("String"));
+
+        let err = BcfError::Unwritable { code: E_KEY };
+        let err_clone = err.clone();
+        assert_eq!(err_clone, err);
+        assert!(format!("{err:?}").contains("Unwritable"));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn read_bcf_never_panics_on_arbitrary_bytes(raw in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..256)) {
+            let _ = read_bcf(&raw);
+            let framed = bgzf::compress(&raw);
+            let _ = read_bcf(&framed);
+        }
+
+        #[test]
+        fn simple_record_round_trips(
+            chrom in 0i32..1000,
+            pos in -1i32..1_000_000,
+            rlen in 0i32..10_000,
+            id in "[a-zA-Z0-9._]{0,20}",
+            ref_allele in "[ACGTN]{1,10}",
+            alt_allele in "[ACGTN]{1,10}",
+            info_key in 0i32..50_000,
+            info_val in proptest::collection::vec(proptest::prelude::any::<i16>(), 0..20),
+        ) {
+            let bcf = Bcf {
+                header: "##fileformat=VCFv4.3\n".to_string(),
+                records: vec![Record {
+                    chrom,
+                    pos,
+                    rlen,
+                    qual: 30.0,
+                    id: if id.is_empty() { BcfValue::Missing } else { BcfValue::String(id) },
+                    alleles: vec![BcfValue::String(ref_allele), BcfValue::String(alt_allele)],
+                    filter: BcfValue::Int8(vec![0]),
+                    info: vec![(info_key, BcfValue::Int16(info_val))],
+                    n_sample: 0,
+                    format: vec![],
+                }],
+            };
+            let encoded = write_bcf(&bcf).expect("encode");
+            let decoded = read_bcf(&encoded).expect("decode");
+            proptest::prop_assert_eq!(decoded, bcf);
+        }
     }
 }
