@@ -163,28 +163,7 @@ impl DescriptiveStats<'_> {
         let mut counts = vec![0usize; n_bins];
 
         for &value in self.data.as_slice() {
-            // Find which bin this value belongs to
-            if value < edges[0] || value > edges[n_bins] {
-                // Value is out of range, skip
-                continue;
-            }
-
-            // Find the bin index
-            // Bins are [edges[i], edges[i+1]) except the last bin is [edges[n-1], edges[n]]
-            let mut bin_idx = None;
-            for i in 0..(n_bins - 1) {
-                if value >= edges[i] && value < edges[i + 1] {
-                    bin_idx = Some(i);
-                    break;
-                }
-            }
-
-            // If not found yet, check the last bin (which is closed on both sides)
-            if bin_idx.is_none() && value >= edges[n_bins - 1] && value <= edges[n_bins] {
-                bin_idx = Some(n_bins - 1);
-            }
-
-            if let Some(idx) = bin_idx {
+            if let Some(idx) = find_histogram_bin(edges, value) {
                 counts[idx] += 1;
             }
         }
@@ -195,4 +174,20 @@ impl DescriptiveStats<'_> {
             density: None,
         })
     }
+}
+
+fn find_histogram_bin(edges: &[f32], value: f32) -> Option<usize> {
+    let n_bins = edges.len() - 1;
+    if value < edges[0] || value > edges[n_bins] {
+        return None;
+    }
+    for i in 0..(n_bins - 1) {
+        if value >= edges[i] && value < edges[i + 1] {
+            return Some(i);
+        }
+    }
+    if value >= edges[n_bins - 1] && value <= edges[n_bins] {
+        return Some(n_bins - 1);
+    }
+    None
 }
