@@ -106,15 +106,15 @@ pub fn validate_step(
 #[derive(Debug, Clone, PartialEq)]
 pub struct MtpWeights {
     /// `[hidden_dim]` RMSNorm gain for the next-token embedding.
-    pub enorm_gain: Vec<f32>,
+    enorm_gain: Vec<f32>,
     /// `[hidden_dim]` RMSNorm gain for the trunk hidden state.
-    pub hnorm_gain: Vec<f32>,
+    hnorm_gain: Vec<f32>,
     /// `[hidden_dim, 2 * hidden_dim]` row-major projection of `[enorm || hnorm]`.
-    pub eh_proj: Vec<f32>,
+    eh_proj: Vec<f32>,
     /// `[hidden_dim]` RMSNorm gain before `lm_head`.
-    pub out_norm_gain: Vec<f32>,
+    out_norm_gain: Vec<f32>,
     /// `[vocab_size, hidden_dim]` row-major unembedding matrix.
-    pub lm_head: Vec<f32>,
+    lm_head: Vec<f32>,
 }
 
 impl MtpWeights {
@@ -162,8 +162,9 @@ impl MtpWeights {
 ///
 /// # Errors
 /// [`MtpError::ShapeMismatch`] for an empty `x` or a `gain` whose length differs from `x`,
-/// [`MtpError::NonFinite`] for a NaN or infinite `x` or `gain` element, and
-/// [`MtpError::InvalidConfig`] when `eps` is not finite and strictly positive.
+/// [`MtpError::NonFinite`] for a NaN or infinite `x` or `gain` element, or for an output that
+/// overflows `f32` (`rms_norm output`), and [`MtpError::InvalidConfig`] when `eps` is not
+/// finite and strictly positive.
 pub fn rms_norm(x: &[f32], gain: &[f32], eps: f32) -> Result<Vec<f32>, MtpError> {
     if x.is_empty() {
         return Err(MtpError::ShapeMismatch("rms_norm x is empty"));
@@ -178,10 +179,13 @@ pub fn rms_norm(x: &[f32], gain: &[f32], eps: f32) -> Result<Vec<f32>, MtpError>
     }
     let sum_sq: f64 = x.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
     let inv = 1.0 / (sum_sq / x.len() as f64 + f64::from(eps)).sqrt();
-    Ok(x.iter()
+    let out: Vec<f32> = x
+        .iter()
         .zip(gain)
         .map(|(&v, &g)| (f64::from(v) * inv * f64::from(g)) as f32)
-        .collect())
+        .collect();
+    ensure_finite(&out, "rms_norm output")?;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -373,6 +377,28 @@ mod tests {
         // Same x as above, gain [2, 0.5]: [0.8485281*2, 1.1313708*0.5] = [1.6970563, 0.5656854].
         let y = rms_norm(&[3.0, 4.0], &[2.0, 0.5], 1e-12).expect("valid input");
         assert_close(&y, &[1.697_056_3, 0.565_685_4]);
+    }
+
+    #[test]
+    fn rms_norm_eps_changes_the_result() {
+        // mean(x^2) = 12.5 and eps = 3.5, so rms = sqrt(16) = 4 and y = [3/4, 4/4].
+        // Dropping eps from the denominator would give [0.8485, 1.1314] instead.
+        let y = rms_norm(&[3.0, 4.0], &[1.0, 1.0], 3.5).expect("valid input");
+        assert_close(&y, &[0.75, 1.0]);
+    }
+
+    #[test]
+    fn rms_norm_zero_input_is_zero_not_nan() {
+        // All-zero x: mean(x^2) = 0, so only eps keeps the denominator non-zero.
+        let y = rms_norm(&[0.0, 0.0, 0.0], &[1.0, 2.0, 3.0], 1e-6).expect("valid input");
+        assert_eq!(y, vec![0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn rms_norm_refuses_an_output_that_overflows_f32() {
+        // rms = sqrt(0.5 + 1e-6), so y0 = sqrt(2) * f32::MAX, finite in f64 but inf as f32.
+        let got = rms_norm(&[1.0, 0.0], &[f32::MAX, 1.0], 1e-6);
+        assert_eq!(got, Err(MtpError::NonFinite("rms_norm output")));
     }
 
     #[test]
