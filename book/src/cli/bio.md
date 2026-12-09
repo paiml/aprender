@@ -16,7 +16,7 @@ apr bio validate [OPTIONS] <FILE>
 | Subcommand | What it does |
 |------------|--------------|
 | `inspect` | Prints the file's format, record count and one detail line. A BGZF file counts its data blocks, a GFF3 file its features. |
-| `validate` | Parses the file, then re-serialises it with the format's strict writer; anything the writer would refuse is refused here. A BGZF file also needs its trailing EOF block. Prints one `ok:` line. |
+| `validate` | Parses the file as `inspect` does, then writes it back in memory with the format's strict writer; anything the writer refuses is refused here, such as a BED interval on a chromosome named `track`. A BGZF file is indexed instead, which refuses an empty block before the first data block. Prints one `ok:` line. |
 
 ## Options
 

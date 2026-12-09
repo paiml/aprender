@@ -1065,12 +1065,12 @@ pub enum BioCommands {
         #[arg(long, value_name = "FORMAT")]
         format: Option<FreeText>,
     },
-    /// Strictly validate a file: it must parse and the format's strict writer must accept it.
+    /// Strictly validate a file: it must parse, and the format's writer must accept it back.
+    /// A BGZF file must be indexable instead: no empty block before its first data block.
     ///
-    /// Text is one `ok:` line; `--json` prints one object with the keys valid, format and
-    /// records; `--quiet` alone prints nothing. A BGZF file also needs its trailing EOF block.
-    /// Exits 3 when the file is missing, 4 when it is not valid, 12 when the format is unknown
-    /// or cannot be told (no extension and no `--format`).
+    /// Text is one `ok:` line; `--json` prints one object with the keys valid, format and records;
+    /// `--quiet` alone prints nothing. Exit 3 when the file is missing, 4 when it is not valid,
+    /// 12 when the format is unknown or cannot be told (no extension and no `--format`).
     Validate {
         /// The file to check.
         #[arg(value_name = "FILE")]

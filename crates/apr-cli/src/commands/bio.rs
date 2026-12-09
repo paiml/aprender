@@ -112,31 +112,28 @@ fn inspect_cmd(
     let input = read_input(file)?;
     let format = resolve_format(format, file.as_path())?;
     let summary = cli_ops::inspect(format, &input).map_err(map_op)?;
-    let value = serde_json::json!({
-        "format": label(summary.format),
-        "records": summary.record_count,
-        "detail": summary.detail,
-    });
-    let text = format!(
-        "format: {}\nrecords: {}\ndetail: {}",
-        label(summary.format),
-        summary.record_count,
-        summary.detail
-    );
-    emit(out, report, &value, &text)
-}
-
-/// Print one finished report: the JSON line, the text, or nothing.
-fn emit(out: &mut dyn Write, report: Report, value: &serde_json::Value, text: &str) -> Result<()> {
     match report {
-        Report::Json => writeln!(out, "{value}")?,
-        Report::Text => writeln!(out, "{text}")?,
+        Report::Json => {
+            let value = serde_json::json!({
+                "format": label(summary.format),
+                "records": summary.record_count,
+                "detail": summary.detail,
+            });
+            writeln!(out, "{value}")?;
+        }
+        Report::Text => writeln!(
+            out,
+            "format: {}\nrecords: {}\ndetail: {}",
+            label(summary.format),
+            summary.record_count,
+            summary.detail
+        )?,
         Report::Silent => {}
     }
     Ok(())
 }
 
-/// `apr bio validate`: `cli_ops::validate` parses, then re-serialises with the strict writer.
+/// `apr bio validate`: `cli_ops::validate` does the strict check; see `BioCommands::Validate`.
 fn validate_cmd(
     file: &InputFile,
     format: Option<&FreeText>,
@@ -146,18 +143,25 @@ fn validate_cmd(
     let input = read_input(file)?;
     let format = resolve_format(format, file.as_path())?;
     let summary = cli_ops::validate(format, &input).map_err(map_op)?;
-    let value = serde_json::json!({
-        "valid": true,
-        "format": label(summary.format),
-        "records": summary.record_count,
-    });
-    let text = format!(
-        "ok: {} parses as {} ({} records)",
-        file.as_path().display(),
-        label(summary.format),
-        summary.record_count
-    );
-    emit(out, report, &value, &text)
+    match report {
+        Report::Json => {
+            let value = serde_json::json!({
+                "valid": true,
+                "format": label(summary.format),
+                "records": summary.record_count,
+            });
+            writeln!(out, "{value}")?;
+        }
+        Report::Text => writeln!(
+            out,
+            "ok: {} parses as {} ({} records)",
+            file.as_path().display(),
+            label(summary.format),
+            summary.record_count
+        )?,
+        Report::Silent => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -500,25 +504,66 @@ mod tests {
     }
 
     #[test]
-    fn validate_silent_prints_nothing_and_a_flag_overrides_the_extension() {
+    fn validate_silent_prints_nothing_but_still_checks_the_file() {
         assert_eq!(validate_text("a.fa", FASTA, Report::Silent).1, "");
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = write(&dir, "seqs.txt", FASTA);
-        let mut buf = Vec::new();
-        validate_cmd(&input_of(&path), Some(&free("FA")), Report::Json, &mut buf)
-            .expect("--format fasta validates a .txt file");
-        assert!(String::from_utf8(buf).expect("utf-8").contains("fasta"));
+        let path = write(&dir, "bad.fq", FASTQ_BAD);
+        let err = validate_cmd(&input_of(&path), None, Report::Silent, &mut Vec::new())
+            .expect_err("malformed");
+        assert_eq!(err.exit_code_value(), 4);
     }
 
-    /// One malformed file per format, with the `BIO_ERR_*` code it must be refused with.
+    #[test]
+    fn validate_format_flag_overrides_the_extension() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // `.fq` is a valid extension, so only the flag can make this FASTA.
+        for name in ["seqs.txt", "seqs.fq"] {
+            let path = write(&dir, name, FASTA);
+            let mut buf = Vec::new();
+            validate_cmd(&input_of(&path), Some(&free("FA")), Report::Json, &mut buf)
+                .expect("--format FA validates it as FASTA");
+            assert_eq!(
+                json_line(&String::from_utf8(buf).expect("utf-8")),
+                serde_json::json!({"valid": true, "format": "fasta", "records": 2}),
+                "{name}"
+            );
+        }
+    }
+
+    /// What makes `validate` more than `inspect`: files that parse, and that `inspect`
+    /// reports on, but that the strict check refuses. In BED, a `track` line with tabs
+    /// is data to the parser and a reserved name to the writer; in BGZF, an empty block
+    /// before the first data block cannot be indexed by a `.gzi`.
+    #[test]
+    fn validate_refuses_files_that_inspect_accepts() {
+        let mut leading_empty = aprender_bio::bgzf::EOF_BLOCK.to_vec();
+        leading_empty.extend(aprender_bio::bgzf::compress(b"ACGT"));
+        let cases: [(&str, &[u8], &str); 2] = [
+            (
+                "a.bed",
+                b"track\t1\t2\n",
+                "BIO_ERR_BED: BIO_ERR_BED_RESERVED_CHROM: ",
+            ),
+            ("a.bgz", &leading_empty, "BIO_ERR_GZI_LEADING_EMPTY_BLOCK: "),
+        ];
+        for (name, bytes, code) in cases {
+            inspect_text(name, bytes, None, Report::Text);
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = write(&dir, name, bytes);
+            let mut out = Vec::new();
+            let err = validate_cmd(&input_of(&path), None, Report::Text, &mut out).expect_err(name);
+            assert_eq!(err.exit_code_value(), 4, "{name}: {err}");
+            assert!(err.to_string().contains(code), "{name}: {err}");
+            assert!(out.is_empty(), "{name}: a failed run prints no report");
+        }
+    }
+
+    /// Malformed files, at least one per format, with the code each must be refused with.
     #[test]
     fn validate_refuses_a_malformed_file_with_its_bio_err_code_exit_4() {
-        let eofless = {
-            let mut bytes = aprender_bio::bgzf::compress(b"ACGTACGT");
-            bytes.truncate(bytes.len() - 28);
-            bytes
-        };
-        let cases: [(&str, &[u8], &str); 7] = [
+        let mut eofless = aprender_bio::bgzf::compress(b"ACGTACGT");
+        eofless.truncate(eofless.len() - aprender_bio::bgzf::EOF_BLOCK.len());
+        let cases: [(&str, &[u8], &str); 8] = [
             ("bad.fa", b"ACGT\n", "BIO_ERR_FASTA"),
             ("bad.fq", FASTQ_BAD, "BIO_ERR_FASTQ"),
             ("bad.bed", b"chr1\tx\t10\n", "BIO_ERR_BED"),
@@ -526,6 +571,11 @@ mod tests {
             ("bad.vcf", b"chr1\t5\n", "BIO_ERR_VCF"),
             ("bad.gff3", b"chr1\tonly\n", "BIO_ERR_GFF3"),
             ("bad.bgz", b"not a bgzf file", "BIO_ERR_BGZF"),
+            (
+                "cut.bgz",
+                &eofless,
+                "BIO_ERR_BGZF: BIO_ERR_BGZF_EOF_MISSING",
+            ),
         ];
         for (name, bytes, code) in cases {
             let dir = tempfile::tempdir().expect("tempdir");
@@ -534,16 +584,13 @@ mod tests {
             let err = validate_cmd(&input_of(&path), None, Report::Text, &mut out).expect_err(name);
             assert!(matches!(err, CliError::InvalidInput(_)), "{name}: {err}");
             assert_eq!(err.exit_code_value(), 4, "{name}");
-            assert!(err.to_string().contains(code), "{name}: {err}");
+            // The trailing colon makes it the whole code, not a prefix of a longer one.
+            assert!(
+                err.to_string().contains(&format!("{code}: ")),
+                "{name}: {err}"
+            );
             assert!(out.is_empty(), "{name}: a failed run prints no report");
         }
-        // A BGZF file with its EOF block cut off is refused by name, still exit 4.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = write(&dir, "cut.bgz", &eofless);
-        let err = validate_cmd(&input_of(&path), None, Report::Text, &mut Vec::new())
-            .expect_err("no EOF block");
-        assert_eq!(err.exit_code_value(), 4, "{err}");
-        assert!(err.to_string().contains("BIO_ERR_"), "{err}");
     }
 
     #[test]
@@ -563,6 +610,7 @@ mod tests {
         )
         .expect_err("directory");
         assert!(matches!(err, CliError::NotAFile(_)), "{err}");
+        assert_eq!(err.exit_code_value(), 3);
     }
 
     #[test]
@@ -581,7 +629,13 @@ mod tests {
         let err = validate_cmd(&input_of(&bare), None, Report::Text, &mut Vec::new())
             .expect_err("no extension");
         assert_eq!(err.exit_code_value(), 12);
-        assert!(err.to_string().starts_with("BIO_ERR_NO_FORMAT"), "{err}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "BIO_ERR_NO_FORMAT: cannot tell the format of {}; pass --format",
+                bare.display()
+            )
+        );
     }
 
     /// A stream whose reader has gone: every write fails like a closed pipe.
@@ -631,14 +685,30 @@ mod tests {
                 crate::execute_command(&argv(&present)).expect("a valid FASTA inspects");
                 let err = crate::execute_command(&argv(&missing)).expect_err("missing file");
                 assert!(matches!(err, CliError::FileNotFound(_)), "{err}");
-                let validate = |path: &Path| {
+            })
+            .expect("spawn")
+            .join()
+            .expect("dispatch test thread");
+    }
+
+    /// The same path for `validate`. The BED file is one `inspect` accepts, so the
+    /// refusal proves the argv reached `validate_cmd`.
+    #[test]
+    fn execute_command_routes_apr_bio_validate_to_validate() {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let good = write(&dir, "seqs.fa", FASTA);
+                let reserved = write(&dir, "a.bed", b"track\t1\t2\n");
+                let argv = |path: &Path| {
                     let path = path.to_str().expect("utf8 path").to_owned();
                     crate::Cli::try_parse_from(["apr", "bio", "validate", &path])
-                        .expect("validate argv parses")
+                        .expect("argv parses")
                 };
-                crate::execute_command(&validate(&present)).expect("a valid FASTA validates");
-                let err = crate::execute_command(&validate(&missing)).expect_err("missing file");
-                assert!(matches!(err, CliError::FileNotFound(_)), "{err}");
+                crate::execute_command(&argv(&good)).expect("a valid FASTA validates");
+                let err = crate::execute_command(&argv(&reserved)).expect_err("reserved chrom");
+                assert!(matches!(err, CliError::InvalidInput(_)), "{err}");
             })
             .expect("spawn")
             .join()
