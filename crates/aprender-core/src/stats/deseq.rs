@@ -322,7 +322,12 @@ fn validate_groups(groups: &[u8], n_samples: usize) -> Result<(), DeseqError> {
         return Err(DeseqError::InvalidGroupLabel { sample, label });
     }
     for group in [0_u8, 1] {
-        let count = groups.iter().filter(|&&g| g == group).count();
+        let mut count = 0usize;
+        for &g in groups {
+            if g == group {
+                count += 1;
+            }
+        }
         if count < 2 {
             return Err(DeseqError::InsufficientReplicates { group, count });
         }
