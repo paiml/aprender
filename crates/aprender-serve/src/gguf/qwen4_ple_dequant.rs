@@ -5,12 +5,15 @@
 //! needs, dequantizing each one straight out of the file bytes (typically a
 //! memory map) with no full-table allocation.
 //!
-//! Supported storage formats: `F32`, `Q8_0`, `Q4_K`. Every other GGUF type is
-//! refused by name. The Q8_0 and Q4_K math is the existing
-//! [`crate::quantize::dequantize_q8_0`] / [`crate::quantize::dequantize_q4_k`];
-//! nothing is duplicated here.
+//! Supported storage formats: `F32`, `Q8_0`, `Q4_K`, `IQ4_NL`. Every other GGUF
+//! type is refused by name. The Q8_0, Q4_K and IQ4_NL math is the existing
+//! [`crate::quantize::dequantize_q8_0`] / [`crate::quantize::dequantize_q4_k`] /
+//! [`crate::quantize::iq4_nl::dequantize_iq4_nl`]; nothing is duplicated here.
 
 use crate::error::{RealizarError, Result};
+use crate::quantize::iq4_nl::{
+    dequantize_iq4_nl, GGML_TYPE_IQ4_NL, IQ4_NL_BLOCK_BYTES, IQ4_NL_BLOCK_ELEMS,
+};
 use crate::quantize::{dequantize_q4_k, dequantize_q8_0};
 
 use super::types::{GgmlType, GGUF_TYPE_F32, GGUF_TYPE_Q4_K, GGUF_TYPE_Q8_0};
@@ -38,6 +41,7 @@ const fn block_geometry(qtype: u32) -> Option<(usize, usize)> {
         GGUF_TYPE_F32 => Some((1, 4)),
         GGUF_TYPE_Q8_0 => Some((32, 34)),
         GGUF_TYPE_Q4_K => Some((256, 144)),
+        GGML_TYPE_IQ4_NL => Some((IQ4_NL_BLOCK_ELEMS, IQ4_NL_BLOCK_BYTES)),
         _ => None,
     }
 }
@@ -47,7 +51,7 @@ fn unsupported_qtype(qtype: u32) -> RealizarError {
         GgmlType::from_id(qtype).map_or_else(|| format!("id {qtype}"), |t| t.as_str().to_string());
     RealizarError::UnsupportedOperation {
         operation: "qwen4 PLE dequant".to_string(),
-        reason: format!("qtype {name} is not one of F32, Q8_0, Q4_K"),
+        reason: format!("qtype {name} is not one of F32, Q8_0, Q4_K, IQ4_NL"),
     }
 }
 
@@ -169,6 +173,7 @@ pub fn dequantize_ple_row(qtype: u32, hidden_dim: usize, row_bytes: &[u8]) -> Re
             .collect()),
         GGUF_TYPE_Q8_0 => dequantize_q8_0(row_bytes),
         GGUF_TYPE_Q4_K => dequantize_q4_k(row_bytes),
+        GGML_TYPE_IQ4_NL => dequantize_iq4_nl(row_bytes),
         other => Err(unsupported_qtype(other)),
     }
 }
@@ -349,6 +354,81 @@ mod tests {
         let q4_file = with_prefix(64, &[q4k_row(1.0, 0x21), q4k_row(0.5, 0x21)].concat());
         assert_gather_matches_single_rows(&q4, &q4_file, &[1, 0, 1])?;
         Ok(())
+    }
+
+    /// One IQ4_NL block: f16 scale (LE bytes) then 16 packed nibble bytes.
+    fn iq4_nl_block(scale_le: [u8; 2], qs_byte: u8) -> Vec<u8> {
+        let mut b = scale_le.to_vec();
+        b.extend([qs_byte; 16]);
+        b
+    }
+
+    #[test]
+    fn iq4_nl_block_hand_computed_values() -> Result<()> {
+        // Scale d = f16(0.5): sign 0, biased exponent 14, mantissa 0 => 0x3800,
+        // stored little-endian as [0x00, 0x38].
+        // Non-linear table (kvalues_iq4nl, indices 0..=15):
+        //   [-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113]
+        // Byte j: low nibble -> output j, high nibble -> output j + 16.
+        let mut block = vec![0x00u8, 0x38];
+        let mut qs = [0x88u8; 16];
+        qs[0] = 0x3A; // lo 0xA = index 10 -> 25 ; hi 0x3 = index 3 -> -65
+        qs[15] = 0xF0; // lo 0x0 = index 0 -> -127 ; hi 0xF = index 15 -> 113
+        block.extend_from_slice(&qs);
+        let got = dequantize_ple_row(GGML_TYPE_IQ4_NL, 32, &block)?;
+        // out[0]  = 0.5 * 25   = 12.5
+        // out[16] = 0.5 * -65  = -32.5
+        // out[15] = 0.5 * -127 = -63.5
+        // out[31] = 0.5 * 113  = 56.5
+        // j in 1..=14: lo and hi both index 8 -> 0.5 * 1 = 0.5 at j and j + 16.
+        let mut expected = vec![0.5f32; 32];
+        expected[0] = 12.5;
+        expected[16] = -32.5;
+        expected[15] = -63.5;
+        expected[31] = 56.5;
+        assert_eq!(got, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn iq4_nl_gather_out_of_order_matches_single_rows() -> Result<()> {
+        // 64 values per row = two IQ4_NL blocks = 36 bytes per row.
+        let layout = PleTableLayout::new(64, 2, 64, GGML_TYPE_IQ4_NL)?;
+        let row0 = [
+            iq4_nl_block([0x00, 0x38], 0x3A),
+            iq4_nl_block([0x00, 0x3C], 0x88),
+        ]
+        .concat();
+        let row1 = [
+            iq4_nl_block([0x00, 0x3C], 0xF0),
+            iq4_nl_block([0x00, 0x38], 0x21),
+        ]
+        .concat();
+        let file = with_prefix(64, &[row0, row1].concat());
+        assert_gather_matches_single_rows(&layout, &file, &[1, 0, 1])?;
+        Ok(())
+    }
+
+    #[test]
+    fn iq4_nl_partial_block_bytes_are_refused_by_name() {
+        // 17 and 19 bytes are not one 18-byte IQ4_NL block; 18 is.
+        for len in [17usize, 19] {
+            let err = dequantize_ple_row(GGML_TYPE_IQ4_NL, 32, &vec![0u8; len])
+                .expect_err("a partial IQ4_NL block must be refused");
+            assert!(err.to_string().contains("expected 18"), "{err}");
+        }
+        assert!(dequantize_ple_row(GGML_TYPE_IQ4_NL, 32, &[0u8; 18]).is_ok());
+    }
+
+    #[test]
+    fn iq4_nl_hidden_dim_not_multiple_of_32_is_refused_by_name() {
+        // 48 values is 1.5 IQ4_NL blocks.
+        let layout = PleTableLayout::new(0, 1, 48, GGML_TYPE_IQ4_NL);
+        assert!(layout
+            .err()
+            .is_some_and(|e| e.to_string().contains("32-value block")));
+        assert!(dequantize_ple_row(GGML_TYPE_IQ4_NL, 48, &[0u8; 36]).is_err());
+        assert!(PleTableLayout::new(0, 1, 64, GGML_TYPE_IQ4_NL).is_ok());
     }
 
     #[test]
