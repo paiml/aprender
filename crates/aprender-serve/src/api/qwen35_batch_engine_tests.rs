@@ -231,7 +231,7 @@ fn solo(tx: &tokio::sync::mpsc::Sender<CudaBatchRequest>, top_n: Option<usize>) 
 /// on the GPU, and each gets exactly the tokens it got when it was served
 /// alone (one turn of the session).
 #[test]
-#[serial_test::serial(qm01_gpu)]
+#[serial_test::serial]
 fn four_concurrent_requests_batch_and_match_their_solo_turns() {
     let Some(s) = scheduler() else {
         return;
@@ -267,7 +267,7 @@ fn four_concurrent_requests_batch_and_match_their_solo_turns() {
 /// earlier prompts but their last tokens: 0 + 3 + 6 + 1) are not prefilled
 /// again, and every request still gets exactly the tokens its solo turn got.
 #[test]
-#[serial_test::serial(qm01_gpu)]
+#[serial_test::serial]
 fn a_band_extending_an_earlier_one_resumes_its_prefixes_and_matches_solo() {
     let Some(s) = scheduler() else {
         return;
@@ -309,7 +309,7 @@ const LOGPROB_TOLERANCE: f32 = 1e-2;
 /// with the same steps, chosen tokens and top 3, logprobs within
 /// [`LOGPROB_TOLERANCE`].
 #[test]
-#[serial_test::serial(qm01_gpu)]
+#[serial_test::serial]
 fn logprobs_requests_batch_and_record_what_their_solo_turns_record() {
     let Some(s) = scheduler() else {
         return;
@@ -379,7 +379,7 @@ fn greedy_is_temperature_zero_or_top_k_one() {
 /// the tokens its solo turn draws with that seed; a second seed draws other
 /// tokens, so the seed is what decides them.
 #[test]
-#[serial_test::serial(qm01_gpu)]
+#[serial_test::serial]
 fn sampled_requests_batch_and_draw_what_their_seeded_solo_turns_draw() {
     let Some(s) = scheduler() else {
         return;
@@ -420,7 +420,7 @@ fn sampled_requests_batch_and_draw_what_their_seeded_solo_turns_draw() {
 /// scheduler thread) must bind the context, prefill on GPU with 0 refused, and
 /// match the solo turns bitwise.
 #[test]
-#[serial_test::serial(qm01_gpu)]
+#[serial_test::serial]
 fn cold_batch_of_four_binds_context_before_any_solo_turn_8025() {
     let Some(s) = scheduler() else {
         return;
@@ -497,11 +497,11 @@ fn fail_closed_skips_when_not_required() {
 /// environment, skipping when unset and panicking on missing model or CUDA when
 /// set to `"1"`.
 ///
-/// Safe under `#[serial_test::serial(qm01_gpu)]` because all five GPU tests that call
+/// Safe under `#[serial_test::serial]` because all five GPU tests that call
 /// `scheduler()` in this module (lines 234, 270, 312, 382, 423) also carry
-/// `#[serial_test::serial(qm01_gpu)]`, so no test reads `REQUIRE_ENV` concurrently.
+/// `#[serial_test::serial]`, so no test reads `REQUIRE_ENV` concurrently.
 #[test]
-#[serial_test::serial(qm01_gpu)]
+#[serial_test::serial]
 fn fail_closed_env_wiring_reads_process_env() {
     struct EnvGuard(Option<String>);
     impl Drop for EnvGuard {
