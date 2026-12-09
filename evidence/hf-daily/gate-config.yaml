@@ -1,0 +1,115 @@
+# Owner-protected HF-DAILY-001 v3 gate configuration.
+# Governance: producer agent may NEVER merge changes to this file without a
+# non-author PASS from arbiter-cop (HF-DAILY-001 §Who may do what).
+schema: hf-daily-gate-config/v3
+contract: contracts/hf-daily-publish-v1.yaml
+licence_allowlist: evidence/hf-daily/licence-allowlist.yaml
+owner: Noah Gift
+protected_by: arbiter-cop
+effective_date: '2026-12-09'
+
+# Fixed v3 parity tolerances (never widen with noise).
+# Size tolerance is 0.005 (0.5% relative) for same-quant standard matches
+# (Q4_K_M vs Q4_K_M, Q8_0 vs Q8_0), eliminating the v2.1 literal 0-byte GGUF
+# metadata header trap. Apples-to-oranges comparison vs Unsloth Dynamic 2.0
+# Q4_K_XL is disallowed until apr quantize ships --imatrix + Q5_K_M/Q6_K/IQ4_XS.
+tolerances:
+  quality: 0.005
+  speed: 0.02
+  throughput: 0.02
+  size: 0.005
+  single_task_quality_floor_multiplier: 2.0
+
+measurement:
+  min_samples_per_side: 5
+  lower_bound_sigma: 2.0
+  max_se_fraction_of_tolerance: 0.5
+  alternating_order: ABABAB
+  warmup_runs_discarded: 1
+  lock_timeout_hours: 6
+  compute_cap_hours: 4
+  max_candidates_in_flight: 3
+  min_free_disk_percent: 20
+  contamination_ngram_n: 8
+
+comparator_pin:
+  pin_file: scripts/llama_pin.toml
+  comparator_pin_warn_days: 14
+  on_expired: COMPARATOR_STALE
+  counts_against_not_run_quota: false
+  counts_against_miss_streak: false
+
+upload:
+  xet_threshold_bytes: 5368709120
+  default_transport_at_or_below_threshold: http_lfs
+  transport_above_threshold: xet_cas
+  required_gate_cargo_features:
+    - cuda
+    - xet
+    - safetensors-compare
+
+receipt:
+  max_receipt_age_hours: 24
+  gate_identity: hf-daily-gate
+  producer_identity: hf-daily-producer
+  staging_org: paiml-staging
+  public_org: paiml
+  canonical_repo_pattern: "paiml/{base}-APR-GGUF"
+  receipts_dataset: paiml/apr-parity-receipts
+  staging_token_env: HF_STAGING_TOKEN
+  public_gate_token_env: HF_PUBLIC_GATE_TOKEN
+
+variety:
+  window_days: 7
+  max_same_kind_and_family: 4
+  min_distinct_kinds_when_two_eligible: 2
+
+edge:
+  edge_receipt_mode: advisory
+  advisory_reason: "jetson quarantined in lane-liveness-allowlist.txt and absent from forjar-pins.txt"
+  edge_size_limit_bytes: 4294967296
+  nightly_window_madrid: "01:00-05:00"
+
+site_integration:
+  simulator_url: "https://interactive.paiml.com/simulations/llm-gpu-theater/"
+  wasm_try_live_max_bytes: 104857600
+  large_model_badge: "CLI / Local apr run"
+
+fleet_hosts:
+  gx10:
+    arch: aarch64
+    gpu: "NVIDIA GB10 Grace Blackwell (sm_121)"
+    memory_gib: 128
+    role: primary_quant_and_embedding_producer_and_gate
+    status: active
+    eligible_kinds:
+      - quantized_conversion
+      - embedding_quant
+    notes: "Downloads Unsloth GGUF references; does not require Unsloth Python trainer on ARM64+sm_121."
+  lambda-labs:
+    arch: x86_64
+    gpu: "NVIDIA RTX 4090 (sm_89, 24 GiB)"
+    memory_gib: 24
+    role: sole_finetune_reference_host
+    status: pending_forjar_runner_lane
+    eligible_kinds: []
+    blocked_kinds:
+      - lora_finetune
+      - qlora_finetune
+    notes: "Only fleet host able to run Unsloth Python trainer natively; LoRA/QLoRA stays NOT ELIGIBLE until runner lane provisioned and QLoRA throughput gap >= 1.00 closed."
+  kfocus:
+    arch: x86_64
+    gpu: "none (no GPU/CUDA runner label; i9-14900HX turbo firmware-locked 2.2 GHz)"
+    memory_gib: 46
+    role: cpu_prep_site_page_and_card_builder
+    status: cpu_only
+    eligible_kinds: []
+    notes: "Never runs GPU parity until BIOS turbo and CUDA runner label are restored."
+  jetson:
+    arch: aarch64
+    gpu: "Jetson Orin Nano 8 GB (JetPack 6.2.2)"
+    memory_gib: 8
+    role: edge_receipt_advisory
+    status: quarantined
+    eligible_kinds: []
+    notes: "Absent from forjar-pins.txt and fleet-bins; edge_receipt_mode stays advisory until recommissioned via forjar."

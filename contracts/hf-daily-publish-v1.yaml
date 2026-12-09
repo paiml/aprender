@@ -1,0 +1,292 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-09'
+  author: PAIML Engineering
+  references:
+  - 'HF-DAILY-001 (v3 lock) — one Hugging Face model a day, made by apr, at or above Unsloth'
+  - 'evidence/hf-daily/gate-config.yaml — owner-protected v3 tolerances, fleet host roles, Xet threshold, edge advisory mode'
+  - 'evidence/hf-daily/licence-allowlist.yaml — owner-protected base model and dataset licence allowlist'
+  - 'crates/aprender-qa-certify/src/hf_daily.rs — pure-Rust gate verifier, parity judge, contamination check, and HF model card engine'
+  - 'scripts/llama_pin.toml — pinned llama.cpp neutral oracle with build_commit and pin_expiry'
+  description: >
+    Publishing contract for HF-DAILY-001 (v3 lock). Enforces clean-room CI gating,
+    strict producer vs gate identity separation, fixed noise-penalising v3 parity
+    tolerances (quality 0.5%, speed 2%, throughput 2%, size 0.5%), comparator pin
+    freshness (14-day pre-expiry warning, expired COMPARATOR_STALE preflight stop),
+    > 5 GiB Xet CAS upload routing, rolling 7-day variety caps, normalized n-gram
+    eval contamination detection, and receipt-only model card number traceability.
+
+equations:
+  parity_lower_bound:
+    formula: |
+      r_i = apr_i / reference_i   (oriented higher-is-better; size = reference_bytes / apr_bytes)
+      mean(r) = (1 / n) * sum_{i=1..n} r_i
+      SE = sqrt((1 / (n - 1)) * sum_{i=1..n} (r_i - mean(r))^2) / sqrt(n)
+      low = mean(r) - 2 * SE
+      tol in { quality: 0.005, speed: 0.02, throughput: 0.02, size: 0.005 }
+      REQUIRE: n >= 5 AND SE <= tol / 2  else  verdict = NOT RUN
+      REQUIRE: forall task in quality_tasks: task_ratio >= 1 - 2 * tol_quality  else  verdict = BELOW
+      roll_up:
+        NOT RUN if any applicable metric is missing or NOT RUN
+        BELOW   if any applicable metric has low < 1 - tol OR any quality task < 1 - 2 * tol_quality
+        BEATS   if no metric is BELOW and at least one applicable metric has low > 1 + tol
+        PARITY  otherwise
+      publish_allowed <=> roll_up in { BEATS, PARITY }
+    domain: 'a set of >= 5 paired parity measurements per applicable metric'
+    codomain: '{ BEATS, PARITY, BELOW, NOT RUN }'
+    preconditions:
+    - 'samples.len() >= 5'
+    - 'samples.iter().all(|r| r.is_finite() && *r > 0.0)'
+    postconditions:
+    - 'se > tol / 2.0 => verdict == Verdict::NotRun'
+    - 'verdict == Verdict::Beats || verdict == Verdict::Parity => low >= 1.0 - tol'
+    invariants:
+    - 'Tolerances are fixed and never widen with measurement noise.'
+    - 'Size tolerance is 0.005 (0.5% relative) for same-quant standard matches, eliminating the literal 0-byte GGUF header trap.'
+    - 'High variance (SE > tol / 2) or fewer than 5 runs voids judgment as NOT RUN.'
+    - 'Only BEATS and PARITY verdicts may be promoted to public Hugging Face repos.'
+
+  comparator_pin_freshness:
+    formula: |
+      days_remaining = pin_expiry - today
+      days_remaining < 0       => PinStatus::Stale { expired_days: -days_remaining }  (COMPARATOR_STALE stop)
+      0 <= days_remaining <= 14 => PinStatus::ExpiringSoon(days_remaining)            (WARN in daily report)
+      days_remaining > 14      => PinStatus::Fresh(days_remaining)
+    domain: 'scripts/llama_pin.toml [comparator] build_commit, pin_expiry and today YYYY-MM-DD'
+    codomain: '{ Fresh, ExpiringSoon, Stale }'
+    preconditions:
+    - '!toml_text.is_empty()'
+    - '!today_ymd.is_empty()'
+    postconditions:
+    - 'days_remaining < 0 => matches!(status, PinStatus::Stale { .. })'
+    - '0 <= days_remaining && days_remaining <= 14 => matches!(status, PinStatus::ExpiringSoon(_))'
+    invariants:
+    - 'An expired llama.cpp comparator pin halts as COMPARATOR_STALE infra preflight stop rather than burning NOT RUN quota or false MISS streaks.'
+    - 'A 14-day pre-expiry warning window surfaces pin renewal before cron breaks.'
+
+  upload_transport_routing:
+    formula: |
+      XET_THRESHOLD_BYTES = 5_368_709_120  (5 GiB)
+      size_bytes <= XET_THRESHOLD_BYTES               => HttpLfs
+      size_bytes >  XET_THRESHOLD_BYTES AND xet_on    => XetCas
+      size_bytes >  XET_THRESHOLD_BYTES AND !xet_on   => Err("rebuild with --features xet")
+    domain: 'artifact size_bytes: u64 and xet_enabled: bool'
+    codomain: 'Result<{ HttpLfs, XetCas }, Error>'
+    preconditions:
+    - 'size_bytes > 0'
+    postconditions:
+    - 'size_bytes <= 5_368_709_120 => result == Ok(UploadRoute::HttpLfs)'
+    - 'size_bytes > 5_368_709_120 && xet_enabled => result == Ok(UploadRoute::XetCas)'
+    - 'size_bytes > 5_368_709_120 && !xet_enabled => result.is_err()'
+    invariants:
+    - 'Artifacts > 5 GiB cannot use default HTTP LFS and require an apr build compiled with --features xet.'
+
+  weekly_variety_budget:
+    formula: |
+      same_pair = |{ e in recent_7d : e.kind == c.kind AND e.base_family == c.base_family }|
+      REQUIRE: same_pair < 4   (at most 4 published of same kind + base_family in 7 days)
+      REQUIRE: eligible_kinds >= 2 AND |recent_7d| >= 6 => |distinct_kinds(recent_7d union {c})| >= 2
+    domain: 'rolling 7-day published entries, candidate entry, and count of eligible kinds'
+    codomain: 'Result<(), Error>'
+    preconditions:
+    - '!candidate.base_family.is_empty()'
+    postconditions:
+    - 'same_pair >= 4 => result.is_err()'
+    - 'eligible_kinds >= 2 && recent_7d.len() >= 6 && distinct_kinds < 2 => result.is_err()'
+    invariants:
+    - 'No more than 4 published models of the same (kind, base_family) in any 7-day window.'
+    - 'Once >= 2 kinds are eligible, a full 7-day publishing week must include >= 2 distinct kinds.'
+
+  publish_gate_preconditions:
+    formula: |
+      gate_pass <=>
+        size_bytes > 0
+        AND clean_room_ci_green
+        AND signer_identity == gate_identity AND signer_identity != producer_identity
+        AND 0 <= age_hours <= 24
+        AND verdict in { BEATS, PARITY }
+        AND license in allowlist AND !repo_gated AND terms_accepted
+        AND forall d in datasets: d.license in allowlist AND !d.non_commercial AND !d.no_derivatives AND !d.hosted_model_output
+        AND sha256(reverified_staged_bytes) == receipt.artifact_sha256
+        AND n_gram_overlap(normalize(eval_items), normalize(train_docs), n=8) == empty
+        AND numeric_tokens(model_card) subset_of numeric_tokens(receipt)
+    domain: 'a staged candidate, its signed gate receipt, model card, and eval/train corpora'
+    codomain: bool
+    preconditions:
+    - '!policy.gate_identity.is_empty()'
+    - '!policy.allowed_licences.is_empty()'
+    postconditions:
+    - 'result.is_ok() => receipt.artifact_size_bytes > 0 && matches!(receipt.verdict, Verdict::Beats | Verdict::Parity)'
+    invariants:
+    - 'Producer never grades or promotes itself; only the gate identity holds the public-write token.'
+    - 'Every numeric claim on a model card must trace verbatim to the signed gate receipt.'
+    - 'Staged bytes are re-hashed before promotion so a post-measurement TOCTOU swap cannot ship.'
+
+falsification_tests:
+- id: FALSIFY-HFD-001
+  rule: empty model file refused
+  prediction: 'A candidate artifact with size_bytes == 0 is REJECTED by verify_publish_gate.'
+  test: 'cargo test -p aprender-qa-certify hf_daily::tests::falsify_01_empty_model_file_refused'
+  if_fails: 'A zero-byte placeholder or truncated upload can be promoted to public Hugging Face.'
+
+- id: FALSIFY-HFD-002
+  rule: model card number not present in receipt refused
+  prediction: 'A model card containing any free-typed numeric claim absent from the signed receipt is REJECTED.'
+  test: 'cargo test -p aprender-qa-certify hf_daily::tests::falsify_02_untraced_card_number_refused'
+  if_fails: 'Unverified marketing numbers or fabricated benchmarks can leak onto public model cards.'
+
+- id: FALSIFY-HFD-003
+  rule: stale receipt (> 24 h) refused
+  prediction: 'A gate receipt older than 24 hours (or future-dated) is REJECTED.'
+  test: 'cargo test -p aprender-qa-certify hf_daily::tests::falsify_03_stale_receipt_refused'
+  if_fails: 'Old benchmark receipts can be replayed to promote unmeasured or drifted builds.'
+
+- id: FALSIFY-HFD-004
+  rule: receipt signed by producer identity (not gate identity) refused
+  prediction: 'A receipt signed by the producer identity or any non-gate identity is REJECTED.'
+  test: 'cargo test -p aprender-qa-certify hf_daily::tests::falsify_04_producer_signed_receipt_refused'
+  if_fails: 'The producer can self-certify and bypass independent clean-room gate measurement.'
+
+- id: FALSIFY-HFD-005
+  rule: BELOW or NOT RUN verdict refused
+  prediction: 'Any receipt carrying a BELOW or NOT RUN verdict (or whose raw samples recompute to BELOW/NOT RUN) is REJECTED.'
+  test: 'cargo test -p aprender-qa-certify hf_daily::tests::falsify_05_below_and_not_run_verdicts_refused'
+  if_fails: 'Regressed or unmeasured models can publish under parity claims.'
+
+- id: FALSIFY-HFD-006
+  rule: licence not on allowlist / gated / non-commercial dataset refused
+  prediction: 'A disallowed base licence, gated repo, unaccepted terms, or non-commercial/no-derivatives/hosted-output dataset is REJECTED.'
+  test: 'cargo test -p aprender-qa-certify hf_daily::tests::falsify_06_disallowed_licence_gated_or_nc_dataset_refused'
+  if_fails: 'Legally encumbered or non-redistributable weights can be published under PAIML org.'
+
+- id: FALSIFY-HFD-007
+  rule: staged file SHA-256 mismatch after measurement (TOCTOU swap) refused
+  prediction: 'When the re-downloaded staged file SHA-256 disagrees with receipt.artifact_sha256, promotion is REJECTED.'
+  test: 'cargo test -p aprender-qa-certify hf_daily::tests::falsify_07_staged_sha256_toctou_swap_refused'
+  if_fails: 'An artifact swapped in staging after gate measurement can reach the public repo.'
+
+- id: FALSIFY-HFD-008
+  rule: eval item found inside training corpus (normalized n-gram overlap, even inside a different system template) refused
+  prediction: 'Planting one eval prompt wrapped in a brand-new system chat template inside training docs is CAUGHT and REJECTED.'
+  test: 'cargo test -p aprender-qa-certify hf_daily::tests::falsify_08_template_wrapped_eval_contamination_refused'
+  if_fails: 'Re-wrapped evaluation prompts contaminate training corpora and inflate quality parity scores.'
+
+- id: FALSIFY-HFD-009
+  rule: noisy measurement (SE > tol/2 or n < 5) refused as NOT RUN
+  prediction: 'Metrics with SE > tol / 2 or fewer than 5 samples judge as Verdict::NotRun and cannot publish.'
+  test: 'cargo test -p aprender-qa-certify hf_daily::tests::falsify_09_high_se_and_small_n_yield_not_run'
+  if_fails: 'Jittery measurements widen the pass window instead of failing closed as NOT RUN.'
+
+- id: FALSIFY-HFD-010
+  rule: comparator pin 14-day pre-expiry warning and expired COMPARATOR_STALE stop
+  prediction: 'Reading live scripts/llama_pin.toml on 2026-12-08 detects 7-day expiry (PinStatus::Stale { expired_days: 7 }), and 0..=14 days yields ExpiringSoon.'
+  test: 'cargo test -p aprender-qa-certify hf_daily::tests::falsify_10_live_llama_pin_expiry_caught'
+  if_fails: 'Expired llama.cpp pins silently poison parity verdicts or burn NOT RUN / MISS budgets.'
+
+- id: FALSIFY-HFD-011
+  rule: '> 5 GiB artifacts require Xet CAS transport'
+  prediction: 'Artifacts <= 5 GiB route to HttpLfs; > 5 GiB with xet route to XetCas; > 5 GiB without xet return Err("rebuild with --features xet").'
+  test: 'cargo test -p aprender-qa-certify hf_daily::tests::falsify_11_xet_5gib_routing_boundary'
+  if_fails: '7B-14B weights fail mid-upload on HTTP LFS or silently drop without actionable feature error.'
+
+- id: FALSIFY-HFD-012
+  rule: rolling 7-day variety cap enforced
+  prediction: 'Publishing a 5th model of the same (kind, base_family) in 7 days or a mono-kind 7th model when >= 2 kinds are eligible is REJECTED.'
+  test: 'cargo test -p aprender-qa-certify hf_daily::tests::falsify_12_variety_budget_cap_enforced'
+  if_fails: 'Daily cadence degenerates into repetitive near-identical quants of one base family.'
+
+proof_obligations:
+- id: HFD-INV-001
+  type: invariant
+  property: 'Empty model artifacts (size_bytes == 0) never pass the publish gate (FALSIFY-HFD-001)'
+  formal: 'forall c: verify_publish_gate(c) = Ok => c.receipt.artifact_size_bytes > 0'
+- id: HFD-INV-002
+  type: invariant
+  property: 'Every numeric token in a published model card traces to the signed gate receipt (FALSIFY-HFD-002)'
+  formal: 'forall c: verify_publish_gate(c) = Ok => numeric_tokens(c.card) subset_of numeric_tokens(c.receipt)'
+- id: HFD-INV-003
+  type: invariant
+  property: 'Only receipts <= 24 hours old and not future-dated pass the gate (FALSIFY-HFD-003)'
+  formal: 'forall c: verify_publish_gate(c) = Ok => 0 <= age_hours(c.receipt, now) <= 24'
+- id: HFD-INV-004
+  type: invariant
+  property: 'Receipts must be signed by the gate identity and never by the producer identity (FALSIFY-HFD-004)'
+  formal: 'forall c: verify_publish_gate(c) = Ok => c.receipt.signer == gate_id AND c.receipt.signer != producer_id'
+- id: HFD-INV-005
+  type: invariant
+  property: 'Only BEATS and PARITY verdicts with n >= 5, SE <= tol/2, and single-task floor >= 1 - 2*tol_quality publish (FALSIFY-HFD-005, FALSIFY-HFD-009)'
+  formal: 'forall c: verify_publish_gate(c) = Ok => judge_parity(c.receipt) in { BEATS, PARITY }'
+- id: HFD-INV-006
+  type: invariant
+  property: 'Base model and all datasets satisfy the owner-protected licence allowlist with no gating, NC, ND, or hosted outputs (FALSIFY-HFD-006)'
+  formal: 'forall c: verify_publish_gate(c) = Ok => allowed(c.receipt.license) AND !c.receipt.repo_gated AND forall d in c.receipt.datasets: compliant(d)'
+- id: HFD-INV-007
+  type: invariant
+  property: 'Re-downloaded staged bytes match receipt.artifact_sha256 before promotion (FALSIFY-HFD-007)'
+  formal: 'forall c: verify_publish_gate(c) = Ok => eq_hex(c.reverified_staged_sha256, c.receipt.artifact_sha256)'
+- id: HFD-SND-008
+  type: soundness
+  property: 'Normalized 8-gram eval overlap is empty after stripping chat templates and punctuation (FALSIFY-HFD-008)'
+  formal: 'forall c: verify_publish_gate(c) = Ok => check_contamination(c.eval_items, c.train_docs, 8) = Ok([])'
+- id: HFD-INV-009
+  type: invariant
+  property: 'Comparator pin expiry yields Stale (< 0 days) and 14-day pre-expiry yields ExpiringSoon (0..=14 days) (FALSIFY-HFD-010)'
+  formal: 'forall pin, today: (expiry - today < 0 => Stale) AND (0 <= expiry - today <= 14 => ExpiringSoon)'
+- id: HFD-INV-010
+  type: invariant
+  property: 'Artifacts > 5 GiB route to XetCas when xet_enabled and fail loudly otherwise; 7-day variety cap holds (FALSIFY-HFD-011, FALSIFY-HFD-012)'
+  formal: 'forall s, xet: s > 5GiB => (xet => XetCas) AND (!xet => Err)'
+
+kani_harnesses:
+- id: KH-HFD-001
+  obligation: parity_lower_bound
+  property: noise_never_widens_pass_window
+  bound: 8
+- id: KH-HFD-002
+  obligation: upload_transport_routing
+  property: xet_required_above_5gib
+  bound: 4
+- id: KH-HFD-003
+  obligation: weekly_variety_budget
+  property: same_pair_capped_at_four
+  bound: 8
+- id: KH-HFD-004
+  obligation: publish_gate_preconditions
+  property: all_eight_falsifiers_fail_closed
+  bound: 8
+
+qa_gate:
+  id: F-HFD-GATE-001
+  name: 'HF-DAILY-001 v3 publish gate and receipt-only card traceability'
+  description: >
+    Verifies all 8 mandatory hf-daily-publish-v1 falsifiers plus statistical noise
+    rejection, comparator pin freshness against live scripts/llama_pin.toml, 5 GiB
+    Xet CAS routing, rolling 7-day variety caps, and 100% receipt-traceable HF
+    model card rendering.
+  checks:
+  - empty_model_file_refused
+  - untraced_card_number_refused
+  - stale_receipt_refused
+  - producer_signed_receipt_refused
+  - below_and_not_run_verdicts_refused
+  - disallowed_licence_gated_and_nc_dataset_refused
+  - staged_sha256_toctou_swap_refused
+  - template_wrapped_eval_contamination_refused
+  - se_above_half_tol_yields_not_run
+  - comparator_pin_expiry_and_14d_warning
+  - xet_5gib_routing_boundary
+  - weekly_variety_budget_enforced
+  pass_criteria: >
+    pv validate contracts/hf-daily-publish-v1.yaml passes with 0 errors and 0 warnings,
+    cargo test -p aprender-qa-certify passes all falsifier tests, and cargo llvm-cov
+    proves 100.00% line and function coverage on crates/aprender-qa-certify/src/hf_daily.rs.
+
+verification_summary:
+  total_obligations: 10
+  proven: 0
+  tested: 10
+  status: tested
+  notes: >
+    All 10 obligations are tested by unit and falsification tests in
+    crates/aprender-qa-certify/src/hf_daily.rs at 100.00% line and function coverage.
+    Kani harnesses are declared as bounded targets and not yet formally discharged (L3).

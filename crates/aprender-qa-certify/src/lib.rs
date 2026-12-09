@@ -20,6 +20,9 @@ use chrono::{DateTime, Utc};
 use std::fmt;
 use thiserror::Error;
 
+/// `HF-DAILY-001` v3 publish gate, parity judge, contamination check, and HF model card engine.
+pub mod hf_daily;
+
 /// Errors that can occur during certification operations.
 #[derive(Error, Debug)]
 pub enum CertifyError {

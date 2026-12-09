@@ -1,0 +1,69 @@
+# Owner-protected HF-DAILY-001 v3 licence allowlist.
+# Governance: producer agent may NEVER merge changes to this file without a
+# non-author PASS from arbiter-cop (HF-DAILY-001 §Who may do what).
+schema: hf-daily-licence-allowlist/v1
+owner: Noah Gift
+protected_by: arbiter-cop
+effective_date: '2026-12-09'
+
+allowed_licences:
+  - spdx: Apache-2.0
+    name: Apache License 2.0
+    commercial_use: true
+    derivatives_allowed: true
+    derived_weight_redistribution: true
+    requires_notice_file: true
+    required_attribution: >-
+      Retain original copyright, patent, trademark, and attribution notices;
+      carry upstream NOTICE file verbatim and state quantization/derivation changes.
+  - spdx: MIT
+    name: MIT License
+    commercial_use: true
+    derivatives_allowed: true
+    derived_weight_redistribution: true
+    requires_notice_file: false
+    required_attribution: >-
+      Retain original copyright notice and MIT permission notice in the derived
+      model repository and model card.
+  - spdx: BSD-3-Clause
+    name: BSD 3-Clause "New" or "Revised" License
+    commercial_use: true
+    derivatives_allowed: true
+    derived_weight_redistribution: true
+    requires_notice_file: false
+    required_attribution: >-
+      Retain copyright notice, list of conditions, and disclaimer; do not use
+      upstream author or contributor names for endorsement without permission.
+  - spdx: BSD-2-Clause
+    name: BSD 2-Clause "Simplified" License
+    commercial_use: true
+    derivatives_allowed: true
+    derived_weight_redistribution: true
+    requires_notice_file: false
+    required_attribution: >-
+      Retain copyright notice, list of conditions, and disclaimer in the derived
+      model repository and model card.
+
+prohibited:
+  non_commercial: true
+  no_derivatives: true
+  gated_repositories: true
+  unaccepted_clickthrough_terms: true
+  hosted_proprietary_model_outputs: true
+  examples_explicitly_refused:
+    - CC-BY-NC-4.0
+    - CC-BY-NC-SA-4.0
+    - CC-BY-ND-4.0
+    - CC-BY-NC-ND-4.0
+    - Llama-Community-Gated-Unaccepted
+    - Proprietary-Hosted-API-Outputs
+
+enforcement:
+  applies_to:
+    - base_model
+    - training_datasets
+    - distillation_datasets
+    - calibration_datasets
+  admission_step: step_2_admit
+  gate_step: step_6_promote
+  takedown_class_on_breach: hard_same_day
