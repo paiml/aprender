@@ -460,16 +460,17 @@ mod tests {
         let mut scheduler = HeijunkaScheduler::new(config);
         let mut state = create_test_state();
 
-        let initial_quality = scheduler.quality();
+        let initial_quality = QualityLevel::Medium;
+        scheduler.set_quality(initial_quality);
 
         for _ in 0..5 {
             scheduler.execute_frame(&mut state).expect("frame failed");
-            // Over-budget observations would immediately degrade if auto_adjust_quality were true.
+            // Over-budget observations would immediately degrade Medium -> Low if enabled.
             scheduler.observe_frame_time(9999.0);
         }
         assert_eq!(scheduler.quality(), initial_quality);
 
-        // Consecutive under-budget observations would upgrade if auto_adjust_quality were true.
+        // Consecutive under-budget observations would upgrade Medium -> High if enabled.
         for _ in 0..5 {
             scheduler.observe_frame_time(0.1);
         }
@@ -552,6 +553,10 @@ mod tests {
             concat!("Inst", "ant"),
             concat!("System", "Time"),
             concat!(".elap", "sed("),
+            concat!("chr", "ono"),
+            concat!("Utc", "::now"),
+            concat!("std::", "env"),
+            concat!("thread_", "rng"),
         ];
         forbidden
             .into_iter()
@@ -560,23 +565,31 @@ mod tests {
 
     #[test]
     fn nb_sim_002_no_wall_clock_reads_in_heijunka_production_source() {
+        const CFG_TEST: &str = concat!("#[cfg(", "test)]");
         let src = include_str!("heijunka.rs");
+        assert_eq!(
+            src.matches(CFG_TEST).count(),
+            1,
+            "expected a single cfg(test) block at the end of heijunka.rs"
+        );
         let prod = src
-            .split("#[cfg(test)]")
+            .split(CFG_TEST)
             .next()
             .expect("test module marker present");
         assert_eq!(
             find_ambient_clock_token(prod),
             None,
-            "NB-SIM-002 violated: ambient wall-clock reference in heijunka production code"
+            "NB-SIM-002 violated: ambient clock or env/rng reference in heijunka production code"
         );
-        // Planted defect falsification: brace imports, module aliases, Instant, and .elapsed()
-        // must all be caught when spliced into the real production source.
+        // Planted defect falsification: brace imports, module aliases, Instant, .elapsed(),
+        // chrono, std::env, and thread_rng must all be caught when spliced into production code.
         for (defect, expected) in [
             ("use std::time::{Duration, Instant};\n", "std::time"),
             ("use std::time as t;\n", "std::time"),
             ("let start = Instant::now();\n", "Instant"),
             ("let dt = start.elapsed();\n", ".elapsed("),
+            ("let _ = std::env::var(\"X\");\n", "std::env"),
+            ("let _ = rand::thread_rng();\n", "thread_rng"),
         ] {
             let mutated = format!("{prod}\n{defect}");
             assert_eq!(find_ambient_clock_token(&mutated), Some(expected));
@@ -605,11 +618,14 @@ mod tests {
         assert_eq!(sched.status().used_ms.to_bits(), 0.0_f64.to_bits());
 
         // Over budget (> 10.0 ms) degrades immediately, and calling execute_frame afterwards
-        // preserves the externally observed used_ms and utilization (no ordering hazard).
+        // returns deterministic FrameResult (physics_time_ms=0.0, budget_exceeded=false) while
+        // preserving the externally observed status.used_ms and status.utilization.
         sched.observe_frame_time(12.0);
         assert_eq!(sched.quality(), QualityLevel::Medium);
         assert!((sched.status().utilization - 1.2).abs() < 1e-10);
-        sched.execute_frame(&mut state).expect("frame");
+        let frame_after_obs = sched.execute_frame(&mut state).expect("frame");
+        assert_eq!(frame_after_obs.physics_time_ms.to_bits(), 0.0_f64.to_bits());
+        assert!(!frame_after_obs.budget_exceeded);
         assert!((sched.status().used_ms - 12.0).abs() < 1e-10);
         assert!((sched.status().utilization - 1.2).abs() < 1e-10);
 
@@ -643,18 +659,23 @@ mod tests {
         assert!((cap_sched.status().avg_physics_ms - 2.0).abs() < 1e-10);
         assert_eq!(cap_sched.estimate_substeps(&state), 50);
 
-        // Zero average time falls back cleanly in estimate_substeps, and zero budget avoids div-by-0.
+        // Zero average time falls back cleanly in estimate_substeps, and zero budget avoids
+        // div-by-0 both with auto_adjust_quality off and on (0.0 stays High, >0.0 degrades).
         let zero_cfg = HeijunkaConfig {
             frame_budget_ms: 0.0,
-            auto_adjust_quality: false,
+            auto_adjust_quality: true,
             ..HeijunkaConfig::default()
         };
         let mut zero_sched = HeijunkaScheduler::new(zero_cfg);
         zero_sched.observe_frame_time(0.0);
+        assert_eq!(zero_sched.quality(), QualityLevel::High);
         assert_eq!(zero_sched.status().utilization.to_bits(), 0.0_f64.to_bits());
         assert_eq!(
             zero_sched.estimate_substeps(&state),
             zero_sched.quality().substep_multiplier()
         );
+        zero_sched.observe_frame_time(1.0);
+        assert_eq!(zero_sched.quality(), QualityLevel::Medium);
+        assert_eq!(zero_sched.status().utilization.to_bits(), 0.0_f64.to_bits());
     }
 }
