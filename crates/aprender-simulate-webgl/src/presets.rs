@@ -1,5 +1,5 @@
 //! Physics builders and visual palettes for the extended 3D orbital presets
-//! (`Hohmann`, `HalleyComet`, `BinaryStar`).
+//! (`Hohmann`, `HalleyComet`, `BinaryStar`, `EarthMoon`, `TrojanSwarm`).
 
 use std::f64::consts::PI;
 
@@ -172,7 +172,79 @@ pub fn build_binary_star_state() -> NBodyState {
     NBodyState::new(bodies, EXTENDED_SOFTENING_M)
 }
 
-/// Visual styling for the extended presets.
+/// Sun + planet at `1.0 AU` + visually resolved Moon (`0.055 AU` at `0.396 R_Hill < 0.4895`)
+/// with exact two-body relative lunar velocity.
+#[must_use]
+pub fn build_earth_moon_state() -> NBodyState {
+    // 0.008 M_sun primary gives r_Hill ~ 0.139 AU, so r_moon = 0.055 AU sits
+    // at 0.396 * r_Hill (< 0.4895 prograde Hill stability boundary) with zero
+    // visual overlap (0.026 + 0.012 = 0.038 AU < 0.055 AU).
+    let m_primary = 0.008 * SOLAR_MASS;
+    let m_moon = 1e-4 * m_primary;
+    let r_orbit = AU;
+    let r_moon = 0.055 * AU;
+
+    let v_helio = (G * (SOLAR_MASS + m_primary + m_moon) / r_orbit).sqrt();
+    let v_moon_rel = (G * (m_primary + m_moon) / r_moon).sqrt();
+    let frac_moon = m_moon / (m_primary + m_moon);
+
+    let mut bodies = vec![
+        OrbitBody::new(
+            OrbitMass::from_kg(SOLAR_MASS),
+            Position3D::zero(),
+            Velocity3D::zero(),
+        ),
+        OrbitBody::new(
+            OrbitMass::from_kg(m_primary),
+            Position3D::from_meters(r_orbit - r_moon * frac_moon, 0.0, 0.0),
+            Velocity3D::from_mps(0.0, v_helio - v_moon_rel * frac_moon, 0.0),
+        ),
+        OrbitBody::new(
+            OrbitMass::from_kg(m_moon),
+            Position3D::from_meters(r_orbit + r_moon * (1.0 - frac_moon), 0.0, 0.0),
+            Velocity3D::from_mps(0.0, v_helio + v_moon_rel * (1.0 - frac_moon), 0.0),
+        ),
+    ];
+
+    center_barycenter(&mut bodies);
+    NBodyState::new(bodies, EXTENDED_SOFTENING_M)
+}
+
+/// Sun + Jupiter-like giant (`r = 1.6 AU`, `m = 1e-3 M_sun`) + 4 Trojan test
+/// bodies clustered around both L4 (`+60 deg`) and L5 (`-60 deg`).
+#[must_use]
+pub fn build_trojan_swarm_state() -> NBodyState {
+    let m_giant = 1e-3 * SOLAR_MASS;
+    let r_giant = 1.6 * AU;
+    let v_giant = (G * (SOLAR_MASS + m_giant) / r_giant).sqrt();
+
+    let mut bodies = Vec::with_capacity(6);
+    bodies.push(OrbitBody::new(
+        OrbitMass::from_kg(SOLAR_MASS),
+        Position3D::zero(),
+        Velocity3D::zero(),
+    ));
+    bodies.push(OrbitBody::new(
+        OrbitMass::from_kg(m_giant),
+        Position3D::from_meters(r_giant, 0.0, 0.0),
+        Velocity3D::from_mps(0.0, v_giant, 0.0),
+    ));
+
+    // Two bodies near L4 (+56 deg, +64 deg) and two near L5 (-56 deg, -64 deg).
+    for deg in [56.0_f64, 64.0, -56.0, -64.0] {
+        let theta = deg.to_radians();
+        bodies.push(OrbitBody::new(
+            OrbitMass::from_kg(1e15),
+            Position3D::from_meters(r_giant * theta.cos(), r_giant * theta.sin(), 0.0),
+            Velocity3D::from_mps(-v_giant * theta.sin(), v_giant * theta.cos(), 0.0),
+        ));
+    }
+
+    center_barycenter(&mut bodies);
+    NBodyState::new(bodies, EXTENDED_SOFTENING_M)
+}
+
+/// Visual styling for the 5 extended presets.
 #[must_use]
 pub const fn extended_body_visual(preset: Preset, index: usize) -> Option<BodyVisual> {
     match (preset, index) {
@@ -181,6 +253,13 @@ pub const fn extended_body_visual(preset: Preset, index: usize) -> Option<BodyVi
             color: [0.25, 0.62, 0.98],
             emissive: 0.15,
             trail_half_width_au: 0.008,
+        }),
+        (Preset::EarthMoon, 1) => Some(BodyVisual {
+            // Planet scaled so 0.026 + 0.012 = 0.038 < 0.055 AU lunar separation.
+            radius_au: 0.026,
+            color: [0.25, 0.62, 0.98],
+            emissive: 0.15,
+            trail_half_width_au: 0.007,
         }),
         (Preset::Hohmann, 2) => Some(BodyVisual {
             // Mars
@@ -223,6 +302,34 @@ pub const fn extended_body_visual(preset: Preset, index: usize) -> Option<BodyVi
             color: [0.30, 0.82, 0.62],
             emissive: 0.15,
             trail_half_width_au: 0.008,
+        }),
+        (Preset::EarthMoon, 2) => Some(BodyVisual {
+            // Moon (0.012 AU radius, zero overlap with 0.026 AU planet at 0.055 AU)
+            radius_au: 0.012,
+            color: [0.85, 0.86, 0.90],
+            emissive: 0.25,
+            trail_half_width_au: 0.004,
+        }),
+        (Preset::TrojanSwarm, 1) => Some(BodyVisual {
+            // Jupiter-like giant
+            radius_au: 0.068,
+            color: [0.92, 0.68, 0.45],
+            emissive: 0.15,
+            trail_half_width_au: 0.008,
+        }),
+        (Preset::TrojanSwarm, 2 | 3) => Some(BodyVisual {
+            // L4 Trojans (leading, emerald)
+            radius_au: 0.026,
+            color: [0.35, 0.95, 0.65],
+            emissive: 0.35,
+            trail_half_width_au: 0.005,
+        }),
+        (Preset::TrojanSwarm, 4 | 5) => Some(BodyVisual {
+            // L5 Trojans (trailing, violet-cyan)
+            radius_au: 0.026,
+            color: [0.75, 0.58, 0.98],
+            emissive: 0.35,
+            trail_half_width_au: 0.005,
         }),
         _ => None,
     }

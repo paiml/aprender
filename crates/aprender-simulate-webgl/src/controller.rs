@@ -15,7 +15,8 @@ use simular::orbit::units::OrbitTime;
 
 use crate::mesh::{build_trail_ribbon, TrailMesh, TrailRing};
 use crate::presets::{
-    build_binary_star_state, build_halley_comet_state, build_hohmann_state, extended_body_visual,
+    build_binary_star_state, build_earth_moon_state, build_halley_comet_state, build_hohmann_state,
+    build_trojan_swarm_state, extended_body_visual,
 };
 
 /// Default per-frame physics time budget in milliseconds.
@@ -77,7 +78,7 @@ pub fn capped_dpr(device_pixel_ratio: f64) -> f64 {
     }
 }
 
-/// Supported 3D orbital presets (all 6 share the same WASM bundle).
+/// Supported 3D orbital presets (all 8 share the same WASM bundle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
     /// Two-body Earth-Sun Keplerian orbit (`"earth_sun"`).
@@ -92,16 +93,22 @@ pub enum Preset {
     HalleyComet,
     /// Equal-mass binary stars + circumbinary planet (`"binary_star"`).
     BinaryStar,
+    /// Sun-planet-Moon nested three-body orbit (`"earth_moon"`).
+    EarthMoon,
+    /// Sun + Jupiter-like giant + L4 & L5 Trojan swarms (`"trojan_swarm"`).
+    TrojanSwarm,
 }
 
-/// Complete list of all 6 supported orbital presets.
-pub const ALL_PRESETS: [Preset; 6] = [
+/// Complete list of all 8 supported orbital presets.
+pub const ALL_PRESETS: [Preset; 8] = [
     Preset::EarthSun,
     Preset::InnerPlanets,
     Preset::Lagrange,
     Preset::Hohmann,
     Preset::HalleyComet,
     Preset::BinaryStar,
+    Preset::EarthMoon,
+    Preset::TrojanSwarm,
 ];
 
 impl Preset {
@@ -116,6 +123,8 @@ impl Preset {
             "hohmann" | "hohmann_transfer" | "hohmann-transfer" => Some(Self::Hohmann),
             "halley_comet" | "halley-comet" => Some(Self::HalleyComet),
             "binary_star" | "binary-star" => Some(Self::BinaryStar),
+            "earth_moon" | "earth-moon" => Some(Self::EarthMoon),
+            "trojan_swarm" | "trojan-swarm" => Some(Self::TrojanSwarm),
             _ => None,
         }
     }
@@ -130,6 +139,8 @@ impl Preset {
             Self::Hohmann => "hohmann",
             Self::HalleyComet => "halley_comet",
             Self::BinaryStar => "binary_star",
+            Self::EarthMoon => "earth_moon",
+            Self::TrojanSwarm => "trojan_swarm",
         }
     }
 
@@ -141,7 +152,7 @@ impl Preset {
             Self::InnerPlanets | Self::Hohmann | Self::HalleyComet | Self::BinaryStar => {
                 EMC_NBODY_GRAVITATIONAL
             }
-            Self::Lagrange => EMC_RESTRICTED_THREE_BODY,
+            Self::Lagrange | Self::EarthMoon | Self::TrojanSwarm => EMC_RESTRICTED_THREE_BODY,
         }
     }
 
@@ -149,8 +160,8 @@ impl Preset {
     #[must_use]
     pub const fn fixed_dt_seconds(self) -> f64 {
         match self {
-            Self::EarthSun | Self::Lagrange | Self::Hohmann => 3_600.0,
-            Self::InnerPlanets | Self::HalleyComet | Self::BinaryStar => 1_800.0,
+            Self::EarthSun | Self::Lagrange | Self::Hohmann | Self::TrojanSwarm => 3_600.0,
+            Self::InnerPlanets | Self::HalleyComet | Self::BinaryStar | Self::EarthMoon => 1_800.0,
         }
     }
 
@@ -158,8 +169,8 @@ impl Preset {
     #[must_use]
     pub const fn default_substeps(self) -> u32 {
         match self {
-            Self::EarthSun | Self::Lagrange | Self::Hohmann => 12,
-            Self::InnerPlanets | Self::HalleyComet | Self::BinaryStar => 24,
+            Self::EarthSun | Self::Lagrange | Self::Hohmann | Self::TrojanSwarm => 12,
+            Self::InnerPlanets | Self::HalleyComet | Self::BinaryStar | Self::EarthMoon => 24,
         }
     }
 
@@ -173,6 +184,8 @@ impl Preset {
             Self::Hohmann => build_hohmann_state(),
             Self::HalleyComet => build_halley_comet_state(),
             Self::BinaryStar => build_binary_star_state(),
+            Self::EarthMoon => build_earth_moon_state(),
+            Self::TrojanSwarm => build_trojan_swarm_state(),
         }
     }
 
@@ -180,9 +193,10 @@ impl Preset {
     #[must_use]
     pub fn default_camera(self) -> OrbitCamera3D {
         let distance_au = match self {
-            Self::EarthSun | Self::Lagrange => 2.8,
+            Self::EarthSun | Self::Lagrange | Self::EarthMoon => 2.8,
             Self::Hohmann => 3.6,
             Self::InnerPlanets => 3.8,
+            Self::TrojanSwarm => 4.0,
             Self::HalleyComet => 4.6,
             Self::BinaryStar => 4.8,
         };
@@ -957,11 +971,24 @@ mod tests {
         for preset in ALL_PRESETS {
             let mut ctrl = OrbitWebController::new(preset, false);
             ctrl.on_gl_ready();
-            // Run a few frames so trails accumulate at least 2 points.
-            for _ in 0..4 {
-                let ran = ctrl.advance_frame(|| 0.1);
-                assert!(ran > 0);
+            // Run enough frames to accumulate trails and exercise 240+ Yoshida-4 steps.
+            let mut total_steps = 0_u32;
+            while total_steps < 240 {
+                let ran = ctrl.advance_frame(|| 0.0);
+                assert!(ran > 0, "preset {preset:?} stalled at step {total_steps}");
+                total_steps += ran;
             }
+
+            assert!(
+                ctrl.is_playing(),
+                "preset {preset:?} paused unexpectedly after {total_steps} steps"
+            );
+            assert!(ctrl.guard_ok(), "preset {preset:?} tripped Jidoka guard");
+            assert!(
+                ctrl.energy_drift() < 1e-6,
+                "preset {preset:?} energy drift {} >= 1e-6 after {total_steps} steps",
+                ctrl.energy_drift()
+            );
 
             let instances = ctrl.build_instance_data();
             assert_eq!(instances.len(), ctrl.body_count() * INSTANCE_FLOATS);
@@ -1003,20 +1030,28 @@ mod tests {
 
     #[test]
     fn preset_as_str_roundtrips_with_from_name() {
-        assert_eq!(ALL_PRESETS.len(), 6);
+        assert_eq!(ALL_PRESETS.len(), 8);
         for preset in ALL_PRESETS {
             assert_eq!(Preset::from_name(preset.as_str()), Some(preset));
             assert_eq!(Preset::from_name(preset_select_value(preset)), Some(preset));
         }
-        // Kebab-case aliases for the extended presets.
+        // Kebab-case aliases for all 5 new presets.
         assert_eq!(Preset::from_name("hohmann-transfer"), Some(Preset::Hohmann));
         assert_eq!(Preset::from_name("halley-comet"), Some(Preset::HalleyComet));
         assert_eq!(Preset::from_name("binary-star"), Some(Preset::BinaryStar));
+        assert_eq!(Preset::from_name("earth-moon"), Some(Preset::EarthMoon));
+        assert_eq!(Preset::from_name("trojan-swarm"), Some(Preset::TrojanSwarm));
     }
 
     #[test]
     fn extended_presets_multi_year_stability_and_zero_barycenter_drift() {
-        let extended = [Preset::Hohmann, Preset::HalleyComet, Preset::BinaryStar];
+        let extended = [
+            Preset::Hohmann,
+            Preset::HalleyComet,
+            Preset::BinaryStar,
+            Preset::EarthMoon,
+            Preset::TrojanSwarm,
+        ];
 
         for preset in extended {
             let mut ctrl = OrbitWebController::new(preset, false);
