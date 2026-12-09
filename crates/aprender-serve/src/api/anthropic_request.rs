@@ -80,7 +80,11 @@ pub fn parse_messages_request(body: &Value) -> Result<MessagesRequest, MessagesE
         None | Some(Value::Null) => None,
         Some(value) => Some(text_of(value, "system")?),
     };
-    let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let stream = match body.get("stream") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(refuse("`stream` must be a boolean when present")),
+    };
 
     Ok(MessagesRequest {
         model: model.to_string(),
@@ -166,6 +170,23 @@ mod tests {
         let req = parse_messages_request(&body).expect("valid body");
         assert!(req.stream);
         assert_eq!(req.system.as_deref(), Some("be brief"));
+    }
+
+    #[test]
+    fn absent_or_null_stream_defaults_to_false() {
+        let mut body = base();
+        assert!(!parse_messages_request(&body).expect("valid body").stream);
+        body["stream"] = Value::Null;
+        assert!(!parse_messages_request(&body).expect("valid body").stream);
+    }
+
+    #[test]
+    fn non_boolean_stream_is_refused_and_named() {
+        let mut body = base();
+        body["stream"] = json!("true");
+        assert!(refused(&body).contains("`stream` must be a boolean"));
+        body["stream"] = json!(1);
+        assert!(refused(&body).contains("`stream` must be a boolean"));
     }
 
     #[test]
