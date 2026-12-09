@@ -406,6 +406,11 @@ mod tests {
         .concat();
         let file = with_prefix(64, &[row0, row1].concat());
         assert_gather_matches_single_rows(&layout, &file, &[1, 0, 1])?;
+        // Row 1 block 0 is scale 1.0 with every byte 0xF0: index 0 (-127) on
+        // outputs 0..16 and index 15 (113) on outputs 16..32.
+        let got = gather_ple_rows(&layout, &file, &[1])?;
+        assert!(got[..16].iter().all(|&v| v == -127.0));
+        assert!(got[16..32].iter().all(|&v| v == 113.0));
         Ok(())
     }
 
@@ -417,18 +422,25 @@ mod tests {
                 .expect_err("a partial IQ4_NL block must be refused");
             assert!(err.to_string().contains("expected 18"), "{err}");
         }
-        assert!(dequantize_ple_row(GGML_TYPE_IQ4_NL, 32, &[0u8; 18]).is_ok());
+        let row = dequantize_ple_row(GGML_TYPE_IQ4_NL, 32, &[0u8; 18])
+            .expect("one full 18-byte IQ4_NL block is a valid 32-value row");
+        assert_eq!(row, vec![0.0f32; 32]);
     }
 
     #[test]
     fn iq4_nl_hidden_dim_not_multiple_of_32_is_refused_by_name() {
-        // 48 values is 1.5 IQ4_NL blocks.
-        let layout = PleTableLayout::new(0, 1, 48, GGML_TYPE_IQ4_NL);
-        assert!(layout
-            .err()
-            .is_some_and(|e| e.to_string().contains("32-value block")));
-        assert!(dequantize_ple_row(GGML_TYPE_IQ4_NL, 48, &[0u8; 36]).is_err());
-        assert!(PleTableLayout::new(0, 1, 64, GGML_TYPE_IQ4_NL).is_ok());
+        // 48 values is 1.5 IQ4_NL blocks. The 18-byte input is exactly one
+        // block, so the byte length alone would accept it when hidden_dim is
+        // floor-divided: only the multiple-of-32 rule can refuse this row.
+        let err = PleTableLayout::new(0, 1, 48, GGML_TYPE_IQ4_NL)
+            .expect_err("hidden_dim 48 is not a multiple of the 32-value IQ4_NL block");
+        assert!(err.to_string().contains("32-value block"), "{err}");
+        let err = dequantize_ple_row(GGML_TYPE_IQ4_NL, 48, &[0u8; 18])
+            .expect_err("a 48-value IQ4_NL row must be refused before decoding");
+        assert!(err.to_string().contains("32-value block"), "{err}");
+        let ok = PleTableLayout::new(0, 1, 64, GGML_TYPE_IQ4_NL)
+            .expect("64 values is two IQ4_NL blocks");
+        assert_eq!(ok.row_bytes, 36);
     }
 
     #[test]
@@ -490,10 +502,23 @@ mod tests {
 
     #[test]
     fn wrong_row_byte_length_is_refused() {
-        // 3 bytes is not one F32 row of 4 values; 34 is one Q8_0 row of 32 values.
-        assert!(dequantize_ple_row(GGUF_TYPE_F32, 4, &[0u8; 3]).is_err());
-        assert!(dequantize_ple_row(GGUF_TYPE_Q8_0, 32, &[0u8; 33]).is_err());
-        assert!(dequantize_ple_row(GGUF_TYPE_Q8_0, 32, &[0u8; 34]).is_ok());
+        // An F32 row of 4 values is 16 bytes; 3 bytes is refused by name.
+        let err = dequantize_ple_row(GGUF_TYPE_F32, 4, &[0u8; 3])
+            .expect_err("3 bytes is not one F32 row of 4 values");
+        assert!(
+            err.to_string().contains("has 3 bytes, expected 16"),
+            "{err}"
+        );
+        // A Q8_0 row of 32 values is one 34-byte block; 33 bytes is refused.
+        let err = dequantize_ple_row(GGUF_TYPE_Q8_0, 32, &[0u8; 33])
+            .expect_err("33 bytes is not one Q8_0 row of 32 values");
+        assert!(
+            err.to_string().contains("has 33 bytes, expected 34"),
+            "{err}"
+        );
+        let row = dequantize_ple_row(GGUF_TYPE_Q8_0, 32, &[0u8; 34])
+            .expect("34 bytes is one Q8_0 row of 32 values");
+        assert_eq!(row, vec![0.0f32; 32]);
     }
 
     #[test]
