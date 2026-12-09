@@ -58,13 +58,14 @@
     "S2a": "median 0.485, LCB95 0.483 (bound 0.90)",
     "S2b": "median 0.509, LCB95 0.507 (bound 0.90)",
     "S3": "median 0.531, LCB95 0.524 (bound 0.80)",
-    "S4": "batches of 4, 8 and 16 formed; text equal to serial in 192 of 192; token ids equal at c=16 (16 of 16), not_measured at c=4 and 8; wall c16/c1 0.17-0.23; turn-2 TTFT ratio 0.36-0.41; no log line says prefix-cache hit",
+    "S4": "batches of 4, 8 and 16 formed; text equal to serial in 144 of 144; token ids equal at c=16 (16 of 16), not_measured at c=4 and 8; wall c16/c1 0.17-0.23; turn-2 TTFT ratio 0.36-0.41; no log line says prefix-cache hit",
     "S5": "misses all three: /api/chat lacks 5 ollama keys, /api/tags says Q4_K against Q4_K_M, /v1/embeddings answers 503"
   },
-  "closed_without_a_fix_on_record": [
-    "#4979",
-    "#3111",
-    "#4378",
-    "#4374"
-  ]
+  "closed_as_not_planned": {
+    "how_checked": "state and cross-references on GitHub, 2026-12-09; no code was read",
+    "#4979": "no merged fix found: the fix stayed on a branch; #7025, which re-filed it, says it was closed without a delivering PR",
+    "#4378": "no merged fix found: the fix stayed on branch fix/4378-q8-cache-invalidate (383bbb2cc)",
+    "#3111": "half fixed: the GEMV half merged by #3127 (from #3113); no merged fix found for the GEMM half, re-filed as #7695 and #7696",
+    "#4374": "fixed: #6876 merged 2026-11-11 (f87d4647a6)"
+  }
 }

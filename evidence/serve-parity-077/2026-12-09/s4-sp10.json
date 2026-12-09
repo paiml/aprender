@@ -137,8 +137,9 @@
       "batches": " 1 Batch m=16"
     }
   ],
-  "text_equal_to_serial": 192,
-  "text_compared": 192,
+  "text_equal_to_serial": 144,
+  "text_compared": 144,
+  "text_compared_how": "c=4, 8 and 16 waves only, against wave r1-c1; recounted from raw/sp10/outputs.jsonl after the run. The first count, 192, also held 48 serial-against-serial rows (raw/scripts/corrected-after-run.json)",
   "token_ids_equal_c16_vs_c1": 16,
   "token_ids_compared": 16,
   "token_ids_c4_c8": "not_measured: text only",
