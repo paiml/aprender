@@ -100,4 +100,57 @@ pub enum SparseError {
         /// Length of y vector.
         y_len: usize,
     },
+
+    /// Column indices within a CSR row are not strictly increasing.
+    #[error("CSR row {row}: column index {col} at position {position} is less than previous column {prev_col}")]
+    UnsortedColumnIndex {
+        /// Row containing the violation.
+        row: usize,
+        /// Absolute position in `col_indices` of the offending entry.
+        position: usize,
+        /// Column index of the preceding entry in the same row.
+        prev_col: u32,
+        /// Offending column index.
+        col: u32,
+    },
+
+    /// The same column index appears twice within one CSR row.
+    #[error("CSR row {row}: duplicate column index {col} at position {position}")]
+    DuplicateColumnIndex {
+        /// Row containing the duplicate.
+        row: usize,
+        /// Absolute position in `col_indices` of the second occurrence.
+        position: usize,
+        /// The duplicated column index.
+        col: u32,
+    },
+
+    /// A missing-value mask does not have the same shape as the value matrix.
+    #[error("mask shape {mask_rows}x{mask_cols} does not match matrix shape {matrix_rows}x{matrix_cols}")]
+    MaskShapeMismatch {
+        /// Rows of the value matrix.
+        matrix_rows: usize,
+        /// Columns of the value matrix.
+        matrix_cols: usize,
+        /// Rows of the mask.
+        mask_rows: usize,
+        /// Columns of the mask.
+        mask_cols: usize,
+    },
+
+    /// A cell is both stored as a value and marked as missing.
+    #[error("cell ({row}, {col}) is both a stored value and marked missing")]
+    MaskNotDisjoint {
+        /// Row of the shared cell.
+        row: usize,
+        /// Column of the shared cell.
+        col: u32,
+    },
+
+    /// A column has no observed cells, so its mean is undefined.
+    #[error("column {col} has no observed cells")]
+    ColumnAllMissing {
+        /// First column with zero observed cells.
+        col: usize,
+    },
 }
