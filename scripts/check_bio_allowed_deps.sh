@@ -213,12 +213,35 @@ strip_rust_source() {
 scan_rust_file() {
   local file="$1"
   strip_rust_source "$file" | awk -v file="$file" '
-    function check_stmt(s, at,   net_re, grouped_re) {
-      net_re = "(^|[^:A-Za-z0-9_])net([^A-Za-z0-9_]|$)"
-      grouped_re = "(^|[^A-Za-z0-9_])use[ \t]+((std|core|tokio|os|unix)[ \t]*::[ \t]*)+\\{"
+    function check_grouped_use(s,   rest, open_idx, close_idx, body, depth, k, ch) {
+      rest = s
+      while (match(rest, /(^|[^A-Za-z0-9_])use[ \t]+(::[ \t]*)?(std|core|tokio)[ \t]*::([ \t]*(os|unix)[ \t]*::)*[ \t]*\{/)) {
+        open_idx = RSTART + RLENGTH - 1
+        depth = 0
+        close_idx = 0
+        for (k = open_idx; k <= length(rest); k++) {
+          ch = substr(rest, k, 1)
+          if (ch == "{") depth++
+          else if (ch == "}") {
+            depth--
+            if (depth == 0) { close_idx = k; break }
+          }
+        }
+        if (close_idx > open_idx) {
+          body = substr(rest, open_idx + 1, close_idx - open_idx - 1)
+          rest = substr(rest, close_idx + 1)
+        } else {
+          body = substr(rest, open_idx + 1)
+          rest = ""
+        }
+        if (body ~ /(^|[^A-Za-z0-9_])net([^A-Za-z0-9_]|$)/) return 1
+      }
+      return 0
+    }
+    function check_stmt(s, at) {
       if (s ~ /(^|[^A-Za-z0-9_])(std|core|tokio)[ \t]*::[ \t]*net([^A-Za-z0-9_]|$)/ ||
           s ~ /(^|[^A-Za-z0-9_])(std|core)[ \t]*::[ \t]*os[ \t]*::[ \t]*unix[ \t]*::[ \t]*net([^A-Za-z0-9_]|$)/ ||
-          (s ~ grouped_re && s ~ net_re) ||
+          check_grouped_use(s) ||
           s ~ /(^|[^A-Za-z0-9_])(reqwest|ureq|hyper|curl|surf|isahc)[ \t]*::/ ||
           s ~ /(^|[^A-Za-z0-9_])use[ \t]+(::)?(reqwest|ureq|hyper|curl|surf|isahc)([^A-Za-z0-9_]|$)/ ||
           s ~ /(^|[^A-Za-z0-9_])extern[ \t]+crate[ \t]+(reqwest|ureq|hyper|curl|surf|isahc)([^A-Za-z0-9_]|$)/) {
@@ -276,9 +299,10 @@ check_no_network_and_safety() {
   fi
 
   # Checked on the comment- and string-stripped lib.rs, so a commented-out
-  # or quoted attribute does not count.
+  # or quoted attribute does not count. Accepts multi-lint forms like
+  # #![forbid(unsafe_code, missing_docs)].
   if ! strip_rust_source "$lib_rs" | awk '
-    /^[ \t]*#!\[forbid\(unsafe_code\)\]/ { found = 1 }
+    /^[ \t]*#!\[forbid\(([^)]*[^A-Za-z0-9_])?unsafe_code([^A-Za-z0-9_][^)]*)?\)\]/ { found = 1 }
     END { exit(found ? 0 : 1) }
   '; then
     echo "FAIL: ${lib_rs} is missing #![forbid(unsafe_code)]" >&2
@@ -293,6 +317,12 @@ check_no_network_and_safety() {
   ' "$manifest_path"; then
     echo "FAIL: ${manifest_path} is missing [lints] workspace = true" >&2
     return 1
+  fi
+
+  local build_rs
+  build_rs="$(dirname "$manifest_path")/build.rs"
+  if [ -f "$build_rs" ]; then
+    rs_files+=("$build_rs")
   fi
 
   for f in "${rs_files[@]}"; do
@@ -317,7 +347,7 @@ run_checks() {
     check_allowlist_and_tree "$allowlist_path" "$tree_file" || tree_rc=$?
   else
     tmp_tree="$(mktemp)"
-    if ! cargo tree --manifest-path "$manifest_path" -p aprender-bio -e normal --prefix none --no-dedupe > "$tmp_tree"; then
+    if ! cargo tree --manifest-path "$manifest_path" -p aprender-bio --locked --offline --all-features --target all -e normal,build --prefix none --no-dedupe > "$tmp_tree"; then
       rm -f "$tmp_tree"
       echo "FAIL: cargo tree failed for ${manifest_path}" >&2
       return 1
@@ -518,6 +548,59 @@ EOF
   assert_fails "multi-line use std::{ ... net::TcpStream };" "BIO-NONET-001 violation" \
     check_no_network_and_safety "$d/src" "$d/Cargo.toml"
 
+  d="$(new_case grouped_std_os_unix_net)"
+  printf 'use std::{os::unix::net::UnixStream};\n' >> "$d/src/lib.rs"
+  assert_fails "use std::{os::unix::net::UnixStream};" "BIO-NONET-001 violation" \
+    check_no_network_and_safety "$d/src" "$d/Cargo.toml"
+
+  d="$(new_case grouped_std_os_braced_unix_net)"
+  printf 'use std::os::{unix::net::UnixStream};\n' >> "$d/src/lib.rs"
+  assert_fails "use std::os::{unix::net::UnixStream};" "BIO-NONET-001 violation" \
+    check_no_network_and_safety "$d/src" "$d/Cargo.toml"
+
+  d="$(new_case grouped_leading_colons)"
+  printf 'use ::std::{io, net::TcpStream};\n' >> "$d/src/lib.rs"
+  assert_fails "use ::std::{io, net::TcpStream};" "BIO-NONET-001 violation" \
+    check_no_network_and_safety "$d/src" "$d/Cargo.toml"
+
+  d="$(new_case mod_net_then_fmt)"
+  printf 'pub mod net { use std::{fmt}; pub fn ok() -> usize { fmt::Alignment::Left as usize } }\n' >> "$d/src/lib.rs"
+  assert_passes "mod net followed by use std::{fmt}; is not a false positive" \
+    check_no_network_and_safety "$d/src" "$d/Cargo.toml"
+
+  d="$(new_case multi_lint_forbid)"
+  cat > "$d/src/lib.rs" <<'EOF'
+#![forbid(unsafe_code, missing_docs)]
+pub fn ok() -> u8 { 1 }
+EOF
+  assert_passes "multi-lint #![forbid(unsafe_code, missing_docs)] passes" \
+    check_no_network_and_safety "$d/src" "$d/Cargo.toml"
+
+  d="$(new_case build_rs_net)"
+  printf 'fn main() { let _ = std::net::TcpStream::connect("127.0.0.1:1"); }\n' > "$d/build.rs"
+  assert_fails "build.rs with std::net::TcpStream" "BIO-NONET-001 violation" \
+    check_no_network_and_safety "$d/src" "$d/Cargo.toml"
+
+  d="$(new_case tokio_net)"
+  printf 'use tokio::net::TcpListener;\n' >> "$d/src/lib.rs"
+  assert_fails "use tokio::net::TcpListener;" "BIO-NONET-001 violation" \
+    check_no_network_and_safety "$d/src" "$d/Cargo.toml"
+
+  d="$(new_case use_ureq)"
+  printf 'use ureq;\n' >> "$d/src/lib.rs"
+  assert_fails "use ureq;" "BIO-NONET-001 violation" \
+    check_no_network_and_safety "$d/src" "$d/Cargo.toml"
+
+  d="$(new_case use_surf)"
+  printf 'use surf;\n' >> "$d/src/lib.rs"
+  assert_fails "use surf;" "BIO-NONET-001 violation" \
+    check_no_network_and_safety "$d/src" "$d/Cargo.toml"
+
+  d="$(new_case use_isahc)"
+  printf 'use isahc;\n' >> "$d/src/lib.rs"
+  assert_fails "use isahc;" "BIO-NONET-001 violation" \
+    check_no_network_and_safety "$d/src" "$d/Cargo.toml"
+
   # Nested file under src/sub/ must be scanned.
   for crate in \
     'reqwest::get("http://x");' \
@@ -561,6 +644,10 @@ EOF
   assert_fails "unsafe { } block in a .rs file" "unsafe keyword" \
     check_no_network_and_safety "$d/src" "$d/Cargo.toml"
 
+  if [ "$ST_TOTAL" -eq 0 ] || [ "$ST_PASS" -ne "$ST_TOTAL" ]; then
+    echo "SELF-TEST FAIL: ${ST_PASS}/${ST_TOTAL} checks passed." >&2
+    return 1
+  fi
   echo "SELF-TEST PASS: ${ST_PASS}/${ST_TOTAL} checks verified."
 }
 
