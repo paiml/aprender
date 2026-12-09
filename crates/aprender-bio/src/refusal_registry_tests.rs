@@ -33,17 +33,26 @@ fn label(idx: usize, code: &str) -> String {
     }
 }
 
-/// Splits `- key: value` or `key: value`; a value may be double-quoted.
+/// Splits `- key: value` or `key: value`. Every YAML spelling of "no value" reads as
+/// empty: a bare `key:`, `""`, `''`, `~` and `null`. A value may be quoted either way.
 fn split_field(t: &str) -> Option<(bool, &str, String)> {
     let (item, body) = match t.strip_prefix("- ") {
         Some(body) => (true, body),
         None => (false, t),
     };
-    let (key, value) = body.split_once(": ")?;
-    let value = value
-        .strip_prefix('"')
-        .and_then(|v| v.strip_suffix('"'))
-        .unwrap_or(value);
+    let (key, value) = match body.split_once(": ") {
+        Some((key, value)) => (key, value.trim()),
+        None => (body.strip_suffix(':')?, ""),
+    };
+    let unquoted = ['"', '\''].iter().find_map(|&q| {
+        let inner = value.strip_prefix(q)?.strip_suffix(q)?;
+        (value.len() >= 2).then_some(inner)
+    });
+    let value = match unquoted {
+        Some(inner) => inner,
+        None if value == "~" || value == "null" => "",
+        None => value,
+    };
     Some((item, key, value.to_string()))
 }
 
@@ -62,7 +71,10 @@ fn field_mut<'r>(row: &'r mut Row, key: &str) -> Option<&'r mut String> {
 fn apply_field(rows: &mut Vec<Row>, item: bool, key: &str, value: String) -> Result<(), String> {
     if item {
         if key != "code" {
-            return Err(format!("a row must open with `code`, not {key:?}"));
+            return Err(format!(
+                "row {}: a row must open with `code`, not {key:?}",
+                rows.len() + 1
+            ));
         }
         rows.push(Row::default());
     }
@@ -228,18 +240,40 @@ fn checker_names_the_row_for_a_bad_exit_code_or_status() {
     );
 }
 
+/// The spellings of an empty YAML value.
+const EMPTIES: [&str; 5] = ["\"\"", "''", "~", "null", ""];
+
 #[test]
 fn checker_names_the_row_and_key_of_every_missing_or_empty_field() {
     for &(key, _) in &GOOD[1..] {
         let absent: Vec<_> = GOOD.iter().copied().filter(|&(k, _)| k != key).collect();
         let want = [format!("SAM_B: missing key {key}")];
         assert_eq!(check_registry(&fixture(&absent)), want, "{key} absent");
+        // Every spelling of empty a YAML reader would accept, the bare `key:` included.
+        for empty in EMPTIES {
+            assert_eq!(
+                check_registry(&fixture(&with(key, empty))),
+                want,
+                "{key} empty as {empty:?}"
+            );
+        }
+    }
+    // An empty code is named by position, in every spelling.
+    for empty in EMPTIES {
         assert_eq!(
-            check_registry(&fixture(&with(key, "\"\""))),
-            want,
-            "{key} empty"
+            check_registry(&fixture(&with("code", empty))),
+            ["row 2: missing key code"],
+            "code empty as {empty:?}"
         );
     }
+    // An absent code: the row cannot open, and the error still names row 2 (line 8).
+    assert_eq!(
+        check_registry(&fixture(&GOOD[1..])),
+        [format!(
+            "registry does not parse: line 8: row 2: a row must open with `code`, not {:?}",
+            GOOD[1].0
+        )]
+    );
     // An empty code leaves nothing to name the row by: its position stands in.
     assert_eq!(
         check_registry(&fixture(&with("code", "\"\""))),
@@ -296,7 +330,7 @@ fn checker_refuses_malformed_structure_with_the_line() {
         ("  - code: A\n", "line 1: expected `codes:` before any row"),
         (
             "codes:\n  - status: implemented\n",
-            "line 2: a row must open with `code`, not \"status\"",
+            "line 2: row 1: a row must open with `code`, not \"status\"",
         ),
         ("codes:\n    code: x\n", "line 2: key before any row"),
         ("codes:\n  junk\n", "line 2: not a `key: value` line: junk"),
