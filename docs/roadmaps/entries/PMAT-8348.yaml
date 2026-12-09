@@ -1,0 +1,24 @@
+- id: PMAT-8348
+  github_issue: 8348
+  item_type: task
+  title: 'ci(pr-fast): heavy PR jobs print cache, CPU, memory and phase times (BUILD-PERF-002 p0 stats)'
+  status: planned
+  priority: medium
+  assigned_to: null
+  created: 2026-12-09T16:06:13Z
+  updated: 2026-12-09T16:06:13Z
+  spec: null
+  acceptance_criteria:
+  - '[ ] Each of the two jobs prints, in one block marked `BUILD-PERF-002`: `sccache --show-stats`, cgroup `cpu.stat` (usage and throttled time), cgroup `memory.peak`, `nproc`, the linker in use, and a UTC timestamp at the start and end of each phase (clippy, nextest build, nextest run, check, integration build, named integration tests)'
+  - '[ ] The `cargo build --timings` report of the nextest build is kept as an artifact'
+  - '[ ] A value that cannot be read prints `not_measured` with the reason; the block never fails the job and uses no `continue-on-error`'
+  - '[ ] A test in the repo goes red if the block is removed from either job'
+  - '[ ] PR body: the block copied from one green PR run, and proof that no step''s pass or fail condition changed (the job''s commands before and after)'
+  - '[ ] `GATE CHANGE: yes` in the PR body (workflow file); two-way door, reverted by one revert commit'
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:measurement
+  notes: null
+  epic: 5510
