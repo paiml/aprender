@@ -482,6 +482,8 @@ mod refusal_registry_tests {
         status: String,
         reason: String,
         planted_defect: String,
+        /// Keys already seen in this row, whatever their value.
+        seen: BTreeSet<String>,
     }
 
     /// Splits `- key: value` or `key: value`; a value may be double-quoted.
@@ -525,10 +527,10 @@ mod refusal_registry_tests {
         let row = rows
             .last_mut()
             .ok_or_else(|| "key before any row".to_string())?;
-        let field = field_mut(row, key).ok_or_else(|| format!("unknown key {key:?}"))?;
-        if !field.is_empty() {
+        if !row.seen.insert(key.to_string()) {
             return Err(format!("key {key:?} repeated in one row"));
         }
+        let field = field_mut(row, key).ok_or_else(|| format!("unknown key {key:?}"))?;
         *field = value;
         Ok(())
     }
@@ -599,6 +601,7 @@ mod refusal_registry_tests {
     ) {
         let c = &row.code;
         for (key, value) in [
+            ("code", &row.code),
             ("format_or_kernel", &row.format),
             ("exit_code", &row.exit_code),
             ("status", &row.status),
@@ -868,6 +871,26 @@ mod refusal_registry_tests {
                 good.replace("    reason: r\n", ""),
                 "SAM_REAL: missing key reason",
             ),
+            (
+                good.replace("    reason: r\n", "    reason: \"\"\n"),
+                "SAM_REAL: missing key reason",
+            ),
+            (
+                good.replace("    reason: r\n", "    reason: \"\"\n    reason: x\n"),
+                "key \"reason\" repeated",
+            ),
+            (
+                format!("{good}    reason: \"\"\n"),
+                "key \"reason\" repeated",
+            ),
+            (
+                good.replace("- code: SAM_REAL", "- code: \"\""),
+                "missing key code",
+            ),
+            (
+                good.replace("    planted_defect: p\n", ""),
+                "SAM_REAL: missing key planted_defect",
+            ),
         ];
         for (rows, needle) in cases {
             let problems = check_registry(&fixture(&rows), &src);
@@ -877,6 +900,37 @@ mod refusal_registry_tests {
             &check_registry(&good, &src),
             "expected `codes:`"
         ));
+    }
+
+    #[test]
+    fn checker_refuses_every_repeated_key_by_name() {
+        let src = sam(SAM_SRC);
+        let good = row("SAM_REAL", "implemented");
+        for key in [
+            "code",
+            "format_or_kernel",
+            "exit_code",
+            "status",
+            "reason",
+            "planted_defect",
+        ] {
+            let want = format!("key \"{key}\" repeated");
+            for dup in [format!("    {key}: x\n"), format!("    {key}: \"\"\n")] {
+                let problems = check_registry(&fixture(&format!("{good}{dup}")), &src);
+                assert!(has_problem(&problems, &want), "{key}: {problems:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn checker_refuses_an_unknown_key_by_name() {
+        let src = sam(SAM_SRC);
+        let reg = fixture(&format!("{}    owner: x\n", row("SAM_REAL", "implemented")));
+        let problems = check_registry(&reg, &src);
+        assert!(
+            has_problem(&problems, "unknown key \"owner\""),
+            "{problems:?}"
+        );
     }
 
     #[test]
