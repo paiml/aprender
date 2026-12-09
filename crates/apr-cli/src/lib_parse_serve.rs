@@ -394,8 +394,8 @@
             "ServeCommands Debug leaked plaintext api_key: {dbg_out}"
         );
         assert!(
-            dbg_out.contains("[REDACTED]"),
-            "ServeCommands Debug missing [REDACTED] marker: {dbg_out}"
+            dbg_out.contains("<redacted>"),
+            "ServeCommands Debug missing <redacted> marker: {dbg_out}"
         );
         match *cli.command {
             Commands::Serve {

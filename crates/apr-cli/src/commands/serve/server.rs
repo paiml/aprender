@@ -499,7 +499,19 @@ mod gguf_router_auth_tests {
             api_key: Some("flag-secret".to_string()),
             ..Default::default()
         };
-        let app = build_gguf_router_from_config(state, &cfg);
+        let app = build_gguf_router_from_config(state, &cfg)
+            .expect("valid api_key builds GGUF router");
+
+        // Refusal path: empty config.api_key fails closed before server bind.
+        let bad_cfg = ServerConfig {
+            api_key: Some(String::new()),
+            ..Default::default()
+        };
+        let bad_state = realizar::api::AppState::demo_mock().expect("model-free state");
+        assert!(
+            build_gguf_router_from_config(bad_state, &bad_cfg).is_err(),
+            "build_gguf_router_from_config must refuse empty api_key"
+        );
 
         // Missing auth -> 401
         let (st, _, _) = fire(app.clone(), Method::GET, "/health", None).await;
@@ -673,16 +685,16 @@ fn build_gguf_router(
 
 /// FX-14: production GGUF router assembly deriving `AuthGate` from `config.api_key` / env.
 /// Shared by all 6 GGUF/APR/SafeTensors-GPU startup sites and tested directly over HTTP.
+/// Refuses to start on an invalid `config.api_key` or malformed `APR_API_KEY_HASH`,
+/// matching `start_apr_server`, `gated_safetensors_app`, and `gated_wgpu_router`.
 #[cfg(feature = "inference")]
 fn build_gguf_router_from_config(
     state: realizar::api::AppState,
     config: &ServerConfig,
-) -> axum::Router {
-    build_gguf_router(
-        state,
-        config,
-        super::auth::AuthGate::from_config_and_env(config.api_key.as_deref()),
-    )
+) -> Result<axum::Router> {
+    let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
+        .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
+    Ok(build_gguf_router(state, config, auth_gate))
 }
 
 /// Serve realizar's full router over `state` until Ctrl+C.
@@ -702,7 +714,7 @@ fn serve_router(state: realizar::api::AppState, config: &ServerConfig) -> Result
     // Create realizar's full inference router (Ollama-parity endpoints).
     // --no-cors / --no-metrics must reach the router, not stop at the banner.
     // FALSIFY-AUTH-001: gated by --api-key / APR_API_KEY_HASH / APR_API_KEY like build_apr_cpu_router.
-    let app = build_gguf_router_from_config(state, config);
+    let app = build_gguf_router_from_config(state, config)?;
 
     // Create tokio runtime and run server
     let runtime = tokio::runtime::Runtime::new()
@@ -815,7 +827,7 @@ fn start_gguf_server_gpu_batched(
         let state = state.with_batch_config(batch_tx, batch_config);
 
         // Create router
-        let app = build_gguf_router_from_config(state, config); // #5478
+        let app = build_gguf_router_from_config(state, config)?; // #5478
 
         let listener = tokio::net::TcpListener::bind(&bind_addr)
             .await

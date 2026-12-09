@@ -190,6 +190,9 @@ fn advance_helper_scope(
         *helper = kind;
         *depth = 0;
         update_brace_depth(line, depth);
+        if *depth == 0 && line.contains('}') {
+            *helper = GatedHelper::None;
+        }
         return true;
     }
     false
@@ -321,6 +324,11 @@ fn unthreaded_api_key_sites_case_table() {
             "build_wgpu_router inside gated_wgpu_router helper",
             "fn gated_wgpu_router(state: Arc<WgpuInferenceState>, config: &ServerConfig) -> Result<Router> {\n    let gate = AuthGate::try_from_config_and_env(config.api_key.as_deref())?;\n    Ok(super::auth::layer(gate, build_wgpu_router(state)))\n}",
             0,
+        ),
+        (
+            "bare build_wgpu_router after one-line gated_wgpu_router helper (no scope leak)",
+            "pub(crate) fn gated_wgpu_router(s: S, c: &C) -> Result<R> { Ok(super::auth::layer(g, build_wgpu_router(s))) }\nrun_wgpu_server(build_wgpu_router(state), config)?;",
+            1,
         ),
         (
             "cfg(test) fixture ignored",

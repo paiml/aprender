@@ -756,7 +756,7 @@ fn start_gguf_server_cuda(
             #[cfg(not(feature = "cuda"))]
             let state = state.with_verbose(config.verbose);
 
-            let app = build_gguf_router_from_config(state, config); // #5478
+            let app = build_gguf_router_from_config(state, config)?; // #5478
             run_server_async(app, &config.bind_addr(), "CUDA-optimized")
         }
         Err(e) => {

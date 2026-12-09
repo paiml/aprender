@@ -187,7 +187,7 @@ impl std::fmt::Debug for ServeCommands {
                 .field("context_length", context_length)
                 .field("no_fp8_cache", no_fp8_cache)
                 .field("ollama_compat", ollama_compat)
-                .field("api_key", &api_key.as_ref().map(|_| "[REDACTED]"))
+                .field("api_key", &api_key.as_ref().map(|_| "<redacted>"))
                 .finish(),
         }
     }
