@@ -109,6 +109,38 @@ pub enum BamError {
         /// The unknown type code.
         ty: u8,
     },
+    /// `refID` or `next_refID` is outside `-1..n_ref`.
+    InvalidRefId {
+        /// Which reference index field failed.
+        field: &'static str,
+        /// The out-of-range reference index.
+        ref_id: i32,
+        /// Number of references in the BAM header.
+        n_ref: usize,
+    },
+    /// `pos` or `next_pos` is below `-1`.
+    InvalidPos {
+        /// Which position field failed.
+        field: &'static str,
+        /// The invalid position.
+        pos: i32,
+    },
+    /// Query-consuming CIGAR operations do not sum to `l_seq`.
+    CigarSeqMismatch {
+        /// Sum of query-consuming CIGAR op lengths (`M`/`I`/`S`/`=`/`X`).
+        cigar_len: usize,
+        /// Number of sequence bases (`l_seq`).
+        seq_len: usize,
+    },
+    /// Query name is empty (SAMv1 §4.2 requires 1..=254 bytes, `*` when unavailable).
+    EmptyReadName,
+    /// A SAMv1 §4.2 signed `int32_t` length field is negative.
+    NegativeLength {
+        /// The field holding the negative length.
+        field: &'static str,
+        /// The negative value.
+        value: i32,
+    },
 }
 
 impl fmt::Display for BamError {
@@ -170,6 +202,27 @@ impl fmt::Display for BamError {
                     "BIO_ERR_BAM_AUX_TYPE: unknown auxiliary type {:?}",
                     char::from(*ty)
                 )
+            }
+            Self::InvalidRefId {
+                field,
+                ref_id,
+                n_ref,
+            } => write!(
+                f,
+                "BIO_ERR_BAM_REF_ID: {field} {ref_id} is outside -1..{n_ref}"
+            ),
+            Self::InvalidPos { field, pos } => {
+                write!(f, "BIO_ERR_BAM_POS: {field} {pos} is below -1")
+            }
+            Self::CigarSeqMismatch { cigar_len, seq_len } => write!(
+                f,
+                "BIO_ERR_BAM_CIGAR_SEQ: CIGAR query length {cigar_len} does not match sequence length {seq_len}"
+            ),
+            Self::EmptyReadName => {
+                write!(f, "BIO_ERR_BAM_READ_NAME: read name must not be empty")
+            }
+            Self::NegativeLength { field, value } => {
+                write!(f, "BIO_ERR_BAM_NEG_LEN: {field} length {value} is negative")
             }
         }
     }
@@ -470,6 +523,12 @@ impl<'a> Cursor<'a> {
         Ok(i32::from_le_bytes(self.array::<4>(field)?))
     }
 
+    /// Reads a SAMv1 §4.2 signed `int32_t` length field, refusing negative values.
+    fn read_nonneg_i32(&mut self, field: &'static str) -> Result<u32, BamError> {
+        let value = self.read_i32(field)?;
+        u32::try_from(value).map_err(|_| BamError::NegativeLength { field, value })
+    }
+
     /// Returns the bytes before the next NUL and consumes the NUL too.
     fn nul_terminated(&mut self, field: &'static str) -> Result<&'a [u8], BamError> {
         let rest = self.rest();
@@ -485,7 +544,7 @@ impl<'a> Cursor<'a> {
 fn parse_payload(payload: &[u8]) -> Result<Bam, BamError> {
     let mut cur = Cursor::new(payload);
     let header = read_header(&mut cur)?;
-    let records = read_records(&mut cur)?;
+    let records = read_records(&mut cur, header.references.len())?;
     Ok(Bam { header, records })
 }
 
@@ -493,9 +552,9 @@ fn read_header(cur: &mut Cursor<'_>) -> Result<BamHeader, BamError> {
     if cur.array::<4>("magic")? != MAGIC {
         return Err(BamError::BadMagic);
     }
-    let l_text = to_len(cur.read_u32("l_text")?);
+    let l_text = to_len(cur.read_nonneg_i32("l_text")?);
     let text = cur.take(l_text, "header text")?.to_vec();
-    let n_ref = cur.read_u32("n_ref")?;
+    let n_ref = cur.read_nonneg_i32("n_ref")?;
     let mut references = Vec::new();
     for _ in 0..n_ref {
         references.push(read_reference(cur)?);
@@ -504,41 +563,104 @@ fn read_header(cur: &mut Cursor<'_>) -> Result<BamHeader, BamError> {
 }
 
 fn read_reference(cur: &mut Cursor<'_>) -> Result<BamRef, BamError> {
-    let l_name = to_len(cur.read_u32("l_name")?);
+    let l_name = to_len(cur.read_nonneg_i32("l_name")?);
     let name = parse_nul_terminated(cur.take(l_name, "reference name")?, "reference name")?;
-    let length = cur.read_u32("l_ref")?;
+    let length = cur.read_nonneg_i32("l_ref")?;
     Ok(BamRef { name, length })
 }
 
-fn read_records(cur: &mut Cursor<'_>) -> Result<Vec<BamRecord>, BamError> {
+fn read_records(cur: &mut Cursor<'_>, n_ref: usize) -> Result<Vec<BamRecord>, BamError> {
     let mut records = Vec::new();
     while !cur.is_empty() {
-        let block_size = cur.read_u32("block_size")?;
+        let block_size = cur.read_nonneg_i32("block_size")?;
         if block_size < FIXED_RECORD_LEN {
             return Err(BamError::BadBlockSize { block_size });
         }
         let body = cur.take(to_len(block_size), "alignment record")?;
-        records.push(parse_record(body)?);
+        records.push(parse_record(body, n_ref)?);
     }
     Ok(records)
 }
 
+fn validate_ref_id(field: &'static str, ref_id: i32, n_ref: usize) -> Result<(), BamError> {
+    if ref_id == -1 || usize::try_from(ref_id).is_ok_and(|idx| idx < n_ref) {
+        Ok(())
+    } else {
+        Err(BamError::InvalidRefId {
+            field,
+            ref_id,
+            n_ref,
+        })
+    }
+}
+
+fn validate_pos(field: &'static str, pos: i32) -> Result<(), BamError> {
+    if pos >= -1 {
+        Ok(())
+    } else {
+        Err(BamError::InvalidPos { field, pos })
+    }
+}
+
+/// SAMv1 §1.4.6: when both CIGAR and SEQ are present, query-consuming ops
+/// (`M`/`I`/`S`/`=`/`X`) must sum to `l_seq`.
+fn validate_cigar_seq(cigar: &[CigarOp], seq_len: usize) -> Result<(), BamError> {
+    if cigar.is_empty() || seq_len == 0 {
+        return Ok(());
+    }
+    let mut query_len = 0usize;
+    for op in cigar {
+        if matches!(
+            op.kind,
+            CigarKind::Match
+                | CigarKind::Insertion
+                | CigarKind::SoftClip
+                | CigarKind::SeqMatch
+                | CigarKind::SeqMismatch
+        ) {
+            query_len =
+                query_len
+                    .checked_add(to_len(op.len))
+                    .ok_or(BamError::CigarSeqMismatch {
+                        cigar_len: usize::MAX,
+                        seq_len,
+                    })?;
+        }
+    }
+    if query_len == seq_len {
+        Ok(())
+    } else {
+        Err(BamError::CigarSeqMismatch {
+            cigar_len: query_len,
+            seq_len,
+        })
+    }
+}
+
 /// Decodes one alignment record body (everything after `block_size`).
-fn parse_record(body: &[u8]) -> Result<BamRecord, BamError> {
+fn parse_record(body: &[u8], n_ref: usize) -> Result<BamRecord, BamError> {
     let mut cur = Cursor::new(body);
     let ref_id = cur.read_i32("refID")?;
+    validate_ref_id("refID", ref_id, n_ref)?;
     let pos = cur.read_i32("pos")?;
+    validate_pos("pos", pos)?;
     let l_read_name = usize::from(cur.read_u8("l_read_name")?);
     let mapq = cur.read_u8("mapq")?;
     let bin = cur.read_u16("bin")?;
     let n_cigar = usize::from(cur.read_u16("n_cigar_op")?);
     let flag = cur.read_u16("flag")?;
-    let l_seq = to_len(cur.read_u32("l_seq")?);
+    let l_seq = to_len(cur.read_nonneg_i32("l_seq")?);
     let next_ref_id = cur.read_i32("next_refID")?;
+    validate_ref_id("next_refID", next_ref_id, n_ref)?;
     let next_pos = cur.read_i32("next_pos")?;
+    validate_pos("next_pos", next_pos)?;
     let tlen = cur.read_i32("tlen")?;
     let read_name = parse_nul_terminated(cur.take(l_read_name, "read name")?, "read name")?;
+    if read_name.is_empty() {
+        return Err(BamError::EmptyReadName);
+    }
     let cigar = read_cigar(&mut cur, n_cigar)?;
+    validate_cigar_seq(&cigar, l_seq)?;
     let seq = unpack_seq(cur.take(l_seq.div_ceil(2), "sequence")?, l_seq);
     let qual_raw = cur.take(l_seq, "quality")?;
     let qual = if qual_raw.iter().all(|&q| q == QUAL_ABSENT) {
@@ -547,6 +669,7 @@ fn parse_record(body: &[u8]) -> Result<BamRecord, BamError> {
         Some(qual_raw.to_vec())
     };
     let aux = cur.rest().to_vec();
+    let _ = parse_aux(&aux)?;
     Ok(BamRecord {
         read_name,
         flag,
@@ -685,11 +808,13 @@ fn elements<T, const N: usize>(
 ) -> Result<Vec<T>, BamError> {
     let total = count.checked_mul(N).ok_or(BamError::Truncated { field })?;
     let raw = cur.take(total, field)?;
-    Ok(raw
-        .chunks_exact(N)
-        .filter_map(|chunk| <[u8; N]>::try_from(chunk).ok())
-        .map(conv)
-        .collect())
+    raw.chunks_exact(N)
+        .map(|chunk| {
+            <[u8; N]>::try_from(chunk)
+                .map(conv)
+                .map_err(|_| BamError::Truncated { field })
+        })
+        .collect()
 }
 
 /// Reads a reference or read name whose stored length includes its NUL.
@@ -707,37 +832,49 @@ fn parse_nul_terminated(raw: &[u8], field: &'static str) -> Result<String, BamEr
 fn encode_payload(bam: &Bam) -> Result<Vec<u8>, BamError> {
     let mut out = MAGIC.to_vec();
     let text = &bam.header.text;
-    out.extend_from_slice(&len_u32(text.len(), "header text")?.to_le_bytes());
+    out.extend_from_slice(&len_i32(text.len(), "header text")?.to_le_bytes());
     out.extend_from_slice(text);
     let references = &bam.header.references;
-    out.extend_from_slice(&len_u32(references.len(), "reference dictionary")?.to_le_bytes());
+    out.extend_from_slice(&len_i32(references.len(), "reference dictionary")?.to_le_bytes());
     for reference in references {
         let name = nul_terminated_bytes(&reference.name, "reference name")?;
-        out.extend_from_slice(&len_u32(name.len(), "reference name")?.to_le_bytes());
+        out.extend_from_slice(&len_i32(name.len(), "reference name")?.to_le_bytes());
         out.extend_from_slice(&name);
-        out.extend_from_slice(&reference.length.to_le_bytes());
+        let l_ref =
+            i32::try_from(reference.length).map_err(|_| BamError::TooLarge { field: "l_ref" })?;
+        out.extend_from_slice(&l_ref.to_le_bytes());
     }
+    let n_ref = references.len();
     for record in &bam.records {
-        encode_record(record, &mut out)?;
+        encode_record(record, n_ref, &mut out)?;
     }
     Ok(out)
 }
 
-fn encode_record(rec: &BamRecord, out: &mut Vec<u8>) -> Result<(), BamError> {
-    let body = encode_body(rec)?;
-    out.extend_from_slice(&len_u32(body.len(), "alignment record")?.to_le_bytes());
+fn encode_record(rec: &BamRecord, n_ref: usize, out: &mut Vec<u8>) -> Result<(), BamError> {
+    let body = encode_body(rec, n_ref)?;
+    out.extend_from_slice(&len_i32(body.len(), "alignment record")?.to_le_bytes());
     out.extend_from_slice(&body);
     Ok(())
 }
 
 /// Encodes one record body in the SAMv1 §4.2 field order.
-fn encode_body(rec: &BamRecord) -> Result<Vec<u8>, BamError> {
+fn encode_body(rec: &BamRecord, n_ref: usize) -> Result<Vec<u8>, BamError> {
+    validate_ref_id("refID", rec.ref_id, n_ref)?;
+    validate_pos("pos", rec.pos)?;
+    validate_ref_id("next_refID", rec.next_ref_id, n_ref)?;
+    validate_pos("next_pos", rec.next_pos)?;
+    if rec.read_name.is_empty() {
+        return Err(BamError::EmptyReadName);
+    }
+    validate_cigar_seq(&rec.cigar, rec.seq.len())?;
+    let _ = parse_aux(&rec.aux)?;
     let name = nul_terminated_bytes(&rec.read_name, "read name")?;
     let l_read_name =
         u8::try_from(name.len()).map_err(|_| BamError::TooLarge { field: "read name" })?;
     let n_cigar =
         u16::try_from(rec.cigar.len()).map_err(|_| BamError::TooLarge { field: "cigar" })?;
-    let l_seq = len_u32(rec.seq.len(), "sequence")?;
+    let l_seq = len_i32(rec.seq.len(), "sequence")?;
     let qual = encode_qual(rec)?;
     let mut body = Vec::new();
     body.extend_from_slice(&rec.ref_id.to_le_bytes());
@@ -786,8 +923,9 @@ fn nul_terminated_bytes(text: &str, field: &'static str) -> Result<Vec<u8>, BamE
     Ok(bytes)
 }
 
-fn len_u32(len: usize, field: &'static str) -> Result<u32, BamError> {
-    u32::try_from(len).map_err(|_| BamError::TooLarge { field })
+fn len_i32(len: usize, field: &'static str) -> Result<u32, BamError> {
+    let signed = i32::try_from(len).map_err(|_| BamError::TooLarge { field })?;
+    Ok(signed.cast_unsigned())
 }
 
 fn to_len(v: u32) -> usize {
@@ -838,7 +976,13 @@ mod tests {
 
     fn one_record_bam() -> Bam {
         Bam {
-            header: BamHeader::default(),
+            header: BamHeader {
+                text: vec![],
+                references: vec![BamRef {
+                    name: "chr1".into(),
+                    length: 1000,
+                }],
+            },
             records: vec![record(
                 "r",
                 b"A",
@@ -859,7 +1003,7 @@ mod tests {
 
     /// Encoded body of the one-record BAM (the record after its `block_size`).
     fn one_body() -> Vec<u8> {
-        encode_body(&one_record_bam().records[0]).expect("encodes")
+        encode_body(&one_record_bam().records[0], 1).expect("encodes")
     }
 
     fn tag(aux: &mut Vec<u8>, name: &[u8; 2], ty: u8, value: &[u8]) {
@@ -956,7 +1100,12 @@ mod tests {
                 Some((0..16).map(|i| 20 + i).collect()),
                 vec![op(CigarKind::Match, 16)],
             ),
-            record("cigar", b"ACGT", Some(vec![1, 2, 3, 4]), all_ops),
+            record(
+                "cigar",
+                b"ACGTACGTACGTACGTACGTACGTA",
+                Some((1..=25).collect()),
+                all_ops,
+            ),
             BamRecord {
                 read_name: "unmapped".into(),
                 flag: 4,
@@ -1110,7 +1259,7 @@ mod tests {
         let mut rec = record("aux", b"A", Some(vec![1]), vec![op(CigarKind::Match, 1)]);
         rec.aux = all_types_aux();
         let back = round_trip(&Bam {
-            header: BamHeader::default(),
+            header: sample_header(),
             records: vec![rec.clone()],
         });
         assert_eq!(back.records[0], rec);
@@ -1138,6 +1287,25 @@ mod tests {
         assert!(matches!(
             parse_aux(b"XBBc\x02\0\0\0\x01"),
             Err(BamError::Truncated { .. })
+        ));
+        // B-array count large enough to overflow `count.checked_mul(N)` on 64-bit usize,
+        // plus u32::MAX through parse_aux.
+        assert!(matches!(
+            elements::<i32, 4>(
+                &mut Cursor::new(&[]),
+                usize::MAX / 2,
+                "aux B array",
+                i32::from_le_bytes
+            ),
+            Err(BamError::Truncated {
+                field: "aux B array"
+            })
+        ));
+        assert!(matches!(
+            parse_aux(b"XBBi\xFF\xFF\xFF\xFF"),
+            Err(BamError::Truncated {
+                field: "aux B array"
+            })
         ));
     }
 
@@ -1206,17 +1374,24 @@ mod tests {
         // Layout: 32 fixed bytes, then the read name "r\0" (l_read_name = 2).
         body[33] = b'x';
         assert!(matches!(
-            parse_record(&body),
+            parse_record(&body, 1),
             Err(BamError::MissingNul { field: "read name" })
         ));
     }
 
     #[test]
     fn refuses_invalid_cigar_op_nine_through_a_file() {
-        let mut payload = payload_of(&one_record_bam());
-        // Header is 12 bytes, block_size 4, fixed 32, read name 2: the CIGAR word starts at 50.
-        assert_eq!(payload[50], 0x10);
-        payload[50] = 0x19;
+        let bam = one_record_bam();
+        let hdr_len = payload_of(&Bam {
+            header: bam.header.clone(),
+            records: vec![],
+        })
+        .len();
+        let mut payload = payload_of(&bam);
+        // After header: block_size (4) + fixed (32) + read name "r\0" (2) = hdr_len + 38.
+        let cigar_off = hdr_len + 38;
+        assert_eq!(payload[cigar_off], 0x10);
+        payload[cigar_off] = 0x19;
         assert!(matches!(
             parse_payload(&payload),
             Err(BamError::InvalidCigarOp { op: 9 })
@@ -1225,14 +1400,20 @@ mod tests {
 
     #[test]
     fn refuses_bad_block_size() {
-        let mut small = payload_of(&one_record_bam());
-        small[12..16].copy_from_slice(&10u32.to_le_bytes());
+        let bam = one_record_bam();
+        let hdr_len = payload_of(&Bam {
+            header: bam.header.clone(),
+            records: vec![],
+        })
+        .len();
+        let mut small = payload_of(&bam);
+        small[hdr_len..hdr_len + 4].copy_from_slice(&10u32.to_le_bytes());
         assert!(matches!(
             parse_payload(&small),
             Err(BamError::BadBlockSize { block_size: 10 })
         ));
-        let mut huge = payload_of(&one_record_bam());
-        huge[12..16].copy_from_slice(&1_000_000u32.to_le_bytes());
+        let mut huge = payload_of(&bam);
+        huge[hdr_len..hdr_len + 4].copy_from_slice(&1_000_000u32.to_le_bytes());
         assert!(matches!(
             parse_payload(&huge),
             Err(BamError::Truncated {
@@ -1251,7 +1432,7 @@ mod tests {
             })
         ));
         assert!(matches!(
-            parse_record(&one_body()[..one_body().len() - 1]),
+            parse_record(&one_body()[..one_body().len() - 1], 1),
             Err(BamError::Truncated { field: "quality" })
         ));
     }
@@ -1270,38 +1451,78 @@ mod tests {
     #[test]
     fn writer_refuses_values_that_would_not_read_back_exactly() {
         assert!(matches!(
-            encode_body(&record(
-                "r",
-                b"x",
-                Some(vec![30]),
-                vec![op(CigarKind::Match, 1)]
-            )),
+            encode_body(
+                &record("r", b"x", Some(vec![30]), vec![op(CigarKind::Match, 1)]),
+                1
+            ),
             Err(BamError::InvalidBase { byte: b'x' })
         ));
         assert!(matches!(
-            encode_body(&record("r", b"AC", Some(vec![30]), vec![])),
+            encode_body(&record("r", b"AC", Some(vec![30]), vec![]), 1),
             Err(BamError::QualLength { seq: 2, qual: 1 })
         ));
+        // QualLength through write_bam on a non-empty sequence.
+        let mut bad_qual_len = one_record_bam();
+        bad_qual_len.records[0].seq = b"ACGT".to_vec();
+        bad_qual_len.records[0].cigar = vec![op(CigarKind::Match, 4)];
+        bad_qual_len.records[0].qual = Some(vec![30, 31]);
         assert!(matches!(
-            encode_body(&record("r", b"A", Some(vec![0xFF]), vec![])),
+            write_bam(&bad_qual_len),
+            Err(BamError::QualLength { seq: 4, qual: 2 })
+        ));
+        assert!(matches!(
+            encode_body(&record("r", b"A", Some(vec![0xFF]), vec![]), 1),
+            Err(BamError::QualAllAbsent)
+        ));
+        // Some(vec![]) on an empty sequence would read back as None and must be refused.
+        let mut empty_some_qual = one_record_bam();
+        empty_some_qual.records[0].seq = vec![];
+        empty_some_qual.records[0].cigar = vec![];
+        empty_some_qual.records[0].qual = Some(vec![]);
+        assert!(matches!(
+            write_bam(&empty_some_qual),
             Err(BamError::QualAllAbsent)
         ));
         assert!(matches!(
-            encode_body(&record(
-                "r",
-                b"A",
-                None,
-                vec![op(CigarKind::Match, MAX_CIGAR_LEN + 1)]
-            )),
+            encode_body(
+                &record(
+                    "r",
+                    b"",
+                    None,
+                    vec![op(CigarKind::Match, MAX_CIGAR_LEN + 1)]
+                ),
+                1
+            ),
             Err(BamError::CigarLength { .. })
         ));
         assert!(matches!(
-            encode_body(&record("a\0b", b"A", None, vec![])),
+            encode_body(&record("a\0b", b"A", None, vec![]), 1),
             Err(BamError::EmbeddedNul { field: "read name" })
         ));
         assert!(matches!(
-            encode_body(&record(&"x".repeat(255), b"A", None, vec![])),
+            encode_body(&record(&"x".repeat(255), b"A", None, vec![]), 1),
             Err(BamError::TooLarge { field: "read name" })
+        ));
+        // len_i32 overflow (> i32::MAX) directly and l_ref > i32::MAX through write_bam.
+        assert!(matches!(
+            len_i32((i32::MAX as usize) + 1, "header text"),
+            Err(BamError::TooLarge {
+                field: "header text"
+            })
+        ));
+        let bad_ref_len = Bam {
+            header: BamHeader {
+                text: vec![],
+                references: vec![BamRef {
+                    name: "chr1".into(),
+                    length: (i32::MAX as u32) + 1,
+                }],
+            },
+            records: vec![],
+        };
+        assert!(matches!(
+            write_bam(&bad_ref_len),
+            Err(BamError::TooLarge { field: "l_ref" })
         ));
         let bad_ref = Bam {
             header: BamHeader {
@@ -1322,8 +1543,175 @@ mod tests {
     }
 
     #[test]
+    fn enforces_strict_samv1_invariants_on_read_and_write() {
+        // 1. Out-of-range ref_id and next_ref_id refused on write and read.
+        let mut bad_ref_id = one_record_bam();
+        bad_ref_id.records[0].ref_id = 1; // n_ref == 1, valid range is -1..1
+        assert!(matches!(
+            write_bam(&bad_ref_id),
+            Err(BamError::InvalidRefId {
+                field: "refID",
+                ref_id: 1,
+                n_ref: 1
+            })
+        ));
+        let mut neg_ref_id = one_record_bam();
+        neg_ref_id.records[0].next_ref_id = -2;
+        assert!(matches!(
+            write_bam(&neg_ref_id),
+            Err(BamError::InvalidRefId {
+                field: "next_refID",
+                ref_id: -2,
+                n_ref: 1
+            })
+        ));
+        let mut raw_body = one_body();
+        raw_body[0..4].copy_from_slice(&5i32.to_le_bytes());
+        assert!(matches!(
+            parse_record(&raw_body, 1),
+            Err(BamError::InvalidRefId {
+                field: "refID",
+                ref_id: 5,
+                n_ref: 1
+            })
+        ));
+        let mut raw_body_next = one_body();
+        raw_body_next[20..24].copy_from_slice(&(-2i32).to_le_bytes());
+        assert!(matches!(
+            parse_record(&raw_body_next, 1),
+            Err(BamError::InvalidRefId {
+                field: "next_refID",
+                ref_id: -2,
+                n_ref: 1
+            })
+        ));
+
+        // 2. pos < -1 and next_pos < -1 refused on write and read.
+        let mut bad_pos = one_record_bam();
+        bad_pos.records[0].pos = -2;
+        assert!(matches!(
+            write_bam(&bad_pos),
+            Err(BamError::InvalidPos {
+                field: "pos",
+                pos: -2
+            })
+        ));
+        let mut bad_next_pos = one_record_bam();
+        bad_next_pos.records[0].next_pos = -5;
+        assert!(matches!(
+            write_bam(&bad_next_pos),
+            Err(BamError::InvalidPos {
+                field: "next_pos",
+                pos: -5
+            })
+        ));
+        let mut raw_bad_pos = one_body();
+        raw_bad_pos[4..8].copy_from_slice(&(-2i32).to_le_bytes());
+        assert!(matches!(
+            parse_record(&raw_bad_pos, 1),
+            Err(BamError::InvalidPos {
+                field: "pos",
+                pos: -2
+            })
+        ));
+
+        // 3. CIGAR query-consuming sum mismatch refused on write and read.
+        let mut bad_cigar = one_record_bam();
+        bad_cigar.records[0].cigar = vec![op(CigarKind::Match, 5)];
+        assert!(matches!(
+            write_bam(&bad_cigar),
+            Err(BamError::CigarSeqMismatch {
+                cigar_len: 5,
+                seq_len: 1
+            })
+        ));
+        let mut raw_bad_cigar = one_body();
+        // CIGAR starts at offset 32 + 2 ("r\0") = 34; change 1M (0x10) to 5M (0x50).
+        raw_bad_cigar[34..38].copy_from_slice(&((5u32 << 4) | 0).to_le_bytes());
+        assert!(matches!(
+            parse_record(&raw_bad_cigar, 1),
+            Err(BamError::CigarSeqMismatch {
+                cigar_len: 5,
+                seq_len: 1
+            })
+        ));
+
+        // 4. Empty read_name refused on write and read.
+        let mut empty_name = one_record_bam();
+        empty_name.records[0].read_name = String::new();
+        assert!(matches!(
+            write_bam(&empty_name),
+            Err(BamError::EmptyReadName)
+        ));
+        let mut raw_empty_name = one_body();
+        // Replace l_read_name=2 ("r\0") with l_read_name=1 ("\0") and drop the 'r' byte.
+        raw_empty_name[8] = 1;
+        raw_empty_name.remove(32);
+        assert!(matches!(
+            parse_record(&raw_empty_name, 1),
+            Err(BamError::EmptyReadName)
+        ));
+
+        // 5. Malformed aux refused on BOTH write_bam and read_bam.
+        let mut bad_aux = one_record_bam();
+        bad_aux.records[0].aux = b"XQ?".to_vec();
+        assert!(matches!(
+            write_bam(&bad_aux),
+            Err(BamError::AuxType { ty: b'?' })
+        ));
+        bad_aux.records[0].aux = b"XZZno-nul".to_vec();
+        assert!(matches!(
+            write_bam(&bad_aux),
+            Err(BamError::MissingNul { field: "aux Z" })
+        ));
+        let mut raw_bad_aux = one_body();
+        raw_bad_aux.extend_from_slice(b"XIi\x01");
+        assert!(matches!(
+            parse_record(&raw_bad_aux, 1),
+            Err(BamError::Truncated { field: "aux i" })
+        ));
+
+        // 6. Negative int32_t lengths (l_text, n_ref, l_name, l_ref, block_size, l_seq) refused.
+        let neg_l_text = [b'B', b'A', b'M', 1, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0];
+        assert!(matches!(
+            parse_payload(&neg_l_text),
+            Err(BamError::NegativeLength {
+                field: "l_text",
+                value: -1
+            })
+        ));
+        let neg_n_ref = [b'B', b'A', b'M', 1, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF];
+        assert!(matches!(
+            parse_payload(&neg_n_ref),
+            Err(BamError::NegativeLength {
+                field: "n_ref",
+                value: -1
+            })
+        ));
+        let mut neg_l_ref = ref_dictionary(b"chr1\0");
+        let len_off = neg_l_ref.len() - 4;
+        neg_l_ref[len_off..].copy_from_slice(&(-1i32).to_le_bytes());
+        assert!(matches!(
+            parse_payload(&neg_l_ref),
+            Err(BamError::NegativeLength {
+                field: "l_ref",
+                value: -1
+            })
+        ));
+        let mut raw_neg_l_seq = one_body();
+        raw_neg_l_seq[16..20].copy_from_slice(&(-1i32).to_le_bytes());
+        assert!(matches!(
+            parse_record(&raw_neg_l_seq, 1),
+            Err(BamError::NegativeLength {
+                field: "l_seq",
+                value: -1
+            })
+        ));
+    }
+
+    #[test]
     fn write_bam_matches_canonical_golden_bytes() {
-        // Empty BAM payload: `BAM\x01` + l_text(0u32) + n_ref(0u32) = 12 bytes, BGZF-wrapped.
+        // Empty BAM payload: `BAM\x01` + l_text(0i32) + n_ref(0i32) = 12 bytes, BGZF-wrapped.
         let expected_empty_raw: [u8; 12] = [b'B', b'A', b'M', 1, 0, 0, 0, 0, 0, 0, 0, 0];
         let written_empty = write_bam(&Bam::default()).expect("writes empty BAM");
         assert_eq!(written_empty, bgzf::compress(&expected_empty_raw));
@@ -1332,27 +1720,71 @@ mod tests {
             expected_empty_raw
         );
 
-        // Header-only BAM with 1 reference ("chr1", length 1000) and "@HD\tVN:1.6\n".
+        // Full 2-ref + 1-record canonical SAMv1 §4.2 golden vector with a distinct
+        // non-zero value in every fixed header & record field (catches field-swap bugs).
         let bam = Bam {
             header: BamHeader {
                 text: b"@HD\tVN:1.6\n".to_vec(),
-                references: vec![BamRef {
-                    name: "chr1".into(),
-                    length: 1000,
-                }],
+                references: vec![
+                    BamRef {
+                        name: "chr1".into(),
+                        length: 1000,
+                    },
+                    BamRef {
+                        name: "chr2".into(),
+                        length: 2000,
+                    },
+                ],
             },
-            records: vec![],
+            records: vec![BamRecord {
+                read_name: "r1".into(),
+                flag: 99,
+                ref_id: 0,
+                pos: 100,
+                mapq: 42,
+                bin: 4681,
+                cigar: vec![op(CigarKind::Match, 2), op(CigarKind::Insertion, 2)],
+                next_ref_id: 1,
+                next_pos: 250,
+                tlen: 180,
+                seq: b"ACGT".to_vec(),
+                qual: Some(vec![30, 31, 32, 33]),
+                aux: b"NMC\x01".to_vec(),
+            }],
         };
         let mut expected_raw = Vec::new();
         expected_raw.extend_from_slice(b"BAM\x01");
-        expected_raw.extend_from_slice(&11u32.to_le_bytes());
+        expected_raw.extend_from_slice(&11i32.to_le_bytes()); // l_text
         expected_raw.extend_from_slice(b"@HD\tVN:1.6\n");
-        expected_raw.extend_from_slice(&1u32.to_le_bytes());
-        expected_raw.extend_from_slice(&5u32.to_le_bytes());
+        expected_raw.extend_from_slice(&2i32.to_le_bytes()); // n_ref
+        expected_raw.extend_from_slice(&5i32.to_le_bytes()); // l_name("chr1\0")
         expected_raw.extend_from_slice(b"chr1\0");
-        expected_raw.extend_from_slice(&1000u32.to_le_bytes());
-        let written = write_bam(&bam).expect("writes header BAM");
+        expected_raw.extend_from_slice(&1000i32.to_le_bytes()); // l_ref
+        expected_raw.extend_from_slice(&5i32.to_le_bytes()); // l_name("chr2\0")
+        expected_raw.extend_from_slice(b"chr2\0");
+        expected_raw.extend_from_slice(&2000i32.to_le_bytes()); // l_ref
+                                                                // Record body: 32 fixed + 3 ("r1\0") + 8 (2 CIGAR) + 2 (seq "ACGT") + 4 (qual) + 4 (aux) = 53
+        expected_raw.extend_from_slice(&53i32.to_le_bytes()); // block_size
+        expected_raw.extend_from_slice(&0i32.to_le_bytes()); // refID = 0
+        expected_raw.extend_from_slice(&100i32.to_le_bytes()); // pos = 100
+        expected_raw.push(3); // l_read_name = 3
+        expected_raw.push(42); // mapq = 42
+        expected_raw.extend_from_slice(&4681u16.to_le_bytes()); // bin = 4681
+        expected_raw.extend_from_slice(&2u16.to_le_bytes()); // n_cigar_op = 2
+        expected_raw.extend_from_slice(&99u16.to_le_bytes()); // flag = 99
+        expected_raw.extend_from_slice(&4i32.to_le_bytes()); // l_seq = 4
+        expected_raw.extend_from_slice(&1i32.to_le_bytes()); // next_refID = 1
+        expected_raw.extend_from_slice(&250i32.to_le_bytes()); // next_pos = 250
+        expected_raw.extend_from_slice(&180i32.to_le_bytes()); // tlen = 180
+        expected_raw.extend_from_slice(b"r1\0"); // read_name
+        expected_raw.extend_from_slice(&((2u32 << 4) | 0).to_le_bytes()); // 2M
+        expected_raw.extend_from_slice(&((2u32 << 4) | 1).to_le_bytes()); // 2I
+        expected_raw.extend_from_slice(&[0x12, 0x48]); // A=1,C=2 -> 0x12; G=4,T=8 -> 0x48
+        expected_raw.extend_from_slice(&[30, 31, 32, 33]); // qual
+        expected_raw.extend_from_slice(b"NMC\x01"); // aux NM:C:1
+        let written = write_bam(&bam).expect("writes full golden BAM");
         assert_eq!(written, bgzf::compress(&expected_raw));
+        assert_eq!(read_bam(&written).expect("reads full golden BAM"), bam);
     }
 
     #[test]
@@ -1405,14 +1837,54 @@ mod tests {
             ),
             (BamError::QualAllAbsent, "BIO_ERR_BAM_QUAL_ABSENT"),
             (BamError::AuxType { ty: b'?' }, "BIO_ERR_BAM_AUX_TYPE"),
+            (
+                BamError::InvalidRefId {
+                    field: "refID",
+                    ref_id: 2,
+                    n_ref: 1,
+                },
+                "BIO_ERR_BAM_REF_ID",
+            ),
+            (
+                BamError::InvalidPos {
+                    field: "pos",
+                    pos: -2,
+                },
+                "BIO_ERR_BAM_POS",
+            ),
+            (
+                BamError::CigarSeqMismatch {
+                    cigar_len: 5,
+                    seq_len: 4,
+                },
+                "BIO_ERR_BAM_CIGAR_SEQ",
+            ),
+            (BamError::EmptyReadName, "BIO_ERR_BAM_READ_NAME"),
+            (
+                BamError::NegativeLength {
+                    field: "l_text",
+                    value: -1,
+                },
+                "BIO_ERR_BAM_NEG_LEN",
+            ),
         ];
         for (err, prefix) in cases {
             let s = err.to_string();
+            assert!(!format!("{err:?}").is_empty());
             assert!(
                 s.starts_with(prefix),
                 "expected '{s}' to start with '{prefix}'"
             );
         }
+        // Exercise derived Clone/Debug on public value types.
+        let bam_clone = one_record_bam().clone();
+        assert!(!format!("{bam_clone:?}").is_empty());
+        let af = AuxField {
+            tag: *b"NM",
+            value: AuxValue::Array(AuxArray::Int8(vec![1])),
+        };
+        assert_eq!(af.clone(), af);
+        assert!(!format!("{af:?}").is_empty());
 
         struct FailIo;
         impl Read for FailIo {
