@@ -37,6 +37,7 @@
 //! today only through the dense loaders' architecture and MTP checks.
 
 use crate::error::{RealizarError, Result};
+use crate::gguf::ggml_type_table;
 use crate::gguf::types::{GGUFValue, TensorInfo, GGUF_TYPE_F32};
 use crate::gguf::GGUFModel;
 pub use crate::qwen4_exp::TensorFamily;
@@ -1852,6 +1853,156 @@ pub fn validate_split_set(shards: &[GGUFModel]) -> Result<SplitSet> {
         engram,
         total_tensors: all.len(),
         unmapped,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// QWEN4-001 (#8079) P0-B: pure-code gates and the streaming engram slice
+// ---------------------------------------------------------------------------
+
+/// The largest context the MVP-1 build runs densely (R323a: dense QSA at `ctx <= 2048`).
+/// 32K sparse QSA is MVP-2 (`MAX_CONTEXT` in `qwen4_exp`).
+pub const MVP1_MAX_CONTEXT: usize = 2048;
+
+/// Refuse a requested context outside `1..=`[`MVP1_MAX_CONTEXT`]. A context is never
+/// silently truncated to the bound: an out-of-range request is a refusal.
+///
+/// # Errors
+/// `QWEN4-CTX-REFUSED` naming the requested context and `MVP1_MAX_CONTEXT`.
+pub fn check_mvp1_context(ctx: usize) -> Result<()> {
+    if (1..=MVP1_MAX_CONTEXT).contains(&ctx) {
+        return Ok(());
+    }
+    Err(refuse(format!(
+        "{CTX_REFUSAL_ID}: requested context {ctx} is outside the MVP-1 range 1..={MVP1_MAX_CONTEXT} \
+         (MVP1_MAX_CONTEXT = {MVP1_MAX_CONTEXT}); refusal, not a fallback"
+    )))
+}
+
+/// Refuse a GGUF whose tensor table holds names outside the qwen4exp layout at its layer
+/// kinds (unknown, extra or misplaced tensors). Names are listed sorted, so the refusal is
+/// deterministic whatever the file order.
+///
+/// # Errors
+/// The count and every offending tensor name, sorted.
+pub fn verify_no_unmapped_tensors(model: &GGUFModel, meta: &Qwen4ExpGgufMeta) -> Result<()> {
+    let mut names = unmapped_tensors(model, meta);
+    if names.is_empty() {
+        return Ok(());
+    }
+    names.sort();
+    Err(refuse(format!(
+        "{} unmapped or extra tensor(s) outside the {GGUF_ARCH} layout: {}",
+        names.len(),
+        names.join(", ")
+    )))
+}
+
+/// Where the engram's quantized rows sit in the file, for a streamed (mmap) row read.
+///
+/// `file_offset` is `tensor_data_start + tensor.offset`; `byte_len` is the whole payload;
+/// `vocab_rows` and `hidden_dim` are the row-major `[rows, width]` shape; `qtype` is the
+/// ggml type id. Built by [`describe_engram_slice`] with checked arithmetic and no weight
+/// byte read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngramSliceDescriptor {
+    /// Always [`ENGRAM_TENSOR`].
+    pub tensor_name: String,
+    /// Absolute byte offset of row 0 in the file.
+    pub file_offset: u64,
+    /// Bytes of the whole quantized tensor.
+    pub byte_len: u64,
+    /// Rows of the engram (row-major dim 0).
+    pub vocab_rows: u64,
+    /// Row width in elements (row-major dim 1).
+    pub hidden_dim: u64,
+    /// ggml type id of the payload.
+    pub qtype: u32,
+}
+
+impl EngramSliceDescriptor {
+    /// `(file_offset, row_bytes)` of row `row_index`: one quantized row, for a single-row read.
+    ///
+    /// # Errors
+    /// `row_index >= vocab_rows`, or an offset that overflows `u64`.
+    pub fn row_byte_range(&self, row_index: u64) -> Result<(u64, u64)> {
+        if row_index >= self.vocab_rows {
+            return Err(refuse(format!(
+                "{ENGRAM_TENSOR}: row {row_index} is out of range for {} rows",
+                self.vocab_rows
+            )));
+        }
+        let row_bytes = row_bytes_of(self.qtype, self.hidden_dim)?;
+        let offset = row_index
+            .checked_mul(row_bytes)
+            .and_then(|o| self.file_offset.checked_add(o))
+            .ok_or_else(|| {
+                refuse(format!(
+                    "{ENGRAM_TENSOR}: byte offset of row {row_index} overflows u64"
+                ))
+            })?;
+        Ok((offset, row_bytes))
+    }
+}
+
+/// Bytes of one quantized row of `width` elements of ggml type `qtype`. The width must be a
+/// whole number of blocks, so a row is exactly its block count times the block size.
+fn row_bytes_of(qtype: u32, width: u64) -> Result<u64> {
+    let bytes = ggml_type_table::byte_size(qtype, &[1, width])
+        .map_err(|e| refuse(format!("{ENGRAM_TENSOR}: {e}")))?;
+    let blck = ggml_type_table::traits(qtype).map_or(1, |t| t.blck_size);
+    if width % blck as u64 != 0 {
+        return Err(refuse(format!(
+            "{ENGRAM_TENSOR}: row width {width} is not a whole number of {} blocks of {blck} elements",
+            ggml_type_table::name(qtype).unwrap_or("unknown")
+        )));
+    }
+    u64::try_from(bytes).map_err(|_| refuse(format!("{ENGRAM_TENSOR}: row size overflows u64")))
+}
+
+/// Describe the engram tensor for a streamed read: its absolute offset, payload size and
+/// row geometry, from the header alone. `tensor_data_start` is the file offset where tensor
+/// data begins.
+///
+/// # Errors
+/// The engram tensor is missing, not 2-D (row-major `[rows, width]`), has zero width, has a
+/// ggml type with no layout here (named), has a row width that is not a whole number of
+/// blocks, or whose offset or size overflows `u64`.
+pub fn describe_engram_slice(
+    model: &GGUFModel,
+    tensor_data_start: u64,
+) -> Result<EngramSliceDescriptor> {
+    let t = model
+        .tensors
+        .iter()
+        .find(|t| t.name == ENGRAM_TENSOR)
+        .ok_or_else(|| refuse(format!("missing required tensor {ENGRAM_TENSOR}")))?;
+    let [rows, width] = t.dims.as_slice() else {
+        return Err(refuse(format!(
+            "{ENGRAM_TENSOR} has {} dims; the engram slice needs a 2-D row-major [rows, width]",
+            t.dims.len()
+        )));
+    };
+    let (rows, width) = (*rows, *width);
+    if width == 0 {
+        return Err(refuse(format!("{ENGRAM_TENSOR} has a zero-width row")));
+    }
+    let file_offset = tensor_data_start.checked_add(t.offset).ok_or_else(|| {
+        refuse(format!(
+            "{ENGRAM_TENSOR}: data start {tensor_data_start} + offset {} overflows u64",
+            t.offset
+        ))
+    })?;
+    let byte_len = row_bytes_of(t.qtype, width)?
+        .checked_mul(rows)
+        .ok_or_else(|| refuse(format!("{ENGRAM_TENSOR}: payload size overflows u64")))?;
+    Ok(EngramSliceDescriptor {
+        tensor_name: ENGRAM_TENSOR.to_string(),
+        file_offset,
+        byte_len,
+        vocab_rows: rows,
+        hidden_dim: width,
+        qtype: t.qtype,
     })
 }
 

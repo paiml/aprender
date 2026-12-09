@@ -2149,3 +2149,156 @@ fn qwen4_dry_run_split_set_refuses_framing_errors_and_keeps_mtp_precedence() {
     assert!(msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
     assert!(!msg.contains("qwen4exp.ssm.state_size"), "{msg}");
 }
+
+// ---------------------------------------------------------------------------
+// QWEN4-001 (#8079) P0-B: MVP-1 context gate, unmapped refusal, engram slice
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mvp1_context_gate_accepts_one_through_2048() {
+    for ctx in [1usize, 512, MVP1_MAX_CONTEXT] {
+        assert!(check_mvp1_context(ctx).is_ok(), "ctx {ctx} must pass");
+    }
+}
+
+#[test]
+fn mvp1_context_gate_refuses_zero_and_above_2048_by_name() {
+    for ctx in [0usize, 2049, 32768] {
+        let msg = err_text(check_mvp1_context(ctx));
+        assert!(msg.contains(&format!("requested context {ctx}")), "{msg}");
+        assert!(msg.contains("MVP1_MAX_CONTEXT"), "{msg}");
+        assert!(msg.contains("2048"), "{msg}");
+        assert!(msg.contains("refusal, not a fallback"), "{msg}");
+    }
+}
+
+#[test]
+fn unmapped_refusal_passes_on_clean_canonical_tensor_map() {
+    let f = fixture();
+    assert!(verify_no_unmapped_tensors(&f.model(), &meta_of(&f)).is_ok());
+}
+
+#[test]
+fn unmapped_refusal_names_every_injected_extra_tensor_sorted() {
+    let mut f = fixture();
+    // File order deliberately reversed from sorted order.
+    f.t("extra.foo.weight", &[E, E], F32);
+    f.t("blk.0.mystery_proj.weight", &[E, E], F32);
+    let model = f.model();
+    let msg = err_text(verify_no_unmapped_tensors(&model, &meta_of(&f)));
+    assert!(msg.contains("2 unmapped or extra tensor(s)"), "{msg}");
+    let mystery = msg.find("blk.0.mystery_proj.weight").expect("named");
+    let extra = msg.find("extra.foo.weight").expect("named");
+    assert!(mystery < extra, "sorted order: {msg}");
+}
+
+/// A model whose only interesting tensor is the engram, at data offset 32 (second tensor).
+fn engram_model(dims: &[u64], qtype: u32) -> GGUFModel {
+    let mut f = Fixture {
+        kvs: Vec::new(),
+        tensors: Vec::new(),
+    };
+    f.t("pad.weight", &[1], F32);
+    f.t(ENGRAM_TENSOR, dims, qtype);
+    f.model()
+}
+
+#[test]
+fn engram_slice_f32_geometry_is_exact() {
+    // ggml [2048, 3] = row-major [3, 2048] F32: 8192 bytes per row, 24576 total.
+    let m = engram_model(&[2048, 3], F32);
+    let d = describe_engram_slice(&m, 1000).expect("describes");
+    assert_eq!(d.tensor_name, ENGRAM_TENSOR);
+    assert_eq!(d.file_offset, 1000 + 32);
+    assert_eq!(d.byte_len, 3 * 8192);
+    assert_eq!((d.vocab_rows, d.hidden_dim, d.qtype), (3, 2048, F32));
+    assert_eq!(row_byte_range_of(&d, 0), (1032, 8192));
+    assert_eq!(row_byte_range_of(&d, 2), (1032 + 2 * 8192, 8192));
+}
+
+#[test]
+fn engram_slice_q8_0_is_34_bytes_per_32_elements_at_2048_width() {
+    // 2048 / 32 = 64 blocks x 34 bytes = 2176 bytes per row.
+    let m = engram_model(&[2048, 4], 8);
+    let d = describe_engram_slice(&m, 0).expect("describes");
+    assert_eq!(d.byte_len, 4 * 2176);
+    assert_eq!(row_byte_range_of(&d, 3), (32 + 3 * 2176, 2176));
+    // Narrow case: one 32-element block is exactly 34 bytes.
+    let narrow = describe_engram_slice(&engram_model(&[32, 5], 8), 0).expect("describes");
+    assert_eq!(row_byte_range_of(&narrow, 4), (32 + 4 * 34, 34));
+}
+
+#[test]
+fn engram_slice_q4_k_is_144_bytes_per_256_elements_at_2048_width() {
+    // 2048 / 256 = 8 blocks x 144 bytes = 1152 bytes per row.
+    let m = engram_model(&[2048, 2], 12);
+    let d = describe_engram_slice(&m, 500).expect("describes");
+    assert_eq!(d.byte_len, 2 * 1152);
+    assert_eq!(row_byte_range_of(&d, 1), (532 + 1152, 1152));
+    let one_block = describe_engram_slice(&engram_model(&[256, 1], 12), 0).expect("describes");
+    assert_eq!(row_byte_range_of(&one_block, 0), (32, 144));
+}
+
+/// `row_byte_range` on a descriptor the test has already proved valid.
+fn row_byte_range_of(d: &EngramSliceDescriptor, row: u64) -> (u64, u64) {
+    d.row_byte_range(row).expect("row in range")
+}
+
+#[test]
+fn engram_slice_refuses_missing_tensor() {
+    let mut f = Fixture {
+        kvs: Vec::new(),
+        tensors: Vec::new(),
+    };
+    f.t("pad.weight", &[1], F32);
+    let msg = err_text(describe_engram_slice(&f.model(), 0));
+    assert!(msg.contains("missing required tensor"), "{msg}");
+    assert!(msg.contains(ENGRAM_TENSOR), "{msg}");
+}
+
+#[test]
+fn engram_slice_refuses_non_2d_shape() {
+    let msg = err_text(describe_engram_slice(&engram_model(&[8], F32), 0));
+    assert!(msg.contains("2-D"), "{msg}");
+}
+
+#[test]
+fn engram_slice_refuses_out_of_bounds_row() {
+    let d = describe_engram_slice(&engram_model(&[2048, 3], F32), 0).expect("describes");
+    let msg = err_text(d.row_byte_range(3));
+    assert!(msg.contains("row 3 is out of range for 3 rows"), "{msg}");
+}
+
+#[test]
+fn engram_slice_refuses_non_divisible_block_width() {
+    // Q8_0 blocks are 32 wide; a 40-wide row is not whole blocks.
+    let msg = err_text(describe_engram_slice(&engram_model(&[40, 2], 8), 0));
+    assert!(
+        msg.contains("not a whole number of Q8_0 blocks of 32"),
+        "{msg}"
+    );
+    // Q4_K blocks are 256 wide; 2048 is whole, 2000 is not.
+    let msg = err_text(describe_engram_slice(&engram_model(&[2000, 2], 12), 0));
+    assert!(msg.contains("Q4_K blocks of 256"), "{msg}");
+}
+
+#[test]
+fn engram_slice_refuses_unsupported_qtype_by_name() {
+    // Q4_2 (4) is named by ggml but removed, so this build carries no size for it.
+    let msg = err_text(describe_engram_slice(&engram_model(&[256, 2], 4), 0));
+    assert!(
+        msg.contains("Unsupported quantization type: 4 (Q4_2"),
+        "{msg}"
+    );
+    assert!(msg.contains(ENGRAM_TENSOR), "{msg}");
+}
+
+#[test]
+fn engram_slice_refuses_u64_max_offset_overflow() {
+    // The engram sits at data offset 32, so `u64::MAX + 32` overflows.
+    let msg = err_text(describe_engram_slice(
+        &engram_model(&[2048, 2], F32),
+        u64::MAX,
+    ));
+    assert!(msg.contains("overflows u64"), "{msg}");
+}
