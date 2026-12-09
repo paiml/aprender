@@ -8,7 +8,8 @@
 ; missing final LF at end of file.
 ; Ordering: "###" is a resolve line, a line starting "##" is a directive, and "#"
 ; alone is a comment. The reader tests them in that order.
-; RFC 7405: %s"..." is case-sensitive. GFF3 has no keywords, so none is used.
+; RFC 7405: %s"..." is case-sensitive. The ##gff-version keyword uses %s"..." for that reason.
+; A leading "#" is not allowed in seqid, so a feature-line never matches a comment-line.
 ;
 ; semantic_rules:
 ;   - id: GFF_END_BEFORE_START
@@ -38,7 +39,7 @@
 ;     fixture: a second ##gff-version 3 line
 
 gff-file         = gff-version-line LF *( gff-line LF )
-gff-version-line = "##gff-version " gff-version
+gff-version-line = %s"##gff-version " gff-version
 gff-version      = "3" [ "." 1*DIGIT [ "." 1*DIGIT ] ]
 gff-line         = resolve-line / directive-line / comment-line / feature-line
 resolve-line     = "###"
@@ -47,7 +48,7 @@ directive-name   = ( ALPHA / DIGIT ) *( ALPHA / DIGIT / "-" / "_" / "." )
 directive-args   = *%x20-7E
 comment-line     = "#" *( HTAB / %x20-7E )
 feature-line     = seqid HTAB source HTAB feature-type HTAB start HTAB end HTAB score HTAB strand HTAB phase HTAB attributes
-seqid            = ( %x21-3D / %x3F-7E ) *( %x21-7E )
+seqid            = ( %x21-22 / %x24-3D / %x3F-7E ) *( %x21-7E )
 source           = 1*%x21-7E
 feature-type     = 1*%x21-7E
 start            = 1*DIGIT

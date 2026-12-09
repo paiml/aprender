@@ -1,13 +1,17 @@
-; vcf.abnf: VCF v4.2 and v4.3 grammar (BIO-VCF-001), APR-BIO-NB-001 Part I section 8.2.
+; vcf.abnf: VCF v4.2 and v4.3 grammar, narrowed as listed below (BIO-VCF-001), APR-BIO-NB-001 Part I section 8.2.
 ; Reader: crates/aprender-bio/src/vcf.rs. A violation is reported as BIO_ERR_VCF_<RULE>
 ; with the 1-based line and 1-based column (0 when the whole line is at fault).
 ; Round-trip equivalence (BIO-RT-001): equal after canonical QUAL spelling. Missing
 ; values are "." and are kept as missing.
 ; Narrowing: meta-line values may contain spaces and UTF-8 in the reader. This grammar
 ; accepts only the printable form.
+; Narrowing: breakend ALT forms (T[chr:pos[, ]chr:pos], [chr:pos[T, ]chr:pos]T and the
+; other breakend variants) are not in alt-allele. Only bases, "*", and symbolic <ID> alleles
+; are accepted here. This is not a full VCF v4.2/v4.3 grammar.
 ; Narrowing: this grammar writes LF after every line. The reader also accepts a
 ; missing final LF at end of file.
-; RFC 5234 string literals are case-insensitive, which matches the reader for bases.
+; RFC 5234 string literals are case-insensitive, which matches the reader for bases
+; (vcf.rs:355-357, is_base uses to_ascii_uppercase).
 ; RFC 7405: %s"..." is case-sensitive, used for the fixed header column names.
 ;
 ; semantic_rules:
@@ -42,9 +46,9 @@
 ;     message: GT appears in FORMAT after the first key
 ;     fixture: DP:GT
 ; The filter and format productions below accept these strings syntactically; the
-; semantic_rules above refuse them, as BIO_ERR_VCF_INVALID_FILTER and
-; BIO_ERR_VCF_INVALID_FORMAT (codes listed in crates/aprender-bio/tables/refusal-codes.yaml).
-; No INFO Number/Type check exists in vcf.rs.
+; semantic_rules above refuse them, as BIO_ERR_VCF_INVALID_FILTER (vcf.rs:425-428) and
+; BIO_ERR_VCF_INVALID_FORMAT (vcf.rs:472-473) (codes listed in crates/aprender-bio/tables/refusal-codes.yaml).
+; No INFO Number/Type check exists in vcf.rs: parse_info (vcf.rs:443-467) checks key and value syntax only.
 
 vcf-file        = fileformat-line LF *( meta-line LF ) column-line LF *( record-line LF )
 fileformat-line = %s"##fileformat=" ( %s"VCFv4.2" / %s"VCFv4.3" )

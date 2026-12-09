@@ -1,7 +1,7 @@
 ; bed.abnf: BED3 and BED6 grammar (BIO-BED-001), APR-BIO-NB-001 Part I section 8.2.
 ; Reader: crates/aprender-bio/src/bed.rs. A violation is reported as BIO_ERR_BED_<RULE>
 ; with the 1-based line (BIO-STRICT-001).
-; Columns 4, 5 and 7 to 12 are not in this grammar. Those lines are refused as
+; Lines with 4, 5, or 7 to 12 columns are not in this grammar. Those lines are refused as
 ; BIO_ERR_BED_UNSUPPORTED_COLUMNS (bed.rs UnsupportedColumns). Its exit code is a
 ; mapping choice recorded in crates/aprender-bio/tables/refusal-codes.yaml, not a spec-stated value.
 ; Round-trip equivalence (BIO-RT-001): chrom, start and end, and for BED6 name, score and
