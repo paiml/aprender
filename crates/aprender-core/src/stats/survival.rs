@@ -102,7 +102,8 @@ pub enum StatsError {
         value: f64,
     },
     /// Newton-Raphson did not reach a finite fixed point, or the information matrix was
-    /// singular. Perfect separation is the usual cause: the estimate diverges.
+    /// singular or not positive definite (a non-positive or non-finite variance). Perfect
+    /// separation is the usual cause: the estimate diverges.
     NonConvergence {
         /// Iteration at which the fit was abandoned.
         iterations: u32,
@@ -140,7 +141,7 @@ impl fmt::Display for StatsError {
             ),
             Self::NonConvergence { iterations } => write!(
                 f,
-                "Newton-Raphson did not converge after {iterations} iterations (perfect separation?)"
+                "Newton-Raphson did not converge after {iterations} iterations (perfect separation, or a singular or non-positive-definite information matrix?)"
             ),
         }
     }
@@ -333,8 +334,10 @@ pub struct CoxResult {
 /// [`StatsError::CovariateLengthMismatch`], [`StatsError::CovariateWidthMismatch`],
 /// [`StatsError::InvalidCovariate`] and [`StatsError::NoEvents`]. A covariate matrix with no
 /// columns yields [`StatsError::EmptyInput`]. Returns [`StatsError::NonConvergence`] when the
-/// iteration does not settle: perfect separation, `|beta_k| > 20`, a singular information
-/// matrix, a non-finite term or step, or more than 50 iterations.
+/// iteration does not settle: perfect separation, `|beta_k| > 20`, a singular or
+/// non-positive-definite information matrix, a non-finite term or step, or more than 50
+/// iterations. A non-positive or non-finite variance is reported as this error, never as a
+/// NaN standard error.
 pub fn cox_proportional_hazards(
     times: &[f64],
     events: &[bool],
@@ -373,11 +376,7 @@ fn cox_newton(
             return Err(fail);
         }
         if max_step < COX_TOL {
-            let std_errors = inv
-                .iter()
-                .enumerate()
-                .map(|(k, row)| row[k].sqrt())
-                .collect();
+            let std_errors = standard_errors(&inv).ok_or_else(|| fail.clone())?;
             return Ok(CoxResult {
                 coefficients: beta,
                 std_errors,
@@ -399,6 +398,25 @@ fn max_abs_step(step: &[f64]) -> Option<f64> {
         return None;
     }
     Some(step.iter().fold(0.0_f64, |m, s| m.max(s.abs())))
+}
+
+/// Standard errors `sqrt(inv[k][k])` from the diagonal of the inverse information matrix.
+///
+/// Returns `None` if any diagonal entry is NaN, infinite, zero or negative. A non-positive or
+/// non-finite variance is reported as [`StatsError::NonConvergence`] by the caller, never as a
+/// NaN standard error.
+fn standard_errors(inv: &[Vec<f64>]) -> Option<Vec<f64>> {
+    inv.iter()
+        .enumerate()
+        .map(|(k, row)| {
+            let variance = row[k];
+            if variance.is_finite() && variance > 0.0 {
+                Some(variance.sqrt())
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Benjamini-Hochberg adjusted p-values (step-up FDR control).
@@ -1619,7 +1637,7 @@ mod tests {
         );
         assert_eq!(
             StatsError::NonConvergence { iterations: 7 }.to_string(),
-            "Newton-Raphson did not converge after 7 iterations (perfect separation?)"
+            "Newton-Raphson did not converge after 7 iterations (perfect separation, or a singular or non-positive-definite information matrix?)"
         );
     }
 
@@ -1704,5 +1722,42 @@ mod tests {
             first.std_errors[0].to_bits(),
             second.std_errors[0].to_bits()
         );
+    }
+
+    #[test]
+    fn standard_errors_returns_exact_roots_of_positive_diagonal() {
+        // Off-diagonal entries are ignored: only inv[k][k] feeds the standard errors.
+        let inv = vec![vec![4.0, 100.0], vec![-100.0, 9.0]];
+        assert_eq!(standard_errors(&inv), Some(vec![2.0, 3.0]));
+    }
+
+    #[test]
+    fn standard_errors_rejects_negative_diagonal() {
+        // Gauss-Jordan on an ill-conditioned matrix can leave a slightly negative variance.
+        let inv = vec![vec![1.0, 0.0], vec![0.0, -1e-12]];
+        assert_eq!(standard_errors(&inv), None);
+    }
+
+    #[test]
+    fn standard_errors_rejects_zero_diagonal() {
+        assert_eq!(standard_errors(&[vec![0.0]]), None);
+    }
+
+    #[test]
+    fn standard_errors_rejects_nan_diagonal() {
+        assert_eq!(standard_errors(&[vec![f64::NAN]]), None);
+    }
+
+    #[test]
+    fn standard_errors_rejects_infinite_diagonal() {
+        assert_eq!(standard_errors(&[vec![f64::INFINITY]]), None);
+        assert_eq!(standard_errors(&[vec![f64::NEG_INFINITY]]), None);
+    }
+
+    #[test]
+    fn standard_errors_rejects_one_bad_entry_among_good_ones() {
+        // The check must cover every diagonal entry, not only the first.
+        let inv = vec![vec![4.0, 0.0], vec![0.0, -1.0]];
+        assert_eq!(standard_errors(&inv), None);
     }
 }
