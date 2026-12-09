@@ -186,8 +186,22 @@ fn add_tensor_with_quantization(
             let q4k_bytes = quantize_q4_k(data);
             writer.add_q4k_raw_tensor(name, shape.to_vec(), q4k_bytes);
         }
+        Some(QuantizationType::Q5K) if !should_skip => {
+            let q5k_bytes = quantize_q5_k_matrix(data, shape);
+            writer.add_q5k_raw_tensor(name, shape.to_vec(), q5k_bytes);
+        }
+        Some(QuantizationType::Q6K) if !should_skip => {
+            let q6k_bytes = quantize_q6_k_matrix(data, shape);
+            writer.add_q6k_raw_tensor(name, shape.to_vec(), q6k_bytes);
+        }
         // Skip quantization: norms, biases, small tensors → store as F32
-        Some(QuantizationType::Int8 | QuantizationType::Int4 | QuantizationType::Q4K) => {
+        Some(
+            QuantizationType::Int8
+            | QuantizationType::Int4
+            | QuantizationType::Q4K
+            | QuantizationType::Q5K
+            | QuantizationType::Q6K,
+        ) => {
             writer.add_f32_tensor(name, shape.to_vec(), data);
         }
         // No quantization requested → store as F32
@@ -289,9 +303,10 @@ fn save_safetensors_quantized(
 fn quantize_for_safetensors(data: &[f32], quant: QuantizationType) -> (&'static str, Vec<u8>) {
     match quant {
         QuantizationType::Fp16 => ("F16", f32_slice_to_f16_le_bytes(data)),
-        QuantizationType::Int8 | QuantizationType::Q4K => {
-            ("I8", symmetric_quantize_i8(data, 127.0))
-        }
+        QuantizationType::Int8
+        | QuantizationType::Q4K
+        | QuantizationType::Q5K
+        | QuantizationType::Q6K => ("I8", symmetric_quantize_i8(data, 127.0)),
         QuantizationType::Int4 => ("U8", quantize_int4_packed(data)),
     }
 }
@@ -299,7 +314,11 @@ fn quantize_for_safetensors(data: &[f32], quant: QuantizationType) -> (&'static 
 /// Symmetric quantization to i8: scale = max(|data|) / max_val.
 fn symmetric_quantize_i8(data: &[f32], max_val: f32) -> Vec<u8> {
     let max_abs = max_abs_value(data);
-    let scale = if max_abs > 0.0 { max_val / max_abs } else { 1.0 };
+    let scale = if max_abs > 0.0 {
+        max_val / max_abs
+    } else {
+        1.0
+    };
     data.iter()
         .map(|&v| (v * scale).round().clamp(-128.0, 127.0) as i8 as u8)
         .collect()
@@ -439,6 +458,5 @@ fn save_model_tensors_with_config(
 // GH-237: save_model_tensors_with_gguf_config removed — superseded by
 // save_model_tensors_with_gguf_config_and_tokenizer which extends it with
 // tokenizer embedding for standalone APR inference (PMAT-113).
-
 
 include!("inferred_q4k_config.rs");

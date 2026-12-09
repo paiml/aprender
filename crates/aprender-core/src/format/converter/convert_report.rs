@@ -1,4 +1,3 @@
-
 impl ConvertReport {
     /// Build a report, computing the reduction ratio from original/converted sizes
     fn build(
@@ -384,6 +383,14 @@ pub(crate) fn quantize_tensors(
                     // This preserves the shape but shows quantization error
                     let q4k_bytes = quantize_q4_k(data);
                     dequantize_q4_k_to_f32(&q4k_bytes, data.len())
+                }
+                QuantizationType::Q5K => {
+                    let q5k_bytes = quantize_q5_k(data);
+                    dequantize_q5_k_to_f32(&q5k_bytes, data.len())
+                }
+                QuantizationType::Q6K => {
+                    let q6k_bytes = quantize_q6_k(data);
+                    dequantize_q6_k_to_f32(&q6k_bytes, data.len())
                 }
             }
         };

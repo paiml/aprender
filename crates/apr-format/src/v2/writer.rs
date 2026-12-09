@@ -214,34 +214,7 @@ impl AprV2Writer {
         // Threshold is 99% — same rationale as Q8 density check.
         // Only enforced for large tensors (≥1024 elements).
         if element_count >= 1024 {
-            let mut zero_nibbles = 0usize;
-            let mut total_nibbles = 0usize;
-            for block_idx in 0..num_blocks {
-                let block_offset = block_idx * 18 + 2; // skip 2-byte scale
-                let block_elem_count =
-                    BLOCK_SIZE.min(element_count.saturating_sub(block_idx * BLOCK_SIZE));
-                for i in 0..block_elem_count {
-                    let byte = bytes[block_offset + i / 2];
-                    let nibble = if i % 2 == 0 {
-                        byte & 0x0F
-                    } else {
-                        (byte >> 4) & 0x0F
-                    };
-                    if nibble == 8 {
-                        zero_nibbles += 1;
-                    }
-                    total_nibbles += 1;
-                }
-            }
-            if total_nibbles > 0 {
-                let zero_pct = zero_nibbles as f64 / total_nibbles as f64;
-                assert!(
-                    zero_pct <= 0.99,
-                    "Q4 DENSITY VIOLATION: tensor '{}' has {:.1}% zeros (threshold 99%)",
-                    name,
-                    zero_pct * 100.0
-                );
-            }
+            assert_q4_density(&name, &bytes, num_blocks, element_count);
         }
 
         self.add_tensor(name, TensorDType::AprQ4, shape, bytes);
@@ -262,6 +235,18 @@ impl AprV2Writer {
         raw_data: Vec<u8>,
     ) {
         self.add_tensor(name, TensorDType::Q4K, shape, raw_data);
+    }
+
+    /// Add raw Q5_K tensor (GGUF-compatible super-block format)
+    ///
+    /// Q5_K format: 256-element super-blocks, 176 bytes per block (~5.5 bits/weight).
+    pub fn add_q5k_raw_tensor(
+        &mut self,
+        name: impl Into<String>,
+        shape: Vec<usize>,
+        raw_data: Vec<u8>,
+    ) {
+        self.add_tensor(name, TensorDType::Q5K, shape, raw_data);
     }
 
     /// Add raw Q6_K tensor (GGUF-compatible super-block format)
@@ -397,6 +382,36 @@ impl AprV2Writer {
         let mut file =
             std::fs::File::create(path).map_err(|e| V2FormatError::IoError(e.to_string()))?;
         self.write_to(&mut file)
+    }
+}
+
+fn assert_q4_density(name: &str, bytes: &[u8], num_blocks: usize, element_count: usize) {
+    const BLOCK_SIZE: usize = 32;
+    let mut zero_nibbles = 0usize;
+    let mut total_nibbles = 0usize;
+    for block_idx in 0..num_blocks {
+        let block_offset = block_idx * 18 + 2; // skip 2-byte scale
+        let block_elem_count = BLOCK_SIZE.min(element_count.saturating_sub(block_idx * BLOCK_SIZE));
+        for i in 0..block_elem_count {
+            let byte = bytes[block_offset + i / 2];
+            let nibble = if i % 2 == 0 {
+                byte & 0x0F
+            } else {
+                (byte >> 4) & 0x0F
+            };
+            if nibble == 8 {
+                zero_nibbles += 1;
+            }
+            total_nibbles += 1;
+        }
+    }
+    if total_nibbles > 0 {
+        let zero_pct = zero_nibbles as f64 / total_nibbles as f64;
+        assert!(
+            zero_pct <= 0.99,
+            "Q4 DENSITY VIOLATION: tensor '{name}' has {:.1}% zeros (threshold 99%)",
+            zero_pct * 100.0
+        );
     }
 }
 

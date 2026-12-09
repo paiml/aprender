@@ -118,6 +118,7 @@ fn decode_tensor_bytes(dtype: TensorDType, data: &[u8], element_count: usize) ->
             Some(floats)
         }
         TensorDType::Q4K => dequantize_q4_k(data, 0, element_count).ok(),
+        TensorDType::Q5K => Some(trueno_quant::dequantize_q5_k_to_f32(data, element_count)),
         TensorDType::Q6K => dequantize_q6_k(data, 0, element_count).ok(),
         _ => None, // Other types not yet supported
     }

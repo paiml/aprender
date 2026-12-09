@@ -653,10 +653,22 @@ fn streaming_dispatch_quantize(
             let q4k_bytes = super::quantize_q4_k_matrix(data, &shape);
             writer.add_q4k_raw_tensor(name, shape, &q4k_bytes)
         }
-        // Skip quantization: norms, biases, small tensors → store as F32
-        Some(QuantizationType::Int8 | QuantizationType::Int4 | QuantizationType::Q4K) => {
-            writer.add_f32_tensor(name, shape, data)
+        Some(QuantizationType::Q5K) if !should_skip => {
+            let q5k_bytes = super::quantize_q5_k_matrix(data, &shape);
+            writer.add_q5k_raw_tensor(name, shape, &q5k_bytes)
         }
+        Some(QuantizationType::Q6K) if !should_skip => {
+            let q6k_bytes = super::quantize_q6_k_matrix(data, &shape);
+            writer.add_q6k_raw_tensor(name, shape, &q6k_bytes)
+        }
+        // Skip quantization: norms, biases, small tensors → store as F32
+        Some(
+            QuantizationType::Int8
+            | QuantizationType::Int4
+            | QuantizationType::Q4K
+            | QuantizationType::Q5K
+            | QuantizationType::Q6K,
+        ) => writer.add_f32_tensor(name, shape, data),
         // No quantization requested → store as F32
         None => writer.add_f32_tensor(name, shape, data),
     }

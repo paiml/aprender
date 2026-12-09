@@ -1,4 +1,3 @@
-
 impl TensorExpectation {
     /// `LayerNorm` weight: gamma initialized to ~1.0
     pub const LAYER_NORM_WEIGHT: Self = Self {
@@ -157,6 +156,10 @@ pub enum QuantizationType {
     /// 256-element super-blocks with nested 32-element sub-blocks
     /// Achieves ~7x memory bandwidth improvement over F32
     Q4K,
+    /// GGUF Q5_K format (K-quants, 5.5 bits/weight, 176 bytes per 256-element super-block)
+    Q5K,
+    /// GGUF Q6_K format (K-quants, 6.5625 bits/weight, 210 bytes per 256-element super-block)
+    Q6K,
 }
 
 // ============================================================================

@@ -238,6 +238,34 @@ impl AprV2StreamingWriter {
         self.add_tensor(name, TensorDType::Q4K, shape, raw_data)
     }
 
+    /// Add raw Q5_K tensor (GGUF-compatible super-block format, streaming).
+    ///
+    /// # Errors
+    ///
+    /// Returns error if writing fails.
+    pub fn add_q5k_raw_tensor(
+        &mut self,
+        name: impl Into<String>,
+        shape: Vec<usize>,
+        raw_data: &[u8],
+    ) -> Result<(), V2FormatError> {
+        self.add_tensor(name, TensorDType::Q5K, shape, raw_data)
+    }
+
+    /// Add raw Q6_K tensor (GGUF-compatible super-block format, streaming).
+    ///
+    /// # Errors
+    ///
+    /// Returns error if writing fails.
+    pub fn add_q6k_raw_tensor(
+        &mut self,
+        name: impl Into<String>,
+        shape: Vec<usize>,
+        raw_data: &[u8],
+    ) -> Result<(), V2FormatError> {
+        self.add_tensor(name, TensorDType::Q6K, shape, raw_data)
+    }
+
     /// Number of tensors added so far.
     #[must_use]
     pub fn tensor_count(&self) -> usize {

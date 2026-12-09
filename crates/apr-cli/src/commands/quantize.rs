@@ -29,6 +29,8 @@ pub enum QuantScheme {
     Int4,
     Fp16,
     Q4K,
+    Q5K,
+    Q6K,
 }
 
 impl std::str::FromStr for QuantScheme {
@@ -40,8 +42,10 @@ impl std::str::FromStr for QuantScheme {
             "int4" | "i4" | "q4_0" => Ok(Self::Int4),
             "fp16" | "f16" | "half" => Ok(Self::Fp16),
             "q4k" | "q4_k" | "q4_k_m" => Ok(Self::Q4K),
+            "q5k" | "q5_k" | "q5_k_m" => Ok(Self::Q5K),
+            "q6k" | "q6_k" => Ok(Self::Q6K),
             _ => Err(format!(
-                "Unknown quantization scheme: {s}. Supported: int8, int4, fp16, q4k"
+                "Unknown quantization scheme: {s}. Supported: int8, int4, fp16, q4k, q5k, q6k"
             )),
         }
     }
@@ -54,6 +58,8 @@ impl From<QuantScheme> for QuantizationType {
             QuantScheme::Int4 => Self::Int4,
             QuantScheme::Fp16 => Self::Fp16,
             QuantScheme::Q4K => Self::Q4K,
+            QuantScheme::Q5K => Self::Q5K,
+            QuantScheme::Q6K => Self::Q6K,
         }
     }
 }
@@ -65,6 +71,8 @@ fn estimate_memory(file_size: u64, scheme: QuantScheme) -> (u64, u64, f64) {
         QuantScheme::Int4 => 4.0,
         QuantScheme::Fp16 => 16.0,
         QuantScheme::Q4K => 4.5,
+        QuantScheme::Q5K => 5.5,
+        QuantScheme::Q6K => 6.5625,
     };
     let input_size = file_size;
     // Assume input is F32 (32 bits/weight)

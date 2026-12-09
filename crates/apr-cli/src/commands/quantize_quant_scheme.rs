@@ -1,4 +1,3 @@
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -27,6 +26,129 @@ mod tests {
     fn test_quant_scheme_parse_q4k() {
         let scheme: QuantScheme = "q4k".parse().expect("parse q4k");
         assert!(matches!(scheme, QuantScheme::Q4K));
+    }
+
+    #[test]
+    fn test_quant_scheme_parse_q5k_and_q6k() {
+        for s in ["q5k", "q5_k", "q5_k_m", "Q5_K_M"] {
+            let scheme: QuantScheme = s.parse().expect("parse q5k");
+            assert!(matches!(scheme, QuantScheme::Q5K));
+            assert!(matches!(
+                QuantizationType::from(scheme),
+                QuantizationType::Q5K
+            ));
+        }
+        for s in ["q6k", "q6_k", "Q6_K"] {
+            let scheme: QuantScheme = s.parse().expect("parse q6k");
+            assert!(matches!(scheme, QuantScheme::Q6K));
+            assert!(matches!(
+                QuantizationType::from(scheme),
+                QuantizationType::Q6K
+            ));
+        }
+    }
+
+    #[test]
+    fn test_estimate_memory_q5k_and_q6k() {
+        let (input5, output5, ratio5) = estimate_memory(32_000_000, QuantScheme::Q5K);
+        assert_eq!(input5, 32_000_000);
+        assert_eq!(output5, 5_500_000); // 5.5 / 32
+        assert!((ratio5 - (32.0 / 5.5)).abs() < 0.01);
+
+        let (input6, output6, ratio6) = estimate_memory(32_000_000, QuantScheme::Q6K);
+        assert_eq!(input6, 32_000_000);
+        assert_eq!(output6, 6_562_500); // 6.5625 / 32
+        assert!((ratio6 - (32.0 / 6.5625)).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_q5k_and_q6k_real_apr_and_gguf_roundtrip_fidelity() {
+        use aprender::format::gguf::GgufReader;
+        use aprender::format::v2::AprV2Reader;
+        use aprender::format::AprV2DequantExt;
+        use aprender::serialization::safetensors::save_safetensors;
+        use std::collections::BTreeMap;
+
+        let dir = std::env::temp_dir().join(format!("apr-q5k-q6k-rt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let src = dir.join("model.safetensors");
+
+        let rows = 8usize;
+        let cols = 256usize;
+        let orig_weights: Vec<f32> = (0..rows * cols)
+            .map(|i| ((i as f32) * 0.7).sin() * 0.5)
+            .collect();
+        let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
+        tensors.insert(
+            "model.layers.0.mlp.down_proj.weight".to_string(),
+            (orig_weights.clone(), vec![rows, cols]),
+        );
+        save_safetensors(&src, &tensors).expect("write safetensors");
+
+        // 1. Real APR quantization roundtrip for Q5K and Q6K (verifying TensorDType + fidelity)
+        for (scheme_str, expected_dtype) in [
+            ("q5_k_m", aprender::format::v2::TensorDType::Q5K),
+            ("q6_k", aprender::format::v2::TensorDType::Q6K),
+        ] {
+            let out_apr = dir.join(format!("out-{scheme_str}.apr"));
+            run(
+                &src,
+                scheme_str,
+                Some(&out_apr),
+                Some("apr"),
+                None,
+                false,
+                true,
+                true,
+            )
+            .expect("apr quantize must succeed");
+
+            let bytes = std::fs::read(&out_apr).expect("read apr");
+            let reader = AprV2Reader::from_bytes(&bytes).expect("parse apr");
+            let entry = reader
+                .get_tensor("model.layers.0.mlp.down_proj.weight")
+                .expect("tensor present");
+            assert_eq!(entry.dtype, expected_dtype);
+
+            let restored = reader
+                .get_tensor_as_f32("model.layers.0.mlp.down_proj.weight")
+                .expect("dequantize back to f32");
+            assert_eq!(restored.len(), orig_weights.len());
+            let max_err = orig_weights
+                .iter()
+                .zip(restored.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_err < 0.05,
+                "{scheme_str} APR roundtrip max_err={max_err} exceeds 0.05"
+            );
+        }
+
+        // 2. Real GGUF quantization roundtrip for Q5K (ggml type 13) and Q6K (ggml type 14)
+        for (scheme_str, expected_ggml_id) in [("q5k", 13u32), ("q6k", 14u32)] {
+            let out_gguf = dir.join(format!("out-{scheme_str}.gguf"));
+            run(
+                &src,
+                scheme_str,
+                Some(&out_gguf),
+                Some("gguf"),
+                None,
+                false,
+                true,
+                true,
+            )
+            .expect("gguf quantize must succeed");
+            let reader = GgufReader::from_file(&out_gguf).expect("parse gguf");
+            let info = reader
+                .tensors
+                .iter()
+                .find(|t| t.name == "blk.0.ffn_down.weight")
+                .expect("gguf tensor present");
+            assert_eq!(info.dtype, expected_ggml_id);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

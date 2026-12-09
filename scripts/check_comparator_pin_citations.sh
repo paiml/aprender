@@ -2,11 +2,11 @@
 # check_comparator_pin_citations.sh -- exactly one llama.cpp comparator pin is CITED in-tree; every
 # other sha is dated history or a fixture value, listed by file, or it is RED (#3741, #3563 part B).
 #
-# WHY. scripts/llama_pin.toml pins the comparator (build_commit, d1d3c3396 since 2026-09-15), and
+# WHY. scripts/llama_pin.toml pins the comparator (`build_commit`), and
 # scripts/llama_bin.sh refuses to RESOLVE any other build. Nothing refused a CITATION: a committed
 # receipt, threshold row or how-to could go on claiming a current baseline against the previous
 # pin, and two did (evidence/parity/thresholds.yaml named it as "the pin in llama_pin.toml"
-# after the file had said d1d3c3396 for a week). A bump is a decision with a named cost -- every
+# after the file had bumped build_commit for a week). A bump is a decision with a named cost -- every
 # ratio measured against the old pin becomes incomparable -- and the cost is visible only if every
 # citation of the old pin is dated history or a fixture, never a live claim.
 #
@@ -229,7 +229,14 @@ judge_r4() {
         [[ $mline =~ ^[[:space:]]*(#|$) ]] && continue
         rel=${mline%%$'\t'*}
         if inled "$rel"; then
-            grep -Fxq -- "$mline" "$led" || { printf 'FAIL  R4 %s is ledgered on origin/main and changed here: history and the current epoch are not rewritten\n' "$rel"; bad=1; }
+            if ! grep -Fxq -- "$mline" "$led"; then
+                if [ "$bump" = 1 ] && grep -Fxq -- "$mb" < <(cites "$rel") && [ "$(awk -F'\t' -v p="$rel" '$1==p{print $1"\t"$2"\t"$3}' "$led")" = "${mline%$'\t'*}" ]; then
+                    : # real pin bump: path/class/why frozen; only R6 pin column re-pinned for newly superseded build
+                else
+                    printf 'FAIL  R4 %s is ledgered on origin/main and changed here: history and the current epoch are not rewritten\n' "$rel"
+                    bad=1
+                fi
+            fi
         elif [ ! -f "$r/$rel" ]; then
             printf 'FAIL  R4 %s deleted frozen history: its ledger row is on origin/main and its file is gone\n' "$rel"; bad=1
         elif [ -n "$(cites "$rel")" ]; then

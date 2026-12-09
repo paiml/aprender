@@ -1,4 +1,3 @@
-
 /// Infer `num_layers` from APR tensor names by counting unique `blk.N.*` prefixes.
 /// Returns `None` if the file uses a different naming convention (e.g. pre-mapping
 /// HF names like `model.layers.N.*`).
@@ -45,8 +44,7 @@ fn missing_dim_err(field: &str) -> AprenderError {
 /// hard-fail and tell the user exactly how to supply the missing dimension.
 fn missing_num_heads_err() -> AprenderError {
     AprenderError::FormatError {
-        message:
-            "C-07: num_heads required for GGUF export and NOT inferable from tensor shapes \
+        message: "C-07: num_heads required for GGUF export and NOT inferable from tensor shapes \
              alone — q_dim = num_heads × head_dim has no unique factorization without head_dim \
              (a 1536-wide projection is 12×128 OR 24×64 OR 16×96, all valid). \
              To supply the missing dimension, populate the APR metadata header so the export \
@@ -216,17 +214,25 @@ fn build_gguf_arch_metadata(
     use crate::format::gguf::GgufValue;
 
     let arch = resolve_architecture(apr_metadata);
-    let hidden_size = apr_metadata.hidden_size.ok_or_else(|| missing_dim_err("hidden_size"))?;
-    let num_layers = apr_metadata.num_layers.ok_or_else(|| missing_dim_err("num_layers"))?;
+    let hidden_size = apr_metadata
+        .hidden_size
+        .ok_or_else(|| missing_dim_err("hidden_size"))?;
+    let num_layers = apr_metadata
+        .num_layers
+        .ok_or_else(|| missing_dim_err("num_layers"))?;
     let num_heads = apr_metadata.num_heads.ok_or_else(missing_num_heads_err)?;
     let num_kv_heads = apr_metadata.num_kv_heads.unwrap_or(num_heads);
-    let vocab_size = apr_metadata.vocab_size.ok_or_else(|| missing_dim_err("vocab_size"))?;
-    let intermediate_size =
-        apr_metadata.intermediate_size.ok_or_else(|| missing_dim_err("intermediate_size"))?;
+    let vocab_size = apr_metadata
+        .vocab_size
+        .ok_or_else(|| missing_dim_err("vocab_size"))?;
+    let intermediate_size = apr_metadata
+        .intermediate_size
+        .ok_or_else(|| missing_dim_err("intermediate_size"))?;
     let max_pos = apr_metadata.max_position_embeddings.unwrap_or(0);
     // N-01 (Meyer DbC): rope_theta from metadata, or architecture-specific default.
-    let rope_theta = apr_metadata.rope_theta.unwrap_or_else(||
-        super::export::default_rope_theta_for_architecture(arch));
+    let rope_theta = apr_metadata
+        .rope_theta
+        .unwrap_or_else(|| super::export::default_rope_theta_for_architecture(arch));
     let rms_norm_eps = apr_metadata.rms_norm_eps.unwrap_or(1e-6);
     let head_dim = hidden_size.checked_div(num_heads).unwrap_or(0);
     let model_name = apr_metadata
@@ -598,10 +604,14 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
     infer_missing_gguf_dims_from_shapes(&reader, &mut apr_metadata);
 
     let arch = resolve_architecture(&apr_metadata);
-    let num_layers = apr_metadata.num_layers.ok_or_else(|| missing_dim_err("num_layers"))?;
+    let num_layers = apr_metadata
+        .num_layers
+        .ok_or_else(|| missing_dim_err("num_layers"))?;
     let num_heads = apr_metadata.num_heads.ok_or_else(missing_num_heads_err)?;
     let num_kv_heads = apr_metadata.num_kv_heads.unwrap_or(num_heads);
-    let hidden_size = apr_metadata.hidden_size.ok_or_else(|| missing_dim_err("hidden_size"))?;
+    let hidden_size = apr_metadata
+        .hidden_size
+        .ok_or_else(|| missing_dim_err("hidden_size"))?;
 
     // Build metadata from architecture config + tokenizer custom fields
     let mut metadata = build_gguf_arch_metadata(&apr_metadata)?;
@@ -655,6 +665,7 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
             TensorDType::F32 => GgmlType::F32,
             TensorDType::F16 => GgmlType::F16,
             TensorDType::Q4K => GgmlType::Q4K,
+            TensorDType::Q5K => GgmlType::Q5K,
             TensorDType::Q6K => GgmlType::Q6K,
             // AprQ8 is APR-native single-whole-tensor-scale 8-bit
             // ([scale: f32 (4B)] + [i8; N] = 4+N bytes). GGML Q8_0 is a totally
@@ -674,8 +685,12 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
                     ),
                 });
             }
-            TensorDType::BF16 | TensorDType::F64 | TensorDType::I32
-            | TensorDType::I64 | TensorDType::I8 | TensorDType::U8
+            TensorDType::BF16
+            | TensorDType::F64
+            | TensorDType::I32
+            | TensorDType::I64
+            | TensorDType::I8
+            | TensorDType::U8
             | TensorDType::AprQ4 => {
                 return Err(AprenderError::FormatError {
                     message: format!(

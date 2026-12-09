@@ -1462,7 +1462,7 @@ mod tests {
             artifact_sha256: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
                 .to_string(),
             apr_version: "0.76.1".to_string(),
-            oracle_commit: "d1d3c3396".to_string(),
+            oracle_commit: "dee778bd0".to_string(),
             host: "gx10".to_string(),
             receipt_id: "rcpt-gx10-qwen25-7b-q4km".to_string(),
             receipt_sha256: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5"
@@ -1966,20 +1966,29 @@ mod tests {
         let pin_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/llama_pin.toml");
         let toml_text = std::fs::read_to_string(pin_path).expect("scripts/llama_pin.toml exists");
 
-        // On 2026-12-08, pin_expiry = "2026-12-01" is expired by 7 days (COMPARATOR_STALE!)
-        let stale = check_comparator_pin(&toml_text, "2026-12-08").expect("parses live pin");
-        assert_eq!(stale.build_commit, "d1d3c3396");
+        // Live scripts/llama_pin.toml re-pinned to dee778bd0 (2026-12-09 -> 2027-03-09 = 90 days)
+        let live_fresh = check_comparator_pin(&toml_text, "2026-12-09").expect("parses live pin");
+        assert_eq!(live_fresh.build_commit, "dee778bd0");
+        assert_eq!(live_fresh.pin_expiry, "2027-03-09");
+        assert_eq!(live_fresh.status, PinStatus::Fresh(90));
+
+        // 14-day pre-expiry warning window (0..=14 days) on live pin
+        let warn_edge = check_comparator_pin(&toml_text, "2027-02-23").expect("parses live pin");
+        assert_eq!(warn_edge.status, PinStatus::ExpiringSoon(14));
+        let warn_day0 = check_comparator_pin(&toml_text, "2027-03-09").expect("parses live pin");
+        assert_eq!(warn_day0.status, PinStatus::ExpiringSoon(0));
+
+        // Explicit inline falsifier for an expired 2026-12-01 pin checked on 2026-12-08 (7 days stale)
+        let expired_pin_toml =
+            "[comparator]\nbuild_commit = \"012345678\"\npin_expiry = \"2026-12-01\"\n";
+        let stale =
+            check_comparator_pin(expired_pin_toml, "2026-12-08").expect("parses expired pin");
+        assert_eq!(stale.build_commit, "012345678");
         assert_eq!(stale.pin_expiry, "2026-12-01");
         assert_eq!(stale.status, PinStatus::Stale { expired_days: 7 });
 
-        // 14-day pre-expiry warning window (0..=14 days)
-        let warn_edge = check_comparator_pin(&toml_text, "2026-11-17").expect("parses live pin");
-        assert_eq!(warn_edge.status, PinStatus::ExpiringSoon(14));
-        let warn_day0 = check_comparator_pin(&toml_text, "2026-12-01").expect("parses live pin");
-        assert_eq!(warn_day0.status, PinStatus::ExpiringSoon(0));
-
-        // Fresh (> 14 days remaining)
-        let fresh = check_comparator_pin(&toml_text, "2026-11-16").expect("parses live pin");
+        // Fresh (> 14 days remaining) on inline pin
+        let fresh = check_comparator_pin(expired_pin_toml, "2026-11-16").expect("parses pin");
         assert_eq!(fresh.status, PinStatus::Fresh(15));
 
         // Parse error paths
@@ -2132,9 +2141,9 @@ mod tests {
         assert_eq!(hit.clone(), hit);
         assert!(!format!("{:?}", hit).is_empty());
         let pin_rep = ComparatorPinReport {
-            build_commit: "d1d3c3396".to_string(),
-            pin_expiry: "2026-12-01".to_string(),
-            status: PinStatus::Fresh(15),
+            build_commit: "dee778bd0".to_string(),
+            pin_expiry: "2027-03-09".to_string(),
+            status: PinStatus::Fresh(90),
         };
         assert_eq!(pin_rep.clone(), pin_rep);
         assert!(!format!("{:?}", pin_rep).is_empty());
@@ -2333,12 +2342,12 @@ mod tests {
         assert!(!tiny_card.contains("CLI / Local apr run"));
         assert!(tiny_card.contains(SIMULATOR_URL));
 
-        // Unified entrypoint happy path (fresh pin on 2026-11-01 + tiny WASM model)
+        // Unified entrypoint happy path (fresh live pin on 2026-12-09 + tiny WASM model)
         let req = DailyPromotionRequest {
             receipt: &tiny_receipt,
             policy: &policy,
             comparator_pin_toml: &live_pin_toml,
-            today_ymd: "2026-11-01",
+            today_ymd: "2026-12-09",
             xet_enabled: false,
             recent_7d: &[],
             candidate_entry: &candidate,
@@ -2353,20 +2362,20 @@ mod tests {
 
         let decision = evaluate_daily_promotion(&req).expect("unified gate passes");
         assert_eq!(decision.upload_route, UploadRoute::HttpLfs);
-        assert_eq!(decision.comparator_pin.status, PinStatus::Fresh(30));
+        assert_eq!(decision.comparator_pin.status, PinStatus::Fresh(90));
         assert!(decision.model_card.contains("Try Live in Browser (WASM)"));
         assert_eq!(decision.clone(), decision);
         assert!(!format!("{decision:?}").is_empty());
 
-        // Expired pin on 2026-12-08 => COMPARATOR_STALE stop
+        // Expired pin on 2027-03-16 => COMPARATOR_STALE stop (7 days past 2027-03-09)
         let mut stale_req = req.clone();
-        stale_req.today_ymd = "2026-12-08";
+        stale_req.today_ymd = "2027-03-16";
         let stale_err = evaluate_daily_promotion(&stale_req).unwrap_err();
         assert_eq!(
             stale_err,
             HfDailyError::ComparatorPinStale {
-                build_commit: "d1d3c3396".to_string(),
-                pin_expiry: "2026-12-01".to_string(),
+                build_commit: "dee778bd0".to_string(),
+                pin_expiry: "2027-03-09".to_string(),
                 expired_days: 7,
             }
         );

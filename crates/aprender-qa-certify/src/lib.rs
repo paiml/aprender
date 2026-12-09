@@ -22,6 +22,8 @@ use thiserror::Error;
 
 /// `HF-DAILY-001` v3 publish gate, parity judge, contamination check, and HF model card engine.
 pub mod hf_daily;
+/// `HF-DAILY-001` v3 CLI verifier command (`hf-daily-gate`).
+pub mod hf_daily_cmd;
 
 /// Errors that can occur during certification operations.
 #[derive(Error, Debug)]

@@ -3,10 +3,10 @@
 # SHRINK-ONLY against origin/main (scripts/check_comparator_pin_citations.sh R4): a line leaves when its
 # file stops citing the old pin (a stale line is RED); none is ever added -- a new citation is a defect.
 # tool_version=none (measured by scripts/check_comparator_pin_citations.sh: a python regex over tracked text files; not a versioned analyser)
-CHANGELOG.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	2:42ec13def204
+CHANGELOG.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	6:515d2ee6abee
 contracts/batch-admission-v1.yaml	historical	a dated spec/contract line naming the pin a measurement was made against [39173bcac]	1:e6abeea5b730
-contracts/ggml-type-v1.yaml	historical	a dated spec/contract line naming the pin a measurement was made against [39173bcac]	1:6c838f8f574c
-contracts/pp-llama-001-comparator-pin-v1.yaml	historical	a dated spec/contract line naming the pin a measurement was made against [39173bcac]	5:0fd1f2c77bf2
+contracts/ggml-type-v1.yaml	historical	a dated spec/contract line naming the pin a measurement was made against [39173bcac]	2:65fbda9b866a
+contracts/pp-llama-001-comparator-pin-v1.yaml	historical	a dated spec/contract line naming the pin a measurement was made against [39173bcac]	6:7484a3f920bd
 crates/apr-cli/src/commands/test_llm_band.rs	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	1:dab67ddbc826
 crates/apr-cli/src/extended_commands.rs	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	2:ff8c71125701
 crates/aprender-contracts/src/ontology/extract/parity_receipt_tests.rs	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	2:c5c9c8c6156e
@@ -17,13 +17,13 @@ docs/archive/perf-2026-09-01/APR-PERF-GATE-001-v2.2.md	historical	a dated record
 docs/archive/perf-2026-09-02/benchmarking-gate-spec.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	2:d979be70ea73
 docs/archive/perf-2026-09-02/performance-parity-llama.cpp.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	2:c963e461b50d
 docs/audits/autonomous-run-2026-09-15.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	1:b728846eca16
-docs/audits/impl-PMAT-3430-m1-leaf-receipt.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	1:d297236f564b
+docs/audits/impl-PMAT-3430-m1-leaf-receipt.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	3:dccc2756803c
 docs/audits/impl-PMAT-929-receipt.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	1:db51dc9c7de6
-docs/audits/parity-evidence-pr-plan.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	1:53bf7fae5dc1
-docs/roadmaps/entries/PMAT-3563.yaml	historical	ticket record quoting its issue, which names the old pin; dated 2026-09-24 [39173bcac]	2:d49fdd8340f2
-docs/roadmaps/entries/PMAT-3740.yaml	historical	ticket record quoting its issue, which names the old pin; dated 2026-09-24 [39173bcac]	1:232f9d7fb82a
-docs/roadmaps/entries/PMAT-3741.yaml	historical	ticket record quoting its issue, which names the old pin; dated 2026-09-24 [39173bcac]	14:fddb5672f3a7
-docs/roadmaps/roadmap.yaml	historical	ticket record quoting its issue, which names the old pin; dated 2026-09-24 [39173bcac]	18:38afc7a5fac9
+docs/audits/parity-evidence-pr-plan.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	6:76e0693ae23e
+docs/roadmaps/entries/PMAT-3563.yaml	historical	ticket record quoting its issue, which names the old pin; dated 2026-09-24 [39173bcac]	3:8d5359523971
+docs/roadmaps/entries/PMAT-3740.yaml	historical	ticket record quoting its issue, which names the old pin; dated 2026-09-24 [39173bcac]	3:9741336088e5
+docs/roadmaps/entries/PMAT-3741.yaml	historical	ticket record quoting its issue, which names the old pin; dated 2026-09-24 [39173bcac]	15:4c1fae8b1ea7
+docs/roadmaps/roadmap.yaml	historical	ticket record quoting its issue, which names the old pin; dated 2026-09-24 [39173bcac]	31:db54b0883a3b
 docs/specifications/0.66-performance-parity-report.md	historical	a dated spec/contract line naming the pin a measurement was made against [39173bcac]	1:ee1a37d8d96d
 docs/specifications/PP-LLAMA-001-MASTER.md	historical	a dated spec/contract line naming the pin a measurement was made against [39173bcac]	2:ef251fe400ce
 docs/specifications/PP-LLAMA-001-RATIONALE.md	historical	a dated spec/contract line naming the pin a measurement was made against [39173bcac]	3:678133cbf553
@@ -38,20 +38,20 @@ evidence/parity/LEDGER.md	historical	a dated record of a measurement or decision
 evidence/parity/l0-1/intel/RECORD.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	7:1770b2cd6c64
 evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/gate4.transcript	historical	a dated record of a measurement or decision made at that pin [39173bcac]	1:97edff305aa7
 evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/gate_llama_pin.transcript	historical	a dated record of a measurement or decision made at that pin [39173bcac]	1:97edff305aa7
-evidence/parity/pin-bump-d1d3c3396/LOAD.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	2:7344d5ff325b
+evidence/parity/pin-bump-d1d3c3396/LOAD.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	4:2b12308c027a
 evidence/parity/pin-bump-d1d3c3396/llamacpp-39173bcac-ctrl-r2.json	historical	a dated record of a measurement or decision made at that pin [39173bcac]	3:84b26d97fd73
 evidence/parity/pin-bump-d1d3c3396/llamacpp-39173bcac-ctrl.json	historical	a dated record of a measurement or decision made at that pin [39173bcac]	3:570032fbc697
 evidence/parity/props-39173bcac-np16.json	historical	a dated record of a measurement or decision made at that pin [39173bcac]	3:5c37ead7b052
 evidence/parity/props-39173bcac-template.json	historical	a dated record of a measurement or decision made at that pin [39173bcac]	3:5c37ead7b052
-evidence/parity/thresholds.yaml	historical	a dated record of a measurement or decision made at that pin [39173bcac]	4:5df21102ded4
+evidence/parity/thresholds.yaml	historical	a dated record of a measurement or decision made at that pin [39173bcac]	5:d2746bd14c98
 evidence/perf-054/campaign-scope.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	4:9a28d0b23ed6
 evidence/perf-060/calibration.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	2:1d79447b807e
 evidence/perf-060/intel-llamacpp-reference.txt	historical	a dated record of a measurement or decision made at that pin [39173bcac]	1:84a94c3adf5c
 evidence/section-72-ship-live-cascade-2026-05-12/ship-004-llama-cli-stdout.txt	historical	a dated record of a measurement or decision made at that pin [39173bcac]	1:91dd4df48b0e
 evidence/ship-004-full-discharge/discharge-evidence-v1.json	historical	a dated record of a measurement or decision made at that pin [39173bcac]	2:b986e6d9c70d
 evidence/ship-004-full-discharge/llama-cli-run.txt	historical	dated 2026-05-12 (SHIP-004 discharge; see evidence/section-72-ship-live-cascade-2026-05-12/) [39173bcac]	1:91dd4df48b0e
-scripts/check_llama_pin.sh	historical	a comment recording the OLD build's measured behaviour, beside the pin of record [39173bcac]	3:5e75fe7b1590
-scripts/check_tokenizer_parity.sh	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	1:990e63b0e073
+scripts/check_llama_pin.sh	historical	a comment recording the OLD build's measured behaviour, beside the pin of record [39173bcac]	5:74ae64573d70
+scripts/check_tokenizer_parity.sh	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	7:9537318958cf
 scripts/lib/bench_receipt.py	historical	a comment recording the OLD build's measured behaviour, beside the pin of record [39173bcac]	1:c6557b942820
 scripts/lib/parity_receipt_cases/01_all_bands_in_band.json	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	1:6ef9a5761aa4
 scripts/lib/parity_receipt_cases/02_a_band_below_floor_fails_honestly.json	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	1:6ef9a5761aa4
@@ -74,7 +74,7 @@ scripts/lib/parity_receipt_cases/22_no_bands_at_all.json	fixture	a sample value 
 scripts/lib/parity_receipt_cases/23_a_ratio_above_the_ceiling_must_be_explained.json	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	1:6ef9a5761aa4
 scripts/lib/parity_receipt_cases/24_neither_declared_nor_measured.json	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	1:6ef9a5761aa4
 scripts/lib/perf_receipt.py	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	2:aadb96fb7a72
-scripts/llama_bin.sh	historical	a comment recording the OLD build's measured --version behaviour (2026-08-24, lambda), beside the resolver of the pin of record [39173bcac+60b06ab9a]	4:54cbe8e7e478
+scripts/llama_bin.sh	historical	a comment recording the OLD build's measured --version behaviour (2026-08-24, lambda), beside the resolver of the pin of record [39173bcac+60b06ab9a]	7:f5c3ceda9d5b
 scripts/perf_gate.sh	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	2:7a7c5be96365
 tests/fixtures/ont/release-green/evidence/dogfood/tokenizer/0.69.1/parity.json	fixture	a sample value in a self-test / fixture, not a claim about the comparator [60b06ab9a]	1:7925667c23d4
 tests/fixtures/perf-gate/parity-host-work/README.md	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	1:807385628c10
@@ -82,3 +82,423 @@ tests/fixtures/perf-gate/parity-host-work/llama-cpu-c1.props.json	fixture	a samp
 tests/fixtures/perf-gate/parity-host-work/llama-cpu-c4.props.json	fixture	a sample value in a self-test / fixture, not a claim about the comparator [39173bcac]	1:3e85278108f3
 docs/specifications/EPIC-0.73-llamacpp-parity-plan.md	historical	a dated record of a measurement or decision made at that pin [39173bcac]	1:9d3455c76a99
 docs/specifications/EPIC-0.74-any-model-plan.md	historical	a dated observation of a local llama.cpp checkout, stated as not compared with the pin [60b06ab9a]	1:0eb21837781e
+.pmat-gates.toml	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:ffc1a660a644
+contracts/review-replay-v1.yaml	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:60a9580e5c2c
+contracts/rex-cell-admission-v1.yaml	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:f77967a2a80e
+crates/aprender-ci-tools/tests/fixtures/spec_dag/pp_lab_9a10119.md	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	1:32b27adf121a
+crates/aprender-ci-tools/tests/fixtures/spec_dag/pp_main_efa749e.md	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	1:32b27adf121a
+crates/aprender-ci-tools/tests/fixtures/spec_ledger/ledger_main_efa749e.md	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	1:54b45cadd018
+crates/aprender-core/src/format/converter/qwen35_gguf.rs	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:231a12e1d6e3
+crates/aprender-core/src/format/converter/qwen35_gguf_tests.rs	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	1:dc3aab6a3dc5
+crates/aprender-review-experiment/src/admission.rs	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:f5c6f1912ac2
+crates/aprender-review-experiment/src/replay.rs	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:0124a6002368
+crates/aprender-serve/data/upstream-reference-v1.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:8b68c730c973
+crates/aprender-serve/tests/qwen3_moe_argmax_parity.rs	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	1:bb43c5b4e7cd
+crates/aprender-test-lib/src/llm/client.rs	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	1:0635dbb3a5f1
+crates/aprender-test-lib/src/perf_gate/ttft_verdict.rs	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	2:19f66afb0267
+crates/aprender-test-lib/src/perf_gate/ttft_verdict_fixture.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	1:539b196b01db
+docs/audits/APR-EMBED-001/EG-1/tokenizer-parity.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:82ba7991f350
+docs/audits/APR-EMBED-001/EG-2/parity.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:82ba7991f350
+docs/audits/cb200-0.68-roster.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:0a69ff3622a8
+docs/audits/impl-PMAT-3596-generators/mk_tables.py	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:bde56fb97751
+docs/audits/impl-PMAT-3596-receipt.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	8:621d3a2ceef4
+docs/audits/impl-PMAT-3801-receipt.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:08a7c151eee9
+docs/audits/prm-001/analysis-plan.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:626e9695d658
+docs/audits/prm-001/s1-v2/RECEIPT.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:a4a64b17514f
+docs/audits/quorum-PMAT-3756.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	6:5b799a38e3cb
+docs/audits/rex-001/analysis-plan.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:626e9695d658
+docs/audits/rex-001/prm-04-receipt.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:823c9d7dd22c
+docs/audits/rex-001/rex-04-receipt.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:fbac5c6cb366
+docs/findings/2026-09-26-serve-qwen35.jsonl	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:be934818046e
+docs/roadmaps/entries/PMAT-3726.yaml	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:a8dd33ec7318
+docs/roadmaps/entries/PMAT-3739.yaml	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:aa9c6bf8d85f
+docs/roadmaps/entries/PMAT-3756.yaml	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:1d9549b128e2
+docs/roadmaps/entries/PMAT-3774.yaml	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:415213a7a9bd
+docs/roadmaps/entries/PMAT-3795.yaml	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:f218db765caf
+docs/roadmaps/entries/PMAT-3797.yaml	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:f36f1f6dc03f
+docs/roadmaps/entries/PMAT-3801.yaml	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:c45f3cac9cc4
+docs/specifications/APR-EMBED-001-embeddinggemma-2-support.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:4888ec04c47a
+docs/specifications/APR-EPIC-001-themed-epics-and-issue-cap.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:08dbe5e1ef04
+docs/specifications/PRM-001-prometheus.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:7a5676a32c60
+docs/specifications/review-experiment-protocol.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	4:f37bd1e671c4
+evidence/crux/0.69.0/lambda-cpu.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:bf8981d106ef
+evidence/crux/0.69.0/lambda-cpu.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:990a66fd50cf
+evidence/crux/0.69.0/lambda-gpu.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:bf8981d106ef
+evidence/crux/0.69.0/lambda-gpu.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:c5c34a8d5c29
+evidence/crux/0.69.1/producer-3962/lambda-gpu-qwen2.5-1.5b-q4km/README.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:7d31e50d1c32
+evidence/crux/0.69.1/prompt-certification/manifest-gx10.jsonl	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	194:d7162c529fe6
+evidence/dogfood/0.70.2/intel.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	6:e89a997a3661
+evidence/dogfood/0.70.2/lambda.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	6:01cf6ca8303d
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/EMULATION.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:b4adff7508b6
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/KVCONFIG.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	6:7e58765ec7b3
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/LAYERWISE.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	5:e7c5454192c2
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/MEASUREMENT.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:fe01f1467600
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/SCALAR.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:64f6ba5d9c1c
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/VARIATION.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:b261a7b871f3
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/emulation/build_and_run.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:0ffb87faa473
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/emulation/build_and_run.transcript	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:71dff7cdbcc5
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/emulation/compare_emulation.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:eee94874743c
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/emulation/ggml_emul_fixtures.c	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	1:1b194d47b8bd
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/emulation/kv_f16_check.py	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:bd3b01ae30ab
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/kvconfig/compare_kvconfig.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:6129edccce4d
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/kvconfig/gate.transcript	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:15fb15dbfe4c
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/kvconfig/intel/rebuild.transcript	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:2020291a8bf8
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/kvconfig/intel/run_kvconfig.transcript	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:576ac7797531
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/kvconfig/run_kvconfig.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:8acc1eaf7cc3
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/layerwise/observer_mapping.tsv	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:50ebb71ab1d6
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/layerwise/run_layerwise.transcript	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:298ab621e5db
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/layerwise/run_sublayer.transcript	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:52fbbd9eaeec
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/build_and_run_scalar_fixtures.sh	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	3:b89bfb09493b
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/build_and_run_scalar_fixtures.transcript	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	5:b7972279e2f9
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/build_scalar.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:0bfd1ef29c33
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/build_scalar.transcript	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	14:54b4e4239ef8
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/emulation/build_and_run_sse2_fixtures.sh	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	1:596b80d20f30
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/emulation/build_and_run_sse2_fixtures.transcript	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:b72db240f600
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/emulation/ggml_sse2_fixtures.c	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	1:2c74e5335e7e
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/run_apr_scalar.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:6129edccce4d
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/run_scalar_ref.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:9a4a4be8a6c3
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/run_scalar_ref.transcript	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	6:f610b1bbd1e9
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/scalar/sse2_ops.method.txt	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:f111bde57dba
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/variation/classify_spec.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	6:01e4d205934b
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/variation/out/run_fix_p2p4.transcript	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:711f4bed9c18
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/variation/out/run_variation.transcript	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:ce837cdd26f3
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/variation/run_fix_p2p4.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:10f2415f7437
+evidence/parity/l0-1/intel/qwen35-apr-vs-reference/variation/run_variation.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:31e8fae7a35c
+evidence/parity/l0-1/intel/qwen35-cpu-reference/PER-TOKEN.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	4:74ec5fb03c47
+evidence/parity/l0-1/intel/qwen35-cpu-reference/REFERENCE-RAW.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	13:fb634bc99b8a
+evidence/parity/l0-1/intel/qwen35-cpu-reference/REFERENCE.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	7:60460ddae9cf
+evidence/parity/l0-1/intel/qwen35-cpu-reference/producer/apr_raw_logits.cpp	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:2948e50c022b
+evidence/parity/l0-1/intel/qwen35-cpu-reference/producer/build.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:7c29e64c8f3a
+evidence/parity/l0-1/intel/qwen35-cpu-reference/producer/raw_logits_compare.cpp	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:367616f94de8
+evidence/parity/l0-1/intel/qwen35-cpu-reference/producer/run_layerwise.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:8fad2f382805
+evidence/parity/l0-1/intel/qwen35-cpu-reference/producer/run_n5-transcript.txt	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	12:5b119873be18
+evidence/parity/l0-1/intel/qwen35-cpu-reference/producer/run_n5.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:3895de35746f
+evidence/parity/l0-1/intel/qwen35-cpu-reference/producer/run_per_token-transcript.txt	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	19:0e9c3a119626
+evidence/parity/l0-1/intel/qwen35-cpu-reference/producer/run_per_token.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:314e18bdb216
+evidence/parity/l0-1/intel/qwen35-cpu-reference/producer/run_sublayer.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:a50c295b20b9
+evidence/parity/l0-1/intel/qwen35-cpu-reference/run5-transcript.txt	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	7:a27544099e75
+evidence/parity/pin-bump-d1d3c3396/RESOLVE-gx10.txt	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:34a7b03d73c8
+evidence/parity/pin-bump-d1d3c3396/RESOLVE-intel.txt	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:f1bb8d650f55
+evidence/parity/pin-bump-d1d3c3396/RESOLVE-lambda.txt	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:cf507863deb6
+evidence/parity/pin-bump-d1d3c3396/RESOLVE-mini.txt	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:fec66c3c6599
+evidence/parity/pin-bump-d1d3c3396/llamacpp-d1d3c3396-r2.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:a46ce2db3cfb
+evidence/parity/pin-bump-d1d3c3396/llamacpp-d1d3c3396.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	3:8cc9c681f747
+evidence/parity/props-d1d3c3396-np16.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:7a653dc528cf
+evidence/parity/props-d1d3c3396-template.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:7a653dc528cf
+evidence/pmat-3076-f16-bf16-matvec/findings.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:c98fcbf4759e
+evidence/pmat-3076-f16-bf16-matvec/greedy-parity-Qwen2.5-0.5B-f16-notemplate.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:29ad1388ea0d
+evidence/pmat-3076-f16-bf16-matvec/greedy-parity-Qwen3-0.6B-bf16-notemplate.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:8415ca0812ce
+evidence/pmat-3076-f16-bf16-matvec/negative-control-mutant-Qwen2.5-0.5B-f16-notemplate.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:9c1cc9946507
+evidence/pmat-3076-f16-bf16-matvec/negative-control-mutant-Qwen3-0.6B-bf16-notemplate.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:6b76b653925b
+evidence/prm-001/s1-v2/33b5e5b24/rows-llama_cpp.jsonl	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	200:41071fb16a4b
+evidence/prm-001/s1-v2/96eb79f51/rows-llama_cpp.jsonl	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	200:94bf836a790a
+evidence/release/0.69.4/refs-qwen35-9b/README.md	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:a1bde74c5f71
+evidence/tokenizer-parity/mutant-id0-lambda.txt	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:8e2c21583bfb
+evidence/tokenizer-parity/nonascii-4005.json	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:6f15b5df116b
+evidence/tokenizer-parity/receipt-gx10-9026b70a5.txt	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:660d95317597
+evidence/tokenizer-parity/receipt-lambda-9026b70a5-with-briefs.txt	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:57591c1d0052
+evidence/tokenizer-parity/receipt-lambda-9026b70a5.txt	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:60cdacc538b0
+scripts/check_crux_inference_judge.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:fe1fda61f287
+scripts/check_model_ladder.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:dd3017428b7e
+scripts/lib/crux_inference_judge.py	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:05baa496e9d4
+scripts/lib/model_ladder_cases/declaimed-host-on-rung/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/declaimed-host-on-rung/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/defer-inventory-declared/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:26443741be2a
+scripts/lib/model_ladder_cases/defer-inventory-declared/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/defer-qa-rc-declared/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/defer-qa-rc-declared/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/green-apr-chain/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/green-apr-chain/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/green-cells-declaimed/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/green-cells-declaimed/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/green-cells-withdrawn/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/green-cells-withdrawn/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/green-cells/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/green-cells/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/green-cert-beside-crux-receipts/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-cert-beside-crux-receipts/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-deferral-not-applicable/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-deferral-not-applicable/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/green-grown-ladder/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:26443741be2a
+scripts/lib/model_ladder_cases/green-grown-ladder/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:26443741be2a
+scripts/lib/model_ladder_cases/green-inventory-beyond-ladder/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/green-inventory-beyond-ladder/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:26443741be2a
+scripts/lib/model_ladder_cases/green-known-red-3907/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-known-red-3907/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-receipt-sha-equivalent/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-receipt-sha-equivalent/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-red-model-bf16-proven/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-red-model-bf16-proven/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/green-red-model-empty-proven/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-red-model-empty-proven/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/green-red-model-named-prompts/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-red-model-named-prompts/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/green-red-model-proven/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-red-model-proven/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/green-red-model-wrong-answer-calibrated/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-red-model-wrong-answer-calibrated/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/green-red-model-wrong-answer-cpu-gpu-calibrated/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-red-model-wrong-answer-cpu-gpu-calibrated/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/green-red-model-wrong-answer-greedy-only-cpu/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-red-model-wrong-answer-greedy-only-cpu/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/green-red-model-wrong-answer-identical/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-red-model-wrong-answer-identical/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/green-red-unsupported-proven/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/green-red-unsupported-proven/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	8:1070f376dd79
+scripts/lib/model_ladder_cases/green-rung-listed-one-host/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:26443741be2a
+scripts/lib/model_ladder_cases/green-rung-listed-one-host/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/green-uncertified-no-crux/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/green-uncertified-no-crux/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/green/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/green/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-absent-required/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	2:a6f7c973055d
+scripts/lib/model_ladder_cases/red-absent-required/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-apr-greedy-differs/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/red-apr-greedy-differs/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/red-apr-no-source/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/red-apr-no-source/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/red-apr-source-red/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/red-apr-source-red/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/red-apr-summary-diff-only/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/red-apr-summary-diff-only/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/red-apr-tensor-perturbed/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/red-apr-tensor-perturbed/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/red-capability/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-capability/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-arch-without-representative/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-arch-without-representative/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-block-dropped/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-block-dropped/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-consumer-without-a-number/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-consumer-without-a-number/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-cotenant-refusal/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-cotenant-refusal/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-declaimed-still-claimed/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-declaimed-still-claimed/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-declared-passes-nowhere/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-declared-passes-nowhere/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-duplicate-row/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-duplicate-row/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-missing-cell/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-missing-cell/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-no-answer/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-no-answer/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-no-cells/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-no-cells/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-no-context-length/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-no-context-length/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-oom-not-refusal/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-oom-not-refusal/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-pass-beyond-its-arithmetic/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-pass-beyond-its-arithmetic/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-pass-fell-back/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-pass-fell-back/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-prompt-under-rung/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-prompt-under-rung/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-representative-held-nowhere/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-representative-held-nowhere/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-rung-dropped-vs-main/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-rung-dropped-vs-main/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-rungs-file-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-rungs-file-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-thinking-modes-disagree-with-template/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-thinking-modes-disagree-with-template/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-thinking-never-closed/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-thinking-never-closed/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-verb-dropped/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cells-verb-dropped/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-certification-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-certification-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-certified-missing-crux/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-certified-missing-crux/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-certified-not-held/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-certified-not-held/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-chat-output-bad-rc0/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-chat-output-bad-rc0/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-code-output-bad-rc0/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-code-output-bad-rc0/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-crux-cell-red/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-crux-cell-red/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-crux-declined/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-crux-declined/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-crux-greedy-only-with-cells/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-crux-greedy-only-with-cells/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-crux-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-crux-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-crux-unbound/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-crux-unbound/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-crux-verb-absent/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-crux-verb-absent/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-cuda-rung-skipped-capability/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-cuda-rung-skipped-capability/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-deferral-stale/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:5321cecab30f
+scripts/lib/model_ladder_cases/red-deferral-stale/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-dropped-backend/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-dropped-backend/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-dropped-host-on-rung/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-dropped-host-on-rung/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-dropped-rung/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	2:a6f7c973055d
+scripts/lib/model_ladder_cases/red-dropped-rung/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	2:a6f7c973055d
+scripts/lib/model_ladder_cases/red-escaped-special/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-escaped-special/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-fallback/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-fallback/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-fit-does-not-fit/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-fit-does-not-fit/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-fit-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-fit-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	2:a6f7c973055d
+scripts/lib/model_ladder_cases/red-gates-do-not-account-for-rc/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-gates-do-not-account-for-rc/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-golden/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-golden/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-inventory-empty/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-inventory-empty/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-inventory-model-fell-back/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:26443741be2a
+scripts/lib/model_ladder_cases/red-inventory-model-fell-back/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-inventory-model-golden-skipped/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-inventory-model-golden-skipped/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	6:26443741be2a
+scripts/lib/model_ladder_cases/red-inventory-model-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-inventory-model-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-known-red-extra-clause/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-known-red-extra-clause/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-known-red-no-ticket/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-known-red-no-ticket/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-known-red-other-clause/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-known-red-other-clause/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-known-red-other-model/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-known-red-other-model/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-known-red-qa-names-another-gate/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-known-red-qa-names-another-gate/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-known-red-stale/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-known-red-stale/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-ladder-apr-sha-drift-key/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-ladder-apr-sha-drift-key/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-ladder-without-inventory/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-ladder-without-inventory/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-listed-host-absent/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-listed-host-absent/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-missing-host/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-model-apr-ne-oracle/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-apr-ne-oracle/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-axis-not-on/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-axis-not-on/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-bf16-not-reproduced/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-bf16-not-reproduced/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-control-blind/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-control-blind/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-control-cell-red/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-control-cell-red/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-control-is-self/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-control-is-self/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-cpu-ne-gpu/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-cpu-ne-gpu/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-empty-oracle-has-content/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-empty-oracle-has-content/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-equal-flag-not-trusted/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-equal-flag-not-trusted/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-gpu-fell-back/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-gpu-fell-back/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-key-no-file/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-key-no-file/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-named-prompt-unmeasured/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-named-prompt-unmeasured/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-no-oracle/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-no-oracle/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-no-ticket/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-no-ticket/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-official-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-official-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-official-not-official/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-official-not-official/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-oracle-closes/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-oracle-closes/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-parity-prompt-differs/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-parity-prompt-differs/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-receipt-rejected-not-judged/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-receipt-rejected-not-judged/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-residual/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-residual/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-stale/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-stale/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-thinking-off-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-thinking-off-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-thinking-off-red/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-thinking-off-red/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-wrong-answer-apr-earlier/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-wrong-answer-apr-earlier/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-wrong-answer-control-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-wrong-answer-control-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-wrong-answer-control-wrong/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-wrong-answer-control-wrong/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-wrong-answer-cpu-gpu-earlier/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-wrong-answer-cpu-gpu-earlier/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-wrong-answer-cpu-ne-gpu/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-wrong-answer-cpu-ne-gpu/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-wrong-answer-cuda-leg-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-wrong-answer-cuda-leg-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-wrong-answer-gpu-fell-back/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-wrong-answer-gpu-fell-back/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-wrong-answer-llama-correct/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-wrong-answer-llama-correct/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-wrong-answer-no-expect/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-wrong-answer-no-expect/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-wrong-answer-not-official/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-wrong-answer-not-official/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-model-wrong-answer-oracle-agrees/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-model-wrong-answer-oracle-agrees/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	10:b668f51515b2
+scripts/lib/model_ladder_cases/red-q4k-required-false/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-q4k-required-false/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-q4k-rung-cpu-only/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-q4k-rung-cpu-only/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-qa-rc-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-qa-rc-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-qa-rc-nonzero-refused/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-qa-rc-nonzero-refused/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-qa-rc-real-lambda-receipt/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	34:fb7263f75d19
+scripts/lib/model_ladder_cases/red-qa-rc-real-lambda-receipt/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	52:f49d88501c76
+scripts/lib/model_ladder_cases/red-reason-survives-truncation/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-reason-survives-truncation/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-receipt-red-not-recorded/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-receipt-red-not-recorded/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-receipt-sha-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-receipt-sha-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-receipt-sha-stale/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-receipt-sha-stale/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-receipt-v1-no-inventory/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-receipt-v1-no-inventory/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-serve-no-api-chat/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-serve-no-api-chat/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-serve-not-probed/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-serve-not-probed/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-serve-route-output-bad/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-serve-route-output-bad/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-serve-teardown-failed/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-serve-teardown-failed/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-serve-teardown-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-serve-teardown-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-sha-ok-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-sha-ok-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-skipped-is-not-passed/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-skipped-is-not-passed/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-stale-version/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-stale-version/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-unsupported-arch-mismatch/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-unsupported-arch-mismatch/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	8:1070f376dd79
+scripts/lib/model_ladder_cases/red-unsupported-fell-back/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-unsupported-fell-back/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	8:1070f376dd79
+scripts/lib/model_ladder_cases/red-unsupported-key-no-file/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-unsupported-key-no-file/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	8:1070f376dd79
+scripts/lib/model_ladder_cases/red-unsupported-model-runs/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-unsupported-model-runs/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	8:1070f376dd79
+scripts/lib/model_ladder_cases/red-unsupported-no-refusal/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-unsupported-no-refusal/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	8:1070f376dd79
+scripts/lib/model_ladder_cases/red-unsupported-ran/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-unsupported-ran/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	8:1070f376dd79
+scripts/lib/model_ladder_cases/red-unsupported-stdout/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-unsupported-stdout/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	8:1070f376dd79
+scripts/lib/model_ladder_cases/red-unsupported-supported-arch/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:e41cf4c4ac1c
+scripts/lib/model_ladder_cases/red-unsupported-supported-arch/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	8:1070f376dd79
+scripts/lib/model_ladder_cases/red-verb-missing/receipts/gx10.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/lib/model_ladder_cases/red-verb-missing/receipts/lambda.json	fixture	a sample value in a test or fixture from the 2026-09-15..2026-12-09 pin epoch [d1d3c3396]	4:a6959e598bbc
+scripts/model_ladder.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	2:8d901b6d583c
+scripts/tokenizer_parity_lib.sh	historical	dated record from the 2026-09-15..2026-12-09 pin epoch prior to 2026-12-09 bump to dee778bd0 [d1d3c3396]	1:803d165adc08

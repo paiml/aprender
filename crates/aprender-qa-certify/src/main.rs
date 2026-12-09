@@ -9,12 +9,13 @@
 
 #![forbid(unsafe_code)]
 
+use aprender_qa_certify::hf_daily_cmd::{execute_hf_daily_gate, HfDailyGateArgs};
 use aprender_qa_certify::{
     generate_summary, generate_table, parse_csv, update_readme, CertifyError, END_MARKER,
     START_MARKER,
 };
 use chrono::Utc;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -32,6 +33,12 @@ fn find_project_root() -> Option<PathBuf> {
     }
 }
 
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Evaluate an HF-DAILY-001 v3 candidate receipt and emit a verified HF model card.
+    HfDailyGate(HfDailyGateArgs),
+}
+
 /// Update the README.md certification table from models.csv.
 #[derive(Debug, Parser)]
 #[command(
@@ -41,6 +48,10 @@ fn find_project_root() -> Option<PathBuf> {
     long_about = None
 )]
 struct Cli {
+    /// Optional subcommand (`hf-daily-gate`).
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Path to models.csv (default: docs/certifications/models.csv)
     #[arg(long, value_name = "PATH")]
     csv: Option<PathBuf>,
@@ -106,6 +117,12 @@ fn run(cli: Cli) -> Result<(), CertifyError> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+
+    if let Some(Command::HfDailyGate(args)) = cli.command {
+        let (code, json) = execute_hf_daily_gate(&args);
+        println!("{json}");
+        return ExitCode::from(code);
+    }
 
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -242,5 +259,40 @@ mod tests {
             .expect_err("-h short-circuits parsing");
         assert_eq!(err.kind(), ErrorKind::DisplayHelp);
         assert_eq!(err.exit_code(), 0, "-h must exit 0");
+    }
+
+    #[test]
+    fn test_hf_daily_gate_subcommand_parses_all_flags() {
+        let cli = Cli::try_parse_from([
+            "aprender-qa-readme-sync",
+            "hf-daily-gate",
+            "--receipt",
+            "/tmp/receipt.json",
+            "--staged-sha256",
+            "a1b2c3",
+            "--allowlist",
+            "evidence/hf-daily/licence-allowlist.yaml",
+            "--gate-config",
+            "evidence/hf-daily/gate-config.yaml",
+            "--llama-pin",
+            "scripts/llama_pin.toml",
+            "--today",
+            "2026-12-09",
+            "--xet-enabled",
+            "--out-card",
+            "/tmp/README.md",
+        ])
+        .expect("hf-daily-gate subcommand must parse");
+
+        match cli.command {
+            Some(super::Command::HfDailyGate(args)) => {
+                assert_eq!(args.receipt, PathBuf::from("/tmp/receipt.json"));
+                assert_eq!(args.staged_sha256, "a1b2c3");
+                assert_eq!(args.today, "2026-12-09");
+                assert!(args.xet_enabled);
+                assert_eq!(args.out_card, Some(PathBuf::from("/tmp/README.md")));
+            }
+            None => panic!("expected HfDailyGate subcommand"),
+        }
     }
 }

@@ -1,4 +1,3 @@
-
 // ============================================================================
 // GH-182: COMPANION FILE HELPERS
 // ============================================================================
@@ -243,7 +242,11 @@ fn split_qkv_weight(
     kv_dim: usize,
     result: &mut BTreeMap<String, (Vec<f32>, Vec<usize>)>,
 ) -> bool {
-    let hidden_dim = if shape.len() >= 2 { shape[1] } else { hidden_size };
+    let hidden_dim = if shape.len() >= 2 {
+        shape[1]
+    } else {
+        hidden_size
+    };
     let q_elements = hidden_size * hidden_dim;
     let kv_elements = kv_dim * hidden_dim;
 
@@ -428,11 +431,39 @@ fn extract_user_metadata(apr_path: &Path) -> UserMetadata {
     UserMetadata::new()
 }
 
+fn dominant_kquant(
+    q4k_count: usize,
+    q5k_count: usize,
+    q6k_count: usize,
+    other_count: usize,
+) -> Option<QuantizationType> {
+    let candidates = [
+        (Some(QuantizationType::Q4K), q4k_count),
+        (Some(QuantizationType::Q5K), q5k_count),
+        (Some(QuantizationType::Q6K), q6k_count),
+        (None, other_count),
+    ];
+    let max_count = candidates.iter().map(|(_, c)| *c).max().unwrap_or(0);
+    if max_count == 0 {
+        return None;
+    }
+    let winners: Vec<Option<QuantizationType>> = candidates
+        .into_iter()
+        .filter(|(_, c)| *c == max_count)
+        .map(|(q, _)| q)
+        .collect();
+    if winners.len() == 1 {
+        winners[0]
+    } else {
+        None
+    }
+}
+
 /// Detect predominant quantization type from an APR file (PMAT-252).
 ///
 /// Reads the tensor index and checks the dtype of 2D weight tensors.
 /// Returns the `QuantizationType` if the majority of weights use a
-/// quantized format (Q4K, Q6K), or `None` for F32/F16 files.
+/// quantized format (Q4K, Q5K, Q6K), or `None` for F32/F16 files.
 pub(crate) fn detect_apr_quantization(apr_path: &Path) -> Option<QuantizationType> {
     use crate::format::v2::{AprV2Reader, TensorDType};
 
@@ -441,33 +472,26 @@ pub(crate) fn detect_apr_quantization(apr_path: &Path) -> Option<QuantizationTyp
 
     // Count dtypes across 2D weight tensors (skip 1D biases/norms)
     let mut q4k_count = 0usize;
+    let mut q5k_count = 0usize;
     let mut q6k_count = 0usize;
     let mut other_count = 0usize;
 
     for name in reader.tensor_names() {
-        if let Some(entry) = reader.get_tensor(name) {
-            if entry.shape.len() >= 2 {
-                match entry.dtype {
-                    TensorDType::Q4K => q4k_count += 1,
-                    TensorDType::Q6K => q6k_count += 1,
-                    _ => other_count += 1,
-                }
-            }
+        let Some(entry) = reader.get_tensor(name) else {
+            continue;
+        };
+        if entry.shape.len() < 2 {
+            continue;
+        }
+        match entry.dtype {
+            TensorDType::Q4K => q4k_count += 1,
+            TensorDType::Q5K => q5k_count += 1,
+            TensorDType::Q6K => q6k_count += 1,
+            _ => other_count += 1,
         }
     }
 
-    let total = q4k_count + q6k_count + other_count;
-    if total == 0 {
-        return None;
-    }
-
-    // If majority of 2D tensors are Q4K, default to Q4K export
-    if q4k_count > q6k_count && q4k_count > other_count {
-        return Some(QuantizationType::Q4K);
-    }
-
-    // Q6K not yet in QuantizationType — treat as no auto-detect
-    None
+    dominant_kquant(q4k_count, q5k_count, q6k_count, other_count)
 }
 
 #[cfg(test)]

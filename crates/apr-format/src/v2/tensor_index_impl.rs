@@ -182,7 +182,10 @@ pub enum TensorDType {
     /// GGUF Q4_K format (GGML type 12, raw super-blocks, ~4.5 bits/weight)
     /// Format: 256-element blocks with super-block scales
     Q4K = 12,
-    /// GGUF Q6_K format (GGML type 14, raw super-blocks, ~6.5 bits/weight)
+    /// GGUF Q5_K format (GGML type 13, raw super-blocks, ~5.5 bits/weight)
+    /// Format: 256-element blocks, 176 bytes per super-block
+    Q5K = 13,
+    /// GGUF Q6_K format (GGML type 14, raw super-blocks, ~6.5625 bits/weight)
     Q6K = 14,
 }
 
@@ -200,6 +203,7 @@ impl std::fmt::Display for TensorDType {
             Self::AprQ4 => "APR_Q4",
             Self::AprQ8 => "APR_Q8",
             Self::Q4K => "Q4_K",
+            Self::Q5K => "Q5_K",
             Self::Q6K => "Q6_K",
         };
         f.write_str(name)
@@ -215,6 +219,10 @@ const _: () = assert!(TensorDType::BF16 as u8 == 30, "BF16 must be GGML type 30"
 const _: () = assert!(
     TensorDType::Q4K as u8 == 12,
     "Q4K must be GGML type 12 (Q4_K)"
+);
+const _: () = assert!(
+    TensorDType::Q5K as u8 == 13,
+    "Q5K must be GGML type 13 (Q5_K)"
 );
 const _: () = assert!(
     TensorDType::Q6K as u8 == 14,
@@ -250,6 +258,7 @@ impl TensorDType {
             8 | 128 => Some(Self::AprQ4),
             9 | 129 => Some(Self::AprQ8),
             12 => Some(Self::Q4K),
+            13 => Some(Self::Q5K),
             14 => Some(Self::Q6K),
             _ => None,
         }
@@ -263,7 +272,7 @@ impl TensorDType {
             Self::F16 | Self::BF16 => 2,
             Self::F64 | Self::I64 => 8,
             Self::I8 | Self::U8 | Self::AprQ8 => 1,
-            Self::AprQ4 | Self::Q4K | Self::Q6K => 0, // Packed/block formats, need special handling
+            Self::AprQ4 | Self::Q4K | Self::Q5K | Self::Q6K => 0, // Packed/block formats, need special handling
         }
     }
 
@@ -282,6 +291,7 @@ impl TensorDType {
             Self::AprQ4 => "q4",
             Self::AprQ8 => "q8",
             Self::Q4K => "q4_k",
+            Self::Q5K => "q5_k",
             Self::Q6K => "q6_k",
         }
     }

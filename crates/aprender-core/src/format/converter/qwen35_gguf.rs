@@ -48,7 +48,9 @@ pub(crate) fn enforce_hybrid_layer_completeness(names: &[&str], num_layers: usiz
         // `*visual.*` and unknown prefixes never satisfy the gate.
         let has = |suffix: &str| {
             let want = format!("layers.{i}.{suffix}");
-            names.iter().any(|n| strip_lm_prefix(n) == Some(want.as_str()))
+            names
+                .iter()
+                .any(|n| strip_lm_prefix(n) == Some(want.as_str()))
         };
         let mixer: Vec<&str> = if has("linear_attn.A_log") {
             QWEN35_LAYER_NAME_MAP
@@ -363,7 +365,8 @@ fn encode(data: &[f32], shape: &[usize], want: GgmlType) -> (GgmlType, Vec<u8>) 
         | GgmlType::MXFP4
         | GgmlType::NVFP4
         | GgmlType::Q1_0
-        | GgmlType::Q2_0 => (
+        | GgmlType::Q2_0
+        | GgmlType::F8_E4M3 => (
             GgmlType::F32,
             data.iter().flat_map(|f| f.to_le_bytes()).collect(),
         ),

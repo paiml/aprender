@@ -121,7 +121,7 @@ impl fmt::Display for GgmlTypeError {
 impl std::error::Error for GgmlTypeError {}
 
 /// The number of id slots upstream defines (`GGML_TYPE_COUNT`).
-pub const GGML_TYPE_COUNT: u32 = 43;
+pub const GGML_TYPE_COUNT: u32 = 44;
 
 // GENERATED ROWS: the `GgmlType` variants and the `TRAITS` table below are
 // emitted from fixtures/ggml_traits.json, which scripts/extract_ggml_traits.sh
@@ -208,14 +208,16 @@ pub enum GgmlType {
     Q1_0 = 41,
     /// `Q2_0` — ggml `q2_0`: `blck_size` 64, `type_size` 18.
     Q2_0 = 42,
+    /// `F8_E4M3` — ggml `f8_e4m3`: `blck_size` 1, `type_size` 1.
+    F8_E4M3 = 43,
 }
 
-/// The ggml tensor-type table, INDEXED BY ID, all 43 slots including the 8 removed.
+/// The ggml tensor-type table, INDEXED BY ID, all 44 slots including the 8 removed.
 ///
 /// Dense so that `TRAITS[t.as_id() as usize]` is the lookup and no id needs a
 /// search. A removed slot carries `family: GgmlFamily::Removed` and upstream's
 /// own zeroes, which is what ggml reports for it.
-pub const TRAITS: [QuantTraits; 43] = [
+pub const TRAITS: [QuantTraits; 44] = [
     QuantTraits {
         name: "F32",
         ggml_name: "f32",
@@ -246,14 +248,14 @@ pub const TRAITS: [QuantTraits; 43] = [
     }, // 3
     QuantTraits {
         name: "Q4_2",
-        ggml_name: "DEPRECATED",
+        ggml_name: "REMOVED",
         blck_size: 0,
         type_size: 0,
         family: GgmlFamily::Removed,
     }, // 4
     QuantTraits {
         name: "Q4_3",
-        ggml_name: "DEPRECATED",
+        ggml_name: "REMOVED",
         blck_size: 0,
         type_size: 0,
         family: GgmlFamily::Removed,
@@ -517,6 +519,13 @@ pub const TRAITS: [QuantTraits; 43] = [
         type_size: 18,
         family: GgmlFamily::Affine,
     }, // 42
+    QuantTraits {
+        name: "F8_E4M3",
+        ggml_name: "f8_e4m3",
+        blck_size: 1,
+        type_size: 1,
+        family: GgmlFamily::Float,
+    }, // 43
 ];
 
 const fn from_id_inner(id: u32) -> Option<GgmlType> {
@@ -556,6 +565,7 @@ const fn from_id_inner(id: u32) -> Option<GgmlType> {
         40 => Some(GgmlType::NVFP4),
         41 => Some(GgmlType::Q1_0),
         42 => Some(GgmlType::Q2_0),
+        43 => Some(GgmlType::F8_E4M3),
         _ => None,
     }
 }
@@ -566,7 +576,7 @@ const fn from_id_inner(id: u32) -> Option<GgmlType> {
 const REMOVED_IDS: [u32; 8] = [4, 5, 31, 32, 33, 36, 37, 38];
 
 /// Every live variant, in id order — the iteration surface for tests and callers.
-pub const ALL: [GgmlType; 35] = [
+pub const ALL: [GgmlType; 36] = [
     GgmlType::F32,
     GgmlType::F16,
     GgmlType::Q4_0,
@@ -602,6 +612,7 @@ pub const ALL: [GgmlType; 35] = [
     GgmlType::NVFP4,
     GgmlType::Q1_0,
     GgmlType::Q2_0,
+    GgmlType::F8_E4M3,
 ];
 
 impl GgmlType {
@@ -772,7 +783,7 @@ const _: () = {
     }
     assert!(
         REMOVED_IDS.len() + ALL.len() == TRAITS.len(),
-        "live + removed != 43"
+        "live + removed != 44"
     );
 };
 

@@ -1,4 +1,3 @@
-
 /// Export to SafeTensors with optional companion files (config.json, tokenizer.json)
 fn export_safetensors_with_companions(
     tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
@@ -32,15 +31,10 @@ fn export_safetensors_with_companions(
             "[PMAT-223] Restoring {} user metadata key(s) to SafeTensors __metadata__",
             user_metadata.len()
         );
-        save_safetensors_with_metadata_typed(
-            output_path,
-            tensors,
-            &user_metadata,
-            original_dtypes,
-        )
-        .map_err(|e| AprenderError::FormatError {
-            message: format!("Failed to export to SafeTensors: {e}"),
-        })?;
+        save_safetensors_with_metadata_typed(output_path, tensors, &user_metadata, original_dtypes)
+            .map_err(|e| AprenderError::FormatError {
+                message: format!("Failed to export to SafeTensors: {e}"),
+            })?;
     }
 
     // GH-182: Write companion files alongside SafeTensors
@@ -200,12 +194,12 @@ fn resolve_gguf_config(
         max_pos: apr_metadata
             .and_then(|m| m.max_position_embeddings)
             .unwrap_or(0),
-        rope_theta: apr_metadata
-            .and_then(|m| m.rope_theta)
-            .unwrap_or_else(|| {
-                let a = apr_metadata.and_then(|m| m.architecture.as_deref()).unwrap_or("unknown");
-                super::export::default_rope_theta_for_architecture(a)
-            }),
+        rope_theta: apr_metadata.and_then(|m| m.rope_theta).unwrap_or_else(|| {
+            let a = apr_metadata
+                .and_then(|m| m.architecture.as_deref())
+                .unwrap_or("unknown");
+            super::export::default_rope_theta_for_architecture(a)
+        }),
         rms_norm_eps: apr_metadata.and_then(|m| m.rms_norm_eps).unwrap_or(1e-6),
         // N-02 (Meyer DbC): 0 when dimensions unknown, not hardcoded 128.
         head_dim: hidden_size.checked_div(num_heads).unwrap_or(0),
@@ -370,7 +364,9 @@ fn build_tokenizer_gguf_metadata(
             let pad_count = vocab_size - deduped.len();
             eprintln!(
                 "[P0-G] Padding tokenizer.ggml.tokens: {} real tokens + {} placeholders = {}",
-                deduped.len(), pad_count, vocab_size
+                deduped.len(),
+                pad_count,
+                vocab_size
             );
             for i in deduped.len()..vocab_size {
                 deduped.push(format!("<|pad_{i}|>"));
@@ -399,14 +395,23 @@ fn build_tokenizer_gguf_metadata(
 }
 
 /// Determine if a tensor needs Conv1D-to-Linear transpose.
-fn needs_conv1d_transpose(gguf_name: &str, name: &str, shape: &[usize], needs_transpose: bool) -> bool {
+fn needs_conv1d_transpose(
+    gguf_name: &str,
+    name: &str,
+    shape: &[usize],
+    needs_transpose: bool,
+) -> bool {
     if !needs_transpose {
         return false;
     }
     let is_weight_2d = shape.len() == 2 && gguf_name.ends_with(".weight");
     let is_embedding = gguf_name == "token_embd.weight" || name.contains("embed_tokens");
     let is_lm_head = gguf_name == "output.weight" || name.contains("lm_head");
-    is_weight_2d && !is_embedding && !is_lm_head && !gguf_name.contains("_norm") && !gguf_name.contains("position_embd")
+    is_weight_2d
+        && !is_embedding
+        && !is_lm_head
+        && !gguf_name.contains("_norm")
+        && !gguf_name.contains("position_embd")
 }
 
 /// Transpose a 2D tensor from Conv1D [rows, cols] to Linear [cols, rows].
@@ -451,48 +456,48 @@ fn to_gguf_shape(shape: &[usize]) -> Vec<u64> {
 /// is acceptable for the v1 stack-existence-proof ship (SPEC §88) since
 /// the alternative is "broken artifact." Future enhancement: investigate
 /// Q4_0 (block=32) for these tensors — would give ~1.0 GB output.
-fn encode_gguf_data(
+/// Encode one tensor for GGUF export using the requested K-quant format (`Q4_K`, `Q5_K`, `Q6_K`),
+/// falling back to F32 for embeddings, lm_head, 1-D tensors, or matrices with `K % 256 != 0`.
+fn encode_gguf_data_with_kquant(
     data: &[f32],
     shape: &[usize],
     gguf_name: &str,
     name: &str,
-    use_q4k: bool,
+    k_quant: Option<crate::format::gguf::GgmlType>,
 ) -> (crate::format::gguf::GgmlType, Vec<u8>) {
     use crate::format::gguf::GgmlType;
 
     let is_embedding = gguf_name == "token_embd.weight" || name.contains("embed_tokens");
     let is_lm_head = gguf_name == "output.weight" || name.contains("lm_head");
 
-    let q4k_compatible = use_q4k
+    let kquant_compatible = k_quant.is_some()
         && shape.len() == 2
         && data.len() >= 256
         && !is_embedding
         && !is_lm_head
-        // Defect 2 fix: Q4_K block_size=256 requires K % 256 == 0
+        // Defect 2 fix: K-quant block_size=256 requires K % 256 == 0
         && shape[1] % 256 == 0;
 
-    if q4k_compatible {
-        // PMAT-690 defect 3 (2026-05-17): pass APR-native row-major shape
-        // [rows=out, cols=in=K] to quantize_q4_k_matrix. The function pads
-        // along cols when cols is not 256-divisible. Previously we swapped
-        // to [in, out] which made the function pad along the OUT dim and
-        // slice data with wrong stride, producing transposed bytes with the
-        // wrong total length. llama-cpp expects bytes laid out as
-        // `out` super-block-rows of `in/256` blocks each → exactly what
-        // we get when passing shape directly (no swap).
-        let q4k_bytes = super::quantize_q4_k_matrix(data, shape);
-        (GgmlType::Q4K, q4k_bytes)
+    if let (true, Some(target)) = (kquant_compatible, k_quant) {
+        match target {
+            GgmlType::Q4K => (GgmlType::Q4K, super::quantize_q4_k_matrix(data, shape)),
+            GgmlType::Q5K => (GgmlType::Q5K, super::quantize_q5_k_matrix(data, shape)),
+            GgmlType::Q6K => (GgmlType::Q6K, super::quantize_q6_k_matrix(data, shape)),
+            _ => {
+                let f32_bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
+                (GgmlType::F32, f32_bytes)
+            }
+        }
     } else {
-        if use_q4k && shape.len() == 2 && data.len() >= 256 && !is_embedding && !is_lm_head {
-            // Q4_K was requested but tensor isn't Q4_K-compatible — log
-            // the fallback so operators can see which tensors inflated
-            // file size and why.
-            eprintln!(
-                "[GGUF-EXPORT-Q4K-FALLBACK] {} (shape [{}, {}]) — \
-                 K={} not divisible by 256; falling back to F32 \
-                 (llama.cpp Q4_K block-size requirement, defect 2 fix)",
-                gguf_name, shape[0], shape[1], shape[1]
-            );
+        if let Some(target) = k_quant {
+            if shape.len() == 2 && data.len() >= 256 && !is_embedding && !is_lm_head {
+                eprintln!(
+                    "[GGUF-EXPORT-KQUANT-FALLBACK] {} (shape [{}, {}]) — \
+                     K={} not divisible by 256; falling back from {:?} to F32 \
+                     (llama.cpp 256-element super-block requirement, defect 2 fix)",
+                    gguf_name, shape[0], shape[1], shape[1], target
+                );
+            }
         }
         let f32_bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
         (GgmlType::F32, f32_bytes)
@@ -540,11 +545,24 @@ fn export_to_gguf(
 
     eprintln!(
         "[GGUF-EXPORT-001] Writing {} metadata keys (arch={}, layers={}, heads={}/{}kv, hidden={})",
-        metadata.len(), cfg.arch, cfg.num_layers, cfg.num_heads, cfg.num_kv_heads, cfg.hidden_size
+        metadata.len(),
+        cfg.arch,
+        cfg.num_layers,
+        cfg.num_heads,
+        cfg.num_kv_heads,
+        cfg.hidden_size
     );
 
     let mapper = build_gguf_mapper(&cfg.arch);
-    let use_q4k = matches!(quantize, Some(QuantizationType::Q4K | QuantizationType::Int4));
+    let k_quant = match quantize {
+        Some(QuantizationType::Q4K | QuantizationType::Int4) => {
+            Some(crate::format::gguf::GgmlType::Q4K)
+        }
+        Some(QuantizationType::Q5K) => Some(crate::format::gguf::GgmlType::Q5K),
+        Some(QuantizationType::Q6K) => Some(crate::format::gguf::GgmlType::Q6K),
+        _ => None,
+    };
+    let use_q4k = k_quant == Some(crate::format::gguf::GgmlType::Q4K);
     let needs_transpose = mapper.needs_transpose();
 
     let gguf_tensors: Vec<GgufTensor> = tensors
@@ -552,16 +570,28 @@ fn export_to_gguf(
         .filter_map(|(name, (data, shape))| {
             let gguf_name = mapper.map_name(name)?;
 
-            let (effective_data, effective_shape) = if needs_conv1d_transpose(&gguf_name, name, shape, needs_transpose) {
-                transpose_2d(data, shape[0], shape[1])
-            } else {
-                (data.clone(), shape.clone())
-            };
+            let (effective_data, effective_shape) =
+                if needs_conv1d_transpose(&gguf_name, name, shape, needs_transpose) {
+                    transpose_2d(data, shape[0], shape[1])
+                } else {
+                    (data.clone(), shape.clone())
+                };
 
             let gguf_shape = to_gguf_shape(&effective_shape);
-            let (dtype, bytes) = encode_gguf_data(&effective_data, &effective_shape, &gguf_name, name, use_q4k);
+            let (dtype, bytes) = encode_gguf_data_with_kquant(
+                &effective_data,
+                &effective_shape,
+                &gguf_name,
+                name,
+                k_quant,
+            );
 
-            Some(GgufTensor { name: gguf_name, shape: gguf_shape, dtype, data: bytes })
+            Some(GgufTensor {
+                name: gguf_name,
+                shape: gguf_shape,
+                dtype,
+                data: bytes,
+            })
         })
         .collect();
 
@@ -784,18 +814,19 @@ mod q4k_divisibility_tests {
         // After GGUF mapping the inner (K) dim is hidden=896, NOT divisible.
         let shape = vec![4864, 896];
         let data = vec![0.0_f32; 4864 * 896];
-        let (dtype, bytes) =
-            encode_gguf_data(&data, &shape, "blk.0.ffn_gate.weight", "mlp.gate_proj.weight", true);
+        let (dtype, bytes) = encode_gguf_data(
+            &data,
+            &shape,
+            "blk.0.ffn_gate.weight",
+            "mlp.gate_proj.weight",
+            true,
+        );
         assert_eq!(
             dtype,
             GgmlType::F32,
             "K=896 not divisible by 256 — must fall back to F32"
         );
-        assert_eq!(
-            bytes.len(),
-            4864 * 896 * 4,
-            "F32 byte count = elements * 4"
-        );
+        assert_eq!(bytes.len(), 4864 * 896 * 4, "F32 byte count = elements * 4");
     }
 
     #[test]
@@ -822,8 +853,13 @@ mod q4k_divisibility_tests {
         // Exact block boundary [128, 256] — K=256 divides itself once.
         let shape = vec![128, 256];
         let data = vec![0.0_f32; 128 * 256];
-        let (dtype, _bytes) =
-            encode_gguf_data(&data, &shape, "blk.0.attn_q.weight", "self_attn.q_proj.weight", true);
+        let (dtype, _bytes) = encode_gguf_data(
+            &data,
+            &shape,
+            "blk.0.attn_q.weight",
+            "self_attn.q_proj.weight",
+            true,
+        );
         assert_eq!(
             dtype,
             GgmlType::Q4K,
@@ -842,8 +878,7 @@ mod q4k_divisibility_tests {
             ("self_attn.o_proj.weight", vec![896_usize, 896]),
         ] {
             let data = vec![0.0_f32; shape[0] * shape[1]];
-            let (dtype, _bytes) =
-                encode_gguf_data(&data, shape, "blk.0.attn_q.weight", name, true);
+            let (dtype, _bytes) = encode_gguf_data(&data, shape, "blk.0.attn_q.weight", name, true);
             assert_eq!(
                 dtype,
                 GgmlType::F32,
@@ -871,8 +906,13 @@ mod q4k_divisibility_tests {
         // When the user didn't ask for Q4_K, no quantization regardless of shape.
         let shape = vec![896, 4864]; // divisible — would Q4_K with use_q4k=true
         let data = vec![0.0_f32; 896 * 4864];
-        let (dtype, _) =
-            encode_gguf_data(&data, &shape, "blk.0.ffn_down.weight", "mlp.down_proj.weight", false);
+        let (dtype, _) = encode_gguf_data(
+            &data,
+            &shape,
+            "blk.0.ffn_down.weight",
+            "mlp.down_proj.weight",
+            false,
+        );
         assert_eq!(dtype, GgmlType::F32, "use_q4k=false → always F32");
     }
 

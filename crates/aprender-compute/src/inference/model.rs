@@ -580,7 +580,8 @@ fn load_f32_or_dequant_tensor(
         | GgmlType::MXFP4
         | GgmlType::NVFP4
         | GgmlType::Q1_0
-        | GgmlType::Q2_0 => {
+        | GgmlType::Q2_0
+        | GgmlType::F8_E4M3 => {
             eprintln!(
                 "  WARNING: tensor '{name}' has unsupported dtype {:?}, using zeros",
                 info.dtype
@@ -684,7 +685,8 @@ fn load_weight_matrix(
         | GgmlType::MXFP4
         | GgmlType::NVFP4
         | GgmlType::Q1_0
-        | GgmlType::Q2_0 => {
+        | GgmlType::Q2_0
+        | GgmlType::F8_E4M3 => {
             eprintln!("  WARNING: tensor '{name}' dtype {:?} unsupported, using zeros", info.dtype);
             Ok(WeightMatrix::F32 { data: vec![0.0f32; n_elements], rows: out_dim })
         }
@@ -818,7 +820,8 @@ fn to_f32_from_any(data: &[u8], dtype: GgmlType, n_elements: usize) -> Vec<f32> 
         | GgmlType::MXFP4
         | GgmlType::NVFP4
         | GgmlType::Q1_0
-        | GgmlType::Q2_0 => {
+        | GgmlType::Q2_0
+        | GgmlType::F8_E4M3 => {
             // For quantized norms (shouldn't happen), return zeros
             vec![0.0f32; n_elements]
         }
