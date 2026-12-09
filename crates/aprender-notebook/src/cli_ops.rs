@@ -20,7 +20,9 @@
 //! followed by a newline. A report whose strings cannot be canonicalised is refused as
 //! [`ExitCode::InputUnusable`] with a one-line JSON error, never printed unhashed.
 //!
-//! Contract ids are not indexed by these commands, so `NB-CONTRACT-001` is not checked here.
+//! Contract ids are checked (`NB-CONTRACT-001`) whenever the caller passes `Some(ids)` to
+//! [`run_comply_with_contracts`] (or `None` to skip contract-id indexing when no contract
+//! registry is loaded).
 
 use crate::audit::{comply, lint, score, ComplyConfig, VerifyOutcome};
 use crate::engine::{Plan, PlannedStep};
@@ -158,6 +160,7 @@ pub fn run_score(yaml: &str, registry: &Registry, fmt: OutputFormat) -> CommandO
 
 /// `apr notebook comply`: every failing gate part, against `config` and `verify`.
 ///
+/// Convenience wrapper for [`run_comply_with_contracts`] with `contract_ids = None`.
 /// Exits `0` only when every part passes, `5` otherwise. The record is empty, so every
 /// `external` step fails its record part.
 #[must_use]
@@ -168,13 +171,29 @@ pub fn run_comply(
     verify: VerifyOutcome<'_>,
     fmt: OutputFormat,
 ) -> CommandOutcome {
+    run_comply_with_contracts(yaml, registry, None, config, verify, fmt)
+}
+
+/// `apr notebook comply` with an optional known-contract id set (`NB-CONTRACT-001`).
+///
+/// When `contract_ids` is `Some`, every contract id cited on a step (`step.contracts`) must
+/// appear in the set; unknown ids fail the `shapes` part with `NB-CONTRACT-001`.
+#[must_use]
+pub fn run_comply_with_contracts(
+    yaml: &str,
+    registry: &Registry,
+    contract_ids: Option<&BTreeSet<String>>,
+    config: &ComplyConfig,
+    verify: VerifyOutcome<'_>,
+    fmt: OutputFormat,
+) -> CommandOutcome {
     let nb = match parse(yaml, fmt) {
         Ok(nb) => nb,
         Err(outcome) => return outcome,
     };
     let ctx = CheckContext {
         registry,
-        contract_ids: None,
+        contract_ids,
     };
     let report = comply(&nb, ctx, &[], verify, config, &BTreeMap::new());
     render(&report, fmt)
@@ -427,19 +446,40 @@ steps:
         }
     }
 
+    fn verified_ok() -> VerifyReport {
+        VerifyReport {
+            head: "h".into(),
+            ..VerifyReport::default()
+        }
+    }
+
+    fn failed_parts(value: &Value) -> BTreeSet<&str> {
+        value["failures"]
+            .as_array()
+            .expect("failures array")
+            .iter()
+            .map(|f| f["part"].as_str().expect("part string"))
+            .collect()
+    }
+
     #[test]
     fn comply_reports_a_shape_violation_as_a_failed_part() {
         let registry = registry();
-        let verified = VerifyReport::default();
+        let verified = verified_ok();
         let out = run_comply(
             UNKNOWN_PRIMITIVE,
             &registry,
             &floor_zero(),
             VerifyOutcome::Report(&verified),
-            OutputFormat::Text,
+            OutputFormat::Json,
         );
         assert_eq!(out.exit_code, ExitCode::GateRejected);
-        assert!(out.stdout.contains("shapes"), "{}", out.stdout);
+        let value = parsed(&out.stdout);
+        assert_eq!(value["report"], "comply");
+        assert_eq!(value["ok"], false);
+        let parts = failed_parts(&value);
+        assert!(parts.contains("shapes"), "{value}");
+        assert!(!parts.contains("verify"), "{value}");
     }
 
     #[test]
@@ -457,16 +497,20 @@ steps:
     #[test]
     fn inert_step_fails_comply_and_names_the_lint_part() {
         let registry = registry();
-        let verified = VerifyReport::default();
+        let verified = verified_ok();
         let out = run_comply(
             INERT,
             &registry,
             &floor_zero(),
             VerifyOutcome::Report(&verified),
-            OutputFormat::Text,
+            OutputFormat::Json,
         );
         assert_eq!(out.exit_code, ExitCode::GateRejected);
-        assert!(out.stdout.contains("lint"), "{}", out.stdout);
+        let value = parsed(&out.stdout);
+        let parts = failed_parts(&value);
+        assert!(parts.contains("lint"), "{value}");
+        assert!(!parts.contains("shapes"), "{value}");
+        assert!(!parts.contains("verify"), "{value}");
     }
 
     #[test]
@@ -482,22 +526,151 @@ steps:
         assert_eq!(out.exit_code, ExitCode::GateRejected);
         let value = parsed(&out.stdout);
         assert_eq!(value["report"], "comply");
-        assert!(out.stdout.contains("verify"), "{}", out.stdout);
+        assert_eq!(failed_parts(&value), BTreeSet::from(["verify"]), "{value}");
     }
 
     #[test]
     fn comply_fails_the_score_part_below_the_floor() {
         let registry = registry();
-        let verified = VerifyReport::default();
+        let verified = verified_ok();
         let out = run_comply(
             PROSE,
             &registry,
             &ComplyConfig::default(),
             VerifyOutcome::Report(&verified),
-            OutputFormat::Text,
+            OutputFormat::Json,
         );
         assert_eq!(out.exit_code, ExitCode::GateRejected);
-        assert!(out.stdout.contains("score"), "{}", out.stdout);
+        let value = parsed(&out.stdout);
+        assert_eq!(failed_parts(&value), BTreeSet::from(["score"]), "{value}");
+    }
+
+    #[test]
+    fn comply_with_contracts_enforces_nb_contract_001() {
+        let registry = registry();
+        let verified = verified_ok();
+        let cited_nb = r"
+notebook: cited
+version: 1
+state: draft
+inputs:
+  - { id: raw, path: raw.bin }
+steps:
+  - id: copy
+    primitive: t.copy
+    with: { src: inputs.raw }
+    outputs: [ { id: out } ]
+    contracts: [T-COPY-001]
+";
+        let empty = BTreeSet::new();
+        let failed = run_comply_with_contracts(
+            cited_nb,
+            &registry,
+            Some(&empty),
+            &floor_zero(),
+            VerifyOutcome::Report(&verified),
+            OutputFormat::Json,
+        );
+        assert_eq!(failed.exit_code, ExitCode::GateRejected, "{failed:?}");
+        let value = parsed(&failed.stdout);
+        assert_eq!(failed_parts(&value), BTreeSet::from(["shapes"]), "{value}");
+        assert!(
+            failed.stdout.contains("NB-CONTRACT-001"),
+            "{}",
+            failed.stdout
+        );
+
+        let known = BTreeSet::from(["T-COPY-001".to_string()]);
+        let ok = run_comply_with_contracts(
+            cited_nb,
+            &registry,
+            Some(&known),
+            &floor_zero(),
+            VerifyOutcome::Report(&verified),
+            OutputFormat::Json,
+        );
+        assert_eq!(ok.exit_code, ExitCode::Pass, "{ok:?}");
+    }
+
+    #[test]
+    fn external_only_shape_violation_exits_not_implemented() {
+        let registry = registry();
+        let external_nb = r#"
+notebook: ext-demo
+version: 1
+state: draft
+steps:
+  - id: ext
+    external: { tool: samtools, argv: ["view"], version: "1.20" }
+"#;
+        for fmt in FORMATS {
+            for out in [
+                run_lint(external_nb, &registry, fmt),
+                run_score(external_nb, &registry, fmt),
+                run_plan(external_nb, &registry, fmt),
+            ] {
+                assert_eq!(out.exit_code, ExitCode::NotImplemented, "{out:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn render_refuses_non_nfc_json_with_input_unusable_error_json() {
+        let registry = registry();
+        // NFD "e\u{0301}" in a step id causes JCS canonicalisation to refuse with NotNfc.
+        let nfd_nb = "notebook: nfd-demo\nversion: 1\nstate: draft\nsteps:\n  - id: \"cafe\u{0301}\"\n    prose: hello\n";
+        let out = run_plan(nfd_nb, &registry, OutputFormat::Json);
+        assert_eq!(out.exit_code, ExitCode::InputUnusable, "{out:?}");
+        let value = parsed(&out.stdout);
+        assert!(
+            value["error"].as_str().is_some_and(|e| e.contains("NFC")),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn plan_records_step_to_step_dependencies_in_json_and_ignores_non_ref_params() {
+        let mut reg = registry();
+        let copy_with_label = r"
+primitive: t.tag
+binds: t::tag
+provider: owned
+params:
+  src: { type: ref }
+  label: { type: string }
+outputs:
+  out: { kind: blob, compare: bytes }
+wasm_replay: exact
+contracts: [T-TAG-001]
+";
+        reg.register(PrimitiveManifest::from_yaml_str(copy_with_label).expect("manifest"))
+            .expect("register");
+        let chained = r"
+notebook: chain-demo
+version: 1
+state: draft
+inputs:
+  - { id: raw, path: raw.bin }
+steps:
+  - id: intro
+    prose: Step zero.
+  - id: first
+    primitive: t.copy
+    with: { src: inputs.raw }
+    outputs: [ { id: out } ]
+  - id: second
+    primitive: t.tag
+    with: { src: first.out, label: intro.ignored }
+    outputs: [ { id: out } ]
+";
+        let out = run_plan(chained, &reg, OutputFormat::Json);
+        assert_eq!(out.exit_code, ExitCode::Pass, "{out:?}");
+        let value = parsed(&out.stdout);
+        let steps = value["steps"].as_array().expect("steps array");
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[1]["deps"], serde_json::json!([]));
+        assert_eq!(steps[2]["deps"], serde_json::json!([1]));
+        assert_eq!(steps[2]["refs"], serde_json::json!(["first.out"]));
     }
 
     #[test]
