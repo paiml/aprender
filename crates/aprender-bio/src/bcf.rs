@@ -22,20 +22,20 @@
 //!
 //! Memory-model & zero-width amplification bound: [`read_bcf`] is an eager
 //! in-memory parser ([`bgzf::decompress`] materializes the full payload, and
-//! non-zero-width elements expand 1..4 payload bytes to a 32-byte [`BcfValue`]
-//! slot across alleles, INFO, and FORMAT; callers reading untrusted input
-//! should bound compressed/decompressed size externally). For zero-width
-//! FORMAT fields (which consume 0 payload bytes per sample and would otherwise
-//! allow unbounded `2^24`-slot allocation per ~37-byte record), each record
-//! gets [`ZERO_WIDTH_FREE_PER_RECORD`] (`64`) uncharged zero-width slots
-//! (at most 2 KiB per >=32-byte record, matching non-zero-width payload
-//! scaling) and any per-record zero-width slots above `64` draw from a shared
-//! **file-wide** pool of [`MAX_ZERO_WIDTH_SAMPLES`] (`262_144`, ~8 MiB)
-//! enforced symmetrically on read and write. Ordinary many-record files
-//! (e.g., 100,000 records x <=64 samples) charge zero to the excess pool and
-//! always succeed, while both single-record and multi-record zero-width bombs
-//! are bounded to `O(payload_len) + ~8 MiB` and refused with
-//! `BIO_ERR_BCF_LIMIT`.
+//! non-zero-width elements across alleles, INFO, and FORMAT expand 1..4 payload
+//! bytes into a 32-byte [`BcfValue`] slot plus a per-sample/per-field heap
+//! `Vec`/`String` allocation; callers reading untrusted input should bound
+//! compressed/decompressed size externally). For zero-width FORMAT fields
+//! (which consume 0 payload bytes per sample and would otherwise allow
+//! unbounded `2^24`-slot allocation per ~37-byte record), each record gets
+//! [`ZERO_WIDTH_FREE_PER_RECORD`] (`64`) uncharged zero-width slots (at most
+//! ~2 KiB of 32-byte [`BcfValue`] slots per >=32-byte record) and any
+//! per-record zero-width slots above `64` draw from a shared **file-wide** pool
+//! of [`MAX_ZERO_WIDTH_SAMPLES`] (`262_144`, ~8 MiB) enforced symmetrically on
+//! read and write. Ordinary many-record files (e.g., 100,000 records x <=64
+//! samples) charge zero to the excess pool and always succeed, while both
+//! single-record and multi-record zero-width bombs are bounded to
+//! `O(payload_len) + ~8 MiB` and refused with `BIO_ERR_BCF_LIMIT`.
 
 use crate::bgzf::{self, BgzfError};
 use std::fmt;
@@ -454,21 +454,16 @@ fn read_overflow(cur: &mut Cursor<'_>) -> Result<usize, BcfError> {
     let at = cur.offset();
     let [byte] = cur.array::<1>()?;
     let ty = byte & 0x0F;
-    if byte >> 4 != 1 || !matches!(ty, TYPE_INT8 | TYPE_INT16 | TYPE_INT32) {
+    if byte >> 4 != 1 {
         return Err(malformed(at, E_OVERFLOW));
     }
-    let raw = cur.take(byte_count(ty, 1, 1, at)?)?;
-    let n = scalar_int(ty, raw).ok_or_else(|| malformed(at, E_OVERFLOW))?;
+    let n = match ty {
+        TYPE_INT8 => i64::from(i8::from_le_bytes(cur.array()?)),
+        TYPE_INT16 => i64::from(i16::from_le_bytes(cur.array()?)),
+        TYPE_INT32 => i64::from(i32::from_le_bytes(cur.array()?)),
+        _ => return Err(malformed(at, E_OVERFLOW)),
+    };
     usize::try_from(n).map_err(|_| malformed(at, E_LENGTH))
-}
-
-fn scalar_int(ty: u8, raw: &[u8]) -> Option<i64> {
-    match (ty, raw) {
-        (TYPE_INT8, [a]) => Some(i64::from(i8::from_le_bytes([*a]))),
-        (TYPE_INT16, [a, b]) => Some(i64::from(i16::from_le_bytes([*a, *b]))),
-        (TYPE_INT32, [a, b, c, d]) => Some(i64::from(i32::from_le_bytes([*a, *b, *c, *d]))),
-        _ => None,
-    }
 }
 
 /// Reads one typed value.
@@ -675,6 +670,17 @@ fn charge_zero_width(
     Ok(())
 }
 
+fn empty_value(ty: u8) -> BcfValue {
+    match ty {
+        TYPE_INT8 => BcfValue::Int8(Vec::new()),
+        TYPE_INT16 => BcfValue::Int16(Vec::new()),
+        TYPE_INT32 => BcfValue::Int32(Vec::new()),
+        TYPE_FLOAT => BcfValue::Float(Vec::new()),
+        TYPE_CHAR => BcfValue::String(String::new()),
+        _ => BcfValue::Missing,
+    }
+}
+
 /// Reads one FORMAT field's shared descriptor and then each sample's vector.
 fn read_samples(
     cur: &mut Cursor<'_>,
@@ -689,9 +695,7 @@ fn read_samples(
     if per_sample == 0 {
         charge_zero_width(record_used, file_excess, n_sample)
             .map_err(|code| malformed(at, code))?;
-        return (0..n_sample)
-            .map(|_| decode(ty, &[]).map_err(|code| malformed(at, code)))
-            .collect();
+        return Ok(vec![empty_value(ty); n_sample]);
     }
     data.chunks_exact(per_sample)
         .enumerate()
@@ -1386,10 +1390,27 @@ mod tests {
             E_TRUNCATED
         );
 
-        // Non-UTF-8 TYPE_CHAR string returns E_STRING, unknown type hits defensive Err/None.
+        // Non-UTF-8 TYPE_CHAR string returns E_STRING, unknown type returns E_TYPE.
         assert_eq!(decode(TYPE_CHAR, &[0xFF]), Err(E_STRING));
         assert_eq!(decode(0x04, &[]), Err(E_TYPE));
-        assert_eq!(scalar_int(0x04, &[]), None);
+
+        // Pin all 8 VCFv4.3 §6.3.3 sentinel constants to exact literal bit patterns.
+        assert_eq!(INT8_MISSING.to_le_bytes(), [0x80]);
+        assert_eq!(INT8_END_OF_VECTOR.to_le_bytes(), [0x81]);
+        assert_eq!(INT16_MISSING.to_le_bytes(), [0x00, 0x80]);
+        assert_eq!(INT16_END_OF_VECTOR.to_le_bytes(), [0x01, 0x80]);
+        assert_eq!(INT32_MISSING.to_le_bytes(), [0x00, 0x00, 0x00, 0x80]);
+        assert_eq!(INT32_END_OF_VECTOR.to_le_bytes(), [0x01, 0x00, 0x00, 0x80]);
+        assert_eq!(FLOAT_MISSING_BITS, 0x7F80_0001);
+        assert_eq!(FLOAT_END_OF_VECTOR_BITS, 0x7F80_0002);
+
+        // Cover every zero-width empty_value type variant.
+        assert_eq!(empty_value(TYPE_MISSING), BcfValue::Missing);
+        assert_eq!(empty_value(TYPE_INT8), BcfValue::Int8(Vec::new()));
+        assert_eq!(empty_value(TYPE_INT16), BcfValue::Int16(Vec::new()));
+        assert_eq!(empty_value(TYPE_INT32), BcfValue::Int32(Vec::new()));
+        assert_eq!(empty_value(TYPE_FLOAT), BcfValue::Float(Vec::new()));
+        assert_eq!(empty_value(TYPE_CHAR), BcfValue::String(String::new()));
 
         // Width-bound helpers reject values above their on-disk widths with E_LIMIT
         // (using u64 inputs so 32-bit targets never overflow usize).
