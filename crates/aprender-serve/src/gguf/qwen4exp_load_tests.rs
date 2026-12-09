@@ -1231,7 +1231,7 @@ fn fuzz_random(keys: &[String], rounds: usize) -> Vec<String> {
     let mut failures = Vec::new();
     for round in 0..rounds {
         let mut f = fixture();
-        for _ in 0..1 + xorshift(&mut seed) % 4 {
+        for _ in 0..=(xorshift(&mut seed) % 4) {
             let key = &keys[(xorshift(&mut seed) % keys.len() as u64) as usize];
             f.kv(key, Kv::U64(fuzz_value(&mut seed)));
         }
