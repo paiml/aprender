@@ -11,4 +11,4 @@ Current surface (`src/seq.rs`):
 - `bam::read_bam` / `bam::write_bam` / `bam::BamReader` / `bam::BamWriter`: strict BAM v1 binary read/write over BGZF (SAMv1 §4.2 — header text, reference dictionary, 4-bit sequence nibbles, 9 CIGAR ops, quality absence, typed auxiliary tags `A`/`c`/`C`/`s`/`S`/`i`/`I`/`f`/`Z`/`H`/`B`) (`BIO-BAM-001`).
 - `kmer::canonical_kmers`: canonical k-mer values (`min(w, revcomp(w))`, `1 <= k <= 31`) per unmasked window, with a count of skipped masked windows (`BIO-KMER-001`).
 
-This crate is not published (`publish = false`). It is part of the monorepo: https://github.com/paiml/aprender
+This crate is published to crates.io as part of the aprender release (`apr bio` in `apr-cli` depends on it). It is part of the monorepo: https://github.com/paiml/aprender
