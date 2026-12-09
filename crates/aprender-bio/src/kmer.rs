@@ -71,6 +71,20 @@ pub fn canonical_kmers(seq: &[u8], k: u32) -> Result<CanonicalKmers, KmerError> 
     Ok(CanonicalKmers { values, skipped })
 }
 
+/// Like [`canonical_kmers`], but first ASCII-uppercases `a`, `c`, `g`, `t`
+/// and `n`. Every other byte is passed through unchanged, so the packer still
+/// refuses anything outside the grammar.
+pub fn canonical_kmers_fold_case(seq: &[u8], k: u32) -> Result<CanonicalKmers, KmerError> {
+    let folded: Vec<u8> = seq
+        .iter()
+        .map(|&b| match b {
+            b'a' | b'c' | b'g' | b't' | b'n' => b.to_ascii_uppercase(),
+            other => other,
+        })
+        .collect();
+    canonical_kmers(&folded, k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +161,51 @@ mod tests {
                 offset: 2,
                 byte: b'X'
             }))
+        );
+    }
+
+    #[test]
+    fn fold_case_matches_the_uppercase_sequence() {
+        let folded = canonical_kmers_fold_case(b"acgtac", 3).expect("valid k and sequence");
+        let upper = canonical_kmers(b"ACGTAC", 3).expect("valid k and sequence");
+        assert_eq!(folded, upper);
+    }
+
+    #[test]
+    fn unfolded_lowercase_is_masked_and_every_window_skipped() {
+        let got = canonical_kmers(b"acgtac", 3).expect("lowercase is in the grammar");
+        assert_eq!(got.skipped, 4);
+        assert!(got.values.is_empty());
+    }
+
+    #[test]
+    fn fold_case_keeps_n_masked_and_counted() {
+        // Windows: AN masked, nC masked (folded N), CG ok (palindrome, value 6).
+        let got = canonical_kmers_fold_case(b"AnCG", 2).expect("N is in the grammar");
+        assert_eq!(got.values, vec![6]);
+        assert_eq!(got.skipped, 2);
+    }
+
+    #[test]
+    fn fold_case_still_refuses_bytes_outside_the_grammar() {
+        assert_eq!(
+            canonical_kmers_fold_case(b"acXgt", 2),
+            Err(KmerError::Seq(SeqError::NotInGrammar {
+                offset: 2,
+                byte: b'X'
+            }))
+        );
+    }
+
+    #[test]
+    fn fold_case_refuses_k_outside_one_to_thirty_one() {
+        assert_eq!(
+            canonical_kmers_fold_case(b"acgt", 0),
+            Err(KmerError::WidthUnsupported { k: 0 })
+        );
+        assert_eq!(
+            canonical_kmers_fold_case(b"acgt", 32),
+            Err(KmerError::WidthUnsupported { k: 32 })
         );
     }
 

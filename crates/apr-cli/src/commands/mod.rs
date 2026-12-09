@@ -24,6 +24,8 @@ pub(crate) mod awq_classifier;
 pub(crate) mod awq_lint;
 pub mod beat_run;
 pub mod bench;
+/// BIO-CLI-001: `apr bio`, routing onto `aprender_bio::cli_ops`.
+pub(crate) mod bio;
 pub(crate) mod blob_gc;
 pub mod canary;
 pub mod capability;
