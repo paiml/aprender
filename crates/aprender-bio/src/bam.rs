@@ -51,6 +51,8 @@ const MAX_CIGAR_LEN: u32 = (1 << 28) - 1;
 const FIXED_RECORD_LEN: u32 = 32;
 /// Quality byte that marks a whole quality string as absent.
 const QUAL_ABSENT: u8 = 0xFF;
+/// Default ceiling on one record's `block_size` (BIO-ALLOC-001: 64 MiB).
+pub const DEFAULT_MAX_RECORD_BYTES: u32 = 67_108_864;
 
 /// A refusal or failure while reading or writing BAM.
 #[derive(Debug)]
@@ -172,6 +174,13 @@ pub enum BamError {
         /// The offending final packed byte.
         byte: u8,
     },
+    /// A record's `block_size` exceeds the read limit (BIO-ALLOC-001).
+    RecordTooLarge {
+        /// The declared block size.
+        block_size: u32,
+        /// The limit in force.
+        limit: u32,
+    },
 }
 
 impl fmt::Display for BamError {
@@ -272,6 +281,10 @@ impl fmt::Display for BamError {
             Self::InvalidSeqPad { byte } => write!(
                 f,
                 "BIO_ERR_BAM_SEQ_PAD: odd sequence has non-zero low pad nibble in {byte:#04x}"
+            ),
+            Self::RecordTooLarge { block_size, limit } => write!(
+                f,
+                "BIO_ERR_RECORD_TOO_LARGE: block_size {block_size} exceeds limit {limit}"
             ),
         }
     }
@@ -441,7 +454,18 @@ pub enum AuxArray {
 /// Returns [`BamError::Bgzf`] for a stream BGZF refuses, and the layout variants
 /// for a payload that is not well-formed BAM.
 pub fn read_bam(bytes: &[u8]) -> Result<Bam, BamError> {
-    parse_payload(&bgzf::decompress(bytes)?)
+    read_bam_with_limit(bytes, DEFAULT_MAX_RECORD_BYTES)
+}
+
+/// Decodes a BGZF-framed BAM file, refusing any record whose `block_size` exceeds
+/// `max_record_bytes` before its bytes are taken.
+///
+/// # Errors
+///
+/// Returns [`BamError::RecordTooLarge`] for an oversized record, [`BamError::Bgzf`]
+/// for a stream BGZF refuses, and the layout variants for a malformed payload.
+pub fn read_bam_with_limit(bytes: &[u8], max_record_bytes: u32) -> Result<Bam, BamError> {
+    parse_payload_with_limit(&bgzf::decompress(bytes)?, max_record_bytes)
 }
 
 /// Encodes `bam` as a BGZF-framed BAM file, ending with the BGZF EOF block.
@@ -595,10 +619,15 @@ impl<'a> Cursor<'a> {
     }
 }
 
+#[cfg(test)]
 fn parse_payload(payload: &[u8]) -> Result<Bam, BamError> {
+    parse_payload_with_limit(payload, DEFAULT_MAX_RECORD_BYTES)
+}
+
+fn parse_payload_with_limit(payload: &[u8], max_record_bytes: u32) -> Result<Bam, BamError> {
     let mut cur = Cursor::new(payload);
     let header = read_header(&mut cur)?;
-    let records = read_records(&mut cur, header.references.len())?;
+    let records = read_records(&mut cur, header.references.len(), max_record_bytes)?;
     Ok(Bam { header, records })
 }
 
@@ -623,10 +652,20 @@ fn read_reference(cur: &mut Cursor<'_>) -> Result<BamRef, BamError> {
     Ok(BamRef { name, length })
 }
 
-fn read_records(cur: &mut Cursor<'_>, n_ref: usize) -> Result<Vec<BamRecord>, BamError> {
+fn read_records(
+    cur: &mut Cursor<'_>,
+    n_ref: usize,
+    max_record_bytes: u32,
+) -> Result<Vec<BamRecord>, BamError> {
     let mut records = Vec::new();
     while !cur.is_empty() {
         let block_size = cur.read_nonneg_i32("block_size")?;
+        if block_size > max_record_bytes {
+            return Err(BamError::RecordTooLarge {
+                block_size,
+                limit: max_record_bytes,
+            });
+        }
         if block_size < FIXED_RECORD_LEN {
             return Err(BamError::BadBlockSize { block_size });
         }
@@ -1149,6 +1188,24 @@ mod tests {
         let payload = bgzf::decompress(&bytes).expect("valid BGZF");
         assert_eq!(&payload[..4], b"BAM\x01");
         assert_eq!(round_trip(&bam), bam);
+    }
+
+    #[test]
+    fn record_size_limit_is_enforced_at_the_boundary() {
+        let bam = one_record_bam();
+        let bytes = write_bam(&bam).expect("writes");
+        let block_size = u32::try_from(one_body().len()).expect("fits u32");
+        let back = read_bam_with_limit(&bytes, block_size).expect("boundary passes");
+        assert_eq!(back, bam);
+        let err = read_bam_with_limit(&bytes, block_size - 1).expect_err("refused");
+        assert!(matches!(
+            err,
+            BamError::RecordTooLarge { block_size: b, limit }
+                if b == block_size && limit == block_size - 1
+        ));
+        assert!(err.to_string().starts_with("BIO_ERR_RECORD_TOO_LARGE"));
+        assert!(read_bam_with_limit(&bytes, 0).is_err());
+        assert_eq!(read_bam(&bytes).expect("default limit"), bam);
     }
 
     #[test]
