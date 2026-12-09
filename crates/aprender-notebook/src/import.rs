@@ -1,0 +1,935 @@
+//! Zero-process `.ipynb` importer (`NB-IMPORT-001`; `APR-BIO-NB-001` Part II, Section 8).
+//!
+//! Reads a Jupyter notebook in nbformat v4 JSON and returns the declarative [`Notebook`] that
+//! `lint` and `comply` judge. The importer never executes anything: it spawns no process,
+//! opens no socket and runs no cell. A code cell becomes an `inert` step that keeps its source
+//! text; its stored outputs are recorded as attachments with the status
+//! [`IMPORTED_STATUS`]: shown, never reproduced.
+//!
+//! Parsing is strict where the format is: the input must be a JSON object, `nbformat` must be
+//! the integer `4`, `cells` must be an array, every cell needs a known `cell_type` and a
+//! `source` that is a string or an array of strings, and every output needs a known
+//! `output_type`.
+//!
+//! Cell mapping, by index `n` in the `cells` array:
+//!
+//! - step id `cell_{n:03}` (`cell_000`, `cell_001`, ...);
+//! - `markdown` becomes a `prose` step holding the joined source;
+//! - `raw` becomes a `prose` step holding the joined source, kept verbatim (raw cells are
+//!   never rendered, so the text is preserved rather than interpreted);
+//! - `code` becomes an `inert` step with `language` from `metadata.kernelspec.language`
+//!   (default `python`), the source text, and one `imported_outputs` entry per stored output:
+//!   its media type and the SHA-256 of its text.
+//!
+//! The notebook is a `draft` at version 1 with no inputs, no record and no `requires`.
+
+use crate::hash::sha256_hex;
+use crate::schema::{ImportedOutput, Inert, Notebook, Requires, State, Step};
+use crate::ExitCode;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// The status every imported stored output carries.
+pub const IMPORTED_STATUS: &str = "imported, not reproduced";
+
+/// The language recorded on a code step when the notebook names none.
+const DEFAULT_LANGUAGE: &str = "python";
+
+/// The notebook name used when the requested name sanitises to nothing.
+const FALLBACK_NAME: &str = "imported";
+
+/// One stored cell output, recorded for display and never executed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedAttachment {
+    /// The `inert` step that carried the output.
+    pub step_id: String,
+    /// The nbformat `output_type`: `stream`, `execute_result`, `display_data` or `error`.
+    pub output_type: String,
+    /// Always [`IMPORTED_STATUS`].
+    pub status: String,
+    /// The media type and byte count, e.g. `text/plain, 3 bytes`.
+    pub summary: String,
+}
+
+/// The outcome of an import.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportReport {
+    /// The declarative notebook, in `draft` at version 1.
+    pub notebook: Notebook,
+    /// Every stored output of every code cell, in cell order.
+    pub attachments: Vec<ImportedAttachment>,
+    /// Markdown cells imported as prose.
+    pub markdown_cells: usize,
+    /// Code cells imported as inert steps.
+    pub code_cells: usize,
+    /// Raw cells imported as prose.
+    pub raw_cells: usize,
+}
+
+/// Why an `.ipynb` is refused. Every variant exits `4` ([`ExitCode::InputUnusable`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportError {
+    /// The input is not valid JSON, or its top level is not an object.
+    InvalidJson(String),
+    /// `nbformat` is missing or is not the integer `4`.
+    UnsupportedNbformat {
+        /// The version found, when it is an integer.
+        found: Option<u64>,
+    },
+    /// `cells` is missing or is not an array.
+    MissingCells,
+    /// A cell, or one of its outputs, is malformed.
+    InvalidCell {
+        /// Index of the cell in the `cells` array.
+        index: usize,
+        /// What is wrong with it.
+        reason: String,
+    },
+}
+
+impl ImportError {
+    /// `4`: the input is not a usable notebook.
+    #[must_use]
+    pub fn exit_code(&self) -> ExitCode {
+        ExitCode::InputUnusable
+    }
+}
+
+impl fmt::Display for ImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidJson(why) => write!(f, "not valid JSON: {why}"),
+            Self::UnsupportedNbformat { found: Some(v) } => {
+                write!(
+                    f,
+                    "nbformat {v} is not supported; only nbformat 4 is imported"
+                )
+            }
+            Self::UnsupportedNbformat { found: None } => {
+                write!(f, "nbformat is missing or is not the integer 4")
+            }
+            Self::MissingCells => write!(f, "`cells` is missing or is not an array"),
+            Self::InvalidCell { index, reason } => write!(f, "cell {index}: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ImportError {}
+
+/// Import an nbformat v4 notebook without executing anything.
+///
+/// `notebook_name` seeds the notebook's name; it is sanitised to an id (a `.ipynb` suffix is
+/// dropped, other characters become `-`), and a name that sanitises to nothing becomes
+/// `imported`.
+///
+/// # Errors
+///
+/// Returns an [`ImportError`] for malformed JSON, an `nbformat` other than `4`, a missing or
+/// non-array `cells`, or any malformed cell or output.
+pub fn import_ipynb(input: &str, notebook_name: &str) -> Result<ImportReport, ImportError> {
+    let root: Value =
+        serde_json::from_str(input).map_err(|e| ImportError::InvalidJson(e.to_string()))?;
+    let Some(top) = root.as_object() else {
+        return Err(ImportError::InvalidJson(
+            "the top level is not a JSON object".into(),
+        ));
+    };
+    check_nbformat(top)?;
+    let cells = top
+        .get("cells")
+        .and_then(Value::as_array)
+        .ok_or(ImportError::MissingCells)?;
+    let language = notebook_language(&root);
+    let mut tally = Tally::default();
+    let steps = cells
+        .iter()
+        .enumerate()
+        .map(|(index, cell)| convert_cell(index, cell, &language, &mut tally))
+        .collect::<Result<Vec<Step>, ImportError>>()?;
+    let notebook = Notebook {
+        notebook: notebook_id(notebook_name),
+        version: 1,
+        state: State::Draft,
+        requires: Requires::default(),
+        inputs: Vec::new(),
+        steps,
+        record: None,
+    };
+    Ok(ImportReport {
+        notebook,
+        attachments: tally.attachments,
+        markdown_cells: tally.markdown,
+        code_cells: tally.code,
+        raw_cells: tally.raw,
+    })
+}
+
+/// Import an nbformat v4 notebook and render the result as YAML.
+///
+/// The YAML is the `<name>.nb.yaml` form: [`Notebook::from_yaml_str`] reads it back to the
+/// same notebook. Rendering is deterministic: the same input always gives the same text.
+///
+/// # Errors
+///
+/// See [`import_ipynb`].
+pub fn import_ipynb_to_yaml(
+    input: &str,
+    notebook_name: &str,
+) -> Result<(String, ImportReport), ImportError> {
+    let report = import_ipynb(input, notebook_name)?;
+    let yaml = render_yaml(&report.notebook);
+    Ok((yaml, report))
+}
+
+/// Running counts and the attachments collected while converting cells.
+#[derive(Default)]
+struct Tally {
+    markdown: usize,
+    code: usize,
+    raw: usize,
+    attachments: Vec<ImportedAttachment>,
+}
+
+/// A stored output reduced to what the report and the step keep.
+struct StoredOutput {
+    output_type: String,
+    media_type: String,
+    payload: String,
+}
+
+fn invalid(index: usize, reason: impl Into<String>) -> ImportError {
+    ImportError::InvalidCell {
+        index,
+        reason: reason.into(),
+    }
+}
+
+fn check_nbformat(top: &Map<String, Value>) -> Result<(), ImportError> {
+    let found = top.get("nbformat").and_then(Value::as_u64);
+    if found == Some(4) {
+        Ok(())
+    } else {
+        Err(ImportError::UnsupportedNbformat { found })
+    }
+}
+
+fn notebook_language(root: &Value) -> String {
+    root.pointer("/metadata/kernelspec/language")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_LANGUAGE)
+        .to_string()
+}
+
+/// Sanitise a requested name into a notebook id ([`is_id`]).
+fn notebook_id(name: &str) -> String {
+    let stem = name.strip_suffix(".ipynb").unwrap_or(name);
+    let cleaned: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    if trimmed.is_empty() {
+        FALLBACK_NAME.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// A step with no kind set; callers fill in exactly one kind.
+fn bare_step(id: String) -> Step {
+    Step {
+        id,
+        prose: None,
+        primitive: None,
+        external: None,
+        inert: None,
+        params: BTreeMap::new(),
+        outputs: Vec::new(),
+        contracts: Vec::new(),
+        imported_outputs: Vec::new(),
+    }
+}
+
+/// A string, or an array of strings joined with no separator (the nbformat rule).
+fn joined(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(parts) => parts.iter().map(Value::as_str).collect::<Option<String>>(),
+        _ => None,
+    }
+}
+
+fn source_text(source: Option<&Value>, index: usize) -> Result<String, ImportError> {
+    match source {
+        None => Err(invalid(index, "`source` is missing")),
+        Some(value) => joined(value).ok_or_else(|| {
+            invalid(
+                index,
+                "`source` is neither a string nor an array of strings",
+            )
+        }),
+    }
+}
+
+fn convert_cell(
+    index: usize,
+    cell: &Value,
+    language: &str,
+    tally: &mut Tally,
+) -> Result<Step, ImportError> {
+    let id = format!("cell_{index:03}");
+    let fields = cell
+        .as_object()
+        .ok_or_else(|| invalid(index, "the cell is not a JSON object"))?;
+    let kind = fields
+        .get("cell_type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(index, "`cell_type` is missing or is not a string"))?;
+    if !matches!(kind, "markdown" | "code" | "raw") {
+        return Err(invalid(
+            index,
+            format!("unknown cell_type {kind:?}; expected markdown, code or raw"),
+        ));
+    }
+    let source = source_text(fields.get("source"), index)?;
+    match kind {
+        "code" => {
+            tally.code += 1;
+            code_step(index, id, source, fields, language, tally)
+        }
+        "raw" => {
+            tally.raw += 1;
+            Ok(prose_step(id, source))
+        }
+        _ => {
+            tally.markdown += 1;
+            Ok(prose_step(id, source))
+        }
+    }
+}
+
+fn prose_step(id: String, text: String) -> Step {
+    Step {
+        prose: Some(text),
+        ..bare_step(id)
+    }
+}
+
+fn code_step(
+    index: usize,
+    id: String,
+    source: String,
+    fields: &Map<String, Value>,
+    language: &str,
+    tally: &mut Tally,
+) -> Result<Step, ImportError> {
+    let outputs: &[Value] = match fields.get("outputs") {
+        None => &[],
+        Some(Value::Array(list)) => list,
+        Some(_) => return Err(invalid(index, "`outputs` is not an array")),
+    };
+    let mut imported = Vec::with_capacity(outputs.len());
+    for (n, output) in outputs.iter().enumerate() {
+        let stored = stored_output(index, output)?;
+        tally.attachments.push(ImportedAttachment {
+            step_id: id.clone(),
+            output_type: stored.output_type,
+            status: IMPORTED_STATUS.to_string(),
+            summary: format!("{}, {} bytes", stored.media_type, stored.payload.len()),
+        });
+        imported.push(ImportedOutput {
+            id: format!("out-{n}"),
+            media_type: stored.media_type,
+            sha256: sha256_hex(stored.payload.as_bytes()),
+        });
+    }
+    Ok(Step {
+        inert: Some(Inert {
+            language: language.to_string(),
+            source,
+        }),
+        imported_outputs: imported,
+        ..bare_step(id)
+    })
+}
+
+fn stored_output(index: usize, output: &Value) -> Result<StoredOutput, ImportError> {
+    let fields = output
+        .as_object()
+        .ok_or_else(|| invalid(index, "an output is not a JSON object"))?;
+    let output_type = fields
+        .get("output_type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(index, "an output has no `output_type`"))?;
+    let (media_type, payload) = match output_type {
+        "stream" => ("text/plain".to_string(), text_field(fields, "text", index)?),
+        "error" => (
+            "text/plain".to_string(),
+            format!(
+                "{}: {}",
+                str_field(fields, "ename"),
+                str_field(fields, "evalue")
+            ),
+        ),
+        "execute_result" | "display_data" => first_media(fields.get("data"), index)?,
+        other => return Err(invalid(index, format!("unknown output_type {other:?}"))),
+    };
+    Ok(StoredOutput {
+        output_type: output_type.to_string(),
+        media_type,
+        payload,
+    })
+}
+
+fn text_field(fields: &Map<String, Value>, key: &str, index: usize) -> Result<String, ImportError> {
+    match fields.get(key) {
+        None => Ok(String::new()),
+        Some(value) => joined(value).ok_or_else(|| {
+            invalid(
+                index,
+                format!("`{key}` is neither a string nor an array of strings"),
+            )
+        }),
+    }
+}
+
+fn str_field<'a>(fields: &'a Map<String, Value>, key: &str) -> &'a str {
+    fields.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The lexically first media type of a display bundle, with its payload. A non-text payload
+/// (e.g. `application/json`) is kept as its compact JSON text.
+fn first_media(data: Option<&Value>, index: usize) -> Result<(String, String), ImportError> {
+    let bundle = match data {
+        None => return Ok(("text/plain".to_string(), String::new())),
+        Some(Value::Object(bundle)) => bundle,
+        Some(_) => return Err(invalid(index, "`data` is not a JSON object")),
+    };
+    Ok(
+        match bundle.iter().min_by_key(|(media, _)| media.as_str()) {
+            None => ("text/plain".to_string(), String::new()),
+            Some((media, value)) => (
+                media.clone(),
+                joined(value).unwrap_or_else(|| value.to_string()),
+            ),
+        },
+    )
+}
+
+/// Render a notebook as YAML in the shape [`Notebook::from_yaml_str`] reads.
+fn render_yaml(notebook: &Notebook) -> String {
+    let value = serde_json::to_value(notebook)
+        .expect("a Notebook is always representable as JSON: every key is a string");
+    let mut out = String::new();
+    if let Value::Object(fields) = &value {
+        emit_pairs(fields, 0, &mut out);
+    }
+    out
+}
+
+fn emit_pairs(fields: &Map<String, Value>, indent: usize, out: &mut String) {
+    for (key, value) in fields {
+        push_pad(out, indent);
+        out.push_str(&key_text(key));
+        out.push(':');
+        match value {
+            Value::Object(inner) if !inner.is_empty() => {
+                out.push('\n');
+                emit_pairs(inner, indent + 2, out);
+            }
+            Value::Array(items) if !items.is_empty() => {
+                out.push('\n');
+                emit_items(items, indent + 2, out);
+            }
+            // Scalars, `{}` and `[]` are all valid inline YAML (JSON is YAML flow syntax).
+            other => {
+                out.push(' ');
+                out.push_str(&other.to_string());
+                out.push('\n');
+            }
+        }
+    }
+}
+
+fn emit_items(items: &[Value], indent: usize, out: &mut String) {
+    for item in items {
+        match item {
+            Value::Object(inner) if !inner.is_empty() => {
+                // The first key sits on the `- ` line; the rest align under it.
+                let mut block = String::new();
+                emit_pairs(inner, indent + 2, &mut block);
+                push_pad(out, indent);
+                out.push_str("- ");
+                out.push_str(&block[indent + 2..]);
+            }
+            Value::Array(inner) if !inner.is_empty() => {
+                push_pad(out, indent);
+                out.push_str("-\n");
+                emit_items(inner, indent + 2, out);
+            }
+            other => {
+                push_pad(out, indent);
+                out.push_str("- ");
+                out.push_str(&other.to_string());
+                out.push('\n');
+            }
+        }
+    }
+}
+
+fn push_pad(out: &mut String, indent: usize) {
+    out.extend(std::iter::repeat_n(' ', indent));
+}
+
+/// Keys the schema writes are plain; anything else, and any word YAML 1.1 reads as a
+/// non-string, is written as a JSON (double-quoted) string.
+fn key_text(key: &str) -> String {
+    const RESERVED: [&str; 7] = ["true", "false", "null", "yes", "no", "on", "off"];
+    let starts_ok = key
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    let plain = starts_ok
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && !RESERVED.contains(&key);
+    if plain {
+        key.to_string()
+    } else {
+        Value::String(key.to_string()).to_string()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods)] // `json!` expands to `to_value(..).unwrap()`
+mod tests {
+    use super::*;
+    use crate::hash::is_sha256_hex;
+    use crate::manifest::Registry;
+    use crate::schema::StepKind;
+    use crate::shapes::{check, CheckContext};
+    use crate::{comply, ComplyConfig, VerifyOutcome};
+    use serde_json::json;
+
+    /// A complete nbformat 4 document around `cells`.
+    fn notebook_json(cells: &Value) -> String {
+        json!({
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": { "kernelspec": { "name": "python3", "language": "python" } },
+            "cells": cells,
+        })
+        .to_string()
+    }
+
+    fn sample() -> String {
+        notebook_json(&json!([
+            { "cell_type": "markdown", "metadata": {}, "source": "# Title\n" },
+            { "cell_type": "markdown", "metadata": {}, "source": ["Line one\n", "line two"] },
+            {
+                "cell_type": "code",
+                "execution_count": 1,
+                "metadata": {},
+                "source": ["print('hi')\n", "x = 1"],
+                "outputs": [
+                    { "output_type": "stream", "name": "stdout", "text": ["hi\n"] },
+                    {
+                        "output_type": "execute_result",
+                        "execution_count": 1,
+                        "metadata": {},
+                        "data": { "text/plain": "1", "image/png": "iVBORw0KGgo=" }
+                    },
+                    {
+                        "output_type": "error",
+                        "ename": "ValueError",
+                        "evalue": "bad",
+                        "traceback": ["line 1"]
+                    }
+                ]
+            },
+            { "cell_type": "raw", "metadata": {}, "source": "raw text" }
+        ]))
+    }
+
+    fn refusal(input: &str) -> ImportError {
+        import_ipynb(input, "t").expect_err("the input must be refused")
+    }
+
+    fn registry_ctx(reg: &Registry) -> CheckContext<'_> {
+        CheckContext {
+            registry: reg,
+            contract_ids: None,
+        }
+    }
+
+    #[test]
+    fn maps_each_cell_kind_to_its_step_kind() {
+        let report = import_ipynb(&sample(), "study").expect("import");
+        let steps = &report.notebook.steps;
+        assert_eq!(steps.len(), 4);
+        let ids: Vec<&str> = steps.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["cell_000", "cell_001", "cell_002", "cell_003"]);
+        let kinds: Vec<Option<StepKind>> = steps.iter().map(Step::kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                Some(StepKind::Prose),
+                Some(StepKind::Prose),
+                Some(StepKind::Inert),
+                Some(StepKind::Prose),
+            ]
+        );
+        assert_eq!(steps[0].prose.as_deref(), Some("# Title\n"));
+        assert_eq!(steps[1].prose.as_deref(), Some("Line one\nline two"));
+        assert_eq!(steps[3].prose.as_deref(), Some("raw text"));
+        assert_eq!(
+            steps[2].inert.as_ref().map(|i| i.source.as_str()),
+            Some("print('hi')\nx = 1")
+        );
+        assert_eq!(
+            steps[2].inert.as_ref().map(|i| i.language.as_str()),
+            Some("python")
+        );
+        assert_eq!(
+            (report.markdown_cells, report.code_cells, report.raw_cells),
+            (2, 1, 1)
+        );
+    }
+
+    #[test]
+    fn stored_outputs_are_attachments_marked_not_reproduced() {
+        let report = import_ipynb(&sample(), "study").expect("import");
+        let got: Vec<(&str, &str, &str, &str)> = report
+            .attachments
+            .iter()
+            .map(|a| {
+                (
+                    a.step_id.as_str(),
+                    a.output_type.as_str(),
+                    a.status.as_str(),
+                    a.summary.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("cell_002", "stream", IMPORTED_STATUS, "text/plain, 3 bytes"),
+                (
+                    "cell_002",
+                    "execute_result",
+                    IMPORTED_STATUS,
+                    "image/png, 12 bytes"
+                ),
+                ("cell_002", "error", IMPORTED_STATUS, "text/plain, 15 bytes"),
+            ]
+        );
+        assert!(report
+            .attachments
+            .iter()
+            .all(|a| a.status == "imported, not reproduced"));
+    }
+
+    #[test]
+    fn code_step_records_outputs_as_hashed_imported_outputs() {
+        let report = import_ipynb(&sample(), "study").expect("import");
+        let outputs = &report.notebook.steps[2].imported_outputs;
+        assert_eq!(outputs.len(), 3);
+        assert_eq!(outputs[0].id, "out-0");
+        assert_eq!(outputs[0].media_type, "text/plain");
+        assert_eq!(outputs[0].sha256, sha256_hex(b"hi\n"));
+        assert_eq!(outputs[1].media_type, "image/png");
+        assert_eq!(outputs[2].media_type, "text/plain");
+        assert!(outputs.iter().all(|o| is_sha256_hex(&o.sha256)));
+    }
+
+    #[test]
+    fn imported_notebook_is_a_clean_v1_draft() {
+        let report = import_ipynb(&sample(), "My Notebook.ipynb").expect("import");
+        let nb = &report.notebook;
+        assert_eq!(nb.notebook, "My-Notebook");
+        assert_eq!(nb.version, 1);
+        assert_eq!(nb.state, State::Draft);
+        assert!(nb.inputs.is_empty());
+        assert!(nb.record.is_none());
+        assert_eq!(nb.requires, Requires::default());
+    }
+
+    #[test]
+    fn imported_notebook_passes_the_declaration_shapes() {
+        let report = import_ipynb(&sample(), "study").expect("import");
+        let reg = Registry::new();
+        let shapes = check(&report.notebook, registry_ctx(&reg));
+        assert!(shapes.is_ok(), "{:?}", shapes.violations);
+    }
+
+    #[test]
+    fn yaml_reads_back_through_the_strict_parser() {
+        let (yaml, report) = import_ipynb_to_yaml(&sample(), "study").expect("import");
+        let back = Notebook::from_yaml_str(&yaml).expect("strict parse");
+        assert_eq!(back, report.notebook);
+        assert!(yaml.contains("\nnotebook: \"study\"\n"), "{yaml}");
+    }
+
+    #[test]
+    fn yaml_rendering_is_deterministic() {
+        let first = import_ipynb_to_yaml(&sample(), "study").expect("import").0;
+        let second = import_ipynb_to_yaml(&sample(), "study").expect("import").0;
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn empty_cells_import_cleanly() {
+        let input = notebook_json(&json!([]));
+        let (yaml, report) = import_ipynb_to_yaml(&input, "empty").expect("import");
+        assert!(report.notebook.steps.is_empty());
+        assert!(report.attachments.is_empty());
+        assert_eq!(
+            (report.markdown_cells, report.code_cells, report.raw_cells),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            Notebook::from_yaml_str(&yaml).expect("parse"),
+            report.notebook
+        );
+        let reg = Registry::new();
+        assert!(check(&report.notebook, registry_ctx(&reg)).is_ok());
+    }
+
+    #[test]
+    fn code_language_comes_from_the_kernelspec() {
+        let input = json!({
+            "nbformat": 4,
+            "metadata": { "kernelspec": { "language": "R" } },
+            "cells": [{ "cell_type": "code", "source": "x <- 1", "outputs": [] }],
+        })
+        .to_string();
+        let report = import_ipynb(&input, "r-study").expect("import");
+        assert_eq!(
+            report.notebook.steps[0]
+                .inert
+                .as_ref()
+                .map(|i| i.language.as_str()),
+            Some("R")
+        );
+        let bare =
+            json!({ "nbformat": 4, "cells": [{ "cell_type": "code", "source": "" }] }).to_string();
+        let report = import_ipynb(&bare, "bare").expect("import");
+        assert_eq!(
+            report.notebook.steps[0]
+                .inert
+                .as_ref()
+                .map(|i| i.language.as_str()),
+            Some("python")
+        );
+    }
+
+    #[test]
+    fn display_bundle_keeps_the_lexically_first_media_type() {
+        let input = notebook_json(&json!([{
+            "cell_type": "code",
+            "source": "",
+            "outputs": [{
+                "output_type": "display_data",
+                "data": { "text/html": "<b>x</b>", "application/json": { "k": 1 } }
+            }]
+        }]));
+        let report = import_ipynb(&input, "bundle").expect("import");
+        assert_eq!(report.attachments[0].summary, "application/json, 7 bytes");
+        assert_eq!(
+            report.notebook.steps[0].imported_outputs[0].media_type,
+            "application/json"
+        );
+    }
+
+    #[test]
+    fn notebook_name_is_sanitised_and_falls_back() {
+        let cases = [
+            ("My Notebook.ipynb", "My-Notebook"),
+            ("2024 study", "2024-study"),
+            ("!!!", FALLBACK_NAME),
+            ("", FALLBACK_NAME),
+        ];
+        for (name, want) in cases {
+            let report = import_ipynb(&notebook_json(&json!([])), name).expect("import");
+            assert_eq!(report.notebook.notebook, want, "name {name:?}");
+        }
+    }
+
+    /// `NB-IMPORT-001` planted defect: a code cell that would run a shell command and open a
+    /// socket. Importing must keep it as inert text, run nothing, and fail `comply`.
+    #[test]
+    fn nb_import_001_planted_defect_stays_inert_and_fails_comply() {
+        let marker = std::path::Path::new("/tmp/should-not-exist");
+        let planted = "import os; os.system(\"touch /tmp/should-not-exist\")\n\
+                       import socket; socket.create_connection((\"example.invalid\", 80))";
+        let input = notebook_json(&json!([{
+            "cell_type": "code",
+            "execution_count": null,
+            "metadata": {},
+            "source": planted,
+            "outputs": []
+        }]));
+        let report = import_ipynb(&input, "planted").expect("import");
+
+        let step = report.notebook.step("cell_000").expect("cell_000");
+        assert_eq!(step.kind(), Some(StepKind::Inert));
+        assert_eq!(
+            step.inert.as_ref().map(|i| i.source.as_str()),
+            Some(planted)
+        );
+        assert!(!marker.exists(), "importing the notebook executed its cell");
+
+        let reg = Registry::new();
+        let verdict = comply(
+            &report.notebook,
+            registry_ctx(&reg),
+            &[],
+            VerifyOutcome::Error("not run"),
+            &ComplyConfig::default(),
+            &BTreeMap::new(),
+        );
+        assert!(!verdict.is_ok());
+        assert_eq!(verdict.exit_code(), ExitCode::GateRejected);
+        assert!(
+            verdict
+                .failures
+                .iter()
+                .any(|f| f.part == "lint" && f.message.contains("inert step")),
+            "{:?}",
+            verdict.failures
+        );
+    }
+
+    #[test]
+    fn every_refusal_is_typed_and_exits_4() {
+        let cell = |c: Value| notebook_json(&json!([c]));
+        let cases: Vec<(String, &str)> = vec![
+            ("{".into(), "InvalidJson"),
+            ("[]".into(), "InvalidJson"),
+            (json!({ "cells": [] }).to_string(), "UnsupportedNbformat"),
+            (
+                json!({ "nbformat": 3, "cells": [] }).to_string(),
+                "UnsupportedNbformat",
+            ),
+            (
+                json!({ "nbformat": 5, "cells": [] }).to_string(),
+                "UnsupportedNbformat",
+            ),
+            (
+                json!({ "nbformat": "4", "cells": [] }).to_string(),
+                "UnsupportedNbformat",
+            ),
+            (json!({ "nbformat": 4 }).to_string(), "MissingCells"),
+            (
+                json!({ "nbformat": 4, "cells": {} }).to_string(),
+                "MissingCells",
+            ),
+            (
+                cell(json!({ "cell_type": "heading", "source": "" })),
+                "InvalidCell",
+            ),
+            (cell(json!("not an object")), "InvalidCell"),
+            (cell(json!({ "source": "" })), "InvalidCell"),
+            (
+                cell(json!({ "cell_type": "markdown", "source": 7 })),
+                "InvalidCell",
+            ),
+            (
+                cell(json!({ "cell_type": "markdown", "source": ["ok", 7] })),
+                "InvalidCell",
+            ),
+            (cell(json!({ "cell_type": "markdown" })), "InvalidCell"),
+            (
+                cell(json!({ "cell_type": "code", "source": "", "outputs": {} })),
+                "InvalidCell",
+            ),
+            (
+                cell(json!({ "cell_type": "code", "source": "", "outputs": ["x"] })),
+                "InvalidCell",
+            ),
+            (
+                cell(
+                    json!({ "cell_type": "code", "source": "", "outputs": [{ "output_type": "update" }] }),
+                ),
+                "InvalidCell",
+            ),
+            (
+                cell(
+                    json!({ "cell_type": "code", "source": "", "outputs": [{ "output_type": "display_data", "data": [] }] }),
+                ),
+                "InvalidCell",
+            ),
+        ];
+        for (input, want) in cases {
+            let err = refusal(&input);
+            assert_eq!(err.exit_code(), ExitCode::InputUnusable, "{input}");
+            assert_eq!(variant(&err), want, "{input} -> {err}");
+            assert!(!err.to_string().is_empty());
+        }
+    }
+
+    fn variant(err: &ImportError) -> &'static str {
+        match err {
+            ImportError::InvalidJson(_) => "InvalidJson",
+            ImportError::UnsupportedNbformat { .. } => "UnsupportedNbformat",
+            ImportError::MissingCells => "MissingCells",
+            ImportError::InvalidCell { .. } => "InvalidCell",
+        }
+    }
+
+    #[test]
+    fn refusals_carry_the_offending_value() {
+        assert_eq!(
+            refusal(&json!({ "nbformat": 3, "cells": [] }).to_string()),
+            ImportError::UnsupportedNbformat { found: Some(3) }
+        );
+        assert_eq!(
+            refusal(&json!({ "nbformat": 4.0, "cells": [] }).to_string()),
+            ImportError::UnsupportedNbformat { found: None }
+        );
+        assert_eq!(
+            refusal(&notebook_json(&json!([
+                { "cell_type": "markdown", "source": "fine" },
+                { "cell_type": "heading", "source": "" }
+            ])))
+            .to_string(),
+            "cell 1: unknown cell_type \"heading\"; expected markdown, code or raw"
+        );
+    }
+
+    #[test]
+    fn a_bad_cell_refuses_the_whole_notebook() {
+        // A bad cell anywhere refuses the whole notebook: no partial report escapes.
+        let input = notebook_json(&json!([
+            { "cell_type": "code", "source": "print(1)", "outputs": [] },
+            { "cell_type": "markdown", "source": 3 }
+        ]));
+        assert!(matches!(
+            import_ipynb(&input, "partial"),
+            Err(ImportError::InvalidCell { index: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn nbformat_minor_and_extra_keys_are_ignored() {
+        let input = json!({
+            "nbformat": 4,
+            "nbformat_minor": 99,
+            "future_key": { "anything": true },
+            "cells": [{ "cell_type": "markdown", "source": "ok", "id": "abc" }],
+        })
+        .to_string();
+        let report = import_ipynb(&input, "future").expect("import");
+        assert_eq!(report.notebook.steps[0].prose.as_deref(), Some("ok"));
+    }
+}
