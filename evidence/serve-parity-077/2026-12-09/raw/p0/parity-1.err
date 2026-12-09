@@ -7,7 +7,7 @@
           that architecture — the line says which, and the issue that lifts it)
 ══════════════════════════════════════════════════════════════════════
 
-  Model: /home/noah/w6570/Qwen3-0.6B-Q4_K_M.gguf
+  Model: <host-home>/w6570/Qwen3-0.6B-Q4_K_M.gguf
   Prompt: "What is 2+2?"
   Tokens: 7 tokens: [3838, 374, 220, 17, 10, 17, 30]
 [BOS-FALLBACK] No tokenizer.ggml.bos_token_id in GGUF — using architecture default for 'qwen3'

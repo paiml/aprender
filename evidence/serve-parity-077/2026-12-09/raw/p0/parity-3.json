@@ -1,5 +1,5 @@
 {
-  "model": "/home/noah/w6570/Qwen3-0.6B-Q4_K_M.gguf",
+  "model": "<host-home>/w6570/Qwen3-0.6B-Q4_K_M.gguf",
   "tokens": 7,
   "passed": 7,
   "failed": 0,

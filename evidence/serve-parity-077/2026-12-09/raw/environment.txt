@@ -13,3 +13,4 @@ ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a  Qwen3-0.6B-Q4_
 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4  Qwen3.5-4B-Q4_K_M.gguf
 2026-12-09T22:16:30Z
  22:16:30 up  6:05,  5 users,  load average: 7.79, 6.34, 8.23
+Note, added after the run: machine paths in raw/ were normalised (the run user's home directory is written <host-home>, and $HOME in raw/scripts/lib.sh), so those files are not byte-original; the originals are in commit 740d8d74509c46210a9a6acfd7182e4c33aa04eb.

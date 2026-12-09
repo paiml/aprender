@@ -1,12 +1,12 @@
 # shellcheck shell=bash
 # sourced: shared settings and helpers of the serve-parity-077 gx10 run.
 # CORRECTED AFTER THE RUN (PR #8393 review): see corrected-after-run.json. This is not the text that ran.
-W=${W:-/home/noah/w6570}
+W=${W:-$HOME/w6570}
 A=$W/target/release/apr
 M=$W/Qwen3.5-4B-Q4_K_M.gguf
 P0=$W/Qwen3-0.6B-Q4_K_M.gguf
-LS=/home/noah/src/llama.cpp-b13119/build/bin/llama-server
-OL=/home/noah/.local/ollama/bin/ollama
+LS=$HOME/src/llama.cpp-b13119/build/bin/llama-server
+OL=$HOME/.local/ollama/bin/ollama
 AP=18570 LP=18571 OP=18572
 export HOME=$W/home
 J='content-type: application/json'

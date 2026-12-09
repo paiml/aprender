@@ -1,6 +1,6 @@
 === APR Serve ===
 
-Model: /home/noah/w6570/Qwen3.5-4B-Q4_K_M.gguf
+Model: <host-home>/w6570/Qwen3.5-4B-Q4_K_M.gguf
 Binding: 127.0.0.1:18570
 
 Model loading: mmap
