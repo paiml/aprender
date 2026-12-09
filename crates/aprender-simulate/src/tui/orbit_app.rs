@@ -120,13 +120,8 @@ impl OrbitApp {
         }
     }
 
-    /// Update the simulation for one frame.
-    pub fn update(&mut self) {
-        if self.paused {
-            return;
-        }
-
-        // Execute physics with Heijunka time budget
+    /// Execute physics and update orbit trails without reading wall-clock time.
+    fn step_physics(&mut self) -> bool {
         if let Ok(result) = self.heijunka.execute_frame(&mut self.state) {
             self.sim_time_days += result.sim_time_advanced / 86400.0;
 
@@ -137,8 +132,14 @@ impl OrbitApp {
                     self.trails[i].push(x, y);
                 }
             }
+            true
+        } else {
+            false
         }
+    }
 
+    /// Run Jidoka checks, record ComputeBlock metrics, and increment frame counter.
+    fn finish_frame(&mut self) {
         // Check Jidoka guards
         let response = self.jidoka.check(&self.state);
         if response.should_pause() || response.should_halt() {
@@ -153,6 +154,43 @@ impl OrbitApp {
             .update(energy, momentum, heijunka_status.utilization);
 
         self.frame_count += 1;
+    }
+
+    /// Update the simulation for one deterministic frame (no wall-clock reads).
+    pub fn update(&mut self) {
+        if self.paused {
+            return;
+        }
+
+        let _ = self.step_physics();
+        self.finish_frame();
+    }
+
+    /// Record an externally measured host frame duration (ms) out-of-band for
+    /// Heijunka adaptive quality scaling (NB-SIM-002 / #8206).
+    ///
+    /// Non-finite or negative values are ignored by [`HeijunkaScheduler::observe_frame_time`].
+    pub fn observe_frame_time(&mut self, frame_time_ms: f64) {
+        self.heijunka.observe_frame_time(frame_time_ms);
+    }
+
+    /// Execute one interactive TUI frame, measuring host physics duration
+    /// out-of-band (outside [`HeijunkaScheduler::execute_frame`]) and feeding it
+    /// to [`HeijunkaScheduler::observe_frame_time`] before recording metrics.
+    ///
+    /// Headless and deterministic callers should call [`Self::update`] instead.
+    pub fn update_interactive(&mut self) {
+        if self.paused {
+            return;
+        }
+
+        let start = std::time::Instant::now();
+        let stepped = self.step_physics();
+        if stepped {
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            self.heijunka.observe_frame_time(elapsed_ms);
+        }
+        self.finish_frame();
     }
 
     /// Handle a key press.
@@ -326,8 +364,53 @@ mod tests {
         // Run at least one update to get valid heijunka stats
         app.update();
         let status = app.heijunka_status();
-        // Budget should be set from config
-        assert!(status.budget_ms >= 0.0);
+        // Budget should be set from config; deterministic update keeps used_ms == 0.0
+        assert!(status.budget_ms > 0.0);
+        assert!((status.used_ms - 0.0).abs() < f64::EPSILON);
+        assert!((status.utilization - 0.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_observe_frame_time_adapts_quality_and_ignores_invalid() {
+        let mut app = OrbitApp::new();
+        assert_eq!(app.heijunka.quality(), QualityLevel::High);
+
+        // Physics budget is 33.0 * 0.5 = 16.5 ms; observing 25.0 ms degrades High -> Medium.
+        app.observe_frame_time(25.0);
+        let status = app.heijunka_status();
+        assert_eq!(status.quality, QualityLevel::Medium);
+        assert!((status.used_ms - 25.0).abs() < f64::EPSILON);
+        assert!(status.utilization > 1.0);
+
+        // Non-finite and negative durations are ignored, preserving prior status.
+        app.observe_frame_time(f64::NAN);
+        app.observe_frame_time(f64::INFINITY);
+        app.observe_frame_time(-5.0);
+        let after_invalid = app.heijunka_status();
+        assert_eq!(after_invalid.quality, QualityLevel::Medium);
+        assert!((after_invalid.used_ms - 25.0).abs() < f64::EPSILON);
+
+        // Subsequent deterministic update preserves observed utilization for ComputeBlocks.
+        app.update();
+        assert!(app.heijunka_status().utilization > 1.0);
+    }
+
+    #[test]
+    fn test_update_interactive_records_timing_and_respects_pause() {
+        let mut app = OrbitApp::new();
+        app.paused = true;
+        app.update_interactive();
+        assert_eq!(app.frame_count, 0);
+        assert!((app.heijunka_status().used_ms - 0.0).abs() < f64::EPSILON);
+
+        app.paused = false;
+        app.update_interactive();
+        assert_eq!(app.frame_count, 1);
+        let status = app.heijunka_status();
+        assert!(status.budget_ms > 0.0);
+        assert!(status.used_ms.is_finite() && status.used_ms >= 0.0);
+        assert!(status.utilization.is_finite() && status.utilization >= 0.0);
+        assert!(status.substeps > 0);
     }
 
     #[test]

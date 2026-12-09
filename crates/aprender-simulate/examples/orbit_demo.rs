@@ -101,10 +101,12 @@ fn main() {
     let mut scheduler = HeijunkaScheduler::new(heijunka_config);
     let mut state = config.build(1e6);
 
-    // Run 10 frames
+    // Run 10 frames (measuring host frame time out-of-band outside execute_frame)
     let mut total_sim_time = 0.0;
     for frame in 0..10 {
+        let frame_start = std::time::Instant::now();
         if let Ok(result) = scheduler.execute_frame(&mut state) {
+            scheduler.observe_frame_time(frame_start.elapsed().as_secs_f64() * 1000.0);
             total_sim_time += result.sim_time_advanced;
             if frame == 0 {
                 let status = scheduler.status();
