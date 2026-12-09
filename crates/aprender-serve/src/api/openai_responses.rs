@@ -47,9 +47,10 @@ pub enum ResponsesError {
 /// `{role, content}` items; `messages` is accepted as an alias for the array form.
 pub fn parse_responses_request(body: &Value) -> Result<ResponsesRequest, ResponsesError> {
     let obj = body.as_object().ok_or(ResponsesError::NotAnObject)?;
-    let source = obj
-        .get("input")
-        .or_else(|| obj.get("messages"))
+    // A JSON `null` counts as absent, matching `instructions` and `max_output_tokens`.
+    let present = |key: &str| obj.get(key).filter(|v| !v.is_null());
+    let source = present("input")
+        .or_else(|| present("messages"))
         .ok_or(ResponsesError::MissingInput)?;
     let messages = match source {
         Value::String(s) => vec![ResponsesMessage {
@@ -251,16 +252,91 @@ mod tests {
     }
 
     #[test]
+    fn null_input_falls_through_to_messages() {
+        let body = json!({"input": null, "messages": [{"role": "user", "content": "ping"}]});
+        let req = parse_responses_request(&body).expect("null input is absent");
+        assert_eq!(req.messages[0].text, "ping");
+    }
+
+    #[test]
+    fn refuses_input_that_is_neither_string_nor_array() {
+        let err = parse_responses_request(&json!({"input": 5})).expect_err("number input refused");
+        assert_eq!(
+            err,
+            ResponsesError::Malformed("input must be a string or an array")
+        );
+    }
+
+    #[test]
+    fn refuses_non_string_model() {
+        let err = parse_responses_request(&json!({"model": 1, "input": "x"}))
+            .expect_err("non-string model refused");
+        assert_eq!(err, ResponsesError::Malformed("model must be a string"));
+    }
+
+    #[test]
+    fn refuses_non_string_instructions() {
+        let err = parse_responses_request(&json!({"instructions": [], "input": "x"}))
+            .expect_err("non-string instructions refused");
+        assert_eq!(
+            err,
+            ResponsesError::Malformed("instructions must be a string")
+        );
+    }
+
+    #[test]
+    fn refuses_non_string_role() {
+        let body = json!({"input": [{"role": 3, "content": "x"}]});
+        let err = parse_responses_request(&body).expect_err("non-string role refused");
+        assert_eq!(err, ResponsesError::Malformed("role must be a string"));
+    }
+
+    #[test]
     fn refuses_bad_content_shape() {
         let body = json!({"input": [{"role": "user", "content": 7}]});
         let err = parse_responses_request(&body).expect_err("bad content refused");
-        assert!(matches!(err, ResponsesError::Malformed(_)));
+        assert_eq!(
+            err,
+            ResponsesError::Malformed("content must be a string or an array of parts")
+        );
+    }
+
+    #[test]
+    fn refuses_non_object_content_part() {
+        let body = json!({"input": [{"role": "user", "content": [42]}]});
+        let err = parse_responses_request(&body).expect_err("non-object part refused");
+        assert_eq!(
+            err,
+            ResponsesError::Malformed("content parts must be objects")
+        );
+    }
+
+    #[test]
+    fn refuses_input_text_without_string_text() {
+        let body = json!({"input": [{"role": "user", "content": [
+            {"type": "input_text", "text": 5}
+        ]}]});
+        let err = parse_responses_request(&body).expect_err("text-less part refused");
+        assert_eq!(
+            err,
+            ResponsesError::Malformed("input_text part needs a string `text`")
+        );
+    }
+
+    #[test]
+    fn refuses_content_part_without_type() {
+        let body = json!({"input": [{"role": "user", "content": [{"text": "x"}]}]});
+        let err = parse_responses_request(&body).expect_err("typeless part refused");
+        assert_eq!(err, ResponsesError::Malformed("content part has no `type`"));
     }
 
     #[test]
     fn refuses_negative_max_output_tokens() {
         let body = json!({"input": "x", "max_output_tokens": -1});
         let err = parse_responses_request(&body).expect_err("negative max refused");
-        assert!(matches!(err, ResponsesError::Malformed(_)));
+        assert_eq!(
+            err,
+            ResponsesError::Malformed("max_output_tokens must be a non-negative integer")
+        );
     }
 }
