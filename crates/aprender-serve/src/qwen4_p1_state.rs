@@ -393,6 +393,7 @@ impl Qwen4RequestState {
     }
 
     /// Copy of the complete state.
+    #[must_use]
     pub fn snapshot(&self) -> Self {
         self.clone()
     }
