@@ -686,13 +686,6 @@ fn meta_or_nextn_refusal(
     })
 }
 
-/// [`meta_or_nextn_refusal`], then the MTP refusal for every MTP tensor the header implies.
-fn meta_or_mtp_refusal(names: &[&str], meta: Result<Qwen4ExpGgufMeta>) -> Result<Qwen4ExpGgufMeta> {
-    let meta = meta_or_nextn_refusal(names, meta)?;
-    crate::qwen4_exp::mtp_refusal(&mtp_names(names.iter().copied(), &meta)).map_err(refuse)?;
-    Ok(meta)
-}
-
 // ---------------------------------------------------------------------------
 // Shape contract (LAYOUT-001)
 // ---------------------------------------------------------------------------
@@ -1143,19 +1136,23 @@ pub fn refuse_non_text_file(path: &Path, model: &GGUFModel) -> Result<()> {
     Ok(())
 }
 
-/// The qwen4exp GGUF load entry (#7334, #7333): metadata, then the MTP refusal by tensor
-/// name, then the LAYOUT-001 shape contract. The dense loader
+/// The qwen4exp GGUF load entry (#7334, #7333, #8324): metadata, then the exact
+/// `blk.N.nextn.<suffix>` allowlist, then the LAYOUT-001 shape contract. The dense loader
 /// (`QuantizedGGUFTransformer::from_gguf`) calls it for every `qwen4exp` file before it reads
-/// a config or a weight, so a real load refuses `blk.N.nextn.*` by name
-/// ([`crate::qwen4_exp::MTP_REFUSAL_ID`]) instead of falling through to a missing dense
-/// tensor.
+/// a config or a weight.
+///
+/// MTP tensors no longer refuse the load (R419): they are validated here and skipped by
+/// [`plan_qwen4exp_load`]. Only turning MTP on refuses ([`Qwen4ExpLoadPlan::enable_mtp`]).
 ///
 /// # Errors
-/// A missing or malformed key, MTP tensors present (led by `QWEN4EXP-MTP-REFUSED`), a
-/// duplicated tensor name, or a tensor that breaks the shape contract.
+/// A missing or malformed key (a broken header with `blk.N.nextn.*` tensors is refused
+/// `QWEN4EXP-MTP-REFUSED` first), a `nextn.` tensor off the allowlist, a duplicated tensor
+/// name, or a tensor that breaks the shape contract.
 pub fn load_qwen4exp_gguf(model: &GGUFModel) -> Result<Qwen4ExpGgufMeta> {
     let names: Vec<&str> = model.tensors.iter().map(|t| t.name.as_str()).collect();
-    let meta = meta_or_mtp_refusal(&names, Qwen4ExpGgufMeta::from_model(model))?;
+    let meta = meta_or_nextn_refusal(&names, Qwen4ExpGgufMeta::from_model(model))?;
+    let all: Vec<&TensorInfo> = model.tensors.iter().collect();
+    check_nextn_allowlist(&all, &meta)?;
     check_shapes(model, &meta)?;
     Ok(meta)
 }
@@ -1184,6 +1181,217 @@ pub fn dense_loader_refusal(model: &GGUFModel) -> RealizarError {
              does not run it (hyper-connections, PLE and MoE are not wired here)"
         )),
     }
+}
+
+// ---------------------------------------------------------------------------
+// R419 (#8324): MTP tensors are validated and skipped; only enabling MTP refuses
+// ---------------------------------------------------------------------------
+
+/// GGUF's default tensor-data alignment when `general.alignment` is absent.
+const GGUF_DEFAULT_ALIGNMENT: u64 = 32;
+
+/// Refuse every `nextn.` tensor that is not EXACTLY `blk.N.<one of NEXTN>` with `N` an MTP
+/// layer (`n_layer..block_count`). There is no prefix wildcard: an unknown suffix, a layer
+/// index that is not all digits, a trunk layer and a layer past `block_count` are each
+/// refused by name. The dtype is checked too: `nextn.enorm.weight` is a 1-D norm and must
+/// be F32, and every other allowlisted tensor must have a type with a known byte layout.
+fn check_nextn_allowlist(tensors: &[&TensorInfo], meta: &Qwen4ExpGgufMeta) -> Result<()> {
+    for t in tensors {
+        let name = t.name.as_str();
+        if !name.contains("nextn.") {
+            continue;
+        }
+        let Some((il, rest)) = split_block(name) else {
+            return Err(refuse(format!(
+                "tensor {name} is not on the nextn allowlist: it is not blk.N.nextn.<suffix> \
+                 with a decimal layer index N"
+            )));
+        };
+        if !NEXTN.contains(&rest) {
+            return Err(refuse(format!(
+                "tensor {name} is not on the nextn allowlist: unknown suffix {rest} \
+                 (allowed: {})",
+                NEXTN.join(", ")
+            )));
+        }
+        if !meta.is_mtp(il) {
+            return Err(refuse(format!(
+                "tensor {name} is not on the nextn allowlist: layer {il} is not an MTP layer \
+                 (MTP layers are {}..{})",
+                meta.n_layer, meta.block_count
+            )));
+        }
+        if rest == "nextn.enorm.weight" && t.qtype != GGUF_TYPE_F32 {
+            return Err(refuse(format!(
+                "tensor {name} has ggml type {}, the contract wants F32 (0)",
+                t.qtype
+            )));
+        }
+        super::ggml_type_table::byte_size(t.qtype, &t.dims)
+            .map_err(|e| refuse(format!("tensor {name} has an unusable dtype: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Where one tensor's bytes sit: the shard that owns it and its checked byte range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedTensor {
+    /// Tensor name.
+    pub name: String,
+    /// `split.no` of the shard that holds it (0 for a single file).
+    pub shard: usize,
+    /// Absolute byte offset in that shard's file.
+    pub offset: u64,
+    /// Byte length.
+    pub bytes: u64,
+}
+
+/// What a qwen4exp load reads and what it skips (R419, #8324).
+///
+/// Every tensor of the MTP layers (`n_layer..block_count`, which holds every allowlisted
+/// `blk.N.nextn.*` tensor) is in `skipped_mtp`: validated like any other tensor (name,
+/// shape, dtype, alignment, bounds, owning shard) and never read into the runtime state.
+/// `loaded.len() + skipped_mtp.len() == tensor_count`, the count the headers declare.
+#[derive(Debug, Clone)]
+pub struct Qwen4ExpLoadPlan {
+    /// The header.
+    pub meta: Qwen4ExpGgufMeta,
+    /// The tensors the runtime state is built from, in file order. No MTP tensor is here.
+    pub loaded: Vec<PlannedTensor>,
+    /// The MTP tensors, checked and skipped.
+    pub skipped_mtp: Vec<PlannedTensor>,
+    /// Tensors the GGUF headers declare, summed over the shards.
+    pub tensor_count: usize,
+}
+
+impl Qwen4ExpLoadPlan {
+    /// Turning the MTP head (speculative decoding) on. Always refused: the head is not
+    /// implemented and its tensors were skipped, so there is nothing to run it from.
+    ///
+    /// # Errors
+    /// Always, led by [`crate::qwen4_exp::MTP_REFUSAL_ID`] and naming the skipped tensors.
+    pub fn enable_mtp(&self) -> Result<()> {
+        let names: Vec<&str> = self.skipped_mtp.iter().map(|t| t.name.as_str()).collect();
+        crate::qwen4_exp::mtp_refusal(&names).map_err(refuse)?;
+        Err(refuse(format!(
+            "{}: MTP cannot be enabled; this file carries no MTP tensors and the head is \
+             not implemented",
+            crate::qwen4_exp::MTP_REFUSAL_ID
+        )))
+    }
+}
+
+/// One tensor's checked placement in shard `shard` of length `file_len` bytes.
+fn place_tensor(
+    t: &TensorInfo,
+    shard: usize,
+    model: &GGUFModel,
+    file_len: u64,
+) -> Result<PlannedTensor> {
+    let name = t.name.as_str();
+    let align = model
+        .metadata
+        .get("general.alignment")
+        .and_then(as_u64)
+        .unwrap_or(GGUF_DEFAULT_ALIGNMENT);
+    if align == 0 || t.offset % align != 0 {
+        return Err(refuse(format!(
+            "tensor {name} has data offset {} in shard {shard}, which is not aligned to \
+             {align} bytes",
+            t.offset
+        )));
+    }
+    let bytes = super::ggml_type_table::byte_size(t.qtype, &t.dims)
+        .map_err(|e| refuse(format!("tensor {name} has an unusable dtype: {e}")))?
+        as u64;
+    let range = (model.tensor_data_start as u64)
+        .checked_add(t.offset)
+        .and_then(|start| Some((start, start.checked_add(bytes)?)));
+    match range {
+        Some((start, end)) if end <= file_len => Ok(PlannedTensor {
+            name: name.to_string(),
+            shard,
+            offset: start,
+            bytes,
+        }),
+        _ => Err(refuse(format!(
+            "tensor {name} is out of bounds: data offset {} plus {bytes} bytes runs past \
+             the {file_len} bytes of shard {shard}",
+            t.offset
+        ))),
+    }
+}
+
+/// Split the tensors of `parts` (shard, file length; in `split.no` order) into loaded and
+/// skipped-MTP, checking every one of them, skipped or not, with [`place_tensor`].
+fn plan_parts(meta: Qwen4ExpGgufMeta, parts: &[(&GGUFModel, u64)]) -> Result<Qwen4ExpLoadPlan> {
+    let mut loaded = Vec::new();
+    let mut skipped_mtp = Vec::new();
+    let mut declared: u64 = 0;
+    for (shard, (model, file_len)) in parts.iter().enumerate() {
+        declared = declared.saturating_add(model.header.tensor_count);
+        for t in &model.tensors {
+            let placed = place_tensor(t, shard, model, *file_len)?;
+            if map_gguf_tensor(&t.name, &meta) == Some(TensorFamily::Mtp) {
+                skipped_mtp.push(placed);
+            } else {
+                loaded.push(placed);
+            }
+        }
+    }
+    let tensor_count = loaded.len() + skipped_mtp.len();
+    if tensor_count as u64 != declared {
+        return Err(refuse(format!(
+            "the headers declare {declared} tensors but {} would be loaded and {} skipped",
+            loaded.len(),
+            skipped_mtp.len()
+        )));
+    }
+    Ok(Qwen4ExpLoadPlan {
+        meta,
+        loaded,
+        skipped_mtp,
+        tensor_count,
+    })
+}
+
+/// The load plan of a single-file qwen4exp GGUF of `file_len` bytes: [`load_qwen4exp_gguf`],
+/// then every tensor placed and the MTP tensors skipped.
+///
+/// # Errors
+/// Whatever [`load_qwen4exp_gguf`] refuses, a tensor whose offset is misaligned or whose
+/// bytes run past `file_len` (skipped MTP tensors included), or a header tensor count that
+/// does not equal loaded + skipped.
+pub fn plan_qwen4exp_load(model: &GGUFModel, file_len: u64) -> Result<Qwen4ExpLoadPlan> {
+    let meta = load_qwen4exp_gguf(model)?;
+    plan_parts(meta, &[(model, file_len)])
+}
+
+/// The load plan of a split qwen4exp GGUF; `file_lens[i]` is the byte length of `shards[i]`.
+///
+/// # Errors
+/// Whatever [`validate_split_set`] refuses (a tensor owned by two shards among them), a
+/// length list that does not match the shards, or any [`plan_qwen4exp_load`] placement
+/// refusal.
+pub fn plan_qwen4exp_split_load(
+    shards: &[GGUFModel],
+    file_lens: &[u64],
+) -> Result<Qwen4ExpLoadPlan> {
+    if shards.len() != file_lens.len() {
+        return Err(refuse(format!(
+            "{} shards were given with {} file lengths",
+            shards.len(),
+            file_lens.len()
+        )));
+    }
+    let set = validate_split_set(shards)?;
+    let mut parts: Vec<(u64, &GGUFModel, u64)> = Vec::with_capacity(shards.len());
+    for (shard, len) in shards.iter().zip(file_lens) {
+        parts.push((split_key(shard, "split.no")?, shard, *len));
+    }
+    parts.sort_by_key(|p| p.0);
+    let parts: Vec<(&GGUFModel, u64)> = parts.into_iter().map(|p| (p.1, p.2)).collect();
+    plan_parts(set.meta, &parts)
 }
 
 // ---------------------------------------------------------------------------
@@ -1800,7 +2008,8 @@ fn order_shards(shards: &[GGUFModel]) -> Result<Vec<&GGUFModel>> {
 ///
 /// The MTP blocks the header declares are accepted: their tensors are shape-checked like any
 /// block's, so a missing or misshapen one is refused by name. The MTP head itself is still not
-/// loaded (#7333); this validates the set, and the load path still refuses MTP.
+/// loaded (#7333): [`plan_qwen4exp_split_load`] skips its tensors, and only
+/// [`Qwen4ExpLoadPlan::enable_mtp`] refuses.
 ///
 /// # Errors
 /// A shard is missing or repeated, `split.tensors.count` disagrees with the
@@ -1849,6 +2058,7 @@ pub fn validate_split_set(shards: &[GGUFModel]) -> Result<SplitSet> {
         )));
     }
     let (engram_shard, engram) = engram.unzip();
+    check_nextn_allowlist(&all, &meta)?;
     check_shapes_of(&all, &meta)?;
     // An unmapped or extra name is refused by name, sorted (as `verify_no_unmapped_tensors`).
     let mut unmapped: Vec<String> = all
