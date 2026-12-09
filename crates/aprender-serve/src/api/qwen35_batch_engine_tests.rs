@@ -126,14 +126,65 @@ impl Drop for Scheduler {
     }
 }
 
-/// The scheduler, or `None` (the test skips) without the file or a device.
-fn scheduler() -> Option<Scheduler> {
-    if !std::path::Path::new(MODEL_PATH).exists() {
-        eprintln!("SKIP: {MODEL_PATH} is absent");
-        return None;
+/// Env var that makes the GPU fixtures fail-closed (#8025 QM-01): when set to
+/// `1` (for manual gx10 verification or an opt-in CI gate), a missing model or
+/// CUDA device panics instead of skipping.
+const REQUIRE_ENV: &str = "APR_QM01_REQUIRE_CUDA";
+
+/// Pure parser for [`REQUIRE_ENV`]: only exact `"1"` enables fail-closed mode.
+fn gpu_required_from(val: Option<&str>) -> bool {
+    val == Some("1")
+}
+
+/// Check both GPU prerequisites lazily (`model_exists`, then `cuda_ok` only if
+/// the model is present) under the given [`REQUIRE_ENV`] value: panics on
+/// missing fixture when fail-closed, skips (`false`) otherwise.
+fn check_gpu_fixtures(
+    model_exists: impl FnOnce() -> bool,
+    cuda_ok: impl FnOnce() -> bool,
+    env_val: Option<&str>,
+) -> bool {
+    let required = gpu_required_from(env_val);
+    if !fixture_holds(model_exists(), &format!("{MODEL_PATH} is absent"), required) {
+        return false;
     }
-    if crate::cuda::CudaExecutor::new(0).is_err() {
-        eprintln!("SKIP: no CUDA device");
+    fixture_holds(cuda_ok(), "no CUDA device", required)
+}
+
+/// Whether a GPU fixture holds. When it does not: with `required` it panics, so
+/// a run that never reached the GPU cannot pass vacuously; otherwise it prints
+/// `SKIP` and the caller returns early.
+fn fixture_holds(holds: bool, reason: &str, required: bool) -> bool {
+    if holds {
+        return true;
+    }
+    assert!(
+        !required,
+        "{REQUIRE_ENV}=1 but {reason}: refusing to skip the GPU test"
+    );
+    eprintln!("SKIP: {reason}");
+    false
+}
+
+/// Read [`REQUIRE_ENV`] from the process environment and enforce the GPU
+/// fixtures via [`check_gpu_fixtures`]. Factored so a `#[serial]` unit test
+/// exercises the live `std::env::var(REQUIRE_ENV)` wiring without loading the
+/// 9B GGUF on hosts where the model is present.
+fn check_gpu_fixtures_from_env(
+    model_exists: impl FnOnce() -> bool,
+    cuda_ok: impl FnOnce() -> bool,
+) -> bool {
+    let env_val = std::env::var(REQUIRE_ENV).ok();
+    check_gpu_fixtures(model_exists, cuda_ok, env_val.as_deref())
+}
+
+/// The scheduler, or `None` (the test skips) without the file or a device. Under
+/// [`REQUIRE_ENV`] a missing file or device panics instead.
+fn scheduler() -> Option<Scheduler> {
+    if !check_gpu_fixtures_from_env(
+        || std::path::Path::new(MODEL_PATH).exists(),
+        || crate::cuda::CudaExecutor::new(0).is_ok(),
+    ) {
         return None;
     }
     let mapped = crate::gguf::MappedGGUFModel::from_path(MODEL_PATH).expect("map the GGUF");
@@ -393,4 +444,220 @@ fn cold_batch_of_four_binds_context_before_any_solo_turn_8025() {
         );
     }
     eprintln!("[#8025] cold m=4: 4 requests x {STEPS} tokens equal their solo turns (0 refused)");
+}
+
+/// FALSIFY (#8025 QM-01): `gpu_required_from` enables fail-closed mode ONLY
+/// when `APR_QM01_REQUIRE_CUDA == "1"`.
+#[test]
+fn fail_closed_env_parser_requires_exact_one() {
+    assert!(gpu_required_from(Some("1")));
+    assert!(!gpu_required_from(Some("0")));
+    assert!(!gpu_required_from(Some("true")));
+    assert!(!gpu_required_from(Some("")));
+    assert!(!gpu_required_from(None));
+}
+
+/// FALSIFY (#8025 QM-01): with `APR_QM01_REQUIRE_CUDA=1`, an absent model file
+/// in `check_gpu_fixtures` (the exact gate called by `scheduler()`) must panic
+/// rather than let the GPU test skip and pass, and must not probe CUDA.
+#[test]
+#[should_panic(expected = "refusing to skip the GPU test")]
+fn fail_closed_panics_on_absent_model_when_required() {
+    let _ = check_gpu_fixtures(
+        || false,
+        || panic!("must not probe CUDA when model is absent"),
+        Some("1"),
+    );
+}
+
+/// FALSIFY (#8025 QM-01): with `APR_QM01_REQUIRE_CUDA=1`, an absent CUDA device
+/// in `check_gpu_fixtures` must also panic rather than skip.
+#[test]
+#[should_panic(expected = "no CUDA device")]
+fn fail_closed_panics_on_absent_cuda_when_required() {
+    let _ = check_gpu_fixtures(|| true, || false, Some("1"));
+}
+
+/// FALSIFY (#8025 QM-01): without `APR_QM01_REQUIRE_CUDA=1`, missing model skips
+/// without touching CUDA, missing CUDA skips cleanly, and present fixtures hold.
+#[test]
+fn fail_closed_skips_when_not_required() {
+    assert!(!check_gpu_fixtures(
+        || false,
+        || panic!("must not probe CUDA when model is absent"),
+        None,
+    ));
+    assert!(!check_gpu_fixtures(|| true, || false, Some("0")));
+    assert!(check_gpu_fixtures(|| true, || true, Some("1")));
+    assert!(check_gpu_fixtures(|| true, || true, None));
+}
+
+/// FALSIFY (#8025 QM-01): `check_gpu_fixtures_from_env` (the exact helper
+/// called by `scheduler()`) reads `APR_QM01_REQUIRE_CUDA` from the live process
+/// environment, skipping when unset and panicking on missing model or CUDA when
+/// set to `"1"`.
+///
+/// Safe under `#[serial_test::serial]` because all five GPU tests that call
+/// `scheduler()` in this module (lines 234, 270, 312, 382, 423) also carry
+/// `#[serial_test::serial]`, so no test reads `REQUIRE_ENV` concurrently.
+#[test]
+#[serial_test::serial]
+fn fail_closed_env_wiring_reads_process_env() {
+    struct EnvGuard(Option<String>);
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var(REQUIRE_ENV, v),
+                None => std::env::remove_var(REQUIRE_ENV),
+            }
+        }
+    }
+    let _guard = EnvGuard(std::env::var(REQUIRE_ENV).ok());
+
+    std::env::remove_var(REQUIRE_ENV);
+    assert!(
+        !check_gpu_fixtures_from_env(
+            || false,
+            || panic!("must not probe CUDA when model is absent"),
+        ),
+        "unset {REQUIRE_ENV} must skip when model is absent"
+    );
+
+    std::env::set_var(REQUIRE_ENV, "1");
+    let absent_model = std::panic::catch_unwind(|| {
+        check_gpu_fixtures_from_env(
+            || false,
+            || panic!("must not probe CUDA when model is absent"),
+        )
+    });
+    let err = absent_model.expect_err("REQUIRE_ENV=1 must panic on absent model");
+    let msg = err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| err.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(
+        msg.contains(REQUIRE_ENV) && msg.contains("is absent"),
+        "unexpected absent-model panic: {msg}"
+    );
+
+    let absent_cuda = std::panic::catch_unwind(|| check_gpu_fixtures_from_env(|| true, || false));
+    let err = absent_cuda.expect_err("REQUIRE_ENV=1 must panic on absent CUDA");
+    let msg = err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| err.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(
+        msg.contains(REQUIRE_ENV) && msg.contains("no CUDA device"),
+        "unexpected absent-CUDA panic: {msg}"
+    );
+
+    assert!(check_gpu_fixtures_from_env(|| true, || true));
+}
+
+/// FALSIFY (#8025): `prefill_span_with` runs batched prefill when the plan fits,
+/// emits the no-fit diagnostic BEFORE running per-token fallback (even when the
+/// fallback itself returns `Err`), and skips `fit`/`batched` for 1-token spans.
+#[test]
+fn prefill_span_with_logs_nofit_and_falls_back_per_token() {
+    let mut log = (Vec::<(Vec<u32>, usize)>::new(), Vec::<(u32, usize)>::new());
+    let mut emitted = Vec::<String>::new();
+    prefill_span_with(
+        &mut log,
+        &[10, 20, 30],
+        4,
+        |_, end_pos| {
+            assert_eq!(end_pos, 7);
+            Ok(())
+        },
+        |(batched_calls, _), toks, p0| {
+            batched_calls.push((toks.to_vec(), p0));
+            Ok(())
+        },
+        |(_, single_calls), tok, p| {
+            single_calls.push((tok, p));
+            Ok(())
+        },
+        |m| emitted.push(m.to_string()),
+    )
+    .expect("fit ok");
+    assert!(emitted.is_empty());
+    assert_eq!(log.0, vec![(vec![10, 20, 30], 4)]);
+    assert!(log.1.is_empty());
+
+    log.0.clear();
+    prefill_span_with(
+        &mut log,
+        &[10, 20, 30],
+        4,
+        |_, _| Err("workspace exceeds VRAM budget".to_string()),
+        |(batched_calls, _), toks, p0| {
+            batched_calls.push((toks.to_vec(), p0));
+            Ok(())
+        },
+        |(_, single_calls), tok, p| {
+            single_calls.push((tok, p));
+            Ok(())
+        },
+        |m| emitted.push(m.to_string()),
+    )
+    .expect("fallback ok");
+    assert_eq!(emitted.len(), 1);
+    assert!(
+        emitted[0].contains("3 tokens at position 4")
+            && emitted[0].contains("workspace exceeds VRAM budget")
+            && emitted[0].contains("one token at a time"),
+        "unexpected no-fit diagnostic: {}",
+        emitted[0]
+    );
+    assert!(log.0.is_empty());
+    assert_eq!(log.1, vec![(10, 4), (20, 5), (30, 6)]);
+
+    // Even when the per-token fallback fails (e.g. OOM), the no-fit reason
+    // MUST already have been emitted before the error returns.
+    emitted.clear();
+    let err = prefill_span_with(
+        &mut log,
+        &[10, 20],
+        8,
+        |_, _| Err("workspace OOM".to_string()),
+        |_, _, _| panic!("must not call batched on Err(why)"),
+        |_, _, _| {
+            Err(RealizarError::UnsupportedOperation {
+                operation: "forward_single".to_string(),
+                reason: "simulated CUDA OOM".to_string(),
+            })
+        },
+        |m| emitted.push(m.to_string()),
+    );
+    assert!(err.is_err(), "fallback error must propagate");
+    assert_eq!(
+        emitted.len(),
+        1,
+        "no-fit reason must be logged even when per-token fallback fails"
+    );
+    assert!(
+        emitted[0].contains("2 tokens at position 8") && emitted[0].contains("workspace OOM"),
+        "unexpected no-fit diagnostic on fallback error: {}",
+        emitted[0]
+    );
+
+    emitted.clear();
+    log.1.clear();
+    prefill_span_with(
+        &mut log,
+        &[99],
+        0,
+        |_, _| panic!("1-token span must not call fit"),
+        |_, _, _| panic!("1-token span must not call batched"),
+        |(_, single_calls), tok, p| {
+            single_calls.push((tok, p));
+            Ok(())
+        },
+        |m| emitted.push(m.to_string()),
+    )
+    .expect("1-token ok");
+    assert!(emitted.is_empty());
+    assert_eq!(log.1, vec![(99, 0)]);
 }

@@ -242,6 +242,48 @@ fn seeded(config: &QuantizedGenerateConfig) -> StdRng {
     StdRng::seed_from_u64(config.seed)
 }
 
+/// Dispatch a prompt span to batched prefill when `tokens.len() > 1` and `fit`
+/// accepts `pos0 + tokens.len()`, otherwise emit the no-fit diagnostic via `log`
+/// BEFORE falling back to `single` per token (#8025).
+fn prefill_span_with<C, F, B, S, L>(
+    ctx: &mut C,
+    tokens: &[u32],
+    pos0: usize,
+    fit: F,
+    mut batched: B,
+    mut single: S,
+    mut log: L,
+) -> Result<()>
+where
+    F: FnOnce(&mut C, usize) -> std::result::Result<(), String>,
+    B: FnMut(&mut C, &[u32], usize) -> Result<()>,
+    S: FnMut(&mut C, u32, usize) -> Result<()>,
+    L: FnMut(&str),
+{
+    if tokens.len() > 1 {
+        match fit(ctx, pos0 + tokens.len()) {
+            Ok(()) => {
+                batched(ctx, tokens, pos0)?;
+                return Ok(());
+            },
+            // Emit the no-fit reason before the per-token loop so a subsequent
+            // fallback error never swallows the diagnostic (#8025).
+            Err(why) => {
+                let msg = format!(
+                    "[qwen35] batched prefill: {} tokens at position {pos0} would not fit ({why}); \
+                     prefilling one token at a time on the GPU",
+                    tokens.len()
+                );
+                log(&msg);
+            },
+        }
+    }
+    for (i, &token) in tokens.iter().enumerate() {
+        single(ctx, token, pos0 + i)?;
+    }
+    Ok(())
+}
+
 /// Prefill `tokens` at `pos0..pos0 + tokens.len()` into `state` using the
 /// session's capacity-planned batched prefill when `tokens.len() > 1` and the
 /// workspace fits, falling back to per-token GPU forward otherwise (#8025).
@@ -251,16 +293,16 @@ fn prefill_span(
     state: &mut Qwen35CudaState,
     pos0: usize,
 ) -> Result<()> {
-    if tokens.len() > 1
-        && crate::gguf::qwen35_session::fit_prefill_plan(model, pos0 + tokens.len()).is_ok()
-    {
-        let _ = model.prefill(tokens, state, pos0)?;
-        return Ok(());
-    }
-    for (i, &token) in tokens.iter().enumerate() {
-        let _ = model.forward_single(token, state, pos0 + i)?;
-    }
-    Ok(())
+    let mut ctx = (model, state);
+    prefill_span_with(
+        &mut ctx,
+        tokens,
+        pos0,
+        |(m, _), end_pos| crate::gguf::qwen35_session::fit_prefill_plan(m, end_pos),
+        |(m, s), toks, p0| m.prefill(toks, s, p0).map(|_| ()),
+        |(m, s), tok, p| m.forward_single(tok, s, p).map(|_| ()),
+        |msg| eprintln!("{msg}"),
+    )
 }
 
 /// `held` advanced to hold `head`, a prompt's every token but the last: the
