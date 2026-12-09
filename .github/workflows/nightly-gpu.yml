@@ -15,7 +15,8 @@ on:
         default: "2500"
         type: string
   schedule:
-    # cuda-nightly (re-enabled per #8025 after 100% green lane=cuda receipt 48174093584)
+    # cuda-nightly (re-enabled per #8025 after 100% green lane=cuda dispatch 48174093584;
+    # gated by vars.CUDA_RUNNER_READY == 'true' kill-switch on falsifiers & ada-yoga)
     - cron: "30 20 * * *"
     # gpu-lab-nightly
     - cron: "0 21 * * *"
