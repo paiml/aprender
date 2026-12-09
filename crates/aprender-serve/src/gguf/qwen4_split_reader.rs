@@ -821,6 +821,61 @@ mod tests {
         assert!(msg.contains("more than one shard"), "{msg}");
     }
 
+    /// Write one fixture shard: its header bytes, then a sparse extension (`File::set_len`) to
+    /// the end of its last tensor. The payload is sparse and never read; the length check in
+    /// `locate_tensor` only needs the file to be long enough.
+    fn write_sparse_shard(path: &Path, fixture: &crate::gguf::qwen4exp_load::tests::Fixture) {
+        let bytes = fixture.bytes();
+        let model = GGUFModel::from_bytes(&bytes).expect("fixture header parses");
+        let data_start = u64::try_from(model.tensor_data_start).expect("data start");
+        let end = model
+            .tensors
+            .iter()
+            .map(|t| {
+                let len = tensor_byte_len(t.qtype, &t.dims).expect("fixture tensor length");
+                data_start + t.offset + len
+            })
+            .max()
+            .expect("fixture has tensors");
+        fs::write(path, &bytes).expect("write shard header");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open shard")
+            .set_len(end)
+            .expect("extend payload sparsely");
+    }
+
+    /// The canonical synthetic A3B two-shard layout (with MTP) opens through `open_qwen4_a3b`
+    /// at 4096 tokens, and the index places one trunk tensor and one MTP tensor in shard 0 and
+    /// the engram tensor in shard 1. The payload is sparse and never read.
+    #[test]
+    fn open_qwen4_a3b_happy_path_indexes_the_canonical_synthetic_split() {
+        let (s0, s1) = crate::gguf::qwen4exp_load::tests::synthetic_a3b_two_shard_layout(true);
+        let dir = TempDir::new("a3b-happy");
+        let p0 = dir.file("split-00001-of-00002.gguf");
+        let p1 = dir.file("split-00002-of-00002.gguf");
+        write_sparse_shard(&p0, &s0);
+        write_sparse_shard(&p1, &s1);
+        let engram_name = GGUFModel::from_bytes(&s1.bytes())
+            .expect("shard 1 parses")
+            .tensors
+            .first()
+            .expect("shard 1 holds the engram tensor")
+            .name
+            .clone();
+        let r = open_qwen4_a3b(&[p0, p1], 4096).expect("canonical A3B split opens");
+        assert_eq!(r.shard_count(), 2);
+        let trunk = r.locate("token_embd.weight").expect("trunk tensor indexed");
+        assert_eq!(trunk.shard_index, 0);
+        let mtp = r
+            .locate("blk.40.nextn.eh_proj.weight")
+            .expect("MTP tensor indexed");
+        assert_eq!(mtp.shard_index, 0);
+        let engram = r.locate(&engram_name).expect("engram tensor indexed");
+        assert_eq!(engram.shard_index, 1);
+    }
+
     #[test]
     fn open_two_shard_synthetic_gguf_and_read_exact_tensor_bytes() {
         let dir = TempDir::new("two-shard");
