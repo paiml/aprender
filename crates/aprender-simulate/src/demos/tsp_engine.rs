@@ -32,7 +32,8 @@ use std::hash::{Hash, Hasher};
 // =============================================================================
 
 /// Simulation type configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SimulationConfig {
     #[serde(rename = "type")]
     pub sim_type: String,
@@ -41,6 +42,7 @@ pub struct SimulationConfig {
 
 /// Complete TSP configuration from YAML (extends `TspInstanceYaml`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TspConfig {
     /// Simulation header for `DemoEngine`.
     pub simulation: SimulationConfig,

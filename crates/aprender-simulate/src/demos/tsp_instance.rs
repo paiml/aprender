@@ -34,10 +34,12 @@
 //!     seed: 42
 //! ```
 
+use super::tsp_engine::SimulationConfig;
 use serde::{Deserialize, Serialize};
 
 /// Geographic coordinates (lat/lon).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Coords {
     /// Latitude in degrees.
     pub lat: f64,
@@ -53,6 +55,7 @@ impl Default for Coords {
 
 /// A city in the TSP instance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TspCity {
     /// Unique city identifier (0-indexed).
     pub id: usize,
@@ -85,6 +88,7 @@ impl TspCity {
 
 /// Metadata about the TSP instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TspMeta {
     /// Unique instance identifier.
     pub id: String,
@@ -127,6 +131,7 @@ impl Default for TspMeta {
 
 /// Algorithm parameters for TSP solving.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TspParams {
     /// RCL size for GRASP (restricted candidate list).
     #[serde(default = "default_rcl_size")]
@@ -171,6 +176,7 @@ impl Default for TspParams {
 
 /// Algorithm configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TspAlgorithmConfig {
     /// Algorithm method: `greedy`, `grasp`, or `brute_force`.
     #[serde(default = "default_method")]
@@ -195,7 +201,11 @@ impl Default for TspAlgorithmConfig {
 
 /// Complete TSP instance configuration (YAML-first).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TspInstanceYaml {
+    /// Optional `DemoEngine` header (`simulation.type` / `simulation.name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulation: Option<SimulationConfig>,
     /// Instance metadata.
     pub meta: TspMeta,
     /// List of cities.

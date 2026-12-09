@@ -43,6 +43,9 @@ pub mod tsp_engine;
 pub mod tsp_grasp;
 pub mod tsp_instance;
 
+#[cfg(test)]
+mod example_yaml_strict_tests;
+
 // WASM modules: DOM operations require unwrap/expect - if elements don't exist, app can't run.
 #[cfg(feature = "wasm")]
 #[allow(clippy::unwrap_used)]
