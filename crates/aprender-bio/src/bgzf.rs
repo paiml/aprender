@@ -1,0 +1,1163 @@
+//! BGZF block read and deterministic write (`BIO-BGZF-001`).
+//!
+//! A BGZF file is a series of gzip members of at most 64 KiB, each carrying its
+//! total size in a `BC` extra subfield. [`decompress`] refuses anything outside
+//! that layout by rule name and byte offset. [`compress`] writes stored
+//! (uncompressed) DEFLATE blocks, so its output is a pure function of its input.
+//! Both directions use the first-party [`deflate`] module: no outside crate is
+//! in the dependency closure of `aprender-bio`.
+
+use std::fmt;
+
+/// Largest uncompressed payload a single BGZF block may carry.
+pub const MAX_BLOCK_PAYLOAD: usize = 65_536;
+
+/// Uncompressed bytes per written block: 18 + 5 + 65,280 + 8 = 65,311 <= 65,536.
+const WRITE_PAYLOAD: usize = 65_280;
+/// Gzip fields through `XLEN`: ID1..XLEN, twelve bytes.
+const FIXED_LEN: usize = 12;
+/// CRC32 and ISIZE.
+const TRAILER_LEN: usize = 8;
+
+/// Largest 48-bit compressed block offset representable in a BGZF virtual offset.
+pub const MAX_COFFSET: u64 = (1u64 << 48) - 1;
+
+/// A 64-bit BGZF virtual file offset: `(coffset << 16) | uoffset` (SAMv1 §4.1.1).
+///
+/// `coffset` is the byte offset of the BGZF block in the compressed file (48 bits);
+/// `uoffset` is the byte offset inside that block's uncompressed payload (16 bits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VirtualOffset(u64);
+
+impl VirtualOffset {
+    /// Packs a compressed block offset (`<= MAX_COFFSET`) and an uncompressed
+    /// in-block offset into a 64-bit BGZF virtual offset. Returns `None` when
+    /// `coffset` exceeds 48 bits.
+    #[must_use]
+    pub const fn pack(coffset: u64, uoffset: u16) -> Option<Self> {
+        if coffset > MAX_COFFSET {
+            None
+        } else {
+            Some(Self((coffset << 16) | (uoffset as u64)))
+        }
+    }
+
+    /// Wraps a raw 64-bit virtual offset value.
+    #[must_use]
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the raw 64-bit virtual offset `(coffset << 16) | uoffset`.
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    /// Byte offset of the BGZF block in the compressed file (upper 48 bits).
+    #[must_use]
+    pub const fn coffset(self) -> u64 {
+        self.0 >> 16
+    }
+
+    /// Byte offset within the block's uncompressed payload (lower 16 bits).
+    #[must_use]
+    pub const fn uoffset(self) -> u16 {
+        (self.0 & 0xFFFF) as u16
+    }
+}
+
+/// Compressed and uncompressed boundaries of one decoded BGZF block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockSpan {
+    /// Byte offset of this block in the compressed BGZF stream (`coffset`).
+    pub coffset: usize,
+    /// Total compressed byte length of this block (`BSIZE + 1`).
+    pub compressed_len: usize,
+    /// Uncompressed payload length of this block (`ISIZE`).
+    pub uncompressed_len: usize,
+}
+
+/// The mandatory 28-byte empty block that ends every BGZF file.
+pub const EOF_BLOCK: [u8; 28] = [
+    0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 6, 0, 0x42, 0x43, 2, 0, 0x1b, 0, 3, 0, 0, 0, 0, 0,
+    0, 0, 0, 0,
+];
+
+/// A refusal: the rule that failed and the byte offset of the block it names
+/// (`bytes.len()` for a file that ends without its EOF block).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgzfError {
+    pub offset: usize,
+    pub rule: &'static str,
+}
+
+impl fmt::Display for BgzfError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "BIO_ERR_{}: byte offset {} is not valid BGZF",
+            self.rule, self.offset
+        )
+    }
+}
+
+impl std::error::Error for BgzfError {}
+
+/// Reads a whole BGZF file into its uncompressed payload and returns the byte
+/// offset and lengths of every decoded block (including the canonical 28-byte
+/// `EOF_BLOCK`). A file that does not end with the exact canonical 28-byte
+/// [`EOF_BLOCK`] is refused as `BGZF_EOF_MISSING`.
+pub fn decompress_with_blocks(bytes: &[u8]) -> Result<(Vec<u8>, Vec<BlockSpan>), BgzfError> {
+    let mut out = Vec::new();
+    let mut spans = Vec::new();
+    let mut offset = 0;
+    let mut last_is_eof = false;
+    while offset < bytes.len() {
+        let before = out.len();
+        let consumed =
+            read_block(&bytes[offset..], &mut out).map_err(|rule| BgzfError { offset, rule })?;
+        last_is_eof = &bytes[offset..offset + consumed] == EOF_BLOCK.as_slice();
+        spans.push(BlockSpan {
+            coffset: offset,
+            compressed_len: consumed,
+            uncompressed_len: out.len() - before,
+        });
+        offset += consumed;
+    }
+    if last_is_eof {
+        Ok((out, spans))
+    } else {
+        Err(BgzfError {
+            offset: bytes.len(),
+            rule: "BGZF_EOF_MISSING",
+        })
+    }
+}
+
+/// Reads a whole BGZF file into its uncompressed payload. The file must end
+/// with the canonical 28-byte [`EOF_BLOCK`]; a file without it is refused as
+/// `BGZF_EOF_MISSING`.
+pub fn decompress(bytes: &[u8]) -> Result<Vec<u8>, BgzfError> {
+    decompress_with_blocks(bytes).map(|(out, _)| out)
+}
+
+/// Writes `payload` as BGZF: fixed 65,280-byte slices as stored blocks, then the
+/// EOF block. The same input always yields the same bytes.
+pub fn compress(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + EOF_BLOCK.len() + 64);
+    for chunk in payload.chunks(WRITE_PAYLOAD) {
+        write_block(&mut out, chunk);
+    }
+    out.extend_from_slice(&EOF_BLOCK);
+    out
+}
+
+/// Parses one block at the start of `bytes`, appends its payload to `out`, and
+/// returns the number of bytes the block occupies. On a refusal `out` is unchanged.
+fn read_block(bytes: &[u8], out: &mut Vec<u8>) -> Result<usize, &'static str> {
+    let fixed = bytes.get(..FIXED_LEN).ok_or("BGZF_TRUNCATED")?;
+    if fixed[..4] != [0x1f, 0x8b, 0x08, 0x04] {
+        return Err("BGZF_MAGIC");
+    }
+    let xlen = usize::from(u16::from_le_bytes([fixed[10], fixed[11]]));
+    let extra = bytes
+        .get(FIXED_LEN..FIXED_LEN + xlen)
+        .ok_or("BGZF_TRUNCATED")?;
+    let total = usize::from(extra_bsize(extra)?) + 1;
+    if total < FIXED_LEN + xlen + TRAILER_LEN {
+        return Err("BGZF_BLOCK_SIZE");
+    }
+    let block = bytes.get(..total).ok_or("BGZF_TRUNCATED")?;
+    let body_end = total - TRAILER_LEN;
+    let crc = le32(&block[body_end..]);
+    let isize = le32(&block[body_end + 4..]) as usize;
+    if isize > MAX_BLOCK_PAYLOAD {
+        return Err("BGZF_BLOCK_OVERSIZE");
+    }
+    let payload = deflate::inflate(&block[FIXED_LEN + xlen..body_end], MAX_BLOCK_PAYLOAD)?;
+    if payload.len() != isize {
+        return Err("BGZF_ISIZE");
+    }
+    if crc32(&payload) != crc {
+        return Err("BGZF_CRC");
+    }
+    out.extend_from_slice(&payload);
+    Ok(total)
+}
+
+/// Returns the `BSIZE` value (total block length minus one) from the `BC`
+/// subfield. Every other subfield is skipped.
+fn extra_bsize(mut extra: &[u8]) -> Result<u16, &'static str> {
+    while extra.len() >= 4 {
+        let slen = usize::from(u16::from_le_bytes([extra[2], extra[3]]));
+        let body = extra.get(4..4 + slen).ok_or("BGZF_EXTRA_SUBFIELD")?;
+        if &extra[..2] == b"BC" {
+            return match body {
+                [lo, hi] => Ok(u16::from_le_bytes([*lo, *hi])),
+                _ => Err("BGZF_EXTRA_SUBFIELD"),
+            };
+        }
+        extra = &extra[4 + slen..];
+    }
+    Err("BGZF_EXTRA_SUBFIELD")
+}
+
+fn write_block(out: &mut Vec<u8>, chunk: &[u8]) {
+    let mut cdata = Vec::with_capacity(chunk.len() + 5);
+    deflate::stored_block(&mut cdata, chunk);
+    let total = FIXED_LEN + 6 + cdata.len() + TRAILER_LEN;
+    let bsize = u16::try_from(total - 1).expect("a BGZF block is at most 65,536 bytes");
+    out.extend_from_slice(&header(bsize));
+    out.extend_from_slice(&cdata);
+    out.extend_from_slice(&crc32(chunk).to_le_bytes());
+    out.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+}
+
+/// The 18-byte gzip header with a `BC` subfield: FEXTRA set, OS = unknown, MTIME = 0.
+fn header(bsize: u16) -> [u8; 18] {
+    let [lo, hi] = bsize.to_le_bytes();
+    [
+        0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0, lo, hi,
+    ]
+}
+
+fn le32(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+const CRC_TABLE: [u32; 256] = crc_table();
+
+const fn crc_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut n = 0;
+    while n < 256 {
+        let mut c = n as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 == 1 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+            k += 1;
+        }
+        table[n] = c;
+        n += 1;
+    }
+    table
+}
+
+/// CRC-32 (IEEE, reflected), as the gzip trailer defines it.
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &b in data {
+        c = CRC_TABLE[usize::from((c as u8) ^ b)] ^ (c >> 8);
+    }
+    !c
+}
+
+/// First-party RFC 1951 DEFLATE: a full decoder (stored, fixed and dynamic
+/// Huffman blocks) and the stored-block encoder used by [`compress`](super::compress).
+pub mod deflate {
+    type Rule = &'static str;
+
+    const LEN_BASE: [u16; 29] = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
+        131, 163, 195, 227, 258,
+    ];
+    const LEN_EXTRA: [u8; 29] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+    ];
+    const DIST_BASE: [u16; 30] = [
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    ];
+    const DIST_EXTRA: [u8; 30] = [
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
+        13, 13,
+    ];
+    const CODE_LENGTH_ORDER: [usize; 19] = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+
+    /// Writes one final stored block (`BFINAL=1`, `BTYPE=00`). `payload` must
+    /// fit a 16-bit length field.
+    ///
+    /// # Panics
+    /// Panics if `payload.len() > u16::MAX as usize` (65,535 bytes).
+    pub fn stored_block(out: &mut Vec<u8>, payload: &[u8]) {
+        let len = u16::try_from(payload.len()).expect("a stored block holds at most 65,535 bytes");
+        out.push(0x01);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(payload);
+    }
+
+    /// Decodes one raw DEFLATE stream. Refuses by rule name, refuses any output
+    /// longer than `limit` bytes, and refuses trailing bytes after the final block.
+    pub fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>, Rule> {
+        let mut reader = BitReader {
+            data,
+            pos: 0,
+            buf: 0,
+            cnt: 0,
+        };
+        let mut out = Vec::new();
+        loop {
+            let last = reader.take(1)? == 1;
+            match reader.take(2)? {
+                0 => stored(&mut reader, &mut out)?,
+                1 => {
+                    let (lit, dist) = fixed_tables()?;
+                    codes(&mut reader, &mut out, &lit, &dist, limit)?;
+                }
+                2 => {
+                    let (lit, dist) = dynamic_tables(&mut reader)?;
+                    codes(&mut reader, &mut out, &lit, &dist, limit)?;
+                }
+                _ => return Err("BGZF_DEFLATE_BLOCK_TYPE"),
+            }
+            if out.len() > limit {
+                return Err("BGZF_BLOCK_OVERSIZE");
+            }
+            if last {
+                if reader.pos != reader.data.len() {
+                    return Err("BGZF_DEFLATE_TRAILING");
+                }
+                return Ok(out);
+            }
+        }
+    }
+
+    /// LSB-first bit reader. It loads one byte at a time, so after any `take`
+    /// fewer than eight bits are buffered and `align` only discards them.
+    struct BitReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        buf: u32,
+        cnt: u32,
+    }
+
+    impl<'a> BitReader<'a> {
+        fn take(&mut self, n: u32) -> Result<u32, Rule> {
+            while self.cnt < n {
+                let byte = *self.data.get(self.pos).ok_or("BGZF_DEFLATE_TRUNCATED")?;
+                self.pos += 1;
+                self.buf |= u32::from(byte) << self.cnt;
+                self.cnt += 8;
+            }
+            let value = self.buf & ((1u32 << n) - 1);
+            self.buf >>= n;
+            self.cnt -= n;
+            Ok(value)
+        }
+
+        fn align(&mut self) {
+            self.buf = 0;
+            self.cnt = 0;
+        }
+
+        fn bytes(&mut self, n: usize) -> Result<&'a [u8], Rule> {
+            let end = self.pos + n;
+            let slice = self
+                .data
+                .get(self.pos..end)
+                .ok_or("BGZF_DEFLATE_TRUNCATED")?;
+            self.pos = end;
+            Ok(slice)
+        }
+    }
+
+    /// A canonical Huffman code: the symbol count per code length, and the
+    /// symbols ordered by (length, value).
+    struct Huffman {
+        counts: [u16; 16],
+        symbols: Vec<u16>,
+    }
+
+    impl Huffman {
+        fn validate_counts(
+            counts: &[u16; 16],
+            allow_single: bool,
+            allow_empty: bool,
+        ) -> Result<u16, Rule> {
+            let total_syms: u16 = counts[1..].iter().sum();
+            if total_syms == 0 {
+                return if allow_empty {
+                    Ok(0)
+                } else {
+                    Err("BGZF_DEFLATE_TABLE")
+                };
+            }
+            let mut left: i32 = 1;
+            for &count in &counts[1..] {
+                left = (left << 1) - i32::from(count);
+                if left < 0 {
+                    return Err("BGZF_DEFLATE_TABLE");
+                }
+            }
+            let is_single = allow_single && total_syms == 1 && counts[1] == 1;
+            if left > 0 && !is_single {
+                return Err("BGZF_DEFLATE_TABLE");
+            }
+            Ok(total_syms)
+        }
+
+        /// Builds a canonical Huffman table. Rejects over-subscribed codes, and
+        /// rejects incomplete codes except for RFC 1951's single-symbol
+        /// (`counts[1] == 1`) or permitted empty (`allow_empty`, for distance
+        /// tables with zero back-references) cases.
+        fn new(lengths: &[u8], allow_single: bool, allow_empty: bool) -> Result<Self, Rule> {
+            let mut counts = [0u16; 16];
+            for &len in lengths {
+                counts[usize::from(len)] += 1;
+            }
+            counts[0] = 0;
+            let total_syms = Self::validate_counts(&counts, allow_single, allow_empty)?;
+            let mut offs = [0usize; 16];
+            for len in 1..15 {
+                offs[len + 1] = offs[len] + usize::from(counts[len]);
+            }
+            let mut symbols = vec![0u16; usize::from(total_syms)];
+            for (sym, &len) in lengths.iter().enumerate() {
+                if len != 0 {
+                    let slot = &mut offs[usize::from(len)];
+                    symbols[*slot] = sym as u16;
+                    *slot += 1;
+                }
+            }
+            Ok(Self { counts, symbols })
+        }
+
+        /// Reads bits one at a time until they name a symbol of this code.
+        fn decode(&self, reader: &mut BitReader<'_>) -> Result<u16, Rule> {
+            let mut code: i32 = 0;
+            let mut first: i32 = 0;
+            let mut index: i32 = 0;
+            for len in 1..16 {
+                code |= reader.take(1)? as i32;
+                let count = i32::from(self.counts[len]);
+                if code - count < first {
+                    let slot = (index + code - first) as usize;
+                    return Ok(self.symbols[slot]);
+                }
+                index += count;
+                first += count;
+                first <<= 1;
+                code <<= 1;
+            }
+            Err("BGZF_DEFLATE_CODE")
+        }
+    }
+
+    fn fixed_tables() -> Result<(Huffman, Huffman), Rule> {
+        let mut lengths = [0u8; 288];
+        lengths[..144].fill(8);
+        lengths[144..256].fill(9);
+        lengths[256..280].fill(7);
+        lengths[280..].fill(8);
+        Ok((
+            Huffman::new(&lengths, false, false)?,
+            Huffman::new(&[5u8; 32], false, false)?,
+        ))
+    }
+
+    fn dynamic_tables(reader: &mut BitReader<'_>) -> Result<(Huffman, Huffman), Rule> {
+        let hlit = reader.take(5)? as usize + 257;
+        let hdist = reader.take(5)? as usize + 1;
+        let hclen = reader.take(4)? as usize + 4;
+        if hlit > 286 || hdist > 30 {
+            return Err("BGZF_DEFLATE_TABLE");
+        }
+        let mut cl_lengths = [0u8; 19];
+        for &slot in &CODE_LENGTH_ORDER[..hclen] {
+            cl_lengths[slot] = reader.take(3)? as u8;
+        }
+        let cl = Huffman::new(&cl_lengths, false, false)?;
+        let lengths = read_lengths(reader, &cl, hlit + hdist)?;
+        if lengths[256] == 0 {
+            return Err("BGZF_DEFLATE_TABLE");
+        }
+        Ok((
+            Huffman::new(&lengths[..hlit], true, false)?,
+            Huffman::new(&lengths[hlit..], true, true)?,
+        ))
+    }
+
+    /// Reads `total` code lengths, expanding the run-length symbols 16, 17 and 18.
+    fn read_lengths(
+        reader: &mut BitReader<'_>,
+        cl: &Huffman,
+        total: usize,
+    ) -> Result<Vec<u8>, Rule> {
+        let mut lengths: Vec<u8> = Vec::with_capacity(total);
+        while lengths.len() < total {
+            match cl.decode(reader)? {
+                sym @ 0..=15 => lengths.push(sym as u8),
+                16 => {
+                    let prev = *lengths.last().ok_or("BGZF_DEFLATE_TABLE")?;
+                    let n = 3 + reader.take(2)? as usize;
+                    repeat(&mut lengths, prev, n, total)?;
+                }
+                17 => {
+                    let n = 3 + reader.take(3)? as usize;
+                    repeat(&mut lengths, 0, n, total)?;
+                }
+                _ => {
+                    let n = 11 + reader.take(7)? as usize;
+                    repeat(&mut lengths, 0, n, total)?;
+                }
+            }
+        }
+        Ok(lengths)
+    }
+
+    fn repeat(lengths: &mut Vec<u8>, value: u8, n: usize, total: usize) -> Result<(), Rule> {
+        if lengths.len() + n > total {
+            return Err("BGZF_DEFLATE_TABLE");
+        }
+        lengths.resize(lengths.len() + n, value);
+        Ok(())
+    }
+
+    fn stored(reader: &mut BitReader<'_>, out: &mut Vec<u8>) -> Result<(), Rule> {
+        reader.align();
+        let header = reader.bytes(4)?;
+        let len = u16::from_le_bytes([header[0], header[1]]);
+        let nlen = u16::from_le_bytes([header[2], header[3]]);
+        if nlen != !len {
+            return Err("BGZF_DEFLATE_STORED_LEN");
+        }
+        out.extend_from_slice(reader.bytes(usize::from(len))?);
+        Ok(())
+    }
+
+    /// Decodes literal and length/distance symbols until end-of-block (256).
+    fn codes(
+        reader: &mut BitReader<'_>,
+        out: &mut Vec<u8>,
+        lit: &Huffman,
+        dist: &Huffman,
+        limit: usize,
+    ) -> Result<(), Rule> {
+        loop {
+            let sym = lit.decode(reader)?;
+            match sym {
+                0..=255 => out.push(sym as u8),
+                256 => return Ok(()),
+                257..=285 => copy_match(reader, out, dist, usize::from(sym - 257))?,
+                _ => return Err("BGZF_DEFLATE_CODE"),
+            }
+            if out.len() > limit {
+                return Err("BGZF_BLOCK_OVERSIZE");
+            }
+        }
+    }
+
+    fn copy_match(
+        reader: &mut BitReader<'_>,
+        out: &mut Vec<u8>,
+        dist: &Huffman,
+        idx: usize,
+    ) -> Result<(), Rule> {
+        let len = usize::from(LEN_BASE[idx]) + reader.take(u32::from(LEN_EXTRA[idx]))? as usize;
+        let dsym = usize::from(dist.decode(reader)?);
+        if dsym >= DIST_BASE.len() {
+            return Err("BGZF_DEFLATE_DISTANCE");
+        }
+        let d = usize::from(DIST_BASE[dsym]) + reader.take(u32::from(DIST_EXTRA[dsym]))? as usize;
+        if d > out.len() {
+            return Err("BGZF_DEFLATE_DISTANCE");
+        }
+        let start = out.len() - d;
+        for i in 0..len {
+            let byte = out[start + i];
+            out.push(byte);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) mod tests {
+        use super::*;
+
+        #[test]
+        fn fixed_empty_block_decodes_to_nothing() {
+            assert_eq!(inflate(&[0x03, 0x00], 16), Ok(Vec::new()));
+        }
+
+        #[test]
+        fn stored_block_round_trips() {
+            let mut packed = Vec::new();
+            stored_block(&mut packed, b"abc");
+            assert_eq!(inflate(&packed, 16), Ok(b"abc".to_vec()));
+        }
+
+        #[test]
+        fn fixed_huffman_hello_decodes() {
+            let stream = [0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00];
+            assert_eq!(inflate(&stream, 16), Ok(b"hello".to_vec()));
+        }
+
+        #[test]
+        fn refuses_block_type_three() {
+            assert_eq!(inflate(&[0x07], 16), Err("BGZF_DEFLATE_BLOCK_TYPE"));
+        }
+
+        #[test]
+        fn refuses_stored_length_mismatch() {
+            let bad = [0x01, 0x03, 0x00, 0x00, 0x00, b'a', b'b', b'c'];
+            assert_eq!(inflate(&bad, 16), Err("BGZF_DEFLATE_STORED_LEN"));
+        }
+
+        #[test]
+        fn refuses_truncated_stream() {
+            assert_eq!(inflate(&[0x01], 16), Err("BGZF_DEFLATE_TRUNCATED"));
+        }
+
+        /// Independent dynamic-Huffman vector produced by Python stdlib:
+        /// `zlib.compressobj(level=9, wbits=-15)` on the FASTQ fixture below (`crc32 = 0x96b8b938`).
+        pub(in crate::bgzf) fn dynamic_fastq_vector() -> (Vec<u8>, &'static [u8], u32) {
+            let mut expected = Vec::new();
+            for _ in 0..12 {
+                expected.extend_from_slice(
+                    b"@read_001 lane=1\nACGTACGTACGTNNNNTGCA\n+\nIIIIHHHHGGGGFFFFEEEE\n",
+                );
+            }
+            for _ in 0..8 {
+                expected.extend_from_slice(
+                    b"@read_002 lane=2\nGGCCAATTCCGGAAttccgg\n+\n!!!!####$$$$%%%%^^^^\n",
+                );
+            }
+            const STREAM: &[u8] = &[
+                237, 203, 193, 10, 64, 64, 20, 70, 225, 253, 125, 10, 194, 202, 102, 204, 94, 205,
+                237, 198, 101, 99, 53, 107, 210, 144, 141, 44, 228, 253, 243, 151, 188, 3, 53, 95,
+                157, 229, 113, 231, 58, 47, 147, 49, 85, 178, 207, 199, 90, 87, 196, 162, 254, 109,
+                0, 175, 194, 84, 82, 15, 29, 40, 180, 208, 0, 185, 56, 199, 249, 251, 179, 125,
+                102, 75, 170, 34, 204, 222, 139, 168, 50, 95, 87, 8, 219, 134, 57, 133, 12, 114,
+                40, 96, 132, 56, 255, 103, 190, 1,
+            ];
+            (expected, STREAM, 0x96b8_b938)
+        }
+
+        #[test]
+        fn dynamic_huffman_with_lz77_backrefs_decodes() {
+            let (expected, stream, _) = dynamic_fastq_vector();
+            assert_eq!((stream[0] >> 1) & 0x3, 2);
+            assert_eq!(inflate(stream, 65_536), Ok(expected));
+        }
+
+        #[test]
+        fn refuses_trailing_bytes_after_final_block() {
+            assert_eq!(
+                inflate(&[0x03, 0x00, 0xFF], 16),
+                Err("BGZF_DEFLATE_TRAILING")
+            );
+        }
+
+        #[test]
+        fn refuses_oversubscribed_incomplete_and_empty_huffman_tables() {
+            // Over-subscribed: three length-1 codes exceed 2^1 slots.
+            assert_eq!(
+                Huffman::new(&[1, 1, 1], false, false).err(),
+                Some("BGZF_DEFLATE_TABLE")
+            );
+            // Incomplete multi-symbol code (two length-2 codes leave 2 slots unused).
+            assert_eq!(
+                Huffman::new(&[2, 2], true, true).err(),
+                Some("BGZF_DEFLATE_TABLE")
+            );
+            // Single-symbol length-1 is allowed only when allow_single=true.
+            assert!(Huffman::new(&[1], true, false).is_ok());
+            assert_eq!(
+                Huffman::new(&[1], false, false).err(),
+                Some("BGZF_DEFLATE_TABLE")
+            );
+            // Empty table allowed only when allow_empty=true (distance table).
+            assert!(Huffman::new(&[0, 0], true, true).is_ok());
+            assert_eq!(
+                Huffman::new(&[0, 0], true, false).err(),
+                Some("BGZF_DEFLATE_TABLE")
+            );
+        }
+
+        #[test]
+        fn refuses_hlit_and_hdist_out_of_range() {
+            // BFINAL=1, BTYPE=10 (0x05), HLIT=30 -> 287 (>286), HDIST=0 -> 1 (valid), HCLEN=0.
+            let bad_hlit = [0x05 | (30 << 3), 0x00, 0x00];
+            let mut r = BitReader {
+                data: &bad_hlit,
+                pos: 0,
+                buf: 0,
+                cnt: 0,
+            };
+            assert_eq!(r.take(3), Ok(0x05));
+            assert_eq!(r.take(5).map(|v| v + 257), Ok(287));
+            assert_eq!(r.take(5).map(|v| v + 1), Ok(1));
+            assert_eq!(inflate(&bad_hlit, 16), Err("BGZF_DEFLATE_TABLE"));
+
+            // BFINAL=1, BTYPE=10 (0x05), HLIT=0 -> 257 (valid), HDIST=30 -> 31 (>30), HCLEN=0.
+            let bad_hdist = [0x05, 30, 0x00];
+            let mut r2 = BitReader {
+                data: &bad_hdist,
+                pos: 0,
+                buf: 0,
+                cnt: 0,
+            };
+            assert_eq!(r2.take(3), Ok(0x05));
+            assert_eq!(r2.take(5).map(|v| v + 257), Ok(257));
+            assert_eq!(r2.take(5).map(|v| v + 1), Ok(31));
+            assert_eq!(inflate(&bad_hdist, 16), Err("BGZF_DEFLATE_TABLE"));
+        }
+
+        #[test]
+        fn refuses_repeat_overflow_and_code16_without_prev() {
+            let mut v = Vec::new();
+            assert_eq!(repeat(&mut v, 0, 5, 4), Err("BGZF_DEFLATE_TABLE"));
+            // Minimal cl table: symbol 16 gets len 1, symbol 0 gets len 1 (complete).
+            // Code 0 -> sym 0, code 1 -> sym 16.
+            let mut cl_lens = [0u8; 19];
+            cl_lens[0] = 1;
+            cl_lens[16] = 1;
+            let cl = Huffman::new(&cl_lens, false, false).expect("valid cl");
+            // Bit 1 selects symbol 16 at position 0 (no previous length).
+            let mut r = BitReader {
+                data: &[0x01],
+                pos: 0,
+                buf: 0,
+                cnt: 0,
+            };
+            assert_eq!(read_lengths(&mut r, &cl, 4), Err("BGZF_DEFLATE_TABLE"));
+
+            // Bit 0 emits sym 0, bit 1 selects sym 16 with 2-bit count 00 -> repeats prev 3 times.
+            let mut r_ok = BitReader {
+                data: &[0x02],
+                pos: 0,
+                buf: 0,
+                cnt: 0,
+            };
+            assert_eq!(read_lengths(&mut r_ok, &cl, 4), Ok(vec![0, 0, 0, 0]));
+        }
+
+        #[test]
+        fn fixed_huffman_backref_multi_block_and_huffman_limit() {
+            // 1. Multi-block stream: BFINAL=0 stored "ab" followed by BFINAL=1 fixed Huffman "hello".
+            let mut multi = vec![0x00, 0x02, 0x00, 0xfd, 0xff, b'a', b'b'];
+            multi.extend_from_slice(&[0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]);
+            assert_eq!(inflate(&multi, 16), Ok(b"abhello".to_vec()));
+
+            // 2. Successful fixed-Huffman LZ77 back-reference: literal 'a' + match(len=3, dist=1) -> "aaaa".
+            let mut bits = 0u64;
+            let mut nbits = 0u32;
+            let push_lsb = |val: u64, width: u32, b: &mut u64, n: &mut u32| {
+                *b |= (val & ((1 << width) - 1)) << *n;
+                *n += width;
+            };
+            let push_msb = |val: u64, width: u32, b: &mut u64, n: &mut u32| {
+                for i in (0..width).rev() {
+                    *b |= ((val >> i) & 1) << *n;
+                    *n += 1;
+                }
+            };
+            push_lsb(1, 1, &mut bits, &mut nbits); // BFINAL=1
+            push_lsb(1, 2, &mut bits, &mut nbits); // BTYPE=01 (fixed)
+            push_msb(u64::from(b'a') + 48, 8, &mut bits, &mut nbits); // literal 'a'
+            push_msb(1, 7, &mut bits, &mut nbits); // sym 257 (length 3, 0 extra bits)
+            push_msb(0, 5, &mut bits, &mut nbits); // dist sym 0 (distance 1, 0 extra bits)
+            let no_eob_bytes = (nbits as usize).div_ceil(8);
+            let fixed_lz77_no_eob = bits.to_le_bytes();
+            let fixed_lz77_no_eob = &fixed_lz77_no_eob[..no_eob_bytes];
+            push_msb(0, 7, &mut bits, &mut nbits); // sym 256 (EOB)
+            let nbytes = (nbits as usize).div_ceil(8);
+            let fixed_lz77 = bits.to_le_bytes();
+            let fixed_lz77 = &fixed_lz77[..nbytes];
+            assert_eq!(inflate(fixed_lz77, 16), Ok(b"aaaa".to_vec()));
+
+            // 3. Output limit check inside Huffman symbol loop (`codes`): both streams lack EOB
+            //    so without the inner check they would reach EOF and return `BGZF_DEFLATE_TRUNCATED`.
+            let hello_no_eob = &[0xcb, 0x48, 0xcd, 0xc9, 0xc9];
+            assert_eq!(inflate(hello_no_eob, 16), Err("BGZF_DEFLATE_TRUNCATED"));
+            assert_eq!(inflate(hello_no_eob, 3), Err("BGZF_BLOCK_OVERSIZE"));
+            assert_eq!(
+                inflate(fixed_lz77_no_eob, 16),
+                Err("BGZF_DEFLATE_TRUNCATED")
+            );
+            assert_eq!(inflate(fixed_lz77_no_eob, 3), Err("BGZF_BLOCK_OVERSIZE"));
+        }
+
+        #[test]
+        fn refuses_invalid_lit_286_distance_30_and_undecodable_code() {
+            // Fixed Huffman: BFINAL=1, BTYPE=01 (LSB header bits), Huffman codes MSB-first.
+            let mut bits = 0u32;
+            let mut nbits = 0u32;
+            let push_lsb = |val: u32, width: u32, b: &mut u32, n: &mut u32| {
+                *b |= (val & ((1 << width) - 1)) << *n;
+                *n += width;
+            };
+            let push_msb = |val: u32, width: u32, b: &mut u32, n: &mut u32| {
+                for i in (0..width).rev() {
+                    *b |= ((val >> i) & 1) << *n;
+                    *n += 1;
+                }
+            };
+            // Case 1: fixed Huffman literal symbol 286 (8-bit code 198 = 0b11000110 MSB-first).
+            push_lsb(1, 1, &mut bits, &mut nbits);
+            push_lsb(1, 2, &mut bits, &mut nbits);
+            push_msb(198, 8, &mut bits, &mut nbits);
+            let bad_lit = bits.to_le_bytes();
+            assert_eq!(inflate(&bad_lit[..2], 16), Err("BGZF_DEFLATE_CODE"));
+
+            // Case 2: fixed Huffman sym 257 (7-bit code 1) followed by dist sym 30 (5-bit code 30).
+            bits = 0;
+            nbits = 0;
+            push_lsb(1, 1, &mut bits, &mut nbits);
+            push_lsb(1, 2, &mut bits, &mut nbits);
+            push_msb(1, 7, &mut bits, &mut nbits);
+            push_msb(30, 5, &mut bits, &mut nbits);
+            let bad_dist30 = bits.to_le_bytes();
+            assert_eq!(inflate(&bad_dist30[..2], 16), Err("BGZF_DEFLATE_DISTANCE"));
+
+            // Case 3: undecodable code in `Huffman::decode` (single-symbol table fed all 1-bits).
+            let single = Huffman::new(&[1], true, false).expect("single");
+            let mut r = BitReader {
+                data: &[0xFF, 0xFF],
+                pos: 0,
+                buf: 0,
+                cnt: 0,
+            };
+            assert_eq!(single.decode(&mut r), Err("BGZF_DEFLATE_CODE"));
+        }
+
+        #[test]
+        fn refuses_dynamic_table_missing_eob_symbol_256() {
+            // Build a dynamic block (HLIT=257, HDIST=1, HCLEN=19) whose cl table assigns
+            // length 1 to symbols 18 and 1 (complete), then emits 18 (repeat 0 x 138),
+            // 18 (repeat 0 x 120) -> 258 zeros (symbol 256 has length 0 -> BGZF_DEFLATE_TABLE).
+            let mut buf = Vec::<u8>::new();
+            let mut cur = 0u32;
+            let mut cnt = 0u32;
+            let mut push = |val: u32, w: u32| {
+                cur |= (val & ((1 << w) - 1)) << cnt;
+                cnt += w;
+                while cnt >= 8 {
+                    buf.push((cur & 0xFF) as u8);
+                    cur >>= 8;
+                    cnt -= 8;
+                }
+            };
+            push(1, 1); // BFINAL=1
+            push(2, 2); // BTYPE=10 (dynamic)
+            push(0, 5); // HLIT = 257
+            push(0, 5); // HDIST = 1
+            push(15, 4); // HCLEN = 19
+                         // CODE_LENGTH_ORDER: [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+                         // Give sym 1 (index 17) len 1 -> code 0; sym 18 (index 2) len 1 -> code 1.
+            for &sym in &CODE_LENGTH_ORDER {
+                push(u32::from(sym == 1 || sym == 18), 3);
+            }
+            // Emit sym 1 (len=1 for literal 0 -> code 0), then sym 18 (code 1) x 138 (127+11),
+            // then sym 18 (code 1) x 119 (108+11): total 1 + 138 + 119 = 258 lengths, lengths[256] == 0.
+            push(0, 1);
+            push(1, 1);
+            push(127, 7);
+            push(1, 1);
+            push(108, 7);
+            if cnt > 0 {
+                buf.push(cur as u8);
+            }
+            assert_eq!(inflate(&buf, 16), Err("BGZF_DEFLATE_TABLE"));
+        }
+
+        #[test]
+        fn refuses_backref_distance_past_output_start() {
+            // BFINAL=1, BTYPE=01 (fixed), sym 257 (len 3: 0000001 MSB-first), dist 0 (d=1: 00000), EOB (0000000).
+            let bad_dist = [0x03, 0x02, 0x00];
+            assert_eq!(inflate(&bad_dist, 16), Err("BGZF_DEFLATE_DISTANCE"));
+        }
+
+        #[test]
+        fn refuses_output_over_limit() {
+            let mut packed = Vec::new();
+            stored_block(&mut packed, b"abc");
+            assert_eq!(inflate(&packed, 2), Err("BGZF_BLOCK_OVERSIZE"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn refusal(bytes: &[u8]) -> &'static str {
+        decompress(bytes).expect_err("expected a refusal").rule
+    }
+
+    /// A single block with caller-chosen CDATA, CRC and ISIZE.
+    fn block(cdata: &[u8], crc: u32, isize: u32) -> Vec<u8> {
+        let total = FIXED_LEN + 6 + cdata.len() + TRAILER_LEN;
+        let bsize = u16::try_from(total - 1).expect("small test block");
+        let mut out = header(bsize).to_vec();
+        out.extend_from_slice(cdata);
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&isize.to_le_bytes());
+        out
+    }
+
+    /// Start of the EOF block in a file written by `compress`.
+    fn data_end(file: &[u8]) -> usize {
+        file.len() - EOF_BLOCK.len()
+    }
+
+    #[test]
+    fn empty_payload_is_only_the_eof_block() {
+        assert_eq!(compress(&[]), EOF_BLOCK.to_vec());
+        assert_eq!(decompress(&EOF_BLOCK), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn eof_block_is_the_standard_28_bytes() {
+        assert_eq!(EOF_BLOCK[..18], header(27));
+        assert_eq!(EOF_BLOCK[18..], [3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn crc32_matches_the_standard_check_value() {
+        assert_eq!(crc_table(), CRC_TABLE);
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn hand_built_fixed_huffman_block_reads_back() {
+        let mut file = block(&[0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00], 0x3610_a686, 5);
+        file.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(decompress(&file), Ok(b"hello".to_vec()));
+
+        // Multi-DEFLATE-block (BFINAL=0 stored "ab" + BFINAL=1 fixed "hello") inside one BGZF block.
+        let mut multi = vec![0x00, 0x02, 0x00, 0xfd, 0xff, b'a', b'b'];
+        multi.extend_from_slice(&[0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]);
+        let mut bgzf_multi = block(&multi, crc32(b"abhello"), 7);
+        bgzf_multi.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(decompress(&bgzf_multi), Ok(b"abhello".to_vec()));
+    }
+
+    #[test]
+    fn blocks_are_capped_at_65280_payload_bytes() {
+        let payload = vec![7u8; WRITE_PAYLOAD + 1];
+        let packed = compress(&payload);
+        assert_eq!(packed[16..18], 65_310u16.to_le_bytes());
+        assert_eq!(packed.len(), 65_311 + 32 + EOF_BLOCK.len());
+        assert_eq!(decompress(&packed), Ok(payload));
+    }
+
+    #[test]
+    fn refuses_bad_magic() {
+        let mut file = compress(b"abc");
+        file[1] = 0;
+        assert_eq!(refusal(&file), "BGZF_MAGIC");
+    }
+
+    #[test]
+    fn refuses_extra_field_without_bc_subfield() {
+        let mut file = compress(b"abc");
+        file[12] = b'X';
+        assert_eq!(refusal(&file), "BGZF_EXTRA_SUBFIELD");
+    }
+
+    #[test]
+    fn refuses_bc_subfield_with_wrong_length() {
+        let mut file = compress(b"abc");
+        file[14] = 3;
+        assert_eq!(refusal(&file), "BGZF_EXTRA_SUBFIELD");
+        // In-bounds BC subfield whose body is 3 bytes (not 2) hits the `_ =>` arm in `extra_bsize`.
+        let extra_bad_len = [b'B', b'C', 3, 0, 1, 2, 3];
+        assert_eq!(extra_bsize(&extra_bad_len), Err("BGZF_EXTRA_SUBFIELD"));
+    }
+
+    #[test]
+    fn skips_non_bc_extra_subfields_before_bc() {
+        // Build a BGZF block with XLEN=12: 6-byte `XX` subfield (SLEN=2) followed by 6-byte `BC`.
+        let cdata = [0x01, 0x03, 0x00, 0xFC, 0xFF, b'a', b'b', b'c'];
+        let xlen: u16 = 12;
+        let total = FIXED_LEN + usize::from(xlen) + cdata.len() + TRAILER_LEN;
+        let bsize = (total - 1) as u16;
+        let [xlo, xhi] = xlen.to_le_bytes();
+        let [blo, bhi] = bsize.to_le_bytes();
+        let mut file = vec![
+            0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, xlo, xhi, b'X', b'X', 2, 0, 0xDE, 0xAD,
+            b'B', b'C', 2, 0, blo, bhi,
+        ];
+        file.extend_from_slice(&cdata);
+        file.extend_from_slice(&crc32(b"abc").to_le_bytes());
+        file.extend_from_slice(&3u32.to_le_bytes());
+        file.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(decompress(&file), Ok(b"abc".to_vec()));
+    }
+
+    #[test]
+    fn refuses_bsize_too_small_for_the_block() {
+        let mut file = compress(b"abc");
+        file[16] = 5;
+        file[17] = 0;
+        assert_eq!(refusal(&file), "BGZF_BLOCK_SIZE");
+    }
+
+    #[test]
+    fn refuses_bad_crc() {
+        let mut file = compress(b"abc");
+        let end = data_end(&file);
+        file[end - 8] ^= 0xFF;
+        assert_eq!(refusal(&file), "BGZF_CRC");
+    }
+
+    #[test]
+    fn refuses_bad_isize() {
+        let mut file = compress(b"abc");
+        let end = data_end(&file);
+        file[end - 4] ^= 1;
+        assert_eq!(refusal(&file), "BGZF_ISIZE");
+    }
+
+    #[test]
+    fn dynamic_huffman_bgzf_block_reads_back() {
+        let (expected, stream, crc) = deflate::tests::dynamic_fastq_vector();
+        let mut file = block(stream, crc, expected.len() as u32);
+        file.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(decompress(&file), Ok(expected));
+    }
+
+    #[test]
+    fn virtual_offset_pack_unpack_and_bounds() {
+        let vo = VirtualOffset::pack(0x1234_5678_9ABC, 0xBEEF).expect("48-bit coffset fits");
+        assert_eq!(vo.coffset(), 0x1234_5678_9ABC);
+        assert_eq!(vo.uoffset(), 0xBEEF);
+        assert_eq!(VirtualOffset::from_raw(vo.raw()), vo);
+        assert_eq!(
+            VirtualOffset::pack(MAX_COFFSET, u16::MAX).map(|v| v.raw()),
+            Some(u64::MAX)
+        );
+        assert_eq!(VirtualOffset::pack(MAX_COFFSET + 1, 0), None);
+    }
+
+    #[test]
+    fn decompress_with_blocks_reports_compressed_offsets() {
+        let payload = vec![b'A'; WRITE_PAYLOAD + 17];
+        let packed = compress(&payload);
+        let (out, spans) = decompress_with_blocks(&packed).expect("valid multi-block BGZF");
+        assert_eq!(out, payload);
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].coffset, 0);
+        assert_eq!(spans[0].uncompressed_len, WRITE_PAYLOAD);
+        assert_eq!(spans[1].coffset, spans[0].compressed_len);
+        assert_eq!(spans[1].uncompressed_len, 17);
+        assert_eq!(spans[2].coffset, spans[1].coffset + spans[1].compressed_len);
+        assert_eq!(spans[2].compressed_len, EOF_BLOCK.len());
+        assert_eq!(spans[2].uncompressed_len, 0);
+    }
+
+    #[test]
+    fn refuses_non_canonical_empty_eof_block_and_trailing_cdata() {
+        // Non-canonical empty block (MTIME=1 instead of 0) is refused as BGZF_EOF_MISSING.
+        let mut file = compress(b"abc");
+        let eof_start = data_end(&file);
+        file[eof_start + 4] = 1;
+        assert_eq!(refusal(&file), "BGZF_EOF_MISSING");
+
+        // Non-canonical empty stored DEFLATE block (5 bytes instead of 2-byte fixed empty) is refused.
+        let mut alt = compress(b"abc")[..eof_start].to_vec();
+        alt.extend_from_slice(&block(&[0x01, 0x00, 0x00, 0xFF, 0xFF], 0, 0));
+        assert_eq!(refusal(&alt), "BGZF_EOF_MISSING");
+
+        // Trailing garbage byte inside CDATA after BFINAL is refused as BGZF_DEFLATE_TRAILING.
+        let mut junk = block(&[0x03, 0x00, 0xAA], 0, 0);
+        junk.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(refusal(&junk), "BGZF_DEFLATE_TRAILING");
+    }
+
+    #[test]
+    fn refuses_oversized_block() {
+        let mut file = compress(b"abc");
+        let end = data_end(&file);
+        file[end - 4..end].copy_from_slice(&65_537u32.to_le_bytes());
+        assert_eq!(refusal(&file), "BGZF_BLOCK_OVERSIZE");
+    }
+
+    #[test]
+    fn refuses_corrupt_deflate_data_by_its_rule() {
+        let file = block(&[0x07], 0, 0);
+        assert_eq!(refusal(&file), "BGZF_DEFLATE_BLOCK_TYPE");
+    }
+
+    #[test]
+    fn refuses_truncated_block_and_names_its_offset() {
+        let file = compress(b"abc");
+        // Shorter than 12-byte fixed header (`bytes.get(..FIXED_LEN)` arm).
+        let short_hdr = &file[..4];
+        assert_eq!(refusal(short_hdr), "BGZF_TRUNCATED");
+        assert_eq!(decompress(short_hdr).expect_err("short hdr").offset, 0);
+
+        // Truncated inside XLEN extra field (`bytes.get(FIXED_LEN..FIXED_LEN + xlen)` arm).
+        let short_xlen = &file[..FIXED_LEN + 2];
+        assert_eq!(refusal(short_xlen), "BGZF_TRUNCATED");
+        assert_eq!(decompress(short_xlen).expect_err("short xlen").offset, 0);
+
+        // Truncated inside block body past extra field.
+        let cut = &file[..20];
+        assert_eq!(refusal(cut), "BGZF_TRUNCATED");
+        assert_eq!(decompress(cut).expect_err("truncated").offset, 0);
+
+        // Truncated inside trailing EOF block names the second block's offset.
+        let eof_cut = &file[..file.len() - 1];
+        assert_eq!(refusal(eof_cut), "BGZF_TRUNCATED");
+        assert_eq!(
+            decompress(eof_cut).expect_err("truncated eof").offset,
+            data_end(&file)
+        );
+    }
+
+    #[test]
+    fn refuses_missing_eof_block() {
+        let file = compress(b"abc");
+        assert_eq!(refusal(&file[..data_end(&file)]), "BGZF_EOF_MISSING");
+        assert_eq!(refusal(&[]), "BGZF_EOF_MISSING");
+    }
+
+    #[test]
+    fn display_names_rule_and_offset() {
+        let e = BgzfError {
+            offset: 7,
+            rule: "BGZF_CRC",
+        };
+        assert_eq!(
+            e.to_string(),
+            "BIO_ERR_BGZF_CRC: byte offset 7 is not valid BGZF"
+        );
+    }
+
+    #[test]
+    fn compress_matches_canonical_golden_bytes() {
+        let mut expected_abc = vec![
+            0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0, 33, 0, 0x01, 0x03,
+            0x00, 0xfc, 0xff, b'a', b'b', b'c', 0xc2, 0x41, 0x24, 0x35, 0x03, 0x00, 0x00, 0x00,
+        ];
+        expected_abc.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(compress(b"abc"), expected_abc);
+
+        let mut expected_hello = vec![
+            0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0, 35, 0, 0x01, 0x05,
+            0x00, 0xfa, 0xff, b'h', b'e', b'l', b'l', b'o', 0x86, 0xa6, 0x10, 0x36, 0x05, 0x00,
+            0x00, 0x00,
+        ];
+        expected_hello.extend_from_slice(&EOF_BLOCK);
+        assert_eq!(compress(b"hello"), expected_hello);
+    }
+
+    proptest! {
+        #[test]
+        fn round_trip_is_exact(payload in proptest::collection::vec(any::<u8>(), 0..140_000)) {
+            let packed = compress(&payload);
+            prop_assert_eq!(decompress(&packed).expect("valid BGZF"), payload);
+        }
+    }
+}
