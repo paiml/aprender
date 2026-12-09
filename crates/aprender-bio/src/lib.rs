@@ -16,6 +16,7 @@ pub mod gzi;
 pub mod interval_overlap;
 pub mod kmer;
 pub mod minimizer;
+pub mod pileup;
 pub mod sam;
 pub mod seq;
 pub mod sequence_distance;
