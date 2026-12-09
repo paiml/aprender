@@ -1209,6 +1209,24 @@ mod tests {
     }
 
     #[test]
+    fn default_limit_refuses_an_oversized_record_before_its_bytes() {
+        // Header plus a block_size one byte over the default; no record bytes follow,
+        // so any read of the body would fail as Truncated instead.
+        let mut payload = payload_of(&Bam {
+            header: sample_header(),
+            records: vec![],
+        });
+        let too_big = DEFAULT_MAX_RECORD_BYTES + 1;
+        payload.extend_from_slice(&too_big.to_le_bytes());
+        let err = read_bam(&bgzf::compress(&payload)).expect_err("default refuses");
+        assert!(matches!(
+            err,
+            BamError::RecordTooLarge { block_size, limit }
+                if block_size == too_big && limit == DEFAULT_MAX_RECORD_BYTES
+        ));
+    }
+
+    #[test]
     fn empty_bam_is_magic_and_zero_counts() {
         assert_eq!(
             payload_of(&Bam::default()),
@@ -2220,6 +2238,13 @@ mod tests {
             (
                 BamError::InvalidSeqPad { byte: 0x11 },
                 "BIO_ERR_BAM_SEQ_PAD",
+            ),
+            (
+                BamError::RecordTooLarge {
+                    block_size: 2,
+                    limit: 1,
+                },
+                "BIO_ERR_RECORD_TOO_LARGE",
             ),
         ];
         for (err, prefix) in cases {
