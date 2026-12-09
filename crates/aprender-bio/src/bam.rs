@@ -9,8 +9,13 @@
 //! marker. The writer refuses any value that would not read back unchanged.
 //!
 //! Sequence bases are the sixteen codes `=ACMGRSVTWYHKDBN` in upper case. The
-//! [`BamReader`] and [`BamWriter`] wrappers buffer the whole stream, because
-//! [`crate::bgzf`] decodes and encodes whole buffers.
+//! [`BamReader`] and [`BamWriter`] whole-buffer `Read`/`Write` adapters buffer the
+//! whole stream, because [`crate::bgzf`] decodes and encodes whole buffers.
+//!
+//! SAMv1 §4.2.2 long-CIGAR (`CG:B,I`, >65,535 operations) overflow reassembly is not
+//! implemented: [`read_bam`] returns the stored `cigar` and `CG` auxiliary bytes as
+//! written, and [`write_bam`] refuses records with more than `u16::MAX` CIGAR ops
+//! via [`BamError::TooLarge`].
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -141,6 +146,16 @@ pub enum BamError {
         /// The negative value.
         value: i32,
     },
+    /// Query name contains a byte outside SAMv1 §1.4 `[!-?A-~]`.
+    InvalidReadName {
+        /// The offending byte.
+        byte: u8,
+    },
+    /// An auxiliary `A` or `H` value violates SAMv1 §1.5 syntax.
+    InvalidAuxValue {
+        /// Which auxiliary type failed (`aux A` or `aux H`).
+        field: &'static str,
+    },
 }
 
 impl fmt::Display for BamError {
@@ -223,6 +238,13 @@ impl fmt::Display for BamError {
             }
             Self::NegativeLength { field, value } => {
                 write!(f, "BIO_ERR_BAM_NEG_LEN: {field} length {value} is negative")
+            }
+            Self::InvalidReadName { byte } => write!(
+                f,
+                "BIO_ERR_BAM_READ_NAME: byte {byte:#04x} is not allowed in QNAME"
+            ),
+            Self::InvalidAuxValue { field } => {
+                write!(f, "BIO_ERR_BAM_AUX_VALUE: {field} violates SAMv1 §1.5")
             }
         }
     }
@@ -427,7 +449,8 @@ impl<R: Read> BamReader<R> {
     }
 }
 
-/// Writes BAM files to any [`Write`], each as a complete BGZF stream with its EOF block.
+/// Whole-buffer `Write` adapter that writes one complete BGZF-framed BAM file
+/// (with its EOF block) to `W` and consumes itself so a sink cannot be written twice.
 pub struct BamWriter<W: Write> {
     inner: W,
 }
@@ -439,21 +462,18 @@ impl<W: Write> BamWriter<W> {
         Self { inner }
     }
 
-    /// Encodes `bam` and writes it to the stream.
+    /// Encodes `bam`, writes it to the stream, and returns the underlying writer.
+    ///
+    /// Consuming `self` enforces at compile time that one [`BamWriter`] emits a
+    /// single well-formed BAM stream rather than concatenating two EOF-terminated files.
     ///
     /// # Errors
     ///
     /// Returns a writer-side [`BamError`] for an unencodable value, or [`BamError::Io`].
-    pub fn write_bam(&mut self, bam: &Bam) -> Result<(), BamError> {
+    pub fn write_bam(mut self, bam: &Bam) -> Result<W, BamError> {
         let bytes = write_bam(bam)?;
         self.inner.write_all(&bytes)?;
-        Ok(())
-    }
-
-    /// Returns the wrapped writer.
-    #[must_use]
-    pub fn into_inner(self) -> W {
-        self.inner
+        Ok(self.inner)
     }
 }
 
@@ -604,6 +624,21 @@ fn validate_pos(field: &'static str, pos: i32) -> Result<(), BamError> {
     }
 }
 
+/// SAMv1 §1.4 QNAME: 1..=254 printable ASCII bytes excluding `@` (`[!-?A-~]`).
+fn validate_read_name(name: &str) -> Result<(), BamError> {
+    if name.is_empty() {
+        return Err(BamError::EmptyReadName);
+    }
+    if let Some(&byte) = name
+        .as_bytes()
+        .iter()
+        .find(|&&b| !(0x21..=0x7E).contains(&b) || b == b'@')
+    {
+        return Err(BamError::InvalidReadName { byte });
+    }
+    Ok(())
+}
+
 /// SAMv1 §1.4.6: when both CIGAR and SEQ are present, query-consuming ops
 /// (`M`/`I`/`S`/`=`/`X`) must sum to `l_seq`.
 fn validate_cigar_seq(cigar: &[CigarOp], seq_len: usize) -> Result<(), BamError> {
@@ -658,9 +693,7 @@ fn parse_record(body: &[u8], n_ref: usize) -> Result<BamRecord, BamError> {
     validate_pos("next_pos", next_pos)?;
     let tlen = cur.read_i32("tlen")?;
     let read_name = parse_nul_terminated(cur.take(l_read_name, "read name")?, "read name")?;
-    if read_name.is_empty() {
-        return Err(BamError::EmptyReadName);
-    }
+    validate_read_name(&read_name)?;
     let cigar = read_cigar(&mut cur, n_cigar)?;
     validate_cigar_seq(&cigar, l_seq)?;
     let seq = unpack_seq(cur.take(l_seq.div_ceil(2), "sequence")?, l_seq);
@@ -768,7 +801,13 @@ fn base_code(base: u8) -> Result<u8, BamError> {
 /// Decodes one auxiliary value whose type code has already been read.
 fn aux_value(cur: &mut Cursor<'_>, ty: u8) -> Result<AuxValue, BamError> {
     let value = match ty {
-        b'A' => AuxValue::Char(cur.read_u8("aux A")?),
+        b'A' => {
+            let ch = cur.read_u8("aux A")?;
+            if !(0x21..=0x7E).contains(&ch) {
+                return Err(BamError::InvalidAuxValue { field: "aux A" });
+            }
+            AuxValue::Char(ch)
+        }
         b'c' => AuxValue::Int8(i8::from_le_bytes(cur.array::<1>("aux c")?)),
         b'C' => AuxValue::UInt8(cur.read_u8("aux C")?),
         b's' => AuxValue::Int16(i16::from_le_bytes(cur.array::<2>("aux s")?)),
@@ -777,7 +816,13 @@ fn aux_value(cur: &mut Cursor<'_>, ty: u8) -> Result<AuxValue, BamError> {
         b'I' => AuxValue::UInt32(cur.read_u32("aux I")?),
         b'f' => AuxValue::Float(f32::from_le_bytes(cur.array::<4>("aux f")?)),
         b'Z' => AuxValue::Text(cur.nul_terminated("aux Z")?.to_vec()),
-        b'H' => AuxValue::Hex(cur.nul_terminated("aux H")?.to_vec()),
+        b'H' => {
+            let hex = cur.nul_terminated("aux H")?;
+            if hex.len() % 2 != 0 || !hex.iter().all(u8::is_ascii_hexdigit) {
+                return Err(BamError::InvalidAuxValue { field: "aux H" });
+            }
+            AuxValue::Hex(hex.to_vec())
+        }
         b'B' => AuxValue::Array(aux_array(cur)?),
         other => return Err(BamError::AuxType { ty: other }),
     };
@@ -867,12 +912,10 @@ fn encode_body(rec: &BamRecord, n_ref: usize) -> Result<Vec<u8>, BamError> {
     validate_pos("pos", rec.pos)?;
     validate_ref_id("next_refID", rec.next_ref_id, n_ref)?;
     validate_pos("next_pos", rec.next_pos)?;
-    if rec.read_name.is_empty() {
-        return Err(BamError::EmptyReadName);
-    }
+    let name = nul_terminated_bytes(&rec.read_name, "read name")?;
+    validate_read_name(&rec.read_name)?;
     validate_cigar_seq(&rec.cigar, rec.seq.len())?;
     let _ = parse_aux(&rec.aux)?;
-    let name = nul_terminated_bytes(&rec.read_name, "read name")?;
     let l_read_name =
         u8::try_from(name.len()).map_err(|_| BamError::TooLarge { field: "read name" })?;
     let n_cigar =
@@ -1175,9 +1218,7 @@ mod tests {
             header: sample_header(),
             records: one_record_bam().records,
         };
-        let mut writer = BamWriter::new(Vec::new());
-        writer.write_bam(&bam).expect("writes");
-        let bytes = writer.into_inner();
+        let bytes = BamWriter::new(Vec::new()).write_bam(&bam).expect("writes");
         assert_eq!(bytes, write_bam(&bam).expect("writes"));
         let back = BamReader::new(bytes.as_slice()).read_bam().expect("reads");
         assert_eq!(back, bam);
@@ -1438,6 +1479,14 @@ mod tests {
             parse_record(&one_body()[..one_body().len() - 1], 1),
             Err(BamError::Truncated { field: "quality" })
         ));
+        // Prefix truncation across every byte of the record body must fail closed.
+        let body = one_body();
+        for cut in 0..body.len() {
+            assert!(
+                parse_record(&body[..cut], 1).is_err(),
+                "truncated record of len {cut} must fail"
+            );
+        }
     }
 
     #[test]
@@ -1625,6 +1674,15 @@ mod tests {
                 pos: -2
             })
         ));
+        let mut raw_bad_next_pos = one_body();
+        raw_bad_next_pos[24..28].copy_from_slice(&(-3i32).to_le_bytes());
+        assert!(matches!(
+            parse_record(&raw_bad_next_pos, 1),
+            Err(BamError::InvalidPos {
+                field: "next_pos",
+                pos: -3
+            })
+        ));
 
         // 3. CIGAR query-consuming sum mismatch refused on write and read.
         let mut bad_cigar = one_record_bam();
@@ -1638,7 +1696,7 @@ mod tests {
         ));
         let mut raw_bad_cigar = one_body();
         // CIGAR starts at offset 32 + 2 ("r\0") = 34; change 1M (0x10) to 5M (0x50).
-        raw_bad_cigar[34..38].copy_from_slice(&((5u32 << 4) | 0).to_le_bytes());
+        raw_bad_cigar[34..38].copy_from_slice(&(5u32 << 4).to_le_bytes());
         assert!(matches!(
             parse_record(&raw_bad_cigar, 1),
             Err(BamError::CigarSeqMismatch {
@@ -1647,7 +1705,7 @@ mod tests {
             })
         ));
 
-        // 4. Empty read_name refused on write and read.
+        // 4. Empty or invalid-character read_name refused on write and read.
         let mut empty_name = one_record_bam();
         empty_name.records[0].read_name = String::new();
         assert!(matches!(
@@ -1662,8 +1720,22 @@ mod tests {
             parse_record(&raw_empty_name, 1),
             Err(BamError::EmptyReadName)
         ));
+        for bad_ch in [b' ', b'@', 0x01] {
+            let mut bad_qname = one_record_bam();
+            bad_qname.records[0].read_name = format!("r{}", char::from(bad_ch));
+            assert!(matches!(
+                write_bam(&bad_qname),
+                Err(BamError::InvalidReadName { byte }) if byte == bad_ch
+            ));
+            let mut raw_bad_qname = one_body();
+            raw_bad_qname[32] = bad_ch;
+            assert!(matches!(
+                parse_record(&raw_bad_qname, 1),
+                Err(BamError::InvalidReadName { byte }) if byte == bad_ch
+            ));
+        }
 
-        // 5. Malformed aux refused on BOTH write_bam and read_bam.
+        // 5. Malformed aux (incl. non-printable A and odd/non-hex H) refused on BOTH write and read.
         let mut bad_aux = one_record_bam();
         bad_aux.records[0].aux = b"XQ?".to_vec();
         assert!(matches!(
@@ -1675,11 +1747,38 @@ mod tests {
             write_bam(&bad_aux),
             Err(BamError::MissingNul { field: "aux Z" })
         ));
+        bad_aux.records[0].aux = b"XAA ".to_vec();
+        assert!(matches!(
+            write_bam(&bad_aux),
+            Err(BamError::InvalidAuxValue { field: "aux A" })
+        ));
+        bad_aux.records[0].aux = b"XHH1AE\0".to_vec();
+        assert!(matches!(
+            write_bam(&bad_aux),
+            Err(BamError::InvalidAuxValue { field: "aux H" })
+        ));
+        bad_aux.records[0].aux = b"XHH1AG3\0".to_vec();
+        assert!(matches!(
+            write_bam(&bad_aux),
+            Err(BamError::InvalidAuxValue { field: "aux H" })
+        ));
         let mut raw_bad_aux = one_body();
         raw_bad_aux.extend_from_slice(b"XIi\x01");
         assert!(matches!(
             parse_record(&raw_bad_aux, 1),
             Err(BamError::Truncated { field: "aux i" })
+        ));
+        let mut raw_bad_a = one_body();
+        raw_bad_a.extend_from_slice(b"XAA\x01");
+        assert!(matches!(
+            parse_record(&raw_bad_a, 1),
+            Err(BamError::InvalidAuxValue { field: "aux A" })
+        ));
+        let mut raw_bad_h = one_body();
+        raw_bad_h.extend_from_slice(b"XHHZZ\0");
+        assert!(matches!(
+            parse_record(&raw_bad_h, 1),
+            Err(BamError::InvalidAuxValue { field: "aux H" })
         ));
 
         // 6. Negative int32_t lengths (l_text, n_ref, l_name, l_ref, block_size, l_seq) refused.
@@ -1699,6 +1798,17 @@ mod tests {
                 value: -1
             })
         ));
+        let mut neg_l_name = MAGIC.to_vec();
+        neg_l_name.extend_from_slice(&0i32.to_le_bytes());
+        neg_l_name.extend_from_slice(&1i32.to_le_bytes());
+        neg_l_name.extend_from_slice(&(-1i32).to_le_bytes());
+        assert!(matches!(
+            parse_payload(&neg_l_name),
+            Err(BamError::NegativeLength {
+                field: "l_name",
+                value: -1
+            })
+        ));
         let mut neg_l_ref = ref_dictionary(b"chr1\0");
         let len_off = neg_l_ref.len() - 4;
         neg_l_ref[len_off..].copy_from_slice(&(-1i32).to_le_bytes());
@@ -1706,6 +1816,15 @@ mod tests {
             parse_payload(&neg_l_ref),
             Err(BamError::NegativeLength {
                 field: "l_ref",
+                value: -1
+            })
+        ));
+        let mut neg_block_size = payload_of(&Bam::default());
+        neg_block_size.extend_from_slice(&(-1i32).to_le_bytes());
+        assert!(matches!(
+            parse_payload(&neg_block_size),
+            Err(BamError::NegativeLength {
+                field: "block_size",
                 value: -1
             })
         ));
@@ -1731,8 +1850,8 @@ mod tests {
             expected_empty_raw
         );
 
-        // Full 2-ref + 1-record canonical SAMv1 §4.2 golden vector with a distinct
-        // non-zero value in every fixed header & record field (catches field-swap bugs).
+        // Full 3-ref + 1-record canonical SAMv1 §4.2 golden vector with a distinct
+        // non-zero value in EVERY fixed header & record field (catches field-swap bugs).
         let bam = Bam {
             header: BamHeader {
                 text: b"@HD\tVN:1.6\n".to_vec(),
@@ -1745,17 +1864,21 @@ mod tests {
                         name: "chr2".into(),
                         length: 2000,
                     },
+                    BamRef {
+                        name: "chr3".into(),
+                        length: 3000,
+                    },
                 ],
             },
             records: vec![BamRecord {
                 read_name: "r1".into(),
                 flag: 99,
-                ref_id: 0,
+                ref_id: 1,
                 pos: 100,
                 mapq: 42,
                 bin: 4681,
                 cigar: vec![op(CigarKind::Match, 2), op(CigarKind::Insertion, 2)],
-                next_ref_id: 1,
+                next_ref_id: 2,
                 next_pos: 250,
                 tlen: 180,
                 seq: b"ACGT".to_vec(),
@@ -1767,16 +1890,19 @@ mod tests {
         expected_raw.extend_from_slice(b"BAM\x01");
         expected_raw.extend_from_slice(&11i32.to_le_bytes()); // l_text
         expected_raw.extend_from_slice(b"@HD\tVN:1.6\n");
-        expected_raw.extend_from_slice(&2i32.to_le_bytes()); // n_ref
+        expected_raw.extend_from_slice(&3i32.to_le_bytes()); // n_ref
         expected_raw.extend_from_slice(&5i32.to_le_bytes()); // l_name("chr1\0")
         expected_raw.extend_from_slice(b"chr1\0");
         expected_raw.extend_from_slice(&1000i32.to_le_bytes()); // l_ref
         expected_raw.extend_from_slice(&5i32.to_le_bytes()); // l_name("chr2\0")
         expected_raw.extend_from_slice(b"chr2\0");
         expected_raw.extend_from_slice(&2000i32.to_le_bytes()); // l_ref
+        expected_raw.extend_from_slice(&5i32.to_le_bytes()); // l_name("chr3\0")
+        expected_raw.extend_from_slice(b"chr3\0");
+        expected_raw.extend_from_slice(&3000i32.to_le_bytes()); // l_ref
                                                                 // Record body: 32 fixed + 3 ("r1\0") + 8 (2 CIGAR) + 2 (seq "ACGT") + 4 (qual) + 4 (aux) = 53
         expected_raw.extend_from_slice(&53i32.to_le_bytes()); // block_size
-        expected_raw.extend_from_slice(&0i32.to_le_bytes()); // refID = 0
+        expected_raw.extend_from_slice(&1i32.to_le_bytes()); // refID = 1 (non-zero)
         expected_raw.extend_from_slice(&100i32.to_le_bytes()); // pos = 100
         expected_raw.push(3); // l_read_name = 3
         expected_raw.push(42); // mapq = 42
@@ -1784,11 +1910,11 @@ mod tests {
         expected_raw.extend_from_slice(&2u16.to_le_bytes()); // n_cigar_op = 2
         expected_raw.extend_from_slice(&99u16.to_le_bytes()); // flag = 99
         expected_raw.extend_from_slice(&4i32.to_le_bytes()); // l_seq = 4
-        expected_raw.extend_from_slice(&1i32.to_le_bytes()); // next_refID = 1
+        expected_raw.extend_from_slice(&2i32.to_le_bytes()); // next_refID = 2 (non-zero, distinct)
         expected_raw.extend_from_slice(&250i32.to_le_bytes()); // next_pos = 250
         expected_raw.extend_from_slice(&180i32.to_le_bytes()); // tlen = 180
         expected_raw.extend_from_slice(b"r1\0"); // read_name
-        expected_raw.extend_from_slice(&((2u32 << 4) | 0).to_le_bytes()); // 2M
+        expected_raw.extend_from_slice(&(2u32 << 4).to_le_bytes()); // 2M
         expected_raw.extend_from_slice(&((2u32 << 4) | 1).to_le_bytes()); // 2I
         expected_raw.extend_from_slice(&[0x12, 0x48]); // A=1,C=2 -> 0x12; G=4,T=8 -> 0x48
         expected_raw.extend_from_slice(&[30, 31, 32, 33]); // qual
@@ -1878,6 +2004,14 @@ mod tests {
                 },
                 "BIO_ERR_BAM_NEG_LEN",
             ),
+            (
+                BamError::InvalidReadName { byte: b'@' },
+                "BIO_ERR_BAM_READ_NAME",
+            ),
+            (
+                BamError::InvalidAuxValue { field: "aux H" },
+                "BIO_ERR_BAM_AUX_VALUE",
+            ),
         ];
         for (err, prefix) in cases {
             let s = err.to_string();
@@ -1920,9 +2054,8 @@ mod tests {
             BamReader::new(FailIo).read_bam(),
             Err(BamError::Io(_))
         ));
-        let mut failing_writer = BamWriter::new(FailIo);
         assert!(matches!(
-            failing_writer.write_bam(&Bam::default()),
+            BamWriter::new(FailIo).write_bam(&Bam::default()),
             Err(BamError::Io(_))
         ));
     }
