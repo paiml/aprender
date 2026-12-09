@@ -372,6 +372,7 @@ pub mod qwen4_exp_embed;
 pub mod qwen4_hc_cpu;
 /// QWEN4-001 P1 per-request decode state: GDN/QSA state, n-gram/PLE, slot pool (#8265)
 pub mod qwen4_p1_state;
+pub mod qwen4_qsa_ref;
 #[cfg(feature = "server")]
 pub mod registry;
 #[cfg(all(test, feature = "server"))]

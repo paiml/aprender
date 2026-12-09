@@ -1,0 +1,17 @@
+file	source	spdx_license	generator_cmd	tool_version	sha256
+refuse_bad_bam_magic.bam	synthetic	MIT	tiny.bam BGZF payload with byte 0 changed from B to X, recompressed by aprender_bio::bgzf::compress (must refuse)	aprender-bio-0.76.1	be438ad32b7d60c8f9e7887e643c834512f628f70501c1c961c6977ea9ebdf0b
+refuse_bgzf_truncated.bgzf	synthetic	MIT	tiny.bgzf with its final 28-byte EOF block removed (must refuse)	aprender-bio-0.76.1	730fddf2a87261d6ed684a7f29ba80b64a53636b30d7a25af1cd60665cab0b47
+refuse_fastq_len_mismatch.fq	synthetic	MIT	hand-written: 1 FASTQ record, 8-base sequence with 4-char quality (must refuse)	aprender-bio-0.76.1	69b34cbf9e5e2e37532a719fb5d8134309384b0d5829f18aa7fd066b4c370302
+refuse_vcf_v44.vcf	synthetic	MIT	hand-written: tiny.vcf with line 1 changed to ##fileformat=VCFv4.4 (must refuse)	aprender-bio-0.76.1	8342f9af0376966462c200bbfa03f011676ee973230e148aba87b50e1aff95ef
+tiny.bai	synthetic	MIT	aprender_bio::bai::write_bai: one reference, bin 4681 chunk (0,0)-(0,payload_len of tiny.bam), linear index [(0,0)]	aprender-bio-0.76.1	8251049883ac68d12ffc69d68a0bed10ef5e1035b080b8e0a90fb9c3775c1c4d
+tiny.bam	synthetic	MIT	aprender_bio::bam::write_bam: header chr1 LN 1000; r1 flag 0 pos 99 10M; r2 flag 16 pos 119 4M2I4M; bin 4681	aprender-bio-0.76.1	17754c994765ba03129e9c1cdc35e3f8fc27d5aeea14785c8c660b009526bf8b
+tiny.bcf	synthetic	MIT	aprender_bio::bcf::write_bcf: VCFv4.2 header chr1; one record pos 100 ID rs1 REF A ALT G QUAL 50	aprender-bio-0.76.1	77fe2e3a3457ded8a40da5065c2322a51cd8e130ea8f244b3384e0081803aa98
+tiny.bed	synthetic	MIT	hand-written: 3 BED6 intervals (chr1 x2, chr2 x1) with score and strand	aprender-bio-0.76.1	78686faa6b17823b8229cb8e6f0d93601148b4fd1f48f2fa1392d478a1159533
+tiny.bgzf	synthetic	MIT	aprender_bio::bgzf::compress of tiny.fa split into 30-byte pieces (EOF stripped per piece), then EOF_BLOCK appended	aprender-bio-0.76.1	d4b135180c45e61db622cc722b1efcd73954dcbf67e0541c71c1be89126d87bb
+tiny.fa	synthetic	MIT	hand-written: 2 FASTA records; record 1 wrapped at 10 columns, record 2 single line	aprender-bio-0.76.1	3600154939c0491054e054ab84b8a59f9b78cabc10f6c8853ac3293074f0ef09
+tiny.fq	synthetic	MIT	hand-written: 2 FASTQ records, Phred+33 qualities, bare + separators	aprender-bio-0.76.1	96cb4bd813141fd89fe977ac992906c193e96119cfc2ade48624ff281ade660a
+tiny.gff3	synthetic	MIT	hand-written: GFF3 gene > mRNA > 2 exon hierarchy on chr1 with sequence-region directive	aprender-bio-0.76.1	e1a4e90d266172b5f4f670fdaaeb9117954cf2b21113874512883d928bfaccb6
+tiny.gzi	synthetic	MIT	aprender_bio::gzi::write_gzi(Gzi::from_bgzf(tiny.bgzf))	aprender-bio-0.76.1	e41849c3cc9f9cea83a3be16b15a1f5bc55f334f1f23200e95f5959723259450
+tiny.sam	synthetic	MIT	hand-written: SAM v1.6 header (HD, 2 SQ, RG, PG) + 2 alignments (10M; 4M2I4M) with NM and RG tags	aprender-bio-0.76.1	b8905c7a926b2648df57ae7702ad1c0a5d08a8a8e56e8ce3714acbce20b7a86c
+tiny.tbi	synthetic	MIT	aprender_bio::tbi::write_tbi: format VCF col_seq 1 col_beg 2 col_end 0 meta 35; name chr1; bin/chunk as tiny.bai	aprender-bio-0.76.1	4afefdcbec5de12923f1d111d319fd9ad7603b33c180ce159070b88d14c7740b
+tiny.vcf	synthetic	MIT	hand-written: VCFv4.3 header (contig, INFO DP, FORMAT GT) + 2 records, diploid GT calls	aprender-bio-0.76.1	5ac5103770f36bb683a3d6157b16b84a7ea5ce4ed722bb649caaa48c6d26d1bb
