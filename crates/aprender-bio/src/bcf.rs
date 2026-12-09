@@ -610,10 +610,12 @@ fn read_format(
 /// all fields and records, preventing OOM from crafted files advertising up to
 /// 2^24 samples with 0 payload bytes. Enforced symmetrically on read and write.
 ///
-/// Trade-off: this deliberate DoS cap also refuses spec-valid BCF files whose
-/// cumulative zero-width FORMAT sample slots exceed `65_536` across all fields
-/// and records (e.g. 1,000 samples x 100 zero-width FORMAT fields).
-const MAX_ZERO_WIDTH_SAMPLES: usize = 65_536;
+/// Sized at `262_144` slots (~6 MiB worst-case allocation), which accommodates
+/// multi-record cohorts (e.g. 100 records x 1,000 samples = 100,000 slots)
+/// while bounding crafted zero-width DoS payloads. Spec-valid files exceeding
+/// `262_144` cumulative zero-width FORMAT sample slots are refused with
+/// `BIO_ERR_BCF_LIMIT`.
+pub const MAX_ZERO_WIDTH_SAMPLES: usize = 262_144;
 
 fn charge_zero_width(total: &mut usize, n_sample: usize) -> Result<(), &'static str> {
     let next = total.checked_add(n_sample).ok_or(E_LIMIT)?;
@@ -1652,9 +1654,23 @@ mod tests {
             indiv_body in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..96),
         ) {
             // Valid BCF\x02\x02 header + plausible l_shared/l_indiv + valid 24-byte core
-            // so fuzzing exercises read_record, read_typed, read_overflow, and read_samples.
+            // so fuzzing exercises read_record, read_typed, and read_overflow.
             let mut shared = core(n_info, n_allele, n_sample, n_fmt);
             shared.extend_from_slice(&shared_tail);
+            let payload = with_record(with_header(2, 2, b"##x\0"), &shared, &indiv_body);
+            let _ = read_bcf(&bgzf::compress(&payload));
+        }
+
+        #[test]
+        fn read_bcf_never_panics_on_structured_format_bytes(
+            n_sample in 0u32..8,
+            n_fmt in 1u8..5,
+            indiv_body in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..128),
+        ) {
+            // Always-valid shared section (id=Missing, alleles=[], filter=Missing, info=[])
+            // guarantees every iteration reaches read_format and read_samples.
+            let mut shared = core(0, 0, n_sample, n_fmt);
+            shared.extend_from_slice(&[0x00, 0x00]);
             let payload = with_record(with_header(2, 2, b"##x\0"), &shared, &indiv_body);
             let _ = read_bcf(&bgzf::compress(&payload));
         }
