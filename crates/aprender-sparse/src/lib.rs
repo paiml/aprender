@@ -49,6 +49,7 @@ mod bsr;
 mod coo;
 mod csr;
 mod error;
+mod masked;
 mod ops;
 mod sell;
 mod spgemm;
@@ -58,6 +59,7 @@ pub use bsr::BsrMatrix;
 pub use coo::CooMatrix;
 pub use csr::CsrMatrix;
 pub use error::SparseError;
+pub use masked::{CsrPattern, MaskedCsrMatrix};
 #[cfg(target_arch = "x86_64")]
 pub use ops::Avx2Backend;
 #[cfg(target_arch = "aarch64")]
