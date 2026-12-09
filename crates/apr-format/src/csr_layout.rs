@@ -605,7 +605,7 @@ fn expect_len(name: &str, raw: &[u8], expected: usize) -> Result<(), CsrLayoutEr
 
 /// Requires `raw` to be a whole number of `unit`-byte elements.
 fn expect_multiple(name: &str, raw: &[u8], unit: usize) -> Result<(), CsrLayoutError> {
-    if raw.len() % unit == 0 {
+    if raw.len().is_multiple_of(unit) {
         Ok(())
     } else {
         Err(CsrLayoutError::UnexpectedByteLength {
