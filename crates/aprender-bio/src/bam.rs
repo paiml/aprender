@@ -19,8 +19,9 @@
 //!
 //! [`parse_aux`] validates auxiliary type codes and SAMv1 §1.5 value syntax for `A`,
 //! `H` (uppercase `[0-9A-F]` pairs), and `Z`; two-byte tag-name syntax
-//! (`[A-Za-z][A-Za-z0-9]`), duplicate-tag uniqueness, empty reference names, and
-//! `l_ref == 0` are accepted as stored and left to callers.
+//! (`[A-Za-z][A-Za-z0-9]`), duplicate-tag uniqueness, empty reference names,
+//! `l_ref == 0`, and raw quality bytes `94..=254` (or `0xFF` mixed with non-`0xFF`
+//! scores) are accepted as stored and left to callers.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -644,10 +645,16 @@ fn validate_pos(field: &'static str, pos: i32) -> Result<(), BamError> {
 }
 
 /// SAMv1 §1.4 QNAME: 1..=254 printable ASCII bytes excluding `@` (`[!-?A-~]`).
-fn validate_read_name(name: &str) -> Result<(), BamError> {
+/// Returns the on-disk `l_read_name` (including terminating NUL, in `2..=255`).
+fn validate_read_name(name: &str) -> Result<u8, BamError> {
     if name.is_empty() {
         return Err(BamError::EmptyReadName);
     }
+    let l_read_name = name
+        .len()
+        .checked_add(1)
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or(BamError::TooLarge { field: "read name" })?;
     if let Some(&byte) = name
         .as_bytes()
         .iter()
@@ -655,7 +662,7 @@ fn validate_read_name(name: &str) -> Result<(), BamError> {
     {
         return Err(BamError::InvalidReadName { byte });
     }
-    Ok(())
+    Ok(l_read_name)
 }
 
 /// SAMv1 §1.4.6: when both CIGAR and SEQ are present, query-consuming ops
@@ -944,11 +951,9 @@ fn encode_body(rec: &BamRecord, n_ref: usize) -> Result<Vec<u8>, BamError> {
     validate_ref_id("next_refID", rec.next_ref_id, n_ref)?;
     validate_pos("next_pos", rec.next_pos)?;
     let name = nul_terminated_bytes(&rec.read_name, "read name")?;
-    validate_read_name(&rec.read_name)?;
+    let l_read_name = validate_read_name(&rec.read_name)?;
     validate_cigar_seq(&rec.cigar, rec.seq.len())?;
     let _ = parse_aux(&rec.aux)?;
-    let l_read_name =
-        u8::try_from(name.len()).map_err(|_| BamError::TooLarge { field: "read name" })?;
     let n_cigar =
         u16::try_from(rec.cigar.len()).map_err(|_| BamError::TooLarge { field: "cigar" })?;
     let l_seq = len_i32(rec.seq.len(), "sequence")?;
@@ -1445,7 +1450,7 @@ mod tests {
             parse_payload(b"BAM\x01\0\0\0\0\x01\0"),
             Err(BamError::Truncated { field: "n_ref" })
         ));
-        // Prefix truncation across every byte of a 1-reference header must fail closed.
+        // Prefix truncation across every byte of a 2-reference header must fail closed.
         let hdr = payload_of(&Bam {
             header: sample_header(),
             records: vec![],
@@ -2149,21 +2154,21 @@ mod tests {
         ];
         for (err, prefix) in cases {
             let s = err.to_string();
-            assert!(!format!("{err:?}").is_empty());
             assert!(
                 s.starts_with(prefix),
                 "expected '{s}' to start with '{prefix}'"
             );
         }
-        // Exercise derived Clone/Debug on public value types.
+        // Exercise derived Clone/Debug on public value types with concrete assertions.
         let bam_clone = one_record_bam().clone();
-        assert!(!format!("{bam_clone:?}").is_empty());
+        assert_eq!(bam_clone, one_record_bam());
+        assert!(format!("{bam_clone:?}").contains("chr1"));
         let af = AuxField {
             tag: *b"NM",
             value: AuxValue::Array(AuxArray::Int8(vec![1])),
         };
         assert_eq!(af.clone(), af);
-        assert!(!format!("{af:?}").is_empty());
+        assert!(format!("{af:?}").contains("Int8"));
 
         struct FailIo;
         impl Read for FailIo {
