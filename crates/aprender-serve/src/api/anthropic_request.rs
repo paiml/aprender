@@ -3,6 +3,20 @@
 //! Turns a `POST /v1/messages` JSON body into a [`MessagesRequest`] or a
 //! [`MessagesError`] that [`error_body`] renders in Anthropic's error shape.
 //! Handlers and routes are deliberately not touched here.
+//!
+//! Every top-level field is in one of three classes:
+//! - read: `model`, `max_tokens`, `messages`, `system`, `stream`;
+//! - ignored, because it does not change the answer: `metadata`,
+//!   `service_tier`, `cache_control`;
+//! - refused by name: everything else. That covers capabilities (`tools`,
+//!   `tool_choice`, `thinking`), sampling and stopping controls
+//!   (`temperature`, `top_p`, `top_k`, `stop_sequences`), which
+//!   [`MessagesRequest`] has no field to carry, and unknown names.
+//!
+//! An ignored or refused field whose value is `null` counts as absent. These
+//! classes cover top-level fields only: in a message only `role` and `content`
+//! are read, in a text block only `type` and `text`, and other keys there, such
+//! as `cache_control`, are ignored.
 
 use serde_json::{json, Value};
 
@@ -34,8 +48,35 @@ fn refuse(message: impl Into<String>) -> MessagesError {
     }
 }
 
-/// Parse a Messages request body, refusing anything outside the text path.
+/// Top-level fields the parser reads.
+const READ_FIELDS: [&str; 5] = ["model", "max_tokens", "messages", "system", "stream"];
+
+/// Top-level fields accepted and dropped: none of them changes the answer.
+const IGNORED_FIELDS: [&str; 3] = ["metadata", "service_tier", "cache_control"];
+
+/// Refuse, by name, the first non-null top-level field that is neither read
+/// nor safe to ignore.
+fn refuse_unhonoured_fields(body: &Value) -> Result<(), MessagesError> {
+    let Some(fields) = body.as_object() else {
+        return Ok(()); // the `model` check refuses a non-object body
+    };
+    for (name, value) in fields {
+        let known = READ_FIELDS.contains(&name.as_str()) || IGNORED_FIELDS.contains(&name.as_str());
+        if !known && !value.is_null() {
+            return Err(refuse(format!("`{name}` is not supported")));
+        }
+    }
+    Ok(())
+}
+
+/// Parse a Messages request body.
+///
+/// Refuses a malformed body, any non-text content block, and any top-level
+/// field that would change the answer but cannot be honoured (see the module
+/// doc for the list).
 pub fn parse_messages_request(body: &Value) -> Result<MessagesRequest, MessagesError> {
+    refuse_unhonoured_fields(body)?;
+
     let model = body
         .get("model")
         .and_then(Value::as_str)
@@ -281,6 +322,77 @@ mod tests {
         let mut body = base();
         body["system"] = json!(42);
         assert!(refused(&body).contains("must be a string or an array of text blocks"));
+    }
+
+    #[test]
+    fn tools_is_refused_and_named() {
+        let mut body = base();
+        body["tools"] = json!([{"name": "get_weather", "input_schema": {"type": "object"}}]);
+        assert_eq!(refused(&body), "`tools` is not supported");
+    }
+
+    #[test]
+    fn tool_choice_is_refused_and_named() {
+        let mut body = base();
+        body["tool_choice"] = json!({"type": "any"});
+        assert_eq!(refused(&body), "`tool_choice` is not supported");
+    }
+
+    #[test]
+    fn thinking_is_refused_and_named() {
+        let mut body = base();
+        body["thinking"] = json!({"type": "enabled", "budget_tokens": 1024});
+        assert_eq!(refused(&body), "`thinking` is not supported");
+    }
+
+    #[test]
+    fn sampling_and_stop_fields_are_refused_and_named() {
+        for (field, value) in [
+            ("temperature", json!(0.2)),
+            ("top_p", json!(0.9)),
+            ("top_k", json!(40)),
+            ("stop_sequences", json!(["END"])),
+        ] {
+            let mut body = base();
+            body[field] = value;
+            assert_eq!(refused(&body), format!("`{field}` is not supported"));
+        }
+    }
+
+    #[test]
+    fn unknown_field_is_refused_and_named() {
+        let mut body = base();
+        body["no_such_field"] = json!(1);
+        assert_eq!(refused(&body), "`no_such_field` is not supported");
+    }
+
+    #[test]
+    fn null_unsupported_field_counts_as_absent() {
+        let mut body = base();
+        body["tools"] = Value::Null;
+        body["temperature"] = Value::Null;
+        assert_eq!(
+            parse_messages_request(&body),
+            parse_messages_request(&base())
+        );
+        assert!(parse_messages_request(&body).is_ok());
+    }
+
+    #[test]
+    fn ignored_fields_do_not_change_the_parse() {
+        let plain = parse_messages_request(&base()).expect("valid body");
+        let mut body = base();
+        body["metadata"] = json!({"user_id": "u1"});
+        body["service_tier"] = json!("auto");
+        body["cache_control"] = json!({"type": "ephemeral"});
+        assert_eq!(parse_messages_request(&body).expect("valid body"), plain);
+    }
+
+    #[test]
+    fn non_object_body_is_refused() {
+        for body in [json!([]), json!("hi"), Value::Null] {
+            assert_eq!(refused(&body), "`model` is required");
+        }
     }
 
     #[test]
