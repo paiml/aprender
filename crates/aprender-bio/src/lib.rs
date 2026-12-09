@@ -8,6 +8,7 @@ pub mod bed;
 pub mod bgzf;
 pub mod fasta;
 pub mod fastq;
+pub mod featurizer;
 pub mod gff;
 pub mod kmer;
 pub mod sam;
