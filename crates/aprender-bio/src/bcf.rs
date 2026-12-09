@@ -14,9 +14,11 @@
 //! Missing and end-of-vector sentinels stay as their raw bit patterns inside
 //! vectors. Canonical BCF v2.2 files written by [`write_bcf`] round-trip
 //! byte-identically; arbitrary BCF v2.1/v2.2 inputs preserve all typed values
-//! and sentinel bit patterns while normalizing header minor version,
-//! dictionary-key/overflow integer widths, and BGZF block framing on write.
-//! Error offsets are positions in the decompressed payload.
+//! and sentinel bit patterns while normalizing header minor version (`2.1` to
+//! `2.2`), trailing multi-NUL header padding, dictionary-key/overflow integer
+//! widths, zero-sample (`n_sample == 0`) FORMAT descriptors (to `0x00`), and
+//! BGZF block framing on write. Error offsets are positions in the decompressed
+//! payload.
 
 use crate::bgzf::{self, BgzfError};
 use std::fmt;
@@ -75,6 +77,11 @@ const E_SHAPE: &str = "BIO_ERR_BCF_SHAPE";
 
 /// A typed BCF value. `Missing` is the type-0 null value with no elements; the
 /// vector variants hold raw elements, sentinels included.
+///
+/// Note: derived [`PartialEq`] uses IEEE-754 `f32` equality, so `Float` vectors
+/// containing NaN sentinel bit patterns ([`FLOAT_MISSING_BITS`],
+/// [`FLOAT_END_OF_VECTOR_BITS`]) compare unequal under `==`; compare `.to_bits()`
+/// when checking NaN sentinel preservation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BcfValue {
     /// Type 0: a missing value with no elements.
@@ -101,25 +108,30 @@ pub struct FormatField {
 }
 
 /// One BCF record. Alleles hold REF first, then ALT.
+///
+/// Note: derived [`PartialEq`] uses IEEE-754 `f32` equality on `qual` and any
+/// `BcfValue::Float`, so records with missing `qual` ([`FLOAT_MISSING_BITS`], a
+/// quiet NaN) compare unequal under `==`; compare `.to_bits()` for NaN fields.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
     /// CHROM dictionary index.
     pub chrom: i32,
-    /// 0-based POS.
+    /// 0-based POS (`-1` represents VCF 1-based telomeric `POS=0`).
     pub pos: i32,
     /// Reference length (`rlen`).
     pub rlen: i32,
     /// QUAL, bit-exact.
     pub qual: f32,
-    /// ID value (`Missing` for `.`).
+    /// ID value (`Missing` or `String`).
     pub id: BcfValue,
-    /// REF followed by ALT alleles.
+    /// REF followed by ALT alleles (each a `String`).
     pub alleles: Vec<BcfValue>,
-    /// FILTER dictionary indices as an integer vector.
+    /// FILTER dictionary indices (`Missing` or an integer vector).
     pub filter: BcfValue,
     /// INFO pairs: dictionary key and value.
     pub info: Vec<(i32, BcfValue)>,
-    /// Sample count (24-bit on disk).
+    /// Sample count (24-bit on disk). Checked against every present FORMAT field;
+    /// records with empty `format` may carry any 24-bit `n_sample` per VCFv4.3 §6.3.3.
     pub n_sample: u32,
     /// FORMAT fields, each with `n_sample` values.
     pub format: Vec<FormatField>,
@@ -202,8 +214,9 @@ pub fn read_bcf(bytes: &[u8]) -> Result<Bcf, BcfError> {
     let mut cur = Cursor::new(&payload, 0);
     let header = read_header(&mut cur)?;
     let mut records = Vec::new();
+    let mut zero_width_total = 0usize;
     while !cur.at_end() {
-        records.push(read_record(&mut cur)?);
+        records.push(read_record(&mut cur, &mut zero_width_total)?);
     }
     Ok(Bcf { header, records })
 }
@@ -213,15 +226,19 @@ pub fn read_bcf(bytes: &[u8]) -> Result<Bcf, BcfError> {
 /// # Errors
 ///
 /// Returns [`BcfError::Unwritable`] when the header contains a NUL, a record
-/// has invalid core coordinates (`chrom < 0`, `pos < -1`, or `rlen < 0`), a
-/// negative INFO/FORMAT dictionary key, more samples than the 24-bit field
-/// holds, a FORMAT field's per-sample values differ in type or length, or a
-/// count exceeds its on-disk width.
+/// has invalid core coordinates (`chrom < 0`, `pos < -1`, or `rlen < 0`), an
+/// invalid field type (`id` not `Missing`/`String`, allele not `String`, or
+/// `filter` not `Missing`/integer vector), a negative INFO/FORMAT dictionary
+/// key, more samples than the 24-bit field holds, a present FORMAT field whose
+/// `samples.len() != n_sample` or whose per-sample values differ in type or
+/// length, cumulative zero-width FORMAT samples exceeding
+/// [`MAX_ZERO_WIDTH_SAMPLES`], or a count exceeding its on-disk width.
 pub fn write_bcf(bcf: &Bcf) -> Result<Vec<u8>, BcfError> {
     let mut payload = Vec::new();
     write_header(&mut payload, &bcf.header)?;
+    let mut zero_width_total = 0usize;
     for rec in &bcf.records {
-        write_record(&mut payload, rec)?;
+        write_record(&mut payload, rec, &mut zero_width_total)?;
     }
     Ok(bgzf::compress(&payload))
 }
@@ -339,10 +356,16 @@ fn read_header(cur: &mut Cursor<'_>) -> Result<String, BcfError> {
     let l_text = to_len(cur.u32()?);
     let at = cur.offset();
     let text = cur.take(l_text)?;
-    let (last, body) = text
-        .split_last()
-        .ok_or_else(|| malformed(at, E_HEADER_NUL))?;
-    if *last != 0 || body.contains(&0) {
+    // VCFv4.3 §6.2: header text is NUL-terminated and may include trailing NUL padding,
+    // but interior NULs before non-NUL bytes are malformed.
+    if text.last() != Some(&0) {
+        return Err(malformed(at, E_HEADER_NUL));
+    }
+    let mut body = text;
+    while let Some((&0, rest)) = body.split_last() {
+        body = rest;
+    }
+    if body.contains(&0) {
         return Err(malformed(at, E_HEADER_NUL));
     }
     String::from_utf8(body.to_vec()).map_err(|_| malformed(at, E_HEADER_UTF8))
@@ -487,18 +510,46 @@ struct Core {
     n_sample: u32,
 }
 
-fn read_record(cur: &mut Cursor<'_>) -> Result<Record, BcfError> {
+fn is_valid_id(value: &BcfValue) -> bool {
+    matches!(value, BcfValue::Missing | BcfValue::String(_))
+}
+
+fn is_valid_allele(value: &BcfValue) -> bool {
+    matches!(value, BcfValue::String(_))
+}
+
+fn is_valid_filter(value: &BcfValue) -> bool {
+    matches!(
+        value,
+        BcfValue::Missing | BcfValue::Int8(_) | BcfValue::Int16(_) | BcfValue::Int32(_)
+    )
+}
+
+fn read_record(cur: &mut Cursor<'_>, zero_width_total: &mut usize) -> Result<Record, BcfError> {
     let l_shared = to_len(cur.u32()?);
     let l_indiv = to_len(cur.u32()?);
     let mut shared = cur.sub(l_shared)?;
     let mut indiv = cur.sub(l_indiv)?;
     let core = read_core(&mut shared)?;
+    let id_at = shared.offset();
     let id = read_typed(&mut shared)?;
+    if !is_valid_id(&id) {
+        return Err(malformed(id_at, E_TYPE));
+    }
     let alleles = read_alleles(&mut shared, core.n_allele)?;
+    let filter_at = shared.offset();
     let filter = read_typed(&mut shared)?;
+    if !is_valid_filter(&filter) {
+        return Err(malformed(filter_at, E_TYPE));
+    }
     let info = read_info(&mut shared, core.n_info)?;
     expect_end(&shared)?;
-    let format = read_format(&mut indiv, core.n_fmt, to_len(core.n_sample))?;
+    let format = read_format(
+        &mut indiv,
+        core.n_fmt,
+        to_len(core.n_sample),
+        zero_width_total,
+    )?;
     expect_end(&indiv)?;
     Ok(Record {
         chrom: core.chrom,
@@ -517,7 +568,12 @@ fn read_record(cur: &mut Cursor<'_>) -> Result<Record, BcfError> {
 fn read_alleles(cur: &mut Cursor<'_>, n: usize) -> Result<Vec<BcfValue>, BcfError> {
     let mut out = Vec::new();
     for _ in 0..n {
-        out.push(read_typed(cur)?);
+        let at = cur.offset();
+        let allele = read_typed(cur)?;
+        if !is_valid_allele(&allele) {
+            return Err(malformed(at, E_TYPE));
+        }
+        out.push(allele);
     }
     Ok(out)
 }
@@ -536,31 +592,44 @@ fn read_format(
     cur: &mut Cursor<'_>,
     n_fmt: usize,
     n_sample: usize,
+    zero_width_total: &mut usize,
 ) -> Result<Vec<FormatField>, BcfError> {
     let mut out = Vec::new();
     for _ in 0..n_fmt {
         let at = cur.offset();
         let key = key_of(&read_typed(cur)?, at)?;
-        let samples = read_samples(cur, n_sample)?;
+        let samples = read_samples(cur, n_sample, zero_width_total)?;
         out.push(FormatField { key, samples });
     }
     Ok(out)
 }
 
-/// Hard cap on zero-width per-sample FORMAT allocations to prevent OOM from
-/// crafted headers advertising up to 2^24 samples with 0 payload bytes.
+/// Cumulative file-wide cap on zero-width per-sample FORMAT allocations across
+/// all fields and records, preventing OOM from crafted files advertising up to
+/// 2^24 samples with 0 payload bytes. Enforced symmetrically on read and write.
 const MAX_ZERO_WIDTH_SAMPLES: usize = 65_536;
 
+fn charge_zero_width(total: &mut usize, n_sample: usize) -> Result<(), &'static str> {
+    let next = total.checked_add(n_sample).ok_or(E_LIMIT)?;
+    if next > MAX_ZERO_WIDTH_SAMPLES {
+        return Err(E_LIMIT);
+    }
+    *total = next;
+    Ok(())
+}
+
 /// Reads one FORMAT field's shared descriptor and then each sample's vector.
-fn read_samples(cur: &mut Cursor<'_>, n_sample: usize) -> Result<Vec<BcfValue>, BcfError> {
+fn read_samples(
+    cur: &mut Cursor<'_>,
+    n_sample: usize,
+    zero_width_total: &mut usize,
+) -> Result<Vec<BcfValue>, BcfError> {
     let (ty, len) = read_descriptor(cur)?;
     let at = cur.offset();
     let per_sample = byte_count(ty, len, 1, at)?;
     let data = cur.take(byte_count(ty, len, n_sample, at)?)?;
     if per_sample == 0 {
-        if n_sample > MAX_ZERO_WIDTH_SAMPLES {
-            return Err(malformed(at, E_LIMIT));
-        }
+        charge_zero_width(zero_width_total, n_sample).map_err(|code| malformed(at, code))?;
         return (0..n_sample)
             .map(|_| decode(ty, &[]).map_err(|code| malformed(at, code)))
             .collect();
@@ -570,11 +639,27 @@ fn read_samples(cur: &mut Cursor<'_>, n_sample: usize) -> Result<Vec<BcfValue>, 
         .collect()
 }
 
+fn u16_count(len: usize) -> Result<u16, BcfError> {
+    u16::try_from(len).map_err(|_| unwritable(E_LIMIT))
+}
+
+fn u32_len(len: usize) -> Result<u32, BcfError> {
+    u32::try_from(len).map_err(|_| unwritable(E_LIMIT))
+}
+
+fn i32_len(len: usize) -> Result<i32, BcfError> {
+    i32::try_from(len).map_err(|_| unwritable(E_LIMIT))
+}
+
 fn write_header(out: &mut Vec<u8>, text: &str) -> Result<(), BcfError> {
     if text.as_bytes().contains(&0) {
         return Err(unwritable(E_HEADER_NUL));
     }
-    let l_text = u32::try_from(text.len() + 1).map_err(|_| unwritable(E_LIMIT))?;
+    let l_text = u32_len(
+        text.len()
+            .checked_add(1)
+            .ok_or_else(|| unwritable(E_LIMIT))?,
+    )?;
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&[MAJOR, MINOR_WRITTEN]);
     out.extend_from_slice(&l_text.to_le_bytes());
@@ -583,15 +668,25 @@ fn write_header(out: &mut Vec<u8>, text: &str) -> Result<(), BcfError> {
     Ok(())
 }
 
-fn write_record(out: &mut Vec<u8>, rec: &Record) -> Result<(), BcfError> {
+fn write_record(
+    out: &mut Vec<u8>,
+    rec: &Record,
+    zero_width_total: &mut usize,
+) -> Result<(), BcfError> {
     if rec.chrom < 0 || rec.pos < -1 || rec.rlen < 0 {
         return Err(unwritable(E_RECORD));
     }
     if rec.n_sample > MAX_SAMPLES {
         return Err(unwritable(E_LIMIT));
     }
-    let n_info = u16::try_from(rec.info.len()).map_err(|_| unwritable(E_LIMIT))?;
-    let n_allele = u16::try_from(rec.alleles.len()).map_err(|_| unwritable(E_LIMIT))?;
+    if !is_valid_id(&rec.id)
+        || !rec.alleles.iter().all(is_valid_allele)
+        || !is_valid_filter(&rec.filter)
+    {
+        return Err(unwritable(E_TYPE));
+    }
+    let n_info = u16_count(rec.info.len())?;
+    let n_allele = u16_count(rec.alleles.len())?;
     let n_fmt = u8::try_from(rec.format.len()).map_err(|_| unwritable(E_LIMIT))?;
 
     let mut shared = core_bytes(rec, n_info, n_allele, n_fmt);
@@ -610,18 +705,14 @@ fn write_record(out: &mut Vec<u8>, rec: &Record) -> Result<(), BcfError> {
 
     let mut indiv = Vec::new();
     for field in &rec.format {
-        write_format_field(&mut indiv, field, rec.n_sample)?;
+        write_format_field(&mut indiv, field, rec.n_sample, zero_width_total)?;
     }
 
-    out.extend_from_slice(&section_len(&shared)?.to_le_bytes());
-    out.extend_from_slice(&section_len(&indiv)?.to_le_bytes());
+    out.extend_from_slice(&u32_len(shared.len())?.to_le_bytes());
+    out.extend_from_slice(&u32_len(indiv.len())?.to_le_bytes());
     out.extend_from_slice(&shared);
     out.extend_from_slice(&indiv);
     Ok(())
-}
-
-fn section_len(bytes: &[u8]) -> Result<u32, BcfError> {
-    u32::try_from(bytes.len()).map_err(|_| unwritable(E_LIMIT))
 }
 
 fn core_bytes(rec: &Record, n_info: u16, n_allele: u16, n_fmt: u8) -> Vec<u8> {
@@ -643,6 +734,7 @@ fn write_format_field(
     out: &mut Vec<u8>,
     field: &FormatField,
     n_sample: u32,
+    zero_width_total: &mut usize,
 ) -> Result<(), BcfError> {
     if field.key < 0 {
         return Err(unwritable(E_KEY));
@@ -650,11 +742,14 @@ fn write_format_field(
     if !usize::try_from(n_sample).is_ok_and(|n| n == field.samples.len()) {
         return Err(unwritable(E_SAMPLES));
     }
-    write_typed(out, &int_value(field.key))?;
     let shape_of_first = field.samples.first().map_or((TYPE_MISSING, 0), shape);
     if field.samples.iter().any(|s| shape(s) != shape_of_first) {
         return Err(unwritable(E_SHAPE));
     }
+    if elem_size(shape_of_first.0).unwrap_or(0) * shape_of_first.1 == 0 {
+        charge_zero_width(zero_width_total, field.samples.len()).map_err(unwritable)?;
+    }
+    write_typed(out, &int_value(field.key))?;
     write_descriptor(out, shape_of_first.0, shape_of_first.1)?;
     for sample in &field.samples {
         push_elements(out, sample);
@@ -698,7 +793,7 @@ fn write_descriptor(out: &mut Vec<u8>, ty: u8, len: usize) -> Result<(), BcfErro
         }
     }
     out.push(ty | (OVERFLOW_NIBBLE << 4));
-    let n = i32::try_from(len).map_err(|_| unwritable(E_LIMIT))?;
+    let n = i32_len(len)?;
     write_typed(out, &int_value(n))
 }
 
@@ -805,11 +900,10 @@ mod tests {
         }
     }
 
-    fn code_of<T>(result: Result<T, BcfError>) -> &'static str {
-        match result {
-            Ok(_) => "OK",
-            Err(BcfError::Malformed { code, .. } | BcfError::Unwritable { code }) => code,
-            Err(BcfError::Bgzf(_)) => "BGZF",
+    fn code_of<T: fmt::Debug>(result: Result<T, BcfError>) -> &'static str {
+        match result.expect_err("expected Err") {
+            BcfError::Malformed { code, .. } | BcfError::Unwritable { code } => code,
+            BcfError::Bgzf(_) => "BGZF",
         }
     }
 
@@ -1103,8 +1197,9 @@ mod tests {
     }
 
     #[test]
-    fn write_bcf_matches_canonical_golden_bytes() {
-        // Canonical VCFv4.3 §6 header-only BCF v2.2 with empty header (""):
+    fn write_bcf_matches_spec_layout_bytes() {
+        // Hand-derived VCFv4.3 §6 wire-layout vectors (not external bcftools fixtures).
+        // Header-only BCF v2.2 with empty header (""):
         // magic "BCF" + major=2 + minor=2 + l_text=1 (u32 LE) + NUL byte = 10 bytes.
         let empty = Bcf::default();
         let expected_empty: [u8; 10] = [b'B', b'C', b'F', 2, 2, 1, 0, 0, 0, 0];
@@ -1209,7 +1304,175 @@ mod tests {
         assert_eq!(decode(TYPE_CHAR, &[0xFF]), Err(E_STRING));
         assert_eq!(decode(0x04, &[]), Err(E_TYPE));
         assert_eq!(scalar_int(0x04, &[]), None);
-        assert_eq!(code_of(Ok::<(), BcfError>(())), "OK");
+
+        // Width-bound helpers reject values above their on-disk widths with E_LIMIT.
+        assert_eq!(code_of(u16_count(usize::from(u16::MAX) + 1)), E_LIMIT);
+        assert_eq!(code_of(u32_len((u32::MAX as usize) + 1)), E_LIMIT);
+        assert_eq!(code_of(i32_len((i32::MAX as usize) + 1)), E_LIMIT);
+    }
+
+    #[test]
+    fn zero_width_sample_budget_is_cumulative_and_symmetric_on_read_and_write() {
+        // Exact boundary (65_536) succeeds on both write and read.
+        let mut at_cap = plain_record();
+        at_cap.n_sample = MAX_ZERO_WIDTH_SAMPLES as u32;
+        at_cap.format = vec![FormatField {
+            key: 1,
+            samples: vec![BcfValue::Missing; MAX_ZERO_WIDTH_SAMPLES],
+        }];
+        let bcf_at_cap = Bcf {
+            header: "##".into(),
+            records: vec![at_cap],
+        };
+        let bytes = write_bcf(&bcf_at_cap).expect("65_536 zero-width samples must write");
+        assert_eq!(
+            read_bcf(&bytes).expect("65_536 zero-width samples must read"),
+            bcf_at_cap
+        );
+
+        // Single field at 65_537 fails symmetrically on write (read tested above).
+        let mut over_cap = plain_record();
+        over_cap.n_sample = (MAX_ZERO_WIDTH_SAMPLES + 1) as u32;
+        over_cap.format = vec![FormatField {
+            key: 1,
+            samples: vec![BcfValue::Missing; MAX_ZERO_WIDTH_SAMPLES + 1],
+        }];
+        assert_eq!(
+            code_of(write_bcf(&Bcf {
+                header: "##".into(),
+                records: vec![over_cap],
+            })),
+            E_LIMIT
+        );
+
+        // Cumulative multi-field budget (2 fields x 32_769 = 65_538 > 65_536) fails on write & read.
+        let half_plus = MAX_ZERO_WIDTH_SAMPLES / 2 + 1;
+        let mut two_fields = plain_record();
+        two_fields.n_sample = half_plus as u32;
+        two_fields.format = vec![
+            FormatField {
+                key: 1,
+                samples: vec![BcfValue::Missing; half_plus],
+            },
+            FormatField {
+                key: 2,
+                samples: vec![BcfValue::Missing; half_plus],
+            },
+        ];
+        assert_eq!(
+            code_of(write_bcf(&Bcf {
+                header: "##".into(),
+                records: vec![two_fields],
+            })),
+            E_LIMIT
+        );
+        let shared_2f = core(0, 0, half_plus as u32, 2)
+            .into_iter()
+            .chain([0x00, 0x00])
+            .collect::<Vec<u8>>();
+        let payload_2f = with_record(
+            with_header(2, 2, b"x\0"),
+            &shared_2f,
+            &[0x11, 0x01, 0x00, 0x11, 0x02, 0x00],
+        );
+        assert_eq!(code_of(read_bcf(&bgzf::compress(&payload_2f))), E_LIMIT);
+
+        // Cumulative multi-record budget (2 records x 32_769 = 65_538 > 65_536) fails on write & read.
+        let mut one_rec = plain_record();
+        one_rec.n_sample = half_plus as u32;
+        one_rec.format = vec![FormatField {
+            key: 1,
+            samples: vec![BcfValue::Missing; half_plus],
+        }];
+        assert_eq!(
+            code_of(write_bcf(&Bcf {
+                header: "##".into(),
+                records: vec![one_rec.clone(), one_rec],
+            })),
+            E_LIMIT
+        );
+        let shared_1f = core(0, 0, half_plus as u32, 1)
+            .into_iter()
+            .chain([0x00, 0x00])
+            .collect::<Vec<u8>>();
+        let payload_2r = with_record(
+            with_record(with_header(2, 2, b"x\0"), &shared_1f, &[0x11, 0x01, 0x00]),
+            &shared_1f,
+            &[0x11, 0x01, 0x00],
+        );
+        assert_eq!(code_of(read_bcf(&bgzf::compress(&payload_2r))), E_LIMIT);
+    }
+
+    #[test]
+    fn enforces_id_allele_filter_types_and_accepts_trailing_nul_header_padding() {
+        // Trailing multi-NUL header padding (htslib C-string padding) is accepted.
+        let padded = bgzf::compress(&with_header(2, 2, b"##x\0\0\0"));
+        assert_eq!(read_bcf(&padded).expect("padded header").header, "##x");
+
+        // Write-side rejects non-string ID, non-string allele, and float/string FILTER.
+        let mut bad_id = plain_record();
+        bad_id.id = BcfValue::Int8(vec![1]);
+        assert_eq!(
+            code_of(write_bcf(&Bcf {
+                header: "##".into(),
+                records: vec![bad_id]
+            })),
+            E_TYPE
+        );
+
+        let mut bad_allele = plain_record();
+        bad_allele.alleles = vec![BcfValue::Int8(vec![1])];
+        assert_eq!(
+            code_of(write_bcf(&Bcf {
+                header: "##".into(),
+                records: vec![bad_allele]
+            })),
+            E_TYPE
+        );
+
+        let mut bad_filter = plain_record();
+        bad_filter.filter = BcfValue::Float(vec![1.0]);
+        assert_eq!(
+            code_of(write_bcf(&Bcf {
+                header: "##".into(),
+                records: vec![bad_filter]
+            })),
+            E_TYPE
+        );
+
+        // Read-side rejects non-string ID, non-string allele, and float FILTER.
+        let mut r_id = core(0, 0, 0, 0);
+        r_id.extend_from_slice(&[0x11, 0x01, 0x00]); // id=Int8([1]), filter=Missing
+        assert_eq!(
+            code_of(read_bcf(&bgzf::compress(&with_record(
+                with_header(2, 2, b"x\0"),
+                &r_id,
+                &[],
+            )))),
+            E_TYPE
+        );
+
+        let mut r_allele = core(0, 1, 0, 0);
+        r_allele.extend_from_slice(&[0x00, 0x11, 0x01, 0x00]); // id=Missing, allele=Int8([1]), filter=Missing
+        assert_eq!(
+            code_of(read_bcf(&bgzf::compress(&with_record(
+                with_header(2, 2, b"x\0"),
+                &r_allele,
+                &[],
+            )))),
+            E_TYPE
+        );
+
+        let mut r_filter = core(0, 0, 0, 0);
+        r_filter.extend_from_slice(&[0x00, 0x17, b'P']); // id=Missing, filter=String("P")
+        assert_eq!(
+            code_of(read_bcf(&bgzf::compress(&with_record(
+                with_header(2, 2, b"x\0"),
+                &r_filter,
+                &[],
+            )))),
+            E_TYPE
+        );
     }
 
     #[test]
