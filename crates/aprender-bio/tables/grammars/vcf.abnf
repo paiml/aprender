@@ -31,9 +31,18 @@
 ;     predicate: handwritten
 ;     message: two sample names in the header are the same
 ;     fixture: S1 twice
-; Not in this table, so they do not exist here (see contracts/bio/refusal-codes.yaml):
-; the FILTER and FORMAT list checks are not enumerated, and no INFO Number/Type check
-; exists in vcf.rs.
+;   - id: VCF_INVALID_FILTER
+;     fields: filter
+;     predicate: handwritten
+;     message: the FILTER column is not a valid filter list
+;     fixture: PASS inside a list of failed filter codes
+;   - id: VCF_INVALID_FORMAT
+;     fields: format
+;     predicate: handwritten
+;     message: the FORMAT column is not a valid key list
+;     fixture: DP:GT with GT not first
+; No INFO Number/Type check is enumerated in crates/aprender-bio/tables/refusal-codes.yaml,
+; so none exists here.
 
 vcf-file        = fileformat-line LF *( meta-line LF ) column-line LF *( record-line LF )
 fileformat-line = %s"##fileformat=" ( %s"VCFv4.2" / %s"VCFv4.3" )

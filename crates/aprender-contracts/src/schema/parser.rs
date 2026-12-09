@@ -57,7 +57,7 @@ pub fn is_contract_yaml(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    !(name.starts_with('.') || NON_CONTRACT_FILENAMES.contains(&name))
+    !name.starts_with('.') && !NON_CONTRACT_FILENAMES.contains(&name)
 }
 
 /// Parse a YAML contract from a string.

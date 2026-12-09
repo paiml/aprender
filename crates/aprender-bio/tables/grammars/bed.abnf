@@ -3,7 +3,7 @@
 ; with the 1-based line (BIO-STRICT-001).
 ; Columns 4, 5 and 7 to 12 are not in this grammar. Those lines are refused as
 ; BIO_ERR_BED_UNSUPPORTED_COLUMNS (bed.rs UnsupportedColumns). Its exit code is a
-; mapping choice recorded in contracts/bio/refusal-codes.yaml, not a spec-stated value.
+; mapping choice recorded in crates/aprender-bio/tables/refusal-codes.yaml, not a spec-stated value.
 ; Round-trip equivalence (BIO-RT-001): chrom, start and end, and for BED6 name, score and
 ; strand, are equal.
 ; Narrowing: header text is ASCII here. The reader accepts any non-control character.

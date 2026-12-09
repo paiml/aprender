@@ -2,7 +2,9 @@
 # A code absent from this table does not exist. Readers emit BIO_ERR_<code>.
 #
 # status: implemented = the source emits the code today. check_bio_grammars.sh
-#         verifies the bare name appears in crates/aprender-bio/src.
+#         verifies the name appears as an exact string literal ("CODE" or
+#         "BIO_ERR_CODE") in non-comment, non-#[cfg(test)] Rust code under
+#         crates/aprender-bio/src.
 #         planned = named by the spec, not in the source yet.
 # exit_code: 4 = grammar, layout or semantic violation (spec 8.2, exit 4).
 #            15 = a stated constraint refuses the input (writer refusals, unsupported

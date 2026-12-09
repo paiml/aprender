@@ -107,7 +107,9 @@ check_lenient() {
   msgs="$(awk '
     /^[ \t]*- id:/ { id = $0; sub(/^[ \t]*- id:[ \t]*/, "", id); n++; ids[n] = id; scope[n] = ""; next }
     /^[ \t]*scope:/ { v = $0; sub(/^[ \t]*scope:[ \t]*/, "", v); scope[n] = v; next }
+    /^[ \t]*-([ \t]|$)/ { nb++; bad[nb] = $0; next }
     END {
+      for (k = 1; k <= nb; k++) print "lenient entry is not written as \"- id:\" (fail closed): " bad[k]
       for (k = 1; k <= n; k++) {
         if (scope[k] == "") print "lenient rule " ids[k] " has no scope"
         else if (scope[k] != "read-only") print "lenient rule " ids[k] " has scope " scope[k] "; BIO-Q4 requires read-only"
@@ -120,8 +122,9 @@ check_lenient() {
 
 # src_emits_code SRC CODE: return 0 iff CODE appears as an exact quoted string literal
 # ("CODE" or "BIO_ERR_CODE") in non-comment, non-#[cfg(test)] Rust code under SRC.
-# Strips // outside string literals and /* ... */ block comments, and stops scanning
-# a file once #[cfg(test)] begins so test-only assertions do not satisfy implemented codes.
+# Strips // outside string literals and /* ... */ block comments, understands raw
+# strings (r"..." and r#"..."#), and skips each #[cfg(test)] item by brace depth (code
+# after it is still scanned) so test-only assertions do not satisfy implemented codes.
 src_emits_code() {
   local src=$1 code=$2
   local rs_files=()
@@ -135,14 +138,41 @@ src_emits_code() {
     return 1
   fi
   awk -v pat="\"(BIO_ERR_)?${code}[\" :]" '
-    FNR == 1 { in_block = 0; in_test = 0 }
-    in_test { next }
-    /^[ \t]*#\[cfg\(test\)\]/ { in_test = 1; next }
+    FNR == 1 { in_block = 0; in_test = 0; pend = 0; raw = -1; depth = 0 }
     {
+      if (!in_test && !pend && !in_block && raw < 0 && $0 ~ /^[ \t]*#\[cfg\(test\)\]/) { pend = 1; next }
+      if (pend) {
+        if ($0 ~ /^[ \t]*#\[/) next
+        if (index($0, "{") > 0) { pend = 0; in_test = 1; depth = 0 }
+        else { if (index($0, ";") > 0) pend = 0; next }
+      }
+      if (in_test) {
+        t = $0
+        gsub(/"([^"\\]|\\.)*"/, "", t)
+        sub(/\/\/.*$/, "", t)
+        depth += gsub(/\{/, "", t) - gsub(/\}/, "", t)
+        if (depth <= 0) in_test = 0
+        next
+      }
       out = ""; inq = 0; esc = 0; n = length($0); i = 1
       while (i <= n) {
         c = substr($0, i, 1)
         c2 = (i < n) ? substr($0, i, 2) : ""
+        if (raw >= 0) {
+          out = out c
+          if (c == "\"" && substr($0, i + 1, raw) == hashes) {
+            out = out hashes; i += 1 + raw; raw = -1; continue
+          }
+          i++; continue
+        }
+        if (!inq && !in_block && c == "r" && (i == 1 || substr($0, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+          j = i + 1
+          while (substr($0, j, 1) == "#") j++
+          if (substr($0, j, 1) == "\"") {
+            raw = j - i - 1; hashes = substr($0, i + 1, raw)
+            out = out substr($0, i, j - i + 1); i = j + 1; continue
+          }
+        }
         if (in_block) {
           if (c2 == "*/") { in_block = 0; i += 2; continue }
           i++; continue
@@ -329,6 +359,16 @@ self_test() {
   expect "cross-rule unbalanced parens caught per rule" 1 "unbalanced parentheses in fasta.abnf (rule zz-a)" --dir "$d" --src "$REAL_SRC"
 
   expect "empty --src fails closed" 1 "empty --src cannot verify implemented code" --dir "$base" --src ""
+
+  d="$(fresh lenient-other-key)"; printf '  - name: test.rw\n    scope: read-write\n' >>"$d/lenient-rules.yaml"
+  expect "lenient entry with a non-id key fails closed" 1 "lenient entry is not written as" --dir "$d" --src "$REAL_SRC"
+
+  mkdir -p "$tmp/aftersrc"
+  printf '#[cfg(test)]\nmod tests {\n    const T: &str = "ZZ_TESTONLY";\n}\nconst P: &str = "BIO_ERR_ZZ_AFTER";\nconst R: &str = r#"ZZ_RAW"#;\n' >"$tmp/aftersrc/fake.rs"
+  d="$(fresh after-cfg-test)"; printf 'codes:\n  - code: ZZ_AFTER\n    exit_code: 4\n    status: implemented\n  - code: ZZ_RAW\n    exit_code: 4\n    status: implemented\n' >"$d/refusal-codes.yaml"
+  expect "code after a cfg(test) item and in a raw string is found" 0 "bio grammars: PASS" --dir "$d" --src "$tmp/aftersrc"
+  d="$(fresh test-only)"; printf 'codes:\n  - code: ZZ_TESTONLY\n    exit_code: 4\n    status: implemented\n' >"$d/refusal-codes.yaml"
+  expect "code only inside a cfg(test) item is not found" 1 "implemented code ZZ_TESTONLY not emitted" --dir "$d" --src "$tmp/aftersrc"
 
   printf 'self-test: %d/%d cases passed\n' "$passed" "$cases"
   [ "$passed" -eq "$cases" ]
