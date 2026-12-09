@@ -33,8 +33,19 @@ fn label(idx: usize, code: &str) -> String {
     }
 }
 
-/// Splits `- key: value` or `key: value`. Every YAML spelling of "no value" reads as
-/// empty: a bare `key:`, `""`, `''`, `~` and `null`. A value may be quoted either way.
+/// The inside of a value quoted with `"` or `'`, when only a `#` comment follows it.
+fn unquote(value: &str) -> Option<&str> {
+    let q = value.chars().next().filter(|&c| c == '"' || c == '\'')?;
+    let rest = &value[1..];
+    let end = rest.find(q)?;
+    let tail = rest[end + 1..].trim();
+    (tail.is_empty() || tail.starts_with('#')).then_some(&rest[..end])
+}
+
+/// Splits `- key: value` or `key: value`. These read as empty: a bare `key:`, a value
+/// that is only a `#` comment, `""`, `''` or a quoted blank, and an unquoted `~`,
+/// `null`, `Null` or `NULL` (the YAML core-schema nulls), each with an optional
+/// trailing `#` comment. A quoted `"null"` is text. A value may be quoted either way.
 fn split_field(t: &str) -> Option<(bool, &str, String)> {
     let (item, body) = match t.strip_prefix("- ") {
         Some(body) => (true, body),
@@ -44,14 +55,19 @@ fn split_field(t: &str) -> Option<(bool, &str, String)> {
         Some((key, value)) => (key, value.trim()),
         None => (body.strip_suffix(':')?, ""),
     };
-    let unquoted = ['"', '\''].iter().find_map(|&q| {
-        let inner = value.strip_prefix(q)?.strip_suffix(q)?;
-        (value.len() >= 2).then_some(inner)
-    });
-    let value = match unquoted {
-        Some(inner) => inner,
-        None if value == "~" || value == "null" => "",
-        None => value,
+    let value = match unquote(value) {
+        Some(inner) => inner.trim(),
+        None => {
+            let bare = if value.starts_with('#') {
+                ""
+            } else {
+                value.split(" #").next().unwrap_or("").trim()
+            };
+            match bare {
+                "~" | "null" | "Null" | "NULL" => "",
+                _ => bare,
+            }
+        }
     };
     Some((item, key, value.to_string()))
 }
@@ -241,7 +257,32 @@ fn checker_names_the_row_for_a_bad_exit_code_or_status() {
 }
 
 /// The spellings of an empty YAML value.
-const EMPTIES: [&str; 5] = ["\"\"", "''", "~", "null", ""];
+const EMPTIES: [&str; 13] = [
+    "\"\"",
+    "''",
+    "~",
+    "null",
+    "Null",
+    "NULL",
+    "",
+    "# todo",
+    "~ # todo",
+    "null # todo",
+    "\" \"",
+    "'  '",
+    "\"\" # todo",
+];
+
+#[test]
+fn quoted_text_that_looks_like_a_null_or_a_comment_is_not_empty() {
+    for text in ["\"null\"", "'~'", "\"# x\"", "\"a # b\"", "x#y", "a # b"] {
+        assert_eq!(
+            check_registry(&fixture(&with("reason", text))),
+            NONE,
+            "{text}"
+        );
+    }
+}
 
 #[test]
 fn checker_names_the_row_and_key_of_every_missing_or_empty_field() {
