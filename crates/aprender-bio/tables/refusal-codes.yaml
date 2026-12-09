@@ -1,16 +1,22 @@
-# refusal-codes.yaml: every refusal code a reader or writer emits (BIO-REFUSE-001).
-# A code absent from this table does not exist. Readers emit BIO_ERR_<code>.
+# refusal-codes.yaml: refusal codes for the formats listed in Scope (BIO-REFUSE-001).
+# Readers emit BIO_ERR_<code>.
 #
-# status: implemented = the source emits the code today. A later check,
-#         scripts/check_bio_grammars.sh (lands in #8315), verifies the bare name
-#         appears in crates/aprender-bio/src.
-#         planned = named by the spec, not in the source yet.
+# Scope: SAM, FASTA, FASTQ, GFF3, VCF and BED are listed row by row. BGZF is partial:
+#        only BGZF_EOF_MISSING is listed. BAM, BAI, BCF, TBI, CSI and GZI have NO rows
+#        yet. A code missing from this table is unlisted, not nonexistent: for those
+#        formats, consult the source and the spec, not this table.
+#
+# status: implemented = the format source emits the code. The in-crate test
+#         refusal_registry_tests (crates/aprender-bio/src/lib.rs) fails if the bare
+#         name does not appear in that format's source before its #[cfg(test)] module.
+#         planned = named by the spec, or not yet verified against the source. A row
+#         is never marked implemented without that test passing.
 # exit_code: 4 = grammar, layout or semantic violation (spec 8.2, exit 4).
 #            15 = a stated constraint refuses the input (writer refusals, unsupported
 #            version). 12 = BED_UNSUPPORTED_COLUMNS. 12 and 15 are MAPPING CHOICES
 #            inferred from spec 8.2 and line 207, not values the spec states per code.
-# BGZF, BAM, BAI, BCF, TBI and CSI codes are only partly enumerated here; the
-# binary layout rows are not yet written.
+# Precedence: where two rules match one input, the first rule the reader checks wins
+#            (see the BED rows, which cite bed.rs).
 codes:
   # ---- SAM (crates/aprender-bio/src/sam.rs) ----
   - code: SAM_CIGAR_SEQ_LENGTH
@@ -231,7 +237,7 @@ codes:
     format_or_kernel: bed
     exit_code: 4
     status: implemented
-    reason: a field contains whitespace, or a line contains a carriage return
+    reason: a field contains whitespace (char::is_whitespace, which includes space, carriage return, vertical tab and form feed), or a line contains a carriage return. Checked before BED_FIELD_CONTROL, so a carriage return is always BED_FIELD_WHITESPACE (bed.rs parse, name_field)
     planted_defect: a space inside a name field
   - code: BED_FIELD_BOM
     format_or_kernel: bed
@@ -243,7 +249,7 @@ codes:
     format_or_kernel: bed
     exit_code: 4
     status: implemented
-    reason: a field or header contains a control character
+    reason: a field or header contains a control character (Unicode Cc) that is not whitespace, such as NUL or U+0001. Whitespace controls (tab is a split, carriage return, vertical tab, form feed) are BED_FIELD_WHITESPACE and take precedence. On a header line the BOM check runs before this one (bed.rs refuse_bom_and_control_in_header, name_field)
     planted_defect: a control byte in a track line
   - code: BED_EMPTY_FIELD
     format_or_kernel: bed
