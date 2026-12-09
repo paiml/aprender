@@ -26,11 +26,16 @@
 
 pub mod covariance;
 pub mod hypothesis;
+pub mod survival;
 
 pub use covariance::{corr, corr_matrix, cov, cov_matrix};
 pub use hypothesis::{
     chisquare, f_oneway, ttest_1samp, ttest_ind, ttest_rel, AnovaResult, ChiSquareResult,
     TTestResult,
+};
+pub use survival::{
+    benjamini_hochberg, kaplan_meier, log_rank_test, KaplanMeierResult, KaplanMeierStep,
+    LogRankResult, StatsError,
 };
 
 use trueno::Vector;
