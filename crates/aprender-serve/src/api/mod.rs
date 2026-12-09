@@ -84,6 +84,7 @@ pub use chat_logprobs::{
     TopLogprobs, MAX_TOP_LOGPROBS,
 };
 mod openai_handlers;
+pub mod openai_responses;
 mod serve_trace;
 // #4918: tool calls on the streaming chat path (both SSE builders).
 mod stream_tool_calls;
