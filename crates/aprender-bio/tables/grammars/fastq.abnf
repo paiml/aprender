@@ -1,9 +1,15 @@
 ; fastq.abnf: FASTQ grammar (BIO-FASTQ-001), APR-BIO-NB-001 Part I section 8.2.
-; Reader: crates/aprender-bio/src/fastq.rs. A violation is reported as BIO_ERR_FASTQ_<RULE>
-; with the 1-based line (BIO-STRICT-001).
-; Round-trip equivalence (BIO-RT-001): records are equal when name, sequence and quality bytes are equal.
+; Reader: crates/aprender-bio/src/fastq.rs. A violation is reported as BIO_ERR_<rule>
+; with the 1-based line (fastq.rs:24-25).
+; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every rule below has an
+; input that this grammar accepts and the reader refuses with BIO_ERR_<id>.
+; Round-trip equivalence (BIO-RT-001): records are equal when name, sequence and quality
+; bytes are equal (the fields of FastqRecord, fastq.rs:10-14).
 ; Narrowing: this grammar writes LF after every line. The reader also accepts a
-; missing final LF at end of file.
+; missing final LF at end of file (fastq.rs:40-43).
+; The reader refuses a header with a leading or trailing space (fastq.rs:99-101, 114-116)
+; and a separator that is not "+" or "+" followed by the header name (fastq.rs:125-127).
+; This grammar has the same header shape; the separator name is a semantic rule.
 ;
 ; semantic_rules:
 ;   - id: FASTQ_LENGTH_MISMATCH

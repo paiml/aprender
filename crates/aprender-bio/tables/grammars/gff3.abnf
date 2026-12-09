@@ -1,15 +1,36 @@
 ; gff3.abnf: GFF3 grammar (BIO-GFF-001), APR-BIO-NB-001 Part I section 8.2.
-; Reader: crates/aprender-bio/src/gff.rs. A violation is reported as BIO_ERR_GFF_<RULE>
-; with the 1-based line and 1-based column (0 when the whole line is at fault).
+; Reader: crates/aprender-bio/src/gff.rs. A violation is reported as BIO_ERR_<rule>
+; with the 1-based line and 1-based column, 0 when the whole line is at fault
+; (gff.rs:121-137).
+; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every rule below has an
+; input that this grammar accepts and the reader refuses with BIO_ERR_<id>.
 ; Round-trip equivalence (BIO-RT-001): lines are equal, with attribute escapes kept
-; verbatim (a %3B stays %3B).
-; Narrowing: directive arguments are ASCII here. The reader accepts other non-control text.
+; verbatim (a %3B stays %3B, gff.rs:12-13).
+; Narrowing: every text field is printable ASCII here (%x21-7E, or %x20-7E where a space
+; is allowed). The reader refuses non-ASCII only in columns 1 to 8 (gff.rs:317-319) and
+; accepts other non-control text in comments, directives and attributes (gff.rs:223,
+; 233, 412).
 ; Narrowing: this grammar writes LF after every line. The reader also accepts a
-; missing final LF at end of file.
-; Ordering: "###" is a resolve line, a line starting "##" is a directive, and "#"
-; alone is a comment. The reader tests them in that order.
-; RFC 7405: %s"..." is case-sensitive. The ##gff-version keyword uses %s"..." for that reason.
-; A leading "#" is not allowed in seqid, so a feature-line never matches a comment-line.
+; missing final LF at end of file (gff.rs:174-180).
+; Ordering: the reader tests "###" first, then a line starting "##", then a line starting
+; "#", then a feature line (gff.rs:216-228). This grammar has no input that matches two of
+; the four line kinds: a directive name starts with a letter or digit, a comment has no
+; second "#", and a seqid never starts with "#" (see comment-line and seqid).
+; A comment-line has no HTAB, because the reader refuses a control character, tab
+; included, in a comment (gff.rs:223-225). A seqid does not start with ">" because the
+; reader refuses it (gff.rs:277-279); a seqid does not start with "#" because a line
+; that starts with "#" is never a feature line (gff.rs:216-228).
+; The first line is "##gff-version" with %s"..." because the reader matches that
+; prefix case-sensitively (gff.rs:208). The version is "3", "3.N" or "3.N.N"
+; (gff.rs:201-205).
+; The reader refuses an empty line, a CR and a BOM on every line (gff.rs:183-193);
+; this grammar has no empty line, CR or BOM anywhere.
+; Not encoded here, and refused by the reader as the semantic rules below: coordinates
+; of 0 or above 64 bits, end before start, a CDS with phase ".", a feature type ".",
+; a repeated attribute tag, a score that is not finite, a repeated gff-version, a
+; ##FASTA directive and a malformed sequence-region.
+; RFC 7405: %s"..." is case-sensitive; a plain "..." literal is not. The only plain
+; literals that hold letters are "e" and "E" in a score, and both cases are listed there.
 ;
 ; semantic_rules:
 ;   - id: GFF_END_BEFORE_START
@@ -37,6 +58,26 @@
 ;     predicate: handwritten
 ;     message: a second gff-version directive appears after the first line
 ;     fixture: a second ##gff-version 3 line
+;   - id: GFF_FASTA_UNSUPPORTED
+;     fields: directive
+;     predicate: handwritten
+;     message: a ##FASTA directive starts a sequence section, which this reader does not read
+;     fixture: a ##FASTA line
+;   - id: GFF_INVALID_TYPE
+;     fields: feature-type
+;     predicate: handwritten
+;     message: the feature type is "."
+;     fixture: a feature line with type "."
+;   - id: GFF_INVALID_SCORE
+;     fields: score
+;     predicate: handwritten
+;     message: the score does not parse to a finite number
+;     fixture: score 1e999
+;   - id: GFF_DUPLICATE_ATTRIBUTE
+;     fields: attributes
+;     predicate: unique
+;     message: an attribute tag appears twice in one attributes column
+;     fixture: attributes ID=a;ID=b
 
 gff-file         = gff-version-line LF *( gff-line LF )
 gff-version-line = %s"##gff-version " gff-version
@@ -46,7 +87,7 @@ resolve-line     = "###"
 directive-line   = "##" directive-name [ SP directive-args ]
 directive-name   = ( ALPHA / DIGIT ) *( ALPHA / DIGIT / "-" / "_" / "." )
 directive-args   = *%x20-7E
-comment-line     = "#" *( HTAB / %x20-7E )
+comment-line     = "#" [ ( %x20-22 / %x24-7E ) *%x20-7E ]
 feature-line     = seqid HTAB source HTAB feature-type HTAB start HTAB end HTAB score HTAB strand HTAB phase HTAB attributes
 seqid            = ( %x21-22 / %x24-3D / %x3F-7E ) *( %x21-7E )
 source           = 1*%x21-7E

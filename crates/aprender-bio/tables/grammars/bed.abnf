@@ -1,22 +1,33 @@
 ; bed.abnf: BED3 and BED6 grammar (BIO-BED-001), APR-BIO-NB-001 Part I section 8.2.
-; Reader: crates/aprender-bio/src/bed.rs. A violation is reported as BIO_ERR_BED_<RULE>
-; with the 1-based line (BIO-STRICT-001).
-; Lines with 4, 5, or 7 to 12 columns are not in this grammar. Those lines are refused as
-; BIO_ERR_BED_UNSUPPORTED_COLUMNS (bed.rs UnsupportedColumns). Its exit code is a
-; mapping choice recorded in crates/aprender-bio/tables/refusal-codes.yaml, not a spec-stated value.
+; Reader: crates/aprender-bio/src/bed.rs. A violation is reported as BIO_ERR_<rule>
+; with the 1-based line (bed.rs:41-47, 58).
+; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every rule below has an
+; input that this grammar accepts and the reader refuses with BIO_ERR_<id>.
+; Lines with 4, 5, or 7 to 12 tab-separated columns are not in this grammar. The reader
+; refuses them as BIO_ERR_BED_UNSUPPORTED_COLUMNS (bed.rs:73-78).
 ; Round-trip equivalence (BIO-RT-001): chrom, start and end, and for BED6 name, score and
-; strand, are equal.
-; Narrowing: header text is ASCII here. The reader accepts any non-control character.
-; Narrowing: this grammar writes LF after every line. The reader also accepts a
-; missing final LF at end of file.
-; A line that starts with "#" and has no tab is a header. It is never a record.
+; strand, are equal (the fields of BedRecord and Bed6, bed.rs:17-30).
+; Header and record never overlap: header-line has no HTAB and record always has one.
+; The reader likewise treats a line that contains a tab as data (bed.rs:153-155), and
+; "track" and "browser" are matched case-sensitively there (bed.rs:157-162).
+; Narrowing: header text is printable ASCII here. The reader's header check refuses only
+; a BOM and control characters (bed.rs:138-144).
+; Narrowing: chrom and name are printable ASCII without a space here. The reader accepts
+; any text that has no whitespace, control character or BOM (bed.rs:198-212).
+; Narrowing: this grammar writes LF after every line. The reader reads lines with
+; str::lines (bed.rs:57), which also accepts a missing final LF and a CRLF ending
+; (bed.rs:247 parses "chr2<TAB>0<TAB>5<CR><LF>").
+; Not encoded: a coordinate larger than an unsigned 64-bit integer is refused by the
+; reader (bed.rs:224-226). The writer refuses a chrom that starts with "#" or equals
+; "track" or "browser" (bed.rs:113); this grammar accepts such a record.
+; RFC 7405: %s"..." is case-sensitive.
 ;
 ; semantic_rules:
 ;   - id: BED_END_BEFORE_START
 ;     fields: start, end
 ;     predicate: handwritten
 ;     message: end is smaller than start
-;     fixture: chr1 10 5
+;     fixture: chrom chr1, start 10, end 5
 ;   - id: BED_SCORE_RANGE
 ;     fields: score
 ;     predicate: handwritten
@@ -29,7 +40,7 @@
 ;     fixture: a BED3 line followed by a BED6 line
 
 bed-file     = *( ( header-line / record ) LF )
-header-line  = "#" *%x20-7E / "track" [ SP *%x20-7E ] / "browser" [ SP *%x20-7E ]
+header-line  = "#" *%x20-7E / %s"track" [ SP *%x20-7E ] / %s"browser" [ SP *%x20-7E ]
 record       = bed3 [ HTAB name HTAB score HTAB strand ]
 bed3         = chrom HTAB coord HTAB coord
 chrom        = 1*%x21-7E

@@ -26,4 +26,6 @@ pub mod variant_dosage;
 pub mod vcf;
 
 #[cfg(test)]
+mod abnf_grammar_tests;
+#[cfg(test)]
 mod golden_manifest_tests;

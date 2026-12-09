@@ -1,14 +1,24 @@
 ; fasta.abnf: FASTA grammar (BIO-FASTA-001, BIO-RT-001), APR-BIO-NB-001 Part I section 8.2.
-; Reader: crates/aprender-bio/src/fasta.rs. A violation is reported as BIO_ERR_FASTA_<RULE>
-; with the 0-based byte offset, 1-based line and 1-based record (BIO-STRICT-001).
+; Reader: crates/aprender-bio/src/fasta.rs. A violation is reported as BIO_ERR_<rule>
+; with the 0-based byte offset, 1-based line and 1-based record (fasta.rs:29-38, 51).
 ; Round-trip equivalence (BIO-RT-001): two files are equal when their parsed records
-; (name, description, sequence bytes) are equal. The wrap width is not compared.
+; (name, description, sequence bytes) are equal (the fields of FastaRecord, fasta.rs:20-24).
+; The wrap width is not compared.
 ; Narrowing: this grammar writes LF after every line. The reader also accepts a
-; missing final LF at end of file.
+; missing final LF at end of file (fasta.rs:107-110).
+; Narrowing: the description starts and ends with a printable non-space byte and may
+; hold single or repeated spaces between. The reader splits the header at the first
+; space (fasta.rs:229-231), refuses a trailing space (fasta.rs:206-209) and refuses a
+; space directly after ">" (fasta.rs:226-228). A description that starts with a space
+; after the separating one (">a<SP><SP>b") is accepted by the reader and not by this grammar.
+; Writer-only refusals, not reader rules and not in this grammar: FASTA_LINE_WIDTH for a
+; wrap width of 0 (fasta.rs:167-169) and FASTA_EMPTY_DESCRIPTION for a record with
+; Some("") as description (fasta.rs:281-284).
 ; RFC 7405: %s"..." is case-sensitive. FASTA has no keywords, so none is used.
 ;
 ; semantic_rules: none. Every FASTA constraint is context-free and is stated below.
-; Writer-only refusals (FASTA_LINE_WIDTH, FASTA_EMPTY_DESCRIPTION) are in refusal-codes.yaml.
+; The reader refuses a header with no sequence line as FASTA_EMPTY_SEQUENCE
+; (fasta.rs:80-87) and this grammar has no such record: record = header-line 1*seq-line.
 
 fasta-file   = *record
 record       = header-line 1*seq-line
