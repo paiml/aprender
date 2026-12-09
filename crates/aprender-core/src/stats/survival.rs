@@ -317,17 +317,38 @@ pub struct CoxResult {
 ///
 /// `covariates[i]` is the row of covariates for subject `i`; every row has the same width.
 ///
+/// Each risk set is accumulated relative to its own largest linear predictor, so a risk set
+/// whose members all sit far below the global maximum does not underflow.
+///
+/// The fit is reported as [`StatsError::NonConvergence`] as soon as any `|beta_k|` exceeds 20
+/// (a hazard ratio beyond `e^20`, about `4.85e8`). That is the signature of perfect
+/// separation, but it also rejects a genuine finite maximum-likelihood estimate larger than
+/// that: rescale such a covariate (for example standardise it) before fitting. The reported
+/// log partial likelihood, standard errors and information are those at the last Newton
+/// iterate before the final step, which differs from the converged `beta` by less than `1e-10`.
+///
 /// # Errors
 ///
 /// Returns the validation errors of [`kaplan_meier`] for `times`/`events`, plus
 /// [`StatsError::CovariateLengthMismatch`], [`StatsError::CovariateWidthMismatch`],
-/// [`StatsError::InvalidCovariate`] and [`StatsError::NoEvents`]. Returns
-/// [`StatsError::NonConvergence`] when the iteration does not settle, including
-/// perfect separation and a singular information matrix.
+/// [`StatsError::InvalidCovariate`] and [`StatsError::NoEvents`]. A covariate matrix with no
+/// columns yields [`StatsError::EmptyInput`]. Returns [`StatsError::NonConvergence`] when the
+/// iteration does not settle: perfect separation, `|beta_k| > 20`, a singular information
+/// matrix, a non-finite term or step, or more than 50 iterations.
 pub fn cox_proportional_hazards(
     times: &[f64],
     events: &[bool],
     covariates: &[Vec<f64>],
+) -> Result<CoxResult, StatsError> {
+    cox_newton(times, events, covariates, COX_MAX_ITER)
+}
+
+/// Newton-Raphson driver behind [`cox_proportional_hazards`], with the iteration cap explicit.
+fn cox_newton(
+    times: &[f64],
+    events: &[bool],
+    covariates: &[Vec<f64>],
+    max_iter: u32,
 ) -> Result<CoxResult, StatsError> {
     validate_group(times, events)?;
     let p = validate_covariates(times.len(), covariates)?;
@@ -336,27 +357,22 @@ pub fn cox_proportional_hazards(
     }
     let order = descending_time_order(times);
     let mut beta = vec![0.0_f64; p];
-    for iter in 1..=COX_MAX_ITER {
-        let fit = breslow_terms(times, events, covariates, &beta, &order)
-            .ok_or(StatsError::NonConvergence { iterations: iter })?;
-        let inv =
-            invert(&fit.information).ok_or(StatsError::NonConvergence { iterations: iter })?;
+    for iter in 1..=max_iter {
+        let fail = StatsError::NonConvergence { iterations: iter };
+        let fit =
+            breslow_terms(times, events, covariates, &beta, &order).ok_or_else(|| fail.clone())?;
+        let inv = invert(&fit.information).ok_or_else(|| fail.clone())?;
         let step = mat_vec(&inv, &fit.score);
+        let max_step = max_abs_step(&step).ok_or_else(|| fail.clone())?;
         for (b, s) in beta.iter_mut().zip(&step) {
             *b += s;
         }
-        let max_step = step.iter().fold(0.0_f64, |m, s| m.max(s.abs()));
         // Under separation the steps shrink while beta runs off, so the step test alone
         // would report a divergent fit as converged.
-        let diverged = beta.iter().any(|b| b.abs() > COX_MAX_ABS_COEF);
-        if !max_step.is_finite() || diverged {
-            return Err(StatsError::NonConvergence { iterations: iter });
+        if beta.iter().any(|b| b.abs() > COX_MAX_ABS_COEF) {
+            return Err(fail);
         }
         if max_step < COX_TOL {
-            let last = breslow_terms(times, events, covariates, &beta, &order)
-                .ok_or(StatsError::NonConvergence { iterations: iter })?;
-            let inv =
-                invert(&last.information).ok_or(StatsError::NonConvergence { iterations: iter })?;
             let std_errors = inv
                 .iter()
                 .enumerate()
@@ -365,14 +381,24 @@ pub fn cox_proportional_hazards(
             return Ok(CoxResult {
                 coefficients: beta,
                 std_errors,
-                log_partial_likelihood: last.loglik,
+                log_partial_likelihood: fit.loglik,
                 iterations: iter,
             });
         }
     }
     Err(StatsError::NonConvergence {
-        iterations: COX_MAX_ITER,
+        iterations: max_iter,
     })
+}
+
+/// Largest `|step_k|`, or `None` if any component is NaN or infinite.
+///
+/// A plain `fold(f64::max)` would drop a NaN, so the finiteness check is explicit.
+fn max_abs_step(step: &[f64]) -> Option<f64> {
+    if step.iter().any(|s| !s.is_finite()) {
+        return None;
+    }
+    Some(step.iter().fold(0.0_f64, |m, s| m.max(s.abs())))
 }
 
 /// Benjamini-Hochberg adjusted p-values (step-up FDR control).
@@ -475,8 +501,9 @@ struct BreslowTerms {
 /// Evaluates the Breslow terms in one pass over the descending-time order.
 ///
 /// The risk set for a time `t` is every subject with time `>= t`, so the running sums
-/// `S0 = sum w`, `S1 = sum w x`, `S2 = sum w x x'` (with `w = exp(eta)`) are accumulated as
-/// the walk advances. Returns `None` if any term is non-finite (separation or overflow).
+/// `S0 = sum w`, `S1 = sum w x`, `S2 = sum w x x'` (with `w = exp(eta - shift)`, where `shift`
+/// is the largest `eta` in the current risk set) are accumulated as the walk advances.
+/// Returns `None` if any term is non-finite (separation or overflow).
 fn breslow_terms(
     times: &[f64],
     events: &[bool],
@@ -489,8 +516,6 @@ fn breslow_terms(
         .iter()
         .map(|x| x.iter().zip(beta).map(|(a, b)| a * b).sum())
         .collect();
-    // Shifting every eta by the maximum keeps exp() in range; all ratios are unchanged.
-    let shift = eta.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let mut out = BreslowTerms {
         loglik: 0.0,
         score: vec![0.0; p],
@@ -502,7 +527,7 @@ fn breslow_terms(
         let t = times[order[pos]];
         let end = pos + order[pos..].iter().take_while(|&&i| times[i] == t).count();
         for &i in &order[pos..end] {
-            sums.add((eta[i] - shift).exp(), &covariates[i]);
+            sums.add(eta[i], &covariates[i]);
         }
         let tied: Vec<(f64, &[f64])> = order[pos..end]
             .iter()
@@ -510,7 +535,7 @@ fn breslow_terms(
             .map(|&i| (eta[i], covariates[i].as_slice()))
             .collect();
         if !tied.is_empty() {
-            add_tied_events(&mut out, &tied, &sums, shift);
+            add_tied_events(&mut out, &tied, &sums);
         }
         pos = end;
     }
@@ -520,8 +545,11 @@ fn breslow_terms(
     finite.then_some(out)
 }
 
-/// Running risk-set sums `S0 = sum w`, `S1 = sum w x`, `S2 = sum w x x'` for the Breslow walk.
+/// Running risk-set sums `S0 = sum w`, `S1 = sum w x`, `S2 = sum w x x'` for the Breslow walk,
+/// with `w = exp(eta - shift)` and `shift` the largest `eta` added so far. The member with the
+/// largest `eta` always has weight 1, so `s0 >= 1` and the sums cannot underflow to zero.
 struct RiskSums {
+    shift: f64,
     s0: f64,
     s1: Vec<f64>,
     s2: Vec<Vec<f64>>,
@@ -530,14 +558,29 @@ struct RiskSums {
 impl RiskSums {
     fn new(p: usize) -> Self {
         Self {
+            shift: f64::NEG_INFINITY,
             s0: 0.0,
             s1: vec![0.0; p],
             s2: vec![vec![0.0; p]; p],
         }
     }
 
-    /// Adds one subject with weight `w` and covariate row `x`.
-    fn add(&mut self, w: f64, x: &[f64]) {
+    /// Re-expresses the sums relative to the larger linear predictor `eta`.
+    fn raise_shift(&mut self, eta: f64) {
+        let scale = (self.shift - eta).exp();
+        self.s0 *= scale;
+        for v in self.s1.iter_mut().chain(self.s2.iter_mut().flatten()) {
+            *v *= scale;
+        }
+        self.shift = eta;
+    }
+
+    /// Adds one subject with linear predictor `eta` and covariate row `x`.
+    fn add(&mut self, eta: f64, x: &[f64]) {
+        if eta > self.shift {
+            self.raise_shift(eta);
+        }
+        let w = (eta - self.shift).exp();
         self.s0 += w;
         for (s1, &xa) in self.s1.iter_mut().zip(x) {
             *s1 += w * xa;
@@ -552,7 +595,7 @@ impl RiskSums {
 
 /// Adds the Breslow terms for the events tied at one time. `tied` holds `(eta, x)` per event,
 /// and every tied event shares the full risk-set denominator in `sums`.
-fn add_tied_events(out: &mut BreslowTerms, tied: &[(f64, &[f64])], sums: &RiskSums, shift: f64) {
+fn add_tied_events(out: &mut BreslowTerms, tied: &[(f64, &[f64])], sums: &RiskSums) {
     let d = tied.len() as f64;
     let s0 = sums.s0;
     for &(eta_i, x) in tied {
@@ -561,7 +604,7 @@ fn add_tied_events(out: &mut BreslowTerms, tied: &[(f64, &[f64])], sums: &RiskSu
             *sc += xa;
         }
     }
-    out.loglik -= d * (s0.ln() + shift);
+    out.loglik -= d * (s0.ln() + sums.shift);
     for (sc, s1a) in out.score.iter_mut().zip(&sums.s1) {
         *sc -= d * s1a / s0;
     }
@@ -1281,7 +1324,32 @@ mod tests {
             "se = {}",
             fit.std_errors[0]
         );
+        // Log partial likelihood at y = sqrt(2): event 1 contributes beta - ln(S0 = 2y + 2),
+        // event 2 contributes 0 - ln(S0 = y + 2).
+        let y = 2.0_f64.sqrt();
+        let loglik = beta - (2.0 * y + 2.0).ln() - (y + 2.0).ln();
+        assert_close(fit.log_partial_likelihood, loglik, 1e-9);
+        assert_close(loglik, -2.455_9, 1e-4);
         assert!(fit.iterations >= 1 && fit.iterations <= COX_MAX_ITER);
+    }
+
+    #[test]
+    fn cox_iteration_cap_is_the_exact_boundary() {
+        let (t, e, x) = cox_no_ties();
+        let fit = cox_proportional_hazards(&t, &e, &x).expect("converges");
+        assert!(
+            fit.iterations > 1,
+            "needs several steps: {}",
+            fit.iterations
+        );
+        let at_cap = cox_newton(&t, &e, &x, fit.iterations).expect("converges at the cap");
+        assert_eq!(at_cap, fit);
+        assert_eq!(
+            cox_newton(&t, &e, &x, fit.iterations - 1),
+            Err(StatsError::NonConvergence {
+                iterations: fit.iterations - 1
+            })
+        );
     }
 
     #[test]
@@ -1302,6 +1370,257 @@ mod tests {
             fit.coefficients[0]
         );
         assert!((fit.std_errors[0] - 2.0_f64.sqrt()).abs() < 1e-8);
+        // Log partial likelihood: sum of eta over events = ln 2 + 0, minus d = 2 times
+        // ln(S0 = y + 2 = 4) = 2 * 2 ln 2, so -3 ln 2.
+        assert_close(fit.log_partial_likelihood, -3.0 * 2.0_f64.ln(), 1e-9);
+    }
+
+    #[test]
+    fn cox_censored_subject_at_an_event_time_stays_in_the_risk_set() {
+        // Subjects (time, status, x): A (1, event, 1), B (1, censored, 0), C (2, event, 0),
+        // D (3, censored, 1), E (4, censored, 1). Let y = exp(beta).
+        // Event A at t=1: risk set {A,B,C,D,E} (B is censored AT t=1 and stays in),
+        //   weights y,1,1,y,y: S0 = 3y + 2, S1 = 3y, score_1 = 1 - 3y/(3y+2) = 2/(3y+2).
+        // Event C at t=2: risk set {C,D,E}: S0 = 2y + 1, S1 = 2y, score_2 = -2y/(2y+1).
+        // Score = 0  <=>  2(2y+1) = 2y(3y+2)  <=>  6y^2 = 2  <=>  y^2 = 1/3, beta = -ln(3)/2.
+        // (Dropping B from R(1) would give S0 = 3y+1 and y^2 = 1/6, beta = -ln(6)/2.)
+        // Information: each risk set is Bernoulli(p) in x, so I = p1(1-p1) + p2(1-p2) with
+        //   p1 = 3y/(3y+2), p2 = 2y/(2y+1); at y = 1/sqrt(3) both equal 2*sqrt(3)/(2+sqrt(3))^2,
+        //   so I = 4*sqrt(3)/(2+sqrt(3))^2 and SE = 1/sqrt(I).
+        // Log partial likelihood: beta - ln(3y+2) - ln(2y+1) = -2 ln(2 + sqrt(3)).
+        let t = [1.0, 1.0, 2.0, 3.0, 4.0];
+        let e = [true, false, true, false, false];
+        let x = vec![vec![1.0], vec![0.0], vec![0.0], vec![1.0], vec![1.0]];
+        let fit = cox_proportional_hazards(&t, &e, &x).expect("converges");
+        assert_close(fit.coefficients[0], -3.0_f64.ln() / 2.0, 1e-8);
+        let s3 = 3.0_f64.sqrt();
+        let info = 4.0 * s3 / (2.0 + s3).powi(2);
+        assert_close(fit.std_errors[0], 1.0 / info.sqrt(), 1e-8);
+        assert_close(fit.log_partial_likelihood, -2.0 * (2.0 + s3).ln(), 1e-9);
+    }
+
+    #[test]
+    fn cox_two_covariates_match_hand_derived_estimate_with_pivoting() {
+        // Patterns (x1, x2) with weights exp(beta' x) at the target beta = (ln 2, ln(2)/10):
+        //   P1 (0, 0) w=1, P2 (1, 0) w=2, P3 (1, 10) w=4, P4 (0, 10) w=2.
+        // One tied time t=1, d = 7 events: 2 x P2, 3 x P3, 2 x P4. Also at risk, censored at
+        // t=2: 4 x P1 and 1 x P3. So the risk set has counts (4, 2, 4, 2) over (P1..P4).
+        //   S0 = 4 + 4 + 16 + 4 = 28; S1 = (x1: 4 + 16, x2: 10 * (16 + 4)) = (20, 200);
+        //   mean = S1/S0 = (5/7, 50/7).
+        // Sum of x over events = (2+3, 10*(3+2)) = (5, 50) = d * mean, so score = 0 at that beta
+        // (and the partial likelihood is concave, so it is the maximum).
+        // S2 = [[20, 160], [160, 2000]]; S2/S0 - mean mean' = [[10/49, 30/49], [30/49, 1000/49]],
+        // so I = d * that = [[10/7, 30/7], [30/7, 1000/7]], det = 9100/49, and
+        //   I^-1 = (1/13) * [[10, -0.3], [-0.3, 0.1]]  =>  SE = (sqrt(10/13), sqrt(0.1/13)).
+        // |I_10| = 30/7 > |I_00| = 10/7, so column 0 is pivoted (a row swap) in the inversion.
+        // Log partial likelihood: 5 ln2 + 5 ln2 - 7 ln 28 = -4 ln 2 - 7 ln 7.
+        let mut t = Vec::new();
+        let mut e = Vec::new();
+        let mut x = Vec::new();
+        let mut push = |time: f64, event: bool, count: usize, row: [f64; 2]| {
+            for _ in 0..count {
+                t.push(time);
+                e.push(event);
+                x.push(row.to_vec());
+            }
+        };
+        push(1.0, true, 2, [1.0, 0.0]);
+        push(1.0, true, 3, [1.0, 10.0]);
+        push(1.0, true, 2, [0.0, 10.0]);
+        push(2.0, false, 4, [0.0, 0.0]);
+        push(2.0, false, 1, [1.0, 10.0]);
+        let fit = cox_proportional_hazards(&t, &e, &x).expect("converges");
+        assert_eq!(fit.coefficients.len(), 2);
+        assert_close(fit.coefficients[0], 2.0_f64.ln(), 1e-7);
+        assert_close(fit.coefficients[1], 2.0_f64.ln() / 10.0, 1e-7);
+        assert_close(fit.std_errors[0], (10.0_f64 / 13.0).sqrt(), 1e-7);
+        assert_close(fit.std_errors[1], (0.1_f64 / 13.0).sqrt(), 1e-7);
+        assert_close(
+            fit.log_partial_likelihood,
+            -4.0 * 2.0_f64.ln() - 7.0 * 7.0_f64.ln(),
+            1e-8,
+        );
+    }
+
+    #[test]
+    fn invert_matches_known_inverses_and_forces_row_swaps() {
+        // [[0,1],[1,0]] has a zero leading pivot, so the rows must be swapped; it is its own inverse.
+        let swap = invert(&[vec![0.0, 1.0], vec![1.0, 0.0]]).expect("invertible");
+        assert_eq!(swap, vec![vec![0.0, 1.0], vec![1.0, 0.0]]);
+        // [[1,2],[3,4]]: det = -2, inverse = (1/-2) [[4,-2],[-3,1]] = [[-2,1],[1.5,-0.5]]; the
+        // larger entry 3 sits in row 1, so column 0 pivots on row 1.
+        let m = invert(&[vec![1.0, 2.0], vec![3.0, 4.0]]).expect("invertible");
+        let expected = [[-2.0, 1.0], [1.5, -0.5]];
+        for (row, exp_row) in m.iter().zip(&expected) {
+            for (a, b) in row.iter().zip(exp_row) {
+                assert_close(*a, *b, 1e-12);
+            }
+        }
+        // 3x3 diagonal-free case: [[0,2,0],[1,0,0],[0,0,4]] inverts to [[0,1,0],[0.5,0,0],[0,0,0.25]].
+        let m3 = invert(&[
+            vec![0.0, 2.0, 0.0],
+            vec![1.0, 0.0, 0.0],
+            vec![0.0, 0.0, 4.0],
+        ])
+        .expect("invertible");
+        let expected3 = [[0.0, 1.0, 0.0], [0.5, 0.0, 0.0], [0.0, 0.0, 0.25]];
+        for (row, exp_row) in m3.iter().zip(&expected3) {
+            for (a, b) in row.iter().zip(exp_row) {
+                assert_close(*a, *b, 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn invert_rejects_singular_and_non_finite_matrices() {
+        // Rank one: after the first elimination the second pivot is exactly 0.
+        assert_eq!(invert(&[vec![1.0, 2.0], vec![2.0, 4.0]]), None);
+        assert_eq!(invert(&[vec![0.0, 0.0], vec![0.0, 0.0]]), None);
+        assert_eq!(invert(&[vec![f64::NAN, 0.0], vec![0.0, 1.0]]), None);
+        assert_eq!(invert(&[vec![f64::INFINITY, 0.0], vec![0.0, 1.0]]), None);
+    }
+
+    #[test]
+    fn max_abs_step_detects_nan_and_infinity() {
+        assert_eq!(max_abs_step(&[0.5, -2.0, 1.0]), Some(2.0));
+        assert_eq!(max_abs_step(&[0.0, f64::NAN]), None);
+        assert_eq!(max_abs_step(&[f64::NAN, 3.0]), None);
+        assert_eq!(max_abs_step(&[1.0, f64::NEG_INFINITY]), None);
+        assert_eq!(max_abs_step(&[]), Some(0.0));
+    }
+
+    #[test]
+    fn cox_collinear_covariates_report_singular_information() {
+        // Two identical columns make the information matrix exactly rank one at beta = 0.
+        let (t, e, x) = cox_no_ties();
+        let doubled: Vec<Vec<f64>> = x.iter().map(|r| vec![r[0], r[0]]).collect();
+        assert_eq!(
+            cox_proportional_hazards(&t, &e, &doubled),
+            Err(StatsError::NonConvergence { iterations: 1 })
+        );
+    }
+
+    #[test]
+    fn cox_non_finite_terms_report_non_convergence_at_the_first_iteration() {
+        // x = 1e200 makes w x x' = 1e400 = inf, so the information is non-finite at beta = 0.
+        let (t, e, _) = cox_no_ties();
+        let huge = vec![vec![1e200], vec![0.0], vec![1e200], vec![0.0]];
+        assert_eq!(
+            cox_proportional_hazards(&t, &e, &huge),
+            Err(StatsError::NonConvergence { iterations: 1 })
+        );
+    }
+
+    #[test]
+    fn cox_far_below_maximum_risk_set_does_not_underflow() {
+        // Prepend subject Z (time 0.5, censored, x = 1e4) to the no-ties data. Z precedes every
+        // event time, so it is in no event's risk set and cannot change the fit: the expected
+        // beta = ln(2)/2, SE and log partial likelihood are those of the no-ties derivation.
+        // After the first Newton step beta = 1/6 / 0.4722... ~ 0.353 > 0, so Z's linear predictor
+        // is about 3500 and every real risk-set weight is e^-3500 = 0 relative to a global
+        // maximum shift: S0 underflowed to 0 and the fit wrongly reported NonConvergence.
+        let (t0, e0, x0) = cox_no_ties();
+        let mut t = vec![0.5];
+        let mut e = vec![false];
+        let mut x = vec![vec![1e4]];
+        t.extend(&t0);
+        e.extend(&e0);
+        x.extend(x0);
+        let fit = cox_proportional_hazards(&t, &e, &x).expect("well-posed fit converges");
+        let beta = 2.0_f64.ln() / 2.0;
+        assert_close(fit.coefficients[0], beta, 1e-8);
+        assert_close(
+            fit.std_errors[0],
+            1.0 / (6.0 * 2.0_f64.sqrt() - 8.0).sqrt(),
+            1e-8,
+        );
+        let y = 2.0_f64.sqrt();
+        assert_close(
+            fit.log_partial_likelihood,
+            beta - (2.0 * y + 2.0).ln() - (y + 2.0).ln(),
+            1e-9,
+        );
+    }
+
+    #[test]
+    fn cox_huge_covariate_on_an_early_event_subject_is_separation() {
+        // Times [0.5, 1, 2, 3], events [F, T, F, T], x = [1000, 1, 0, 0]. The only informative
+        // event is B at t=1 with risk set {B, C, D}: S0 = y + 2, S1 = y, so
+        // score = 1 - y/(y+2) = 2/(y+2) > 0 for every y. There is no finite maximum (the
+        // event subject always has the largest hazard), so the answer is NonConvergence,
+        // not ln 2.
+        let t = [0.5, 1.0, 2.0, 3.0];
+        let e = [false, true, false, true];
+        let x = vec![vec![1000.0], vec![1.0], vec![0.0], vec![0.0]];
+        let result = cox_proportional_hazards(&t, &e, &x);
+        assert!(
+            matches!(result, Err(StatsError::NonConvergence { .. })),
+            "got {result:?}"
+        );
+    }
+
+    #[test]
+    fn cox_estimate_beyond_the_documented_threshold_is_rejected() {
+        // Scaling the covariate by 1/100 scales the MLE by 100: ln(2)/2 * 100 = 34.7 > 20, which
+        // the documented |beta| <= 20 limit reports as NonConvergence even though it is finite.
+        let (t, e, x) = cox_no_ties();
+        let scaled = |c: f64| -> Vec<Vec<f64>> { x.iter().map(|r| vec![r[0] * c]).collect() };
+        assert!(matches!(
+            cox_proportional_hazards(&t, &e, &scaled(0.01)),
+            Err(StatsError::NonConvergence { .. })
+        ));
+        // Scaling by 1/10 gives ln(2)/2 * 10 = 3.47, inside the limit.
+        let fit = cox_proportional_hazards(&t, &e, &scaled(0.1)).expect("converges");
+        assert_close(fit.coefficients[0], 10.0 * 2.0_f64.ln() / 2.0, 1e-7);
+    }
+
+    #[test]
+    fn cox_zero_width_covariates_are_empty_input() {
+        let t = [1.0, 2.0];
+        let e = [true, false];
+        let x: Vec<Vec<f64>> = vec![Vec::new(), Vec::new()];
+        assert_eq!(
+            cox_proportional_hazards(&t, &e, &x),
+            Err(StatsError::EmptyInput)
+        );
+    }
+
+    #[test]
+    fn cox_error_display_names_the_offending_input() {
+        assert_eq!(
+            StatsError::NoEvents.to_string(),
+            "at least one event is required"
+        );
+        assert_eq!(
+            StatsError::CovariateLengthMismatch {
+                rows: 3,
+                expected: 4
+            }
+            .to_string(),
+            "covariate matrix must have one row per subject (got 3, expected 4)"
+        );
+        assert_eq!(
+            StatsError::CovariateWidthMismatch {
+                row: 1,
+                expected: 2,
+                got: 3
+            }
+            .to_string(),
+            "covariate row 1 must have 2 columns (got 3)"
+        );
+        assert_eq!(
+            StatsError::InvalidCovariate {
+                row: 2,
+                column: 5,
+                value: f64::NAN
+            }
+            .to_string(),
+            "covariate at row 2, column 5 must be finite (got NaN)"
+        );
+        assert_eq!(
+            StatsError::NonConvergence { iterations: 7 }.to_string(),
+            "Newton-Raphson did not converge after 7 iterations (perfect separation?)"
+        );
     }
 
     #[test]
