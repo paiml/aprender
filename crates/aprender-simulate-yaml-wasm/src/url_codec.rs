@@ -132,7 +132,7 @@ pub fn encode_hash(params: &[(&str, f64)], camera: Option<&CameraState>) -> Stri
             }
             out.push_str(k);
             out.push('=');
-            push_f64_trim(&mut out, v);
+            push_f64_yaml(&mut out, v);
             count += 1;
         }
     }
@@ -327,6 +327,13 @@ fn parse_signed_exp(bytes: &[u8], i: &mut usize) -> Option<i32> {
     Some(if neg { -exp } else { exp })
 }
 
+/// Channel Box / input text for one parameter value.
+pub(crate) fn format_param_value(v: f64) -> String {
+    let mut s = String::with_capacity(16);
+    push_f64_yaml(&mut s, v);
+    s
+}
+
 /// Lean zero-`core::fmt::float` decimal formatter rounded to 6 fractional digits.
 ///
 /// The whole part and the fraction are split before scaling: scaling first
@@ -417,7 +424,7 @@ fn push_whole_f64(out: &mut String, whole: f64) {
     }
 }
 
-/// Lean zero-`core::fmt::float` shortest-round-trip decimal formatter for YAML.
+/// Lean zero-`core::fmt::float` shortest-round-trip decimal formatter for YAML, share-link parameters and the Channel Box.
 ///
 /// Emits the shortest decimal representation (Dragon4) that parses back to the
 /// exact same `f64` bit pattern, using scientific notation for magnitudes below
@@ -928,6 +935,30 @@ mod tests {
             let parsed: f64 = s.parse().expect("std parse");
             assert_eq!(parsed.to_bits(), v.to_bits(), "{v} -> {s} -> {parsed}");
         }
+    }
+
+    /// Parameter values must survive a share link: `push_f64_trim` rounds to 6
+    /// decimals and turned `6.674e-11` / `1e-7` into `0`.
+    #[test]
+    fn encode_hash_keeps_small_and_precise_parameters() {
+        let params = [("g", 6.674e-11), ("eps", 1e-7), ("x", 0.1234567)];
+        let encoded = encode_hash(&params, None);
+        assert_eq!(encoded, "#p=g=6.674e-11&eps=1e-7&x=0.1234567");
+        let decoded = decode_hash(&encoded, &["g", "eps", "x"]).expect("valid hash");
+        assert_eq!(decoded.params.len(), 3);
+        for ((_, want), (_, got)) in params.iter().zip(decoded.params.iter()) {
+            assert!((got - want).abs() <= 1e-12 * want.abs(), "{want} -> {got}");
+        }
+    }
+
+    /// The Channel Box text for a parameter must not round it away either.
+    #[test]
+    fn channel_box_text_keeps_small_values() {
+        assert_eq!(format_param_value(6.674e-11), "6.674e-11");
+        assert_eq!(format_param_value(1.25), "1.25");
+        assert_eq!(format_param_value(f64::NAN), "0");
+        let back = parse_decimal_f64(&format_param_value(6.674e-11)).expect("parses");
+        assert!((back - 6.674e-11).abs() <= 1e-12 * 6.674e-11);
     }
 
     #[test]

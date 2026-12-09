@@ -4,7 +4,7 @@
 //! monomorphization bloat) and feature-gates 2D/3D camera & gizmo paths so
 //! `sim-yaml-2d` (`<= 45 KB` gz) and `sim-yaml-3d` (`<= 65 KB` gz) stay ultra-lean.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use wasm_bindgen::closure::Closure;
@@ -21,7 +21,9 @@ use crate::gizmo::{
     EditTarget, GizmoAxis, GizmoMode, InteractionMode, Transform3D, UndoEntry, UndoStack,
 };
 use crate::maya_camera::clamp_f64;
-use crate::url_codec::{decode_hash, encode_hash, parse_decimal_f64, push_f64_trim, CameraState};
+use crate::url_codec::{
+    decode_hash, encode_hash, format_param_value, parse_decimal_f64, CameraState,
+};
 
 #[cfg(feature = "render-2d")]
 use crate::canvas2d::Canvas2DRenderer;
@@ -74,6 +76,9 @@ enum DragKind {
     Pan,
     #[cfg(feature = "render-3d")]
     Dolly,
+    /// 2D `Alt+RMB` zoom-around-cursor.
+    #[cfg(feature = "render-2d")]
+    Zoom,
     Gizmo,
 }
 
@@ -113,6 +118,10 @@ struct StudioState {
     undo_stack: UndoStack,
     drag: Option<DragState>,
     last_hash_sync_ms: f64,
+    /// A throttled hash write was skipped; `render_frame` flushes it.
+    hash_dirty: bool,
+    /// Identity used to route window-level hotkeys to one studio.
+    studio_id: u32,
     badge_error: Option<String>,
     /// Set once at mount when the embedded spec failed to decode. Unlike
     /// `badge_error`, Reset and Repair never clear it.
@@ -126,6 +135,8 @@ impl StudioState {
             StudioAction::Reset => {
                 self.badge_error = None;
                 self.engine.reset();
+                // Entries recorded before Reset describe a scene that no longer exists.
+                self.undo_stack.clear();
                 self.sync_channel_box();
             }
             StudioAction::Frame => self.frame_scene(),
@@ -168,9 +179,7 @@ impl StudioState {
                 continue;
             };
             if let Some(meta) = snap.parameters.iter().find(|p| p.name == key) {
-                let mut val = String::with_capacity(16);
-                push_f64_trim(&mut val, meta.value);
-                input.set_value(&val);
+                input.set_value(&format_param_value(meta.value));
             }
         }
     }
@@ -197,6 +206,9 @@ impl StudioState {
     }
 
     fn render_frame(&mut self) {
+        if self.hash_dirty {
+            self.sync_hash_throttled(false);
+        }
         if self.playing {
             let substeps = libm::round(clamp_f64(self.speed_scale, 0.25, 4.0)).max(1.0) as u32;
             self.engine.step(substeps);
@@ -274,8 +286,10 @@ impl StudioState {
     fn sync_hash_throttled(&mut self, include_cam: bool) {
         let now = self.window.performance().map_or(0.0, |p| p.now());
         if !include_cam && (now - self.last_hash_sync_ms) < 150.0 {
+            self.hash_dirty = true;
             return;
         }
+        self.hash_dirty = false;
         self.last_hash_sync_ms = now;
         let snap = self.engine.snapshot();
         let pairs: Vec<(&str, f64)> = snap
@@ -426,6 +440,34 @@ pub fn start() {
     }
 }
 
+thread_local! {
+    static NEXT_STUDIO_ID: Cell<u32> = const { Cell::new(1) };
+    /// The studio the pointer last touched; window-level hotkeys act on it only.
+    static ACTIVE_STUDIO: Cell<u32> = const { Cell::new(1) };
+}
+
+fn next_studio_id() -> u32 {
+    NEXT_STUDIO_ID.with(|c| {
+        let id = c.get();
+        c.set(id + 1);
+        id
+    })
+}
+
+fn end_drag(s: &mut StudioState) {
+    if let Some(drag) = s.drag.take() {
+        if drag.kind == DragKind::Gizmo && drag.cur_tf != drag.start_tf {
+            s.undo_stack.push(UndoEntry {
+                entity_id: drag.entity_id,
+                before: drag.start_tf,
+                after: drag.cur_tf,
+                target: drag.edit_target,
+            });
+        }
+    }
+    s.active_axis = GizmoAxis::None;
+}
+
 fn mount_canvas(window: &Window, document: &Document, canvas: HtmlCanvasElement) {
     let root = canvas
         .closest("[data-sim-root]")
@@ -465,6 +507,8 @@ fn mount_canvas(window: &Window, document: &Document, canvas: HtmlCanvasElement)
         undo_stack: UndoStack::new(),
         drag: None,
         last_hash_sync_ms: 0.0,
+        hash_dirty: false,
+        studio_id: next_studio_id(),
         badge_error: None,
         spec_error,
     };
@@ -598,6 +642,7 @@ fn bind_selects_and_pills(root: &Element, state: &Rc<RefCell<StudioState>>) {
                 let mut s = st.borrow_mut();
                 s.badge_error = None;
                 let _ = s.engine.apply_preset(&sel.value());
+                s.undo_stack.clear();
                 s.sync_channel_box();
                 s.sync_hash_throttled(false);
             }
@@ -733,21 +778,20 @@ fn bind_viewport_events(state: &Rc<RefCell<StudioState>>) {
 
     let st_up = Rc::clone(state);
     let on_up = Closure::<dyn FnMut(PointerEvent)>::new(move |_ev: PointerEvent| {
-        let mut s = st_up.borrow_mut();
-        if let Some(drag) = s.drag.take() {
-            if drag.kind == DragKind::Gizmo && drag.cur_tf != drag.start_tf {
-                s.undo_stack.push(UndoEntry {
-                    entity_id: drag.entity_id,
-                    before: drag.start_tf,
-                    after: drag.cur_tf,
-                    target: drag.edit_target,
-                });
-            }
-        }
-        s.active_axis = GizmoAxis::None;
+        end_drag(&mut st_up.borrow_mut());
     });
+    // The pointer is captured on pointerdown, so pointerup reaches the canvas
+    // even when released outside it; pointercancel ends the drag the same way.
     let _ = canvas.add_event_listener_with_callback("pointerup", on_up.as_ref().unchecked_ref());
+    let _ =
+        canvas.add_event_listener_with_callback("pointercancel", on_up.as_ref().unchecked_ref());
     on_up.forget();
+
+    // `Alt+RMB` is the dolly / zoom gesture; keep the browser menu out of it.
+    let on_menu = Closure::<dyn FnMut(Event)>::new(|ev: Event| ev.prevent_default());
+    let _ =
+        canvas.add_event_listener_with_callback("contextmenu", on_menu.as_ref().unchecked_ref());
+    on_menu.forget();
 
     let st_wheel = Rc::clone(state);
     let on_wheel = Closure::<dyn FnMut(WheelEvent)>::new(move |ev: WheelEvent| {
@@ -785,6 +829,18 @@ fn handle_wheel(s: &mut StudioState, ev: &WheelEvent) {
 }
 
 fn handle_pointer_down(s: &mut StudioState, ev: &PointerEvent) {
+    mark_active(s);
+    begin_drag(s, ev);
+    if s.drag.is_some() {
+        let _ = s.canvas.set_pointer_capture(ev.pointer_id());
+    }
+}
+
+fn mark_active(s: &StudioState) {
+    ACTIVE_STUDIO.with(|c| c.set(s.studio_id));
+}
+
+fn begin_drag(s: &mut StudioState, ev: &PointerEvent) {
     let rect = s.canvas.get_bounding_client_rect();
     let sx = f64::from(ev.client_x()) - rect.left();
     let sy = f64::from(ev.client_y()) - rect.top();
@@ -826,6 +882,10 @@ fn pick_camera_drag_kind(button: i16, is_3d: bool) -> DragKind {
             2 => DragKind::Dolly,
             _ => DragKind::Tumble,
         };
+    }
+    #[cfg(feature = "render-2d")]
+    if !is_3d && button == 2 {
+        return DragKind::Zoom;
     }
     let _ = (button, is_3d);
     DragKind::Pan
@@ -965,6 +1025,7 @@ fn select_entity_3d(
 }
 
 fn handle_pointer_move(s: &mut StudioState, ev: &PointerEvent) {
+    mark_active(s);
     let Some(drag) = s.drag.as_mut() else {
         return;
     };
@@ -983,6 +1044,17 @@ fn handle_pointer_move(s: &mut StudioState, ev: &PointerEvent) {
         DragKind::Pan => apply_pan(s, dx, dy),
         #[cfg(feature = "render-3d")]
         DragKind::Dolly => s.cam_3d.dolly(dy),
+        #[cfg(feature = "render-2d")]
+        DragKind::Zoom => {
+            let factor = libm::exp(-dy * 0.005);
+            s.cam_2d.zoom_around_cursor(
+                factor,
+                sx,
+                sy,
+                rect.width().max(1.0),
+                rect.height().max(1.0),
+            );
+        }
         DragKind::Gizmo => {
             apply_gizmo_move(s, sx, sy, rect.width().max(1.0), rect.height().max(1.0));
         }
@@ -1062,7 +1134,8 @@ fn is_text_input_focused(doc: &Document) -> bool {
 }
 
 fn handle_keydown(s: &mut StudioState, ev: &KeyboardEvent) {
-    if is_text_input_focused(&s.document) {
+    // Every studio listens on `window`; only the one the pointer last touched acts.
+    if ACTIVE_STUDIO.with(Cell::get) != s.studio_id || is_text_input_focused(&s.document) {
         return;
     }
     let key = ev.key();
