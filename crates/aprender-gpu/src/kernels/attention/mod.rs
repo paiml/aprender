@@ -18,6 +18,7 @@
 
 mod flash;
 mod paged;
+mod qsa_block_score;
 
 #[cfg(test)]
 mod flash_tests;
@@ -27,6 +28,9 @@ mod paged_tests;
 // Re-export FlashAttention kernels
 pub use flash::AttentionKernel;
 pub use flash::PrefillAttentionKernel;
+
+// Re-export the Qwen4 QSA causal block-score kernel (PMAT-8286)
+pub use qsa_block_score::QsaBlockScoreKernel;
 
 // Re-export Paged/Incremental attention kernels
 pub use paged::{
