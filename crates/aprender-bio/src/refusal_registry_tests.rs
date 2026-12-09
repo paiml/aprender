@@ -61,7 +61,11 @@ fn split_field(t: &str) -> Option<(bool, &str, String)> {
             let bare = if value.starts_with('#') {
                 ""
             } else {
-                value.split(" #").next().unwrap_or("").trim()
+                let cut = value
+                    .char_indices()
+                    .find(|&(i, c)| c == '#' && value[..i].ends_with(char::is_whitespace))
+                    .map_or(value.len(), |(i, _)| i);
+                value[..cut].trim()
             };
             match bare {
                 "~" | "null" | "Null" | "NULL" => "",
@@ -257,7 +261,7 @@ fn checker_names_the_row_for_a_bad_exit_code_or_status() {
 }
 
 /// The spellings of an empty YAML value.
-const EMPTIES: [&str; 13] = [
+const EMPTIES: [&str; 15] = [
     "\"\"",
     "''",
     "~",
@@ -268,6 +272,8 @@ const EMPTIES: [&str; 13] = [
     "# todo",
     "~ # todo",
     "null # todo",
+    "~\t# todo",
+    "null\t# todo",
     "\" \"",
     "'  '",
     "\"\" # todo",
