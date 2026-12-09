@@ -67,6 +67,10 @@ pub struct VariantColumn {
 }
 
 /// Explicit CSR missingness pattern (`samples x alt_alleles`).
+///
+/// Sortedness and bounds of `col_indices` are invariants guaranteed for masks produced by
+/// [`featurize_dosage`]. The fields are public, so a caller-built literal can violate them;
+/// use [`featurize_dosage`] rather than constructing this type by hand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingMask {
     /// CSR row offsets of length `n_rows + 1`.
@@ -99,6 +103,11 @@ impl MissingMask {
 }
 
 /// Sparse CSR alternate-allele dosage matrix paired with an explicit missingness mask.
+///
+/// Invariants, guaranteed for matrices returned by [`featurize_dosage`]: each row of
+/// `(offsets, col_indices)` and of [`DosageMatrix::missing`] is strictly ascending and in
+/// bounds (`< n_cols`), and no cell is both observed and missing. The fields are public,
+/// so a struct literal built by a caller is not checked against these invariants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DosageMatrix {
     /// Sample names in VCF header order (`samples.len() as u64 == n_rows`).
@@ -115,7 +124,9 @@ pub struct DosageMatrix {
     pub col_indices: Vec<u64>,
     /// Observed positive alternate-allele dosages (`1` or `2`) aligned with `col_indices`.
     pub values: Vec<u8>,
-    /// Explicit CSR missingness pattern, guaranteed disjoint from `(offsets, col_indices)`.
+    /// Explicit CSR missingness pattern. For matrices from [`featurize_dosage`] it is
+    /// disjoint from `(offsets, col_indices)` (no cell is both observed and missing).
+    /// Not checked for hand-built literals; see the type-level invariants.
     pub missing: MissingMask,
 }
 
@@ -485,8 +496,29 @@ fn append_record_columns(
     Ok(())
 }
 
+/// Refuses the first haploid call in a record when the policy is [`HaploidPolicy::Refuse`].
+///
+/// Runs on every record with samples, so records without split alleles are held to the
+/// same ploidy rule as records that emit columns.
+fn refuse_haploid_calls(
+    gts: &[ParsedGt],
+    options: DosageOptions,
+    record: usize,
+) -> Result<(), DosageError> {
+    if options.haploid != HaploidPolicy::Refuse {
+        return Ok(());
+    }
+    match gts.iter().position(|gt| matches!(gt, ParsedGt::Haploid(_))) {
+        Some(sample) => Err(DosageError::PloidyMixed { record, sample }),
+        None => Ok(()),
+    }
+}
+
 /// Featurizes a parsed [`Vcf`] into a `samples x alt_alleles` sparse CSR [`DosageMatrix`]
 /// with an explicit disjoint CSR [`MissingMask`].
+///
+/// Every record's `GT` is validated when the header declares samples, including records
+/// whose `ALT` is only `.` or `*` (those emit no columns).
 ///
 /// # Errors
 ///
@@ -510,15 +542,18 @@ pub fn featurize_dosage(vcf: &Vcf, options: DosageOptions) -> Result<DosageMatri
                 actual: record.samples.len(),
             });
         }
-        let has_split_alt = record.alts.iter().any(|a| !matches!(a, Allele::Overlap));
-        if !has_split_alt {
-            continue;
-        }
+        // GT is validated even when the record emits no columns (`ALT` is `.` or `*`
+        // only), so malformed or haploid calls cannot pass silently on those records.
         let gts = if n_samples > 0 {
             extract_record_genotypes(record, rec_idx, n_samples)?
         } else {
             Vec::new()
         };
+        refuse_haploid_calls(&gts, options, rec_idx)?;
+        let has_split_alt = record.alts.iter().any(|a| !matches!(a, Allele::Overlap));
+        if !has_split_alt {
+            continue;
+        }
         append_record_columns(
             record,
             rec_idx,
@@ -811,6 +846,472 @@ mod tests {
             assert_eq!(err.code(), code);
             assert!(err.to_string().starts_with(code));
             assert!(err.source().is_none());
+        }
+    }
+
+    /// One-record, one-sample VCF whose `ALT` field and `FORMAT`/sample columns are given.
+    fn single_record_vcf(alt: &str, format: &str, sample: &str) -> Vcf {
+        parse_fixture(&format!(
+            "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\n\
+             chr1\t10\t.\tA\t{alt}\t.\tPASS\t.\t{format}\t{sample}\n"
+        ))
+    }
+
+    /// One-record, one-sample VCF with split alt `C` and spanning deletion `*` (`ALT=C,*`).
+    fn site_vcf_with_gt(gt: &str) -> Vcf {
+        single_record_vcf("C,*", "GT", gt)
+    }
+
+    /// Outcome of cell `(row, col)` read back from a matrix (observed value, missing, or zero).
+    fn cell_of(m: &DosageMatrix, row: usize, col: u64) -> CellOutcome {
+        let missing = m.missing_row(row).expect("row in range");
+        if missing.binary_search(&col).is_ok() {
+            return CellOutcome::Missing;
+        }
+        let (cols, vals) = m.row(row).expect("row in range");
+        match cols.binary_search(&col) {
+            Ok(i) => CellOutcome::Observed(vals[i]),
+            Err(_) => CellOutcome::Zero,
+        }
+    }
+
+    #[test]
+    fn no_split_alt_records_accept_valid_gt_and_emit_no_columns() {
+        for alt in [".", "*"] {
+            for gt in ["0/0", "./.", "0|0", "."] {
+                let v = single_record_vcf(alt, "GT", gt);
+                let m = featurize_dosage(&v, DosageOptions::default())
+                    .unwrap_or_else(|e| panic!("ALT={alt} GT={gt} should pass: {e}"));
+                assert_eq!(
+                    (m.n_rows, m.n_cols, m.nnz()),
+                    (1, 0, 0),
+                    "ALT={alt} GT={gt}"
+                );
+                assert!(m.columns.is_empty());
+                assert!(m.missing.is_empty(), "no columns means no missing cells");
+            }
+        }
+    }
+
+    #[test]
+    fn no_split_alt_records_still_refuse_malformed_gt() {
+        for alt in [".", "*"] {
+            for bad in ["0/5", "+1/0", "a/b", "0//1"] {
+                let v = single_record_vcf(alt, "GT", bad);
+                assert_eq!(
+                    featurize_dosage(&v, DosageOptions::default()),
+                    Err(DosageError::InvalidGenotype {
+                        record: 0,
+                        sample: 0,
+                        value: bad.to_string(),
+                    }),
+                    "ALT={alt} GT={bad}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_split_alt_records_refuse_missing_gt_format() {
+        for alt in [".", "*"] {
+            let v = single_record_vcf(alt, "DP", "30");
+            assert_eq!(
+                featurize_dosage(&v, DosageOptions::default()),
+                Err(DosageError::MissingGtFormat { record: 0 }),
+                "ALT={alt}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_split_alt_records_refuse_polyploid_gt() {
+        // With ALT=* the allele index 1 is in range, so 0/1/1 is a ploidy refusal.
+        let star = single_record_vcf("*", "GT", "0/1/1");
+        assert_eq!(
+            featurize_dosage(&star, DosageOptions::default()),
+            Err(DosageError::PloidyUnsupported {
+                record: 0,
+                sample: 0,
+                ploidy: 3,
+            })
+        );
+        // With ALT=. there are no alternate alleles, so index 1 is out of range first.
+        let dot = single_record_vcf(".", "GT", "0/1/1");
+        assert_eq!(
+            featurize_dosage(&dot, DosageOptions::default()),
+            Err(DosageError::InvalidGenotype {
+                record: 0,
+                sample: 0,
+                value: "0/1/1".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn no_split_alt_records_refuse_haploid_under_refuse_policy() {
+        // ALT=. : haploid 0 is in range and is refused by policy.
+        let dot = single_record_vcf(".", "GT", "0");
+        assert_eq!(
+            featurize_dosage(&dot, DosageOptions::default()),
+            Err(DosageError::PloidyMixed {
+                record: 0,
+                sample: 0
+            })
+        );
+        // ALT=* : haploid 1 is the spanning deletion allele and is refused by policy.
+        let star = single_record_vcf("*", "GT", "1");
+        assert_eq!(
+            featurize_dosage(&star, DosageOptions::default()),
+            Err(DosageError::PloidyMixed {
+                record: 0,
+                sample: 0
+            })
+        );
+        // ALT=. : haploid 1 has no matching allele, so it is out of range.
+        let dot_one = single_record_vcf(".", "GT", "1");
+        assert_eq!(
+            featurize_dosage(&dot_one, DosageOptions::default()),
+            Err(DosageError::InvalidGenotype {
+                record: 0,
+                sample: 0,
+                value: "1".into(),
+            })
+        );
+        // Under Raw01 the same haploid call is accepted and still emits no columns.
+        let raw = DosageOptions {
+            haploid: HaploidPolicy::Raw01,
+            spanning_del: SpanningDelPolicy::CountTarget,
+        };
+        let m = featurize_dosage(&dot, raw).expect("raw01 accepts haploid 0");
+        assert_eq!((m.n_cols, m.nnz()), (0, 0));
+    }
+
+    #[test]
+    fn every_partial_missing_form_is_missing_under_every_policy() {
+        let haploid_policies = [
+            HaploidPolicy::Refuse,
+            HaploidPolicy::Raw01,
+            HaploidPolicy::Scale02,
+        ];
+        let spanning_policies = [SpanningDelPolicy::CountTarget, SpanningDelPolicy::Missing];
+        for gt in ["./1", "0/.", ".|1", "1|.", "./.", ".|.", "."] {
+            let v = site_vcf_with_gt(gt);
+            for haploid in haploid_policies {
+                for spanning_del in spanning_policies {
+                    let opts = DosageOptions {
+                        haploid,
+                        spanning_del,
+                    };
+                    let m = featurize_dosage(&v, opts)
+                        .unwrap_or_else(|e| panic!("GT={gt} {opts:?} should be Ok: {e}"));
+                    for col in 0..m.n_cols {
+                        assert_eq!(
+                            cell_of(&m, 0, col),
+                            CellOutcome::Missing,
+                            "GT={gt} col={col} {opts:?}"
+                        );
+                    }
+                    assert_eq!(m.n_cols, 1, "C is the only split column");
+                    assert_eq!(m.missing_row(0), Some([0_u64].as_slice()), "GT={gt}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn haploid_and_spanning_del_policy_table() {
+        use CellOutcome::{Missing, Observed, Zero};
+        let mixed = || {
+            Err(DosageError::PloidyMixed {
+                record: 0,
+                sample: 0,
+            })
+        };
+        // (GT, haploid policy, spanning policy, expected cell or refusal)
+        let table: Vec<(
+            &str,
+            HaploidPolicy,
+            SpanningDelPolicy,
+            Result<CellOutcome, DosageError>,
+        )> = vec![
+            (
+                "1",
+                HaploidPolicy::Refuse,
+                SpanningDelPolicy::CountTarget,
+                mixed(),
+            ),
+            (
+                "1",
+                HaploidPolicy::Refuse,
+                SpanningDelPolicy::Missing,
+                mixed(),
+            ),
+            (
+                "2",
+                HaploidPolicy::Refuse,
+                SpanningDelPolicy::CountTarget,
+                mixed(),
+            ),
+            (
+                "2",
+                HaploidPolicy::Refuse,
+                SpanningDelPolicy::Missing,
+                mixed(),
+            ),
+            (
+                "0",
+                HaploidPolicy::Refuse,
+                SpanningDelPolicy::CountTarget,
+                mixed(),
+            ),
+            (
+                "1",
+                HaploidPolicy::Raw01,
+                SpanningDelPolicy::CountTarget,
+                Ok(Observed(1)),
+            ),
+            (
+                "1",
+                HaploidPolicy::Raw01,
+                SpanningDelPolicy::Missing,
+                Ok(Observed(1)),
+            ),
+            (
+                "2",
+                HaploidPolicy::Raw01,
+                SpanningDelPolicy::CountTarget,
+                Ok(Zero),
+            ),
+            (
+                "2",
+                HaploidPolicy::Raw01,
+                SpanningDelPolicy::Missing,
+                Ok(Missing),
+            ),
+            (
+                "0",
+                HaploidPolicy::Raw01,
+                SpanningDelPolicy::CountTarget,
+                Ok(Zero),
+            ),
+            (
+                "1",
+                HaploidPolicy::Scale02,
+                SpanningDelPolicy::CountTarget,
+                Ok(Observed(2)),
+            ),
+            (
+                "1",
+                HaploidPolicy::Scale02,
+                SpanningDelPolicy::Missing,
+                Ok(Observed(2)),
+            ),
+            (
+                "2",
+                HaploidPolicy::Scale02,
+                SpanningDelPolicy::CountTarget,
+                Ok(Zero),
+            ),
+            (
+                "2",
+                HaploidPolicy::Scale02,
+                SpanningDelPolicy::Missing,
+                Ok(Missing),
+            ),
+            (
+                "0",
+                HaploidPolicy::Scale02,
+                SpanningDelPolicy::Missing,
+                Ok(Zero),
+            ),
+            (
+                "1/2",
+                HaploidPolicy::Refuse,
+                SpanningDelPolicy::CountTarget,
+                Ok(Observed(1)),
+            ),
+            (
+                "1/2",
+                HaploidPolicy::Raw01,
+                SpanningDelPolicy::Missing,
+                Ok(Missing),
+            ),
+            (
+                "1/2",
+                HaploidPolicy::Scale02,
+                SpanningDelPolicy::Missing,
+                Ok(Missing),
+            ),
+            (
+                "2/2",
+                HaploidPolicy::Refuse,
+                SpanningDelPolicy::CountTarget,
+                Ok(Zero),
+            ),
+            (
+                "2/2",
+                HaploidPolicy::Scale02,
+                SpanningDelPolicy::Missing,
+                Ok(Missing),
+            ),
+            (
+                "1/1",
+                HaploidPolicy::Refuse,
+                SpanningDelPolicy::Missing,
+                Ok(Observed(2)),
+            ),
+            (
+                "0|1",
+                HaploidPolicy::Refuse,
+                SpanningDelPolicy::CountTarget,
+                Ok(Observed(1)),
+            ),
+            (
+                "./2",
+                HaploidPolicy::Refuse,
+                SpanningDelPolicy::CountTarget,
+                Ok(Missing),
+            ),
+        ];
+        for (gt, haploid, spanning_del, expected) in table {
+            let opts = DosageOptions {
+                haploid,
+                spanning_del,
+            };
+            let v = site_vcf_with_gt(gt);
+            match expected {
+                Ok(cell) => {
+                    let m = featurize_dosage(&v, opts)
+                        .unwrap_or_else(|e| panic!("GT={gt} {opts:?}: unexpected {e}"));
+                    assert_eq!(cell_of(&m, 0, 0), cell, "GT={gt} {opts:?}");
+                }
+                Err(err) => {
+                    assert_eq!(featurize_dosage(&v, opts), Err(err), "GT={gt} {opts:?}");
+                }
+            }
+        }
+    }
+
+    fn oracle_haploid(
+        single: &str,
+        opts: DosageOptions,
+        spanning_missing: bool,
+    ) -> Result<CellOutcome, ()> {
+        if opts.haploid == HaploidPolicy::Refuse {
+            return Err(());
+        }
+        if spanning_missing {
+            return Ok(CellOutcome::Missing);
+        }
+        let weight = if opts.haploid == HaploidPolicy::Raw01 {
+            1
+        } else {
+            2
+        };
+        Ok(if single == "1" {
+            CellOutcome::Observed(weight)
+        } else {
+            CellOutcome::Zero
+        })
+    }
+
+    fn oracle_diploid(tokens: &[&str], spanning_missing: bool) -> CellOutcome {
+        if spanning_missing {
+            return CellOutcome::Missing;
+        }
+        let count = tokens.iter().filter(|t| **t == "1").count() as u8;
+        if count > 0 {
+            CellOutcome::Observed(count)
+        } else {
+            CellOutcome::Zero
+        }
+    }
+
+    /// Naive reference oracle: maps one `GT` string to its cell outcome for the `C,*`
+    /// column (`*` is allele 2, `C` is allele 1). `Err(())` is a haploid refusal.
+    fn oracle_cell(gt: &str, opts: DosageOptions) -> Result<CellOutcome, ()> {
+        let tokens: Vec<&str> = gt.split(['/', '|']).collect();
+        if tokens.contains(&".") {
+            return Ok(CellOutcome::Missing);
+        }
+        let spanning_missing =
+            opts.spanning_del == SpanningDelPolicy::Missing && tokens.contains(&"2");
+        match tokens.as_slice() {
+            [single] => oracle_haploid(single, opts, spanning_missing),
+            [_, _] => Ok(oracle_diploid(&tokens, spanning_missing)),
+            _ => Err(()),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn every_cell_matches_naive_oracle(
+            gt_grid in proptest::collection::vec(
+                proptest::collection::vec(
+                    proptest::sample::select(vec![
+                        "0/0", "0/1", "1/0", "1/1", "0|1", "1|1", "1/2", "2/1", "2/2",
+                        "0|2", "./.", "./1", "0/.", ".|1", "1|.", ".|.", ".", "0", "1", "2",
+                    ]),
+                    3,
+                ),
+                1..20,
+            ),
+            haploid in proptest::sample::select(vec![
+                HaploidPolicy::Refuse,
+                HaploidPolicy::Raw01,
+                HaploidPolicy::Scale02,
+            ]),
+            spanning_del in proptest::sample::select(vec![
+                SpanningDelPolicy::CountTarget,
+                SpanningDelPolicy::Missing,
+            ]),
+        ) {
+            let mut text = String::from(
+                "##fileformat=VCFv4.3\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS0\tS1\tS2\n",
+            );
+            for (idx, row) in gt_grid.iter().enumerate() {
+                let pos = idx + 1;
+                text.push_str(&format!(
+                    "chr1\t{pos}\t.\tA\tC,*\t.\tPASS\t.\tGT\t{}\t{}\t{}\n",
+                    row[0], row[1], row[2]
+                ));
+            }
+            let parsed = vcf::parse(&text).expect("valid generated VCF");
+            let opts = DosageOptions { haploid, spanning_del };
+
+            // The first refusal in record-then-sample order is the one that must surface.
+            let first_refusal = gt_grid.iter().enumerate().find_map(|(r, row)| {
+                row.iter()
+                    .enumerate()
+                    .find_map(|(s, gt)| oracle_cell(gt, opts).err().map(|()| (r, s)))
+            });
+            match first_refusal {
+                Some((record, sample)) => {
+                    prop_assert_eq!(
+                        featurize_dosage(&parsed, opts),
+                        Err(DosageError::PloidyMixed { record, sample })
+                    );
+                }
+                None => {
+                    let m = featurize_dosage(&parsed, opts).expect("dosage");
+                    prop_assert_eq!(m.n_cols, gt_grid.len() as u64);
+                    let mut want_obs = 0_u64;
+                    let mut want_miss = 0_u64;
+                    for (r, row) in gt_grid.iter().enumerate() {
+                        for (s, gt) in row.iter().enumerate() {
+                            let want = oracle_cell(gt, opts).expect("no refusal in this branch");
+                            match want {
+                                CellOutcome::Observed(_) => want_obs += 1,
+                                CellOutcome::Missing => want_miss += 1,
+                                CellOutcome::Zero => {}
+                            }
+                            prop_assert_eq!(cell_of(&m, s, r as u64), want, "GT={} {:?}", gt, opts);
+                        }
+                    }
+                    prop_assert_eq!(m.nnz(), want_obs);
+                    prop_assert_eq!(m.n_missing(), want_miss);
+                }
+            }
         }
     }
 
