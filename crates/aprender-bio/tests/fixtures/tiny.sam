@@ -1,0 +1,7 @@
+@HD	VN:1.6	SO:coordinate
+@SQ	SN:chr1	LN:1000
+@SQ	SN:chr2	LN:500
+@RG	ID:rg1	SM:sampleA	PL:ILLUMINA
+@PG	ID:aprender-bio-fixture	PN:synthetic
+r1	0	chr1	100	60	10M	*	0	0	ACGTACGTAC	IIIIIIIIII	NM:i:0	RG:Z:rg1
+r2	16	chr1	120	30	4M2I4M	*	0	0	ACGTACGTAC	IIIIIIIIII	NM:i:2	RG:Z:rg1

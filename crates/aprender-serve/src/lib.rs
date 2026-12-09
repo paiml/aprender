@@ -369,6 +369,7 @@ pub mod qwen4_exp;
 pub mod qwen4_exp_attn;
 /// `qwen4_exp` gated norm, n-gram embedding and PLE (#7175)
 pub mod qwen4_exp_embed;
+pub mod qwen4_hc_cpu;
 #[cfg(feature = "server")]
 pub mod registry;
 #[cfg(all(test, feature = "server"))]
