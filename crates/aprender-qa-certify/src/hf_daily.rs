@@ -30,12 +30,20 @@ pub const DEFAULT_CONTAMINATION_NGRAM: usize = 8;
 pub const VARIETY_MAX_SAME_KIND_FAMILY: usize = 4;
 /// Minimum distinct model kinds per rolling 7-day week once 2+ kinds are eligible.
 pub const VARIETY_MIN_DISTINCT_KINDS: usize = 2;
+/// Maximum artifact byte size eligible for in-browser WASM Try Live (`100 MiB`).
+pub const WASM_TRY_LIVE_MAX_BYTES: u64 = 104_857_600;
 /// Interactive VRAM & Roofline simulator deep-link URL.
 pub const SIMULATOR_URL: &str = "https://interactive.paiml.com/simulations/llm-gpu-theater/";
 
 const CHAT_TEMPLATE_MARKERS: &[&str] = &[
     "<|im_start|>",
     "<|im_end|>",
+    "<|begin_of_text|>",
+    "<|start_header_id|>",
+    "<|end_header_id|>",
+    "<|eot_id|>",
+    "<start_of_turn>",
+    "<end_of_turn>",
     "[inst]",
     "[/inst]",
     "<<sys>>",
@@ -148,6 +156,37 @@ pub enum HfDailyError {
     VarietyBudgetViolated {
         /// Specific variety violation detail.
         reason: String,
+    },
+
+    /// Cached metric summary disagrees with raw paired samples or repeats a metric kind.
+    #[error("tampered or duplicate metric summary for '{kind:?}': {detail}")]
+    TamperedMetricSummary {
+        /// Metric kind that failed raw-sample recomputation.
+        kind: MetricKind,
+        /// Specific tamper or duplication reason.
+        detail: String,
+    },
+
+    /// SHA-256 digest is not a valid 64-character hexadecimal string.
+    #[error("invalid SHA-256 hex digest in '{field}': '{value}' (must be 64 hex chars)")]
+    InvalidSha256Digest {
+        /// Receipt or gate input field name.
+        field: &'static str,
+        /// Rejected digest value.
+        value: String,
+    },
+
+    /// Pinned `llama.cpp` comparator has passed `pin_expiry` (`COMPARATOR_STALE` preflight stop).
+    #[error(
+        "COMPARATOR_STALE: pinned llama.cpp commit '{build_commit}' expired on {pin_expiry} ({expired_days} days ago)"
+    )]
+    ComparatorPinStale {
+        /// Expired pinned commit hash.
+        build_commit: String,
+        /// Expired `YYYY-MM-DD` pin expiry date.
+        pin_expiry: String,
+        /// Days past `pin_expiry`.
+        expired_days: i64,
     },
 }
 
@@ -318,6 +357,10 @@ pub fn judge_parity(
 
     let present: HashSet<MetricKind> = metrics.iter().map(|m| m.kind).collect();
     if required_kinds.iter().any(|req| !present.contains(req)) {
+        return Verdict::NotRun;
+    }
+
+    if required_kinds.contains(&MetricKind::Quality) && quality_task_ratios.is_empty() {
         return Verdict::NotRun;
     }
 
@@ -507,29 +550,61 @@ pub fn check_contamination(
     }
 
     let mut eval_ngrams: HashMap<Vec<String>, usize> = HashMap::new();
+    let mut short_eval_items: Vec<(usize, Vec<String>)> = Vec::new();
     for (eval_idx, item) in eval_items.iter().enumerate() {
         let tokens = normalize_for_contamination(item);
-        for window in tokens.windows(n) {
-            eval_ngrams.entry(window.to_vec()).or_insert(eval_idx);
+        if tokens.len() >= n {
+            for window in tokens.windows(n) {
+                eval_ngrams.entry(window.to_vec()).or_insert(eval_idx);
+            }
+        } else if !tokens.is_empty() {
+            short_eval_items.push((eval_idx, tokens));
         }
     }
 
     let mut hits = Vec::new();
     for (train_idx, doc) in train_docs.iter().enumerate() {
         let tokens = normalize_for_contamination(doc);
-        for window in tokens.windows(n) {
-            if let Some(&eval_index) = eval_ngrams.get(window) {
-                hits.push(ContaminationHit {
-                    eval_index,
-                    train_index: train_idx,
-                    matched_ngram: window.join(" "),
-                });
-                break;
-            }
+        if let Some(hit) =
+            find_doc_contamination(&tokens, n, &eval_ngrams, &short_eval_items, train_idx)
+        {
+            hits.push(hit);
         }
     }
 
     Ok(hits)
+}
+
+fn find_doc_contamination(
+    doc_tokens: &[String],
+    n: usize,
+    eval_ngrams: &HashMap<Vec<String>, usize>,
+    short_eval_items: &[(usize, Vec<String>)],
+    train_index: usize,
+) -> Option<ContaminationHit> {
+    for window in doc_tokens.windows(n) {
+        if let Some(&eval_index) = eval_ngrams.get(window) {
+            return Some(ContaminationHit {
+                eval_index,
+                train_index,
+                matched_ngram: window.join(" "),
+            });
+        }
+    }
+    for (eval_index, short_tokens) in short_eval_items {
+        let w = short_tokens.len();
+        if doc_tokens
+            .windows(w)
+            .any(|win| win == short_tokens.as_slice())
+        {
+            return Some(ContaminationHit {
+                eval_index: *eval_index,
+                train_index,
+                matched_ngram: short_tokens.join(" "),
+            });
+        }
+    }
+    None
 }
 
 /// Model publication kinds tracked by the `HF-DAILY-001` variety budget.
@@ -924,13 +999,58 @@ fn verify_signer_and_freshness(
     Ok(())
 }
 
+/// Returns `true` iff `s` is a valid 64-character ASCII hexadecimal SHA-256 digest.
+#[must_use]
+pub fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn metric_matches_recomputed(cached: &MetricRatio, recomputed: &MetricRatio) -> bool {
+    const EPS: f64 = 1e-9;
+    cached.verdict == recomputed.verdict
+        && (cached.mean_r - recomputed.mean_r).abs() <= EPS
+        && (cached.se - recomputed.se).abs() <= EPS
+        && (cached.low - recomputed.low).abs() <= EPS
+        && (cached.tolerance - recomputed.tolerance).abs() <= EPS
+}
+
+fn recompute_and_validate_metrics(
+    metrics: &[MetricRatio],
+) -> std::result::Result<Vec<MetricRatio>, HfDailyError> {
+    let mut seen = HashSet::new();
+    let mut verified = Vec::with_capacity(metrics.len());
+
+    for cached in metrics {
+        if !seen.insert(cached.kind) {
+            return Err(HfDailyError::TamperedMetricSummary {
+                kind: cached.kind,
+                detail: "duplicate metric kind in receipt".to_string(),
+            });
+        }
+        let recomputed = MetricRatio::from_samples(cached.kind, &cached.samples);
+        if !metric_matches_recomputed(cached, &recomputed) {
+            return Err(HfDailyError::TamperedMetricSummary {
+                kind: cached.kind,
+                detail: format!(
+                    "cached summary disagrees with raw samples (recomputed verdict {})",
+                    recomputed.verdict
+                ),
+            });
+        }
+        verified.push(recomputed);
+    }
+
+    Ok(verified)
+}
+
 fn verify_verdict(
     receipt: &PublishReceipt,
     policy: &GatePolicy,
 ) -> std::result::Result<(), HfDailyError> {
+    let recomputed = recompute_and_validate_metrics(&receipt.metrics)?;
     let computed_verdict = judge_parity(
         &policy.required_metrics,
-        &receipt.metrics,
+        &recomputed,
         &receipt.quality_task_ratios,
     );
     if !computed_verdict.is_publishable() {
@@ -946,6 +1066,40 @@ fn verify_verdict(
     Ok(())
 }
 
+fn verify_digests(
+    receipt: &PublishReceipt,
+    reverified_staged_sha256: &str,
+) -> std::result::Result<(), HfDailyError> {
+    if !is_sha256_hex(&receipt.receipt_sha256) {
+        return Err(HfDailyError::InvalidSha256Digest {
+            field: "receipt_sha256",
+            value: receipt.receipt_sha256.clone(),
+        });
+    }
+    if !is_sha256_hex(&receipt.artifact_sha256) {
+        return Err(HfDailyError::InvalidSha256Digest {
+            field: "artifact_sha256",
+            value: receipt.artifact_sha256.clone(),
+        });
+    }
+    if !is_sha256_hex(reverified_staged_sha256) {
+        return Err(HfDailyError::InvalidSha256Digest {
+            field: "reverified_staged_sha256",
+            value: reverified_staged_sha256.to_string(),
+        });
+    }
+    if !receipt
+        .artifact_sha256
+        .eq_ignore_ascii_case(reverified_staged_sha256)
+    {
+        return Err(HfDailyError::StagedSha256Mismatch {
+            expected: receipt.artifact_sha256.clone(),
+            actual: reverified_staged_sha256.to_string(),
+        });
+    }
+    Ok(())
+}
+
 fn verify_staged_sha_and_contamination(
     receipt: &PublishReceipt,
     policy: &GatePolicy,
@@ -953,16 +1107,7 @@ fn verify_staged_sha_and_contamination(
     eval_items: &[&str],
     train_docs: &[&str],
 ) -> std::result::Result<(), HfDailyError> {
-    if receipt.artifact_sha256.is_empty()
-        || !receipt
-            .artifact_sha256
-            .eq_ignore_ascii_case(reverified_staged_sha256)
-    {
-        return Err(HfDailyError::StagedSha256Mismatch {
-            expected: receipt.artifact_sha256.clone(),
-            actual: reverified_staged_sha256.to_string(),
-        });
-    }
+    verify_digests(receipt, reverified_staged_sha256)?;
 
     let hits = check_contamination(eval_items, train_docs, policy.contamination_ngram_n)?;
     if let Some(hit) = hits.into_iter().next() {
@@ -1086,11 +1231,14 @@ pub fn render_hf_model_card(receipt: &PublishReceipt) -> String {
     }
     out.push_str("---\n\n");
 
-    // Title and badges
+    // Title and badges (<= 100 MiB qualifies for in-browser WASM Try Live; larger models show CLI / Local apr run)
     out.push_str(&format!("# {}\n\n", receipt.repo_id));
-    out.push_str(
-        "![CLI / Local apr run](https://img.shields.io/badge/Run-CLI_Local_apr_run-green) ",
-    );
+    let runtime_badge = if receipt.artifact_size_bytes <= WASM_TRY_LIVE_MAX_BYTES {
+        "![Try Live in Browser (WASM)](https://img.shields.io/badge/Run-Try_Live_in_Browser_WASM-brightgreen) "
+    } else {
+        "![CLI / Local apr run](https://img.shields.io/badge/Run-CLI_Local_apr_run-green) "
+    };
+    out.push_str(runtime_badge);
     out.push_str(&format!(
         "[![Simulate VRAM & Roofline](https://img.shields.io/badge/Simulate-VRAM_and_Roofline-blue)]({SIMULATOR_URL})\n\n"
     ));
@@ -1179,6 +1327,88 @@ pub fn render_hf_model_card(receipt: &PublishReceipt) -> String {
     ));
 
     out
+}
+
+/// Complete input bundle for the unified `HF-DAILY-001` v3 daily promotion gate.
+#[derive(Debug, Clone)]
+pub struct DailyPromotionRequest<'a> {
+    /// Signed gate parity receipt.
+    pub receipt: &'a PublishReceipt,
+    /// Owner-protected gate policy.
+    pub policy: &'a GatePolicy,
+    /// Verbatim contents of `scripts/llama_pin.toml`.
+    pub comparator_pin_toml: &'a str,
+    /// Current UTC calendar date (`YYYY-MM-DD`) for comparator pin freshness.
+    pub today_ymd: &'a str,
+    /// Whether the gate's `apr` binary was compiled with `--features xet`.
+    pub xet_enabled: bool,
+    /// Models published during the rolling 7-day variety window.
+    pub recent_7d: &'a [PublishedEntry],
+    /// Variety entry representing the candidate model.
+    pub candidate_entry: &'a PublishedEntry,
+    /// Count of currently eligible model kinds for the weekly diversity rule.
+    pub eligible_kinds_count: usize,
+    /// SHA-256 hex digest recomputed from re-downloaded staged artifact bytes.
+    pub reverified_staged_sha256: &'a str,
+    /// Held-out evaluation items checked for corpus contamination.
+    pub eval_items: &'a [&'a str],
+    /// Training/distillation/calibration corpus documents checked for contamination.
+    pub train_docs: &'a [&'a str],
+    /// Current UTC timestamp for receipt freshness (`<= 24 h`).
+    pub now_utc: DateTime<Utc>,
+}
+
+/// Approved promotion plan emitted by [`evaluate_daily_promotion`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DailyPromotionDecision {
+    /// Verified comparator pin report (`Fresh` or `ExpiringSoon`, never `Stale`).
+    pub comparator_pin: ComparatorPinReport,
+    /// Selected Hugging Face upload transport (`HttpLfs` or `XetCas`).
+    pub upload_route: UploadRoute,
+    /// Rendered, receipt-traceable Hugging Face `README.md` model card.
+    pub model_card: String,
+}
+
+/// Unified top-level `HF-DAILY-001` v3 gate entrypoint.
+///
+/// Orchestrates comparator pin freshness (`COMPARATOR_STALE` stop on expiry),
+/// `5 GiB` Xet CAS upload route selection, rolling 7-day variety budget enforcement,
+/// receipt-only HF model card rendering, and all 8 `hf-daily-publish-v1` falsifiers.
+///
+/// # Errors
+///
+/// Returns the first failing `HfDailyError` across preflight and publish gate checks.
+pub fn evaluate_daily_promotion(
+    req: &DailyPromotionRequest<'_>,
+) -> std::result::Result<DailyPromotionDecision, HfDailyError> {
+    let comparator_pin = check_comparator_pin(req.comparator_pin_toml, req.today_ymd)?;
+    if let PinStatus::Stale { expired_days } = comparator_pin.status {
+        return Err(HfDailyError::ComparatorPinStale {
+            build_commit: comparator_pin.build_commit,
+            pin_expiry: comparator_pin.pin_expiry,
+            expired_days,
+        });
+    }
+
+    let upload_route = select_upload_route(req.receipt.artifact_size_bytes, req.xet_enabled)?;
+    check_variety_budget(req.recent_7d, req.candidate_entry, req.eligible_kinds_count)?;
+
+    let model_card = render_hf_model_card(req.receipt);
+    verify_publish_gate(
+        req.receipt,
+        req.policy,
+        req.reverified_staged_sha256,
+        &model_card,
+        req.eval_items,
+        req.train_docs,
+        req.now_utc,
+    )?;
+
+    Ok(DailyPromotionDecision {
+        comparator_pin,
+        upload_route,
+        model_card,
+    })
 }
 
 #[cfg(test)]
@@ -1919,5 +2149,261 @@ mod tests {
         assert!(Verdict::Parity.is_publishable());
         assert!(!Verdict::Below.is_publishable());
         assert!(!Verdict::NotRun.is_publishable());
+    }
+
+    #[test]
+    fn p1_forged_metric_summary_duplicate_kind_and_empty_quality_tasks_refused() {
+        let policy = GatePolicy::v3_default_quant();
+
+        // 1. Forged MetricRatio: raw samples are 0.50 (BELOW) while cached fields claim Beats @ 1.05
+        let mut tampered = valid_receipt();
+        tampered.metrics[1] = MetricRatio {
+            kind: MetricKind::Speed,
+            samples: vec![0.50; 5],
+            mean_r: 1.05,
+            se: 0.0,
+            low: 1.05,
+            tolerance: TOL_SPEED,
+            verdict: Verdict::Beats,
+        };
+        let card = render_hf_model_card(&tampered);
+        let err = verify_publish_gate(
+            &tampered,
+            &policy,
+            &tampered.artifact_sha256,
+            &card,
+            &[],
+            &[],
+            sample_time(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            HfDailyError::TamperedMetricSummary {
+                kind: MetricKind::Speed,
+                ..
+            }
+        ));
+        assert!(err.to_string().contains("disagrees with raw samples"));
+
+        // 2. Duplicate MetricKind in receipt refused
+        let mut dup = valid_receipt();
+        let extra_speed = dup.metrics[1].clone();
+        dup.metrics.push(extra_speed);
+        let dup_card = render_hf_model_card(&dup);
+        let dup_err = verify_publish_gate(
+            &dup,
+            &policy,
+            &dup.artifact_sha256,
+            &dup_card,
+            &[],
+            &[],
+            sample_time(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            dup_err,
+            HfDailyError::TamperedMetricSummary {
+                kind: MetricKind::Speed,
+                ..
+            }
+        ));
+        assert!(dup_err.to_string().contains("duplicate metric kind"));
+
+        // 3. Vacuous quality_task_ratios (empty when Quality is required) => NOT RUN
+        let r = valid_receipt();
+        assert_eq!(
+            judge_parity(
+                &[MetricKind::Quality, MetricKind::Speed, MetricKind::Size],
+                &r.metrics,
+                &[],
+            ),
+            Verdict::NotRun
+        );
+    }
+
+    #[test]
+    fn p1_contamination_catches_short_prompts_and_llama3_gemma_templates() {
+        // Short 4-word eval prompt (< n = 8) MUST be caught verbatim
+        let short_eval = ["What is the capital?", "   "];
+        let train_with_short = ["In geography trivia: what is the capital of France today?"];
+        let hits = check_contamination(&short_eval, &train_with_short, 8).expect("valid n");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].eval_index, 0);
+        assert_eq!(hits[0].matched_ngram, "what is the capital");
+
+        // Clean short eval prompt yields no hit
+        let clean_hits =
+            check_contamination(&short_eval, &["pure rust tensor math kernel"], 8).expect("ok");
+        assert!(clean_hits.is_empty());
+
+        // Llama-3 header-wrapped eval prompt caught
+        let eval_llama = ["Compute the eigenvalues of a symmetric tridiagonal matrix in rust"];
+        let train_llama = [concat!(
+            "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\nYou are helpful.<|eot_id|>",
+            "<|start_header_id|>user<|end_header_id|>\n",
+            "Compute the eigenvalues of a symmetric tridiagonal matrix in Rust!<|eot_id|>",
+            "<|start_header_id|>assistant<|end_header_id|>\nUse QR iteration.<|eot_id|>"
+        )];
+        let llama_hits = check_contamination(&eval_llama, &train_llama, 8).expect("ok");
+        assert_eq!(llama_hits.len(), 1);
+
+        // Gemma turn-wrapped eval prompt caught
+        let train_gemma = [concat!(
+            "<start_of_turn>user\n",
+            "Compute the eigenvalues of a symmetric tridiagonal matrix in Rust?<end_of_turn>\n",
+            "<start_of_turn>model\nDone.<end_of_turn>"
+        )];
+        let gemma_hits = check_contamination(&eval_llama, &train_gemma, 8).expect("ok");
+        assert_eq!(gemma_hits.len(), 1);
+    }
+
+    #[test]
+    fn p1_strict_64_hex_sha256_validation_refuses_short_or_non_hex() {
+        let policy = GatePolicy::v3_default_quant();
+        assert!(!is_sha256_hex("abc"));
+        assert!(is_sha256_hex(&valid_receipt().artifact_sha256));
+
+        // "abc" == "abc" MUST be refused
+        let mut r1 = valid_receipt();
+        r1.artifact_sha256 = "abc".to_string();
+        let c1 = render_hf_model_card(&r1);
+        let e1 =
+            verify_publish_gate(&r1, &policy, "abc", &c1, &[], &[], sample_time()).unwrap_err();
+        assert_eq!(
+            e1,
+            HfDailyError::InvalidSha256Digest {
+                field: "artifact_sha256",
+                value: "abc".to_string(),
+            }
+        );
+        assert!(e1.to_string().contains("64 hex chars"));
+
+        // Invalid receipt_sha256 refused
+        let mut r2 = valid_receipt();
+        r2.receipt_sha256 = "zzzz".repeat(16);
+        let c2 = render_hf_model_card(&r2);
+        let e2 = verify_publish_gate(
+            &r2,
+            &policy,
+            &r2.artifact_sha256,
+            &c2,
+            &[],
+            &[],
+            sample_time(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            e2,
+            HfDailyError::InvalidSha256Digest {
+                field: "receipt_sha256",
+                value: "zzzz".repeat(16),
+            }
+        );
+
+        // Invalid reverified_staged_sha256 refused
+        let r3 = valid_receipt();
+        let c3 = render_hf_model_card(&r3);
+        let e3 = verify_publish_gate(&r3, &policy, "deadbeef", &c3, &[], &[], sample_time())
+            .unwrap_err();
+        assert_eq!(
+            e3,
+            HfDailyError::InvalidSha256Digest {
+                field: "reverified_staged_sha256",
+                value: "deadbeef".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn p1_dynamic_wasm_badge_and_unified_evaluate_daily_promotion() {
+        let policy = GatePolicy::v3_default_quant();
+        let pin_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/llama_pin.toml");
+        let live_pin_toml = std::fs::read_to_string(pin_path).expect("scripts/llama_pin.toml");
+        let candidate = PublishedEntry {
+            kind: ModelKind::QuantizedConversion,
+            base_family: "qwen2.5-coder".to_string(),
+        };
+
+        // Dynamic WASM badge for <= 100 MiB model
+        let mut tiny_receipt = valid_receipt();
+        tiny_receipt.artifact_size_bytes = WASM_TRY_LIVE_MAX_BYTES;
+        let tiny_card = render_hf_model_card(&tiny_receipt);
+        assert!(tiny_card.contains("Try Live in Browser (WASM)"));
+        assert!(!tiny_card.contains("CLI / Local apr run"));
+        assert!(tiny_card.contains(SIMULATOR_URL));
+
+        // Unified entrypoint happy path (fresh pin on 2026-11-01 + tiny WASM model)
+        let req = DailyPromotionRequest {
+            receipt: &tiny_receipt,
+            policy: &policy,
+            comparator_pin_toml: &live_pin_toml,
+            today_ymd: "2026-11-01",
+            xet_enabled: false,
+            recent_7d: &[],
+            candidate_entry: &candidate,
+            eligible_kinds_count: 2,
+            reverified_staged_sha256: &tiny_receipt.artifact_sha256,
+            eval_items: &["implement dijkstra shortest path algorithm cleanly"],
+            train_docs: &["unrelated training documentation text"],
+            now_utc: sample_time(),
+        };
+        let req_clone = req.clone();
+        assert!(!format!("{req_clone:?}").is_empty());
+
+        let decision = evaluate_daily_promotion(&req).expect("unified gate passes");
+        assert_eq!(decision.upload_route, UploadRoute::HttpLfs);
+        assert_eq!(decision.comparator_pin.status, PinStatus::Fresh(30));
+        assert!(decision.model_card.contains("Try Live in Browser (WASM)"));
+        assert_eq!(decision.clone(), decision);
+        assert!(!format!("{decision:?}").is_empty());
+
+        // Expired pin on 2026-12-08 => COMPARATOR_STALE stop
+        let mut stale_req = req.clone();
+        stale_req.today_ymd = "2026-12-08";
+        let stale_err = evaluate_daily_promotion(&stale_req).unwrap_err();
+        assert_eq!(
+            stale_err,
+            HfDailyError::ComparatorPinStale {
+                build_commit: "d1d3c3396".to_string(),
+                pin_expiry: "2026-12-01".to_string(),
+                expired_days: 7,
+            }
+        );
+        assert!(stale_err.to_string().contains("COMPARATOR_STALE"));
+
+        // > 5 GiB without xet => XetFeatureRequired
+        let mut large_receipt = valid_receipt();
+        large_receipt.artifact_size_bytes = XET_THRESHOLD_BYTES + 1024;
+        let mut xet_req = req.clone();
+        xet_req.receipt = &large_receipt;
+        xet_req.reverified_staged_sha256 = &large_receipt.artifact_sha256;
+        let xet_err = evaluate_daily_promotion(&xet_req).unwrap_err();
+        assert!(matches!(xet_err, HfDailyError::XetFeatureRequired { .. }));
+
+        // Variety cap exceeded => VarietyBudgetViolated
+        let four_same = vec![
+            candidate.clone(),
+            candidate.clone(),
+            candidate.clone(),
+            candidate.clone(),
+        ];
+        let mut variety_req = req.clone();
+        variety_req.recent_7d = &four_same;
+        let variety_err = evaluate_daily_promotion(&variety_req).unwrap_err();
+        assert!(matches!(
+            variety_err,
+            HfDailyError::VarietyBudgetViolated { .. }
+        ));
+
+        // Downstream verify_publish_gate error propagates through evaluate_daily_promotion
+        let mut gate_fail_req = req;
+        gate_fail_req.reverified_staged_sha256 =
+            "0000000000000000000000000000000000000000000000000000000000000000";
+        let gate_err = evaluate_daily_promotion(&gate_fail_req).unwrap_err();
+        assert!(matches!(
+            gate_err,
+            HfDailyError::StagedSha256Mismatch { .. }
+        ));
     }
 }
