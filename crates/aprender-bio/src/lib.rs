@@ -12,6 +12,7 @@ pub mod featurizer;
 pub mod gff;
 pub mod kmer;
 pub mod minimizer;
+pub mod pileup;
 pub mod sam;
 pub mod seq;
 pub mod tbi;
