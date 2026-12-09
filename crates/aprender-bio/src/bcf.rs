@@ -1290,17 +1290,50 @@ mod tests {
         assert!(err.to_string().starts_with("BIO_ERR_RECORD_TOO_LARGE"));
     }
 
+    /// A BGZF file whose only record is its two length prefixes, with no sections.
+    fn length_prefix_bytes(l_shared: u32, l_indiv: u32) -> Vec<u8> {
+        let mut payload = with_header(2, 2, b"x\0");
+        payload.extend_from_slice(&l_shared.to_le_bytes());
+        payload.extend_from_slice(&l_indiv.to_le_bytes());
+        bgzf::compress(&payload)
+    }
+
+    #[test]
+    fn record_ceiling_judges_the_sum_of_both_sections() {
+        // Each row has a sum above the limit of 25; (13, 13) and (0, 26) cross it
+        // through the sum alone, and (20, 6) is refused on the sum with neither
+        // length over the limit.
+        for (l_shared, l_indiv) in [(13, 13), (0, 26), (26, 0), (20, 6)] {
+            let bytes = length_prefix_bytes(l_shared, l_indiv);
+            assert_eq!(
+                code_of(read_bcf_with_limit(&bytes, 25)),
+                "BIO_ERR_RECORD_TOO_LARGE",
+                "({l_shared}, {l_indiv}) at limit 25"
+            );
+        }
+        // A sum exactly at the limit is not refused by the ceiling; the missing
+        // sections then fail as truncation.
+        for (l_shared, l_indiv) in [(13, 12), (0, 25), (25, 0)] {
+            let bytes = length_prefix_bytes(l_shared, l_indiv);
+            assert!(
+                !matches!(
+                    read_bcf_with_limit(&bytes, 25),
+                    Err(BcfError::RecordTooLarge { .. })
+                ),
+                "({l_shared}, {l_indiv}) sums to the limit and must not be refused"
+            );
+        }
+    }
+
     #[test]
     fn crafted_u32_max_shared_length_is_refused_by_ceiling_not_truncation() {
-        let mut payload = with_header(2, 2, b"x\0");
-        payload.extend_from_slice(&u32::MAX.to_le_bytes());
-        payload.extend_from_slice(&0u32.to_le_bytes());
-        let bytes = bgzf::compress(&payload);
+        // u32::MAX + 2 wraps to 1 in u32, which would pass the ceiling and then
+        // truncate; the u64 sum must refuse it under the default and the widest limit.
+        let bytes = length_prefix_bytes(u32::MAX, 2);
         assert_eq!(code_of(read_bcf(&bytes)), "BIO_ERR_RECORD_TOO_LARGE");
         assert_eq!(
             code_of(read_bcf_with_limit(&bytes, u32::MAX)),
-            E_TRUNCATED,
-            "with a ceiling that admits it, the short payload is truncated"
+            "BIO_ERR_RECORD_TOO_LARGE"
         );
     }
 
