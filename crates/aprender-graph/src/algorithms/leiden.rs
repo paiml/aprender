@@ -11,7 +11,7 @@
 //! `A[u][v]` and `A[v][u]`; a self-loop contributes `2w` to `A[u][u]`. Modularity is
 //! `Q = Σ_c [in_c / 2m − γ (tot_c / 2m)²]`.
 //!
-//! Zero external dependencies: node visitation order comes from an in-file SplitMix64 PRNG.
+//! Zero external dependencies: node visitation order comes from an in-file `SplitMix64` PRNG.
 //!
 //! # References
 //! - Traag, Waltman & van Eck (2019): "From Louvain to Leiden: guaranteeing well-connected communities"
@@ -112,7 +112,7 @@ struct Params {
     min_gain: f64,
 }
 
-/// SplitMix64: tiny, fully deterministic PRNG with no external dependency.
+/// `SplitMix64`: tiny, fully deterministic PRNG with no external dependency.
 struct SplitMix64(u64);
 
 impl SplitMix64 {
