@@ -41,9 +41,18 @@ pub enum KnnError {
         /// Index of the first non-finite element.
         index: usize,
     },
+    /// `n_rows * dim` overflows `usize`, so no embedding can match it.
+    #[error("n_rows * dim overflows usize")]
+    ShapeOverflow,
     /// `n_rows * k` does not fit the u32 CSR index space.
     #[error("graph too large for u32 CSR indices")]
     TooLarge,
+    /// A squared distance overflowed to infinity for finite inputs.
+    #[error("squared distance overflowed to a non-finite value at row {row}")]
+    DistanceOverflow {
+        /// Row whose distances overflowed.
+        row: usize,
+    },
     /// CSR construction failed.
     #[error(transparent)]
     Sparse(#[from] SparseError),
@@ -58,39 +67,20 @@ fn sq_dist(a: &[f32], b: &[f32]) -> f32 {
 /// # Errors
 ///
 /// Refuses `n_rows == 0`, `dim == 0`, `k == 0`, `k >= n_rows`, a length other
-/// than `n_rows * dim`, and any non-finite element (reporting the first index).
+/// than `n_rows * dim`, any non-finite element (reporting the first index), a
+/// shape or `n_rows * k` that overflows its index type, and a squared distance
+/// that overflows to infinity for finite inputs.
 pub fn knn_graph(
     embedding: &[f32],
     n_rows: usize,
     dim: usize,
     k: usize,
 ) -> Result<CsrMatrix<f32>, KnnError> {
-    if n_rows == 0 {
-        return Err(KnnError::NoRows);
-    }
-    if dim == 0 {
-        return Err(KnnError::ZeroDim);
-    }
-    if k == 0 {
-        return Err(KnnError::ZeroK);
-    }
-    if k >= n_rows {
-        return Err(KnnError::KTooLarge { k, n_rows });
-    }
-    let expected = n_rows.checked_mul(dim).ok_or(KnnError::TooLarge)?;
-    if embedding.len() != expected {
-        return Err(KnnError::LengthMismatch {
-            len: embedding.len(),
-            expected,
-        });
-    }
-    if let Some(index) = embedding.iter().position(|v| !v.is_finite()) {
-        return Err(KnnError::NonFinite { index });
-    }
+    validate_shape(embedding, n_rows, dim, k)?;
     // n_rows <= n_rows * k <= u32::MAX, so every column index fits u32.
     let nnz = n_rows
         .checked_mul(k)
-        .filter(|&z| z <= u32::MAX as usize)
+        .filter(|&z| u32::try_from(z).is_ok())
         .ok_or(KnnError::TooLarge)?;
 
     let rows: Vec<&[f32]> = embedding.chunks_exact(dim).collect();
@@ -98,17 +88,8 @@ pub fn knn_graph(
     let mut col_indices = Vec::with_capacity(nnz);
     let mut values = Vec::with_capacity(nnz);
     offsets.push(0u32);
-    for (i, row_i) in rows.iter().enumerate() {
-        let mut cand: Vec<(f32, usize)> = rows
-            .iter()
-            .enumerate()
-            .filter(|&(j, _)| j != i)
-            .map(|(j, row_j)| (sq_dist(row_i, row_j), j))
-            .collect();
-        cand.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        cand.truncate(k);
-        cand.sort_unstable_by_key(|&(_, j)| j);
-        for (d, j) in cand {
+    for i in 0..rows.len() {
+        for (d, j) in nearest_row(&rows, i, k)? {
             col_indices.push(j as u32);
             values.push(d);
         }
@@ -121,6 +102,51 @@ pub fn knn_graph(
         col_indices,
         values,
     )?)
+}
+
+/// Refuse every invalid argument combination before any distance work.
+fn validate_shape(embedding: &[f32], n_rows: usize, dim: usize, k: usize) -> Result<(), KnnError> {
+    if n_rows == 0 {
+        return Err(KnnError::NoRows);
+    }
+    if dim == 0 {
+        return Err(KnnError::ZeroDim);
+    }
+    if k == 0 {
+        return Err(KnnError::ZeroK);
+    }
+    if k >= n_rows {
+        return Err(KnnError::KTooLarge { k, n_rows });
+    }
+    let expected = n_rows.checked_mul(dim).ok_or(KnnError::ShapeOverflow)?;
+    if embedding.len() != expected {
+        return Err(KnnError::LengthMismatch {
+            len: embedding.len(),
+            expected,
+        });
+    }
+    if let Some(index) = embedding.iter().position(|v| !v.is_finite()) {
+        return Err(KnnError::NonFinite { index });
+    }
+    Ok(())
+}
+
+/// The `k` nearest other rows of row `i`, as `(squared distance, index)`,
+/// sorted by ascending index.
+fn nearest_row(rows: &[&[f32]], i: usize, k: usize) -> Result<Vec<(f32, usize)>, KnnError> {
+    let mut cand: Vec<(f32, usize)> = rows
+        .iter()
+        .enumerate()
+        .filter(|&(j, _)| j != i)
+        .map(|(j, row_j)| (sq_dist(rows[i], row_j), j))
+        .collect();
+    if cand.iter().any(|(d, _)| !d.is_finite()) {
+        return Err(KnnError::DistanceOverflow { row: i });
+    }
+    cand.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    cand.truncate(k);
+    cand.sort_unstable_by_key(|&(_, j)| j);
+    Ok(cand)
 }
 
 #[cfg(test)]
@@ -202,5 +228,25 @@ mod tests {
     fn knn_refuses_non_finite_with_first_index() {
         let r = knn_graph(&[1.0, f32::NAN, f32::INFINITY], 3, 1, 1);
         assert!(matches!(r, Err(KnnError::NonFinite { index: 1 })));
+    }
+
+    #[test]
+    fn knn_refuses_shape_overflow() {
+        let r = knn_graph(&[], usize::MAX / 2 + 1, 2, 1);
+        assert!(matches!(r, Err(KnnError::ShapeOverflow)));
+    }
+
+    #[test]
+    fn knn_refuses_nnz_beyond_u32_index_space() {
+        // n * k = 70000 * 69999 > u32::MAX; refused before any distance work.
+        let r = knn_graph(&vec![0.0f32; 70_000], 70_000, 1, 69_999);
+        assert!(matches!(r, Err(KnnError::TooLarge)));
+    }
+
+    #[test]
+    fn knn_refuses_distance_overflow_for_finite_inputs() {
+        // (1e20 - -1e20)^2 = 4e40 exceeds f32::MAX and becomes infinite.
+        let r = knn_graph(&[1e20, 0.0, -1e20], 3, 1, 1);
+        assert!(matches!(r, Err(KnnError::DistanceOverflow { row: 0 })));
     }
 }
