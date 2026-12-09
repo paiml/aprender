@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+//! Included under `#[cfg(test)]` from `src/lib.rs`.
 //! BIO-FIXTURES-001: manifested golden fixtures and SHA-256 round-trip suite.
 //!
 //! * `manifest_bijection_and_sha256` — `fixtures/manifest.tsv` is a bijection
@@ -8,18 +8,18 @@
 //! * `BIO-REFUSE-001` (`refuse_*`) — every negative fixture is refused with a
 //!   named rule.
 
-use aprender_bio::bai;
-use aprender_bio::bam;
-use aprender_bio::bcf;
-use aprender_bio::bed;
-use aprender_bio::bgzf;
-use aprender_bio::fasta;
-use aprender_bio::fastq;
-use aprender_bio::gff;
-use aprender_bio::gzi;
-use aprender_bio::sam;
-use aprender_bio::tbi;
-use aprender_bio::vcf;
+use crate::bai;
+use crate::bam;
+use crate::bcf;
+use crate::bed;
+use crate::bgzf;
+use crate::fasta;
+use crate::fastq;
+use crate::gff;
+use crate::gzi;
+use crate::sam;
+use crate::tbi;
+use crate::vcf;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
