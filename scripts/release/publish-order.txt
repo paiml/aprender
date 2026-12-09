@@ -2,6 +2,7 @@ aprender-build-sha
 aprender-update
 aprender-legacy-codec
 apr-format
+aprender-bio
 aprender-common
 aprender-contracts-macros
 aprender-cupti
