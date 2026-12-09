@@ -183,6 +183,16 @@ pub enum BcfError {
         /// `BIO_ERR_BCF_*` rule name.
         code: &'static str,
     },
+    /// A record's `l_shared + l_indiv` exceeds the record ceiling; refused before
+    /// either section is read.
+    RecordTooLarge {
+        /// Shared section length (`l_shared`) as read from disk.
+        l_shared: u32,
+        /// Individual section length (`l_indiv`) as read from disk.
+        l_indiv: u32,
+        /// The ceiling in force, in bytes.
+        limit: u32,
+    },
 }
 
 impl fmt::Display for BcfError {
@@ -193,6 +203,14 @@ impl fmt::Display for BcfError {
                 write!(f, "{code}: byte offset {offset} is not valid BCF")
             }
             Self::Unwritable { code } => write!(f, "{code}: value cannot be written as BCF"),
+            Self::RecordTooLarge {
+                l_shared,
+                l_indiv,
+                limit,
+            } => write!(
+                f,
+                "BIO_ERR_RECORD_TOO_LARGE: record sections {l_shared} + {l_indiv} bytes exceed limit {limit}"
+            ),
         }
     }
 }
@@ -220,7 +238,10 @@ fn unwritable(code: &'static str) -> BcfError {
     BcfError::Unwritable { code }
 }
 
-/// Reads a BGZF-framed BCF file.
+/// Default per-record ceiling on `l_shared + l_indiv`, in bytes (64 MiB).
+pub const DEFAULT_MAX_RECORD_BYTES: u32 = 67_108_864;
+
+/// Reads a BGZF-framed BCF file under [`DEFAULT_MAX_RECORD_BYTES`].
 ///
 /// # Errors
 ///
@@ -229,15 +250,31 @@ fn unwritable(code: &'static str) -> BcfError {
 /// NUL, truncated or inconsistent records, invalid type tags, bad overflow
 /// lengths, non-integer keys, non-UTF-8 strings, or file-wide excess zero-width
 /// FORMAT sample slots above [`ZERO_WIDTH_FREE_PER_RECORD`] per record
-/// exceeding [`MAX_ZERO_WIDTH_SAMPLES`]).
+/// exceeding [`MAX_ZERO_WIDTH_SAMPLES`]), and [`BcfError::RecordTooLarge`] when
+/// a record's `l_shared + l_indiv` exceeds [`DEFAULT_MAX_RECORD_BYTES`].
 pub fn read_bcf(bytes: &[u8]) -> Result<Bcf, BcfError> {
+    read_bcf_with_limit(bytes, DEFAULT_MAX_RECORD_BYTES)
+}
+
+/// Reads a BGZF-framed BCF file, refusing any record whose `l_shared + l_indiv`
+/// exceeds `max_record_bytes`.
+///
+/// # Errors
+///
+/// The same errors as [`read_bcf`], with [`BcfError::RecordTooLarge`] judged
+/// against `max_record_bytes` instead of [`DEFAULT_MAX_RECORD_BYTES`].
+pub fn read_bcf_with_limit(bytes: &[u8], max_record_bytes: u32) -> Result<Bcf, BcfError> {
     let payload = bgzf::decompress(bytes)?;
     let mut cur = Cursor::new(&payload, 0);
     let header = read_header(&mut cur)?;
     let mut records = Vec::new();
     let mut zero_width_excess = 0usize;
     while !cur.at_end() {
-        records.push(read_record(&mut cur, &mut zero_width_excess)?);
+        records.push(read_record(
+            &mut cur,
+            &mut zero_width_excess,
+            max_record_bytes,
+        )?);
     }
     Ok(Bcf { header, records })
 }
@@ -547,11 +584,23 @@ fn is_valid_filter(value: &BcfValue) -> bool {
     )
 }
 
-fn read_record(cur: &mut Cursor<'_>, zero_width_excess: &mut usize) -> Result<Record, BcfError> {
-    let l_shared = to_len(cur.u32()?);
-    let l_indiv = to_len(cur.u32()?);
-    let mut shared = cur.sub(l_shared)?;
-    let mut indiv = cur.sub(l_indiv)?;
+fn read_record(
+    cur: &mut Cursor<'_>,
+    zero_width_excess: &mut usize,
+    max_record_bytes: u32,
+) -> Result<Record, BcfError> {
+    let l_shared = cur.u32()?;
+    let l_indiv = cur.u32()?;
+    // Summed in u64 so two u32 lengths cannot wrap; refused before any section is taken.
+    if u64::from(l_shared) + u64::from(l_indiv) > u64::from(max_record_bytes) {
+        return Err(BcfError::RecordTooLarge {
+            l_shared,
+            l_indiv,
+            limit: max_record_bytes,
+        });
+    }
+    let mut shared = cur.sub(to_len(l_shared))?;
+    let mut indiv = cur.sub(to_len(l_indiv))?;
     let core = read_core(&mut shared)?;
     let id_at = shared.offset();
     let id = read_typed(&mut shared)?;
@@ -974,6 +1023,7 @@ mod tests {
     fn code_of<T: fmt::Debug>(result: Result<T, BcfError>) -> &'static str {
         match result.expect_err("expected Err") {
             BcfError::Malformed { code, .. } | BcfError::Unwritable { code } => code,
+            BcfError::RecordTooLarge { .. } => "BIO_ERR_RECORD_TOO_LARGE",
             BcfError::Bgzf(_) => "BGZF",
         }
     }
@@ -1200,6 +1250,58 @@ mod tests {
     fn rejects_input_without_bgzf_framing() {
         let raw = with_header(2, 2, b"x\0");
         assert_eq!(code_of(read_bcf(&raw)), "BGZF");
+    }
+
+    /// A record whose shared section is 26 bytes (valid core, missing ID and
+    /// FILTER) and whose individual section is empty: `l_shared + l_indiv == 26`.
+    fn sized_record_payload() -> Vec<u8> {
+        let mut shared = core(0, 0, 0, 0);
+        shared.extend_from_slice(&[0x00, 0x00]);
+        with_record(with_header(2, 2, b"x\0"), &shared, &[])
+    }
+
+    #[test]
+    fn record_ceiling_boundary_passes_and_one_byte_lower_fails() {
+        let bytes = bgzf::compress(&sized_record_payload());
+        assert_eq!(
+            read_bcf_with_limit(&bytes, 26)
+                .expect("at limit")
+                .records
+                .len(),
+            1
+        );
+        match read_bcf_with_limit(&bytes, 25) {
+            Err(BcfError::RecordTooLarge {
+                l_shared: 26,
+                l_indiv: 0,
+                limit: 25,
+            }) => {}
+            other => panic!("expected RecordTooLarge at limit 25, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn record_ceiling_error_display_starts_with_code() {
+        let err = BcfError::RecordTooLarge {
+            l_shared: 26,
+            l_indiv: 0,
+            limit: 25,
+        };
+        assert!(err.to_string().starts_with("BIO_ERR_RECORD_TOO_LARGE"));
+    }
+
+    #[test]
+    fn crafted_u32_max_shared_length_is_refused_by_ceiling_not_truncation() {
+        let mut payload = with_header(2, 2, b"x\0");
+        payload.extend_from_slice(&u32::MAX.to_le_bytes());
+        payload.extend_from_slice(&0u32.to_le_bytes());
+        let bytes = bgzf::compress(&payload);
+        assert_eq!(code_of(read_bcf(&bytes)), "BIO_ERR_RECORD_TOO_LARGE");
+        assert_eq!(
+            code_of(read_bcf_with_limit(&bytes, u32::MAX)),
+            E_TRUNCATED,
+            "with a ceiling that admits it, the short payload is truncated"
+        );
     }
 
     #[test]
