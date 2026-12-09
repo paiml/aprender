@@ -9,7 +9,10 @@
 //! * Row tables give two verdicts per input, this grammar's and the real reader's. A row
 //!   where the two differ carries a note that says why; a row where they agree has none.
 //! * Every header sentence about reader behaviour that is not a source citation has a row
-//!   or a test below. A source citation is a pointer, not an executed check.
+//!   or a test below. A source citation is a pointer, not an executed check. The exception
+//!   is the `message:` and `fixture:` text inside a `semantic_rules` block: it paraphrases
+//!   the refusal and is backed only by the one witness input of that rule, not by a row for
+//!   every input the paraphrase could cover.
 //! * One test per line-structured format (BED, GFF3, SAM, VCF) takes complete lines of
 //!   every line kind, derives candidate lines from them and requires each candidate to
 //!   match at most one line-kind rule. Every kind is reached because each seed is required
@@ -383,6 +386,9 @@ fn gff3_grammar_and_reader_verdicts() {
             acc(feature("ID= a")),
             acc(feature("ID=a ")),
             acc(feature("ID= ")),
+            rej(feature("ID=a%"), "GFF_INVALID_ATTRIBUTE"),
+            rej(feature("ID=a&b"), "GFF_INVALID_ATTRIBUTE"),
+            rej(feature("ID=a=b"), "GFF_INVALID_ATTRIBUTE"),
             grammar_only(
                 "##sequence-region chr1 1 9 x",
                 "GFF_INVALID_SEQUENCE_REGION",

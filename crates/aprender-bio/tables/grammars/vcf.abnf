@@ -20,7 +20,9 @@
 ; "<A<B>", "<A>B>" and "<>" as VCF_INVALID_ALT (each tested).
 ; A record chrom never starts with "#", because the reader refuses a record line that
 ; starts with "#" as VCF_MISPLACED_HEADER (tested). So no record-line matches a
-; meta-line or the column-line (tested by the no-overlap test).
+; meta-line or the column-line. Each restriction alone (no "#" start in chrom, no tab in
+; a meta-line) is caught by the row tables; the no-overlap test catches the loss of both
+; together, not of either one alone.
 ; INFO and FORMAT keys are letters, digits, "_" and ".", and start with a letter or "_"
 ; (tested: "_x", "A.b" accepted; "1DP" and a FORMAT "1GT" refused as VCF_INVALID_INFO and
 ; VCF_INVALID_FORMAT). INFO also takes the key 1000G, matched case-sensitively like the

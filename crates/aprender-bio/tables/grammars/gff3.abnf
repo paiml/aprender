@@ -23,6 +23,9 @@
 ; a trailing space. The reader accepts all of these (each tested: "ID= a", "ID=a ", "ID= ",
 ; "##x ", "##x a b"). For "##sequence-region" the reader refuses extra text or a trailing
 ; space as GFF_INVALID_SEQUENCE_REGION, which this grammar accepts (tested).
+; An attribute value has no bare "%", no "&" and no "=": "%" must start a two-hex-digit
+; escape, and the reader refuses "ID=a%", "ID=a&b" and "ID=a=b" as GFF_INVALID_ATTRIBUTE
+; (each tested). The grammar and the reader agree on these.
 ; A comment-line has no HTAB, because the reader refuses a control character in a comment
 ; (tested with "#<TAB>x" as GFF_FIELD_CONTROL). A seqid does not start with ">" because the
 ; reader refuses it (tested); a seqid does not start with "#" because a line that starts
