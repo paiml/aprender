@@ -18,8 +18,9 @@
 //! - `raw` becomes a `prose` step holding the joined source, kept verbatim (raw cells are
 //!   never rendered, so the text is preserved rather than interpreted);
 //! - `code` becomes an `inert` step with `language` from `metadata.kernelspec.language`
-//!   (default `python`), the source text, and one `imported_outputs` entry per stored output:
-//!   its media type and the SHA-256 of its text.
+//!   (default `python`), the source text, and one `imported_outputs` entry per stored output
+//!   representation (all media types in a display bundle are preserved in deterministic lexical
+//!   order, never silently dropped): its media type and the SHA-256 of its payload.
 //!
 //! The notebook is a `draft` at version 1 with no inputs, no record and no `requires`.
 //!
@@ -30,9 +31,11 @@
 //! - the `.nb.yaml` step records only `schema::ImportedOutput`: its media type and the SHA-256
 //!   of its payload. The status is not written to the notebook file.
 //!
-//! Non-text payloads (`application/json`, `image/*`, ...) are hashed over their compact JSON
-//! serialisation, so a JSON array payload keeps its exact text; only `text/*` payloads are
-//! joined from nbformat's array-of-strings form.
+//! Following nbformat v4, JSON media types (`application/json` and `*+json`) are serialised as
+//! compact JSON so structured values and arrays keep their exact bytes; every other media type
+//! (`text/*`, `image/*`, `application/pdf`, ...) uses nbformat's multiline-string joining
+//! (a string or array of strings joined with no separator), falling back to compact JSON only
+//! if the value is not a string or string array.
 
 use crate::hash::sha256_hex;
 use crate::schema::{ImportedOutput, Inert, Notebook, Requires, State, Step};
@@ -356,18 +359,26 @@ fn code_step(
     };
     let mut imported = Vec::with_capacity(outputs.len());
     for (n, output) in outputs.iter().enumerate() {
-        let stored = stored_output(index, output)?;
-        tally.attachments.push(ImportedAttachment {
-            step_id: id.clone(),
-            output_type: stored.output_type,
-            status: IMPORTED_STATUS.to_string(),
-            summary: format!("{}, {} bytes", stored.media_type, stored.payload.len()),
-        });
-        imported.push(ImportedOutput {
-            id: format!("out-{n}"),
-            media_type: stored.media_type,
-            sha256: sha256_hex(stored.payload.as_bytes()),
-        });
+        let entries = stored_outputs(index, output)?;
+        let multi = entries.len() > 1;
+        for (k, stored) in entries.into_iter().enumerate() {
+            let out_id = if multi {
+                format!("out-{n}-{k}")
+            } else {
+                format!("out-{n}")
+            };
+            tally.attachments.push(ImportedAttachment {
+                step_id: id.clone(),
+                output_type: stored.output_type,
+                status: IMPORTED_STATUS.to_string(),
+                summary: format!("{}, {} bytes", stored.media_type, stored.payload.len()),
+            });
+            imported.push(ImportedOutput {
+                id: out_id,
+                media_type: stored.media_type,
+                sha256: sha256_hex(stored.payload.as_bytes()),
+            });
+        }
     }
     Ok(Step {
         inert: Some(Inert {
@@ -379,7 +390,7 @@ fn code_step(
     })
 }
 
-fn stored_output(index: usize, output: &Value) -> Result<StoredOutput, ImportError> {
+fn stored_outputs(index: usize, output: &Value) -> Result<Vec<StoredOutput>, ImportError> {
     let fields = output
         .as_object()
         .ok_or_else(|| invalid(index, "an output is not a JSON object"))?;
@@ -387,24 +398,27 @@ fn stored_output(index: usize, output: &Value) -> Result<StoredOutput, ImportErr
         .get("output_type")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid(index, "an output has no `output_type`"))?;
-    let (media_type, payload) = match output_type {
-        "stream" => ("text/plain".to_string(), text_field(fields, "text", index)?),
-        "error" => (
+    let pairs: Vec<(String, String)> = match output_type {
+        "stream" => vec![("text/plain".to_string(), text_field(fields, "text", index)?)],
+        "error" => vec![(
             "text/plain".to_string(),
             format!(
                 "{}: {}",
                 str_field(fields, "ename"),
                 str_field(fields, "evalue")
             ),
-        ),
-        "execute_result" | "display_data" => first_media(fields.get("data"), index)?,
+        )],
+        "execute_result" | "display_data" => bundle_media(fields.get("data"), index)?,
         other => return Err(invalid(index, format!("unknown output_type {other:?}"))),
     };
-    Ok(StoredOutput {
-        output_type: output_type.to_string(),
-        media_type,
-        payload,
-    })
+    Ok(pairs
+        .into_iter()
+        .map(|(media_type, payload)| StoredOutput {
+            output_type: output_type.to_string(),
+            media_type,
+            payload,
+        })
+        .collect())
 }
 
 fn text_field(fields: &Map<String, Value>, key: &str, index: usize) -> Result<String, ImportError> {
@@ -423,24 +437,43 @@ fn str_field<'a>(fields: &'a Map<String, Value>, key: &str) -> &'a str {
     fields.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// The lexically first media type of a display bundle, with its payload. A `text/*` payload
-/// is joined from nbformat's array-of-strings form; any other payload (`application/json`,
-/// `image/*`, ...) is serialised as compact JSON, so its text and hash are exact.
-fn first_media(data: Option<&Value>, index: usize) -> Result<(String, String), ImportError> {
+/// True for MIME types that carry structured JSON values in nbformat (`application/json` or
+/// structured syntax suffix `+json`, case-insensitive, ignoring optional `; params`).
+fn is_json_media_type(media: &str) -> bool {
+    let essence = media.split(';').next().unwrap_or(media).trim();
+    essence.eq_ignore_ascii_case("application/json")
+        || essence
+            .as_bytes()
+            .last_chunk::<5>()
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(b"+json"))
+}
+
+/// Every media type of a display bundle in deterministic lexical order, with its payload.
+/// JSON media types (`application/json`, `*+json`) are serialised as compact JSON; every
+/// other media type (`text/*`, `image/*`, `application/pdf`, ...) uses nbformat's multiline
+/// string rule (`joined`), falling back to compact JSON only for non-string values.
+fn bundle_media(data: Option<&Value>, index: usize) -> Result<Vec<(String, String)>, ImportError> {
     let bundle = match data {
-        None => return Ok(("text/plain".to_string(), String::new())),
+        None => return Ok(vec![("text/plain".to_string(), String::new())]),
         Some(Value::Object(bundle)) => bundle,
         Some(_) => return Err(invalid(index, "`data` is not a JSON object")),
     };
-    let Some((media, value)) = bundle.iter().min_by_key(|(media, _)| media.as_str()) else {
-        return Ok(("text/plain".to_string(), String::new()));
-    };
-    let payload = if media.starts_with("text/") {
-        joined(value).unwrap_or_else(|| compact_json(value))
-    } else {
-        compact_json(value)
-    };
-    Ok((media.clone(), payload))
+    if bundle.is_empty() {
+        return Ok(vec![("text/plain".to_string(), String::new())]);
+    }
+    let mut keys: Vec<&String> = bundle.keys().collect();
+    keys.sort();
+    let mut entries = Vec::with_capacity(keys.len());
+    for media in keys {
+        let value = &bundle[media];
+        let payload = if is_json_media_type(media) {
+            compact_json(value)
+        } else {
+            joined(value).unwrap_or_else(|| compact_json(value))
+        };
+        entries.push((media.clone(), payload));
+    }
+    Ok(entries)
 }
 
 /// A JSON value as compact text (no added whitespace). Serialising a `Value` cannot fail.
@@ -699,8 +732,13 @@ mod tests {
                     "cell_002",
                     "execute_result",
                     IMPORTED_STATUS,
-                    // Non-text payloads are hashed as compact JSON: the quotes count.
-                    "image/png, 14 bytes"
+                    "image/png, 12 bytes"
+                ),
+                (
+                    "cell_002",
+                    "execute_result",
+                    IMPORTED_STATUS,
+                    "text/plain, 1 bytes"
                 ),
                 ("cell_002", "error", IMPORTED_STATUS, "text/plain, 15 bytes"),
             ]
@@ -715,12 +753,18 @@ mod tests {
     fn code_step_records_outputs_as_hashed_imported_outputs() {
         let report = import_ipynb(&sample(), "study").expect("import");
         let outputs = &report.notebook.steps[2].imported_outputs;
-        assert_eq!(outputs.len(), 3);
+        assert_eq!(outputs.len(), 4);
         assert_eq!(outputs[0].id, "out-0");
         assert_eq!(outputs[0].media_type, "text/plain");
         assert_eq!(outputs[0].sha256, sha256_hex(b"hi\n"));
+        assert_eq!(outputs[1].id, "out-1-0");
         assert_eq!(outputs[1].media_type, "image/png");
+        assert_eq!(outputs[1].sha256, sha256_hex(b"iVBORw0KGgo="));
+        assert_eq!(outputs[2].id, "out-1-1");
         assert_eq!(outputs[2].media_type, "text/plain");
+        assert_eq!(outputs[2].sha256, sha256_hex(b"1"));
+        assert_eq!(outputs[3].id, "out-2");
+        assert_eq!(outputs[3].media_type, "text/plain");
         assert!(outputs.iter().all(|o| is_sha256_hex(&o.sha256)));
     }
 
@@ -806,21 +850,33 @@ mod tests {
     }
 
     #[test]
-    fn display_bundle_keeps_the_lexically_first_media_type() {
+    fn display_bundle_preserves_all_media_types_in_lexical_order() {
         let input = notebook_json(&json!([{
             "cell_type": "code",
             "source": "",
             "outputs": [{
                 "output_type": "display_data",
-                "data": { "text/html": "<b>x</b>", "application/json": { "k": 1 } }
+                "data": {
+                    "text/html": ["<b>", "x</b>"],
+                    "application/json": { "k": 1 },
+                    "application/vnd.vegalite.v5+json": { "mark": "point" },
+                    "image/png": ["iVBO", "Rw0K"]
+                }
             }]
         }]));
         let report = import_ipynb(&input, "bundle").expect("import");
+        let outs = &report.notebook.steps[0].imported_outputs;
+        assert_eq!(outs.len(), 4);
+        assert_eq!(outs[0].media_type, "application/json");
+        assert_eq!(outs[0].sha256, sha256_hex(br#"{"k":1}"#));
+        assert_eq!(outs[1].media_type, "application/vnd.vegalite.v5+json");
+        assert_eq!(outs[1].sha256, sha256_hex(br#"{"mark":"point"}"#));
+        assert_eq!(outs[2].media_type, "image/png");
+        assert_eq!(outs[2].sha256, sha256_hex(b"iVBORw0K"));
+        assert_eq!(outs[3].media_type, "text/html");
+        assert_eq!(outs[3].sha256, sha256_hex(b"<b>x</b>"));
         assert_eq!(report.attachments[0].summary, "application/json, 7 bytes");
-        assert_eq!(
-            report.notebook.steps[0].imported_outputs[0].media_type,
-            "application/json"
-        );
+        assert_eq!(report.attachments[2].summary, "image/png, 8 bytes");
     }
 
     #[test]
@@ -901,10 +957,11 @@ mod tests {
     }
 
     /// `NB-IMPORT-001` planted defect: a code cell that would run a shell command and open a
-    /// socket. Importing must keep it as inert text, run nothing, and fail `comply`.
+    /// socket must be preserved verbatim as an `inert` step (never executed if an execution
+    /// path were ever introduced) and rejected by `comply` with `ExitCode::GateRejected`.
     #[test]
     fn nb_import_001_planted_defect_stays_inert_and_fails_comply() {
-        // A marker inside a per-test temp dir: unique to this run, never a shared path.
+        // Unique per-test temp dir (uses existing `tempfile` dev-dependency in Cargo.toml).
         let dir = tempfile::tempdir().expect("temp dir");
         let marker = dir.path().join("should-not-exist");
         let planted = format!(
