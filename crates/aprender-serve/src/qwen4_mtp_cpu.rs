@@ -64,9 +64,9 @@ fn ensure_len(actual: usize, expected: usize, what: &'static str) -> Result<(), 
         .ok_or(MtpError::ShapeMismatch(what))
 }
 
-fn ensure_finite(xs: &[f64], what: &'static str) -> Result<(), MtpError> {
+fn ensure_finite<T: Copy + Into<f64>>(xs: &[T], what: &'static str) -> Result<(), MtpError> {
     xs.iter()
-        .all(|v| v.is_finite())
+        .all(|&v| Into::<f64>::into(v).is_finite())
         .then_some(())
         .ok_or(MtpError::NonFinite(what))
 }
@@ -99,6 +99,86 @@ pub fn validate_step(
     ensure_finite(w.out_norm_weight, "out_norm_weight")?;
     ensure_finite(w.eh_proj, "eh_proj")?;
     ensure_finite(w.lm_head, "lm_head")
+}
+
+/// Owned f32 weights of one MTP head. Build it with [`MtpWeights::new`], which checks every
+/// length against an [`MtpConfig`] and every value for finiteness.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MtpWeights {
+    /// `[hidden_dim]` RMSNorm gain for the next-token embedding.
+    pub enorm_gain: Vec<f32>,
+    /// `[hidden_dim]` RMSNorm gain for the trunk hidden state.
+    pub hnorm_gain: Vec<f32>,
+    /// `[hidden_dim, 2 * hidden_dim]` row-major projection of `[enorm || hnorm]`.
+    pub eh_proj: Vec<f32>,
+    /// `[hidden_dim]` RMSNorm gain before `lm_head`.
+    pub out_norm_gain: Vec<f32>,
+    /// `[vocab_size, hidden_dim]` row-major unembedding matrix.
+    pub lm_head: Vec<f32>,
+}
+
+impl MtpWeights {
+    /// Checks the config, then every buffer length, then every value, and returns the weights.
+    ///
+    /// # Errors
+    /// [`MtpError::InvalidConfig`] for a bad config or an overflowing shape,
+    /// [`MtpError::ShapeMismatch`] for the first buffer whose length differs from the config,
+    /// and [`MtpError::NonFinite`] for the first buffer holding a NaN or infinite value.
+    pub fn new(
+        cfg: &MtpConfig,
+        enorm_gain: Vec<f32>,
+        hnorm_gain: Vec<f32>,
+        eh_proj: Vec<f32>,
+        out_norm_gain: Vec<f32>,
+        lm_head: Vec<f32>,
+    ) -> Result<Self, MtpError> {
+        cfg.validate()?;
+        let d = cfg.hidden_dim;
+        ensure_len(enorm_gain.len(), d, "enorm_gain")?;
+        ensure_len(hnorm_gain.len(), d, "hnorm_gain")?;
+        ensure_len(eh_proj.len(), product(d, product(2, d)?)?, "eh_proj")?;
+        ensure_len(out_norm_gain.len(), d, "out_norm_gain")?;
+        ensure_len(lm_head.len(), product(cfg.vocab_size, d)?, "lm_head")?;
+        ensure_finite(&enorm_gain, "enorm_gain")?;
+        ensure_finite(&hnorm_gain, "hnorm_gain")?;
+        ensure_finite(&eh_proj, "eh_proj")?;
+        ensure_finite(&out_norm_gain, "out_norm_gain")?;
+        ensure_finite(&lm_head, "lm_head")?;
+        Ok(Self {
+            enorm_gain,
+            hnorm_gain,
+            eh_proj,
+            out_norm_gain,
+            lm_head,
+        })
+    }
+}
+
+/// Checked RMSNorm: `y_i = x_i / sqrt(mean(x^2) + eps) * gain_i`. The mean is accumulated in
+/// `f64` and each output is rounded to `f32`.
+///
+/// # Errors
+/// [`MtpError::ShapeMismatch`] for an empty `x` or a `gain` whose length differs from `x`,
+/// [`MtpError::NonFinite`] for a NaN or infinite `x` or `gain` element, and
+/// [`MtpError::InvalidConfig`] when `eps` is not finite and strictly positive.
+pub fn rms_norm(x: &[f32], gain: &[f32], eps: f32) -> Result<Vec<f32>, MtpError> {
+    if x.is_empty() {
+        return Err(MtpError::ShapeMismatch("rms_norm x is empty"));
+    }
+    ensure_len(gain.len(), x.len(), "rms_norm gain")?;
+    ensure_finite(x, "rms_norm x")?;
+    ensure_finite(gain, "rms_norm gain")?;
+    if !eps.is_finite() || eps <= 0.0 {
+        return Err(MtpError::InvalidConfig(
+            "rms_norm eps must be finite and > 0",
+        ));
+    }
+    let sum_sq: f64 = x.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+    let inv = 1.0 / (sum_sq / x.len() as f64 + f64::from(eps)).sqrt();
+    Ok(x.iter()
+        .zip(gain)
+        .map(|(&v, &g)| (f64::from(v) * inv * f64::from(g)) as f32)
+        .collect())
 }
 
 #[cfg(test)]
@@ -194,6 +274,118 @@ mod tests {
             let what = b[i].0;
             b[i].1[0] = f64::NAN;
             assert_eq!(check(&c, &b, &good, &good), Err(MtpError::NonFinite(what)));
+        }
+    }
+
+    const GAIN_NAMES: [&str; 5] = [
+        "enorm_gain",
+        "hnorm_gain",
+        "eh_proj",
+        "out_norm_gain",
+        "lm_head",
+    ];
+
+    fn gain_bufs() -> [Vec<f32>; 5] {
+        [
+            vec![1.0; 2],
+            vec![1.0; 2],
+            vec![1.0; 8],
+            vec![1.0; 2],
+            vec![1.0; 6],
+        ]
+    }
+
+    fn build(c: &MtpConfig, b: [Vec<f32>; 5]) -> Result<MtpWeights, MtpError> {
+        let [e, h, p, o, l] = b;
+        MtpWeights::new(c, e, h, p, o, l)
+    }
+
+    #[test]
+    fn mtp_weights_accepts_tiny_config_and_refuses_bad_shapes() {
+        let c = cfg(2, 3, 1e-6);
+        let w = build(&c, gain_bufs()).expect("d=2, vocab=3 is valid");
+        assert_eq!(
+            (w.enorm_gain.len(), w.eh_proj.len(), w.lm_head.len()),
+            (2, 8, 6)
+        );
+        assert_eq!(
+            build(&cfg(0, 3, 1e-6), gain_bufs()),
+            Err(MtpError::InvalidConfig("hidden_dim must be > 0"))
+        );
+        for i in 0..5 {
+            let mut b = gain_bufs();
+            b[i].pop();
+            assert_eq!(build(&c, b), Err(MtpError::ShapeMismatch(GAIN_NAMES[i])));
+        }
+    }
+
+    #[test]
+    fn mtp_weights_refuses_bad_config_and_overflowing_shape() {
+        let bad_vocab = MtpError::InvalidConfig("vocab_size must be > 0");
+        assert_eq!(build(&cfg(2, 0, 1e-6), gain_bufs()), Err(bad_vocab));
+        let bad_eps = MtpError::InvalidConfig("eps must be finite and > 0");
+        assert_eq!(build(&cfg(2, 3, f64::NAN), gain_bufs()), Err(bad_eps));
+        let overflow = MtpError::InvalidConfig("shape overflows usize");
+        assert_eq!(
+            build(&cfg(usize::MAX, 3, 1e-6), gain_bufs()),
+            Err(overflow.clone())
+        );
+        assert_eq!(build(&cfg(2, usize::MAX, 1e-6), gain_bufs()), Err(overflow));
+    }
+
+    #[test]
+    fn mtp_weights_refuses_every_non_finite_value() {
+        let c = cfg(2, 3, 1e-6);
+        for i in 0..5 {
+            let mut b = gain_bufs();
+            b[i][0] = f32::NAN;
+            assert_eq!(build(&c, b), Err(MtpError::NonFinite(GAIN_NAMES[i])));
+            let mut b = gain_bufs();
+            b[i][1] = f32::NEG_INFINITY;
+            assert_eq!(build(&c, b), Err(MtpError::NonFinite(GAIN_NAMES[i])));
+        }
+    }
+
+    fn assert_close(got: &[f32], want: &[f32]) {
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-6, "got {g}, want {w}");
+        }
+    }
+
+    #[test]
+    fn rms_norm_known_values() {
+        // x=[3,4]: mean(x^2) = (9+16)/2 = 12.5, rms = sqrt(12.5) = 3.5355339,
+        // y = [3/3.5355339, 4/3.5355339] = [0.8485281, 1.1313708].
+        let y = rms_norm(&[3.0, 4.0], &[1.0, 1.0], 1e-12).expect("valid input");
+        assert_close(&y, &[0.848_528_1, 1.131_370_8]);
+        // x=[1,2,2]: mean(x^2) = (1+4+4)/3 = 3, rms = sqrt(3) = 1.7320508,
+        // y = [1/1.7320508, 2/1.7320508, 2/1.7320508] = [0.5773503, 1.1547005, 1.1547005].
+        let y = rms_norm(&[1.0, 2.0, 2.0], &[1.0; 3], 1e-12).expect("valid input");
+        assert_close(&y, &[0.577_350_3, 1.154_700_5, 1.154_700_5]);
+    }
+
+    #[test]
+    fn rms_norm_applies_gain() {
+        // Same x as above, gain [2, 0.5]: [0.8485281*2, 1.1313708*0.5] = [1.6970563, 0.5656854].
+        let y = rms_norm(&[3.0, 4.0], &[2.0, 0.5], 1e-12).expect("valid input");
+        assert_close(&y, &[1.697_056_3, 0.565_685_4]);
+    }
+
+    #[test]
+    fn rms_norm_refuses_each_bad_input() {
+        let (x, g) = ([3.0_f32, 4.0], [1.0_f32, 1.0]);
+        let empty = MtpError::ShapeMismatch("rms_norm x is empty");
+        assert_eq!(rms_norm(&[], &[], 1e-6), Err(empty));
+        let short = MtpError::ShapeMismatch("rms_norm gain");
+        assert_eq!(rms_norm(&x, &[1.0], 1e-6), Err(short));
+        let nan_x = MtpError::NonFinite("rms_norm x");
+        assert_eq!(rms_norm(&[f32::NAN, 4.0], &g, 1e-6), Err(nan_x));
+        let inf_gain = MtpError::NonFinite("rms_norm gain");
+        assert_eq!(rms_norm(&x, &[f32::INFINITY, 1.0], 1e-6), Err(inf_gain));
+        let bad_eps = MtpError::InvalidConfig("rms_norm eps must be finite and > 0");
+        for eps in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(rms_norm(&x, &g, eps), Err(bad_eps.clone()));
         }
     }
 }
