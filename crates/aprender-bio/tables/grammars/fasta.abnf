@@ -12,6 +12,9 @@
 ; (">a \nAC\n") and a space directly after ">" ("> a\nAC\n") as FASTA_WHITESPACE (each
 ; tested). A description that starts with a space after the separating one
 ; (">a<SP><SP>b") is accepted by the reader and not by this grammar (tested).
+; Narrowing: a sequence line holds ASCII letters, "*" and "-" only (seq-byte); digits and
+; "." are excluded. The reader refuses them as FASTA_SEQUENCE_BYTE (tested with "A1" and
+; "A."), and accepts "*" and "-" (tested), so the two agree.
 ; Writer-only refusals, not reader rules and not in this grammar: FASTA_LINE_WIDTH for a
 ; wrap width of 0 and FASTA_EMPTY_DESCRIPTION for a record with Some("") as description.
 ; Both come from format_records (tested).

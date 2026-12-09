@@ -15,7 +15,14 @@
 ; Line kinds: the reader parses "###", "##x", "# c" and a feature line each as its own
 ; kind (tested). This grammar has no input that matches two of the four line kinds (tested
 ; for every kind by the no-overlap test): a directive name starts with a letter or digit,
-; a comment has no second "#", and a seqid never starts with "#".
+; only the SECOND character of a comment is restricted (it is not "#", so a comment never
+; starts with "##"; a later "#" is allowed, tested with "# a#b"), and a seqid never starts
+; with "#".
+; Widening, grammar side: an attribute value may start or end with a space and may be only
+; spaces, and the arguments of a directive are any printable text, including nothing after
+; a trailing space. The reader accepts all of these (each tested: "ID= a", "ID=a ", "ID= ",
+; "##x ", "##x a b"). For "##sequence-region" the reader refuses extra text or a trailing
+; space as GFF_INVALID_SEQUENCE_REGION, which this grammar accepts (tested).
 ; A comment-line has no HTAB, because the reader refuses a control character in a comment
 ; (tested with "#<TAB>x" as GFF_FIELD_CONTROL). A seqid does not start with ">" because the
 ; reader refuses it (tested); a seqid does not start with "#" because a line that starts

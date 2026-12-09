@@ -12,7 +12,8 @@
 //!   or a test below. A source citation is a pointer, not an executed check.
 //! * One test per line-structured format (BED, GFF3, SAM, VCF) takes complete lines of
 //!   every line kind, derives candidate lines from them and requires each candidate to
-//!   match at most one line-kind rule, with every kind reached.
+//!   match at most one line-kind rule. Every kind is reached because each seed is required
+//!   to match its own rule. The candidates are not every short string: see `candidates`.
 
 mod matcher;
 mod witnesses;
@@ -375,7 +376,23 @@ fn gff3_grammar_and_reader_verdicts() {
             acc("#"),
             acc("# note"),
             acc("#note"),
+            acc("# a#b"),
+            acc("##x "),
+            acc("##x a b"),
             acc(feature("ID=a")),
+            acc(feature("ID= a")),
+            acc(feature("ID=a ")),
+            acc(feature("ID= ")),
+            grammar_only(
+                "##sequence-region chr1 1 9 x",
+                "GFF_INVALID_SEQUENCE_REGION",
+                "the grammar takes any directive text; the reader checks the sequence-region arguments",
+            ),
+            grammar_only(
+                "##sequence-region chr1 1 9 ",
+                "GFF_INVALID_SEQUENCE_REGION",
+                "the grammar takes any directive text; the reader checks the sequence-region arguments",
+            ),
             acc(line("a#b")),
             acc(line("a>b")),
             rej("##", "GFF_INVALID_DIRECTIVE"),
@@ -685,6 +702,10 @@ fn sam_grammar_and_reader_verdicts() {
             acc(sam_with(1, "007")),
             acc(sam_with(5, "5M2I")),
             acc(sam_with(8, "+5")),
+            acc(sam_with(3, "2147483647")),
+            acc(sam_with(7, "2147483647")),
+            acc(sam_with(8, "2147483647")),
+            acc(sam_with(8, "-2147483647")),
             acc(sam_with(10, "*")),
             acc(format!("{SAM_REC}\tNM:i:+5\n")),
             rej("@hd\tVN:1.6\n", "SAM_INVALID_HEADER_TYPE"),
@@ -752,6 +773,10 @@ fn fastq_grammar_and_reader_verdicts() {
         &[
             acc("@r1 desc\nA\n+\nI\n"),
             acc("@r1\nA\n+r1\nI\n"),
+            rej("@r1\nA1\n+\nII\n", "FASTQ_SEQUENCE_BYTE"),
+            rej("@r1\nA*\n+\nII\n", "FASTQ_SEQUENCE_BYTE"),
+            rej("@r1\nA-\n+\nII\n", "FASTQ_SEQUENCE_BYTE"),
+            rej("@r1\nA.\n+\nII\n", "FASTQ_SEQUENCE_BYTE"),
             rej("@r1 \nA\n+\nI\n", "FASTQ_WHITESPACE"),
             rej("@ r1\nA\n+\nI\n", "FASTQ_WHITESPACE"),
             rej("@r1\nA\n+\nI I\n", "FASTQ_WHITESPACE"),
@@ -775,6 +800,9 @@ fn fasta_grammar_and_reader_verdicts() {
             acc(">a b\nAC\n"),
             acc(">a b  c\nAC\n"),
             acc(">a\nAC\nGT\n"),
+            acc(">a\nA*-\n"),
+            rej(">a\nA1\n", "FASTA_SEQUENCE_BYTE"),
+            rej(">a\nA.\n", "FASTA_SEQUENCE_BYTE"),
             acc(""),
             rej(">a\n", "FASTA_EMPTY_SEQUENCE"),
             rej("> a\nAC\n", "FASTA_WHITESPACE"),
@@ -877,7 +905,10 @@ fn strings_over(alphabet: &[char], max: usize) -> Vec<String> {
 /// Candidate lines derived from complete lines of every kind: the lines themselves, every
 /// one-character insertion, substitution and deletion, every prefix of up to 12 characters
 /// of one line joined to every suffix of another (or of itself), and every string of up to
-/// 3 characters over the alphabet joined to a suffix starting at character 0 to 3.
+/// 3 characters over the alphabet joined to a suffix starting at character 0 to 3. The
+/// suffix is empty only for a seed of at most 3 characters, so a bare short string over the
+/// alphabet is a candidate only for the gff3 seeds "###" and "#" and the bed seed "#c"; other
+/// bare strings are prefixes of seeds. This is not a search of every string of 3 characters.
 fn candidates(lines: &[&str]) -> BTreeSet<String> {
     let alphabet = ['#', '>', '@', 'x', '\t', ' ', '=', '1'];
     let heads = strings_over(&alphabet, 3);
@@ -940,8 +971,8 @@ fn kinds(g: &Grammar, rules: &[&str], line: &str) -> Vec<String> {
 }
 
 /// `seeds` are `(line-kind rule, complete line of that kind)`. Each seed must match its own
-/// rule and no other, every candidate derived from the seeds must match at most one rule,
-/// and the search must reach every rule.
+/// rule and no other (this is what shows every line kind is reached), and every candidate
+/// derived from the seeds must match at most one rule.
 fn line_kinds_never_overlap(name: &str, source: &str, seeds: &[(&str, &str)]) {
     let g = load(source);
     let mut rules: Vec<&str> = Vec::new();
@@ -958,17 +989,10 @@ fn line_kinds_never_overlap(name: &str, source: &str, seeds: &[(&str, &str)]) {
         );
     }
     let lines: Vec<&str> = seeds.iter().map(|(_, line)| *line).collect();
-    let mut seen = BTreeSet::new();
     for line in candidates(&lines) {
         let hit = kinds(&g, &rules, &line);
         assert!(hit.len() <= 1, "{name}: {line:?} matches {hit:?}");
-        seen.extend(hit);
     }
-    assert_eq!(
-        seen,
-        strs(&rules),
-        "{name}: the search must reach every line kind"
-    );
 }
 
 #[test]

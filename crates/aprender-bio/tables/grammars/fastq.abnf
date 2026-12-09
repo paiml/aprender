@@ -8,6 +8,9 @@
 ; bytes are equal (the fields of FastqRecord, fastq.rs:10-14).
 ; Narrowing: this grammar writes LF after every line. The reader also accepts a
 ; missing final LF at end of file (tested).
+; Narrowing: a sequence line holds ASCII letters only (seq-line = 1*ALPHA); digits and
+; "*", "-" and "." are excluded. The reader refuses each of them as FASTQ_SEQUENCE_BYTE
+; (tested with "A1", "A*", "A-" and "A."), so the two agree.
 ; The reader refuses a header with a leading or trailing space as FASTQ_WHITESPACE (each
 ; tested) and a space in the quality line (tested). It refuses a separator that is not
 ; "+" or "+" followed by the header name as FASTQ_SEPARATOR (tested with "+x"; this grammar

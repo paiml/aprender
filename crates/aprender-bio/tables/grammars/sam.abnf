@@ -113,7 +113,8 @@
 ;     fields: tlen
 ;     predicate: handwritten
 ;     message: TLEN is outside the signed 32-bit range [-2147483647, 2147483647]
-;     fixture: TLEN -2147483648
+;     fixture: TLEN -2147483648, one below the lower bound; the bounds themselves are
+;     accepted (tested: TLEN -2147483647 and 2147483647, POS and PNEXT 2147483647)
 
 sam-file        = *( header-line LF ) *( alignment-line LF )
 header-line     = hd-line / sq-line / rg-line / pg-line / co-line
