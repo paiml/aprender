@@ -105,7 +105,8 @@ fn qwen35_turn(
             turn.prefill_started,
             turn.prefill_ended,
             decode_ended,
-        ),
+        )
+        .with_reused(turn.reused),
     })
 }
 
@@ -158,11 +159,12 @@ fn spawn_streaming_generate(
         );
         match result {
             Ok((turn, decode_ended)) => {
-                let _ = timing_tx.send(crate::api::PhaseTimings::from_marks(
+                let phases = crate::api::PhaseTimings::from_marks(
                     turn.prefill_started,
                     turn.prefill_ended,
                     decode_ended,
-                ));
+                );
+                let _ = timing_tx.send(phases.with_reused(turn.reused));
             },
             Err(e) => {
                 let _ = tx.blocking_send(Err(e));

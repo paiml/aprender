@@ -13,10 +13,12 @@ use serde_json::Value;
 /// about GGML dim order.
 const DIM: usize = 256;
 const Q4K_ROW_BYTES: usize = 144;
+const Q6K_ROW_BYTES: usize = 210;
 
 /// A one-layer llama whose every projection is Q4_K, written by aprender's own GGUF
 /// writer: the dense loader accepts it, and the modal projection qtype is `Q4_K`.
-fn tiny_q4k_llama() -> Vec<u8> {
+/// The tensors named in `q6k` are Q6_K instead.
+fn tiny_q4k_llama(q6k: &[&str]) -> Vec<u8> {
     use aprender::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, GgufValue};
 
     let f32_tensor = |name: &str, shape: Vec<u64>| {
@@ -28,11 +30,18 @@ fn tiny_q4k_llama() -> Vec<u8> {
             data: 1.0f32.to_le_bytes().repeat(n as usize),
         }
     };
-    let q4k = |name: &str| GgufTensor {
-        name: name.to_string(),
-        shape: vec![DIM as u64, DIM as u64],
-        dtype: GgmlType::Q4K,
-        data: vec![0u8; DIM * Q4K_ROW_BYTES],
+    let quantized = |name: &str| {
+        let (dtype, row) = if q6k.contains(&name) {
+            (GgmlType::Q6K, Q6K_ROW_BYTES)
+        } else {
+            (GgmlType::Q4K, Q4K_ROW_BYTES)
+        };
+        GgufTensor {
+            name: format!("blk.0.{name}.weight"),
+            shape: vec![DIM as u64, DIM as u64],
+            dtype,
+            data: vec![0u8; DIM * row],
+        }
     };
     let mut tensors = vec![
         f32_tensor("token_embd.weight", vec![DIM as u64, DIM as u64]),
@@ -43,7 +52,7 @@ fn tiny_q4k_llama() -> Vec<u8> {
     for p in [
         "attn_q", "attn_k", "attn_v", "attn_output", "ffn_up", "ffn_down", "ffn_gate",
     ] {
-        tensors.push(q4k(&format!("blk.0.{p}.weight")));
+        tensors.push(quantized(p));
     }
     let u32_key = |k: &str, v: u32| (format!("llama.{k}"), GgufValue::Uint32(v));
     let metadata = vec![
@@ -79,8 +88,12 @@ pub(super) struct Fixture {
 }
 
 pub(super) fn fixture() -> Fixture {
+    fixture_with(&[])
+}
+
+fn fixture_with(q6k: &[&str]) -> Fixture {
     let file = tempfile::NamedTempFile::with_suffix(".gguf").expect("temp file");
-    std::fs::write(file.path(), tiny_q4k_llama()).expect("write");
+    std::fs::write(file.path(), tiny_q4k_llama(q6k)).expect("write");
     let mapped = std::sync::Arc::new(
         realizar::gguf::MappedGGUFModel::from_path(file.path()).expect("map the GGUF"),
     );
@@ -160,6 +173,35 @@ fn cpu_route_tags_carry_the_file_quantization_and_health_says_cpu_sp13() {
     assert_eq!(details["family"], "llama", "{tags}");
     assert_eq!(health["compute_mode"], "cpu", "{health}");
     assert_eq!(ec["compute_class"], health["compute_mode"], "{ec} vs {health}");
+}
+
+/// SP-13: the mix llama.cpp and Ollama call `Q4_K_M` -- Q4_K projections with Q6_K in
+/// `attn_v` / `ffn_down` -- is named so on `/api/tags`. Q6_K elsewhere is not that mix.
+#[test]
+fn tags_name_the_q4_k_m_mix_from_the_tensors() {
+    for (q6k, qtype, mix) in [
+        (&["ffn_down"][..], "Q4_K", "Q4_K_M"),
+        (&["attn_v"][..], "Q4_K", "Q4_K_M"),
+        (&["attn_q"][..], "Q4_K", "Q4_K"),
+        (&["attn_output", "ffn_up", "ffn_down", "ffn_gate"][..], "Q6_K", "Q6_K"),
+    ] {
+        let f = fixture_with(q6k);
+        let state = build_cpu_gguf_state(
+            f.owned_model(),
+            f.vocab.clone(),
+            Some(f.mapped.clone()),
+            &f.config,
+            None,
+        )
+        .expect("cpu state");
+        let [tags, _, ec]: [Value; 3] = get_all(state, &f.config, &PROBES)
+            .try_into()
+            .expect("three bodies");
+        let level = &tags["models"][0]["details"]["quantization_level"];
+        assert_eq!(level, mix, "{q6k:?}: {tags}");
+        // `/v1/effective-config` keeps naming the modal tensor qtype (#4254).
+        assert_eq!(ec["model"]["quantization"], qtype, "{q6k:?}: {ec}");
+    }
 }
 
 /// Batched-GPU route (`--gpu --batch`): the same measured source reaches `/api/tags`,

@@ -844,6 +844,11 @@ pub struct Timings {
     /// outside a stream, or when the engine did not mark prefill's end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_token_ms: Option<f64>,
+    /// Leading prompt tokens an earlier turn's state already held, out of
+    /// `prompt_n` (SP-13, #6570): llama.cpp's key. Absent when the engine does
+    /// not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_n: Option<usize>,
 }
 
 /// The clock [`Timings`] is measured on.
@@ -869,6 +874,8 @@ pub struct PhaseTimings {
     /// When prefill had chosen the first token (#4954): the handler's anchor
     /// for `first_token_ms`.
     pub prefill_ended: Option<std::time::Instant>,
+    /// Prompt tokens the engine reused instead of prefilling them.
+    pub reused: Option<usize>,
 }
 
 impl PhaseTimings {
@@ -887,7 +894,15 @@ impl PhaseTimings {
             decode_ms: elapsed_ms(prefill_ended, decode_ended),
             prefill_started: Some(prefill_started),
             prefill_ended: Some(prefill_ended),
+            reused: None,
         }
+    }
+
+    /// These timings, with how many prompt tokens the engine reused.
+    #[must_use]
+    pub fn with_reused(mut self, reused: usize) -> Self {
+        self.reused = Some(reused);
+        self
     }
 
     /// [`Self::to_timings`] plus the two TTFT edges only the handler can
@@ -922,12 +937,10 @@ impl PhaseTimings {
     /// read as a measurement.
     #[must_use]
     pub fn to_timings(self, prompt_n: usize, predicted_n: usize) -> Option<Timings> {
-        Some(Timings::from_phases(
-            prompt_n,
-            self.prefill_ms?,
-            predicted_n,
-            self.decode_ms?,
-        ))
+        let mut timings =
+            Timings::from_phases(prompt_n, self.prefill_ms?, predicted_n, self.decode_ms?);
+        timings.cache_n = self.reused;
+        Some(timings)
     }
 }
 
@@ -954,6 +967,7 @@ impl Timings {
             clock: TIMINGS_CLOCK.to_string(),
             load_ms: None,
             first_token_ms: None,
+            cache_n: None,
         }
     }
 }

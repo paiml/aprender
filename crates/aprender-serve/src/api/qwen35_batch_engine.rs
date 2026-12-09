@@ -428,11 +428,12 @@ impl BatchEngine for Qwen35BatchEngine {
                     }
                 }
                 if let Some(tx) = req.timing_tx {
-                    let _ = tx.send(crate::api::PhaseTimings::from_marks(
+                    let phases = crate::api::PhaseTimings::from_marks(
                         turn.prefill_started,
                         turn.prefill_ended,
                         decode_ended,
-                    ));
+                    );
+                    let _ = tx.send(phases.with_reused(turn.reused));
                 }
             },
             Err(e) => {
