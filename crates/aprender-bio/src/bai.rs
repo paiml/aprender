@@ -54,7 +54,8 @@ impl VirtualOffset {
     /// The offset within the decompressed block (`v & 0xFFFF`).
     #[must_use]
     pub fn uoffset(self) -> u16 {
-        u16::try_from(self.0 & 0xFFFF).unwrap_or(0)
+        let [lo, hi, ..] = self.0.to_le_bytes();
+        u16::from_le_bytes([lo, hi])
     }
 }
 
@@ -191,7 +192,7 @@ impl fmt::Display for BaiError {
             ),
             Self::PseudoBin { ref_id, n_chunk } => write!(
                 f,
-                "{code}: reference {ref_id} pseudo-bin {PSEUDO_BIN} must appear once with 2 chunks (got {n_chunk})"
+                "{code}: reference {ref_id} invalid pseudo-bin {PSEUDO_BIN} (reserved for a single metadata entry with 2 chunks, got {n_chunk})"
             ),
             Self::TrailingBytes { extra } => write!(f, "{code}: {extra} bytes follow the index"),
             Self::TooLarge { field } => write!(f, "{code}: {field} does not fit a 32-bit count"),
