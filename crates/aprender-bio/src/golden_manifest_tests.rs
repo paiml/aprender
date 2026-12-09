@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Included under `#[cfg(test)]` from `src/lib.rs`.
 //! BIO-FIXTURES-001: manifested golden fixtures and SHA-256 round-trip suite.
 //!
