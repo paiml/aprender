@@ -28,6 +28,39 @@ pub struct YamlExperiment {
     pub simulation: SimulationConfig,
     /// Falsification criteria (MANDATORY)
     pub falsification: FalsificationConfig,
+    /// Optional hypothesis specification (matches `experiment.schema.json`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hypothesis: Option<HypothesisV2>,
+}
+
+/// Optional hypothesis block in EDD v2 experiment YAML
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HypothesisV2 {
+    /// Null hypothesis to reject
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub null_hypothesis: Option<String>,
+    /// Expected outcome (`"reject"` or `"fail_to_reject"`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_outcome: Option<String>,
+    /// Optional statistical test specification
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statistical_test: Option<StatisticalTestV2>,
+}
+
+/// Optional statistical test configuration inside [`HypothesisV2`]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatisticalTestV2 {
+    /// Type of statistical test
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub test_type: Option<String>,
+    /// Significance level (0..=1)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<f64>,
+    /// Statistical power (0..=1)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<f64>,
 }
 
 /// Simulation configuration - all from YAML
@@ -57,12 +90,15 @@ pub struct FalsificationCriterionV2 {
     /// Criterion identifier
     pub id: String,
     /// Metric to evaluate
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metric: Option<String>,
     /// Threshold value
     pub threshold: f64,
     /// Condition expression
     pub condition: String,
+    /// Optional tolerance for comparison (matches `experiment.schema.json`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<f64>,
     /// Severity level
     #[serde(default = "default_severity")]
     pub severity: String,
@@ -1228,6 +1264,7 @@ falsification:
             metric: None,
             threshold: 0.25,
             condition: "gap < threshold".to_string(),
+            tolerance: None,
             severity: "critical".to_string(),
         };
 
@@ -1245,6 +1282,7 @@ falsification:
             metric: None,
             threshold: 0.25,
             condition: "gap < threshold".to_string(),
+            tolerance: None,
             severity: "critical".to_string(),
         };
 
@@ -1262,6 +1300,7 @@ falsification:
             metric: None,
             threshold: 0.95,
             condition: "accuracy > threshold".to_string(),
+            tolerance: None,
             severity: "major".to_string(),
         };
 
@@ -1280,6 +1319,7 @@ falsification:
                 metric: Some("gap".to_string()),
                 threshold: 0.25,
                 condition: "gap < threshold".to_string(),
+                tolerance: None,
                 severity: "critical".to_string(),
             },
             FalsificationCriterionV2 {
@@ -1287,6 +1327,7 @@ falsification:
                 metric: Some("energy_drift".to_string()),
                 threshold: 1e-9,
                 condition: "drift < threshold".to_string(),
+                tolerance: None,
                 severity: "critical".to_string(),
             },
         ];
@@ -1307,6 +1348,7 @@ falsification:
             metric: Some("gap".to_string()),
             threshold: 0.25,
             condition: "gap < threshold".to_string(),
+            tolerance: None,
             severity: "critical".to_string(),
         }];
 
@@ -1693,6 +1735,7 @@ governing_equation:
             metric: None,
             threshold: 100.0,
             condition: "value equals threshold".to_string(),
+            tolerance: None,
             severity: "major".to_string(),
         };
 
@@ -1717,6 +1760,7 @@ governing_equation:
             metric: None,
             threshold: 0.95,
             condition: "coverage >= threshold".to_string(),
+            tolerance: None,
             severity: "critical".to_string(),
         };
 
@@ -1734,6 +1778,7 @@ governing_equation:
             metric: None,
             threshold: 0.01,
             condition: "error <= threshold".to_string(),
+            tolerance: None,
             severity: "critical".to_string(),
         };
 
@@ -1751,6 +1796,7 @@ governing_equation:
             metric: Some("missing_metric".to_string()),
             threshold: 0.25,
             condition: "gap < threshold".to_string(),
+            tolerance: None,
             severity: "critical".to_string(),
         }];
 
@@ -1829,38 +1875,83 @@ falsification:
       metric: "gap"
       threshold: 0.25
       condition: "gap < threshold"
+      tolerance: 0.01
       severity: "critical"
+hypothesis:
+  null_hypothesis: "gap >= 0.25"
+  expected_outcome: "reject"
+  statistical_test:
+    type: "t_test"
+    alpha: 0.05
+    power: 0.8
 "#;
         let mut valid_file = NamedTempFile::new().unwrap();
         valid_file.write_all(valid_yaml.as_bytes()).unwrap();
-        assert!(load_yaml_experiment(valid_file.path()).is_ok());
+        let loaded = load_yaml_experiment(valid_file.path())
+            .expect("valid EDD v2 YAML with hypothesis and tolerance must load");
         assert!(validate_experiment_yaml(valid_yaml).is_ok());
+        assert_eq!(loaded.falsification.criteria[0].tolerance, Some(0.01));
+        let hyp = loaded.hypothesis.as_ref().expect("hypothesis parsed");
+        assert_eq!(hyp.expected_outcome.as_deref(), Some("reject"));
+        let st = hyp
+            .statistical_test
+            .as_ref()
+            .expect("statistical_test parsed");
+        assert_eq!(st.test_type.as_deref(), Some("t_test"));
+        assert_eq!(st.alpha, Some(0.05));
+        assert_eq!(st.power, Some(0.8));
 
-        // Planted defect (NB-SIM-003): one unknown key at root, simulation, falsification,
-        // or criterion level must be refused by BOTH load_yaml_experiment AND
-        // validate_experiment_yaml.
-        let exp_cases: &[(&str, &str)] = &[
+        // Round-trip: Serialize output must re-load and re-validate under deny_unknown_fields.
+        let serialized = serde_yaml::to_string(&loaded).expect("serialize YamlExperiment");
+        let mut rt_file = NamedTempFile::new().unwrap();
+        rt_file.write_all(serialized.as_bytes()).unwrap();
+        assert!(load_yaml_experiment(rt_file.path()).is_ok());
+        assert!(validate_experiment_yaml(&serialized).is_ok());
+
+        // Planted defect (NB-SIM-003): mutate the complete valid document by injecting one
+        // `extra_key` at each object level; BOTH load_yaml_experiment AND
+        // validate_experiment_yaml must refuse it and name `extra_key`.
+        let exp_cases: &[(&str, &str, &str)] = &[
             (
                 "root",
-                "id: \"TSP-001\"\nseed: 42\nemc_ref: \"opt/tsp\"\nextra_key: 1\nsimulation:\n  type: \"tsp\"\nfalsification:\n  criteria:\n    - id: \"gap\"\n      threshold: 0.25\n      condition: \"gap < threshold\"\n",
+                "emc_ref: \"optimization/tsp_grasp\"\n",
+                "emc_ref: \"optimization/tsp_grasp\"\nextra_key: 1\n",
             ),
             (
                 "simulation",
-                "id: \"TSP-001\"\nseed: 42\nemc_ref: \"opt/tsp\"\nsimulation:\n  type: \"tsp\"\n  extra_key: 1\nfalsification:\n  criteria:\n    - id: \"gap\"\n      threshold: 0.25\n      condition: \"gap < threshold\"\n",
+                "  type: \"tsp_grasp\"\n",
+                "  type: \"tsp_grasp\"\n  extra_key: 1\n",
             ),
             (
                 "falsification",
-                "id: \"TSP-001\"\nseed: 42\nemc_ref: \"opt/tsp\"\nsimulation:\n  type: \"tsp\"\nfalsification:\n  extra_key: 1\n  criteria:\n    - id: \"gap\"\n      threshold: 0.25\n      condition: \"gap < threshold\"\n",
+                "falsification:\n",
+                "falsification:\n  extra_key: 1\n",
             ),
             (
                 "falsification.criteria[0]",
-                "id: \"TSP-001\"\nseed: 42\nemc_ref: \"opt/tsp\"\nsimulation:\n  type: \"tsp\"\nfalsification:\n  criteria:\n    - id: \"gap\"\n      threshold: 0.25\n      condition: \"gap < threshold\"\n      extra_key: 1\n",
+                "      severity: \"critical\"\n",
+                "      severity: \"critical\"\n      extra_key: 1\n",
+            ),
+            (
+                "hypothesis",
+                "  expected_outcome: \"reject\"\n",
+                "  expected_outcome: \"reject\"\n  extra_key: 1\n",
+            ),
+            (
+                "hypothesis.statistical_test",
+                "    power: 0.8\n",
+                "    power: 0.8\n    extra_key: 1\n",
             ),
         ];
 
-        for (level, yaml) in exp_cases {
+        for (level, needle, replacement) in exp_cases {
+            assert!(
+                valid_yaml.contains(needle),
+                "test setup bug: needle missing for {level}"
+            );
+            let mutated = valid_yaml.replacen(needle, replacement, 1);
             let mut file = NamedTempFile::new().unwrap();
-            file.write_all(yaml.as_bytes()).unwrap();
+            file.write_all(mutated.as_bytes()).unwrap();
             let load_err = load_yaml_experiment(file.path()).expect_err(&format!(
                 "load_yaml_experiment accepted extra_key at {level}"
             ));
@@ -1868,46 +1959,16 @@ falsification:
                 matches!(load_err, YamlLoadError::ParseError(ref m) if m.contains("extra_key")),
                 "load_yaml_experiment error at {level} should be ParseError naming extra_key, got: {load_err}"
             );
-            let schema_err = validate_experiment_yaml(yaml).expect_err(&format!(
+            let schema_err = validate_experiment_yaml(&mutated).expect_err(&format!(
                 "validate_experiment_yaml accepted extra_key at {level}"
             ));
             assert!(
-                matches!(schema_err, SchemaValidationError::ValidationFailed(_)),
-                "validate_experiment_yaml error at {level} should be ValidationFailed, got: {schema_err}"
-            );
-        }
-
-        // Schema accepts valid hypothesis + statistical_test, and refuses unknown keys inside either.
-        let stat_test_valid = r#"
-id: "TSP-001"
-seed: 42
-emc_ref: "opt/tsp"
-simulation:
-  type: "tsp"
-falsification:
-  criteria:
-    - id: "gap"
-      threshold: 0.25
-      condition: "gap < threshold"
-hypothesis:
-  null_hypothesis: "gap >= 0.25"
-  expected_outcome: "reject"
-  statistical_test:
-    type: "t_test"
-    alpha: 0.05
-"#;
-        assert!(validate_experiment_yaml(stat_test_valid).is_ok());
-        for (label, extra) in [
-            ("hypothesis", "  extra_key: 1\n"),
-            ("hypothesis.statistical_test", "    extra_key: 1\n"),
-        ] {
-            let mutated = format!("{stat_test_valid}{extra}");
-            assert!(
                 matches!(
-                    validate_experiment_yaml(&mutated),
-                    Err(SchemaValidationError::ValidationFailed(_))
+                    schema_err,
+                    SchemaValidationError::ValidationFailed(ref errs)
+                        if errs.iter().any(|e| e.contains("extra_key"))
                 ),
-                "validate_experiment_yaml accepted extra_key at {label}"
+                "validate_experiment_yaml error at {level} should be ValidationFailed naming extra_key, got: {schema_err}"
             );
         }
     }
@@ -1932,6 +1993,10 @@ outputs:
             serde_yaml::from_str(valid_replay).expect("valid ReplayFile must load");
         assert_eq!(parsed.seed, 42);
         assert_eq!(parsed.timeline.len(), 1);
+        let replay_rt = serde_yaml::to_string(&parsed).expect("serialize ReplayFile");
+        let parsed_rt: ReplayFile =
+            serde_yaml::from_str(&replay_rt).expect("ReplayFile round-trip must load");
+        assert_eq!(parsed_rt.seed, 42);
 
         let replay_cases: &[(&str, &str)] = &[
             (

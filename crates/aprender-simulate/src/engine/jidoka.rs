@@ -1614,6 +1614,49 @@ mod tests {
         assert!(ViolationSeverity::Warning < ViolationSeverity::Critical);
         assert!(ViolationSeverity::Critical < ViolationSeverity::Fatal);
     }
+
+    #[test]
+    fn test_check_vec3_slice_finite_direct() {
+        assert!(check_vec3_slice_finite("positions", &[]).is_ok());
+        assert!(check_vec3_slice_finite("positions", &[Vec3::new(1.0, -2.0, 3.0)]).is_ok());
+
+        let cases = [
+            ("positions", Vec3::new(f64::NAN, 0.0, 0.0), "positions[1].x"),
+            (
+                "positions",
+                Vec3::new(0.0, f64::INFINITY, 0.0),
+                "positions[1].y",
+            ),
+            (
+                "positions",
+                Vec3::new(0.0, 0.0, f64::NEG_INFINITY),
+                "positions[1].z",
+            ),
+            (
+                "velocities",
+                Vec3::new(f64::INFINITY, 0.0, 0.0),
+                "velocities[1].x",
+            ),
+            (
+                "velocities",
+                Vec3::new(0.0, f64::NAN, 0.0),
+                "velocities[1].y",
+            ),
+            (
+                "velocities",
+                Vec3::new(0.0, 0.0, f64::NAN),
+                "velocities[1].z",
+            ),
+        ];
+        for (label, bad, expected_loc) in cases {
+            let err = check_vec3_slice_finite(label, &[Vec3::zero(), bad])
+                .expect_err("non-finite component must fail");
+            assert!(
+                matches!(err, SimError::NonFiniteValue { ref location } if location == expected_loc),
+                "expected NonFiniteValue({expected_loc}), got {err:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

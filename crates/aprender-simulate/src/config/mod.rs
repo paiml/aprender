@@ -1596,6 +1596,17 @@ falsification:
         assert_eq!(parsed.reproducibility.seed, 42);
         assert_eq!(parsed.simulation.name, "two-body");
 
+        // Round-trip: Serialize output must re-parse cleanly under deny_unknown_fields.
+        let serialized = serde_yaml::to_string(&parsed).expect("serialize SimConfig");
+        let round_tripped =
+            SimConfig::from_yaml(&serialized).expect("SimConfig round-trip must load");
+        assert_eq!(round_tripped.reproducibility.seed, 42);
+        assert_eq!(round_tripped.simulation.name, "two-body");
+        assert_eq!(
+            round_tripped.jidoka.severity_classifier.warning_fraction,
+            0.8
+        );
+
         // Planted defect (NB-SIM-003): one unknown key at root or inside any nested struct
         // must be refused by SimConfig::from_yaml, naming the unknown field.
         let cases: &[(&str, &str)] = &[
