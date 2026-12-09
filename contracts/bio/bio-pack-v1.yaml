@@ -1,0 +1,39 @@
+# Contract BIO-PACK-001: nucleotide packing round-trip over the full IUPAC and case spectrum.
+# Source: docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md (Part I, section 8.3)
+
+contract_id: BIO-PACK-001
+version: 1.0.0
+status: PROPOSED
+statement: "unpack(pack(seq)) equals seq across the full IUPAC and case spectrum"
+checked_by: "proptest round-trip and bounded Kani harness"
+planted_defect: "A packer that upper-cases its input"
+spec_ref: "docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md#8.3"
+bound_modules:
+  - crates/aprender-bio/src/seq.rs
+
+metadata:
+  version: "1.0.0"
+  created: "2026-12-09"
+  author: "PAIML Engineering"
+  kind: "schema"
+  layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
+  description: "Packing is lossless, including IUPAC ambiguity codes and lowercase bases."
+
+equations:
+  pack_roundtrip:
+    description: "Packing is a left inverse of unpacking"
+    formula: "unpack(pack(seq)) == seq for every seq over the IUPAC alphabet, both cases"
+
+falsification_tests:
+  - id: FALSIFY-BIO-PACK-001
+    description: "Property round-trip over random IUPAC and mixed-case sequences"
+    test: "planted: packer upper-cases its input; proptest round-trip must go red"
+    prediction: "a lowercase input does not survive pack then unpack"
+    if_fails: "Case information is lost in packing"
+  - id: FALSIFY-BIO-PACK-002
+    description: "Bounded Kani harness covers every symbol of the alphabet"
+    test: "Kani harness over the packed symbol range"
+    prediction: "unpack(pack(c)) == c for every symbol c"
+    if_fails: "A symbol is mapped to another symbol"
