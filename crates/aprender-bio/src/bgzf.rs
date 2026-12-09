@@ -765,17 +765,25 @@ pub mod deflate {
             push_msb(u64::from(b'a') + 48, 8, &mut bits, &mut nbits); // literal 'a'
             push_msb(1, 7, &mut bits, &mut nbits); // sym 257 (length 3, 0 extra bits)
             push_msb(0, 5, &mut bits, &mut nbits); // dist sym 0 (distance 1, 0 extra bits)
+            let no_eob_bytes = (nbits as usize).div_ceil(8);
+            let fixed_lz77_no_eob = bits.to_le_bytes();
+            let fixed_lz77_no_eob = &fixed_lz77_no_eob[..no_eob_bytes];
             push_msb(0, 7, &mut bits, &mut nbits); // sym 256 (EOB)
             let nbytes = (nbits as usize).div_ceil(8);
-            let fixed_lz77 = &bits.to_le_bytes()[..nbytes];
+            let fixed_lz77 = bits.to_le_bytes();
+            let fixed_lz77 = &fixed_lz77[..nbytes];
             assert_eq!(inflate(fixed_lz77, 16), Ok(b"aaaa".to_vec()));
 
-            // 3. Output limit check inside Huffman symbol loop (`codes`).
+            // 3. Output limit check inside Huffman symbol loop (`codes`): both streams lack EOB
+            //    so without the inner check they would reach EOF and return `BGZF_DEFLATE_TRUNCATED`.
+            let hello_no_eob = &[0xcb, 0x48, 0xcd, 0xc9, 0xc9];
+            assert_eq!(inflate(hello_no_eob, 16), Err("BGZF_DEFLATE_TRUNCATED"));
+            assert_eq!(inflate(hello_no_eob, 3), Err("BGZF_BLOCK_OVERSIZE"));
             assert_eq!(
-                inflate(&[0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00], 3),
-                Err("BGZF_BLOCK_OVERSIZE")
+                inflate(fixed_lz77_no_eob, 16),
+                Err("BGZF_DEFLATE_TRUNCATED")
             );
-            assert_eq!(inflate(fixed_lz77, 3), Err("BGZF_BLOCK_OVERSIZE"));
+            assert_eq!(inflate(fixed_lz77_no_eob, 3), Err("BGZF_BLOCK_OVERSIZE"));
         }
 
         #[test]
