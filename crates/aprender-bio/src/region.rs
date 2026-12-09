@@ -153,9 +153,14 @@ impl Region {
     ///
     /// # Errors
     ///
-    /// Returns [`RegionError::PastU32`] when `start` or `end` does not fit in `u32`.
+    /// Returns [`RegionError::PastU32`] when `start` or `end` does not fit in `u32`,
+    /// or when `start == u32::MAX`: that is 1-based `2^32`, past the 32-bit range,
+    /// and an open end would otherwise collapse to the empty range `[MAX, MAX)`.
     pub fn to_u32_range(&self) -> Result<(u32, u32), RegionError> {
         let beg = u32::try_from(self.start).map_err(|_| RegionError::PastU32)?;
+        if beg == u32::MAX {
+            return Err(RegionError::PastU32);
+        }
         let end = match self.end {
             Some(end) => u32::try_from(end).map_err(|_| RegionError::PastU32)?,
             None => u32::MAX,
@@ -320,6 +325,28 @@ mod tests {
         assert_eq!(wide.to_u32_range(), Err(RegionError::PastU32));
         let wide_end = region("chr1", 0, Some(u64::from(u32::MAX) + 1));
         assert_eq!(wide_end.to_u32_range(), Err(RegionError::PastU32));
+    }
+
+    #[test]
+    fn open_end_at_2_pow_32_is_refused_not_collapsed() {
+        // 1-based 4294967296 is 0-based u32::MAX: past the 32-bit range.
+        assert_eq!(
+            ok(parse_region("chr1:4294967296")).to_u32_range(),
+            Err(RegionError::PastU32)
+        );
+        assert_eq!(
+            ok(parse_region("chr1:4294967296-")).to_u32_range(),
+            Err(RegionError::PastU32)
+        );
+    }
+
+    #[test]
+    fn last_1_based_u32_position_keeps_an_open_end() {
+        // 1-based 4294967295 is 0-based u32::MAX - 1: the last in-range start.
+        assert_eq!(
+            ok(ok(parse_region("chr1:4294967295")).to_u32_range()),
+            (u32::MAX - 1, u32::MAX)
+        );
     }
 
     #[test]
