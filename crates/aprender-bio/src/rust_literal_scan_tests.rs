@@ -15,7 +15,9 @@
 //!   and lifetimes (`'a`, `'static`), which are never string starts;
 //! - one `#[cfg(test)]` attribute, written exactly so, directly followed by
 //!   optional `pub` / `pub(..)` and an inline `mod name { .. }`; the whole mod
-//!   is skipped, with braces inside strings, chars and comments not counted;
+//!   is skipped, with braces inside strings, chars and comments not counted,
+//!   and a comment between `mod name` and its `{` (even one holding `;` or `{`)
+//!   stepped over;
 //! - an unterminated string, raw string, block comment, char escape or test
 //!   mod brace is an `Err`; a `//` comment at end of input needs no newline.
 //!
@@ -28,8 +30,6 @@
 //! - `#[cfg(test)]` on anything but an inline mod (an item, a `mod x;`, or an
 //!   attribute or comment between the marker and the `mod`): `Err`, because
 //!   the scanner cannot tell what code it would be hiding;
-//! - a comment between `mod name` and its `{` that contains `;` or `{`: an `Err`
-//!   (with a misleading message, never a silent skip);
 //! - escapes are not decoded: `\x`, `\u{..}` and a string-continuation
 //!   backslash only turn into a space as described above;
 //! - whether an `r` starts a raw string is judged from the previous one or two
@@ -199,7 +199,8 @@ fn mod_body_start(b: &[char], i: usize) -> Result<usize, String> {
         if b[i] == ';' {
             return Err("a #[cfg(test)] mod has no inline body".to_string());
         }
-        i += 1;
+        // A comment before the `{` may hold `;` or `{`: step over it whole.
+        i = if b[i] == '/' { step(b, i)?.0 } else { i + 1 };
     }
     Ok(i)
 }
@@ -475,21 +476,28 @@ mod tests {
     }
 
     #[test]
-    fn macro_bodies_and_comment_gaps_before_the_brace_are_pinned() {
+    fn comment_gaps_before_the_brace_are_stepped_over() {
+        for gap in ["/* ; */", "/* { */", "// ;\n", "// {\n", "/* /* { */ ; */"] {
+            let src = format!("#[cfg(test)] mod t {gap} {{ \"hidden\"; }} \"kept\";");
+            assert_eq!(lits(&src), ["kept"], "{gap:?}");
+            // Inside an enclosing block, no closing `}` may supply a missing balance.
+            let src =
+                format!("mod outer {{ #[cfg(test)] mod t {gap} {{ }} fn x() {{ \"kept\"; }} }}");
+            assert_eq!(lits(&src), ["kept"], "{gap:?}");
+        }
+        // A comment that never ends is refused, not skipped.
+        assert_eq!(
+            err("#[cfg(test)] mod t /* { "),
+            "unterminated block comment"
+        );
+    }
+
+    #[test]
+    fn macro_bodies_and_macro_arguments_are_read_as_plain_code() {
         // A literal in a macro body counts as production code.
         assert_eq!(
             lits("macro_rules! m { () => { \"in_macro\" } }"),
             ["in_macro"]
-        );
-        // A `;` in a comment between `mod name` and `{` is read as "no body".
-        assert_eq!(
-            err("#[cfg(test)] mod t /* ; */ { }"),
-            "a #[cfg(test)] mod has no inline body"
-        );
-        // A `{` in that comment is taken as the body start, so the braces never balance.
-        assert_eq!(
-            err("#[cfg(test)] mod t /* { */ { \"hidden\"; } \"kept\";"),
-            "a #[cfg(test)] mod is never closed"
         );
         // Macro arguments are read as plain literals: the path given to `include!` /
         // `include_str!` counts and the file is not read; `concat!` is not joined.
