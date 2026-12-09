@@ -269,13 +269,25 @@ pub fn mtp_step_forward(
     Ok(logits)
 }
 
-/// Outcome of checking one MTP draft position against the main model's logits.
+/// Outcome of checking one draft position against one target row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MtpDraftVerdict {
-    /// True when the draft's greedy token equals the main model's greedy token.
-    pub accepted: bool,
-    /// The main model's greedy token: the draft token when accepted, the correction when not.
-    pub token: usize,
+struct RowVerdict {
+    /// True when the draft token equals the target row's greedy token.
+    accepted: bool,
+    /// The target's greedy token: the draft token when accepted, the correction when not.
+    token: usize,
+}
+
+/// Outcome of verifying K draft tokens against K + 1 target rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MtpVerifyOutcome {
+    /// Draft tokens accepted before the first mismatch; all K when none mismatched.
+    pub accepted_draft_count: usize,
+    /// Greedy target tokens: the accepted draft prefix, then the correction at the first
+    /// mismatch or the bonus token after a full accept. Always `accepted_draft_count + 1` long.
+    pub emitted_tokens: Vec<usize>,
+    /// Index of the first draft token that disagreed with the target, if any.
+    pub first_mismatch: Option<usize>,
 }
 
 /// Index of the first maximal element. Ties resolve to the lowest index.
@@ -289,36 +301,76 @@ fn argmax_f32(xs: &[f32]) -> usize {
     best
 }
 
-/// Greedy verification of one MTP draft position, following [`verify_mtp_greedy`] for a single
-/// row: the draft token is the argmax of `draft_logits`, the target token is the argmax of
-/// `target_logits`, and the draft is accepted when the two agree. The accepted token is always
-/// the target's token, which is the draft token on accept and the correction on reject.
-///
-/// Tie rule: both argmaxes take the lowest index among equal maxima, so a tie on the draft
-/// side and a tie on the target side are each resolved before the comparison.
+/// Checks one draft token against one target row. The row's greedy token is always the one
+/// emitted: the draft token on accept, the correction on reject. Ties take the lowest index.
 ///
 /// # Errors
-/// [`MtpError::ShapeMismatch`] when either slice is empty or the two lengths differ,
-/// and [`MtpError::NonFinite`] for a NaN or infinite element in either slice.
-pub fn verify_mtp_draft(
-    draft_logits: &[f32],
-    target_logits: &[f32],
-) -> Result<MtpDraftVerdict, MtpError> {
-    if draft_logits.is_empty() || target_logits.is_empty() {
+/// [`MtpError::ShapeMismatch`] when the row is empty, and [`MtpError::NonFinite`] for a NaN or
+/// infinite element.
+fn verify_row(draft_token: usize, target_logits: &[f32]) -> Result<RowVerdict, MtpError> {
+    if target_logits.is_empty() {
         return Err(MtpError::ShapeMismatch("verify logits are empty"));
+    }
+    ensure_finite(target_logits, "target_logits")?;
+    let token = argmax_f32(target_logits);
+    Ok(RowVerdict {
+        accepted: draft_token == token,
+        token,
+    })
+}
+
+/// Greedy speculative verification of `K` draft tokens against `K + 1` target logit rows, in one
+/// pass. Row `i` is the target's distribution where draft token `i` was proposed; row `K` is the
+/// bonus position after all drafts. The emitted tokens are exactly what greedy target decoding
+/// produces from the same context, so draft-and-verify matches sequential greedy decoding.
+///
+/// # Errors
+/// [`MtpError::InvalidConfig`] for an empty draft or a zero vocabulary,
+/// [`MtpError::ShapeMismatch`] when the row count is not `K + 1`, a row length is not
+/// `vocab_size`, or a draft token is `>= vocab_size`, and [`MtpError::NonFinite`] for a NaN or
+/// infinite logit in any row.
+pub fn verify_mtp_draft(
+    draft_tokens: &[usize],
+    target_logits: &[&[f32]],
+    vocab_size: usize,
+) -> Result<MtpVerifyOutcome, MtpError> {
+    if vocab_size == 0 {
+        return Err(MtpError::InvalidConfig("vocab_size must be > 0"));
+    }
+    if draft_tokens.is_empty() {
+        return Err(MtpError::InvalidConfig(
+            "draft must contain at least one token",
+        ));
     }
     ensure_len(
         target_logits.len(),
-        draft_logits.len(),
-        "draft and target logits differ in length",
+        draft_tokens.len() + 1,
+        "target_logits rows",
     )?;
-    ensure_finite(draft_logits, "draft_logits")?;
-    ensure_finite(target_logits, "target_logits")?;
-    let draft_token = argmax_f32(draft_logits);
-    let token = argmax_f32(target_logits);
-    Ok(MtpDraftVerdict {
-        accepted: draft_token == token,
-        token,
+    if draft_tokens.iter().any(|&t| t >= vocab_size) {
+        return Err(MtpError::ShapeMismatch("draft token >= vocab_size"));
+    }
+    for &row in target_logits {
+        ensure_len(row.len(), vocab_size, "target_logits row")?;
+        ensure_finite(row, "target_logits")?;
+    }
+    let mut emitted = Vec::with_capacity(draft_tokens.len() + 1);
+    for (i, (&draft, row)) in draft_tokens.iter().zip(target_logits).enumerate() {
+        let verdict = verify_row(draft, row)?;
+        emitted.push(verdict.token);
+        if !verdict.accepted {
+            return Ok(MtpVerifyOutcome {
+                accepted_draft_count: i,
+                emitted_tokens: emitted,
+                first_mismatch: Some(i),
+            });
+        }
+    }
+    emitted.push(argmax_f32(target_logits[draft_tokens.len()]));
+    Ok(MtpVerifyOutcome {
+        accepted_draft_count: draft_tokens.len(),
+        emitted_tokens: emitted,
+        first_mismatch: None,
     })
 }
 
@@ -601,13 +653,12 @@ mod tests {
     }
 
     #[test]
-    fn verify_mtp_draft_accepts_matching_argmax() {
-        // Draft argmax is index 1 (2.0); target argmax is index 1 (0.5). Agreement: accept.
-        let draft = [0.1, 2.0, -1.0];
+    fn verify_row_accepts_matching_argmax() {
+        // Target argmax is index 1 (0.5). Draft token 1 agrees: accept, emit 1.
         let target = [-3.0, 0.5, 0.25];
         assert_eq!(
-            verify_mtp_draft(&draft, &target),
-            Ok(MtpDraftVerdict {
+            verify_row(1, &target),
+            Ok(RowVerdict {
                 accepted: true,
                 token: 1
             })
@@ -615,14 +666,12 @@ mod tests {
     }
 
     #[test]
-    fn verify_mtp_draft_rejects_and_emits_target_token() {
-        // Draft argmax is index 1 (2.0); target argmax is index 0 (4.0). Disagreement: reject,
-        // and the emitted token is the target's correction, index 0.
-        let draft = [0.1, 2.0, -1.0];
+    fn verify_row_rejects_and_emits_target_token() {
+        // Target argmax is index 0 (4.0), draft says 1: reject, emit the correction 0.
         let target = [4.0, 0.5, 0.25];
         assert_eq!(
-            verify_mtp_draft(&draft, &target),
-            Ok(MtpDraftVerdict {
+            verify_row(1, &target),
+            Ok(RowVerdict {
                 accepted: false,
                 token: 0
             })
@@ -630,21 +679,19 @@ mod tests {
     }
 
     #[test]
-    fn verify_mtp_draft_tie_resolves_to_lowest_index() {
-        // Tie rule: the lowest index among equal maxima. Draft [1, 1, 0] has argmax 0.
-        // Target [0.5, 0.5, -2] has argmax 0 as well: both sides agree, accept, token 0.
-        let draft = [1.0, 1.0, 0.0];
+    fn verify_row_tie_resolves_to_lowest_index() {
+        // [0.5, 0.5, -2] has argmax 0 (lowest of the tied maxima): draft 0 accepts.
         assert_eq!(
-            verify_mtp_draft(&draft, &[0.5, 0.5, -2.0]),
-            Ok(MtpDraftVerdict {
+            verify_row(0, &[0.5, 0.5, -2.0]),
+            Ok(RowVerdict {
                 accepted: true,
                 token: 0
             })
         );
-        // Target [0, 2, 2] has argmax 1 (lowest of its two maxima): 0 != 1, reject, token 1.
+        // [0, 2, 2] has argmax 1: draft 0 rejects, correction 1.
         assert_eq!(
-            verify_mtp_draft(&draft, &[0.0, 2.0, 2.0]),
-            Ok(MtpDraftVerdict {
+            verify_row(0, &[0.0, 2.0, 2.0]),
+            Ok(RowVerdict {
                 accepted: false,
                 token: 1
             })
@@ -652,31 +699,159 @@ mod tests {
     }
 
     #[test]
-    fn verify_mtp_draft_refuses_empty_logits() {
-        let empty = MtpError::ShapeMismatch("verify logits are empty");
-        assert_eq!(verify_mtp_draft(&[], &[1.0]), Err(empty.clone()));
-        assert_eq!(verify_mtp_draft(&[1.0], &[]), Err(empty));
-    }
-
-    #[test]
-    fn verify_mtp_draft_refuses_mismatched_lengths() {
-        let mismatch = MtpError::ShapeMismatch("draft and target logits differ in length");
-        assert_eq!(verify_mtp_draft(&[1.0, 2.0], &[1.0]), Err(mismatch.clone()));
-        assert_eq!(verify_mtp_draft(&[1.0], &[1.0, 2.0]), Err(mismatch));
-    }
-
-    #[test]
-    fn verify_mtp_draft_refuses_non_finite_draft() {
+    fn verify_row_refuses_empty_and_non_finite() {
         assert_eq!(
-            verify_mtp_draft(&[f32::NAN, 1.0], &[1.0, 0.0]),
-            Err(MtpError::NonFinite("draft_logits"))
+            verify_row(0, &[]),
+            Err(MtpError::ShapeMismatch("verify logits are empty"))
+        );
+        assert_eq!(
+            verify_row(0, &[f32::INFINITY, 0.0]),
+            Err(MtpError::NonFinite("target_logits"))
         );
     }
 
+    /// Target LM over `V` tokens: the next token depends on the last token and the length.
+    const V: usize = 5;
+    /// Draft length per round.
+    const K: usize = 3;
+
+    fn lm_next(seq: &[usize]) -> usize {
+        let last = seq.last().copied().unwrap_or(0);
+        (last * 7 + seq.len() * 3 + 1) % V
+    }
+
+    /// Logits peaked at `lm_next(seq)`. Every value is an exact small integer in f32.
+    fn lm_logits(seq: &[usize]) -> Vec<f32> {
+        let next = lm_next(seq);
+        (0..V).map(|v| -(v.abs_diff(next) as f32)).collect()
+    }
+
+    /// Sequential greedy decoding: the reference the speculative loop must match bit for bit.
+    fn sequential(start: usize, total: usize) -> Vec<usize> {
+        let mut seq = vec![start];
+        while seq.len() < total + 1 {
+            seq.push(argmax_f32(&lm_logits(&seq)));
+        }
+        seq
+    }
+
+    /// Draft-then-verify decoding. Returns the sequence and the accepted count of each round.
+    fn speculative(
+        start: usize,
+        total: usize,
+        draft: impl Fn(&[usize]) -> Vec<usize>,
+    ) -> (Vec<usize>, Vec<usize>) {
+        let mut seq = vec![start];
+        let mut counts = Vec::new();
+        while seq.len() < total + 1 {
+            let tokens = draft(&seq);
+            let rows: Vec<Vec<f32>> = (0..=tokens.len())
+                .map(|i| {
+                    let mut ctx = seq.clone();
+                    ctx.extend_from_slice(&tokens[..i]);
+                    lm_logits(&ctx)
+                })
+                .collect();
+            let refs: Vec<&[f32]> = rows.iter().map(Vec::as_slice).collect();
+            let out = verify_mtp_draft(&tokens, &refs, V).expect("verify");
+            counts.push(out.accepted_draft_count);
+            for t in out.emitted_tokens {
+                if seq.len() < total + 1 {
+                    seq.push(t);
+                }
+            }
+        }
+        (seq, counts)
+    }
+
+    /// Drafter that proposes the target's own greedy continuation: every position accepts.
+    fn oracle_draft(seq: &[usize]) -> Vec<usize> {
+        let mut ctx = seq.to_vec();
+        (0..K)
+            .map(|_| {
+                let t = argmax_f32(&lm_logits(&ctx));
+                ctx.push(t);
+                t
+            })
+            .collect()
+    }
+
+    /// Falsifier, all-accept: the oracle drafter fills all K positions every round, and the
+    /// draft-and-verify sequence equals sequential greedy decoding.
     #[test]
-    fn verify_mtp_draft_refuses_non_finite_target() {
+    fn speculative_all_accept_matches_sequential_greedy() {
+        let (got, counts) = speculative(1, 12, oracle_draft);
+        assert_eq!(got, sequential(1, 12));
+        assert!(counts.iter().all(|&c| c == K), "rounds: {counts:?}");
+    }
+
+    /// Falsifier, early mismatch: the drafter corrupts position 1 every round, so each round
+    /// accepts one token and emits the target's correction. The sequence still equals sequential
+    /// greedy decoding.
+    #[test]
+    fn speculative_early_mismatch_matches_sequential_greedy() {
+        let early_miss = |seq: &[usize]| {
+            let mut tokens = oracle_draft(seq);
+            tokens[1] = (tokens[1] + 1) % V;
+            tokens
+        };
+        let (got, counts) = speculative(1, 12, early_miss);
+        assert_eq!(got, sequential(1, 12));
+        assert!(counts.iter().all(|&c| c == 1), "rounds: {counts:?}");
+    }
+
+    #[test]
+    fn verify_mtp_draft_all_accept_emits_bonus_token() {
+        let rows: [&[f32]; 3] = [&[5.0, 0.0, 0.0], &[0.0, 5.0, 0.0], &[0.0, 1.0, 5.0]];
+        let out = verify_mtp_draft(&[0, 1], &rows, 3).expect("verify");
+        assert_eq!(out.accepted_draft_count, 2);
+        assert_eq!(out.first_mismatch, None);
+        assert_eq!(out.emitted_tokens, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn verify_mtp_draft_early_mismatch_stops_at_first_miss() {
+        // Draft [0, 2, 1]: position 0 matches, position 1 wants 1 not 2, so the draft stops there.
+        let rows = [
+            [5.0_f32, 0.0, 0.0],
+            [0.0, 5.0, 0.0],
+            [0.0, 0.0, 5.0],
+            [1.0, 0.0, 0.0],
+        ];
+        let refs: Vec<&[f32]> = rows.iter().map(|r| r.as_slice()).collect();
+        let out = verify_mtp_draft(&[0, 2, 1], &refs, 3).expect("verify");
+        assert_eq!(out.accepted_draft_count, 1);
+        assert_eq!(out.first_mismatch, Some(1));
+        assert_eq!(out.emitted_tokens, vec![0, 1]);
+    }
+
+    #[test]
+    fn verify_mtp_draft_refuses_bad_shapes_and_values() {
+        let row: &[f32] = &[1.0, 0.0, 0.0];
         assert_eq!(
-            verify_mtp_draft(&[1.0, 0.0], &[0.0, f32::INFINITY]),
+            verify_mtp_draft(&[], &[row], 3),
+            Err(MtpError::InvalidConfig(
+                "draft must contain at least one token"
+            ))
+        );
+        assert_eq!(
+            verify_mtp_draft(&[0], &[row], 0),
+            Err(MtpError::InvalidConfig("vocab_size must be > 0"))
+        );
+        assert_eq!(
+            verify_mtp_draft(&[0], &[row], 3),
+            Err(MtpError::ShapeMismatch("target_logits rows"))
+        );
+        assert_eq!(
+            verify_mtp_draft(&[3], &[row, row], 3),
+            Err(MtpError::ShapeMismatch("draft token >= vocab_size"))
+        );
+        assert_eq!(
+            verify_mtp_draft(&[0], &[row, &[1.0, 0.0]], 3),
+            Err(MtpError::ShapeMismatch("target_logits row"))
+        );
+        assert_eq!(
+            verify_mtp_draft(&[0], &[row, &[f32::NAN, 0.0, 0.0]], 3),
             Err(MtpError::NonFinite("target_logits"))
         );
     }
