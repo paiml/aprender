@@ -127,22 +127,31 @@ fn test_falsify_validity_requires_all_conditions() {
 /// safe under any scheduler delay. The "not idle" assert after `touch()` uses a
 /// 2 s idle timeout, so it fails only if the thread stalls for 2 s between two
 /// adjacent statements. Without `touch()` the connection would be idle at that
-/// point, so the test still detects a no-op `touch()`. Total runtime is about
-/// 2.3 s.
+/// point, so the test still detects a no-op `touch()`. A final 2.2 s sleep after
+/// `touch()` asserts the connection expires again, which catches a `touch()` that
+/// pins it non-idle forever. Total runtime is about 4.5 s.
 #[test]
 fn test_falsify_touch_resets_idle() {
-    // Half 1: a short timeout, crossed by a sleep much longer than it.
+    // Part 1: a short timeout, crossed by a sleep much longer than it.
     let short = ManagedConnection::new("test", Duration::from_secs(60), Duration::from_millis(50));
     std::thread::sleep(Duration::from_millis(150));
     assert!(short.is_idle(), "FALSIFICATION FAILED: 150ms sleep should exceed a 50ms idle timeout");
 
-    // Half 2: a long timeout (2 s), crossed by a 2.2 s sleep, then touched.
+    // Part 2: a long timeout (2 s), crossed by a 2.2 s sleep, then touched.
     let mut conn = ManagedConnection::new("test", Duration::from_secs(60), Duration::from_secs(2));
     std::thread::sleep(Duration::from_millis(2200));
     assert!(conn.is_idle(), "2.2s sleep should exceed the 2s idle timeout");
 
     conn.touch();
     assert!(!conn.is_idle(), "FALSIFICATION FAILED: Touch should have reset idle timer");
+
+    // Part 3: the connection must expire again once the timeout passes after touch().
+    // A touch() that pins last-used in the future would keep it non-idle forever.
+    std::thread::sleep(Duration::from_millis(2200));
+    assert!(
+        conn.is_idle(),
+        "FALSIFICATION FAILED: Connection should be idle again after the timeout passes post-touch"
+    );
 }
 
 // =========================================================================
