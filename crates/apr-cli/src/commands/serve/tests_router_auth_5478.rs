@@ -101,3 +101,122 @@ fn every_serve_router_is_built_behind_the_auth_gate() {
         bad.join("\n")
     );
 }
+
+/// 1-based line numbers of non-comment calls that bypass `config.api_key`
+/// (`AuthGate::from_env(` or `AuthGate::try_from_env(`) or call
+/// `safetensors_app(` / `build_wgpu_router(` outside `auth::layer(`.
+fn unthreaded_api_key_sites(src: &str) -> Vec<usize> {
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let code = line.trim_start();
+        if code.starts_with("//") || code.starts_with("fn ") || code.starts_with("pub") {
+            continue;
+        }
+        if code.contains("AuthGate::from_env(") || code.contains("AuthGate::try_from_env(") {
+            out.push(i + 1);
+            continue;
+        }
+        if (code.contains("safetensors_app(") && !code.contains("gated_safetensors_app("))
+            || code.contains("build_wgpu_router(")
+        {
+            let start = i.saturating_sub(WINDOW);
+            if !lines[start..=i].iter().any(|l| l.contains(GATE)) {
+                out.push(i + 1);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn unthreaded_api_key_sites_case_table() {
+    let cases: &[(&str, &str, usize)] = &[
+        (
+            "bypass from_env",
+            "let g = super::auth::AuthGate::from_env();",
+            1,
+        ),
+        (
+            "bypass try_from_env",
+            "let g = super::auth::AuthGate::try_from_env()?;",
+            1,
+        ),
+        (
+            "bare safetensors_app",
+            "let app = safetensors_app(info, false, state, path);",
+            1,
+        ),
+        (
+            "bare build_wgpu_router",
+            "run_wgpu_server(build_wgpu_router(state), config)?;",
+            1,
+        ),
+        (
+            "gated safetensors_app helper call",
+            "let app = gated_safetensors_app(info, false, state, path, config)?;",
+            0,
+        ),
+        (
+            "gated safetensors_app",
+            "super::auth::layer(\n    auth_gate,\n    safetensors_app(info, false, state, path),\n)",
+            0,
+        ),
+        (
+            "gated wgpu router",
+            "Ok(super::auth::layer(auth_gate, build_wgpu_router(state)))",
+            0,
+        ),
+        (
+            "comment",
+            "// previously used AuthGate::from_env() on safetensors_app(",
+            0,
+        ),
+    ];
+    for (name, src, want) in cases {
+        assert_eq!(
+            unthreaded_api_key_sites(src).len(),
+            *want,
+            "case `{name}`: {src}"
+        );
+    }
+}
+
+/// FX-14: prove every serve startup path threads `config.api_key` (no `from_env()`
+/// bypasses) and gates `safetensors_app` / `build_wgpu_router` through `auth::layer`.
+#[test]
+fn every_serve_startup_site_threads_config_api_key() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/commands/serve");
+    let mut scanned = 0usize;
+    let mut saw_gguf_helper = false;
+    let mut saw_st_helper = false;
+    let mut saw_wgpu_helper = false;
+    let mut bad = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("read serve dir") {
+        let path = entry.expect("dir entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.extension().and_then(|e| e.to_str()) != Some("rs")
+            || name == "auth.rs"
+            || name.starts_with("tests")
+        {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).expect("read source");
+        scanned += 1;
+        saw_gguf_helper |= src.contains("build_gguf_router_from_config(");
+        saw_st_helper |= src.contains("gated_safetensors_app(");
+        saw_wgpu_helper |= src.contains("gated_wgpu_router(");
+        for line in unthreaded_api_key_sites(&src) {
+            bad.push(format!("{}:{line}", path.display()));
+        }
+    }
+    assert!(scanned > 5, "scanned only {scanned} non-test serve files");
+    assert!(saw_gguf_helper, "missing build_gguf_router_from_config");
+    assert!(saw_st_helper, "missing gated_safetensors_app");
+    assert!(saw_wgpu_helper, "missing gated_wgpu_router");
+    assert!(
+        bad.is_empty(),
+        "serve startup site bypasses config.api_key or auth::layer (FX-14):\n{}",
+        bad.join("\n")
+    );
+}

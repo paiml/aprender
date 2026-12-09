@@ -491,6 +491,42 @@ mod gguf_router_auth_tests {
     const CHAT_BODY: &str =
         r#"{"model":"x","messages":[{"role":"user","content":"Hi"}],"max_tokens":1}"#;
 
+    /// FX-14: `build_gguf_router_from_config` wires `ServerConfig.api_key` into the GGUF router.
+    #[tokio::test]
+    async fn gguf_router_from_config_enforces_api_key_flag() {
+        let state = realizar::api::AppState::demo_mock().expect("model-free state");
+        let cfg = ServerConfig {
+            api_key: Some("flag-secret".to_string()),
+            ..Default::default()
+        };
+        let app = build_gguf_router_from_config(state, &cfg);
+
+        // Missing auth -> 401
+        let (st, _, _) = fire(app.clone(), Method::GET, "/health", None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        // Wrong Bearer -> 401
+        let (st, _, _) = fire(app.clone(), Method::GET, "/health", Some("Bearer wrong")).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        // Valid Bearer -> passes auth gate and reaches demo_mock /health (503, not 401/404)
+        let (st, _, _) = fire(
+            app.clone(),
+            Method::GET,
+            "/health",
+            Some("Bearer flag-secret"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        // Valid x-api-key -> passes auth gate and reaches demo_mock /health (503, not 401/404)
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/health")
+            .header("x-api-key", "flag-secret")
+            .body(Body::empty())
+            .expect("request builds");
+        let resp = app.oneshot(req).await.expect("router answers");
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
     fn router(gate: AuthGate) -> axum::Router {
         let state = realizar::api::AppState::demo_mock().expect("model-free state");
         build_gguf_router(state, &ServerConfig::default(), gate)
@@ -635,6 +671,20 @@ fn build_gguf_router(
     )
 }
 
+/// FX-14: production GGUF router assembly deriving `AuthGate` from `config.api_key` / env.
+/// Shared by all 6 GGUF/APR/SafeTensors-GPU startup sites and tested directly over HTTP.
+#[cfg(feature = "inference")]
+fn build_gguf_router_from_config(
+    state: realizar::api::AppState,
+    config: &ServerConfig,
+) -> axum::Router {
+    build_gguf_router(
+        state,
+        config,
+        super::auth::AuthGate::from_config_and_env(config.api_key.as_deref()),
+    )
+}
+
 /// Serve realizar's full router over `state` until Ctrl+C.
 ///
 /// The half of [`run_cpu_server`] that does not depend on which model the
@@ -652,11 +702,7 @@ fn serve_router(state: realizar::api::AppState, config: &ServerConfig) -> Result
     // Create realizar's full inference router (Ollama-parity endpoints).
     // --no-cors / --no-metrics must reach the router, not stop at the banner.
     // FALSIFY-AUTH-001: gated by --api-key / APR_API_KEY_HASH / APR_API_KEY like build_apr_cpu_router.
-    let app = build_gguf_router(
-        state,
-        config,
-        super::auth::AuthGate::from_config_and_env(config.api_key.as_deref()),
-    );
+    let app = build_gguf_router_from_config(state, config);
 
     // Create tokio runtime and run server
     let runtime = tokio::runtime::Runtime::new()
@@ -769,11 +815,7 @@ fn start_gguf_server_gpu_batched(
         let state = state.with_batch_config(batch_tx, batch_config);
 
         // Create router
-        let app = build_gguf_router(
-            state,
-            config,
-            super::auth::AuthGate::from_config_and_env(config.api_key.as_deref()),
-        ); // #5478
+        let app = build_gguf_router_from_config(state, config); // #5478
 
         let listener = tokio::net::TcpListener::bind(&bind_addr)
             .await

@@ -107,8 +107,7 @@ fn run_prompt_and_chat(
     (merged_prompt, chat_template)
 }
 
-/// Build server config and launch serve.
-#[allow(clippy::too_many_arguments)]
+/// Build validated `ServerConfig` from `apr serve run` flags.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_serve_config(
     port: u16,

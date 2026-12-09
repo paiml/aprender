@@ -378,6 +378,7 @@
     fn test_serve_run_parses_api_key_flag() {
         let cli = parse_cli(vec![
             "apr",
+            "--verbose",
             "serve",
             "run",
             "model.gguf",
@@ -385,6 +386,7 @@
             "my-secret-key",
         ])
         .expect("`apr serve run --api-key <KEY>` must parse");
+        let parsed_verbose = cli.verbose;
         match *cli.command {
             Commands::Serve {
                 command:
@@ -422,7 +424,7 @@
                     trace,
                     trace_level,
                     profile,
-                    false,
+                    parsed_verbose,
                     backend,
                     &otlp_endpoint.as_deref().map(str::to_string),
                     context_length,
@@ -432,6 +434,39 @@
                 )
                 .expect("non-empty --api-key builds ServerConfig");
                 assert_eq!(cfg.api_key.as_deref(), Some("my-secret-key"));
+                assert_eq!(cfg.verbose, parsed_verbose);
+            }
+            _ => panic!("Expected Serve Run command"),
+        }
+
+        // Empty `--api-key ""` parsed directly from argv must be rejected before model load.
+        let cli_empty = parse_cli(vec!["apr", "serve", "run", "model.gguf", "--api-key", ""])
+            .expect("clap accepts empty string for FreeText so build_serve_config can fail closed");
+        match *cli_empty.command {
+            Commands::Serve {
+                command:
+                    ServeCommands::Run {
+                        port,
+                        ref host,
+                        no_cors,
+                        no_metrics,
+                        no_gpu,
+                        gpu,
+                        ref gpu_layers,
+                        batch,
+                        trace,
+                        ref trace_level,
+                        profile,
+                        backend: BackendArg { ref backend },
+                        ref otlp_endpoint,
+                        context_length,
+                        no_fp8_cache,
+                        ollama_compat,
+                        ref api_key,
+                        ..
+                    },
+            } => {
+                assert_eq!(api_key.as_deref(), Some(""));
                 let err = crate::build_serve_config(
                     port,
                     host,
@@ -444,15 +479,15 @@
                     trace,
                     trace_level,
                     profile,
-                    false,
+                    cli_empty.verbose,
                     backend,
                     &otlp_endpoint.as_deref().map(str::to_string),
                     context_length,
                     no_fp8_cache,
                     ollama_compat,
-                    Some(""),
+                    api_key.as_deref(),
                 )
-                .expect_err("empty --api-key must fail closed before model load");
+                .expect_err("empty --api-key from argv must fail closed before model load");
                 assert!(
                     err.to_string().contains("--api-key must not be empty"),
                     "unexpected error: {err}"

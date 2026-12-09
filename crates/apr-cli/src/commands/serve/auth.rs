@@ -527,20 +527,19 @@ mod tests {
             api_key: Some("flag-secret".to_string()),
             ..Default::default()
         };
-        let gate = AuthGate::try_from_config_and_env(cfg.api_key.as_deref())
-            .expect("flag key builds enabled gate");
         let state = super::super::safetensors::SafeTensorsState {
             transformer: None,
             tokenizer_info: None,
             model_path: "model.safetensors".to_string(),
         };
-        let base_app = super::super::safetensors::safetensors_app(
+        let app = super::super::safetensors::gated_safetensors_app(
             serde_json::json!({"count": 0}),
             false,
             state,
             "model".to_string(),
-        );
-        let app = layer(gate, base_app);
+            &cfg,
+        )
+        .expect("flag key builds gated safetensors router");
 
         for (hdr, val, expected) in [
             (None, "", StatusCode::UNAUTHORIZED),

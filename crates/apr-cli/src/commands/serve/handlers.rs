@@ -640,6 +640,17 @@ fn build_wgpu_bpe_tokenizer(
 /// The Ollama endpoints reuse the SAME wgpu chat backend. The WGPU backend is
 /// batch, so `stream:true` emits NDJSON framing over the coalesced result and
 /// `stream:false` coalesces.
+/// FX-14: WGPU router assembly wrapped in `auth::layer` from `config.api_key` / env.
+#[cfg(feature = "wgpu")]
+fn gated_wgpu_router(
+    wgpu_state: Arc<WgpuInferenceState>,
+    config: &ServerConfig,
+) -> Result<axum::Router> {
+    let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
+        .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
+    Ok(super::auth::layer(auth_gate, build_wgpu_router(wgpu_state)))
+}
+
 #[cfg(feature = "wgpu")]
 fn build_wgpu_router(wgpu_state: Arc<WgpuInferenceState>) -> axum::Router {
     use axum::{
@@ -854,12 +865,7 @@ fn serve_wgpu_backend(
         hidden_dim: dims.hidden_dim,
     });
 
-    let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
-        .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
-    run_wgpu_server(
-        super::auth::layer(auth_gate, build_wgpu_router(wgpu_state)),
-        config,
-    )?;
+    run_wgpu_server(gated_wgpu_router(wgpu_state, config)?, config)?;
     Ok(true)
 }
 
