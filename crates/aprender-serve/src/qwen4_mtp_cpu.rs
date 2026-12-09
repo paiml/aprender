@@ -134,6 +134,9 @@ impl MtpWeights {
     ) -> Result<Self, MtpError> {
         cfg.validate()?;
         let d = cfg.hidden_dim;
+        // Shape products first, so an overflowing config is refused as such, not as a length mismatch.
+        product(d, product(2, d)?)?;
+        product(cfg.vocab_size, d)?;
         ensure_len(enorm_gain.len(), d, "enorm_gain")?;
         ensure_len(hnorm_gain.len(), d, "hnorm_gain")?;
         ensure_len(eh_proj.len(), product(d, product(2, d)?)?, "eh_proj")?;
