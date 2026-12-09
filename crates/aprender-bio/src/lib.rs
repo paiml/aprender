@@ -32,3 +32,6 @@ pub mod zlib;
 mod abnf_grammar_tests;
 #[cfg(test)]
 mod golden_manifest_tests;
+
+#[cfg(test)]
+mod rust_literal_scan_tests;
