@@ -738,9 +738,27 @@ mod tests {
     }
 
     #[test]
-    fn query_with_no_matching_bin_is_empty() {
-        let bai = one_ref_query_index(Vec::new(), Vec::new());
-        assert!(ok(bai.query_chunks(0, 0, 100)).is_empty());
+    fn query_with_no_matching_bin_is_empty_and_excludes_non_matching_bins() {
+        let empty = one_ref_query_index(Vec::new(), Vec::new());
+        assert!(ok(empty.query_chunks(0, 0, 100)).is_empty());
+
+        // Pin `reg2bins`'s upper bound: bin 4681 covers [0, 16384), bin 4682 covers [16384, 32768).
+        // Querying [0, 16384) must return ONLY bin 4681's chunk and exclude bin 4682.
+        let bai = one_ref_query_index(
+            vec![
+                Bin {
+                    id: 4681,
+                    chunks: vec![chunk(10, 20)],
+                },
+                Bin {
+                    id: 4682,
+                    chunks: vec![chunk(30, 40)],
+                },
+            ],
+            vec![vo(0), vo(0)],
+        );
+        assert_eq!(ok(bai.query_chunks(0, 0, 16_384)), vec![chunk(10, 20)]);
+        assert!(ok(bai.query_chunks(0, 32_768, 49_152)).is_empty());
     }
 
     #[test]
@@ -1023,9 +1041,9 @@ mod tests {
             .to_string(),
             "BIO_ERR_BAI_PSEUDO_BIN: reference 3 regular bin uses reserved pseudo-bin id 37450"
         );
-        assert!(format!("{:?}", BaiError::BadMagic).contains("BadMagic"));
-        assert!(format!("{:?}", sample_bai()).contains("Bai"));
-        assert_eq!(sample_bai().clone(), sample_bai());
+        let mut modified = sample_bai();
+        modified.n_no_coor = None;
+        assert_ne!(modified, sample_bai());
         let mut set = std::collections::HashSet::new();
         set.insert(vo(0x1234));
         assert!(set.contains(&vo(0x1234)));
@@ -1102,8 +1120,10 @@ mod tests {
             }
         );
         assert!(e.to_string().contains("duplicate pseudo-bin 37450"));
+    }
 
-        // Cursor::take checked_add overflow also returns Truncated.
+    #[test]
+    fn cursor_take_checked_add_overflow_is_refused() {
         let mut overflow = Cursor {
             bytes: &[],
             pos: usize::MAX,
@@ -1115,13 +1135,56 @@ mod tests {
     }
 
     #[test]
+    fn truncated_pseudo_bin_body_is_refused() {
+        // Test truncation at every u64 field boundary (0, 8, 16, 24 bytes into the 32-byte body).
+        let full_body = cat(&[
+            &0x10_u64.to_le_bytes(), // ref_beg
+            &0x20_u64.to_le_bytes(), // ref_end
+            &5_u64.to_le_bytes(),    // n_mapped
+            &1_u64.to_le_bytes(),    // n_unmapped
+        ]);
+        for cut in [0usize, 8, 16, 24, 31] {
+            let bytes = cat(&[
+                b"BAI\x01",
+                &1_i32.to_le_bytes(),
+                &1_i32.to_le_bytes(),
+                &PSEUDO_BIN.to_le_bytes(),
+                &2_i32.to_le_bytes(),
+                &full_body[..cut],
+            ]);
+            assert_eq!(
+                err(read_bai(&bytes)),
+                BaiError::Truncated {
+                    field: "pseudo_bin"
+                },
+                "cut={cut}"
+            );
+        }
+    }
+
+    #[test]
     fn reg2bins_and_query_past_max_region_end_are_empty() {
         assert!(reg2bins(MAX_REGION_END, MAX_REGION_END + 100).is_empty());
         assert!(reg2bins(u32::MAX - 10, u32::MAX).is_empty());
         let bai = sample_bai();
         assert!(ok(bai.query_chunks(0, MAX_REGION_END, MAX_REGION_END + 100)).is_empty());
-        // Window beyond linear index clamps to last entry (0x50).
+
+        // `min_offset` clamps a window past `intervals.len()` to the last recorded window's
+        // floor (0x50): a coordinate-sorted record starting before window 1 (offset 0x10..0x60)
+        // that spans past the last recorded window into window 99 survives pruning (end > 0x50),
+        // while an earlier chunk ending at or below 0x50 is pruned.
         assert_eq!(min_offset(&[vo(0x10), vo(0x50)], 16_384 * 99), vo(0x50));
+        let spanning = one_ref_query_index(
+            vec![Bin {
+                id: 0, // root bin covering the full 512 MiB reference
+                chunks: vec![chunk(0x05, 0x50), chunk(0x10, 0x60)],
+            }],
+            vec![vo(0x10), vo(0x50)],
+        );
+        assert_eq!(
+            ok(spanning.query_chunks(0, 16_384 * 99, 16_384 * 99 + 100)),
+            vec![chunk(0x10, 0x60)]
+        );
     }
 
     #[test]
@@ -1134,7 +1197,7 @@ mod tests {
     }
 
     #[test]
-    fn write_bai_matches_canonical_samv1_golden_bytes() {
+    fn write_bai_matches_hand_derived_samv1_layout() {
         // SAMv1 §5.2: magic("BAI\1"), n_ref=1, ref0: n_bin=2 (bin 4681 w/ 1 chunk + pseudo-bin 37450),
         // n_intv=1 (ioffset=0x10), optional trailer n_no_coor=7.
         let bai = Bai {
@@ -1179,6 +1242,20 @@ mod tests {
     proptest::proptest! {
         #[test]
         fn read_bai_never_panics_on_arbitrary_bytes(raw in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..256)) {
+            let _ = read_bai(&raw);
+        }
+
+        #[test]
+        fn read_bai_never_panics_on_magic_prefixed_structured_bytes(
+            n_ref in 0i32..4,
+            n_bin in 0i32..4,
+            tail in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..192),
+        ) {
+            let mut raw = Vec::with_capacity(12 + tail.len());
+            raw.extend_from_slice(&MAGIC);
+            raw.extend_from_slice(&n_ref.to_le_bytes());
+            raw.extend_from_slice(&n_bin.to_le_bytes());
+            raw.extend_from_slice(&tail);
             let _ = read_bai(&raw);
         }
 
