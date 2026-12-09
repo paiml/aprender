@@ -376,6 +376,11 @@ impl Registry {
     pub fn is_empty(&self) -> bool {
         self.by_name.is_empty()
     }
+
+    /// Iterate registered manifests in canonical name order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &PrimitiveManifest)> {
+        self.by_name.iter().map(|(k, v)| (k.as_str(), v))
+    }
 }
 
 #[cfg(test)]
