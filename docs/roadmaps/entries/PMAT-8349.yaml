@@ -1,0 +1,24 @@
+- id: PMAT-8349
+  github_issue: 8349
+  item_type: task
+  title: 'ci(pr-fast): keep JUnit per PR test step, rank tests, print executed count (BUILD-PERF-002 p0 junit)'
+  status: planned
+  priority: medium
+  assigned_to: null
+  created: 2026-12-09T16:06:19Z
+  updated: 2026-12-09T16:06:19Z
+  spec: null
+  acceptance_criteria:
+  - '[ ] The nextest step of `pr-fast` uploads its JUnit report (`target/nextest/ci/junit.xml`) as an artifact; a test step that does not run under nextest is named in the PR with its count taken from its own summary line'
+  - '[ ] Each test step prints one line `BUILD-PERF-002 executed-tests step=NAME count=N`'
+  - '[ ] `bash scripts/test-time-rank.sh JUNIT...` prints the slowest 50 tests with seconds and the share of the total; its fixture test goes red when the sort or the sum is broken'
+  - '[ ] PR body: the top 20 from one green PR run, and the executed-test count per step before and after (equal)'
+  - '[ ] Shell and jq or the sovereign stack only; no Python; no new external dependency'
+  - '[ ] `GATE CHANGE: yes` in the PR body (workflow file); two-way door'
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:measurement
+  notes: null
+  epic: 5510
