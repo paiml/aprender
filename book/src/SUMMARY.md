@@ -285,6 +285,7 @@
 - [apr awq-lint](./cli/awq-lint.md)
 - [apr beat-run](./cli/beat-run.md)
 - [apr bench](./cli/bench.md)
+- [apr bio](./cli/bio.md)
 - [apr canary](./cli/canary.md)
 - [apr capability](./cli/capability.md)
 - [apr cbtop](./cli/cbtop.md)
