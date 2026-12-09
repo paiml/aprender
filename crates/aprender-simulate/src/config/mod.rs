@@ -194,6 +194,7 @@ impl SimConfigBuilder {
 
 /// Simulation metadata.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct SimulationMeta {
     /// Simulation name.
     #[serde(default)]
@@ -212,6 +213,7 @@ fn default_version() -> String {
 
 /// Reproducibility settings.
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ReproducibilityConfig {
     /// Master seed for all RNG.
     pub seed: u64,
@@ -239,6 +241,7 @@ impl Default for ReproducibilityConfig {
 
 /// Domain-specific configurations.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct DomainsConfig {
     /// Physics domain configuration.
     #[validate(nested)]
@@ -255,6 +258,7 @@ pub struct DomainsConfig {
 
 /// Physics domain configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct PhysicsConfig {
     /// Whether physics is enabled.
     #[serde(default = "default_true")]
@@ -299,6 +303,7 @@ pub enum PhysicsEngine {
 
 /// Integrator configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IntegratorConfig {
     /// Integrator type.
     #[serde(default)]
@@ -332,6 +337,7 @@ pub enum IntegratorType {
 
 /// Timestep configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct TimestepConfig {
     /// Timestep mode.
     #[serde(default)]
@@ -392,6 +398,7 @@ pub enum TimestepMode {
 
 /// Monte Carlo configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct MonteCarloConfig {
     /// Whether Monte Carlo is enabled.
     #[serde(default)]
@@ -438,6 +445,7 @@ pub enum VarianceReductionMethod {
 
 /// Optimization configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OptimizationConfig {
     /// Whether optimization is enabled.
     #[serde(default)]
@@ -464,6 +472,7 @@ pub enum OptimizationAlgorithm {
 
 /// Replay configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ReplayConfig {
     /// Whether replay is enabled.
     #[serde(default = "default_true")]
@@ -522,6 +531,7 @@ pub enum CompressionAlgorithm {
 
 /// Visualization configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VisualizationConfig {
     /// TUI configuration.
     #[serde(default)]
@@ -533,6 +543,7 @@ pub struct VisualizationConfig {
 
 /// TUI configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TuiConfig {
     /// Whether TUI is enabled.
     #[serde(default)]
@@ -557,6 +568,7 @@ impl Default for TuiConfig {
 
 /// Web visualization configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WebConfig {
     /// Whether web visualization is enabled.
     #[serde(default)]
@@ -581,6 +593,7 @@ impl Default for WebConfig {
 
 /// Falsification testing configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FalsificationConfig {
     /// Null hypothesis description.
     #[serde(default)]
@@ -1525,5 +1538,139 @@ domains:
         let config = ReproducibilityConfig::default();
         assert_eq!(config.seed, 42);
         assert!(config.ieee_strict);
+    }
+
+    #[test]
+    fn nb_sim_003_sim_config_refuses_unknown_keys_at_every_nested_level() {
+        let valid_yaml = r#"
+schema_version: "1.0"
+simulation:
+  name: "two-body"
+  description: "orbit"
+  version: "0.1.0"
+reproducibility:
+  seed: 42
+  ieee_strict: true
+  record_rng_state: true
+domains:
+  physics:
+    enabled: true
+    engine: orbital
+    integrator:
+      integrator_type: verlet
+    timestep:
+      mode: fixed
+      dt: 0.001
+  monte_carlo:
+    enabled: false
+    samples: 1000
+    variance_reduction: none
+  optimization:
+    enabled: false
+    algorithm: bayesian
+jidoka:
+  energy_tolerance: 1e-6
+  check_finite: true
+  constraint_tolerance: 1e-8
+  check_energy: true
+  severity_classifier:
+    warning_fraction: 0.8
+replay:
+  enabled: true
+  checkpoint_interval: 100
+  max_storage: 1048576
+  compression: zstd
+  compression_level: 3
+visualization:
+  tui:
+    enabled: false
+    refresh_hz: 30
+  web:
+    enabled: false
+    port: 8080
+falsification:
+  null_hypothesis: "drift > 1e-6"
+  significance: 0.05
+"#;
+        let parsed = SimConfig::from_yaml(valid_yaml).expect("valid full SimConfig must load");
+        assert_eq!(parsed.reproducibility.seed, 42);
+        assert_eq!(parsed.simulation.name, "two-body");
+
+        // Planted defect (NB-SIM-003): one unknown key at root or inside any nested struct
+        // must be refused by SimConfig::from_yaml, naming the unknown field.
+        let cases: &[(&str, &str)] = &[
+            ("root", "reproducibility:\n  seed: 42\nextra_key: 1\n"),
+            (
+                "simulation",
+                "reproducibility:\n  seed: 42\nsimulation:\n  extra_key: 1\n",
+            ),
+            (
+                "reproducibility",
+                "reproducibility:\n  seed: 42\n  extra_key: 1\n",
+            ),
+            (
+                "domains",
+                "reproducibility:\n  seed: 42\ndomains:\n  extra_key: 1\n",
+            ),
+            (
+                "domains.physics",
+                "reproducibility:\n  seed: 42\ndomains:\n  physics:\n    extra_key: 1\n",
+            ),
+            (
+                "domains.physics.integrator",
+                "reproducibility:\n  seed: 42\ndomains:\n  physics:\n    integrator:\n      extra_key: verlet\n",
+            ),
+            (
+                "domains.physics.timestep",
+                "reproducibility:\n  seed: 42\ndomains:\n  physics:\n    timestep:\n      extra_key: 0.01\n",
+            ),
+            (
+                "domains.monte_carlo",
+                "reproducibility:\n  seed: 42\ndomains:\n  monte_carlo:\n    extra_key: 1\n",
+            ),
+            (
+                "domains.optimization",
+                "reproducibility:\n  seed: 42\ndomains:\n  optimization:\n    extra_key: 1\n",
+            ),
+            (
+                "jidoka",
+                "reproducibility:\n  seed: 42\njidoka:\n  energy_tolerance: 1e-6\n  check_finite: true\n  constraint_tolerance: 1e-8\n  check_energy: true\n  extra_key: 1\n",
+            ),
+            (
+                "jidoka.severity_classifier",
+                "reproducibility:\n  seed: 42\njidoka:\n  energy_tolerance: 1e-6\n  check_finite: true\n  constraint_tolerance: 1e-8\n  check_energy: true\n  severity_classifier:\n    warning_fraction: 0.8\n    extra_key: 1\n",
+            ),
+            (
+                "replay",
+                "reproducibility:\n  seed: 42\nreplay:\n  extra_key: 1\n",
+            ),
+            (
+                "visualization",
+                "reproducibility:\n  seed: 42\nvisualization:\n  extra_key: 1\n",
+            ),
+            (
+                "visualization.tui",
+                "reproducibility:\n  seed: 42\nvisualization:\n  tui:\n    extra_key: 1\n",
+            ),
+            (
+                "visualization.web",
+                "reproducibility:\n  seed: 42\nvisualization:\n  web:\n    extra_key: 1\n",
+            ),
+            (
+                "falsification",
+                "reproducibility:\n  seed: 42\nfalsification:\n  extra_key: 1\n",
+            ),
+        ];
+
+        for (level, yaml) in cases {
+            let err = SimConfig::from_yaml(yaml).expect_err(&format!(
+                "NB-SIM-003 violated: unknown key accepted at {level}"
+            ));
+            let msg = err.to_string();
+            assert!(
+                msg.contains("extra_key"),
+                "error at {level} should name unknown field `extra_key`, got: {msg}"
+            );
+        }
     }
 }

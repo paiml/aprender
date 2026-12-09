@@ -16,6 +16,7 @@ use std::path::Path;
 
 /// EDD v2 Experiment loaded from YAML only
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct YamlExperiment {
     /// Unique experiment identifier
     pub id: String,
@@ -31,6 +32,7 @@ pub struct YamlExperiment {
 
 /// Simulation configuration - all from YAML
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SimulationConfig {
     /// Simulation type (must be supported by core engine)
     #[serde(rename = "type")]
@@ -42,6 +44,7 @@ pub struct SimulationConfig {
 
 /// Falsification configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FalsificationConfig {
     /// List of falsification criteria
     pub criteria: Vec<FalsificationCriterionV2>,
@@ -49,6 +52,7 @@ pub struct FalsificationConfig {
 
 /// Single falsification criterion
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FalsificationCriterionV2 {
     /// Criterion identifier
     pub id: String,
@@ -70,6 +74,7 @@ fn default_severity() -> String {
 
 /// Replay file format for shareable simulations
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReplayFile {
     /// Format version
     pub version: String,
@@ -86,6 +91,7 @@ pub struct ReplayFile {
 
 /// Single step in replay timeline
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReplayStep {
     /// Step number
     pub step: u64,
@@ -98,6 +104,7 @@ pub struct ReplayStep {
 
 /// Equation evaluation record
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EquationEvaluation {
     /// Equation identifier
     pub id: String,
@@ -107,6 +114,7 @@ pub struct EquationEvaluation {
 
 /// Available replay outputs
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReplayOutputs {
     /// WASM bundle path
     #[serde(default)]
@@ -1802,5 +1810,155 @@ governing_equation:
 
         let result = load_yaml_experiment(file.path());
         assert!(matches!(result, Err(YamlLoadError::ParseError(_))));
+    }
+
+    #[test]
+    fn nb_sim_003_edd_v2_loader_and_schema_refuse_unknown_keys() {
+        let valid_yaml = r#"
+id: "TSP-GRASP-001"
+seed: 42
+emc_ref: "optimization/tsp_grasp"
+simulation:
+  type: "tsp_grasp"
+  parameters:
+    custom_param_a: 25
+    custom_param_b: "ok"
+falsification:
+  criteria:
+    - id: "optimality_gap"
+      metric: "gap"
+      threshold: 0.25
+      condition: "gap < threshold"
+      severity: "critical"
+"#;
+        let mut valid_file = NamedTempFile::new().unwrap();
+        valid_file.write_all(valid_yaml.as_bytes()).unwrap();
+        assert!(load_yaml_experiment(valid_file.path()).is_ok());
+        assert!(validate_experiment_yaml(valid_yaml).is_ok());
+
+        // Planted defect (NB-SIM-003): one unknown key at root, simulation, falsification,
+        // or criterion level must be refused by BOTH load_yaml_experiment AND
+        // validate_experiment_yaml.
+        let exp_cases: &[(&str, &str)] = &[
+            (
+                "root",
+                "id: \"TSP-001\"\nseed: 42\nemc_ref: \"opt/tsp\"\nextra_key: 1\nsimulation:\n  type: \"tsp\"\nfalsification:\n  criteria:\n    - id: \"gap\"\n      threshold: 0.25\n      condition: \"gap < threshold\"\n",
+            ),
+            (
+                "simulation",
+                "id: \"TSP-001\"\nseed: 42\nemc_ref: \"opt/tsp\"\nsimulation:\n  type: \"tsp\"\n  extra_key: 1\nfalsification:\n  criteria:\n    - id: \"gap\"\n      threshold: 0.25\n      condition: \"gap < threshold\"\n",
+            ),
+            (
+                "falsification",
+                "id: \"TSP-001\"\nseed: 42\nemc_ref: \"opt/tsp\"\nsimulation:\n  type: \"tsp\"\nfalsification:\n  extra_key: 1\n  criteria:\n    - id: \"gap\"\n      threshold: 0.25\n      condition: \"gap < threshold\"\n",
+            ),
+            (
+                "falsification.criteria[0]",
+                "id: \"TSP-001\"\nseed: 42\nemc_ref: \"opt/tsp\"\nsimulation:\n  type: \"tsp\"\nfalsification:\n  criteria:\n    - id: \"gap\"\n      threshold: 0.25\n      condition: \"gap < threshold\"\n      extra_key: 1\n",
+            ),
+        ];
+
+        for (level, yaml) in exp_cases {
+            let mut file = NamedTempFile::new().unwrap();
+            file.write_all(yaml.as_bytes()).unwrap();
+            let load_err = load_yaml_experiment(file.path()).expect_err(&format!(
+                "load_yaml_experiment accepted extra_key at {level}"
+            ));
+            assert!(
+                matches!(load_err, YamlLoadError::ParseError(ref m) if m.contains("extra_key")),
+                "load_yaml_experiment error at {level} should be ParseError naming extra_key, got: {load_err}"
+            );
+            let schema_err = validate_experiment_yaml(yaml).expect_err(&format!(
+                "validate_experiment_yaml accepted extra_key at {level}"
+            ));
+            assert!(
+                matches!(schema_err, SchemaValidationError::ValidationFailed(_)),
+                "validate_experiment_yaml error at {level} should be ValidationFailed, got: {schema_err}"
+            );
+        }
+
+        // Schema accepts valid hypothesis + statistical_test, and refuses unknown keys inside either.
+        let stat_test_valid = r#"
+id: "TSP-001"
+seed: 42
+emc_ref: "opt/tsp"
+simulation:
+  type: "tsp"
+falsification:
+  criteria:
+    - id: "gap"
+      threshold: 0.25
+      condition: "gap < threshold"
+hypothesis:
+  null_hypothesis: "gap >= 0.25"
+  expected_outcome: "reject"
+  statistical_test:
+    type: "t_test"
+    alpha: 0.05
+"#;
+        assert!(validate_experiment_yaml(stat_test_valid).is_ok());
+        for (label, extra) in [
+            ("hypothesis", "  extra_key: 1\n"),
+            ("hypothesis.statistical_test", "    extra_key: 1\n"),
+        ] {
+            let mutated = format!("{stat_test_valid}{extra}");
+            assert!(
+                matches!(
+                    validate_experiment_yaml(&mutated),
+                    Err(SchemaValidationError::ValidationFailed(_))
+                ),
+                "validate_experiment_yaml accepted extra_key at {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn nb_sim_003_replay_file_refuses_unknown_keys_at_every_level() {
+        let valid_replay = r#"
+version: "1.0"
+seed: 42
+experiment_ref: "exp.yaml"
+timeline:
+  - step: 0
+    state:
+      arbitrary_var: 1.5
+    equations:
+      - id: "energy"
+        value: 1.0
+outputs:
+  wasm: "out.wasm"
+"#;
+        let parsed: ReplayFile =
+            serde_yaml::from_str(valid_replay).expect("valid ReplayFile must load");
+        assert_eq!(parsed.seed, 42);
+        assert_eq!(parsed.timeline.len(), 1);
+
+        let replay_cases: &[(&str, &str)] = &[
+            (
+                "ReplayFile",
+                "version: \"1.0\"\nseed: 42\nexperiment_ref: \"e.yaml\"\ntimeline: []\nextra_key: 1\n",
+            ),
+            (
+                "ReplayStep",
+                "version: \"1.0\"\nseed: 42\nexperiment_ref: \"e.yaml\"\ntimeline:\n  - step: 0\n    state: {}\n    extra_key: 1\n",
+            ),
+            (
+                "EquationEvaluation",
+                "version: \"1.0\"\nseed: 42\nexperiment_ref: \"e.yaml\"\ntimeline:\n  - step: 0\n    state: {}\n    equations:\n      - id: \"e\"\n        value: 1.0\n        extra_key: 1\n",
+            ),
+            (
+                "ReplayOutputs",
+                "version: \"1.0\"\nseed: 42\nexperiment_ref: \"e.yaml\"\ntimeline: []\noutputs:\n  extra_key: \"x\"\n",
+            ),
+        ];
+
+        for (level, yaml) in replay_cases {
+            let err = serde_yaml::from_str::<ReplayFile>(yaml)
+                .expect_err(&format!("ReplayFile accepted extra_key at {level}"));
+            assert!(
+                err.to_string().contains("extra_key"),
+                "error at {level} should name extra_key, got: {err}"
+            );
+        }
     }
 }

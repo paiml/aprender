@@ -5,7 +5,7 @@
   "description": "JSON Schema for simular YAML-only experiment definitions",
   "type": "object",
   "required": ["id", "seed", "simulation", "falsification"],
-  "additionalProperties": true,
+  "additionalProperties": false,
   "properties": {
     "id": {
       "type": "string",
@@ -25,7 +25,7 @@
     "simulation": {
       "type": "object",
       "required": ["type"],
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string",
@@ -79,6 +79,7 @@
         },
         "statistical_test": {
           "type": "object",
+          "additionalProperties": false,
           "properties": {
             "type": {
               "type": "string",
