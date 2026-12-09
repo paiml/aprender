@@ -8,6 +8,7 @@ pub mod bed;
 pub mod bgzf;
 pub mod csi;
 pub mod fasta;
+pub mod fasta_index;
 pub mod fastq;
 pub mod featurizer;
 pub mod gff;
