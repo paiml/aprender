@@ -135,8 +135,6 @@ pub enum BaiError {
         /// The bin holding the chunk.
         bin: u32,
     },
-    /// The pseudo-bin 37450 has the wrong chunk count, is duplicated, or (writer side)
-    /// appears among the regular bins.
     /// Pseudo-bin 37450 was malformed, duplicated, or used as a regular bin id.
     PseudoBin {
         /// The reference the pseudo-bin belongs to.
@@ -248,7 +246,9 @@ impl<'a> Cursor<'a> {
     /// Takes exactly `N` bytes as an array.
     fn array<const N: usize>(&mut self, field: &'static str) -> Result<[u8; N], BaiError> {
         let slice = self.take(N, field)?;
-        <[u8; N]>::try_from(slice).map_err(|_| BaiError::Truncated { field })
+        let mut out = [0u8; N];
+        out.copy_from_slice(slice);
+        Ok(out)
     }
 
     fn read_u32(&mut self, field: &'static str) -> Result<u32, BaiError> {
@@ -476,8 +476,13 @@ pub fn reg2bins(beg: u32, end: u32) -> Vec<u32> {
     bins
 }
 
-/// The linear-index floor for a region starting at `beg`. Windows past the index
-/// reuse its last entry, which is conservative; an empty index prunes nothing.
+/// The linear-index floor for a region starting at `beg`.
+///
+/// Mirrors SAMv1 §5.2 / htslib monotonic linear-index semantics: because BAM
+/// alignments are coordinate-sorted, any alignment overlapping a 16 KiB window
+/// past the end of `intervals` starts at or after the last recorded window's
+/// minimum virtual offset, so clamping to the last entry prunes chunks ending
+/// at or before that offset. An empty linear index prunes nothing (`VirtualOffset(0)`).
 pub(crate) fn min_offset(intervals: &[VirtualOffset], beg: u32) -> VirtualOffset {
     let Some(last) = intervals.len().checked_sub(1) else {
         return VirtualOffset(0);
@@ -693,18 +698,19 @@ mod tests {
 
     #[test]
     fn query_uses_the_window_of_the_region_start() {
-        // Window 1 starts at 16_384 with floor 40: disjoint chunk (8, 12) has end <= 40
-        // and MUST be pruned (it would survive under floor 5 or no pruning), while
-        // (30, 50) and (60, 70) both end > 40 and survive.
+        // Window 1 starts at 16_384 with floor 40:
+        // - disjoint chunk (8, 12) has end < 40 and MUST be pruned;
+        // - boundary chunk (30, 40) has end == floor (40) and MUST be pruned (`c.end > floor`);
+        // - (35, 50) and (60, 70) both end > 40 and survive.
         let bai = one_ref_query_index(
             vec![Bin {
                 id: 4682,
-                chunks: vec![chunk(8, 12), chunk(30, 50), chunk(60, 70)],
+                chunks: vec![chunk(8, 12), chunk(30, 40), chunk(35, 50), chunk(60, 70)],
             }],
             vec![vo(5), vo(40)],
         );
         let got = ok(bai.query_chunks(0, 16384, 20000));
-        assert_eq!(got, vec![chunk(30, 50), chunk(60, 70)]);
+        assert_eq!(got, vec![chunk(35, 50), chunk(60, 70)]);
 
         // Pin the exact 16 KiB (`beg >> 14`) linear-index window boundaries across 3 windows.
         let windows = [vo(10), vo(40), vo(90)];
@@ -992,6 +998,31 @@ mod tests {
             assert!(std::error::Error::source(&e).is_none());
             assert_eq!(e.clone(), e);
         }
+        // Pin exact full Display strings (including reference id and cause) for all 3 PseudoBinReason variants.
+        assert_eq!(
+            BaiError::PseudoBin {
+                ref_id: 0,
+                reason: PseudoBinReason::ChunkCount(1),
+            }
+            .to_string(),
+            "BIO_ERR_BAI_PSEUDO_BIN: reference 0 pseudo-bin 37450 requires 2 chunks, got 1"
+        );
+        assert_eq!(
+            BaiError::PseudoBin {
+                ref_id: 2,
+                reason: PseudoBinReason::Duplicate,
+            }
+            .to_string(),
+            "BIO_ERR_BAI_PSEUDO_BIN: reference 2 contains duplicate pseudo-bin 37450"
+        );
+        assert_eq!(
+            BaiError::PseudoBin {
+                ref_id: 3,
+                reason: PseudoBinReason::ReservedId,
+            }
+            .to_string(),
+            "BIO_ERR_BAI_PSEUDO_BIN: reference 3 regular bin uses reserved pseudo-bin id 37450"
+        );
         assert!(format!("{:?}", BaiError::BadMagic).contains("BadMagic"));
         assert!(format!("{:?}", sample_bai()).contains("Bai"));
         assert_eq!(sample_bai().clone(), sample_bai());
