@@ -18,6 +18,7 @@ pub mod kmer;
 pub mod minimizer;
 pub mod sam;
 pub mod seq;
+pub mod sequence_distance;
 pub mod tbi;
 pub mod variant_dosage;
 pub mod vcf;
