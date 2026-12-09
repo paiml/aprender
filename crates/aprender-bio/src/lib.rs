@@ -12,5 +12,6 @@ pub mod gff;
 pub mod kmer;
 pub mod sam;
 pub mod seq;
+pub mod sequence_distance;
 pub mod tbi;
 pub mod vcf;
