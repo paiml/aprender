@@ -456,6 +456,23 @@ fn to_gguf_shape(shape: &[usize]) -> Vec<u64> {
 /// is acceptable for the v1 stack-existence-proof ship (SPEC §88) since
 /// the alternative is "broken artifact." Future enhancement: investigate
 /// Q4_0 (block=32) for these tensors — would give ~1.0 GB output.
+/// Test-compatible Q4_K boolean wrapper around `encode_gguf_data_with_kquant`.
+#[cfg(test)]
+fn encode_gguf_data(
+    data: &[f32],
+    shape: &[usize],
+    gguf_name: &str,
+    name: &str,
+    use_q4k: bool,
+) -> (crate::format::gguf::GgmlType, Vec<u8>) {
+    let k_quant = if use_q4k {
+        Some(crate::format::gguf::GgmlType::Q4K)
+    } else {
+        None
+    };
+    encode_gguf_data_with_kquant(data, shape, gguf_name, name, k_quant)
+}
+
 /// Encode one tensor for GGUF export using the requested K-quant format (`Q4_K`, `Q5_K`, `Q6_K`),
 /// falling back to F32 for embeddings, lm_head, 1-D tensors, or matrices with `K % 256 != 0`.
 fn encode_gguf_data_with_kquant(

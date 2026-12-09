@@ -117,8 +117,6 @@ pub struct LoadedReceiptBundle {
     pub eval_items: Vec<String>,
     /// Training/calibration docs for contamination check.
     pub train_docs: Vec<String>,
-    /// Reference UTC time for 24 h receipt age check (optional override; defaults to `Utc::now()`).
-    pub now_utc: Option<DateTime<Utc>>,
 }
 
 /// Parse SPDX identifiers from `evidence/hf-daily/licence-allowlist.yaml`.
@@ -657,10 +655,12 @@ pub fn parse_receipt_json(json_text: &str) -> Result<LoadedReceiptBundle, GateIn
         Some(JsonVal::Num(n)) if *n >= 0.0 && n.is_finite() => *n as usize,
         _ => 2,
     };
-    let now_utc = match obj.get("now_utc") {
-        Some(JsonVal::Str(s)) => Some(parse_rfc3339_utc(s, "now_utc")?),
-        _ => None,
-    };
+    if obj.contains_key("now_utc") {
+        return Err(GateInputError::InvalidJson {
+            detail: "'now_utc' clock override is forbidden in receipt JSON; gate enforces system Utc::now()"
+                .to_string(),
+        });
+    }
 
     let receipt = PublishReceipt {
         repo_id: req_str(obj, "repo_id")?,
@@ -696,7 +696,6 @@ pub fn parse_receipt_json(json_text: &str) -> Result<LoadedReceiptBundle, GateIn
         eligible_kinds_count,
         eval_items: opt_str_array(obj, "eval_items")?,
         train_docs: opt_str_array(obj, "train_docs")?,
-        now_utc,
     })
 }
 
@@ -829,7 +828,7 @@ fn run_gate_inner(args: &HfDailyGateArgs) -> GateRunOutcome {
         reverified_staged_sha256: &args.staged_sha256,
         eval_items: &eval_refs,
         train_docs: &train_refs,
-        now_utc: loaded.bundle.now_utc.unwrap_or_else(Utc::now),
+        now_utc: Utc::now(),
     };
 
     let decision = match evaluate_daily_promotion(&req) {
@@ -890,7 +889,12 @@ mod tests {
         std::env::temp_dir().join(format!("hf-daily-cmd-test-{}-{name}", std::process::id()))
     }
 
-    fn valid_receipt_json(size_bytes: u64, kind: &str, verdict: &str) -> String {
+    fn valid_receipt_json_with_measured_at(
+        size_bytes: u64,
+        kind: &str,
+        verdict: &str,
+        measured_at: &str,
+    ) -> String {
         format!(
             r#"{{
   "repo_id": "paiml/Qwen2.5-Coder-7B-Instruct-APR-GGUF",
@@ -922,8 +926,7 @@ mod tests {
   "receipt_id": "rcpt-001",
   "receipt_sha256": "{RECEIPT_SHA}",
   "signer_identity": "hf-daily-gate",
-  "measured_at": "2026-12-09T04:00:00Z",
-  "now_utc": "2026-12-09T06:00:00Z",
+  "measured_at": "{measured_at}",
   "eligible_kinds_count": 2,
   "recent_7d": [
     {{"kind": "embedding_quant", "base_family": "bge"}}
@@ -939,6 +942,11 @@ mod tests {
   "verdict": "{verdict}"
 }}"#
         )
+    }
+
+    fn valid_receipt_json(size_bytes: u64, kind: &str, verdict: &str) -> String {
+        let fresh_ts = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        valid_receipt_json_with_measured_at(size_bytes, kind, verdict, &fresh_ts)
     }
 
     #[test]
@@ -1007,6 +1015,52 @@ mod tests {
             "got: {json_ref}"
         );
         assert!(json_ref.contains("TOCTOU"), "got: {json_ref}");
+
+        // P2-1 hardening: real Utc::now() refuses stale receipts (> 24 h) and receipt JSON
+        // cannot smuggle a "now_utc" clock override.
+        let stale_ts = (Utc::now() - chrono::Duration::hours(25)).to_rfc3339();
+        fs::write(
+            &rcpt_path,
+            valid_receipt_json_with_measured_at(
+                4_683_075_200,
+                "quantized_conversion",
+                "BEATS",
+                &stale_ts,
+            ),
+        )
+        .expect("write stale receipt");
+        let (code_stale, json_stale) = execute_hf_daily_gate(&HfDailyGateArgs {
+            receipt: rcpt_path.clone(),
+            staged_sha256: VALID_SHA.to_string(),
+            allowlist: repo_file("evidence/hf-daily/licence-allowlist.yaml"),
+            gate_config: repo_file("evidence/hf-daily/gate-config.yaml"),
+            llama_pin: repo_file("scripts/llama_pin.toml"),
+            today: "2026-12-09".to_string(),
+            xet_enabled: false,
+            out_card: None,
+        });
+        assert_eq!(code_stale, EXIT_REFUSED, "got: {json_stale}");
+        assert!(json_stale.contains("stale"), "got: {json_stale}");
+
+        let forged_clock = valid_receipt_json(4_683_075_200, "quantized_conversion", "BEATS")
+            .replacen(
+                "\"eligible_kinds_count\"",
+                "\"now_utc\": \"2026-12-09T05:00:00Z\", \"eligible_kinds_count\"",
+                1,
+            );
+        fs::write(&rcpt_path, forged_clock).expect("write forged-clock receipt");
+        let (code_clock, json_clock) = execute_hf_daily_gate(&HfDailyGateArgs {
+            receipt: rcpt_path.clone(),
+            staged_sha256: VALID_SHA.to_string(),
+            allowlist: repo_file("evidence/hf-daily/licence-allowlist.yaml"),
+            gate_config: repo_file("evidence/hf-daily/gate-config.yaml"),
+            llama_pin: repo_file("scripts/llama_pin.toml"),
+            today: "2026-12-09".to_string(),
+            xet_enabled: false,
+            out_card: None,
+        });
+        assert_eq!(code_clock, EXIT_INVALID_INPUT, "got: {json_clock}");
+        assert!(json_clock.contains("now_utc"), "got: {json_clock}");
 
         let _ = fs::remove_file(&rcpt_path);
         let _ = fs::remove_file(&card_path);
@@ -1183,7 +1237,6 @@ mod tests {
         assert!(!format!("{bundle:?}").is_empty());
         assert_eq!(bundle.candidate_entry.base_family, "org/Test");
         assert_eq!(bundle.eligible_kinds_count, 2);
-        assert!(bundle.now_utc.is_none());
         assert_eq!(required_metrics_for_kind(ModelKind::LoraFinetune).len(), 4);
         assert_eq!(
             required_metrics_for_kind(ModelKind::DistilledOrPruned).len(),

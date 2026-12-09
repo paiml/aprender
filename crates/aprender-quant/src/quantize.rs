@@ -20,14 +20,19 @@ pub(crate) fn compute_sub_block_stats(padded: &[f32; 256], quant_max: f32) -> ([
     for (j, sub_block) in padded.chunks(SUB_BLOCK_SIZE).enumerate().take(8) {
         let min = sub_block.iter().fold(f32::INFINITY, |a, &b| a.min(b));
         let max = sub_block.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
-        let range = max - min;
+        // GGML Q4_K/Q5_K decode `scale * q - min_val` with unsigned `min_val >= 0`.
+        // When an entire sub-block is strictly positive (`min > 0`), `min_val = 0`, so
+        // the representable range must span `[0, max]` (`max - min.min(0.0)`), not `[min, max]`,
+        // otherwise values above `max - min` saturate at `quant_max`.
+        let effective_min = min.min(0.0);
+        let range = max - effective_min;
 
         sub_scales[j] = if range > F16_MIN_NORMAL {
             range / quant_max
         } else {
             F16_MIN_NORMAL
         };
-        sub_mins[j] = (-min).max(0.0);
+        sub_mins[j] = -effective_min;
     }
 
     (sub_scales, sub_mins)

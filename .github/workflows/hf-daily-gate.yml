@@ -1,0 +1,146 @@
+# HF-DAILY-001 v3 Owner-Protected Gate & Promotion Workflow.
+#
+# Credential boundary:
+#   - Triggered ONLY by workflow_dispatch or schedule (NEVER pull_request / pull_request_target).
+#   - Bound strictly to the protected `hf-daily-gate` GitHub Environment holding
+#     `HF_PUBLIC_GATE_TOKEN`, which is never exposed to producer jobs or PRs.
+#   - Verifies staged artifact SHA-256 (TOCTOU guard) and executes `aprender-qa-readme-sync
+#     hf-daily-gate`, exiting non-zero on ANY contract refusal before any public HF write.
+name: HF Daily Gate
+
+on:
+  schedule:
+    # Daily promotion gate at 14:00 UTC (after overnight training + morning staging).
+    - cron: "0 14 * * *"
+  workflow_dispatch:
+    inputs:
+      clean_room_sha:
+        description: "Clean-room-green commit SHA (40 hex chars; defaults to HEAD)"
+        required: false
+        default: ""
+        type: string
+      receipt_path:
+        description: "Path to signed gate receipt JSON staged on the gate runner"
+        required: true
+        type: string
+      staged_artifact_path:
+        description: "Path to re-downloaded staged model artifact for TOCTOU SHA-256 re-verification"
+        required: true
+        type: string
+      dry_run:
+        description: "Verify gate & render README.md without pushing to public Hugging Face repo"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hf-daily-gate
+  cancel-in-progress: false
+
+jobs:
+  gate-and-promote:
+    name: HF Daily Gate (gx10, protected hf-daily-gate env)
+    runs-on: [self-hosted, gpu, Linux, ARM64, cuda, blackwell, gx10]
+    environment: hf-daily-gate
+    timeout-minutes: 90
+    steps:
+      - name: Checkout clean-room-green commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.clean_room_sha || github.sha }}
+          fetch-depth: 1
+
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+
+      - name: Step 1 — Preflight self-test & gate preflight
+        env:
+          HF_PUBLIC_GATE_TOKEN: ${{ secrets.HF_PUBLIC_GATE_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/hf-daily-preflight.sh --self-test
+          bash scripts/hf-daily-preflight.sh --mode gate
+
+      - name: Step 2 — Verify pinned llama.cpp comparator
+        run: |
+          set -euo pipefail
+          bash scripts/check_llama_pin.sh
+
+      - name: Step 3 — Build apr-cli (cuda,xet,safetensors-compare) and aprender-qa-certify
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p apr-cli --features cuda,xet,safetensors-compare
+          cargo build --release --locked -p aprender-qa-certify --bin aprender-qa-readme-sync
+
+      - name: Step 4 — Re-hash staged artifact & run hf-daily-gate verifier
+        id: gate
+        env:
+          RECEIPT_PATH: ${{ inputs.receipt_path }}
+          STAGED_ARTIFACT_PATH: ${{ inputs.staged_artifact_path }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RECEIPT_PATH:-}" ] || [ ! -s "$RECEIPT_PATH" ]; then
+            echo "::error::Scheduled or dispatched run missing non-empty receipt_path"
+            exit 2
+          fi
+          if [ -z "${STAGED_ARTIFACT_PATH:-}" ] || [ ! -s "$STAGED_ARTIFACT_PATH" ]; then
+            echo "::error::Missing or empty staged_artifact_path (Falsifier 1)"
+            exit 1
+          fi
+
+          staged_sha256="$(sha256sum "$STAGED_ARTIFACT_PATH" | cut -d ' ' -f 1)"
+          today_utc="$(date -u +%Y-%m-%d)"
+          out_card="${RUNNER_TEMP:?}/README.md"
+
+          # Refuses (exit 1) or rejects malformed input (exit 2) BEFORE any public HF write.
+          verdict_json="$(
+            ./target/release/aprender-qa-readme-sync hf-daily-gate \
+              --receipt "$RECEIPT_PATH" \
+              --staged-sha256 "$staged_sha256" \
+              --allowlist evidence/hf-daily/licence-allowlist.yaml \
+              --gate-config evidence/hf-daily/gate-config.yaml \
+              --llama-pin scripts/llama_pin.toml \
+              --today "$today_utc" \
+              --xet-enabled \
+              --out-card "$out_card"
+          )"
+
+          printf '%s\n' "$verdict_json"
+          {
+            echo "### HF Daily Gate Verdict"
+            echo '```json'
+            printf '%s\n' "$verdict_json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "staged_sha256=${staged_sha256}" >> "$GITHUB_OUTPUT"
+          echo "out_card=${out_card}" >> "$GITHUB_OUTPUT"
+
+      - name: Step 5 — Promote verified artifact & README.md (non-dry-run only)
+        if: ${{ inputs.dry_run != true }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_PUBLIC_GATE_TOKEN }}
+          STAGED_ARTIFACT_PATH: ${{ inputs.staged_artifact_path }}
+          VERIFIED_CARD_PATH: ${{ steps.gate.outputs.out_card }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HF_TOKEN:-}" ]; then
+            echo "::error::HF_PUBLIC_GATE_TOKEN secret is not configured in the hf-daily-gate environment"
+            exit 1
+          fi
+          if [ ! -s "$VERIFIED_CARD_PATH" ]; then
+            echo "::error::Verified README.md model card missing; refusing promotion"
+            exit 1
+          fi
+          echo "Gate passed and verified README.md emitted at ${VERIFIED_CARD_PATH}; ready for apr publish promotion."

@@ -145,3 +145,27 @@ fn falsify_kquant_bitwidth_error_monotonic() {
         "Q6_K error {e6} should not exceed Q5_K error {e5} (more bits, worse fidelity)"
     );
 }
+
+/// Regression test for all-positive sub-blocks (`min > 0`): GGML `Q4_K`/`Q5_K` store unsigned
+/// `dmin >= 0`, so `scale` must cover `[0, max]` (`range = max - min.min(0.0)`). Previously
+/// `range = max - min` clamped values near `+0.50` down to `max - min` (~0.025, error 0.475!).
+#[test]
+fn falsify_all_positive_subblock_q4k_q5k_roundtrip_fidelity() {
+    let data: Vec<f32> = (0..256).map(|i| 0.45 + 0.05 * (i as f32 / 255.0)).collect();
+
+    let q4 = quantize_q4_k(&data);
+    let r4 = dequantize_q4_k_to_f32(&q4, 256);
+    let e4 = max_abs_error(&data, &r4);
+    assert!(
+        e4 <= fidelity_bound(0.50, 16),
+        "Q4_K all-positive sub-block max error {e4} exceeded bound"
+    );
+
+    let q5 = quantize_q5_k(&data);
+    let r5 = dequantize_q5_k_to_f32(&q5, 256);
+    let e5 = max_abs_error(&data, &r5);
+    assert!(
+        e5 <= fidelity_bound(0.50, 32),
+        "Q5_K all-positive sub-block max error {e5} exceeded bound"
+    );
+}
