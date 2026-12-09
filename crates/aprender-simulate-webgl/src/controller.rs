@@ -14,7 +14,9 @@ use simular::orbit::scenarios::{
 use simular::orbit::units::OrbitTime;
 
 use crate::mesh::{build_trail_ribbon, TrailMesh, TrailRing};
-use crate::presets::{build_halley_comet_state, extended_body_visual};
+use crate::presets::{
+    build_binary_star_state, build_halley_comet_state, build_hohmann_state, extended_body_visual,
+};
 
 /// Default per-frame physics time budget in milliseconds.
 pub const DEFAULT_FRAME_BUDGET_MS: f64 = 4.0;
@@ -75,7 +77,7 @@ pub fn capped_dpr(device_pixel_ratio: f64) -> f64 {
     }
 }
 
-/// Supported 3D orbital presets (all 4 share the same WASM bundle).
+/// Supported 3D orbital presets (all 6 share the same WASM bundle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
     /// Two-body Earth-Sun Keplerian orbit (`"earth_sun"`).
@@ -84,16 +86,22 @@ pub enum Preset {
     InnerPlanets,
     /// Sun-Earth L4 Trojan Lagrange restricted three-body system (`"lagrange"`).
     Lagrange,
+    /// Earth-to-Mars Hohmann transfer ellipse (`"hohmann"`).
+    Hohmann,
     /// Halley-class high-eccentricity 3D comet (`"halley_comet"`).
     HalleyComet,
+    /// Equal-mass binary stars + circumbinary planet (`"binary_star"`).
+    BinaryStar,
 }
 
-/// Complete list of all 4 supported orbital presets.
-pub const ALL_PRESETS: [Preset; 4] = [
+/// Complete list of all 6 supported orbital presets.
+pub const ALL_PRESETS: [Preset; 6] = [
     Preset::EarthSun,
     Preset::InnerPlanets,
     Preset::Lagrange,
+    Preset::Hohmann,
     Preset::HalleyComet,
+    Preset::BinaryStar,
 ];
 
 impl Preset {
@@ -105,7 +113,9 @@ impl Preset {
             "earth_sun" | "earth-sun" => Some(Self::EarthSun),
             "inner_planets" | "inner-planets" => Some(Self::InnerPlanets),
             "lagrange" | "lagrange_l4" | "lagrange-l4" => Some(Self::Lagrange),
+            "hohmann" | "hohmann_transfer" | "hohmann-transfer" => Some(Self::Hohmann),
             "halley_comet" | "halley-comet" => Some(Self::HalleyComet),
+            "binary_star" | "binary-star" => Some(Self::BinaryStar),
             _ => None,
         }
     }
@@ -117,7 +127,9 @@ impl Preset {
             Self::EarthSun => "earth_sun",
             Self::InnerPlanets => "inner_planets",
             Self::Lagrange => "lagrange",
+            Self::Hohmann => "hohmann",
             Self::HalleyComet => "halley_comet",
+            Self::BinaryStar => "binary_star",
         }
     }
 
@@ -126,7 +138,9 @@ impl Preset {
     pub const fn emc_id(self) -> &'static str {
         match self {
             Self::EarthSun => EMC_KEPLER_TWO_BODY,
-            Self::InnerPlanets | Self::HalleyComet => EMC_NBODY_GRAVITATIONAL,
+            Self::InnerPlanets | Self::Hohmann | Self::HalleyComet | Self::BinaryStar => {
+                EMC_NBODY_GRAVITATIONAL
+            }
             Self::Lagrange => EMC_RESTRICTED_THREE_BODY,
         }
     }
@@ -135,8 +149,8 @@ impl Preset {
     #[must_use]
     pub const fn fixed_dt_seconds(self) -> f64 {
         match self {
-            Self::EarthSun | Self::Lagrange => 3_600.0,
-            Self::InnerPlanets | Self::HalleyComet => 1_800.0,
+            Self::EarthSun | Self::Lagrange | Self::Hohmann => 3_600.0,
+            Self::InnerPlanets | Self::HalleyComet | Self::BinaryStar => 1_800.0,
         }
     }
 
@@ -144,8 +158,8 @@ impl Preset {
     #[must_use]
     pub const fn default_substeps(self) -> u32 {
         match self {
-            Self::EarthSun | Self::Lagrange => 12,
-            Self::InnerPlanets | Self::HalleyComet => 24,
+            Self::EarthSun | Self::Lagrange | Self::Hohmann => 12,
+            Self::InnerPlanets | Self::HalleyComet | Self::BinaryStar => 24,
         }
     }
 
@@ -156,7 +170,9 @@ impl Preset {
             Self::EarthSun => KeplerConfig::earth_sun().build(1e6),
             Self::InnerPlanets => NBodyConfig::inner_solar_system().build(1e9),
             Self::Lagrange => LagrangeConfig::sun_earth_l4().build(1e9),
+            Self::Hohmann => build_hohmann_state(),
             Self::HalleyComet => build_halley_comet_state(),
+            Self::BinaryStar => build_binary_star_state(),
         }
     }
 
@@ -165,8 +181,10 @@ impl Preset {
     pub fn default_camera(self) -> OrbitCamera3D {
         let distance_au = match self {
             Self::EarthSun | Self::Lagrange => 2.8,
+            Self::Hohmann => 3.6,
             Self::InnerPlanets => 3.8,
             Self::HalleyComet => 4.6,
+            Self::BinaryStar => 4.8,
         };
         OrbitCamera3D::new(
             [0.0, 0.0, 0.0],
@@ -950,7 +968,10 @@ mod tests {
             assert!(instances.iter().all(|v| v.is_finite()));
 
             let trails = ctrl.build_trail_meshes();
-            assert_eq!(trails.len(), ctrl.body_count() - 1);
+            let expected_trails = (0..ctrl.body_count())
+                .filter(|&i| preset.body_visual(i).trail_half_width_au > 0.0)
+                .count();
+            assert_eq!(trails.len(), expected_trails);
             for trail in &trails {
                 assert!(trail.is_drawable());
                 assert!(trail.vertices.iter().all(|v| v.is_finite()));
@@ -982,18 +1003,20 @@ mod tests {
 
     #[test]
     fn preset_as_str_roundtrips_with_from_name() {
-        assert_eq!(ALL_PRESETS.len(), 4);
+        assert_eq!(ALL_PRESETS.len(), 6);
         for preset in ALL_PRESETS {
             assert_eq!(Preset::from_name(preset.as_str()), Some(preset));
             assert_eq!(Preset::from_name(preset_select_value(preset)), Some(preset));
         }
         // Kebab-case aliases for the extended presets.
+        assert_eq!(Preset::from_name("hohmann-transfer"), Some(Preset::Hohmann));
         assert_eq!(Preset::from_name("halley-comet"), Some(Preset::HalleyComet));
+        assert_eq!(Preset::from_name("binary-star"), Some(Preset::BinaryStar));
     }
 
     #[test]
     fn extended_presets_multi_year_stability_and_zero_barycenter_drift() {
-        let extended = [Preset::HalleyComet];
+        let extended = [Preset::Hohmann, Preset::HalleyComet, Preset::BinaryStar];
 
         for preset in extended {
             let mut ctrl = OrbitWebController::new(preset, false);

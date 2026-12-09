@@ -71,7 +71,9 @@ pub fn build_e2e_html(boot_filename: &str, preset: Preset) -> Result<String, Str
         <option value="earth_sun">Earth-Sun</option>
         <option value="inner_planets">Inner Planets</option>
         <option value="lagrange">Lagrange L4</option>
+        <option value="hohmann">Hohmann Transfer</option>
         <option value="halley_comet">Halley Comet</option>
+        <option value="binary_star">Binary Star</option>
       </select>
       <select data-sim-action="speed" aria-label="Speed">
         <option value="12">1x</option>
