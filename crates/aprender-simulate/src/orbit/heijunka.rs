@@ -192,9 +192,14 @@ impl HeijunkaScheduler {
     ///
     /// Executes the exact target substep count derived from `self.quality` and
     /// `self.config` without reading the wall clock or any other ambient value.
-    /// Interactive viewers that want quality adaptation based on measured host
-    /// frame time can report that measurement out-of-band via
-    /// [`Self::observe_frame_time`].
+    ///
+    /// Because no wall-clock timing is read inside the step loop, the returned
+    /// [`FrameResult`] always reports `physics_time_ms: 0.0` and
+    /// `budget_exceeded: false`, and `auto_adjust_quality` is only driven when
+    /// an interactive caller invokes [`Self::observe_frame_time`] out-of-band.
+    /// Previously observed `status.used_ms` and `status.utilization` values are
+    /// preserved across `execute_frame` so `observe_frame_time` may be called
+    /// either before or after `execute_frame`.
     ///
     /// # Errors
     ///
@@ -208,21 +213,16 @@ impl HeijunkaScheduler {
             .max(self.config.min_substeps);
 
         let dt = OrbitTime::from_seconds(self.config.base_dt);
+        let mut sim_time_advanced = 0.0;
         for _ in 0..target_substeps {
             self.integrator.step(state, dt)?;
+            sim_time_advanced += self.config.base_dt;
         }
 
-        let sim_time_advanced = target_substeps as f64 * self.config.base_dt;
-        let avg_physics_ms = self.avg_physics_ms();
-
-        self.status = HeijunkaStatus {
-            budget_ms,
-            used_ms: 0.0,
-            substeps: target_substeps,
-            quality: self.quality,
-            avg_physics_ms,
-            utilization: 0.0,
-        };
+        self.status.budget_ms = budget_ms;
+        self.status.substeps = target_substeps;
+        self.status.quality = self.quality;
+        self.status.avg_physics_ms = self.avg_physics_ms();
 
         Ok(FrameResult {
             substeps: target_substeps,
@@ -454,18 +454,25 @@ mod tests {
     fn test_heijunka_auto_quality_disabled() {
         let mut config = HeijunkaConfig::default();
         config.auto_adjust_quality = false;
-        config.frame_budget_ms = 1000.0;
+        config.frame_budget_ms = 20.0; // physics_budget_ms = 10.0
+        config.upgrade_threshold = 2;
 
         let mut scheduler = HeijunkaScheduler::new(config);
         let mut state = create_test_state();
 
         let initial_quality = scheduler.quality();
 
-        for _ in 0..20 {
+        for _ in 0..5 {
             scheduler.execute_frame(&mut state).expect("frame failed");
+            // Over-budget observations would immediately degrade if auto_adjust_quality were true.
+            scheduler.observe_frame_time(9999.0);
         }
+        assert_eq!(scheduler.quality(), initial_quality);
 
-        // Quality should not change when auto-adjust is disabled
+        // Consecutive under-budget observations would upgrade if auto_adjust_quality were true.
+        for _ in 0..5 {
+            scheduler.observe_frame_time(0.1);
+        }
         assert_eq!(scheduler.quality(), initial_quality);
     }
 
@@ -494,6 +501,9 @@ mod tests {
             assert_eq!(res_a.quality, QualityLevel::High);
             assert_eq!(res_b.quality, QualityLevel::High);
             assert!(!res_a.budget_exceeded);
+            assert_eq!(res_a.physics_time_ms.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(sched_a.status().used_ms.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(sched_a.status().utilization.to_bits(), 0.0_f64.to_bits());
             assert_eq!(
                 res_a.sim_time_advanced.to_bits(),
                 (8.0 * 3600.0_f64).to_bits()
@@ -503,6 +513,22 @@ mod tests {
                 res_b.sim_time_advanced.to_bits()
             );
         }
+
+        // Fractional base_dt preserves exact running-sum semantics (0.1 summed 3 times).
+        let frac_cfg = HeijunkaConfig {
+            base_dt: 0.1,
+            max_substeps: 3,
+            ..HeijunkaConfig::default()
+        };
+        let mut frac_sched = HeijunkaScheduler::new(frac_cfg);
+        let mut frac_state = create_test_state();
+        let frac_res = frac_sched
+            .execute_frame(&mut frac_state)
+            .expect("fractional frame");
+        assert_eq!(
+            frac_res.sim_time_advanced.to_bits(),
+            (0.0_f64 + 0.1 + 0.1 + 0.1).to_bits()
+        );
 
         for (body_a, body_b) in state_a.bodies.iter().zip(state_b.bodies.iter()) {
             let (ax, ay, az) = body_a.position.as_meters();
@@ -522,10 +548,10 @@ mod tests {
 
     fn find_ambient_clock_token(production_src: &str) -> Option<&'static str> {
         let forbidden = [
-            concat!("Instant", "::now"),
-            concat!("SystemTime", "::now"),
-            concat!("std::time::", "Instant"),
-            concat!("std::time::", "SystemTime"),
+            concat!("std::", "time"),
+            concat!("Inst", "ant"),
+            concat!("System", "Time"),
+            concat!(".elap", "sed("),
         ];
         forbidden
             .into_iter()
@@ -544,9 +570,17 @@ mod tests {
             None,
             "NB-SIM-002 violated: ambient wall-clock reference in heijunka production code"
         );
-        // Planted defect falsification: restoring a clock read MUST be caught.
-        let planted = "let start = Instant::now();\n";
-        assert_eq!(find_ambient_clock_token(planted), Some("Instant::now"));
+        // Planted defect falsification: brace imports, module aliases, Instant, and .elapsed()
+        // must all be caught when spliced into the real production source.
+        for (defect, expected) in [
+            ("use std::time::{Duration, Instant};\n", "std::time"),
+            ("use std::time as t;\n", "std::time"),
+            ("let start = Instant::now();\n", "Instant"),
+            ("let dt = start.elapsed();\n", ".elapsed("),
+        ] {
+            let mutated = format!("{prod}\n{defect}");
+            assert_eq!(find_ambient_clock_token(&mutated), Some(expected));
+        }
     }
 
     #[test]
@@ -561,7 +595,7 @@ mod tests {
             upgrade_threshold: 2,
         };
         let mut sched = HeijunkaScheduler::new(config);
-        let state = create_test_state();
+        let mut state = create_test_state();
 
         // Invalid observations are ignored.
         sched.observe_frame_time(f64::NAN);
@@ -570,9 +604,13 @@ mod tests {
         assert_eq!(sched.quality(), QualityLevel::High);
         assert_eq!(sched.status().used_ms.to_bits(), 0.0_f64.to_bits());
 
-        // Over budget (> 10.0 ms) degrades immediately.
+        // Over budget (> 10.0 ms) degrades immediately, and calling execute_frame afterwards
+        // preserves the externally observed used_ms and utilization (no ordering hazard).
         sched.observe_frame_time(12.0);
         assert_eq!(sched.quality(), QualityLevel::Medium);
+        assert!((sched.status().utilization - 1.2).abs() < 1e-10);
+        sched.execute_frame(&mut state).expect("frame");
+        assert!((sched.status().used_ms - 12.0).abs() < 1e-10);
         assert!((sched.status().utilization - 1.2).abs() < 1e-10);
 
         // One under-budget (< 5.0 ms) followed by mid-range (6.0 ms) resets counter.
@@ -586,12 +624,24 @@ mod tests {
         sched.observe_frame_time(2.0);
         assert_eq!(sched.quality(), QualityLevel::High);
 
-        // Fill past 100-entry rolling window and check estimate_substeps.
-        for _ in 0..105 {
-            sched.observe_frame_time(1.0);
+        // Distinct values prove the 100-entry rolling cap evicts earlier 100.0 ms samples:
+        // after 100 samples of 2.0 ms, avg_physics_ms must equal exactly 2.0 (not ~6.67),
+        // and estimate_substeps = budget_ms (10.0) / (2.0 / max_substeps 10) = 50.
+        let mut cap_sched = HeijunkaScheduler::new(HeijunkaConfig {
+            frame_budget_ms: 20.0,
+            physics_budget_fraction: 0.5,
+            max_substeps: 10,
+            auto_adjust_quality: false,
+            ..HeijunkaConfig::default()
+        });
+        for _ in 0..5 {
+            cap_sched.observe_frame_time(100.0);
         }
-        assert!(sched.estimate_substeps(&state) > 0);
-        assert!((sched.status().avg_physics_ms - 1.0).abs() < 1e-10);
+        for _ in 0..100 {
+            cap_sched.observe_frame_time(2.0);
+        }
+        assert!((cap_sched.status().avg_physics_ms - 2.0).abs() < 1e-10);
+        assert_eq!(cap_sched.estimate_substeps(&state), 50);
 
         // Zero average time falls back cleanly in estimate_substeps, and zero budget avoids div-by-0.
         let zero_cfg = HeijunkaConfig {
