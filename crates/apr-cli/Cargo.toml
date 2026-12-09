@@ -110,7 +110,7 @@ cuda-batch = ["cuda"]
 # #4056: the finetune wgpu path (commands/finetune.rs) uses entrenar items gated
 # behind entrenar's own `gpu` feature. Weak dep: enabled only when `training`
 # brings entrenar in, which is exactly when that path compiles.
-wgpu = ["inference", "entrenar?/gpu"]
+wgpu = ["inference", "realizar/gpu", "trueno/gpu", "entrenar?/gpu"]
 visualization = ["renacer", "trueno-viz", "trueno-viz/plot-cli", "trueno-viz/bundle-build"]  # plot-cli: `apr plot` (#6991); bundle-build: `apr map bundle` (MAP-4 S5)
 zram = ["trueno-zram-core"]
 training = ["dep:entrenar", "dep:entrenar-lora", "dep:aprender-train-distill", "dep:aprender-train-common", "aprender-train-distill?/shard-batch-source"]
@@ -230,7 +230,7 @@ presentar-terminal = { workspace = true }
 presentar-core = { workspace = true }
 
 # Visualization (syscall tracing and charts)
-renacer = { workspace = true, optional = true }
+renacer = { workspace = true, default-features = false, optional = true }
 trueno-viz = { workspace = true, optional = true }
 
 # ZRAM compression (SIMD-accelerated LZ4/ZSTD)

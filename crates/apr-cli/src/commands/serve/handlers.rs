@@ -890,7 +890,7 @@ fn serve_wgpu_backend(
 }
 
 /// Step 2 of the WGPU path: dequantize every weight to F32 and report timing.
-#[cfg(feature = "inference")]
+#[cfg(all(feature = "inference", feature = "wgpu"))]
 fn dequantize_wgpu_weights(
     quantized: &realizar::gguf::OwnedQuantizedModel,
 ) -> Result<Vec<(String, Vec<f32>, usize, usize)>> {
@@ -913,6 +913,14 @@ fn dequantize_wgpu_weights(
         .dimmed()
     );
     Ok(weights)
+}
+
+/// Step 2 of the WGPU path in a build WITHOUT the `wgpu` feature.
+#[cfg(all(feature = "inference", not(feature = "wgpu")))]
+fn dequantize_wgpu_weights(
+    _quantized: &realizar::gguf::OwnedQuantizedModel,
+) -> Result<Vec<(String, Vec<f32>, usize, usize)>> {
+    Ok(Vec::new())
 }
 
 /// PMAT-332/333: If `--backend wgpu`, load the model, dequantize, upload, serve.

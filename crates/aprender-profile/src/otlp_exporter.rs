@@ -20,6 +20,7 @@ use opentelemetry_sdk::{
 #[allow(unused_imports)]
 use crate::trace_context::TraceContext;
 
+#[cfg(feature = "otlp")]
 use crate::metrics::Registry;
 
 // Data types extracted to otlp_types.rs (500-line limit compliance)

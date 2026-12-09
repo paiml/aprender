@@ -18,8 +18,8 @@ name = "trueno_graph"
 # Data formats (columnar) - MVP uses Arrow/Parquet directly
 # Minimal features: drops arrow-csv, arrow-json (~fewer transitive deps)
 arrow = { version = "60", default-features = false, optional = true }  # RecordBatch zero-copy
-# Default codecs stay on (snappy/brotli/flate2/lz4/zstd) so graph files written by any tool read back; zstd is 0.14.3 (PMAT-6416)
-parquet = { version = "60", optional = true }                       # Persistent storage
+# Minimal codecs (arrow + snap + zstd, matching apr-cli & aprender-data); avoids pulling brotli/lz4/flate2 into default build
+parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd"], optional = true }  # Persistent storage
 
 # Async runtime (required for I/O)
 tokio = { version = "1", features = ["rt", "fs", "sync", "macros"] }

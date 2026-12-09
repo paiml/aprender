@@ -46,7 +46,7 @@ name = "realizar"
 # OUR ecosystem - SIMD/GPU compute primitives (we control this)
 # High-performance SIMD compute library with GPU support
 # PAR-073: Using local path for development, version for crates.io
-trueno = { workspace = true, features = ["gpu"] }
+trueno = { workspace = true }
 # #3726: Unicode general categories for the canonical byte-level BPE pre-tokenizer
 unicode-properties = { workspace = true }
 # CUDA PTX generation and runtime for NVIDIA GPUs (optional, pure Rust, no LLVM/nvcc)
@@ -237,7 +237,7 @@ predicates = "3.0"
 glob = "0.3"
 
 [features]
-default = ["server", "cli", "gpu"]
+default = ["server", "cli"]
 
 # Core features
 gpu = ["trueno/gpu"]  # Enable GPU acceleration via Trueno (wgpu)

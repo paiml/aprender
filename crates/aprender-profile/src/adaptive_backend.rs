@@ -84,6 +84,7 @@ pub struct AdaptiveBackend {
     otlp_exporter: Option<Arc<OtlpExporter>>,
 
     #[cfg(not(feature = "otlp"))]
+    #[allow(dead_code)]
     otlp_exporter: Option<Arc<OtlpExporter>>,
 
     /// Performance history: (operation, `input_size`) → metrics

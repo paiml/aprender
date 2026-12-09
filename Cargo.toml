@@ -431,7 +431,7 @@ batuta-common = { path = "crates/aprender-common", version = "0.76.1", package =
 # APR-MONO sibling aliases — MUST use workspace refs, NEVER crates.io versions.
 # Hard-pinning these to crates.io creates a diamond: sub-crates pull older
 # aprender versions → multiple `aprender` crates in Cargo.lock = MUDA.
-renacer = { path = "crates/aprender-profile", version = "0.76.1", package = "aprender-profile" }
+renacer = { path = "crates/aprender-profile", version = "0.76.1", package = "aprender-profile", default-features = false }
 entrenar-lora = { path = "crates/aprender-train-lora", version = "0.76.1", package = "aprender-train-lora" }
 batuta = { path = "crates/aprender-orchestrate", version = "0.76.1", package = "aprender-orchestrate" }
 trueno-graph = { path = "crates/aprender-graph", version = "0.76.1", package = "aprender-graph" }
@@ -876,6 +876,13 @@ path = "src/lib.rs"
 # -- the one place we deliberately disable them -- is unaffected.
 [profile.dev]
 debug = "line-tables-only"
+
+# Strip DWARF debuginfo from third-party dependencies in dev/test builds (CB-2130).
+# Workspace crates keep `debug = "line-tables-only"` from [profile.dev] so backtraces
+# still resolve file:line for all workspace frames while cutting ~30-40% of target dir
+# size and DWARF link I/O.
+[profile.dev.package."*"]
+debug = 0
 
 # ----------------------------------------------------------------------------
 # proptest debug-assertion workaround (Toyota Way: root-cause flaky-test fix)

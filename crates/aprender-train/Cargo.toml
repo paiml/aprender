@@ -117,7 +117,7 @@ hex = "0.4"  # Hex encoding for hashes
 regex = "1.10"  # ORCID/ROR validation
 ed25519-dalek = { version = "3", features = ["rand_core"] }  # Ed25519 signing for pre-registration
 bytemuck = { version = "1.19", features = ["derive"] }  # Safe byte casting for tensor data
-jsonschema = "0.28"  # JSON Schema validation for declarative config (AI-05)
+jsonschema = { version = "0.28", default-features = false }  # JSON Schema validation for declarative config (AI-05); no HTTP fetch/reqwest
 validator = { version = "0.21", features = ["derive"] }  # Declarative struct validation (AI-05)
 schemars = "0.8"  # JSON Schema generation from Rust structs (AI-05)
 fs4 = "0.13"  # Cross-platform file locking for VRAM ledger (GPU-SHARE-001)
