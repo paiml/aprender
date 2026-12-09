@@ -459,7 +459,13 @@ fn start_gguf_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
 
     #[cfg(feature = "cuda")]
     if config.wants_accelerator() && config.batch {
-        return start_gguf_server_gpu_batched(quantized_model, vocab, mapped_model, config);
+        return start_gguf_server_gpu_batched(
+            quantized_model,
+            vocab,
+            mapped_model,
+            config,
+            offload,
+        );
     }
 
     #[cfg(feature = "cuda")]

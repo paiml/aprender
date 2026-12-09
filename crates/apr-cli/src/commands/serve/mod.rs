@@ -36,6 +36,10 @@ mod tests_route_index_3979;
 // #6570 (SP-14): no router answers an embedding request with a fabricated vector.
 #[cfg(all(test, feature = "inference"))]
 mod tests_embeddings_stub_6570;
+// #6570 (SERVE-PARITY 0.77.0): /v1/models, /health, /v1/effective-config and the
+// error envelope on the real GGUF router (contracts/serve-parity-077-v1.yaml).
+#[cfg(all(test, feature = "inference"))]
+mod tests_serve_parity_077;
 // #4971: the chat routes outside realizar's router refuse logprobs (ASOC-INV-021).
 #[cfg(all(test, feature = "inference"))]
 mod tests_logprobs_4971;
