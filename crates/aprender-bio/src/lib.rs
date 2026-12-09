@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! aprender-bio: first-party bioinformatics formats and sequence kernels.
 
+pub mod bai;
 pub mod bed;
 pub mod bgzf;
 pub mod fasta;
