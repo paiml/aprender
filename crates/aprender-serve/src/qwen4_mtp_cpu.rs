@@ -134,6 +134,9 @@ impl MtpWeights {
     ) -> Result<Self, MtpError> {
         cfg.validate()?;
         let d = cfg.hidden_dim;
+        // Shape products first, so an overflowing config is refused as such, not as a length mismatch.
+        product(d, product(2, d)?)?;
+        product(cfg.vocab_size, d)?;
         ensure_len(enorm_gain.len(), d, "enorm_gain")?;
         ensure_len(hnorm_gain.len(), d, "hnorm_gain")?;
         ensure_len(eh_proj.len(), product(d, product(2, d)?)?, "eh_proj")?;
@@ -179,6 +182,91 @@ pub fn rms_norm(x: &[f32], gain: &[f32], eps: f32) -> Result<Vec<f32>, MtpError>
         .zip(gain)
         .map(|(&v, &g)| (f64::from(v) * inv * f64::from(g)) as f32)
         .collect())
+}
+
+/// Converts f64 inputs to f32 at the call boundary. A value finite in f64 that overflows f32
+/// becomes infinite here and is refused by name.
+fn to_f32_checked(xs: &[f64], what: &'static str) -> Result<Vec<f32>, MtpError> {
+    xs.iter()
+        .map(|&v| {
+            let x = v as f32;
+            x.is_finite().then_some(x).ok_or(MtpError::NonFinite(what))
+        })
+        .collect()
+}
+
+/// `cfg.rms_norm_eps` as f32. Refused when it does not fit: a tiny epsilon rounds to zero.
+fn eps_f32(cfg: &MtpConfig) -> Result<f32, MtpError> {
+    let eps = cfg.rms_norm_eps as f32;
+    (eps.is_finite() && eps > 0.0)
+        .then_some(eps)
+        .ok_or(MtpError::InvalidConfig("rms_norm_eps does not fit f32"))
+}
+
+/// Dot product of f32 operands, accumulated in f64, rounded to f32 once.
+fn dot_f64_acc(row: &[f32], x: &[f32]) -> f32 {
+    row.iter()
+        .zip(x)
+        .map(|(&a, &b)| f64::from(a) * f64::from(b))
+        .sum::<f64>() as f32
+}
+
+/// Row-major matrix-vector product; `row_len` is the number of columns.
+fn matvec(m: &[f32], row_len: usize, x: &[f32]) -> Vec<f32> {
+    m.chunks_exact(row_len)
+        .map(|row| dot_f64_acc(row, x))
+        .collect()
+}
+
+/// One MTP step: `eh_proj · [rms_norm(token_emb) || rms_norm(prev_hidden)]`, then
+/// `lm_head · rms_norm(hidden, out_norm)`. Returns the `[vocab_size]` logits.
+///
+/// `prev_hidden` and `token_embedding` are f64 and convert to f32 at this boundary. Buffers
+/// stay f32, and every dot product and sum of squares accumulates in f64 and rounds to f32
+/// once per output element. The decoder block between `eh_proj` and `out_norm` is NOT
+/// implemented here (see the module doc).
+///
+/// # Errors
+/// [`MtpError::InvalidConfig`] for a bad config or an epsilon that does not fit f32,
+/// [`MtpError::ShapeMismatch`] when an input or weight buffer has the wrong length,
+/// [`MtpError::NonFinite`] for a NaN or infinite input or weight, an input that overflows f32,
+/// or a hidden state or logit that overflows f32 when rounded.
+pub fn mtp_step_forward(
+    cfg: &MtpConfig,
+    weights: &MtpWeights,
+    prev_hidden: &[f64],
+    token_embedding: &[f64],
+) -> Result<Vec<f32>, MtpError> {
+    cfg.validate()?;
+    let d = cfg.hidden_dim;
+    let concat_len = product(2, d)?;
+    ensure_len(prev_hidden.len(), d, "prev_hidden")?;
+    ensure_len(token_embedding.len(), d, "token_embedding")?;
+    ensure_len(weights.enorm_gain.len(), d, "enorm_gain")?;
+    ensure_len(weights.hnorm_gain.len(), d, "hnorm_gain")?;
+    ensure_len(weights.out_norm_gain.len(), d, "out_norm_gain")?;
+    ensure_len(weights.eh_proj.len(), product(d, concat_len)?, "eh_proj")?;
+    ensure_len(
+        weights.lm_head.len(),
+        product(cfg.vocab_size, d)?,
+        "lm_head",
+    )?;
+    ensure_finite(prev_hidden, "prev_hidden")?;
+    ensure_finite(token_embedding, "token_embedding")?;
+    ensure_finite(&weights.eh_proj, "eh_proj")?;
+    ensure_finite(&weights.lm_head, "lm_head")?;
+    let eps = eps_f32(cfg)?;
+    let hidden_in = to_f32_checked(prev_hidden, "prev_hidden")?;
+    let emb_in = to_f32_checked(token_embedding, "token_embedding")?;
+    let e_n = rms_norm(&emb_in, &weights.enorm_gain, eps)?;
+    let h_n = rms_norm(&hidden_in, &weights.hnorm_gain, eps)?;
+    let concat: Vec<f32> = e_n.into_iter().chain(h_n).collect();
+    let hidden = matvec(&weights.eh_proj, concat_len, &concat);
+    ensure_finite(&hidden, "hidden")?;
+    let normed = rms_norm(&hidden, &weights.out_norm_gain, eps)?;
+    let logits = matvec(&weights.lm_head, d, &normed);
+    ensure_finite(&logits, "logits")?;
+    Ok(logits)
 }
 
 #[cfg(test)]
@@ -387,5 +475,75 @@ mod tests {
         for eps in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             assert_eq!(rms_norm(&x, &g, eps), Err(bad_eps.clone()));
         }
+    }
+
+    fn hand_weights() -> MtpWeights {
+        MtpWeights::new(
+            &cfg(2, 3, 9.5),
+            vec![2.0, 4.0],
+            vec![10.0, 2.0],
+            vec![-1.0, 2.0, 1.0, -2.0, 5.0, -5.0, 3.0, -4.0],
+            vec![0.5, 2.0],
+            vec![1.0, 2.0, -1.0, 0.5, 0.25, 3.0],
+        )
+        .expect("hand fixture is a valid d=2, vocab=3 head")
+    }
+
+    #[test]
+    fn mtp_step_forward_matches_hand_computed_logits() {
+        // eps = 9.5, d = 2, vocab = 3. Hand arithmetic, same fixture as the f64 reference:
+        // token_emb = [2, 3]: mean(x^2) = 6.5, sqrt(6.5 + 9.5) = 4
+        //   e_n = [2/4 * 2, 3/4 * 4] = [1, 3]
+        // prev_hidden = [9, 10]: mean(x^2) = 90.5, sqrt(90.5 + 9.5) = 10
+        //   h_n = [9/10 * 10, 10/10 * 2] = [9, 2]
+        // concat = [1, 3, 9, 2]
+        // hidden_0 = -1*1 + 2*3 + 1*9 + -2*2 = 10
+        // hidden_1 =  5*1 + -5*3 + 3*9 + -4*2 = 9
+        // out_norm: mean(x^2) = 90.5, sqrt(100) = 10
+        //   normed = [10/10 * 0.5, 9/10 * 2] = [0.5, 1.8]
+        // logit_0 = 1*0.5 + 2*1.8 = 4.1
+        // logit_1 = -1*0.5 + 0.5*1.8 = 0.4
+        // logit_2 = 0.25*0.5 + 3*1.8 = 5.525
+        let logits = mtp_step_forward(&cfg(2, 3, 9.5), &hand_weights(), &[9.0, 10.0], &[2.0, 3.0])
+            .expect("valid step");
+        assert_close(&logits, &[4.1, 0.4, 5.525]);
+    }
+
+    #[test]
+    fn mtp_step_forward_refuses_bad_inputs_by_variant() {
+        let (c, w) = (cfg(2, 3, 9.5), hand_weights());
+        let (ok, emb) = ([9.0, 10.0], [2.0, 3.0]);
+        assert_eq!(
+            mtp_step_forward(&c, &w, &[9.0], &emb),
+            Err(MtpError::ShapeMismatch("prev_hidden"))
+        );
+        assert_eq!(
+            mtp_step_forward(&c, &w, &ok, &[2.0, 3.0, 4.0]),
+            Err(MtpError::ShapeMismatch("token_embedding"))
+        );
+        assert_eq!(
+            mtp_step_forward(&c, &w, &[f64::NAN, 10.0], &emb),
+            Err(MtpError::NonFinite("prev_hidden"))
+        );
+        assert_eq!(
+            mtp_step_forward(&c, &w, &ok, &[f64::INFINITY, 3.0]),
+            Err(MtpError::NonFinite("token_embedding"))
+        );
+        // 1e300 is finite in f64 but rounds to infinity in f32: refused by name.
+        assert_eq!(
+            mtp_step_forward(&c, &w, &[1e300, 10.0], &emb),
+            Err(MtpError::NonFinite("prev_hidden"))
+        );
+        // 1e-60 is positive in f64 but rounds to zero in f32.
+        assert_eq!(
+            mtp_step_forward(&cfg(2, 3, 1e-60), &w, &ok, &emb),
+            Err(MtpError::InvalidConfig("rms_norm_eps does not fit f32"))
+        );
+        let mut short_head = hand_weights();
+        short_head.lm_head.pop();
+        assert_eq!(
+            mtp_step_forward(&c, &short_head, &ok, &emb),
+            Err(MtpError::ShapeMismatch("lm_head"))
+        );
     }
 }
