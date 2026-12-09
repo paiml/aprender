@@ -120,19 +120,15 @@ mod tests {
 
     #[test]
     fn sse_frame_matches_known_event_byte_for_byte() {
-        let event = StreamEvent {
-            name: "content_block_stop",
-            data: json!({"type": "content_block_stop", "index": 0}),
-        };
-        // Compare against the serializer's own output so the test does not
-        // depend on serde_json's map key order (sorted or insertion, per feature
-        // unification in the workspace graph).
+        // `message_stop` has a single JSON key, so its wire bytes do not depend
+        // on serde_json's map key order. The expected frame is a literal, so a
+        // change to the framing or the payload encoding fails this test.
+        let events = message_events("id", "m", 1, &["a"], "end_turn", 1);
+        let last = events.last().expect("last");
+        assert_eq!(last.name, "message_stop");
         assert_eq!(
-            event.to_sse(),
-            format!(
-                "event: content_block_stop\ndata: {}\n\n",
-                serde_json::to_string(&event.data).expect("serialize")
-            )
+            last.to_sse(),
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
         );
     }
 
