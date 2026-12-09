@@ -339,7 +339,7 @@ fn validate_verify(
 ///
 /// # Errors
 /// Returns [`MtpError::InvalidConfig`] for an empty draft or zero vocabulary,
-/// [`MtpError::ShapeMismatch`] when the row count or a row length is wrong,
+/// [`MtpError::ShapeMismatch`] when the row count or a row length does not match `K + 1` and `vocab_size`,
 /// [`MtpError::NonFinite`] for a NaN or infinite logit, and
 /// [`MtpError::TokenOutOfRange`] for a draft token `>= vocab_size`.
 pub fn verify_mtp_greedy(
