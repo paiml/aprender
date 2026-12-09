@@ -951,7 +951,9 @@ mod tests {
         s.ple_conv_dilation = 2;
         assert!(refused(s));
         let mut s = qwen4_shape();
-        s.ngram_config.as_mut().map(|c| c.ngram_size = 1);
+        if let Some(c) = s.ngram_config.as_mut() {
+            c.ngram_size = 1;
+        }
         assert!(refused(s));
         let mut s = qwen35_shape();
         s.layer_kinds = vec![Qsa];

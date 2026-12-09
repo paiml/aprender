@@ -954,6 +954,8 @@ jobs:
     if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
     permissions:
       contents: read
+      actions: write
+      issues: write
   measure-cleanroom-gpu:
     name: 'measure: cleanroom-gpu'
     needs: [pick, case-table, b2-gpu-at-c]
