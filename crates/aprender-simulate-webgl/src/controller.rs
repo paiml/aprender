@@ -14,6 +14,7 @@ use simular::orbit::scenarios::{
 use simular::orbit::units::OrbitTime;
 
 use crate::mesh::{build_trail_ribbon, TrailMesh, TrailRing};
+use crate::presets::{build_halley_comet_state, extended_body_visual};
 
 /// Default per-frame physics time budget in milliseconds.
 pub const DEFAULT_FRAME_BUDGET_MS: f64 = 4.0;
@@ -74,7 +75,7 @@ pub fn capped_dpr(device_pixel_ratio: f64) -> f64 {
     }
 }
 
-/// Supported 3D orbital presets.
+/// Supported 3D orbital presets (all 4 share the same WASM bundle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
     /// Two-body Earth-Sun Keplerian orbit (`"earth_sun"`).
@@ -83,7 +84,17 @@ pub enum Preset {
     InnerPlanets,
     /// Sun-Earth L4 Trojan Lagrange restricted three-body system (`"lagrange"`).
     Lagrange,
+    /// Halley-class high-eccentricity 3D comet (`"halley_comet"`).
+    HalleyComet,
 }
+
+/// Complete list of all 4 supported orbital presets.
+pub const ALL_PRESETS: [Preset; 4] = [
+    Preset::EarthSun,
+    Preset::InnerPlanets,
+    Preset::Lagrange,
+    Preset::HalleyComet,
+];
 
 impl Preset {
     /// Parse a preset name from a DOM attribute or control value
@@ -94,6 +105,7 @@ impl Preset {
             "earth_sun" | "earth-sun" => Some(Self::EarthSun),
             "inner_planets" | "inner-planets" => Some(Self::InnerPlanets),
             "lagrange" | "lagrange_l4" | "lagrange-l4" => Some(Self::Lagrange),
+            "halley_comet" | "halley-comet" => Some(Self::HalleyComet),
             _ => None,
         }
     }
@@ -105,6 +117,7 @@ impl Preset {
             Self::EarthSun => "earth_sun",
             Self::InnerPlanets => "inner_planets",
             Self::Lagrange => "lagrange",
+            Self::HalleyComet => "halley_comet",
         }
     }
 
@@ -113,7 +126,7 @@ impl Preset {
     pub const fn emc_id(self) -> &'static str {
         match self {
             Self::EarthSun => EMC_KEPLER_TWO_BODY,
-            Self::InnerPlanets => EMC_NBODY_GRAVITATIONAL,
+            Self::InnerPlanets | Self::HalleyComet => EMC_NBODY_GRAVITATIONAL,
             Self::Lagrange => EMC_RESTRICTED_THREE_BODY,
         }
     }
@@ -122,8 +135,8 @@ impl Preset {
     #[must_use]
     pub const fn fixed_dt_seconds(self) -> f64 {
         match self {
-            Self::EarthSun | Self::Lagrange => 3_600.0, // 1 hour
-            Self::InnerPlanets => 1_800.0,              // 30 minutes (Mercury perihelion accuracy)
+            Self::EarthSun | Self::Lagrange => 3_600.0,
+            Self::InnerPlanets | Self::HalleyComet => 1_800.0,
         }
     }
 
@@ -132,7 +145,7 @@ impl Preset {
     pub const fn default_substeps(self) -> u32 {
         match self {
             Self::EarthSun | Self::Lagrange => 12,
-            Self::InnerPlanets => 24,
+            Self::InnerPlanets | Self::HalleyComet => 24,
         }
     }
 
@@ -143,6 +156,7 @@ impl Preset {
             Self::EarthSun => KeplerConfig::earth_sun().build(1e6),
             Self::InnerPlanets => NBodyConfig::inner_solar_system().build(1e9),
             Self::Lagrange => LagrangeConfig::sun_earth_l4().build(1e9),
+            Self::HalleyComet => build_halley_comet_state(),
         }
     }
 
@@ -152,6 +166,7 @@ impl Preset {
         let distance_au = match self {
             Self::EarthSun | Self::Lagrange => 2.8,
             Self::InnerPlanets => 3.8,
+            Self::HalleyComet => 4.6,
         };
         OrbitCamera3D::new(
             [0.0, 0.0, 0.0],
@@ -165,6 +180,9 @@ impl Preset {
     /// for body `index` in this preset.
     #[must_use]
     pub const fn body_visual(self, index: usize) -> BodyVisual {
+        if let Some(vis) = extended_body_visual(self, index) {
+            return vis;
+        }
         match (self, index) {
             (_, 0) => BodyVisual {
                 radius_au: 0.11,
@@ -694,6 +712,27 @@ impl OrbitWebController {
         self.state.bodies.len()
     }
 
+    /// System center-of-mass (barycenter) position in AU.
+    #[must_use]
+    pub fn barycenter_au(&self) -> [f64; 3] {
+        use simular::orbit::units::AU;
+        let mut total_mass = 0.0_f64;
+        let (mut rx, mut ry, mut rz) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for body in &self.state.bodies {
+            let m = body.mass.as_kg();
+            let (px, py, pz) = body.position.as_meters();
+            total_mass += m;
+            rx += m * px;
+            ry += m * py;
+            rz += m * pz;
+        }
+        if total_mass <= 0.0 || !total_mass.is_finite() {
+            return [0.0, 0.0, 0.0];
+        }
+        let scale = 1.0 / (total_mass * AU);
+        [rx * scale, ry * scale, rz * scale]
+    }
+
     // -----------------------------------------------------------------------
     // Camera-relative f64 -> f32 GPU upload builders
     // -----------------------------------------------------------------------
@@ -897,7 +936,7 @@ mod tests {
 
     #[test]
     fn instance_data_and_trails_build_cleanly_for_all_presets() {
-        for preset in [Preset::EarthSun, Preset::InnerPlanets, Preset::Lagrange] {
+        for preset in ALL_PRESETS {
             let mut ctrl = OrbitWebController::new(preset, false);
             ctrl.on_gl_ready();
             // Run a few frames so trails accumulate at least 2 points.
@@ -943,8 +982,48 @@ mod tests {
 
     #[test]
     fn preset_as_str_roundtrips_with_from_name() {
-        for preset in [Preset::EarthSun, Preset::InnerPlanets, Preset::Lagrange] {
+        assert_eq!(ALL_PRESETS.len(), 4);
+        for preset in ALL_PRESETS {
             assert_eq!(Preset::from_name(preset.as_str()), Some(preset));
+            assert_eq!(Preset::from_name(preset_select_value(preset)), Some(preset));
+        }
+        // Kebab-case aliases for the extended presets.
+        assert_eq!(Preset::from_name("halley-comet"), Some(Preset::HalleyComet));
+    }
+
+    #[test]
+    fn extended_presets_multi_year_stability_and_zero_barycenter_drift() {
+        let extended = [Preset::HalleyComet];
+
+        for preset in extended {
+            let mut ctrl = OrbitWebController::new(preset, false);
+            ctrl.on_gl_ready();
+            ctrl.set_speed_substeps(MAX_SPEED_SUBSTEPS);
+
+            // Advance at least 730 days (2 full orbital years) per preset.
+            while ctrl.sim_time_days() < 730.0 {
+                let ran = ctrl.advance_frame(|| 0.0);
+                assert!(
+                    ran > 0,
+                    "preset {preset:?} stalled at day {:.1}",
+                    ctrl.sim_time_days()
+                );
+            }
+
+            assert!(ctrl.is_playing(), "preset {preset:?} paused over 2 years");
+            assert!(ctrl.guard_ok(), "preset {preset:?} tripped Jidoka guard");
+            assert!(
+                ctrl.energy_drift() < 1e-6,
+                "preset {preset:?} 2-year energy drift {} >= 1e-6",
+                ctrl.energy_drift()
+            );
+
+            let cm = ctrl.barycenter_au();
+            let cm_dist = (cm[0] * cm[0] + cm[1] * cm[1] + cm[2] * cm[2]).sqrt();
+            assert!(
+                cm_dist < 1e-9,
+                "preset {preset:?} barycenter drifted {cm_dist} AU >= 1e-9 AU"
+            );
         }
     }
 

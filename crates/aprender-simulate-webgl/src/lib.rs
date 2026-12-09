@@ -13,6 +13,7 @@ pub mod boot;
 pub mod controller;
 pub mod e2e;
 pub mod mesh;
+pub mod presets;
 pub mod shaders;
 
 #[cfg(target_arch = "wasm32")]
@@ -23,7 +24,7 @@ mod webgl;
 pub use boot::{boot_js, DEFAULT_LOADER_FILENAME};
 pub use controller::{
     capped_dpr, preset_select_value, resolve_initial_preset, BodyVisual, ContextState,
-    OrbitWebController, Preset, CONTEXT_RESTORE_TIMEOUT_MS, DEFAULT_FRAME_BUDGET_MS,
+    OrbitWebController, Preset, ALL_PRESETS, CONTEXT_RESTORE_TIMEOUT_MS, DEFAULT_FRAME_BUDGET_MS,
     DEFAULT_READOUT_INTERVAL_MS, DEFAULT_TRAIL_CAPACITY, INSTANCE_FLOATS, MAX_DPR,
     MAX_SPEED_SUBSTEPS, MIN_SPEED_SUBSTEPS, PRESET_BUTTON_SELECTOR, PRESET_SELECT_SELECTOR,
     SPEED_SELECT_SELECTOR,
