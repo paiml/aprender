@@ -306,6 +306,14 @@ mod tests {
     }
 
     #[test]
+    fn a_two_character_raw_prefix_at_the_very_start_is_read_raw() {
+        // `r` at index 1: the look-behind to index -1 must not be taken.
+        assert_eq!(lits("br\"raw\"; \"after\""), ["raw", "after"]);
+        assert_eq!(lits("cr\"raw\"; \"after\""), ["raw", "after"]);
+        assert_eq!(lits("br#\"a\"b\"#; \"after\""), ["a\"b", "after"]);
+    }
+
+    #[test]
     fn an_identifier_ending_in_r_is_not_a_raw_prefix() {
         // Not valid Rust; it pins the rule that only a lone `b` / `c` prefix
         // and a non-identifier character make an `r` a raw-string start.
