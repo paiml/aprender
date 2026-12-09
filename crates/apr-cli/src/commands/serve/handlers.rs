@@ -1515,7 +1515,7 @@ fn start_apr_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
         .map_err(|e| CliError::InferenceFailed(format!("Failed to create runtime: {e}")))?;
 
     let bind_addr = config.bind_addr();
-    let gate = super::auth::AuthGate::try_from_env()
+    let gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
         .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
 
     runtime.block_on(async move {

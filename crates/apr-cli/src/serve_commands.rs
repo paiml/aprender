@@ -120,5 +120,8 @@ pub enum ServeCommands {
         /// Enable Ollama compatibility mode (port 11434, added endpoints)
         #[arg(long)]
         ollama_compat: bool,
+        /// API key for HTTP authentication (overrides APR_API_KEY / APR_API_KEY_HASH)
+        #[arg(long, value_name = "KEY")]
+        api_key: Option<FreeText>,
     },
 }

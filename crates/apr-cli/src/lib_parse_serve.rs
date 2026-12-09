@@ -372,6 +372,35 @@
     // #2583: `apr serve run --backend` must validate like `apr run` / `apr chat`
     // ========================================================================
 
+    /// FX-14: `apr serve run --api-key <KEY>` parses the explicit key and defaults to `None`.
+    #[test]
+    fn test_serve_run_parses_api_key_flag() {
+        let cli = parse_cli(vec![
+            "apr",
+            "serve",
+            "run",
+            "model.gguf",
+            "--api-key",
+            "my-secret-key",
+        ])
+        .expect("`apr serve run --api-key <KEY>` must parse");
+        match *cli.command {
+            Commands::Serve {
+                command: ServeCommands::Run { ref api_key, .. },
+            } => assert_eq!(api_key.as_deref(), Some("my-secret-key")),
+            _ => panic!("Expected Serve Run command"),
+        }
+
+        let cli_default = parse_cli(vec!["apr", "serve", "run", "model.gguf"])
+            .expect("`apr serve run` without --api-key must parse");
+        match *cli_default.command {
+            Commands::Serve {
+                command: ServeCommands::Run { ref api_key, .. },
+            } => assert_eq!(api_key.as_deref(), None),
+            _ => panic!("Expected Serve Run command"),
+        }
+    }
+
     /// #2583 falsifier: `apr serve run --backend nonsense` must be REJECTED and
     /// the error must name the valid values.
     ///

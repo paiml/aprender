@@ -76,6 +76,8 @@ pub struct ServerConfig {
     pub no_fp8_cache: bool,
     /// Ollama compatibility mode
     pub ollama_compat: bool,
+    /// Explicit API key from `--api-key <KEY>` (overrides `APR_API_KEY` / `APR_API_KEY_HASH`).
+    pub api_key: Option<String>,
     /// Path of the model being served, recorded by `serve::run`.
     ///
     /// The metadata endpoints (`/realize/model`, `/api/tags`, `/api/show`)
@@ -107,6 +109,7 @@ impl Default for ServerConfig {
             context_length: DEFAULT_CONTEXT_LENGTH,
             no_fp8_cache: false,
             ollama_compat: false,
+            api_key: None,
             model_path: None,
         }
     }

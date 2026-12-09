@@ -756,7 +756,11 @@ fn start_gguf_server_cuda(
             #[cfg(not(feature = "cuda"))]
             let state = state.with_verbose(config.verbose);
 
-            let app = build_gguf_router(state, config, super::auth::AuthGate::from_env()); // #5478
+            let app = build_gguf_router(
+                state,
+                config,
+                super::auth::AuthGate::from_config_and_env(config.api_key.as_deref()),
+            ); // #5478
             run_server_async(app, &config.bind_addr(), "CUDA-optimized")
         }
         Err(e) => {

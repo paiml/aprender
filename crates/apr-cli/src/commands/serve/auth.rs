@@ -78,6 +78,58 @@ impl AuthGate {
         }
     }
 
+    /// Pure core of [`Self::try_from_config_and_env`]. An explicit `--api-key`
+    /// flag overrides `APR_API_KEY_HASH` and `APR_API_KEY`; an empty flag
+    /// (`Some("")`) fails closed rather than falling open.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when `flag_key` is `Some("")`, or when `flag_key` is
+    /// `None` and `env_hash` is set, non-empty, and not a SHA-256 hex digest.
+    pub fn from_flag_and_values(
+        flag_key: Option<&str>,
+        env_hash: Option<&str>,
+        env_plain: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        if let Some(key) = flag_key {
+            if key.is_empty() {
+                return Err("--api-key must not be empty");
+            }
+            return Ok(Self::from_plain_key(key));
+        }
+        Self::from_values(env_hash, env_plain)
+    }
+
+    /// Read configuration from `--api-key` (if given) or env
+    /// (`APR_API_KEY_HASH` wins over `APR_API_KEY`).
+    /// Neither set → disabled with a single stderr warning.
+    ///
+    /// # Errors
+    ///
+    /// Refuses to start on an empty `--api-key ""` or a malformed
+    /// `APR_API_KEY_HASH` (when `--api-key` is not provided).
+    pub fn try_from_config_and_env(flag_key: Option<&str>) -> Result<Self, &'static str> {
+        let hash = std::env::var("APR_API_KEY_HASH").ok();
+        let plain = std::env::var("APR_API_KEY").ok();
+        let gate = Self::from_flag_and_values(flag_key, hash.as_deref(), plain.as_deref())?;
+        if !gate.is_enabled() {
+            eprintln!(
+                "[apr serve] WARNING: no --api-key, APR_API_KEY, or APR_API_KEY_HASH set; HTTP routes are unauthenticated",
+            );
+        }
+        Ok(gate)
+    }
+
+    /// [`Self::try_from_config_and_env`] for callers that cannot return an error:
+    /// an invalid configuration yields [`Self::deny_all`], never an open gate.
+    #[must_use]
+    pub fn from_config_and_env(flag_key: Option<&str>) -> Self {
+        Self::try_from_config_and_env(flag_key).unwrap_or_else(|reason| {
+            eprintln!("[apr serve] {reason}; rejecting all requests (fail closed)");
+            Self::deny_all()
+        })
+    }
+
     /// Read configuration from env. `APR_API_KEY_HASH` (hex-encoded
     /// SHA-256) wins over `APR_API_KEY` (plaintext, hashed in-process).
     /// Neither set → disabled with a single stderr warning.
@@ -86,25 +138,14 @@ impl AuthGate {
     ///
     /// A set, non-empty, malformed `APR_API_KEY_HASH` refuses to start.
     pub fn try_from_env() -> Result<Self, &'static str> {
-        let hash = std::env::var("APR_API_KEY_HASH").ok();
-        let plain = std::env::var("APR_API_KEY").ok();
-        let gate = Self::from_values(hash.as_deref(), plain.as_deref())?;
-        if !gate.is_enabled() {
-            eprintln!(
-                "[apr serve] WARNING: no APR_API_KEY or APR_API_KEY_HASH set; HTTP routes are unauthenticated",
-            );
-        }
-        Ok(gate)
+        Self::try_from_config_and_env(None)
     }
 
     /// [`Self::try_from_env`] for callers that cannot return an error: a
     /// malformed `APR_API_KEY_HASH` yields [`Self::deny_all`], never an open gate.
     #[must_use]
     pub fn from_env() -> Self {
-        Self::try_from_env().unwrap_or_else(|reason| {
-            eprintln!("[apr serve] {reason}; rejecting all requests (fail closed)");
-            Self::deny_all()
-        })
+        Self::from_config_and_env(None)
     }
 
     /// True iff the gate has a configured hash.
@@ -339,6 +380,45 @@ mod tests {
         assert!(!AuthGate::from_values(Some(""), Some(""))
             .expect("ok")
             .is_enabled());
+    }
+
+    #[test]
+    fn from_flag_and_values_cli_flag_overrides_env_and_refuses_empty() {
+        let other_hash = "a".repeat(64);
+        // Explicit --api-key overrides both env hash and env plain key.
+        let g = AuthGate::from_flag_and_values(
+            Some("cli-secret"),
+            Some(&other_hash),
+            Some("env-secret"),
+        )
+        .expect("explicit flag key succeeds");
+        assert!(g.is_enabled());
+        assert!(g.check_headers(Some("Bearer cli-secret"), None));
+        assert!(g.check_headers(None, Some("cli-secret")));
+        assert!(!g.check_headers(Some("Bearer env-secret"), None));
+        assert!(!g.check_headers(None, Some("env-secret")));
+
+        // Empty --api-key "" fails closed even when env vars are set or absent.
+        assert_eq!(
+            AuthGate::from_flag_and_values(Some(""), None, None).unwrap_err(),
+            "--api-key must not be empty"
+        );
+        assert_eq!(
+            AuthGate::from_flag_and_values(Some(""), Some(&other_hash), Some("env-secret"))
+                .unwrap_err(),
+            "--api-key must not be empty"
+        );
+        // from_config_and_env fails closed to deny_all on empty flag.
+        let deny = AuthGate::from_config_and_env(Some(""));
+        assert!(deny.is_enabled());
+        assert!(!deny.check_headers(Some("Bearer "), None));
+        assert!(!deny.check_headers(None, Some("")));
+
+        // None flag falls through to env precedence (hash > plain > disabled).
+        let env_only = AuthGate::from_flag_and_values(None, None, Some("env-secret"))
+            .expect("env fallback succeeds");
+        assert!(env_only.check_headers(None, Some("env-secret")));
+        assert!(AuthGate::from_flag_and_values(None, Some("not-hex"), Some("env-secret")).is_err());
     }
 
     #[test]

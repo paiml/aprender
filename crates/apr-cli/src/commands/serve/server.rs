@@ -651,8 +651,12 @@ fn serve_router(state: realizar::api::AppState, config: &ServerConfig) -> Result
 
     // Create realizar's full inference router (Ollama-parity endpoints).
     // --no-cors / --no-metrics must reach the router, not stop at the banner.
-    // FALSIFY-AUTH-001: gated by APR_API_KEY_HASH / APR_API_KEY like build_apr_cpu_router.
-    let app = build_gguf_router(state, config, super::auth::AuthGate::from_env());
+    // FALSIFY-AUTH-001: gated by --api-key / APR_API_KEY_HASH / APR_API_KEY like build_apr_cpu_router.
+    let app = build_gguf_router(
+        state,
+        config,
+        super::auth::AuthGate::from_config_and_env(config.api_key.as_deref()),
+    );
 
     // Create tokio runtime and run server
     let runtime = tokio::runtime::Runtime::new()
@@ -765,7 +769,11 @@ fn start_gguf_server_gpu_batched(
         let state = state.with_batch_config(batch_tx, batch_config);
 
         // Create router
-        let app = build_gguf_router(state, config, super::auth::AuthGate::from_env()); // #5478
+        let app = build_gguf_router(
+            state,
+            config,
+            super::auth::AuthGate::from_config_and_env(config.api_key.as_deref()),
+        ); // #5478
 
         let listener = tokio::net::TcpListener::bind(&bind_addr)
             .await
