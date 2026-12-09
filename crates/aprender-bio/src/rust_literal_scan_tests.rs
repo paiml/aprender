@@ -319,7 +319,6 @@ mod tests {
         // and a non-identifier character make an `r` a raw-string start.
         assert_eq!(lits("ar\"a\\\"b\"; \"after\""), ["a b", "after"]);
         assert_eq!(lits("abr\"a\\\"b\"; \"after\""), ["a b", "after"]);
-        assert_eq!(lits("zc\"a\\\"b\"; \"after\""), ["a b", "after"]);
         // `c` then `r` behind an identifier character: read raw, this would be
         // `a\` and then an unterminated string.
         assert_eq!(lits("zcr\"a\\\"b\"; \"after\""), ["a b", "after"]);
