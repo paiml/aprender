@@ -122,27 +122,27 @@ fn test_falsify_validity_requires_all_conditions() {
 
 /// FALSIFICATION TEST: Touch must reset idle timer
 ///
-/// Uses 200ms timeout with 100ms sleeps to provide 100ms margin against timing jitter.
-/// Previous 20ms/15ms (5ms margin) caused flaky failures on Mac.
+/// No assert depends on a sleep being short. A sleep can only overrun, and an
+/// overrun never flips an "idle" assert to "not idle", so the idle assert is
+/// safe under any scheduler delay. The "not idle" assert after `touch()` uses a
+/// 2 s idle timeout, so it fails only if the thread stalls for 2 s between two
+/// adjacent statements. Without `touch()` the connection would be idle at that
+/// point, so the test still detects a no-op `touch()`. Total runtime is about
+/// 2.3 s.
 #[test]
 fn test_falsify_touch_resets_idle() {
-    let mut conn =
-        ManagedConnection::new("test", Duration::from_secs(60), Duration::from_millis(200));
-
-    // Wait until almost idle (100ms of 200ms timeout = 50% margin)
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(!conn.is_idle(), "Should not be idle yet at 100ms with 200ms timeout");
-
-    // Touch to reset
-    conn.touch();
-
-    // Wait another 100ms (would be 200ms total without touch, but only 100ms since touch)
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(!conn.is_idle(), "FALSIFICATION FAILED: Touch should have reset idle timer");
-
-    // Now wait until actually idle (another 150ms = 250ms since touch > 200ms timeout)
+    // Half 1: a short timeout, crossed by a sleep much longer than it.
+    let short = ManagedConnection::new("test", Duration::from_secs(60), Duration::from_millis(50));
     std::thread::sleep(Duration::from_millis(150));
-    assert!(conn.is_idle(), "Should be idle now (250ms since touch > 200ms timeout)");
+    assert!(short.is_idle(), "FALSIFICATION FAILED: 150ms sleep should exceed a 50ms idle timeout");
+
+    // Half 2: a long timeout (2 s), crossed by a 2.2 s sleep, then touched.
+    let mut conn = ManagedConnection::new("test", Duration::from_secs(60), Duration::from_secs(2));
+    std::thread::sleep(Duration::from_millis(2200));
+    assert!(conn.is_idle(), "2.2s sleep should exceed the 2s idle timeout");
+
+    conn.touch();
+    assert!(!conn.is_idle(), "FALSIFICATION FAILED: Touch should have reset idle timer");
 }
 
 // =========================================================================
