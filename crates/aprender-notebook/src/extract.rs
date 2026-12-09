@@ -141,6 +141,10 @@ pub struct ExtractedGraph {
 
 impl ExtractedGraph {
     /// Insert one triple into the graph.
+    ///
+    /// Callers constructing [`Subject::Iri`], [`Object::Iri`], or blank-node labels directly
+    /// are responsible for supplying valid RFC 3987 IRIs and N-Triples blank-node labels;
+    /// [`extract_graph`] percent-encodes all dynamic IRI path segments via `pct_encode_segment`.
     pub fn insert(&mut self, subject: Subject, predicate: impl Into<String>, object: Object) {
         self.triples.insert(Triple {
             subject,
@@ -173,19 +177,26 @@ impl ExtractedGraph {
         self.triples.contains(triple)
     }
 
-    /// Serialize the graph to deterministic canonical W3C N-Triples 1.1.
+    /// Serialize the graph to canonical W3C RDF 1.1 N-Triples (§7), sorted in exact UTF-8 byte
+    /// order so output matches `LC_ALL=C sort` and is independent of triple insertion order.
     #[must_use]
     pub fn to_ntriples(&self) -> String {
-        let mut out = String::new();
-        for t in &self.triples {
-            write_subject(&mut out, &t.subject);
-            out.push(' ');
-            write_iri(&mut out, &t.predicate);
-            out.push(' ');
-            write_object(&mut out, &t.object);
-            out.push_str(" .\n");
-        }
-        out
+        let mut lines: Vec<String> = self
+            .triples
+            .iter()
+            .map(|t| {
+                let mut line = String::new();
+                write_subject(&mut line, &t.subject);
+                line.push(' ');
+                write_iri(&mut line, &t.predicate);
+                line.push(' ');
+                write_object(&mut line, &t.object);
+                line.push_str(" .\n");
+                line
+            })
+            .collect();
+        lines.sort();
+        lines.concat()
     }
 }
 
@@ -485,6 +496,13 @@ fn external_tool_name(step: &Step) -> Option<&str> {
     ext.as_object()?.get("tool")?.as_str()
 }
 
+/// Heuristic used ONLY when no manifest [`ParamSpec`] exists for a parameter key: returns true
+/// when `raw` parses as `<scope>.<id>` and `<scope>` is `"inputs"` or a declared step ID.
+///
+/// Limitation: without a manifest, a literal string whose prefix happens to match `"inputs"` or
+/// a declared step ID (for example `"inputs.csv"`, or `"plot.png"` when a step named `plot`
+/// exists) is classified as a reference. Registering the primitive's manifest eliminates this
+/// ambiguity.
 fn is_known_scope_ref(raw: &str, step_ids: &BTreeSet<&str>) -> bool {
     parse_ref(raw).is_some_and(|(scope, _)| scope == "inputs" || step_ids.contains(scope))
 }
@@ -783,6 +801,11 @@ fn extract_manifests(g: &mut ExtractedGraph, registry: &Registry) {
             let bnode = format!("mp_{m_idx}_{p_idx}");
             let p_subj = Subject::Blank(bnode.clone());
             g.insert(subj.clone(), nb_term("declaresParam"), Object::blank(bnode));
+            g.insert(
+                p_subj.clone(),
+                RDF_TYPE,
+                Object::iri(nb_term("DeclaredParam")),
+            );
             g.insert(p_subj.clone(), nb_term("key"), Object::string(key));
             g.insert(
                 p_subj.clone(),
@@ -804,6 +827,11 @@ fn extract_manifests(g: &mut ExtractedGraph, registry: &Registry) {
                 subj.clone(),
                 nb_term("declaresOutput"),
                 Object::blank(bnode),
+            );
+            g.insert(
+                o_subj.clone(),
+                RDF_TYPE,
+                Object::iri(nb_term("DeclaredOutput")),
             );
             g.insert(o_subj.clone(), nb_term("id"), Object::string(id));
             g.insert(o_subj.clone(), nb_term("kind"), Object::string(&spec.kind));
@@ -956,6 +984,10 @@ fn write_iri(out: &mut String, iri: &str) {
     out.push('>');
 }
 
+/// Serialize a literal per W3C RDF 1.1 N-Triples §7 (Canonical N-Triples): only `\\`, `\"`,
+/// `\n` (`U+000A`), and `\r` (`U+000D`) are escaped; all other Unicode scalar values (including
+/// TAB `U+0009`, BEL `U+0007`, BS `U+0008`, FF `U+000C`, DEL `U+007F`, and C1 controls) are
+/// emitted directly as UTF-8 without `ECHAR` or `UCHAR`.
 fn write_nt_literal(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
@@ -964,10 +996,6 @@ fn write_nt_literal(out: &mut String, s: &str) {
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
-                let _ = write!(out, "\\u{:04X}", u32::from(c));
-            }
             c => out.push(c),
         }
     }

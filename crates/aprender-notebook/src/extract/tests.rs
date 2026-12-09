@@ -364,6 +364,35 @@ record:
         },
     ));
 
+    // Orbit `big_u: u64::MAX` (p_1_2) exercises the `as_u64` integer path
+    let big_u_bnode = Subject::Blank("p_1_2".into());
+    assert!(has(
+        &g,
+        big_u_bnode.clone(),
+        &nb_term("key"),
+        Object::string("big_u"),
+    ));
+    assert!(has(
+        &g,
+        big_u_bnode,
+        &nb_term("value"),
+        Object::integer(i128::from(u64::MAX)),
+    ));
+
+    // Manifest declaration blank nodes carry rdf:type nb:DeclaredParam / nb:DeclaredOutput
+    assert!(has(
+        &g,
+        Subject::Blank("mp_0_0".into()),
+        RDF_TYPE,
+        Object::iri(nb_term("DeclaredParam")),
+    ));
+    assert!(has(
+        &g,
+        Subject::Blank("mo_0_0".into()),
+        RDF_TYPE,
+        Object::iri(nb_term("DeclaredOutput")),
+    ));
+
     // Tune step with list of references + MetricOutput with metricData resolved to eval input
     let merged_iri = format!("{nb_iri}/step/merged");
     let merged_subj = Subject::Iri(merged_iri.clone());
@@ -536,9 +565,10 @@ record:
         Object::boolean(true),
     ));
 
-    // Canonical N-Triples output has one line per triple and emits all three XSD datatypes
+    // Canonical N-Triples output is byte-sorted and emits all three XSD datatypes
     let nt = g.to_ntriples();
-    assert_eq!(nt.lines().count(), g.len());
+    let lines: Vec<&str> = nt.lines().collect();
+    assert!(lines.windows(2).all(|w| w[0] < w[1]));
     assert!(nt.contains("^^<http://www.w3.org/2001/XMLSchema#integer> ."));
     assert!(nt.contains("^^<http://www.w3.org/2001/XMLSchema#boolean> ."));
     assert!(nt.contains("^^<http://www.w3.org/2001/XMLSchema#double> ."));
@@ -579,7 +609,7 @@ steps:
     external:
       tool: custom-tool
     with:
-      note: "line1\nline2\r\t\"\\ \u0007"
+      note: "line1\nline2\r\t\"\\ \u0007\u0008\u000C\u007F\u0085"
       integrator: rk4
       sim_kind: ode
   - id: s5
@@ -776,12 +806,15 @@ steps:
         },
     ));
 
-    // N-Triples literal escaping for \n, \r, \t, \", \\, and control char U+0007
+    // W3C RDF 1.1 Canonical N-Triples (§7): escape \n, \r, \", \\; keep raw TAB, BEL, BS, FF, DEL, C1
     let nt = g.to_ntriples();
+    let expected_literal =
+        "\"line1\\nline2\\r\t\\\"\\\\ \u{0007}\u{0008}\u{000C}\u{007F}\u{0085}\"";
     assert!(
-        nt.contains(r#""line1\nline2\r\t\"\\ \u0007""#),
-        "nt was:\n{nt}"
+        nt.contains(expected_literal),
+        "expected canonical N-Triples literal {expected_literal:?} in:\n{nt}"
     );
+    assert!(!nt.contains("\\t") && !nt.contains("\\u0007"));
 }
 
 #[test]
@@ -913,6 +946,23 @@ fn ntriples_canonical_order_is_independent_of_insertion_order() {
             RDF_TYPE.to_string(),
             Object::iri(nb_term("Notebook")),
         ),
+        // Same subject + predicate with all 3 object kinds: byte order must place
+        // literal (`"`, 0x22) < IRI (`<`, 0x3C) < blank (`_`, 0x5F).
+        (
+            Subject::Iri(format!("{NB_NS}notebook/a")),
+            nb_term("mixed"),
+            Object::blank("b_obj"),
+        ),
+        (
+            Subject::Iri(format!("{NB_NS}notebook/a")),
+            nb_term("mixed"),
+            Object::iri(nb_term("iriObj")),
+        ),
+        (
+            Subject::Iri(format!("{NB_NS}notebook/a")),
+            nb_term("mixed"),
+            Object::string("litObj"),
+        ),
         (
             Subject::Iri(format!("{NB_NS}notebook/a")),
             nb_term("version"),
@@ -930,11 +980,6 @@ fn ntriples_canonical_order_is_independent_of_insertion_order() {
         ),
         (
             Subject::Iri(format!("{NB_NS}notebook/a")),
-            nb_term("hasParam"),
-            Object::blank("p_0_0"),
-        ),
-        (
-            Subject::Iri(format!("{NB_NS}notebook/a")),
             nb_term("flag"),
             Object::boolean(true),
         ),
@@ -949,13 +994,15 @@ fn ntriples_canonical_order_is_independent_of_insertion_order() {
         g_rev.insert(s.clone(), p.clone(), o.clone());
     }
 
-    assert_eq!(g_fwd.len(), 6);
-    assert_eq!(g_rev.len(), 6);
+    assert_eq!(g_fwd.len(), 8);
+    assert_eq!(g_rev.len(), 8);
     assert_eq!(g_fwd.triples(), g_rev.triples());
     assert_eq!(g_fwd.to_ntriples(), g_rev.to_ntriples());
     let expected = [
         format!("<{NB_NS}notebook/a> <{NB_NS}flag> \"true\"^^<{XSD_BOOLEAN}> ."),
-        format!("<{NB_NS}notebook/a> <{NB_NS}hasParam> _:p_0_0 ."),
+        format!("<{NB_NS}notebook/a> <{NB_NS}mixed> \"litObj\" ."),
+        format!("<{NB_NS}notebook/a> <{NB_NS}mixed> <{NB_NS}iriObj> ."),
+        format!("<{NB_NS}notebook/a> <{NB_NS}mixed> _:b_obj ."),
         format!("<{NB_NS}notebook/a> <{NB_NS}version> \"1\"^^<{XSD_INTEGER}> ."),
         format!("<{NB_NS}notebook/z> <{RDF_TYPE}> <{NB_NS}Notebook> ."),
         format!("_:p_0_0 <{NB_NS}key> \"alpha\" ."),
@@ -964,6 +1011,8 @@ fn ntriples_canonical_order_is_independent_of_insertion_order() {
     .join("\n")
         + "\n";
     assert_eq!(g_fwd.to_ntriples(), expected);
+    let lines: Vec<&str> = expected.lines().collect();
+    assert!(lines.windows(2).all(|w| w[0] < w[1]));
 }
 
 #[test]
