@@ -6,7 +6,7 @@ contract_id: BIO-EDIT-001
 version: 1.0.0
 status: PROPOSED
 statement: "edit_distance(a, b) equals the naive Wagner-Fischer distance, and bounded_edit_distance(a, b, k) equals Some(d) iff d <= k, otherwise None"
-checked_by: "proptest equivalence against naive_edit_distance, plus word-boundary and hand-worked tests"
+checked_by: "proptest equivalence against naive_edit_distance, plus word-boundary, hand-worked and exhaustive-small bounded tests"
 planted_defect: "A multi-word kernel that drops the horizontal carry between 64-bit blocks; a bounded kernel that returns Some(d) for d > k"
 spec_ref: "docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md#6"
 bound_modules:
@@ -86,13 +86,13 @@ falsification_tests:
     if_fails: "A boundary case (empty input, k = 0, or length refusal) returns the wrong value"
   - id: FALSIFY-BIO-EDIT-004
     description: "Planted defect: multi-word kernel drops the horizontal carry between blocks; the boundary and proptest tests must go red"
-    test: "planted (not executed in this PR): mutate myers_multi_word so ph_in and mh_in are fixed at 1 and 0; expect word_boundaries_63_64_65_127_128_129_match_naive_dp and the proptest to fail"
+    test: "executed: with ph_in and mh_in fixed at 1 and 0 in myers_multi_word (the inter-block carry dropped), sequence_distance::tests::word_boundaries_63_64_65_127_128_129_match_naive_dp and sequence_distance::tests::edit_and_bounded_distance_match_naive_reference_across_single_and_multi_word both fail; restored, both pass"
     prediction: "For a pattern longer than 64 bytes, the computed distance differs from the naive reference for some input"
     if_fails: "Cross-block carry is not propagated; the kernel is wrong for every sequence longer than 64 bytes"
   - id: FALSIFY-BIO-EDIT-005
     description: "Planted defect: bounded kernel returns Some(d) for d > k; the threshold tests must go red"
-    test: "planted (not executed in this PR): replace the final (dist <= max_distance).then_some(dist) with Some(dist); expect hand_worked_examples_and_empty_boundaries (bounded(kitten, sitting, 2) == None) and the proptest bounded assertion to fail"
-    prediction: "bounded_edit_distance(kitten, sitting, 2) returns Some(3) instead of None"
+    test: "executed: sequence_distance::tests::bounded_never_returns_some_above_threshold_exhaustive_small (every pair over {A,C} up to length 5, k in 0..=7: Some(d) only when d == naive and d <= k). Replacing the gate in banded_levenshtein with Some(dist) fails it and hand_worked_examples_and_empty_boundaries; replacing the gate in the max_distance >= shorter.len() branch of bounded_edit_distance with Some(d) fails it alone among the deterministic tests (hand_worked_examples_and_empty_boundaries and word_boundaries stay green; the proptest fails only probabilistically); restored, all pass"
+    prediction: "bounded_edit_distance returns Some(d) with d > k for some input (kitten, sitting, 2 returns Some(3) under the banded mutation)"
     if_fails: "Threshold gate is missing; callers would accept over-threshold matches"
 
 proof_obligations:
@@ -103,7 +103,7 @@ proof_obligations:
   - id: PO-EDIT-002
     property: "Threshold gate"
     status: "tested"
-    evidence: "FALSIFY-BIO-EDIT-002, FALSIFY-BIO-EDIT-003"
+    evidence: "FALSIFY-BIO-EDIT-002, FALSIFY-BIO-EDIT-003, FALSIFY-BIO-EDIT-005"
   - id: PO-EDIT-003
     property: "Panic-freedom on all byte inputs"
     status: "stated, not separately tested in sequence_distance.rs"
