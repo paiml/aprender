@@ -635,11 +635,6 @@ fn build_wgpu_bpe_tokenizer(
     })
 }
 
-/// PMAT-339/923: Minimal axum router for WGPU inference.
-///
-/// The Ollama endpoints reuse the SAME wgpu chat backend. The WGPU backend is
-/// batch, so `stream:true` emits NDJSON framing over the coalesced result and
-/// `stream:false` coalesces.
 /// FX-14: WGPU router assembly wrapped in `auth::layer` from `config.api_key` / env.
 #[cfg(feature = "wgpu")]
 fn gated_wgpu_router(
@@ -651,6 +646,11 @@ fn gated_wgpu_router(
     Ok(super::auth::layer(auth_gate, build_wgpu_router(wgpu_state)))
 }
 
+/// PMAT-339/923: Minimal axum router for WGPU inference.
+///
+/// The Ollama endpoints reuse the SAME wgpu chat backend. The WGPU backend is
+/// batch, so `stream:true` emits NDJSON framing over the coalesced result and
+/// `stream:false` coalesces.
 #[cfg(feature = "wgpu")]
 fn build_wgpu_router(wgpu_state: Arc<WgpuInferenceState>) -> axum::Router {
     use axum::{

@@ -102,27 +102,82 @@ fn every_serve_router_is_built_behind_the_auth_gate() {
     );
 }
 
-/// 1-based line numbers of non-comment calls that bypass `config.api_key`
-/// (`AuthGate::from_env(` or `AuthGate::try_from_env(`) or call
-/// `safetensors_app(` / `build_wgpu_router(` outside `auth::layer(`.
-fn unthreaded_api_key_sites(src: &str) -> Vec<usize> {
-    let lines: Vec<&str> = src.lines().collect();
+fn update_brace_depth(text: &str, depth: &mut usize) {
+    for ch in text.chars() {
+        if ch == '{' {
+            *depth += 1;
+        } else if ch == '}' {
+            *depth = depth.saturating_sub(1);
+        }
+    }
+}
+
+/// Returns non-`#[cfg(test)]` lines paired with their 1-based line numbers.
+fn shipping_lines(src: &str) -> Vec<(usize, &str)> {
     let mut out = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
+    let mut pending_cfg_test = false;
+    let mut skip_depth: usize = 0;
+    for (idx, line) in src.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if skip_depth > 0 {
+            update_brace_depth(line, &mut skip_depth);
+            continue;
+        }
+        if pending_cfg_test {
+            if let Some((_, rest)) = line.split_once('{') {
+                pending_cfg_test = false;
+                skip_depth = 1;
+                update_brace_depth(rest, &mut skip_depth);
+            } else if trimmed.ends_with(';') {
+                pending_cfg_test = false;
+            }
+            continue;
+        }
+        if trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[cfg(all(test,") {
+            pending_cfg_test = true;
+            continue;
+        }
+        out.push((idx + 1, line));
+    }
+    out
+}
+
+/// 1-based line numbers of non-test, non-comment calls that bypass `config.api_key`
+/// (`AuthGate::from_env(`, `AuthGate::try_from_env(`, `from_config_and_env(None)`,
+/// `try_from_config_and_env(None)`), call `safetensors_app(` / `build_wgpu_router(`
+/// outside `auth::layer(`, or call bare `build_gguf_router(` without `config.api_key`.
+fn unthreaded_api_key_sites(src: &str) -> Vec<usize> {
+    let lines = shipping_lines(src);
+    let mut out = Vec::new();
+    for (i, &(lineno, line)) in lines.iter().enumerate() {
         let code = line.trim_start();
         if code.starts_with("//") || code.starts_with("fn ") || code.starts_with("pub") {
             continue;
         }
-        if code.contains("AuthGate::from_env(") || code.contains("AuthGate::try_from_env(") {
-            out.push(i + 1);
+        if code.contains("AuthGate::from_env(")
+            || code.contains("AuthGate::try_from_env(")
+            || code.contains("from_config_and_env(None)")
+            || code.contains("try_from_config_and_env(None)")
+        {
+            out.push(lineno);
             continue;
         }
         if (code.contains("safetensors_app(") && !code.contains("gated_safetensors_app("))
             || code.contains("build_wgpu_router(")
         {
             let start = i.saturating_sub(WINDOW);
-            if !lines[start..=i].iter().any(|l| l.contains(GATE)) {
-                out.push(i + 1);
+            if !lines[start..=i].iter().any(|(_, l)| l.contains(GATE)) {
+                out.push(lineno);
+            }
+            continue;
+        }
+        if code.contains("build_gguf_router(") && !code.contains("build_gguf_router_from_config(") {
+            let end = (i + WINDOW).min(lines.len().saturating_sub(1));
+            if !lines[i..=end]
+                .iter()
+                .any(|(_, l)| l.contains("from_config_and_env(config.api_key"))
+            {
+                out.push(lineno);
             }
         }
     }
@@ -143,6 +198,16 @@ fn unthreaded_api_key_sites_case_table() {
             1,
         ),
         (
+            "bypass from_config_and_env(None)",
+            "let g = super::auth::AuthGate::from_config_and_env(None);",
+            1,
+        ),
+        (
+            "bypass try_from_config_and_env(None)",
+            "let g = super::auth::AuthGate::try_from_config_and_env(None)?;",
+            1,
+        ),
+        (
             "bare safetensors_app",
             "let app = safetensors_app(info, false, state, path);",
             1,
@@ -151,6 +216,16 @@ fn unthreaded_api_key_sites_case_table() {
             "bare build_wgpu_router",
             "run_wgpu_server(build_wgpu_router(state), config)?;",
             1,
+        ),
+        (
+            "bare build_gguf_router with disabled gate",
+            "let app = build_gguf_router(state, config, AuthGate::disabled());",
+            1,
+        ),
+        (
+            "build_gguf_router inside config helper",
+            "build_gguf_router(\n    state,\n    config,\n    super::auth::AuthGate::from_config_and_env(config.api_key.as_deref()),\n)",
+            0,
         ),
         (
             "gated safetensors_app helper call",
@@ -168,6 +243,11 @@ fn unthreaded_api_key_sites_case_table() {
             0,
         ),
         (
+            "cfg(test) fixture ignored",
+            "#[cfg(test)]\nmod t {\n    fn f() { let _ = build_gguf_router(s, c, AuthGate::disabled()); }\n}\nlet ok = build_gguf_router_from_config(s, c);",
+            0,
+        ),
+        (
             "comment",
             "// previously used AuthGate::from_env() on safetensors_app(",
             0,
@@ -182,15 +262,31 @@ fn unthreaded_api_key_sites_case_table() {
     }
 }
 
-/// FX-14: prove every serve startup path threads `config.api_key` (no `from_env()`
-/// bypasses) and gates `safetensors_app` / `build_wgpu_router` through `auth::layer`.
+/// Counts non-comment, non-definition call sites of `needle` in shipping code.
+fn count_shipping_calls(src: &str, needle: &str) -> usize {
+    shipping_lines(src)
+        .into_iter()
+        .filter(|(_, line)| {
+            let code = line.trim_start();
+            !code.starts_with("//")
+                && !code.starts_with("fn ")
+                && !code.starts_with("pub")
+                && code.contains(needle)
+        })
+        .count()
+}
+
+/// FX-14: prove every serve startup path threads `config.api_key` (no `from_env()` or
+/// `from_config_and_env(None)` bypasses, no bare `build_gguf_router` / `safetensors_app` /
+/// `build_wgpu_router` calls) and actually invokes the shared config-aware builders.
 #[test]
 fn every_serve_startup_site_threads_config_api_key() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/commands/serve");
     let mut scanned = 0usize;
-    let mut saw_gguf_helper = false;
-    let mut saw_st_helper = false;
-    let mut saw_wgpu_helper = false;
+    let mut gguf_helper_calls = 0usize;
+    let mut st_helper_calls = 0usize;
+    let mut wgpu_helper_calls = 0usize;
+    let mut config_gate_calls = 0usize;
     let mut bad = Vec::new();
     for entry in std::fs::read_dir(dir).expect("read serve dir") {
         let path = entry.expect("dir entry").path();
@@ -203,17 +299,31 @@ fn every_serve_startup_site_threads_config_api_key() {
         }
         let src = std::fs::read_to_string(&path).expect("read source");
         scanned += 1;
-        saw_gguf_helper |= src.contains("build_gguf_router_from_config(");
-        saw_st_helper |= src.contains("gated_safetensors_app(");
-        saw_wgpu_helper |= src.contains("gated_wgpu_router(");
+        gguf_helper_calls += count_shipping_calls(&src, "build_gguf_router_from_config(");
+        st_helper_calls += count_shipping_calls(&src, "gated_safetensors_app(");
+        wgpu_helper_calls += count_shipping_calls(&src, "gated_wgpu_router(");
+        config_gate_calls += count_shipping_calls(&src, "from_config_and_env(config.api_key");
         for line in unthreaded_api_key_sites(&src) {
             bad.push(format!("{}:{line}", path.display()));
         }
     }
     assert!(scanned > 5, "scanned only {scanned} non-test serve files");
-    assert!(saw_gguf_helper, "missing build_gguf_router_from_config");
-    assert!(saw_st_helper, "missing gated_safetensors_app");
-    assert!(saw_wgpu_helper, "missing gated_wgpu_router");
+    assert!(
+        gguf_helper_calls >= 6,
+        "expected >=6 build_gguf_router_from_config call sites, found {gguf_helper_calls}"
+    );
+    assert!(
+        st_helper_calls >= 2,
+        "expected >=2 gated_safetensors_app call sites, found {st_helper_calls}"
+    );
+    assert!(
+        wgpu_helper_calls >= 1,
+        "expected >=1 gated_wgpu_router call site, found {wgpu_helper_calls}"
+    );
+    assert!(
+        config_gate_calls >= 4,
+        "expected >=4 from_config_and_env(config.api_key...) sites, found {config_gate_calls}"
+    );
     assert!(
         bad.is_empty(),
         "serve startup site bypasses config.api_key or auth::layer (FX-14):\n{}",

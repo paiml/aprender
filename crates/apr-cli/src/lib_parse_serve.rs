@@ -439,58 +439,25 @@
             _ => panic!("Expected Serve Run command"),
         }
 
-        // Empty `--api-key ""` parsed directly from argv must be rejected before model load.
-        let cli_empty = parse_cli(vec!["apr", "serve", "run", "model.gguf", "--api-key", ""])
-            .expect("clap accepts empty string for FreeText so build_serve_config can fail closed");
-        match *cli_empty.command {
-            Commands::Serve {
-                command:
-                    ServeCommands::Run {
-                        port,
-                        ref host,
-                        no_cors,
-                        no_metrics,
-                        no_gpu,
-                        gpu,
-                        ref gpu_layers,
-                        batch,
-                        trace,
-                        ref trace_level,
-                        profile,
-                        backend: BackendArg { ref backend },
-                        ref otlp_endpoint,
-                        context_length,
-                        no_fp8_cache,
-                        ollama_compat,
-                        ref api_key,
-                        ..
-                    },
-            } => {
-                assert_eq!(api_key.as_deref(), Some(""));
-                let err = crate::build_serve_config(
-                    port,
-                    host,
-                    no_cors,
-                    no_metrics,
-                    no_gpu,
-                    gpu,
-                    &gpu_layers.as_deref().map(str::to_string),
-                    batch,
-                    trace,
-                    trace_level,
-                    profile,
-                    cli_empty.verbose,
-                    backend,
-                    &otlp_endpoint.as_deref().map(str::to_string),
-                    context_length,
-                    no_fp8_cache,
-                    ollama_compat,
-                    api_key.as_deref(),
-                )
-                .expect_err("empty --api-key from argv must fail closed before model load");
+        // Empty `--api-key ""` parsed directly from argv and routed through the real
+        // `dispatch_serve_command -> dispatch_serve -> build_serve_config` chain must
+        // fail closed with `InvalidInput` BEFORE `serve::run` attempts model load.
+        let cli_empty = parse_cli(vec![
+            "apr",
+            "serve",
+            "run",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
+            "--api-key",
+            "",
+        ])
+        .expect("clap accepts empty string for FreeText so dispatch_serve can fail closed");
+        match cli_empty.command.as_ref() {
+            Commands::Serve { command } => {
+                let err = crate::dispatch_serve_command(command, &cli_empty)
+                    .expect_err("dispatch_serve_command must reject empty --api-key before model load");
                 assert!(
-                    err.to_string().contains("--api-key must not be empty"),
-                    "unexpected error: {err}"
+                    matches!(err, crate::CliError::InvalidInput(ref msg) if msg.contains("--api-key must not be empty")),
+                    "expected InvalidInput for empty --api-key before model load, got: {err:?}"
                 );
             }
             _ => panic!("Expected Serve Run command"),
