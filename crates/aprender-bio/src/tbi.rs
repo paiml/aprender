@@ -12,6 +12,7 @@
 //! lines overlapping `[beg, end)`" with the same `reg2bins` + linear-index pruning and
 //! chunk merge as BAI.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::bai::{merge_chunks, min_offset, reg2bins, Bin, Chunk, RefMetadata, VirtualOffset};
@@ -19,10 +20,56 @@ use crate::bgzf::{self, BgzfError};
 
 /// `TBI\1`.
 const MAGIC: [u8; 4] = *b"TBI\x01";
+/// Largest regular bin id in the 6-level BAI/TBI binning scheme (`0..=37448`; SAMv1 §5.3/§6).
+const MAX_REGULAR_BIN: u32 = 37_448;
 /// Bin id of the pseudo-bin that carries per-reference mapping statistics.
 const PSEUDO_BIN: u32 = 37_450;
 /// Format flag: coordinates are 0-based and half-open.
 const FLAG_ZERO_BASED: i32 = 0x10000;
+
+/// Validates `TbiHeader` fields against SAMv1 §6:
+/// - `format` low 16 bits in `0..=2` (`0` generic, `1` SAM, `2` VCF) and only `FLAG_ZERO_BASED` (`0x10000`) allowed in high bits;
+/// - `col_seq >= 1`, `col_beg >= 1`, `col_end >= 0`, `meta` in `0..=255`, `skip >= 0`.
+fn validate_header(h: TbiHeader) -> Result<(), TbiError> {
+    let bad_bits = h.format & !(0xFFFF | FLAG_ZERO_BASED);
+    if bad_bits != 0 || !(0..=2).contains(&h.kind()) {
+        return Err(TbiError::InvalidHeader {
+            field: "format",
+            value: h.format,
+        });
+    }
+    if h.col_seq < 1 {
+        return Err(TbiError::InvalidHeader {
+            field: "col_seq",
+            value: h.col_seq,
+        });
+    }
+    if h.col_beg < 1 {
+        return Err(TbiError::InvalidHeader {
+            field: "col_beg",
+            value: h.col_beg,
+        });
+    }
+    if h.col_end < 0 {
+        return Err(TbiError::InvalidHeader {
+            field: "col_end",
+            value: h.col_end,
+        });
+    }
+    if !(0..=255).contains(&h.meta) {
+        return Err(TbiError::InvalidHeader {
+            field: "meta",
+            value: h.meta,
+        });
+    }
+    if h.skip < 0 {
+        return Err(TbiError::InvalidHeader {
+            field: "skip",
+            value: h.skip,
+        });
+    }
+    Ok(())
+}
 
 /// The fixed header of a TBI index: which columns of the indexed text hold the
 /// sequence name and the coordinates.
@@ -116,6 +163,42 @@ pub enum TbiError {
         /// The reference id of the offending name.
         index: usize,
     },
+    /// A header field violates SAMv1 §6 bounds (`format`, `col_seq`, `col_beg`, `col_end`, `meta`, `skip`).
+    InvalidHeader {
+        /// The offending header field name.
+        field: &'static str,
+        /// The offending value.
+        value: i32,
+    },
+    /// A reference name is empty (`""`).
+    EmptyName {
+        /// The reference id of the empty name.
+        index: usize,
+    },
+    /// A reference name appears more than once in the name table.
+    DuplicateName {
+        /// The duplicated reference name.
+        name: String,
+    },
+    /// A regular bin id is outside `0..=37448`.
+    BinRange {
+        /// The reference the bin belongs to.
+        ref_id: usize,
+        /// The offending bin id.
+        bin: u32,
+    },
+    /// A regular bin id appears more than once in one reference.
+    DuplicateBin {
+        /// The reference the bin belongs to.
+        ref_id: usize,
+        /// The duplicated bin id.
+        bin: u32,
+    },
+    /// Pseudo-bin 37450 appears more than once in one reference.
+    DuplicatePseudoBin {
+        /// The reference holding the duplicate pseudo-bin.
+        ref_id: usize,
+    },
     /// A chunk's begin virtual offset is after its end.
     ChunkOrder {
         /// The reference the chunk belongs to.
@@ -161,6 +244,12 @@ impl TbiError {
             Self::NameUnterminated => "BIO_ERR_TBI_NAME_UNTERMINATED",
             Self::NameNotUtf8 => "BIO_ERR_TBI_NAME_UTF8",
             Self::NameNul { .. } => "BIO_ERR_TBI_NAME_NUL",
+            Self::InvalidHeader { .. } => "BIO_ERR_TBI_HEADER",
+            Self::EmptyName { .. } => "BIO_ERR_TBI_EMPTY_NAME",
+            Self::DuplicateName { .. } => "BIO_ERR_TBI_DUPLICATE_NAME",
+            Self::BinRange { .. } => "BIO_ERR_TBI_BIN_RANGE",
+            Self::DuplicateBin { .. } => "BIO_ERR_TBI_DUPLICATE_BIN",
+            Self::DuplicatePseudoBin { .. } => "BIO_ERR_TBI_DUPLICATE_PSEUDO_BIN",
             Self::ChunkOrder { .. } => "BIO_ERR_TBI_CHUNK_ORDER",
             Self::PseudoBin { .. } => "BIO_ERR_TBI_PSEUDO_BIN",
             Self::TrailingBytes { .. } => "BIO_ERR_TBI_TRAILING_BYTES",
@@ -184,13 +273,37 @@ impl fmt::Display for TbiError {
             Self::NameUnterminated => write!(f, "{code}: a reference name is not NUL-terminated"),
             Self::NameNotUtf8 => write!(f, "{code}: a reference name is not valid UTF-8"),
             Self::NameNul { index } => write!(f, "{code}: reference name {index} contains a NUL byte"),
+            Self::InvalidHeader { field, value } => {
+                write!(f, "{code}: header field {field} has invalid value {value}")
+            }
+            Self::EmptyName { index } => {
+                write!(f, "{code}: reference name {index} is empty")
+            }
+            Self::DuplicateName { name } => {
+                write!(f, "{code}: duplicate reference name {name:?}")
+            }
+            Self::BinRange { ref_id, bin } => {
+                write!(
+                    f,
+                    "{code}: reference {ref_id} bin {bin} is outside 0..={MAX_REGULAR_BIN}"
+                )
+            }
+            Self::DuplicateBin { ref_id, bin } => {
+                write!(f, "{code}: reference {ref_id} has duplicate bin {bin}")
+            }
+            Self::DuplicatePseudoBin { ref_id } => {
+                write!(
+                    f,
+                    "{code}: reference {ref_id} has duplicate pseudo-bin {PSEUDO_BIN}"
+                )
+            }
             Self::ChunkOrder { ref_id, bin } => write!(
                 f,
                 "{code}: reference {ref_id} bin {bin} has a chunk whose begin is after its end"
             ),
             Self::PseudoBin { ref_id, n_chunk } => write!(
                 f,
-                "{code}: reference {ref_id} pseudo-bin {PSEUDO_BIN} must appear once with 2 chunks (got {n_chunk})"
+                "{code}: reference {ref_id} pseudo-bin {PSEUDO_BIN} is invalid (got {n_chunk} chunks)"
             ),
             Self::TrailingBytes { extra } => write!(f, "{code}: {extra} bytes follow the index"),
             Self::TooLarge { field } => write!(f, "{code}: {field} does not fit a 32-bit count"),
@@ -266,11 +379,14 @@ impl<'a> Cursor<'a> {
 /// # Errors
 ///
 /// Returns [`TbiError::Bgzf`] when the input is not valid BGZF (including a missing EOF
-/// block), [`TbiError::BadMagic`] when the magic bytes do not match `TBI\x01`, [`TbiError::Truncated`] when
-/// any field runs past the end, [`TbiError::NegativeCount`] for a negative count,
-/// [`TbiError::NameCount`], [`TbiError::NameUnterminated`] and [`TbiError::NameNotUtf8`]
-/// for a malformed name table, [`TbiError::ChunkOrder`] and [`TbiError::PseudoBin`] for
-/// malformed bins, and [`TbiError::TrailingBytes`] for bytes after `n_no_coor`.
+/// block), [`TbiError::BadMagic`] when the magic bytes do not match `TBI\x01`,
+/// [`TbiError::Truncated`] when any field runs past the end, [`TbiError::NegativeCount`]
+/// for a negative count, [`TbiError::InvalidHeader`] for out-of-range header fields,
+/// [`TbiError::NameCount`], [`TbiError::NameUnterminated`], [`TbiError::NameNotUtf8`],
+/// [`TbiError::EmptyName`], and [`TbiError::DuplicateName`] for a malformed name table,
+/// [`TbiError::ChunkOrder`], [`TbiError::BinRange`], [`TbiError::DuplicateBin`],
+/// [`TbiError::PseudoBin`], and [`TbiError::DuplicatePseudoBin`] for malformed bins,
+/// and [`TbiError::TrailingBytes`] for bytes after `n_no_coor`.
 pub fn read_tbi(bytes: &[u8]) -> Result<Tbi, TbiError> {
     let payload = bgzf::decompress(bytes).map_err(TbiError::Bgzf)?;
     parse_payload(&payload)
@@ -294,6 +410,7 @@ fn parse_payload(payload: &[u8]) -> Result<Tbi, TbiError> {
         meta: cur.read_i32("meta")?,
         skip: cur.read_i32("skip")?,
     };
+    validate_header(header)?;
     let l_nm = cur.read_count("l_nm")?;
     let names = parse_names(cur.take(l_nm, "names")?, n_ref)?;
     let mut refs = Vec::new();
@@ -309,9 +426,10 @@ fn parse_payload(payload: &[u8]) -> Result<Tbi, TbiError> {
     })
 }
 
-/// Splits the NUL-terminated name table into names and checks there are `n_ref` of them.
+/// Splits the NUL-terminated name table into `n_ref` non-empty, unique UTF-8 names.
 fn parse_names(mut block: &[u8], n_ref: usize) -> Result<Vec<String>, TbiError> {
     let mut names = Vec::new();
+    let mut seen = BTreeSet::new();
     while !block.is_empty() {
         let nul = block
             .iter()
@@ -319,6 +437,14 @@ fn parse_names(mut block: &[u8], n_ref: usize) -> Result<Vec<String>, TbiError> 
             .ok_or(TbiError::NameUnterminated)?;
         let (name, tail) = block.split_at(nul);
         let name = std::str::from_utf8(name).map_err(|_| TbiError::NameNotUtf8)?;
+        if name.is_empty() {
+            return Err(TbiError::EmptyName { index: names.len() });
+        }
+        if !seen.insert(name) {
+            return Err(TbiError::DuplicateName {
+                name: name.to_owned(),
+            });
+        }
         names.push(name.to_owned());
         block = &tail[1..];
     }
@@ -332,23 +458,14 @@ fn parse_names(mut block: &[u8], n_ref: usize) -> Result<Vec<String>, TbiError> 
     }
 }
 
-/// Reads one reference's bins and linear index.
+/// Reads one reference's bins and linear index, refusing invalid or duplicate bins.
 fn read_ref(cur: &mut Cursor<'_>, ref_id: usize) -> Result<TbiRefIndex, TbiError> {
     let n_bin = cur.read_count("n_bin")?;
     let mut bins = Vec::new();
+    let mut seen_bins = BTreeSet::new();
     let mut metadata = None;
     for _ in 0..n_bin {
-        let id = cur.read_u32("bin")?;
-        let n_chunk = cur.read_count("n_chunk")?;
-        if id == PSEUDO_BIN {
-            if metadata.is_some() || n_chunk != 2 {
-                return Err(TbiError::PseudoBin { ref_id, n_chunk });
-            }
-            metadata = Some(read_metadata(cur, ref_id)?);
-        } else {
-            let chunks = read_chunks(cur, ref_id, id, n_chunk)?;
-            bins.push(Bin { id, chunks });
-        }
+        read_bin_entry(cur, ref_id, &mut bins, &mut seen_bins, &mut metadata)?;
     }
     let n_intv = cur.read_count("n_intv")?;
     let mut intervals = Vec::new();
@@ -360,6 +477,37 @@ fn read_ref(cur: &mut Cursor<'_>, ref_id: usize) -> Result<TbiRefIndex, TbiError
         intervals,
         metadata,
     })
+}
+
+/// Reads one bin entry (either pseudo-bin 37450 or a unique regular bin `0..=37448`).
+fn read_bin_entry(
+    cur: &mut Cursor<'_>,
+    ref_id: usize,
+    bins: &mut Vec<Bin>,
+    seen_bins: &mut BTreeSet<u32>,
+    metadata: &mut Option<RefMetadata>,
+) -> Result<(), TbiError> {
+    let id = cur.read_u32("bin")?;
+    let n_chunk = cur.read_count("n_chunk")?;
+    if id == PSEUDO_BIN {
+        if metadata.is_some() {
+            return Err(TbiError::DuplicatePseudoBin { ref_id });
+        }
+        if n_chunk != 2 {
+            return Err(TbiError::PseudoBin { ref_id, n_chunk });
+        }
+        *metadata = Some(read_metadata(cur, ref_id)?);
+        return Ok(());
+    }
+    if id > MAX_REGULAR_BIN {
+        return Err(TbiError::BinRange { ref_id, bin: id });
+    }
+    if !seen_bins.insert(id) {
+        return Err(TbiError::DuplicateBin { ref_id, bin: id });
+    }
+    let chunks = read_chunks(cur, ref_id, id, n_chunk)?;
+    bins.push(Bin { id, chunks });
+    Ok(())
 }
 
 /// Reads the body of pseudo-bin 37450: four `u64`s (`ref_beg <= ref_end`).
@@ -420,11 +568,15 @@ fn read_trailer(cur: &mut Cursor<'_>) -> Result<Option<u64>, TbiError> {
 ///
 /// # Errors
 ///
-/// Returns [`TbiError::NameCount`] when the number of names differs from the number of
-/// references, [`TbiError::NameNul`] for a name containing NUL, [`TbiError::TooLarge`]
-/// when a count exceeds `i32::MAX`, [`TbiError::ChunkOrder`] for a chunk with begin
-/// after end, and [`TbiError::PseudoBin`] when a regular bin carries id 37450.
+/// Returns [`TbiError::InvalidHeader`] for out-of-range header fields,
+/// [`TbiError::NameCount`] when the number of names differs from the number of
+/// references, [`TbiError::EmptyName`], [`TbiError::NameNul`], or
+/// [`TbiError::DuplicateName`] for invalid names, [`TbiError::TooLarge`] when a count
+/// exceeds `i32::MAX`, [`TbiError::ChunkOrder`] for a chunk with begin after end,
+/// [`TbiError::BinRange`] or [`TbiError::DuplicateBin`] for invalid regular bins, and
+/// [`TbiError::PseudoBin`] when a regular bin carries id 37450.
 pub fn write_tbi(tbi: &Tbi) -> Result<Vec<u8>, TbiError> {
+    validate_header(tbi.header)?;
     if tbi.names.len() != tbi.refs.len() {
         return Err(TbiError::NameCount {
             n_ref: tbi.refs.len(),
@@ -450,12 +602,19 @@ pub fn write_tbi(tbi: &Tbi) -> Result<Vec<u8>, TbiError> {
     Ok(bgzf::compress(&out))
 }
 
-/// Encodes the name table: each name's bytes followed by a NUL.
+/// Encodes the name table: each non-empty, unique name followed by a NUL.
 fn encode_names(names: &[String]) -> Result<Vec<u8>, TbiError> {
     let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
     for (index, name) in names.iter().enumerate() {
+        if name.is_empty() {
+            return Err(TbiError::EmptyName { index });
+        }
         if name.as_bytes().contains(&0) {
             return Err(TbiError::NameNul { index });
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(TbiError::DuplicateName { name: name.clone() });
         }
         out.extend_from_slice(name.as_bytes());
         out.push(0);
@@ -474,7 +633,14 @@ fn put_count(out: &mut Vec<u8>, n: usize, field: &'static str) -> Result<(), Tbi
 fn write_ref(out: &mut Vec<u8>, ref_id: usize, index: &TbiRefIndex) -> Result<(), TbiError> {
     let n_bin = index.bins.len() + usize::from(index.metadata.is_some());
     put_count(out, n_bin, "n_bin")?;
+    let mut seen_bins = BTreeSet::new();
     for bin in &index.bins {
+        if bin.id != PSEUDO_BIN && bin.id <= MAX_REGULAR_BIN && !seen_bins.insert(bin.id) {
+            return Err(TbiError::DuplicateBin {
+                ref_id,
+                bin: bin.id,
+            });
+        }
         write_bin(out, ref_id, bin)?;
     }
     if let Some(m) = index.metadata {
@@ -503,6 +669,12 @@ fn write_bin(out: &mut Vec<u8>, ref_id: usize, bin: &Bin) -> Result<(), TbiError
         return Err(TbiError::PseudoBin {
             ref_id,
             n_chunk: bin.chunks.len(),
+        });
+    }
+    if bin.id > MAX_REGULAR_BIN {
+        return Err(TbiError::BinRange {
+            ref_id,
+            bin: bin.id,
         });
     }
     out.extend_from_slice(&bin.id.to_le_bytes());
@@ -1037,6 +1209,44 @@ mod tests {
                 false,
             ),
             (
+                TbiError::InvalidHeader {
+                    field: "format",
+                    value: 99,
+                },
+                "BIO_ERR_TBI_HEADER",
+                false,
+            ),
+            (
+                TbiError::EmptyName { index: 0 },
+                "BIO_ERR_TBI_EMPTY_NAME",
+                false,
+            ),
+            (
+                TbiError::DuplicateName {
+                    name: "chr1".into(),
+                },
+                "BIO_ERR_TBI_DUPLICATE_NAME",
+                false,
+            ),
+            (
+                TbiError::BinRange {
+                    ref_id: 0,
+                    bin: 37_449,
+                },
+                "BIO_ERR_TBI_BIN_RANGE",
+                false,
+            ),
+            (
+                TbiError::DuplicateBin { ref_id: 0, bin: 0 },
+                "BIO_ERR_TBI_DUPLICATE_BIN",
+                false,
+            ),
+            (
+                TbiError::DuplicatePseudoBin { ref_id: 0 },
+                "BIO_ERR_TBI_DUPLICATE_PSEUDO_BIN",
+                false,
+            ),
+            (
                 TbiError::ChunkOrder { ref_id: 0, bin: 1 },
                 "BIO_ERR_TBI_CHUNK_ORDER",
                 false,
@@ -1181,6 +1391,233 @@ mod tests {
             err(tbi.query_chunks("chr2", 0, 100)),
             TbiError::UnknownChrom {
                 chrom: "chr2".into()
+            }
+        );
+    }
+
+    #[test]
+    fn reg2bins_is_strictly_ascending_for_binary_search() {
+        for (beg, end) in [
+            (0, 1),
+            (0, 16_384),
+            (16_383, 16_385),
+            (1_000, 5_000_000),
+            (0, 1 << 29),
+        ] {
+            let bins = reg2bins(beg, end);
+            assert!(
+                bins.windows(2).all(|w| w[0] < w[1]),
+                "reg2bins({beg}, {end}) not strictly ascending"
+            );
+        }
+    }
+
+    #[test]
+    fn header_validation_refuses_invalid_fields_on_read_and_write() {
+        let bad_headers: [(TbiHeader, &'static str, i32); 9] = [
+            (
+                TbiHeader {
+                    format: 3,
+                    ..vcf_header()
+                },
+                "format",
+                3,
+            ),
+            (
+                TbiHeader {
+                    format: 0xFFFF,
+                    ..vcf_header()
+                },
+                "format",
+                0xFFFF,
+            ),
+            (
+                TbiHeader {
+                    format: 0x20000,
+                    ..vcf_header()
+                },
+                "format",
+                0x20000,
+            ),
+            (
+                TbiHeader {
+                    col_seq: 0,
+                    ..vcf_header()
+                },
+                "col_seq",
+                0,
+            ),
+            (
+                TbiHeader {
+                    col_beg: 0,
+                    ..vcf_header()
+                },
+                "col_beg",
+                0,
+            ),
+            (
+                TbiHeader {
+                    col_end: -1,
+                    ..vcf_header()
+                },
+                "col_end",
+                -1,
+            ),
+            (
+                TbiHeader {
+                    meta: -1,
+                    ..vcf_header()
+                },
+                "meta",
+                -1,
+            ),
+            (
+                TbiHeader {
+                    meta: 256,
+                    ..vcf_header()
+                },
+                "meta",
+                256,
+            ),
+            (
+                TbiHeader {
+                    skip: -1,
+                    ..vcf_header()
+                },
+                "skip",
+                -1,
+            ),
+        ];
+        for (hdr, field, value) in bad_headers {
+            let mut tbi = sample_tbi();
+            tbi.header = hdr;
+            assert_eq!(
+                err(write_tbi(&tbi)),
+                TbiError::InvalidHeader { field, value }
+            );
+            let mut raw = MAGIC.to_vec();
+            raw.extend(le32(0));
+            for v in [
+                hdr.format,
+                hdr.col_seq,
+                hdr.col_beg,
+                hdr.col_end,
+                hdr.meta,
+                hdr.skip,
+            ] {
+                raw.extend(le32(v));
+            }
+            raw.extend(le32(0));
+            assert_eq!(
+                err(read_tbi(&bgzf::compress(&raw))),
+                TbiError::InvalidHeader { field, value }
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_and_empty_names_and_bad_or_duplicate_bins_are_refused() {
+        // Reader: empty name (leading NUL and consecutive NULs) and duplicate name.
+        assert_eq!(
+            err(read_tbi(&bgzf::compress(&prefix(1, b"\0")))),
+            TbiError::EmptyName { index: 0 }
+        );
+        assert_eq!(
+            err(read_tbi(&bgzf::compress(&prefix(2, b"chr1\0\0")))),
+            TbiError::EmptyName { index: 1 }
+        );
+        assert_eq!(
+            err(read_tbi(&bgzf::compress(&prefix(2, b"chr1\0chr1\0")))),
+            TbiError::DuplicateName {
+                name: "chr1".into()
+            }
+        );
+
+        // Writer: empty name and duplicate name.
+        let mut empty_name = sample_tbi();
+        empty_name.names[1] = String::new();
+        assert_eq!(
+            err(write_tbi(&empty_name)),
+            TbiError::EmptyName { index: 1 }
+        );
+
+        let mut dup_name = sample_tbi();
+        dup_name.names[2] = "chr1".into();
+        assert_eq!(
+            err(write_tbi(&dup_name)),
+            TbiError::DuplicateName {
+                name: "chr1".into()
+            }
+        );
+
+        // Reader: out-of-range bin (37_449), duplicate regular bin, duplicate pseudo-bin.
+        let bad_bin = [
+            prefix(1, b"chr1\0"),
+            [le32(1), le32(37_449), le32(0), le32(0)].concat(),
+        ]
+        .concat();
+        assert_eq!(
+            err(read_tbi(&bgzf::compress(&bad_bin))),
+            TbiError::BinRange {
+                ref_id: 0,
+                bin: 37_449
+            }
+        );
+        let dup_bin = [
+            prefix(1, b"chr1\0"),
+            [le32(2), le32(4681), le32(0), le32(4681), le32(0), le32(0)].concat(),
+        ]
+        .concat();
+        assert_eq!(
+            err(read_tbi(&bgzf::compress(&dup_bin))),
+            TbiError::DuplicateBin {
+                ref_id: 0,
+                bin: 4681
+            }
+        );
+        let dup_pseudo = [
+            prefix(1, b"chr1\0"),
+            [
+                le32(2),
+                le32(PSEUDO_BIN as i32),
+                le32(2),
+                le64(0x10),
+                le64(0x20),
+                le64(1),
+                le64(0),
+                le32(PSEUDO_BIN as i32),
+                le32(2),
+                le64(0x10),
+                le64(0x20),
+                le64(1),
+                le64(0),
+                le32(0),
+            ]
+            .concat(),
+        ]
+        .concat();
+        assert_eq!(
+            err(read_tbi(&bgzf::compress(&dup_pseudo))),
+            TbiError::DuplicatePseudoBin { ref_id: 0 }
+        );
+
+        // Writer: out-of-range bin (37_449) and duplicate regular bin.
+        let mut bad_wbin = sample_tbi();
+        bad_wbin.refs[1].bins.push(bin(37_449, Vec::new()));
+        assert_eq!(
+            err(write_tbi(&bad_wbin)),
+            TbiError::BinRange {
+                ref_id: 1,
+                bin: 37_449
+            }
+        );
+        let mut dup_wbin = sample_tbi();
+        dup_wbin.refs[0].bins.push(bin(4681, Vec::new()));
+        assert_eq!(
+            err(write_tbi(&dup_wbin)),
+            TbiError::DuplicateBin {
+                ref_id: 0,
+                bin: 4681
             }
         );
     }
