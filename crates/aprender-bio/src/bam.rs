@@ -503,7 +503,9 @@ impl<'a> Cursor<'a> {
 
     fn array<const N: usize>(&mut self, field: &'static str) -> Result<[u8; N], BamError> {
         let slice = self.take(N, field)?;
-        <[u8; N]>::try_from(slice).map_err(|_| BamError::Truncated { field })
+        let mut out = [0u8; N];
+        out.copy_from_slice(slice);
+        Ok(out)
     }
 
     fn read_u8(&mut self, field: &'static str) -> Result<u8, BamError> {
@@ -808,13 +810,14 @@ fn elements<T, const N: usize>(
 ) -> Result<Vec<T>, BamError> {
     let total = count.checked_mul(N).ok_or(BamError::Truncated { field })?;
     let raw = cur.take(total, field)?;
-    raw.chunks_exact(N)
+    Ok(raw
+        .chunks_exact(N)
         .map(|chunk| {
-            <[u8; N]>::try_from(chunk)
-                .map(conv)
-                .map_err(|_| BamError::Truncated { field })
+            let mut arr = [0u8; N];
+            arr.copy_from_slice(chunk);
+            conv(arr)
         })
-        .collect()
+        .collect())
 }
 
 /// Reads a reference or read name whose stored length includes its NUL.
@@ -1502,6 +1505,14 @@ mod tests {
         assert!(matches!(
             encode_body(&record(&"x".repeat(255), b"A", None, vec![]), 1),
             Err(BamError::TooLarge { field: "read name" })
+        ));
+        // n_cigar_op > u16::MAX (65_536 non-query-consuming HardClip ops) returns TooLarge.
+        assert!(matches!(
+            encode_body(
+                &record("r", b"", None, vec![op(CigarKind::HardClip, 1); 65_536]),
+                1
+            ),
+            Err(BamError::TooLarge { field: "cigar" })
         ));
         // len_i32 overflow (> i32::MAX) directly and l_ref > i32::MAX through write_bam.
         assert!(matches!(
