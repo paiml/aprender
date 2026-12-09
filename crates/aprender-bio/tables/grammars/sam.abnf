@@ -1,0 +1,95 @@
+; sam.abnf: SAM v1.6 grammar (BIO-SAM-001), APR-BIO-NB-001 Part I section 8.2.
+; Reader: crates/aprender-bio/src/sam.rs. A violation is reported as BIO_ERR_SAM_<RULE>
+; with the 1-based line and 1-based column (0 when the whole line is at fault).
+; Round-trip equivalence (BIO-RT-001): header lines and records are equal after
+; canonical integer spelling (leading zeros and a leading plus are not kept).
+; Narrowing: @CO text and header values, other than DS and @PG CL, are ASCII here.
+; The reader accepts UTF-8 in those fields.
+; Narrowing: this grammar writes LF after every line. The reader also accepts a
+; missing final LF at end of file.
+; RFC 7405: %s"..." is case-sensitive. SAM keywords and CIGAR operations use it.
+;
+; semantic_rules:
+;   - id: SAM_CIGAR_SEQ_LENGTH
+;     fields: cigar, seq
+;     predicate: sum_equal
+;     message: the query-consuming CIGAR lengths (M I S = X) do not sum to the SEQ length
+;     fixture: 5M with SEQ of length 4
+;   - id: SAM_SEQ_QUAL_LENGTH
+;     fields: seq, qual
+;     predicate: length_equal
+;     message: the QUAL length differs from the SEQ length
+;     fixture: SEQ ACGT with QUAL of length 3
+;   - id: SAM_UNKNOWN_REFERENCE
+;     fields: rname, @SQ SN
+;     predicate: declared_in_header
+;     message: RNAME is not a reference declared by an @SQ line
+;     fixture: chr9 when only chr1 is declared
+;   - id: SAM_UNKNOWN_READ_GROUP
+;     fields: RG tag, @RG ID
+;     predicate: declared_in_header
+;     message: the RG tag names a read group that no @RG line declares
+;     fixture: RG:Z:missing
+;   - id: SAM_UNKNOWN_PROGRAM
+;     fields: PG tag, @PG ID
+;     predicate: declared_in_header
+;     message: the PG tag names a program that no @PG line declares
+;     fixture: PG:Z:missing
+;   - id: SAM_INVALID_TAG_VALUE
+;     fields: opt-type, opt-value
+;     predicate: value_of_declared_type
+;     message: the value does not match its TYPE letter
+;     fixture: NM:i:abc
+;   - id: SAM_HD_NOT_FIRST
+;     fields: header-line
+;     predicate: handwritten
+;     message: an @HD line appears after another header line
+;     fixture: an @SQ line followed by an @HD line
+;   - id: SAM_INVALID_CLIP
+;     fields: cigar
+;     predicate: handwritten
+;     message: H is not at either end, or S is not next to an end
+;     fixture: 2M1H2M
+;   - id: SAM_QUAL_WITHOUT_SEQ
+;     fields: seq, qual
+;     predicate: handwritten
+;     message: QUAL is given while SEQ is *
+;     fixture: SEQ * with QUAL IIII
+;   - id: SAM_INVALID_TLEN
+;     fields: tlen
+;     predicate: handwritten
+;     message: TLEN does not parse as a signed 32-bit integer in [-2147483647, 2147483647]
+;     fixture: TLEN -2147483648 (or non-integer 1.5)
+
+sam-file        = *( header-line LF ) *( alignment-line LF )
+header-line     = hd-line / sq-line / rg-line / pg-line / co-line
+hd-line         = %s"@HD" 1*( HTAB header-field )
+sq-line         = %s"@SQ" 1*( HTAB header-field )
+rg-line         = %s"@RG" 1*( HTAB header-field )
+pg-line         = %s"@PG" 1*( HTAB header-field )
+co-line         = %s"@CO" HTAB comment
+comment         = *( HTAB / %x20-7E )
+header-field    = ALPHA alnum ":" 1*%x20-7E
+alnum           = ALPHA / DIGIT
+
+alignment-line = qname HTAB flag HTAB rname HTAB pos HTAB mapq HTAB cigar HTAB rnext
+    HTAB pnext HTAB tlen HTAB seq HTAB qual *( HTAB opt-field )
+qname           = "*" / 1*254qname-char
+qname-char      = %x21-3F / %x41-7E
+flag            = 1*DIGIT
+rname           = "*" / refname
+refname         = refname-start *refname-char
+refname-start   = ALPHA / DIGIT / "!" / "#" / "$" / "%" / "&" / "+" / "." / "/" / ":" / ";" / "?" / "@" / "^" / "_" / "|" / "~" / "-"
+refname-char    = refname-start / "*" / "="
+pos             = 1*DIGIT
+mapq            = 1*DIGIT
+cigar           = "*" / 1*( 1*DIGIT cigar-op )
+cigar-op        = %s"M" / %s"I" / %s"D" / %s"N" / %s"S" / %s"H" / %s"P" / %s"=" / %s"X"
+rnext           = "*" / "=" / refname
+pnext           = 1*DIGIT
+tlen            = [ "+" / "-" ] 1*DIGIT
+seq             = "*" / 1*( ALPHA / "=" / "." )
+qual            = "*" / 1*%x21-7E
+opt-field       = ALPHA alnum ":" opt-type ":" opt-value
+opt-type        = %s"A" / %s"i" / %s"f" / %s"Z" / %s"H" / %s"B"
+opt-value       = *%x20-7E

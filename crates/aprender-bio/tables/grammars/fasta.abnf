@@ -1,0 +1,19 @@
+; fasta.abnf: FASTA grammar (BIO-FASTA-001, BIO-RT-001), APR-BIO-NB-001 Part I section 8.2.
+; Reader: crates/aprender-bio/src/fasta.rs. A violation is reported as BIO_ERR_FASTA_<RULE>
+; with the 0-based byte offset, 1-based line and 1-based record (BIO-STRICT-001).
+; Round-trip equivalence (BIO-RT-001): two files are equal when their parsed records
+; (name, description, sequence bytes) are equal. The wrap width is not compared.
+; Narrowing: this grammar writes LF after every line. The reader also accepts a
+; missing final LF at end of file.
+; RFC 7405: %s"..." is case-sensitive. FASTA has no keywords, so none is used.
+;
+; semantic_rules: none. Every FASTA constraint is context-free and is stated below.
+; Writer-only refusals (FASTA_LINE_WIDTH, FASTA_EMPTY_DESCRIPTION) are in refusal-codes.yaml.
+
+fasta-file   = *record
+record       = header-line 1*seq-line
+header-line  = ">" name [ SP description ] LF
+name         = 1*%x21-7E
+description  = %x21-7E [ *( %x21-7E / SP ) %x21-7E ]
+seq-line     = 1*seq-byte LF
+seq-byte     = ALPHA / "*" / "-"
