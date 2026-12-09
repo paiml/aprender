@@ -1178,7 +1178,8 @@ pub fn dense_loader_refusal(model: &GGUFModel) -> RealizarError {
         Err(e) => e,
         Ok(_) => refuse(format!(
             "architecture '{GGUF_ARCH}' passed the load contract, but the dense GGUF forward \
-             does not run it (hyper-connections, PLE and MoE are not wired here)"
+             does not run it; unsupported ops: {}",
+            apr_format::qwen4_exp::UNSUPPORTED_OP_NAMES.join(", ")
         )),
     }
 }
@@ -1289,11 +1290,14 @@ fn place_tensor(
     file_len: u64,
 ) -> Result<PlannedTensor> {
     let name = t.name.as_str();
-    let align = model
-        .metadata
-        .get("general.alignment")
-        .and_then(as_u64)
-        .unwrap_or(GGUF_DEFAULT_ALIGNMENT);
+    // The default applies only when the key is absent; a present but unreadable value is
+    // refused, never replaced by 32.
+    let align = match model.metadata.get("general.alignment") {
+        None => GGUF_DEFAULT_ALIGNMENT,
+        Some(v) => as_u64(v).ok_or_else(|| {
+            refuse("general.alignment is present but is not an unsigned integer".to_string())
+        })?,
+    };
     if align == 0 || t.offset % align != 0 {
         return Err(refuse(format!(
             "tensor {name} has data offset {} in shard {shard}, which is not aligned to \
@@ -1332,10 +1336,18 @@ fn plan_parts(meta: Qwen4ExpGgufMeta, parts: &[(&GGUFModel, u64)]) -> Result<Qwe
         declared = declared.saturating_add(model.header.tensor_count);
         for t in &model.tensors {
             let placed = place_tensor(t, shard, model, *file_len)?;
-            if map_gguf_tensor(&t.name, &meta) == Some(TensorFamily::Mtp) {
-                skipped_mtp.push(placed);
-            } else {
-                loaded.push(placed);
+            // `map_gguf_tensor` answers `Mtp` or `None` for every name in an MTP layer and
+            // never `Mtp` outside one, so refusing `None` leaves no MTP-layer tensor in
+            // `loaded` and no unknown name anywhere.
+            match map_gguf_tensor(&t.name, &meta) {
+                None => {
+                    return Err(refuse(format!(
+                        "tensor {} is unmapped or extra: it is outside the {GGUF_ARCH} layout",
+                        t.name
+                    )))
+                },
+                Some(TensorFamily::Mtp) => skipped_mtp.push(placed),
+                Some(_) => loaded.push(placed),
             }
         }
     }
@@ -1359,7 +1371,9 @@ fn plan_parts(meta: Qwen4ExpGgufMeta, parts: &[(&GGUFModel, u64)]) -> Result<Qwe
 /// then every tensor placed and the MTP tensors skipped.
 ///
 /// # Errors
-/// Whatever [`load_qwen4exp_gguf`] refuses, a tensor whose offset is misaligned or whose
+/// Whatever [`load_qwen4exp_gguf`] refuses, a tensor name outside the layout (unmapped or
+/// extra, named), a `general.alignment` that is present but unreadable, a tensor whose
+/// offset is misaligned or whose
 /// bytes run past `file_len` (skipped MTP tensors included), or a header tensor count that
 /// does not equal loaded + skipped.
 pub fn plan_qwen4exp_load(model: &GGUFModel, file_len: u64) -> Result<Qwen4ExpLoadPlan> {

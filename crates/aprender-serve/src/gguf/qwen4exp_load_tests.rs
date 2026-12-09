@@ -1022,6 +1022,11 @@ fn r419_exact_nextn_allowlist_is_accepted_by_the_split_validator_and_the_load() 
         "{dense}"
     );
     assert!(!dense.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{dense}");
+    // The refusal still names every op the dense forward lacks (PR #7356 round 4, F3).
+    assert!(!apr_format::qwen4_exp::UNSUPPORTED_OP_NAMES.is_empty());
+    for op in apr_format::qwen4_exp::UNSUPPORTED_OP_NAMES {
+        assert!(dense.contains(op), "{op} missing: {dense}");
+    }
 }
 
 #[test]
@@ -1146,6 +1151,27 @@ fn r419_loaded_plus_skipped_mtp_equals_tensor_count_and_no_nextn_weight_is_in_ru
     short.header.tensor_count += 1;
     let msg = err_text(plan_qwen4exp_load(&short, ROOMY));
     assert!(msg.contains("the headers declare"), "{msg}");
+    // An unmapped name is refused by the single-file plan and the split plan alike, by
+    // name: a trunk-layer extra, an MTP-layer extra, and a nextn near-miss without the dot.
+    for extra in [
+        "blk.0.mystery_proj.weight",
+        "blk.4.mystery_proj.weight",
+        "blk.4.nextn_junk.weight",
+        "blk.4.nextnx",
+    ] {
+        let mut g = fixture();
+        g.t(extra, &[E], F32);
+        let one = err_text(plan_qwen4exp_load(&g.model(), ROOMY));
+        let (a, b) = split_of(g);
+        let two = err_text(plan_qwen4exp_split_load(
+            &[a.model(), b.model()],
+            &[ROOMY, ROOMY],
+        ));
+        for msg in [one, two] {
+            assert!(msg.contains(extra), "{extra} not named: {msg}");
+            assert!(msg.contains("unmapped or extra"), "{extra}: {msg}");
+        }
+    }
     // No MTP layer: nothing is skipped.
     let trunk = fixture_without_mtp();
     let plan = plan_qwen4exp_load(&trunk.model(), ROOMY).expect("trunk plans");
@@ -1185,6 +1211,28 @@ fn r419_skipped_mtp_tensors_are_still_bounds_alignment_and_shard_ownership_check
         msg.contains(name) && msg.contains("not aligned to 32"),
         "{msg}"
     );
+    // general.alignment: a readable value is used, an unreadable one is refused, not
+    // replaced by the default 32.
+    set_offset(&mut model, name, far + 16);
+    let msg = err_text(plan_qwen4exp_load(&model, ROOMY));
+    assert!(msg.contains("not aligned to 32"), "{msg}");
+    model
+        .metadata
+        .insert("general.alignment".to_string(), GGUFValue::UInt32(64));
+    let msg = err_text(plan_qwen4exp_load(&model, ROOMY));
+    assert!(msg.contains("not aligned to 64"), "{msg}");
+    model.metadata.insert(
+        "general.alignment".to_string(),
+        GGUFValue::String("32".to_string()),
+    );
+    let msg = err_text(plan_qwen4exp_load(&model, ROOMY));
+    assert!(
+        msg.contains("general.alignment is present but is not an unsigned integer"),
+        "{msg}"
+    );
+    model.metadata.remove("general.alignment");
+    set_offset(&mut model, name, far);
+    plan_qwen4exp_load(&model, ROOMY).expect("absent key: the default 32 applies");
     // Shard ownership: a skipped tensor is placed in the shard that holds it, whatever
     // order the shards are given in, and is bounds-checked against THAT shard's length.
     let (a, b) = split_with_nextn_in_last_shard();
