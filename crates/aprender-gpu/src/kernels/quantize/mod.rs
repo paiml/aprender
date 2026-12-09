@@ -42,6 +42,7 @@ mod legacy;
 mod nf4;
 mod nf4_cpu;
 mod nf4_tensor_core;
+mod ple_q8_gather;
 mod q4k;
 mod q5k;
 mod q6k;
@@ -69,6 +70,7 @@ pub use nf4_cpu::{
     NF4_BLOCK_BYTES, NF4_BLOCK_SIZE, NF4_LUT,
 };
 pub use nf4_tensor_core::Nf4TensorCoreGemmKernel;
+pub use ple_q8_gather::PleQ8GatherDequantKernel;
 pub use q4k::interleaved::repack_q4k_interleaved;
 pub use q4k::w4a16::repack_q4k_w4a16;
 pub use q4k::{
