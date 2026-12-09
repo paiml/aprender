@@ -7,6 +7,7 @@ pub mod bcf;
 pub mod bed;
 pub mod bgzf;
 pub mod fasta;
+pub mod fasta_index;
 pub mod fastq;
 pub mod featurizer;
 pub mod gff;
