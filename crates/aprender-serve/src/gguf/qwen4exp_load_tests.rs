@@ -695,7 +695,9 @@ fn gguf_qwen4exp_split_set_finds_engram_in_last_shard() {
     assert_eq!(engram.qtype, IQ4_NL);
     // TensorInfo dims are row-major (the parser reverses ggml order).
     assert_eq!(engram.dims, vec![PLE_ROWS, PLE_DIM]);
-    // The arch metadata is read from shard 0 and every tensor maps.
+    // The arch metadata is read from shard 0. Unmapped names are refused by
+    // `validate_split_set` (pinned by `validate_split_set_refuses_an_extra_unknown_tensor_by_name`),
+    // so there is no unmapped list to assert on here.
 }
 
 #[test]
@@ -1305,7 +1307,9 @@ fn r419_skipped_mtp_tensors_are_still_bounds_alignment_and_shard_ownership_check
         msg.contains("out of bounds") && msg.contains("shard 1"),
         "{msg}"
     );
-    // Lengths pair with the shards by INPUT position: reversed input, unequal lengths.
+    // Lengths pair with the shards by INPUT position: reversed input, unequal lengths. The
+    // shard index in the message is the `split.no` order that `plan_qwen4exp_split_load`
+    // sorts into, not the input position: m1 is shard 1 here whatever the input order.
     let short1 = m1.tensor_data_start as u64;
     let msg = err_text(plan_qwen4exp_split_load(
         &[m1.clone(), m0.clone()],
