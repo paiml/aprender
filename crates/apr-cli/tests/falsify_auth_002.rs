@@ -62,6 +62,21 @@ mod tests {
         router.clone().oneshot(req).await.unwrap().status()
     }
 
+    async fn fire_with_x_api_key(
+        router: &Router,
+        method: &str,
+        path: &str,
+        key: &str,
+    ) -> StatusCode {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-api-key", key)
+            .body(Body::empty())
+            .unwrap();
+        router.clone().oneshot(req).await.unwrap().status()
+    }
+
     #[tokio::test]
     async fn valid_bearer_passes_on_every_route() {
         let key = "valid-key-from-test";
@@ -78,6 +93,33 @@ mod tests {
                 "{method} {path}: expected 2xx with valid bearer, got {status:?}",
             );
         }
+    }
+
+    #[tokio::test]
+    async fn valid_x_api_key_passes_on_every_route() {
+        let key = "valid-key-from-test";
+        let router = protected_router(AuthGate::from_plain_key(key));
+        for (method, path) in [
+            ("GET", "/"),
+            ("GET", "/health"),
+            ("POST", "/predict"),
+            ("POST", "/v1/chat/completions"),
+        ] {
+            let status = fire_with_x_api_key(&router, method, path, key).await;
+            assert!(
+                status.is_success(),
+                "{method} {path}: expected 2xx with valid x-api-key, got {status:?}",
+            );
+        }
+        // Wrong Bearer header does not veto a valid x-api-key header.
+        let req = Request::builder()
+            .method("GET")
+            .uri("/health")
+            .header(axum::http::header::AUTHORIZATION, "Bearer wrong")
+            .header("x-api-key", key)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(router.oneshot(req).await.unwrap().status(), StatusCode::OK);
     }
 
     #[tokio::test]

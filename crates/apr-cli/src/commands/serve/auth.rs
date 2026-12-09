@@ -1,4 +1,5 @@
-//! HELIX-IDEA-009 — single-key bearer-token auth for `apr serve`.
+//! HELIX-IDEA-009 — single-key auth for `apr serve`, presented as
+//! `Authorization: Bearer <key>` or `x-api-key: <key>`.
 //!
 //! Contract: `contracts/apr-serve-api-key-auth-v1.yaml`
 //! Pattern source: `helix-db/src/helix_gateway/key_verification.rs`
@@ -120,18 +121,31 @@ impl AuthGate {
     /// return `false`.
     #[must_use]
     pub fn check_bearer(&self, header: Option<&str>) -> bool {
+        self.check_headers(header, None)
+    }
+
+    /// Verify the two header values a client may carry the key in.
+    ///
+    /// Returns `true` iff the gate is disabled, `authorization` is
+    /// `Bearer <key>` matching `expected_hash`, or `x_api_key` is the bare
+    /// `<key>` (no scheme prefix) matching `expected_hash`. Either header
+    /// alone is enough, so a wrong value in one does not veto a right one
+    /// in the other.
+    #[must_use]
+    pub fn check_headers(&self, authorization: Option<&str>, x_api_key: Option<&str>) -> bool {
         let Some(expected) = self.expected_hash.as_ref() else {
             return true;
         };
-        let Some(value) = header else {
-            return false;
-        };
-        let Some(token) = value.strip_prefix("Bearer ") else {
-            return false;
-        };
-        let presented = sha256_32(token.as_bytes());
-        bool::from(expected.ct_eq(&presented))
+        authorization
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .is_some_and(|token| digest_eq(expected, token))
+            || x_api_key.is_some_and(|key| digest_eq(expected, key))
     }
+}
+
+fn digest_eq(expected: &[u8; 32], key: &str) -> bool {
+    let presented = sha256_32(key.as_bytes());
+    bool::from(expected.ct_eq(&presented))
 }
 
 fn sha256_32(input: &[u8]) -> [u8; 32] {
@@ -180,18 +194,19 @@ pub async fn apply(
     use axum::http::{header, HeaderValue, StatusCode};
     use axum::response::IntoResponse;
 
-    let header_value = req
-        .headers()
+    let headers = req.headers();
+    let authorization = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
+    let x_api_key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
 
-    if gate.check_bearer(header_value) {
+    if gate.check_headers(authorization, x_api_key) {
         return next.run(req).await;
     }
 
     let body = axum::Json(serde_json::json!({
         "error": "unauthorized",
-        "message": "Missing or invalid Authorization: Bearer <key> header"
+        "message": "Missing or invalid Authorization: Bearer <key> or x-api-key: <key> header"
     }));
     let mut resp = (StatusCode::UNAUTHORIZED, body).into_response();
     resp.headers_mut()
@@ -226,6 +241,8 @@ mod tests {
         assert!(g.check_bearer(None));
         assert!(g.check_bearer(Some("Bearer anything")));
         assert!(g.check_bearer(Some("garbage")));
+        assert!(g.check_headers(None, None));
+        assert!(g.check_headers(Some("garbage"), Some("wrong")));
         assert!(!g.is_enabled());
     }
 
@@ -330,6 +347,70 @@ mod tests {
         assert!(g.is_enabled());
         for h in [None, Some("Bearer "), Some("Bearer x"), Some("garbage")] {
             assert!(!g.check_bearer(h));
+        }
+        assert!(!g.check_headers(None, Some("")));
+        assert!(!g.check_headers(None, Some("x")));
+    }
+
+    #[test]
+    fn x_api_key_header_is_accepted() {
+        let g = AuthGate::from_plain_key("s3cr3t");
+        assert!(g.check_headers(None, Some("s3cr3t")));
+        assert!(g.check_headers(Some("Bearer s3cr3t"), None));
+        assert!(g.check_headers(Some("Bearer wrong"), Some("s3cr3t")));
+        assert!(!g.check_headers(None, Some("wrong")));
+        assert!(!g.check_headers(None, Some("Bearer s3cr3t")));
+        assert!(!g.check_headers(None, Some("")));
+        assert!(!g.check_headers(None, None));
+        assert!(AuthGate::disabled().check_headers(None, None));
+    }
+
+    #[cfg(feature = "inference")]
+    #[tokio::test]
+    async fn middleware_reads_x_api_key_header() {
+        use axum::{
+            body::{to_bytes, Body},
+            extract::Request,
+            http::{header, StatusCode},
+            routing::get,
+        };
+        use tower::ServiceExt;
+
+        for (key, expected) in [
+            (Some("s3cr3t"), StatusCode::OK),
+            (Some("wrong"), StatusCode::UNAUTHORIZED),
+            (None, StatusCode::UNAUTHORIZED),
+        ] {
+            let router = axum::Router::new().route("/", get(|| async { "ok" }));
+            let mut req = Request::builder().uri("/");
+            if let Some(key) = key {
+                req = req.header("x-api-key", key);
+            }
+            let resp = layer(AuthGate::from_plain_key("s3cr3t"), router)
+                .oneshot(req.body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(resp.status(), expected, "x-api-key: {key:?}");
+            if expected == StatusCode::UNAUTHORIZED {
+                assert_eq!(
+                    resp.headers()
+                        .get(header::WWW_AUTHENTICATE)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("Bearer"),
+                    "401 must include WWW-Authenticate: Bearer for x-api-key={key:?}",
+                );
+                let bytes = to_bytes(resp.into_body(), 64 * 1024).await.expect("body");
+                let json: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+                assert_eq!(
+                    json["error"].as_str(),
+                    Some("unauthorized"),
+                    "401 JSON envelope must carry error=unauthorized for x-api-key={key:?}",
+                );
+                assert!(
+                    json["message"].as_str().is_some_and(|m| !m.is_empty()),
+                    "401 JSON envelope must carry non-empty message for x-api-key={key:?}",
+                );
+            }
         }
     }
 }
