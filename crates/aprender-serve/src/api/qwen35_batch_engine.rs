@@ -298,7 +298,7 @@ fn prefill_span(
         &mut ctx,
         tokens,
         pos0,
-        |(m, _), end_pos| crate::gguf::qwen35_session::fit_prefill_plan(m, end_pos).map(|_| ()),
+        |(m, _), end_pos| crate::gguf::qwen35_session::fit_prefill_plan(m, end_pos),
         |(m, s), toks, p0| m.prefill(toks, s, p0).map(|_| ()),
         |(m, s), tok, p| m.forward_single(tok, s, p).map(|_| ()),
         |msg| eprintln!("{msg}"),

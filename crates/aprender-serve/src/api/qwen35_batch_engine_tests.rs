@@ -166,14 +166,24 @@ fn fixture_holds(holds: bool, reason: &str, required: bool) -> bool {
     false
 }
 
+/// Read [`REQUIRE_ENV`] from the process environment and enforce the GPU
+/// fixtures via [`check_gpu_fixtures`]. Factored so a `#[serial]` unit test
+/// exercises the live `std::env::var(REQUIRE_ENV)` wiring without loading the
+/// 9B GGUF on hosts where the model is present.
+fn check_gpu_fixtures_from_env(
+    model_exists: impl FnOnce() -> bool,
+    cuda_ok: impl FnOnce() -> bool,
+) -> bool {
+    let env_val = std::env::var(REQUIRE_ENV).ok();
+    check_gpu_fixtures(model_exists, cuda_ok, env_val.as_deref())
+}
+
 /// The scheduler, or `None` (the test skips) without the file or a device. Under
 /// [`REQUIRE_ENV`] a missing file or device panics instead.
 fn scheduler() -> Option<Scheduler> {
-    let env_val = std::env::var(REQUIRE_ENV).ok();
-    if !check_gpu_fixtures(
+    if !check_gpu_fixtures_from_env(
         || std::path::Path::new(MODEL_PATH).exists(),
         || crate::cuda::CudaExecutor::new(0).is_ok(),
-        env_val.as_deref(),
     ) {
         return None;
     }
@@ -480,6 +490,66 @@ fn fail_closed_skips_when_not_required() {
     assert!(!check_gpu_fixtures(|| true, || false, Some("0")));
     assert!(check_gpu_fixtures(|| true, || true, Some("1")));
     assert!(check_gpu_fixtures(|| true, || true, None));
+}
+
+/// FALSIFY (#8025 QM-01): `check_gpu_fixtures_from_env` (the exact helper
+/// called by `scheduler()`) reads `APR_QM01_REQUIRE_CUDA` from the live process
+/// environment, skipping when unset and panicking on missing model or CUDA when
+/// set to `"1"`.
+#[test]
+#[serial_test::serial]
+fn fail_closed_env_wiring_reads_process_env() {
+    struct EnvGuard(Option<String>);
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var(REQUIRE_ENV, v),
+                None => std::env::remove_var(REQUIRE_ENV),
+            }
+        }
+    }
+    let _guard = EnvGuard(std::env::var(REQUIRE_ENV).ok());
+
+    std::env::remove_var(REQUIRE_ENV);
+    assert!(
+        !check_gpu_fixtures_from_env(
+            || false,
+            || panic!("must not probe CUDA when model is absent"),
+        ),
+        "unset {REQUIRE_ENV} must skip when model is absent"
+    );
+
+    std::env::set_var(REQUIRE_ENV, "1");
+    let absent_model = std::panic::catch_unwind(|| {
+        check_gpu_fixtures_from_env(
+            || false,
+            || panic!("must not probe CUDA when model is absent"),
+        )
+    });
+    let err = absent_model.expect_err("REQUIRE_ENV=1 must panic on absent model");
+    let msg = err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| err.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(
+        msg.contains(REQUIRE_ENV) && msg.contains("is absent"),
+        "unexpected absent-model panic: {msg}"
+    );
+
+    let absent_cuda = std::panic::catch_unwind(|| check_gpu_fixtures_from_env(|| true, || false));
+    let err = absent_cuda.expect_err("REQUIRE_ENV=1 must panic on absent CUDA");
+    let msg = err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| err.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(
+        msg.contains(REQUIRE_ENV) && msg.contains("no CUDA device"),
+        "unexpected absent-CUDA panic: {msg}"
+    );
+
+    assert!(check_gpu_fixtures_from_env(|| true, || true));
 }
 
 /// FALSIFY (#8025): `prefill_span_with` runs batched prefill when the plan fits,
