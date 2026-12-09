@@ -482,10 +482,12 @@ const A3B_VALUES: [u64; 26] = [
     256, 3, 10_000_000, 1,
 ];
 
-/// Shared by both variants: partial RoPE 0.25, theta 1e7, untied embeddings, PLE on layer 2.
+/// Shared by both variants: partial RoPE 0.25, theta 1e7, untied embeddings, PLE on HF layer 2.
 const PARTIAL_ROTARY_FACTOR: f64 = 0.25;
 const ROPE_THETA: f64 = 1.0e7;
-/// The one PLE layer of every known variant (`ple_layer_ids`, GGUF `qwen4exp.ple.layers`).
+/// The one PLE layer of every known variant in 1-based HuggingFace `config.json` numbering
+/// (`ple_layer_ids: [2]`). GGUF files store 0-based `qwen4exp.ple.layers: [1]` (`blk.1.ple_*`,
+/// converted via `i - 1` by llama.cpp `conversion/qwen4exp.py`).
 pub const PLE_LAYER_IDS: [usize; 1] = [2];
 
 impl Qwen4Variant {
