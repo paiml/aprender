@@ -279,7 +279,7 @@ impl<'a> Cursor<'a> {
 ///
 /// # Errors
 ///
-/// Returns [`BaiError::BadMagic`] when the magic is wrong, [`BaiError::Truncated`] when
+/// Returns [`BaiError::BadMagic`] when the magic bytes do not match `BAI\x01`, [`BaiError::Truncated`] when
 /// any field runs past the end, [`BaiError::NegativeCount`] for a negative count,
 /// [`BaiError::ChunkOrder`] for a chunk with begin after end, [`BaiError::PseudoBin`]
 /// for a malformed or duplicated pseudo-bin, and [`BaiError::TrailingBytes`] for bytes
