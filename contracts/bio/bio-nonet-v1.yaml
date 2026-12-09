@@ -15,8 +15,10 @@ metadata:
   version: "1.0.0"
   created: "2026-12-09"
   author: "PAIML Engineering"
-  kind: "bio-contract"
+  kind: "schema"
   layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
   description: "Offline guarantee for the bio stack. A dependency that opens sockets fails the closure check."
 
 equations:
@@ -28,12 +30,12 @@ equations:
     formula: "names(apr_bio_command_module) excludes std::net"
 
 falsification_tests:
-  - id: FALSIFY-BIO-NONET-001a
+  - id: FALSIFY-BIO-NONET-001
     description: "Dependency closure contains no networking crate"
     test: "planted: dependency names std::net; closure allowlist check must go red"
     prediction: "allowlist check reports the planted crate"
     if_fails: "A networking dependency entered the bio closure"
-  - id: FALSIFY-BIO-NONET-001b
+  - id: FALSIFY-BIO-NONET-002
     description: "Source check finds no std::net in the apr bio command module"
     test: "source check over the apr bio command module"
     prediction: "zero matches for std::net and networking crate names"

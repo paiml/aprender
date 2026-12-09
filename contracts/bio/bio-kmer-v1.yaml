@@ -16,8 +16,10 @@ metadata:
   version: "1.0.0"
   created: "2026-12-09"
   author: "PAIML Engineering"
-  kind: "bio-contract"
+  kind: "schema"
   layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
   description: "Canonical k-mer symmetry under reverse complement. Required of every featurizer."
 
 equations:
@@ -29,12 +31,12 @@ equations:
     formula: "skipped(seq) == number of windows containing a masked base"
 
 falsification_tests:
-  - id: FALSIFY-BIO-KMER-001a
+  - id: FALSIFY-BIO-KMER-001
     description: "Canonical k-mers are symmetric under reverse complement"
     test: "planted: kernel skips reverse complement; proptest symmetry check must go red"
     prediction: "canonical_kmers differ between seq and revcomp(seq)"
     if_fails: "Reverse-complement strand is not folded into the canonical form"
-  - id: FALSIFY-BIO-KMER-001b
+  - id: FALSIFY-BIO-KMER-002
     description: "Masked windows match the skip count"
     test: "planted: kernel counts a masked window; skip count comparison must go red"
     prediction: "emitted windows plus skipped windows equals the total window count"

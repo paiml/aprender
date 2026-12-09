@@ -16,8 +16,10 @@ metadata:
   version: "1.0.0"
   created: "2026-12-09"
   author: "PAIML Engineering"
-  kind: "bio-contract"
+  kind: "schema"
   layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
   description: "Round-trip identity for every read+write bio format. A format without this contract fails the shape check."
 
 equations:
@@ -26,12 +28,12 @@ equations:
     formula: "decode(write(decode(x))) == decode(x)"
 
 falsification_tests:
-  - id: FALSIFY-BIO-RT-001a
+  - id: FALSIFY-BIO-RT-001
     description: "Writer that drops one optional tag breaks the round trip"
     test: "planted: writer omits one optional tag; round-trip suite must go red"
     prediction: "decode(write(decode(x))) differs from decode(x) on the tagged fixture"
     if_fails: "Optional tags are silently lost on write"
-  - id: FALSIFY-BIO-RT-001b
+  - id: FALSIFY-BIO-RT-002
     description: "Canonical NaN and tag equivalence accepted; real differences rejected"
     test: "round-trip suite over golden fixtures"
     prediction: "every golden fixture is a fixed point under canonical equivalence"

@@ -15,8 +15,10 @@ metadata:
   version: "1.0.0"
   created: "2026-12-09"
   author: "PAIML Engineering"
-  kind: "bio-contract"
+  kind: "schema"
   layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
   description: "Allocation budget for the decode hot path. Featurizers must carry this contract."
 
 equations:
@@ -28,12 +30,12 @@ equations:
     formula: "record_bytes > max_record_bytes implies Err without allocation"
 
 falsification_tests:
-  - id: FALSIFY-BIO-ALLOC-001a
+  - id: FALSIFY-BIO-ALLOC-001
     description: "Counting allocator sees zero allocations per decoded record"
     test: "planted: decoder clones the record name; counting GlobalAlloc must go red"
     prediction: "allocation count per record is 0 after warm-up"
     if_fails: "Decoder allocates per record"
-  - id: FALSIFY-BIO-ALLOC-001b
+  - id: FALSIFY-BIO-ALLOC-002
     description: "Oversize record fails cleanly"
     test: "decode a record larger than max_record_bytes"
     prediction: "returns a typed error and performs no allocation"

@@ -16,8 +16,10 @@ metadata:
   version: "1.0.0"
   created: "2026-12-09"
   author: "PAIML Engineering"
-  kind: "bio-contract"
+  kind: "schema"
   layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
   description: "Refusal codes for everything the bio readers do not support. Unsupported input is refused, never guessed."
 
 equations:
@@ -26,12 +28,12 @@ equations:
     formula: "unsupported(feature) implies refuse(feature) == code(feature)"
 
 falsification_tests:
-  - id: FALSIFY-BIO-REFUSE-001a
+  - id: FALSIFY-BIO-REFUSE-001
     description: "VCF v4.4 header is refused with its named code"
     test: "planted: reader accepts VCF v4.4 header; negative fixture must go red"
     prediction: "reader returns the unsupported-version refusal code for the v4.4 fixture"
     if_fails: "Reader accepts an unsupported VCF version"
-  - id: FALSIFY-BIO-REFUSE-001b
+  - id: FALSIFY-BIO-REFUSE-002
     description: "Each refusal code has a dedicated negative fixture"
     test: "one negative fixture per refusal code in the registry"
     prediction: "every fixture returns exactly its own code"

@@ -15,8 +15,10 @@ metadata:
   version: "1.0.0"
   created: "2026-12-09"
   author: "PAIML Engineering"
-  kind: "bio-contract"
+  kind: "schema"
   layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
   description: "Packing is lossless, including IUPAC ambiguity codes and lowercase bases."
 
 equations:
@@ -25,12 +27,12 @@ equations:
     formula: "unpack(pack(seq)) == seq for every seq over the IUPAC alphabet, both cases"
 
 falsification_tests:
-  - id: FALSIFY-BIO-PACK-001a
+  - id: FALSIFY-BIO-PACK-001
     description: "Property round-trip over random IUPAC and mixed-case sequences"
     test: "planted: packer upper-cases its input; proptest round-trip must go red"
     prediction: "a lowercase input does not survive pack then unpack"
     if_fails: "Case information is lost in packing"
-  - id: FALSIFY-BIO-PACK-001b
+  - id: FALSIFY-BIO-PACK-002
     description: "Bounded Kani harness covers every symbol of the alphabet"
     test: "Kani harness over the packed symbol range"
     prediction: "unpack(pack(c)) == c for every symbol c"

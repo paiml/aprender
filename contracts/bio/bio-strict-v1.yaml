@@ -16,8 +16,10 @@ metadata:
   version: "1.0.0"
   created: "2026-12-09"
   author: "PAIML Engineering"
-  kind: "bio-contract"
+  kind: "schema"
   layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
   description: "Strict parsing: every invalid input yields a located error, never a panic or a partial record."
 
 equations:
@@ -29,12 +31,12 @@ equations:
     formula: "invalid(x) implies emitted_records(x) == 0"
 
 falsification_tests:
-  - id: FALSIFY-BIO-STRICT-001a
+  - id: FALSIFY-BIO-STRICT-001
     description: "One mutated input per grammar rule is rejected with a located error"
     test: "planted: mutated corpus, one input per grammar rule; each must be refused"
     prediction: "every mutated input returns the matching rule_id and offset"
     if_fails: "A grammar rule is not enforced"
-  - id: FALSIFY-BIO-STRICT-001b
+  - id: FALSIFY-BIO-STRICT-002
     description: "Fuzzing finds no panic and no partial record"
     test: "cargo-fuzz run over the parser entry points"
     prediction: "zero panics and zero partial records across the fuzz budget"

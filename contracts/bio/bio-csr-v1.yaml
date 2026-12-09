@@ -15,8 +15,10 @@ metadata:
   version: "1.0.0"
   created: "2026-12-09"
   author: "PAIML Engineering"
-  kind: "bio-contract"
+  kind: "schema"
   layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
   description: "CSR construction invariants for the bio sparse path. Invalid CSR cannot be constructed."
 
 equations:
@@ -31,17 +33,17 @@ equations:
     formula: "mask ⊆ [0, rows) x [0, cols) and mask ∩ pattern == empty"
 
 falsification_tests:
-  - id: FALSIFY-BIO-CSR-001a
+  - id: FALSIFY-BIO-CSR-001
     description: "Non-monotone offsets are rejected with a typed error"
     test: "malformed-CSR table: non-monotone offsets row"
     prediction: "constructor returns SparseError, never a matrix"
     if_fails: "Non-monotone offsets are accepted"
-  - id: FALSIFY-BIO-CSR-001b
+  - id: FALSIFY-BIO-CSR-002
     description: "Out-of-bounds or unsorted column index is rejected"
     test: "malformed-CSR table: column index equal to cols, and unsorted row"
     prediction: "constructor returns SparseError"
     if_fails: "Column index invariant is not enforced"
-  - id: FALSIFY-BIO-CSR-001c
+  - id: FALSIFY-BIO-CSR-003
     description: "Mask overlapping the observed pattern is rejected"
     test: "malformed-CSR table: mask entry equal to an observed entry"
     prediction: "constructor returns SparseError"
