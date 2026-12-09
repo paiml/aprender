@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// Server configuration
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerConfig {
     /// Port to listen on
     pub port: u16,
@@ -76,12 +76,43 @@ pub struct ServerConfig {
     pub no_fp8_cache: bool,
     /// Ollama compatibility mode
     pub ollama_compat: bool,
+    /// Explicit API key from `--api-key <KEY>` (overrides `APR_API_KEY` / `APR_API_KEY_HASH`).
+    pub api_key: Option<String>,
     /// Path of the model being served, recorded by `serve::run`.
     ///
     /// The metadata endpoints (`/realize/model`, `/api/tags`, `/api/show`)
     /// measure size/format from this file. Before it existed they reported
     /// constants — `size_bytes: 0`, `format: "gguf"` — for every model.
     pub model_path: Option<std::path::PathBuf>,
+}
+
+impl std::fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("port", &self.port)
+            .field("host", &self.host)
+            .field("cors", &self.cors)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("max_concurrent", &self.max_concurrent)
+            .field("metrics", &self.metrics)
+            .field("no_gpu", &self.no_gpu)
+            .field("gpu", &self.gpu)
+            .field("gpu_layers", &self.gpu_layers)
+            .field("gpu_layers_defaulted", &self.gpu_layers_defaulted)
+            .field("batch", &self.batch)
+            .field("trace", &self.trace)
+            .field("trace_level", &self.trace_level)
+            .field("profile", &self.profile)
+            .field("verbose", &self.verbose)
+            .field("backend", &self.backend)
+            .field("otlp_endpoint", &self.otlp_endpoint)
+            .field("context_length", &self.context_length)
+            .field("no_fp8_cache", &self.no_fp8_cache)
+            .field("ollama_compat", &self.ollama_compat)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("model_path", &self.model_path)
+            .finish()
+    }
 }
 
 impl Default for ServerConfig {
@@ -107,6 +138,7 @@ impl Default for ServerConfig {
             context_length: DEFAULT_CONTEXT_LENGTH,
             no_fp8_cache: false,
             ollama_compat: false,
+            api_key: None,
             model_path: None,
         }
     }

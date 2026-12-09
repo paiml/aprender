@@ -107,10 +107,9 @@ fn run_prompt_and_chat(
     (merged_prompt, chat_template)
 }
 
-/// Build server config and launch serve.
+/// Build validated `ServerConfig` from `apr serve run` flags.
 #[allow(clippy::too_many_arguments)]
-fn dispatch_serve(
-    file: &Path,
+pub(crate) fn build_serve_config(
     port: u16,
     host: &str,
     no_cors: bool,
@@ -128,12 +127,14 @@ fn dispatch_serve(
     context_length: usize,
     no_fp8_cache: bool,
     ollama_compat: bool,
-) -> Result<(), CliError> {
-    if let Some(ref endpoint) = otlp_endpoint {
-        eprintln!("OTLP tracing enabled → {endpoint}");
-        eprintln!("  Spans exported as W3C Trace Context (PMAT-485)");
+    api_key: Option<&str>,
+) -> Result<serve::ServerConfig, CliError> {
+    if api_key.is_some_and(|k| k.trim().is_empty()) {
+        return Err(CliError::InvalidInput(
+            "--api-key must not be empty or whitespace-only".to_string(),
+        ));
     }
-    let config = serve::ServerConfig {
+    Ok(serve::ServerConfig {
         port: if ollama_compat && port == 8080 { 11434 } else { port },
         host: host.to_owned(),
         cors: !no_cors,
@@ -159,8 +160,58 @@ fn dispatch_serve(
         context_length,
         no_fp8_cache,
         ollama_compat,
+        api_key: api_key.map(str::to_owned),
         ..Default::default()
-    };
+    })
+}
+
+/// Dispatch `apr serve run` command.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_serve(
+    file: &Path,
+    port: u16,
+    host: &str,
+    no_cors: bool,
+    no_metrics: bool,
+    no_gpu: bool,
+    gpu: bool,
+    gpu_layers: &Option<String>,
+    batch: bool,
+    trace: bool,
+    trace_level: &str,
+    profile: bool,
+    verbose: bool,
+    backend: &Option<String>,
+    otlp_endpoint: &Option<String>,
+    context_length: usize,
+    no_fp8_cache: bool,
+    ollama_compat: bool,
+    api_key: Option<&str>,
+) -> Result<(), CliError> {
+    if let Some(ref endpoint) = otlp_endpoint {
+        eprintln!("OTLP tracing enabled → {endpoint}");
+        eprintln!("  Spans exported as W3C Trace Context (PMAT-485)");
+    }
+    let config = build_serve_config(
+        port,
+        host,
+        no_cors,
+        no_metrics,
+        no_gpu,
+        gpu,
+        gpu_layers,
+        batch,
+        trace,
+        trace_level,
+        profile,
+        verbose,
+        backend,
+        otlp_endpoint,
+        context_length,
+        no_fp8_cache,
+        ollama_compat,
+        api_key,
+    )?;
     serve::run(file, &config)
 }
 
@@ -200,6 +251,7 @@ fn dispatch_serve_command(command: &ServeCommands, cli: &Cli) -> Result<(), CliE
             context_length,
             no_fp8_cache,
             ollama_compat,
+            api_key,
         } => {
             // PERF-021: answer "what can this BUILD dispatch to" without needing
             // a model or a port — the question a user hitting #2696 had no way
@@ -242,6 +294,7 @@ fn dispatch_serve_command(command: &ServeCommands, cli: &Cli) -> Result<(), CliE
                 *context_length,
                 *no_fp8_cache,
                 *ollama_compat,
+                api_key.as_deref(),
             )
         })
         },
