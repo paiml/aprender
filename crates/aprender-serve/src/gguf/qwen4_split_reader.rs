@@ -1,7 +1,7 @@
 //! #8307 (QWEN4-001 P5): streaming multi-shard GGUF header index and tensor slice reader.
 //!
-//! A Qwen4-35B-A3B GGUF ships as a `gguf-split` set of two shards, each 33–56 GiB. This
-//! module opens such a set without holding any payload in memory:
+//! A large GGUF can ship as a `gguf-split` set of several shard files. This module opens
+//! such a set without holding any payload in memory:
 //!
 //! - **Opening reads headers only.** Each shard's header is parsed from a bounded prefix
 //!   of the file (grown on demand up to [`MAX_HEADER_BYTES`]). No mapping is created, so
@@ -13,7 +13,7 @@
 //! - **Reads touch only what is asked for.** [`Qwen4SplitReader::read_tensor_bytes`] opens
 //!   the one shard that holds the tensor and reads exactly its bytes;
 //!   [`Qwen4SplitReader::read_tensor_range`] reads a sub-slice of one tensor, so one row of
-//!   the 11–22 GiB engram table can be read without reading the table.
+//!   a large table can be read without reading the table.
 //!
 //! [`Qwen4SplitReader::open`] checks the generic `gguf-split` framing (`split.no`,
 //! `split.count`, `split.tensors.count`, no tensor name in two shards). It does not need a
