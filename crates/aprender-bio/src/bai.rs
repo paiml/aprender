@@ -137,11 +137,12 @@ pub enum BaiError {
     },
     /// The pseudo-bin 37450 has the wrong chunk count, is duplicated, or (writer side)
     /// appears among the regular bins.
+    /// Pseudo-bin 37450 was malformed, duplicated, or used as a regular bin id.
     PseudoBin {
         /// The reference the pseudo-bin belongs to.
         ref_id: usize,
-        /// The chunk count that was found.
-        n_chunk: usize,
+        /// The specific pseudo-bin violation.
+        reason: PseudoBinReason,
     },
     /// Bytes follow the index's optional trailing `n_no_coor` field.
     TrailingBytes {
@@ -160,6 +161,17 @@ pub enum BaiError {
         /// How many references the index holds.
         n_refs: usize,
     },
+}
+
+/// Reason why a pseudo-bin 37450 entry was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PseudoBinReason {
+    /// A reference contained more than one pseudo-bin 37450 entry.
+    Duplicate,
+    /// A pseudo-bin 37450 entry did not carry the required 2 chunks.
+    ChunkCount(usize),
+    /// A regular bin on write carried the reserved id 37450.
+    ReservedId,
 }
 
 impl BaiError {
@@ -190,10 +202,20 @@ impl fmt::Display for BaiError {
                 f,
                 "{code}: reference {ref_id} bin {bin} has a chunk whose begin is after its end"
             ),
-            Self::PseudoBin { ref_id, n_chunk } => write!(
-                f,
-                "{code}: reference {ref_id} invalid pseudo-bin {PSEUDO_BIN} (reserved for a single metadata entry with 2 chunks, got {n_chunk})"
-            ),
+            Self::PseudoBin { ref_id, reason } => match reason {
+                PseudoBinReason::Duplicate => write!(
+                    f,
+                    "{code}: reference {ref_id} contains duplicate pseudo-bin {PSEUDO_BIN}"
+                ),
+                PseudoBinReason::ChunkCount(n_chunk) => write!(
+                    f,
+                    "{code}: reference {ref_id} pseudo-bin {PSEUDO_BIN} requires 2 chunks, got {n_chunk}"
+                ),
+                PseudoBinReason::ReservedId => write!(
+                    f,
+                    "{code}: reference {ref_id} regular bin uses reserved pseudo-bin id {PSEUDO_BIN}"
+                ),
+            },
             Self::TrailingBytes { extra } => write!(f, "{code}: {extra} bytes follow the index"),
             Self::TooLarge { field } => write!(f, "{code}: {field} does not fit a 32-bit count"),
             Self::RefOutOfRange { ref_id, n_refs } => {
@@ -214,15 +236,12 @@ struct Cursor<'a> {
 impl<'a> Cursor<'a> {
     /// Takes the next `n` bytes, or `Truncated` naming `field`.
     fn take(&mut self, n: usize, field: &'static str) -> Result<&'a [u8], BaiError> {
-        let end = self
+        let slice = self
             .pos
             .checked_add(n)
+            .and_then(|end| self.bytes.get(self.pos..end))
             .ok_or(BaiError::Truncated { field })?;
-        let slice = self
-            .bytes
-            .get(self.pos..end)
-            .ok_or(BaiError::Truncated { field })?;
-        self.pos = end;
+        self.pos += n;
         Ok(slice)
     }
 
@@ -288,8 +307,17 @@ fn read_ref(cur: &mut Cursor<'_>, ref_id: usize) -> Result<RefIndex, BaiError> {
         let id = cur.read_u32("bin")?;
         let n_chunk = cur.read_count("n_chunk")?;
         if id == PSEUDO_BIN {
-            if metadata.is_some() || n_chunk != 2 {
-                return Err(BaiError::PseudoBin { ref_id, n_chunk });
+            if metadata.is_some() {
+                return Err(BaiError::PseudoBin {
+                    ref_id,
+                    reason: PseudoBinReason::Duplicate,
+                });
+            }
+            if n_chunk != 2 {
+                return Err(BaiError::PseudoBin {
+                    ref_id,
+                    reason: PseudoBinReason::ChunkCount(n_chunk),
+                });
             }
             metadata = Some(read_metadata(cur, ref_id)?);
         } else {
@@ -395,7 +423,7 @@ fn write_ref(out: &mut Vec<u8>, ref_id: usize, index: &RefIndex) -> Result<(), B
         if bin.id == PSEUDO_BIN {
             return Err(BaiError::PseudoBin {
                 ref_id,
-                n_chunk: bin.chunks.len(),
+                reason: PseudoBinReason::ReservedId,
             });
         }
         out.extend_from_slice(&bin.id.to_le_bytes());
@@ -866,7 +894,7 @@ mod tests {
             err(read_bai(&bytes)),
             BaiError::PseudoBin {
                 ref_id: 0,
-                n_chunk: 1
+                reason: PseudoBinReason::ChunkCount(1),
             }
         );
     }
@@ -880,15 +908,20 @@ mod tests {
             }],
             Vec::new(),
         );
-        assert!(matches!(
-            err(write_bai(&bai)),
-            BaiError::PseudoBin { ref_id: 0, .. }
-        ));
+        let e = err(write_bai(&bai));
+        assert_eq!(
+            e,
+            BaiError::PseudoBin {
+                ref_id: 0,
+                reason: PseudoBinReason::ReservedId,
+            }
+        );
+        assert!(e.to_string().contains("reserved pseudo-bin id 37450"));
     }
 
     #[test]
     fn error_codes_and_display_cover_all_variants() {
-        let cases: [(BaiError, &str, &str); 8] = [
+        let cases: [(BaiError, &str, &str); 10] = [
             (BaiError::BadMagic, "BIO_ERR_BAI_MAGIC", "BAI\\1"),
             (
                 BaiError::Truncated { field: "n_ref" },
@@ -911,10 +944,26 @@ mod tests {
             (
                 BaiError::PseudoBin {
                     ref_id: 0,
-                    n_chunk: 1,
+                    reason: PseudoBinReason::ChunkCount(1),
                 },
                 "BIO_ERR_BAI_PSEUDO_BIN",
-                "37450",
+                "requires 2 chunks, got 1",
+            ),
+            (
+                BaiError::PseudoBin {
+                    ref_id: 2,
+                    reason: PseudoBinReason::Duplicate,
+                },
+                "BIO_ERR_BAI_PSEUDO_BIN",
+                "duplicate pseudo-bin 37450",
+            ),
+            (
+                BaiError::PseudoBin {
+                    ref_id: 3,
+                    reason: PseudoBinReason::ReservedId,
+                },
+                "BIO_ERR_BAI_PSEUDO_BIN",
+                "reserved pseudo-bin id 37450",
             ),
             (
                 BaiError::TrailingBytes { extra: 2 },
@@ -1013,12 +1062,24 @@ mod tests {
             &pb,
             &0_i32.to_le_bytes(),
         ]);
+        let e = err(read_bai(&bytes));
         assert_eq!(
-            err(read_bai(&bytes)),
+            e,
             BaiError::PseudoBin {
                 ref_id: 0,
-                n_chunk: 2
+                reason: PseudoBinReason::Duplicate,
             }
+        );
+        assert!(e.to_string().contains("duplicate pseudo-bin 37450"));
+
+        // Cursor::take checked_add overflow also returns Truncated.
+        let mut overflow = Cursor {
+            bytes: &[],
+            pos: usize::MAX,
+        };
+        assert_eq!(
+            err(overflow.take(1, "overflow")),
+            BaiError::Truncated { field: "overflow" }
         );
     }
 
