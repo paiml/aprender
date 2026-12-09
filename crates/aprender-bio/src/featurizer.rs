@@ -33,7 +33,8 @@ pub struct SparseKmerMatrix {
     pub col_indices: Vec<u64>,
     /// Positive occurrence counts aligned with `col_indices`.
     pub values: Vec<u32>,
-    /// Masked (non-`ACGT`) k-mer windows skipped per row, length `n_rows`.
+    /// Valid IUPAC-masked k-mer windows (such as `N`) skipped per row, length `n_rows`
+    /// (bytes outside the nucleotide grammar are refused with [`FeaturizerError::Kmer`]).
     pub skipped_windows: Vec<u64>,
 }
 
@@ -47,8 +48,9 @@ impl SparseKmerMatrix {
     /// Returns `(col_indices, values)` for row `row`, or `None` if `row >= n_rows`.
     #[must_use]
     pub fn row(&self, row: usize) -> Option<(&[u64], &[u32])> {
+        let next = row.checked_add(1)?;
         let start = usize::try_from(*self.offsets.get(row)?).ok()?;
-        let end = usize::try_from(*self.offsets.get(row + 1)?).ok()?;
+        let end = usize::try_from(*self.offsets.get(next)?).ok()?;
         Some((
             self.col_indices.get(start..end)?,
             self.values.get(start..end)?,
@@ -68,6 +70,8 @@ pub enum FeaturizerError {
         /// Canonical k-mer column index whose count overflowed.
         kmer: u64,
     },
+    /// The pooled skipped-window counter exceeded `u64::MAX`.
+    SkippedOverflow,
     /// A k-mer integer code lies outside `0..4^k`.
     InvalidKmerCode {
         /// K-mer width `k`.
@@ -84,6 +88,7 @@ impl FeaturizerError {
         match self {
             Self::Kmer(_) => "BIO_ERR_FEAT_KMER",
             Self::CountOverflow { .. } => "BIO_ERR_FEAT_COUNT_OVERFLOW",
+            Self::SkippedOverflow => "BIO_ERR_FEAT_SKIPPED_OVERFLOW",
             Self::InvalidKmerCode { .. } => "BIO_ERR_FEAT_INVALID_KMER_CODE",
         }
     }
@@ -96,6 +101,9 @@ impl fmt::Display for FeaturizerError {
             Self::Kmer(inner) => write!(f, "{code}: {inner}"),
             Self::CountOverflow { row, kmer } => {
                 write!(f, "{code}: row {row} k-mer {kmer} count exceeded u32::MAX")
+            }
+            Self::SkippedOverflow => {
+                write!(f, "{code}: pooled skipped-window count exceeded u64::MAX")
             }
             Self::InvalidKmerCode { k, value } => {
                 write!(f, "{code}: k-mer code {value} is outside 0..4^{k}")
@@ -134,10 +142,17 @@ fn accumulate_counts(
     Ok(())
 }
 
+fn add_skipped(total: u64, delta: u64) -> Result<u64, FeaturizerError> {
+    total
+        .checked_add(delta)
+        .ok_or(FeaturizerError::SkippedOverflow)
+}
+
 /// Featurizes an ordered sequence corpus into a per-sequence CSR canonical k-mer matrix.
 ///
-/// Each input sequence produces one row in input order; empty sequences or sequences
-/// shorter than `k` produce empty rows while preserving the matrix's `n_cols = 4^k` shape.
+/// Each input sequence produces one row in input order; an empty corpus yields `n_rows = 0`
+/// (`offsets = [0]`, `skipped_windows = []`), while empty sequences or sequences shorter
+/// than `k` produce empty rows while preserving the matrix's `n_cols = 4^k` shape.
 ///
 /// # Errors
 ///
@@ -179,16 +194,18 @@ where
     })
 }
 
-/// Featurizes a sequence corpus into a single pooled 1-row CSR canonical k-mer matrix
-/// (equivalent to `apr bio featurize kmer --pool`).
+/// Featurizes a sequence corpus into a single pooled 1-row CSR canonical k-mer matrix.
 ///
 /// Counts and skipped masked windows are summed across all input sequences into row `0`.
+/// Unlike [`featurize_kmers`], an empty input corpus always returns a single empty pooled
+/// row (`n_rows = 1`, `offsets = [0, 0]`, `skipped_windows = [0]`).
 ///
 /// # Errors
 ///
 /// Returns [`FeaturizerError::Kmer`] when `k` is outside `1..=31` or any sequence contains
-/// a byte outside the nucleotide grammar, and [`FeaturizerError::CountOverflow`] if any
-/// pooled k-mer count exceeds `u32::MAX`.
+/// a byte outside the nucleotide grammar, [`FeaturizerError::CountOverflow`] if any
+/// pooled k-mer count exceeds `u32::MAX`, and [`FeaturizerError::SkippedOverflow`] if the
+/// pooled skipped-window sum exceeds `u64::MAX`.
 pub fn featurize_kmers_pooled<I, S>(
     sequences: I,
     k: u32,
@@ -204,7 +221,7 @@ where
     for seq in sequences {
         let extracted = canonical_kmers(seq.as_ref(), k).map_err(FeaturizerError::Kmer)?;
         accumulate_counts(&mut counts, &extracted.values, 0)?;
-        total_skipped = total_skipped.saturating_add(extracted.skipped);
+        total_skipped = add_skipped(total_skipped, extracted.skipped)?;
     }
 
     let mut col_indices = Vec::with_capacity(counts.len());
@@ -288,6 +305,7 @@ mod tests {
         );
         assert_eq!(m.row(2), Some(([].as_slice(), [].as_slice())));
         assert_eq!(m.row(3), None);
+        assert_eq!(m.row(usize::MAX), None);
     }
 
     #[test]
@@ -302,22 +320,57 @@ mod tests {
             m.row(0),
             Some(([0_u64, 1, 6].as_slice(), [1_u32, 2, 1].as_slice()))
         );
+        assert_eq!(m.row(1), None);
+        assert_eq!(m.row(usize::MAX), None);
     }
 
     #[test]
-    fn empty_corpus_and_k31_preserve_u64_column_shape() {
+    fn empty_corpus_and_high_k_preserve_u64_column_shape() {
         let empty = featurize_kmers(Vec::<&[u8]>::new(), 5).expect("empty");
         assert_eq!(empty.n_rows, 0);
         assert_eq!(empty.n_cols, 1024);
         assert_eq!(empty.offsets, vec![0]);
+        assert_eq!(empty.skipped_windows, Vec::<u64>::new());
         assert_eq!(empty.nnz(), 0);
         assert_eq!(empty.row(0), None);
+        assert_eq!(empty.row(usize::MAX), None);
 
-        let k31_seq = vec![b'A'; 31];
-        let wide = featurize_kmers([k31_seq.as_slice()], 31).expect("k=31");
-        assert_eq!(wide.n_cols, 1_u64 << 62);
-        assert_eq!(wide.row(0), Some(([0_u64].as_slice(), [1_u32].as_slice())));
-        assert_eq!(decode_kmer(0, 31).expect("decode k=31"), k31_seq);
+        let empty_pooled = featurize_kmers_pooled(Vec::<&[u8]>::new(), 5).expect("empty pooled");
+        assert_eq!(empty_pooled.n_rows, 1);
+        assert_eq!(empty_pooled.n_cols, 1024);
+        assert_eq!(empty_pooled.offsets, vec![0, 0]);
+        assert_eq!(empty_pooled.skipped_windows, vec![0]);
+        assert_eq!(empty_pooled.nnz(), 0);
+        assert_eq!(empty_pooled.row(0), Some(([].as_slice(), [].as_slice())));
+        assert_eq!(empty_pooled.row(1), None);
+
+        // Multi-window high-k (k=21 and k=31) verifying u64 column indices > u32::MAX,
+        // reverse-complement invariance, pooled summation, and decode round-trip.
+        let seq = b"GCTAGCTACGTACGTACGATCGATCGATCGATCGATCGAT";
+        for k in [21_u32, 31_u32] {
+            let fwd = featurize_kmers([seq.as_slice()], k).expect("high-k fwd");
+            let rc = revcomp(seq);
+            let rev = featurize_kmers([rc.as_slice()], k).expect("high-k rev");
+            assert_eq!(fwd, rev);
+            assert_eq!(fwd.n_cols, 1_u64 << (2 * k));
+            let (cols, vals) = fwd.row(0).expect("row 0");
+            assert!(cols.len() >= 10);
+            assert!(cols.iter().any(|&c| c > u64::from(u32::MAX)));
+            assert!(cols.windows(2).all(|w| w[0] < w[1]));
+            for &col in cols {
+                let decoded = decode_kmer(col, k).expect("decode high-k");
+                assert_eq!(
+                    canonical_kmers(&decoded, k).expect("re-extract").values,
+                    vec![col]
+                );
+            }
+            let pooled =
+                featurize_kmers_pooled([seq.as_slice(), rc.as_slice()], k).expect("pooled");
+            let (pcols, pvals) = pooled.row(0).expect("pooled row 0");
+            assert_eq!(pcols, cols);
+            let doubled: Vec<u32> = vals.iter().map(|&v| v * 2).collect();
+            assert_eq!(pvals, doubled.as_slice());
+        }
     }
 
     #[test]
@@ -336,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_bad_k_bad_nucleotide_and_count_overflow() {
+    fn refuses_bad_k_bad_nucleotide_and_overflow_helpers() {
         assert_eq!(
             featurize_kmers([b"ACGT".as_slice()], 0),
             Err(FeaturizerError::Kmer(KmerError::WidthUnsupported { k: 0 }))
@@ -345,20 +398,23 @@ mod tests {
             featurize_kmers_pooled([b"ACGT".as_slice()], 32),
             Err(FeaturizerError::Kmer(KmerError::WidthUnsupported { k: 32 }))
         );
-        assert_eq!(
-            featurize_kmers([b"ACXGT".as_slice()], 2),
-            Err(FeaturizerError::Kmer(KmerError::Seq(
-                SeqError::NotInGrammar {
-                    offset: 2,
-                    byte: b'X'
-                }
-            )))
-        );
+        let bad_nuc = Err(FeaturizerError::Kmer(KmerError::Seq(
+            SeqError::NotInGrammar {
+                offset: 2,
+                byte: b'X',
+            },
+        )));
+        assert_eq!(featurize_kmers([b"ACXGT".as_slice()], 2), bad_nuc);
+        assert_eq!(featurize_kmers_pooled([b"ACXGT".as_slice()], 2), bad_nuc);
 
         let mut counts = BTreeMap::from([(7_u64, u32::MAX)]);
         assert_eq!(
             accumulate_counts(&mut counts, &[7_u64], 2),
             Err(FeaturizerError::CountOverflow { row: 2, kmer: 7 })
+        );
+        assert_eq!(
+            add_skipped(u64::MAX, 1),
+            Err(FeaturizerError::SkippedOverflow)
         );
     }
 
@@ -366,7 +422,7 @@ mod tests {
     fn error_codes_display_and_source_cover_all_variants() {
         use std::error::Error as _;
 
-        let cases: [(FeaturizerError, &'static str, bool); 3] = [
+        let cases: [(FeaturizerError, &'static str, bool); 4] = [
             (
                 FeaturizerError::Kmer(KmerError::WidthUnsupported { k: 0 }),
                 "BIO_ERR_FEAT_KMER",
@@ -375,6 +431,11 @@ mod tests {
             (
                 FeaturizerError::CountOverflow { row: 0, kmer: 42 },
                 "BIO_ERR_FEAT_COUNT_OVERFLOW",
+                false,
+            ),
+            (
+                FeaturizerError::SkippedOverflow,
+                "BIO_ERR_FEAT_SKIPPED_OVERFLOW",
                 false,
             ),
             (
@@ -395,7 +456,7 @@ mod tests {
         #[test]
         fn featurize_is_invariant_under_reverse_complement_and_decodes_cleanly(
             seq in proptest::collection::vec(proptest::sample::select(b"ACGTN".to_vec()), 0..192),
-            k in 1_u32..=10,
+            k in 1_u32..=31,
         ) {
             let fwd = featurize_kmers([seq.as_slice()], k).expect("fwd");
             let rev = featurize_kmers([revcomp(&seq).as_slice()], k).expect("rev");
