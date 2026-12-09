@@ -18,8 +18,9 @@
 //! via [`BamError::TooLarge`].
 //!
 //! [`parse_aux`] validates auxiliary type codes and SAMv1 §1.5 value syntax for `A`,
-//! `H`, and `Z`; two-byte tag-name syntax (`[A-Za-z][A-Za-z0-9]`) and duplicate-tag
-//! uniqueness are left to callers.
+//! `H` (uppercase `[0-9A-F]` pairs), and `Z`; two-byte tag-name syntax
+//! (`[A-Za-z][A-Za-z0-9]`), duplicate-tag uniqueness, empty reference names, and
+//! `l_ref == 0` are accepted as stored and left to callers.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -160,6 +161,11 @@ pub enum BamError {
         /// Which auxiliary type failed (`aux A`, `aux H`, or `aux Z`).
         field: &'static str,
     },
+    /// Odd-length sequence has a non-zero low pad nibble in its final byte.
+    InvalidSeqPad {
+        /// The offending final packed byte.
+        byte: u8,
+    },
 }
 
 impl fmt::Display for BamError {
@@ -250,6 +256,10 @@ impl fmt::Display for BamError {
             Self::InvalidAuxValue { field } => {
                 write!(f, "BIO_ERR_BAM_AUX_VALUE: {field} violates SAMv1 §1.5")
             }
+            Self::InvalidSeqPad { byte } => write!(
+                f,
+                "BIO_ERR_BAM_SEQ_PAD: odd sequence has non-zero low pad nibble in {byte:#04x}"
+            ),
         }
     }
 }
@@ -697,11 +707,14 @@ fn parse_record(body: &[u8], n_ref: usize) -> Result<BamRecord, BamError> {
     let next_pos = cur.read_i32("next_pos")?;
     validate_pos("next_pos", next_pos)?;
     let tlen = cur.read_i32("tlen")?;
+    if l_read_name == 0 {
+        return Err(BamError::EmptyReadName);
+    }
     let read_name = parse_nul_terminated(cur.take(l_read_name, "read name")?, "read name")?;
     validate_read_name(&read_name)?;
     let cigar = read_cigar(&mut cur, n_cigar)?;
     validate_cigar_seq(&cigar, l_seq)?;
-    let seq = unpack_seq(cur.take(l_seq.div_ceil(2), "sequence")?, l_seq);
+    let seq = unpack_seq(cur.take(l_seq.div_ceil(2), "sequence")?, l_seq)?;
     let qual_raw = cur.take(l_seq, "quality")?;
     let qual = if qual_raw.iter().all(|&q| q == QUAL_ABSENT) {
         None
@@ -769,15 +782,22 @@ fn cigar_code(kind: CigarKind) -> u32 {
     }
 }
 
-/// Expands packed 4-bit codes (first base in the high nibble) into `len` ASCII bases.
-fn unpack_seq(packed: &[u8], len: usize) -> Vec<u8> {
-    (0..len)
+/// Expands packed 4-bit codes (first base in the high nibble) into `len` ASCII bases,
+/// refusing a non-zero trailing low pad nibble when `len` is odd.
+fn unpack_seq(packed: &[u8], len: usize) -> Result<Vec<u8>, BamError> {
+    if len % 2 == 1 {
+        let last = packed.get(len / 2).copied().unwrap_or(0);
+        if last & 0x0F != 0 {
+            return Err(BamError::InvalidSeqPad { byte: last });
+        }
+    }
+    Ok((0..len)
         .map(|i| {
             let byte = packed.get(i / 2).copied().unwrap_or(0);
             let code = if i % 2 == 0 { byte >> 4 } else { byte & 0x0F };
             SEQ_ALPHABET.get(usize::from(code)).copied().unwrap_or(b'N')
         })
-        .collect()
+        .collect())
 }
 
 /// Packs ASCII bases into 4-bit codes, first base in the high nibble. An odd final
@@ -829,7 +849,7 @@ fn aux_value(cur: &mut Cursor<'_>, ty: u8) -> Result<AuxValue, BamError> {
         }
         b'H' => {
             let hex = cur.nul_terminated("aux H")?;
-            if hex.len() % 2 != 0 || !hex.iter().all(u8::is_ascii_hexdigit) {
+            if hex.len() % 2 != 0 || !hex.iter().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F')) {
                 return Err(BamError::InvalidAuxValue { field: "aux H" });
             }
             AuxValue::Hex(hex.to_vec())
@@ -1240,10 +1260,20 @@ mod tests {
         assert_eq!(pack_seq(b"=A").expect("packs"), vec![0x01]);
         assert_eq!(pack_seq(b"AC").expect("packs"), vec![0x12]);
         assert_eq!(pack_seq(b"N").expect("packs"), vec![0xF0]);
-        assert_eq!(unpack_seq(&[0x12], 2), b"AC".to_vec());
-        assert_eq!(unpack_seq(&[0x12, 0xF0], 3), b"ACN".to_vec());
+        assert_eq!(unpack_seq(&[0x12], 2).expect("unpacks"), b"AC".to_vec());
+        assert_eq!(
+            unpack_seq(&[0x12, 0xF0], 3).expect("unpacks"),
+            b"ACN".to_vec()
+        );
+        assert!(matches!(
+            unpack_seq(&[0x12, 0xF1], 3),
+            Err(BamError::InvalidSeqPad { byte: 0xF1 })
+        ));
         let packed = pack_seq(SEQ_ALPHABET).expect("packs");
-        assert_eq!(unpack_seq(&packed, 16), SEQ_ALPHABET.to_vec());
+        assert_eq!(
+            unpack_seq(&packed, 16).expect("unpacks"),
+            SEQ_ALPHABET.to_vec()
+        );
     }
 
     #[test]
@@ -1770,6 +1800,13 @@ mod tests {
             parse_record(&raw_empty_name, 1),
             Err(BamError::EmptyReadName)
         ));
+        // l_read_name=0 also returns EmptyReadName.
+        let mut raw_zero_name = one_body();
+        raw_zero_name[8] = 0;
+        assert!(matches!(
+            parse_record(&raw_zero_name, 1),
+            Err(BamError::EmptyReadName)
+        ));
         for bad_ch in [b' ', b'@', 0x01] {
             let mut bad_qname = one_record_bam();
             bad_qname.records[0].read_name = format!("r{}", char::from(bad_ch));
@@ -1812,22 +1849,48 @@ mod tests {
             write_bam(&bad_aux),
             Err(BamError::InvalidAuxValue { field: "aux H" })
         ));
-        // Invalid Z (tab, newline, non-ASCII) refused on BOTH write and read.
-        bad_aux.records[0].aux = b"XZZa\tb\0".to_vec();
+        // SAMv1 §1.5 requires uppercase [0-9A-F] for H; lowercase hex is refused on read and write.
+        bad_aux.records[0].aux = b"XHH1a\0".to_vec();
         assert!(matches!(
             write_bam(&bad_aux),
-            Err(BamError::InvalidAuxValue { field: "aux Z" })
+            Err(BamError::InvalidAuxValue { field: "aux H" })
         ));
+        let mut raw_lower_h = one_body();
+        raw_lower_h.extend_from_slice(b"XHH1a\0");
+        assert!(matches!(
+            parse_record(&raw_lower_h, 1),
+            Err(BamError::InvalidAuxValue { field: "aux H" })
+        ));
+        // Invalid Z (tab, newline, non-ASCII) refused on BOTH write and read.
+        for bad_z in [
+            b"XZZa\tb\0".as_slice(),
+            b"XZZa\nb\0".as_slice(),
+            b"XZZa\x80b\0".as_slice(),
+        ] {
+            bad_aux.records[0].aux = bad_z.to_vec();
+            assert!(matches!(
+                write_bam(&bad_aux),
+                Err(BamError::InvalidAuxValue { field: "aux Z" })
+            ));
+            let mut raw_bad_z = one_body();
+            raw_bad_z.extend_from_slice(bad_z);
+            assert!(matches!(
+                parse_record(&raw_bad_z, 1),
+                Err(BamError::InvalidAuxValue { field: "aux Z" })
+            ));
+        }
         // BamWriter also propagates write_bam validation errors.
         assert!(matches!(
             BamWriter::new(Vec::new()).write_bam(&bad_aux),
             Err(BamError::InvalidAuxValue { field: "aux Z" })
         ));
-        let mut raw_bad_z = one_body();
-        raw_bad_z.extend_from_slice(b"XZZa\nb\0");
+        // Odd sequence with non-zero trailing pad nibble is refused on read.
+        let mut raw_bad_pad = one_body();
+        // one_body: 32 fixed + 2 ("r\0") + 4 (1 CIGAR) = offset 38 is packed seq byte for "A" (0x10).
+        raw_bad_pad[38] = 0x11;
         assert!(matches!(
-            parse_record(&raw_bad_z, 1),
-            Err(BamError::InvalidAuxValue { field: "aux Z" })
+            parse_record(&raw_bad_pad, 1),
+            Err(BamError::InvalidSeqPad { byte: 0x11 })
         ));
         let mut raw_bad_aux = one_body();
         raw_bad_aux.extend_from_slice(b"XIi\x01");
@@ -2078,6 +2141,10 @@ mod tests {
             (
                 BamError::InvalidAuxValue { field: "aux H" },
                 "BIO_ERR_BAM_AUX_VALUE",
+            ),
+            (
+                BamError::InvalidSeqPad { byte: 0x11 },
+                "BIO_ERR_BAM_SEQ_PAD",
             ),
         ];
         for (err, prefix) in cases {
