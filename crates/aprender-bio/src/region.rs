@@ -27,7 +27,7 @@ pub enum RegionError {
     EmptyContig,
     /// More than one `:` separates contig from coordinates.
     ExtraColon,
-    /// A coordinate holds a character other than a digit or comma (sign, letter, space).
+    /// A coordinate holds a character other than a digit (comma, sign, letter, space).
     BadCoordinate,
     /// A coordinate does not fit in `u64`.
     Overflow,
@@ -62,7 +62,7 @@ impl fmt::Display for RegionError {
             Self::Empty => "region text is empty",
             Self::EmptyContig => "contig name before ':' is empty",
             Self::ExtraColon => "region has more than one ':'",
-            Self::BadCoordinate => "coordinate holds a character other than a digit or comma",
+            Self::BadCoordinate => "coordinate holds a character other than a digit",
             Self::Overflow => "coordinate overflows u64",
             Self::ZeroStart => "coordinates are 1-based; start 0 is refused",
             Self::EndBeforeStart => "end is before start",
@@ -76,8 +76,9 @@ impl std::error::Error for RegionError {}
 
 /// Parses `chr`, `chr:start`, `chr:start-`, or `chr:start-end` (1-based inclusive).
 ///
-/// Commas are allowed inside a coordinate (`1,000`); signs, spaces and any other
-/// character are refused.
+/// Coordinates are plain ASCII digits. Commas (`1,000`), signs, spaces and any
+/// other character are refused with [`RegionError::BadCoordinate`]. The 32-bit
+/// BAI bound is not applied here; see [`Region::to_u32_range`].
 ///
 /// # Errors
 ///
@@ -107,14 +108,14 @@ pub fn parse_region(text: &str) -> Result<Region, RegionError> {
         Some((start, end)) => (start, Some(end)),
         None => (coords, None),
     };
-    let start_1 = bounded(parse_coord(start_text)?)?;
+    let start_1 = parse_coord(start_text)?;
     if start_1 == 0 {
         return Err(RegionError::ZeroStart);
     }
     let end = match end_text {
         None | Some("") => None,
         Some(text) => {
-            let end_1 = bounded(parse_coord(text)?)?;
+            let end_1 = parse_coord(text)?;
             if end_1 < start_1 {
                 return Err(RegionError::EndBeforeStart);
             }
@@ -128,14 +129,11 @@ pub fn parse_region(text: &str) -> Result<Region, RegionError> {
     })
 }
 
-/// Reads one coordinate: ASCII digits with optional thousands commas.
+/// Reads one coordinate: ASCII digits only; any other character is refused.
 fn parse_coord(text: &str) -> Result<u64, RegionError> {
     let mut value: u64 = 0;
     let mut seen_digit = false;
     for ch in text.chars() {
-        if ch == ',' {
-            continue;
-        }
         let digit = ch.to_digit(10).ok_or(RegionError::BadCoordinate)?;
         seen_digit = true;
         value = value
@@ -147,15 +145,6 @@ fn parse_coord(text: &str) -> Result<u64, RegionError> {
         Ok(value)
     } else {
         Err(RegionError::BadCoordinate)
-    }
-}
-
-/// Refuses a 1-based coordinate that does not fit the 32-bit BAI range.
-fn bounded(value: u64) -> Result<u64, RegionError> {
-    if value > u64::from(u32::MAX) {
-        Err(RegionError::PastU32)
-    } else {
-        Ok(value)
     }
 }
 
@@ -215,11 +204,10 @@ mod tests {
     }
 
     #[test]
-    fn commas_are_allowed_inside_coordinates() {
-        assert_eq!(
-            ok(parse_region("chr2:1,000-2,000")),
-            region("chr2", 999, Some(2000))
-        );
+    fn commas_inside_coordinates_are_refused() {
+        assert_eq!(refused("chr1:1,000"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1,000-2,000"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:100-2,000"), RegionError::BadCoordinate);
     }
 
     #[test]
@@ -274,12 +262,25 @@ mod tests {
     }
 
     #[test]
-    fn refuses_coordinates_past_u32() {
-        assert_eq!(refused("chr1:4294967296"), RegionError::PastU32);
-        assert_eq!(refused("chr1:1-4294967296"), RegionError::PastU32);
-        assert!(refused("chr1:4294967296")
+    fn parse_accepts_coordinates_past_u32_and_range_refuses_them() {
+        let parsed = ok(parse_region("chr1:5000000000"));
+        assert_eq!(parsed, region("chr1", 4_999_999_999, None));
+        assert_eq!(parsed.to_u32_range(), Err(RegionError::PastU32));
+        let closed = ok(parse_region("chr1:5000000000-5000000001"));
+        assert_eq!(closed, region("chr1", 4_999_999_999, Some(5_000_000_001)));
+        assert_eq!(closed.to_u32_range(), Err(RegionError::PastU32));
+        let wide_end = ok(parse_region("chr1:1-4294967296"));
+        assert_eq!(wide_end.to_u32_range(), Err(RegionError::PastU32));
+        assert!(ok(parse_region("chr1:5000000000"))
+            .to_u32_range()
+            .expect_err("expected Err")
             .to_string()
             .starts_with("BIO_ERR_REGION_PAST_U32:"));
+    }
+
+    #[test]
+    fn parse_overflow_of_u64_is_still_refused() {
+        assert_eq!(refused("chr1:18446744073709551616"), RegionError::Overflow);
     }
 
     #[test]
