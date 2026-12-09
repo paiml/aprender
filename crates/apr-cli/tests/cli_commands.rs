@@ -158,6 +158,8 @@ fn registered_commands() -> Vec<&'static str> {
         "readme",
         // APR-MAP-001 MAP-4 S5: `apr map bundle` (trueno_viz::bundle::cli)
         "map",
+        // APR-BIO-001 BIO-CLI-001: `apr bio inspect` (aprender_bio::cli_ops)
+        "bio",
     ]
 }
 
@@ -1806,4 +1808,79 @@ fn readme_help_snapshot_matches_the_binary() {
         "the snapshot lists no commands"
     );
     assert_eq!(commands(&snapshot), commands(&live), "retake the snapshot");
+}
+
+/// BIO-CLI-001: `apr bio inspect` through the built binary: argv, dispatch, the real stdout.
+#[test]
+fn apr_bio_inspect_prints_the_report_on_stdout() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fasta = dir.path().join("seqs.fa");
+    std::fs::write(&fasta, ">chr1 desc\nACGTACGT\nAC\n>chr2\nTTTT\n").expect("write fasta");
+    let text = apr_binary()
+        .args(["bio", "inspect"])
+        .arg(&fasta)
+        .output()
+        .expect("run apr bio inspect");
+    assert!(text.status.success(), "{text:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&text.stdout),
+        "format: fasta\nrecords: 2\ndetail: bases=14\n"
+    );
+    let json = apr_binary()
+        .args(["--json", "bio", "inspect"])
+        .arg(&fasta)
+        .output()
+        .expect("run apr --json bio inspect");
+    assert!(json.status.success(), "{json:?}");
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).expect("one JSON object");
+    assert_eq!(
+        value,
+        serde_json::json!({"format": "fasta", "records": 2, "detail": "bases=14"})
+    );
+}
+
+/// BIO-CLI-001: `--quiet` silences the text report and leaves `--json` alone.
+#[test]
+fn apr_bio_inspect_quiet_prints_nothing_and_json_survives_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fasta = dir.path().join("seqs.fa");
+    std::fs::write(&fasta, ">chr1\nACGT\n").expect("write fasta");
+    let quiet = apr_binary()
+        .args(["--quiet", "bio", "inspect"])
+        .arg(&fasta)
+        .output()
+        .expect("run apr --quiet bio inspect");
+    assert!(
+        quiet.status.success() && quiet.stdout.is_empty(),
+        "{quiet:?}"
+    );
+    let both = apr_binary()
+        .args(["--quiet", "--json", "bio", "inspect"])
+        .arg(&fasta)
+        .output()
+        .expect("run apr --quiet --json bio inspect");
+    let value: serde_json::Value = serde_json::from_slice(&both.stdout).expect("one JSON object");
+    assert_eq!(
+        value,
+        serde_json::json!({"format": "fasta", "records": 1, "detail": "bases=4"})
+    );
+}
+
+/// BIO-CLI-001: a missing file exits 3 with the path on stderr and nothing on stdout.
+#[test]
+fn apr_bio_inspect_missing_file_exits_three() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let absent = dir.path().join("absent.fa");
+    let out = apr_binary()
+        .args(["bio", "inspect"])
+        .arg(&absent)
+        .output()
+        .expect("run apr bio inspect");
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("File not found") && stderr.contains("absent.fa"),
+        "{stderr}"
+    );
 }
