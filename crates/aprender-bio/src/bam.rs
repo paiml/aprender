@@ -175,6 +175,16 @@ impl fmt::Display for BamError {
     }
 }
 
+impl std::error::Error for BamError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Bgzf(e) => Some(e),
+            Self::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
 impl From<BgzfError> for BamError {
     fn from(e: BgzfError) -> Self {
         Self::Bgzf(e)
@@ -1418,6 +1428,11 @@ mod tests {
                 Ok(())
             }
         }
+        let bgzf_err = bgzf::decompress(b"not-bgzf").expect_err("non-bgzf fails");
+        assert!(std::error::Error::source(&BamError::Bgzf(bgzf_err)).is_some());
+        assert!(std::error::Error::source(&BamError::from(io::Error::other("io"))).is_some());
+        assert!(std::error::Error::source(&BamError::BadMagic).is_none());
+        assert!(Write::flush(&mut FailIo).is_ok());
         assert!(matches!(
             BamReader::new(FailIo).read_bam(),
             Err(BamError::Io(_))
