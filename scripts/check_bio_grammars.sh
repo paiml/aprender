@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check_bio_grammars.sh: verify the BIO-GRAMMAR-001 tables (APR-BIO-NB-001 section 8.2).
 #
-# Checks, for --dir (default contracts/bio):
+# Checks, for --dir (default crates/aprender-bio/tables):
 #   - the directory and grammars/ exist and hold .abnf files (anti-vacuity);
 #   - the seven required grammars exist;
 #   - each .abnf: structural check (no duplicate rule case-insensitively, no undefined
@@ -248,7 +248,7 @@ check_dir() {
 }
 
 self_test() {
-  local base="$ROOT/contracts/bio" d cases=0 passed=0
+  local base="$ROOT/crates/aprender-bio/tables" d cases=0 passed=0
   BIO_SELFTEST_TMP="$(mktemp -d)"
   trap '[ -n "${BIO_SELFTEST_TMP:-}" ] && rm -rf "${BIO_SELFTEST_TMP:?}"' EXIT
   local tmp="$BIO_SELFTEST_TMP"
@@ -335,7 +335,7 @@ self_test() {
 }
 
 main() {
-  local dir="$ROOT/contracts/bio" src="$REAL_SRC" selftest=0 rc=0
+  local dir="$ROOT/crates/aprender-bio/tables" src="$REAL_SRC" selftest=0 rc=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --dir)
