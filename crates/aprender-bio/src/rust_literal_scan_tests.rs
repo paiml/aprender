@@ -28,7 +28,8 @@
 //! - `#[cfg(test)]` on anything but an inline mod (an item, a `mod x;`, or an
 //!   attribute or comment between the marker and the `mod`): `Err`, because
 //!   the scanner cannot tell what code it would be hiding;
-//! - a comment between `mod name` and its `{` that contains `;` or `{`;
+//! - a comment between `mod name` and its `{` that contains `;` or `{`: an `Err`
+//!   (with a misleading message, never a silent skip);
 //! - escapes are not decoded: `\x`, `\u{..}` and a string-continuation
 //!   backslash only turn into a space as described above;
 //! - whether an `r` starts a raw string is judged from the previous one or two
@@ -310,6 +311,9 @@ mod tests {
         assert_eq!(lits("ar\"a\\\"b\"; \"after\""), ["a b", "after"]);
         assert_eq!(lits("abr\"a\\\"b\"; \"after\""), ["a b", "after"]);
         assert_eq!(lits("zc\"a\\\"b\"; \"after\""), ["a b", "after"]);
+        // `c` then `r` behind an identifier character: read raw, this would be
+        // `a\` and then an unterminated string.
+        assert_eq!(lits("zcr\"a\\\"b\"; \"after\""), ["a b", "after"]);
     }
 
     #[test]
@@ -482,6 +486,15 @@ mod tests {
             err("#[cfg(test)] mod t /* ; */ { }"),
             "a #[cfg(test)] mod has no inline body"
         );
+        // A `{` in that comment is taken as the body start, so the braces never balance.
+        assert_eq!(
+            err("#[cfg(test)] mod t /* { */ { \"hidden\"; } \"kept\";"),
+            "a #[cfg(test)] mod is never closed"
+        );
+        // Macro arguments are read as plain literals: the path given to `include!` /
+        // `include_str!` counts and the file is not read; `concat!` is not joined.
+        let src = "concat!(\"a\", \"b\"); stringify!(\"c\"); include_str!(\"d.txt\"); include!(\"e.rs\");";
+        assert_eq!(lits(src), ["a", "b", "c", "d.txt", "e.rs"]);
     }
 
     #[test]
