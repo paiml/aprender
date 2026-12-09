@@ -29,7 +29,7 @@
 //! enables root cause analysis.
 
 use crate::config::SimConfig;
-use crate::engine::state::SimState;
+use crate::engine::state::{SimState, Vec3};
 use crate::error::{SimError, SimResult};
 use serde::{Deserialize, Serialize};
 
@@ -71,6 +71,7 @@ pub enum JidokaWarning {
 
 /// Classifier for graduated Jidoka responses.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SeverityClassifier {
     /// Warning threshold as fraction of tolerance (e.g., 0.8 = warn at 80%).
     pub warning_fraction: f64,
@@ -180,6 +181,7 @@ impl From<JidokaViolation> for SimError {
 
 /// Jidoka guard configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct JidokaConfig {
     /// Maximum allowed relative energy drift.
     pub energy_tolerance: f64,
@@ -228,6 +230,19 @@ pub struct JidokaGuard {
     initial_energy: Option<f64>,
 }
 
+fn check_vec3_slice_finite(label: &str, items: &[Vec3]) -> SimResult<()> {
+    for (i, v) in items.iter().enumerate() {
+        for (axis, val) in [("x", v.x), ("y", v.y), ("z", v.z)] {
+            if !val.is_finite() {
+                return Err(SimError::NonFiniteValue {
+                    location: format!("{label}[{i}].{axis}"),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 impl JidokaGuard {
     /// Create a new Jidoka guard with given configuration.
     #[must_use]
@@ -274,44 +289,8 @@ impl JidokaGuard {
     /// Check for non-finite values in state.
     #[allow(clippy::unused_self)] // Consistent method signature with other checks
     fn check_finite(&self, state: &SimState) -> SimResult<()> {
-        // Check all positions
-        for (i, pos) in state.positions().iter().enumerate() {
-            if !pos.x.is_finite() {
-                return Err(SimError::NonFiniteValue {
-                    location: format!("positions[{i}].x"),
-                });
-            }
-            if !pos.y.is_finite() {
-                return Err(SimError::NonFiniteValue {
-                    location: format!("positions[{i}].y"),
-                });
-            }
-            if !pos.z.is_finite() {
-                return Err(SimError::NonFiniteValue {
-                    location: format!("positions[{i}].z"),
-                });
-            }
-        }
-
-        // Check all velocities
-        for (i, vel) in state.velocities().iter().enumerate() {
-            if !vel.x.is_finite() {
-                return Err(SimError::NonFiniteValue {
-                    location: format!("velocities[{i}].x"),
-                });
-            }
-            if !vel.y.is_finite() {
-                return Err(SimError::NonFiniteValue {
-                    location: format!("velocities[{i}].y"),
-                });
-            }
-            if !vel.z.is_finite() {
-                return Err(SimError::NonFiniteValue {
-                    location: format!("velocities[{i}].z"),
-                });
-            }
-        }
-
+        check_vec3_slice_finite("positions", state.positions())?;
+        check_vec3_slice_finite("velocities", state.velocities())?;
         Ok(())
     }
 
@@ -1634,6 +1613,49 @@ mod tests {
         assert!(ViolationSeverity::Acceptable < ViolationSeverity::Warning);
         assert!(ViolationSeverity::Warning < ViolationSeverity::Critical);
         assert!(ViolationSeverity::Critical < ViolationSeverity::Fatal);
+    }
+
+    #[test]
+    fn test_check_vec3_slice_finite_direct() {
+        assert!(check_vec3_slice_finite("positions", &[]).is_ok());
+        assert!(check_vec3_slice_finite("positions", &[Vec3::new(1.0, -2.0, 3.0)]).is_ok());
+
+        let cases = [
+            ("positions", Vec3::new(f64::NAN, 0.0, 0.0), "positions[1].x"),
+            (
+                "positions",
+                Vec3::new(0.0, f64::INFINITY, 0.0),
+                "positions[1].y",
+            ),
+            (
+                "positions",
+                Vec3::new(0.0, 0.0, f64::NEG_INFINITY),
+                "positions[1].z",
+            ),
+            (
+                "velocities",
+                Vec3::new(f64::INFINITY, 0.0, 0.0),
+                "velocities[1].x",
+            ),
+            (
+                "velocities",
+                Vec3::new(0.0, f64::NAN, 0.0),
+                "velocities[1].y",
+            ),
+            (
+                "velocities",
+                Vec3::new(0.0, 0.0, f64::NAN),
+                "velocities[1].z",
+            ),
+        ];
+        for (label, bad, expected_loc) in cases {
+            let err = check_vec3_slice_finite(label, &[Vec3::zero(), bad])
+                .expect_err("non-finite component must fail");
+            assert!(
+                matches!(err, SimError::NonFiniteValue { ref location } if location == expected_loc),
+                "expected NonFiniteValue({expected_loc}), got {err:?}"
+            );
+        }
     }
 }
 
