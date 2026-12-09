@@ -18,7 +18,7 @@ apr bio <SUBCOMMAND> [OPTIONS] <FILE>
 | `validate` | Checks that a file parses in its format. Exits 4 when it does not. |
 | `convert` | Converts between two formats. `--to` is required; `--from` defaults to the extension. `-o/--output` writes a file, otherwise the bytes go to stdout. `--allow-lossy` permits a lossy conversion (for example FASTQ to FASTA, which drops qualities). `--force` overwrites an existing output. |
 | `index` | Writes an index beside a FASTA (`.fai`) or BGZF (`.gzi`) file. `-o/--output` sets the index path; the default appends the suffix to the input path. `--force` overwrites an existing index. |
-| `featurize` | Counts k-mers in a FASTA or FASTQ file and prints `kmer_index,count` rows. `--k` is required and must be 1 to 31. |
+| `featurize` | Counts k-mers in a FASTA or FASTQ file and prints a CSV: the header `kmer,count`, then one row per k-mer with its index and count. `--json` prints JSON arrays instead. `--k` is required and must be 1 to 31. |
 
 The command takes no model. Its only side effect is reading the input file and writing the output or index file you name.
 

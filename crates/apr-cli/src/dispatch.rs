@@ -1491,3 +1491,38 @@ mod batch_jsonl_logprobs_4026 {
         assert!(e.to_string().contains("plot: cannot read x.csv"), "{e}");
     }
 }
+
+#[cfg(test)]
+mod bio_dispatch_tests {
+    use clap::Parser;
+
+    /// `apr bio inspect <missing>` parsed from argv reaches `commands::bio::run`
+    /// through the sibling-command dispatcher and reports the missing path.
+    #[test]
+    fn bio_inspect_is_routed_to_the_bio_handler() {
+        // Parsing the full `Cli` needs more stack than a debug test thread has.
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(routed_case)
+            .expect("spawn")
+            .join()
+            .expect("the routed case panicked");
+    }
+
+    fn routed_case() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("absent.fa");
+        let cli = crate::Cli::try_parse_from([
+            "apr",
+            "bio",
+            "inspect",
+            missing.to_str().expect("utf-8 temp path"),
+        ])
+        .expect("argv parses");
+        let result = super::dispatch_sibling_cli_commands(&cli).expect("the bio arm handles it");
+        match result {
+            Err(crate::error::CliError::FileNotFound(path)) => assert_eq!(path, missing),
+            other => panic!("expected FileNotFound, got {other:?}"),
+        }
+    }
+}

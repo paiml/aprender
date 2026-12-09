@@ -1103,7 +1103,7 @@ pub enum BioCommands {
         #[arg(long)]
         force: bool,
     },
-    /// Count k-mers in a FASTA or FASTQ file and print `kmer_index,count` rows.
+    /// Count k-mers in a FASTA or FASTQ file and print a `kmer,count` CSV.
     Featurize {
         /// The FASTA or FASTQ file.
         #[arg(value_name = "FILE")]
