@@ -8,12 +8,15 @@
 ; Round-trip equivalence (BIO-RT-001): equal when all five columns are equal (the fields
 ; of FaiRecord, fasta_index.rs:18-24).
 ; Narrowing: this grammar writes LF after every line. The reader also accepts CRLF and
-; reads an empty input as an empty index (fasta_index.rs:202-203, 208-211, 216). This
-; grammar needs at least one line.
+; reads an empty input as an empty index (each tested). This grammar needs at least one
+; line.
 ; Narrowing: seq-name is printable ASCII without a space. The reader refuses an empty
-; name, whitespace and control characters, and accepts other text (fasta_index.rs:134-142).
-; Narrowing: a number is any run of ASCII digits. The reader refuses a value that does
-; not fit an unsigned 64-bit integer (fasta_index.rs:167-177). The grammar accepts it.
+; name, a name with a space and a name with a control character as MalformedRecord, and
+; accepts a name with U+00E9 (each tested).
+; Narrowing: a number is any run of ASCII digits. The reader refuses 18446744073709551616
+; as MalformedRecord (tested). The grammar accepts it.
+; A line with four fields is refused by the reader as MalformedRecord and by this grammar
+; (tested).
 ;
 ; semantic_rules:
 ;   - id: FAI_DUPLICATE_SEQUENCE_NAME

@@ -2,33 +2,30 @@
 ; Reader: crates/aprender-bio/src/gff.rs. A violation is reported as BIO_ERR_<rule>
 ; with the 1-based line and 1-based column, 0 when the whole line is at fault
 ; (gff.rs:121-137).
-; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every rule below has an
-; input that this grammar accepts and the reader refuses with BIO_ERR_<id>.
+; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every semantic_rules id below
+; has an input that this grammar accepts and the reader refuses with BIO_ERR_<id>. Each
+; statement below about the reader is tested there; "tested" names the input.
 ; Round-trip equivalence (BIO-RT-001): lines are equal, with attribute escapes kept
-; verbatim (a %3B stays %3B, gff.rs:12-13).
+; verbatim (tested: ID=a%3Bb is parsed and written back as ID=a%3Bb).
 ; Narrowing: every text field is printable ASCII here (%x21-7E, or %x20-7E where a space
-; is allowed). The reader refuses non-ASCII only in columns 1 to 8 (gff.rs:317-319) and
-; accepts other non-control text in comments, directives and attributes (gff.rs:223,
-; 233, 412).
+; is allowed). The reader refuses non-ASCII in the seqid (tested with U+00E9) and accepts
+; it in a comment, a directive and an attribute value (each tested).
 ; Narrowing: this grammar writes LF after every line. The reader also accepts a
-; missing final LF at end of file (gff.rs:174-180).
-; Ordering: the reader tests "###" first, then a line starting "##", then a line starting
-; "#", then a feature line (gff.rs:216-228). This grammar has no input that matches two of
-; the four line kinds: a directive name starts with a letter or digit, a comment has no
-; second "#", and a seqid never starts with "#" (see comment-line and seqid).
-; A comment-line has no HTAB, because the reader refuses a control character, tab
-; included, in a comment (gff.rs:223-225). A seqid does not start with ">" because the
-; reader refuses it (gff.rs:277-279); a seqid does not start with "#" because a line
-; that starts with "#" is never a feature line (gff.rs:216-228).
+; missing final LF at end of file (tested).
+; Line kinds: the reader parses "###", "##x", "# c" and a feature line each as its own
+; kind (tested). This grammar has no input that matches two of the four line kinds (tested
+; for every kind by the no-overlap test): a directive name starts with a letter or digit,
+; a comment has no second "#", and a seqid never starts with "#".
+; A comment-line has no HTAB, because the reader refuses a control character in a comment
+; (tested with "#<TAB>x" as GFF_FIELD_CONTROL). A seqid does not start with ">" because the
+; reader refuses it (tested); a seqid does not start with "#" because a line that starts
+; with "#" is never a feature line (tested with "#chr1<TAB>...").
 ; The first line is "##gff-version" with %s"..." because the reader matches that
-; prefix case-sensitively (gff.rs:208). The version is "3", "3.N" or "3.N.N"
-; (gff.rs:201-205).
-; The reader refuses an empty line, a CR and a BOM on every line (gff.rs:183-193);
-; this grammar has no empty line, CR or BOM anywhere.
-; Not encoded here, and refused by the reader as the semantic rules below: coordinates
-; of 0 or above 64 bits, end before start, a CDS with phase ".", a feature type ".",
-; a repeated attribute tag, a score that is not finite, a repeated gff-version, a
-; ##FASTA directive and a malformed sequence-region.
+; prefix case-sensitively (tested with "##GFF-VERSION 3" and "##Gff-Version 3"). The
+; version is "3", "3.N" or "3.N.N" (tested; "4", "3." and two spaces are refused).
+; The reader refuses an empty line after the first line and a CR and a BOM on the first
+; line (each tested); this grammar has no empty line, CR or BOM anywhere.
+; Not encoded here, and refused by the reader as the semantic rules below.
 ; RFC 7405: %s"..." is case-sensitive; a plain "..." literal is not. The only plain
 ; literals that hold letters are "e" and "E" in a score, and both cases are listed there.
 ;

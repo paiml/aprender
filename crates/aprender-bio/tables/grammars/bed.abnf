@@ -1,25 +1,29 @@
 ; bed.abnf: BED3 and BED6 grammar (BIO-BED-001), APR-BIO-NB-001 Part I section 8.2.
 ; Reader: crates/aprender-bio/src/bed.rs. A violation is reported as BIO_ERR_<rule>
 ; with the 1-based line (bed.rs:41-47, 58).
-; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every rule below has an
-; input that this grammar accepts and the reader refuses with BIO_ERR_<id>.
+; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every semantic_rules id below
+; has an input that this grammar accepts and the reader refuses with BIO_ERR_<id>. Each
+; statement below about the reader is tested there; "tested" names the input.
 ; Lines with 4, 5, or 7 to 12 tab-separated columns are not in this grammar. The reader
-; refuses them as BIO_ERR_BED_UNSUPPORTED_COLUMNS (bed.rs:73-78).
+; refuses them as BIO_ERR_BED_UNSUPPORTED_COLUMNS (tested with 4, 5, 7 and 12 columns).
 ; Round-trip equivalence (BIO-RT-001): chrom, start and end, and for BED6 name, score and
 ; strand, are equal (the fields of BedRecord and Bed6, bed.rs:17-30).
 ; Header and record never overlap: header-line has no HTAB and record always has one.
-; The reader likewise treats a line that contains a tab as data (bed.rs:153-155), and
-; "track" and "browser" are matched case-sensitively there (bed.rs:157-162).
-; Narrowing: header text is printable ASCII here. The reader's header check refuses only
-; a BOM and control characters (bed.rs:138-144).
+; The reader likewise treats a line that contains a tab as data (tested with
+; "track<TAB>1<TAB>2", "browser<TAB>1<TAB>2" and "#x<TAB>1<TAB>2"), and "track" and
+; "browser" are matched case-sensitively there (tested: "Track name=x", "BROWSER" and
+; "trackx" are refused as BIO_ERR_BED_COLUMN_COUNT).
+; Narrowing: header text is printable ASCII here. The reader accepts non-ASCII header text
+; (tested with U+00E9) and refuses a BOM and a control character (tested with U+FEFF and
+; U+0001).
 ; Narrowing: chrom and name are printable ASCII without a space here. The reader accepts
-; any text that has no whitespace, control character or BOM (bed.rs:198-212).
-; Narrowing: this grammar writes LF after every line. The reader reads lines with
-; str::lines (bed.rs:57), which also accepts a missing final LF and a CRLF ending
-; (bed.rs:247 parses "chr2<TAB>0<TAB>5<CR><LF>").
+; non-ASCII text in chrom (tested with U+00E9) and refuses a space in chrom (tested).
+; Narrowing: this grammar writes LF after every line. The reader also accepts a missing
+; final LF and a CRLF ending (tested).
 ; Not encoded: a coordinate larger than an unsigned 64-bit integer is refused by the
-; reader (bed.rs:224-226). The writer refuses a chrom that starts with "#" or equals
-; "track" or "browser" (bed.rs:113); this grammar accepts such a record.
+; reader (tested with 18446744073709551616). The writer refuses a chrom that starts with
+; "#" or equals "track" or "browser" as BED_RESERVED_CHROM; this grammar and the reader
+; accept such a record (tested with "#x", "track" and "browser").
 ; RFC 7405: %s"..." is case-sensitive.
 ;
 ; semantic_rules:

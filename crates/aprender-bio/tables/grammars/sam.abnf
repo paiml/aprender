@@ -2,25 +2,25 @@
 ; Reader: crates/aprender-bio/src/sam.rs. A violation is reported as BIO_ERR_<rule>
 ; with the 1-based line and 1-based column, 0 when the whole line is at fault
 ; (sam.rs:290-311).
-; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every rule below has an
-; input that this grammar accepts and the reader refuses with BIO_ERR_<id>.
+; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every semantic_rules id below
+; has an input that this grammar accepts and the reader refuses with BIO_ERR_<id>. Each
+; statement below about the reader is tested there; "tested" names the input.
 ; Round-trip equivalence (BIO-RT-001): the parsed header lines and records are equal. The
-; reader accepts integers with leading zeros and writes them canonically (sam.rs:21-22),
-; and it accepts a leading plus on TLEN and on i values (sam.rs:752-757).
+; reader accepts integers with leading zeros (tested with FLAG 007) and a leading plus on
+; TLEN and on i values (tested with TLEN +5 and NM:i:+5).
 ; Narrowing: all header text is printable ASCII here. The reader also accepts UTF-8 in
-; @CO text (sam.rs:514-518), in DS of @SQ, @RG and @PG and in CL of @PG (sam.rs:558-561).
-; Every other header value is printable ASCII in the reader (sam.rs:562).
+; @CO text and in DS of @SQ, @RG and @PG and in CL of @PG (each tested with U+00E9), and
+; refuses it in the SN of @SQ (tested).
 ; Narrowing: this grammar writes LF after every line. The reader also accepts a
-; missing final LF at end of file (sam.rs:464-470).
-; The reader treats a line that starts with "@" as a header line (sam.rs:444). A qname
-; never starts with "@" in this grammar (qname-char), so no alignment-line matches a
-; header-line.
-; Header checks the reader makes and this grammar does not encode (sam.rs:345-426,
-; 596-683), which no rule below lists: the value patterns of VN, SO, GO, SS, SN, LN, TP,
-; AN, AH, PL and FO, a repeated SN, ID or alternate name, and the @PG PP chains.
-; Not encoded here and refused by the reader as the semantic rules below: FLAG above 16
-; bits, POS or PNEXT above 2^31-1, MAPQ above 8 bits, a CIGAR length of 0 or above
-; 2^28-1, a repeated optional tag, and the checks that compare a record with the header.
+; missing final LF at end of file (tested for a header line and for an alignment line).
+; The reader treats a line that starts with "@" as a header line (tested: a line whose
+; qname is "@r" is refused as BIO_ERR_SAM_INVALID_HEADER_TYPE). A qname has no "@" in this
+; grammar (qname-char), and the reader refuses "a@b" as BIO_ERR_SAM_INVALID_QNAME
+; (tested), so no alignment-line matches a header-line (also tested by the no-overlap test).
+; Header checks the reader makes and this grammar does not encode, which no rule below
+; lists (each tested): the value patterns of VN, SO and LN, a repeated SN, a repeated @RG
+; ID and an unknown PP of @PG.
+; Not encoded here, and refused by the reader as the semantic rules below.
 ; RFC 7405: %s"..." is case-sensitive. SAM keywords and CIGAR operations use it.
 ;
 ; semantic_rules:

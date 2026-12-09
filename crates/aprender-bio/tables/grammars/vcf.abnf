@@ -2,35 +2,39 @@
 ; Reader: crates/aprender-bio/src/vcf.rs. A violation is reported as BIO_ERR_<rule>
 ; with the 1-based line and 1-based column, 0 when the whole line is at fault
 ; (vcf.rs:109-130).
-; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every rule below has an
-; input that this grammar accepts and the reader refuses with BIO_ERR_<id>.
+; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every semantic_rules id below
+; has an input that this grammar accepts and the reader refuses with BIO_ERR_<id>. Each
+; statement below about the reader is tested there; "tested" names the input.
 ; Round-trip equivalence (BIO-RT-001): the parsed values are equal (vcf.rs:511-520).
-; The QUAL spelling is not kept: the writer prints the f64 value (vcf.rs:576-578). A
-; missing value is "." and stays missing (vcf.rs:546-552).
+; The QUAL spelling is not kept: the writer prints the f64 value (tested: 5.50 is written
+; 5.5 and 1e2 is written 100). A missing QUAL is "." and stays missing (tested).
 ; Narrowing: meta-line values are printable ASCII here, spaces included. The reader also
-; accepts non-ASCII UTF-8 and refuses only a control character (vcf.rs:218-219, 224-226).
-; Narrowing: breakend ALT forms (T[chr:pos[, ]chr:pos], [chr:pos[T, ]chr:pos]T and the
-; other breakend variants) are not in alt-allele. Only bases, "*", and symbolic <ID> alleles
-; are accepted here, and the reader refuses the rest as INVALID_ALT (vcf.rs:376-390).
-; This is not a full VCF v4.2/v4.3 grammar.
+; accepts non-ASCII UTF-8 (tested with U+00E9) and refuses a control character (tested
+; with U+0001 and with a tab).
+; Narrowing: breakend ALT forms are not in alt-allele. Only bases, "*", and symbolic <ID>
+; alleles are accepted here, and the reader refuses the breakend "A[chr1:5[" as
+; VCF_INVALID_ALT (tested). This is not a full VCF v4.2/v4.3 grammar.
 ; Narrowing: this grammar writes LF after every line. The reader also accepts a
-; missing final LF at end of file (vcf.rs:187-193).
-; Narrowing: a symbolic ALT id has no comma, "<" or ">". The reader splits the ALT column
-; at commas first and refuses "<" or ">" inside the id (vcf.rs:370, 381).
+; missing final LF at end of file (tested after a column-line and after a record).
+; Narrowing: a symbolic ALT id has no comma, "<" or ">". The reader refuses "<A,B>",
+; "<A<B>", "<A>B>" and "<>" as VCF_INVALID_ALT (each tested).
 ; A record chrom never starts with "#", because the reader refuses a record line that
-; starts with "#" as VCF_MISPLACED_HEADER (vcf.rs:172-174). So no record-line matches a
-; meta-line or the column-line.
+; starts with "#" as VCF_MISPLACED_HEADER (tested). So no record-line matches a
+; meta-line or the column-line (tested by the no-overlap test).
 ; INFO and FORMAT keys are letters, digits, "_" and ".", and start with a letter or "_"
-; (vcf.rs:434-441). INFO also takes the key 1000G, matched case-sensitively like the
-; reader (vcf.rs:455). No INFO Number/Type check exists in vcf.rs: parse_info
-; (vcf.rs:443-467) checks key and value syntax only.
+; (tested: "_x", "A.b" accepted; "1DP" and a FORMAT "1GT" refused as VCF_INVALID_INFO and
+; VCF_INVALID_FORMAT). INFO also takes the key 1000G, matched case-sensitively like the
+; reader (tested: "1000G" accepted, "1000g" refused). The reader accepts the INFO value
+; "DP=not-a-number" (tested), so it makes no Number/Type check on that value.
 ; The column-line is exactly the eight fixed columns, optionally followed by FORMAT and
-; sample names (vcf.rs:242-267). This grammar accepts FORMAT with no sample name after it,
-; which the reader refuses as VCF_FORMAT_WITHOUT_SAMPLES (vcf.rs:254-256).
+; sample names (tested: a ninth column that is not FORMAT and a "format" column are
+; refused as VCF_HEADER_COLUMNS). This grammar accepts FORMAT with no sample name after
+; it, which the reader refuses as VCF_FORMAT_WITHOUT_SAMPLES (tested).
 ; RFC 5234 string literals are case-insensitive, which matches the reader for bases
-; (vcf.rs:355-357, is_base uses to_ascii_uppercase).
+; (tested: the reader and this grammar both accept the lowercase bases "a" and "g").
 ; RFC 7405: %s"..." is case-sensitive, used for the fixed header column names, the
-; ##fileformat text and the INFO key 1000G (vcf.rs:210-212, 244-252, 455).
+; ##fileformat text and the INFO key 1000G (tested: "#chrom", "##FILEFORMAT=" and
+; "1000g" are refused by the reader and by this grammar).
 ;
 ; semantic_rules (the grammar accepts the fixture, the reader refuses it):
 ;   - id: VCF_COLUMN_COUNT
