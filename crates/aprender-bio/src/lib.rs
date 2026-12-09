@@ -10,6 +10,7 @@ pub mod fasta;
 pub mod fastq;
 pub mod featurizer;
 pub mod gff;
+pub mod interval_overlap;
 pub mod kmer;
 pub mod sam;
 pub mod seq;
