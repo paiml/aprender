@@ -129,9 +129,9 @@ pub(crate) fn build_serve_config(
     ollama_compat: bool,
     api_key: Option<&str>,
 ) -> Result<serve::ServerConfig, CliError> {
-    if let Some("") = api_key {
+    if api_key.is_some_and(|k| k.trim().is_empty()) {
         return Err(CliError::InvalidInput(
-            "--api-key must not be empty".to_string(),
+            "--api-key must not be empty or whitespace-only".to_string(),
         ));
     }
     Ok(serve::ServerConfig {

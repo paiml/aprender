@@ -387,6 +387,16 @@
         ])
         .expect("`apr serve run --api-key <KEY>` must parse");
         let parsed_verbose = cli.verbose;
+        // FX-14: `ServeCommands` Debug impl must redact `--api-key`.
+        let dbg_out = format!("{cli:?}");
+        assert!(
+            !dbg_out.contains("my-secret-key"),
+            "ServeCommands Debug leaked plaintext api_key: {dbg_out}"
+        );
+        assert!(
+            dbg_out.contains("[REDACTED]"),
+            "ServeCommands Debug missing [REDACTED] marker: {dbg_out}"
+        );
         match *cli.command {
             Commands::Serve {
                 command:
@@ -439,28 +449,32 @@
             _ => panic!("Expected Serve Run command"),
         }
 
-        // Empty `--api-key ""` parsed directly from argv and routed through the real
-        // `dispatch_serve_command -> dispatch_serve -> build_serve_config` chain must
-        // fail closed with `InvalidInput` BEFORE `serve::run` attempts model load.
-        let cli_empty = parse_cli(vec![
-            "apr",
-            "serve",
-            "run",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
-            "--api-key",
-            "",
-        ])
-        .expect("clap accepts empty string for FreeText so dispatch_serve can fail closed");
-        match cli_empty.command.as_ref() {
-            Commands::Serve { command } => {
-                let err = crate::dispatch_serve_command(command, &cli_empty)
-                    .expect_err("dispatch_serve_command must reject empty --api-key before model load");
-                assert!(
-                    matches!(err, crate::CliError::InvalidInput(ref msg) if msg.contains("--api-key must not be empty")),
-                    "expected InvalidInput for empty --api-key before model load, got: {err:?}"
-                );
+        // Empty `--api-key ""` and whitespace-only `--api-key "   "` parsed directly from
+        // argv and routed through the real `dispatch_serve_command -> dispatch_serve ->
+        // build_serve_config` chain must fail closed with `InvalidInput` BEFORE `serve::run`
+        // attempts model load.
+        for bad_key in ["", "   ", "\t\n"] {
+            let cli_empty = parse_cli(vec![
+                "apr",
+                "serve",
+                "run",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
+                "--api-key",
+                bad_key,
+            ])
+            .expect("clap accepts FreeText so dispatch_serve can fail closed");
+            match cli_empty.command.as_ref() {
+                Commands::Serve { command } => {
+                    let err = crate::dispatch_serve_command(command, &cli_empty).expect_err(
+                        "dispatch_serve_command must reject empty/whitespace --api-key before model load",
+                    );
+                    assert!(
+                        matches!(err, crate::CliError::InvalidInput(ref msg) if msg.contains("--api-key must not be empty")),
+                        "expected InvalidInput for bad_key={bad_key:?} before model load, got: {err:?}"
+                    );
+                }
+                _ => panic!("Expected Serve Run command"),
             }
-            _ => panic!("Expected Serve Run command"),
         }
 
         let cli_default = parse_cli(vec!["apr", "serve", "run", "model.gguf"])

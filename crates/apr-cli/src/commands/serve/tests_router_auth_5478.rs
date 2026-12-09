@@ -149,21 +149,45 @@ fn is_env_bypass(code: &str) -> bool {
         || code.contains("try_from_config_and_env(None)")
 }
 
-fn advance_gguf_helper_scope(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GatedHelper {
+    None,
+    Gguf,
+    SafeTensors,
+    Wgpu,
+}
+
+fn match_helper_decl(code: &str) -> Option<GatedHelper> {
+    if code.starts_with("fn build_gguf_router_from_config(") {
+        Some(GatedHelper::Gguf)
+    } else if code.starts_with("pub(crate) fn gated_safetensors_app")
+        || code.starts_with("fn gated_safetensors_app")
+    {
+        Some(GatedHelper::SafeTensors)
+    } else if code.starts_with("fn gated_wgpu_router(")
+        || code.starts_with("pub(crate) fn gated_wgpu_router(")
+    {
+        Some(GatedHelper::Wgpu)
+    } else {
+        None
+    }
+}
+
+fn advance_helper_scope(
     code: &str,
     line: &str,
-    in_helper: &mut bool,
+    helper: &mut GatedHelper,
     depth: &mut usize,
 ) -> bool {
-    if *in_helper {
+    if *helper != GatedHelper::None {
         update_brace_depth(line, depth);
         if *depth == 0 && line.contains('}') {
-            *in_helper = false;
+            *helper = GatedHelper::None;
         }
         return false;
     }
-    if code.starts_with("fn build_gguf_router_from_config(") {
-        *in_helper = true;
+    if let Some(kind) = match_helper_decl(code) {
+        *helper = kind;
         *depth = 0;
         update_brace_depth(line, depth);
         return true;
@@ -171,45 +195,49 @@ fn advance_gguf_helper_scope(
     false
 }
 
-fn is_ungated_st_or_wgpu(lines: &[(usize, &str)], i: usize, code: &str) -> bool {
-    let is_target = (code.contains("safetensors_app(") && !code.contains("gated_safetensors_app("))
-        || code.contains("build_wgpu_router(");
-    if !is_target {
-        return false;
+/// For `fn ` / `pub ` declarations, skips the signature but still inspects any
+/// inline body after `{` so one-line functions like `pub fn x() { AuthGate::from_env() }`
+/// cannot bypass the scan.
+fn checkable_code(code: &str) -> Option<&str> {
+    if code.starts_with("//") {
+        return None;
     }
-    let start = i.saturating_sub(WINDOW);
-    !lines[start..=i].iter().any(|(_, l)| l.contains(GATE))
+    if code.starts_with("fn ") || code.starts_with("pub ") || code.starts_with("pub(") {
+        return code.split_once('{').map(|(_, body)| body);
+    }
+    Some(code)
 }
 
-fn is_bare_gguf_router_call(code: &str, in_gguf_helper: bool) -> bool {
-    !in_gguf_helper
+fn is_bare_router_call(code: &str, helper: GatedHelper) -> bool {
+    let bare_gguf = helper != GatedHelper::Gguf
         && code.contains("build_gguf_router(")
-        && !code.contains("build_gguf_router_from_config(")
+        && !code.contains("build_gguf_router_from_config(");
+    let bare_st = helper != GatedHelper::SafeTensors
+        && code.contains("safetensors_app(")
+        && !code.contains("gated_safetensors_app(");
+    let bare_wgpu = helper != GatedHelper::Wgpu && code.contains("build_wgpu_router(");
+    bare_gguf || bare_st || bare_wgpu
 }
 
 /// 1-based line numbers of non-test, non-comment calls that bypass `config.api_key`
 /// (`AuthGate::from_env(`, `AuthGate::try_from_env(`, `from_config_and_env(None)`,
-/// `try_from_config_and_env(None)`), call `safetensors_app(` / `build_wgpu_router(`
-/// outside `auth::layer(`, or call bare `build_gguf_router(` outside
-/// `fn build_gguf_router_from_config`.
+/// `try_from_config_and_env(None)`), or call bare `build_gguf_router(` / `safetensors_app(` /
+/// `build_wgpu_router(` outside their dedicated config-aware gated helpers
+/// (`build_gguf_router_from_config`, `gated_safetensors_app`, `gated_wgpu_router`).
 fn unthreaded_api_key_sites(src: &str) -> Vec<usize> {
     let lines = shipping_lines(src);
     let mut out = Vec::new();
-    let mut in_gguf_helper = false;
-    let mut gguf_helper_depth: usize = 0;
-    for (i, &(lineno, line)) in lines.iter().enumerate() {
+    let mut helper = GatedHelper::None;
+    let mut helper_depth: usize = 0;
+    for &(lineno, line) in &lines {
         let code = line.trim_start();
-        if advance_gguf_helper_scope(code, line, &mut in_gguf_helper, &mut gguf_helper_depth)
-            || code.starts_with("//")
-            || code.starts_with("fn ")
-            || code.starts_with("pub")
-        {
+        if advance_helper_scope(code, line, &mut helper, &mut helper_depth) {
             continue;
         }
-        if is_env_bypass(code)
-            || is_ungated_st_or_wgpu(&lines, i, code)
-            || is_bare_gguf_router_call(code, in_gguf_helper)
-        {
+        let Some(body) = checkable_code(code) else {
+            continue;
+        };
+        if is_env_bypass(body) || is_bare_router_call(body, helper) {
             out.push(lineno);
         }
     }
@@ -240,13 +268,28 @@ fn unthreaded_api_key_sites_case_table() {
             1,
         ),
         (
+            "one-line pub fn bypass",
+            "pub fn x() -> AuthGate { AuthGate::from_env() }",
+            1,
+        ),
+        (
             "bare safetensors_app",
             "let app = safetensors_app(info, false, state, path);",
             1,
         ),
         (
+            "bare safetensors_app after unrelated auth::layer (no proximity bypass)",
+            "let _ = super::auth::layer(other_gate, other_router);\nlet app = safetensors_app(info, false, state, path);",
+            1,
+        ),
+        (
             "bare build_wgpu_router",
             "run_wgpu_server(build_wgpu_router(state), config)?;",
+            1,
+        ),
+        (
+            "bare build_wgpu_router after unrelated auth::layer (no proximity bypass)",
+            "let _ = super::auth::layer(other_gate, other_router);\nrun_wgpu_server(build_wgpu_router(state), config)?;",
             1,
         ),
         (
@@ -270,13 +313,13 @@ fn unthreaded_api_key_sites_case_table() {
             0,
         ),
         (
-            "gated safetensors_app",
-            "super::auth::layer(\n    auth_gate,\n    safetensors_app(info, false, state, path),\n)",
+            "safetensors_app inside gated_safetensors_app helper",
+            "pub(crate) fn gated_safetensors_app<I>(info: I, config: &ServerConfig) -> Result<Router> {\n    let gate = AuthGate::try_from_config_and_env(config.api_key.as_deref())?;\n    Ok(super::auth::layer(gate, safetensors_app(info, false, state, path)))\n}",
             0,
         ),
         (
-            "gated wgpu router",
-            "Ok(super::auth::layer(auth_gate, build_wgpu_router(state)))",
+            "build_wgpu_router inside gated_wgpu_router helper",
+            "fn gated_wgpu_router(state: Arc<WgpuInferenceState>, config: &ServerConfig) -> Result<Router> {\n    let gate = AuthGate::try_from_config_and_env(config.api_key.as_deref())?;\n    Ok(super::auth::layer(gate, build_wgpu_router(state)))\n}",
             0,
         ),
         (
