@@ -72,11 +72,18 @@ pub struct SplitTensorLocation {
     pub byte_len: u64,
     /// The ggml type id.
     pub qtype: u32,
-    /// The GGUF dims, as stored in the tensor table (`ne0` first).
+    /// The dims in row-major order, as [`TensorInfo::dims`] stores them: the outermost dim
+    /// first, and `ne0` (the innermost dim) last.
     pub dims: Vec<u64>,
 }
 
-/// Exact byte length of a tensor of ggml type `qtype` with GGUF dims `dims`.
+/// Exact byte length of a tensor of ggml type `qtype` with row-major dims `dims`.
+///
+/// `dims` is in the order [`TensorInfo::dims`] stores them. The parser reverses GGUF's on-disk
+/// order, which is `ne0` first, so the outermost dim comes first and `ne0`, the innermost dim
+/// that quantized blocks run along, is the LAST entry. The block rule is ggml's
+/// `ne0 % block_size == 0`, applied to `ne0` itself: a total element count that is a whole
+/// number of blocks is not enough, because each row of `ne0` elements must be too.
 ///
 /// The element count is the checked product of the dims. The byte length is
 /// `(elements / block_size) * bytes_per_block`, with both figures taken from
@@ -85,12 +92,12 @@ pub struct SplitTensorLocation {
 /// # Errors
 ///
 /// Refuses, by name, an empty dim list, a zero dimension, an element count that overflows
-/// `u64`, an unknown ggml type id, and an element count that is not a whole number of
-/// blocks of that type. A byte count that overflows `u64` is also refused.
+/// `u64`, an unknown ggml type id, an `ne0` that is not a whole number of blocks of that type,
+/// and a byte count that overflows `u64`.
 pub fn tensor_byte_len(qtype: u32, dims: &[u64]) -> Result<u64> {
-    if dims.is_empty() {
+    let Some(&ne0) = dims.last() else {
         return Err(refuse("tensor has no dimensions"));
-    }
+    };
     let mut elements: u64 = 1;
     for &d in dims {
         if d == 0 {
@@ -106,10 +113,11 @@ pub fn tensor_byte_len(qtype: u32, dims: &[u64]) -> Result<u64> {
         .map_err(|_| refuse(format!("block size of {} overflows u64", traits.name)))?;
     let type_size = u64::try_from(traits.type_size)
         .map_err(|_| refuse(format!("type size of {} overflows u64", traits.name)))?;
-    if elements % block != 0 {
+    if ne0 % block != 0 {
         return Err(refuse(format!(
-            "{elements} elements is not a whole number of {}-element {} blocks",
-            block, traits.name
+            "ne0 {ne0} of dims {dims:?} is not a whole number of {block}-element {} blocks \
+             (ggml requires ne0 % block_size == 0)",
+            traits.name
         )));
     }
     (elements / block).checked_mul(type_size).ok_or_else(|| {
@@ -176,7 +184,9 @@ impl Qwen4SplitReader {
     ///
     /// Everything [`Qwen4SplitReader::open`] refuses, plus a `requested_ctx` outside
     /// `1..=32768` or above the trained context, a shard 0 that is not the canonical
-    /// Qwen4-35B-A3B header, and any qwen4exp split or shape-contract failure.
+    /// Qwen4-35B-A3B header, and any qwen4exp split or shape-contract failure. The canonical
+    /// profile has one MTP layer, and [`validate_split_set`] refuses MTP tensors, so no
+    /// canonical set opens on this path yet: the MTP refusal is the last gate reached.
     pub fn open_qwen4_a3b(shard_paths: &[impl AsRef<Path>], requested_ctx: u64) -> Result<Self> {
         let (paths, lens, models) = unzip_shards(read_shards(shard_paths)?);
         let shard0 = models
@@ -338,6 +348,16 @@ fn unzip_shards(shards: Vec<Shard>) -> (Vec<PathBuf>, Vec<u64>, Vec<GGUFModel>) 
 /// Checks the magic and version first, so a file that is not GGUF is refused at once. The
 /// prefix then doubles until the header parses, up to [`MAX_HEADER_BYTES`].
 fn read_shard_header(path: &Path) -> Result<(u64, GGUFModel)> {
+    read_shard_header_with(path, HEADER_PROBE_BYTES, MAX_HEADER_BYTES)
+}
+
+/// [`read_shard_header`] with the first probe and the ceiling as parameters, so the growth and
+/// the over-ceiling refusal can be tested at small sizes.
+fn read_shard_header_with(
+    path: &Path,
+    first_probe: u64,
+    max_header: u64,
+) -> Result<(u64, GGUFModel)> {
     let mut file = File::open(path).map_err(|e| io_refuse("open", path, &e))?;
     let file_len = file
         .metadata()
@@ -361,13 +381,13 @@ fn read_shard_header(path: &Path) -> Result<(u64, GGUFModel)> {
             path.display()
         )));
     }
-    let ceiling = file_len.min(MAX_HEADER_BYTES);
-    let mut probe = HEADER_PROBE_BYTES.min(ceiling);
+    let ceiling = file_len.min(max_header);
+    let mut probe = first_probe.min(ceiling);
     loop {
         let bytes = read_prefix(&mut file, path, probe)?;
         match GGUFModel::from_bytes(&bytes) {
             Ok(model) => return Ok((file_len, model)),
-            Err(_) if probe < ceiling => probe = probe.saturating_mul(2).min(ceiling),
+            Err(_) if probe < ceiling => probe = probe.saturating_mul(2).clamp(1, ceiling),
             Err(e) => {
                 return Err(refuse(format!(
                     "{} header does not parse within {probe} bytes: {e}",
@@ -525,9 +545,12 @@ fn locate_tensor(
 
 #[cfg(test)]
 mod tests {
-    const TENSOR_ALIGNMENT: u64 = 32;
     use super::*;
+    use crate::qwen4_exp::{CONFIG_MISMATCH_ID, CTX_REFUSAL_ID, MTP_REFUSAL_ID};
     use std::fs;
+
+    /// The tensor data alignment the fixture writer uses (GGUF's default `general.alignment`).
+    const TENSOR_ALIGNMENT: usize = 32;
 
     /// A scratch directory under the system temp dir, removed on drop.
     struct TempDir(PathBuf);
@@ -551,12 +574,20 @@ mod tests {
         }
     }
 
-    /// One tensor to write: name, ggml type id, GGUF dims, and its raw bytes.
+    /// One tensor to write: name, ggml type id, dims in on-disk (ggml, `ne0`-first) order, and
+    /// its raw bytes.
     struct Spec {
         name: &'static str,
         qtype: u32,
         dims: Vec<u64>,
         data: Vec<u8>,
+    }
+
+    /// One metadata key to write.
+    enum Kv {
+        U32(&'static str, u32),
+        Str(&'static str, String),
+        U32s(&'static str, Vec<u32>),
     }
 
     /// Deterministic bytes: `seed` plus the index, wrapping.
@@ -575,26 +606,42 @@ mod tests {
         buf.extend_from_slice(s.as_bytes());
     }
 
-    fn put_kv_u32(buf: &mut Vec<u8>, key: &str, value: u32) {
-        put_string(buf, key);
-        buf.extend_from_slice(&4u32.to_le_bytes()); // GGUF_TYPE UINT32
-        buf.extend_from_slice(&value.to_le_bytes());
+    /// One metadata key in GGUF encoding: UINT32 (4), STRING (8), or ARRAY (9) of UINT32.
+    fn put_kv(buf: &mut Vec<u8>, kv: &Kv) {
+        const T_U32: u32 = 4;
+        const T_STRING: u32 = 8;
+        const T_ARRAY: u32 = 9;
+        match kv {
+            Kv::U32(k, v) => {
+                put_string(buf, k);
+                buf.extend_from_slice(&T_U32.to_le_bytes());
+                buf.extend_from_slice(&v.to_le_bytes());
+            },
+            Kv::Str(k, v) => {
+                put_string(buf, k);
+                buf.extend_from_slice(&T_STRING.to_le_bytes());
+                put_string(buf, v);
+            },
+            Kv::U32s(k, vs) => {
+                put_string(buf, k);
+                buf.extend_from_slice(&T_ARRAY.to_le_bytes());
+                buf.extend_from_slice(&T_U32.to_le_bytes());
+                buf.extend_from_slice(&u64::try_from(vs.len()).expect("len").to_le_bytes());
+                for v in vs {
+                    buf.extend_from_slice(&v.to_le_bytes());
+                }
+            },
+        }
     }
 
-    /// Write one GGUF v3 shard with the given split keys and tensors. Each tensor's data
-    /// is aligned to 32 bytes inside the data region, and no padding follows the last
+    /// Write one GGUF v3 file with the given metadata and tensors. Each tensor's data is
+    /// aligned to [`TENSOR_ALIGNMENT`] inside the data region, and no padding follows the last
     /// tensor, so the last tensor ends exactly at end of file. Returns the data start.
-    fn write_shard(
-        path: &Path,
-        split_no: u32,
-        split_count: u32,
-        total: u32,
-        specs: &[Spec],
-    ) -> u64 {
+    fn write_gguf(path: &Path, kvs: &[Kv], specs: &[Spec]) -> u64 {
         let mut rel = Vec::with_capacity(specs.len());
         let mut cursor = 0usize;
         for s in specs {
-            let off = align_up(cursor, 32);
+            let off = align_up(cursor, TENSOR_ALIGNMENT);
             rel.push(off);
             cursor = off + s.data.len();
         }
@@ -602,10 +649,10 @@ mod tests {
         buf.extend_from_slice(b"GGUF");
         buf.extend_from_slice(&3u32.to_le_bytes());
         buf.extend_from_slice(&u64::try_from(specs.len()).expect("count").to_le_bytes());
-        buf.extend_from_slice(&3u64.to_le_bytes()); // three metadata keys
-        put_kv_u32(&mut buf, "split.no", split_no);
-        put_kv_u32(&mut buf, "split.count", split_count);
-        put_kv_u32(&mut buf, "split.tensors.count", total);
+        buf.extend_from_slice(&u64::try_from(kvs.len()).expect("count").to_le_bytes());
+        for kv in kvs {
+            put_kv(&mut buf, kv);
+        }
         for (s, off) in specs.iter().zip(&rel) {
             put_string(&mut buf, s.name);
             buf.extend_from_slice(&u32::try_from(s.dims.len()).expect("dims").to_le_bytes());
@@ -615,7 +662,7 @@ mod tests {
             buf.extend_from_slice(&s.qtype.to_le_bytes());
             buf.extend_from_slice(&u64::try_from(*off).expect("offset").to_le_bytes());
         }
-        let data_start = align_up(buf.len(), 32);
+        let data_start = align_up(buf.len(), TENSOR_ALIGNMENT);
         buf.resize(data_start, 0);
         for (s, off) in specs.iter().zip(&rel) {
             buf.resize(data_start + off, 0);
@@ -623,6 +670,25 @@ mod tests {
         }
         fs::write(path, &buf).expect("write shard");
         u64::try_from(data_start).expect("data start")
+    }
+
+    /// The three `split.*` keys of shard `split_no` of `split_count`, declaring `total` tensors.
+    fn split_kvs(split_no: u32, split_count: u32, total: u32) -> Vec<Kv> {
+        vec![
+            Kv::U32("split.no", split_no),
+            Kv::U32("split.count", split_count),
+            Kv::U32("split.tensors.count", total),
+        ]
+    }
+
+    fn write_shard(
+        path: &Path,
+        split_no: u32,
+        split_count: u32,
+        total: u32,
+        specs: &[Spec],
+    ) -> u64 {
+        write_gguf(path, &split_kvs(split_no, split_count, total), specs)
     }
 
     /// Two shards: shard 0 = {a.f32, b.q8}, shard 1 = {c.q8}. Returns the two data starts.
@@ -662,6 +728,88 @@ mod tests {
             }],
         );
         (p0, p1, d0, d1)
+    }
+
+    /// Shard 0 of a canonical Qwen4-35B-A3B set: the header of `Qwen4Variant::A3b35b` (the
+    /// values `qwen4_exp` pins and `qwen4exp_load` reads through the same keys), with the
+    /// trained context and the attention head count as the knobs a test changes. `total` is
+    /// the declared tensor count.
+    fn canonical_shard0_kvs(total: u32, context_length: Option<u32>, heads: u32) -> Vec<Kv> {
+        let mut kvs = split_kvs(0, 2, total);
+        kvs.extend([
+            Kv::Str("general.architecture", "qwen4exp".to_string()),
+            Kv::U32("qwen4exp.block_count", 41),
+            Kv::U32("qwen4exp.nextn_predict_layers", 1),
+            Kv::U32("qwen4exp.embedding_length", 2048),
+            Kv::U32("qwen4exp.attention.head_count", heads),
+            Kv::U32("qwen4exp.attention.head_count_kv", 2),
+            Kv::U32("qwen4exp.attention.key_length", 256),
+            Kv::U32("qwen4exp.attention.value_length", 256),
+            Kv::U32("qwen4exp.expert_count", 256),
+            Kv::U32("qwen4exp.expert_used_count", 8),
+            Kv::U32("qwen4exp.expert_feed_forward_length", 512),
+            Kv::U32("qwen4exp.expert_shared_feed_forward_length", 512),
+            Kv::U32("qwen4exp.ssm.conv_kernel", 4),
+            Kv::U32("qwen4exp.ssm.inner_size", 4096),
+            Kv::U32("qwen4exp.ssm.state_size", 128),
+            Kv::U32("qwen4exp.ssm.time_step_rank", 32),
+            Kv::U32("qwen4exp.ssm.group_count", 16),
+            Kv::U32("qwen4exp.hyper_connection.count", 4),
+            Kv::U32("qwen4exp.hyper_connection.low_rank", 256),
+            Kv::U32("qwen4exp.attention.indexer.head_count", 4),
+            Kv::U32("qwen4exp.attention.indexer.key_length", 128),
+            Kv::U32("qwen4exp.attention.indexer.top_k", 2048),
+            Kv::U32("qwen4exp.full_attention_interval", 4),
+            Kv::U32s("qwen4exp.ple.layers", vec![1]),
+            Kv::U32("qwen4exp.ple.ngram_size", 3),
+            Kv::U32("qwen4exp.ple.heads_per_ngram", 4),
+            Kv::U32("qwen4exp.ple.conv_kernel", 4),
+            Kv::U32("qwen4exp.ple.eos_token_id", 2),
+            Kv::U32("qwen4exp.embedding_length_per_layer_input", 256),
+            Kv::U32s("qwen4exp.ple.layer_multipliers", vec![3, 5, 7]),
+            Kv::U32s("qwen4exp.ple.head_offsets", vec![0, 1, 2, 3, 4, 5, 6, 7]),
+            Kv::U32s("qwen4exp.ple.head_vocab_sizes", vec![1; 8]),
+        ]);
+        if let Some(c) = context_length {
+            kvs.push(Kv::U32("qwen4exp.context_length", c));
+        }
+        kvs
+    }
+
+    /// A two-shard canonical A3B set. Shard 0 holds the header and `token_embd.weight`; shard 1
+    /// holds `blk.40.nextn.eh_proj.weight`, the one MTP layer, when `with_mtp` is set. Tensor
+    /// data is empty: the gates read the header, and no open reaches the payload.
+    fn write_canonical_set(
+        dir: &TempDir,
+        context_length: Option<u32>,
+        heads: u32,
+        with_mtp: bool,
+    ) -> (PathBuf, PathBuf) {
+        let p0 = dir.file("split-00001-of-00002.gguf");
+        let p1 = dir.file("split-00002-of-00002.gguf");
+        let total: u32 = if with_mtp { 2 } else { 1 };
+        write_gguf(
+            &p0,
+            &canonical_shard0_kvs(total, context_length, heads),
+            &[Spec {
+                name: "token_embd.weight",
+                qtype: 1,
+                dims: vec![2048, 248_320],
+                data: Vec::new(),
+            }],
+        );
+        let mtp: Vec<Spec> = if with_mtp {
+            vec![Spec {
+                name: "blk.40.nextn.eh_proj.weight",
+                qtype: 0,
+                dims: vec![4096, 2048],
+                data: Vec::new(),
+            }]
+        } else {
+            Vec::new()
+        };
+        write_shard(&p1, 1, 2, total, &mtp);
+        (p0, p1)
     }
 
     #[test]
@@ -704,15 +852,18 @@ mod tests {
         let mid = r.read_tensor_range("b.q8", 34, 34).expect("middle block");
         assert_eq!(mid.len(), 34);
         assert_eq!(mid, full[34..68].to_vec());
-        assert!(r.read_tensor_range("b.q8", 60, 9).is_err(), "past byte_len");
-        assert!(
-            r.read_tensor_range("b.q8", u64::MAX, 1).is_err(),
-            "u64 overflow"
-        );
-        assert!(
-            r.read_tensor_range("no.such", 0, 1).is_err(),
-            "unknown name"
-        );
+        let past = r
+            .read_tensor_range("b.q8", 60, 9)
+            .expect_err("past byte_len");
+        assert!(past.to_string().contains("outside tensor b.q8"), "{past}");
+        let overflow = r
+            .read_tensor_range("b.q8", u64::MAX, 1)
+            .expect_err("u64 overflow");
+        assert!(overflow.to_string().contains("overflows u64"), "{overflow}");
+        let unknown = r
+            .read_tensor_range("no.such", 0, 1)
+            .expect_err("unknown name");
+        assert!(unknown.to_string().contains("no tensor named no.such"));
     }
 
     #[test]
@@ -735,6 +886,62 @@ mod tests {
         );
     }
 
+    /// `ne0` is the LAST row-major dim. Row-major `[32, 33]` has `ne0 = 33`: 1056 elements, a
+    /// whole number of Q8_0 blocks, but each 33-element row is not, so it is refused. Row-major
+    /// `[33, 32]` has `ne0 = 32` and is accepted as 33 blocks of 34 bytes.
+    #[test]
+    fn tensor_byte_len_refuses_ne0_that_is_not_whole_blocks() {
+        let err = tensor_byte_len(8, &[32, 33]).expect_err("ne0 33 is not a whole Q8_0 block");
+        assert!(err.to_string().contains("ne0 33"), "{err}");
+        assert!(err.to_string().contains("Q8_0"), "{err}");
+        assert_eq!(tensor_byte_len(8, &[33, 32]).expect("ne0 32"), 33 * 34);
+    }
+
+    #[test]
+    fn refuses_a_q8_0_tensor_whose_ne0_is_not_whole_blocks_by_name() {
+        let dir = TempDir::new("ne0-refused");
+        let p = dir.file("ne0.gguf");
+        // On disk the dims are ne0 first: ne0 = 33, which is not a whole Q8_0 block.
+        write_shard(
+            &p,
+            0,
+            1,
+            1,
+            &[Spec {
+                name: "w.q8",
+                qtype: 8,
+                dims: vec![33, 32],
+                data: Vec::new(),
+            }],
+        );
+        let err = Qwen4SplitReader::open(&[p]).expect_err("ne0 33 refused");
+        assert!(err.to_string().contains("tensor w.q8"), "{err}");
+        assert!(err.to_string().contains("ne0 33"), "{err}");
+    }
+
+    #[test]
+    fn accepts_a_q8_0_tensor_whose_ne0_is_whole_blocks_and_reads_it_back() {
+        let dir = TempDir::new("ne0-accepted");
+        let p = dir.file("ne0.gguf");
+        // On disk ne0 = 32, so 33 rows of one block each: 33 * 34 = 1122 bytes.
+        let data = pattern(6, 33 * 34);
+        write_shard(
+            &p,
+            0,
+            1,
+            1,
+            &[Spec {
+                name: "w.q8",
+                qtype: 8,
+                dims: vec![32, 33],
+                data: data.clone(),
+            }],
+        );
+        let r = Qwen4SplitReader::open(&[p]).expect("ne0 32 is whole blocks");
+        assert_eq!(r.locate("w.q8").map(|l| l.byte_len), Some(1122));
+        assert_eq!(r.read_tensor_bytes("w.q8").expect("bytes"), data);
+    }
+
     #[test]
     fn refuses_truncated_payload_by_tensor_name() {
         let dir = TempDir::new("truncated");
@@ -743,7 +950,11 @@ mod tests {
         let f = fs::OpenOptions::new().write(true).open(&p1).expect("open");
         f.set_len(len - 1).expect("truncate shard 1 by one byte");
         let err = Qwen4SplitReader::open(&[p0, p1]).expect_err("truncated shard refused");
-        assert!(err.to_string().contains("c.q8"), "named: {err}");
+        assert!(
+            err.to_string().contains("tensor c.q8 ends at byte"),
+            "{err}"
+        );
+        assert!(err.to_string().contains("truncated payload"), "{err}");
     }
 
     #[test]
@@ -789,19 +1000,31 @@ mod tests {
     }
 
     #[test]
-    fn refuses_missing_or_out_of_order_shards_and_empty_paths() {
+    fn refuses_framing_violations_with_their_specific_reason() {
         let dir = TempDir::new("framing");
         let (p0, p1, _, _) = write_two_shards(&dir);
         let none: Vec<PathBuf> = Vec::new();
-        assert!(Qwen4SplitReader::open(&none).is_err(), "empty slice");
+        let empty = Qwen4SplitReader::open(&none).expect_err("empty slice");
         assert!(
-            Qwen4SplitReader::open(std::slice::from_ref(&p0)).is_err(),
-            "missing shard 1"
+            empty.to_string().contains("no shard paths given"),
+            "{empty}"
         );
+        let missing = Qwen4SplitReader::open(std::slice::from_ref(&p0)).expect_err("missing");
         assert!(
-            Qwen4SplitReader::open(&[p1.clone(), p0.clone()]).is_err(),
-            "swapped order"
+            missing
+                .to_string()
+                .contains("split.count is 2 but 1 shard path(s) were given"),
+            "{missing}"
         );
+        let swapped = Qwen4SplitReader::open(&[p1.clone(), p0.clone()]).expect_err("swapped order");
+        assert!(
+            swapped
+                .to_string()
+                .contains("shard at position 0 declares split.no 1"),
+            "{swapped}"
+        );
+        let blank = Qwen4SplitReader::open(&[PathBuf::new()]).expect_err("empty path");
+        assert!(blank.to_string().contains("No such file"), "{blank}");
         let mut bytes = fs::read(&p1).expect("read shard 1");
         if let Some(first) = bytes.first_mut() {
             *first = b'X';
@@ -813,6 +1036,237 @@ mod tests {
     }
 
     #[test]
+    fn refuses_a_vision_tower_tensor_on_open_by_name() {
+        let dir = TempDir::new("vision");
+        let p = dir.file("model.gguf");
+        write_shard(
+            &p,
+            0,
+            1,
+            1,
+            &[Spec {
+                name: "v.blk.0.attn_q.weight",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(1, 16),
+            }],
+        );
+        let err = Qwen4SplitReader::open(&[p]).expect_err("vision tensor refused");
+        assert!(
+            err.to_string()
+                .contains("carries vision tower tensor v.blk.0.attn_q.weight"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn refuses_a_file_under_the_mtp_directory_on_open() {
+        let dir = TempDir::new("mtp-dir");
+        let mtp = dir.file("MTP");
+        fs::create_dir_all(&mtp).expect("create MTP dir");
+        let p = mtp.join("head.gguf");
+        write_shard(
+            &p,
+            0,
+            1,
+            1,
+            &[Spec {
+                name: "t.f32",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(1, 16),
+            }],
+        );
+        let err = Qwen4SplitReader::open(&[p]).expect_err("MTP directory refused");
+        assert!(err.to_string().contains(MTP_REFUSAL_ID), "{err}");
+        assert!(err.to_string().contains("under the MTP directory"), "{err}");
+    }
+
+    #[test]
+    fn refuses_split_tensors_count_that_disagrees_between_shards() {
+        let dir = TempDir::new("count-disagree");
+        let p0 = dir.file("s0.gguf");
+        let p1 = dir.file("s1.gguf");
+        write_shard(
+            &p0,
+            0,
+            2,
+            3,
+            &[Spec {
+                name: "a.f32",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(1, 16),
+            }],
+        );
+        write_shard(
+            &p1,
+            1,
+            2,
+            2,
+            &[Spec {
+                name: "b.f32",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(2, 16),
+            }],
+        );
+        let err = Qwen4SplitReader::open(&[p0, p1]).expect_err("disagreeing counts refused");
+        assert!(
+            err.to_string().contains(
+                "split.tensors.count disagrees: shard 0 declares 3 but shard 1 declares 2"
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn refuses_total_tensor_count_that_differs_from_the_declared_count() {
+        let dir = TempDir::new("total-differs");
+        let (p0, p1, _, _) = write_two_shards(&dir);
+        // Both shards declare 4, but the set holds 3 tensors.
+        let q0 = dir.file("q0.gguf");
+        let q1 = dir.file("q1.gguf");
+        let _ = (p0, p1);
+        write_shard(
+            &q0,
+            0,
+            2,
+            4,
+            &[
+                Spec {
+                    name: "a.f32",
+                    qtype: 0,
+                    dims: vec![4],
+                    data: pattern(1, 16),
+                },
+                Spec {
+                    name: "b.q8",
+                    qtype: 8,
+                    dims: vec![64],
+                    data: pattern(2, 68),
+                },
+            ],
+        );
+        write_shard(
+            &q1,
+            1,
+            2,
+            4,
+            &[Spec {
+                name: "c.q8",
+                qtype: 8,
+                dims: vec![64],
+                data: pattern(3, 68),
+            }],
+        );
+        let err = Qwen4SplitReader::open(&[q0, q1]).expect_err("count mismatch refused");
+        assert!(
+            err.to_string()
+                .contains("split.tensors.count is 4 but the shards hold 3"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn refuses_a_missing_split_key_by_name() {
+        let dir = TempDir::new("missing-split-key");
+        let p = dir.file("nokey.gguf");
+        write_gguf(
+            &p,
+            &[Kv::U32("split.count", 1), Kv::U32("split.tensors.count", 1)],
+            &[Spec {
+                name: "t.f32",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(1, 16),
+            }],
+        );
+        let err = Qwen4SplitReader::open(&[p]).expect_err("missing split.no refused");
+        assert!(
+            err.to_string()
+                .contains("shard is missing split key split.no"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn open_reads_a_header_larger_than_the_first_probe() {
+        // 1.5 MiB of metadata: the 1 MiB first probe cannot parse it, so the prefix must double.
+        let dir = TempDir::new("big-header");
+        let p = dir.file("big.gguf");
+        let mut kvs = split_kvs(0, 1, 1);
+        kvs.push(Kv::Str(
+            "general.description",
+            "x".repeat((1 << 20) + (1 << 19)),
+        ));
+        write_gguf(
+            &p,
+            &kvs,
+            &[Spec {
+                name: "t.f32",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(5, 16),
+            }],
+        );
+        let r = Qwen4SplitReader::open(std::slice::from_ref(&p))
+            .expect("a 1.5 MiB header parses after the prefix doubles");
+        assert_eq!(r.tensor_count(), 1);
+        assert_eq!(
+            r.read_tensor_bytes("t.f32").expect("payload"),
+            pattern(5, 16)
+        );
+    }
+
+    #[test]
+    fn header_probe_doubles_from_a_small_start_until_the_header_parses() {
+        let dir = TempDir::new("small-probe");
+        let p = dir.file("s.gguf");
+        write_shard(
+            &p,
+            0,
+            1,
+            1,
+            &[Spec {
+                name: "t.f32",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(1, 16),
+            }],
+        );
+        let (len, model) =
+            read_shard_header_with(&p, 16, 1 << 20).expect("doubling reaches the header");
+        assert_eq!(len, fs::metadata(&p).expect("stat").len());
+        assert_eq!(model.tensors.len(), 1);
+    }
+
+    #[test]
+    fn header_past_the_ceiling_is_refused_with_the_probe_size() {
+        let dir = TempDir::new("ceiling");
+        let p = dir.file("s.gguf");
+        write_shard(
+            &p,
+            0,
+            1,
+            1,
+            &[Spec {
+                name: "t.f32",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(1, 16),
+            }],
+        );
+        let Err(err) = read_shard_header_with(&p, 16, 64) else {
+            panic!("a 64-byte ceiling is below the header");
+        };
+        assert!(
+            err.to_string().contains("does not parse within 64 bytes"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn read_unknown_tensor_is_refused() {
         let dir = TempDir::new("unknown");
         let (p0, p1, _, _) = write_two_shards(&dir);
@@ -821,29 +1275,91 @@ mod tests {
         assert!(r.locate("no.such.tensor").is_none());
     }
 
+    /// Every `open_qwen4_a3b` test shares this rule: `open_qwen4_a3b` cannot return `Ok` for any
+    /// header. The canonical profile needs `mtp_num_hidden_layers = 1`, the shape contract then
+    /// requires `blk.40.nextn.*` tensors, and `validate_split_set` refuses any MTP tensor. The
+    /// deepest reachable success layer is therefore the context gate: a request that passes it
+    /// reaches the MTP refusal, and a request that fails it is refused by name first.
     #[test]
-    fn open_qwen4_a3b_refuses_context_and_non_qwen4_shards() {
+    fn open_qwen4_a3b_refuses_a_non_qwen4exp_set_by_reason() {
         let dir = TempDir::new("qwen4-gate");
         let (p0, p1, _, _) = write_two_shards(&dir);
-        let paths = [p0, p1];
-        // The 32K context gate runs before any shard is judged.
-        assert!(
-            Qwen4SplitReader::open_qwen4_a3b(&paths, 0).is_err(),
-            "ctx 0"
-        );
-        assert!(
-            Qwen4SplitReader::open_qwen4_a3b(&paths, 32_769).is_err(),
-            "ctx over 32K"
-        );
-        // A synthetic set is not the canonical qwen4exp header.
-        assert!(
-            Qwen4SplitReader::open_qwen4_a3b(&paths, 1024).is_err(),
-            "not qwen4exp"
-        );
+        let err = Qwen4SplitReader::open_qwen4_a3b(&[p0, p1], 1024).expect_err("not qwen4exp");
+        assert!(err.to_string().contains("expected \"qwen4exp\""), "{err}");
         let none: Vec<PathBuf> = Vec::new();
+        let empty = Qwen4SplitReader::open_qwen4_a3b(&none, 1024).expect_err("empty");
         assert!(
-            Qwen4SplitReader::open_qwen4_a3b(&none, 1024).is_err(),
-            "empty"
+            empty.to_string().contains("no shard paths given"),
+            "{empty}"
+        );
+    }
+
+    /// With the same canonical set, only the requested context changes. Requests outside
+    /// `1..=32768` or above the trained 4096 are refused by the context gate, named. Requests
+    /// that pass it reach the MTP refusal, which names the MTP tensor: proof the gate passed.
+    #[test]
+    fn open_qwen4_a3b_context_gate_refuses_by_name_and_only_the_context_decides() {
+        let dir = TempDir::new("qwen4-ctx");
+        let (p0, p1) = write_canonical_set(&dir, Some(4096), 16, true);
+        let paths = [p0, p1];
+        for ctx in [0u64, 32_769, 4097] {
+            let err = Qwen4SplitReader::open_qwen4_a3b(&paths, ctx)
+                .expect_err("context outside the gate refused");
+            assert!(err.to_string().contains(CTX_REFUSAL_ID), "ctx {ctx}: {err}");
+            assert!(
+                !err.to_string().contains(MTP_REFUSAL_ID),
+                "ctx {ctx}: {err}"
+            );
+        }
+        let trained = Qwen4SplitReader::open_qwen4_a3b(&paths, 4097).expect_err("above trained");
+        assert!(
+            trained
+                .to_string()
+                .contains("exceeds the trained context 4096"),
+            "{trained}"
+        );
+        for ctx in [1u64, 1024, 4096] {
+            let err = Qwen4SplitReader::open_qwen4_a3b(&paths, ctx).expect_err("MTP refused");
+            assert!(err.to_string().contains(MTP_REFUSAL_ID), "ctx {ctx}: {err}");
+            assert!(
+                err.to_string().contains("blk.40.nextn.eh_proj.weight"),
+                "ctx {ctx}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn open_qwen4_a3b_refuses_a_missing_trained_context_by_name() {
+        let dir = TempDir::new("qwen4-no-trained");
+        let (p0, p1) = write_canonical_set(&dir, None, 16, true);
+        let err = Qwen4SplitReader::open_qwen4_a3b(&[p0, p1], 1024)
+            .expect_err("no trained context refused");
+        assert!(err.to_string().contains(CTX_REFUSAL_ID), "{err}");
+        assert!(err.to_string().contains("qwen4exp.context_length"), "{err}");
+    }
+
+    #[test]
+    fn open_qwen4_a3b_refuses_a_non_canonical_header_by_key() {
+        let dir = TempDir::new("qwen4-heads");
+        let (p0, p1) = write_canonical_set(&dir, Some(4096), 8, true);
+        let err = Qwen4SplitReader::open_qwen4_a3b(&[p0, p1], 1024)
+            .expect_err("8 heads is not the canonical A3B");
+        assert!(err.to_string().contains(CONFIG_MISMATCH_ID), "{err}");
+        assert!(err.to_string().contains("num_attention_heads"), "{err}");
+    }
+
+    #[test]
+    fn open_qwen4_a3b_without_mtp_tensors_refuses_the_missing_shape() {
+        let dir = TempDir::new("qwen4-no-mtp");
+        let (p0, p1) = write_canonical_set(&dir, Some(4096), 16, false);
+        let err = Qwen4SplitReader::open_qwen4_a3b(&[p0, p1], 1024)
+            .expect_err("the canonical profile needs its tensors");
+        // The set also lacks per_layer_token_embd.weight, which the PLE check reaches first.
+        // The refusal names the absent tensor; it is not the MTP gate, and the test says so.
+        assert!(
+            err.to_string()
+                .contains("no shard holds per_layer_token_embd.weight"),
+            "{err}"
         );
     }
 }
