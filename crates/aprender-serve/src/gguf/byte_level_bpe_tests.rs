@@ -78,7 +78,11 @@ fn qwen35_takes_combining_marks_into_letter_runs_and_qwen2_does_not() {
 #[test]
 fn split_pieces_concatenate_to_the_input() {
     let text = "fn main() {\n    let x = \"quorum\"; // it's 100% ok\r\n\t\tdone  \n}\n  ";
-    for pre in [PreTokenizer::Qwen2, PreTokenizer::Qwen35] {
+    for pre in [
+        PreTokenizer::Qwen2,
+        PreTokenizer::Qwen35,
+        PreTokenizer::Qwen4,
+    ] {
         assert_eq!(
             pre.split(text).concat(),
             text,
@@ -202,5 +206,71 @@ fn unknown_pre_tokenizer_is_refused_by_name() {
     assert_eq!(
         ByteLevelBpe::from_gguf(&md, &vocab_with(&[])).expect_err("no pre"),
         ByteLevelBpeRefusal::MissingPreTokenizer
+    );
+}
+
+#[test]
+fn qwen4_uses_qwen35_splitter_and_ignore_merges() {
+    assert_eq!(
+        PreTokenizer::from_gguf_pre("qwen4"),
+        Some(PreTokenizer::Qwen4)
+    );
+    assert!(PreTokenizer::Qwen4.ignore_merges());
+    assert!(!PreTokenizer::Qwen35.ignore_merges());
+    assert!(!PreTokenizer::Qwen2.ignore_merges());
+
+    // Combining marks stay inside letter runs (same splitter as qwen35).
+    let decomposed = "e\u{301}t\u{e9}";
+    assert_eq!(split(PreTokenizer::Qwen4, decomposed), vec![decomposed]);
+
+    // Whole pre-token present in vocab without a merge chain: qwen4 emits the single token
+    // directly (`ignore_merges = true`), while qwen35 falls back to BPE merges (`ab|c`).
+    let vocab = vocab_with(&["ab", "abc", "\u{0120}xyz", "\u{0120}x", "yz"]);
+    let merges = &["a b", "\u{0120} x", "y z"];
+    let q4 = ByteLevelBpe::build(PreTokenizer::Qwen4, &vocab, merges, &[]);
+    let q35 = ByteLevelBpe::build(PreTokenizer::Qwen35, &vocab, merges, &[]);
+
+    assert_eq!(q4.encode("abc"), vec![id_of(&vocab, "abc")]);
+    assert_eq!(
+        q35.encode("abc"),
+        vec![id_of(&vocab, "ab"), id_of(&vocab, "c")]
+    );
+    // Byte-glyph encoded leading space (" xyz" -> "Ġxyz") hits whole-piece lookup too.
+    assert_eq!(q4.encode(" xyz"), vec![id_of(&vocab, "\u{0120}xyz")]);
+    assert_eq!(
+        q35.encode(" xyz"),
+        vec![id_of(&vocab, "\u{0120}x"), id_of(&vocab, "yz")]
+    );
+    // Piece absent as a whole token still falls through to normal BPE merges.
+    assert_eq!(
+        q4.encode("abd"),
+        vec![id_of(&vocab, "ab"), id_of(&vocab, "d")]
+    );
+
+    // `from_gguf` accepts `tokenizer.ggml.pre = "qwen4"` and caches separately from `qwen35`.
+    let mut md = HashMap::new();
+    md.insert(
+        "tokenizer.ggml.pre".to_string(),
+        GGUFValue::String("qwen4".to_string()),
+    );
+    md.insert(
+        "tokenizer.ggml.merges".to_string(),
+        GGUFValue::Array(
+            merges
+                .iter()
+                .map(|m| GGUFValue::String((*m).to_string()))
+                .collect(),
+        ),
+    );
+    let loaded_q4 = ByteLevelBpe::from_gguf(&md, &vocab).expect("qwen4 builds from gguf");
+    assert_eq!(loaded_q4.encode("abc"), vec![id_of(&vocab, "abc")]);
+    md.insert(
+        "tokenizer.ggml.pre".to_string(),
+        GGUFValue::String("qwen35".to_string()),
+    );
+    let loaded_q35 = ByteLevelBpe::from_gguf(&md, &vocab).expect("qwen35 builds from gguf");
+    assert_eq!(
+        loaded_q35.encode("abc"),
+        vec![id_of(&vocab, "ab"), id_of(&vocab, "c")]
     );
 }

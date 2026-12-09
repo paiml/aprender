@@ -38,6 +38,10 @@ pub enum PreTokenizer {
     Qwen2,
     /// `qwen35`: Qwen3.5 dense and MoE. Letter runs also take combining marks (`\p{M}`).
     Qwen35,
+    /// `qwen4`: Qwen4 (`qwen4exp`). Same pre-token splitter as `qwen35`, plus
+    /// `ignore_merges = true` (whole pre-token vocab lookup before BPE merges, matching
+    /// llama.cpp `src/llama-vocab.cpp`).
+    Qwen4,
 }
 
 impl PreTokenizer {
@@ -48,13 +52,22 @@ impl PreTokenizer {
         match pre {
             "qwen2" => Some(Self::Qwen2),
             "qwen35" => Some(Self::Qwen35),
+            "qwen4" => Some(Self::Qwen4),
             _ => None,
         }
     }
 
+    /// Whether a pre-token whose full byte-glyph spelling exists in the vocabulary is emitted
+    /// directly without running BPE merges (`llama_vocab::get_ignore_merges`).
+    #[must_use]
+    pub const fn ignore_merges(self) -> bool {
+        matches!(self, Self::Qwen4)
+    }
+
     /// Split `text` into pre-tokens: a line-for-line port of llama.cpp's
-    /// `unicode_regex_split_custom_qwen2` (and `_qwen35`, which differs only in treating
-    /// `\p{M}` as part of a letter run). Its regex, from tokenizer.json:
+    /// `unicode_regex_split_custom_qwen2` (and `_qwen35`, used by `qwen35` and `qwen4`, which
+    /// differs only in treating `\p{M}` as part of a letter run). Its regex, from
+    /// tokenizer.json:
     ///
     /// ```text
     /// (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
@@ -63,7 +76,7 @@ impl PreTokenizer {
     pub fn split(self, text: &str) -> Vec<&str> {
         let sp = Splitter {
             chars: text.char_indices().collect(),
-            marks: self == Self::Qwen35,
+            marks: matches!(self, Self::Qwen35 | Self::Qwen4),
         };
         let byte_at = |i: usize| sp.chars.get(i).map_or(text.len(), |&(b, _)| b);
         let mut pieces = Vec::new();
@@ -404,8 +417,18 @@ impl ByteLevelBpe {
     }
 
     /// BPE over one pre-token's byte glyphs: a port of `llm_tokenizer_bpe_session`'s merge
-    /// loop. Lowest rank first; among equal ranks, the leftmost pair.
+    /// loop. When `pre.ignore_merges()` is set (e.g. `qwen4`), a whole pre-token present in
+    /// the vocabulary is emitted directly, matching llama.cpp `src/llama-vocab.cpp:740`.
+    /// Otherwise lowest rank merges first; among equal ranks, the leftmost pair.
     fn encode_piece(&self, piece: &str, out: &mut Vec<u32>) {
+        if self.pre.ignore_merges() {
+            let glyphs = byte_glyphs();
+            let encoded: String = piece.bytes().map(|b| glyphs[usize::from(b)]).collect();
+            if let Some(&id) = self.token_to_id.get(encoded.as_str()) {
+                out.push(id);
+                return;
+            }
+        }
         let mut syms = self.seed_symbols(piece);
         if syms.is_empty() {
             return;
