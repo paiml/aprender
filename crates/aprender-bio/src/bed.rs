@@ -467,4 +467,31 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn format_refuses_tab_and_newline_in_chrom_bed3_and_bed6() {
+        for chrom in ["chr\t1", "chr1\n"] {
+            for record in [rec(chrom, 1, 2, None), rec(chrom, 1, 2, Some("p"))] {
+                assert_eq!(
+                    format_bed(std::slice::from_ref(&record)),
+                    Err(malformed(1, "BED_FIELD_WHITESPACE")),
+                    "chrom {chrom:?}, bed6 {}",
+                    record.bed6.is_some()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn format_clean_records_round_trip_through_parse() {
+        let three = vec![rec("chr1", 0, 0, None), rec("chr2", 5, 9, None)];
+        let text = format_bed(&three).expect("clean BED3 writes");
+        assert_eq!(parse(&text).expect("writer output parses"), three);
+        let six = vec![
+            rec("chrX", 3, 4, Some("feat_1")),
+            rec("chrX", 7, 8, Some("feat_2")),
+        ];
+        let text = format_bed(&six).expect("clean BED6 writes");
+        assert_eq!(parse(&text).expect("writer output parses"), six);
+    }
 }
