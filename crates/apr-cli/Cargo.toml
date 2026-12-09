@@ -146,6 +146,9 @@ provable-contracts-macros = { workspace = true }
 # Shared formatting and system utilities (Batuta stack)
 batuta-common = { workspace = true, features = ["cli-roles"] }
 
+# BIO-CLI-001: `apr bio` delegates to the pure-Rust `aprender_bio::cli_ops` handlers.
+aprender-bio = { workspace = true }
+
 # Sovereign coding assistant (apr code → batuta agent engine) — PMAT-182.
 # Non-optional since claude-code-parity-apr M150 (outcome-parity Phase 3
 # requires apr code in default builds). GH-344: path dep via

@@ -1,0 +1,38 @@
+; fastq.abnf: FASTQ grammar (BIO-FASTQ-001), APR-BIO-NB-001 Part I section 8.2.
+; Reader: crates/aprender-bio/src/fastq.rs. A violation is reported as BIO_ERR_<rule>
+; with the 1-based line (fastq.rs:24-25).
+; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every semantic_rules id below
+; has an input that this grammar accepts and the reader refuses with BIO_ERR_<id>. Each
+; statement below about the reader is tested there; "tested" names the input.
+; Round-trip equivalence (BIO-RT-001): records are equal when name, sequence and quality
+; bytes are equal (the fields of FastqRecord, fastq.rs:10-14).
+; Narrowing: this grammar writes LF after every line. The reader also accepts a
+; missing final LF at end of file (tested).
+; Narrowing: a sequence line holds ASCII letters only (seq-line = 1*ALPHA); digits and
+; "*", "-" and "." are excluded. The reader refuses each of them as FASTQ_SEQUENCE_BYTE
+; (tested with "A1", "A*", "A-" and "A."), so the two agree.
+; The reader refuses a header with a leading or trailing space as FASTQ_WHITESPACE (each
+; tested) and a space in the quality line (tested). It refuses a separator that is not
+; "+" or "+" followed by the header name as FASTQ_SEPARATOR (tested with "+x"; this grammar
+; accepts it, because the separator name is a semantic rule). This grammar refuses the
+; same header shapes.
+;
+; semantic_rules:
+;   - id: FASTQ_LENGTH_MISMATCH
+;     fields: seq-line, qual-line
+;     predicate: length_equal
+;     message: the quality line is not as long as the sequence line
+;     fixture: a quality line one byte shorter than its sequence line
+;   - id: FASTQ_SEPARATOR
+;     fields: plus-line, header-line
+;     predicate: handwritten
+;     message: the separator line is neither a bare plus nor plus followed by the header name
+;     fixture: a separator plus-other after header r1
+
+fastq-file   = *( record LF )
+record       = header-line LF seq-line LF plus-line LF qual-line
+header-line  = "@" name
+name         = %x21-7E [ *( %x21-7E / SP ) %x21-7E ]
+seq-line     = 1*ALPHA
+plus-line    = "+" [ name ]
+qual-line    = 1*%x21-7E

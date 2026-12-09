@@ -49,6 +49,7 @@ mod bsr;
 mod coo;
 mod csr;
 mod error;
+mod knn;
 mod masked;
 mod ops;
 mod sell;
@@ -59,6 +60,7 @@ pub use bsr::BsrMatrix;
 pub use coo::CooMatrix;
 pub use csr::CsrMatrix;
 pub use error::SparseError;
+pub use knn::{knn_graph, KnnError};
 pub use masked::{CsrPattern, MaskedCsrMatrix};
 #[cfg(target_arch = "x86_64")]
 pub use ops::Avx2Backend;
