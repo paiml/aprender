@@ -120,6 +120,11 @@ pub enum BamError {
         /// The unknown type code.
         ty: u8,
     },
+    /// A `B`-array auxiliary value has an unknown element subtype code.
+    AuxSubType {
+        /// The unknown B-array subtype code.
+        sub: u8,
+    },
     /// `refID` or `next_refID` is outside `-1..n_ref`.
     InvalidRefId {
         /// Which reference index field failed.
@@ -227,6 +232,13 @@ impl fmt::Display for BamError {
                     f,
                     "BIO_ERR_BAM_AUX_TYPE: unknown auxiliary type {:?}",
                     char::from(*ty)
+                )
+            }
+            Self::AuxSubType { sub } => {
+                write!(
+                    f,
+                    "BIO_ERR_BAM_AUX_SUBTYPE: unknown auxiliary B-array subtype {:?}",
+                    char::from(*sub)
                 )
             }
             Self::InvalidRefId {
@@ -880,7 +892,7 @@ fn aux_array(cur: &mut Cursor<'_>) -> Result<AuxArray, BamError> {
         b'i' => AuxArray::Int32(elements(cur, count, field, i32::from_le_bytes)?),
         b'I' => AuxArray::UInt32(elements(cur, count, field, u32::from_le_bytes)?),
         b'f' => AuxArray::Float(elements(cur, count, field, f32::from_le_bytes)?),
-        other => return Err(BamError::AuxType { ty: other }),
+        other => return Err(BamError::AuxSubType { sub: other }),
     })
 }
 
@@ -893,14 +905,7 @@ fn elements<T, const N: usize>(
 ) -> Result<Vec<T>, BamError> {
     let total = count.checked_mul(N).ok_or(BamError::Truncated { field })?;
     let raw = cur.take(total, field)?;
-    Ok(raw
-        .chunks_exact(N)
-        .map(|chunk| {
-            let mut arr = [0u8; N];
-            arr.copy_from_slice(chunk);
-            conv(arr)
-        })
-        .collect())
+    Ok(raw.as_chunks::<N>().0.iter().copied().map(conv).collect())
 }
 
 /// Reads a reference or read name whose stored length includes its NUL.
@@ -952,10 +957,14 @@ fn encode_body(rec: &BamRecord, n_ref: usize) -> Result<Vec<u8>, BamError> {
     validate_pos("next_pos", rec.next_pos)?;
     let name = nul_terminated_bytes(&rec.read_name, "read name")?;
     let l_read_name = validate_read_name(&rec.read_name)?;
-    validate_cigar_seq(&rec.cigar, rec.seq.len())?;
-    let _ = parse_aux(&rec.aux)?;
     let n_cigar =
         u16::try_from(rec.cigar.len()).map_err(|_| BamError::TooLarge { field: "cigar" })?;
+    let mut cigar_words = Vec::with_capacity(rec.cigar.len());
+    for &op in &rec.cigar {
+        cigar_words.push(cigar_word(op)?);
+    }
+    validate_cigar_seq(&rec.cigar, rec.seq.len())?;
+    let _ = parse_aux(&rec.aux)?;
     let l_seq = len_i32(rec.seq.len(), "sequence")?;
     let qual = encode_qual(rec)?;
     let mut body = Vec::new();
@@ -971,8 +980,8 @@ fn encode_body(rec: &BamRecord, n_ref: usize) -> Result<Vec<u8>, BamError> {
     body.extend_from_slice(&rec.next_pos.to_le_bytes());
     body.extend_from_slice(&rec.tlen.to_le_bytes());
     body.extend_from_slice(&name);
-    for &op in &rec.cigar {
-        body.extend_from_slice(&cigar_word(op)?.to_le_bytes());
+    for word in cigar_words {
+        body.extend_from_slice(&word.to_le_bytes());
     }
     body.extend_from_slice(&pack_seq(&rec.seq)?);
     body.extend_from_slice(&qual);
@@ -1011,7 +1020,7 @@ fn len_i32(len: usize, field: &'static str) -> Result<u32, BamError> {
 }
 
 fn to_len(v: u32) -> usize {
-    usize::try_from(v).unwrap_or(usize::MAX)
+    v as usize
 }
 
 #[cfg(test)]
@@ -1364,7 +1373,7 @@ mod tests {
         ));
         assert!(matches!(
             parse_aux(b"XBBx\x01\0\0\0\x01"),
-            Err(BamError::AuxType { ty: b'x' })
+            Err(BamError::AuxSubType { sub: b'x' })
         ));
         assert!(matches!(
             parse_aux(b"XIi\x01"),
@@ -2109,6 +2118,10 @@ mod tests {
             ),
             (BamError::QualAllAbsent, "BIO_ERR_BAM_QUAL_ABSENT"),
             (BamError::AuxType { ty: b'?' }, "BIO_ERR_BAM_AUX_TYPE"),
+            (
+                BamError::AuxSubType { sub: b'x' },
+                "BIO_ERR_BAM_AUX_SUBTYPE",
+            ),
             (
                 BamError::InvalidRefId {
                     field: "refID",
