@@ -10,6 +10,7 @@ pub mod fasta;
 pub mod fastq;
 pub mod featurizer;
 pub mod gff;
+pub mod gzi;
 pub mod kmer;
 pub mod minimizer;
 pub mod sam;
