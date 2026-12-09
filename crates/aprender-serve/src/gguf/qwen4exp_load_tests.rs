@@ -696,7 +696,6 @@ fn gguf_qwen4exp_split_set_finds_engram_in_last_shard() {
     // TensorInfo dims are row-major (the parser reverses ggml order).
     assert_eq!(engram.dims, vec![PLE_ROWS, PLE_DIM]);
     // The arch metadata is read from shard 0 and every tensor maps.
-    assert!(set.unmapped.is_empty(), "{:?}", set.unmapped);
 }
 
 #[test]
@@ -1032,7 +1031,7 @@ fn r419_exact_nextn_allowlist_is_accepted_by_the_split_validator_and_the_load() 
 #[test]
 fn r419_planted_mtp_defects_are_refused_by_name() {
     type Plant = fn(&mut Fixture);
-    let cases: [(&str, Plant, &[&str]); 8] = [
+    let cases: [(&str, Plant, &[&str]); 11] = [
         (
             "unknown suffix",
             |f| f.t("blk.4.nextn.mystery.weight", &[E], F32),
@@ -1072,6 +1071,21 @@ fn r419_planted_mtp_defects_are_refused_by_name() {
             "N is not a number",
             |f| f.t("blk.x4.nextn.enorm.weight", &[E], F32),
             &["blk.x4.nextn.enorm.weight", "decimal layer index"],
+        ),
+        (
+            "N has a sign",
+            |f| f.t("blk.+4.nextn.enorm.weight", &[E], F32),
+            &["blk.+4.nextn.enorm.weight", "decimal layer index"],
+        ),
+        (
+            "N has a leading zero",
+            |f| f.t("blk.04.nextn.enorm.weight", &[E], F32),
+            &["blk.04.nextn.enorm.weight", "decimal layer index"],
+        ),
+        (
+            "N is empty",
+            |f| f.t("blk..nextn.enorm.weight", &[E], F32),
+            &["blk..nextn.enorm.weight", "decimal layer index"],
         ),
     ];
     for (label, plant, want) in cases {
@@ -1120,7 +1134,32 @@ fn r419_loaded_plus_skipped_mtp_equals_tensor_count_and_no_nextn_weight_is_in_ru
         .map(|t| t.0.as_str())
         .filter(|n| n.starts_with("blk.4."))
         .collect();
+    // The MTP layer holds trunk-style tensors too (attention, MoE, hyper-connections), not
+    // only the six nextn names; each maps to `Mtp` and each must be skipped.
+    let trunk_style: Vec<&str> = mtp_layer
+        .iter()
+        .copied()
+        .filter(|n| !n.contains("nextn"))
+        .collect();
+    assert!(
+        trunk_style.contains(&"blk.4.ffn_gate_inp.weight"),
+        "{trunk_style:?}"
+    );
+    assert_eq!(mtp_layer.len(), trunk_style.len() + BLK4_NEXTN.len());
+    for name in &mtp_layer {
+        assert_eq!(
+            map_gguf_tensor(name, &single.meta),
+            Some(TensorFamily::Mtp),
+            "{name}"
+        );
+    }
     for plan in [&single, &split] {
+        for name in &trunk_style {
+            assert!(
+                plan.skipped_mtp.iter().any(|t| t.name == *name),
+                "{name} was not skipped"
+            );
+        }
         assert_eq!(plan.tensor_count, f.tensors.len());
         assert_eq!(plan.tensor_count as u64, model.header.tensor_count);
         assert_eq!(
@@ -1161,6 +1200,11 @@ fn r419_loaded_plus_skipped_mtp_equals_tensor_count_and_no_nextn_weight_is_in_ru
     ] {
         let mut g = fixture();
         g.t(extra, &[E], F32);
+        let load = err_text(load_qwen4exp_gguf(&g.model()));
+        assert!(
+            load.contains(extra) && load.contains("unmapped or extra"),
+            "{extra}: {load}"
+        );
         let one = err_text(plan_qwen4exp_load(&g.model(), ROOMY));
         let (a, b) = split_of(g);
         let two = err_text(plan_qwen4exp_split_load(
@@ -1257,6 +1301,24 @@ fn r419_skipped_mtp_tensors_are_still_bounds_alignment_and_shard_ownership_check
     ));
     assert!(
         msg.contains("out of bounds") && msg.contains("shard 1"),
+        "{msg}"
+    );
+    // Lengths pair with the shards by INPUT position: reversed input, unequal lengths.
+    let short1 = m1.tensor_data_start as u64;
+    let msg = err_text(plan_qwen4exp_split_load(
+        &[m1.clone(), m0.clone()],
+        &[short1, ROOMY],
+    ));
+    assert!(
+        msg.contains("out of bounds") && msg.contains("shard 1"),
+        "{msg}"
+    );
+    let msg = err_text(plan_qwen4exp_split_load(
+        &[m1.clone(), m0.clone()],
+        &[ROOMY, m0.tensor_data_start as u64],
+    ));
+    assert!(
+        msg.contains("out of bounds") && msg.contains("shard 0"),
         "{msg}"
     );
     let msg = err_text(plan_qwen4exp_split_load(&[m0, m1], &[ROOMY]));
@@ -1917,10 +1979,14 @@ fn qwen4_load_and_dry_run_agree_on_a_duplicated_name() {
 }
 
 #[test]
-fn qwen4_dry_run_is_stricter_than_the_load_on_unmapped_names() {
+fn qwen4_load_and_dry_run_both_refuse_an_unmapped_name() {
     let mut f = fixture_without_mtp();
     f.t("blk.9.ffn_gate_inp.weight", &[E, N_EXPERT], F32);
-    load_qwen4exp_gguf(&f.model()).expect("a load ignores a name it never looks up");
+    let load = err_text(load_qwen4exp_gguf(&f.model()));
+    assert!(
+        load.contains("blk.9.ffn_gate_inp.weight") && load.contains("unmapped or extra"),
+        "{load}"
+    );
     let r = dry(&f);
     assert_eq!(
         kinds_of(&r),

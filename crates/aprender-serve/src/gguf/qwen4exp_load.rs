@@ -589,11 +589,13 @@ const NEXTN: [&str; 6] = [
     "nextn.hc_head_up.weight",
 ];
 
-/// `blk.{il}.{rest}` → `(il, rest)`; `il` must be all digits.
+/// `blk.{il}.{rest}` → `(il, rest)`; `il` must be canonical decimal: all digits, no sign,
+/// and no leading zero (`blk.04.x` is not layer 4).
 fn split_block(name: &str) -> Option<(u64, &str)> {
     let tail = name.strip_prefix("blk.")?;
     let (idx, rest) = tail.split_once('.')?;
-    if idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()) {
+    let leading_zero = idx.len() > 1 && idx.starts_with('0');
+    if idx.is_empty() || leading_zero || !idx.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     Some((idx.parse().ok()?, rest))
@@ -1147,13 +1149,15 @@ pub fn refuse_non_text_file(path: &Path, model: &GGUFModel) -> Result<()> {
 /// # Errors
 /// A missing or malformed key (a broken header with `blk.N.nextn.*` tensors is refused
 /// `QWEN4EXP-MTP-REFUSED` first), a `nextn.` tensor off the allowlist, a duplicated tensor
-/// name, or a tensor that breaks the shape contract.
+/// name, a tensor that breaks the shape contract, or a tensor name the layout does not map
+/// (unmapped or extra, named).
 pub fn load_qwen4exp_gguf(model: &GGUFModel) -> Result<Qwen4ExpGgufMeta> {
     let names: Vec<&str> = model.tensors.iter().map(|t| t.name.as_str()).collect();
     let meta = meta_or_nextn_refusal(&names, Qwen4ExpGgufMeta::from_model(model))?;
     let all: Vec<&TensorInfo> = model.tensors.iter().collect();
     check_nextn_allowlist(&all, &meta)?;
     check_shapes(model, &meta)?;
+    refuse_unmapped(&all, &meta)?;
     Ok(meta)
 }
 
@@ -1193,9 +1197,11 @@ const GGUF_DEFAULT_ALIGNMENT: u64 = 32;
 
 /// Refuse every `nextn.` tensor that is not EXACTLY `blk.N.<one of NEXTN>` with `N` an MTP
 /// layer (`n_layer..block_count`). There is no prefix wildcard: an unknown suffix, a layer
-/// index that is not all digits, a trunk layer and a layer past `block_count` are each
-/// refused by name. The dtype is checked too: `nextn.enorm.weight` is a 1-D norm and must
-/// be F32, and every other allowlisted tensor must have a type with a known byte layout.
+/// index that is not canonical decimal (a sign, a leading zero, empty), a trunk layer and a layer past `block_count` are each
+/// refused by name. The dtype is checked too: `nextn.enorm.weight` is the one 1-D tensor of
+/// the six and must be F32. The other five are 2-D (`hnorm` and `hc_head_norm` are
+/// `[n_embd, hc_count]`) and a quantizer may legitimately retype them, so they only need a
+/// type with a known byte layout. No real A3B file was read to confirm their stored types.
 fn check_nextn_allowlist(tensors: &[&TensorInfo], meta: &Qwen4ExpGgufMeta) -> Result<()> {
     for t in tensors {
         let name = t.name.as_str();
@@ -1205,7 +1211,7 @@ fn check_nextn_allowlist(tensors: &[&TensorInfo], meta: &Qwen4ExpGgufMeta) -> Re
         let Some((il, rest)) = split_block(name) else {
             return Err(refuse(format!(
                 "tensor {name} is not on the nextn allowlist: it is not blk.N.nextn.<suffix> \
-                 with a decimal layer index N"
+                 with a canonical decimal layer index N"
             )));
         };
         if !NEXTN.contains(&rest) {
@@ -1232,6 +1238,25 @@ fn check_nextn_allowlist(tensors: &[&TensorInfo], meta: &Qwen4ExpGgufMeta) -> Re
             .map_err(|e| refuse(format!("tensor {name} has an unusable dtype: {e}")))?;
     }
     Ok(())
+}
+
+/// Refuse every tensor name [`map_gguf_tensor`] cannot map (an unknown or extra tensor),
+/// by name, sorted. The single-file load and the split validator both run it.
+fn refuse_unmapped(tensors: &[&TensorInfo], meta: &Qwen4ExpGgufMeta) -> Result<()> {
+    let mut unmapped: Vec<&str> = tensors
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|n| map_gguf_tensor(n, meta).is_none())
+        .collect();
+    if unmapped.is_empty() {
+        return Ok(());
+    }
+    unmapped.sort_unstable();
+    Err(refuse(format!(
+        "{} unmapped or extra tensor(s) outside the {GGUF_ARCH} layout: {}",
+        unmapped.len(),
+        unmapped.join(", ")
+    )))
 }
 
 /// Where one tensor's bytes sit: the shard that owns it and its checked byte range.
@@ -1336,18 +1361,13 @@ fn plan_parts(meta: Qwen4ExpGgufMeta, parts: &[(&GGUFModel, u64)]) -> Result<Qwe
         declared = declared.saturating_add(model.header.tensor_count);
         for t in &model.tensors {
             let placed = place_tensor(t, shard, model, *file_len)?;
-            // `map_gguf_tensor` answers `Mtp` or `None` for every name in an MTP layer and
-            // never `Mtp` outside one, so refusing `None` leaves no MTP-layer tensor in
-            // `loaded` and no unknown name anywhere.
-            match map_gguf_tensor(&t.name, &meta) {
-                None => {
-                    return Err(refuse(format!(
-                        "tensor {} is unmapped or extra: it is outside the {GGUF_ARCH} layout",
-                        t.name
-                    )))
-                },
-                Some(TensorFamily::Mtp) => skipped_mtp.push(placed),
-                Some(_) => loaded.push(placed),
+            // Both callers have refused every unmapped name ([`refuse_unmapped`]), and
+            // `map_gguf_tensor` answers `Mtp` for every mapped name in an MTP layer and never
+            // outside one, so no MTP-layer tensor reaches `loaded`.
+            if map_gguf_tensor(&t.name, &meta) == Some(TensorFamily::Mtp) {
+                skipped_mtp.push(placed);
+            } else {
+                loaded.push(placed);
             }
         }
     }
@@ -1371,8 +1391,7 @@ fn plan_parts(meta: Qwen4ExpGgufMeta, parts: &[(&GGUFModel, u64)]) -> Result<Qwe
 /// then every tensor placed and the MTP tensors skipped.
 ///
 /// # Errors
-/// Whatever [`load_qwen4exp_gguf`] refuses, a tensor name outside the layout (unmapped or
-/// extra, named), a `general.alignment` that is present but unreadable, a tensor whose
+/// Whatever [`load_qwen4exp_gguf`] refuses (a tensor name outside the layout among them), a `general.alignment` that is present but unreadable, a tensor whose
 /// offset is misaligned or whose
 /// bytes run past `file_len` (skipped MTP tensors included), or a header tensor count that
 /// does not equal loaded + skipped.
@@ -2074,20 +2093,8 @@ pub fn validate_split_set(shards: &[GGUFModel]) -> Result<SplitSet> {
     let (engram_shard, engram) = engram.unzip();
     check_nextn_allowlist(&all, &meta)?;
     check_shapes_of(&all, &meta)?;
-    // An unmapped or extra name is refused by name, sorted (as `verify_no_unmapped_tensors`).
-    let mut unmapped: Vec<String> = all
-        .iter()
-        .filter(|t| map_gguf_tensor(&t.name, &meta).is_none())
-        .map(|t| t.name.clone())
-        .collect();
-    if !unmapped.is_empty() {
-        unmapped.sort();
-        return Err(refuse(format!(
-            "{} unmapped or extra tensor(s) outside the {GGUF_ARCH} layout: {}",
-            unmapped.len(),
-            unmapped.join(", ")
-        )));
-    }
+    refuse_unmapped(&all, &meta)?;
+    let unmapped = Vec::new();
     Ok(SplitSet {
         meta,
         engram_shard,
