@@ -16,6 +16,10 @@
 //! implemented: [`read_bam`] returns the stored `cigar` and `CG` auxiliary bytes as
 //! written, and [`write_bam`] refuses records with more than `u16::MAX` CIGAR ops
 //! via [`BamError::TooLarge`].
+//!
+//! [`parse_aux`] validates auxiliary type codes and SAMv1 §1.5 value syntax for `A`,
+//! `H`, and `Z`; two-byte tag-name syntax (`[A-Za-z][A-Za-z0-9]`) and duplicate-tag
+//! uniqueness are left to callers.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -133,7 +137,7 @@ pub enum BamError {
     /// Query-consuming CIGAR operations do not sum to `l_seq`.
     CigarSeqMismatch {
         /// Sum of query-consuming CIGAR op lengths (`M`/`I`/`S`/`=`/`X`).
-        cigar_len: usize,
+        cigar_len: u64,
         /// Number of sequence bases (`l_seq`).
         seq_len: usize,
     },
@@ -151,9 +155,9 @@ pub enum BamError {
         /// The offending byte.
         byte: u8,
     },
-    /// An auxiliary `A` or `H` value violates SAMv1 §1.5 syntax.
+    /// An auxiliary `A`, `H`, or `Z` value violates SAMv1 §1.5 syntax.
     InvalidAuxValue {
-        /// Which auxiliary type failed (`aux A` or `aux H`).
+        /// Which auxiliary type failed (`aux A`, `aux H`, or `aux Z`).
         field: &'static str,
     },
 }
@@ -335,7 +339,9 @@ impl BamRecord {
     ///
     /// # Errors
     ///
-    /// Returns [`BamError`] for an unknown type code or a value that runs past the end.
+    /// Returns [`BamError::AuxType`] for an unknown type code, [`BamError::InvalidAuxValue`]
+    /// for a malformed `A`, `H`, or `Z` value, and [`BamError::Truncated`] or
+    /// [`BamError::MissingNul`] for a value that runs past the end.
     pub fn aux_fields(&self) -> Result<Vec<AuxField>, BamError> {
         parse_aux(&self.aux)
     }
@@ -450,7 +456,8 @@ impl<R: Read> BamReader<R> {
 }
 
 /// Whole-buffer `Write` adapter that writes one complete BGZF-framed BAM file
-/// (with its EOF block) to `W` and consumes itself so a sink cannot be written twice.
+/// (with its EOF block) to `W` and consumes itself so one [`BamWriter`] instance
+/// can only write once.
 pub struct BamWriter<W: Write> {
     inner: W,
 }
@@ -464,8 +471,9 @@ impl<W: Write> BamWriter<W> {
 
     /// Encodes `bam`, writes it to the stream, and returns the underlying writer.
     ///
-    /// Consuming `self` enforces at compile time that one [`BamWriter`] emits a
-    /// single well-formed BAM stream rather than concatenating two EOF-terminated files.
+    /// Consuming `self` enforces at compile time that one [`BamWriter`] instance
+    /// emits a single BAM stream; wrapping the returned `W` in a new [`BamWriter`]
+    /// is still possible if a caller intentionally constructs another writer.
     ///
     /// # Errors
     ///
@@ -481,8 +489,9 @@ impl<W: Write> BamWriter<W> {
 ///
 /// # Errors
 ///
-/// Returns [`BamError::AuxType`] for an unknown type code, and [`BamError::Truncated`]
-/// or [`BamError::MissingNul`] for a value that runs past the end of the data.
+/// Returns [`BamError::AuxType`] for an unknown type code, [`BamError::InvalidAuxValue`]
+/// for a malformed `A`, `H`, or `Z` value, and [`BamError::Truncated`] or
+/// [`BamError::MissingNul`] for a value that runs past the end of the data.
 pub fn parse_aux(bytes: &[u8]) -> Result<Vec<AuxField>, BamError> {
     let mut cur = Cursor::new(bytes);
     let mut fields = Vec::new();
@@ -640,12 +649,14 @@ fn validate_read_name(name: &str) -> Result<(), BamError> {
 }
 
 /// SAMv1 §1.4.6: when both CIGAR and SEQ are present, query-consuming ops
-/// (`M`/`I`/`S`/`=`/`X`) must sum to `l_seq`.
+/// (`M`/`I`/`S`/`=`/`X`) must sum to `l_seq`. Accumulated in `u64` because even
+/// `u16::MAX` ops of `MAX_CIGAR_LEN` (`~1.76e13`) fits far below `u64::MAX` on
+/// both 32-bit and 64-bit targets.
 fn validate_cigar_seq(cigar: &[CigarOp], seq_len: usize) -> Result<(), BamError> {
     if cigar.is_empty() || seq_len == 0 {
         return Ok(());
     }
-    let mut query_len = 0usize;
+    let mut query_len: u64 = 0;
     for op in cigar {
         if matches!(
             op.kind,
@@ -655,16 +666,10 @@ fn validate_cigar_seq(cigar: &[CigarOp], seq_len: usize) -> Result<(), BamError>
                 | CigarKind::SeqMatch
                 | CigarKind::SeqMismatch
         ) {
-            query_len =
-                query_len
-                    .checked_add(to_len(op.len))
-                    .ok_or(BamError::CigarSeqMismatch {
-                        cigar_len: usize::MAX,
-                        seq_len,
-                    })?;
+            query_len += u64::from(op.len);
         }
     }
-    if query_len == seq_len {
+    if u64::try_from(seq_len).ok() == Some(query_len) {
         Ok(())
     } else {
         Err(BamError::CigarSeqMismatch {
@@ -815,7 +820,13 @@ fn aux_value(cur: &mut Cursor<'_>, ty: u8) -> Result<AuxValue, BamError> {
         b'i' => AuxValue::Int32(cur.read_i32("aux i")?),
         b'I' => AuxValue::UInt32(cur.read_u32("aux I")?),
         b'f' => AuxValue::Float(f32::from_le_bytes(cur.array::<4>("aux f")?)),
-        b'Z' => AuxValue::Text(cur.nul_terminated("aux Z")?.to_vec()),
+        b'Z' => {
+            let text = cur.nul_terminated("aux Z")?;
+            if !text.iter().all(|b| (0x20..=0x7E).contains(b)) {
+                return Err(BamError::InvalidAuxValue { field: "aux Z" });
+            }
+            AuxValue::Text(text.to_vec())
+        }
         b'H' => {
             let hex = cur.nul_terminated("aux H")?;
             if hex.len() % 2 != 0 || !hex.iter().all(u8::is_ascii_hexdigit) {
@@ -1351,6 +1362,34 @@ mod tests {
                 field: "aux B array"
             })
         ));
+        // Exercise truncated aux tag/type and every scalar & B-array subtype truncation.
+        for bad in [
+            b"X".as_slice(),
+            b"XQ",
+            b"XQA",
+            b"XQc",
+            b"XQC",
+            b"XQs\x01",
+            b"XQS\x01",
+            b"XQi\x01",
+            b"XQI\x01",
+            b"XQf\x01",
+            b"XQH12",
+            b"XQB",
+            b"XQB\x63\x01",
+            b"XQBc\x01\0\0\0",
+            b"XQBC\x01\0\0\0",
+            b"XQBs\x01\0\0\0\x01",
+            b"XQBS\x01\0\0\0\x01",
+            b"XQBi\x01\0\0\0\x01",
+            b"XQBI\x01\0\0\0\x01",
+            b"XQBf\x01\0\0\0\x01",
+        ] {
+            assert!(
+                parse_aux(bad).is_err(),
+                "truncated aux {bad:?} must fail closed"
+            );
+        }
     }
 
     #[test]
@@ -1376,6 +1415,17 @@ mod tests {
             parse_payload(b"BAM\x01\0\0\0\0\x01\0"),
             Err(BamError::Truncated { field: "n_ref" })
         ));
+        // Prefix truncation across every byte of a 1-reference header must fail closed.
+        let hdr = payload_of(&Bam {
+            header: sample_header(),
+            records: vec![],
+        });
+        for cut in 0..hdr.len() {
+            assert!(
+                parse_payload(&hdr[..cut]).is_err(),
+                "truncated header of len {cut} must fail"
+            );
+        }
     }
 
     /// A header with one reference whose raw name bytes are `name`.
@@ -1761,6 +1811,23 @@ mod tests {
         assert!(matches!(
             write_bam(&bad_aux),
             Err(BamError::InvalidAuxValue { field: "aux H" })
+        ));
+        // Invalid Z (tab, newline, non-ASCII) refused on BOTH write and read.
+        bad_aux.records[0].aux = b"XZZa\tb\0".to_vec();
+        assert!(matches!(
+            write_bam(&bad_aux),
+            Err(BamError::InvalidAuxValue { field: "aux Z" })
+        ));
+        // BamWriter also propagates write_bam validation errors.
+        assert!(matches!(
+            BamWriter::new(Vec::new()).write_bam(&bad_aux),
+            Err(BamError::InvalidAuxValue { field: "aux Z" })
+        ));
+        let mut raw_bad_z = one_body();
+        raw_bad_z.extend_from_slice(b"XZZa\nb\0");
+        assert!(matches!(
+            parse_record(&raw_bad_z, 1),
+            Err(BamError::InvalidAuxValue { field: "aux Z" })
         ));
         let mut raw_bad_aux = one_body();
         raw_bad_aux.extend_from_slice(b"XIi\x01");
