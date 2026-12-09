@@ -371,6 +371,8 @@ pub mod qwen4_exp_attn;
 pub mod qwen4_exp_embed;
 pub mod qwen4_hc_cpu;
 pub mod qwen4_mtp_cpu;
+/// `qwen4` scale-sensitive parity metrics and the CPU reference MoE router (QWEN4-001 §4, §7.2, §7.4).
+pub mod qwen4_parity;
 pub mod qwen4_qsa_ref;
 #[cfg(feature = "server")]
 pub mod registry;
