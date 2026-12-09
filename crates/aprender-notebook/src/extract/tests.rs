@@ -156,7 +156,7 @@ record:
         ToolManifestSummary {
             name: "blender-render".into(),
             determinism: ExternalDeterminism::Bytes,
-            versions: ">=4.2, <4.3".into(),
+            versions: ">=4.0, <5.0".into(),
         },
         ToolManifestSummary {
             name: "ffmpeg-encode".into(),
@@ -171,10 +171,16 @@ record:
     ];
     let config = ComplyConfig {
         score_floor: 85,
-        external_allow: vec![ExternalAllow {
-            tool: "blender-render".into(),
-            versions: ">=4.2, <4.3".into(),
-        }],
+        external_allow: vec![
+            ExternalAllow {
+                tool: "blender-render".into(),
+                versions: ">=4.2, <4.3".into(),
+            },
+            ExternalAllow {
+                tool: "allow-only-tool".into(),
+                versions: ">=2.0".into(),
+            },
+        ],
         plugins: vec![],
     };
     let pinned_configs = BTreeMap::new();
@@ -336,7 +342,27 @@ record:
         &g,
         traj_subj,
         &nb_term("boundValue"),
-        Object::double(1.0e-6)
+        Object::Literal {
+            value: "1.0E-6".into(),
+            datatype: Some(XSD_DOUBLE.into()),
+        },
+    ));
+    // Orbit `alpha: 0.25` (p_1_0, first key alphabetically) emits canonical XSD double "2.5E-1"
+    let alpha_bnode = Subject::Blank("p_1_0".into());
+    assert!(has(
+        &g,
+        alpha_bnode.clone(),
+        &nb_term("key"),
+        Object::string("alpha")
+    ));
+    assert!(has(
+        &g,
+        alpha_bnode,
+        &nb_term("value"),
+        Object::Literal {
+            value: "2.5E-1".into(),
+            datatype: Some(XSD_DOUBLE.into()),
+        },
     ));
 
     // Tune step with list of references + MetricOutput with metricData resolved to eval input
@@ -430,9 +456,41 @@ record:
     ));
     assert!(has(
         &g,
-        blender_subj,
+        blender_subj.clone(),
         &nb_term("determinism"),
         Object::string("bytes")
+    ));
+    // Divergent manifest range vs allow-list range stay distinct predicates
+    assert!(has(
+        &g,
+        blender_subj.clone(),
+        &nb_term("versions"),
+        Object::string(">=4.0, <5.0"),
+    ));
+    assert!(has(
+        &g,
+        blender_subj,
+        &nb_term("allowedVersions"),
+        Object::string(">=4.2, <4.3"),
+    ));
+    let allow_only_subj = Subject::Iri(format!("{NB_NS}tool/allow-only-tool"));
+    assert!(has(
+        &g,
+        allow_only_subj.clone(),
+        RDF_TYPE,
+        Object::iri(nb_term("Tool")),
+    ));
+    assert!(has(
+        &g,
+        allow_only_subj.clone(),
+        RDF_TYPE,
+        Object::iri(nb_term("AllowedTool")),
+    ));
+    assert!(has(
+        &g,
+        allow_only_subj,
+        &nb_term("allowedVersions"),
+        Object::string(">=2.0"),
     ));
     assert!(has(
         &g,
@@ -515,6 +573,7 @@ steps:
     primitive: render.figure
     with:
       data: 42
+      kind: scatter
   - id: s3
     primitive: tune.merge
     with:
@@ -526,6 +585,15 @@ steps:
       note: "line1\nline2\r\t\"\\ \u0007"
       integrator: rk4
       sim_kind: ode
+  - id: s5
+    primitive: sim.ode
+    with:
+      integrator: rk4
+      sim_kind: ode
+    outputs:
+      - id: bad_fps
+        metric:
+          fps: "fast"
 "#;
     let nb = Notebook::from_yaml_str(nb_yaml).expect("draft nb");
     let reg = full_registry();
@@ -594,15 +662,73 @@ steps:
         Object::string("missing_step.missing_out"),
     ));
 
-    // Unresolved direct_bad, mixed_refs[1], non-string ref on s2 (42), non-string/non-ref list items on s3
-    let nt = g.to_ntriples();
-    assert!(nt.contains("\"missing.out\""));
-    assert!(nt.contains("\"ghost.out\""));
-    assert!(nt.contains("\"42\""));
-    assert!(nt.contains("\"123\""));
-    assert!(nt.contains("\"not_a_ref\""));
+    // Pinned config param (`config: inputs.cfg`, p_0_0) emits nb:Reference + nb:reads
+    let cfg_iri = format!("{nb_iri}/input/cfg");
+    let p_cfg = Subject::Blank("p_0_0".into());
+    assert!(has(
+        &g,
+        p_cfg.clone(),
+        RDF_TYPE,
+        Object::iri(nb_term("Reference"))
+    ));
+    assert!(has(
+        &g,
+        p_cfg,
+        &nb_term("reads"),
+        Object::iri(cfg_iri.clone())
+    ));
 
-    // External object-form `{ tool: custom-tool }` and direct lifted integrator/sim_kind
+    // Exact predicate assertions for every unresolved reference (never bare substring checks)
+    let p_direct_bad = Subject::Blank("p_0_1".into());
+    assert!(has(
+        &g,
+        p_direct_bad,
+        &nb_term("readsUnresolved"),
+        Object::string("missing.out"),
+    ));
+    let p_mixed = Subject::Blank("p_0_3".into());
+    assert!(has(
+        &g,
+        p_mixed.clone(),
+        &nb_term("reads"),
+        Object::iri(cfg_iri)
+    ));
+    assert!(has(
+        &g,
+        p_mixed,
+        &nb_term("readsUnresolved"),
+        Object::string("ghost.out"),
+    ));
+    let p_s2_data = Subject::Blank("p_1_0".into());
+    assert!(has(
+        &g,
+        p_s2_data,
+        &nb_term("readsUnresolved"),
+        Object::string("42"),
+    ));
+    // Non-sim step (`render.figure`) with `kind: scatter` must NOT emit nb:simKind
+    let s2_subj = Subject::Iri(format!("{nb_iri}/step/s2"));
+    assert!(!has(
+        &g,
+        s2_subj,
+        &nb_term("simKind"),
+        Object::string("scatter"),
+    ));
+    let p_s3_models = Subject::Blank("p_2_0".into());
+    assert!(has(
+        &g,
+        p_s3_models.clone(),
+        &nb_term("readsUnresolved"),
+        Object::string("123"),
+    ));
+    assert!(has(
+        &g,
+        p_s3_models,
+        &nb_term("readsUnresolved"),
+        Object::string("not_a_ref"),
+    ));
+
+    // External object-form `{ tool: custom-tool }` does NOT emit sim-only integrator/simKind
     let s4_subj = Subject::Iri(format!("{nb_iri}/step/s4"));
     assert!(has(
         &g,
@@ -610,15 +736,38 @@ steps:
         &nb_term("tool"),
         Object::iri(format!("{NB_NS}tool/custom-tool"))
     ));
-    assert!(has(
+    assert!(!has(
         &g,
         s4_subj.clone(),
         &nb_term("integrator"),
         Object::string("rk4")
     ));
-    assert!(has(&g, s4_subj, &nb_term("simKind"), Object::string("ode")));
+    assert!(!has(
+        &g,
+        s4_subj,
+        &nb_term("simKind"),
+        Object::string("ode")
+    ));
+
+    // sim.* step lifts direct integrator/sim_kind, and non-integer fps is preserved as literal
+    let s5_subj = Subject::Iri(format!("{nb_iri}/step/s5"));
+    assert!(has(
+        &g,
+        s5_subj.clone(),
+        &nb_term("integrator"),
+        Object::string("rk4")
+    ));
+    assert!(has(&g, s5_subj, &nb_term("simKind"), Object::string("ode")));
+    let bad_fps_out = Subject::Iri(format!("{nb_iri}/step/s5/output/bad_fps"));
+    assert!(has(
+        &g,
+        bad_fps_out,
+        &nb_term("fps"),
+        Object::string("fast")
+    ));
 
     // N-Triples literal escaping for \n, \r, \t, \", \\, and control char U+0007
+    let nt = g.to_ntriples();
     assert!(
         nt.contains(r#""line1\nline2\r\t\"\\ \u0007""#),
         "nt was:\n{nt}"
@@ -720,4 +869,28 @@ steps:
         &nb_term("kindKey"),
         Object::string("primitive")
     ));
+}
+
+#[test]
+fn xsd_double_canonical_lexical_forms_cover_finite_and_non_finite() {
+    let cases: &[(f64, &str)] = &[
+        (0.0, "0.0E0"),
+        (1.0, "1.0E0"),
+        (1.0e-6, "1.0E-6"),
+        (0.25, "2.5E-1"),
+        (1250.0, "1.25E3"),
+        (f64::NAN, "NaN"),
+        (f64::INFINITY, "INF"),
+        (f64::NEG_INFINITY, "-INF"),
+    ];
+    for &(input, expected) in cases {
+        assert_eq!(
+            Object::double(input),
+            Object::Literal {
+                value: expected.into(),
+                datatype: Some(XSD_DOUBLE.into()),
+            },
+            "xsd:double lexical form mismatch for {input:?}"
+        );
+    }
 }

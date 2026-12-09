@@ -89,13 +89,36 @@ impl Object {
         }
     }
 
-    /// Construct an `xsd:double` literal object using canonical lexical form.
+    /// Construct an `xsd:double` literal object using W3C XSD 1.1 canonical lexical form
+    /// (scientific notation with a decimal point, e.g. `1.0E-6`, or `NaN` / `INF` / `-INF`).
     #[must_use]
     pub fn double(value: f64) -> Self {
         Self::Literal {
-            value: value.to_string(),
+            value: format_xsd_double(value),
             datatype: Some(XSD_DOUBLE.into()),
         }
+    }
+}
+
+fn format_xsd_double(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".into();
+    }
+    if value.is_infinite() {
+        return if value.is_sign_positive() {
+            "INF"
+        } else {
+            "-INF"
+        }
+        .into();
+    }
+    let raw = format!("{value:E}");
+    let idx = raw.find('E').unwrap_or(raw.len());
+    let (mantissa, rest) = raw.split_at(idx);
+    if mantissa.contains('.') {
+        raw
+    } else {
+        format!("{mantissa}.0{rest}")
     }
 }
 
@@ -455,7 +478,8 @@ fn external_tool_name(step: &Step) -> Option<&str> {
 fn param_is_ref_like(spec: Option<&ParamSpec>, val: &Value) -> bool {
     if let Some(s) = spec {
         return s.ty == ParamType::Ref
-            || (s.ty == ParamType::List && s.items == Some(ParamType::Ref));
+            || (s.ty == ParamType::List && s.items == Some(ParamType::Ref))
+            || (s.ty == ParamType::Config && val.is_string());
     }
     match val {
         Value::String(s) => parse_ref(s).is_some(),
@@ -567,23 +591,29 @@ fn emit_lifted_params(
         g.insert(s_subj.clone(), nb_term("seed"), json_to_object(v));
     }
 
-    let integrator = step
-        .params
-        .get("integrator")
-        .and_then(Value::as_str)
-        .or_else(|| config_val.and_then(lift_config_integrator));
-    if let Some(name) = integrator {
-        g.insert(s_subj.clone(), nb_term("integrator"), Object::string(name));
-    }
+    let is_sim = step
+        .primitive
+        .as_deref()
+        .is_some_and(|p| p.starts_with("sim."));
+    if is_sim {
+        let integrator = step
+            .params
+            .get("integrator")
+            .and_then(Value::as_str)
+            .or_else(|| config_val.and_then(lift_config_integrator));
+        if let Some(name) = integrator {
+            g.insert(s_subj.clone(), nb_term("integrator"), Object::string(name));
+        }
 
-    let sim_kind = step
-        .params
-        .get("sim_kind")
-        .or_else(|| step.params.get("kind"))
-        .and_then(Value::as_str)
-        .or_else(|| config_val.and_then(lift_config_sim_kind));
-    if let Some(kind) = sim_kind {
-        g.insert(s_subj.clone(), nb_term("simKind"), Object::string(kind));
+        let sim_kind = step
+            .params
+            .get("sim_kind")
+            .or_else(|| step.params.get("kind"))
+            .and_then(Value::as_str)
+            .or_else(|| config_val.and_then(lift_config_sim_kind));
+        if let Some(kind) = sim_kind {
+            g.insert(s_subj.clone(), nb_term("simKind"), Object::string(kind));
+        }
     }
 }
 
@@ -703,12 +733,8 @@ fn emit_output_fields(
                 );
             }
         }
-        if let Some(fps) = metric.get("fps").and_then(Value::as_i64) {
-            g.insert(
-                o_subj.clone(),
-                nb_term("fps"),
-                Object::integer(i128::from(fps)),
-            );
+        if let Some(fps) = metric.get("fps") {
+            g.insert(o_subj.clone(), nb_term("fps"), json_to_object(fps));
         }
     }
 }
@@ -793,7 +819,11 @@ fn extract_tools(
             let subj = Subject::Iri(tool_iri(&allow.tool));
             g.insert(subj.clone(), RDF_TYPE, Object::iri(nb_term("Tool")));
             g.insert(subj.clone(), RDF_TYPE, Object::iri(nb_term("AllowedTool")));
-            g.insert(subj, nb_term("versions"), Object::string(&allow.versions));
+            g.insert(
+                subj,
+                nb_term("allowedVersions"),
+                Object::string(&allow.versions),
+            );
         }
     }
 }
@@ -807,10 +837,7 @@ fn json_to_object(val: &Value) -> Object {
             } else if let Some(u) = n.as_u64() {
                 Object::integer(i128::from(u))
             } else {
-                Object::Literal {
-                    value: n.to_string(),
-                    datatype: Some(XSD_DOUBLE.into()),
-                }
+                Object::double(n.as_f64().unwrap_or(f64::NAN))
             }
         }
         Value::String(s) => Object::string(s),
