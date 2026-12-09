@@ -1,4 +1,4 @@
-//! APR-NB-001 declarative notebook core (Slices 1 to 4).
+//! APR-NB-001 declarative notebook core (Slices 1 to 5).
 //!
 //! Spec: `docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md`, Part II.
 //!
@@ -18,7 +18,9 @@
 //! - [`report`]: canonical-JSON and text renderings of plans, runs, verifications and shape
 //!   reports, each ending in its `apr` exit code (Slice 3);
 //! - [`audit`]: `lint`, `score`, `comply` and strict `apr-notebook.toml` parsing (Slice 4;
-//!   Part II, Section 8).
+//!   Part II, Section 8);
+//! - [`extract`]: RDF / canonical N-Triples graph extraction for ontology shapes (Slice 5;
+//!   Part IV, Section 4).
 //!
 //! The `apr notebook` CLI is a later slice.
 
@@ -27,6 +29,7 @@
 pub mod audit;
 pub mod blob;
 pub mod engine;
+pub mod extract;
 pub mod hash;
 pub mod jcs;
 pub mod manifest;
@@ -43,6 +46,10 @@ pub use audit::{
 };
 pub use blob::{BlobError, BlobStore};
 pub use engine::{Engine, EngineError, Handlers, Primitive, RunEnv, RunRecord, VerifyReport};
+pub use extract::{
+    extract_graph, ContractCheck, ExtractInput, ExtractedGraph, Object, Subject,
+    ToolManifestSummary, Triple, NB_NS, RDF_NS, XSD_NS,
+};
 pub use manifest::{ParamType, PrimitiveManifest, Registry};
 pub use record::{verify_chain, ChainError, ChainWriter, RecordLine};
 pub use report::{exit_line, exit_name, ErrorReport, Report};
