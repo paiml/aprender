@@ -175,6 +175,10 @@ impl Qwen4SplitReader {
 
     /// Open a canonical Qwen4-35B-A3B split set at `requested_ctx`.
     ///
+    /// **Returns `Err` for every input until ticket 8324 lands.** [`validate_split_set`] refuses
+    /// the canonical profile's MTP tensor, so no set, canonical or not, reaches `Ok` on this path.
+    /// The tests cover the refusals, not a success.
+    ///
     /// Runs the QWEN4-001 gates first: the 32K context bound and the canonical header
     /// profile, verified on shard 0 by [`verify_qwen4_a3b_gguf`]. It then runs the qwen4exp
     /// split validation ([`validate_split_set`]: numbering, tensor count, duplicates, MTP
@@ -349,15 +353,17 @@ fn unzip_shards(shards: Vec<Shard>) -> (Vec<PathBuf>, Vec<u64>, Vec<GGUFModel>) 
 /// prefix then doubles until the header parses, up to [`MAX_HEADER_BYTES`].
 fn read_shard_header(path: &Path) -> Result<(u64, GGUFModel)> {
     read_shard_header_with(path, HEADER_PROBE_BYTES, MAX_HEADER_BYTES)
+        .map(|(file_len, model, _)| (file_len, model))
 }
 
 /// [`read_shard_header`] with the first probe and the ceiling as parameters, so the growth and
-/// the over-ceiling refusal can be tested at small sizes.
+/// the over-ceiling refusal can be tested at small sizes. Also returns the length of the prefix
+/// that finally parsed, which is the number of bytes read from the file for the header.
 fn read_shard_header_with(
     path: &Path,
     first_probe: u64,
     max_header: u64,
-) -> Result<(u64, GGUFModel)> {
+) -> Result<(u64, GGUFModel, u64)> {
     let mut file = File::open(path).map_err(|e| io_refuse("open", path, &e))?;
     let file_len = file
         .metadata()
@@ -386,7 +392,7 @@ fn read_shard_header_with(
     loop {
         let bytes = read_prefix(&mut file, path, probe)?;
         match GGUFModel::from_bytes(&bytes) {
-            Ok(model) => return Ok((file_len, model)),
+            Ok(model) => return Ok((file_len, model, probe)),
             Err(_) if probe < ceiling => probe = probe.saturating_mul(2).clamp(1, ceiling),
             Err(e) => {
                 return Err(refuse(format!(
@@ -457,6 +463,15 @@ fn check_one_shard<'a>(
         return Err(refuse(format!(
             "split.tensors.count disagrees: shard 0 declares {declared} but shard {idx} declares {tensors_declared}"
         )));
+    }
+    let mut this_shard: HashSet<&'a str> = HashSet::new();
+    for t in &m.tensors {
+        if !this_shard.insert(t.name.as_str()) {
+            return Err(refuse(format!(
+                "tensor {} appears twice in shard {idx}",
+                t.name
+            )));
+        }
     }
     for t in &m.tensors {
         if !seen.insert(t.name.as_str()) {
@@ -776,9 +791,25 @@ mod tests {
         kvs
     }
 
-    /// A two-shard canonical A3B set. Shard 0 holds the header and `token_embd.weight`; shard 1
-    /// holds `blk.40.nextn.eh_proj.weight`, the one MTP layer, when `with_mtp` is set. Tensor
-    /// data is empty: the gates read the header, and no open reaches the payload.
+    /// Make `path` exactly long enough for the one tensor `spec` (at offset 0 of the data
+    /// region starting at `data_start`), without writing its bytes: the file is sparse, so the
+    /// payload reads as zeros and costs no disk. The index needs the bytes to exist, not their
+    /// content.
+    fn size_payload(path: &Path, data_start: u64, spec: &Spec) {
+        let len = data_start + tensor_byte_len(spec.qtype, &spec.dims).expect("fixture byte len");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open shard for sizing")
+            .set_len(len)
+            .expect("size sparse payload");
+    }
+
+    /// A two-shard canonical A3B set. Shard 0 holds the header and `token_embd.weight`, an F16
+    /// `[2048, 248320]` tensor of about 1 GB; shard 1 holds `blk.40.nextn.eh_proj.weight`, the
+    /// one MTP layer, when `with_mtp` is set. Each tensor's payload is sized sparsely to its
+    /// exact byte length, so the index's truncation check sees a whole payload and no open
+    /// writes or reads one.
     fn write_canonical_set(
         dir: &TempDir,
         context_length: Option<u32>,
@@ -788,27 +819,30 @@ mod tests {
         let p0 = dir.file("split-00001-of-00002.gguf");
         let p1 = dir.file("split-00002-of-00002.gguf");
         let total: u32 = if with_mtp { 2 } else { 1 };
-        write_gguf(
+        let token = Spec {
+            name: "token_embd.weight",
+            qtype: 1,
+            dims: vec![2048, 248_320],
+            data: Vec::new(),
+        };
+        let d0 = write_gguf(
             &p0,
             &canonical_shard0_kvs(total, context_length, heads),
-            &[Spec {
-                name: "token_embd.weight",
-                qtype: 1,
-                dims: vec![2048, 248_320],
-                data: Vec::new(),
-            }],
+            std::slice::from_ref(&token),
         );
-        let mtp: Vec<Spec> = if with_mtp {
-            vec![Spec {
+        size_payload(&p0, d0, &token);
+        if with_mtp {
+            let mtp = Spec {
                 name: "blk.40.nextn.eh_proj.weight",
                 qtype: 0,
                 dims: vec![4096, 2048],
                 data: Vec::new(),
-            }]
+            };
+            let d1 = write_gguf(&p1, &split_kvs(1, 2, total), std::slice::from_ref(&mtp));
+            size_payload(&p1, d1, &mtp);
         } else {
-            Vec::new()
-        };
-        write_shard(&p1, 1, 2, total, &mtp);
+            write_shard(&p1, 1, 2, total, &[]);
+        }
         (p0, p1)
     }
 
@@ -997,6 +1031,86 @@ mod tests {
         let err = Qwen4SplitReader::open(&[p0, p1]).expect_err("duplicate refused");
         assert!(err.to_string().contains("a.f32"), "named: {err}");
         assert!(err.to_string().contains("more than one shard"), "{err}");
+        assert!(!err.to_string().contains("appears twice"), "{err}");
+    }
+
+    /// The same name twice in ONE shard is reported as such, not as a cross-shard duplicate.
+    #[test]
+    fn refuses_a_tensor_name_twice_within_one_shard_as_twice_in_that_shard() {
+        let dir = TempDir::new("duplicate-one-shard");
+        let p = dir.file("s0.gguf");
+        write_shard(
+            &p,
+            0,
+            1,
+            2,
+            &[
+                Spec {
+                    name: "a.f32",
+                    qtype: 0,
+                    dims: vec![4],
+                    data: pattern(1, 16),
+                },
+                Spec {
+                    name: "a.f32",
+                    qtype: 0,
+                    dims: vec![4],
+                    data: pattern(2, 16),
+                },
+            ],
+        );
+        let err = Qwen4SplitReader::open(&[p]).expect_err("same-shard duplicate refused");
+        assert!(err.to_string().contains("a.f32"), "named: {err}");
+        assert!(
+            err.to_string().contains("appears twice in shard 0"),
+            "{err}"
+        );
+        assert!(!err.to_string().contains("more than one shard"), "{err}");
+    }
+
+    #[test]
+    fn refuses_a_gguf_version_other_than_v2_or_v3() {
+        let dir = TempDir::new("version");
+        let p = dir.file("v.gguf");
+        write_shard(
+            &p,
+            0,
+            1,
+            1,
+            &[Spec {
+                name: "t.f32",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(1, 16),
+            }],
+        );
+        let good = fs::read(&p).expect("read");
+        for bad in [1u32, 4] {
+            let mut bytes = good.clone();
+            bytes[4..8].copy_from_slice(&bad.to_le_bytes());
+            let path = dir.file(&format!("v{bad}.gguf"));
+            fs::write(&path, &bytes).expect("write");
+            let err = Qwen4SplitReader::open(&[path]).expect_err("version refused");
+            assert!(
+                err.to_string()
+                    .contains(&format!("unsupported GGUF version {bad}")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_a_file_shorter_than_a_gguf_header() {
+        let dir = TempDir::new("short-file");
+        for (tag, bytes) in [("empty", Vec::new()), ("five", b"GGUF\x03".to_vec())] {
+            let p = dir.file(&format!("{tag}.gguf"));
+            fs::write(&p, &bytes).expect("write");
+            let err = Qwen4SplitReader::open(&[p]).expect_err("short file refused");
+            assert!(
+                err.to_string().contains("shorter than a GGUF header"),
+                "{tag}: {err}"
+            );
+        }
     }
 
     #[test]
@@ -1235,10 +1349,77 @@ mod tests {
                 data: pattern(1, 16),
             }],
         );
-        let (len, model) =
+        let (len, model, _) =
             read_shard_header_with(&p, 16, 1 << 20).expect("doubling reaches the header");
         assert_eq!(len, fs::metadata(&p).expect("stat").len());
         assert_eq!(model.tensors.len(), 1);
+    }
+
+    /// The central bound: the header of a shard whose payload is far larger than the probe is
+    /// parsed from a prefix. The file is 1 GiB (sparse), the probe starts at 64 bytes, and the
+    /// header is a few hundred bytes. The parse must succeed and the prefix that parsed must be
+    /// a small fraction of the file, so no payload byte was needed.
+    #[test]
+    fn header_parses_from_a_prefix_when_the_payload_dwarfs_the_probe() {
+        const ONE_GIB: u64 = 1 << 30;
+        let dir = TempDir::new("prefix-only");
+        let p = dir.file("big-payload.gguf");
+        let spec = Spec {
+            name: "t.f32",
+            qtype: 0,
+            dims: vec![4],
+            data: pattern(1, 16),
+        };
+        let data_start = write_gguf(&p, &split_kvs(0, 1, 1), std::slice::from_ref(&spec));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .expect("open")
+            .set_len(ONE_GIB)
+            .expect("extend payload sparsely");
+        let (len, model, prefix) =
+            read_shard_header_with(&p, 64, MAX_HEADER_BYTES).expect("header parses from a prefix");
+        assert_eq!(len, ONE_GIB);
+        assert_eq!(model.tensors.len(), 1);
+        assert!(
+            data_start <= 1024 && prefix <= 1024,
+            "header parsed from a {prefix}-byte prefix; the payload starts at {data_start}"
+        );
+        assert!(
+            prefix < len / 1024,
+            "prefix {prefix} is not a small fraction of {len}"
+        );
+    }
+
+    /// The same bound through the generic `open` path, which uses the real 1 MiB first probe:
+    /// a 1 GiB sparse shard opens, its one tensor is indexed at its exact offset, and the tensor
+    /// is still readable from its bytes.
+    #[test]
+    fn open_indexes_a_one_gib_shard_without_reading_its_payload() {
+        const ONE_GIB: u64 = 1 << 30;
+        let dir = TempDir::new("open-one-gib");
+        let p = dir.file("big-payload.gguf");
+        let spec = Spec {
+            name: "t.f32",
+            qtype: 0,
+            dims: vec![4],
+            data: pattern(7, 16),
+        };
+        let data_start = write_gguf(&p, &split_kvs(0, 1, 1), std::slice::from_ref(&spec));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .expect("open")
+            .set_len(ONE_GIB)
+            .expect("extend payload sparsely");
+        let r = Qwen4SplitReader::open(std::slice::from_ref(&p)).expect("1 GiB shard opens");
+        assert_eq!(r.shard_file_len(0), Some(ONE_GIB));
+        let loc = r.locate("t.f32").expect("indexed");
+        assert_eq!(
+            (loc.shard_index, loc.file_offset, loc.byte_len),
+            (0, data_start, 16)
+        );
+        assert_eq!(r.read_tensor_bytes("t.f32").expect("bytes"), pattern(7, 16));
     }
 
     #[test]
@@ -1273,6 +1454,145 @@ mod tests {
         let r = Qwen4SplitReader::open(&[p0, p1]).expect("opens");
         assert!(r.read_tensor_bytes("no.such.tensor").is_err());
         assert!(r.locate("no.such.tensor").is_none());
+    }
+
+    #[test]
+    fn read_at_refuses_an_out_of_range_shard_index() {
+        let dir = TempDir::new("read-at-index");
+        let (p0, p1, _, _) = write_two_shards(&dir);
+        let r = Qwen4SplitReader::open(&[p0, p1]).expect("opens");
+        let err = r.read_at(2, 0, 1).expect_err("only shards 0 and 1 exist");
+        assert!(
+            err.to_string().contains("shard index 2 is out of range"),
+            "{err}"
+        );
+    }
+
+    /// A shard that shrinks after it was opened: the read runs past the end and is refused by
+    /// name, not returned short.
+    #[test]
+    fn read_at_refuses_a_short_read_when_the_shard_shrank_after_open() {
+        let dir = TempDir::new("read-at-short");
+        let (p0, p1, _, _) = write_two_shards(&dir);
+        let r = Qwen4SplitReader::open(&[p0, p1.clone()]).expect("opens");
+        let len = fs::metadata(&p1).expect("stat").len();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&p1)
+            .expect("open")
+            .set_len(len - 1)
+            .expect("truncate after open");
+        let err = r.read_tensor_bytes("c.q8").expect_err("short read refused");
+        assert!(
+            err.to_string().contains("short or failed read from"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn read_at_refuses_a_shard_that_is_gone_after_open_and_an_unseekable_offset() {
+        let dir = TempDir::new("read-at-gone");
+        let (p0, p1, _, _) = write_two_shards(&dir);
+        let r = Qwen4SplitReader::open(&[p0, p1.clone()]).expect("opens");
+        fs::remove_file(&p1).expect("remove shard 1");
+        let gone = r
+            .read_tensor_bytes("c.q8")
+            .expect_err("missing shard refused");
+        assert!(gone.to_string().contains("open "), "{gone}");
+        assert!(gone.to_string().contains("qwen4-split"), "{gone}");
+        let unseekable = r.read_at(0, u64::MAX, 1).expect_err("offset past i64::MAX");
+        assert!(unseekable.to_string().contains("seek in"), "{unseekable}");
+    }
+
+    /// The element count fits in `u64` but the byte count does not: `2^62` F32 elements are
+    /// `2^64` bytes. This reaches the byte-count refusal, not the element-count one.
+    #[test]
+    fn tensor_byte_len_refuses_a_byte_count_that_overflows_when_the_element_count_fits() {
+        let elements = 1u64 << 62;
+        let err = tensor_byte_len(0, &[elements]).expect_err("bytes overflow");
+        assert!(
+            err.to_string()
+                .contains("byte length of F32 tensor overflows u64"),
+            "{err}"
+        );
+        assert!(!err.to_string().contains("element count"), "{err}");
+    }
+
+    /// `locate_tensor` refuses an offset that overflows and an end that overflows, by name.
+    #[test]
+    fn locate_tensor_refuses_an_offset_overflow_and_an_end_overflow() {
+        let dir = TempDir::new("locate-overflow");
+        let p = dir.file("s.gguf");
+        write_shard(
+            &p,
+            0,
+            1,
+            1,
+            &[Spec {
+                name: "t.f32",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(1, 16),
+            }],
+        );
+        let mut model = read_shard_header(&p).expect("header").1;
+        let mut t = model.tensors.remove(0);
+        t.offset = u64::MAX;
+        let err = locate_tensor(0, u64::MAX, 1, &t).expect_err("offset overflows");
+        assert!(
+            err.to_string().contains("t.f32 offset overflows u64"),
+            "{err}"
+        );
+        t.offset = 0;
+        let err = locate_tensor(0, u64::MAX, u64::MAX - 8, &t).expect_err("end overflows");
+        assert!(err.to_string().contains("t.f32 end overflows u64"), "{err}");
+    }
+
+    /// The canonical set's tensors are indexed on the generic `open` path, which does not check
+    /// the qwen4exp header. The 1 GB token table and the MTP tensor are indexed at their exact
+    /// byte lengths.
+    #[test]
+    fn open_indexes_the_canonical_set_on_the_generic_path() {
+        let dir = TempDir::new("canonical-generic");
+        let (p0, p1) = write_canonical_set(&dir, Some(4096), 16, true);
+        let r = Qwen4SplitReader::open(&[p0.clone(), p1.clone()]).expect("canonical set opens");
+        assert!(
+            r.split_set().is_none(),
+            "generic open carries no qwen4exp set"
+        );
+        let token_len = tensor_byte_len(1, &[2048, 248_320]).expect("F16 token table");
+        let token = r.locate("token_embd.weight").expect("token table indexed");
+        assert_eq!((token.shard_index, token.byte_len), (0, token_len));
+        assert_eq!(
+            r.shard_file_len(0),
+            Some(fs::metadata(&p0).expect("stat").len())
+        );
+        let mtp = r
+            .locate("blk.40.nextn.eh_proj.weight")
+            .expect("MTP tensor indexed");
+        assert_eq!((mtp.shard_index, mtp.byte_len), (1, 4096 * 2048 * 4));
+    }
+
+    /// Truncating the canonical token table by one byte is refused by tensor name on the
+    /// generic `open` path, so the truncation check is exercised on the real fixture size.
+    #[test]
+    fn open_refuses_a_canonical_shard_truncated_inside_the_token_table() {
+        let dir = TempDir::new("canonical-truncated");
+        let (p0, p1) = write_canonical_set(&dir, Some(4096), 16, true);
+        let len = fs::metadata(&p0).expect("stat").len();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&p0)
+            .expect("open")
+            .set_len(len - 1)
+            .expect("truncate by one byte");
+        let err = Qwen4SplitReader::open(&[p0, p1]).expect_err("truncated token table refused");
+        assert!(
+            err.to_string()
+                .contains("tensor token_embd.weight ends at byte"),
+            "{err}"
+        );
+        assert!(err.to_string().contains("truncated payload"), "{err}");
     }
 
     /// Every `open_qwen4_a3b` test shares this rule: `open_qwen4_a3b` cannot return `Ok` for any
