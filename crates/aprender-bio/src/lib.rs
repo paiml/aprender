@@ -24,6 +24,7 @@ pub mod sequence_distance;
 pub mod tbi;
 pub mod variant_dosage;
 pub mod vcf;
+pub mod zlib;
 
 #[cfg(test)]
 mod golden_manifest_tests;
