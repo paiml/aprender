@@ -79,21 +79,23 @@ impl AuthGate {
     }
 
     /// Pure core of [`Self::try_from_config_and_env`]. An explicit `--api-key`
-    /// flag overrides `APR_API_KEY_HASH` and `APR_API_KEY`; an empty flag
-    /// (`Some("")`) fails closed rather than falling open.
+    /// flag overrides `APR_API_KEY_HASH` and `APR_API_KEY`; an empty or
+    /// whitespace-only flag (`Some("")`, `Some("   ")`) fails closed rather
+    /// than falling open.
     ///
     /// # Errors
     ///
-    /// Returns the reason when `flag_key` is `Some("")`, or when `flag_key` is
-    /// `None` and `env_hash` is set, non-empty, and not a SHA-256 hex digest.
+    /// Returns the reason when `flag_key` is `Some(k)` with `k.trim().is_empty()`,
+    /// or when `flag_key` is `None` and `env_hash` is set, non-empty, and not a
+    /// SHA-256 hex digest.
     pub fn from_flag_and_values(
         flag_key: Option<&str>,
         env_hash: Option<&str>,
         env_plain: Option<&str>,
     ) -> Result<Self, &'static str> {
         if let Some(key) = flag_key {
-            if key.is_empty() {
-                return Err("--api-key must not be empty");
+            if key.trim().is_empty() {
+                return Err("--api-key must not be empty or whitespace-only");
             }
             return Ok(Self::from_plain_key(key));
         }
@@ -421,21 +423,22 @@ mod tests {
             "Debug must never leak plaintext api_key: {dbg}"
         );
 
-        // Empty --api-key "" fails closed even when env vars are set or absent.
-        assert_eq!(
-            AuthGate::from_flag_and_values(Some(""), None, None).unwrap_err(),
-            "--api-key must not be empty"
-        );
-        assert_eq!(
-            AuthGate::from_flag_and_values(Some(""), Some(&other_hash), Some("env-secret"))
-                .unwrap_err(),
-            "--api-key must not be empty"
-        );
-        // from_config_and_env fails closed to deny_all on empty flag.
-        let deny = AuthGate::from_config_and_env(Some(""));
-        assert!(deny.is_enabled());
-        assert!(!deny.check_headers(Some("Bearer "), None));
-        assert!(!deny.check_headers(None, Some("")));
+        // Empty or whitespace-only --api-key fails closed even when env vars are set or absent.
+        for bad in ["", "   ", "\t\n"] {
+            assert_eq!(
+                AuthGate::from_flag_and_values(Some(bad), None, None).unwrap_err(),
+                "--api-key must not be empty or whitespace-only"
+            );
+            assert_eq!(
+                AuthGate::from_flag_and_values(Some(bad), Some(&other_hash), Some("env-secret"))
+                    .unwrap_err(),
+                "--api-key must not be empty or whitespace-only"
+            );
+            let deny = AuthGate::from_config_and_env(Some(bad));
+            assert!(deny.is_enabled());
+            assert!(!deny.check_headers(Some("Bearer "), None));
+            assert!(!deny.check_headers(None, Some(bad)));
+        }
 
         // None flag falls through to env precedence (hash > plain > disabled).
         let env_only = AuthGate::from_flag_and_values(None, None, Some("env-secret"))
