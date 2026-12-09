@@ -76,8 +76,8 @@ codes:
     format_or_kernel: sam
     exit_code: 4
     status: implemented
-    reason: a clip operation is in a position the reader rejects (handwritten)
-    planted_defect: a hard clip between two match operations
+    reason: H is not at either end, or S is not next to an end (handwritten)
+    planted_defect: a hard clip between two match operations (2M1H2M)
   - code: SAM_QUAL_WITHOUT_SEQ
     format_or_kernel: sam
     exit_code: 4
@@ -88,8 +88,8 @@ codes:
     format_or_kernel: sam
     exit_code: 4
     status: implemented
-    reason: TLEN field is not a valid template length (handwritten)
-    planted_defect: TLEN that does not parse as an integer
+    reason: TLEN does not parse as a signed 32-bit integer in [-2147483647, 2147483647] (handwritten)
+    planted_defect: TLEN -2147483648 (or non-integer 1.5)
   - code: SAM_NOT_ROUNDTRIP
     format_or_kernel: sam
     exit_code: 15
@@ -122,8 +122,8 @@ codes:
     format_or_kernel: fastq
     exit_code: 4
     status: implemented
-    reason: the third line does not begin with +
-    planted_defect: "- in place of +"
+    reason: the third line is neither a bare + nor + followed by the header name (handwritten)
+    planted_defect: "+other after @r1 (or - in place of +)"
 
   # ---- GFF3 (crates/aprender-bio/src/gff.rs) ----
   - code: GFF_END_BEFORE_START

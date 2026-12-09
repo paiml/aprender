@@ -45,6 +45,11 @@ check_abnf() {
     function flush() {
       if (cur == "") return
       nr++; rname[nr] = cur; rbody[nr] = body
+      t = body; gsub(/"[^"]*"/, "", t)
+      rpo = gsub(/\(/, "", t); rpc = gsub(/\)/, "", t)
+      rbo = gsub(/\[/, "", t); rbc = gsub(/\]/, "", t)
+      if (rpo != rpc) print "unbalanced parentheses in " F " (rule " cur "): " rpo " open, " rpc " close"
+      if (rbo != rbc) print "unbalanced brackets in " F " (rule " cur "): " rbo " open, " rbc " close"
       cur = ""; body = ""
     }
     {
@@ -57,9 +62,6 @@ check_abnf() {
       }
       t = s
       if (gsub(/"/, "", t) % 2 == 1) print "unbalanced quotes in " F " line " NR
-      t = s; gsub(/"[^"]*"/, "", t)
-      po += gsub(/\(/, "", t); pc += gsub(/\)/, "", t)
-      bo += gsub(/\[/, "", t); bc += gsub(/\]/, "", t)
       if (s ~ /^[ \t]*$/) next
       if (s ~ /^[A-Za-z][A-Za-z0-9-]*[ \t]*=/) {
         flush()
@@ -88,8 +90,6 @@ check_abnf() {
           b = substr(b, RSTART + RLENGTH)
         }
       }
-      if (po != pc) print "unbalanced parentheses in " F ": " po " open, " pc " close"
-      if (bo != bc) print "unbalanced brackets in " F ": " bo " open, " bc " close"
     }
   ' "$file")"
   while IFS= read -r m; do
@@ -119,10 +119,15 @@ check_lenient() {
 }
 
 # src_emits_code SRC CODE: return 0 iff CODE appears as an exact quoted string literal
-# ("CODE" or "BIO_ERR_CODE") in non-comment Rust code under SRC (no substring or comment match).
+# ("CODE" or "BIO_ERR_CODE") in non-comment, non-#[cfg(test)] Rust code under SRC.
+# Strips // outside string literals and /* ... */ block comments, and stops scanning
+# a file once #[cfg(test)] begins so test-only assertions do not satisfy implemented codes.
 src_emits_code() {
   local src=$1 code=$2
   local rs_files=()
+  if [ -z "$src" ] || [ ! -d "$src" ]; then
+    return 1
+  fi
   shopt -s nullglob
   rs_files=("$src"/*.rs "$src"/*/*.rs)
   shopt -u nullglob
@@ -130,10 +135,31 @@ src_emits_code() {
     return 1
   fi
   awk -v pat="\"(BIO_ERR_)?${code}[\" :]" '
+    FNR == 1 { in_block = 0; in_test = 0 }
+    in_test { next }
+    /^[ \t]*#\[cfg\(test\)\]/ { in_test = 1; next }
     {
-      line = $0
-      sub(/\/\/.*$/, "", line)
-      if (line ~ pat) { found = 1; exit 0 }
+      out = ""; inq = 0; esc = 0; n = length($0); i = 1
+      while (i <= n) {
+        c = substr($0, i, 1)
+        c2 = (i < n) ? substr($0, i, 2) : ""
+        if (in_block) {
+          if (c2 == "*/") { in_block = 0; i += 2; continue }
+          i++; continue
+        }
+        if (inq) {
+          out = out c
+          if (esc) { esc = 0 }
+          else if (c == "\\") { esc = 1 }
+          else if (c == "\"") { inq = 0 }
+          i++; continue
+        }
+        if (c2 == "//") break
+        if (c2 == "/*") { in_block = 1; i += 2; continue }
+        if (c == "\"") { inq = 1; out = out c; i++; continue }
+        out = out c; i++
+      }
+      if (out ~ pat) { found = 1; exit 0 }
     }
     END { exit(found ? 0 : 1) }
   ' "${rs_files[@]}"
@@ -169,8 +195,10 @@ check_refusals() {
       implemented|planned) ;;
       *) fail "invalid status for $row_code: '$row_status'" ;;
     esac
-    if [ "$row_status" = implemented ] && [ -n "$SRC" ]; then
-      if ! src_emits_code "$SRC" "$row_code"; then
+    if [ "$row_status" = implemented ]; then
+      if [ -z "$SRC" ]; then
+        fail "empty --src cannot verify implemented code $row_code"
+      elif ! src_emits_code "$SRC" "$row_code"; then
         fail "implemented code $row_code not emitted as string literal in source $SRC"
       fi
     fi
@@ -293,9 +321,14 @@ self_test() {
   expect "implemented code absent from source" 1 "not emitted as string literal in source" --dir "$base" --src "$tmp/emptysrc"
 
   mkdir -p "$tmp/prefixsrc"
-  printf '// "SAM_INVALID_TAG"\nconst X: &str = "BIO_ERR_SAM_INVALID_TAG_VALUE";\n' >"$tmp/prefixsrc/fake.rs"
+  printf '// "SAM_INVALID_TAG"\n/* "SAM_INVALID_TAG" */\nconst X: &str = "BIO_ERR_SAM_INVALID_TAG_VALUE";\n#[cfg(test)]\nmod tests { const T: &str = "SAM_INVALID_TAG"; }\n' >"$tmp/prefixsrc/fake.rs"
   d="$(fresh prefix-only)"; printf 'codes:\n  - code: SAM_INVALID_TAG\n    exit_code: 4\n    status: implemented\n' >"$d/refusal-codes.yaml"
-  expect "prefix/comment does not satisfy implemented code" 1 "implemented code SAM_INVALID_TAG not emitted as string literal" --dir "$d" --src "$tmp/prefixsrc"
+  expect "prefix/comment/cfg(test) does not satisfy implemented code" 1 "implemented code SAM_INVALID_TAG not emitted as string literal" --dir "$d" --src "$tmp/prefixsrc"
+
+  d="$(fresh cross-rule-paren)"; printf 'zz-a = ( SP\nzz-b = SP )\n' >>"$d/grammars/fasta.abnf"
+  expect "cross-rule unbalanced parens caught per rule" 1 "unbalanced parentheses in fasta.abnf (rule zz-a)" --dir "$d" --src "$REAL_SRC"
+
+  expect "empty --src fails closed" 1 "empty --src cannot verify implemented code" --dir "$base" --src ""
 
   printf 'self-test: %d/%d cases passed\n' "$passed" "$cases"
   [ "$passed" -eq "$cases" ]

@@ -49,7 +49,7 @@
 ;     fields: cigar
 ;     predicate: handwritten
 ;     message: H is not at either end, or S is not next to an end
-;     fixture: 2S3M5H
+;     fixture: 2M1H2M
 ;   - id: SAM_QUAL_WITHOUT_SEQ
 ;     fields: seq, qual
 ;     predicate: handwritten
@@ -58,8 +58,8 @@
 ;   - id: SAM_INVALID_TLEN
 ;     fields: tlen
 ;     predicate: handwritten
-;     message: TLEN is outside the range of a signed 32-bit integer without its minimum
-;     fixture: TLEN -2147483648
+;     message: TLEN does not parse as a signed 32-bit integer in [-2147483647, 2147483647]
+;     fixture: TLEN -2147483648 (or non-integer 1.5)
 
 sam-file        = *( header-line LF ) *( alignment-line LF )
 header-line     = hd-line / sq-line / rg-line / pg-line / co-line

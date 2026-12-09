@@ -30,7 +30,7 @@ pub fn parse_contract(path: &Path) -> Result<Contract, ContractError> {
 /// tree does NOT hold (`contracts/external-corpora.yaml`). Adding a file here is
 /// how the corpus keeps ONE definition of "a contract file" — the census, the
 /// linter and the validator all read this list.
-const NON_CONTRACT_FILENAMES: [&str; 6] = [
+const NON_CONTRACT_FILENAMES: [&str; 4] = [
     "binding.yaml",
     "binding.yml",
     "external-corpora.yaml",
@@ -39,12 +39,13 @@ const NON_CONTRACT_FILENAMES: [&str; 6] = [
     // contracts / 0 errors to 1793 / 1, i.e. the corpus failed because its own vocabulary was parsed as a
     // member of it.
     "ontology.yaml",
-    // BIO-GRAMMAR-001 (#8244, APR-BIO-NB-001 Layer 2): bio grammar refusal-code and lenient-mode
-    // registries live under `contracts/bio/` and are validated by `scripts/check_bio_grammars.sh`,
-    // not as `pv` equation contracts.
-    "lenient-rules.yaml",
-    "refusal-codes.yaml",
 ];
+
+/// BIO-GRAMMAR-001 (#8244, APR-BIO-NB-001 Layer 2): bio grammar refusal-code and lenient-mode
+/// registries live under `contracts/bio/` and are validated by `scripts/check_bio_grammars.sh`,
+/// not as `pv` equation contracts. Scoped strictly to a `bio` parent directory so identically
+/// named files elsewhere in the tree are NOT silently excluded.
+const BIO_REGISTRY_FILENAMES: [&str; 2] = ["lenient-rules.yaml", "refusal-codes.yaml"];
 
 /// Is `path` a `.yaml` file the contract schema owns?
 ///
@@ -62,7 +63,15 @@ pub fn is_contract_yaml(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    !name.starts_with('.') && !NON_CONTRACT_FILENAMES.contains(&name)
+    if name.starts_with('.') || NON_CONTRACT_FILENAMES.contains(&name) {
+        return false;
+    }
+    let in_bio_dir = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        == Some("bio");
+    !(in_bio_dir && BIO_REGISTRY_FILENAMES.contains(&name))
 }
 
 /// Parse a YAML contract from a string.
@@ -613,5 +622,20 @@ falsification_tests: []
             contract.kani_harnesses[2].strategy,
             Some(KaniStrategy::Compositional)
         );
+    }
+
+    #[test]
+    fn bio_registry_yamls_excluded_only_under_bio_dir() {
+        assert!(!is_contract_yaml(Path::new(
+            "contracts/bio/lenient-rules.yaml"
+        )));
+        assert!(!is_contract_yaml(Path::new(
+            "contracts/bio/refusal-codes.yaml"
+        )));
+        assert!(is_contract_yaml(Path::new("contracts/bio/bio-rt-v1.yaml")));
+        assert!(is_contract_yaml(Path::new(
+            "contracts/other/refusal-codes.yaml"
+        )));
+        assert!(is_contract_yaml(Path::new("contracts/lenient-rules.yaml")));
     }
 }
