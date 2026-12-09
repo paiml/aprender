@@ -1,0 +1,9 @@
+# lenient-rules.yaml: named deviations a reader accepts under --lenient (BIO-Q4).
+#
+# This table is empty. The in-crate test lenient_rules_table_is_empty
+# (crates/aprender-bio/src/refusal_registry_tests.rs) fails on any entry, so adding
+# one means changing that check in the same PR and giving the entry a test that runs
+# its opt-in. The test checks this file only. It does not check that any reader has,
+# or lacks, a --lenient option. Input a format grammar does not describe is not an
+# entry here.
+rules: []

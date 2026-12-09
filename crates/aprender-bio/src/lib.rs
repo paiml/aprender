@@ -27,3 +27,6 @@ pub mod vcf;
 
 #[cfg(test)]
 mod golden_manifest_tests;
+
+#[cfg(test)]
+mod refusal_registry_tests;
