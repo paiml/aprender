@@ -1,7 +1,8 @@
-//! QWEN4-001 P6: pure f64 CPU reference for Qwen4-35B-A3B multi-token prediction (MTP) (#8306).
+//! QWEN4-001 P6: pure f64 CPU reference for the Qwen4-35B-A3B multi-token prediction (MTP)
+//! scaffold (#8306).
 //!
-//! One MTP step fuses the next-token embedding with the trunk hidden state, projects the
-//! concatenation back to `hidden_dim`, and unembeds it through `lm_head`:
+//! What IS implemented: one MTP step fuses the next-token embedding with the trunk hidden
+//! state, projects the concatenation back to `hidden_dim`, and unembeds it through `lm_head`:
 //!
 //! ```text
 //! e_n    = rms_norm(token_emb,   enorm_weight)
@@ -9,6 +10,12 @@
 //! hidden = eh_proj · [e_n || h_n]
 //! logits = lm_head · rms_norm(hidden, out_norm_weight)
 //! ```
+//!
+//! What is NOT implemented: the decoder block of the 1-layer MTP head (attention and MLP)
+//! is NOT implemented here. There is no layer between `eh_proj` and `out_norm` in this file.
+//! This is the projection + norm + lm_head scaffold, not a complete reference of that head.
+//! No spec file in this repository defines the Qwen4 MTP head's internals (QWEN4-001 was not
+//! found under `docs/specifications/`), so the decoder block is tracked in #8306.
 //!
 //! [`mtp_draft_chain`] feeds each step's prediction into the next one. [`verify_mtp_greedy`]
 //! is the speculative verifier: it accepts the longest prefix of draft tokens that matches
@@ -153,10 +160,17 @@ fn check_token(token: usize, vocab_size: usize) -> Result<(), MtpError> {
 }
 
 /// `x / sqrt(mean(x^2) + eps) * weight`, elementwise. Callers guarantee equal lengths.
-fn rms_norm(x: &[f64], weight: &[f64], eps: f64) -> Vec<f64> {
+///
+/// `mean(x^2)` is checked: finite but very large inputs overflow the square sum to infinity,
+/// which would make `inv` zero and silently return zeros. Such input is refused as
+/// [`MtpError::NonFinite`] naming `what`.
+fn rms_norm(x: &[f64], weight: &[f64], eps: f64, what: &'static str) -> Result<Vec<f64>, MtpError> {
     let mean_sq = x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64;
+    if !mean_sq.is_finite() {
+        return Err(MtpError::NonFinite(what));
+    }
     let inv = 1.0 / (mean_sq + eps).sqrt();
-    x.iter().zip(weight).map(|(v, g)| v * inv * g).collect()
+    Ok(x.iter().zip(weight).map(|(v, g)| v * inv * g).collect())
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -213,32 +227,48 @@ fn project_hidden(
     w: &MtpStepWeights<'_>,
     token_emb: &[f64],
     prev_hidden: &[f64],
-) -> Vec<f64> {
+) -> Result<Vec<f64>, MtpError> {
     let eps = cfg.rms_norm_eps;
-    let e_n = rms_norm(token_emb, w.enorm_weight, eps);
-    let h_n = rms_norm(prev_hidden, w.hnorm_weight, eps);
+    let e_n = rms_norm(token_emb, w.enorm_weight, eps, "enorm(token_emb)")?;
+    let h_n = rms_norm(prev_hidden, w.hnorm_weight, eps, "hnorm(prev_hidden)")?;
     let concat: Vec<f64> = e_n.into_iter().chain(h_n).collect();
-    w.eh_proj
+    Ok(w.eh_proj
         .chunks_exact(concat.len())
         .map(|row| dot(row, &concat))
-        .collect()
+        .collect())
 }
 
 /// `lm_head · rms_norm(hidden, out_norm_weight)`, one logit per vocabulary row.
-fn project_logits(cfg: &MtpConfig, w: &MtpStepWeights<'_>, hidden: &[f64]) -> Vec<f64> {
-    let normed = rms_norm(hidden, w.out_norm_weight, cfg.rms_norm_eps);
-    w.lm_head
+fn project_logits(
+    cfg: &MtpConfig,
+    w: &MtpStepWeights<'_>,
+    hidden: &[f64],
+) -> Result<Vec<f64>, MtpError> {
+    let normed = rms_norm(
+        hidden,
+        w.out_norm_weight,
+        cfg.rms_norm_eps,
+        "out_norm(hidden)",
+    )?;
+    Ok(w.lm_head
         .chunks_exact(cfg.hidden_dim)
         .map(|row| dot(row, &normed))
-        .collect()
+        .collect())
 }
 
-/// Runs one MTP step: fuse the next-token embedding with the trunk hidden state, then unembed.
+/// Runs one MTP step: projection of `[enorm(token_emb) || hnorm(prev_hidden)]` through
+/// `eh_proj`, then `out_norm` and `lm_head`.
+///
+/// This is the projection + norm + lm_head scaffold only. The decoder block that the
+/// 1-layer MTP head of the Qwen4 spec is described with (attention and MLP, between
+/// `eh_proj` and `out_norm`) is NOT implemented here. This function does not claim to be
+/// a complete reference for that head.
 ///
 /// # Errors
 /// Returns [`MtpError::InvalidConfig`] for a bad config or an overflowing shape,
 /// [`MtpError::ShapeMismatch`] when any buffer has the wrong length,
-/// [`MtpError::NonFinite`] when an input, weight, or intermediate value is NaN or infinite.
+/// [`MtpError::NonFinite`] when an input, weight, or intermediate value is NaN or infinite,
+/// including a norm whose `mean(x^2)` overflows.
 pub fn mtp_step_forward(
     cfg: &MtpConfig,
     w: &MtpStepWeights<'_>,
@@ -246,9 +276,9 @@ pub fn mtp_step_forward(
     prev_hidden: &[f64],
 ) -> Result<MtpStepOutput, MtpError> {
     validate_step(cfg, w, token_emb, prev_hidden)?;
-    let hidden = project_hidden(cfg, w, token_emb, prev_hidden);
+    let hidden = project_hidden(cfg, w, token_emb, prev_hidden)?;
     ensure_finite(&hidden, "hidden")?;
-    let logits = project_logits(cfg, w, &hidden);
+    let logits = project_logits(cfg, w, &hidden)?;
     ensure_finite(&logits, "logits")?;
     let predicted_token = argmax(&logits);
     Ok(MtpStepOutput {
@@ -382,13 +412,14 @@ mod tests {
         }
     }
 
-    /// `hidden_dim = 2`, `vocab_size = 3`, `eps = 0.25`. With `eps = 0.25` every norm
-    /// denominator below is a rational square root (`mean(x^2) + 0.25 = s^2` with `s = 1.5`).
+    /// `hidden_dim = 2`, `vocab_size = 3`, `eps = 9.5`. With `eps = 9.5` every norm
+    /// denominator the fixture below needs is an exact integer or decimal:
+    /// `mean(x^2) + 9.5` is `16` for `[2, 3]`, `100` for `[9, 10]` and `[10, 9]`.
     fn cfg2() -> MtpConfig {
         MtpConfig {
             hidden_dim: 2,
             vocab_size: 3,
-            rms_norm_eps: 0.25,
+            rms_norm_eps: 9.5,
         }
     }
 
@@ -402,14 +433,19 @@ mod tests {
     }
 
     impl Fixture {
+        /// Every weight is chosen so the hand arithmetic in the tests is exact:
+        /// - `enorm = [2, 4]`, `hnorm = [10, 2]` (distinct, neither is 1.0);
+        /// - `eh_proj` has eight distinct nonzero entries, so every element of the
+        ///   concat `[e_n || h_n]` reaches both output rows with its own weight;
+        /// - `out_norm = [0.5, 2.0]`;
+        /// - `lm_head` rows are `[1, 2]`, `[-1, 0.5]`, `[0.25, 3]`.
         fn hand() -> Self {
             Self {
-                enorm: vec![1.0, 1.0],
-                hnorm: vec![1.0, 0.5],
-                // row 0 picks concat[1] * 1.5; row 1 is zero.
-                eh: vec![0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                out_norm: vec![1.0, 1.0],
-                head: vec![1.0, 0.0, 0.0, 1.0, 2.0, 0.0],
+                enorm: vec![2.0, 4.0],
+                hnorm: vec![10.0, 2.0],
+                eh: vec![-1.0, 2.0, 1.0, -2.0, 5.0, -5.0, 3.0, -4.0],
+                out_norm: vec![0.5, 2.0],
+                head: vec![1.0, 2.0, -1.0, 0.5, 0.25, 3.0],
             }
         }
 
@@ -427,20 +463,70 @@ mod tests {
     #[test]
     fn rms_norm_matches_hand_value() {
         // mean(x^2) = 2, sqrt(2 + 0.25) = 1.5, so x / 1.5 * w.
-        let out = rms_norm(&[0.0, 2.0], &[1.0, 1.0], 0.25);
+        let out = rms_norm(&[0.0, 2.0], &[1.0, 1.0], 0.25, "x").expect("finite");
         assert_close(&out, &[0.0, 4.0 / 3.0]);
     }
 
+    /// Hand computation of one step, `cfg2()` and `Fixture::hand()` (eps = 9.5):
+    /// ```text
+    /// token_emb = [2, 3]:  mean(x^2) = (4 + 9)/2 = 6.5;  sqrt(6.5 + 9.5) = sqrt(16) = 4
+    ///   e_n = [2/4 * 2, 3/4 * 4] = [1, 3]
+    /// prev_hidden = [9, 10]: mean(x^2) = (81 + 100)/2 = 90.5; sqrt(90.5 + 9.5) = 10
+    ///   h_n = [9/10 * 10, 10/10 * 2] = [9, 2]
+    /// concat = [1, 3, 9, 2]   (all four elements nonzero)
+    /// hidden_0 = -1*1 + 2*3 + 1*9 + -2*2 = 10
+    /// hidden_1 =  5*1 + -5*3 + 3*9 + -4*2 = 9
+    ///   hidden = [10, 9]
+    /// out_norm: mean(x^2) = (100 + 81)/2 = 90.5; sqrt(100) = 10
+    ///   normed = [10/10 * 0.5, 9/10 * 2] = [0.5, 1.8]
+    /// logits_0 = 1*0.5 + 2*1.8 = 4.1
+    /// logits_1 = -1*0.5 + 0.5*1.8 = 0.4
+    /// logits_2 = 0.25*0.5 + 3*1.8 = 5.525
+    /// predicted = argmax = 2
+    /// ```
     #[test]
     fn mtp_step_forward_matches_hand_computed_values() {
-        // e_n = [0, 4/3], h_n = [4/3, 0], concat = [0, 4/3, 4/3, 0]
-        // hidden = [1.5 * 4/3, 0] = [2, 0]; normed = [4/3, 0]
-        // logits = [4/3, 0, 8/3]; predicted = 2.
         let f = Fixture::hand();
-        let out = mtp_step_forward(&cfg2(), &f.weights(), &[0.0, 2.0], &[2.0, 0.0]).expect("step");
-        assert_close(&out.hidden, &[2.0, 0.0]);
-        assert_close(&out.logits, &[4.0 / 3.0, 0.0, 8.0 / 3.0]);
+        let out = mtp_step_forward(&cfg2(), &f.weights(), &[2.0, 3.0], &[9.0, 10.0]).expect("step");
+        assert_close(&out.hidden, &[10.0, 9.0]);
+        assert_close(&out.logits, &[4.1, 0.4, 5.525]);
         assert_eq!(out.predicted_token, 2);
+    }
+
+    #[test]
+    fn mtp_step_output_depends_on_prev_hidden() {
+        // Hand computation with prev_hidden = [10, 9] (eps 9.5):
+        // mean(x^2) = 90.5 -> denominator 10; h_n = [10/10 * 10, 9/10 * 2] = [10, 1.8]
+        // concat = [1, 3, 10, 1.8]
+        // hidden_0 = -1 + 6 + 10 - 3.6 = 11.4
+        // hidden_1 =  5 - 15 + 30 - 7.2 = 12.8
+        let f = Fixture::hand();
+        let w = f.weights();
+        let base = mtp_step_forward(&cfg2(), &w, &[2.0, 3.0], &[9.0, 10.0]).expect("base");
+        let swapped = mtp_step_forward(&cfg2(), &w, &[2.0, 3.0], &[10.0, 9.0]).expect("swapped");
+        assert_close(&swapped.hidden, &[11.4, 12.8]);
+        assert!((swapped.hidden[0] - base.hidden[0]).abs() > 1.0);
+        assert_ne!(swapped.hidden, base.hidden);
+    }
+
+    #[test]
+    fn mtp_step_output_depends_on_hnorm_weight() {
+        // Same prev_hidden [9, 10] (denominator 10) but hnorm = [1.0, 2.0]:
+        // h_n = [9/10 * 1, 10/10 * 2] = [0.9, 2]; concat = [1, 3, 0.9, 2]
+        // hidden_0 = -1 + 6 + 0.9 - 4 = 1.9
+        // hidden_1 =  5 - 15 + 2.7 - 8 = -15.3
+        let mut f = Fixture::hand();
+        f.hnorm = vec![1.0, 2.0];
+        let out = mtp_step_forward(&cfg2(), &f.weights(), &[2.0, 3.0], &[9.0, 10.0]).expect("step");
+        assert_close(&out.hidden, &[1.9, -15.3]);
+        let base = mtp_step_forward(
+            &cfg2(),
+            &Fixture::hand().weights(),
+            &[2.0, 3.0],
+            &[9.0, 10.0],
+        )
+        .expect("base");
+        assert_ne!(out.hidden, base.hidden);
     }
 
     #[test]
@@ -449,25 +535,66 @@ mod tests {
         assert_eq!(argmax(&[5.0]), 0);
     }
 
+    /// Independent hand computation of the two-step chain (`cfg2()`, `Fixture::hand()`).
+    /// ```text
+    /// embed rows: token 0 = [2, 3], token 1 = [1, 1], token 2 = [9, 10]; anchor = 0
+    /// trunk_hidden = [9, 10]
+    ///
+    /// step 1: token_emb = [2, 3] -> e_n = [1, 3]   (as in the single-step test)
+    ///         prev_hidden = trunk = [9, 10] -> h_n = [9, 2]
+    ///         hidden_1 = [10, 9]  (differs from the trunk [9, 10])
+    ///         logits_1 = [4.1, 0.4, 5.525] -> predicted token 2
+    ///
+    /// step 2: token_emb = row 2 = [9, 10]: mean(x^2) = 90.5, sqrt(100) = 10
+    ///         e_n = [9/10 * 2, 10/10 * 4] = [1.8, 4]
+    ///         prev_hidden = hidden_1 = [10, 9]: h_n = [10/10 * 10, 9/10 * 2] = [10, 1.8]
+    ///         concat = [1.8, 4, 10, 1.8]
+    ///         hidden_2_0 = -1.8 + 2*4 + 1*10 + -2*1.8 = -1.8 + 8 + 10 - 3.6 = 12.6
+    ///         hidden_2_1 =  5*1.8 + -5*4 + 3*10 + -4*1.8 = 9 - 20 + 30 - 7.2 = 11.8
+    ///         hidden_2 = [12.6, 11.8]
+    ///         out_norm: mean(x^2) = (158.76 + 139.24)/2 = 149; s = sqrt(149 + 9.5) = sqrt(158.5)
+    ///                   normed = [12.6/s * 0.5, 11.8/s * 2] = [6.3/s, 23.6/s]
+    ///         logits_2_0 = 6.3/s + 2*23.6/s = 53.5/s       = 4.249512868724026
+    ///         logits_2_1 = -6.3/s + 0.5*23.6/s = 5.5/s     = 0.436865808934245
+    ///         logits_2_2 = 0.25*6.3/s + 3*23.6/s = 72.375/s = 5.748756894839278
+    ///         predicted token 2
+    ///
+    /// Wrong-hidden step (step 2 fed the trunk hidden [9, 10] instead of hidden_1):
+    ///         h_n = [9/10 * 10, 10/10 * 2] = [9, 2]; concat = [1.8, 4, 9, 2]
+    ///         hidden = [-1.8 + 8 + 9 - 4, 9 - 20 + 27 - 8] = [11.2, 8]
+    /// ```
     #[test]
     fn mtp_draft_chain_produces_deterministic_multi_step_draft() {
         let f = Fixture::hand();
         let w = f.weights();
         let cfg = cfg2();
-        // Rows: token 0 = [0,2], token 1 = [2,0], token 2 = [1,1].
-        let embed = [0.0, 2.0, 2.0, 0.0, 1.0, 1.0];
-        let trunk = [2.0, 0.0];
+        let embed = [2.0, 3.0, 1.0, 1.0, 9.0, 10.0];
+        let trunk = [9.0, 10.0];
         let chain = mtp_draft_chain(&cfg, &embed, 0, &trunk, &[w, w]).expect("chain");
         assert_eq!(chain.len(), 2);
 
-        // Step 1 is the hand-computed step on anchor row 0.
-        let step1 = mtp_step_forward(&cfg, &w, &[0.0, 2.0], &trunk).expect("step1");
-        assert_eq!(chain[0], step1);
+        // Step 1 consumes the trunk hidden and moves it: hidden_1 != trunk.
+        assert_close(&chain[0].hidden, &[10.0, 9.0]);
+        assert_ne!(chain[0].hidden, trunk.to_vec());
+        assert_close(&chain[0].logits, &[4.1, 0.4, 5.525]);
         assert_eq!(chain[0].predicted_token, 2);
 
-        // Step 2 must embed step 1's predicted token (row 2) and take step 1's hidden.
-        let step2 = mtp_step_forward(&cfg, &w, &[1.0, 1.0], &chain[0].hidden).expect("step2");
-        assert_eq!(chain[1], step2);
+        // Step 2 embeds row 2 and must take hidden_1, not the trunk hidden.
+        assert_close(&chain[1].hidden, &[12.6, 11.8]);
+        assert_close(
+            &chain[1].logits,
+            &[
+                4.249_512_868_724_026,
+                0.436_865_808_934_245,
+                5.748_756_894_839_278,
+            ],
+        );
+        assert_eq!(chain[1].predicted_token, 2);
+
+        // The wrong-hidden step (trunk fed to step 2) gives [11.2, 8]; the chain must not match it.
+        let wrong = mtp_step_forward(&cfg, &w, &[9.0, 10.0], &trunk).expect("wrong");
+        assert_close(&wrong.hidden, &[11.2, 8.0]);
+        assert_ne!(chain[1].hidden, wrong.hidden);
 
         // Deterministic: a second run is bit-identical.
         let again = mtp_draft_chain(&cfg, &embed, 0, &trunk, &[w, w]).expect("again");
@@ -629,7 +756,6 @@ mod tests {
 
     #[test]
     fn step_refuses_every_wrong_length() {
-        let f = Fixture::hand();
         let cfg = cfg2();
         let good_emb = [0.0, 2.0];
         let good_h = [2.0, 0.0];
@@ -732,6 +858,28 @@ mod tests {
         f.eh = vec![1e308; 8];
         let err = mtp_step_forward(&cfg2(), &f.weights(), &[0.0, 2.0], &[2.0, 0.0]);
         assert_eq!(err, Err(MtpError::NonFinite("hidden")));
+    }
+
+    /// Finite inputs whose square sum overflows: `(1e154)^2 = 1e308`, two of them sum to `inf`.
+    /// The norm must refuse with the named `NonFinite` variant, not return zeros.
+    #[test]
+    fn step_refuses_rms_norm_square_sum_overflow() {
+        let f = Fixture::hand();
+        let big = [1e154, 1e154];
+        assert_eq!(
+            mtp_step_forward(&cfg2(), &f.weights(), &big, &[9.0, 10.0]),
+            Err(MtpError::NonFinite("enorm(token_emb)"))
+        );
+        assert_eq!(
+            mtp_step_forward(&cfg2(), &f.weights(), &[2.0, 3.0], &big),
+            Err(MtpError::NonFinite("hnorm(prev_hidden)"))
+        );
+        // Just below the threshold the norm is accepted: mean(x^2) = 1e300 is finite and
+        // x / sqrt(1e300 + 9.5) = 1 (to rounding), so e_n = [2, 4] and the step returns finite values.
+        let ok = [1e150, 1e150];
+        let out =
+            mtp_step_forward(&cfg2(), &f.weights(), &ok, &[9.0, 10.0]).expect("below threshold");
+        assert!(out.hidden.iter().all(|v| v.is_finite()));
     }
 
     #[test]
