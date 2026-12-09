@@ -62,4 +62,4 @@ info-value      = 1*( %x21-3A / %x3C / %x3E-7E )
 format          = format-key *( ":" format-key )
 format-key      = ( ALPHA / "_" ) *( ALPHA / DIGIT / "_" / "." )
 sample          = sample-value *( ":" sample-value )
-sample-value    = 1*%x21-39 / 1*%x3B-7E
+sample-value    = 1*( %x21-39 / %x3B-7E )

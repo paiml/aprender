@@ -17,7 +17,7 @@
 ;     message: the separator line is neither a bare plus nor plus followed by the header name
 ;     fixture: a separator plus-other after header r1
 
-fastq-file   = *( record LF ) [ record ]
+fastq-file   = *( record LF )
 record       = header-line LF seq-line LF plus-line LF qual-line
 header-line  = "@" name
 name         = %x21-7E [ *( %x21-7E / SP ) %x21-7E ]

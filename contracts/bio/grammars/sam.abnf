@@ -61,7 +61,7 @@
 ;     message: TLEN is outside the range of a signed 32-bit integer without its minimum
 ;     fixture: TLEN -2147483648
 
-sam-file        = *( header-line LF ) *( alignment-line LF ) [ alignment-line ]
+sam-file        = *( header-line LF ) *( alignment-line LF )
 header-line     = hd-line / sq-line / rg-line / pg-line / co-line
 hd-line         = %s"@HD" 1*( HTAB header-field )
 sq-line         = %s"@SQ" 1*( HTAB header-field )

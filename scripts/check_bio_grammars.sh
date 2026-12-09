@@ -4,11 +4,13 @@
 # Checks, for --dir (default contracts/bio):
 #   - the directory and grammars/ exist and hold .abnf files (anti-vacuity);
 #   - the seven required grammars exist;
-#   - each .abnf: no duplicate rule (case-insensitive), no undefined reference
-#     (RFC 5234 core rules allowed), balanced quotes, parentheses and brackets;
+#   - each .abnf: structural check (no duplicate rule case-insensitively, no undefined
+#     reference outside RFC 5234 core rules, balanced quotes, parentheses and brackets;
+#     does not execute ABNF parsing against sample inputs);
 #   - lenient-rules.yaml: every entry is scope: read-only (BIO-Q4);
-#   - refusal-codes.yaml: non-empty, unique codes, positive exit_code, status is
-#     implemented or planned, and every implemented code appears in --src.
+#   - refusal-codes.yaml: non-empty, unique codes, exit_code in {4, 12, 15}, status is
+#     implemented or planned, and every implemented code appears as an exact string
+#     literal ("CODE" or "BIO_ERR_CODE") in non-comment Rust source under --src.
 #
 # Zero dependencies: bash and awk only (no Python).
 # Exit: 0 pass, 1 violation, 2 usage, 3 missing input.
@@ -116,8 +118,29 @@ check_lenient() {
   done <<<"$msgs"
 }
 
-# check_refusals FILE: refusal table is non-empty, unique, positive exit codes,
-# valid status, and every implemented code is named in the source tree.
+# src_emits_code SRC CODE: return 0 iff CODE appears as an exact quoted string literal
+# ("CODE" or "BIO_ERR_CODE") in non-comment Rust code under SRC (no substring or comment match).
+src_emits_code() {
+  local src=$1 code=$2
+  local rs_files=()
+  shopt -s nullglob
+  rs_files=("$src"/*.rs "$src"/*/*.rs)
+  shopt -u nullglob
+  if [ "${#rs_files[@]}" -eq 0 ]; then
+    return 1
+  fi
+  awk -v pat="\"(BIO_ERR_)?${code}[\" :]" '
+    {
+      line = $0
+      sub(/\/\/.*$/, "", line)
+      if (line ~ pat) { found = 1; exit 0 }
+    }
+    END { exit(found ? 0 : 1) }
+  ' "${rs_files[@]}"
+}
+
+# check_refusals FILE: refusal table is non-empty, unique, exit_code in {4, 12, 15},
+# valid status, and every implemented code is emitted as a string literal in --src.
 check_refusals() {
   local file=$1 rows dupes d row_code row_exit row_status
   if [ ! -f "$file" ]; then
@@ -139,15 +162,16 @@ check_refusals() {
   done <<<"$dupes"
   while IFS=$'\t' read -r row_code row_exit row_status; do
     case "$row_exit" in
-      ''|-|*[!0-9]*|0) fail "non-positive exit_code for $row_code: '$row_exit'" ;;
+      4|12|15) ;;
+      *) fail "invalid exit_code for $row_code: '$row_exit' (expected 4, 12, or 15)" ;;
     esac
     case "$row_status" in
       implemented|planned) ;;
       *) fail "invalid status for $row_code: '$row_status'" ;;
     esac
     if [ "$row_status" = implemented ] && [ -n "$SRC" ]; then
-      if ! grep -rqF -- "$row_code" "$SRC"; then
-        fail "implemented code $row_code not found in source $SRC"
+      if ! src_emits_code "$SRC" "$row_code"; then
+        fail "implemented code $row_code not emitted as string literal in source $SRC"
       fi
     fi
   done <<<"$rows"
@@ -254,13 +278,24 @@ self_test() {
   expect "empty refusal table" 1 "empty refusal table" --dir "$d" --src "$REAL_SRC"
 
   d="$(fresh zero-exit)"; printf '  - code: ZZ_ZERO\n    exit_code: 0\n    status: planned\n' >>"$d/refusal-codes.yaml"
-  expect "non-positive exit_code" 1 "non-positive exit_code for ZZ_ZERO" --dir "$d" --src "$REAL_SRC"
+  expect "zero exit_code" 1 "invalid exit_code for ZZ_ZERO" --dir "$d" --src "$REAL_SRC"
+
+  d="$(fresh double-zero-exit)"; printf '  - code: ZZ_DBLZERO\n    exit_code: 00\n    status: planned\n' >>"$d/refusal-codes.yaml"
+  expect "double-zero exit_code" 1 "invalid exit_code for ZZ_DBLZERO" --dir "$d" --src "$REAL_SRC"
+
+  d="$(fresh unknown-exit)"; printf '  - code: ZZ_BADEXIT\n    exit_code: 41\n    status: planned\n' >>"$d/refusal-codes.yaml"
+  expect "undocumented exit_code 41" 1 "invalid exit_code for ZZ_BADEXIT" --dir "$d" --src "$REAL_SRC"
 
   d="$(fresh bad-status)"; printf '  - code: ZZ_STATUS\n    exit_code: 4\n    status: maybe\n' >>"$d/refusal-codes.yaml"
   expect "invalid status" 1 "invalid status for ZZ_STATUS" --dir "$d" --src "$REAL_SRC"
 
   mkdir -p "$tmp/emptysrc"
-  expect "implemented code absent from source" 1 "not found in source" --dir "$base" --src "$tmp/emptysrc"
+  expect "implemented code absent from source" 1 "not emitted as string literal in source" --dir "$base" --src "$tmp/emptysrc"
+
+  mkdir -p "$tmp/prefixsrc"
+  printf '// "SAM_INVALID_TAG"\nconst X: &str = "BIO_ERR_SAM_INVALID_TAG_VALUE";\n' >"$tmp/prefixsrc/fake.rs"
+  d="$(fresh prefix-only)"; printf 'codes:\n  - code: SAM_INVALID_TAG\n    exit_code: 4\n    status: implemented\n' >"$d/refusal-codes.yaml"
+  expect "prefix/comment does not satisfy implemented code" 1 "implemented code SAM_INVALID_TAG not emitted as string literal" --dir "$d" --src "$tmp/prefixsrc"
 
   printf 'self-test: %d/%d cases passed\n' "$passed" "$cases"
   [ "$passed" -eq "$cases" ]
