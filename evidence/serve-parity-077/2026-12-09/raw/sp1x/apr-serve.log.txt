@@ -1,0 +1,153 @@
+=== APR Serve ===
+
+Model: /home/noah/w6570/Qwen3.5-4B-Q4_K_M.gguf
+Binding: 127.0.0.1:18570
+
+Model loading: mmap
+
+Press Ctrl+C to stop
+
+Detected format: GGUF
+Starting GGUF inference server...
+Loading GGUF model (mmap)...
+GGUF loaded: 426 tensors, 46 metadata entries
+[qwen35] fp16 prefill weights prewarmed: 6807 MiB in 1700 ms (#4313)
+Backend: GPU (CUDA, NVIDIA GB10, 122502 MB VRAM) [qwen35 hybrid forward, #3090]
+Model ready: Qwen3.5 hybrid, 32 layers resident on the GPU, declared context 262144 tokens
+chat template: Qwen3NoThink (thinking off)
+gpu-layers: requested=all resolved=32 total=32 (backend=cuda)
+  CONTINUOUS BATCHING: max_batch=1, window=0ms (#5293)
+[apr serve] WARNING: no --api-key, APR_API_KEY, or APR_API_KEY_HASH set; HTTP routes are unauthenticated
+[PMAT-044] Batch scheduler started: max_batch=1, window=0ms
+
+Inference server listening on http://127.0.0.1:18570
+
+Endpoints:
+  GET /
+  GET /health
+  GET /health/live
+  GET /health/ready
+  GET /ready
+  GET /models
+  POST /tokenize
+  POST /generate
+  POST /batch/tokenize
+  POST /batch/generate
+  POST /stream/generate
+  POST /realize/generate
+  POST /realize/batch
+  POST /realize/embed
+  GET /realize/model
+  POST /realize/reload
+  GET /metrics
+  GET /metrics/dispatch
+  POST /metrics/dispatch/reset
+  GET /v1/models
+  POST /v1/completions
+  POST /v1/chat/completions
+  POST /v1/chat/completions/stream
+  POST /v1/embeddings
+  POST /v1/predict
+  POST /v1/explain
+  GET /v1/audit/:request_id
+  POST /v1/gpu/warmup
+  GET /v1/gpu/status
+  GET /v1/metrics
+  GET /v1/effective-config
+  POST /api/chat
+  POST /api/generate
+  GET /api/tags
+  POST /api/show
+  GET /api/version
+  POST /api/embeddings
+  POST /v1/chat/prompt-ids
+  POST /v1/logprobs
+  POST /v1/perplexity
+
+Performance targets: 100+ tok/s CPU, 500+ tok/s GPU
+Press Ctrl+C to stop
+F2 guard: receipt matches (model sha256 00fe7986ff5f…, apr 0.76.1 exe:85b2a9e12bc84cd5, NVIDIA GB10) — validated 274s ago on 13 positions; CPU reference forward skipped [source=receipt, sha256 4900 ms]. `apr run --revalidate` forces a fresh run.
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 3 backward branch(es) for sm_121 JIT workaround
+[GH-559] RmsNorm PTX (1888 bytes)
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[qwen35] batched prefill: 12 tokens in 428 ms (28 tok/s, chunk 12 rows, attention cuBLAS f32, from position 0)
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[qwen35] batched prefill: 7 tokens in 64 ms (110 tok/s, chunk 19 rows, attention cuBLAS f32, from position 12)
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 5 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[PMAT-044] Batch m=1 done in 1393.1ms (717.8 tok/s/slot)
+[qwen35] batched prefill: 7 tokens in 60 ms (116 tok/s, chunk 19 rows, attention cuBLAS f32, from position 12)
+[PMAT-044] Batch m=1 done in 520.9ms (1919.8 tok/s/slot)
+[qwen35] batched prefill: 7 tokens in 59 ms (118 tok/s, chunk 19 rows, attention cuBLAS f32, from position 12)
+[PMAT-044] Batch m=1 done in 514.5ms (1943.7 tok/s/slot)
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[qwen35] batched prefill: 1025 tokens in 398 ms (2577 tok/s, chunk 1025 rows, attention cuBLAS f32, from position 0)
+[qwen35] batched prefill: 7 tokens in 62 ms (112 tok/s, chunk 1032 rows, attention cuBLAS f32, from position 1025)
+[PMAT-044] Batch m=1 done in 896.3ms (1115.6 tok/s/slot)
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[qwen35] batched prefill: 31 tokens in 99 ms (313 tok/s, chunk 1056 rows, attention cuBLAS f32, from position 1025)
+[qwen35] batched prefill: 7 tokens in 64 ms (110 tok/s, chunk 1063 rows, attention cuBLAS f32, from position 1056)
+[PMAT-044] Batch m=1 done in 258.4ms (3869.3 tok/s/slot)
+[qwen35] batched prefill: 1025 tokens in 376 ms (2726 tok/s, chunk 1025 rows, attention cuBLAS f32, from position 0)
+[qwen35] batched prefill: 7 tokens in 65 ms (107 tok/s, chunk 1032 rows, attention cuBLAS f32, from position 1025)
+[PMAT-044] Batch m=1 done in 880.5ms (1135.7 tok/s/slot)
+[qwen35] batched prefill: 31 tokens in 68 ms (454 tok/s, chunk 1056 rows, attention cuBLAS f32, from position 1025)
+[qwen35] batched prefill: 7 tokens in 65 ms (108 tok/s, chunk 1063 rows, attention cuBLAS f32, from position 1056)
+[PMAT-044] Batch m=1 done in 227.5ms (4394.7 tok/s/slot)
+[qwen35] batched prefill: 1025 tokens in 371 ms (2762 tok/s, chunk 1025 rows, attention cuBLAS f32, from position 0)
+[qwen35] batched prefill: 7 tokens in 63 ms (112 tok/s, chunk 1032 rows, attention cuBLAS f32, from position 1025)
+[PMAT-044] Batch m=1 done in 875.2ms (1142.6 tok/s/slot)
+[qwen35] batched prefill: 31 tokens in 68 ms (455 tok/s, chunk 1056 rows, attention cuBLAS f32, from position 1025)
+[qwen35] batched prefill: 7 tokens in 62 ms (113 tok/s, chunk 1063 rows, attention cuBLAS f32, from position 1056)
+[PMAT-044] Batch m=1 done in 224.4ms (4456.7 tok/s/slot)
+[qwen35] batched prefill: 1025 tokens in 376 ms (2725 tok/s, chunk 1025 rows, attention cuBLAS f32, from position 0)
+[qwen35] batched prefill: 7 tokens in 63 ms (111 tok/s, chunk 1032 rows, attention cuBLAS f32, from position 1025)
+[PMAT-044] Batch m=1 done in 885.9ms (1128.8 tok/s/slot)
+[qwen35] batched prefill: 31 tokens in 69 ms (449 tok/s, chunk 1056 rows, attention cuBLAS f32, from position 1025)
+[qwen35] batched prefill: 7 tokens in 65 ms (108 tok/s, chunk 1063 rows, attention cuBLAS f32, from position 1056)
+[PMAT-044] Batch m=1 done in 230.6ms (4336.1 tok/s/slot)
+[qwen35] batched prefill: 1025 tokens in 389 ms (2638 tok/s, chunk 1025 rows, attention cuBLAS f32, from position 0)
+[qwen35] batched prefill: 7 tokens in 65 ms (108 tok/s, chunk 1032 rows, attention cuBLAS f32, from position 1025)
+[PMAT-044] Batch m=1 done in 904.3ms (1105.8 tok/s/slot)
+[qwen35] batched prefill: 31 tokens in 71 ms (436 tok/s, chunk 1056 rows, attention cuBLAS f32, from position 1025)
+[qwen35] batched prefill: 7 tokens in 65 ms (108 tok/s, chunk 1063 rows, attention cuBLAS f32, from position 1056)
+[PMAT-044] Batch m=1 done in 235.2ms (4252.4 tok/s/slot)

@@ -1,0 +1,150 @@
+{
+  "apr": {
+    "version": "0.76.1",
+    "sha": "846ea8ca1dc342ccd653da09b2bc80fa5ddd5b9b",
+    "binary_sha256": "85b2a9e12bc84cd52add61209d7e73ed9eb703c3dbad51f5a3d1db14730cbfc4",
+    "build": "cargo build --release --features cuda --bin apr -j 16",
+    "serve_env": "CUDA_MAX_BATCH=16 CUDA_BATCH_WINDOW_MS=200",
+    "scheduler_line": "[PMAT-044] Batch scheduler started: max_batch=16, window=200ms"
+  },
+  "model": {
+    "file": "Qwen3.5-4B-Q4_K_M.gguf",
+    "gguf_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+  },
+  "host": "gx10-a5b5 (NVIDIA GB10, aarch64, driver 590.48.01)",
+  "llamacpp": {
+    "version": "b13119 (d26407674)"
+  },
+  "ollama": {
+    "version": "0.40.21"
+  },
+  "date": "2026-12-09",
+  "scores_cell": false,
+  "why_not": "the contract scores S1(a) and S2-S5 on the lambda-labs RTX 4090; this host is gx10, so this receipt scores no cell and the cell stays NOT_MEASURED",
+  "row": "SP-10",
+  "method": "16 distinct prompts, temperature 0, 64 tokens, 3 repetitions of c=1,4,8,16, plus one c=1/c=16 pair with logprobs for token ids. The c=1 waves carry the 200 ms batch window on every request, so the wall ratio flatters batching.",
+  "waves": [
+    {
+      "wave": "r1-c1",
+      "concurrency": 1,
+      "wall_us": 30392838,
+      "completion_tokens": 879,
+      "agg_tok_s": 28.921287311175085,
+      "batches": " 16 Batch m=1"
+    },
+    {
+      "wave": "r1-c4",
+      "concurrency": 4,
+      "wall_us": 10771047,
+      "completion_tokens": 879,
+      "agg_tok_s": 81.60766543865235,
+      "batches": " 4 Batch m=4"
+    },
+    {
+      "wave": "r1-c8",
+      "concurrency": 8,
+      "wall_us": 7737864,
+      "completion_tokens": 879,
+      "agg_tok_s": 113.5972407889309,
+      "batches": " 2 Batch m=8"
+    },
+    {
+      "wave": "r1-c16",
+      "concurrency": 16,
+      "wall_us": 6914609,
+      "completion_tokens": 879,
+      "agg_tok_s": 127.12215542484037,
+      "batches": " 1 Batch m=16"
+    },
+    {
+      "wave": "r2-c1",
+      "concurrency": 1,
+      "wall_us": 30492194,
+      "completion_tokens": 879,
+      "agg_tok_s": 28.827049965640384,
+      "batches": " 16 Batch m=1"
+    },
+    {
+      "wave": "r2-c4",
+      "concurrency": 4,
+      "wall_us": 9394914,
+      "completion_tokens": 879,
+      "agg_tok_s": 93.56126091202113,
+      "batches": " 4 Batch m=4"
+    },
+    {
+      "wave": "r2-c8",
+      "concurrency": 8,
+      "wall_us": 6404938,
+      "completion_tokens": 879,
+      "agg_tok_s": 137.2378624117829,
+      "batches": " 2 Batch m=8"
+    },
+    {
+      "wave": "r2-c16",
+      "concurrency": 16,
+      "wall_us": 5253012,
+      "completion_tokens": 879,
+      "agg_tok_s": 167.33257034250065,
+      "batches": " 1 Batch m=16"
+    },
+    {
+      "wave": "r3-c1",
+      "concurrency": 1,
+      "wall_us": 30744081,
+      "completion_tokens": 879,
+      "agg_tok_s": 28.590869247319507,
+      "batches": " 16 Batch m=1"
+    },
+    {
+      "wave": "r3-c4",
+      "concurrency": 4,
+      "wall_us": 9697690,
+      "completion_tokens": 879,
+      "agg_tok_s": 90.64014213694189,
+      "batches": " 4 Batch m=4"
+    },
+    {
+      "wave": "r3-c8",
+      "concurrency": 8,
+      "wall_us": 6619343,
+      "completion_tokens": 879,
+      "agg_tok_s": 132.79263516031727,
+      "batches": " 2 Batch m=8"
+    },
+    {
+      "wave": "r3-c16",
+      "concurrency": 16,
+      "wall_us": 5461869,
+      "completion_tokens": 879,
+      "agg_tok_s": 160.93392206953334,
+      "batches": " 1 Batch m=16"
+    },
+    {
+      "wave": "l-c1",
+      "concurrency": 1,
+      "wall_us": 32718589,
+      "completion_tokens": 879,
+      "agg_tok_s": 26.865461710466793,
+      "batches": " 16 Batch m=1"
+    },
+    {
+      "wave": "l-c16",
+      "concurrency": 16,
+      "wall_us": 7345545,
+      "completion_tokens": 879,
+      "agg_tok_s": 119.66436799447828,
+      "batches": " 1 Batch m=16"
+    }
+  ],
+  "text_equal_to_serial": 192,
+  "text_compared": 192,
+  "token_ids_equal_c16_vs_c1": 16,
+  "token_ids_compared": 16,
+  "token_ids_c4_c8": "not_measured: text only",
+  "wall_c16_over_c1": [
+    0.22750784247262465,
+    0.1722739924847651,
+    0.17765595270192008
+  ]
+}

@@ -1,0 +1,15 @@
+Linux gx10-a5b5 6.17.0-1014-nvidia #14-Ubuntu SMP PREEMPT_DYNAMIC Tue Mar 17 19:01:40 UTC 2026 aarch64 aarch64 aarch64 GNU/Linux
+NVIDIA GB10, 590.48.01
+apr 0.76.1 (846ea8ca1)
+version: 1.1.1-dev (build 13119, commit d26407674)
+built with GNU 13.3.0 for Linux aarch64
+ollama version is 0.40.21
+#!/bin/bash
+cd ~/w6570/src || exit 9
+export CARGO_TARGET_DIR=$HOME/w6570/target
+setsid --wait timeout -s KILL 3000 nice -n 5 cargo build --release --features cuda --bin apr -j 16 > ~/w6570/build.log 2>&1
+echo "rc=$?" > ~/w6570/build.rc
+ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a  Qwen3-0.6B-Q4_K_M.gguf
+00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4  Qwen3.5-4B-Q4_K_M.gguf
+2026-12-09T22:16:30Z
+ 22:16:30 up  6:05,  5 users,  load average: 7.79, 6.34, 8.23
