@@ -1763,7 +1763,8 @@ pub struct SplitSet {
     pub engram: Option<TensorInfo>,
     /// Tensors across every shard (= `split.tensors.count`).
     pub total_tensors: usize,
-    /// Names across the set that do not map.
+    /// Names across the set that do not map. Always empty: [`validate_split_set`] refuses
+    /// such a name by name instead of returning it.
     pub unmapped: Vec<String>,
 }
 
@@ -1797,11 +1798,16 @@ fn order_shards(shards: &[GGUFModel]) -> Result<Vec<&GGUFModel>> {
 
 /// Validate a split qwen4exp GGUF and locate the engram.
 ///
+/// The MTP blocks the header declares are accepted: their tensors are shape-checked like any
+/// block's, so a missing or misshapen one is refused by name. The MTP head itself is still not
+/// loaded (#7333); this validates the set, and the load path still refuses MTP.
+///
 /// # Errors
 /// A shard is missing or repeated, `split.tensors.count` disagrees with the
-/// tensors present, a tensor appears twice, MTP tensors are present (led by
-/// `QWEN4EXP-MTP-REFUSED`, the same refusal as a single-file load), the set has PLE but no
-/// engram, or the metadata or shape contract fails.
+/// tensors present, a tensor appears twice, a tensor name does not map to the layout (an
+/// extra or unknown tensor, named), the set has PLE but no engram, a required tensor is
+/// missing or misshapen, or the metadata fails (a broken header with `blk.N.nextn.*`
+/// tensors is refused `QWEN4EXP-MTP-REFUSED` first).
 pub fn validate_split_set(shards: &[GGUFModel]) -> Result<SplitSet> {
     let ordered = order_shards(shards)?;
     let first = ordered
@@ -1832,7 +1838,9 @@ pub fn validate_split_set(shards: &[GGUFModel]) -> Result<SplitSet> {
         )));
     }
     let names: Vec<&str> = all.iter().map(|t| t.name.as_str()).collect();
-    let meta = meta_or_mtp_refusal(&names, Qwen4ExpGgufMeta::from_parts(&first.metadata, &all))?;
+    // The MTP blocks the header declares (`n_layer..block_count`) are accepted and their
+    // shapes checked below; only a broken header still refuses MTP ahead of its error.
+    let meta = meta_or_nextn_refusal(&names, Qwen4ExpGgufMeta::from_parts(&first.metadata, &all))?;
     if !meta.ple_layers.is_empty() && engram.is_none() {
         // Named for the split set; `check_globals` would also refuse, but only as a
         // generic missing tensor (round 3, lane 1 F3).
@@ -1842,11 +1850,20 @@ pub fn validate_split_set(shards: &[GGUFModel]) -> Result<SplitSet> {
     }
     let (engram_shard, engram) = engram.unzip();
     check_shapes_of(&all, &meta)?;
-    let unmapped = all
+    // An unmapped or extra name is refused by name, sorted (as `verify_no_unmapped_tensors`).
+    let mut unmapped: Vec<String> = all
         .iter()
         .filter(|t| map_gguf_tensor(&t.name, &meta).is_none())
         .map(|t| t.name.clone())
         .collect();
+    if !unmapped.is_empty() {
+        unmapped.sort();
+        return Err(refuse(format!(
+            "{} unmapped or extra tensor(s) outside the {GGUF_ARCH} layout: {}",
+            unmapped.len(),
+            unmapped.join(", ")
+        )));
+    }
     Ok(SplitSet {
         meta,
         engram_shard,

@@ -982,9 +982,12 @@ fn qwen4_exp_archless_shard_without_nextn_keeps_the_generic_path() {
 }
 
 #[test]
-fn qwen4_exp_mtp_split_set_is_refused_by_name() {
+fn qwen4_exp_mtp_split_set_validates_while_the_load_still_refuses_mtp_by_name() {
+    // The set validator accepts the header-declared MTP block (its shapes are still checked);
+    // the MTP head is not loaded, so the load path keeps the by-name MTP refusal.
     let (a, b) = split_of(fixture());
-    let msg = err_text(validate_split_set(&[a.model(), b.model()]));
+    validate_split_set(&[a.model(), b.model()]).expect("the MTP set validates");
+    let msg = err_text(load_qwen4exp_gguf(&fixture().model()));
     assert!(msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
     assert!(msg.contains("blk.4.nextn.eh_proj.weight"), "{msg}");
 }
@@ -2148,6 +2151,51 @@ fn qwen4_dry_run_split_set_refuses_framing_errors_and_keeps_mtp_precedence() {
     let msg = err_text(dry_run_qwen4exp_split_set(&[m0.model(), m1.model()]));
     assert!(msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
     assert!(!msg.contains("qwen4exp.ssm.state_size"), "{msg}");
+}
+
+#[test]
+fn validate_split_set_accepts_the_a3b_mtp_tensors_the_profile_requires() {
+    // The A3B profile's own MTP count sets the MTP blocks, which start at `n_layer`;
+    // `NEXTN` is the profile's MTP tensor list for those blocks.
+    let mtp_layers = Qwen4Variant::A3b35b
+        .expected("mtp_num_hidden_layers")
+        .expect("the A3B profile carries mtp_num_hidden_layers");
+    let n_layer = meta_of(&fixture()).n_layer;
+    let (s0, s1) = split_of(fixture());
+    let (m0, m1) = (s0.model(), s1.model());
+    for il in n_layer..n_layer + mtp_layers {
+        for rest in NEXTN {
+            let name = format!("blk.{il}.{rest}");
+            assert!(
+                m0.tensors
+                    .iter()
+                    .chain(m1.tensors.iter())
+                    .any(|t| t.name == name),
+                "fixture lacks the required MTP tensor {name}"
+            );
+        }
+    }
+    let set = validate_split_set(&[m0, m1]).expect("the A3B-required MTP set validates");
+    assert_eq!(set.total_tensors, s0.tensors.len() + s1.tensors.len());
+}
+
+#[test]
+fn validate_split_set_refuses_an_extra_unknown_tensor_by_name() {
+    let mut f = fixture();
+    f.t("blk.0.mystery_proj.weight", &[E, E], F32);
+    let (s0, s1) = split_of(f);
+    let msg = err_text(validate_split_set(&[s0.model(), s1.model()]));
+    assert!(msg.contains("blk.0.mystery_proj.weight"), "{msg}");
+    assert!(msg.contains("unmapped or extra tensor"), "{msg}");
+}
+
+#[test]
+fn validate_split_set_refuses_a_missing_required_mtp_tensor_by_name() {
+    let mut f = fixture();
+    f.tensors.retain(|t| t.0 != "blk.4.nextn.eh_proj.weight");
+    let (s0, s1) = split_of(f);
+    let msg = err_text(validate_split_set(&[s0.model(), s1.model()]));
+    assert!(msg.contains("blk.4.nextn.eh_proj.weight"), "{msg}");
 }
 
 // ---------------------------------------------------------------------------
