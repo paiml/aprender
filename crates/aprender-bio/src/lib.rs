@@ -18,4 +18,5 @@ pub mod minimizer;
 pub mod sam;
 pub mod seq;
 pub mod tbi;
+pub mod variant_dosage;
 pub mod vcf;
