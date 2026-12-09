@@ -1195,6 +1195,11 @@ pub fn dense_loader_refusal(model: &GGUFModel) -> RealizarError {
 /// GGUF's default tensor-data alignment when `general.alignment` is absent.
 const GGUF_DEFAULT_ALIGNMENT: u64 = 32;
 
+/// Scope: this inspects only names containing `nextn.`. A tensor in an MTP layer without
+/// that substring (for example `blk.4.attn_q.weight`) is not on this allowlist; it is
+/// skipped because [`map_gguf_tensor`] maps it to `Mtp` (and [`refuse_unmapped`] refuses
+/// any name the map cannot place), then checked for dtype, alignment and bounds.
+///
 /// Refuse every `nextn.` tensor that is not EXACTLY `blk.N.<one of NEXTN>` with `N` an MTP
 /// layer (`n_layer..block_count`). There is no prefix wildcard: an unknown suffix, a layer
 /// index that is not canonical decimal (a sign, a leading zero, empty), a trunk layer and a layer past `block_count` are each
@@ -1363,7 +1368,9 @@ fn plan_parts(meta: Qwen4ExpGgufMeta, parts: &[(&GGUFModel, u64)]) -> Result<Qwe
             let placed = place_tensor(t, shard, model, *file_len)?;
             // Both callers have refused every unmapped name ([`refuse_unmapped`]), and
             // `map_gguf_tensor` answers `Mtp` for every mapped name in an MTP layer and never
-            // outside one, so no MTP-layer tensor reaches `loaded`.
+            // outside one, so no MTP-layer tensor reaches `loaded`. Only the `nextn.` names
+            // are checked against the exact allowlist; the rest of an MTP layer is skipped on
+            // the strength of that trunk-name map alone.
             if map_gguf_tensor(&t.name, &meta) == Some(TensorFamily::Mtp) {
                 skipped_mtp.push(placed);
             } else {

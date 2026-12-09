@@ -1010,7 +1010,9 @@ fn r419_exact_nextn_allowlist_is_accepted_by_the_split_validator_and_the_load() 
     let (a, b) = split_of(fixture());
     let set = validate_split_set(&[a.model(), b.model()]).expect("the MTP set validates");
     assert_eq!(set.total_tensors, f.tensors.len());
-    assert!(set.unmapped.is_empty(), "{:?}", set.unmapped);
+    // `validate_split_set` refuses any unmapped name, so `set.unmapped` is empty by
+    // construction here; that refusal is pinned by
+    // `validate_split_set_refuses_an_extra_unknown_tensor_by_name`, not by an assert here.
     // The dense forward still does not run qwen4exp; it no longer blames MTP for that.
     let dense = match crate::gguf::QuantizedGGUFTransformer::from_gguf(&model, &[]) {
         Ok(_) => panic!("the dense forward does not run qwen4exp"),
