@@ -204,6 +204,13 @@ mod tests {
     }
 
     #[test]
+    fn empty_model_is_refused() {
+        let mut body = base();
+        body["model"] = json!("");
+        assert!(refused(&body).contains("model"));
+    }
+
+    #[test]
     fn empty_messages_is_refused() {
         let mut body = base();
         body["messages"] = json!([]);
@@ -232,6 +239,27 @@ mod tests {
         let mut body = base();
         body["system"] = json!([{"type": "tool_use", "id": "t1"}]);
         assert!(refused(&body).contains("`tool_use`"));
+    }
+
+    #[test]
+    fn missing_message_content_is_refused_and_named() {
+        let mut body = base();
+        body["messages"] = json!([{"role": "user"}]);
+        assert!(refused(&body).contains("`messages[0].content` is required"));
+    }
+
+    #[test]
+    fn text_block_without_string_text_is_refused() {
+        let mut body = base();
+        body["system"] = json!([{"type": "text", "text": 5}]);
+        assert!(refused(&body).contains("text block has no string `text`"));
+    }
+
+    #[test]
+    fn non_string_non_array_system_is_refused() {
+        let mut body = base();
+        body["system"] = json!(42);
+        assert!(refused(&body).contains("must be a string or an array of text blocks"));
     }
 
     #[test]
