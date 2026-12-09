@@ -1679,8 +1679,8 @@ falsification:
             ));
             let msg = err.to_string();
             assert!(
-                msg.contains("extra_key"),
-                "error at {level} should name unknown field `extra_key`, got: {msg}"
+                msg.contains("unknown field") && msg.contains("extra_key"),
+                "error at {level} should be an unknown-field error naming `extra_key`, got: {msg}"
             );
         }
     }

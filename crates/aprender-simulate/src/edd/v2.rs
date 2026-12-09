@@ -1908,6 +1908,34 @@ hypothesis:
         assert!(load_yaml_experiment(rt_file.path()).is_ok());
         assert!(validate_experiment_yaml(&serialized).is_ok());
 
+        // Wire-format check: None optional fields (metric, tolerance, hypothesis) are omitted
+        // by skip_serializing_if so serialized YAML passes JSON Schema validation without nulls.
+        let mut minimal = loaded.clone();
+        minimal.hypothesis = None;
+        minimal.falsification.criteria[0].metric = None;
+        minimal.falsification.criteria[0].tolerance = None;
+        let min_yaml = serde_yaml::to_string(&minimal).expect("serialize minimal YamlExperiment");
+        assert!(
+            !min_yaml.contains("metric:"),
+            "unexpected metric: {min_yaml}"
+        );
+        assert!(
+            !min_yaml.contains("tolerance:"),
+            "unexpected tolerance: {min_yaml}"
+        );
+        assert!(
+            !min_yaml.contains("hypothesis:"),
+            "unexpected hypothesis: {min_yaml}"
+        );
+        assert!(validate_experiment_yaml(&min_yaml).is_ok());
+        let mut min_file = NamedTempFile::new().unwrap();
+        min_file.write_all(min_yaml.as_bytes()).unwrap();
+        let min_loaded =
+            load_yaml_experiment(min_file.path()).expect("minimal round-trip must load");
+        assert!(min_loaded.hypothesis.is_none());
+        assert!(min_loaded.falsification.criteria[0].metric.is_none());
+        assert!(min_loaded.falsification.criteria[0].tolerance.is_none());
+
         // Planted defect (NB-SIM-003): mutate the complete valid document by injecting one
         // `extra_key` at each object level; BOTH load_yaml_experiment AND
         // validate_experiment_yaml must refuse it and name `extra_key`.
@@ -1956,8 +1984,8 @@ hypothesis:
                 "load_yaml_experiment accepted extra_key at {level}"
             ));
             assert!(
-                matches!(load_err, YamlLoadError::ParseError(ref m) if m.contains("extra_key")),
-                "load_yaml_experiment error at {level} should be ParseError naming extra_key, got: {load_err}"
+                matches!(load_err, YamlLoadError::ParseError(ref m) if m.contains("unknown field") && m.contains("extra_key")),
+                "load_yaml_experiment error at {level} should be ParseError(unknown field extra_key), got: {load_err}"
             );
             let schema_err = validate_experiment_yaml(&mutated).expect_err(&format!(
                 "validate_experiment_yaml accepted extra_key at {level}"
@@ -1966,9 +1994,9 @@ hypothesis:
                 matches!(
                     schema_err,
                     SchemaValidationError::ValidationFailed(ref errs)
-                        if errs.iter().any(|e| e.contains("extra_key"))
+                        if errs.iter().any(|e| e.contains("unknown property") && e.contains("extra_key"))
                 ),
-                "validate_experiment_yaml error at {level} should be ValidationFailed naming extra_key, got: {schema_err}"
+                "validate_experiment_yaml error at {level} should be ValidationFailed(unknown property extra_key), got: {schema_err}"
             );
         }
     }
@@ -2020,9 +2048,10 @@ outputs:
         for (level, yaml) in replay_cases {
             let err = serde_yaml::from_str::<ReplayFile>(yaml)
                 .expect_err(&format!("ReplayFile accepted extra_key at {level}"));
+            let msg = err.to_string();
             assert!(
-                err.to_string().contains("extra_key"),
-                "error at {level} should name extra_key, got: {err}"
+                msg.contains("unknown field") && msg.contains("extra_key"),
+                "error at {level} should be an unknown-field error naming extra_key, got: {msg}"
             );
         }
     }
