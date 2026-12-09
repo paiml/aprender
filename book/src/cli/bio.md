@@ -24,6 +24,13 @@ The command takes no model. Its only side effect is reading the input file and w
 
 ## Examples
 
+```bash
+apr bio --help
+apr bio inspect --help
+```
+
+With files of your own:
+
 ```text
 apr bio inspect reads.fastq
 apr bio convert reads.fastq --to fasta -o reads.fasta --allow-lossy
