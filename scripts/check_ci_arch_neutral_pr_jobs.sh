@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# check_ci_arch_neutral_pr_jobs.sh -- Guard for arch-neutral PR tier2 jobs in .github/workflows/ci.yml.
+# check_ci_arch_neutral_pr_jobs.sh -- Guard for the 4 arch-neutral PR tier2 jobs in .github/workflows/ci.yml.
 # Enforces that:
-#   1. The 4 allow-listed pure-shell PR tier2 jobs (ci-paths, book-contract-enforcement,
-#      book-namespace-discipline, book-summary-integrity) split runs-on on `||`:
-#        - PR leg (before `||`): pull_request with [self-hosted, Linux, tier2] and NO X64.
-#        - Clean-room leg (after `||`): [self-hosted, Linux, X64, clean-room] (retains X64).
-#   2. Every allow-listed arch-neutral job body is free of compiled/build/container/download commands
-#      (cargo, rustc, docker, pmat, bashrs, mdbook, setsid, yq, curl, wget) AND invokes no helper
-#      script under scripts/ that could hide cargo or arch-specific binaries.
+#   1. Each of the 4 allow-listed jobs (ci-paths, book-contract-enforcement, book-namespace-discipline,
+#      book-summary-integrity) uses the exact event-split runs-on expression:
+#        github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]')
+#      (exact PR label set without X64; exact clean-room label set with X64; exact == 'pull_request' operator).
+#   2. Every `uses:` step in those 4 jobs is strictly `actions/checkout@v7` (no third-party/compiled actions),
+#      and job bodies do not invoke the denied build/container/download/helper-script tokens
+#      (cargo, rustc, rustup, cc, gcc, clang, make, cmake, docker, podman, pmat, bashrs, mdbook, setsid,
+#      yq, jq, curl, wget, or scripts/ invocations). This is a static workflow-text guard, not a shell sandbox.
 #   3. no-pull-request-target retains X64 on every runs-on leg (it runs check-pr-runner-labels.sh
 #      which compiles a Rust binary via cargo build).
 # Usage: check_ci_arch_neutral_pr_jobs.sh [ci.yml] | check_ci_arch_neutral_pr_jobs.sh --self-test
@@ -16,6 +17,7 @@ set -euo pipefail
 ORIG_PWD=$PWD
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ARCH_NEUTRAL_JOBS="ci-paths book-contract-enforcement book-namespace-discipline book-summary-integrity"
+EXACT_RUNS_ON="    runs-on: \${{ github.event_name == 'pull_request' && fromJSON('[\"self-hosted\",\"Linux\",\"tier2\"]') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}"
 
 extract_job() {
   local f=$1 j=$2
@@ -27,7 +29,7 @@ extract_job() {
 }
 
 check_file() {
-  local f=$1 j body run_line pr_leg clean_leg bad=0
+  local f=$1 j body run_line pr_leg clean_leg bad=0 uses_bad
   [ -r "$f" ] || { echo "FAIL: workflow file unreadable: $f" >&2; return 2; }
 
   # Verify no-pull-request-target retains X64 on EVERY runs-on leg (single array or both sides of ||).
@@ -56,41 +58,23 @@ check_file() {
       continue
     fi
     run_line=$(sed -n '/^[[:space:]]\{1,\}runs-on:/{p;q;}' <<<"$body")
-    if [ -z "$run_line" ]; then
-      echo "FAIL: job '$j' missing runs-on in $f" >&2
+    if [ "$run_line" != "$EXACT_RUNS_ON" ]; then
+      echo "FAIL: job '$j' runs-on must match exact arch-neutral PR / X64 clean-room split: $run_line" >&2
       bad=1
-      continue
     fi
-    # Enforce explicit event split on ||: PR leg = arch-neutral tier2 (no X64); clean-room leg = X64 + clean-room.
-    if [[ "$run_line" != *"||"* ]]; then
-      echo "FAIL: job '$j' runs-on must split pull_request (tier2) || clean-room (X64): $run_line" >&2
+    # Every `uses:` action inside the 4 jobs must be strictly actions/checkout@v7.
+    uses_bad=$(grep -E '^[[:space:]]*(-[[:space:]]+)?uses:' <<<"$body" | grep -vE '^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*actions/checkout@v7([[:space:]]*#.*)?$' || true)
+    if [ -n "$uses_bad" ]; then
+      echo "FAIL: arch-neutral job '$j' uses non-allow-listed action: $uses_bad" >&2
       bad=1
-    else
-      pr_leg=${run_line%%||*}
-      clean_leg=${run_line#*||}
-      if ! grep -Fq 'pull_request' <<<"$pr_leg" || \
-         ! grep -Fq 'self-hosted' <<<"$pr_leg" || \
-         ! grep -Fq 'Linux' <<<"$pr_leg" || \
-         ! grep -Fq 'tier2' <<<"$pr_leg" || \
-         grep -Fq 'X64' <<<"$pr_leg"; then
-        echo "FAIL: job '$j' PR leg must be arch-neutral [self-hosted,Linux,tier2] without X64: $pr_leg" >&2
-        bad=1
-      fi
-      if ! grep -Fq 'self-hosted' <<<"$clean_leg" || \
-         ! grep -Fq 'Linux' <<<"$clean_leg" || \
-         ! grep -Fq 'X64' <<<"$clean_leg" || \
-         ! grep -Fq 'clean-room' <<<"$clean_leg"; then
-        echo "FAIL: job '$j' clean-room leg must retain [self-hosted,Linux,X64,clean-room]: $clean_leg" >&2
-        bad=1
-      fi
     fi
-    # Reject x86-only / build / container / download / helper-script invocations inside any arch-neutral job body.
-    if grep -Eq '(^|[[:space:];&|(])(cargo|rustc|docker|pmat|bashrs|mdbook|setsid|yq)([[:space:]]|$)' <<<"$body" || \
-       grep -Eq '(^|[[:space:];&|(])(curl|wget)([[:space:]]|$)' <<<"$body" || \
+    # Reject denied build/container/download/helper-script invocations inside the job body.
+    if grep -Eq '(^|[[:space:];&|(/"'\''])(cargo|rustc|rustup|gcc|clang|make|cmake|docker|podman|pmat|bashrs|mdbook|setsid|yq|jq)([[:space:];&|)"'\'']|$)' <<<"$body" || \
+       grep -Eq '(^|[[:space:];&|(/"'\''])(curl|wget)([[:space:];&|)"'\'']|$)' <<<"$body" || \
        grep -Eq '(^|[[:space:];&|(])((ba|da|z)?sh|source|\.|env|exec|timeout[[:space:]]+[^[:space:]]+|python3?)[[:space:]]+([./]*)?scripts/' <<<"$body" || \
        grep -Eq '(^|[[:space:];&|(])\./scripts/' <<<"$body" || \
        grep -Eq '^[[:space:]]*(-[[:space:]]+run:[[:space:]]+)?scripts/[A-Za-z0-9_./-]+\.(sh|py|rs)([[:space:];&]|$)' <<<"$body"; then
-      echo "FAIL: arch-neutral job '$j' invokes disallowed arch-sensitive/build tool or helper script" >&2
+      echo "FAIL: arch-neutral job '$j' invokes denied build/container/download tool or helper script" >&2
       bad=1
     fi
   done
@@ -119,13 +103,13 @@ if [ "${1:-}" = "--self-test" ]; then
   awk '/^  book-contract-enforcement:/ { in_j=1 } in_j && /steps:/ { print; print "      - run: cargo test"; in_j=0; next } { print }' "$base" >"$t/m1.yml"
   assert_mutant_killed "M1 (cargo in arch-neutral job)" "$base" "$t/m1.yml"
 
-  # M2: swapping X64 off clean-room leg onto PR leg of ci-paths MUST fail (proves per-leg check, not whole-line grep)
+  # M2: swapping X64 off clean-room leg onto PR leg of ci-paths MUST fail
   awk '/^  ci-paths:/ { in_j=1 } in_j && /^    runs-on:/ { gsub(/"Linux","tier2"/, "\"Linux\",\"X64\",\"tier2\""); gsub(/"X64","clean-room"/, "\"clean-room\""); in_j=0 } { print }' "$base" >"$t/m2.yml"
   assert_mutant_killed "M2 (swap X64 off clean-room leg onto PR leg)" "$base" "$t/m2.yml"
 
-  # M3: adding X64 onto PR leg of ci-paths (while clean-room keeps X64) MUST fail
-  awk '/^  ci-paths:/ { in_j=1 } in_j && /^    runs-on:/ { gsub(/"Linux","tier2"/, "\"Linux\",\"X64\",\"tier2\""); in_j=0 } { print }' "$base" >"$t/m3.yml"
-  assert_mutant_killed "M3 (add X64 onto PR tier2 leg)" "$base" "$t/m3.yml"
+  # M3: adding X64 or ARM64 onto PR leg of ci-paths MUST fail
+  awk '/^  ci-paths:/ { in_j=1 } in_j && /^    runs-on:/ { gsub(/"Linux","tier2"/, "\"Linux\",\"ARM64\",\"tier2\""); in_j=0 } { print }' "$base" >"$t/m3.yml"
+  assert_mutant_killed "M3 (extra ARM64 label on PR tier2 leg)" "$base" "$t/m3.yml"
 
   # M4: dropping X64 from no-pull-request-target MUST fail
   awk '/^  no-pull-request-target:/ { in_j=1 } in_j && /^    runs-on:/ { gsub(/"?X64"?[[:space:]]*,?[[:space:]]*/, ""); in_j=0 } { print }' "$base" >"$t/m4.yml"
@@ -143,7 +127,15 @@ if [ "${1:-}" = "--self-test" ]; then
   grep -v '^  book-summary-integrity:' "$base" >"$t/m7.yml"
   assert_mutant_killed "M7 (missing arch-neutral job)" "$base" "$t/m7.yml"
 
-  echo "ok: check_ci_arch_neutral_pr_jobs --self-test (real clean + 7/7 non-vacuous mutants killed)"
+  # M8: flipping == 'pull_request' to != 'pull_request' MUST fail
+  awk '/^  ci-paths:/ { in_j=1 } in_j && /^    runs-on:/ { sub(/== '\''pull_request'\''/, "!= '\''pull_request'\''"); in_j=0 } { print }' "$base" >"$t/m8.yml"
+  assert_mutant_killed "M8 (inverted != pull_request operator)" "$base" "$t/m8.yml"
+
+  # M9: adding a non-allow-listed uses: action MUST fail
+  awk '/^  book-contract-enforcement:/ { in_j=1 } in_j && /steps:/ { print; print "      - uses: some/third-party-action@v1"; in_j=0; next } { print }' "$base" >"$t/m9.yml"
+  assert_mutant_killed "M9 (non-allow-listed uses: action)" "$base" "$t/m9.yml"
+
+  echo "ok: check_ci_arch_neutral_pr_jobs --self-test (real clean + 9/9 non-vacuous mutants killed)"
   exit 0
 fi
 
@@ -154,4 +146,4 @@ elif [[ "$target" != /* ]]; then
   target="$ORIG_PWD/$target"
 fi
 check_file "$target"
-echo "ok: all 4 pure-shell arch-neutral PR tier2 jobs verified (PR tier2 without X64, clean-room keeps X64, no-pull-request-target keeps X64, zero build/script tools)"
+echo "ok: all 4 arch-neutral PR tier2 jobs match exact runs-on split, actions/checkout@v7 allow-list, and static tool denylist (no-pull-request-target keeps X64)"

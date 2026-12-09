@@ -757,9 +757,11 @@ jobs:
           bash scripts/guards/workflow-budget-guard.sh --self-test && bash scripts/guards/workflow-budget-guard.sh
       # ORDER 146: every pull_request job runs on tier2; release/tag/publish/sign jobs stay on clean-room.
       - name: PR runner-label guard and its fixture test
+        run: sh scripts/check-pr-runner-labels-test.sh && sh scripts/check-pr-runner-labels.sh
+      - name: Arch-neutral PR tier2 jobs guard and self-test (FS-1640)
         run: |
-          sh scripts/check-pr-runner-labels-test.sh && sh scripts/check-pr-runner-labels.sh
-          bash scripts/check_ci_arch_neutral_pr_jobs.sh --self-test && bash scripts/check_ci_arch_neutral_pr_jobs.sh
+          bash scripts/check_ci_arch_neutral_pr_jobs.sh --self-test
+          bash scripts/check_ci_arch_neutral_pr_jobs.sh
 
   x86-main-advisories:
     needs: [mg-reuse]
