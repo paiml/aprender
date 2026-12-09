@@ -151,6 +151,7 @@ jobs:
     concurrency:
       group: perf-gx10
       cancel-in-progress: false
+    # Keep cron literal in sync with on.schedule above (verified by scripts/check_nightly_gpu_schedules.sh).
     if: ${{ vars.CUDA_RUNNER_READY == 'true' && ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'cuda')) }}
     strategy:
       fail-fast: false
@@ -591,6 +592,7 @@ jobs:
       contents: read
   ada-yoga:
     name: ada-yoga (x86_64, sm_89)
+    # Keep cron literal in sync with on.schedule above (verified by scripts/check_nightly_gpu_schedules.sh).
     if: ${{ vars.CUDA_RUNNER_READY == 'true' && ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'cuda')) }}
     concurrency:
       group: perf-yoga
