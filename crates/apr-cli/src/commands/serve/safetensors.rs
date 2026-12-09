@@ -127,6 +127,7 @@ pub(crate) fn start_safetensors_server(model_path: &Path, config: &ServerConfig)
         .map_err(|e| CliError::InferenceFailed(format!("Failed to create runtime: {e}")))?;
 
     let bind_addr = config.bind_addr();
+    let config_for_auth = config.clone();
     let model_path_str = model_path.display().to_string();
     let inference_enabled = transformer.is_some();
 
@@ -153,8 +154,14 @@ pub(crate) fn start_safetensors_server(model_path: &Path, config: &ServerConfig)
             model_path: model_path_str.clone(),
         };
 
-        // #3979: one assembly for both server shapes, so the index cannot drift between them.
-        let app = safetensors_app(info, inference_enabled, state, model_path_str.clone());
+        // #3979 + FX-14: single gated SafeTensors router assembly shared by startup & tests.
+        let app = gated_safetensors_app(
+            info,
+            inference_enabled,
+            state,
+            model_path_str.clone(),
+            &config_for_auth,
+        )?;
 
         let listener = tokio::net::TcpListener::bind(&bind_addr)
             .await
@@ -286,6 +293,7 @@ pub(crate) fn start_sharded_safetensors_server(
         .map_err(|e| CliError::InferenceFailed(format!("Failed to create runtime: {e}")))?;
 
     let bind_addr = config.bind_addr();
+    let config_for_auth = config.clone();
     let model_path_str = model_path.display().to_string();
     let inference_enabled = transformer.is_some();
     let tensor_count = sharded.tensor_count();
@@ -314,8 +322,14 @@ pub(crate) fn start_sharded_safetensors_server(
             model_path: model_path_str.clone(),
         };
 
-        // #3979: one assembly for both server shapes, so the index cannot drift between them.
-        let app = safetensors_app(info, inference_enabled, state, model_path_str.clone());
+        // #3979 + FX-14: single gated SafeTensors router assembly shared by startup & tests.
+        let app = gated_safetensors_app(
+            info,
+            inference_enabled,
+            state,
+            model_path_str.clone(),
+            &config_for_auth,
+        )?;
 
         let listener = tokio::net::TcpListener::bind(&bind_addr)
             .await
@@ -409,6 +423,27 @@ fn st_cpu_generate(
 #[cfg(all(test, feature = "inference"))]
 #[path = "tests_st_serve_session_4269.rs"]
 mod tests_st_serve_session_4269;
+
+/// FX-14: SafeTensors router assembly wrapped in `auth::layer` from `config.api_key` / env.
+/// Shared by both single-file and sharded SafeTensors startups and unit tests.
+#[cfg(feature = "inference")]
+pub(crate) fn gated_safetensors_app<I>(
+    info: I,
+    inference_enabled: bool,
+    state: SafeTensorsState,
+    tags_model: String,
+    config: &ServerConfig,
+) -> Result<axum::Router>
+where
+    I: serde::Serialize + Clone + Send + Sync + 'static,
+{
+    let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
+        .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
+    Ok(super::auth::layer(
+        auth_gate,
+        safetensors_app(info, inference_enabled, state, tags_model),
+    ))
+}
 
 /// #3979: the SafeTensors HTTP surface, in ONE place. It was assembled inline twice
 /// (single-file and sharded), differing only in the `/tensors` payload. Every route is

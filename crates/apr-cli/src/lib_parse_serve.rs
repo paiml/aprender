@@ -372,6 +372,121 @@
     // #2583: `apr serve run --backend` must validate like `apr run` / `apr chat`
     // ========================================================================
 
+    /// FX-14: `apr serve run --api-key <KEY>` parses the explicit key, threads it through
+    /// `build_serve_config` into `ServerConfig.api_key`, and rejects `--api-key ""` before model load.
+    #[test]
+    fn test_serve_run_parses_api_key_flag() {
+        let cli = parse_cli(vec![
+            "apr",
+            "--verbose",
+            "serve",
+            "run",
+            "model.gguf",
+            "--api-key",
+            "my-secret-key",
+        ])
+        .expect("`apr serve run --api-key <KEY>` must parse");
+        let parsed_verbose = cli.verbose;
+        // FX-14: `ServeCommands` Debug impl must redact `--api-key`.
+        let dbg_out = format!("{cli:?}");
+        assert!(
+            !dbg_out.contains("my-secret-key"),
+            "ServeCommands Debug leaked plaintext api_key: {dbg_out}"
+        );
+        assert!(
+            dbg_out.contains("<redacted>"),
+            "ServeCommands Debug missing <redacted> marker: {dbg_out}"
+        );
+        match *cli.command {
+            Commands::Serve {
+                command:
+                    ServeCommands::Run {
+                        port,
+                        ref host,
+                        no_cors,
+                        no_metrics,
+                        no_gpu,
+                        gpu,
+                        ref gpu_layers,
+                        batch,
+                        trace,
+                        ref trace_level,
+                        profile,
+                        backend: BackendArg { ref backend },
+                        ref otlp_endpoint,
+                        context_length,
+                        no_fp8_cache,
+                        ollama_compat,
+                        ref api_key,
+                        ..
+                    },
+            } => {
+                assert_eq!(api_key.as_deref(), Some("my-secret-key"));
+                let cfg = crate::build_serve_config(
+                    port,
+                    host,
+                    no_cors,
+                    no_metrics,
+                    no_gpu,
+                    gpu,
+                    &gpu_layers.as_deref().map(str::to_string),
+                    batch,
+                    trace,
+                    trace_level,
+                    profile,
+                    parsed_verbose,
+                    backend,
+                    &otlp_endpoint.as_deref().map(str::to_string),
+                    context_length,
+                    no_fp8_cache,
+                    ollama_compat,
+                    api_key.as_deref(),
+                )
+                .expect("non-empty --api-key builds ServerConfig");
+                assert_eq!(cfg.api_key.as_deref(), Some("my-secret-key"));
+                assert_eq!(cfg.verbose, parsed_verbose);
+            }
+            _ => panic!("Expected Serve Run command"),
+        }
+
+        // Empty `--api-key ""` and whitespace-only `--api-key "   "` parsed directly from
+        // argv and routed through the real `dispatch_serve_command -> dispatch_serve ->
+        // build_serve_config` chain must fail closed with `InvalidInput` BEFORE `serve::run`
+        // attempts model load.
+        for bad_key in ["", "   ", "\t\n"] {
+            let cli_empty = parse_cli(vec![
+                "apr",
+                "serve",
+                "run",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
+                "--api-key",
+                bad_key,
+            ])
+            .expect("clap accepts FreeText so dispatch_serve can fail closed");
+            match cli_empty.command.as_ref() {
+                Commands::Serve { command } => {
+                    let err = crate::dispatch_serve_command(command, &cli_empty).expect_err(
+                        "dispatch_serve_command must reject empty/whitespace --api-key before model load",
+                    );
+                    assert!(
+                        matches!(err, crate::CliError::InvalidInput(ref msg) if msg.contains("--api-key must not be empty")),
+                        "expected InvalidInput for bad_key={bad_key:?} before model load, got: {err:?}"
+                    );
+                }
+                _ => panic!("Expected Serve Run command"),
+            }
+        }
+
+        let cli_default = parse_cli(vec!["apr", "serve", "run", "model.gguf"])
+            .expect("`apr serve run` without --api-key must parse");
+        match *cli_default.command {
+            Commands::Serve {
+                command: ServeCommands::Run { ref api_key, .. },
+            } => assert_eq!(api_key.as_deref(), None),
+            _ => panic!("Expected Serve Run command"),
+        }
+    }
+
     /// #2583 falsifier: `apr serve run --backend nonsense` must be REJECTED and
     /// the error must name the valid values.
     ///

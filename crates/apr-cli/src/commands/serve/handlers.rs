@@ -635,6 +635,17 @@ fn build_wgpu_bpe_tokenizer(
     })
 }
 
+/// FX-14: WGPU router assembly wrapped in `auth::layer` from `config.api_key` / env.
+#[cfg(feature = "wgpu")]
+fn gated_wgpu_router(
+    wgpu_state: Arc<WgpuInferenceState>,
+    config: &ServerConfig,
+) -> Result<axum::Router> {
+    let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
+        .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
+    Ok(super::auth::layer(auth_gate, build_wgpu_router(wgpu_state)))
+}
+
 /// PMAT-339/923: Minimal axum router for WGPU inference.
 ///
 /// The Ollama endpoints reuse the SAME wgpu chat backend. The WGPU backend is
@@ -854,7 +865,7 @@ fn serve_wgpu_backend(
         hidden_dim: dims.hidden_dim,
     });
 
-    run_wgpu_server(build_wgpu_router(wgpu_state), config)?;
+    run_wgpu_server(gated_wgpu_router(wgpu_state, config)?, config)?;
     Ok(true)
 }
 
@@ -1515,7 +1526,7 @@ fn start_apr_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
         .map_err(|e| CliError::InferenceFailed(format!("Failed to create runtime: {e}")))?;
 
     let bind_addr = config.bind_addr();
-    let gate = super::auth::AuthGate::try_from_env()
+    let gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
         .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
 
     runtime.block_on(async move {
