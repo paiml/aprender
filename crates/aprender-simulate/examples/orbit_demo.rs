@@ -189,11 +189,40 @@ fn main() {
     println!("   30 days simulated, energy error: {:.2e}", energy_error);
     println!();
 
+    #[cfg(feature = "tui")]
+    run_orbit_app_interactive_demo();
+
     println!("=== Orbit Demo Complete ===");
     println!("\nToyota Way Principles Applied:");
     println!("  - Poka-Yoke: Type-safe units prevent dimensional errors");
     println!("  - Jidoka: Graceful degradation on physics violations");
     println!("  - Heijunka: Load-leveled frame delivery");
-    println!("  - Mieruka: Visual status management (see TUI)");
-    println!("\nRun TUI: cargo run --bin orbit-tui --features tui");
+    println!("  - Mieruka: Visual status management (OrbitApp ComputeBlocks)");
+    println!(
+        "\nRun with OrbitApp interactive state demo: cargo run --example orbit_demo --features tui"
+    );
+}
+
+#[cfg(feature = "tui")]
+fn run_orbit_app_interactive_demo() {
+    use simular::tui::orbit_app::OrbitApp;
+
+    println!("9. Interactive OrbitApp State (feature = \"tui\"):");
+    let mut app = OrbitApp::new();
+    for _ in 0..10 {
+        app.update_interactive();
+    }
+    let status = app.heijunka_status();
+    println!("   Frames executed: {}", app.frame_count);
+    println!("   Quality level: {:?}", status.quality);
+    println!(
+        "   Last frame used: {:.3} ms / {:.2} ms",
+        status.used_ms, status.budget_ms
+    );
+    println!(
+        "   ComputeBlock samples: {} (avg util: {:.2}%)",
+        app.metrics.frame_budget.len(),
+        app.metrics.frame_budget.average()
+    );
+    println!();
 }

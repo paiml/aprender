@@ -158,6 +158,15 @@ pub struct HeijunkaScheduler {
 }
 
 impl HeijunkaScheduler {
+    /// Utilization ratio above which [`Self::observe_frame_time`] immediately
+    /// degrades quality (`physics_time_ms > budget_ms * DEGRADE_UTILIZATION_THRESHOLD`,
+    /// i.e., strictly over the configured physics budget).
+    pub const DEGRADE_UTILIZATION_THRESHOLD: f64 = 1.0;
+
+    /// Utilization ratio below which consecutive frames count toward upgrading
+    /// quality (`physics_time_ms < budget_ms * UPGRADE_UTILIZATION_THRESHOLD`).
+    pub const UPGRADE_UTILIZATION_THRESHOLD: f64 = 0.5;
+
     /// Create a new Heijunka scheduler.
     #[must_use]
     pub fn new(config: HeijunkaConfig) -> Self {
@@ -169,6 +178,12 @@ impl HeijunkaScheduler {
             physics_times: Vec::with_capacity(100),
             status: HeijunkaStatus::default(),
         }
+    }
+
+    /// Get scheduler configuration.
+    #[must_use]
+    pub fn config(&self) -> &HeijunkaConfig {
+        &self.config
     }
 
     /// Get current quality level.
@@ -236,13 +251,21 @@ impl HeijunkaScheduler {
     /// Record an externally measured frame duration (ms) for interactive view
     /// quality adaptation outside the deterministic step loop.
     ///
+    /// When `config.auto_adjust_quality` is enabled:
+    /// - Immediately degrades quality when
+    ///   `physics_time_ms > budget_ms * Self::DEGRADE_UTILIZATION_THRESHOLD`
+    ///   (strictly above the configured physics budget).
+    /// - Counts consecutive frames with
+    ///   `physics_time_ms < budget_ms * Self::UPGRADE_UTILIZATION_THRESHOLD`
+    ///   and upgrades quality once `config.upgrade_threshold` is reached.
+    ///
     /// Non-finite or negative values are ignored so status metrics stay finite.
     pub fn observe_frame_time(&mut self, physics_time_ms: f64) {
         if !physics_time_ms.is_finite() || physics_time_ms < 0.0 {
             return;
         }
         let budget_ms = self.config.physics_budget_ms();
-        let budget_exceeded = physics_time_ms > budget_ms;
+        let budget_exceeded = physics_time_ms > budget_ms * Self::DEGRADE_UTILIZATION_THRESHOLD;
 
         self.physics_times.push(physics_time_ms);
         if self.physics_times.len() > 100 {
@@ -277,7 +300,7 @@ impl HeijunkaScheduler {
             // Immediately degrade quality if over budget
             self.quality = self.quality.degrade();
             self.consecutive_under_budget = 0;
-        } else if physics_time_ms < budget_ms * 0.5 {
+        } else if physics_time_ms < budget_ms * Self::UPGRADE_UTILIZATION_THRESHOLD {
             // Only upgrade if significantly under budget
             self.consecutive_under_budget += 1;
             if self.consecutive_under_budget >= self.config.upgrade_threshold {
@@ -616,6 +639,13 @@ mod tests {
         sched.observe_frame_time(-1.0);
         assert_eq!(sched.quality(), QualityLevel::High);
         assert_eq!(sched.status().used_ms.to_bits(), 0.0_f64.to_bits());
+
+        // Exact threshold (== budget_ms * DEGRADE_UTILIZATION_THRESHOLD) does not degrade.
+        let at_budget =
+            sched.config().physics_budget_ms() * HeijunkaScheduler::DEGRADE_UTILIZATION_THRESHOLD;
+        sched.observe_frame_time(at_budget);
+        assert_eq!(sched.quality(), QualityLevel::High);
+        assert!((sched.status().utilization - 1.0).abs() < 1e-10);
 
         // Over budget (> 10.0 ms) degrades immediately, and calling execute_frame afterwards
         // returns deterministic FrameResult (physics_time_ms=0.0, budget_exceeded=false) while

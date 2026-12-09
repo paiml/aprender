@@ -1,7 +1,9 @@
 //! Orbit TUI application state and logic.
 //!
-//! This module contains the testable state and logic for the orbit TUI demo.
-//! Terminal I/O is handled by the binary, but all state management lives here.
+//! This module provides reusable library state and logic (`OrbitApp`) for
+//! interactive orbit UI frontends and demos. Terminal I/O and event loops live
+//! in downstream frontends or examples (`examples/orbit_demo.rs`); this crate
+//! does not ship a standalone `orbit-tui` binary.
 //!
 //! # `ComputeBlocks` Integration (SIMULAR-CB-001)
 //!
@@ -120,14 +122,16 @@ impl OrbitApp {
         }
     }
 
-    /// Run Jidoka checks, record ComputeBlock metrics, and increment frame counter.
-    fn finish_frame(&mut self) {
-        // Check Jidoka guards
+    /// Run Jidoka anomaly checks and pause the simulation on `Pause`/`Halt`.
+    fn check_jidoka(&mut self) {
         let response = self.jidoka.check(&self.state);
         if response.should_pause() || response.should_halt() {
             self.paused = true;
         }
+    }
 
+    /// Record `ComputeBlock` metrics and increment the completed frame counter.
+    fn record_frame_metrics(&mut self) {
         // Update ComputeBlock metrics (SIMD-optimized sparklines)
         let energy = self.state.total_energy();
         let momentum = self.state.angular_momentum_magnitude();
@@ -138,58 +142,106 @@ impl OrbitApp {
         self.frame_count += 1;
     }
 
-    /// Execute one frame, optionally measuring only `HeijunkaScheduler::execute_frame`
-    /// wall-clock time out-of-band before recording ComputeBlock metrics.
-    fn run_frame(&mut self, measure_physics: bool) {
+    /// Advance simulation time and append body positions to orbit trails.
+    fn apply_frame_advancement(&mut self, sim_time_advanced: f64) {
+        self.sim_time_days += sim_time_advanced / 86400.0;
+
+        for (i, body) in self.state.bodies.iter().enumerate() {
+            if i < self.trails.len() {
+                let (x, y, _) = body.position.as_meters();
+                self.trails[i].push(x, y);
+            }
+        }
+    }
+
+    /// Execute one frame, optionally sampling `clock_ms` (a monotonic millisecond clock)
+    /// strictly before and after [`HeijunkaScheduler::execute_frame`] to feed
+    /// [`HeijunkaScheduler::observe_frame_time`] before recording `ComputeBlock` metrics.
+    fn run_frame_with_clock<F>(&mut self, mut clock_ms: Option<F>)
+    where
+        F: FnMut() -> f64,
+    {
         if self.paused {
             return;
         }
 
-        let start = measure_physics.then(std::time::Instant::now);
+        let start_ms = clock_ms.as_mut().map(|clock| clock());
         let result = self.heijunka.execute_frame(&mut self.state);
-        if let (Some(t0), Ok(_)) = (start, &result) {
-            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            self.heijunka.observe_frame_time(elapsed_ms);
-        }
 
-        if let Ok(frame) = result {
-            self.sim_time_days += frame.sim_time_advanced / 86400.0;
-
-            // Update trails
-            for (i, body) in self.state.bodies.iter().enumerate() {
-                if i < self.trails.len() {
-                    let (x, y, _) = body.position.as_meters();
-                    self.trails[i].push(x, y);
+        match result {
+            Ok(frame) => {
+                if let (Some(t0), Some(mut clock)) = (start_ms, clock_ms) {
+                    self.heijunka.observe_frame_time(clock() - t0);
                 }
+                self.apply_frame_advancement(frame.sim_time_advanced);
+                self.check_jidoka();
+                self.record_frame_metrics();
+            }
+            Err(_) => {
+                // No timing observation or ComputeBlock sample on integration failure;
+                // still run Jidoka so non-finite states pause the simulation cleanly.
+                self.check_jidoka();
             }
         }
+    }
 
-        self.finish_frame();
+    /// Execute one interactive frame using a caller-supplied monotonic millisecond
+    /// clock sampled strictly before and after [`HeijunkaScheduler::execute_frame`].
+    pub(crate) fn run_frame_timed(&mut self, clock_ms: impl FnMut() -> f64) {
+        self.run_frame_with_clock(Some(clock_ms));
     }
 
     /// Update the simulation for one deterministic frame (no wall-clock reads).
+    ///
+    /// If `self.paused` is `true`, this is a no-op. If
+    /// [`HeijunkaScheduler::execute_frame`] returns `Err`, simulation time, trails,
+    /// `ComputeBlock` metrics, `frame_count`, and prior [`HeijunkaStatus`] are left
+    /// unchanged while [`OrbitJidokaGuard`] still inspects `state` so non-finite
+    /// faults pause the simulation.
     pub fn update(&mut self) {
-        self.run_frame(false);
+        self.run_frame_with_clock(None::<fn() -> f64>);
     }
 
-    /// Record an externally measured host frame duration (ms) out-of-band for
-    /// Heijunka adaptive quality scaling (NB-SIM-002 / #8206).
+    /// Record an externally measured host physics frame duration (ms) out-of-band
+    /// for Heijunka adaptive quality scaling (NB-SIM-002 / #8206).
     ///
-    /// Non-finite or negative values are ignored by [`HeijunkaScheduler::observe_frame_time`].
+    /// Delegates to [`HeijunkaScheduler::observe_frame_time`], which degrades quality
+    /// when `frame_time_ms > budget_ms * HeijunkaScheduler::DEGRADE_UTILIZATION_THRESHOLD`
+    /// and ignores non-finite or negative values. Because
+    /// [`HeijunkaScheduler::execute_frame`] preserves `status.used_ms` and
+    /// `status.utilization` across deterministic steps, external event loops may
+    /// call this before or after [`Self::update`].
     pub fn observe_frame_time(&mut self, frame_time_ms: f64) {
         self.heijunka.observe_frame_time(frame_time_ms);
     }
 
-    /// Execute one interactive TUI frame, measuring only
-    /// [`HeijunkaScheduler::execute_frame`] wall-clock duration out-of-band (excluding
-    /// trail updates and Jidoka/metrics work) and feeding it to
-    /// [`HeijunkaScheduler::observe_frame_time`] before recording metrics.
+    /// Execute one interactive frame, measuring only
+    /// [`HeijunkaScheduler::execute_frame`] wall-clock duration out-of-band
+    /// (excluding trail updates and Jidoka/metrics work) and feeding it to
+    /// [`HeijunkaScheduler::observe_frame_time`] before recording `ComputeBlock`
+    /// metrics.
     ///
-    /// If `execute_frame` returns `Err`, no timing observation is recorded and the prior
-    /// Heijunka status is preserved. Headless and deterministic callers should call
-    /// [`Self::update`] instead.
+    /// Intended for interactive frontends and demos (such as
+    /// `examples/orbit_demo.rs` with `--features tui`) that embed [`OrbitApp`]
+    /// inside an event loop; this crate ships library state only (no standalone
+    /// TUI binary).
+    ///
+    /// If `self.paused` is `true`, this is a no-op. If `execute_frame` returns
+    /// `Err`, no timing observation or `ComputeBlock` sample is recorded, prior
+    /// [`HeijunkaStatus`] metrics (`used_ms`, `utilization`, `quality`,
+    /// `avg_physics_ms`) are preserved, and [`OrbitJidokaGuard`] still inspects
+    /// `state` so fatal non-finite states pause the simulation. Headless and
+    /// deterministic callers should call [`Self::update`] instead.
     pub fn update_interactive(&mut self) {
-        self.run_frame(true);
+        let mut started: Option<std::time::Instant> = None;
+        self.run_frame_timed(|| {
+            if let Some(t0) = started {
+                t0.elapsed().as_secs_f64() * 1000.0
+            } else {
+                started = Some(std::time::Instant::now());
+                0.0
+            }
+        });
     }
 
     /// Handle a key press.
@@ -372,34 +424,69 @@ mod tests {
     #[test]
     fn test_observe_frame_time_adapts_quality_and_ignores_invalid() {
         let mut app = OrbitApp::new();
+        let cfg = app.heijunka.config().clone();
+        assert!(cfg.auto_adjust_quality);
+
         // Run one deterministic update so budget_ms is populated from HeijunkaConfig.
         app.update();
         assert_eq!(app.heijunka.quality(), QualityLevel::High);
+        assert_eq!(app.metrics.frame_budget.len(), 1);
         assert!((app.metrics.frame_budget.average() - 0.0).abs() < f32::EPSILON);
 
-        let budget_ms = app.heijunka_status().budget_ms;
+        let budget_ms = cfg.physics_budget_ms();
         assert!(budget_ms > 0.0);
-        let over_budget_ms = budget_ms * 1.5;
+        assert!((app.heijunka_status().budget_ms - budget_ms).abs() < 1e-12);
 
-        // Observing 1.5x the physics budget degrades High -> Medium and sets utilization = 1.5.
+        // Per HeijunkaScheduler::observe_frame_time (src/orbit/heijunka.rs), degradation
+        // requires physics_time_ms > budget_ms * DEGRADE_UTILIZATION_THRESHOLD (strict >).
+        // Observing exactly the threshold keeps QualityLevel::High with utilization == 1.0.
+        let at_threshold_ms = budget_ms * HeijunkaScheduler::DEGRADE_UTILIZATION_THRESHOLD;
+        app.observe_frame_time(at_threshold_ms);
+        let at_threshold = app.heijunka_status();
+        assert_eq!(at_threshold.quality, QualityLevel::High);
+        assert!((at_threshold.used_ms - at_threshold_ms).abs() < 1e-12);
+        assert!(
+            (at_threshold.utilization - HeijunkaScheduler::DEGRADE_UTILIZATION_THRESHOLD).abs()
+                < 1e-12
+        );
+
+        // Exceeding the configured degradation threshold degrades High -> Medium immediately.
+        let over_budget_ms = at_threshold_ms + 1.0;
+        let expected_util = over_budget_ms / budget_ms;
         app.observe_frame_time(over_budget_ms);
-        let status = app.heijunka_status();
-        assert_eq!(status.quality, QualityLevel::Medium);
-        assert!((status.used_ms - over_budget_ms).abs() < 1e-12);
-        assert!((status.utilization - 1.5).abs() < 1e-12);
+        let degraded = app.heijunka_status();
+        assert_eq!(degraded.quality, QualityLevel::Medium);
+        assert!((degraded.used_ms - over_budget_ms).abs() < 1e-12);
+        assert!((degraded.utilization - expected_util).abs() < 1e-12);
 
         // Non-finite and negative durations are ignored, preserving prior status.
         app.observe_frame_time(f64::NAN);
         app.observe_frame_time(f64::INFINITY);
+        app.observe_frame_time(f64::NEG_INFINITY);
         app.observe_frame_time(-5.0);
         let after_invalid = app.heijunka_status();
         assert_eq!(after_invalid.quality, QualityLevel::Medium);
         assert!((after_invalid.used_ms - over_budget_ms).abs() < 1e-12);
+        assert!((after_invalid.utilization - expected_util).abs() < 1e-12);
 
-        // Next update() forwards preserved utilization into ComputeBlock FrameBudgetTrend.
+        // Per HeijunkaScheduler::execute_frame (src/orbit/heijunka.rs), deterministic
+        // steps preserve previously observed status.used_ms and status.utilization so
+        // observe_frame_time may be called either before or after execute_frame.
+        // Calling update() therefore preserves used_ms/utilization, applies Medium's
+        // substep count, and forwards utilization into ComputeBlock FrameBudgetTrend.
         app.update();
-        assert!((app.heijunka_status().utilization - 1.5).abs() < 1e-12);
-        assert!(app.metrics.frame_budget.average() > 0.0);
+        let after_update = app.heijunka_status();
+        let expected_substeps = QualityLevel::Medium
+            .substep_multiplier()
+            .clamp(cfg.min_substeps, cfg.max_substeps);
+        assert_eq!(after_update.quality, QualityLevel::Medium);
+        assert_eq!(after_update.substeps, expected_substeps);
+        assert!((after_update.used_ms - over_budget_ms).abs() < 1e-12);
+        assert!((after_update.utilization - expected_util).abs() < 1e-12);
+        assert_eq!(app.metrics.frame_budget.len(), 2);
+        let expected_second_pct = (expected_util * 100.0).clamp(0.0, 200.0) as f32;
+        let expected_avg_pct = expected_second_pct / 2.0;
+        assert!((app.metrics.frame_budget.average() - expected_avg_pct).abs() < 1e-4);
     }
 
     #[test]
@@ -417,12 +504,157 @@ mod tests {
         let status = app.heijunka_status();
         assert!(status.budget_ms > 0.0);
         assert!(status.substeps > 0);
-        // Non-vacuous: execute_frame performs real symplectic steps so measured wall-clock
-        // time and utilization must be strictly positive (fails if observe_frame_time is removed).
-        assert!(status.used_ms.is_finite() && status.used_ms > 0.0);
-        assert!(status.utilization.is_finite() && status.utilization > 0.0);
+        // Wall-clock elapsed time on coarse system timers can legally round to 0.0 ms,
+        // so assert finite non-negative here (deterministic timing pipeline is verified
+        // separately via run_frame_timed with an injected clock).
+        assert!(status.used_ms.is_finite() && status.used_ms >= 0.0);
+        assert!(status.utilization.is_finite() && status.utilization >= 0.0);
         assert_eq!(app.metrics.frame_budget.len(), 1);
-        assert!(app.metrics.frame_budget.average() > 0.0);
+
+        // Non-vacuity check on the wall-clock path without coarse-clock flakiness:
+        // seed an impossibly large sentinel duration (1e9 ms); execute_frame alone
+        // would preserve it, so update_interactive must overwrite it with the real
+        // measured duration (even if that rounds to 0.0 ms on a coarse timer).
+        let sentinel_ms = 1e9;
+        app.observe_frame_time(sentinel_ms);
+        assert!((app.heijunka_status().used_ms - sentinel_ms).abs() < 1e-6);
+
+        app.update_interactive();
+        assert_eq!(app.frame_count, 2);
+        let updated = app.heijunka_status();
+        assert!(updated.substeps > 0);
+        assert!(updated.used_ms.is_finite() && updated.used_ms >= 0.0);
+        assert!(updated.used_ms < sentinel_ms);
+        assert_eq!(app.metrics.frame_budget.len(), 2);
+    }
+
+    #[test]
+    fn test_run_frame_timed_deterministic_clock_feeds_scheduler_and_metrics() {
+        let mut app = OrbitApp::new();
+        let cfg = app.heijunka.config().clone();
+        let budget_ms = cfg.physics_budget_ms();
+        assert!(budget_ms > 0.0);
+
+        // Paused frame must not sample the clock, advance physics, or record metrics.
+        app.paused = true;
+        let mut paused_clock_calls = 0usize;
+        app.run_frame_timed(|| {
+            paused_clock_calls += 1;
+            100.0
+        });
+        assert_eq!(paused_clock_calls, 0);
+        assert_eq!(app.frame_count, 0);
+        assert!(app.metrics.frame_budget.is_empty());
+
+        // Frame 1: under-budget synthetic duration (25% of physics budget) feeds exact
+        // used_ms, utilization, and FrameBudgetTrend percentage without upgrading quality.
+        assert!(cfg.upgrade_threshold > 1);
+        app.paused = false;
+        let under_budget_ms = budget_ms * 0.25;
+        let mut frame1_samples = [100.0, 100.0 + under_budget_ms].into_iter();
+        app.run_frame_timed(|| frame1_samples.next().expect("two clock samples"));
+        assert!(frame1_samples.next().is_none());
+
+        let status1 = app.heijunka_status();
+        assert_eq!(app.frame_count, 1);
+        assert!(status1.substeps > 0);
+        assert_eq!(status1.quality, QualityLevel::High);
+        assert!((status1.used_ms - under_budget_ms).abs() < 1e-12);
+        assert!((status1.utilization - 0.25).abs() < 1e-12);
+        assert_eq!(app.metrics.frame_budget.len(), 1);
+        assert!((app.metrics.frame_budget.average() - 25.0).abs() < 1e-4);
+
+        // Frame 2: over-budget synthetic duration strictly above the scheduler's
+        // DEGRADE_UTILIZATION_THRESHOLD degrades High -> Medium and updates metrics.
+        let over_budget_ms = budget_ms * HeijunkaScheduler::DEGRADE_UTILIZATION_THRESHOLD + 1.0;
+        let expected_util2 = over_budget_ms / budget_ms;
+        let mut frame2_samples = [200.0, 200.0 + over_budget_ms].into_iter();
+        app.run_frame_timed(|| frame2_samples.next().expect("two clock samples"));
+        assert!(frame2_samples.next().is_none());
+
+        let status2 = app.heijunka_status();
+        assert_eq!(app.frame_count, 2);
+        assert!(status2.substeps > 0);
+        assert_eq!(status2.quality, QualityLevel::Medium);
+        assert!((status2.used_ms - over_budget_ms).abs() < 1e-12);
+        assert!((status2.utilization - expected_util2).abs() < 1e-12);
+        assert_eq!(app.metrics.frame_budget.len(), 2);
+        let pct2 = (expected_util2 * 100.0).clamp(0.0, 200.0) as f32;
+        let expected_avg = (25.0_f32 + pct2) / 2.0;
+        assert!((app.metrics.frame_budget.average() - expected_avg).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_update_interactive_err_preserves_status_and_records_no_observation() {
+        // 1. Exercise real update_interactive() when execute_frame returns Err.
+        let mut app = OrbitApp::new();
+        let budget_ms = app.heijunka.config().physics_budget_ms();
+        let prior_used_ms = budget_ms * 0.25;
+        let mut init_samples = [10.0, 10.0 + prior_used_ms].into_iter();
+        app.run_frame_timed(|| init_samples.next().expect("two clock samples"));
+
+        let prior_status = app.heijunka_status();
+        let prior_sim_time = app.sim_time_days;
+        let prior_budget_len = app.metrics.frame_budget.len();
+        let prior_budget_avg = app.metrics.frame_budget.average();
+        assert_eq!(app.frame_count, 1);
+        assert_eq!(prior_budget_len, 1);
+        assert!((prior_status.used_ms - prior_used_ms).abs() < 1e-12);
+
+        // Corrupt Earth velocity to NaN so YoshidaIntegrator::step -> execute_frame
+        // fails with Err(SimError::NonFiniteValue) on the first substep.
+        app.state.bodies[1].velocity = Velocity3D::from_mps(f64::NAN, 0.0, 0.0);
+
+        app.update_interactive();
+
+        let after_err = app.heijunka_status();
+        assert_eq!(after_err.used_ms.to_bits(), prior_status.used_ms.to_bits());
+        assert_eq!(
+            after_err.utilization.to_bits(),
+            prior_status.utilization.to_bits()
+        );
+        assert_eq!(after_err.quality, prior_status.quality);
+        assert_eq!(
+            after_err.avg_physics_ms.to_bits(),
+            prior_status.avg_physics_ms.to_bits()
+        );
+        assert_eq!(app.metrics.frame_budget.len(), prior_budget_len);
+        assert_eq!(
+            app.metrics.frame_budget.average().to_bits(),
+            prior_budget_avg.to_bits()
+        );
+        assert_eq!(app.frame_count, 1);
+        assert_eq!(app.sim_time_days.to_bits(), prior_sim_time.to_bits());
+        assert!(app.paused);
+        assert!(!app.jidoka_status().finite_ok);
+
+        // 2. Also prove deterministically via run_frame_timed that even an over-budget
+        // synthetic clock does not record a second sample or degrade quality on Err.
+        let mut app_timed = OrbitApp::new();
+        app_timed.observe_frame_time(prior_used_ms);
+        let timed_prior = app_timed.heijunka_status();
+        app_timed.state.bodies[1].velocity = Velocity3D::from_mps(f64::NAN, 0.0, 0.0);
+
+        let mut clock_calls = 0usize;
+        let over_budget_ms = budget_ms * HeijunkaScheduler::DEGRADE_UTILIZATION_THRESHOLD + 50.0;
+        let mut samples = [0.0, over_budget_ms].into_iter();
+        app_timed.run_frame_timed(|| {
+            clock_calls += 1;
+            samples.next().expect("clock sample")
+        });
+
+        // Only the pre-execute_frame start sample was read; post-frame sample was skipped.
+        assert_eq!(clock_calls, 1);
+        let timed_after = app_timed.heijunka_status();
+        assert_eq!(timed_after.used_ms.to_bits(), timed_prior.used_ms.to_bits());
+        assert_eq!(
+            timed_after.utilization.to_bits(),
+            timed_prior.utilization.to_bits()
+        );
+        assert_eq!(timed_after.quality, QualityLevel::High);
+        assert_eq!(app_timed.metrics.frame_budget.len(), 0);
+        assert_eq!(app_timed.frame_count, 0);
+        assert!(app_timed.paused);
     }
 
     #[test]
