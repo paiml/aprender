@@ -666,9 +666,9 @@ mod moe_load_tests {
     #[cfg(feature = "server")]
     use realizar::registry::ModelRegistry;
 
-    /// Test MOE router under concurrent routing load
-    #[test]
-    fn test_moe_router_concurrent_load() {
+    /// Drive the router from 10 threads x 1000 routes; returns
+    /// (successes, total requests, routes/sec, wall duration).
+    fn run_moe_router_load() -> (u64, u64, f64, std::time::Duration) {
         let router = Arc::new(CapacityFactorRouter::new(CapacityConfig {
             capacity: 100,
             num_experts: 8,
@@ -709,7 +709,26 @@ mod moe_load_tests {
         println!("Duration: {:.2}ms", duration.as_secs_f64() * 1000.0);
         println!("Throughput: {throughput:.0} routes/sec");
 
+        (total_success, total_requests, throughput, duration)
+    }
+
+    /// Test MOE router under concurrent routing load.
+    ///
+    /// Correctness only (#8372): every route completes OK. The routes/sec floor is a wall-clock
+    /// number that fails on loaded shared runners, so it lives in
+    /// `test_moe_router_throughput_floor` behind `bench-gates` (never in the PR tier).
+    #[test]
+    fn test_moe_router_concurrent_load() {
+        let (total_success, total_requests, _throughput, _duration) = run_moe_router_load();
         assert_eq!(total_success, total_requests);
+    }
+
+    /// Wall-clock routes/sec floor, moved out of the PR path (#8372). Run on a quiet box with
+    /// `--features bench-gates` (same placement as `benchmark_parity_safetensors`).
+    #[cfg(feature = "bench-gates")]
+    #[test]
+    fn test_moe_router_throughput_floor() {
+        let (_success, _total, throughput, _duration) = run_moe_router_load();
         assert!(
             throughput > 100_000.0,
             "Routing too slow: {throughput} routes/sec"
