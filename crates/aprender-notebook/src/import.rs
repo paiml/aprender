@@ -22,6 +22,17 @@
 //!   its media type and the SHA-256 of its text.
 //!
 //! The notebook is a `draft` at version 1 with no inputs, no record and no `requires`.
+//!
+//! Two representations of a stored output exist, and they are deliberately different:
+//!
+//! - the in-memory [`ImportReport::attachments`] list carries the status
+//!   [`IMPORTED_STATUS`] (`"imported, not reproduced"`) with the output type and a summary;
+//! - the `.nb.yaml` step records only `schema::ImportedOutput`: its media type and the SHA-256
+//!   of its payload. The status is not written to the notebook file.
+//!
+//! Non-text payloads (`application/json`, `image/*`, ...) are hashed over their compact JSON
+//! serialisation, so a JSON array payload keeps its exact text; only `text/*` payloads are
+//! joined from nbformat's array-of-strings form.
 
 use crate::hash::sha256_hex;
 use crate::schema::{ImportedOutput, Inert, Notebook, Requires, State, Step};
@@ -38,6 +49,9 @@ const DEFAULT_LANGUAGE: &str = "python";
 
 /// The notebook name used when the requested name sanitises to nothing.
 const FALLBACK_NAME: &str = "imported";
+
+/// The longest notebook id produced from a requested name.
+const MAX_NAME_LEN: usize = 64;
 
 /// One stored cell output, recorded for display and never executed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,7 +192,7 @@ pub fn import_ipynb_to_yaml(
     notebook_name: &str,
 ) -> Result<(String, ImportReport), ImportError> {
     let report = import_ipynb(input, notebook_name)?;
-    let yaml = render_yaml(&report.notebook);
+    let yaml = render_yaml(&report.notebook)?;
     Ok((yaml, report))
 }
 
@@ -222,11 +236,15 @@ fn notebook_language(root: &Value) -> String {
         .to_string()
 }
 
-/// Sanitise a requested name into a notebook id ([`is_id`]).
+/// Sanitise a requested name into a notebook id that satisfies [`crate::shapes::is_id`] for
+/// every input: characters outside `[A-Za-z0-9_-]` become `-`; the result is cut to
+/// [`MAX_NAME_LEN`] and trimmed of leading and trailing non-alphanumerics, so it starts and
+/// ends with an ASCII alphanumeric. An empty result becomes [`FALLBACK_NAME`].
 fn notebook_id(name: &str) -> String {
     let stem = name.strip_suffix(".ipynb").unwrap_or(name);
     let cleaned: String = stem
         .chars()
+        .take(MAX_NAME_LEN)
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
                 c
@@ -235,7 +253,7 @@ fn notebook_id(name: &str) -> String {
             }
         })
         .collect();
-    let trimmed = cleaned.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    let trimmed = cleaned.trim_matches(|c: char| !c.is_ascii_alphanumeric());
     if trimmed.is_empty() {
         FALLBACK_NAME.to_string()
     } else {
@@ -405,34 +423,40 @@ fn str_field<'a>(fields: &'a Map<String, Value>, key: &str) -> &'a str {
     fields.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// The lexically first media type of a display bundle, with its payload. A non-text payload
-/// (e.g. `application/json`) is kept as its compact JSON text.
+/// The lexically first media type of a display bundle, with its payload. A `text/*` payload
+/// is joined from nbformat's array-of-strings form; any other payload (`application/json`,
+/// `image/*`, ...) is serialised as compact JSON, so its text and hash are exact.
 fn first_media(data: Option<&Value>, index: usize) -> Result<(String, String), ImportError> {
     let bundle = match data {
         None => return Ok(("text/plain".to_string(), String::new())),
         Some(Value::Object(bundle)) => bundle,
         Some(_) => return Err(invalid(index, "`data` is not a JSON object")),
     };
-    Ok(
-        match bundle.iter().min_by_key(|(media, _)| media.as_str()) {
-            None => ("text/plain".to_string(), String::new()),
-            Some((media, value)) => (
-                media.clone(),
-                joined(value).unwrap_or_else(|| value.to_string()),
-            ),
-        },
-    )
+    let Some((media, value)) = bundle.iter().min_by_key(|(media, _)| media.as_str()) else {
+        return Ok(("text/plain".to_string(), String::new()));
+    };
+    let payload = if media.starts_with("text/") {
+        joined(value).unwrap_or_else(|| compact_json(value))
+    } else {
+        compact_json(value)
+    };
+    Ok((media.clone(), payload))
+}
+
+/// A JSON value as compact text (no added whitespace). Serialising a `Value` cannot fail.
+fn compact_json(value: &Value) -> String {
+    value.to_string()
 }
 
 /// Render a notebook as YAML in the shape [`Notebook::from_yaml_str`] reads.
-fn render_yaml(notebook: &Notebook) -> String {
-    let value = serde_json::to_value(notebook)
-        .expect("a Notebook is always representable as JSON: every key is a string");
+fn render_yaml(notebook: &Notebook) -> Result<String, ImportError> {
+    let value =
+        serde_json::to_value(notebook).map_err(|e| ImportError::InvalidJson(e.to_string()))?;
     let mut out = String::new();
     if let Value::Object(fields) = &value {
         emit_pairs(fields, 0, &mut out);
     }
-    out
+    Ok(out)
 }
 
 fn emit_pairs(fields: &Map<String, Value>, indent: usize, out: &mut String) {
@@ -452,7 +476,7 @@ fn emit_pairs(fields: &Map<String, Value>, indent: usize, out: &mut String) {
             // Scalars, `{}` and `[]` are all valid inline YAML (JSON is YAML flow syntax).
             other => {
                 out.push(' ');
-                out.push_str(&other.to_string());
+                out.push_str(&scalar_text(other));
                 out.push('\n');
             }
         }
@@ -478,11 +502,58 @@ fn emit_items(items: &[Value], indent: usize, out: &mut String) {
             other => {
                 push_pad(out, indent);
                 out.push_str("- ");
-                out.push_str(&other.to_string());
+                out.push_str(&scalar_text(other));
                 out.push('\n');
             }
         }
     }
+}
+
+/// A scalar as YAML text. Strings go through [`yaml_quote_str`]; numbers, booleans and null
+/// are already valid YAML as JSON prints them.
+fn scalar_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => yaml_quote_str(text),
+        other => other.to_string(),
+    }
+}
+
+/// True for code points a YAML double-quoted scalar must not carry raw: C0 and DEL, the C1
+/// controls (which include U+0085 NEL), the Unicode line and paragraph separators, the byte
+/// order mark, and the two non-characters U+FFFE and U+FFFF.
+fn needs_unicode_escape(c: char) -> bool {
+    c <= '\u{001F}'
+        || c == '\u{007F}'
+        || ('\u{0080}'..='\u{009F}').contains(&c)
+        || matches!(
+            c,
+            '\u{2028}' | '\u{2029}' | '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}'
+        )
+}
+
+/// A string as a YAML double-quoted scalar that reads back to the same text byte for byte.
+/// `\` and `"` are escaped, the usual whitespace controls get their short escapes, and every
+/// code point in [`needs_unicode_escape`] becomes `\uXXXX` with four uppercase hex digits.
+fn yaml_quote_str(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if needs_unicode_escape(c) => {
+                // Writing into a `String` cannot fail.
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn push_pad(out: &mut String, indent: usize) {
@@ -505,7 +576,7 @@ fn key_text(key: &str) -> String {
     if plain {
         key.to_string()
     } else {
-        Value::String(key.to_string()).to_string()
+        yaml_quote_str(key)
     }
 }
 
@@ -628,7 +699,8 @@ mod tests {
                     "cell_002",
                     "execute_result",
                     IMPORTED_STATUS,
-                    "image/png, 12 bytes"
+                    // Non-text payloads are hashed as compact JSON: the quotes count.
+                    "image/png, 14 bytes"
                 ),
                 ("cell_002", "error", IMPORTED_STATUS, "text/plain, 15 bytes"),
             ]
@@ -753,25 +825,94 @@ mod tests {
 
     #[test]
     fn notebook_name_is_sanitised_and_falls_back() {
-        let cases = [
-            ("My Notebook.ipynb", "My-Notebook"),
-            ("2024 study", "2024-study"),
-            ("!!!", FALLBACK_NAME),
-            ("", FALLBACK_NAME),
+        let long = "a".repeat(200);
+        let cases: Vec<(&str, String)> = vec![
+            ("My Notebook.ipynb", "My-Notebook".to_string()),
+            ("2024 study", "2024-study".to_string()),
+            ("study!", "study".to_string()),
+            ("MixedCase.Name", "MixedCase-Name".to_string()),
+            ("under_score", "under_score".to_string()),
+            ("!!!", FALLBACK_NAME.to_string()),
+            ("", FALLBACK_NAME.to_string()),
+            (long.as_str(), "a".repeat(MAX_NAME_LEN)),
         ];
+        let reg = Registry::new();
         for (name, want) in cases {
             let report = import_ipynb(&notebook_json(&json!([])), name).expect("import");
-            assert_eq!(report.notebook.notebook, want, "name {name:?}");
+            let id = report.notebook.notebook.as_str();
+            assert_eq!(id, want, "name {name:?}");
+            assert!(crate::shapes::is_id(id), "name {name:?} -> {id:?}");
+            assert!(
+                check(&report.notebook, registry_ctx(&reg)).is_ok(),
+                "{name:?}"
+            );
+            let (yaml, _) = import_ipynb_to_yaml(&notebook_json(&json!([])), name).expect("yaml");
+            assert_eq!(
+                Notebook::from_yaml_str(&yaml).expect("strict parse"),
+                report.notebook,
+                "name {name:?}"
+            );
         }
+    }
+
+    /// Every code point the YAML writer must escape, in markdown and code cell sources. The
+    /// text must come back from the strict parser byte for byte.
+    #[test]
+    fn unicode_controls_survive_yaml_round_trip_exactly() {
+        let hostile = "a\u{007F}b\u{0085}c\u{0090}d\u{2028}e\u{2029}f\u{FEFF}g\u{FFFE}h\u{FFFF}\
+                       \u{0001}\t\r\n\\ \"quoted\" 'single' # not: a comment";
+        let input = notebook_json(&json!([
+            { "cell_type": "markdown", "source": hostile },
+            { "cell_type": "code", "source": hostile, "outputs": [] },
+        ]));
+        let (yaml, report) = import_ipynb_to_yaml(&input, "unicode").expect("import");
+        let back = Notebook::from_yaml_str(&yaml).expect("strict parse");
+        assert_eq!(back, report.notebook);
+        assert_eq!(back.steps[0].prose.as_deref(), Some(hostile));
+        assert_eq!(
+            back.steps[1].inert.as_ref().map(|i| i.source.as_str()),
+            Some(hostile)
+        );
+        // No raw separator or DEL survives into the file; they are written as escapes.
+        for raw in ['\u{007F}', '\u{0085}', '\u{2028}', '\u{2029}', '\u{FEFF}'] {
+            assert!(!yaml.contains(raw), "raw {raw:?} leaked into YAML");
+        }
+        assert!(yaml.contains("\\u2028"), "{yaml}");
+    }
+
+    /// A `text/*` payload joins its array of strings; a JSON payload keeps its exact array
+    /// text, so the hash is over `["a","b"]`, not over the joined `ab`.
+    #[test]
+    fn application_json_array_payload_keeps_exact_json_and_hash() {
+        let input = notebook_json(&json!([{
+            "cell_type": "code",
+            "source": "",
+            "outputs": [{
+                "output_type": "display_data",
+                "data": { "application/json": ["a", "b"] }
+            }]
+        }]));
+        let report = import_ipynb(&input, "arr").expect("import");
+        let out = &report.notebook.steps[0].imported_outputs[0];
+        assert_eq!(out.media_type, "application/json");
+        assert_eq!(out.sha256, sha256_hex(br#"["a","b"]"#));
+        assert_ne!(out.sha256, sha256_hex(b"ab"));
+        assert_eq!(report.attachments[0].summary, "application/json, 9 bytes");
     }
 
     /// `NB-IMPORT-001` planted defect: a code cell that would run a shell command and open a
     /// socket. Importing must keep it as inert text, run nothing, and fail `comply`.
     #[test]
     fn nb_import_001_planted_defect_stays_inert_and_fails_comply() {
-        let marker = std::path::Path::new("/tmp/should-not-exist");
-        let planted = "import os; os.system(\"touch /tmp/should-not-exist\")\n\
-                       import socket; socket.create_connection((\"example.invalid\", 80))";
+        // A marker inside a per-test temp dir: unique to this run, never a shared path.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let marker = dir.path().join("should-not-exist");
+        let planted = format!(
+            "import os; os.system(\"touch {}\")\n\
+             import socket; socket.create_connection((\"example.invalid\", 80))",
+            marker.display()
+        );
+        let planted = planted.as_str();
         let input = notebook_json(&json!([{
             "cell_type": "code",
             "execution_count": null,
