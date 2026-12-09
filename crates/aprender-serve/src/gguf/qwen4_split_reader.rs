@@ -25,7 +25,7 @@
 //! The reader is safe Rust throughout. It makes no GPU, forward-pass or MTP claim.
 
 use super::ggml_type_table;
-use super::qwen4exp_load::refuse_non_text_file;
+use super::qwen4exp_load::{refuse_non_text_file, validate_split_set, verify_qwen4_a3b_gguf};
 use super::types::{
     GGUFModel, GGUFValue, TensorInfo, GGUF_MAGIC, GGUF_VERSION_V2, GGUF_VERSION_V3,
 };
@@ -258,6 +258,47 @@ impl Qwen4SplitReader {
             .map_err(|e| io_refuse("short or failed read from", path, &e))?;
         Ok(buf)
     }
+}
+
+/// Open a split set as the canonical Qwen4-35B-A3B model at `ctx` tokens, from headers only.
+///
+/// Refusals, in order: a `ctx` outside the validator's bound (`QWEN4-CTX-REFUSED`, checked
+/// before any shard is read), then everything [`Qwen4SplitReader::open`] refuses, then the
+/// split-set validator ([`validate_split_set`]), then the A3B header gate
+/// ([`verify_qwen4_a3b_gguf`]) over shard 0's metadata with every shard's tensors. MTP
+/// tensors are validated and kept in the index, not refused.
+///
+/// # Errors
+///
+/// Every refusal of [`Qwen4SplitReader::open`], plus `QWEN4-CTX-REFUSED` for a `ctx` outside
+/// `1..=32768`, a split set the validator rejects, and a header that is not the canonical
+/// A3B profile (`QWEN4-CONFIG-MISMATCH`).
+pub fn open_qwen4_a3b(shard_paths: &[impl AsRef<Path>], ctx: usize) -> Result<Qwen4SplitReader> {
+    crate::qwen4_exp::check_context(ctx).map_err(refuse)?;
+    let (paths, lens, models) = unzip_shards(read_shards(shard_paths)?);
+    check_framing(&models)?;
+    let tensors = index_tensors(&lens, &models)?;
+    validate_split_set(&models)?;
+    let merged = merged_header(&models)?;
+    verify_qwen4_a3b_gguf(&merged, u64::try_from(ctx).unwrap_or(u64::MAX))?;
+    Ok(Qwen4SplitReader {
+        shard_paths: paths,
+        shard_file_lens: lens,
+        tensors,
+    })
+}
+
+/// Shard 0's header with the tensors of every shard, for the whole-model header gate.
+fn merged_header(models: &[GGUFModel]) -> Result<GGUFModel> {
+    let mut merged = models
+        .first()
+        .ok_or_else(|| refuse("no shard paths given"))?
+        .clone();
+    merged.tensors = models
+        .iter()
+        .flat_map(|m| m.tensors.iter().cloned())
+        .collect();
+    Ok(merged)
 }
 
 /// Read the header of every shard, in the order given.
@@ -696,6 +737,88 @@ mod tests {
             }],
         );
         (p0, p1, d0, d1)
+    }
+
+    #[test]
+    fn open_qwen4_a3b_refuses_ctx_outside_the_bound_before_reading_a_shard() {
+        // The path does not exist: a context refusal must come before any shard is opened.
+        let missing = [PathBuf::from("/nonexistent/qwen4-split-ctx.gguf")];
+        for bad in [0usize, 32_769] {
+            let msg = open_qwen4_a3b(&missing, bad)
+                .expect_err("ctx outside 1..=32768 refused")
+                .to_string();
+            assert!(msg.contains("QWEN4-CTX-REFUSED"), "{msg}");
+            assert!(!msg.contains("nonexistent"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn open_qwen4_a3b_refuses_a_missing_shard_by_path() {
+        let dir = TempDir::new("a3b-missing");
+        let (p0, _, _, _) = write_two_shards(&dir);
+        let gone = dir.file("never-written.gguf");
+        let msg = open_qwen4_a3b(&[p0, gone], 2048)
+            .expect_err("missing shard refused")
+            .to_string();
+        assert!(msg.contains("never-written.gguf"), "{msg}");
+        assert!(msg.contains("No such file"), "{msg}");
+    }
+
+    #[test]
+    fn open_qwen4_a3b_refuses_shards_given_out_of_split_order() {
+        let dir = TempDir::new("a3b-order");
+        let (p0, p1, _, _) = write_two_shards(&dir);
+        let msg = open_qwen4_a3b(&[p1, p0], 2048)
+            .expect_err("out-of-order refused")
+            .to_string();
+        assert!(
+            msg.contains("shard at position 0 declares split.no 1"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn open_qwen4_a3b_refuses_a_tensor_present_in_two_shards_by_name() {
+        let dir = TempDir::new("a3b-dup");
+        let p0 = dir.file("s0.gguf");
+        let p1 = dir.file("s1.gguf");
+        write_shard(
+            &p0,
+            0,
+            2,
+            3,
+            &[
+                Spec {
+                    name: "a.f32",
+                    qtype: 0,
+                    dims: vec![4],
+                    data: pattern(1, 16),
+                },
+                Spec {
+                    name: "b.f32",
+                    qtype: 0,
+                    dims: vec![4],
+                    data: pattern(2, 16),
+                },
+            ],
+        );
+        write_shard(
+            &p1,
+            1,
+            2,
+            3,
+            &[Spec {
+                name: "a.f32",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(9, 16),
+            }],
+        );
+        let msg = open_qwen4_a3b(&[p0, p1], 2048)
+            .expect_err("cross-shard duplicate refused")
+            .to_string();
+        assert!(msg.contains("a.f32"), "{msg}");
+        assert!(msg.contains("more than one shard"), "{msg}");
     }
 
     #[test]
