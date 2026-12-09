@@ -7,11 +7,14 @@
 //! overlaps that window. Bin `37450` is the pseudo-bin: it is lifted out into
 //! [`RefIndex::metadata`] and never appears in [`RefIndex::bins`].
 //!
-//! [`read_bai`] refuses any layout it cannot account for, by error code. [`write_bai`]
-//! is a pure function of its input and writes the pseudo-bin after the regular bins,
-//! so reading its output gives back the same [`Bai`]. [`Bai::query_chunks`] answers
-//! "which chunks may hold records overlapping `[beg, end)`" with the standard
-//! `reg2bins` + linear-index pruning + chunk merge.
+//! [`read_bai`] validates magic, counts, chunk ordering (both regular bins and
+//! pseudo-bin `37450`), pseudo-bin cardinality, and trailer length, returning a
+//! typed error code on refusal. Regular bin IDs other than `37450` are preserved
+//! as stored (standard BAI bins produced by [`reg2bins`] lie in `0..=37448`).
+//! [`write_bai`] is a pure function of its input and writes the pseudo-bin after
+//! the regular bins, so reading its output gives back the same [`Bai`].
+//! [`Bai::query_chunks`] answers "which chunks may hold records overlapping
+//! `[beg, end)`" with the standard `reg2bins` + linear-index pruning + chunk merge.
 //!
 //! Nothing here allocates on untrusted counts beyond what the input actually holds:
 //! every count is followed by that many reads, and a short read is `Truncated`.
@@ -67,7 +70,8 @@ pub struct Chunk {
 /// One bin of a reference: its id and the chunks that hold its records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bin {
-    /// The bin id (`0..=37448` for standard BAI regular bins; `37450` is reserved for the pseudo-bin).
+    /// The bin id (standard BAI bins from [`reg2bins`] lie in `0..=37448`; `37450`
+    /// is reserved for the pseudo-bin; other `u32` ids are preserved as stored).
     pub id: u32,
     /// The chunks in the order they are stored.
     pub chunks: Vec<Chunk>,
@@ -286,7 +290,7 @@ fn read_ref(cur: &mut Cursor<'_>, ref_id: usize) -> Result<RefIndex, BaiError> {
             if metadata.is_some() || n_chunk != 2 {
                 return Err(BaiError::PseudoBin { ref_id, n_chunk });
             }
-            metadata = Some(read_metadata(cur)?);
+            metadata = Some(read_metadata(cur, ref_id)?);
         } else {
             let chunks = read_chunks(cur, ref_id, id, n_chunk)?;
             bins.push(Bin { id, chunks });
@@ -305,9 +309,15 @@ fn read_ref(cur: &mut Cursor<'_>, ref_id: usize) -> Result<RefIndex, BaiError> {
 }
 
 /// Reads the body of pseudo-bin 37450: two chunk pairs of `u64`s.
-fn read_metadata(cur: &mut Cursor<'_>) -> Result<RefMetadata, BaiError> {
+fn read_metadata(cur: &mut Cursor<'_>, ref_id: usize) -> Result<RefMetadata, BaiError> {
     let ref_beg = VirtualOffset(cur.read_u64("pseudo_bin")?);
     let ref_end = VirtualOffset(cur.read_u64("pseudo_bin")?);
+    if ref_beg > ref_end {
+        return Err(BaiError::ChunkOrder {
+            ref_id,
+            bin: PSEUDO_BIN,
+        });
+    }
     let n_mapped = cur.read_u64("pseudo_bin")?;
     let n_unmapped = cur.read_u64("pseudo_bin")?;
     Ok(RefMetadata {
@@ -401,6 +411,12 @@ fn write_ref(out: &mut Vec<u8>, ref_id: usize, index: &RefIndex) -> Result<(), B
         }
     }
     if let Some(m) = index.metadata {
+        if m.ref_beg > m.ref_end {
+            return Err(BaiError::ChunkOrder {
+                ref_id,
+                bin: PSEUDO_BIN,
+            });
+        }
         out.extend_from_slice(&PSEUDO_BIN.to_le_bytes());
         put_count(out, 2, "n_chunk")?;
         for value in [m.ref_beg.0, m.ref_end.0, m.n_mapped, m.n_unmapped] {
@@ -648,15 +664,27 @@ mod tests {
 
     #[test]
     fn query_uses_the_window_of_the_region_start() {
+        // Window 1 starts at 16_384 with floor 40: disjoint chunk (8, 12) has end <= 40
+        // and MUST be pruned (it would survive under floor 5 or no pruning), while
+        // (30, 50) and (60, 70) both end > 40 and survive.
         let bai = one_ref_query_index(
             vec![Bin {
                 id: 4682,
-                chunks: vec![chunk(3, 50), chunk(30, 35), chunk(60, 70)],
+                chunks: vec![chunk(8, 12), chunk(30, 50), chunk(60, 70)],
             }],
             vec![vo(5), vo(40)],
         );
         let got = ok(bai.query_chunks(0, 16384, 20000));
-        assert_eq!(got, vec![chunk(3, 50), chunk(60, 70)]);
+        assert_eq!(got, vec![chunk(30, 50), chunk(60, 70)]);
+
+        // Pin the exact 16 KiB (`beg >> 14`) linear-index window boundaries across 3 windows.
+        let windows = [vo(10), vo(40), vo(90)];
+        assert_eq!(min_offset(&windows, 0), vo(10));
+        assert_eq!(min_offset(&windows, 16_383), vo(10));
+        assert_eq!(min_offset(&windows, 16_384), vo(40));
+        assert_eq!(min_offset(&windows, 32_767), vo(40));
+        assert_eq!(min_offset(&windows, 32_768), vo(90));
+        assert_eq!(min_offset(&windows, 100_000), vo(90));
     }
 
     #[test]
@@ -917,6 +945,53 @@ mod tests {
         assert!(format!("{:?}", BaiError::BadMagic).contains("BadMagic"));
         assert!(format!("{:?}", sample_bai()).contains("Bai"));
         assert_eq!(sample_bai().clone(), sample_bai());
+        let mut set = std::collections::HashSet::new();
+        set.insert(vo(0x1234));
+        assert!(set.contains(&vo(0x1234)));
+    }
+
+    #[test]
+    fn pseudo_bin_with_ref_beg_after_ref_end_is_refused_on_read_and_write() {
+        let bytes = cat(&[
+            b"BAI\x01",
+            &1_i32.to_le_bytes(),
+            &1_i32.to_le_bytes(),
+            &PSEUDO_BIN.to_le_bytes(),
+            &2_i32.to_le_bytes(),
+            &90_u64.to_le_bytes(), // ref_beg > ref_end
+            &10_u64.to_le_bytes(), // ref_end
+            &1_u64.to_le_bytes(),
+            &0_u64.to_le_bytes(),
+            &0_i32.to_le_bytes(),
+        ]);
+        assert_eq!(
+            err(read_bai(&bytes)),
+            BaiError::ChunkOrder {
+                ref_id: 0,
+                bin: PSEUDO_BIN
+            }
+        );
+
+        let bai = Bai {
+            refs: vec![RefIndex {
+                bins: Vec::new(),
+                intervals: Vec::new(),
+                metadata: Some(RefMetadata {
+                    ref_beg: vo(90),
+                    ref_end: vo(10),
+                    n_mapped: 1,
+                    n_unmapped: 0,
+                }),
+            }],
+            n_no_coor: None,
+        };
+        assert_eq!(
+            err(write_bai(&bai)),
+            BaiError::ChunkOrder {
+                ref_id: 0,
+                bin: PSEUDO_BIN
+            }
+        );
     }
 
     #[test]
