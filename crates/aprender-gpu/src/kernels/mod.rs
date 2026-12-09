@@ -44,7 +44,8 @@ pub use argmax::{ArgMaxFinalKernel, ArgMaxKernel};
 pub use attention::{
     AttentionKernel, BatchedIncrementalAttentionKernel, FlashDecodingChunkKernel,
     FlashDecodingChunkKernel2Warp, FlashDecodingReduceKernel, IncrementalAttentionKernel,
-    MultiWarpIncrementalAttentionKernel, PrefillAttentionKernel, FLASH_DECODE_CHUNK_SIZE,
+    MultiWarpIncrementalAttentionKernel, PrefillAttentionKernel, QsaBlockScoreKernel,
+    FLASH_DECODE_CHUNK_SIZE,
 };
 pub use bias_activation::{Activation, BiasActivationKernel};
 pub use conv1d::{Conv1dKernel, TiledConv1dKernel};
@@ -82,7 +83,7 @@ pub use elementwise::{
     SiluKernel,
     TransposeKernel, // WAPR-PERF-004
 };
-pub use fused::{FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel};
+pub use fused::{FusedGateUpKernel, FusedGemmBiasGeluKernel, FusedQKVKernel, Qwen4MoeRouterKernel};
 pub use gdn::{
     CausalConv1dSiluKernel, DecodeAttention256Kernel, DeltaRuleRecurrenceKernel,
     GatedRmsNormKernel, GdnGatesKernel, KvRowScatterIndirectKernel, PartialNeoxRopeKernel,
@@ -95,8 +96,8 @@ pub use gemm::{
 };
 pub use gemv::{CoalescedGemvKernel, GemvKernel};
 pub use layernorm::{
-    BatchedVectorizedRmsNormKernel, LayerNormKernel, PerHeadRmsNormKernel, PreciseRmsNormKernel,
-    RmsNormKernel, RowsRmsNormKernel, VectorizedRmsNormKernel,
+    BatchedVectorizedRmsNormKernel, HcOutputMergeKernel, LayerNormKernel, PerHeadRmsNormKernel,
+    PreciseRmsNormKernel, RmsNormKernel, RowsRmsNormKernel, VectorizedRmsNormKernel,
 };
 pub use lz4::{Lz4WarpCompressKernel, Lz4WarpDecompressKernel};
 pub use megakernel::TransformerBlockMegakernel;
@@ -119,10 +120,10 @@ pub use quantize::{
     InterleavedWmmaQ4KGemmKernel, Iq4XsDequantKernel, MultiWarpQ6KGemvKernel,
     MultiWarpTensorCoreQ4KGemmKernel, MultiWarpVectorizedQ4KGemvKernel, MwvDp4aQ4KGemvKernel,
     Nf4GemmKernel, Nf4GemmTransposeKernel, Nf4Quantized, Nf4TensorCoreGemmKernel,
-    PackedDp4aQ4KQ8Kernel, Q4KDequantFp16Kernel, Q4KDequantKernel, Q4KGemvKernel, Q4KQ8DotKernel,
-    Q4_0GemvKernel, Q4_1GemvKernel, Q5KDequantKernel, Q5KGemvKernel, Q5KKernel, Q5_0GemvKernel,
-    Q6KDequantKernel, Q6KGemvKernel, Q6KKernel, Q8QuantizeKernel, Q8_0DequantKernel,
-    Q8_0GemvKernel, QuantizeKernel, TensorCoreQ4KGemmKernel, TiledQ4KGemvKernel,
+    PackedDp4aQ4KQ8Kernel, PleQ8GatherDequantKernel, Q4KDequantFp16Kernel, Q4KDequantKernel,
+    Q4KGemvKernel, Q4KQ8DotKernel, Q4_0GemvKernel, Q4_1GemvKernel, Q5KDequantKernel, Q5KGemvKernel,
+    Q5KKernel, Q5_0GemvKernel, Q6KDequantKernel, Q6KGemvKernel, Q6KKernel, Q8QuantizeKernel,
+    Q8_0DequantKernel, Q8_0GemvKernel, QuantizeKernel, TensorCoreQ4KGemmKernel, TiledQ4KGemvKernel,
     TrueDp4aQ4KGemvKernel, VectorizedQ4KGemvKernel, W4a16WmmaQ4KGemmKernel, WideQ4KGemvKernel,
     NF4_BLOCK_BYTES, NF4_BLOCK_SIZE, NF4_LUT,
 };
