@@ -854,6 +854,7 @@ fn validate_gdn(shape: GdnShape, x: &GdnStepInputs<'_>) -> Result<(), Qwen4LoraE
 /// Intermediates shared by the forward and backward passes.
 struct GdnCore {
     decay: f64,
+    s_decayed: Vec<f64>,
     delta: Vec<f64>,
     s_next: Vec<f64>,
     y: Vec<f64>,
@@ -862,21 +863,22 @@ struct GdnCore {
 fn gdn_core(shape: GdnShape, x: &GdnStepInputs<'_>) -> GdnCore {
     let (dim_k, dim_v) = (shape.d_k, shape.d_v);
     let decay = x.g.exp();
-    // pred[j] = sum_i s_prev[i, j] * k[i]
+    // Gated DeltaNet decays state before the delta read:
+    // s_decayed = decay * s_prev; pred = s_decayed^T k; delta = v - pred;
+    // s_next = s_decayed + beta * k * delta^T = decay * s_prev * (I - beta k k^T) + beta k v^T.
+    let s_decayed: Vec<f64> = x.s_prev.iter().map(|&s| decay * s).collect();
     let pred: Vec<f64> = (0..dim_v)
         .map(|j| {
             (0..dim_k)
-                .map(|i| x.s_prev[i * dim_v + j] * x.k[i])
+                .map(|i| s_decayed[i * dim_v + j] * x.k[i])
                 .sum::<f64>()
         })
         .collect();
-    // delta[j] = v[j] - pred[j]
     let delta: Vec<f64> = (0..dim_v).map(|j| x.v[j] - pred[j]).collect();
-    // s_next[i, j] = decay * s_prev[i, j] + beta * k[i] * delta[j]
     let s_next: Vec<f64> = (0..dim_k * dim_v)
         .map(|idx| {
             let (i, j) = (idx / dim_v, idx % dim_v);
-            decay * x.s_prev[idx] + x.beta * x.k[i] * delta[j]
+            s_decayed[idx] + x.beta * x.k[i] * delta[j]
         })
         .collect();
     // y[j] = sum_i s_next[i, j] * q[i]
@@ -889,6 +891,7 @@ fn gdn_core(shape: GdnShape, x: &GdnStepInputs<'_>) -> GdnCore {
         .collect();
     GdnCore {
         decay,
+        s_decayed,
         delta,
         s_next,
         y,
@@ -943,8 +946,9 @@ pub fn gdn_step_backward(
 ///
 /// `g_tot[i, j] = ds_next[i, j] + q[i] * dy[j]` is the total gradient with
 /// respect to `s_next`. `dd[j] = beta * sum_i g_tot[i, j] * k[i]` is the
-/// gradient with respect to `delta[j]`, which flows into `v` and, through
-/// `pred`, into `k` and `s_prev`.
+/// gradient with respect to `delta[j]`. Because `pred` reads `s_decayed = decay * s_prev`,
+/// `ds_decayed[i, j] = g_tot[i, j] - dd[j] * k[i]`, whence `ds_prev = decay * ds_decayed`
+/// and `dg = decay * sum_{i,j} ds_decayed[i, j] * s_prev[i, j]`.
 fn gdn_grads(
     shape: GdnShape,
     x: &GdnStepInputs<'_>,
@@ -959,8 +963,6 @@ fn gdn_grads(
     let dq: Vec<f64> = (0..dim_k)
         .map(|i| dot(dy, row(&core.s_next, i, dim_v)))
         .collect();
-    let decay_dot: f64 = g_tot.iter().zip(x.s_prev.iter()).map(|(g, s)| g * s).sum();
-    let dg = core.decay * decay_dot;
     let dd: Vec<f64> = (0..dim_v)
         .map(|j| {
             x.beta
@@ -969,6 +971,15 @@ fn gdn_grads(
                     .sum::<f64>()
         })
         .collect();
+    let ds_decayed: Vec<f64> = (0..dim_k * dim_v)
+        .map(|idx| g_tot[idx] - dd[idx % dim_v] * x.k[idx / dim_v])
+        .collect();
+    let dg: f64 = core.decay
+        * ds_decayed
+            .iter()
+            .zip(x.s_prev.iter())
+            .map(|(g, s)| g * s)
+            .sum::<f64>();
     let dbeta: f64 = (0..dim_k * dim_v)
         .map(|idx| g_tot[idx] * x.k[idx / dim_v] * core.delta[idx % dim_v])
         .sum();
@@ -977,13 +988,13 @@ fn gdn_grads(
             let from_s: f64 = (0..dim_v)
                 .map(|j| g_tot[i * dim_v + j] * x.beta * core.delta[j])
                 .sum();
-            let from_pred: f64 = (0..dim_v).map(|j| dd[j] * x.s_prev[i * dim_v + j]).sum();
+            let from_pred: f64 = (0..dim_v)
+                .map(|j| dd[j] * core.s_decayed[i * dim_v + j])
+                .sum();
             from_s - from_pred
         })
         .collect();
-    let ds_prev: Vec<f64> = (0..dim_k * dim_v)
-        .map(|idx| core.decay * g_tot[idx] - dd[idx % dim_v] * x.k[idx / dim_v])
-        .collect();
+    let ds_prev: Vec<f64> = ds_decayed.iter().map(|&g| core.decay * g).collect();
     GdnStepGrads {
         dq,
         dk,
@@ -1272,11 +1283,289 @@ mod tests {
     }
 
     #[test]
-    fn checkpointing_strictly_reduces_activation_bytes() {
+    fn hc_forward_matches_hand_computed_values() {
+        let shape = HcShape {
+            tokens: 1,
+            streams: 2,
+            dim: 2,
+        };
+        // stream 0 = [1, 2], stream 1 = [3, 4]
+        let streams = [1.0, 2.0, 3.0, 4.0];
+        let branch_out = [5.0, 6.0];
+        let alpha_pre = [0.25, 0.75];
+        let alpha_post = [1.0, -0.5];
+        // mix = [[0.5, 0.5], [1.0, 0.0]]
+        let mix = [0.5, 0.5, 1.0, 0.0];
+        let t = HcTensors {
+            streams: &streams,
+            branch_out: &branch_out,
+            alpha_pre: &alpha_pre,
+            alpha_post: &alpha_post,
+            mix: &mix,
+        };
+        let f = hc_residual_forward(shape, t).expect("forward");
+        // h_in = 0.25*[1,2] + 0.75*[3,4] = [2.5, 3.5]
+        assert!((f.h_in[0] - 2.5).abs() < 1e-12);
+        assert!((f.h_in[1] - 3.5).abs() < 1e-12);
+        // out[0] = 0.5*[1,2] + 0.5*[3,4] + 1.0*[5,6] = [7.0, 9.0]
+        // out[1] = 1.0*[1,2] + 0.0*[3,4] - 0.5*[5,6] = [-1.5, -1.0]
+        let expected_out = [7.0, 9.0, -1.5, -1.0];
+        for (got, exp) in f.out.iter().zip(expected_out) {
+            assert!((got - exp).abs() < 1e-12, "got {got}, expected {exp}");
+        }
+    }
+
+    #[test]
+    fn gdn_forward_matches_hand_computed_decayed_state_rule() {
+        // Exact non-zero decay (g = -ln(2) => decay = 0.5) proves the delta read
+        // uses decayed state: S_next = alpha*S_prev*(I - beta*k*k^T) + beta*k*v^T.
+        let shape = GdnShape { d_k: 2, d_v: 2 };
+        let s_prev = [2.0, 4.0, 6.0, 8.0];
+        let k = [1.0, 0.5];
+        let v = [3.0, 5.0];
+        let q = [0.5, 1.0];
+        let g = -2.0_f64.ln();
+        let beta = 0.5;
+        let out = gdn_step_forward(
+            shape,
+            GdnStepInputs {
+                s_prev: &s_prev,
+                q: &q,
+                k: &k,
+                v: &v,
+                g,
+                beta,
+            },
+        )
+        .expect("forward");
+        // s_decayed = [[1, 2], [3, 4]]
+        // pred = s_decayed^T k = [1*1 + 3*0.5, 2*1 + 4*0.5] = [2.5, 4.0]
+        // delta = v - pred = [0.5, 1.0]
+        // s_next = s_decayed + 0.5 * k * delta^T = [[1.25, 2.5], [3.125, 4.25]]
+        // y = s_next^T q = [0.5*1.25 + 1.0*3.125, 0.5*2.5 + 1.0*4.25] = [3.75, 5.5]
+        let expected_s = [1.25, 2.5, 3.125, 4.25];
+        for (got, exp) in out.s_next.iter().zip(expected_s) {
+            assert!(
+                (got - exp).abs() < 1e-12,
+                "s_next got {got}, expected {exp}"
+            );
+        }
+        assert!((out.y[0] - 3.75).abs() < 1e-12);
+        assert!((out.y[1] - 5.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn ceil_sqrt_and_layer_units_match_exact_segment_formula() {
+        assert_eq!(ceil_sqrt(1).expect("1"), 1);
+        assert_eq!(ceil_sqrt(16).expect("16"), 4);
+        assert_eq!(ceil_sqrt(17).expect("17"), 5);
+        assert_eq!(ceil_sqrt(40).expect("40"), 7);
+
+        let mut cfg = default_cfg(true);
+        // L = 40: segments = ceil(sqrt(40)) = 7, segment_len = ceil(40 / 7) = 6 => 13 units.
+        assert_eq!(layer_units(&cfg).expect("L=40"), 13);
+        cfg.num_layers = 16;
+        // Perfect square L = 16: segments = 4, segment_len = 4 => 8 units.
+        assert_eq!(layer_units(&cfg).expect("L=16"), 8);
+        cfg.num_layers = 1;
+        // L = 1: segments = 1, segment_len = 1 => 2 units.
+        assert_eq!(layer_units(&cfg).expect("L=1"), 2);
+        cfg.grad_checkpointing = false;
+        assert_eq!(layer_units(&cfg).expect("L=1 unckpt"), 1);
+    }
+
+    #[test]
+    fn checkpointing_matches_exact_layer_unit_ratio() {
         let ckpt = plan_qwen4_lora_budget(&default_cfg(true)).expect("ckpt");
         let full = plan_qwen4_lora_budget(&default_cfg(false)).expect("full");
-        assert!(ckpt.activation_bytes < full.activation_bytes);
+        // Exact per-token-layer width: (4 + 1 + 8) * 2048 + 256 = 26_880 f32 = 107_520 B.
+        // 4096 tokens * 107_520 B = 440_401_920 B per layer unit.
+        let one_layer_bytes = 4096_u64 * ((4 + 1 + 8) * 2048 + 256) * 4;
+        assert_eq!(ckpt.activation_bytes, 13 * one_layer_bytes);
+        assert_eq!(full.activation_bytes, 40 * one_layer_bytes);
         assert_eq!(ckpt.adapter_bytes, full.adapter_bytes);
+    }
+
+    #[test]
+    fn budget_refuses_all_invalid_config_branches() {
+        let mut cfg = default_cfg(true);
+        cfg.hidden_dim = 0;
+        assert!(matches!(
+            plan_qwen4_lora_budget(&cfg),
+            Err(Qwen4LoraError::InvalidConfig("hidden_dim"))
+        ));
+        let mut cfg = default_cfg(true);
+        cfg.hc_streams = 0;
+        assert!(matches!(
+            plan_qwen4_lora_budget(&cfg),
+            Err(Qwen4LoraError::InvalidConfig("hc_streams"))
+        ));
+        let mut cfg = default_cfg(true);
+        cfg.num_experts = 0;
+        assert!(matches!(
+            plan_qwen4_lora_budget(&cfg),
+            Err(Qwen4LoraError::InvalidConfig("num_experts"))
+        ));
+        let mut cfg = default_cfg(true);
+        cfg.top_k = 0;
+        assert!(matches!(
+            plan_qwen4_lora_budget(&cfg),
+            Err(Qwen4LoraError::InvalidConfig("top_k"))
+        ));
+        let mut cfg = default_cfg(true);
+        cfg.top_k = cfg.num_experts + 1;
+        assert!(matches!(
+            plan_qwen4_lora_budget(&cfg),
+            Err(Qwen4LoraError::InvalidConfig("top_k exceeds num_experts"))
+        ));
+        let mut cfg = default_cfg(true);
+        cfg.adapter_targets_per_layer.clear();
+        assert!(matches!(
+            plan_qwen4_lora_budget(&cfg),
+            Err(Qwen4LoraError::InvalidConfig("adapter_targets_per_layer"))
+        ));
+        let mut cfg = default_cfg(true);
+        cfg.adapter_targets_per_layer[0].in_dim = 0;
+        assert!(matches!(
+            plan_qwen4_lora_budget(&cfg),
+            Err(Qwen4LoraError::InvalidConfig("adapter in_dim"))
+        ));
+        let mut cfg = default_cfg(true);
+        cfg.adapter_targets_per_layer[0].out_dim = 0;
+        assert!(matches!(
+            plan_qwen4_lora_budget(&cfg),
+            Err(Qwen4LoraError::InvalidConfig("adapter out_dim"))
+        ));
+    }
+
+    #[test]
+    fn backward_and_zero_dim_refusals_cover_all_kernels() {
+        // LoRA: non-finite alpha and non-finite dy
+        let mut lshape = lora_shape();
+        let x = ramp(15, 0.1);
+        let w = ramp(20, 0.7);
+        let a = ramp(10, 1.3);
+        let b = ramp(8, 2.1);
+        let dy = ramp(12, 2.9);
+        let lt = LoraLinearTensors {
+            x: &x,
+            w: &w,
+            a: &a,
+            b: &b,
+        };
+        lshape.alpha = f64::NAN;
+        assert!(matches!(
+            lora_linear_forward(lshape, lt),
+            Err(Qwen4LoraError::NonFinite("alpha"))
+        ));
+        lshape.alpha = 1.5;
+        let mut nan_dy = dy.clone();
+        nan_dy[0] = f64::NEG_INFINITY;
+        assert!(matches!(
+            lora_linear_backward(lshape, lt, &nan_dy),
+            Err(Qwen4LoraError::NonFinite("lora dy"))
+        ));
+
+        // HC: zero dim + backward d_h_in/d_out refusals
+        let mut hshape = hc_shape();
+        let streams = ramp(24, 0.2);
+        let branch = ramp(6, 0.9);
+        let pre = ramp(4, 1.1);
+        let post = ramp(4, 1.7);
+        let mix = ramp(16, 2.3);
+        let d_h_in = ramp(6, 2.6);
+        let d_out = ramp(24, 3.0);
+        let ht = HcTensors {
+            streams: &streams,
+            branch_out: &branch,
+            alpha_pre: &pre,
+            alpha_post: &post,
+            mix: &mix,
+        };
+        hshape.dim = 0;
+        assert!(matches!(
+            hc_residual_forward(hshape, ht),
+            Err(Qwen4LoraError::InvalidConfig("dim"))
+        ));
+        hshape.dim = 3;
+        assert!(matches!(
+            hc_residual_backward(hshape, ht, &d_h_in[..5], &d_out),
+            Err(Qwen4LoraError::ShapeMismatch("hc d_h_in"))
+        ));
+        assert!(matches!(
+            hc_residual_backward(hshape, ht, &d_h_in, &d_out[..23]),
+            Err(Qwen4LoraError::ShapeMismatch("hc d_out"))
+        ));
+        let mut nan_dh = d_h_in.clone();
+        nan_dh[0] = f64::NAN;
+        assert!(matches!(
+            hc_residual_backward(hshape, ht, &nan_dh, &d_out),
+            Err(Qwen4LoraError::NonFinite("hc d_h_in"))
+        ));
+
+        // GDN: zero d_k/d_v, negative beta, NaN g, shape mismatch, backward dy/ds_next refusals
+        let gshape = GdnShape { d_k: 2, d_v: 2 };
+        let s = [0.1, 0.2, 0.3, 0.4];
+        let q = [0.5, 0.6];
+        let k = [0.7, 0.8];
+        let v = [0.9, 1.0];
+        let gdy = [0.2, -0.3];
+        let gds = [0.1, 0.2, 0.3, 0.4];
+        let base = GdnStepInputs {
+            s_prev: &s,
+            q: &q,
+            k: &k,
+            v: &v,
+            g: -0.1,
+            beta: 1.0,
+        };
+        assert!(matches!(
+            gdn_step_forward(GdnShape { d_k: 0, d_v: 2 }, base),
+            Err(Qwen4LoraError::InvalidConfig("d_k"))
+        ));
+        assert!(matches!(
+            gdn_step_forward(
+                gshape,
+                GdnStepInputs {
+                    beta: -0.01,
+                    ..base
+                }
+            ),
+            Err(Qwen4LoraError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            gdn_step_forward(
+                gshape,
+                GdnStepInputs {
+                    g: f64::NAN,
+                    ..base
+                }
+            ),
+            Err(Qwen4LoraError::NonFinite("gdn g"))
+        ));
+        assert!(matches!(
+            gdn_step_forward(
+                gshape,
+                GdnStepInputs {
+                    s_prev: &s[..3],
+                    ..base
+                }
+            ),
+            Err(Qwen4LoraError::ShapeMismatch("gdn s_prev"))
+        ));
+        assert!(matches!(
+            gdn_step_backward(gshape, base, &gdy[..1], &gds),
+            Err(Qwen4LoraError::ShapeMismatch("gdn dy"))
+        ));
+        assert!(matches!(
+            gdn_step_backward(gshape, base, &gdy, &gds[..3]),
+            Err(Qwen4LoraError::ShapeMismatch("gdn ds_next"))
+        ));
+        let nan_gds = [0.1, f64::NAN, 0.3, 0.4];
+        assert!(matches!(
+            gdn_step_backward(gshape, base, &gdy, &nan_gds),
+            Err(Qwen4LoraError::NonFinite("gdn ds_next"))
+        ));
     }
 
     #[test]
