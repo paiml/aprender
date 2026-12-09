@@ -33,6 +33,7 @@ use std::hash::{Hash, Hasher};
 
 /// Central body configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CentralBodyConfig {
     pub name: String,
     pub mass_kg: f64,
@@ -41,6 +42,7 @@ pub struct CentralBodyConfig {
 
 /// Orbiter configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OrbiterConfig {
     pub name: String,
     pub mass_kg: f64,
@@ -52,6 +54,7 @@ pub struct OrbiterConfig {
 
 /// Scenario configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScenarioConfig {
     #[serde(rename = "type")]
     pub scenario_type: String,
@@ -61,6 +64,7 @@ pub struct ScenarioConfig {
 
 /// Integrator configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IntegratorConfig {
     #[serde(rename = "type")]
     pub integrator_type: String,
@@ -69,6 +73,7 @@ pub struct IntegratorConfig {
 
 /// Jidoka configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct JidokaConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -97,6 +102,7 @@ impl Default for JidokaConfig {
 
 /// Simulation type configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SimulationConfig {
     #[serde(rename = "type")]
     pub sim_type: String,
@@ -105,6 +111,7 @@ pub struct SimulationConfig {
 
 /// Reproducibility configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReproducibilityConfig {
     pub seed: u64,
     #[serde(default)]
@@ -113,6 +120,7 @@ pub struct ReproducibilityConfig {
 
 /// Falsification criterion from YAML.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct YamlCriterion {
     pub id: String,
     pub name: String,
@@ -125,6 +133,7 @@ pub struct YamlCriterion {
 
 /// Falsification configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FalsificationConfig {
     #[serde(default)]
     pub criteria: Vec<YamlCriterion>,
@@ -132,6 +141,7 @@ pub struct FalsificationConfig {
 
 /// Metamorphic relation from YAML.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct YamlMR {
     pub id: String,
     pub description: String,
@@ -141,8 +151,21 @@ pub struct YamlMR {
     pub tolerance: f64,
 }
 
+/// Rendering hints from the `visualization:` block (TUI/WASM only; not physics).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrbitVisualizationConfig {
+    #[serde(default)]
+    pub orbit_trail_length: Option<u32>,
+    #[serde(default)]
+    pub time_scale: Option<f64>,
+    #[serde(default)]
+    pub show_vectors: Option<bool>,
+}
+
 /// Complete orbit configuration from YAML.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OrbitConfig {
     pub simulation: SimulationConfig,
     pub meta: DemoMeta,
@@ -155,6 +178,8 @@ pub struct OrbitConfig {
     pub falsification: Option<FalsificationConfig>,
     #[serde(default)]
     pub metamorphic_relations: Vec<YamlMR>,
+    #[serde(default)]
+    pub visualization: Option<OrbitVisualizationConfig>,
 }
 
 // =============================================================================
