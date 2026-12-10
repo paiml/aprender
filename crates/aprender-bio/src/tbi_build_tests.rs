@@ -295,6 +295,7 @@ fn a_malformed_line_is_refused_by_number() {
         "c\t1\t4294967296",
         "c\t4294967296\t4294967297",
         "c\t1\t99999999999999999999999",
+        "c\t99999999999999999999\t99999999999999999999",
     ] {
         assert_eq!(
             build(Bed, &format!("#h\n{text}\n")).expect_err(text),
@@ -305,6 +306,11 @@ fn a_malformed_line_is_refused_by_number() {
     let vcf_end = build(Vcf, "c\t5\t.\tA\t<DEL>\t.\t.\tEND=4294967296\n");
     assert_eq!(
         vcf_end.expect_err("END past u32"),
+        TbiBuildError::BeyondLimit { line: 1 }
+    );
+    let vcf_start = build(Vcf, "c\t99999999999999999999\t.\tAC\tG\t.\t.\t.\n");
+    assert_eq!(
+        vcf_start.expect_err("POS past u64"),
         TbiBuildError::BeyondLimit { line: 1 }
     );
     let file = bgzf::compress(b"c\xff\t1\t2\n");
