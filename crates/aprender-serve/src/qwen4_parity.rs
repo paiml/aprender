@@ -114,9 +114,9 @@ fn check_finite(xs: &[f32]) -> Result<(), ParityError> {
     }
 }
 
-/// Shared validation for every two-input metric: non-empty, equal length, finite.
 /// `Some(metric)` when a side is all-zero. The pair `(0, 0)` would otherwise score
-/// cosine 1 and rel-L2 0, so a dead op passed the gate.
+/// cosine 1 and rel-L2 0, so a dead op passed the gate. Callers run [`check_pair`]
+/// first: an empty slice is vacuously all-zero and must be refused, not reported.
 fn degenerate_side(reference: &[f32], candidate: &[f32]) -> Option<&'static str> {
     if reference.iter().all(|&v| v == 0.0) {
         Some("norm_ref")
@@ -127,6 +127,7 @@ fn degenerate_side(reference: &[f32], candidate: &[f32]) -> Option<&'static str>
     }
 }
 
+/// Shared validation for every two-input metric: non-empty, equal length, finite.
 fn check_pair(a: &[f32], b: &[f32]) -> Result<(), ParityError> {
     check_nonempty(a)?;
     check_nonempty(b)?;
@@ -316,6 +317,9 @@ pub fn evaluate_logits_parity(
 ) -> Result<LogitsParityReport, ParityError> {
     if rows.is_empty() {
         return Err(ParityError::EmptyTensor);
+    }
+    for &(reference, candidate) in rows {
+        check_pair(reference, candidate)?;
     }
     if let Some(metric) = rows.iter().find_map(|&(r, c)| degenerate_side(r, c)) {
         return Ok(LogitsParityReport {
@@ -878,6 +882,34 @@ mod tests {
             evaluate_logits_parity(&[(x.as_slice(), z.as_slice())], &QWEN4_Q8_0_VS_ORACLE)
                 .expect("zero candidate");
         assert_eq!(zero_cand.failed_metric, Some("norm_cand"));
+    }
+
+    #[test]
+    fn logits_refuses_malformed_rows_before_degenerate_check() {
+        let t = QWEN4_Q8_0_VS_ORACLE;
+        let empty: &[f32] = &[];
+        // An empty slice is vacuously all-zero: it must be refused, not reported as norm_ref.
+        assert_eq!(
+            evaluate_logits_parity(&[(empty, empty)], &t),
+            Err(ParityError::EmptyTensor)
+        );
+        assert_eq!(
+            evaluate_logits_parity(&[(empty, &[1.0][..])], &t),
+            Err(ParityError::EmptyTensor)
+        );
+        // Zero reference with a length mismatch: refused as a mismatch, not norm_ref.
+        assert_eq!(
+            evaluate_logits_parity(&[(&[0.0, 0.0][..], &[1.0][..])], &t),
+            Err(ParityError::LengthMismatch {
+                expected: 2,
+                actual: 1
+            })
+        );
+        // Zero reference with a NaN candidate: refused as non-finite, not norm_ref.
+        assert_eq!(
+            evaluate_logits_parity(&[(&[0.0, 0.0][..], &[f32::NAN, 0.0][..])], &t),
+            Err(ParityError::NonFiniteInput)
+        );
     }
 
     #[test]
