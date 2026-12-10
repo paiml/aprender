@@ -1,0 +1,35 @@
+# .bcf, after BGZF decompression (VCFv4.3 section 6). Reader: src/bcf.rs.
+# Row format and checks: src/layout_table_tests.rs.
+# qual is the bits of a 32-bit float. `typed` is a BCF typed value (section 6.3.3): a
+# descriptor byte, then its elements; `typed[n]` has the elements of n values.
+file:
+  - { name: magic, type: "bytes[3]", constraint: const_equal 424346 }
+  - { name: major, type: u8, constraint: const_equal 02 }
+  - { name: minor, type: u8 }
+  - { name: l_text, type: u32 }
+  - { name: text, type: "bytes[l_text]" }
+  - { name: records, type: record, count: rest }
+record:
+  - { name: l_shared, type: u32 }
+  - { name: l_indiv, type: u32 }
+  - { name: shared, type: shared, constraint: sum_equal l_shared }
+  - { name: indiv, type: format, count: n_fmt, constraint: sum_equal l_indiv }
+shared:
+  - { name: chrom, type: i32 }
+  - { name: pos, type: i32 }
+  - { name: rlen, type: i32 }
+  - { name: qual, type: u32 }
+  - { name: n_info, type: u16 }
+  - { name: n_allele, type: u16 }
+  - { name: n_sample, type: u24 }
+  - { name: n_fmt, type: u8 }
+  - { name: id, type: typed }
+  - { name: alleles, type: typed, count: n_allele }
+  - { name: filter, type: typed }
+  - { name: info, type: info, count: n_info }
+info:
+  - { name: info_key, type: typed }
+  - { name: info_value, type: typed }
+format:
+  - { name: fmt_key, type: typed }
+  - { name: fmt_values, type: "typed[n_sample]" }
