@@ -1,0 +1,21 @@
+# BGZF block (SAMv1 section 4.1). Reader: src/bgzf.rs.
+# Row format and checks: src/layout_table_tests.rs.
+# The reader ignores mtime, xfl and os, and skips every extra subfield other than BC.
+file:
+  - { name: blocks, type: block, count: rest }
+block:
+  - { name: id, type: "bytes[2]", constraint: const_equal 1f8b }
+  - { name: cm, type: "bytes[1]", constraint: const_equal 08 }
+  - { name: flg, type: "bytes[1]", constraint: const_equal 04 }
+  - { name: mtime, type: u32 }
+  - { name: xfl, type: u8 }
+  - { name: os, type: u8 }
+  - { name: xlen, type: u16 }
+  - { name: extra, type: subfields, count: xlen }
+  - { name: cdata, type: "bytes[bsize - xlen - 19]" }
+  - { name: crc32, type: u32 }
+  - { name: isize, type: u32 }
+# The body of the extra subfield whose two id bytes are B and C; bsize is the block
+# length minus one.
+BC:
+  - { name: bsize, type: u16 }

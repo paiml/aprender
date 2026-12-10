@@ -1039,7 +1039,7 @@ pub enum Commands {
     #[cfg(feature = "visualization")]
     #[command(subcommand)]
     Map(MapCommand),
-    /// Bioinformatics files (BIO-CLI-001): `inspect` prints a file's format and record count.
+    /// Bioinformatics files (BIO-CLI-001): `inspect` prints a file's format and record count; `validate` checks a file strictly.
     /// Pure Rust; the logic is `aprender_bio::cli_ops`.
     #[command(subcommand)]
     Bio(BioCommands),
@@ -1058,6 +1058,21 @@ pub enum BioCommands {
     /// unknown or cannot be told (no extension and no `--format`).
     Inspect {
         /// The file to read.
+        #[arg(value_name = "FILE")]
+        file: InputFile,
+        /// The format: fa or fasta, fq or fastq, bed, sam, vcf, gff or gff3, bgzf.
+        /// Default: the file extension, read as one of those names (`bgz` as bgzf, `fna` as fasta).
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<FreeText>,
+    },
+    /// Strictly validate a file: it must parse, and the format's writer must accept it back.
+    /// A BGZF file must be indexable instead: no empty block before its first data block.
+    ///
+    /// Text is one `ok:` line; `--json` prints one object with the keys valid, format and records;
+    /// `--quiet` alone prints nothing. Exit 3 when the file is missing, 4 when it is not valid,
+    /// 12 when the format is unknown or cannot be told (no extension and no `--format`).
+    Validate {
+        /// The file to check.
         #[arg(value_name = "FILE")]
         file: InputFile,
         /// The format: fa or fasta, fq or fastq, bed, sam, vcf, gff or gff3, bgzf.

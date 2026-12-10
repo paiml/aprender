@@ -24,6 +24,12 @@
       "now": "not_measured, exit 2",
       "recorded_runs_affected": 0,
       "checked": "no empty text in the 192 rows of sp10/outputs.jsonl; no empty id list in the 20 rows of sp02/pairs.jsonl. The token ids behind sp10/ids.jsonl were not stored, so that file cannot be rechecked"
+    },
+    {
+      "fault": "sp00.sh, sp02.sh, sp10.sh and sp1x.sh left variables unquoted on 16 curl lines (bashrs SEC002), which failed scripts/check_bashrs_gate.sh on main after PR #8393 merged",
+      "now": "the URLs, request files, output files and redirections on those lines are quoted; nothing else on them changed",
+      "recorded_runs_affected": 0,
+      "checked": "quoting only, made after PR #8393; the as-run text and its sha256 values above are unchanged"
     }
   ]
 }
