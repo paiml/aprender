@@ -140,6 +140,8 @@ serde_json = { workspace = true }
 # build.rs's generator, tested in src/plot_cli (#6909).
 serde = { version = "1.0", features = ["derive"] }
 serde-saphyr = { workspace = true }
+# Independent decoder for the GIF writer's tests (src/output/gif.rs).
+gif = { workspace = true }
 
 
 [features]
