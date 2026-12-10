@@ -277,7 +277,7 @@ correctness), not two. Restoring a ≥1.10× GPU decode win is tracked separatel
 a re-measurement supports it, no GPU decode win over Ollama on sm_89 may be published
 here.
 
-### ⛔ llama.cpp c=1 decode — "431 vs 277 tok/s" (WITHDRAWN 2026-12-10)
+### ⛔ llama.cpp c=1 decode speeds (WITHDRAWN 2026-12-10)
 
 | | |
 |---|---|
@@ -333,8 +333,8 @@ _2026-06-25 — promoted the mission from FOUR-pillar to FIVE-pillar: added Pill
 (0.20, 1/5), per the CCPA harness (claude-code-parity-apr-v1.yaml v1.32.0, 20 gates) +
 the new aprender-side tracking pointer beat-claude-code-parity-v1.yaml; V1_004
 model-family finding noted as the leading hypothesis for the gap. Earlier 2026-06-25
-edit promoted the Ollama GPU-decode beat from TRACKING to ENFORCED (1.371× median,
-412.3 vs 300.7 tok/s — **since withdrawn, see above**); asserted the evidence-backed
+edit promoted the Ollama GPU-decode beat from TRACKING to ENFORCED
+(**since withdrawn, see above**); asserted the evidence-backed
 cold-start (~528–5000×), LAPACK-free ML (1.6–4.9×), cuda-oxide/SIMD (1.4–17×), and
 footprint (15.8–17.1×) speed wins; replaced blanket-concession wording with specific,
 sourced narrow-loss cases._
