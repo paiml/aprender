@@ -192,8 +192,15 @@ impl GGUFModel {
             let value_type = u32::from_le_bytes(buf);
 
             // Read value based on type
-            let value = Self::read_value(cursor, value_type)?;
+            let value = Self::read_value(cursor, value_type, 0)?;
 
+            // GGUF keys are unique; a repeated key is refused rather than silently overwritten.
+            if metadata.contains_key(&key) {
+                return Err(RealizarError::UnsupportedOperation {
+                    operation: "parse_metadata".to_string(),
+                    reason: format!("duplicate metadata key '{key}' (corrupted header?)"),
+                });
+            }
             metadata.insert(key, value);
         }
 
@@ -215,6 +222,18 @@ impl GGUFModel {
             reason: format!("String length {len_u64} exceeds platform usize limit"),
         })?;
 
+        // Refuse a length past the input before allocating. The reason keeps std's short-read
+        // text, which the split reader's probe growth keys on (qwen4_split_reader ran_out_of_bytes).
+        let remaining = Self::remaining_bytes(cursor);
+        if len > remaining {
+            return Err(RealizarError::UnsupportedOperation {
+                operation: "read_string_data".to_string(),
+                reason: format!(
+                    "failed to fill whole buffer: string length {len_u64} exceeds the {remaining} bytes left"
+                ),
+            });
+        }
+
         let mut string_bytes = vec![0u8; len];
         cursor
             .read_exact(&mut string_bytes)
@@ -229,8 +248,15 @@ impl GGUFModel {
         })
     }
 
-    /// Read a value based on type
-    fn read_value(cursor: &mut Cursor<&[u8]>, value_type: u32) -> Result<GGUFValue> {
+    /// Bytes left after the cursor position. Every untrusted length is checked against this
+    /// before any buffer is reserved for it.
+    fn remaining_bytes(cursor: &Cursor<&[u8]>) -> usize {
+        let pos = usize::try_from(cursor.position()).unwrap_or(usize::MAX);
+        cursor.get_ref().len().saturating_sub(pos)
+    }
+
+    /// Read a value based on type. `depth` counts enclosing arrays.
+    fn read_value(cursor: &mut Cursor<&[u8]>, value_type: u32, depth: u32) -> Result<GGUFValue> {
         match value_type {
             0 => Ok(GGUFValue::UInt8(Self::read_u8(cursor)?)),
             1 => Ok(GGUFValue::Int8(Self::read_i8(cursor)?)),
@@ -257,14 +283,25 @@ impl GGUFModel {
                     });
                 }
 
+                // Arrays nest on the stack; refuse past a fixed depth instead of recursing.
+                const MAX_ARRAY_DEPTH: u32 = 8;
+                if depth >= MAX_ARRAY_DEPTH {
+                    return Err(RealizarError::InvalidShape {
+                        reason: format!(
+                            "Array nesting depth exceeds maximum {MAX_ARRAY_DEPTH} (corrupted?)"
+                        ),
+                    });
+                }
+
                 // Safely convert array_len to usize
                 let len = usize::try_from(array_len).map_err(|_| RealizarError::InvalidShape {
                     reason: format!("Array length too large: {array_len}"),
                 })?;
 
-                let mut elements = Vec::with_capacity(len);
+                // Every element occupies at least one byte, so reserve no more than the input can hold.
+                let mut elements = Vec::with_capacity(len.min(Self::remaining_bytes(cursor)));
                 for _ in 0..array_len {
-                    elements.push(Self::read_value(cursor, element_type)?);
+                    elements.push(Self::read_value(cursor, element_type, depth + 1)?);
                 }
                 Ok(GGUFValue::Array(elements))
             },
