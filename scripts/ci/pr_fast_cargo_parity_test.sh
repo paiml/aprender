@@ -206,5 +206,25 @@ reject tests-dash-test "$CRATES_OK" 'aprender-serve --activation\n' tests.txt
 reject crates-dup "aprender-serve direct lib,test\naprender-serve direct lib,test\n$REST_OK" "$TESTS_OK" crates.txt
 reject tests-dup "$CRATES_OK" 'aprender-serve activation_parity\naprender-serve activation_parity\n' tests.txt
 
+# cases 30-35: aprender-compute's row is honoured like every other: its lib and bin unit tests run exactly when listed
+# (its unit tests run in the compute call, because nextest filters them out), and its listed test targets run as well.
+absent() { # $1 name, $2 exact line that must NOT be recorded
+  if grep -qxF -- "$2" "$t/calls-$1.txt"; then no "$1: [$2] ran but the row does not list it"; else ok; fi
+}
+COMP_TESTS='aprender-compute some_t\n'
+run_plan compute-lib-bin-test 'aprender-compute direct lib,bin,test\naprender-core dep lib\n' "$COMP_TESTS" || no "compute-lib-bin-test: pr_fast_cargo.sh failed"
+expect_call compute-lib-bin-test 'test -p aprender-compute --lib --bins --locked'
+expect_call compute-lib-bin-test 'test -p aprender-compute --test some_t --locked'
+run_plan compute-bin-test 'aprender-compute direct bin,test\naprender-core dep lib\n' "$COMP_TESTS" || no "compute-bin-test: pr_fast_cargo.sh failed"
+expect_call compute-bin-test 'test -p aprender-compute --bins --locked'
+absent compute-bin-test 'test -p aprender-compute --lib --locked'
+expect_call compute-bin-test 'test -p aprender-compute --test some_t --locked'
+run_plan compute-lib 'aprender-compute dep lib\naprender-core dep lib\n' '' || no "compute-lib: pr_fast_cargo.sh failed"
+expect_call compute-lib 'test -p aprender-compute --lib --locked'
+absent compute-lib 'test -p aprender-compute --bins --locked'
+run_plan compute-bin 'aprender-compute dep bin\naprender-core dep lib\n' '' || no "compute-bin: pr_fast_cargo.sh failed"
+expect_call compute-bin 'test -p aprender-compute --bins --locked'
+absent compute-bin 'test -p aprender-compute --lib --locked'
+
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

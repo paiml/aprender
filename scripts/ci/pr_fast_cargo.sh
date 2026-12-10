@@ -39,7 +39,7 @@ case "$mode" in
     ;;
   SOME)
     all=() unit=() integ=()
-    lib=0 bin=0 ulib=0 ubin=0 compute=0
+    lib=0 bin=0 ulib=0 ubin=0 compute=0 clib=0 cbin=0
     # every row counts: `|| [ -n "$raw" ]` keeps an unterminated last line; strip_row drops every trailing \r; every
     # field is checked (plan_fail names file and line). Format: "<package> direct|dep <lib,bin,test>", planner-written.
     lineno=0
@@ -59,7 +59,10 @@ case "$mode" in
       case ",$kinds," in *,lib,*) lib=1 ;; esac
       case ",$kinds," in *,bin,*) bin=1 ;; esac
       if [ "$c" = aprender-compute ]; then
+        # its unit targets run in the compute call below, each only when the row lists it
         compute=1
+        case ",$kinds," in *,lib,*) clib=1 ;; esac
+        case ",$kinds," in *,bin,*) cbin=1 ;; esac
       else
         unit+=(-p "$c")
         case ",$kinds," in *,lib,*) ulib=1 ;; esac
@@ -99,7 +102,10 @@ case "$mode" in
     nx=()
     [ "$compute" = 0 ] || nx=(-E 'not package(aprender-compute)')
     [ "${#utargets[@]}" -eq 0 ] || run nextest run --profile ci "${all[@]}" "${utargets[@]}" ${nx[@]+"${nx[@]}"} --locked --no-tests=pass
-    [ "$compute" = 0 ] || run test -p aprender-compute --lib --locked
+    ctargs=()
+    [ "$clib" = 0 ] || ctargs+=(--lib)
+    [ "$cbin" = 0 ] || ctargs+=(--bins)
+    [ "${#ctargs[@]}" -eq 0 ] || run test -p aprender-compute "${ctargs[@]}" --locked
     run check "${all[@]}" --all-targets --locked
     run test "${all[@]}" --tests --no-run --locked
     # The plan's list (targets WITHOUT required-features; `--test '*'` also matches gated targets, which cargo refuses
