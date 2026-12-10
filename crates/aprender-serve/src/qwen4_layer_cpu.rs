@@ -199,6 +199,14 @@ fn validate(cfg: &LayerConfig, w: &LayerWeights<'_>, hc: &HcShape, x: &[f32]) ->
         cfg.expert_ffn,
         cfg.num_experts,
     );
+    // An odd rope_dim would rotate rope_dim - 1 dims with frequencies over rope_dim:
+    // the indexer's parity check sees the even trig length and cannot refuse it.
+    if matches!(w.mixer, Mixer::Qsa(_)) && cfg.rope_dim % 2 != 0 {
+        return Err(format!(
+            "rope_dim: must be even for QSA, got {}",
+            cfg.rope_dim
+        ));
+    }
     positive("hidden * hc_count", ch)?;
     positive("hc_lowrank", hc.lowrank)?;
     positive("expert_ffn", f)?;

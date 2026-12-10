@@ -480,5 +480,6 @@ fn qwen4_layer_refuses_by_name_and_leaves_the_state_alone() {
     assert!(refuse(false, false, &|c, _| c.gdn.conv_kernel = 1).contains("conv_kernel"));
     assert!(refuse(true, true, &|c, _| c.top_k = 6).contains("top_k"));
     assert!(refuse(true, true, &|_, w| w.hc_ffn.up = &[]).contains("hc_up"));
+    assert!(refuse(true, true, &|c, _| c.rope_dim = 3).contains("rope_dim"));
     assert!(refuse(false, false, &|_, w| w.moe.experts[2] = &[]).contains("ffn_exps"));
 }
