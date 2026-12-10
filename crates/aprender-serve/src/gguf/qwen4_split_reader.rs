@@ -418,7 +418,15 @@ fn shard_alignment(path: &Path, model: &GGUFModel) -> Result<u64> {
     let Some(value) = model.metadata.get("general.alignment") else {
         return Ok(GGUF_ALIGNMENT as u64);
     };
-    match metadata_u64(value) {
+    // Only unsigned values are an alignment; a signed one is refused even when it is valid.
+    let unsigned = match value {
+        GGUFValue::UInt8(_)
+        | GGUFValue::UInt16(_)
+        | GGUFValue::UInt32(_)
+        | GGUFValue::UInt64(_) => metadata_u64(value),
+        _ => None,
+    };
+    match unsigned {
         Some(align) if align >= 8 && align.is_power_of_two() => Ok(align),
         Some(align) => Err(refuse(format!(
             "{} sets general.alignment to {align}, which is not a power of two of at least 8",
@@ -645,6 +653,8 @@ mod tests {
     enum Kv {
         U32(&'static str, u32),
         U64(&'static str, u64),
+        I32(&'static str, i32),
+        I64(&'static str, i64),
         Str(&'static str, String),
     }
 
@@ -664,15 +674,28 @@ mod tests {
         buf.extend_from_slice(s.as_bytes());
     }
 
-    /// One metadata key in GGUF encoding: UINT32 (4), STRING (8) or UINT64 (10).
+    /// One metadata key in GGUF encoding: INT32 (5), UINT32 (4), INT64 (11), STRING (8) or
+    /// UINT64 (10).
     fn put_kv(buf: &mut Vec<u8>, kv: &Kv) {
         const T_U32: u32 = 4;
+        const T_I32: u32 = 5;
         const T_STRING: u32 = 8;
         const T_U64: u32 = 10;
+        const T_I64: u32 = 11;
         match kv {
             Kv::U64(k, v) => {
                 put_string(buf, k);
                 buf.extend_from_slice(&T_U64.to_le_bytes());
+                buf.extend_from_slice(&v.to_le_bytes());
+            },
+            Kv::I32(k, v) => {
+                put_string(buf, k);
+                buf.extend_from_slice(&T_I32.to_le_bytes());
+                buf.extend_from_slice(&v.to_le_bytes());
+            },
+            Kv::I64(k, v) => {
+                put_string(buf, k);
+                buf.extend_from_slice(&T_I64.to_le_bytes());
                 buf.extend_from_slice(&v.to_le_bytes());
             },
             Kv::U32(k, v) => {
@@ -1168,6 +1191,15 @@ mod tests {
             Kv::Str(ALIGN_KEY, "32".to_string()),
             "not an unsigned integer".to_string(),
         ));
+        // A signed value is not an unsigned integer, even when it is a valid alignment.
+        cases.push((
+            Kv::I32(ALIGN_KEY, 32),
+            "not an unsigned integer".to_string(),
+        ));
+        cases.push((
+            Kv::I64(ALIGN_KEY, 32),
+            "not an unsigned integer".to_string(),
+        ));
         let mut wrong = Vec::new();
         for (key, reason) in cases {
             let mut kvs = split_kvs(1, 2, 4);
@@ -1188,6 +1220,36 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A header whose tensor table ends exactly on the alignment is not moved: the data starts
+    /// at the table's end. The pad sweep walks every residue mod 64, so it reaches that case.
+    #[test]
+    fn open_leaves_data_at_an_already_aligned_header_end() {
+        let dir = TempDir::new("align-exact");
+        let p = dir.file("s.gguf");
+        let mut aligned = 0;
+        for pad in 0..256 {
+            let mut kvs = split_kvs(0, 1, 2);
+            kvs.push(Kv::U32(ALIGN_KEY, 64));
+            kvs.push(Kv::Str("general.description", "x".repeat(pad)));
+            let start = write_gguf_aligned(&p, &kvs, &align_specs(0), 64);
+            let bytes = fs::read(&p).expect("read shard");
+            let (_, header_end) = GGUFModel::from_bytes_with_header_end(&bytes).expect("parses");
+            if header_end % 64 != 0 {
+                continue;
+            }
+            aligned += 1;
+            assert_eq!(u64::try_from(header_end), Ok(start), "pad {pad}");
+            let r = Qwen4SplitReader::open(&[&p]).expect("opens");
+            assert_eq!(r.locate("a.f32").map(|l| l.file_offset), Some(start));
+            assert_eq!(r.read_tensor_bytes("a.f32").expect("f32"), pattern(1, 16));
+            assert_eq!(r.read_tensor_bytes("b.q8").expect("q8"), pattern(2, 68));
+        }
+        assert!(
+            aligned > 0,
+            "the pad sweep must reach an aligned header end"
+        );
     }
 
     /// Shards that disagree open, each placed by its own header: `gguf-split` leaves the key out
