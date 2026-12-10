@@ -2281,4 +2281,4 @@ pub fn describe_engram_slice(
 
 #[cfg(test)]
 #[path = "qwen4exp_load_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -63,8 +63,8 @@ impl<T: Clone> CooMatrix<T> {
         for (i, &col) in col_indices.iter().enumerate() {
             if col as usize >= cols {
                 return Err(SparseError::ColumnOutOfBounds {
-                    col,
-                    cols,
+                    col: u64::from(col),
+                    cols: cols as u64,
                     position: i,
                 });
             }

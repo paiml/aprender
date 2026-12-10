@@ -28,9 +28,9 @@ const PSEUDO_BIN: u32 = 37_450;
 /// Largest compressed block offset a virtual offset can hold: 48 bits.
 const MAX_COFFSET: u64 = (1 << 48) - 1;
 /// Largest `end` a region can reach: bins cover `[0, 2^29)` (SAMv1 §5.3).
-const MAX_REGION_END: u32 = 1 << 29;
+pub(crate) const MAX_REGION_END: u32 = 1 << 29;
 /// Bin level shifts and base ids, outermost level first (SAMv1 §5.3).
-const BIN_LEVELS: [(u32, u32); 5] = [(26, 1), (23, 9), (20, 73), (17, 585), (14, 4681)];
+pub(crate) const BIN_LEVELS: [(u32, u32); 5] = [(26, 1), (23, 9), (20, 73), (17, 585), (14, 4681)];
 
 /// A BGZF virtual offset: the compressed block offset in the high 48 bits and the
 /// uncompressed offset within that block in the low 16 bits.
