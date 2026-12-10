@@ -1,0 +1,109 @@
+{
+  "ticket": "#8025 (QM-01, with folded rows #8026 QM-02, #8027 QM-03, #8028 QM-04)",
+  "date": "2026-12-10",
+  "host": "gx10",
+  "gpu": "NVIDIA GB10 (122502 MB reported by CUDA), driver 590.48.01",
+  "source_commit": "b7501b90b23eaa70ac6870767d078890dc84957a",
+  "build": "release profile, --features cuda, LTO off, 16 codegen units; rustc version not recorded (the repo pins 1.93.0)",
+  "command_note": "the QM-01 tests were run from the prebuilt test binary below; the cargo lines are the equivalent commands",
+  "binaries": {
+    "apr": {
+      "version": "apr 0.76.1 (b7501b90b)",
+      "sha256": "0f9a6ab277734c8b94dc7b1a0c38b5521ee55f653488283dcef728169809fa86"
+    },
+    "aprender-serve lib tests": {
+      "sha256": "b599d7a3ecc3ef9942241846fab267295b98b05c1806651d5c893118232022d0"
+    }
+  },
+  "scope": "Correctness only. No speed figure here is a claim: the host was shared and loaded.",
+  "rows": [
+    {
+      "id": "QM-01",
+      "mark": "batched prefill matches the single-request path, cosine >= 0.99, 0 refused; cuda-nightly re-enabled with a green receipt",
+      "verdict": "MET (prefill line); cuda-nightly line not re-measured here",
+      "model": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "model_sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "commands": [
+        "cargo test --release -p aprender-serve --features cuda --lib prefill::prefill_tests:: -- --nocapture --test-threads=1",
+        "APR_QM01_REQUIRE_CUDA=1 cargo test --release -p aprender-serve --features cuda --lib api::qwen35_batch_engine::tests:: -- --nocapture --test-threads=1",
+        "apr parity Qwen3.5-0.8B-Q4_K_M.gguf --json"
+      ],
+      "batched_vs_per_token": {
+        "tests": "12 passed, 0 failed, 46.68 s; no skip line from a GPU test",
+        "min_cosine": 0.9999995,
+        "argmax": "identical in every comparison",
+        "readings": [
+          {"case": "f32 cuBLAS, n=64", "last": 1.0, "split": 1.0, "decode_step": 1.0},
+          {"case": "f32 cuBLAS, n=600, two chunks", "last": 1.0, "split": 1.0, "decode_step": 1.0},
+          {"case": "f32 cuBLAS, n=600, 37 rows per attention pass", "last": 1.0, "split": 1.0, "decode_step": 1.0},
+          {"case": "f16 mode with the GEMM disarmed, n=64", "last": 1.0, "split": 1.0, "decode_step": 1.0},
+          {"case": "flash, n=64", "last": 1.0, "split": 1.0, "decode_step": 1.0},
+          {"case": "flash, n=600, two chunks", "last": 1.0, "split": 1.0, "decode_step": 1.0},
+          {"case": "flash, n=600, one 600-row chunk", "last": 1.0, "split": 1.0, "decode_step": 1.0},
+          {"case": "flash, n=600, 64-row chunks", "last": 1.0, "split": 1.0, "decode_step": 1.0},
+          {"case": "f16 GEMM, n=64", "last": 0.9999995, "split": 0.9999997, "decode_step": 0.9999998},
+          {"case": "f16 GEMM, n=600, two chunks", "last": 0.9999998, "split": 0.9999997, "decode_step": 0.9999999}
+        ]
+      },
+      "batch_engine": {
+        "tests": "12 passed, 0 failed, 22.80 s (the SKIP lines in this run come from the tests of the fail-closed helper itself)",
+        "refused": 0,
+        "lines": [
+          "[#8025] cold m=4: 4 requests x 8 tokens equal their solo turns (0 refused)",
+          "[#5293] m=4: 4 requests x 8 tokens equal their solo turns",
+          "[#5293] m=4 with logprobs: tokens equal their solo turns, logprob drift 0e0",
+          "[#5312] m=4 sampled: 4 requests x 8 tokens equal their seeded solo turns",
+          "[#5279] P7: 10 shared rows resumed, 4 requests equal their solo turns"
+        ]
+      },
+      "cuda_proof": [
+        "Backend: GPU (CUDA, NVIDIA GB10, 122502 MB VRAM) [qwen35 hybrid forward, #3090]",
+        "[qwen35] batched prefill: 6 tokens in 13 ms (468 tok/s, chunk 6 rows, attention cuBLAS f32, from position 0)"
+      ],
+      "cpu_vs_cuda_single": {
+        "note": "a different comparison from the mark (CPU forward against CUDA forward), kept for context",
+        "positions": 7,
+        "cosine": [0.9992818, 0.9998469, 0.9994083, 0.9997103, 0.9995689, 0.9995508, 0.9996486],
+        "min_cosine": 0.9992818,
+        "argmax_differences": 0
+      }
+    },
+    {
+      "id": "QM-02",
+      "mark": "0 refused, cosine >= 0.99",
+      "verdict": "MISSED: 1 refused of 1; cosine not measured",
+      "model": "Qwen3.8-27B-UD-Q4_K_M.gguf (16564259744 bytes)",
+      "commands": ["apr parity Qwen3.8-27B-UD-Q4_K_M.gguf --json"],
+      "exit_code": 12,
+      "wall_s": 72,
+      "refusal": "parity: REFUSED architecture=qwen35 — tensor 'blk.0.ffn_up.weight' has GGML type 11, which has no verified GPU GEMV kernel. The GPU weight upload would decode it as Q4_K and produce garbage logits (PMAT-781/783/785). Run this model on the CPU (`apr run --no-gpu`), or requantize to Q4_0/Q4_1/Q5_0/Q8_0/Q4_K/Q5_K/Q6_K. (PMAT-785)",
+      "what_clears_it": "a verified Q3_K (GGML type 11) GPU kernel, then a rerun"
+    },
+    {
+      "id": "QM-03",
+      "mark": "fit measured and recorded on a CUDA node before the run; then 0 refused, cosine >= 0.99, or a named refusal recorded as the result",
+      "verdict": "NO FIT; model not downloaded and apr not run, so apr's own refusal text is not measured",
+      "model": "Qwen/Qwen3.8-2.4T-A95B",
+      "fit": {
+        "smallest_gguf_bytes": 397256393248,
+        "smallest_gguf": "UD-Q1_0 (published size, not downloaded)",
+        "node_total_memory_bytes": 128453623808,
+        "node_available_memory_bytes": 114952564736,
+        "ratio_to_total_memory": 3.09
+      },
+      "refusal": "NO-FIT: the smallest published GGUF is 3.09 times the node's whole unified memory"
+    },
+    {
+      "id": "QM-04",
+      "mark": "one receipt per model (Flash-Next, Qwen 4), 0 refused, cosine >= 0.99",
+      "verdict": "MISSED: Qwen 4 refused; Flash-Next not measured",
+      "model": "Qwen4-35B-A3B-UD-Q4_K_M, shard 1 of 2",
+      "commands": ["apr parity Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf --json"],
+      "exit_code": 12,
+      "wall_s": 107,
+      "refusal": "parity: REFUSED architecture=qwen4exp — the GPU forward for this architecture is not implemented; GPU=CPU cannot be measured (#3090)",
+      "flash_next": "not on the node; the smallest published GGUF is 66379180698 bytes",
+      "what_clears_it": "a Qwen 4 CUDA forward (#8079), then a rerun per model"
+    }
+  ]
+}
