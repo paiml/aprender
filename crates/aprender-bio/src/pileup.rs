@@ -30,9 +30,9 @@ use crate::sam::{CigarKind, CigarOp, SamRecord};
 /// Longest CIGAR operation length, as BAM stores it (28 bits).
 const MAX_CIGAR_OP_LEN: u32 = (1 << 28) - 1;
 
-/// Most deleted reference bases one record may carry. A `D` adds one column per
-/// base, so this bounds the columns a single record can create.
-const MAX_DELETION_SPAN: u64 = 1 << 20;
+/// Most reference bases one record may span through `M`, `=`, `X` and `D`. Each adds
+/// a column per base even when SEQ is `*`, so this bounds the columns a record creates.
+const MAX_REFERENCE_SPAN: u64 = 1 << 20;
 
 /// Phred+33 offset of SAM QUAL.
 const PHRED_OFFSET: u8 = 33;
@@ -299,14 +299,22 @@ fn validate_cigar(cigar: &[CigarOp], name: &str) -> Result<(), PileupError> {
             op.kind.as_char()
         )));
     }
-    let deleted: u64 = cigar
+    let span: u64 = cigar
         .iter()
-        .filter(|op| matches!(op.kind, CigarKind::Deletion))
+        .filter(|op| {
+            matches!(
+                op.kind,
+                CigarKind::Match
+                    | CigarKind::SeqMatch
+                    | CigarKind::SeqMismatch
+                    | CigarKind::Deletion
+            )
+        })
         .map(|op| u64::from(op.len))
         .sum();
-    if deleted > MAX_DELETION_SPAN {
+    if span > MAX_REFERENCE_SPAN {
         return Err(PileupError::InvalidCigar(format!(
-            "{name}: {deleted} deleted bases exceed the per-record limit of {MAX_DELETION_SPAN}"
+            "{name}: {span} reference bases exceed the per-record limit of {MAX_REFERENCE_SPAN}"
         )));
     }
     let kinds: Vec<CigarKind> = cigar.iter().map(|op| op.kind).collect();
@@ -890,20 +898,47 @@ mod tests {
 
     #[test]
     fn deletion_span_at_the_limit_is_accepted() {
-        let at_limit = format!("{MAX_DELETION_SPAN}D1M");
+        let at_limit = format!("{}D1M", MAX_REFERENCE_SPAN - 1);
         let reads = [read(1, 0, 60, &at_limit, Some("A"), None)];
-        let columns = pileup(&reads).expect("a deletion of exactly the limit is accepted");
-        assert_eq!(columns.len() as u64, MAX_DELETION_SPAN + 1);
+        let columns = pileup(&reads).expect("a reference span of exactly the limit is accepted");
+        assert_eq!(columns.len() as u64, MAX_REFERENCE_SPAN);
     }
 
     #[test]
     fn refuses_deletion_span_past_the_limit_before_allocating() {
-        let past_limit = format!("{}D1M", MAX_DELETION_SPAN + 1);
+        let past_limit = format!("{}D1M", MAX_REFERENCE_SPAN + 1);
         let reads = [read(1, 0, 60, &past_limit, Some("A"), None)];
         let err = pileup(&reads)
             .err()
             .expect("one base past the limit must be refused");
-        assert!(matches!(err, PileupError::InvalidCigar(ref msg) if msg.contains("deleted bases")));
+        assert!(
+            matches!(err, PileupError::InvalidCigar(ref msg) if msg.contains("reference bases"))
+        );
+    }
+
+    #[test]
+    fn refuses_match_span_past_the_limit_without_seq() {
+        // SEQ `*` skips the query-length check, so only the reference span bounds the walk.
+        let over = format!("{}M", MAX_REFERENCE_SPAN + 1);
+        assert!(validate_cigar(&cigar(&over), "r").is_err());
+    }
+
+    #[test]
+    fn refuses_max_length_match_without_seq_before_any_walk() {
+        let max_op = cigar("268435455M");
+        assert!(matches!(
+            validate_cigar(&max_op, "r"),
+            Err(PileupError::InvalidCigar(_))
+        ));
+        let reads = [read(1, 0, 60, "268435455M", None, None)];
+        assert!(matches!(pileup(&reads), Err(PileupError::InvalidCigar(_))));
+    }
+
+    #[test]
+    fn refuses_reference_span_summed_across_match_and_deletion() {
+        let half = MAX_REFERENCE_SPAN / 2 + 1;
+        let mixed = format!("{half}M{half}D");
+        assert!(validate_cigar(&cigar(&mixed), "r").is_err());
     }
 
     #[test]
@@ -915,7 +950,7 @@ mod tests {
 
     #[test]
     fn refuses_deletions_that_sum_past_the_limit() {
-        let half = MAX_DELETION_SPAN / 2 + 1;
+        let half = MAX_REFERENCE_SPAN / 2 + 1;
         let each_under = format!("{half}D{half}D");
         let reads = [read(1, 0, 60, &each_under, None, None)];
         assert!(matches!(pileup(&reads), Err(PileupError::InvalidCigar(_))));
