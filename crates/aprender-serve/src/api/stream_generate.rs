@@ -274,6 +274,30 @@ fn cut_pieces_at_marker(pieces: Vec<(u32, String)>) -> Vec<(u32, String)> {
     out
 }
 
+/// The `event: token` payloads of one reply: its text, then the stop token that
+/// ended it, an id with no text (#6570). `stop_tokens` is empty for a backend
+/// that holds its stop token back.
+fn raw_stream_events(
+    tokenizer: &BPETokenizer,
+    generated: &[u32],
+    stop_tokens: &[u32],
+) -> Vec<StreamTokenEvent> {
+    let (text_ids, _) =
+        crate::api::openai_handlers::split_stop_token(generated, stop_tokens, usize::MAX);
+    // #4344: cut at a spelled-out special-token marker, after the UTF-8
+    // reassembly (#3962) so the cut sees whole characters.
+    let pieces = raw_stream_token_events(tokenizer, text_ids)
+        .into_iter()
+        .map(|e| (e.token_id, e.text))
+        .collect();
+    let stop = generated[text_ids.len()..].iter();
+    cut_pieces_at_marker(pieces)
+        .into_iter()
+        .chain(stop.map(|&id| (id, String::new())))
+        .map(|(token_id, text)| StreamTokenEvent { token_id, text })
+        .collect()
+}
+
 /// Stream generate handler — generates tokens one by one via Server-Sent Events.
 ///
 /// Tries the quantized backend first (the `apr serve run model.gguf` path), then
@@ -308,21 +332,15 @@ pub async fn stream_generate_handler(
         dense_stream_tokens(&state, &request, &cancel)?
     };
 
+    let stop_tokens = qwen35_raw_stop_tokens(&state);
     // Create stream that emits tokens one by one
     let stream = async_stream::stream! {
         // Skip prompt tokens, only stream generated tokens. A backend that stops
         // on the first sampled token returns the prompt alone, so clamp rather
         // than slice past the end.
         let generated_start = prompt_len.min(token_ids.len());
-        // #4344: cut at a spelled-out special-token marker, after the UTF-8
-        // reassembly (#3962) so the cut sees whole characters.
-        let pieces: Vec<(u32, String)> =
-            raw_stream_token_events(&tokenizer_clone, &token_ids[generated_start..])
-                .into_iter()
-                .map(|e| (e.token_id, e.text))
-                .collect();
-        for (token_id, text) in cut_pieces_at_marker(pieces) {
-            let event = StreamTokenEvent { token_id, text };
+        let generated = &token_ids[generated_start..];
+        for event in raw_stream_events(&tokenizer_clone, generated, &stop_tokens) {
             // Serialization of simple struct should not fail, but handle gracefully
             let data = serde_json::to_string(&event)
                 .unwrap_or_else(|_| r#"{"error":"serialization failed"}"#.to_string());

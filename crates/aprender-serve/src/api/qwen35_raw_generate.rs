@@ -14,8 +14,21 @@
 // path it intercepts answered 503 before. The prompt is RAW — encoded by the GGUF's
 // own tokenizer with no chat template, because these routes take a rendered prompt.
 
+/// What the Qwen3.5 session stops on: the EOS plus every EOG marker the
+/// vocabulary has (aprender#4345). Empty when this state serves no hybrid.
+fn qwen35_raw_stop_tokens(state: &AppState) -> Vec<u32> {
+    if state.qwen35_session().is_none() {
+        return Vec::new();
+    }
+    crate::api::realize_handlers::qwen35_completion_stop_tokens(
+        state.tokenizer.as_deref(),
+        state.model_eos_token_id(),
+    )
+}
+
 /// `(prompt ids ++ generated ids, prompt length)` for one raw prompt through the
-/// Qwen3.5 session, or `None` when this state serves no Qwen3.5 hybrid.
+/// Qwen3.5 session, or `None` when this state serves no Qwen3.5 hybrid. The
+/// stop token that ended it is the last of the ids, as llama.cpp's is (#6570).
 fn qwen35_raw_tokens(
     state: &AppState,
     prompt: &str,
@@ -51,16 +64,11 @@ fn qwen35_raw_tokens(
             ),
         ));
     }
-    // aprender#4345: the EOS plus every EOG marker the vocabulary has.
-    let stop_tokens: Vec<u32> = crate::api::realize_handlers::qwen35_completion_stop_tokens(
-        state.tokenizer.as_deref(),
-        state.model_eos_token_id(),
-    );
     let gen_config = QuantizedGenerateConfig {
         max_tokens: max_tokens.min(session.context_length - prompt_len),
         temperature,
         top_k: crate::infer::sampling_top_k(temperature, None),
-        stop_tokens: stop_tokens.clone(),
+        stop_tokens: qwen35_raw_stop_tokens(state),
         trace: state.is_trace_enabled(),
         cancel: cancel.clone(),
         ..Default::default()
@@ -75,7 +83,7 @@ fn qwen35_raw_tokens(
     session
         .on_gpu
         .store(s.on_gpu(), std::sync::atomic::Ordering::Relaxed);
-    let mut tokens = turn
+    let tokens = turn
         .map_err(|e| {
             state.metrics.record_failure();
             api_err(
@@ -84,9 +92,6 @@ fn qwen35_raw_tokens(
             )
         })?
         .tokens;
-    if tokens.len() > prompt_len && tokens.last().is_some_and(|t| stop_tokens.contains(t)) {
-        tokens.pop();
-    }
     Ok(Some((tokens, prompt_len)))
 }
 
@@ -109,9 +114,14 @@ fn try_qwen35_generate(
     let Some(mapped) = state.mapped_gguf_model() else {
         return Ok(None);
     };
-    let generated = tokens[prompt_len.min(tokens.len())..].to_vec();
+    let generated = &tokens[prompt_len.min(tokens.len())..];
+    let (text_ids, _) = crate::api::openai_handlers::split_stop_token(
+        generated,
+        &qwen35_raw_stop_tokens(state),
+        request.max_tokens,
+    );
     Ok(Some(GenerateResponse {
-        text: mapped.model.decode(&generated),
+        text: mapped.model.decode(text_ids),
         num_generated: generated.len(),
         token_ids: tokens,
     }))
@@ -233,6 +243,25 @@ mod raw_stream_utf8_tests {
             "events: {texts:?}"
         );
         assert_eq!(events.last().map(|e| e.token_id), Some(4));
+    }
+
+    /// #6570: the stop token goes out as an id with no text, a half-built
+    /// character is still flushed before it, and a token that is not one is text.
+    #[test]
+    fn a_stop_token_streams_as_an_id_without_text_6570() {
+        let events = |ids: &[u32], stops: &[u32]| -> Vec<(u32, String)> {
+            let events = raw_stream_events(&tok(), ids, stops);
+            events.into_iter().map(|e| (e.token_id, e.text)).collect()
+        };
+        let own = |id: u32, text: &str| (id, text.to_string());
+        assert_eq!(events(&[1, 4], &[4]), [own(1, "caf"), own(4, "")]);
+        assert_eq!(
+            events(&[1, 2, 4], &[4]),
+            [own(1, "caf"), own(2, "\u{FFFD}"), own(4, "")]
+        );
+        assert_eq!(events(&[1, 4], &[]), [own(1, "caf"), own(4, " quick")]);
+        assert_eq!(events(&[4], &[4]), [own(4, "")]);
+        assert_eq!(events(&[], &[4]), []);
     }
 
     #[test]

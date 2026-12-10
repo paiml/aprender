@@ -161,3 +161,36 @@ async fn completions_count_the_stop_token_6570() {
         }
     }
 }
+
+/// The raw routes return its id and count it, and its text stays empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn raw_generate_routes_return_the_stop_token_6570() {
+    let Some((ids, mapped)) = reference_ids() else {
+        return;
+    };
+    let (state, _) = state_or_skip(true).expect("the model is present");
+    let app = create_router(state);
+    let n = ids.len();
+    let text = mapped.model.decode(&ids[..n - 1]);
+    let prompt = raw_prompt(&mapped);
+    let body = serde_json::json!({"prompt": prompt, "max_tokens": 64, "temperature": 0.0});
+    let one = json_of(app.clone(), "/generate", body.clone()).await[0].clone();
+    let many = serde_json::json!({"prompts": [prompt], "max_tokens": 64, "temperature": 0.0});
+    let many = json_of(app.clone(), "/batch/generate", many).await[0]["results"][0].clone();
+    let all = mapped.model.encode(&prompt).expect("encode");
+    let all: Vec<u32> = all.iter().chain(&ids).copied().collect();
+    for reply in [one, many] {
+        assert_eq!(reply["text"], text, "{reply}");
+        assert_eq!(reply["num_generated"], n, "{reply}");
+        assert_eq!(reply["token_ids"], serde_json::json!(all), "{reply}");
+    }
+    let events = json_of(app, "/stream/generate", body).await;
+    let streamed: String = events.iter().filter_map(|e| e["text"].as_str()).collect();
+    assert_eq!(streamed, text, "{events:?}");
+    let [.., stop, done] = events.as_slice() else {
+        panic!("a token event and a done event: {events:?}");
+    };
+    assert_eq!(stop["token_id"], ids[n - 1], "{events:?}");
+    assert_eq!(stop["text"], "", "{events:?}");
+    assert_eq!(done["num_generated"], n, "{events:?}");
+}
