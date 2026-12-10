@@ -92,7 +92,7 @@ fn put_kv(out: &mut Vec<u8>, key: &str, v: &Kv) {
     }
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     kvs: Vec<(String, Kv)>,
     tensors: Vec<(String, Vec<u64>, u32)>,
 }
@@ -122,7 +122,7 @@ impl Fixture {
             }
         }
     }
-    fn bytes(&self) -> Vec<u8> {
+    pub(crate) fn bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&0x4655_4747u32.to_le_bytes());
         out.extend_from_slice(&3u32.to_le_bytes());
@@ -2272,7 +2272,7 @@ const BF16: u32 = 30;
 /// `unsloth/Qwen4-35B-A3B-GGUF` shards (911 tensors in shard 0 including 30 `blk.40.*`
 /// MTP tensors, 1 engram tensor in shard 1); no on-disk GGUF file is read by unit tests.
 /// With `include_mtp = false`, `blk.40.*` is omitted (882 trunk tensors).
-fn synthetic_a3b_two_shard_layout(include_mtp: bool) -> (Fixture, Fixture) {
+pub(crate) fn synthetic_a3b_two_shard_layout(include_mtp: bool) -> (Fixture, Fixture) {
     let n_blocks: u32 = if include_mtp { 41 } else { 40 };
     let mut recurrent = Vec::with_capacity(n_blocks as usize);
     for il in 0..n_blocks {
