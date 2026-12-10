@@ -206,6 +206,13 @@ fn check_hyper_parameters(
     if block_count == 0 {
         return Err(zero("block_count"));
     }
+    // The decoder stack is pre-sized from block_count, so an untrusted header value is capped by name.
+    const MAX_BLOCK_COUNT: usize = 4096;
+    if block_count > MAX_BLOCK_COUNT {
+        return Err(refuse(format!(
+            "qwen35moe loader: block_count {block_count} exceeds the {MAX_BLOCK_COUNT} limit (corrupted header?)"
+        )));
+    }
     if nextn >= block_count {
         return Err(refuse(format!(
             "qwen35moe loader: nextn_predict_layers {nextn} >= block_count {block_count}; \

@@ -70,3 +70,4 @@ mod tests_32; // T-COV-95 Menagerie of Pygmies: Complex Structural GGUF Generato
 mod tests_33; // T-COV-95 Ancestral Pygmies: GGUF Legacy Version & Alignment Assault
 mod tests_34; // T-COV-95 Generative Falsification: Proptest GGUF Header Assault
 mod tests_35; // Coverage: loader.rs decode/encode edge cases, rope_type paths, metadata accessors // Coverage: OwnedQuantizedModel::to_apr_bytes + from_apr roundtrip
+mod tests_8449_header_bounds; // #8449: hostile GGUF header lengths refused before allocation
