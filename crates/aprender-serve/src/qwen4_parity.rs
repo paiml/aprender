@@ -115,6 +115,18 @@ fn check_finite(xs: &[f32]) -> Result<(), ParityError> {
 }
 
 /// Shared validation for every two-input metric: non-empty, equal length, finite.
+/// `Some(metric)` when a side is all-zero. The pair `(0, 0)` would otherwise score
+/// cosine 1 and rel-L2 0, so a dead op passed the gate.
+fn degenerate_side(reference: &[f32], candidate: &[f32]) -> Option<&'static str> {
+    if reference.iter().all(|&v| v == 0.0) {
+        Some("norm_ref")
+    } else if candidate.iter().all(|&v| v == 0.0) {
+        Some("norm_cand")
+    } else {
+        None
+    }
+}
+
 fn check_pair(a: &[f32], b: &[f32]) -> Result<(), ParityError> {
     check_nonempty(a)?;
     check_nonempty(b)?;
@@ -253,8 +265,9 @@ fn failing_metric(m: &LayerParityMetrics, t: &ParityThresholds) -> Option<&'stat
 /// Evaluates every named `(op, reference, candidate)` triple against
 /// `thresholds` and records the first failing op and metric.
 ///
-/// Only the per-tensor checks (cosine, rel-L2, max-abs) apply here; the
-/// logit-level `max_kl` and `min_top1` thresholds are not evaluated per op.
+/// Only the per-tensor checks (cosine, rel-L2, max-abs) apply here, plus the
+/// all-zero refusal of [`degenerate_side`]; the logit-level `max_kl` and
+/// `min_top1` thresholds are enforced by [`evaluate_logits_parity`].
 pub fn evaluate_per_op_parity(
     ops: &[(&str, &[f32], &[f32])],
     thresholds: &ParityThresholds,
@@ -263,7 +276,8 @@ pub fn evaluate_per_op_parity(
     let mut first_divergence = None;
     for &(name, reference, candidate) in ops {
         let metrics = compute_layer_parity(reference, candidate)?;
-        let failed_metric = failing_metric(&metrics, thresholds);
+        let failed_metric =
+            degenerate_side(reference, candidate).or_else(|| failing_metric(&metrics, thresholds));
         if let (None, Some(metric)) = (&first_divergence, failed_metric) {
             first_divergence = Some(format!("{name}:{metric}"));
         }
@@ -276,6 +290,59 @@ pub fn evaluate_per_op_parity(
     Ok(OpParityReport {
         ops: verdicts,
         first_divergence,
+    })
+}
+
+/// Logit-level verdict aggregated over a batch of positions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LogitsParityReport {
+    /// Mean KL divergence over the supplied positions.
+    pub mean_kl: f64,
+    /// Fraction of positions whose top-1 token agrees.
+    pub top1_rate: f64,
+    /// First failing aggregate (`norm_ref`, `norm_cand`, `kl` or `top1`).
+    pub failed_metric: Option<&'static str>,
+}
+
+/// Aggregates logit parity over `(reference, candidate)` rows, one per position,
+/// and enforces `max_kl` on the mean KL and `min_top1` on the top-1 agreement rate.
+///
+/// A degenerate (all-zero) row on either side fails before any rate is taken:
+/// it reports infinite KL and zero agreement, so a dead op cannot pass by
+/// agreeing with itself.
+pub fn evaluate_logits_parity(
+    rows: &[(&[f32], &[f32])],
+    thresholds: &ParityThresholds,
+) -> Result<LogitsParityReport, ParityError> {
+    if rows.is_empty() {
+        return Err(ParityError::EmptyTensor);
+    }
+    if let Some(metric) = rows.iter().find_map(|&(r, c)| degenerate_side(r, c)) {
+        return Ok(LogitsParityReport {
+            mean_kl: f64::INFINITY,
+            top1_rate: 0.0,
+            failed_metric: Some(metric),
+        });
+    }
+    let (mut kl_sum, mut top1_hits) = (0.0f64, 0usize);
+    for &(reference, candidate) in rows {
+        kl_sum += kl_divergence_logits(reference, candidate)?;
+        top1_hits += usize::from(top1_matches(reference, candidate)?);
+    }
+    let n = rows.len() as f64;
+    let mean_kl = kl_sum / n;
+    let top1_rate = top1_hits as f64 / n;
+    let failed_metric = if thresholds.max_kl.is_some_and(|limit| mean_kl > limit) {
+        Some("kl")
+    } else if thresholds.min_top1.is_some_and(|limit| top1_rate < limit) {
+        Some("top1")
+    } else {
+        None
+    };
+    Ok(LogitsParityReport {
+        mean_kl,
+        top1_rate,
+        failed_metric,
     })
 }
 
@@ -734,6 +801,83 @@ mod tests {
         let x = [1.0f32];
         let bad = evaluate_per_op_parity(&[("a", x.as_slice(), &[][..])], &QWEN4_CUDA_VS_CPU);
         assert_eq!(bad, Err(ParityError::EmptyTensor));
+    }
+
+    #[test]
+    fn per_op_all_zero_reference_fails_not_passes() {
+        let z = [0.0f32; 4];
+        let report = evaluate_per_op_parity(
+            &[("dead_op", z.as_slice(), z.as_slice())],
+            &QWEN4_CPU_OP_VS_GOLDEN,
+        )
+        .expect("report");
+        assert!(
+            !report.passed(),
+            "all-zero output must not pass the per-op gate"
+        );
+        assert_eq!(report.first_divergence.as_deref(), Some("dead_op:norm_ref"));
+    }
+
+    #[test]
+    fn per_op_all_zero_candidate_fails() {
+        let r = [1.0f32, 2.0, 3.0];
+        let z = [0.0f32; 3];
+        let report = evaluate_per_op_parity(
+            &[("op", r.as_slice(), z.as_slice())],
+            &QWEN4_CPU_OP_VS_GOLDEN,
+        )
+        .expect("report");
+        assert_eq!(report.first_divergence.as_deref(), Some("op:norm_cand"));
+    }
+
+    #[test]
+    fn logits_aggregate_fails_kl_over_limit() {
+        let r = [4.0f32, 0.0];
+        let c = [1.0f32, 0.0];
+        let rep = evaluate_logits_parity(&[(r.as_slice(), c.as_slice())], &QWEN4_Q8_0_VS_ORACLE)
+            .expect("kl");
+        assert_eq!(rep.top1_rate, 1.0);
+        assert!(rep.mean_kl > 0.01, "kl {}", rep.mean_kl);
+        assert_eq!(rep.failed_metric, Some("kl"));
+    }
+
+    #[test]
+    fn logits_aggregate_fails_top1_rate_below_limit() {
+        let t = ParityThresholds {
+            max_kl: None,
+            ..QWEN4_Q8_0_VS_ORACLE
+        };
+        let a = [0.0f32, 1.0];
+        let b = [1.0f32, 0.0];
+        let rows = [(a.as_slice(), b.as_slice()), (a.as_slice(), a.as_slice())];
+        let rep = evaluate_logits_parity(&rows, &t).expect("top1");
+        assert_eq!(rep.top1_rate, 0.5);
+        assert_eq!(rep.failed_metric, Some("top1"));
+    }
+
+    #[test]
+    fn logits_aggregate_passes_identical_and_refuses_empty() {
+        let x = [0.5f32, 2.0, -1.0];
+        let rep = evaluate_logits_parity(&[(x.as_slice(), x.as_slice())], &QWEN4_Q8_0_VS_ORACLE)
+            .expect("same");
+        assert_eq!(rep.failed_metric, None);
+        assert_eq!(
+            evaluate_logits_parity(&[], &QWEN4_Q8_0_VS_ORACLE),
+            Err(ParityError::EmptyTensor)
+        );
+    }
+
+    #[test]
+    fn logits_all_zero_reference_or_candidate_fails() {
+        let z = [0.0f32; 3];
+        let x = [1.0f32, 2.0, 3.0];
+        let dead = evaluate_logits_parity(&[(z.as_slice(), z.as_slice())], &QWEN4_Q8_0_VS_ORACLE)
+            .expect("dead");
+        assert_eq!(dead.failed_metric, Some("norm_ref"));
+        let zero_cand =
+            evaluate_logits_parity(&[(x.as_slice(), z.as_slice())], &QWEN4_Q8_0_VS_ORACLE)
+                .expect("zero candidate");
+        assert_eq!(zero_cand.failed_metric, Some("norm_cand"));
     }
 
     #[test]
