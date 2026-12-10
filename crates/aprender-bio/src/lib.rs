@@ -5,6 +5,7 @@ pub mod bai;
 pub mod bam;
 pub mod bcf;
 pub mod bed;
+pub mod bed12;
 pub mod bgzf;
 pub mod cli_ops;
 pub mod csi;
