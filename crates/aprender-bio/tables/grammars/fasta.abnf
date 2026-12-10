@@ -1,0 +1,33 @@
+; fasta.abnf: FASTA grammar (BIO-FASTA-001, BIO-RT-001), APR-BIO-NB-001 Part I section 8.2.
+; Reader: crates/aprender-bio/src/fasta.rs. A violation is reported as BIO_ERR_<rule>
+; with the 0-based byte offset, 1-based line and 1-based record (fasta.rs:29-38, 51).
+; Round-trip equivalence (BIO-RT-001): two files are equal when their parsed records
+; (name, description, sequence bytes) are equal (the fields of FastaRecord, fasta.rs:20-24).
+; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs; "tested" below names an input
+; there with both verdicts, this grammar's and the reader's.
+; Narrowing: this grammar writes LF after every line. The reader also accepts a
+; missing final LF at end of file (tested with ">a\nAC").
+; Narrowing: the description starts and ends with a printable non-space byte and may
+; hold single or repeated spaces between. The reader refuses a trailing space
+; (">a \nAC\n") and a space directly after ">" ("> a\nAC\n") as FASTA_WHITESPACE (each
+; tested). A description that starts with a space after the separating one
+; (">a<SP><SP>b") is accepted by the reader and not by this grammar (tested).
+; Narrowing: a sequence line holds ASCII letters, "*" and "-" only (seq-byte); digits and
+; "." are excluded. The reader refuses them as FASTA_SEQUENCE_BYTE (tested with "A1" and
+; "A."), and accepts "*" and "-" (tested), so the two agree.
+; Writer-only refusals, not reader rules and not in this grammar: FASTA_LINE_WIDTH for a
+; wrap width of 0 and FASTA_EMPTY_DESCRIPTION for a record with Some("") as description.
+; Both come from format_records (tested).
+; RFC 7405: %s"..." is case-sensitive. FASTA has no keywords, so none is used.
+;
+; semantic_rules: none. Every FASTA constraint is context-free and is stated below.
+; The reader refuses a header with no sequence line as FASTA_EMPTY_SEQUENCE
+; (fasta.rs:80-87) and this grammar has no such record: record = header-line 1*seq-line.
+
+fasta-file   = *record
+record       = header-line 1*seq-line
+header-line  = ">" name [ SP description ] LF
+name         = 1*%x21-7E
+description  = %x21-7E [ *( %x21-7E / SP ) %x21-7E ]
+seq-line     = 1*seq-byte LF
+seq-byte     = ALPHA / "*" / "-"

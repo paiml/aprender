@@ -49,13 +49,15 @@
 #   rehearse.sh --streak --build-streak --cache DIR [--history FILE] [--release-path]
 #       NIGHTLY-001 (#8010): with --build-streak, counts consecutive build-* tags whose clean-room check passed via
 #       nightly_greens.sh --build-streak (BUILD_WORKFLOW and CLEANROOM_CHECK read once from nightly_greens.sh; cold
-#       start fails closed). Without --build-streak, counts release-rehearsal-nightly.yml nights on REV's ids.
+#       start fails closed). Without --build-streak, counts nightly.yml's rehearsal nights on REV's ids.
 #       the STREAK_NEED counting nights a pass on REV needs (C345 #4, Q9; one since C355 item 6). Each night records the tree id of
 #       scripts/release and the blob ids of the stop list and the policy file; a night counts only when
 #       its ids equal REV's (release day's), so any change to them resets the count. A night is keyed on
 #       the C its own record names (the release-rehearsal artifact), never on the run's head_sha. The count is
 #       nightly_greens.sh's over this workflow's scheduled and dispatched runs on main: a dispatched run on main is a
 #       night ("\"tonight\" is a concept we control", operator, relayed verbatim 2026-10-11).
+#       A run of another lane (its job list shows the rehearsal's pick skipped) is no night, and a day that had only
+#       such runs is not_measured: the rehearsal was missed (#8388).
 #       Ready prints one RECEIPT line per counting night. EXIT 0 ready · 1 not ready · 2 · 3 as below.
 #   rehearse.sh --classify TOOL CWD [ARG...]   READ or WRITE <why>, as the guard decides it
 #   rehearse.sh --selftest       the case table: guard must-refuse/must-pass, the stub end to end,
@@ -80,8 +82,10 @@ SUMMARY='Release rehearsal (B1): no train summary. This bump is never pushed.'
 IDS_TREE=scripts/release
 IDS_STOP=contracts/release-ready-v1.yaml
 IDS_POLICY=contracts/model-capability-ladder-v1.yaml
-# The workflow whose scheduled and dispatched runs on main are the counting nights, and the floor its REST reads keep.
+# The workflow whose scheduled and dispatched runs on main hold the counting nights, the floor its REST reads keep, and the
+# name of its job (rehearsal-pick's) that only the rehearsal's lane runs: the workflow's other lanes' runs skip it.
 WORKFLOW=nightly.yml
+LANE_JOB=pick
 RATE_FLOOR=1000
 # That workflow's file, and the train that reads its run (--in-run): wiring() holds the one to the other.
 REHEARSAL_WF="$SCRIPT_DIR/../../.github/workflows/$WORKFLOW"
@@ -447,6 +451,35 @@ night_record() {
     rmdir -- "$t" 2>/dev/null || :
 }
 
+# run_lane CACHE RUN ATTEMPT CONCLUSION -> rehearsal, other or unknown: whose lane of WORKFLOW the run was. LANE_JOB runs
+# on the rehearsal's lane alone and needs no job, so a run that skipped it is another lane's, and only a skip says so. One
+# REST call, kept in CACHE/lanes/RUN.ATTEMPT once the run has ended (CONCLUSION is not "-"). rc 2 and the reason on stderr
+# when the job list cannot be read or is not all of it.
+run_lane() {
+    local o cache=$1 dir
+    # CACHE, RUN and ATTEMPT make the path the lane is kept at: none may climb out of CACHE
+    case "$cache" in /*) ;; *) echo "the cache path '$cache' is not absolute" >&2; return 2 ;; esac
+    case "$cache" in *..*) echo "the cache path '$cache' holds '..'" >&2; return 2 ;; esac
+    [[ $2 =~ ^[0-9]+$ && $3 =~ ^[0-9]+$ ]] || { echo "run '$2' attempt '$3' is not a run id and an attempt" >&2; return 2; }
+    o=$(gh api "repos/$REPO/actions/runs/$2/attempts/$3/jobs?per_page=100" 2>/dev/null) \
+        || { echo "the jobs of run $2 cannot be read" >&2; return 2; }
+    o=$(jq -r --arg j "$LANE_JOB" 'if (.jobs | type) != "array" or (.total_count | type) != "number" then "bad"
+        elif .total_count > (.jobs | length) then "cut"
+        else [.jobs[] | select(.name == $j)] | if length == 0 then "unknown"
+            elif all(.status == "completed" and .conclusion == "skipped") then "other" else "rehearsal" end end' <<< "$o" 2>/dev/null)
+    case $o in
+        rehearsal|other|unknown) ;;
+        cut) echo "the jobs of run $2 are cut short" >&2; return 2 ;;
+        *) echo "the jobs of run $2 cannot be read" >&2; return 2 ;;
+    esac
+    if [ "$4" != - ]; then
+        dir="$cache/lanes"
+        mkdir -p "$dir" || return 2
+        printf '%s\n' "$o" > "$dir/$2.$3" || return 2
+    fi
+    printf '%s\n' "$o"
+}
+
 # record_c REC -> the night's C, rc 0. rc 1 and the reason on stdout when the record names no C, or its two sources
 # disagree: night.env's C= as uploaded, and the judge's "REHEARSAL <v> on <C>" in night.txt, which the judge printed
 # from night.env after the last stage. So the second is not independent of the first: it catches a night.env changed
@@ -564,11 +597,11 @@ streak_build() {
 # own C, the commit its record names, never on the run's head_sha (the pick sets C behind main's head). It counts
 # only when C carries the same ids; any other, and a record that names no C or two, is a reset, judged as a red
 # night. The count is nightly_greens.sh's. The history is FILE (seven columns, as fetch_runs writes) or one read of
-# the workflow's runs; the records are CACHE/rec (night_record). Writes only in DIR.
+# the workflow's runs; the records are CACHE/rec (night_record), each walked run's lane is run_lane's. Writes only in DIR.
 # rc 0 ready (one RECEIPT line per counting night) · 1 not ready · 2 not_measured · 3 caller error
 streak() {
     local rev="" repo="" hist="" asof="" cache="" relpath=0 build_mode=0 target rc ids o hdr
-    local id day co at hd prev="" last="" n=0 red=0 cut="" rated=0 c why
+    local id day co at hd prev="" last="" n=0 red=0 cut="" rated=0 c why lane own=0 newest=""
     while [ $# -gt 0 ]; do
         case $1 in
             --commit|--repo|--history|--as-of|--cache)
@@ -581,6 +614,8 @@ streak() {
         esac
     done
     [ -n "$cache" ] || die3 "--cache DIR is required: the read and the history are written there and nowhere else"
+    case "$cache" in /*) ;; *) cache=$PWD/$cache ;; esac
+    case "$cache" in *..*) die3 "--cache '$cache' holds '..'" ;; esac
     mkdir -p "$cache" || exit 2
     if [ "$build_mode" = 1 ]; then
         [ -z "$asof" ] || [[ $asof =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die3 "--as-of YYYY-MM-DD is required: a count is made for a named date"
@@ -605,19 +640,34 @@ streak() {
     # walk ends after the night that is red or makes STREAK_NEED counting nights: no older night can change the
     # verdict, and its record may be past the artifact's 30 days. The history judged ends there too, so total= counts
     # the walked nights only.
-    : > "$cache/nights.tsv"; : > "$cache/resets.tsv"
+    : > "$cache/nights.tsv"; : > "$cache/resets.tsv"; : > "$cache/other.tsv"
+    # the floor, asked once, before the walk's first call; its reason is left in $o
+    rate_first() { [ "$rated" = 1 ] || { o=$(rate_ok "$relpath" 2>&1) && rated=1; }; }
+    # a walked day must hold a run that is not another lane's: one without it is a missed rehearsal, never passed over
+    missed_day() { [ -n "$prev" ] && [ "$own" = 0 ] && echo "not_measured: night $prev: only other lanes of $WORKFLOW ran, the rehearsal did not"; }
     while IFS=$'\t' read -r id day co at hd; do
         if [ "$day" != "$prev" ]; then
+            if missed_day; then return 2; fi
             if [ "$red" = 1 ] || [ "$n" -ge "$STREAK_NEED" ]; then cut=$day; break; fi
-            prev=$day
+            prev=$day own=0 newest=${newest:-$day}
         fi
+        # the workflow runs every nightly lane (#8388): another lane's run is no night, whatever it ended as. A run that
+        # never started has no jobs to say whose it was, so it stays in the count, as does one whose jobs name no pick
+        if [ "$co" != startup_failure ]; then
+            lane=$(cat -- "$cache/lanes/$id.$at" 2>/dev/null) || {
+                rate_first || { echo "not_measured: night $day run $id: $o"; return 2; }
+                lane=$(run_lane "$cache" "$id" "$at" "$co" 2>&1) || { echo "not_measured: night $day run $id: $lane"; return 2; }
+            }
+            if [ "$lane" = other ]; then printf '%s\n' "$id" >> "$cache/other.tsv"; continue; fi
+        fi
+        own=1
         case $co:$at in
             success:1) ;;
             success:*|failure:*|timed_out:*|startup_failure:*) red=1; continue ;;
             *) continue ;;
         esac
         if [ ! -d "$cache/rec/$id.$at" ]; then
-            if [ "$rated" = 0 ]; then o=$(rate_ok "$relpath" 2>&1) || { echo "not_measured: night $day run $id: $o"; return 2; }; rated=1; fi
+            rate_first || { echo "not_measured: night $day run $id: $o"; return 2; }
             o=$(night_record "$cache" "$id" "$at" 2>&1) || { echo "not_measured: night $day run $id: $o"; return 2; }
         fi
         if c=$(record_c "$cache/rec/$id.$at"); then
@@ -638,12 +688,16 @@ streak() {
         printf '%s\n' "$id" >> "$cache/resets.tsv"; red=1
     done < <(awk -F'\t' -v OFS='\t' -v asof="$asof" 'NR > 1 && $3 == "main" && ($4 == "schedule" || $4 == "workflow_dispatch") && substr($2, 1, 10) <= asof {
                  print $2, $1, substr($2, 1, 10), ($5 == "" ? "-" : $5), $6, $7 }' "$hist" | LC_ALL=C sort -r | cut -f 2-)
+    if missed_day; then return 2; fi
+    [ "$newest" = "$asof" ] || printf 'MISSED night %s: no run of %s on main; nightly_greens.sh judges the night before\n' "$asof" "$WORKFLOW"
     awk -F'\t' -v OFS='\t' -v cut="$cut" '
         FILENAME == ARGV[1] { reset[$1] = 1; next }
+        FILENAME == ARGV[2] { other[$1] = 1; next }
         FNR == 1 { print $1, $2, $3, $4, $5, $6; next }
+        $1 in other { next }
         $3 == "main" && ($4 == "schedule" || $4 == "workflow_dispatch") && cut != "" && substr($2, 1, 10) <= cut { next }
         $3 == "main" && ($4 == "schedule" || $4 == "workflow_dispatch") && ($1 in reset) { $5 = "failure" }
-        { print $1, $2, $3, $4, $5, $6 }' "$cache/resets.tsv" "$hist" > "$cache/history.tsv" \
+        { print $1, $2, $3, $4, $5, $6 }' "$cache/resets.tsv" "$cache/other.tsv" "$hist" > "$cache/history.tsv" \
         || { echo "not_measured: the history could not be read"; return 2; }
     rc=0; o=$(bash "$SCRIPT_DIR/nightly_greens.sh" --check release-rehearsal --history "$cache/history.tsv" --as-of "$asof") || rc=$?
     printf '%s\n' "$o"
@@ -821,20 +875,26 @@ dledger_d7() {
 }
 
 # wiring WORKFLOW TRAIN -> 0 when the rehearsal workflow is wired the way nightly_train.sh --in-run reads its run. The
-# train finds its lane jobs by NAME ("<INRUN_CALLER> / <job>", and INRUN_MODELS exactly) and a job's proof of C by
-# STEP NAME (its two capture prefixes, then C), so a renamed job or step is a lane that reads not_measured every
-# night, and a job of the rehearsal's own named "<INRUN_CALLER> / x" would vote as a lane. The models job's conclusion
-# is the models lane: it checks out and asserts C, its relay step may not fail quietly, the relayed step runs only on
-# a bundle the relay named and passes only on green or red, and a step fails the job on anything but green. The night
-# needs both callers, or the train reads a run whose lanes still run, and hands the train C and its own run.
+# train finds its lane jobs by NAME (INRUN_INLINE_LANES and INRUN_MODELS exactly; "<INRUN_CALLER> / <job>" too) and a
+# job's proof of C by STEP NAME (its two capture prefixes, then C), so a renamed job or step is a lane that reads
+# not_measured every night, and a job named "<INRUN_CALLER> / x" would vote as a lane: nightly.yml holds its lanes
+# inline (DEVOPS-001), so it has none. C is the output of the one job that runs --pick-c; the models and rehearse jobs
+# take it from there, and the lanes take it through the job that runs lanes_pick_c.sh, which is handed it as REF (an
+# empty REF would pick another commit). Each lane job checks out and asserts C and passes only on its own measure job's
+# green. The models job's conclusion is the models lane: it checks out and asserts C, its relay step may not fail
+# quietly, the relayed step runs only on a bundle the relay named and passes only on green or red, and a step fails the
+# job on anything but green. Another job of the models job's name (the nightly lane's, skipped in a rehearsal) may hold
+# no step the train captures. The night needs the pick, every lane and the models job, or the train reads a run whose
+# lanes still run, and hands the train C and its own run.
 wiring() {
-    local wf=$1 tr=$2 bad="" at='${{ needs.pick.outputs.c }}' from caller wfl models lk mk rk b found caps
+    local wf=$1 tr=$2 bad="" at lat from caller wfl inl models lane lk lks=() mk rk pk pl k b found caps
     [ -f "$wf" ] || { printf '%s is missing' "$wf"; return 1; }
     [ -f "$tr" ] || { printf '%s is missing' "$tr"; return 1; }
     wr_tv() { sed -n "s/^$1=\"\\([^\"]*\\)\"\$/\\1/p" "$tr"; }
-    from=$(wr_tv INRUN_FROM); caller=$(wr_tv INRUN_CALLER); wfl=$(wr_tv INRUN_WF); models=$(wr_tv INRUN_MODELS)
-    { [ -n "$caller" ] && [ -n "$wfl" ] && [ -n "$models" ]; } || { printf 'miswired: the train names no INRUN_CALLER, INRUN_WF or INRUN_MODELS'; return 1; }
+    from=$(wr_tv INRUN_FROM); caller=$(wr_tv INRUN_CALLER); wfl=$(wr_tv INRUN_WF); models=$(wr_tv INRUN_MODELS); inl=$(wr_tv INRUN_INLINE_LANES)
+    { [ -n "$caller" ] && [ -n "$wfl" ] && [ -n "$models" ] && [ -n "$inl" ]; } || { printf 'miswired: the train names no INRUN_CALLER, INRUN_WF, INRUN_MODELS or INRUN_INLINE_LANES'; return 1; }
     [ "$from" = ".github/workflows/$WORKFLOW" ] || bad="$bad train(INRUN_FROM=$from)"
+    [ "$wfl" = ".github/workflows/$WORKFLOW" ] || bad="$bad train(INRUN_WF=$wfl)"
     # the train's distinct capture prefixes, in its column order: the assert, then the relay. The in-run read captures
     #   both; the lanes read (#5087) captures the assert again, which is the same step name, so it counts once
     mapfile -t caps < <(grep -o 'capture("^[^"(]*(?<s>\[0-9a-f\]{40})\$")' "$tr" | sed 's/^capture("^//; s/(?<s>.*$//' | awk '!s[$0]++')
@@ -846,14 +906,38 @@ wiring() {
     # wr_step BLOCK LINE -> the step of a job block (from its `      - ` line to the next) holding the exact line LINE
     wr_step() { awk -v l="$2" '/^      - / { if (hit) exit; s = "" } { s = s $0 "\n" } $0 == l { hit = 1 } END { if (hit) printf "%s", s }' <<< "$1"; }
     wr_one() { [ -n "$1" ] && [ "$1" = "${1%%$'\n'*}" ]; }
-    lk=$(wr_named "$caller"); mk=$(wr_named "$models")
+    # wr_needs BLOCK -> the keys a job block's needs: line names, one per line
+    wr_needs() { sed -n 's/^    needs: \[\{0,1\}\([^]]*\)\]\{0,1\}$/\1/p' <<< "$1" | tr -d ' ' | tr ',' '\n'; }
     found=$(wr_named "" "$caller / "); [ -z "$found" ] || bad="$bad $caller(prefix:$(printf '%s' "$found" | tr '\n' ','))"
-    if wr_one "$lk"; then b=$(job_block "$wf" "$lk")
-        grep -qxF "    uses: ./$wfl" <<< "$b" || bad="$bad $caller(uses)"
-        grep -qxF "      ref: $at" <<< "$b" || bad="$bad $caller(ref-C)"
-        grep -qxF "      caller: $caller" <<< "$b" || bad="$bad $caller(caller)"
-    else bad="$bad $caller(name)"; fi
+    pk=$(wr_with '[$][(]bash scripts/release/rehearse[.]sh --pick-c '); pl=$(wr_with 'bash scripts/release/lanes_pick_c[.]sh c "[$]GITHUB_REPOSITORY" "[$]REF" ')
+    wr_one "$pk" || bad="$bad pick(run)"
+    at="\${{ needs.${pk%%$'\n'*}.outputs.c }}"
+    if wr_one "$pl"; then b=$(job_block "$wf" "$pl")
+        grep -qxF "          REF: $at" <<< "$b" || bad="$bad $caller(ref-C)"
+        grep -qxF "${pk:-none}" <<< "$(wr_needs "$b")" || bad="$bad $caller(pick-needs)"
+    else bad="$bad $caller(pick)"; fi
+    lat="\${{ needs.${pl%%$'\n'*}.outputs.c }}"
+    # an inline lane's jobs carry no caller's name, so the lane that judges jobs by name may be told of none
+    [ -z "$(grep -E '^ *LANES_CALLER:' "$wf" | grep -vxF "          LANES_CALLER: \${{ '' }}")" ] || bad="$bad $caller(caller)"
+    for lane in ${inl//|/ }; do
+        lk=$(wr_named "$lane")
+        wr_one "$lk" || { bad="$bad $lane(name)"; continue; }
+        lks+=("$lk"); b=$(job_block "$wf" "$lk"); found=$(wr_needs "$b")
+        { grep -qxF "${pl:-none}" <<< "$found" && grep -qxF "measure-$lk" <<< "$found"; } || bad="$bad $lane(needs)"
+        grep -qxF "          ref: $lat" <<< "$b" || bad="$bad $lane(checkout-at-C)"
+        found=$(wr_step "$b" "      - name: ${caps[0]}$lat")
+        grep -qxF "          REF: $lat" <<< "$found" || bad="$bad $lane(assert-C)"
+        grep -qxF '        run: bash scripts/release/release_lanes.sh assert-head "$REF"' <<< "$found" || bad="$bad $lane(assert)"
+        grep -qxF "      VERDICT: \${{ needs.measure-$lk.outputs.verdict }}" <<< "$b" || bad="$bad $lane(verdict)"
+        grep -qxF '      - run: test "$VERDICT" = green' <<< "$b" || bad="$bad $lane(green-only)"
+        ! grep -q 'continue-on-error' <<< "$b" || bad="$bad $lane(continue-on-error)"
+    done
+    mk=""
+    for k in $(wr_named "$models"); do b=$(job_block "$wf" "$k")
+        if grep -qF -e "      - name: ${caps[0]}" -e "      - name: ${caps[1]}" <<< "$b"; then mk="$mk${mk:+$'\n'}$k"; fi
+    done
     if wr_one "$mk"; then b=$(job_block "$wf" "$mk")
+        grep -qxF "${pk:-none}" <<< "$(wr_needs "$b")" || bad="$bad $models(needs)"
         grep -qxF "      C: $at" <<< "$b" || bad="$bad $models(C)"
         grep -qxF "          ref: $at" <<< "$b" || bad="$bad $models(checkout-at-C)"
         grep -qxF '          [ "$h" = "$C" ] || { echo "::error::HEAD is $h, not C $C"; exit 1; }' <<< "$(wr_step "$b" "      - name: ${caps[0]}$at")" \
@@ -870,18 +954,20 @@ wiring() {
         fi
         grep -qxF '          [ "$STATE" = green ] || { echo "::error::models RED on C $C: $REASON"; exit 1; }' <<< "$b" || bad="$bad $models(green-only)"
     else bad="$bad $models(name)"; fi
-    rk=$(wr_with '^ +bash scripts/release/rehearse\.sh --run ')
-    if wr_one "$rk"; then b=$(job_block "$wf" "$rk")
-        found=$(sed -n 's/^    needs: \[\(.*\)\]$/\1/p' <<< "$b" | tr -d ' ' | tr ',' '\n')
-        { grep -qx pick <<< "$found" && grep -qxF "$lk" <<< "$found" && grep -qxF "$mk" <<< "$found"; } || bad="$bad $rk(needs)"
+    rk=$(wr_with '^ +bash scripts/release/rehearse[.]sh --run ')
+    if wr_one "$rk"; then b=$(job_block "$wf" "$rk"); found=$(wr_needs "$b")
+        for k in "$pk" "${lks[@]}" "$mk"; do
+            grep -qxF "${k:-none}" <<< "$found" || { bad="$bad $rk(needs)"; break; }
+        done
         grep -qxF "      C: $at" <<< "$b" || bad="$bad $rk(C)"
         grep -qE '^ +bash scripts/release/rehearse\.sh --run .*--commit "\$C" --in-run "\$GITHUB_RUN_ID"( |$)' <<< "$b" || bad="$bad $rk(in-run)"
         # D2: the models job uploads its bundle, the night downloads it and hands the directory to t2
-        grep -qxF '          name: models-crux-relayed' <<< "$(job_block "$wf" "$lk"; job_block "$wf" "$mk"; printf '%s\n' "$b")" || bad="$bad $rk(crux-bundle)"
+        grep -qxF '          name: models-crux-relayed' <<< "$(job_block "$wf" "$mk")" || bad="$bad $rk(crux-bundle)"
+        grep -qxF '          name: models-crux-relayed' <<< "$b" || bad="$bad $rk(crux-take)"
         grep -qE '^          RELEASE_REHEARSAL_CRUX_DIR: .*models-crux-relayed' <<< "$b" || bad="$bad $rk(crux-dir)"
     else bad="$bad night(run)"; fi
     if [ -n "$bad" ]; then printf 'miswired:%s' "$bad"; return 1; fi
-    printf '"%s / <job>" of %s and "%s", on C by "%s<C>" and "%s<C>"' "$caller" "$wfl" "$models" "${caps[0]}" "${caps[1]}"
+    printf '"%s" of %s and "%s", on C by "%s<C>" and "%s<C>"' "$inl" "$wfl" "$models" "${caps[0]}" "${caps[1]}"
 }
 # job_block WORKFLOW JOB -> the lines of job JOB, from `  JOB:` to the next job
 job_block() {
@@ -1348,6 +1434,8 @@ selftest_judge() {
 # same commits, and the reads themselves through a planted gh: the runs read in one call, its ETag sent back and a 304
 # reused, each record read once, the floor kept.
 selftest_streak() {
+    case "$tmp" in /*) ;; *) echo "the scratch dir '$tmp' is not absolute" >&2; return 2 ;; esac
+    case "$tmp" in *..*) echo "the scratch dir '$tmp' holds '..'" >&2; return 2 ;; esac
     local g="$tmp/sr" k=0 p0=$((pass + fail)) o rc c0 c1 c2 c3 c4 c5 c6 none=0123456789abcdef0123456789abcdef01234567
     sg() { git -C "$g" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@invalid -c commit.gpgsign=false "$@"; }
     mkdir -p "$g/scripts/release" "$g/contracts" && sg init -q || return 2
@@ -1376,6 +1464,11 @@ if [ "$1 $2" = "run download" ]; then
     mkdir -p "$dir" && cp -R "$GHS/art/$run/." "$dir/"; exit
 fi
 case "${GHS_RATE:-}" in *" 0") printf 'HTTP/2.0 403 Forbidden\r\n\r\n{"message": "API rate limit exceeded"}'; exit 1 ;; esac
+case " $* " in *"/jobs?per_page=100 "*)
+    a="$*"; a=${a#*/actions/runs/}; a=${a%%/*}
+    if [ -e "$GHS/jobs/$a.json" ]; then cat "$GHS/jobs/$a.json"; [ -s "$GHS/jobs/$a.json" ]; exit; fi
+    echo '{"total_count":2,"jobs":[{"name":"pick","status":"completed","conclusion":"success"},{"name":"preflight","status":"completed","conclusion":"skipped"}]}'; exit ;;
+esac
 for a in "$@"; do [ "$a" = 'If-None-Match: "e1"' ] && { printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; exit 0; }; done
 printf 'HTTP/2.0 200 OK\r\nEtag: "e1"\r\nContent-Type: application/json\r\n\r\n'; cat "$GHS/body.json"
 GH
@@ -1385,13 +1478,25 @@ GH
         { [ "$2" = - ] || printf 'C=%s\n' "$2"; printf 'V=0.71.0\nSOURCE=.\n'; } > "$1/rehearsal/night.env" || return 2
         { [ "$3" = - ] || printf 'REHEARSAL 0.71.0 on %s\n' "$3"; printf 'VERDICT GREEN: planted\n'; } > "$1/night.txt"
     }
-    hist() { # hist FILE CACHE GHS ROW... with ROW = run|YYYY-MM-DD|event|conclusion|attempt|head[|record], the record
-        # C (default: head) kept in CACHE, C_ENV/C_TXT (the two sources apart), noc (night.env names no C), art (gh
-        # holds it, C = head) or none (no artifact at all)
-        local f=$1 cd=$2 gd=$3 r id dd ev co at hd rs; shift 3
+    hist() { # hist FILE CACHE GHS ROW... with ROW = run|YYYY-MM-DD|event|conclusion|attempt|head[|record[|jobs]], the
+        # record C (default: head) kept in CACHE, C_ENV/C_TXT (the two sources apart), noc (night.env names no C), art (gh
+        # holds it, C = head) or none (no artifact at all). jobs is what gh lists for the run: another lane's (other),
+        # none (zero), no job of the pick's name (nopick), fewer than it counts (cut), no answer (unread), or by
+        # default a rehearsal's, whose pick ran
+        local f=$1 cd=$2 gd=$3 r id dd ev co at hd rs jb; shift 3
         printf 'run_id\tcreated_at\tbranch\tevent\tconclusion\tattempt\thead_sha\n' > "$f" || return 2
+        mkdir -p "$gd/jobs" || return 2
         for r in "$@"; do
-            IFS='|' read -r id dd ev co at hd rs <<< "$r"
+            IFS='|' read -r id dd ev co at hd rs jb <<< "$r"
+            case $jb in
+                "") ;;
+                other) printf '{"total_count":2,"jobs":[{"name":"pick","status":"completed","conclusion":"skipped"},{"name":"pick C","status":"completed","conclusion":"failure"}]}' > "$gd/jobs/$id.json" ;;
+                zero) printf '{"total_count":0,"jobs":[]}' > "$gd/jobs/$id.json" ;;
+                nopick) printf '{"total_count":1,"jobs":[{"name":"pick C","status":"completed","conclusion":"skipped"}]}' > "$gd/jobs/$id.json" ;;
+                cut) printf '{"total_count":2,"jobs":[{"name":"pick","status":"completed","conclusion":"skipped"}]}' > "$gd/jobs/$id.json" ;;
+                unread) : > "$gd/jobs/$id.json" ;;
+                *) return 2 ;;
+            esac || return 2
             printf '%s\t%sT05:20:00Z\tmain\t%s\t%s\t%s\t%s\n' "$id" "$dd" "$ev" "$co" "$at" "$hd" >> "$f"
             case ${rs:-$hd} in
                 none) ;;
@@ -1403,10 +1508,11 @@ GH
         done
     }
     sr() { # sr NAME WANT_RC WANT_OUT REV ROW... ; SR_RATE and SR_FLAG set the planted rate and a flag
-        local name=$1 wrc=$2 wout=$3 rev=$4; shift 4
-        k=$((k + 1))
-        mkdir -p "$tmp/sg$k" && hist "$tmp/h$k.tsv" "$tmp/sc$k" "$tmp/sg$k" "$@" \
-            || { printf '  BROKE %-48s fixture\n' "$name"; fail=$((fail + 1)); return; }
+        local name=$1 wrc=$2 wout=$3 rev=$4 made=0 sgd; shift 4
+        k=$((k + 1)); sgd="$tmp/sg$k"
+        mkdir -p "$sgd" || made=1
+        hist "$tmp/h$k.tsv" "$tmp/sc$k" "$sgd" "$@" || made=1
+        [ "$made" = 0 ] || { printf '  BROKE %-48s fixture\n' "$name"; fail=$((fail + 1)); return; }
         rc=0; o=$(PATH="$gs/bin:$PATH" GHS="$tmp/sg$k" GHS_RATE="${SR_RATE:-5000 4000}" streak --commit "$rev" --repo "$g" \
             --history "$tmp/h$k.tsv" --as-of 2026-10-08 --cache "$tmp/sc$k" ${SR_FLAG:+"$SR_FLAG"} 2>&1) || rc=$?
         if [ "$rc" = "$wrc" ] && [[ $o == *"$wout"* ]]; then pass=$((pass + 1))
@@ -1440,18 +1546,64 @@ GH
     sr a_reset_ends_the_walk 1 "not ready: night 2026-10-08 was red (run 3, failure)" "$c2" "$n6|$c2|none" "$n7|$c2|none" "$n8|$c3"
     SR_RATE="5000 999" sr a_record_read_under_the_floor_is_not_measured 2 "not_measured: night 2026-10-08 run 3: core remaining 999 under 1000" "$c2" "$n6|$c2" "$n7|$c2" "$n8|$c2|art"
     SR_RATE="5000 999" SR_FLAG="--release-path" sr the_pass_start_reads_a_record_under_the_floor 0 "RECEIPT run 3 night 2026-10-08 C $c2 head $c2" "$c2" "$n6|$c2" "$n7|$c2" "$n8|$c2|art"
+    # #8388: the workflow runs every lane, so a run whose pick was skipped is another lane's and no night of this count.
+    # Only a job list that shows it skipped says so: no jobs, no pick, or a list not read leaves the run in the count.
+    local o9="9|2026-10-08|workflow_dispatch"
+    sr another_lanes_failure_does_not_reset 0 "RECEIPT run 3 night 2026-10-08 C $c2 head $c2" "$c2" "$n6|$c1" "$n7|$c2" "$n8|$c2" "$o9|failure|1|$c2|none|other"
+    sr another_lanes_success_needs_no_record 0 "RECEIPT run 3 night 2026-10-08 C $c2 head $c2" "$c2" "$n7|$c2" "$n8|$c2" "$o9|success|1|$c2|none|other"
+    sr another_lanes_retried_success_does_not_reset 0 "RECEIPT run 3 night 2026-10-08 C $c2 head $c2" "$c2" "$n7|$c2" "$n8|$c2" "$o9|success|2|$c2|none|other"
+    sr another_lanes_running_night_does_not_mask 0 "RECEIPT run 3 night 2026-10-08 C $c2 head $c2" "$c2" "$n7|$c1" "$n8|$c2" "$o9||1|$c2|none|other"
+    # a day with other lanes' runs only is a missed rehearsal: never the green of the night before, whatever they ended as
+    local missed="not_measured: night 2026-10-08: only other lanes of nightly.yml ran, the rehearsal did not"
+    sr a_missed_night_of_other_lanes_red_is_not_measured 2 "$missed" "$c2" "$n7|$c2" "3|2026-10-08|schedule|failure|1|$c2|none|other"
+    sr a_missed_night_of_other_lanes_green_is_not_measured 2 "$missed" "$c2" "$n7|$c2" "$n8|$c2|none|other" "$o9|success|1|$c2|none|other"
+    sr a_missed_night_of_other_lanes_running_is_not_measured 2 "$missed" "$c2" "$n7|$c2" "3|2026-10-08|schedule||1|$c2|none|other"
+    sr only_another_lanes_runs_are_not_measured 2 "$missed" "$c2" "$n8|$c2|none|other"
+    sr a_missed_night_under_a_running_one_is_not_measured 2 "not_measured: night 2026-10-07: only other lanes" "$c2" "$n6|$c2" "$n7|$c2|none|other" "3|2026-10-08|schedule||1|$c2|none"
+    sr a_night_with_no_run_yet_is_named 0 "MISSED night 2026-10-08: no run of nightly.yml on main" "$c2" "$n7|$c2"
+    sr a_night_with_no_run_then_a_gap_is_not_measured 2 "MISSED night 2026-10-08: no run of nightly.yml on main" "$c2" "$n6|$c2"
+    sr a_rehearsal_failure_among_other_lanes_is_red 1 "not ready: night 2026-10-08 was red (run 3, failure)" "$c2" "$n7|$c2" "3|2026-10-08|schedule|failure|1|$c2|none" "$o9|success|1|$c2|none|other"
+    sr a_run_that_never_started_is_red_unread 1 "not ready: night 2026-10-08 was red (run 3, startup_failure)" "$c2" "$n7|$c2" "3|2026-10-08|schedule|startup_failure|1|$c2|none|unread"
+    sr a_failure_with_no_jobs_is_red 1 "not ready: night 2026-10-08 was red (run 3, failure)" "$c2" "$n7|$c2" "3|2026-10-08|schedule|failure|1|$c2|none|zero"
+    sr a_failure_with_no_pick_job_is_red 1 "not ready: night 2026-10-08 was red (run 3, failure)" "$c2" "$n7|$c2" "3|2026-10-08|schedule|failure|1|$c2|none|nopick"
+    sr a_cut_job_list_is_not_measured 2 "not_measured: night 2026-10-08 run 3: the jobs of run 3 are cut short" "$c2" "$n7|$c2" "3|2026-10-08|schedule|failure|1|$c2|none|cut"
+    sr an_unread_job_list_is_not_measured 2 "not_measured: night 2026-10-08 run 3: the jobs of run 3 cannot be read" "$c2" "$n7|$c2" "3|2026-10-08|schedule|failure|1|$c2|none|unread"
+    # the job the count reads the lane from is the workflow's, and runs on the rehearsal's lane alone
+    o=$(awk '/^  rehearsal-pick:$/ { f = 1; next } /^  [a-z]/ { f = 0 } f && /^    (name|if|needs):/' "$REHEARSAL_WF")
+    local cron='20 5 * * *' # the rehearsal's own start, of nightly.yml's ten
+    if [ "$o" = "    name: ${LANE_JOB:-}
+    if: ((github.event_name == 'schedule' && github.event.schedule == '$cron') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))" ]; then pass=$((pass + 1))
+    else printf '  BROKE %-48s %s\n' the_lane_job_is_the_rehearsals "$o"; fail=$((fail + 1)); fi
     printf 'run_id\tcreated_at\tbranch\tevent\tconclusion\tattempt\n' > "$tmp/h6col.tsv"
     rc=0; o=$(streak --commit "$c2" --repo "$g" --history "$tmp/h6col.tsv" --as-of 2026-10-08 --cache "$tmp/sc6col" 2>&1) || rc=$?
     if [ "$rc" = 2 ] && [[ $o == *"not a seven-column run history"* ]]; then pass=$((pass + 1))
     else printf '  BROKE %-48s rc=%s (want 2): %s\n' a_six_column_history_is_not_measured "$rc" "$o"; fail=$((fail + 1)); fi
     rc=0; o=$(streak --commit "$c2" --repo "$g" --cache "$tmp/scx" 2>&1) || rc=$?
     if [ "$rc" = 3 ]; then pass=$((pass + 1)); else printf '  BROKE %-48s rc=%s (want 3)\n' a_count_with_no_date_is_a_caller_error "$rc"; fail=$((fail + 1)); fi
+    # the cache is written to and nowhere else: a --cache or a run id that climbs out of it is refused
+    rc=0; o=$(streak --commit "$c2" --repo "$g" --as-of 2026-10-08 --cache "$tmp/a/../scx" 2>&1) || rc=$?
+    if [ "$rc" = 3 ] && [[ $o == *"holds '..'"* ]]; then pass=$((pass + 1))
+    else printf '  BROKE %-48s rc=%s (want 3): %s\n' a_cache_that_climbs_is_a_caller_error "$rc" "$o"; fail=$((fail + 1)); fi
+    # a relative --cache is the caller's directory's: the walk reads the lanes and gets as far as the record gh does not hold
+    rc=0; o=$(cd "$tmp" && PATH="$gs/bin:$PATH" GHS="$tmp/sg1" streak --commit "$c2" --repo "$g" --history "$tmp/h1.tsv" --as-of 2026-10-08 --cache screl 2>&1) || rc=$?
+    if [ "$rc" = 2 ] && [[ $o == *"release-rehearsal of run 3 cannot be read"* ]]; then pass=$((pass + 1))
+    else printf '  BROKE %-48s rc=%s (want 2): %s\n' a_relative_cache_is_taken "$rc" "$o"; fail=$((fail + 1)); fi
+    rl() { # rl NAME WANT CACHE RUN ATTEMPT: run_lane refuses it, rc 2
+        rc=0; o=$(PATH="$gs/bin:$PATH" GHS="$tmp/sg1" run_lane "$3" "$4" "$5" success 2>&1) || rc=$?
+        if [ "$rc" = 2 ] && [[ $o == *"$2"* ]]; then pass=$((pass + 1))
+        else printf '  BROKE %-48s rc=%s (want 2): %s\n' "$1" "$rc" "$o"; fail=$((fail + 1)); fi
+    }
+    rl a_relative_lane_cache_is_refused "is not absolute" "rl" 1 1
+    rl a_lane_cache_that_climbs_is_refused "holds '..'" "$tmp/a/../rl" 1 1
+    rl a_run_that_is_no_id_is_refused "is not a run id" "$tmp/rl" ../../1 1
+    rl an_attempt_that_is_no_number_is_refused "is not a run id" "$tmp/rl" 1 x/1
     # night_env: the ids of the night's commit, or IDS=- with the reason, which the judge turns red
     ne() { # ne NAME C WANT_LINE
-        mkdir -p "$tmp/ne$k" && night_env "$tmp/ne$k" "$2" 0.71.0 "$g" || return 2
-        if grep -qxF -- "$3" "$tmp/ne$k/night.env"; then pass=$((pass + 1))
-        else printf '  BROKE %-48s want "%s": %s\n' "$1" "$3" "$(grep '^IDS' "$tmp/ne$k/night.env" | tr '\n' '|')"; fail=$((fail + 1)); fi
-        k=$((k + 1))
+        local ned
+        ned=$(mktemp -d "$tmp/ne.XXXXXX") || return 2
+        night_env "$ned" "$2" 0.71.0 "$g" || return 2
+        if grep -qxF -- "$3" "$ned/night.env"; then pass=$((pass + 1))
+        else printf '  BROKE %-48s want "%s": %s\n' "$1" "$3" "$(grep '^IDS' "$ned/night.env" | tr '\n' '|')"; fail=$((fail + 1)); fi
     }
     ne a_night_records_its_commits_ids "$c1" "IDS=$(release_ids "$g" "$c1")"
     ne a_night_without_the_stop_list_records_why "$c0" "IDS_WHY=$c0 has no blob $IDS_STOP"
@@ -1482,7 +1634,7 @@ GH
     rd() { # rd NAME WANT_RC WANT_OUT WANT_RUNS_CALLS WANT_ETAG_CALLS WANT_RECORD_READS [RATE [FLAG]]
         rc=0; o=$(PATH="$gs/bin:$PATH" GHS="$gs" GHS_RATE="${7:-5000 4000}" streak --commit "$c2" --repo "$g" --as-of 2026-10-08 --cache "$gs/cache" ${8:+"$8"} 2>&1) || rc=$?
         local runs etag dl
-        runs=$(grep -c 'actions/workflows/release-rehearsal-nightly.yml/runs?branch=main&per_page=60' "$gs/calls" 2>/dev/null)
+        runs=$(grep -c 'actions/workflows/nightly.yml/runs?branch=main&per_page=60' "$gs/calls" 2>/dev/null)
         etag=$(grep -c 'If-None-Match: "e1"' "$gs/calls" 2>/dev/null)
         dl=$(grep -c '^run download ' "$gs/calls" 2>/dev/null)
         if [ "$rc" = "$2" ] && [[ $o == *"$3"* ]] && [ "${runs:-0}" = "$4" ] && [ "${etag:-0}" = "$5" ] && [ "${dl:-0}" = "$6" ]; then pass=$((pass + 1))
@@ -1740,42 +1892,71 @@ FX
 # for its own reason.
 selftest_wiring() {
     local p0=$((pass + fail)) o
-    wrow() { # wrow NAME wf|train NEEDLE SED -> wiring() refuses the pair with SED applied to that one file, naming NEEDLE
+    wrow() { # wrow NAME wf|train NEEDLE SED [TRAIN_SED] -> wiring() refuses the pair with SED applied to that one file
+             # (and TRAIN_SED to the train, beside a wf edit), naming NEEDLE; a NEEDLE of - says it accepts the pair
         local w=$REHEARSAL_WF t=$TRAIN_SCRIPT src out
         if [ "$2" = wf ]; then src=$w; out=$tmp/wr.yml; w=$out; else src=$t; out=$tmp/wr-train.sh; t=$out; fi
         sed -e "$4" "$src" > "$out" 2>/dev/null
-        if cmp -s "$src" "$out"; then printf '  BROKE %-48s the fixture edit changed nothing\n' "$1"; fail=$((fail + 1))
+        if [ -n "${5:-}" ]; then t=$tmp/wr-train.sh; sed -e "$5" "$TRAIN_SCRIPT" > "$t"; fi
+        if cmp -s "$src" "$out" || { [ -n "${5:-}" ] && cmp -s "$TRAIN_SCRIPT" "$t"; }; then printf '  BROKE %-48s the fixture edit changed nothing\n' "$1"; fail=$((fail + 1))
+        elif [ "$3" = - ]; then
+            if o=$(wiring "$w" "$t"); then pass=$((pass + 1)); else printf '  BROKE %-48s refused: %s\n' "$1" "$o"; fail=$((fail + 1)); fi
         elif o=$(wiring "$w" "$t"); then printf '  BROKE %-48s accepted: %s\n' "$1" "$o"; fail=$((fail + 1))
         elif [[ $o != *"$3"* ]]; then printf '  BROKE %-48s refused, but not for %s: %s\n' "$1" "$3" "$o"; fail=$((fail + 1))
         else pass=$((pass + 1)); fi
     }
     if o=$(wiring "$REHEARSAL_WF" "$TRAIN_SCRIPT"); then pass=$((pass + 1))
     else printf '  BROKE %-48s %s\n' the_rehearsal_workflow_is_wired_as_its_train_reads_it "$o"; fail=$((fail + 1)); fi
-    local mb='/^  models:$/,/^  [a-z]/'
-    wrow a_renamed_models_job_is_refused wf 'models(name)' 's/^    name: models   #/    name: models-crux   #/'
-    wrow a_renamed_lanes_caller_is_refused wf 'lanes(name)' 's/^    name: lanes   #/    name: lane   #/'
-    wrow a_lanes_caller_input_of_another_name_is_refused wf 'lanes(caller)' 's/^      caller: lanes$/      caller: lane/'
-    wrow lanes_called_at_another_ref_are_refused wf 'lanes(ref-C)' 's/^      ref: \${{ needs\.pick\.outputs\.c }}$/      ref: main/'
-    wrow lanes_calling_another_workflow_are_refused wf 'lanes(uses)' 's#^    uses: \./\.github/workflows/release-lanes-nightly\.yml$#    uses: ./.github/workflows/x.yml#'
+    # a range opened by a job's key ends at the next job's: mb is the rehearsal's models job, pb the lanes' pick, and gb and
+    # db the first and the last inline lane
+    local mb='/^  rehearsal-models:$/,/^  [a-z]/' pb='/^  pick:$/,/^  [a-z]/' gb='/^  cleanroom-gpu:$/,/^  [a-z]/' db='/^  publish-dryrun:$/,/^  [a-z]/'
+    wrow a_renamed_models_job_is_refused wf 'models(name)' "${mb}s/^    name: models\$/    name: models-crux/"
+    wrow a_second_models_job_with_a_relayed_step_is_refused wf 'models(name)' '/^  models:$/,/^  [a-z]/s/^      - name: The models lane verdict$/      - name: Relayed the models-crux bundle of C/'
+    wrow a_job_name_with_a_comment_is_read wf - "${gb}s/^    name: cleanroom-gpu\$/&   # the train reads this name/"
+    wrow a_renamed_lane_is_refused wf 'cleanroom-gpu(name)' "${gb}s/^    name: cleanroom-gpu\$/    name: cleanroom/"
+    wrow a_renamed_last_lane_is_refused wf 'publish-dryrun(name)' "${db}s/^    name: publish-dryrun\$/    name: dryrun/"
+    wrow a_second_job_named_as_a_lane_is_refused wf 'publish-dryrun(name)' 's/^    name: rehearse$/    name: publish-dryrun/'
+    wrow a_lane_judging_jobs_of_a_caller_is_refused wf 'lanes(caller)' "s/^          LANES_CALLER: .*\$/          LANES_CALLER: lanes/"
+    wrow lanes_picked_at_another_ref_are_refused wf 'lanes(ref-C)' "${pb}s/^          REF: .*\$/          REF: ''/"
+    wrow lanes_picked_before_the_rehearsals_pick_are_refused wf 'lanes(pick-needs)' "${pb}s/^    needs: \\[rehearsal-pick\\]\$/    needs: [changes]/"
+    wrow lanes_picked_without_the_ref_are_refused wf 'lanes(pick)' 's/lanes_pick_c\.sh c "\$GITHUB_REPOSITORY" "\$REF" /lanes_pick_c.sh c "$GITHUB_REPOSITORY" "" /'
+    wrow a_rehearsal_that_picks_no_c_is_refused wf 'pick(run)' 's/rehearse\.sh --pick-c /rehearse.sh --streak /'
+    wrow a_lane_that_does_not_wait_for_its_pick_is_refused wf 'publish-dryrun(needs)' "${db}s/^    needs: .*\$/    needs: [measure-publish-dryrun]/"
+    wrow a_lane_that_does_not_wait_for_its_measure_is_refused wf 'publish-dryrun(needs)' "${db}s/^    needs: .*\$/    needs: [pick]/"
+    wrow a_lane_checkout_of_another_commit_is_refused wf 'publish-dryrun(checkout-at-C)' "${db}s/^          ref: .*\$/          ref: main/"
+    wrow a_lane_assert_under_another_name_is_refused wf 'publish-dryrun(assert)' "${db}s/^      - name: Assert HEAD is /      - name: Assert head is /"
+    wrow a_lane_assert_that_asserts_nothing_is_refused wf 'publish-dryrun(assert)' "${db}s/^        run: bash scripts\\/release\\/release_lanes\\.sh assert-head .*\$/        run: true/"
+    wrow a_lane_assert_of_another_commit_is_refused wf 'publish-dryrun(assert-C)' "${db}s/^          REF: .*\$/          REF: \${{ github.sha }}/"
+    wrow a_lane_on_another_lanes_verdict_is_refused wf 'publish-dryrun(verdict)' "${db}s/^      VERDICT: .*\$/      VERDICT: \${{ needs.measure-cleanroom-gpu.outputs.verdict }}/"
+    wrow a_lane_that_succeeds_on_red_is_refused wf 'publish-dryrun(green-only)' "${db}s/^      - run: test \"\\\$VERDICT\" = green\$/      - run: test -n \"\$VERDICT\"/"
+    wrow a_lane_that_may_fail_quietly_is_refused wf 'publish-dryrun(continue-on-error)' "${db}s/^    timeout-minutes: .*\$/&\\n    continue-on-error: true/"
     wrow a_job_of_its_own_named_as_a_lane_is_refused wf 'lanes(prefix:rehearse' 's/^    name: rehearse$/    name: lanes \/ rehearse/'
+    wrow a_job_named_under_the_trains_own_caller_is_refused wf 'lane(prefix:rehearse' 's/^    name: rehearse$/    name: lane \/ rehearse/' 's/^INRUN_CALLER="lanes"$/INRUN_CALLER="lane"/'
     wrow a_renamed_relayed_step_is_refused wf 'models(relayed)' 's/^      - name: Relayed the models-crux bundle of /      - name: Relayed the bundle of /'
     wrow a_renamed_models_assert_is_refused wf 'models(assert)' "${mb}s/^      - name: Assert HEAD is /      - name: Assert head is /"
     wrow a_models_assert_that_asserts_nothing_is_refused wf 'models(assert)' "${mb}"'s/\[ "\$h" = "\$C" \] ||/true ||/'
     wrow a_relayed_step_run_on_no_bundle_is_refused wf 'models(relayed-if)' "/^      - name: Relayed/,/^      - /s/^        if: steps\\.relay\\.outputs\\.bundle != ''\$/        if: always()/"
     wrow a_relayed_step_passing_any_state_is_refused wf 'models(relayed-state)' 's/case "\$STATE" in green|red) ;;/case "$STATE" in *) ;;/'
     wrow a_models_job_that_succeeds_on_red_is_refused wf 'models(green-only)' 's/\[ "\$STATE" = green \] || {/[ -n "$STATE" ] || {/'
-    wrow a_relay_that_may_fail_quietly_is_refused wf 'models(continue-on-error)' 's/^        id: relay$/&\n        continue-on-error: true/'
-    wrow a_relay_of_the_ladder_is_refused wf 'models(relay)' 's/--measure crux$/--measure ladder/'
-    wrow a_relay_step_under_another_id_is_refused wf 'models(relay)' 's/^        id: relay$/        id: crux/'
-    wrow a_models_job_on_another_c_is_refused wf 'models(C)' "${mb}"'s/^      C: \${{ needs\.pick\.outputs\.c }}$/      C: ${{ github.sha }}/'
-    wrow a_models_checkout_of_another_commit_is_refused wf 'models(checkout-at-C)' "${mb}"'s/^          ref: \${{ needs\.pick\.outputs\.c }}$/          ref: ${{ github.sha }}/'
-    wrow a_night_that_does_not_wait_for_models_is_refused wf 'rehearse(needs)' 's/^    needs: \[pick, lanes, models\]$/    needs: [pick, lanes]/'
-    wrow a_night_on_another_c_is_refused wf 'rehearse(C)' '/^  rehearse:$/,$s/^      C: \${{ needs\.pick\.outputs\.c }}$/      C: ${{ github.sha }}/'
+    wrow a_relay_that_may_fail_quietly_is_refused wf 'models(continue-on-error)' "${mb}"'s/^        id: relay$/&\n        continue-on-error: true/'
+    wrow a_relay_of_the_ladder_is_refused wf 'models(relay)' "${mb}"'s/--measure crux$/--measure ladder/'
+    wrow a_relay_step_under_another_id_is_refused wf 'models(relay)' "${mb}"'s/^        id: relay$/        id: crux/'
+    wrow a_models_job_on_another_c_is_refused wf 'models(C)' "${mb}"'s/^      C: \${{ needs\.rehearsal-pick\.outputs\.c }}$/      C: ${{ github.sha }}/'
+    wrow a_models_checkout_of_another_commit_is_refused wf 'models(checkout-at-C)' "${mb}"'s/^          ref: \${{ needs\.rehearsal-pick\.outputs\.c }}$/          ref: ${{ github.sha }}/'
+    wrow a_models_job_that_does_not_wait_for_the_pick_is_refused wf 'models(needs)' "${mb}"'s/^    needs: rehearsal-pick$/    needs: pick/'
+    wrow a_night_that_does_not_wait_for_models_is_refused wf 'rehearse(needs)' '/^  rehearse:$/,$s/^\(    needs: .*\), rehearsal-models\]$/\1]/'
+    wrow a_night_that_does_not_wait_for_a_lane_is_refused wf 'rehearse(needs)' '/^  rehearse:$/,$s/^\(    needs: .*\), publish-dryrun,/\1,/'
+    wrow a_night_that_does_not_wait_for_the_pick_is_refused wf 'rehearse(needs)' '/^  rehearse:$/,$s/^    needs: \[rehearsal-pick, /    needs: [/'
+    wrow a_night_on_another_c_is_refused wf 'rehearse(C)' '/^  rehearse:$/,$s/^      C: \${{ needs\.rehearsal-pick\.outputs\.c }}$/      C: ${{ github.sha }}/'
     wrow a_night_without_the_crux_dir_is_refused wf 'rehearse(crux-dir)' 's/^          RELEASE_REHEARSAL_CRUX_DIR: /          RELEASE_REHEARSAL_X: /'
-    wrow a_models_job_not_handing_its_bundle_is_refused wf 'rehearse(crux-bundle)' 's/name: models-crux-relayed/name: models-crux-other/'
+    wrow a_models_job_not_handing_its_bundle_is_refused wf 'rehearse(crux-bundle)' "${mb}"'s/name: models-crux-relayed/name: models-crux-other/'
+    wrow a_night_not_taking_the_bundle_is_refused wf 'rehearse(crux-take)' '/^  rehearse:$/,$s/name: models-crux-relayed/name: models-crux-other/'
     wrow a_night_without_its_own_run_is_refused wf 'rehearse(in-run)' 's/ --in-run "\$GITHUB_RUN_ID"//'
-    wrow a_train_reading_another_workflow_is_refused train 'train(INRUN_FROM=' 's#^INRUN_FROM="\.github/workflows/release-rehearsal-nightly\.yml"$#INRUN_FROM=".github/workflows/x.yml"#'
-    wrow a_train_reading_another_caller_is_refused train 'lane(name)' 's/^INRUN_CALLER="lanes"$/INRUN_CALLER="lane"/'
+    wrow a_train_reading_another_workflow_is_refused train 'train(INRUN_FROM=' 's#^INRUN_FROM="\.github/workflows/nightly\.yml"$#INRUN_FROM=".github/workflows/x.yml"#'
+    wrow a_train_reading_lanes_of_another_workflow_is_refused train 'train(INRUN_WF=' 's#^INRUN_WF="\.github/workflows/nightly\.yml"$#INRUN_WF=".github/workflows/x.yml"#'
+    wrow a_train_reading_another_lane_is_refused train 'clean-gpu(name)' 's/^INRUN_INLINE_LANES="cleanroom-gpu|/INRUN_INLINE_LANES="clean-gpu|/'
+    wrow a_train_naming_no_caller_is_refused train 'names no INRUN' 's/^INRUN_CALLER="lanes"$/INRUN_CALLER=lanes/'
+    wrow a_train_naming_no_lanes_is_refused train 'names no INRUN' 's/^INRUN_INLINE_LANES=".*"$/INRUN_INLINE_LANES=/'
     wrow a_train_reading_another_models_job_is_refused train 'models-crux(name)' 's/^INRUN_MODELS="models"$/INRUN_MODELS="models-crux"/'
     wrow a_train_capturing_another_assert_is_refused train 'models(assert)' 's/capture("^Assert HEAD is (?<s>/capture("^Asserted (?<s>/'
     wrow a_train_capturing_another_relay_is_refused train 'models(relayed)' 's/capture("^Relayed the models-crux bundle of (?<s>/capture("^Relayed models-crux of (?<s>/'
@@ -1902,7 +2083,19 @@ records_not_kept             rehearse.sh         s/if \[ ! -d "\$cache\/rec\/\$i
 record_repo_dropped          rehearse.sh         s/gh run download "\$2" -R "\$REPO" -n/gh run download "$2" -n/
 artifact_name_changed        rehearse.sh         s/^RECORD_ARTIFACT=release-rehearsal$/RECORD_ARTIFACT=release-rehearsal-night/
 record_layout_changed        rehearse.sh         s/"\$1\/rehearsal\/night.env" 2>\/dev\/null/"$1\/night.env" 2>\/dev\/null/
-record_floor_skipped         rehearse.sh         s/if \[ "\$rated" = 0 \]; then o=\$(rate_ok/if false; then o=$(rate_ok/
+record_floor_skipped         rehearse.sh         s/rate_first() { \[ "\$rated" = 1 \] ||/rate_first() { true ||/
+other_lanes_reset            rehearse.sh         s/if \[ "\$lane" = other \]; then/if false; then/
+other_lanes_judged           rehearse.sh         s/^        \$1 in other { next }$//
+lane_of_a_cut_list           rehearse.sh         s/elif .total_count > (.jobs | length) then "cut"/elif false then "cut"/
+lane_unread_is_unknown       rehearse.sh         s/|| { echo "the jobs of run \$2 cannot be read" >\&2; return 2; }/|| { echo unknown; return 0; }/
+no_pick_is_another_lane      rehearse.sh         s/if length == 0 then "unknown"/if length == 0 then "other"/
+any_pick_is_another_lane     rehearse.sh         s/ and .conclusion == "skipped") then "other"/) then "other"/
+missed_night_passed_over     rehearse.sh         s/if missed_day; then return 2; fi/:/
+missed_night_last_day_only   rehearse.sh         s/^            if missed_day; then return 2; fi$/            :/
+missed_night_not_last_day    rehearse.sh         s/^    if missed_day; then return 2; fi$/    :/
+no_run_yet_not_named         rehearse.sh         s/printf 'MISSED night/true 'MISSED night/
+never_started_read_for_jobs  rehearse.sh         s/if \[ "\$co" != startup_failure \]; then/if true; then/
+lane_job_is_the_lanes_pick   rehearse.sh        s/^LANE_JOB=pick$/LANE_JOB="pick C"/
 record_floor_off_the_pass_start rehearse.sh         s/o=\$(rate_ok "\$relpath" 2>\&1)/o=$(rate_ok 0 2>\&1)/
 walk_past_the_need           rehearse.sh         s/\[ "\$n" -ge "\$STREAK_NEED" \]/[ "$n" -gt "$STREAK_NEED" ]/
 need_raised_to_three         rehearse.sh         s/^STREAK_NEED=1$/STREAK_NEED=3/
@@ -1917,7 +2110,8 @@ cut_not_applied              rehearse.sh         s/cut != "" \&\& substr(\$2, 1,
 receipt_names_head_as_c      rehearse.sh         s/substr(\$2, 1, 10), c\[\$1\], \$7, ids/substr($2, 1, 10), $7, $7, ids/
 six_column_history_read      rehearse.sh         s/\[ "\$hdr" = "\$(printf 'run_id/[ -n "$hdr" ] || [ "$hdr" = "$(printf 'run_id/
 receipts_not_printed         rehearse.sh         s/printf "RECEIPT run %s night/printf "RCPT run %s night/
-etag_not_sent                rehearse.sh         s/\[ -s "\$cache\/runs.etag" \] \&\& \[ -s "\$cache\/runs.json" \] \&\& hdr=/false \&\& hdr=/
+runs_of_another_workflow     rehearse.sh         s/actions\/workflows\/\$WORKFLOW\/runs/actions\/workflows\/release-rehearsal-nightly.yml\/runs/
+etag_not_sent                rehearse.sh        s/\[ -s "\$cache\/runs.etag" \] \&\& \[ -s "\$cache\/runs.json" \] \&\& hdr=/false \&\& hdr=/
 rate_floor_ignored           rehearse.sh         s/\[ "\$rem" -ge "\$fl" \] || { echo "core remaining/true || { echo "core remaining/
 night_ids_dropped            rehearse.sh         s/then printf 'IDS=%s\\n' "\$ids"/then :/
 judge_ids_unchecked          rehearse.sh         s/if \[\[ \$ids =~ \^tree=/if true || [[ $ids =~ ^tree=/
@@ -1969,10 +2163,32 @@ wiring_names_keep_comments   rehearse.sh         s/ sub(\/\[ \\t\]+#\.\*\$\/, ""
 wiring_step_runs_past_its_end rehearse.sh        s/{ if (hit) exit; s = "" }/{ s = "" }/
 wiring_one_takes_two_jobs    rehearse.sh         s/wr_one() { .*/wr_one() { [ -n "$1" ]; }/
 wiring_own_lane_names_free   rehearse.sh         s/\[ -z "\$found" \] || bad="\$bad \$caller(prefix/true || bad="$bad $caller(prefix/
-wiring_caller_uses_free      rehearse.sh         s/|| bad="\$bad \$caller(uses)"/|| :/
+wiring_caller_hard_coded     rehearse.sh         s/caller=\$(wr_tv INRUN_CALLER)/caller=lanes/
+wiring_caller_uses_free      rehearse.sh         s/|| bad="\$bad train(INRUN_WF=\$wfl)"/|| :/
 wiring_caller_ref_free       rehearse.sh         s/|| bad="\$bad \$caller(ref-C)"/|| :/
 wiring_caller_input_free     rehearse.sh         s/|| bad="\$bad \$caller(caller)"/|| :/
-wiring_caller_name_unnamed   rehearse.sh         s/    else bad="\$bad \$caller(name)"; fi/    fi/
+wiring_caller_name_unnamed   rehearse.sh         s/|| { bad="\$bad \$lane(name)"; continue; }/|| continue/
+wiring_lane_list_unchecked   rehearse.sh         s/ && \[ -n "\$inl" \]; } ||/; } ||/
+wiring_first_lane_only       rehearse.sh         s/for lane in \${inl\/\/|\/ }; do/for lane in ${inl%%|*}; do/
+wiring_pick_run_unnamed      rehearse.sh         s/wr_one "\$pk" || bad="\$bad pick(run)"/:/
+wiring_lanes_pick_unnamed    rehearse.sh         s/    else bad="\$bad \$caller(pick)"; fi/    fi/
+wiring_lanes_pick_needs_free rehearse.sh         s/|| bad="\$bad \$caller(pick-needs)"/|| :/
+wiring_lane_needs_free       rehearse.sh         s/{ grep -qxF "\${pl:-none}" <<< "\$found" && /{ /
+wiring_lane_measure_free     rehearse.sh         s/ && grep -qxF "measure-\$lk" <<< "\$found"; }/; }/
+wiring_lane_checkout_free    rehearse.sh         s/|| bad="\$bad \$lane(checkout-at-C)"/|| :/
+wiring_lane_assert_free      rehearse.sh         s/|| bad="\$bad \$lane(assert)"/|| :/
+wiring_lane_assert_c_free    rehearse.sh         s/|| bad="\$bad \$lane(assert-C)"/|| :/
+wiring_lane_verdict_free     rehearse.sh         s/|| bad="\$bad \$lane(verdict)"/|| :/
+wiring_lane_green_only_free  rehearse.sh         s/|| bad="\$bad \$lane(green-only)"/|| :/
+wiring_lane_may_fail         rehearse.sh         s/|| bad="\$bad \$lane(continue-on-error)"/|| :/
+wiring_models_by_name_alone  rehearse.sh         s/if grep -qF -e "      - name: \${caps\[0\]}" .*<<< "\$b"; then mk=/if true; then mk=/
+wiring_models_by_assert_only rehearse.sh         s/ -e "      - name: \${caps\[1\]}" <<< "\$b"; then mk=/ <<< "$b"; then mk=/
+wiring_models_needs_free     rehearse.sh         s/|| bad="\$bad \$models(needs)"/|| :/
+wiring_needs_pick_free       rehearse.sh         s/for k in "\$pk" "\${lks/for k in "${lks/
+wiring_needs_lanes_free      rehearse.sh         s/for k in "\$pk" "\${lks\[@\]}" /for k in "$pk" /
+wiring_crux_bundle_free      rehearse.sh         s/|| bad="\$bad \$rk(crux-bundle)"/|| :/
+wiring_crux_take_free        rehearse.sh         s/|| bad="\$bad \$rk(crux-take)"/|| :/
+wiring_crux_dir_free         rehearse.sh         s/|| bad="\$bad \$rk(crux-dir)"/|| :/
 wiring_models_c_free         rehearse.sh         s/|| bad="\$bad \$models(C)"/|| :/
 wiring_models_checkout_free  rehearse.sh         s/|| bad="\$bad \$models(checkout-at-C)"/|| :/
 wiring_models_assert_free    rehearse.sh         s/|| bad="\$bad \$models(assert)"/|| :/
@@ -1984,7 +2200,7 @@ wiring_relayed_if_free       rehearse.sh         s/|| bad="\$bad \$models(relaye
 wiring_relayed_state_free    rehearse.sh         s/|| bad="\$bad \$models(relayed-state)"/|| :/
 wiring_green_only_free       rehearse.sh         s/|| bad="\$bad \$models(green-only)"/|| :/
 wiring_models_name_unnamed   rehearse.sh         s/    else bad="\$bad \$models(name)"; fi/    fi/
-wiring_needs_models_free     rehearse.sh         s/ && grep -qxF "\$mk" <<< "\$found"//
+wiring_needs_models_free     rehearse.sh         s/ "\${lks\[@\]}" "\$mk"; do/ "${lks[@]}"; do/
 wiring_night_c_free          rehearse.sh         s/|| bad="\$bad \$rk(C)"/|| :/
 wiring_night_in_run_free     rehearse.sh         s/|| bad="\$bad \$rk(in-run)"/|| :/
 wiring_night_run_unnamed     rehearse.sh         s/    else bad="\$bad night(run)"; fi/    fi/
@@ -2013,6 +2229,12 @@ build_streak_truncated_allowed rehearse.sh       s|elif (\.total_count // 0) > (
 build_streak_retried_counts_green rehearse.sh    /^fetch_build_history() {$/,/^}$/s|success:1)|success:*)|
 build_streak_dup_tag_hidden  rehearse.sh         /^fetch_build_history() {$/,/^}$/s|if \[ -n "\${seen\[\$tag\]:-}" \]; then|if false; then|
 build_streak_receipt_dropped rehearse.sh         s|printf 'RECEIPT build %s created|printf 'RCPT build %s created|
+streak_cache_may_climb       rehearse.sh         s/^    case "\$cache" in \*\.\.\*) die3 .*$/    :/
+streak_cache_left_relative   rehearse.sh         s/^    case "\$cache" in \/\*) ;; \*) cache=\$PWD.*$/    :/
+lane_cache_may_be_relative   rehearse.sh         s/^    case "\$cache" in \/\*) ;; \*) echo "the cache path.*$/    :/
+lane_cache_may_climb         rehearse.sh         s/^    case "\$cache" in \*\.\.\*) echo "the cache path.*$/    :/
+lane_run_unchecked           rehearse.sh         s/\[\[ \$2 =~ ^\[0-9\]+\$ \&\& /[[ /
+lane_attempt_unchecked       rehearse.sh         s/ \&\& \$3 =~ ^\[0-9\]+\$ \]\]/ ]]/
 MUTANTS
     printf -- '--- %s/%s mutants killed ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]

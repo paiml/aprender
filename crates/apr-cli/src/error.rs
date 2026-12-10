@@ -145,10 +145,10 @@ pub enum CliError {
     #[error("{0}")]
     ConstraintRefused(ConstraintRefusal),
 
-    /// BIO-CLI-001: an operation refused by its own precondition (a lossy
-    /// conversion without `--allow-lossy`, an unknown format name). The message
-    /// is the refusal, one line, naming the code. Exit 12, the same class as
-    /// `NotImplemented`: the request is well-formed but this build will not honour it.
+    /// BIO-CLI-001: `aprender_bio::cli_ops` or `apr bio` refused the request by its
+    /// own rule (an unknown format name, a lossy conversion without `--allow-lossy`).
+    /// The message is its `BIO_ERR_*` line. Exit 12, the code `cli_ops` gives that
+    /// refusal and the one `NotImplemented` uses.
     #[error("{0}")]
     Refused(String),
 }
@@ -194,7 +194,7 @@ impl CliError {
             // #3793: every constrained-decoding refusal. The kind is the message's first word
             // and `refusal.kind` in `--json`, so one code does not hide which it was.
             Self::ConstraintRefused(_) => 15,
-            // BIO-CLI-001: a precondition refusal, exit 12 like NotImplemented.
+            // BIO-CLI-001: a `cli_ops` refusal keeps its exit code, 12.
             Self::Refused(_) => 12,
         }
     }

@@ -1261,7 +1261,56 @@ impl<'a> Qwen35Model<'a> {
         Ok(logits)
     }
 
+    /// Every token's final hidden state, after the output norm: what `lm_head`
+    /// reads, row-major `[tokens.len(), hidden_dim]` (SP-14, #6570). The decode
+    /// state is this call's own, so a chat's state is never touched.
+    ///
+    /// # Errors
+    /// As [`Self::forward_prefill_qwen35`].
+    pub fn forward_hidden_states(&self, tokens: &[u32]) -> Result<Vec<f32>> {
+        let hd = self.base.config.hidden_dim;
+        let mut cache = self.new_state(tokens.len());
+        let mut out = vec![0.0; tokens.len() * hd];
+        for (ci, (chunk, rows)) in tokens
+            .chunks(QWEN35_PREFILL_CHUNK)
+            .zip(out.chunks_mut(QWEN35_PREFILL_CHUNK * hd))
+            .enumerate()
+        {
+            let hidden = self.hidden_chunk_qwen35(chunk, &mut cache, ci * QWEN35_PREFILL_CHUNK)?;
+            rms_norm_rows(
+                &hidden,
+                self.base.output_norm_weight(),
+                self.base.config.eps,
+                hd,
+                rows,
+            );
+        }
+        Ok(out)
+    }
+
     fn prefill_chunk_qwen35(
+        &self,
+        chunk: &[u32],
+        cache: &mut Qwen35State,
+        pos0: usize,
+    ) -> Result<Vec<f32>> {
+        let hd = self.base.config.hidden_dim;
+        let hidden = self.hidden_chunk_qwen35(chunk, cache, pos0)?;
+        let mut out_normed = vec![0.0; hd];
+        crate::gguf::ops::rms_norm_into(
+            &hidden[(chunk.len() - 1) * hd..],
+            self.base.output_norm_weight(),
+            self.base.config.eps,
+            &mut out_normed,
+        );
+        let mut logits = vec![0.0; self.base.config.vocab_size];
+        self.base
+            .fused_matmul_into(&out_normed, self.base.lm_head_weight(), &mut logits)?;
+        Ok(logits)
+    }
+
+    /// `chunk` at positions `pos0..` through every layer: its rows before the output norm.
+    fn hidden_chunk_qwen35(
         &self,
         chunk: &[u32],
         cache: &mut Qwen35State,
@@ -1313,18 +1362,7 @@ impl<'a> Qwen35Model<'a> {
             }
         }
         cache.kv_cache.advance_by(b);
-
-        let mut out_normed = vec![0.0; hd];
-        crate::gguf::ops::rms_norm_into(
-            &hidden[(b - 1) * hd..],
-            self.base.output_norm_weight(),
-            eps,
-            &mut out_normed,
-        );
-        let mut logits = vec![0.0; self.base.config.vocab_size];
-        self.base
-            .fused_matmul_into(&out_normed, self.base.lm_head_weight(), &mut logits)?;
-        Ok(logits)
+        Ok(hidden)
     }
 
     /// `b` rows of `weight.in_dim` through `weight`, token-major out. Q4_K/Q5_K/Q6_K with

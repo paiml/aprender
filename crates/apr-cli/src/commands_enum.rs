@@ -1049,25 +1049,43 @@ pub enum Commands {
 /// hands the work to `aprender_bio::cli_ops` through `commands::bio`.
 #[derive(clap::Subcommand, Debug, Clone)]
 pub enum BioCommands {
-    /// Summarise a sequence or alignment file: its format and record count.
+    /// Print a sequence or annotation file's format, record count and one detail line.
+    ///
+    /// Text is three lines (`format:`, `records:`, `detail:`); `--json` prints one
+    /// object with the keys format, records and detail; `--quiet` alone prints nothing.
+    /// A BGZF file counts its data blocks, a GFF3 file its features. Exit 3 when the
+    /// file is missing, 4 when it does not parse as its format, 12 when the format is
+    /// unknown or cannot be told (no extension and no `--format`).
     Inspect {
         /// The file to read.
         #[arg(value_name = "FILE")]
         file: InputFile,
-        /// The format name (fasta, fastq, bed, sam, vcf, gff3, bgzf). Default: from the extension.
+        /// The format: fa or fasta, fq or fastq, bed, sam, vcf, gff or gff3, bgzf.
+        /// Default: the file extension, read as one of those names (`bgz` as bgzf, `fna` as fasta).
         #[arg(long, value_name = "FORMAT")]
         format: Option<FreeText>,
     },
-    /// Check that a file parses in its format; exit 4 when it does not.
+    /// Strictly validate a file: it must parse, and the format's writer must accept it back.
+    /// A BGZF file must be indexable instead: no empty block before its first data block.
+    ///
+    /// Text is one `ok:` line; `--json` prints one object with the keys valid, format and records;
+    /// `--quiet` alone prints nothing. Exit 3 when the file is missing, 4 when it is not valid,
+    /// 12 when the format is unknown or cannot be told (no extension and no `--format`).
     Validate {
         /// The file to check.
         #[arg(value_name = "FILE")]
         file: InputFile,
-        /// The format name. Default: from the extension.
+        /// The format: fa or fasta, fq or fastq, bed, sam, vcf, gff or gff3, bgzf.
+        /// Default: the file extension, read as one of those names (`bgz` as bgzf, `fna` as fasta).
         #[arg(long, value_name = "FORMAT")]
         format: Option<FreeText>,
     },
     /// Convert between two formats.
+    ///
+    /// Without `-o` the converted bytes go to stdout, even under `--quiet` or `--json`.
+    /// With `-o` the report is one `wrote` line, or one JSON object under `--json`.
+    /// An existing output is refused (exit 5) unless `--force`; an output that is the
+    /// input file is refused (exit 12) even with `--force`.
     Convert {
         /// The input file.
         #[arg(value_name = "FILE")]
@@ -1089,6 +1107,9 @@ pub enum BioCommands {
         force: bool,
     },
     /// Write an index beside a FASTA (`.fai`) or BGZF (`.gzi`) file.
+    ///
+    /// An existing index is refused (exit 5) unless `--force`; an index path that is
+    /// the input file is refused (exit 12) even with `--force`.
     Index {
         /// The FASTA or BGZF file to index.
         #[arg(value_name = "FILE")]
@@ -1104,6 +1125,9 @@ pub enum BioCommands {
         force: bool,
     },
     /// Count k-mers in a FASTA or FASTQ file and print a `kmer,count` CSV.
+    ///
+    /// `--json` prints one JSON array of `{kmer, count}` objects instead. The counts
+    /// are the command's output, so `--quiet` does not suppress them.
     Featurize {
         /// The FASTA or FASTQ file.
         #[arg(value_name = "FILE")]

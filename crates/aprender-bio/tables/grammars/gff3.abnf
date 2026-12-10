@@ -1,0 +1,112 @@
+; gff3.abnf: GFF3 grammar (BIO-GFF-001), APR-BIO-NB-001 Part I section 8.2.
+; Reader: crates/aprender-bio/src/gff.rs. A violation is reported as BIO_ERR_<rule>
+; with the 1-based line and 1-based column, 0 when the whole line is at fault
+; (gff.rs:121-137).
+; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every semantic_rules id below
+; has an input that this grammar accepts and the reader refuses with BIO_ERR_<id>. Each
+; statement below about the reader is tested there; "tested" names the input.
+; Round-trip equivalence (BIO-RT-001): lines are equal, with attribute escapes kept
+; verbatim (tested: ID=a%3Bb is parsed and written back as ID=a%3Bb).
+; Narrowing: every text field is printable ASCII here (%x21-7E, or %x20-7E where a space
+; is allowed). The reader refuses non-ASCII in the seqid (tested with U+00E9) and accepts
+; it in a comment, a directive and an attribute value (each tested).
+; Narrowing: this grammar writes LF after every line. The reader also accepts a
+; missing final LF at end of file (tested).
+; Line kinds: the reader parses "###", "##x", "# c" and a feature line each as its own
+; kind (tested). This grammar has no input that matches two of the four line kinds (tested
+; for every kind by the no-overlap test): a directive name starts with a letter or digit,
+; only the SECOND character of a comment is restricted (it is not "#", so a comment never
+; starts with "##"; a later "#" is allowed, tested with "# a#b"), and a seqid never starts
+; with "#".
+; Widening, grammar side: an attribute value may start or end with a space and may be only
+; spaces, and the arguments of a directive are any printable text, including nothing after
+; a trailing space. The reader accepts all of these (each tested: "ID= a", "ID=a ", "ID= ",
+; "##x ", "##x a b"). For "##sequence-region" the reader refuses extra text or a trailing
+; space as GFF_INVALID_SEQUENCE_REGION, which this grammar accepts (tested).
+; An attribute value has no bare "%", no "&" and no "=": "%" must start a two-hex-digit
+; escape, and the reader refuses "ID=a%", "ID=a&b" and "ID=a=b" as GFF_INVALID_ATTRIBUTE
+; (each tested). The grammar and the reader agree on these.
+; A comment-line has no HTAB, because the reader refuses a control character in a comment
+; (tested with "#<TAB>x" as GFF_FIELD_CONTROL). A seqid does not start with ">" because the
+; reader refuses it (tested); a seqid does not start with "#" because a line that starts
+; with "#" is never a feature line (tested with "#chr1<TAB>...").
+; The first line is "##gff-version" with %s"..." because the reader matches that
+; prefix case-sensitively (tested with "##GFF-VERSION 3" and "##Gff-Version 3"). The
+; version is "3", "3.N" or "3.N.N" (tested; "4", "3." and two spaces are refused).
+; The reader refuses an empty line after the first line and a CR and a BOM on the first
+; line (each tested); this grammar has no empty line, CR or BOM anywhere.
+; Not encoded here, and refused by the reader as the semantic rules below.
+; RFC 7405: %s"..." is case-sensitive; a plain "..." literal is not. The only plain
+; literals that hold letters are "e" and "E" in a score, and both cases are listed there.
+;
+; semantic_rules:
+;   - id: GFF_END_BEFORE_START
+;     fields: start, end
+;     predicate: handwritten
+;     message: end is smaller than start
+;     fixture: start 10 and end 5
+;   - id: GFF_CDS_PHASE_MISSING
+;     fields: feature type, phase
+;     predicate: handwritten
+;     message: a CDS feature has no phase
+;     fixture: a CDS line with phase "."
+;   - id: GFF_INVALID_COORD
+;     fields: start, end
+;     predicate: handwritten
+;     message: a coordinate is 0 or does not fit an unsigned 64-bit integer
+;     fixture: start 0
+;   - id: GFF_INVALID_SEQUENCE_REGION
+;     fields: sequence-region directive
+;     predicate: handwritten
+;     message: the sequence-region arguments are not seqid start end with start at most end
+;     fixture: sequence-region chr1 9 3
+;   - id: GFF_DUPLICATE_VERSION
+;     fields: directive, gff-version line
+;     predicate: handwritten
+;     message: a second gff-version directive appears after the first line
+;     fixture: a second ##gff-version 3 line
+;   - id: GFF_FASTA_UNSUPPORTED
+;     fields: directive
+;     predicate: handwritten
+;     message: a ##FASTA directive starts a sequence section, which this reader does not read
+;     fixture: a ##FASTA line
+;   - id: GFF_INVALID_TYPE
+;     fields: feature-type
+;     predicate: handwritten
+;     message: the feature type is "."
+;     fixture: a feature line with type "."
+;   - id: GFF_INVALID_SCORE
+;     fields: score
+;     predicate: handwritten
+;     message: the score does not parse to a finite number
+;     fixture: score 1e999
+;   - id: GFF_DUPLICATE_ATTRIBUTE
+;     fields: attributes
+;     predicate: unique
+;     message: an attribute tag appears twice in one attributes column
+;     fixture: attributes ID=a;ID=b
+
+gff-file         = gff-version-line LF *( gff-line LF )
+gff-version-line = %s"##gff-version " gff-version
+gff-version      = "3" [ "." 1*DIGIT [ "." 1*DIGIT ] ]
+gff-line         = resolve-line / directive-line / comment-line / feature-line
+resolve-line     = "###"
+directive-line   = "##" directive-name [ SP directive-args ]
+directive-name   = ( ALPHA / DIGIT ) *( ALPHA / DIGIT / "-" / "_" / "." )
+directive-args   = *%x20-7E
+comment-line     = "#" [ ( %x20-22 / %x24-7E ) *%x20-7E ]
+feature-line     = seqid HTAB source HTAB feature-type HTAB start HTAB end HTAB score HTAB strand HTAB phase HTAB attributes
+seqid            = ( %x21-22 / %x24-3D / %x3F-7E ) *( %x21-7E )
+source           = 1*%x21-7E
+feature-type     = 1*%x21-7E
+start            = 1*DIGIT
+end              = 1*DIGIT
+score            = "." / [ "+" / "-" ] ( 1*DIGIT [ "." *DIGIT ] / "." 1*DIGIT ) [ ( "e" / "E" ) [ "+" / "-" ] 1*DIGIT ]
+strand           = "+" / "-" / "." / "?"
+phase            = "." / "0" / "1" / "2"
+attributes       = "." / attribute *( ";" attribute )
+attribute        = attr-tag "=" attr-value *( "," attr-value )
+attr-tag         = 1*attr-char
+attr-value       = 1*( attr-char / SP )
+attr-char        = pct-esc / %x21-24 / %x27-2B / %x2D-3A / %x3C / %x3E-7E
+pct-esc          = "%" HEXDIG HEXDIG

@@ -1,0 +1,360 @@
+//! Strict `chr[:start[-end]]` region parser for index queries (`BIO-REGION-001`).
+//!
+//! Text coordinates are 1-based and inclusive; [`Region`] is 0-based and half-open,
+//! so `chr1:100-200` is `start == 99`, `end == Some(200)`. Every refusal carries a
+//! stable `BIO_ERR_REGION_*` code.
+
+use std::fmt;
+
+/// A genomic region: a contig plus a 0-based, half-open `[start, end)` span.
+/// `end == None` means "to the end of the contig".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Region {
+    /// The contig (reference) name, exactly as written before the first `:`.
+    pub contig: String,
+    /// 0-based inclusive start.
+    pub start: u64,
+    /// 0-based exclusive end, or `None` for an open end.
+    pub end: Option<u64>,
+}
+
+/// A refusal while parsing a region.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegionError {
+    /// The region text is empty.
+    Empty,
+    /// The contig name before the first `:` is empty.
+    EmptyContig,
+    /// More than one `:` separates contig from coordinates.
+    ExtraColon,
+    /// A coordinate holds a character other than a digit (comma, sign, letter, space).
+    BadCoordinate,
+    /// A coordinate does not fit in `u64`.
+    Overflow,
+    /// The 1-based start is `0`.
+    ZeroStart,
+    /// The 1-based end is before the 1-based start.
+    EndBeforeStart,
+    /// A coordinate is past `u32::MAX`, the range the BAI query accepts.
+    PastU32,
+}
+
+impl RegionError {
+    /// The stable error code, `BIO_ERR_REGION_*`.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Empty => "BIO_ERR_REGION_EMPTY",
+            Self::EmptyContig => "BIO_ERR_REGION_EMPTY_CONTIG",
+            Self::ExtraColon => "BIO_ERR_REGION_EXTRA_COLON",
+            Self::BadCoordinate => "BIO_ERR_REGION_BAD_COORDINATE",
+            Self::Overflow => "BIO_ERR_REGION_OVERFLOW",
+            Self::ZeroStart => "BIO_ERR_REGION_ZERO_START",
+            Self::EndBeforeStart => "BIO_ERR_REGION_END_BEFORE_START",
+            Self::PastU32 => "BIO_ERR_REGION_PAST_U32",
+        }
+    }
+}
+
+impl fmt::Display for RegionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let detail = match self {
+            Self::Empty => "region text is empty",
+            Self::EmptyContig => "contig name before ':' is empty",
+            Self::ExtraColon => "region has more than one ':'",
+            Self::BadCoordinate => "coordinate holds a character other than a digit",
+            Self::Overflow => "coordinate overflows u64",
+            Self::ZeroStart => "coordinates are 1-based; start 0 is refused",
+            Self::EndBeforeStart => "end is before start",
+            Self::PastU32 => "coordinate is past the 32-bit range",
+        };
+        write!(f, "{}: {detail}", self.code())
+    }
+}
+
+impl std::error::Error for RegionError {}
+
+/// Parses `chr`, `chr:start`, `chr:start-`, or `chr:start-end` (1-based inclusive).
+///
+/// Coordinates are plain ASCII digits. Commas (`1,000`), signs, spaces and any
+/// other character are refused with [`RegionError::BadCoordinate`]. The 32-bit
+/// BAI bound is not applied here; see [`Region::to_u32_range`].
+///
+/// # Errors
+///
+/// Returns a [`RegionError`] naming the first rule the text breaks.
+pub fn parse_region(text: &str) -> Result<Region, RegionError> {
+    if text.is_empty() {
+        return Err(RegionError::Empty);
+    }
+    let (contig, coords) = match text.split_once(':') {
+        Some((contig, coords)) => (contig, Some(coords)),
+        None => (text, None),
+    };
+    if coords.is_some_and(|c| c.contains(':')) {
+        return Err(RegionError::ExtraColon);
+    }
+    if contig.is_empty() {
+        return Err(RegionError::EmptyContig);
+    }
+    let Some(coords) = coords else {
+        return Ok(Region {
+            contig: contig.to_owned(),
+            start: 0,
+            end: None,
+        });
+    };
+    let (start_text, end_text) = match coords.split_once('-') {
+        Some((start, end)) => (start, Some(end)),
+        None => (coords, None),
+    };
+    let start_1 = parse_coord(start_text)?;
+    if start_1 == 0 {
+        return Err(RegionError::ZeroStart);
+    }
+    let end = match end_text {
+        None | Some("") => None,
+        Some(text) => {
+            let end_1 = parse_coord(text)?;
+            if end_1 < start_1 {
+                return Err(RegionError::EndBeforeStart);
+            }
+            Some(end_1)
+        }
+    };
+    Ok(Region {
+        contig: contig.to_owned(),
+        start: start_1.saturating_sub(1),
+        end,
+    })
+}
+
+/// Reads one coordinate: ASCII digits only; any other character is refused.
+fn parse_coord(text: &str) -> Result<u64, RegionError> {
+    let mut value: u64 = 0;
+    let mut seen_digit = false;
+    for ch in text.chars() {
+        let digit = ch.to_digit(10).ok_or(RegionError::BadCoordinate)?;
+        seen_digit = true;
+        value = value
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(u64::from(digit)))
+            .ok_or(RegionError::Overflow)?;
+    }
+    if seen_digit {
+        Ok(value)
+    } else {
+        Err(RegionError::BadCoordinate)
+    }
+}
+
+impl Region {
+    /// The `(beg, end)` pair for `bai::Bai::query_chunks`: `end` defaults to `u32::MAX`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegionError::PastU32`] when `start` or `end` does not fit in `u32`,
+    /// or when `start == u32::MAX`: that is 1-based `2^32`, past the 32-bit range,
+    /// and an open end would otherwise collapse to the empty range `[MAX, MAX)`.
+    pub fn to_u32_range(&self) -> Result<(u32, u32), RegionError> {
+        let beg = u32::try_from(self.start).map_err(|_| RegionError::PastU32)?;
+        if beg == u32::MAX {
+            return Err(RegionError::PastU32);
+        }
+        let end = match self.end {
+            Some(end) => u32::try_from(end).map_err(|_| RegionError::PastU32)?,
+            None => u32::MAX,
+        };
+        Ok((beg, end))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ok<T, E: fmt::Debug>(r: Result<T, E>) -> T {
+        r.expect("expected Ok")
+    }
+
+    fn refused(text: &str) -> RegionError {
+        parse_region(text).expect_err("expected Err")
+    }
+
+    fn region(contig: &str, start: u64, end: Option<u64>) -> Region {
+        Region {
+            contig: contig.to_owned(),
+            start,
+            end,
+        }
+    }
+
+    #[test]
+    fn closed_range_converts_one_based_inclusive_to_half_open() {
+        assert_eq!(
+            ok(parse_region("chr1:100-200")),
+            region("chr1", 99, Some(200))
+        );
+    }
+
+    #[test]
+    fn bare_contig_spans_the_whole_contig() {
+        assert_eq!(ok(parse_region("chr1")), region("chr1", 0, None));
+    }
+
+    #[test]
+    fn single_and_open_ended_starts() {
+        assert_eq!(ok(parse_region("chr1:100")), region("chr1", 99, None));
+        assert_eq!(ok(parse_region("chr1:100-")), region("chr1", 99, None));
+    }
+
+    #[test]
+    fn commas_inside_coordinates_are_refused() {
+        assert_eq!(refused("chr1:1,000"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1,000-2,000"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:100-2,000"), RegionError::BadCoordinate);
+    }
+
+    #[test]
+    fn single_base_range_is_one_wide() {
+        assert_eq!(ok(parse_region("chr1:5-5")), region("chr1", 4, Some(5)));
+    }
+
+    #[test]
+    fn refuses_empty_text() {
+        assert_eq!(refused(""), RegionError::Empty);
+        assert!(refused("").to_string().starts_with("BIO_ERR_REGION_EMPTY:"));
+    }
+
+    #[test]
+    fn refuses_empty_contig() {
+        assert_eq!(refused(":100-200"), RegionError::EmptyContig);
+    }
+
+    #[test]
+    fn refuses_more_than_one_colon() {
+        assert_eq!(refused("chr1:1:2"), RegionError::ExtraColon);
+    }
+
+    #[test]
+    fn refuses_signs_letters_and_spaces_in_coordinates() {
+        assert_eq!(refused("chr1:-100"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:+100"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1e3"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:1 00"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:-"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:"), RegionError::BadCoordinate);
+        assert_eq!(refused("chr1:100-1-2"), RegionError::BadCoordinate);
+    }
+
+    #[test]
+    fn refuses_u64_overflow() {
+        assert_eq!(
+            refused("chr1:99999999999999999999999"),
+            RegionError::Overflow
+        );
+    }
+
+    #[test]
+    fn refuses_zero_start() {
+        assert_eq!(refused("chr1:0"), RegionError::ZeroStart);
+        assert_eq!(refused("chr1:0-10"), RegionError::ZeroStart);
+    }
+
+    #[test]
+    fn refuses_end_before_start() {
+        assert_eq!(refused("chr1:200-100"), RegionError::EndBeforeStart);
+    }
+
+    #[test]
+    fn parse_accepts_coordinates_past_u32_and_range_refuses_them() {
+        let parsed = ok(parse_region("chr1:5000000000"));
+        assert_eq!(parsed, region("chr1", 4_999_999_999, None));
+        assert_eq!(parsed.to_u32_range(), Err(RegionError::PastU32));
+        let closed = ok(parse_region("chr1:5000000000-5000000001"));
+        assert_eq!(closed, region("chr1", 4_999_999_999, Some(5_000_000_001)));
+        assert_eq!(closed.to_u32_range(), Err(RegionError::PastU32));
+        let wide_end = ok(parse_region("chr1:1-4294967296"));
+        assert_eq!(wide_end.to_u32_range(), Err(RegionError::PastU32));
+        assert!(ok(parse_region("chr1:5000000000"))
+            .to_u32_range()
+            .expect_err("expected Err")
+            .to_string()
+            .starts_with("BIO_ERR_REGION_PAST_U32:"));
+    }
+
+    #[test]
+    fn parse_overflow_of_u64_is_still_refused() {
+        assert_eq!(refused("chr1:18446744073709551616"), RegionError::Overflow);
+    }
+
+    #[test]
+    fn every_refusal_code_is_stable_and_prefixed() {
+        let cases = [
+            (RegionError::Empty, "BIO_ERR_REGION_EMPTY"),
+            (RegionError::EmptyContig, "BIO_ERR_REGION_EMPTY_CONTIG"),
+            (RegionError::ExtraColon, "BIO_ERR_REGION_EXTRA_COLON"),
+            (RegionError::BadCoordinate, "BIO_ERR_REGION_BAD_COORDINATE"),
+            (RegionError::Overflow, "BIO_ERR_REGION_OVERFLOW"),
+            (RegionError::ZeroStart, "BIO_ERR_REGION_ZERO_START"),
+            (
+                RegionError::EndBeforeStart,
+                "BIO_ERR_REGION_END_BEFORE_START",
+            ),
+            (RegionError::PastU32, "BIO_ERR_REGION_PAST_U32"),
+        ];
+        for (err, code) in cases {
+            assert_eq!(err.code(), code);
+            assert!(err.to_string().starts_with(code), "{err}");
+            assert!(std::error::Error::source(&err).is_none());
+        }
+    }
+
+    #[test]
+    fn to_u32_range_defaults_end_to_u32_max() {
+        assert_eq!(ok(ok(parse_region("chr1")).to_u32_range()), (0, u32::MAX));
+        assert_eq!(
+            ok(ok(parse_region("chr1:100-200")).to_u32_range()),
+            (99, 200)
+        );
+    }
+
+    #[test]
+    fn to_u32_range_refuses_values_past_u32() {
+        let wide = region("chr1", u64::from(u32::MAX) + 1, None);
+        assert_eq!(wide.to_u32_range(), Err(RegionError::PastU32));
+        let wide_end = region("chr1", 0, Some(u64::from(u32::MAX) + 1));
+        assert_eq!(wide_end.to_u32_range(), Err(RegionError::PastU32));
+    }
+
+    #[test]
+    fn open_end_at_2_pow_32_is_refused_not_collapsed() {
+        // 1-based 4294967296 is 0-based u32::MAX: past the 32-bit range.
+        assert_eq!(
+            ok(parse_region("chr1:4294967296")).to_u32_range(),
+            Err(RegionError::PastU32)
+        );
+        assert_eq!(
+            ok(parse_region("chr1:4294967296-")).to_u32_range(),
+            Err(RegionError::PastU32)
+        );
+    }
+
+    #[test]
+    fn last_1_based_u32_position_keeps_an_open_end() {
+        // 1-based 4294967295 is 0-based u32::MAX - 1: the last in-range start.
+        assert_eq!(
+            ok(ok(parse_region("chr1:4294967295")).to_u32_range()),
+            (u32::MAX - 1, u32::MAX)
+        );
+    }
+
+    #[test]
+    fn region_range_queries_the_tiny_bai_fixture() {
+        let bai = ok(crate::bai::read_bai(include_bytes!(
+            "../tests/fixtures/tiny.bai"
+        )));
+        let (beg, end) = ok(ok(parse_region("chr1:100-200")).to_u32_range());
+        let _chunks = ok(bai.query_chunks(0, beg, end));
+    }
+}

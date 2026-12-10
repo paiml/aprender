@@ -266,6 +266,40 @@ mod tests {
         }
     }
 
+    /// Every pair over {A, C} up to length 5 and every threshold 0..=7: `Some(d)` only with
+    /// `d == naive && d <= k`. Covers both the banded path (`k < shorter.len()`) and the
+    /// exact-kernel path (`k >= shorter.len()`), so a gate dropped on either returns
+    /// `Some(d)` with `d > k` and fails here.
+    #[test]
+    fn bounded_never_returns_some_above_threshold_exhaustive_small() {
+        let mut inputs: Vec<Vec<u8>> = vec![Vec::new()];
+        for len in 1..=5_u32 {
+            for bits in 0..(1_u32 << len) {
+                inputs.push(
+                    (0..len)
+                        .map(|i| if (bits >> i) & 1 == 1 { b'C' } else { b'A' })
+                        .collect(),
+                );
+            }
+        }
+        let mut over_threshold_cases = 0_usize;
+        for a in &inputs {
+            for b in &inputs {
+                let want = naive_edit_distance(a, b);
+                for k in 0_usize..=7 {
+                    let got = bounded_edit_distance(a, b, k);
+                    if want > k {
+                        over_threshold_cases += 1;
+                        assert_eq!(got, None, "a={a:?} b={b:?} k={k} d={want}");
+                    } else {
+                        assert_eq!(got, Some(want), "a={a:?} b={b:?} k={k}");
+                    }
+                }
+            }
+        }
+        assert!(over_threshold_cases > 1000, "{over_threshold_cases}");
+    }
+
     proptest! {
         #[test]
         fn edit_and_bounded_distance_match_naive_reference_across_single_and_multi_word(

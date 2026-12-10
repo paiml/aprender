@@ -156,6 +156,7 @@ pub struct MrResult {
 
 /// Demo metadata from YAML configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DemoMeta {
     /// Unique identifier (e.g., "TSP-BAY-020").
     pub id: String,

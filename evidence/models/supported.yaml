@@ -126,8 +126,9 @@ models:
 - name: qwen2.5-coder-7b-instruct
   family: qwen2.5
   size: 7b
-  cited_by_count: 1
+  cited_by_count: 2
   cited_by:
+  - docs/BEATS.md:287
   - book/src/lib/text.md:48
 - name: qwen3-30b
   family: qwen3

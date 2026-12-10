@@ -154,7 +154,8 @@ mod tests {
 
     #[test]
     fn parses_records_and_separator_forms() {
-        let recs = parse("@r1 lane=2\nACGT\n+\nIIII\n@r2\nacgtN\n+r2\n!!!!!\n").unwrap();
+        let recs = parse("@r1 lane=2\nACGT\n+\nIIII\n@r2\nacgtN\n+r2\n!!!!!\n")
+            .expect("well-formed two-record FASTQ parses");
         assert_eq!(recs.len(), 2);
         assert_eq!(recs[0].name, "r1 lane=2");
         assert_eq!(recs[0].seq, b"ACGT");
@@ -166,8 +167,13 @@ mod tests {
 
     #[test]
     fn empty_input_and_missing_final_newline_parse() {
-        assert_eq!(parse("").unwrap(), Vec::new());
-        assert_eq!(parse("@r\nA\n+\nI").unwrap().len(), 1);
+        assert_eq!(parse("").expect("empty input parses"), Vec::new());
+        assert_eq!(
+            parse("@r\nA\n+\nI")
+                .expect("record without final newline parses")
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -203,7 +209,8 @@ mod tests {
 
     #[test]
     fn accepts_interior_space_in_separator_name_matching_header() {
-        let recs = parse("@r1 lane=2\nACGT\n+r1 lane=2\nIIII\n").unwrap();
+        let recs = parse("@r1 lane=2\nACGT\n+r1 lane=2\nIIII\n")
+            .expect("interior-space separator matching the header parses");
         assert_eq!(recs[0].name, "r1 lane=2");
     }
 
@@ -269,9 +276,10 @@ mod tests {
     #[test]
     fn format_writes_four_lines_per_record_with_bare_separator() {
         let text = "@r1 lane=2\nACGT\n+r1 lane=2\n@+I!\n@r2\nacgtN\n+\n!!!!~";
-        let out = format_records(&parse(text).unwrap()).unwrap();
+        let out =
+            format_records(&parse(text).expect("fixture parses")).expect("parsed fixture formats");
         assert_eq!(out, "@r1 lane=2\nACGT\n+\n@+I!\n@r2\nacgtN\n+\n!!!!~\n");
-        assert_eq!(format_records(&[]).unwrap(), "");
+        assert_eq!(format_records(&[]).expect("no records formats"), "");
     }
 
     #[test]
@@ -315,8 +323,11 @@ mod tests {
                     rec(name, &seq, &qual)
                 })
                 .collect();
-            let out = format_records(&recs).unwrap();
-            proptest::prop_assert_eq!(parse(&out).unwrap(), recs);
+            let out = format_records(&recs).expect("generated records format");
+            proptest::prop_assert_eq!(
+                parse(&out).expect("formatted output parses"),
+                recs
+            );
         }
     }
 }

@@ -1,9 +1,9 @@
 // #3571: /v1/chat/completions for the Qwen3.5 hybrid, served from the resident
 // `Qwen35Session` the server built once at startup.
 
-/// One generate on the resident session: the turn, with the stop token that
-/// ends it kept from `on_token` -- it is not content, and with `top_n` (#4971)
-/// neither is its logprobs record. A poisoned lock is refused, and `on_gpu`
+/// One generate on the resident session: every token of the turn goes to
+/// `on_token`, the stop token that ends it included (#6570), and with `top_n`
+/// (#4971) its logprobs record. A poisoned lock is refused, and `on_gpu`
 /// records the route the turn ended on. Returned with the turn: the instant its
 /// decode ended (#4954).
 fn qwen35_generate(
@@ -14,9 +14,7 @@ fn qwen35_generate(
     on_token: &mut dyn FnMut(u32, Option<crate::gguf::logprobs::StepLogprobs>) -> bool,
 ) -> Result<(crate::session::Turn, Instant), String> {
     let mut s = served.session.lock().map_err(|_| POISONED.to_string())?;
-    let turn = s.generate_with_logprobs(prompt, config, top_n, &mut |token, record| {
-        config.stop_tokens.contains(&token) || on_token(token, record)
-    });
+    let turn = s.generate_with_logprobs(prompt, config, top_n, on_token);
     let decode_ended = Instant::now();
     served
         .on_gpu
@@ -27,7 +25,7 @@ fn qwen35_generate(
 
 /// The non-streaming Qwen3.5 reply (#4971, APR-OBS-001 OBS-09).
 struct Qwen35Reply {
-    /// The reply's tokens, without the stop token that ended it.
+    /// The reply's tokens, the stop token that ended it included (#6570).
     tokens: Vec<u32>,
     /// With `top_n`, one logprobs record per reply token; else empty.
     steps: Vec<crate::gguf::logprobs::StepLogprobs>,
@@ -40,10 +38,9 @@ struct Qwen35Reply {
 }
 
 /// The non-streaming Qwen3.5 turn on the resident session: with `top_n`
-/// (#4971) one logprobs record per reply token, the stop token's dropped with
-/// it; with `tracer` (APR-OBS-001 OBS-09) the turn's events, and with
-/// `time_layers` its per-layer time. A poisoned lock is refused, and `on_gpu`
-/// records the route the turn ended on.
+/// (#4971) one logprobs record per reply token; with `tracer` (APR-OBS-001
+/// OBS-09) the turn's events, and with `time_layers` its per-layer time. A
+/// poisoned lock is refused, and `on_gpu` records the route the turn ended on.
 fn qwen35_turn(
     served: &crate::api::Qwen35Served,
     prompt: &[u32],
@@ -62,10 +59,8 @@ fn qwen35_turn(
         prompt,
         config,
         top_n,
-        &mut |token, record| {
-            if !config.stop_tokens.contains(&token) {
-                steps.extend(record);
-            }
+        &mut |_, record| {
+            steps.extend(record);
             true
         },
         trace,
@@ -85,10 +80,7 @@ fn qwen35_turn(
         .on_gpu
         .store(s.on_gpu(), std::sync::atomic::Ordering::Relaxed);
     let turn = turn.map_err(|e| e.to_string())?;
-    let mut reply = turn.tokens[prompt.len()..].to_vec();
-    if reply.last().is_some_and(|t| config.stop_tokens.contains(t)) {
-        reply.pop();
-    }
+    let reply = turn.tokens[prompt.len()..].to_vec();
     if top_n.is_some() && steps.len() != reply.len() {
         return Err(format!(
             "the reply's {} tokens came with {} logprobs records (#4971)",
@@ -101,11 +93,7 @@ fn qwen35_turn(
         steps,
         used_gpu: turn.used_gpu,
         measured,
-        phases: crate::api::PhaseTimings::from_marks(
-            turn.prefill_started,
-            turn.prefill_ended,
-            decode_ended,
-        ),
+        phases: crate::api::PhaseTimings::from_turn(&turn, decode_ended),
     })
 }
 
@@ -117,8 +105,8 @@ fn qwen35_turn(
 /// nesting -- `if` -> `spawn_blocking` closure -> `match lock()` -> `Ok` arm ->
 /// `generate` callback closure -> `if let Err` -- and cognitive complexity counts
 /// NESTING, which is why flattening the nine flat `unwrap_or` arms alone did not move
-/// the number. The lock, the stop-token-ends-the-turn callback and the `on_gpu`
-/// store are [`qwen35_generate`]'s; an error is forwarded down the channel.
+/// the number. The lock and the `on_gpu` store are [`qwen35_generate`]'s; an error is
+/// forwarded down the channel.
 ///
 /// #4954: a turn that completes sends its phase split down the returned
 /// receiver, so the stream's terminal chunk carries `timings` (prompt_ms,
@@ -158,11 +146,7 @@ fn spawn_streaming_generate(
         );
         match result {
             Ok((turn, decode_ended)) => {
-                let _ = timing_tx.send(crate::api::PhaseTimings::from_marks(
-                    turn.prefill_started,
-                    turn.prefill_ended,
-                    decode_ended,
-                ));
+                let _ = timing_tx.send(crate::api::PhaseTimings::from_turn(&turn, decode_ended));
             },
             Err(e) => {
                 let _ = tx.blocking_send(Err(e));
@@ -333,6 +317,8 @@ async fn try_qwen35_backend(
             state.model_eos_token_id(),
         ),
     );
+    // #6570: the reply's finish and text are read against the same stop tokens.
+    let reply_stops = stop_tokens.clone();
     // The context-bounded budget, not the request's number: what is decoded and what
     // `finish_reason` is judged against are the same count.
     let gen_config = gen_config_from_request(request, budget, stop_tokens, cancel.clone());
@@ -368,6 +354,7 @@ async fn try_qwen35_backend(
             state.metrics.clone(),
             start,
             budget,
+            reply_stops,
             prompt_token_count,
             Some(timing_rx),
             request.stop.as_deref(),
@@ -412,7 +399,8 @@ async fn try_qwen35_backend(
     };
 
     let completion_tokens = reply.tokens.len();
-    let response_text = clean_chat_output(&decode_mapped.model.decode(&reply.tokens));
+    let (text_ids, finish_budget) = split_stop_token(&reply.tokens, &reply_stops, budget);
+    let response_text = clean_chat_output(&decode_mapped.model.decode(text_ids));
     let logprobs = top_n.map(|_| super::ChatLogprobs::from_steps(&tokenizer, &reply.steps));
     let measured = reply.measured;
 
@@ -438,7 +426,7 @@ async fn try_qwen35_backend(
         response_text,
         prompt_token_count,
         completion_tokens,
-        budget,
+        finish_budget,
         request.stop.as_deref(),
         traces,
         request.tools.as_deref(),
@@ -524,6 +512,7 @@ async fn qwen35_batched(
             state.metrics.clone(),
             start,
             turn.budget,
+            Vec::new(),
             prompt_token_count,
             Some(timing_rx),
             request.stop.as_deref(),

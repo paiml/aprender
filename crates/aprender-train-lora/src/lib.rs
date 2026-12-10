@@ -14,6 +14,7 @@
 pub mod memory;
 pub mod merge;
 pub mod optimizer;
+pub mod qwen4_lora;
 
 pub use memory::{MemoryPlanner, MemoryRequirement};
 pub use merge::MergeEngine;

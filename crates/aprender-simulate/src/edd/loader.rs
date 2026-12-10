@@ -192,12 +192,22 @@ pub struct FalsificationCriteriaYaml {
 
 /// Single falsification criterion.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FalsificationCriterionYaml {
     pub id: String,
     pub name: String,
     pub condition: String,
     #[serde(default)]
     pub threshold: Option<f64>,
+    /// Metric the criterion is evaluated on (free-form name).
+    #[serde(default)]
+    pub metric: Option<serde_yaml::Value>,
+    /// Statistical confidence level for the criterion.
+    #[serde(default)]
+    pub confidence: Option<serde_yaml::Value>,
+    /// Absolute/relative tolerance for the criterion.
+    #[serde(default)]
+    pub tolerance: Option<serde_yaml::Value>,
     #[serde(default)]
     pub severity: String,
     #[serde(default)]
@@ -225,7 +235,13 @@ impl EmcYaml {
 }
 
 /// YAML representation of an Experiment specification.
+///
+/// Strict: every top-level key must be modeled (`deny_unknown_fields`). Blocks
+/// whose schema varies per experiment family (`initial_conditions`,
+/// `reporting`, `statistics`, `verification`) are carried as opaque values, so
+/// they are accepted by name but not structurally validated here.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExperimentYaml {
     /// Experiment schema version
     #[serde(default = "default_experiment_version")]
@@ -249,6 +265,18 @@ pub struct ExperimentYaml {
     /// Falsification criteria
     #[serde(default)]
     pub falsification: Option<ExperimentFalsificationYaml>,
+    /// Initial conditions (opaque; family-specific schema)
+    #[serde(default)]
+    pub initial_conditions: Option<serde_yaml::Value>,
+    /// Reporting/output settings (opaque; family-specific schema)
+    #[serde(default)]
+    pub reporting: Option<serde_yaml::Value>,
+    /// Statistical analysis settings (opaque; family-specific schema)
+    #[serde(default)]
+    pub statistics: Option<serde_yaml::Value>,
+    /// Verification checks (opaque; family-specific schema)
+    #[serde(default)]
+    pub verification: Option<serde_yaml::Value>,
 }
 
 fn default_experiment_version() -> String {
@@ -257,25 +285,37 @@ fn default_experiment_version() -> String {
 
 /// Experiment metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExperimentMetadataYaml {
     pub name: String,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Author (free-form; may be a string or a structured value).
+    #[serde(default)]
+    pub author: Option<serde_yaml::Value>,
+    /// Creation date (free-form).
+    #[serde(default)]
+    pub created: Option<serde_yaml::Value>,
 }
 
 /// EMC reference.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EmcReferenceYaml {
     #[serde(default)]
     pub emc_ref: String,
     #[serde(default)]
     pub emc_file: String,
+    /// EMC schema version (free-form).
+    #[serde(default)]
+    pub emc_version: Option<serde_yaml::Value>,
 }
 
 /// Hypothesis definition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HypothesisYaml {
     pub null_hypothesis: String,
     #[serde(default)]
@@ -286,10 +326,14 @@ pub struct HypothesisYaml {
 
 /// Reproducibility settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReproducibilityYaml {
     pub seed: u64,
     #[serde(default = "default_true")]
     pub ieee_strict: bool,
+    /// Platforms the run is pinned to (free-form).
+    #[serde(default)]
+    pub platforms: Option<serde_yaml::Value>,
 }
 
 fn default_true() -> bool {
@@ -297,16 +341,98 @@ fn default_true() -> bool {
 }
 
 /// Simulation parameters.
+///
+/// `duration` and `parameters` are typed. The remaining keys are the
+/// family-specific simulation schema (TPS, queueing, optimization, ...) and are
+/// accepted by name as opaque values.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SimulationYaml {
     #[serde(default)]
     pub duration: Option<DurationYaml>,
     #[serde(default)]
     pub parameters: HashMap<String, serde_yaml::Value>,
+    #[serde(default, rename = "type")]
+    pub sim_type: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub name: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub replications: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub acquisition: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub arrivals: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub budget: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub control_systems: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub demand: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub demand_scenarios: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub domain: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub initial_design: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub integrand: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub integrator: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub inventory_system: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub layouts: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub line_configurations: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub objective: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub operators: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub output: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub processing: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub products: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub queue_type: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub resource: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub sample_sizes: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub scenarios: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub service: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub stations: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub strategies: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub supply_chain: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub surrogate: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub time: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub topology: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub utilization_levels: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub variability_levels: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub variance_reduction: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub wip_levels: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub workers: Option<serde_yaml::Value>,
+    #[serde(default)]
+    pub workforce_models: Option<serde_yaml::Value>,
 }
 
 /// Duration settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DurationYaml {
     #[serde(default)]
     pub warmup: f64,
@@ -322,6 +448,7 @@ fn default_replications() -> u32 {
 
 /// Experiment falsification settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExperimentFalsificationYaml {
     #[serde(default)]
     pub import_from_emc: bool,
@@ -333,6 +460,7 @@ pub struct ExperimentFalsificationYaml {
 
 /// Jidoka (stop-on-error) settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct JidokaYaml {
     #[serde(default)]
     pub enabled: bool,

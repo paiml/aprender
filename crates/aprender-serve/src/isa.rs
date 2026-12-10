@@ -168,12 +168,13 @@ fn host_has(feature: &str) -> bool {
 /// `is_x86_feature_detected!(f) && isa::gate(f)` — the only way this crate may ask for a
 /// runtime x86 feature outside tests (FALSIFY-KTEST-04-GUARD). Call it as
 /// `crate::isa::cpu_feature!("avx2")`.
+#[cfg(target_arch = "x86_64")] // only x86_64 dispatch sites expand it
 macro_rules! cpu_feature {
     ($f:tt) => {
         (std::arch::is_x86_feature_detected!($f) && $crate::isa::gate($f))
     };
 }
-#[allow(unused_imports)] // only x86_64 dispatch sites expand it
+#[cfg(target_arch = "x86_64")]
 pub(crate) use cpu_feature;
 
 #[cfg(test)]
