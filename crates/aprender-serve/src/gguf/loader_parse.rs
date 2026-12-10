@@ -20,6 +20,12 @@ impl GGUFModel {
     /// println!("Loaded {} tensors", model.tensors.len());
     /// ```
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
+        Self::from_bytes_with_header_end(data).map(|(model, _)| model)
+    }
+
+    /// [`Self::from_bytes`], plus the byte position where the tensor table ends. That position
+    /// is the one `tensor_data_start` rounds up to 32, before the rounding.
+    pub(super) fn from_bytes_with_header_end(data: &[u8]) -> Result<(Self, usize)> {
         let mut cursor = Cursor::new(data);
 
         // Parse header
@@ -35,12 +41,13 @@ impl GGUFModel {
         let current_pos = cursor.position() as usize;
         let tensor_data_start = current_pos.div_ceil(GGUF_ALIGNMENT) * GGUF_ALIGNMENT;
 
-        Ok(Self {
+        let model = Self {
             header,
             metadata,
             tensors,
             tensor_data_start,
-        })
+        };
+        Ok((model, current_pos))
     }
 
     /// Parse GGUF header
