@@ -281,7 +281,9 @@ fn gdn_step(
     let (qkv, z) = qkvz.split_at(rows);
     let mut y = vec![0.0; rows];
     causal_conv1d(qkv, conv, w.conv, d.conv_kernel, rows, &mut y);
-    y.iter_mut().for_each(|v| *v = silu(*v));
+    for v in y.iter_mut() {
+        *v = silu(*v);
+    }
     l2_norm_per_head(&mut y[..2 * n], d.head_k_dim, eps);
     let (q, kv) = y.split_at(n);
     let (k, v) = kv.split_at(n);
