@@ -732,8 +732,19 @@ pub async fn ollama_chat_handler(
         openai_chat_completions_handler(State(state), headers, Extension(cancel), Json(chat_req))
             .await;
     let (status, body) = split_response(inner).await;
-    let (content, prompt_tokens, eval_count, done_reason) = chat_response_to_parts(status, &body);
-    let durations = durations_of(status, &body, started);
+    ollama_chat_reply(model, stream, status, &body, started)
+}
+
+/// The inner chat response as `/api/chat`'s reply, with Ollama's timing keys.
+fn ollama_chat_reply(
+    model: String,
+    stream: bool,
+    status: StatusCode,
+    body: &[u8],
+    started: std::time::Instant,
+) -> Response {
+    let (content, prompt_tokens, eval_count, done_reason) = chat_response_to_parts(status, body);
+    let durations = durations_of(status, body, started);
 
     if stream {
         let mut objects =
@@ -823,8 +834,19 @@ pub async fn ollama_generate_handler(
         openai_chat_completions_handler(State(state), headers, Extension(cancel), Json(chat_req))
             .await;
     let (status, body) = split_response(inner).await;
-    let (content, prompt_tokens, eval_count, done_reason) = chat_response_to_parts(status, &body);
-    let durations = durations_of(status, &body, started);
+    ollama_generate_reply(model, stream, status, &body, started)
+}
+
+/// The inner chat response as `/api/generate`'s reply, with Ollama's timing keys.
+fn ollama_generate_reply(
+    model: String,
+    stream: bool,
+    status: StatusCode,
+    body: &[u8],
+    started: std::time::Instant,
+) -> Response {
+    let (content, prompt_tokens, eval_count, done_reason) = chat_response_to_parts(status, body);
+    let durations = durations_of(status, body, started);
 
     if stream {
         let mut objects =
@@ -1269,6 +1291,50 @@ mod stream_and_discovery_tests {
             OllamaDurations::default(),
             "a failed turn has no durations"
         );
+    }
+
+    /// Both routes send all five timing keys, streamed (on the last object
+    /// only) and coalesced. Needs no model: the engine's reply is given.
+    #[tokio::test]
+    async fn both_routes_send_the_timing_keys_streamed_and_coalesced() {
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&openai_body("stop")).expect("json");
+        body["timings"] = serde_json::json!({
+            "prompt_n": 4, "prompt_ms": 2.5, "predicted_n": 2, "predicted_ms": 7.0,
+            "clock": "c", "load_ms": 0.5, "cache_n": 3
+        });
+        let body = body.to_string();
+        let started = std::time::Instant::now();
+        type Reply = fn(String, bool, StatusCode, &[u8], std::time::Instant) -> Response;
+        let routes: [(&str, Reply); 2] = [
+            ("chat", ollama_chat_reply),
+            ("generate", ollama_generate_reply),
+        ];
+        for (route, reply) in routes {
+            for stream in [true, false] {
+                let at = format!("/api/{route} stream={stream}");
+                let resp = reply("m".into(), stream, StatusCode::OK, body.as_bytes(), started);
+                let (_, bytes) = split_response(resp).await;
+                let text = String::from_utf8(bytes.to_vec()).expect("utf8");
+                let objects: Vec<serde_json::Value> = text
+                    .lines()
+                    .map(|l| serde_json::from_str(l).expect("json line"))
+                    .collect();
+                let (last, rest) = objects.split_last().expect("non-empty");
+                assert_eq!(rest.is_empty(), !stream, "{at}");
+                assert!(last["total_duration"].is_u64(), "{at}: {last}");
+                for (key, want) in [
+                    ("load_duration", 500_000),
+                    ("prompt_eval_cached_count", 3),
+                    ("prompt_eval_duration", 2_500_000),
+                    ("eval_duration", 7_000_000),
+                ] {
+                    assert_eq!(last[key], want, "{at} {key}: {last}");
+                    assert!(rest.iter().all(|o| o.get(key).is_none()), "{at} {key}");
+                }
+                assert!(rest.iter().all(|o| o.get("total_duration").is_none()));
+            }
+        }
     }
 
     #[test]

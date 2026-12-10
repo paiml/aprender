@@ -905,6 +905,14 @@ impl PhaseTimings {
         self
     }
 
+    /// The split of a session turn whose decode ended at `decode_ended`, with
+    /// the prompt tokens it reused.
+    #[must_use]
+    pub fn from_turn(turn: &crate::session::Turn, decode_ended: std::time::Instant) -> Self {
+        Self::from_marks(turn.prefill_started, turn.prefill_ended, decode_ended)
+            .with_reused(turn.reused)
+    }
+
     /// [`Self::to_timings`] plus the two TTFT edges only the handler can
     /// close (#4954): `load_ms` from `request_start` to prefill's start, and
     /// `first_token_ms` from prefill's end to `first_content`, the instant the
