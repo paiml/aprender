@@ -28,6 +28,7 @@ pub mod seq;
 pub mod sequence_distance;
 pub mod simulate_reads;
 pub mod tbi;
+pub mod tbi_build;
 pub mod variant_dosage;
 pub mod vcf;
 pub mod zlib;

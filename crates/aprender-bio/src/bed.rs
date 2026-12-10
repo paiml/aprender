@@ -494,4 +494,66 @@ mod tests {
         let text = format_bed(&six).expect("clean BED6 writes");
         assert_eq!(parse(&text).expect("writer output parses"), six);
     }
+
+    #[test]
+    fn every_bed_row_of_the_refusal_table_has_an_executed_defect() {
+        use crate::refusal_registry_tests::{parse_rows, REGISTRY};
+        use std::collections::BTreeSet;
+
+        let reserved = format_bed(&[rec("track", 1, 2, None)]).expect_err("reserved chrom");
+        let cases = [
+            ("BED_END_BEFORE_START", refused("chr1\t10\t5\n")),
+            ("BED_SCORE_RANGE", refused("chr1\t1\t2\tn\t1001\t+\n")),
+            (
+                "BED_COLUMN_COUNT",
+                refused("chr1\t1\t2\nchr1\t1\t2\tn\t5\t+\n"),
+            ),
+            ("BED_FIELD_WHITESPACE", refused("chr1\t1\t2\ta b\t5\t+\n")),
+            ("BED_FIELD_BOM", refused("\u{feff}chr1\t1\t2\n")),
+            ("BED_FIELD_CONTROL", refused("track \u{1}x\n")),
+            ("BED_EMPTY_FIELD", refused("chr1\t\t2\n")),
+            ("BED_COORD_NOT_INTEGER", refused("chr1\t+5\t6\n")),
+            ("BED_STRAND", refused("chr1\t1\t2\tn\t5\tx\n")),
+            ("BED_RESERVED_CHROM", reserved),
+            ("BED_UNSUPPORTED_COLUMNS", refused("chr1\t1\t2\tn\n")),
+        ];
+        let mut executed = BTreeSet::new();
+        for (code, error) in cases {
+            let message = error.to_string();
+            assert!(
+                message.starts_with(&format!("BIO_ERR_{code}: ")),
+                "{code}: got {message}"
+            );
+            executed.insert(code.to_string());
+        }
+        let listed: BTreeSet<String> = parse_rows(REGISTRY)
+            .expect("registry parses")
+            .into_iter()
+            .filter(|r| r.format == "bed" && r.status == "implemented")
+            .map(|r| r.code)
+            .collect();
+        assert_eq!(executed, listed, "BED defects run here and BED table rows");
+    }
+
+    #[test]
+    fn a_line_that_breaks_two_rules_is_refused_under_the_first() {
+        let cases = [
+            // A carriage return inside a line comes before the BOM and header checks.
+            ("#a\rb\n", "BED_FIELD_WHITESPACE"),
+            ("a\r\u{feff}\n", "BED_FIELD_WHITESPACE"),
+            // A BOM comes before the header control check and before every field check.
+            ("#\u{feff}\u{1}\n", "BED_FIELD_BOM"),
+            ("\u{feff}a b\t1\t2\n", "BED_FIELD_BOM"),
+            // A header line has no whitespace check, so VT and FF are control there.
+            ("#\u{b}\n", "BED_FIELD_CONTROL"),
+            ("browser \u{c}\n", "BED_FIELD_CONTROL"),
+            // In a field, VT and FF are whitespace, and whitespace comes before control.
+            ("chr1\t1\t2\ta\u{b}b\t5\t+\n", "BED_FIELD_WHITESPACE"),
+            ("chr1\t1\t2\ta\u{c}b\t5\t+\n", "BED_FIELD_WHITESPACE"),
+            ("chr1\t1\t2\ta \u{1}\t5\t+\n", "BED_FIELD_WHITESPACE"),
+            ("chr1\t1\t2\ta\u{1}b\t5\t+\n", "BED_FIELD_CONTROL"),
+        ];
+        let want = cases.map(|(text, rule)| (text, Some(malformed(1, rule))));
+        assert_eq!(cases.map(|(text, _)| (text, parse(text).err())), want);
+    }
 }
