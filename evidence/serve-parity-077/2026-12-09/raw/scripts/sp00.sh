@@ -7,7 +7,7 @@ trap stop EXIT
 { start_apr $R/apr-serve.log 1 0 && start_llama $R/llama-server.log && start_ollama $R/ollama-serve.log; } || nm "a server did not start"
 [ -d $W/ollama/manifests ] || { echo "FROM $M" >$W/Modelfile; OLLAMA_HOST=127.0.0.1:$OP $OL create sp077 -f $W/Modelfile >$R/ollama-create.log 2>&1; }
 chatbody() { jq -nc --arg c "$1" --argjson n "$2" '{model:"m",messages:[{role:"user",content:$c}],max_tokens:$n,temperature:0,stream:true}'; }
-rawof() { jq -nc --arg c "$1" '{model:"m",messages:[{role:"user",content:$c}]}' | curl -s localhost:$AP/v1/chat/prompt-ids -H "$J" -d @-; }
+rawof() { jq -nc --arg c "$1" '{model:"m",messages:[{role:"user",content:$c}]}' | curl -s "localhost:$AP/v1/chat/prompt-ids" -H "$J" -d @-; }
 req() { # req ENGINE CONTENT N OUT
   local e=$1 c=$2 n=$3 o=$4
   rawof "$c" >$o.ids
@@ -43,7 +43,7 @@ for i in 1 2 3 4 5; do
     req $e "$c" $n $R/$m-$i-$e | jq -c --arg m $m --argjson i $i '{metric:$m,run:$i}+.' | tee -a $R/runs.jsonl
   done; done
 done
-curl -s localhost:$AP/health >$R/apr-health-after.json
-curl -s localhost:$AP/v1/effective-config >$R/apr-effective-config.json
-curl -s localhost:$OP/api/ps >$R/ollama-ps.json
+curl -s "localhost:$AP/health" >"$R/apr-health-after.json"
+curl -s "localhost:$AP/v1/effective-config" >"$R/apr-effective-config.json"
+curl -s "localhost:$OP/api/ps" >"$R/ollama-ps.json"
 jq -se 'length==30 and all(.[]; (.ttft_us|type)=="number" and (.decode_us|type)=="number")' $R/runs.jsonl >/dev/null || nm "sp00: a run failed or is missing"

@@ -9,7 +9,7 @@ i=0; while IFS= read -r p && [ $i -lt 16 ]; do i=$((i+1))
   jq -nc --arg c "$p" '{model:"m",messages:[{role:"user",content:$c}],max_tokens:64,temperature:0}' >$R/req-$i.json
   jq -c '.+{logprobs:true,top_logprobs:1}' $R/req-$i.json >$R/lreq-$i.json
 done <$W/prompts20.txt
-curl -s localhost:$AP/v1/chat/completions -H "$J" -d @$R/req-1.json >$R/warm.json
+curl -s "localhost:$AP/v1/chat/completions" -H "$J" -d @"$R/req-1.json" >"$R/warm.json"
 : >$R/waves.jsonl
 wave() { # wave TAG C REQPREFIX
   local off t0 t1 d=$R/$1; mkdir -p $d; rm -f "${d:?}"/*.json; off=$(stat -c %s $R/apr-serve.log); t0=${EPOCHREALTIME/./}
@@ -27,7 +27,7 @@ for k in $(seq 16); do
   jq -nc --argjson k $k --slurpfile a $R/l-c1/$k.json --slurpfile b $R/l-c16/$k.json \
     '[$a[0],$b[0]]|map([.choices[0].logprobs.content[]?.token_id])|[$k,(if all(.[]; length>0 and all(.[]; type=="number")) then .[0]==.[1] else "not_measured" end)]'
 done | tee $R/ids.jsonl
-curl -s localhost:$AP/health
+curl -s "localhost:$AP/health"
 jq -se 'length==14 and all(.[]; (.completion_tokens|type)=="number")' $R/waves.jsonl >/dev/null || nm "sp10: a wave has a failed request"
 jq -se 'all(.[]; .concurrency==1 or (.batches|test("m=([2-9]|1[0-6])")))' $R/waves.jsonl >/dev/null || nm "sp10: a concurrent wave formed no batch"
 jq -se 'length==144 and all(.[]; (.same|type)=="boolean")' $R/same.jsonl >/dev/null || nm "sp10: a text comparison has no reply on one side"
