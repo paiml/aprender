@@ -1039,7 +1039,7 @@ pub enum Commands {
     #[cfg(feature = "visualization")]
     #[command(subcommand)]
     Map(MapCommand),
-    /// Bioinformatics files (BIO-CLI-001): `inspect` prints a file's format and record count; `validate` checks a file strictly.
+    /// Bioinformatics file operations (BIO-CLI-001): inspect, validate, convert, index, featurize.
     /// Pure Rust; the logic is `aprender_bio::cli_ops`.
     #[command(subcommand)]
     Bio(BioCommands),
@@ -1079,6 +1079,65 @@ pub enum BioCommands {
         /// Default: the file extension, read as one of those names (`bgz` as bgzf, `fna` as fasta).
         #[arg(long, value_name = "FORMAT")]
         format: Option<FreeText>,
+    },
+    /// Convert between two formats.
+    ///
+    /// Without `-o` the converted bytes go to stdout, even under `--quiet` or `--json`.
+    /// With `-o` the report is one `wrote` line, or one JSON object under `--json`.
+    /// An existing output is refused (exit 5) unless `--force`; an output that is the
+    /// input file is refused (exit 12) even with `--force`.
+    Convert {
+        /// The input file.
+        #[arg(value_name = "FILE")]
+        file: InputFile,
+        /// Source format name. Default: from the extension.
+        #[arg(long, value_name = "FORMAT")]
+        from: Option<FreeText>,
+        /// Target format name.
+        #[arg(long, value_name = "FORMAT")]
+        to: FreeText,
+        /// Output file. Without it the converted bytes go to stdout.
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<OutputPath>,
+        /// Permit a lossy conversion (e.g. FASTQ to FASTA drops the qualities).
+        #[arg(long)]
+        allow_lossy: bool,
+        /// Overwrite the output file when it exists.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Write an index beside a FASTA (`.fai`) or BGZF (`.gzi`) file.
+    ///
+    /// An existing index is refused (exit 5) unless `--force`; an index path that is
+    /// the input file is refused (exit 12) even with `--force`.
+    Index {
+        /// The FASTA or BGZF file to index.
+        #[arg(value_name = "FILE")]
+        file: InputFile,
+        /// Index format: fasta or bgzf. Default: from the extension.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<FreeText>,
+        /// Output index file. Default: the input path with `.fai` or `.gzi` appended.
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<OutputPath>,
+        /// Overwrite the index when it exists.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Count k-mers in a FASTA or FASTQ file and print a `kmer,count` CSV.
+    ///
+    /// `--json` prints one JSON array of `{kmer, count}` objects instead. The counts
+    /// are the command's output, so `--quiet` does not suppress them.
+    Featurize {
+        /// The FASTA or FASTQ file.
+        #[arg(value_name = "FILE")]
+        file: InputFile,
+        /// The format name (fasta or fastq). Default: from the extension.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<FreeText>,
+        /// k-mer length, 1 to 31.
+        #[arg(long, value_name = "K")]
+        k: usize,
     },
 }
 

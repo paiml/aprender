@@ -277,10 +277,17 @@ fn fastq_to_fasta(input: &[u8]) -> Result<Vec<u8>, CliOpError> {
     let records = fastq::parse(as_text(input)?).map_err(|e| unusable("BIO_ERR_FASTQ", e))?;
     let fasta_records: Vec<FastaRecord> = records
         .into_iter()
-        .map(|r| FastaRecord {
-            name: r.name,
-            description: None,
-            seq: r.seq,
+        .map(|r| {
+            // A FASTQ name is the whole header line; FASTA splits it at the first space.
+            let (name, description) = match r.name.split_once(' ') {
+                Some((name, rest)) => (name.to_owned(), Some(rest.to_owned())),
+                None => (r.name, None),
+            };
+            FastaRecord {
+                name,
+                description,
+                seq: r.seq,
+            }
         })
         .collect();
     write_fasta(&fasta_records)
@@ -551,6 +558,17 @@ mod tests {
         let text = String::from_utf8(out).expect("utf-8 output");
         assert!(text.starts_with(">r1\nACGT\n"), "got: {text}");
         assert!(!text.contains('I'), "quality must be dropped");
+    }
+
+    #[test]
+    fn convert_fastq_to_fasta_keeps_the_header_description() {
+        let fastq = b"@r1 lane=2 x\nACGT\n+\nIIII\n@r2\nTT\n+\nII\n";
+        let out = convert_with_lossy(BioFormat::Fastq, BioFormat::Fasta, fastq, true)
+            .expect("a header with a description converts");
+        assert_eq!(
+            String::from_utf8(out).expect("utf-8 output"),
+            ">r1 lane=2 x\nACGT\n>r2\nTT\n"
+        );
     }
 
     #[test]

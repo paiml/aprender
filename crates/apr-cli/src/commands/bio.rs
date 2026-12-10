@@ -1,18 +1,21 @@
-//! `apr bio` (BIO-CLI-001): routing onto `aprender_bio::cli_ops`. `inspect` and `validate` exist so far.
+//! `apr bio` (BIO-CLI-001): routing onto `aprender_bio::cli_ops`: inspect, validate,
+//! convert, index, featurize.
 //!
-//! Parsing and the format-name table live in `cli_ops`. This module adds what a
-//! file-based command needs on top: reading the input, choosing a format from the
-//! file extension when `--format` is absent (`bgz` is bgzf, `fna` is fasta, any other
-//! extension is read as a format name), and printing the report. A `cli_ops` exit
-//! code maps onto [`CliError`]: 4 is `InvalidInput`, 12 is `Refused`.
+//! Parsing, conversion, indexing, k-mer counting and the format-name table live in
+//! `cli_ops`. This module adds what a file-based command needs on top: reading the
+//! input, choosing a format from the file extension when `--format` is absent (`bgz`
+//! is bgzf, `fna` is fasta, any other extension is read as a format name), choosing
+//! the index suffix (`.fai` for FASTA, `.gzi` for BGZF), writing output files, and
+//! printing the report. A `cli_ops` exit code maps onto [`CliError`]: 4 is
+//! `InvalidInput`, 12 is `Refused`.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use aprender_bio::cli_ops::{self, BioFormat, CliOpError};
 
-use crate::error::{CliError, Result};
-use crate::{BioCommands, FreeText, InputFile};
+use crate::error::{refuse_overwrite, CliError, Result};
+use crate::{BioCommands, FreeText, InputFile, OutputPath};
 
 /// What a successful command prints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +48,32 @@ fn run_to(command: &BioCommands, report: Report, out: &mut dyn Write) -> Result<
     match command {
         BioCommands::Inspect { file, format } => inspect_cmd(file, format.as_ref(), report, out),
         BioCommands::Validate { file, format } => validate_cmd(file, format.as_ref(), report, out),
+        BioCommands::Convert {
+            file,
+            from,
+            to,
+            output,
+            allow_lossy,
+            force,
+        } => convert_cmd(
+            file,
+            from.as_ref(),
+            to,
+            output.as_ref(),
+            *allow_lossy,
+            *force,
+            report,
+            out,
+        ),
+        BioCommands::Index {
+            file,
+            format,
+            output,
+            force,
+        } => index_cmd(file, format.as_ref(), output.as_ref(), *force, report, out),
+        BioCommands::Featurize { file, format, k } => {
+            featurize_cmd(file, format.as_ref(), *k, report, out)
+        }
     }
 }
 
@@ -160,6 +189,163 @@ fn validate_cmd(
             summary.record_count
         )?,
         Report::Silent => {}
+    }
+    Ok(())
+}
+
+/// Write `value` under `--json`, `text` as one line otherwise, nothing under `--quiet`.
+fn write_report(
+    out: &mut dyn Write,
+    report: Report,
+    value: &serde_json::Value,
+    text: &str,
+) -> Result<()> {
+    match report {
+        Report::Json => writeln!(out, "{value}")?,
+        Report::Text => writeln!(out, "{text}")?,
+        Report::Silent => {}
+    }
+    Ok(())
+}
+
+/// Refuse an output path that names the input file: `--force` overwrites an old
+/// output, never the file being read.
+fn refuse_input_as_output(input: &Path, output: &Path) -> Result<()> {
+    if same_file(input, output) {
+        return Err(CliError::Refused(format!(
+            "BIO_ERR_OUTPUT_IS_INPUT: the output {} is the input file; --force does not allow that",
+            output.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Whether two paths name one file: the same canonical path, or (unix) the same device
+/// and inode, which catches a hard link. Paths that do not both exist are never the same.
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y) || same_inode(a, b)
+}
+
+#[cfg(unix)]
+fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((a.metadata(), b.metadata()), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+}
+
+#[cfg(not(unix))]
+fn same_inode(_: &Path, _: &Path) -> bool {
+    false
+}
+
+/// `apr bio convert`; see `BioCommands::Convert`. Without `-o` the converted bytes are
+/// the output under every report mode.
+#[allow(clippy::too_many_arguments)]
+fn convert_cmd(
+    file: &InputFile,
+    from: Option<&FreeText>,
+    to: &FreeText,
+    output: Option<&OutputPath>,
+    allow_lossy: bool,
+    force: bool,
+    report: Report,
+    out: &mut dyn Write,
+) -> Result<()> {
+    // Refuse before doing any work, so a refused run leaves every file alone.
+    let target = output.map(|o| o.as_path().to_path_buf());
+    if let Some(path) = &target {
+        refuse_input_as_output(file.as_path(), path)?;
+        refuse_overwrite(path, force)?;
+    }
+    let input = read_input(file)?;
+    let from = resolve_format(from, file.as_path())?;
+    let to = BioFormat::from_name(to.as_str()).map_err(map_op)?;
+    let bytes = cli_ops::convert_with_lossy(from, to, &input, allow_lossy).map_err(map_op)?;
+    let Some(path) = target else {
+        out.write_all(&bytes)?;
+        return Ok(());
+    };
+    std::fs::write(&path, &bytes)?;
+    let value = serde_json::json!({
+        "output": path.display().to_string(),
+        "format": label(to),
+        "bytes": bytes.len(),
+    });
+    let text = format!(
+        "wrote {} ({} bytes, {})",
+        path.display(),
+        bytes.len(),
+        label(to)
+    );
+    write_report(out, report, &value, &text)
+}
+
+/// `<input>.fai` or `<input>.gzi`: the input path with the index suffix appended.
+fn default_index_path(input: &Path, suffix: &str) -> PathBuf {
+    let mut name = input.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// `apr bio index`; see `BioCommands::Index`.
+fn index_cmd(
+    file: &InputFile,
+    format: Option<&FreeText>,
+    output: Option<&OutputPath>,
+    force: bool,
+    report: Report,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let input_path = file.as_path();
+    let input = read_input(file)?;
+    let format = resolve_format(format, input_path)?;
+    let (bytes, suffix) = match format {
+        BioFormat::Fasta => (cli_ops::index_fasta(&input).map_err(map_op)?, ".fai"),
+        BioFormat::Bgzf => (cli_ops::index_bgzf(&input).map_err(map_op)?, ".gzi"),
+        other => {
+            return Err(CliError::Refused(format!(
+                "BIO_ERR_INDEX_FORMAT: index supports fasta and bgzf, not {}",
+                label(other)
+            )))
+        }
+    };
+    let path = match output {
+        Some(o) => o.as_path().to_path_buf(),
+        None => default_index_path(input_path, suffix),
+    };
+    refuse_input_as_output(input_path, &path)?;
+    refuse_overwrite(&path, force)?;
+    std::fs::write(&path, &bytes)?;
+    let value = serde_json::json!({
+        "index": path.display().to_string(),
+        "bytes": bytes.len(),
+    });
+    let text = format!("wrote index {} ({} bytes)", path.display(), bytes.len());
+    write_report(out, report, &value, &text)
+}
+
+/// `apr bio featurize`; see `BioCommands::Featurize`. The counts are the output, so
+/// `--quiet` prints the CSV as the text mode does.
+fn featurize_cmd(
+    file: &InputFile,
+    format: Option<&FreeText>,
+    k: usize,
+    report: Report,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let input = read_input(file)?;
+    let format = resolve_format(format, file.as_path())?;
+    let counts = cli_ops::featurize_kmers(&input, format, k).map_err(map_op)?;
+    if report == Report::Json {
+        let rows: Vec<serde_json::Value> = counts
+            .iter()
+            .map(|(kmer, count)| serde_json::json!({ "kmer": kmer, "count": count }))
+            .collect();
+        writeln!(out, "{}", serde_json::Value::Array(rows))?;
+    } else {
+        writeln!(out, "kmer,count")?;
+        for (kmer, count) in &counts {
+            writeln!(out, "{kmer},{count}")?;
+        }
     }
     Ok(())
 }
@@ -713,5 +899,644 @@ mod tests {
             .expect("spawn")
             .join()
             .expect("dispatch test thread");
+    }
+
+    // ---- convert, index, featurize ---------------------------------------------
+
+    /// What `FASTA` converts to (and back): the header line keeps its description.
+    const FASTA_OUT: &str = ">chr1 desc\nACGTACGTAC\n>chr2\nTTTT\n";
+    /// What `FASTQ` becomes under `--allow-lossy`: names and bases, no qualities.
+    const FASTQ_AS_FASTA: &str = ">r1\nACGT\n>r2\nGGCC\n";
+
+    fn output_of(path: &Path) -> OutputPath {
+        OutputPath::from(path.to_str().expect("utf8 path"))
+    }
+
+    /// Run a command that must succeed and return everything it wrote to its output.
+    fn stdout_of(command: impl FnOnce(&mut dyn Write) -> Result<()>) -> String {
+        let mut buf: Vec<u8> = Vec::new();
+        command(&mut buf).expect("command succeeds");
+        String::from_utf8(buf).expect("utf-8 output")
+    }
+
+    #[test]
+    fn convert_fastq_to_fasta_without_allow_lossy_is_refused_exit_12() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "reads.fq", FASTQ);
+        let out = dir.path().join("reads.fa");
+        let err = convert_cmd(
+            &input_of(&src),
+            None,
+            &free("fasta"),
+            Some(&output_of(&out)),
+            false,
+            false,
+            Report::Text,
+            &mut Vec::new(),
+        )
+        .expect_err("lossy");
+        assert!(matches!(err, CliError::Refused(_)), "{err}");
+        assert_eq!(err.exit_code_value(), 12);
+        assert!(
+            err.to_string().contains("BIO_ERR_LOSSY_CONVERSION"),
+            "{err}"
+        );
+        assert!(!out.exists(), "a refused conversion must not write");
+    }
+
+    #[test]
+    fn convert_fastq_to_fasta_with_allow_lossy_writes_then_refuses_then_forces() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "reads.fq", FASTQ);
+        let out = dir.path().join("reads.fa");
+        let to = free("fasta");
+        let target = output_of(&out);
+        let run = |force, report, sink: &mut dyn Write| {
+            convert_cmd(
+                &input_of(&src),
+                None,
+                &to,
+                Some(&target),
+                true,
+                force,
+                report,
+                sink,
+            )
+        };
+
+        let report_text = stdout_of(|o| run(false, Report::Text, o));
+        assert_eq!(
+            std::fs::read_to_string(&out).expect("output"),
+            FASTQ_AS_FASTA
+        );
+        assert_eq!(
+            report_text,
+            format!(
+                "wrote {} ({} bytes, fasta)\n",
+                out.display(),
+                FASTQ_AS_FASTA.len()
+            )
+        );
+
+        let err = run(false, Report::Text, &mut Vec::new()).expect_err("exists without force");
+        assert!(matches!(err, CliError::ValidationFailed(_)), "{err}");
+        assert_eq!(err.exit_code_value(), 5);
+
+        std::fs::write(&out, b"stale").expect("plant stale output");
+        let forced = stdout_of(|o| run(true, Report::Json, o));
+        assert_eq!(
+            std::fs::read_to_string(&out).expect("output"),
+            FASTQ_AS_FASTA
+        );
+        assert_eq!(
+            json_line(&forced),
+            serde_json::json!({
+                "output": out.display().to_string(),
+                "format": "fasta",
+                "bytes": FASTQ_AS_FASTA.len(),
+            })
+        );
+
+        std::fs::write(&out, b"stale").expect("plant stale output");
+        assert_eq!(stdout_of(|o| run(true, Report::Silent, o)), "");
+        assert_eq!(
+            std::fs::read_to_string(&out).expect("output"),
+            FASTQ_AS_FASTA,
+            "--quiet silences the report, not the write"
+        );
+    }
+
+    #[test]
+    fn convert_to_stdout_writes_exactly_the_converted_bytes_in_every_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        for report in [Report::Text, Report::Json, Report::Silent] {
+            let out = stdout_of(|o| {
+                convert_cmd(
+                    &input_of(&src),
+                    None,
+                    &free("fasta"),
+                    None,
+                    false,
+                    false,
+                    report,
+                    o,
+                )
+            });
+            assert_eq!(out, FASTA_OUT, "{report:?}: the bytes are the output");
+        }
+    }
+
+    #[test]
+    fn convert_from_overrides_the_extension() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "reads.txt", FASTQ);
+        let to = free("fasta");
+        let out = stdout_of(|o| {
+            convert_cmd(
+                &input_of(&src),
+                Some(&free("fastq")),
+                &to,
+                None,
+                true,
+                false,
+                Report::Text,
+                o,
+            )
+        });
+        assert_eq!(out, FASTQ_AS_FASTA);
+        // Without `--from`, the same file has no usable format: the override did the work.
+        let err = convert_cmd(
+            &input_of(&src),
+            None,
+            &to,
+            None,
+            true,
+            false,
+            Report::Text,
+            &mut Vec::new(),
+        )
+        .expect_err("`.txt` is not a format");
+        assert!(matches!(err, CliError::Refused(_)), "{err}");
+        assert!(err.to_string().contains("BIO_ERR_UNKNOWN_FORMAT"), "{err}");
+    }
+
+    #[test]
+    fn convert_unknown_target_format_is_refused_exit_12() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        let err = convert_cmd(
+            &input_of(&src),
+            None,
+            &free("parquet"),
+            None,
+            false,
+            false,
+            Report::Text,
+            &mut Vec::new(),
+        )
+        .expect_err("unknown");
+        assert!(matches!(err, CliError::Refused(_)), "{err}");
+        assert_eq!(err.exit_code_value(), 12);
+        assert_eq!(
+            err.to_string(),
+            "BIO_ERR_UNKNOWN_FORMAT: unknown format `parquet`"
+        );
+    }
+
+    /// Haiku review of f6a513b4f9: `convert -o <input> --force` destroyed the input.
+    /// The output may name the input by another spelling; both must be refused.
+    #[test]
+    fn convert_output_that_is_the_input_is_refused_even_with_force() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        let other_spelling = dir.path().join(".").join("seqs.fa");
+        for target in [src.clone(), other_spelling] {
+            for force in [false, true] {
+                let mut out = Vec::new();
+                let err = convert_cmd(
+                    &input_of(&src),
+                    None,
+                    &free("fasta"),
+                    Some(&output_of(&target)),
+                    false,
+                    force,
+                    Report::Text,
+                    &mut out,
+                )
+                .expect_err("output is the input");
+                assert!(matches!(err, CliError::Refused(_)), "{err}");
+                assert_eq!(err.exit_code_value(), 12);
+                assert!(
+                    err.to_string().starts_with("BIO_ERR_OUTPUT_IS_INPUT: "),
+                    "{err}"
+                );
+                assert!(out.is_empty());
+                assert_eq!(std::fs::read(&src).expect("input kept"), FASTA);
+            }
+        }
+    }
+
+    /// A hard link is a second path to the same inode: canonical paths differ, so only
+    /// the inode comparison can refuse it. Without that check `--force` truncates the input.
+    #[test]
+    fn convert_output_that_hard_links_the_input_is_refused_even_with_force() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        let alias = dir.path().join("alias.fa");
+        std::fs::hard_link(&src, &alias).expect("hard link");
+        let err = convert_cmd(
+            &input_of(&src),
+            None,
+            &free("fasta"),
+            Some(&output_of(&alias)),
+            false,
+            true,
+            Report::Text,
+            &mut Vec::new(),
+        )
+        .expect_err("hard link to the input");
+        assert!(matches!(err, CliError::Refused(_)), "{err}");
+        assert!(
+            err.to_string().starts_with("BIO_ERR_OUTPUT_IS_INPUT: "),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&src).expect("input kept"), FASTA);
+    }
+
+    #[test]
+    fn index_fasta_writes_fai_beside_input() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        let report_text =
+            stdout_of(|o| index_cmd(&input_of(&src), None, None, false, Report::Text, o));
+        let fai_path = dir.path().join("seqs.fa.fai");
+        let fai = std::fs::read(&fai_path).expect("fai exists");
+        assert_eq!(
+            String::from_utf8(fai.clone()).expect("utf-8"),
+            "chr1\t10\t11\t8\t9\nchr2\t4\t29\t4\t5\n"
+        );
+        assert_eq!(
+            report_text,
+            format!("wrote index {} ({} bytes)\n", fai_path.display(), fai.len())
+        );
+    }
+
+    #[test]
+    fn index_bgzf_writes_gzi_beside_input_for_bgz_and_for_format_flag() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bytes = aprender_bio::bgzf::compress(b"ACGTACGT");
+        let want = cli_ops::index_bgzf(&bytes).expect("reference index");
+
+        let bgz = write(&dir, "blocks.bgz", &bytes);
+        let report_text =
+            stdout_of(|o| index_cmd(&input_of(&bgz), None, None, false, Report::Json, o));
+        let gzi_path = dir.path().join("blocks.bgz.gzi");
+        assert_eq!(std::fs::read(&gzi_path).expect("gzi exists"), want);
+        assert!(!dir.path().join("blocks.bgz.fai").exists());
+        assert_eq!(
+            json_line(&report_text),
+            serde_json::json!({
+                "index": gzi_path.display().to_string(),
+                "bytes": want.len(),
+            })
+        );
+
+        let dat = write(&dir, "blocks.dat", &bytes);
+        let quiet = stdout_of(|o| {
+            index_cmd(
+                &input_of(&dat),
+                Some(&free("bgzf")),
+                None,
+                false,
+                Report::Silent,
+                o,
+            )
+        });
+        assert_eq!(quiet, "", "--quiet prints no report");
+        assert_eq!(
+            std::fs::read(dir.path().join("blocks.dat.gzi")).expect("gzi for --format bgzf"),
+            want
+        );
+    }
+
+    #[test]
+    fn index_output_flag_sets_the_index_path_under_the_overwrite_rule() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        let custom = dir.path().join("custom.idx");
+        let target = output_of(&custom);
+        let run = |force, sink: &mut dyn Write| {
+            index_cmd(
+                &input_of(&src),
+                None,
+                Some(&target),
+                force,
+                Report::Text,
+                sink,
+            )
+        };
+        let report_text = stdout_of(|o| run(false, o));
+        let fai = std::fs::read(&custom).expect("index at the -o path");
+        assert_eq!(fai, cli_ops::index_fasta(FASTA).expect("reference index"));
+        assert!(
+            !dir.path().join("seqs.fa.fai").exists(),
+            "the default path is not written when -o is given"
+        );
+        assert_eq!(
+            report_text,
+            format!("wrote index {} ({} bytes)\n", custom.display(), fai.len())
+        );
+        let err = run(false, &mut Vec::new()).expect_err("exists without force");
+        assert!(matches!(err, CliError::ValidationFailed(_)), "{err}");
+        assert_eq!(err.exit_code_value(), 5);
+        std::fs::write(&custom, b"stale").expect("plant stale index");
+        stdout_of(|o| run(true, o));
+        assert_eq!(std::fs::read(&custom).expect("rewritten"), fai);
+    }
+
+    #[test]
+    fn index_refuses_overwrite_without_force() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        let run = |force, sink: &mut dyn Write| {
+            index_cmd(&input_of(&src), None, None, force, Report::Text, sink)
+        };
+        stdout_of(|o| run(false, o));
+        let fai = dir.path().join("seqs.fa.fai");
+        std::fs::write(&fai, b"keep me").expect("plant marker");
+        let err = run(false, &mut Vec::new()).expect_err("second");
+        assert!(matches!(err, CliError::ValidationFailed(_)), "{err}");
+        assert_eq!(std::fs::read(&fai).expect("untouched"), b"keep me");
+        stdout_of(|o| run(true, o));
+        assert_eq!(
+            std::fs::read(&fai).expect("forced"),
+            cli_ops::index_fasta(FASTA).expect("reference index")
+        );
+    }
+
+    /// Haiku review of f6a513b4f9: `index -o seqs.fa --force` overwrote the FASTA with its index.
+    #[test]
+    fn index_output_that_is_the_input_is_refused_even_with_force() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        for force in [false, true] {
+            let err = index_cmd(
+                &input_of(&src),
+                None,
+                Some(&output_of(&src)),
+                force,
+                Report::Text,
+                &mut Vec::new(),
+            )
+            .expect_err("index path is the input");
+            assert!(matches!(err, CliError::Refused(_)), "{err}");
+            assert_eq!(err.exit_code_value(), 12);
+            assert!(
+                err.to_string().starts_with("BIO_ERR_OUTPUT_IS_INPUT: "),
+                "{err}"
+            );
+            assert_eq!(std::fs::read(&src).expect("input kept"), FASTA);
+        }
+    }
+
+    #[test]
+    fn index_other_formats_are_refused_with_bio_err_index_format() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (name, bytes, label) in [("reads.fq", FASTQ, "fastq"), ("regions.bed", BED, "bed")] {
+            let src = write(&dir, name, bytes);
+            let mut out = Vec::new();
+            let err = index_cmd(&input_of(&src), None, None, false, Report::Text, &mut out)
+                .expect_err("not indexable");
+            assert!(matches!(err, CliError::Refused(_)), "{err}");
+            assert_eq!(err.exit_code_value(), 12);
+            assert_eq!(
+                err.to_string(),
+                format!("BIO_ERR_INDEX_FORMAT: index supports fasta and bgzf, not {label}")
+            );
+            assert!(out.is_empty());
+            for suffix in [".fai", ".gzi"] {
+                assert!(!dir.path().join(format!("{name}{suffix}")).exists());
+            }
+        }
+    }
+
+    #[test]
+    fn index_missing_file_is_file_not_found_before_the_format_is_resolved() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["absent", "absent.xyz", "absent.fa"] {
+            let path = dir.path().join(name);
+            let err = index_cmd(
+                &input_of(&path),
+                None,
+                None,
+                false,
+                Report::Text,
+                &mut Vec::new(),
+            )
+            .expect_err("missing");
+            assert!(matches!(err, CliError::FileNotFound(_)), "{name}: {err}");
+            assert_eq!(err.exit_code_value(), 3, "{name}");
+        }
+    }
+
+    #[test]
+    fn index_malformed_input_is_invalid_input_exit_4_and_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "plain.bgz", b"not bgzf at all");
+        let err = index_cmd(
+            &input_of(&src),
+            None,
+            None,
+            false,
+            Report::Text,
+            &mut Vec::new(),
+        )
+        .expect_err("not bgzf");
+        assert!(matches!(err, CliError::InvalidInput(_)), "{err}");
+        assert_eq!(err.exit_code_value(), 4);
+        assert!(!dir.path().join("plain.bgz.gzi").exists());
+    }
+
+    #[test]
+    fn featurize_k3_csv_is_printed_in_text_and_quiet_modes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        // chr1 = ACGTACGTAC: ACG/CGT x4 (canonical 6), GTA/TAC x4 (canonical 44);
+        // chr2 = TTTT: TTT x2 (canonical 0, the reverse complement AAA).
+        for report in [Report::Text, Report::Silent] {
+            let out = stdout_of(|o| featurize_cmd(&input_of(&src), None, 3, report, o));
+            assert_eq!(out, "kmer,count\n0,2\n6,4\n44,4\n", "{report:?}");
+        }
+    }
+
+    #[test]
+    fn featurize_k3_json_is_an_array_of_kmer_count_objects() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        let out = stdout_of(|o| featurize_cmd(&input_of(&src), None, 3, Report::Json, o));
+        assert_eq!(
+            json_line(&out),
+            serde_json::json!([
+                {"kmer": 0, "count": 2},
+                {"kmer": 6, "count": 4},
+                {"kmer": 44, "count": 4},
+            ])
+        );
+    }
+
+    #[test]
+    fn featurize_fastq_counts_its_sequences() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "reads.fq", FASTQ);
+        let out = stdout_of(|o| featurize_cmd(&input_of(&src), None, 4, Report::Text, o));
+        // ACGT is its own reverse complement (canonical 27); GGCC likewise (canonical 165).
+        assert_eq!(out, "kmer,count\n27,1\n165,1\n");
+    }
+
+    #[test]
+    fn featurize_k_zero_is_invalid_input_exit_4() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        let mut out = Vec::new();
+        let err = featurize_cmd(&input_of(&src), None, 0, Report::Text, &mut out).expect_err("k=0");
+        assert!(matches!(err, CliError::InvalidInput(_)), "{err}");
+        assert_eq!(err.exit_code_value(), 4);
+        assert!(err.to_string().contains("BIO_ERR_K_RANGE"), "{err}");
+        assert!(out.is_empty(), "no CSV header before a refusal");
+    }
+
+    #[test]
+    fn featurize_bed_is_refused_exit_12() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "regions.bed", BED);
+        let err = featurize_cmd(&input_of(&src), None, 3, Report::Text, &mut Vec::new())
+            .expect_err("bed");
+        assert!(matches!(err, CliError::Refused(_)), "{err}");
+        assert_eq!(err.exit_code_value(), 12);
+        assert!(
+            err.to_string().contains("BIO_ERR_FEATURIZE_FORMAT"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn convert_index_featurize_closed_output_stream_is_an_io_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        let err = featurize_cmd(&input_of(&src), None, 3, Report::Text, &mut ClosedPipe)
+            .expect_err("featurize write must fail");
+        assert_eq!(err.exit_code_value(), 7, "{err}");
+        let err = convert_cmd(
+            &input_of(&src),
+            None,
+            &free("fasta"),
+            None,
+            false,
+            false,
+            Report::Text,
+            &mut ClosedPipe,
+        )
+        .expect_err("convert write must fail");
+        assert_eq!(err.exit_code_value(), 7, "{err}");
+    }
+
+    #[test]
+    fn run_to_routes_each_subcommand_to_its_handler() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fa = write(&dir, "seqs.fa", FASTA);
+        let file = || input_of(&fa);
+        let inspect = BioCommands::Inspect {
+            file: file(),
+            format: None,
+        };
+        assert_eq!(
+            stdout_of(|o| run_to(&inspect, Report::Text, o)),
+            "format: fasta\nrecords: 2\ndetail: bases=14\n"
+        );
+        let validate = BioCommands::Validate {
+            file: file(),
+            format: None,
+        };
+        assert_eq!(
+            json_line(&stdout_of(|o| run_to(&validate, Report::Json, o))),
+            serde_json::json!({"valid": true, "format": "fasta", "records": 2})
+        );
+        let convert = BioCommands::Convert {
+            file: file(),
+            from: None,
+            to: free("fasta"),
+            output: None,
+            allow_lossy: false,
+            force: false,
+        };
+        assert_eq!(stdout_of(|o| run_to(&convert, Report::Text, o)), FASTA_OUT);
+        let featurize = BioCommands::Featurize {
+            file: file(),
+            format: None,
+            k: 3,
+        };
+        assert_eq!(
+            stdout_of(|o| run_to(&featurize, Report::Text, o)),
+            "kmer,count\n0,2\n6,4\n44,4\n"
+        );
+        let index = BioCommands::Index {
+            file: file(),
+            format: None,
+            output: None,
+            force: false,
+        };
+        let out = stdout_of(|o| run_to(&index, Report::Text, o));
+        assert!(out.starts_with("wrote index "), "{out}");
+        assert!(dir.path().join("seqs.fa.fai").exists());
+    }
+
+    /// clap parses every new subcommand's flags into the variant `run_to` matches on.
+    /// Runs on a 64 MiB stack: parsing the full `Cli` overflows a 2 MiB test thread.
+    #[test]
+    fn clap_parses_convert_index_featurize_flags() {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(clap_parses_convert_index_featurize_flags_body)
+            .expect("spawn")
+            .join()
+            .expect("clap parse test thread");
+    }
+
+    fn clap_parses_convert_index_featurize_flags_body() {
+        let parse = |argv: &[&str]| {
+            crate::Cli::try_parse_from(argv)
+                .expect("argv parses")
+                .command
+        };
+        match *parse(&[
+            "apr",
+            "bio",
+            "convert",
+            "r.fq",
+            "--to",
+            "fasta",
+            "-o",
+            "r.fa",
+            "--allow-lossy",
+            "--force",
+        ]) {
+            crate::Commands::Bio(BioCommands::Convert {
+                ref to,
+                ref output,
+                allow_lossy,
+                force,
+                ref from,
+                ..
+            }) => {
+                assert_eq!(to.as_str(), "fasta");
+                assert_eq!(
+                    output.as_ref().map(|o| o.as_path().to_path_buf()),
+                    Some(PathBuf::from("r.fa"))
+                );
+                assert!(allow_lossy && force && from.is_none());
+            }
+            ref other => panic!("not convert: {other:?}"),
+        }
+        match *parse(&["apr", "bio", "featurize", "s.fa", "--k", "5"]) {
+            crate::Commands::Bio(BioCommands::Featurize { k, .. }) => assert_eq!(k, 5),
+            ref other => panic!("not featurize: {other:?}"),
+        }
+        match *parse(&["apr", "bio", "index", "s.fa", "--format", "fasta"]) {
+            crate::Commands::Bio(BioCommands::Index {
+                ref format,
+                ref output,
+                force,
+                ..
+            }) => {
+                assert_eq!(format.as_ref().map(FreeText::as_str), Some("fasta"));
+                assert!(output.is_none() && !force);
+            }
+            ref other => panic!("not index: {other:?}"),
+        }
+        assert!(
+            crate::Cli::try_parse_from(["apr", "bio", "convert", "r.fq"]).is_err(),
+            "--to is required"
+        );
     }
 }

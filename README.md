@@ -185,7 +185,7 @@ The `apr` commands:
 | `apr plot` | Draw a plot from CSV data (terminal or SVG), limited to the grammar the ggplot2 conformance rows prove. Proven-only: refuses by name whatever no ggplot2 row proves |
 | `apr readme` | README.md rendered from docs/readme/: render, comply, score |
 | `apr map` | Map artefacts (APR-MAP-001 MAP-4): `bundle` writes a parquet bundle from shapes and a CSV |
-| `apr bio` | Bioinformatics files (BIO-CLI-001): `inspect` prints a file's format and record count; `validate` checks a file strictly. Pure Rust; the logic is `aprender_bio::cli_ops` |
+| `apr bio` | Bioinformatics file operations (BIO-CLI-001): inspect, validate, convert, index, featurize. Pure Rust; the logic is `aprender_bio::cli_ops` |
 
 ## Serve a model
 

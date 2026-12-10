@@ -158,7 +158,7 @@ fn registered_commands() -> Vec<&'static str> {
         "readme",
         // APR-MAP-001 MAP-4 S5: `apr map bundle` (trueno_viz::bundle::cli)
         "map",
-        // APR-BIO-001 BIO-CLI-001: `apr bio inspect` (aprender_bio::cli_ops)
+        // APR-BIO-001 BIO-CLI-001 (#7806): `apr bio` (aprender_bio::cli_ops)
         "bio",
     ]
 }

@@ -145,9 +145,10 @@ pub enum CliError {
     #[error("{0}")]
     ConstraintRefused(ConstraintRefusal),
 
-    /// BIO-CLI-001: `aprender_bio::cli_ops` refused the request by its own rule
-    /// (an unknown format name). The message is its `BIO_ERR_*` line. Exit 12, the
-    /// code `cli_ops` gives that refusal and the one `NotImplemented` uses.
+    /// BIO-CLI-001: `aprender_bio::cli_ops` or `apr bio` refused the request by its
+    /// own rule (an unknown format name, a lossy conversion without `--allow-lossy`).
+    /// The message is its `BIO_ERR_*` line. Exit 12, the code `cli_ops` gives that
+    /// refusal and the one `NotImplemented` uses.
     #[error("{0}")]
     Refused(String),
 }
