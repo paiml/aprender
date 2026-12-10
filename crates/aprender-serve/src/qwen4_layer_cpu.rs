@@ -13,8 +13,9 @@ use crate::gguf::forward_qwen35::{
     causal_conv1d, delta_rule_recurrence_gqa, l2_norm_per_head, silu, softplus,
 };
 use crate::qwen4_exp_attn::{
-    ensure, hc_combine, hc_gated_residual, indexed_attention_step, linear, positive, sigmoid,
-    AttentionParams, AttentionShape, AttnCache, HcOut, HcParams, HcShape, IndexerParams, OpResult,
+    ensure, ensure_finite, hc_combine, hc_gated_residual, indexed_attention_step, linear, positive,
+    sigmoid, AttentionParams, AttentionShape, AttnCache, HcOut, HcParams, HcShape, IndexerParams,
+    OpResult,
 };
 use crate::qwen4_exp_embed::{gated_rms_norm, GateAct};
 use crate::qwen4_parity::{route_top_k, TieBreakOrder};
@@ -211,6 +212,7 @@ fn validate(cfg: &LayerConfig, w: &LayerWeights<'_>, hc: &HcShape, x: &[f32]) ->
     positive("hc_lowrank", hc.lowrank)?;
     positive("expert_ffn", f)?;
     ensure("streams", x.len(), ch)?;
+    ensure_finite("streams", x)?;
     for s in [&w.hc_attn, &w.hc_ffn] {
         ensure("hc_norm", s.norm.len(), ch)?;
         ensure(

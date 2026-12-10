@@ -411,10 +411,16 @@ pub fn qsa_block_sparse_forward(
     };
     let mut out = vec![0f32; seq_len * g.q_heads * g.head_dim];
     for t in 0..seq_len {
-        let causal = t / bs + 1;
-        let row = &block_scores[t * n_blocks..t * n_blocks + causal];
-        let chosen = select_top_blocks(row, cfg.top_blocks)?;
-        let keys = tokens_of_blocks(&chosen, bs, t);
+        // Only complete blocks compete for the budget; the incomplete tail (the block
+        // holding `t` when `t + 1` is not a multiple of `bs`) is always kept.
+        let complete = (t + 1) / bs;
+        let row = &block_scores[t * n_blocks..t * n_blocks + complete];
+        let mut keys = if complete == 0 {
+            Vec::new()
+        } else {
+            tokens_of_blocks(&select_top_blocks(row, cfg.top_blocks)?, bs, t)
+        };
+        keys.extend(complete * bs..=t);
         attend_row(g, tensors, t, &keys, &mut out);
     }
     Ok(out)
@@ -514,6 +520,32 @@ mod tests {
     }
 
     #[test]
+    fn current_partial_block_is_kept_and_never_competes() {
+        // Upstream (llama.cpp dee778bd0b): only complete blocks compete for the budget;
+        // the incomplete tail is always kept. Here t = 5 sits in the partial block 1
+        // (tokens 4..=5). Its score is high, but it must not evict complete block 0,
+        // so the row must equal dense attention over tokens 0..=5.
+        let c = cfg(2, 1, 4, 0.5, 4, 1);
+        let seq: usize = 6;
+        let n_blocks = seq.div_ceil(4);
+        let mut scores = vec![0f32; seq * n_blocks];
+        scores[5 * n_blocks] = 0.1;
+        scores[5 * n_blocks + 1] = 0.9;
+        let q = det_vec(seq * 2 * 4, 21);
+        let k = det_vec(seq * 4, 22);
+        let v = det_vec(seq * 4, 23);
+        let gate = det_vec(seq * 2 * 4, 24);
+        let dense = qsa_dense_forward(&c, seq, &q, &k, &v, &gate).expect("dense");
+        let sparse = qsa_block_sparse_forward(&c, seq, &q, &k, &v, &gate, &scores).expect("sparse");
+        let row = 5 * 2 * 4;
+        let diff = max_abs_diff(&dense[row..row + 8], &sparse[row..row + 8]);
+        assert!(
+            diff < 1e-5,
+            "partial current block competed: row 5 diff {diff}"
+        );
+    }
+
+    #[test]
     fn non_tautological_sparse_evicts_blocks_beyond_budget() {
         // QWEN4-001 §7.1. block 4 (tokens 16..20) is evicted for every query that can see it.
         // Scores favour low block indices, so the top-4 for t >= 16 are blocks 0..=3.
@@ -547,8 +579,12 @@ mod tests {
             qsa_block_sparse_forward(&c, seq, &q, &k, &v, &gate, &scores).expect("sparse");
         let dense_after = qsa_dense_forward(&c, seq, &q, &k, &v, &gate).expect("dense");
 
+        // Rows t < 20 are exempt: their incomplete current block (tokens 16..) is always kept,
+        // so the mutation is visible there by design. From t = 20 block 4 is complete and evicted.
+        let row = 2 * 4;
         assert_eq!(
-            sparse_before, sparse_after,
+            sparse_before[20 * row..],
+            sparse_after[20 * row..],
             "evicted-block mutation changed sparse output"
         );
         let dense_delta = max_abs_diff(&dense_before, &dense_after);

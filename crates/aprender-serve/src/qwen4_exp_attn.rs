@@ -31,6 +31,14 @@ pub(crate) fn ensure(name: &str, got: usize, want: usize) -> OpResult<()> {
     }
 }
 
+/// Refuses NaN or infinity: a non-finite value would otherwise sort first in `top_k`.
+pub(crate) fn ensure_finite(name: &str, xs: &[f32]) -> OpResult<()> {
+    match xs.iter().position(|v| !v.is_finite()) {
+        None => Ok(()),
+        Some(i) => Err(format!("{name}: non-finite value at index {i}")),
+    }
+}
+
 /// `y[r] = sum_c w[r*cols + c] * x[c]` (torch Linear, weight `[out, in]`, no bias).
 pub(crate) fn linear(w: &[f32], rows: usize, cols: usize, x: &[f32]) -> Vec<f32> {
     w.chunks_exact(cols)
@@ -88,6 +96,7 @@ fn validate_indexer(
         positive(n, v)?;
     }
     ensure("hidden", hidden.len() % s.hidden, 0)?;
+    ensure_finite("hidden", hidden)?;
     let seq = hidden.len() / s.hidden;
     positive("seq", seq)?;
     ensure("visible", visible.len(), seq * seq)?;
@@ -222,11 +231,12 @@ fn select_row(
     keys: &[f32],
     visible: &[bool],
     cs: (&[f32], &[f32]),
-) -> Vec<bool> {
+) -> OpResult<Vec<bool>> {
     let vis: Vec<usize> = (0..visible.len()).filter(|&i| visible[i]).collect();
     let nb = vis.len() / s.ratio;
     let (full, tail) = vis.split_at(nb * s.ratio);
     let scores = block_scores(p, s, q, keys, full, cs);
+    ensure_finite("pooled block scores", &scores)?;
     let mut row = vec![false; visible.len()];
     for b in top_k(&scores, (s.budget / s.ratio).min(nb)) {
         full[b * s.ratio..(b + 1) * s.ratio]
@@ -236,7 +246,7 @@ fn select_row(
     for &t in tail {
         row[t] = true;
     }
-    row
+    Ok(row)
 }
 
 /// Lightning indexer for one sequence of `seq` tokens (queries == keys).
@@ -263,7 +273,7 @@ pub fn indexer_select(
             &k,
             &visible[t * seq..(t + 1) * seq],
             (cos, sin),
-        ));
+        )?);
     }
     Ok(mask)
 }
@@ -503,19 +513,31 @@ pub fn indexed_attention_step(
     ensure("cache v", cache.v.len(), kv)?;
     let (q_idx, k_idx) = indexer_qk(&p.indexer, &a.indexer, hidden, cos, sin);
     let pr = project_qkv(p, a, hidden, cos, sin);
+    let (n_idx, n_rot, n_kv) = (cache.index_k.len(), cache.cos.len(), cache.k.len());
     cache.index_k.extend(k_idx);
     cache.cos.extend_from_slice(cos);
     cache.sin.extend_from_slice(sin);
     cache.k.extend_from_slice(&pr.k);
     cache.v.extend_from_slice(&pr.v);
-    let sel = select_row(
+    let sel = match select_row(
         &p.indexer,
         &a.indexer,
         &q_idx,
         &cache.index_k,
         visible,
         (&cache.cos, &cache.sin),
-    );
+    ) {
+        Ok(sel) => sel,
+        Err(e) => {
+            // Refused (non-finite pooled score): leave the cache as it was before this call.
+            cache.index_k.truncate(n_idx);
+            cache.cos.truncate(n_rot);
+            cache.sin.truncate(n_rot);
+            cache.k.truncate(n_kv);
+            cache.v.truncate(n_kv);
+            return Err(e);
+        },
+    };
     let allowed: Vec<bool> = sel.iter().zip(visible).map(|(s, v)| *s && *v).collect();
     let mut o: Vec<f32> = (0..a.n_heads)
         .flat_map(|hd| attend_head(a, &pr.q, (&cache.k, &cache.v), hd, &allowed))
@@ -729,5 +751,16 @@ mod step_cache_tests {
             indexed_attention_step(&params(&w), &a, &mut cache, &hidden, &cos, &sin, &[true; 2])
                 .expect_err("sin/cos mismatch must be refused");
         assert!(err.contains("cache sin"), "{err}");
+    }
+
+    #[test]
+    fn qwen4_exp_attn_step_refuses_non_finite_hidden() {
+        let (hidden, cos, sin) = (vec![f32::NAN; 8], vec![1.0_f32; 2], vec![0.0_f32; 2]);
+        let a = shape(1, 4);
+        let w = weights(&a);
+        let mut cache = AttnCache::new();
+        let err = indexed_attention_step(&params(&w), &a, &mut cache, &hidden, &cos, &sin, &[true])
+            .expect_err("NaN input must be refused, not attended over");
+        assert!(err.contains("non-finite"), "{err}");
     }
 }
