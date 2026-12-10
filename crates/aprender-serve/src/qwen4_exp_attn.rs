@@ -15,7 +15,7 @@ use crate::gguf::ops::{rms_norm_unit_offset, softmax};
 /// Result of an op: shape violations are reported, never panicked on.
 pub type OpResult<T> = Result<T, String>;
 
-fn positive(name: &str, v: usize) -> OpResult<()> {
+pub(crate) fn positive(name: &str, v: usize) -> OpResult<()> {
     if v > 0 {
         Ok(())
     } else {
@@ -23,7 +23,7 @@ fn positive(name: &str, v: usize) -> OpResult<()> {
     }
 }
 
-fn ensure(name: &str, got: usize, want: usize) -> OpResult<()> {
+pub(crate) fn ensure(name: &str, got: usize, want: usize) -> OpResult<()> {
     if got == want {
         Ok(())
     } else {
@@ -32,14 +32,14 @@ fn ensure(name: &str, got: usize, want: usize) -> OpResult<()> {
 }
 
 /// `y[r] = sum_c w[r*cols + c] * x[c]` (torch Linear, weight `[out, in]`, no bias).
-fn linear(w: &[f32], rows: usize, cols: usize, x: &[f32]) -> Vec<f32> {
+pub(crate) fn linear(w: &[f32], rows: usize, cols: usize, x: &[f32]) -> Vec<f32> {
     w.chunks_exact(cols)
         .take(rows)
         .map(|row| row.iter().zip(x).map(|(a, b)| a * b).sum())
         .collect()
 }
 
-fn sigmoid(v: f32) -> f32 {
+pub(crate) fn sigmoid(v: f32) -> f32 {
     1.0 / (1.0 + (-v).exp())
 }
 
