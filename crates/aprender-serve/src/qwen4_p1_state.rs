@@ -9,7 +9,7 @@
 //! previous request into the next one. [`Qwen4StatePool`] keeps independent
 //! slots so that mutating one request never alters another.
 
-use crate::qwen4_exp_embed::{NgramConfig, NgramState, PleParams, PleState};
+use crate::qwen4_exp_embed::{NgramConfig, NgramError, NgramState, PleParams, PleState};
 use thiserror::Error;
 
 /// Largest context a request state may hold in the MVP-1 scope.
@@ -64,6 +64,9 @@ pub enum StateError {
     /// A NaN or infinite value was supplied where only finite values are allowed.
     #[error("non-finite input")]
     NonFiniteInput,
+    /// The n-gram / PLE stage refused the token or config (#8458).
+    #[error(transparent)]
+    Ngram(#[from] NgramError),
 }
 
 /// Kind of state a layer carries.
@@ -252,7 +255,7 @@ fn fresh_ple(shape: &Qwen4StateShape) -> Option<PleState> {
         norm_conv: &[],
         conv_w: &[],
     };
-    Some(PleState::new(&params))
+    PleState::new(&params).ok()
 }
 
 impl Qwen4RequestState {
@@ -297,7 +300,7 @@ impl Qwen4RequestState {
             });
         }
         if let (Some(ngram), Some(cfg)) = (self.ngram.as_mut(), self.shape.ngram_config.as_ref()) {
-            ngram.ids(cfg, &[token_id]);
+            ngram.ids(cfg, &[token_id])?;
         }
         let idx = self.position;
         self.position += 1;
@@ -607,6 +610,7 @@ fn validate_ngram(s: &Qwen4StateShape, cfg: &NgramConfig) -> Result<(), StateErr
             "ple_conv_dilation must equal ngram_size",
         ));
     }
+    cfg.validate()?;
     Ok(())
 }
 
@@ -963,6 +967,19 @@ mod tests {
         s.layer_kinds = vec![Gdn];
         s.gdn_val_dim = 0;
         assert!(refused(s));
+    }
+
+    #[test]
+    fn ngram_config_refused_by_validate_is_refused_here() {
+        // embed_dim 7 over 2 heads: NgramConfig::validate refuses it, so must the state.
+        let mut s = qwen4_shape();
+        if let Some(c) = s.ngram_config.as_mut() {
+            c.embed_dim = 7;
+        }
+        assert!(matches!(
+            Qwen4RequestState::new(s),
+            Err(StateError::Ngram(NgramError::Config { .. }))
+        ));
     }
 
     #[test]

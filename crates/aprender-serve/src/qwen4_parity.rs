@@ -485,7 +485,11 @@ mod tests {
 
     /// Deterministic table sized to the config's head tables.
     fn synthetic_table(cfg: &NgramConfig) -> Vec<f32> {
-        let rows: u64 = head_tables(cfg).iter().map(|&(size, _)| size).sum();
+        let rows: u64 = head_tables(cfg)
+            .expect("valid config")
+            .iter()
+            .map(|&(size, _)| size)
+            .sum();
         let heads = (cfg.ngram_size - 1) * cfg.heads_per_ngram;
         let w = cfg.embed_dim / heads;
         let mut state: u64 = 0x5eed_1234_abcd_ef01;
@@ -571,8 +575,8 @@ mod tests {
         let mutated = ngram_cfg(1235);
         let table = synthetic_table(&cfg);
         let ids: [i64; 8] = [5, 17, 3, 9, 22, 8, 41, 2];
-        let reference = ngram_embed(&cfg, &table, &ids);
-        let candidate = ngram_embed(&mutated, &table, &ids);
+        let reference = ngram_embed(&cfg, &table, &ids).expect("reference");
+        let candidate = ngram_embed(&mutated, &table, &ids).expect("candidate");
         let m = compute_layer_parity(&reference, &candidate).expect("metrics");
         assert!(m.cosine < 0.95, "seed+1 cosine {}", m.cosine);
         let report = evaluate_per_op_parity(
@@ -591,12 +595,16 @@ mod tests {
     fn falsify_missing_state_reset_across_requests() {
         let cfg = ngram_cfg(1234);
         let table = synthetic_table(&cfg);
-        let cold = NgramState::new(&cfg).embed(&cfg, &table, &REQ_B);
+        let cold = NgramState::new(&cfg)
+            .embed(&cfg, &table, &REQ_B)
+            .expect("cold");
 
         let mut carried_state = NgramState::new(&cfg);
         let _ = carried_state.embed(&cfg, &table, &REQ_A);
-        let with_reset = NgramState::new(&cfg).embed(&cfg, &table, &REQ_B);
-        let without_reset = carried_state.embed(&cfg, &table, &REQ_B);
+        let with_reset = NgramState::new(&cfg)
+            .embed(&cfg, &table, &REQ_B)
+            .expect("reset");
+        let without_reset = carried_state.embed(&cfg, &table, &REQ_B).expect("carried");
 
         let m = compute_layer_parity(&cold, &with_reset).expect("metrics");
         assert!(m.max_abs <= 1e-6, "reset path diverged: {}", m.max_abs);

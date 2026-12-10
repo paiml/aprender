@@ -85,8 +85,8 @@ fn ngram_embedding_matches_reference() {
     let mut got = Vec::new();
     for r in 0..b {
         let row = &ids[r * s..(r + 1) * s];
-        got_ids.extend(ngram_ids(&cfg, row, None));
-        got.extend(ngram_embed(&cfg, &table, row));
+        got_ids.extend(ngram_ids(&cfg, row, None).unwrap());
+        got.extend(ngram_embed(&cfg, &table, row).unwrap());
     }
     assert_eq!(got_ids.len(), heads * ids.len());
     assert_eq!(got_ids, want_ids, "hashed ids differ");
@@ -130,11 +130,14 @@ fn ple_matches_reference() {
     let w = hs.len() / ids.len();
     let mut got = Vec::new();
     for r in 0..b {
-        got.extend(ple_forward(
-            &params,
-            &hs[r * s * w..(r + 1) * s * w],
-            &ids[r * s..(r + 1) * s],
-        ));
+        got.extend(
+            ple_forward(
+                &params,
+                &hs[r * s * w..(r + 1) * s * w],
+                &ids[r * s..(r + 1) * s],
+            )
+            .unwrap(),
+        );
     }
     let e = max_err(&got, &want);
     eprintln!("ple max_abs_err = {e:e}");
@@ -172,13 +175,13 @@ fn qwen4_exp_decode_ngram_context_carry_over_matches_reference() {
             let mut at = r * s;
             for &n in &steps {
                 let chunk = &ids[at..at + n];
-                got_ids.extend(st.ids(&cfg, chunk));
+                got_ids.extend(st.ids(&cfg, chunk).unwrap());
                 at += n;
             }
             let mut st = NgramState::new(&cfg);
             let mut at = r * s;
             for &n in &steps {
-                got.extend(st.embed(&cfg, &table, &ids[at..at + n]));
+                got.extend(st.embed(&cfg, &table, &ids[at..at + n]).unwrap());
                 at += n;
             }
             assert_eq!(st.context(), &ids[(r + 1) * s - 2..(r + 1) * s]);
@@ -228,10 +231,13 @@ fn qwen4_exp_decode_ple_conv_state_matches_reference() {
     for steps in chunkings(s) {
         let mut got = Vec::new();
         for r in 0..2 {
-            let mut st = PleState::new(&params);
+            let mut st = PleState::new(&params).unwrap();
             let mut at = r * s;
             for &n in &steps {
-                got.extend(st.step(&params, &hs[at * w..(at + n) * w], &ids[at..at + n]));
+                got.extend(
+                    st.step(&params, &hs[at * w..(at + n) * w], &ids[at..at + n])
+                        .unwrap(),
+                );
                 at += n;
             }
         }
