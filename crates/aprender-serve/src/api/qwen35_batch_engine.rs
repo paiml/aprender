@@ -364,9 +364,9 @@ fn left_the_gpu(operation: &str) -> RealizarError {
     }
 }
 
-/// One session turn for `prompt`, its tokens to `on_token` without the stop
-/// token that ends it. `false` from `on_token` ends the turn. With `logprobs`
-/// (#4971) each token's record goes to its sink ahead of the token.
+/// One session turn for `prompt`, its tokens to `on_token`, the stop token
+/// that ends it included (#6570). `false` from `on_token` ends the turn. With
+/// `logprobs` (#4971) each token's record goes to its sink ahead of the token.
 fn session_turn(
     session: &mut Qwen35Session,
     prompt: &[u32],
@@ -376,9 +376,6 @@ fn session_turn(
 ) -> Result<crate::session::Turn> {
     let top_n = logprobs.map(|sink| sink.top_n);
     session.generate_with_logprobs(prompt, config, top_n, &mut |token, record| {
-        if config.stop_tokens.contains(&token) {
-            return true;
-        }
         if let (Some(sink), Some(record)) = (logprobs, record) {
             let _ = sink.records.send(record);
         }

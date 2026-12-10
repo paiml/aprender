@@ -521,13 +521,14 @@ pub fn dense_turn<F: crate::session::ArchForward>(
     prompt: &[u32],
     config: &crate::gguf::QuantizedGenerateConfig,
 ) -> Result<(Vec<u32>, bool)> {
-    dense_stream(session, prompt, config, &mut |_| true)
+    let (tokens, used_gpu) = dense_stream(session, prompt, config, &mut |_| true)?;
+    Ok((without_stop_token(tokens, prompt.len(), config), used_gpu))
 }
 
 /// [`dense_turn`] that hands each generated token to `on_token` as it is
-/// chosen, the way `generate_with_cache_streaming` did: the stop token that
-/// ends the turn is never handed on, and `on_token` returning `false` ends
-/// the turn.
+/// chosen, the stop token that ends the turn included (#6570: serve counts it,
+/// as llama.cpp does), and returns it with the reply. `on_token` returning
+/// `false` ends the turn.
 ///
 /// # Errors
 /// As [`dense_turn`].
@@ -538,16 +539,14 @@ pub fn dense_stream<F: crate::session::ArchForward>(
     on_token: &mut dyn FnMut(u32) -> bool,
 ) -> Result<(Vec<u32>, bool)> {
     admit_dense_prompt(session, prompt)?;
-    let turn = session.generate(prompt, config, &mut |t| {
-        config.stop_tokens.contains(&t) || on_token(t)
-    })?;
-    Ok(without_stop_token(turn, prompt.len(), config))
+    let turn = session.generate(prompt, config, on_token)?;
+    Ok((turn.tokens, turn.used_gpu))
 }
 
-/// [`dense_turn`] that also records each generated token's logprobs, with
-/// the `top_n` most likely tokens of its step (#4971). The record of the stop
-/// token that ends the turn is dropped with the token, so there is exactly
-/// one record per token of the reply.
+/// [`dense_stream`] collected, with each generated token's logprobs and the
+/// `top_n` most likely tokens of its step (#4971). The stop token that ends
+/// the turn is in the reply with its record (#6570), so there is exactly one
+/// record per token of the reply.
 ///
 /// # Errors
 /// As [`dense_stream_with_logprobs`], and a turn whose records do not cover
@@ -580,8 +579,7 @@ pub fn dense_turn_with_logprobs<F: crate::session::ArchForward>(
 
 /// [`dense_stream`] that hands each generated token on together with the
 /// record of its logprobs and the `top_n` most likely tokens of its step
-/// (#4971). As in [`dense_stream`], the stop token that ends the turn is never
-/// handed on, so neither is its record.
+/// (#4971), the stop token that ends the turn included, as in [`dense_stream`].
 ///
 /// # Errors
 /// As [`dense_turn`], and a step the engine recorded nothing for: a token is
@@ -596,9 +594,6 @@ pub fn dense_stream_with_logprobs<F: crate::session::ArchForward>(
     admit_dense_prompt(session, prompt)?;
     let mut unrecorded = None;
     let turn = session.generate_with_logprobs(prompt, config, Some(top_n), &mut |t, record| {
-        if config.stop_tokens.contains(&t) {
-            return true;
-        }
         let Some(record) = record else {
             unrecorded = Some(t);
             return false;
@@ -611,7 +606,7 @@ pub fn dense_stream_with_logprobs<F: crate::session::ArchForward>(
             reason: format!("token {token} was generated without its logprobs (#4971)"),
         });
     }
-    Ok(without_stop_token(turn, prompt.len(), config))
+    Ok((turn.tokens, turn.used_gpu))
 }
 
 /// A prompt longer than the model's context keeps the error the old loops
@@ -630,14 +625,13 @@ fn admit_dense_prompt<F: crate::session::ArchForward>(
     Ok(())
 }
 
-/// The turn's prompt and reply without the stop token that ended it (the old
-/// loops never kept it; the engine does), and whether the GPU served it.
+/// A turn's prompt and reply without the stop token that ended it (the old
+/// loops never kept it; the engine does).
 fn without_stop_token(
-    turn: crate::session::Turn,
+    mut tokens: Vec<u32>,
     prompt_len: usize,
     config: &crate::gguf::QuantizedGenerateConfig,
-) -> (Vec<u32>, bool) {
-    let mut tokens = turn.tokens;
+) -> Vec<u32> {
     if tokens.len() > prompt_len
         && tokens
             .last()
@@ -645,7 +639,7 @@ fn without_stop_token(
     {
         tokens.pop();
     }
-    (tokens, turn.used_gpu)
+    tokens
 }
 
 /// Grow `cache` in place to `target` (what it holds stays held), or build a new one

@@ -88,7 +88,7 @@ fn greedy(max_tokens: usize, stop_tokens: Vec<u32>) -> QuantizedGenerateConfig {
 /// Temperature 0, four prompts (a single-token one, which prefills nothing),
 /// with and without a repetition penalty and with a stop token the answer
 /// reaches: the ported path sends exactly the pre-port tokens, streamed and
-/// bulk, and never sends the stop token.
+/// bulk, and then the stop token that ended the answer (#6570).
 #[test]
 fn single_request_is_token_identical_to_the_pre_port_loop() {
     let Some(mut model) = cuda_model() else {
@@ -116,7 +116,11 @@ fn single_request_is_token_identical_to_the_pre_port_loop() {
             ..greedy(24, Vec::new())
         };
         for config in [plain, greedy(24, vec![stop]), penalised] {
-            let want = pre_port(&mut model, prompt, &config);
+            let mut want = pre_port(&mut model, prompt, &config);
+            // #6570: the stop token the pre-port loop dropped is sent, last.
+            if config.stop_tokens.contains(&stop) {
+                want.push(Ok(stop));
+            }
             for non_streaming in [true, false] {
                 let got = scheduled(&mut model, prompt, &config, non_streaming);
                 assert_eq!(
@@ -124,9 +128,6 @@ fn single_request_is_token_identical_to_the_pre_port_loop() {
                     "prompt {prompt:?}, stop {:?}, penalty {}, non_streaming {non_streaming}",
                     config.stop_tokens, config.repeat_penalty
                 );
-                if config.stop_tokens.contains(&stop) {
-                    assert!(!got.contains(&Ok(stop)), "the stop token was sent");
-                }
                 compared += 1;
             }
         }

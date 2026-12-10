@@ -94,16 +94,21 @@ async fn live_quantized_stream_declares_live_and_carries_usage_on_terminal_chunk
         "the terminal chunk must carry usage:\n{terminal}"
     );
     // The deltas a client reassembles ARE the completion, so the count it is
-    // told must be the count it received.
+    // told must be the count it received, and the stop token that ended the
+    // reply, which is counted and has no delta (#6570).
     let delta_chunks = frames
         .iter()
         .filter(|f| f["choices"][0]["delta"]["content"].is_string())
         .count();
     assert_eq!(
+        terminal["choices"][0]["finish_reason"], "stop",
+        "control: the fixture's reply ends on its stop token:\n{terminal}"
+    );
+    assert_eq!(
         terminal["usage"]["completion_tokens"].as_u64(),
-        Some(delta_chunks as u64),
+        Some(delta_chunks as u64 + 1),
         "usage.completion_tokens must equal the deltas actually streamed \
-         ({delta_chunks}):\n{terminal}"
+         ({delta_chunks}) and the stop token:\n{terminal}"
     );
     assert_eq!(
         terminal["usage"]["total_tokens"].as_u64(),

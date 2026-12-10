@@ -158,6 +158,30 @@ async fn a_stream_carries_on_its_chunks_the_entries_of_the_same_reply_unstreamed
     }
 }
 
+/// #6570: with EOS honoured the fixture's reply is its stop token alone, which
+/// has its logprobs entry, streamed and not, as it is in `completion_tokens`.
+#[tokio::test]
+async fn the_stop_token_that_ends_a_reply_has_its_entry_6570() {
+    for stream in [false, true] {
+        let body = chat_body(&format!(r#","stream":{stream},"logprobs":true"#))
+            .replace(r#""ignore_eos":true"#, r#""ignore_eos":false"#);
+        let (status, body) = post(quantized_state(), CHAT, &body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chunks = if stream {
+            stream_chunks(&body)
+        } else {
+            vec![serde_json::from_str(&body).expect("chat reply is JSON")]
+        };
+        let entries: usize = chunks
+            .iter()
+            .filter_map(|c| c["choices"][0]["logprobs"]["content"].as_array())
+            .map(Vec::len)
+            .sum();
+        assert_eq!(entries, 1, "stream {stream}: {body}");
+        assert!(body.contains(r#""completion_tokens":1"#), "{body}");
+    }
+}
+
 #[tokio::test]
 async fn a_stream_without_logprobs_has_no_logprobs_key_on_any_chunk() {
     for chunk in stream_chunks_of("").await {

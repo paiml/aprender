@@ -149,7 +149,6 @@ async fn try_cuda_backend(
     {
         return Some(fail_response(state, StatusCode::NOT_IMPLEMENTED, reason));
     }
-    let max_tokens = q_config.max_tokens;
     let (sink, logprobs) = cuda_record_channel(request.logprobs_top_n());
 
     if request.stream {
@@ -185,10 +184,11 @@ async fn try_cuda_backend(
             sink.as_ref(),
         )
     };
-    let (token_ids, completion_tokens, response_text) = match generated {
+    let (token_ids, finish_budget, response_text) = match generated {
         Ok(g) => g,
         Err(r) => return Some(r),
     };
+    let completion_tokens = token_ids.len();
     // #4971: every record was sent ahead of its token, so all of them are here.
     // A token without its own fails the request.
     let logprobs = match logprobs
@@ -212,7 +212,7 @@ async fn try_cuda_backend(
         response_text,
         prompt_tokens,
         completion_tokens,
-        max_tokens,
+        finish_budget,
         request.stop.as_deref(),
         trace_level,
         latency,
@@ -240,6 +240,7 @@ fn cuda_streamed_reply(
     logprobs: Option<super::chat_logprobs::StreamLogprobs>,
 ) -> Response {
     let max_tokens = q_config.max_tokens;
+    let stop_tokens = q_config.stop_tokens.clone();
     let prompt_tokens = prompt_ids.len();
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<u32, String>>(16);
     // §3: the engine's return path for the server-measured phase split.
@@ -268,7 +269,7 @@ fn cuda_streamed_reply(
         state.metrics.clone(),
         start,
         max_tokens,
-        Vec::new(),
+        stop_tokens,
         prompt_tokens,
         Some(timing_rx),
         request.stop.as_deref(),
@@ -364,9 +365,9 @@ fn dispatch_cuda_stream(
 }
 
 /// `try_cuda_backend`'s non-streaming turn through the batch scheduler
-/// (realizr#211): submit, then collect every token. Returns
-/// `(tokens, completion_tokens, cleaned text)`. With `logprobs` (#4971) each
-/// token's record goes ahead of the token.
+/// (realizr#211): submit, then collect every token. Returns the reply as
+/// [`cuda_reply`] reads it. With `logprobs` (#4971) each token's record goes
+/// ahead of the token.
 #[cfg(feature = "cuda")]
 async fn cuda_batch_collect(
     state: &AppState,
@@ -380,6 +381,7 @@ async fn cuda_batch_collect(
     // Use batch scheduler: submit request and collect all tokens
     // realizr#212: capacity 512 for bulk-send after non-streaming generation
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<u32, String>>(512);
+    let (stop_tokens, max_tokens) = (q_config.stop_tokens.clone(), q_config.max_tokens);
     let batch_req = super::cuda_batch_scheduler::CudaBatchRequest {
         prompt_ids,
         config: q_config,
@@ -409,9 +411,22 @@ async fn cuda_batch_collect(
             Err(e) => return Err(fail_response(state, StatusCode::INTERNAL_SERVER_ERROR, e)),
         }
     }
-    let n = tokens.len();
-    let text = tokenizer.decode(&tokens).unwrap_or_else(|_| String::new());
-    Ok((tokens, n, clean_chat_output(&text)))
+    Ok(cuda_reply(tokens, &stop_tokens, max_tokens, tokenizer))
+}
+
+/// #6570: a collected reply: its tokens, the stop token that ended it
+/// included, the budget its finish is judged against, and its cleaned text.
+#[cfg(feature = "cuda")]
+fn cuda_reply(
+    tokens: Vec<u32>,
+    stop_tokens: &[u32],
+    max_tokens: usize,
+    tokenizer: &BPETokenizer,
+) -> (Vec<u32>, usize, String) {
+    let (text_ids, finish_budget) =
+        crate::api::openai_handlers::split_stop_token(&tokens, stop_tokens, max_tokens);
+    let text = tokenizer.decode(text_ids).unwrap_or_else(|_| String::new());
+    (tokens, finish_budget, clean_chat_output(&text))
 }
 
 /// `try_cuda_backend`'s non-streaming turn when no batch scheduler runs: the
@@ -438,9 +453,12 @@ fn cuda_direct_collect(
     };
     let _ = timing_tx.send(phase_split(&mut cuda_model, generate_start));
     let tokens: Vec<u32> = generated.iter().skip(prompt_tokens).copied().collect();
-    let n = tokens.len();
-    let text = tokenizer.decode(&tokens).unwrap_or_else(|_| String::new());
-    Ok((tokens, n, clean_chat_output(&text)))
+    Ok(cuda_reply(
+        tokens,
+        &q_config.stop_tokens,
+        q_config.max_tokens,
+        tokenizer,
+    ))
 }
 
 /// §3: pair the engine's prefill measurement with the decode remainder.
@@ -518,7 +536,7 @@ fn quantized_turn(
     config: &crate::gguf::QuantizedGenerateConfig,
     top_n: Option<usize>,
 ) -> crate::error::Result<QuantizedTurn> {
-    use crate::gguf::dense_session::{dense_turn, dense_turn_with_logprobs};
+    use crate::gguf::dense_session::{dense_stream, dense_turn_with_logprobs};
     if config.trace {
         return model
             .generate_with_cache(prompt, config)
@@ -526,7 +544,8 @@ fn quantized_turn(
     }
     let mut session = dense_cpu_session(model);
     match top_n {
-        None => dense_turn(&mut session, prompt, config).map(|(tokens, _)| (tokens, None)),
+        None => dense_stream(&mut session, prompt, config, &mut |_| true)
+            .map(|(tokens, _)| (tokens, None)),
         Some(n) => dense_turn_with_logprobs(&mut session, prompt, config, n)
             .map(|(tokens, steps)| (tokens, Some(steps))),
     }
@@ -635,6 +654,7 @@ fn try_quantized_backend(
         Err(e) => return Some(fail_response(state, crate::api::generation_error_status(&e), e)),
     };
 
+    let stop_tokens = q_config.stop_tokens.clone();
     if request.stream {
         let (rx, logprobs) = spawn_quantized_stream(
             Arc::clone(quantized_model),
@@ -651,7 +671,7 @@ fn try_quantized_backend(
             state.metrics.clone(),
             start,
             max_tokens,
-            Vec::new(),
+            stop_tokens,
             prompt_tokens,
             // The CPU quantized decode loop does not separate prefill from
             // decode, so §3 timings are absent rather than zero.
@@ -677,7 +697,9 @@ fn try_quantized_backend(
 
     let token_ids: Vec<u32> = generated.iter().skip(prompt_tokens).copied().collect();
     let completion_tokens = token_ids.len();
-    let text = match tokenizer.decode(&token_ids) {
+    let (text_ids, finish_budget) =
+        crate::api::openai_handlers::split_stop_token(&token_ids, &stop_tokens, max_tokens);
+    let text = match tokenizer.decode(text_ids) {
         Ok(t) => clean_chat_output(&t),
         Err(e) => return Some(fail_response(state, StatusCode::INTERNAL_SERVER_ERROR, e)),
     };
@@ -690,7 +712,7 @@ fn try_quantized_backend(
         text,
         prompt_tokens,
         completion_tokens,
-        max_tokens,
+        finish_budget,
         request.stop.as_deref(),
         trace_level,
         latency,

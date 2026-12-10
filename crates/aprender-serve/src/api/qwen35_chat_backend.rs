@@ -494,6 +494,7 @@ async fn qwen35_batched(
             (Some(sink), None, Some(collected))
         },
     };
+    let stop_tokens = turn.gen_config.stop_tokens.clone();
     let batch_req = super::cuda_batch_scheduler::CudaBatchRequest {
         prompt_ids: turn.input_ids,
         config: turn.gen_config,
@@ -520,7 +521,7 @@ async fn qwen35_batched(
             state.metrics.clone(),
             start,
             turn.budget,
-            Vec::new(),
+            stop_tokens,
             prompt_token_count,
             Some(timing_rx),
             request.stop.as_deref(),
@@ -543,7 +544,12 @@ async fn qwen35_batched(
         }
     }
     let completion_tokens = tokens.len();
-    let response_text = clean_chat_output(&turn.mapped.model.decode(&tokens));
+    let (text_ids, finish_budget) = crate::api::openai_handlers::split_stop_token(
+        &tokens,
+        &stop_tokens,
+        turn.budget,
+    );
+    let response_text = clean_chat_output(&turn.mapped.model.decode(text_ids));
     // Every record went ahead of its token, so all are here once the tokens are.
     let logprobs = collected.as_mut().map(|records| {
         let mut steps = Vec::new();
@@ -565,7 +571,7 @@ async fn qwen35_batched(
         response_text,
         prompt_token_count,
         completion_tokens,
-        turn.budget,
+        finish_budget,
         request.stop.as_deref(),
         (None, None, None),
         request.tools.as_deref(),

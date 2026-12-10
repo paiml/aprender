@@ -410,6 +410,7 @@ async fn try_cuda_gguf_completions(
     // realizr#212: non_streaming flag tells scheduler to accumulate + bulk-send.
     let (token_tx, mut token_rx) = tokio::sync::mpsc::channel::<Result<u32, String>>(max_tokens + 1);
 
+    let stop_tokens = q_config.stop_tokens.clone();
     let batch_req = CudaBatchRequest {
         prompt_ids,
         config: q_config,
@@ -444,8 +445,11 @@ async fn try_cuda_gguf_completions(
     }
 
     let completion_tokens = output_tokens.len();
+    // #6570: the stop token is counted above and never text.
+    let (text_ids, max_tokens) =
+        crate::api::openai_handlers::split_stop_token(&output_tokens, &stop_tokens, max_tokens);
     let text = tokenizer
-        .decode(&output_tokens)
+        .decode(text_ids)
         .map_err(|e| rerr(state, StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     state.metrics.record_success(completion_tokens, start.elapsed());

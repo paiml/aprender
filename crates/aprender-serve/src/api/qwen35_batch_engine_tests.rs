@@ -415,6 +415,38 @@ fn sampled_requests_batch_and_draw_what_their_seeded_solo_turns_draw() {
     eprintln!("[#5312] m=4 sampled: 4 requests x {STEPS} tokens equal their seeded solo turns");
 }
 
+/// FALSIFY (#6570): a reply that ends on a stop token sends that token last,
+/// served alone or in a batch of m = 4, as llama.cpp does.
+#[test]
+#[serial_test::serial]
+fn a_reply_sends_the_stop_token_that_ends_it_6570() {
+    let Some(s) = scheduler() else {
+        return;
+    };
+    let full: Vec<Vec<u32>> = solo(s.tx(), None).into_iter().map(|r| r.0).collect();
+    let stop = full[0][STEPS / 2];
+    let want: Vec<Vec<u32>> = full
+        .iter()
+        .map(|t| match t.iter().position(|&id| id == stop) {
+            Some(at) => t[..=at].to_vec(),
+            None => t.clone(),
+        })
+        .collect();
+    let stopped = QuantizedGenerateConfig {
+        stop_tokens: vec![stop],
+        ..greedy()
+    };
+    for (i, want) in want.iter().enumerate() {
+        let got = band_with(s.tx(), &[PROMPTS[i]], None, &stopped).remove(0).0;
+        assert_eq!(&got, want, "request {i} alone");
+    }
+    let together = band_with(s.tx(), &PROMPTS, None, &stopped);
+    assert_eq!(s.counter.peak_in_flight(), 4, "one batch of m = 4");
+    for (i, (got, _)) in together.iter().enumerate() {
+        assert_eq!(got, &want[i], "request {i} in the batch");
+    }
+}
+
 /// FALSIFY (#8025 QM-01): a cold batch scheduler receiving m = 4 concurrent
 /// requests FIRST (with no prior solo request to bind the CUDA context on the
 /// scheduler thread) must bind the context, prefill on GPU with 0 refused, and

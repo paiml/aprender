@@ -206,10 +206,10 @@ fn dense_turn_keeps_the_old_context_error() {
     );
 }
 
-/// Streaming hands on every generated token but the stop, exactly the tokens
-/// the turn returns past the prompt.
+/// Streaming hands on every generated token, the stop token that ends the turn
+/// included (#6570), exactly the tokens the turn returns past the prompt.
 #[test]
-fn dense_stream_never_hands_on_the_stop_token() {
+fn dense_stream_hands_on_the_stop_token_last_6570() {
     let model = model();
     let prompt = [2, 4, 6];
     let unstopped = model
@@ -220,9 +220,10 @@ fn dense_stream_never_hands_on_the_stop_token() {
         stop_tokens: vec![stop],
         ..gen(8)
     };
-    let want = model
+    let mut want = model
         .generate_with_cache(&prompt, &cfg)
         .expect("reference loop");
+    want.push(stop);
     let mut seen = Vec::new();
     let mut session = DenseSession::new(DenseForward::cpu(Arc::clone(&model)));
     let (tokens, _) = dense_stream(&mut session, &prompt, &cfg, &mut |t| {
@@ -231,7 +232,7 @@ fn dense_stream_never_hands_on_the_stop_token() {
     })
     .expect("dense stream");
     assert_eq!(tokens, want);
-    assert_eq!(seen, want[prompt.len()..], "the stop token was streamed");
+    assert_eq!(seen, want[prompt.len()..], "the tokens streamed");
 }
 
 /// A sink that stops (the client went away) ends the turn there.

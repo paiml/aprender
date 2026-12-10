@@ -202,14 +202,8 @@ impl BatchedDecodeState {
             }
 
             let next_token = token_ids[slot_idx];
-            // #4971: the record goes ahead of its token, as on the m=1 path; a
-            // stop token is never sent, so neither is its record.
+            // #4971: the record goes ahead of its token, as on the m=1 path.
             let record = self.records[slot_idx].take();
-
-            if self.configs[slot_idx].stop_tokens.contains(&next_token) {
-                self.done[slot_idx] = true;
-                continue;
-            }
 
             self.sequences[slot_idx].push(next_token);
 
@@ -217,7 +211,10 @@ impl BatchedDecodeState {
                 (recorder.on_record)(record);
             }
 
-            if !self.on_tokens[slot_idx](next_token) {
+            // #6570: the stop token is sent and counted like the rest, then
+            // ends the slot, as on the m=1 path.
+            let stopped = self.configs[slot_idx].stop_tokens.contains(&next_token);
+            if !self.on_tokens[slot_idx](next_token) || stopped {
                 self.done[slot_idx] = true;
                 continue;
             }
@@ -1417,5 +1414,86 @@ mod pmat810_multi_prompt_guard_tests {
             assert!(!p.multi_prompt_prefill_allowed(), "cc={cc}");
             assert_eq!(p.prefill_path().reason, "env=0");
         }
+    }
+}
+
+#[cfg(test)]
+mod stop_token_6570_tests {
+    use super::{BatchedDecodeState, SlotRecorder};
+    use crate::gguf::{logprobs::StepLogprobs, QuantizedGenerateConfig};
+    use std::sync::{Arc, Mutex};
+
+    /// What one slot was sent, in order: `(is a logprobs record, token)`.
+    type Sent = Arc<Mutex<Vec<(bool, u32)>>>;
+
+    /// Two slots that stop on token 7, both recording their logprobs.
+    fn two_slots() -> (BatchedDecodeState, [Sent; 2]) {
+        let sent: [Sent; 2] = Default::default();
+        let config = QuantizedGenerateConfig {
+            max_tokens: 8,
+            stop_tokens: vec![7],
+            ..Default::default()
+        };
+        let state = BatchedDecodeState {
+            m: 2,
+            max_kv_slots: 2,
+            max_tokens_max: 8,
+            gen_idx: 0,
+            hidden_dim: 0,
+            intermediate_dim: 0,
+            num_layers: 0,
+            vocab_size: 8,
+            eps: 0.0,
+            prompts: vec![vec![1]; 2],
+            configs: vec![config; 2],
+            on_tokens: sent
+                .iter()
+                .map(|s| {
+                    let s = Arc::clone(s);
+                    Box::new(move |t| {
+                        s.lock().expect("sent").push((false, t));
+                        true
+                    }) as Box<dyn FnMut(u32) -> bool + Send>
+                })
+                .collect(),
+            sequences: vec![vec![1]; 2],
+            positions: vec![0; 2],
+            last_tokens: vec![1; 2],
+            done: vec![false; 2],
+            embed_buf: Vec::new(),
+            pos_buf: Vec::new(),
+            recorders: sent
+                .iter()
+                .map(|s| {
+                    let s = Arc::clone(s);
+                    Some(SlotRecorder {
+                        top_n: 0,
+                        on_record: Box::new(move |r: StepLogprobs| {
+                            s.lock().expect("sent").push((true, r.chosen));
+                        }),
+                    })
+                })
+                .collect(),
+            records: vec![None, None],
+        };
+        (state, sent)
+    }
+
+    /// #6570: the stop token goes out once, after its record, and ends its
+    /// slot; the other slot goes on.
+    #[test]
+    fn a_slots_stop_token_is_sent_with_its_record_then_ends_it_6570() {
+        let (mut state, sent) = two_slots();
+        for tokens in [[5, 5], [7, 6], [7, 7]] {
+            state.record(&tokens, &[0.0; 16]);
+            state.distribute_tokens(&tokens);
+        }
+        let both = |tokens: &[u32]| -> Vec<(bool, u32)> {
+            tokens.iter().flat_map(|&t| [(true, t), (false, t)]).collect()
+        };
+        assert_eq!(*sent[0].lock().expect("sent"), both(&[5, 7]));
+        assert_eq!(*sent[1].lock().expect("sent"), both(&[5, 6, 7]));
+        assert_eq!(state.sequences, [vec![1, 5, 7], vec![1, 5, 6, 7]]);
+        assert!(state.all_done());
     }
 }

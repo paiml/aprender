@@ -141,11 +141,55 @@ async fn a_stop_under_budget_is_stop() {
         let (status, body) = chat(quantized_state(prompt + 6), 1000, stream, false).await;
         assert_eq!(status, StatusCode::OK, "stream={stream}: {body}");
         assert!(
-            body.contains(r#""completion_tokens":0"#),
-            "control: the fixture must stop on its first pick: {body}"
+            body.contains(r#""completion_tokens":1"#),
+            "control: the fixture must stop on its first pick, and the stop token \
+             is counted (#6570): {body}"
         );
         assert!(body.contains(r#""finish_reason":"stop""#), "stream={stream}: {body}");
         assert!(!body.contains(r#""finish_reason":"length""#), "stream={stream}: {body}");
+    }
+}
+
+/// [`quantized_state`] whose token 0, the greedy pick and the EOS, has a text
+/// of its own, so that a reply it leaks into is not empty.
+fn worded_state() -> AppState {
+    let vocab = [" zero", "<unk>"].map(str::to_string).into_iter();
+    let vocab = vocab.chain((0..254).map(|i| format!("word{i}"))).collect();
+    let tokenizer = crate::tokenizer::BPETokenizer::new(vocab, vec![], "<unk>");
+    let mut state = quantized_state(512);
+    state.tokenizer = Some(std::sync::Arc::new(tokenizer.expect("tokenizer")));
+    state
+}
+
+/// The reply's text, from a JSON body or from an SSE body's deltas.
+fn text_of(body: &str) -> String {
+    body.lines()
+        .filter_map(|l| serde_json::from_str(l.strip_prefix("data: ").unwrap_or(l)).ok())
+        .filter_map(|v: serde_json::Value| {
+            let choice = &v["choices"][0];
+            let text = choice["message"]["content"].as_str();
+            text.or(choice["delta"]["content"].as_str()).map(str::to_string)
+        })
+        .collect()
+}
+
+/// #6570, as llama.cpp: a stop token that spends the whole budget still ends
+/// the reply `stop`, and it is counted and never text. The same budget with EOS
+/// ignored, the control, spends the same token as text and is cut: `length`.
+#[tokio::test]
+async fn a_stop_token_that_spends_the_budget_is_stop_and_never_text_6570() {
+    for stream in [false, true] {
+        for (ignore_eos, finish) in [(false, "stop"), (true, "length")] {
+            let (status, body) = chat(worded_state(), 1, stream, ignore_eos).await;
+            let case = format!("stream={stream} ignore_eos={ignore_eos}: {body}");
+            assert_eq!(status, StatusCode::OK, "{case}");
+            assert!(body.contains(r#""completion_tokens":1"#), "{case}");
+            assert!(
+                body.contains(&format!(r#""finish_reason":"{finish}""#)),
+                "{case}"
+            );
+            assert_eq!(text_of(&body).is_empty(), !ignore_eos, "{case}");
+        }
     }
 }
 

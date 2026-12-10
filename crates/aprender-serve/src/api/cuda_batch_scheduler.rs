@@ -177,9 +177,9 @@ fn generate_single_request_inner(cuda_model: &mut OwnedQuantizedModelCuda, req: 
     let mut session = crate::session::Session::new(
         crate::gguf::dense_session_borrowed::BorrowedCudaForward::new(cuda_model),
     );
-    // `dense_stream` never hands on the stop token that ends the turn, as the
-    // pre-port loop checked it before emitting; with logprobs (#4971) each
-    // token's record goes to the handler ahead of the token.
+    // The stop token that ends the turn is sent too, for the handler to count
+    // (#6570); with logprobs (#4971) each token's record goes to the handler
+    // ahead of the token.
     let (prompt, config, logprobs) = (&req.prompt_ids, &req.config, req.logprobs.as_ref());
     if req.non_streaming {
         let mut tokens = Vec::new();
