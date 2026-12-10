@@ -1,0 +1,71 @@
+{
+  "apr": {
+    "version": "0.76.1",
+    "sha": "846ea8ca1dc342ccd653da09b2bc80fa5ddd5b9b",
+    "binary_sha256": "85b2a9e12bc84cd52add61209d7e73ed9eb703c3dbad51f5a3d1db14730cbfc4",
+    "build": "cargo build --release --features cuda --bin apr -j 16",
+    "serve_env": "CUDA_MAX_BATCH=1 CUDA_BATCH_WINDOW_MS=0",
+    "scheduler_line": "[PMAT-044] Batch scheduler started: max_batch=1, window=0ms"
+  },
+  "model": {
+    "file": "Qwen3.5-4B-Q4_K_M.gguf",
+    "gguf_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+  },
+  "host": "gx10-a5b5 (NVIDIA GB10, aarch64, driver 590.48.01)",
+  "llamacpp": {
+    "version": "b13119 (d26407674)"
+  },
+  "ollama": {
+    "version": "0.40.21"
+  },
+  "date": "2026-12-09",
+  "scores_cell": false,
+  "why_not": "the contract scores S1(a) and S2-S5 on the lambda-labs RTX 4090; this host is gx10, so this receipt scores no cell and the cell stays NOT_MEASURED",
+  "row": "SP-11",
+  "method": "turn 1 = 1032 prompt tokens; turn 2 appends the reply and a question (1063 tokens); streaming TTFT, 5 sessions, client clock",
+  "ttft_bound": 0.5,
+  "runs": [
+    {
+      "run": 1,
+      "ttft_turn1_us": 502473,
+      "ttft_turn2_us": 207635,
+      "ratio": 0.413226183297411,
+      "log_turn1": "[qwen35] batched prefill: 1025 tokens in 398 ms (2577 tok/s, chunk 1025 rows, attention cuBLAS f32, from position 0)\n[qwen35] batched prefill: 7 tokens in 62 ms (112 tok/s, chunk 1032 rows, attention cuBLAS f32, from position 1025)",
+      "log_turn2": "[qwen35] batched prefill: 31 tokens in 99 ms (313 tok/s, chunk 1056 rows, attention cuBLAS f32, from position 1025)\n[qwen35] batched prefill: 7 tokens in 64 ms (110 tok/s, chunk 1063 rows, attention cuBLAS f32, from position 1056)"
+    },
+    {
+      "run": 2,
+      "ttft_turn1_us": 483876,
+      "ttft_turn2_us": 174543,
+      "ratio": 0.3607184485281353,
+      "log_turn1": "[qwen35] batched prefill: 1025 tokens in 376 ms (2726 tok/s, chunk 1025 rows, attention cuBLAS f32, from position 0)\n[qwen35] batched prefill: 7 tokens in 65 ms (107 tok/s, chunk 1032 rows, attention cuBLAS f32, from position 1025)",
+      "log_turn2": "[qwen35] batched prefill: 31 tokens in 68 ms (454 tok/s, chunk 1056 rows, attention cuBLAS f32, from position 1025)\n[qwen35] batched prefill: 7 tokens in 65 ms (108 tok/s, chunk 1063 rows, attention cuBLAS f32, from position 1056)"
+    },
+    {
+      "run": 3,
+      "ttft_turn1_us": 475956,
+      "ttft_turn2_us": 172510,
+      "ratio": 0.3624494701190866,
+      "log_turn1": "[qwen35] batched prefill: 1025 tokens in 371 ms (2762 tok/s, chunk 1025 rows, attention cuBLAS f32, from position 0)\n[qwen35] batched prefill: 7 tokens in 63 ms (112 tok/s, chunk 1032 rows, attention cuBLAS f32, from position 1025)",
+      "log_turn2": "[qwen35] batched prefill: 31 tokens in 68 ms (455 tok/s, chunk 1056 rows, attention cuBLAS f32, from position 1025)\n[qwen35] batched prefill: 7 tokens in 62 ms (113 tok/s, chunk 1063 rows, attention cuBLAS f32, from position 1056)"
+    },
+    {
+      "run": 4,
+      "ttft_turn1_us": 481356,
+      "ttft_turn2_us": 179346,
+      "ratio": 0.37258494752324683,
+      "log_turn1": "[qwen35] batched prefill: 1025 tokens in 376 ms (2725 tok/s, chunk 1025 rows, attention cuBLAS f32, from position 0)\n[qwen35] batched prefill: 7 tokens in 63 ms (111 tok/s, chunk 1032 rows, attention cuBLAS f32, from position 1025)",
+      "log_turn2": "[qwen35] batched prefill: 31 tokens in 69 ms (449 tok/s, chunk 1056 rows, attention cuBLAS f32, from position 1025)\n[qwen35] batched prefill: 7 tokens in 65 ms (108 tok/s, chunk 1063 rows, attention cuBLAS f32, from position 1056)"
+    },
+    {
+      "run": 5,
+      "ttft_turn1_us": 494287,
+      "ttft_turn2_us": 183202,
+      "ratio": 0.3706389203033865,
+      "log_turn1": "[qwen35] batched prefill: 1025 tokens in 389 ms (2638 tok/s, chunk 1025 rows, attention cuBLAS f32, from position 0)\n[qwen35] batched prefill: 7 tokens in 65 ms (108 tok/s, chunk 1032 rows, attention cuBLAS f32, from position 1025)",
+      "log_turn2": "[qwen35] batched prefill: 31 tokens in 71 ms (436 tok/s, chunk 1056 rows, attention cuBLAS f32, from position 1025)\n[qwen35] batched prefill: 7 tokens in 65 ms (108 tok/s, chunk 1063 rows, attention cuBLAS f32, from position 1056)"
+    }
+  ],
+  "ratio_max": 0.413226183297411,
+  "log_note": "no line says prefix-cache hit; the evidence is turn 2 prefilling 31 tokens from position 1025 instead of 1056 from 0"
+}

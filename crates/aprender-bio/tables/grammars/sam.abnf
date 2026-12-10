@@ -1,0 +1,150 @@
+; sam.abnf: SAM v1.6 grammar (BIO-SAM-001), APR-BIO-NB-001 Part I section 8.2.
+; Reader: crates/aprender-bio/src/sam.rs. A violation is reported as BIO_ERR_<rule>
+; with the 1-based line and 1-based column, 0 when the whole line is at fault
+; (sam.rs:290-311).
+; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every semantic_rules id below
+; has an input that this grammar accepts and the reader refuses with BIO_ERR_<id>. Each
+; statement below about the reader is tested there; "tested" names the input.
+; Round-trip equivalence (BIO-RT-001): the parsed header lines and records are equal. The
+; reader accepts integers with leading zeros (tested with FLAG 007) and a leading plus on
+; TLEN and on i values (tested with TLEN +5 and NM:i:+5).
+; Narrowing: all header text is printable ASCII here. The reader also accepts UTF-8 in
+; @CO text and in DS of @SQ, @RG and @PG and in CL of @PG (each tested with U+00E9), and
+; refuses it in the SN of @SQ (tested).
+; Narrowing: this grammar writes LF after every line. The reader also accepts a
+; missing final LF at end of file (tested for a header line and for an alignment line).
+; The reader treats a line that starts with "@" as a header line (tested: a line whose
+; qname is "@r" is refused as BIO_ERR_SAM_INVALID_HEADER_TYPE). A qname has no "@" in this
+; grammar (qname-char), and the reader refuses "a@b" as BIO_ERR_SAM_INVALID_QNAME
+; (tested), so no alignment-line matches a header-line (also tested by the no-overlap test).
+; Header checks the reader makes and this grammar does not encode, which no rule below
+; lists (each tested): the value patterns of VN, SO and LN, a repeated SN, a repeated @RG
+; ID and an unknown PP of @PG.
+; Not encoded here, and refused by the reader as the semantic rules below.
+; RFC 7405: %s"..." is case-sensitive. SAM keywords and CIGAR operations use it.
+;
+; semantic_rules:
+;   - id: SAM_CIGAR_SEQ_LENGTH
+;     fields: cigar, seq
+;     predicate: sum_equal
+;     message: with neither CIGAR nor SEQ equal to *, the query-consuming CIGAR lengths (M I S = X) do not sum to the SEQ length
+;     fixture: 5M with SEQ of length 4
+;   - id: SAM_SEQ_QUAL_LENGTH
+;     fields: seq, qual
+;     predicate: length_equal
+;     message: the QUAL length differs from the SEQ length
+;     fixture: SEQ ACGT with QUAL of length 3
+;   - id: SAM_UNKNOWN_REFERENCE
+;     fields: rname, rnext, @SQ SN
+;     predicate: declared_in_header
+;     message: when the header has an @SQ line, RNAME or RNEXT is not a declared reference
+;     fixture: chr9 when only chr1 is declared
+;   - id: SAM_UNKNOWN_READ_GROUP
+;     fields: RG tag, @RG ID
+;     predicate: declared_in_header
+;     message: when the header has an @RG line, the RG tag is not a Z value naming a declared ID
+;     fixture: RG:Z:missing
+;   - id: SAM_UNKNOWN_PROGRAM
+;     fields: PG tag, @PG ID
+;     predicate: declared_in_header
+;     message: when the header has a @PG line, the PG tag is not a Z value naming a declared ID
+;     fixture: PG:Z:missing
+;   - id: SAM_INVALID_TAG_VALUE
+;     fields: opt-type, opt-value
+;     predicate: value_of_declared_type
+;     message: the value does not match its TYPE letter
+;     fixture: NM:i:abc
+;   - id: SAM_DUPLICATE_TAG
+;     fields: opt-field
+;     predicate: unique
+;     message: an optional tag appears twice on one alignment line
+;     fixture: NM:i:1 twice
+;   - id: SAM_HD_NOT_FIRST
+;     fields: header-line
+;     predicate: handwritten
+;     message: an @HD line appears after another header line
+;     fixture: an @SQ line followed by an @HD line
+;   - id: SAM_MISSING_HEADER_TAG
+;     fields: header-field
+;     predicate: handwritten
+;     message: an @SQ line has no SN or no LN, an @HD line has no VN, or an @RG or @PG line has no ID
+;     fixture: an @SQ line with LN only
+;   - id: SAM_DUPLICATE_HEADER_TAG
+;     fields: header-field
+;     predicate: unique
+;     message: a tag appears twice on one header line
+;     fixture: an @HD line with VN twice
+;   - id: SAM_INVALID_CLIP
+;     fields: cigar
+;     predicate: handwritten
+;     message: H is not at either end, or S is not next to an end
+;     fixture: 2M1H2M
+;   - id: SAM_INVALID_CIGAR
+;     fields: cigar
+;     predicate: handwritten
+;     message: a CIGAR operation length is 0 or above 2^28-1
+;     fixture: 0M
+;   - id: SAM_QUAL_WITHOUT_SEQ
+;     fields: seq, qual
+;     predicate: handwritten
+;     message: QUAL is given while SEQ is *
+;     fixture: SEQ * with QUAL IIII
+;   - id: SAM_INVALID_FLAG
+;     fields: flag
+;     predicate: handwritten
+;     message: FLAG does not fit an unsigned 16-bit integer
+;     fixture: FLAG 65536
+;   - id: SAM_INVALID_POS
+;     fields: pos
+;     predicate: handwritten
+;     message: POS is above 2147483647
+;     fixture: POS 2147483648
+;   - id: SAM_INVALID_MAPQ
+;     fields: mapq
+;     predicate: handwritten
+;     message: MAPQ does not fit an unsigned 8-bit integer
+;     fixture: MAPQ 256
+;   - id: SAM_INVALID_PNEXT
+;     fields: pnext
+;     predicate: handwritten
+;     message: PNEXT is above 2147483647
+;     fixture: PNEXT 2147483648
+;   - id: SAM_INVALID_TLEN
+;     fields: tlen
+;     predicate: handwritten
+;     message: TLEN is outside the signed 32-bit range [-2147483647, 2147483647]
+;     fixture: TLEN -2147483648, one below the lower bound; the bounds themselves are
+;     accepted (tested: TLEN -2147483647 and 2147483647, POS and PNEXT 2147483647)
+
+sam-file        = *( header-line LF ) *( alignment-line LF )
+header-line     = hd-line / sq-line / rg-line / pg-line / co-line
+hd-line         = %s"@HD" 1*( HTAB header-field )
+sq-line         = %s"@SQ" 1*( HTAB header-field )
+rg-line         = %s"@RG" 1*( HTAB header-field )
+pg-line         = %s"@PG" 1*( HTAB header-field )
+co-line         = %s"@CO" HTAB comment
+comment         = *( HTAB / %x20-7E )
+header-field    = ALPHA alnum ":" 1*%x20-7E
+alnum           = ALPHA / DIGIT
+
+alignment-line  = qname HTAB flag HTAB rname HTAB pos HTAB mapq HTAB cigar HTAB rnext
+    HTAB pnext HTAB tlen HTAB seq HTAB qual *( HTAB opt-field )
+qname           = "*" / 1*254qname-char
+qname-char      = %x21-3F / %x41-7E
+flag            = 1*DIGIT
+rname           = "*" / refname
+refname         = refname-start *refname-char
+refname-start   = ALPHA / DIGIT / "!" / "#" / "$" / "%" / "&" / "+" / "." / "/" / ":" / ";" / "?" / "@" / "^" / "_" / "|" / "~" / "-"
+refname-char    = refname-start / "*" / "="
+pos             = 1*DIGIT
+mapq            = 1*DIGIT
+cigar           = "*" / 1*( 1*DIGIT cigar-op )
+cigar-op        = %s"M" / %s"I" / %s"D" / %s"N" / %s"S" / %s"H" / %s"P" / %s"=" / %s"X"
+rnext           = "*" / "=" / refname
+pnext           = 1*DIGIT
+tlen            = [ "+" / "-" ] 1*DIGIT
+seq             = "*" / 1*( ALPHA / "=" / "." )
+qual            = "*" / 1*%x21-7E
+opt-field       = ALPHA alnum ":" opt-type ":" opt-value
+opt-type        = %s"A" / %s"i" / %s"f" / %s"Z" / %s"H" / %s"B"
+opt-value       = *%x20-7E

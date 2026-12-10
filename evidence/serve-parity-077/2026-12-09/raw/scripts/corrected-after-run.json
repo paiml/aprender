@@ -1,0 +1,35 @@
+{
+  "note": "The .sh files here were corrected after the run, in review of PR #8393. The corrected scripts have NOT been run against a server; every number in these receipts came from the as-run text, kept in commit 4745abfe342a19bcab82eb7d34289589b96a9e9c with the sha256 values below.",
+  "as_run_sha256": {
+    "lib.sh": "0f5b555a74d2da3f2056f8da14ac02c623ff4c67a05c1e4f4886cdef7f1b4220",
+    "sp00.sh": "aa9d98921bc7cfaeb173018a80dbf01778574024a3c1ef31a3f71e18751a298e",
+    "sp02.sh": "4bd589fc0d183b3631e88b8bae583a0856d63563291eefd07daece6cdb4a026e",
+    "sp10.sh": "044c18dd4425cc20dbdbe89ff9c4eb5e6dfc573325fd5cb16f0b50549140858e",
+    "sp1x.sh": "1f7a272486a26d2083cb0b71ac7d0ead88020ba48d96a84313d7bfc24c91a4ac"
+  },
+  "faults": [
+    {
+      "fault": "lib.sh stream() printed '0 0 0' when a request gave no content, so a failed turn 2 read as ratio 0 and met the 0.5 bound",
+      "now": "not_measured, and sp00.sh and sp1x.sh exit 2",
+      "recorded_runs_affected": 0,
+      "checked": "sp00/runs.jsonl has 30 rows, smallest ttft_us 83648; sp1x/sp11.jsonl has 5 rows, smallest turn-2 TTFT 172510 us"
+    },
+    {
+      "fault": "sp10.sh compared serial waves with the serial wave: 48 of the 192 rows in sp10/same.jsonl (r1-c1 with itself, r2-c1 and r3-c1)",
+      "now": "c=4, 8 and 16 only",
+      "recorded_runs_affected": "the published count: 192 of 192 is now 144 of 144, recounted from the texts in sp10/outputs.jsonl. sp10/same.jsonl is left as the run wrote it"
+    },
+    {
+      "fault": "sp10.sh, sp02.sh and sp1x.sh could call two failed replies equal (null==null, []==[]), and no script stopped when a server did not start",
+      "now": "not_measured, exit 2",
+      "recorded_runs_affected": 0,
+      "checked": "no empty text in the 192 rows of sp10/outputs.jsonl; no empty id list in the 20 rows of sp02/pairs.jsonl. The token ids behind sp10/ids.jsonl were not stored, so that file cannot be rechecked"
+    },
+    {
+      "fault": "sp00.sh, sp02.sh, sp10.sh and sp1x.sh left variables unquoted on 16 curl lines (bashrs SEC002), which failed scripts/check_bashrs_gate.sh on main after PR #8393 merged",
+      "now": "the URLs, request files, output files and redirections on those lines are quoted; nothing else on them changed",
+      "recorded_runs_affected": 0,
+      "checked": "quoting only, made after PR #8393; the as-run text and its sha256 values above are unchanged"
+    }
+  ]
+}

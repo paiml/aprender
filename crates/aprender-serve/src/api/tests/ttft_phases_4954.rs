@@ -67,6 +67,26 @@ fn the_base_request_reports_each_phase_once() {
     }
 }
 
+/// #6570: a session turn's reused prompt tokens reach `timings.cache_n`.
+#[test]
+fn a_turns_reused_tokens_are_the_cached_count() {
+    let start = Instant::now();
+    let turn = crate::session::Turn {
+        tokens: vec![1, 2, 3, 4, 5],
+        reused: 3,
+        used_gpu: false,
+        context_capped: false,
+        prefill_started: start,
+        prefill_ended: start + Duration::from_millis(40),
+    };
+    let t = PhaseTimings::from_turn(&turn, start + Duration::from_millis(240))
+        .to_timings(4, 1)
+        .expect("both phases marked");
+    assert_eq!(t.cache_n, Some(3));
+    assert!(close(Some(t.prompt_ms), Some(40.0)), "{t:?}");
+    assert!(close(Some(t.predicted_ms), Some(200.0)), "{t:?}");
+}
+
 /// The §9 falsifier. A delay in a phase shifts every later edge by the same
 /// amount, so only that phase's field may grow, by exactly the delay.
 #[test]

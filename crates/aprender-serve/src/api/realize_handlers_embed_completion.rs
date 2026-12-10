@@ -89,6 +89,13 @@ enum EmbedBackend {
     /// which likewise leaves `quantized_model` empty.
     #[cfg(feature = "gpu")]
     Cached(std::sync::Arc<crate::gguf::OwnedQuantizedModelCachedSync>),
+    /// SP-14: the Qwen3.5 hybrid, which leaves every backend above empty
+    /// (`with_qwen35_session`). Its host copy's CPU forward answers, on a GPU
+    /// server too, without waiting for a generation that holds the session.
+    Qwen35(
+        std::sync::Arc<super::Qwen35Served>,
+        std::sync::Arc<crate::gguf::MappedGGUFModel>,
+    ),
 }
 
 /// SP-14: read the CUDA wrapper without failing on a poisoned lock.
@@ -115,6 +122,7 @@ impl EmbedBackend {
             Self::Cuda(m) => read_cuda(m).model().config.hidden_dim,
             #[cfg(feature = "gpu")]
             Self::Cached(m) => m.model().config.hidden_dim,
+            Self::Qwen35(served, _) => served.host.base.config.hidden_dim,
         }
     }
 
@@ -131,14 +139,74 @@ impl EmbedBackend {
             Self::Cuda(m) => read_cuda(m).model().forward_hidden_states(token_ids),
             #[cfg(feature = "gpu")]
             Self::Cached(m) => m.model().forward_hidden_states(token_ids),
+            Self::Qwen35(served, _) => {
+                crate::gguf::forward_qwen35::qwen35_check_context(
+                    token_ids.len(),
+                    served.context_length,
+                )?;
+                served.host.forward_hidden_states(token_ids)
+            },
         }
+    }
+
+    /// `text` as this backend's tokens. The Qwen3.5 state's `tokenizer` has no
+    /// merges (it only decodes), so the hybrid's text goes through the GGUF's own.
+    fn encode(
+        &self,
+        text: &str,
+        tokenizer: &crate::tokenizer::BPETokenizer,
+    ) -> Result<Vec<u32>, RErr> {
+        match self {
+            Self::Qwen35(_, mapped) => gguf_tokens(&mapped.model, text),
+            _ => Ok(tokenizer.encode(text)),
+        }
+    }
+}
+
+/// `text` as the GGUF's own tokens. A GGUF that cannot encode (it has no
+/// vocabulary) is a server fault: 500, never "the input is empty".
+fn gguf_tokens(model: &crate::gguf::GGUFModel, text: &str) -> Result<Vec<u32>, RErr> {
+    model.encode(text).ok_or_else(|| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                error: "The loaded GGUF's tokenizer cannot encode text".to_string(),
+            }),
+        )
+    })
+}
+
+#[cfg(test)]
+mod gguf_tokens_tests {
+    use super::{gguf_tokens, StatusCode};
+    use crate::gguf::{test_factory::GGUFBuilder, GGUFModel};
+
+    #[test]
+    fn a_gguf_that_cannot_encode_is_a_server_error() {
+        let bytes = GGUFBuilder::new().architecture("qwen35").build();
+        let model = GGUFModel::from_bytes(&bytes).expect("gguf");
+        let (status, body) = gguf_tokens(&model, "hello").expect_err("no vocabulary");
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!body.error.contains("empty"), "{}", body.error);
+    }
+
+    #[test]
+    fn a_gguf_that_can_encode_gives_its_tokens() {
+        let bytes = GGUFBuilder::new()
+            .architecture("llama")
+            .add_string("tokenizer.ggml.model", "llama")
+            .add_string_array("tokenizer.ggml.tokens", &["<unk>", "hell", "o", "▁", "▁hell"])
+            .build();
+        let model = GGUFModel::from_bytes(&bytes).expect("gguf");
+        let tokens = gguf_tokens(&model, "hello").ok().expect("encodes");
+        assert!(!tokens.is_empty());
     }
 }
 
 /// The single-model backend resident in `state`, if any.
 ///
 /// Order: CPU quantized GGUF, CUDA GGUF (SP-14), cached-scheduler GGUF (SP-14),
-/// then the f32 `AprTransformer`. Only one of these is populated by any
+/// the Qwen3.5 hybrid, then the f32 `AprTransformer`. Only one of these is populated by any
 /// `AppState` constructor, so the order only matters for hand-built states.
 fn resident_embed_backend(state: &AppState) -> Option<EmbedBackend> {
     if let Some(quantized) = state.quantized_model() {
@@ -151,6 +219,9 @@ fn resident_embed_backend(state: &AppState) -> Option<EmbedBackend> {
     #[cfg(feature = "gpu")]
     if let Some(cached) = state.cached_model() {
         return Some(EmbedBackend::Cached(cached.clone()));
+    }
+    if let (Some(served), Some(mapped)) = (state.qwen35_session(), state.mapped_gguf_model()) {
+        return Some(EmbedBackend::Qwen35(served, mapped));
     }
     state
         .apr_transformer()
@@ -235,7 +306,7 @@ pub(super) fn embed_inputs(
     let mut prompt_tokens = 0usize;
 
     for (index, text) in inputs.iter().enumerate() {
-        let token_ids = tokenizer.encode(text);
+        let token_ids = backend.encode(text, &tokenizer)?;
         if token_ids.is_empty() {
             return Err((
                 StatusCode::BAD_REQUEST,

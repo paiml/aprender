@@ -198,8 +198,7 @@ fn qwen4_exp_mtp_safetensors_convert_refuses_mtp_tensors_by_name() {
         "mtp.norm.weight",
     ]);
     let msg = SafetensorsToAprConverter::convert_from_source(&with_mtp, &config)
-        .err()
-        .expect("must refuse")
+        .expect_err("must refuse")
         .to_string();
     assert!(msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
     assert!(
@@ -209,8 +208,7 @@ fn qwen4_exp_mtp_safetensors_convert_refuses_mtp_tensors_by_name() {
     // Without mtp.* the forward refusal still fires, without the MTP id.
     let trunk = src(&["model.embed_tokens.weight"]);
     let msg = SafetensorsToAprConverter::convert_from_source(&trunk, &config)
-        .err()
-        .expect("must refuse")
+        .expect_err("must refuse")
         .to_string();
     assert!(!msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
     assert!(msg.contains("qwen4_exp"), "{msg}");

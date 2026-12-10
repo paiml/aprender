@@ -62,7 +62,7 @@ apr **loses** speed in these **specific, narrow** cases (not a blanket concessio
 
 | Speed loss (narrow case) | Result | Note |
 |--------------------------|--------|------|
-| **llama.cpp** single-request c=1 decode | llama.cpp ~1.55× faster (431 vs 277 tok/s, RTX 4090) | This is *llama.cpp*, not Ollama; against Ollama on the same host apr is at **parity** (1.015–1.109×), not ahead — the 1.371× win previously cited here is withdrawn |
+| **llama.cpp** single-request c=1 decode | llama.cpp ~1.55× faster (175.3 vs 113.2 tok/s, 7B Q4_K_M, RTX 4090, 2026-08-25; `evidence/parity-http/findings.json`) | Measured on apr 0.64, not since. The 431 vs 277 tok/s previously cited here is [withdrawn](#withdrawn-beats). This is *llama.cpp*, not Ollama; against Ollama on the same host apr is at **parity** (1.015–1.109×), not ahead — the 1.371× win previously cited here is withdrawn |
 | **7B-Q4K on GB10 Blackwell** | ~12 tok/s (bandwidth-bound; DP4A path degraded) | Memory-wall + degraded DP4A on Blackwell, not a kernel-design loss |
 | **Short-prompt one-shot wall-clock vs Ollama** | apr CLI ~2.7–3.9 s fixed startup vs Ollama's resident daemon | Decode-rate beat is steady-state; one-shot startup is a separate, scoped comparison (see Pillar 4) |
 | **PCA fit_transform vs sklearn** | apr ~18.6× *slower* | sklearn delegates to LAPACK-SVD; apr's decomposition is unoptimized |
@@ -130,7 +130,7 @@ named** set of losses — not a blanket speed concession. See
 |------|--------|--------|------|
 | **GPU decode throughput vs Ollama** | tok/s ratio (RTX-4090 sm_89) | 🟰 **PARITY (no-collapse floor)** — apr **1.015–1.109×** ollama, same qwen2.5-coder-1.5b Q4_K_M GGUF, same host. Gate = apr median-of-7 ≥ ollama median **× 0.90** (`beat_threshold: 0.9000`). That is a floor against collapse, **not** a win — a green run proves apr did not fall off a cliff, nothing more. ⛔ The prior **1.371× WON claim is WITHDRAWN** (see below) | manual/GPU gate (no NVIDIA CI runner) · `beat_ollama_decode_throughput_speed` · `beat-ollama-decode-throughput-speed-v1` |
 | **Fail-closed correctness** (headline correctness) | broken-artifact classes rejected | ✅ **WON** — apr rejects **10/10** semantically-broken tensor classes (zero/NaN/Inf/L2~0/constant/shape) fail-closed; **llama.cpp accepts** the same (measured: zeroed-ffn GGUF → `apr validate` ✗ FAIL, `llama-cli` 0 errors + ran it) | CI `beat_fail_closed_garbage` · `apr-fail-closed-garbage-beat-v1` |
-| **llama.cpp** single-request c=1 decode | tok/s ratio (RTX-4090) | ⚖️ **NARROW LOSS** — llama.cpp ~1.55× *faster* (431 vs 277 tok/s) at concurrency=1; this is *llama.cpp*, not Ollama, against which apr measures at parity (1.015–1.109×) | — |
+| **llama.cpp** single-request c=1 decode | tok/s ratio (RTX-4090) | ⚖️ **NARROW LOSS** — llama.cpp ~1.55× *faster* (175.3 vs 113.2 tok/s, 7B Q4_K_M, 2026-08-25; `evidence/parity-http/findings.json`) at concurrency=1; this is *llama.cpp*, not Ollama, against which apr measures at parity (1.015–1.109×) | — |
 | 7B-Q4K decode on GB10 Blackwell | tok/s | ⚖️ **NARROW LOSS** — ~12 tok/s (bandwidth-bound; DP4A path degraded on Blackwell) | — |
 | Short-prompt one-shot wall-clock vs Ollama | end-to-end seconds | ⚖️ **NARROW LOSS** — apr CLI ~2.7–3.9 s fixed startup vs Ollama's resident daemon (separate from the steady-state decode beat above) | — |
 
@@ -276,6 +276,18 @@ measures **20.3 tok/s**, because `HwDp4a` fails the F2 first-token cosine floor
 correctness), not two. Restoring a ≥1.10× GPU decode win is tracked separately; until
 a re-measurement supports it, no GPU decode win over Ollama on sm_89 may be published
 here.
+
+### ⛔ llama.cpp c=1 decode — "431 vs 277 tok/s" (WITHDRAWN 2026-12-10)
+
+| | |
+|---|---|
+| **Claimed** | llama.cpp ~1.55× faster at c=1 (**431 vs 277** tok/s, RTX 4090), with no model, date or source |
+| **Replaced by** | llama.cpp ~1.55× faster (**175.3 vs 113.2** tok/s, so apr is 0.646× llama.cpp) |
+| **Receipt** | `evidence/parity-http/findings.json` (`FINAL_quiet_box_parity`); raw runs `evidence/parity-http/lambda-apr.json` and `evidence/parity-http/lambda-llamacpp.json` |
+| **Measured on** | 2026-08-25, RTX 4090 (sm_89), qwen2.5-coder-7b-instruct Q4_K_M, 102 prompt / 128 output tokens, streaming, median of 3 runs; the receipt names the llama.cpp commit |
+
+The loss stands and the ratio is the same; only the two speeds are withdrawn, because no
+receipt for them was found. The replacement is an apr 0.64 measurement, not a current one.
 
 ## Beat infrastructure (PMAT-741)
 

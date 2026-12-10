@@ -1,51 +1,33 @@
-# refusal-codes.yaml: a PARTIAL table of refusal codes (BIO-REFUSE-001).
-# Readers and writers emit them as BIO_ERR_<code>.
+# refusal-codes.yaml: the refusal codes of crates/aprender-bio (BIO-REFUSE-001).
+# Readers, writers and kernels emit them as BIO_ERR_<code>.
 #
-# Coverage: a row exists for some of the codes of the SAM, FASTA, FASTQ, GFF3 and VCF
-#        sources and for one BGZF code. BED has a row for every code its source emits.
-#        The codes those sources emit WITHOUT a row are listed by name in the in-crate
-#        test (the *_UNLISTED constants in crates/aprender-bio/src/lib.rs, module
-#        refusal_registry_tests). BAM, BAI, BCF, TBI, CSI and GZI are not scanned and
-#        have no rows. A code missing from this table is unlisted, not nonexistent.
-#
-# What the in-crate test checks, and all it checks about this file:
-#   - Every row has the six keys below, a unique code, the prefix of its format, and
-#     an exit_code of 4, 12 or 15.
-#   - status: implemented = the code appears as a whole token in a string literal of
-#     the format's source file (optionally after BIO_ERR_), outside comments and
-#     outside #[cfg(test)] mod blocks. That is name presence in code that can emit the
-#     code. It does not show the code is reachable.
-#   - status: planned = no such string literal exists. The test fails if one appears.
-#   - For each scanned format, every code the source emits has a row or is named in
-#     that format's *_UNLISTED constant, and every *_UNLISTED entry is emitted and has
-#     no row. A new code in a source, or a row for an unlisted one, fails the test
-#     until both sides agree.
-#   - BED only: the test runs one planted defect per BED row through bed::parse or
-#     bed::format_bed and checks the BIO_ERR_<code> in the error text, and runs the
-#     precedence cases below.
-# The reason and planted_defect text of every non-BED row is descriptive. The test
-# only requires it to be present, so treat it as a note and not as a checked claim.
+# What the in-crate tests check about this file:
+#   crates/aprender-bio/src/refusal_registry_tests.rs, ROW SHAPE:
+#   - Every row has exactly the six keys below, none repeated, none empty.
+#   - status is implemented or planned.
+#   - exit_code is 4, 12 or 15.
+#   - The test names the row (its code) and the key at fault when a row is wrong.
+#   crates/aprender-bio/src/refusal_source_tests.rs, CODE VERSUS SOURCE:
+#   - Every code in a string literal of non-test source has an implemented row here.
+#   - Every implemented row's code is such a literal in the source file that
+#     format_or_kernel names: src/<format_or_kernel>.rs, except gff3 = src/gff.rs.
+#     A code that several files share has one row, under one of them.
+#   - A planned row's code is in no source file, and no code has two rows.
+#   - Every semantic rule id in tables/grammars/*.abnf has an implemented row, except
+#     the fai ids, which are FaiError variants and not BIO_ERR_ codes.
+# They do NOT check that a code is reachable: a literal in dead code counts. The reason
+# and planted_defect text is descriptive and unexecuted; treat it as a note, not a
+# checked claim.
 #
 # exit_code is the value this table declares: 4 = a grammar, layout or semantic
-#        violation, 15 = a stated constraint refuses the input (writer refusals,
-#        unsupported version), 12 = BED_UNSUPPORTED_COLUMNS. 12 and 15 are mapping
-#        choices inferred from the spec, not values it states per code. The test checks
-#        only that the value is one of 4, 12, 15 (4 and 12 equal cli_ops
-#        EXIT_INPUT_UNUSABLE and EXIT_REFUSED; 15 has no source constant). The value is
-#        NOT what `apr bio` returns: cli_ops reports EXIT_INPUT_UNUSABLE (4) for every
-#        parse or write error of these formats, including the 12 and 15 rows.
-#
-# BED precedence (executed by bed_precedence_follows_the_order_the_header_states): where
-#        several of the BED rules named here match one input, bed::parse reports the
-#        first of these.
-#        1. A carriage return inside a line: BED_FIELD_WHITESPACE.
-#        2. A byte-order mark anywhere in the line: BED_FIELD_BOM.
-#        3. On a header line (#, track, browser), a control character, including a
-#           vertical tab or form feed: BED_FIELD_CONTROL.
-#        4. Per field of a data line: BED_EMPTY_FIELD, then BED_FIELD_WHITESPACE, then
-#           BED_FIELD_CONTROL.
+#        violation, 12 = a construct or request apr bio knows and does not accept,
+#        15 = a stated constraint refuses the input (writer refusals, unsupported
+#        version). 12 and 15 are mapping choices inferred from the spec, not values it
+#        states per code. The test ties 4 and 12 to cli_ops EXIT_INPUT_UNUSABLE and
+#        EXIT_REFUSED; 15 has no source constant, so this table is its only
+#        definition. No test here relates these values to what `apr bio` returns.
 codes:
-  # ---- SAM (crates/aprender-bio/src/sam.rs), partial ----
+  # ---- SAM ----
   - code: SAM_CIGAR_SEQ_LENGTH
     format_or_kernel: sam
     exit_code: 4
@@ -92,8 +74,8 @@ codes:
     format_or_kernel: sam
     exit_code: 4
     status: implemented
-    reason: optional tag name is not two characters starting with a letter
-    planted_defect: tag name 1X
+    reason: an optional field does not have the form TAG:TYPE:VALUE with a two-character tag
+    planted_defect: an optional field NM with no colon
   - code: SAM_DUPLICATE_TAG
     format_or_kernel: sam
     exit_code: 4
@@ -130,22 +112,304 @@ codes:
     status: implemented
     reason: "writer refusal: rendered SAM parses back to different records"
     planted_defect: a Z tag value that changes on reparse
+  - code: SAM_CR
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: a line contains a carriage return
+    planted_defect: a CRLF line ending
+  - code: SAM_BOM
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: a line contains a byte-order mark
+    planted_defect: a BOM before @HD
+  - code: SAM_EMPTY_LINE
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: a line is empty
+    planted_defect: two newlines in a row
+  - code: SAM_FIELD_CONTROL
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: an @CO comment holds a control character other than a tab
+    planted_defect: U+0001 in an @CO line
+  - code: SAM_EMPTY_FIELD
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: a header field or alignment column is empty
+    planted_defect: two adjacent tabs
+  - code: SAM_HEADER_AFTER_ALIGNMENT
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: a header line follows an alignment line
+    planted_defect: an @CO line after the first record
+  - code: SAM_INVALID_HEADER_LINE
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: an @CO line has no tab after the record type
+    planted_defect: a bare @CO line
+  - code: SAM_INVALID_HEADER_TYPE
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the header record type is not @HD, @SQ, @RG, @PG or @CO
+    planted_defect: an @XX line
+  - code: SAM_INVALID_HEADER_FIELD
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: a header field is not TAG:VALUE with allowed characters
+    planted_defect: an @SQ field SNchr1
+  - code: SAM_DUPLICATE_HEADER_TAG
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: a header line carries the same tag twice
+    planted_defect: an @SQ line with two LN fields
+  - code: SAM_MISSING_HEADER_TAG
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: a header line lacks a required tag
+    planted_defect: an @SQ line without LN
+  - code: SAM_INVALID_HD_VERSION
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the @HD VN value is not digits, a dot and digits
+    planted_defect: VN:1
+  - code: SAM_INVALID_SORT_ORDER
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the @HD SO value is not in the SAM list
+    planted_defect: SO:sorted
+  - code: SAM_INVALID_GROUP_ORDER
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the @HD GO value is not in the SAM list
+    planted_defect: GO:all
+  - code: SAM_INVALID_SUB_SORT
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the @HD SS value does not match the SAM pattern
+    planted_defect: SS:unknown:x
+  - code: SAM_INVALID_REFERENCE_NAME
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: an @SQ SN value is not a legal reference name
+    planted_defect: SN:*chr1
+  - code: SAM_INVALID_REFERENCE_LENGTH
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: an @SQ LN value is not an integer in 1 to 2147483647
+    planted_defect: LN:0
+  - code: SAM_INVALID_TOPOLOGY
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: an @SQ TP value is not linear or circular
+    planted_defect: TP:round
+  - code: SAM_INVALID_ALTERNATE_NAME
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: an @SQ AN value is not a comma-separated list of reference names
+    planted_defect: AN:a,,b
+  - code: SAM_INVALID_ALTERNATE_LOCUS
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: an @SQ AH value is neither * nor made of reference-name characters
+    planted_defect: AH:a,b
+  - code: SAM_INVALID_PLATFORM
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: an @RG PL value is not in the SAM platform list
+    planted_defect: PL:ACME
+  - code: SAM_INVALID_FLOW_ORDER
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: an @RG FO value is neither * nor IUPAC base letters
+    planted_defect: FO:XYZ
+  - code: SAM_DUPLICATE_REFERENCE
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: a reference name or alternative name is declared twice
+    planted_defect: two @SQ lines with SN:chr1
+  - code: SAM_DUPLICATE_READ_GROUP
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: two @RG lines have the same ID
+    planted_defect: ID:rg1 on two @RG lines
+  - code: SAM_DUPLICATE_PROGRAM
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: two @PG lines have the same ID
+    planted_defect: ID:pg1 on two @PG lines
+  - code: SAM_UNKNOWN_PREVIOUS_PROGRAM
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: an @PG PP value names a program not declared by @PG
+    planted_defect: PP:missing with no matching @PG ID
+  - code: SAM_PROGRAM_CHAIN_LOOP
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the @PG PP links form a loop
+    planted_defect: an @PG line whose PP is its own ID
+  - code: SAM_COLUMN_COUNT
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: an alignment line has fewer than 11 columns
+    planted_defect: a record with 10 columns
+  - code: SAM_INVALID_QNAME
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the QNAME column is not a valid query name
+    planted_defect: a QNAME that contains a space
+  - code: SAM_INVALID_FLAG
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: FLAG is not an unsigned 16-bit integer
+    planted_defect: FLAG 65536
+  - code: SAM_INVALID_RNAME
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the RNAME column is not a valid reference name
+    planted_defect: RNAME =chr1
+  - code: SAM_INVALID_POS
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: POS is not an integer in 0 to 2147483647
+    planted_defect: POS -1
+  - code: SAM_INVALID_MAPQ
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: MAPQ is not an unsigned 8-bit integer
+    planted_defect: MAPQ 256
+  - code: SAM_INVALID_CIGAR
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the CIGAR column is not a valid CIGAR string
+    planted_defect: CIGAR 0M
+  - code: SAM_INVALID_RNEXT
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the RNEXT column is not a valid reference name
+    planted_defect: RNEXT *chr1
+  - code: SAM_INVALID_PNEXT
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: PNEXT is not an integer in 0 to 2147483647
+    planted_defect: PNEXT -1
+  - code: SAM_INVALID_SEQ
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the SEQ column holds a character outside the SAM set
+    planted_defect: SEQ AC-G
+  - code: SAM_INVALID_QUAL
+    format_or_kernel: sam
+    exit_code: 4
+    status: implemented
+    reason: the QUAL column is not a valid Phred+33 string
+    planted_defect: a QUAL with a space
 
-  # ---- FASTA (crates/aprender-bio/src/fasta.rs), partial ----
+  # ---- FASTA ----
   - code: FASTA_LINE_WIDTH
     format_or_kernel: fasta
     exit_code: 15
     status: implemented
-    reason: "writer refusal: a sequence line is wider than the configured width"
-    planted_defect: a 61-column line with width 60
+    reason: "writer refusal: the requested line width is zero"
+    planted_defect: a writer call with line width 0
   - code: FASTA_EMPTY_DESCRIPTION
     format_or_kernel: fasta
     exit_code: 15
     status: implemented
-    reason: "writer refusal: a header has a separator and an empty description"
-    planted_defect: "\"> name \" with a trailing space and no description"
+    reason: "writer refusal: a record has a description that is present but empty"
+    planted_defect: a record whose description is an empty string
+  - code: FASTA_BOM
+    format_or_kernel: fasta
+    exit_code: 4
+    status: implemented
+    reason: the text contains a byte-order mark
+    planted_defect: a BOM before the first header
+  - code: FASTA_HEADER_EXPECTED
+    format_or_kernel: fasta
+    exit_code: 4
+    status: implemented
+    reason: text appears before the first header line
+    planted_defect: a file that starts with ACGT
+  - code: FASTA_EMPTY_HEADER
+    format_or_kernel: fasta
+    exit_code: 4
+    status: implemented
+    reason: a header line has no name
+    planted_defect: a bare > line
+  - code: FASTA_EMPTY_SEQUENCE
+    format_or_kernel: fasta
+    exit_code: 4
+    status: implemented
+    reason: a header has no sequence (the writer refuses an empty sequence too)
+    planted_defect: two header lines in a row
+  - code: FASTA_EMPTY_LINE
+    format_or_kernel: fasta
+    exit_code: 4
+    status: implemented
+    reason: a blank line appears inside the file
+    planted_defect: a blank line between two sequence lines
+  - code: FASTA_WHITESPACE
+    format_or_kernel: fasta
+    exit_code: 4
+    status: implemented
+    reason: a line contains a tab or carriage return, a sequence contains a space, or a header has a leading or trailing space
+    planted_defect: a sequence line AC GT
+  - code: FASTA_CONTROL_BYTE
+    format_or_kernel: fasta
+    exit_code: 4
+    status: implemented
+    reason: a line contains a control byte
+    planted_defect: U+0001 in a header
+  - code: FASTA_NON_ASCII
+    format_or_kernel: fasta
+    exit_code: 4
+    status: implemented
+    reason: a line contains a non-ASCII character
+    planted_defect: U+00E9 in a header
+  - code: FASTA_SEQUENCE_BYTE
+    format_or_kernel: fasta
+    exit_code: 4
+    status: implemented
+    reason: a sequence byte is not a letter, * or -
+    planted_defect: a sequence line AC1T
 
-  # ---- FASTQ (crates/aprender-bio/src/fastq.rs), partial ----
+  # ---- FASTQ ----
   - code: FASTQ_LENGTH_MISMATCH
     format_or_kernel: fastq
     exit_code: 4
@@ -158,8 +422,56 @@ codes:
     status: implemented
     reason: the third line is neither a bare + nor + followed by the header name
     planted_defect: "+other after @r1 (or - in place of +)"
+  - code: FASTQ_BOM
+    format_or_kernel: fastq
+    exit_code: 4
+    status: implemented
+    reason: the text contains a byte-order mark
+    planted_defect: a BOM before the first header
+  - code: FASTQ_RECORD_LINES
+    format_or_kernel: fastq
+    exit_code: 4
+    status: implemented
+    reason: the line count is not a multiple of four
+    planted_defect: a record without its quality line
+  - code: FASTQ_HEADER
+    format_or_kernel: fastq
+    exit_code: 4
+    status: implemented
+    reason: the first line of a record does not start with @
+    planted_defect: a record that starts with >r1
+  - code: FASTQ_EMPTY_FIELD
+    format_or_kernel: fastq
+    exit_code: 4
+    status: implemented
+    reason: a name, sequence or quality line is empty
+    planted_defect: an empty sequence line
+  - code: FASTQ_WHITESPACE
+    format_or_kernel: fastq
+    exit_code: 4
+    status: implemented
+    reason: a field contains whitespace
+    planted_defect: a tab in the sequence line
+  - code: FASTQ_CONTROL_BYTE
+    format_or_kernel: fastq
+    exit_code: 4
+    status: implemented
+    reason: a field contains a control byte
+    planted_defect: U+0001 in the header
+  - code: FASTQ_NON_ASCII
+    format_or_kernel: fastq
+    exit_code: 4
+    status: implemented
+    reason: a field contains a non-ASCII character
+    planted_defect: U+00E9 in the header
+  - code: FASTQ_SEQUENCE_BYTE
+    format_or_kernel: fastq
+    exit_code: 4
+    status: implemented
+    reason: a sequence byte is not a letter
+    planted_defect: a sequence line AC1T
 
-  # ---- GFF3 (crates/aprender-bio/src/gff.rs), partial ----
+  # ---- GFF3 ----
   - code: GFF_END_BEFORE_START
     format_or_kernel: gff3
     exit_code: 4
@@ -190,8 +502,128 @@ codes:
     status: implemented
     reason: a second gff-version directive appears after the first line
     planted_defect: "a second ##gff-version 3 line"
+  - code: GFF_VERSION_MISSING
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: the first line is not a gff-version directive
+    planted_defect: a file that starts with a feature line
+  - code: GFF_UNSUPPORTED_VERSION
+    format_or_kernel: gff3
+    exit_code: 15
+    status: implemented
+    reason: the gff-version is not 3, 3.N or 3.N.N
+    planted_defect: a gff-version 2 directive
+  - code: GFF_CR
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: a line contains a carriage return
+    planted_defect: a CRLF line ending
+  - code: GFF_BOM
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: a line contains a byte-order mark
+    planted_defect: a BOM on the first line
+  - code: GFF_EMPTY_LINE
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: a line is empty
+    planted_defect: two newlines in a row
+  - code: GFF_FIELD_CONTROL
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: a column, comment or directive contains a control character
+    planted_defect: U+0001 in a comment
+  - code: GFF_FIELD_WHITESPACE
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: one of columns 1 to 8 contains whitespace
+    planted_defect: a seqid of chr 1
+  - code: GFF_NON_ASCII
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: one of columns 1 to 8 contains a non-ASCII character
+    planted_defect: U+00E9 in the seqid
+  - code: GFF_EMPTY_FIELD
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: a column is empty
+    planted_defect: two adjacent tabs
+  - code: GFF_COLUMN_COUNT
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: a feature line does not have nine columns
+    planted_defect: a feature line with eight columns
+  - code: GFF_INVALID_DIRECTIVE
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: a directive name is empty or has a character outside letters, digits, dash, underscore and dot
+    planted_defect: a directive named !x
+  - code: GFF_FASTA_UNSUPPORTED
+    format_or_kernel: gff3
+    exit_code: 12
+    status: implemented
+    reason: the file holds a FASTA directive, which this reader does not accept
+    planted_defect: a FASTA directive after the features
+  - code: GFF_INVALID_SEQID
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: the seqid starts with >
+    planted_defect: a seqid of >chr1
+  - code: GFF_INVALID_TYPE
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: the feature type is a dot
+    planted_defect: a type column of .
+  - code: GFF_INVALID_SCORE
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: the score is neither a dot nor a finite decimal number
+    planted_defect: a score of nan
+  - code: GFF_INVALID_STRAND
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: the strand is not +, -, . or ?
+    planted_defect: strand x
+  - code: GFF_INVALID_PHASE
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: the phase is not 0, 1, 2 or .
+    planted_defect: phase 3
+  - code: GFF_INVALID_ATTRIBUTE
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: column 9 is not a list of tag=value pairs with valid escapes
+    planted_defect: an attribute ID with no =
+  - code: GFF_DUPLICATE_ATTRIBUTE
+    format_or_kernel: gff3
+    exit_code: 4
+    status: implemented
+    reason: the same attribute tag appears twice on one line
+    planted_defect: ID=a;ID=b
+  - code: GFF_NOT_ROUNDTRIP
+    format_or_kernel: gff3
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: rendered GFF3 parses back to a different value"
+    planted_defect: "a comment that starts with # in the value to write"
 
-  # ---- VCF (crates/aprender-bio/src/vcf.rs), partial ----
+  # ---- VCF ----
   - code: VCF_COLUMN_COUNT
     format_or_kernel: vcf
     exit_code: 4
@@ -240,8 +672,164 @@ codes:
     status: planned
     reason: spec 8.2 names BIO_ERR_VCF_VERSION_UNSUPPORTED; the source emits VCF_UNSUPPORTED_VERSION (the row above). Reconcile the name in a follow-up, do not implement both
     planted_defect: a VCFv4.4 header
+  - code: VCF_FILEFORMAT_MISSING
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: the first line is not a fileformat line
+    planted_defect: an empty file
+  - code: VCF_DUPLICATE_FILEFORMAT
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: a second fileformat line appears
+    planted_defect: two fileformat lines
+  - code: VCF_HEADER_MISSING
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: "no #CHROM line comes before the first record or the end of the file"
+    planted_defect: a file with only a fileformat line
+  - code: VCF_HEADER_COLUMNS
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: "the #CHROM line does not hold the expected columns"
+    planted_defect: "a #CHROM line without INFO"
+  - code: VCF_MISPLACED_HEADER
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: "a line that starts with # follows the #CHROM line"
+    planted_defect: a meta line after the first record
+  - code: VCF_INVALID_META
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: a meta line is not key=value
+    planted_defect: a meta line without =
+  - code: VCF_CR
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: a line contains a carriage return
+    planted_defect: a CRLF line ending
+  - code: VCF_BOM
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: a line contains a byte-order mark
+    planted_defect: a BOM on the first line
+  - code: VCF_EMPTY_LINE
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: a line is empty
+    planted_defect: two newlines in a row
+  - code: VCF_FIELD_CONTROL
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: a field or meta line contains a control character
+    planted_defect: U+0001 in a meta line
+  - code: VCF_FIELD_WHITESPACE
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: a field contains whitespace
+    planted_defect: a space in the ID column
+  - code: VCF_NON_ASCII
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: a field contains a non-ASCII character
+    planted_defect: U+00E9 in the CHROM column
+  - code: VCF_EMPTY_FIELD
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: a field is empty
+    planted_defect: two adjacent tabs
+  - code: VCF_INVALID_POS
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: POS is not an unsigned 64-bit integer
+    planted_defect: POS -1
+  - code: VCF_INVALID_ID
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: the ID list has an empty or missing item
+    planted_defect: ID a;;b
+  - code: VCF_DUPLICATE_ID
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: the ID list names the same id twice
+    planted_defect: ID rs1;rs1
+  - code: VCF_INVALID_REF
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: REF holds a byte other than A, C, G, T or N
+    planted_defect: REF R
+  - code: VCF_INVALID_ALT
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: an ALT item is not a base string, * or a symbolic allele
+    planted_defect: ALT <>
+  - code: VCF_DUPLICATE_ALT
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: the ALT list names the same allele twice
+    planted_defect: ALT A,A
+  - code: VCF_INVALID_QUAL
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: QUAL is neither a dot nor a finite unsigned decimal number
+    planted_defect: QUAL -1
+  - code: VCF_DUPLICATE_FILTER
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: the FILTER list names the same code twice
+    planted_defect: FILTER q10;q10
+  - code: VCF_INVALID_INFO
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: the INFO column is not a valid entry list
+    planted_defect: an INFO of ;
+  - code: VCF_DUPLICATE_INFO
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: the INFO list names the same key twice
+    planted_defect: INFO DP=1;DP=2
+  - code: VCF_DUPLICATE_FORMAT
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: the FORMAT list names the same key twice
+    planted_defect: FORMAT GT:GT
+  - code: VCF_INVALID_SAMPLE
+    format_or_kernel: vcf
+    exit_code: 4
+    status: implemented
+    reason: a sample column has an empty value
+    planted_defect: "a sample of 0/1: with FORMAT GT:DP"
+  - code: VCF_NOT_ROUNDTRIP
+    format_or_kernel: vcf
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: rendered VCF parses back to a different value"
+    planted_defect: a record value that changes on reparse
 
-  # ---- BED (crates/aprender-bio/src/bed.rs), every code the source emits ----
+  # ---- BED ----
   - code: BED_END_BEFORE_START
     format_or_kernel: bed
     exit_code: 4
@@ -258,7 +846,7 @@ codes:
     format_or_kernel: bed
     exit_code: 4
     status: implemented
-    reason: a line has 1, 2 or more than 12 columns, or a 3-column and a 6-column record are mixed (the writer refuses mixed widths too)
+    reason: a line has 1, 2 or more than 12 columns, or a 3-column and a 6-column record are mixed (the writer refuses mixed widths too), or bed12::parse read a line that does not have 12 columns
     planted_defect: a BED3 line followed by a BED6 line
   - code: BED_FIELD_WHITESPACE
     format_or_kernel: bed
@@ -290,12 +878,50 @@ codes:
     status: implemented
     reason: a coordinate is not ASCII digits only, or does not fit an unsigned 64-bit integer
     planted_defect: a start of +5
+  # ---- BAI building ---- (here, between BED rows, so that open branches merge cleanly)
+  - code: BAI_BAM
+    format_or_kernel: bai_build
+    exit_code: 4
+    status: implemented
+    reason: the file to index is not a readable BAM
+    planted_defect: a file that is not BGZF
+  - code: BAI_UNSORTED
+    format_or_kernel: bai_build
+    exit_code: 4
+    status: implemented
+    reason: the reads are not sorted by reference, then position
+    planted_defect: a read at position 4 after a read at position 5
+  - code: BAI_NO_POSITION
+    format_or_kernel: bai_build
+    exit_code: 4
+    status: implemented
+    reason: a read has a reference but no position
+    planted_defect: a read on reference 0 at position -1
+  - code: BAI_BEYOND_LIMIT
+    format_or_kernel: bai_build
+    exit_code: 15
+    status: implemented
+    reason: a read reaches past 2^29 bases, the BAI limit
+    planted_defect: a read that ends at base 536870913
   - code: BED_STRAND
     format_or_kernel: bed
     exit_code: 4
     status: implemented
     reason: a BED6 strand is not +, - or .
     planted_defect: strand x
+  # ---- CSI building ---- (here, between BED rows, so that open branches merge cleanly)
+  - code: CSI_READS
+    format_or_kernel: csi_build
+    exit_code: 4
+    status: implemented
+    reason: the file to index is not a BAM whose reads are in order and have positions
+    planted_defect: a read at position 4 after a read at position 5
+  - code: CSI_BEYOND_SPAN
+    format_or_kernel: csi_build
+    exit_code: 15
+    status: implemented
+    reason: a read reaches past the bins, which cover the header's longest reference
+    planted_defect: a read that ends at base 131073 with min_shift 14 and a longest reference of 100 bases
   - code: BED_RESERVED_CHROM
     format_or_kernel: bed
     exit_code: 15
@@ -306,13 +932,1015 @@ codes:
     format_or_kernel: bed
     exit_code: 12
     status: implemented
-    reason: a line has 4, 5 or 7 to 12 columns
+    reason: a line has 4, 5 or 7 to 12 columns (bed::parse; bed12::parse reads 12)
     planted_defect: a BED4 line
 
-  # ---- BGZF (crates/aprender-bio/src/bgzf.rs), one row ----
+  # ---- BED12: these, and the BED rows. An item of a block list is a field and a coordinate ----
+  - code: BED_THICK_RANGE
+    format_or_kernel: bed12
+    exit_code: 4
+    status: implemented
+    reason: not start <= thickStart <= thickEnd <= end
+    planted_defect: a thickEnd of 5001 in a record that ends at 5000
+  - code: BED_ITEM_RGB
+    format_or_kernel: bed12
+    exit_code: 4
+    status: implemented
+    reason: itemRgb is neither 0 nor three comma-separated integers from 0 to 255
+    planted_defect: itemRgb 0,0,256
+  - code: BED_BLOCK_COUNT
+    format_or_kernel: bed12
+    exit_code: 4
+    status: implemented
+    reason: blockCount is not the length of both block lists, or a record has no block
+    planted_defect: a blockCount of 2 with one block size
+  - code: BED_BLOCK_FIRST_START
+    format_or_kernel: bed12
+    exit_code: 4
+    status: implemented
+    reason: the first block does not start at 0
+    planted_defect: a blockStarts of 1
+  - code: BED_BLOCK_ORDER
+    format_or_kernel: bed12
+    exit_code: 4
+    status: implemented
+    reason: a block does not start after the previous block's start, or overlaps it
+    planted_defect: blocks 0 to 11 and 10 to 4000
+  - code: BED_BLOCK_END
+    format_or_kernel: bed12
+    exit_code: 4
+    status: implemented
+    reason: the last block does not end at the record's end, or a block's end does not fit an unsigned 64-bit integer
+    planted_defect: one block of 3999 in a record of length 4000
+
+  # ---- BGZF ----
   - code: BGZF_EOF_MISSING
     format_or_kernel: bgzf
     exit_code: 4
     status: implemented
     reason: the file does not end with the canonical 28-byte EOF block
     planted_defect: a file with its EOF block removed
+  - code: BGZF_TRUNCATED
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: a block header, extra field or block body runs past the end of the file
+    planted_defect: a file cut inside a block
+  - code: BGZF_MAGIC
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: the first four bytes of a block are not 1f 8b 08 04 (the gzi reader uses this code too)
+    planted_defect: a block that starts with 1f 8c
+  - code: BGZF_BLOCK_SIZE
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: the stated block size is smaller than the header, extra field and trailer
+    planted_defect: a BSIZE of 0
+  - code: BGZF_BLOCK_OVERSIZE
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: the uncompressed block size is over 65536
+    planted_defect: an ISIZE of 65537
+  - code: BGZF_ISIZE
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: the inflated length differs from ISIZE
+    planted_defect: an ISIZE one too large
+  - code: BGZF_CRC
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: the CRC-32 of the inflated data differs from the trailer
+    planted_defect: one flipped CRC byte
+  - code: BGZF_EXTRA_SUBFIELD
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: the extra field has no valid BC subfield
+    planted_defect: a BC subfield of length 3
+  - code: BGZF_DEFLATE_BLOCK_TYPE
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: a DEFLATE block has the reserved type 3
+    planted_defect: a first DEFLATE byte of 07
+  - code: BGZF_DEFLATE_TRAILING
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: bytes remain after the final DEFLATE block
+    planted_defect: one byte added after the final block
+  - code: BGZF_DEFLATE_TRUNCATED
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: the DEFLATE data ends inside a block
+    planted_defect: the last DEFLATE byte removed
+  - code: BGZF_DEFLATE_TABLE
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: the Huffman code lengths do not form a valid table
+    planted_defect: an over-subscribed code-length set
+  - code: BGZF_DEFLATE_CODE
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: the bits name no symbol of the Huffman table
+    planted_defect: a length symbol above 285
+  - code: BGZF_DEFLATE_STORED_LEN
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: NLEN is not the complement of LEN in a stored block
+    planted_defect: a stored block with NLEN equal to LEN
+  - code: BGZF_DEFLATE_DISTANCE
+    format_or_kernel: bgzf
+    exit_code: 4
+    status: implemented
+    reason: a distance symbol is reserved or points before the output start
+    planted_defect: a back-reference as the first symbol
+
+  # ---- GZI ----
+  - code: GZI_BGZF
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: the BGZF file being indexed is refused
+    planted_defect: a file that is not BGZF
+  - code: GZI_TRUNCATED
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: the index ends before its stated entry count
+    planted_defect: an index of four bytes
+  - code: GZI_TRAILING_BYTES
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: bytes remain after the stated entries
+    planted_defect: one byte added at the end
+  - code: GZI_ZERO_OFFSET
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: an entry holds a zero offset
+    planted_defect: an entry of 0, 0
+  - code: GZI_NON_MONOTONIC
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: the offsets do not increase from entry to entry
+    planted_defect: two entries swapped
+  - code: GZI_LEADING_EMPTY_BLOCK
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: the BGZF file starts with an empty block
+    planted_defect: an empty block before the first data block
+  - code: BGZF_HEADER_SHORT
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: a block header is shorter than 12 bytes
+    planted_defect: a block of 11 bytes
+  - code: BGZF_METHOD
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: the gzip compression method is not 8
+    planted_defect: a CM byte of 7
+  - code: BGZF_FLAGS
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: the gzip flag byte is not 4
+    planted_defect: an FLG byte of 0
+  - code: BGZF_EXTRA_SHORT
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: the extra field and trailer run past the end of the data
+    planted_defect: an XLEN of 65535
+  - code: BGZF_BC_MISSING
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: the extra field has no BC subfield
+    planted_defect: an XLEN of 0
+  - code: BGZF_BSIZE_INVALID
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: the stated block size is below the header and trailer or past the end of the data
+    planted_defect: a BSIZE of 0
+  - code: BGZF_ISIZE_RANGE
+    format_or_kernel: gzi
+    exit_code: 4
+    status: implemented
+    reason: ISIZE is over 65536
+    planted_defect: an ISIZE of 65537
+
+  # ---- BAM ----
+  - code: BAM_BGZF
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: the BGZF container is refused
+    planted_defect: a file that is not BGZF
+  - code: BAM_IO
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: reading the input failed
+    planted_defect: a reader that returns an I/O error
+  - code: BAM_MAGIC
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: the payload does not start with the BAM magic
+    planted_defect: a payload that starts with BAX
+  - code: BAM_TRUNCATED
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: the payload ends inside the header or a record
+    planted_defect: the last byte removed
+  - code: BAM_TOO_LARGE
+    format_or_kernel: bam
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: a length does not fit its field"
+    planted_defect: a header text over 2147483647 bytes
+  - code: BAM_NUL
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: a name lacks its NUL terminator or holds a NUL inside
+    planted_defect: a reference name without NUL
+  - code: BAM_UTF8
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: a text field is not UTF-8
+    planted_defect: byte ff in the header text
+  - code: BAM_BLOCK_SIZE
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: a record block size is below the 32 fixed bytes
+    planted_defect: a block size of 31
+  - code: BAM_CIGAR_OP
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: a CIGAR operation code is over 8
+    planted_defect: an operation code of 9
+  - code: BAM_CIGAR_LEN
+    format_or_kernel: bam
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: a CIGAR length does not fit 28 bits"
+    planted_defect: a CIGAR length of 268435456
+  - code: BAM_BASE
+    format_or_kernel: bam
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: SEQ holds a letter with no 4-bit code"
+    planted_defect: SEQ with the letter Z
+  - code: BAM_QUAL_LEN
+    format_or_kernel: bam
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: the quality count differs from the base count"
+    planted_defect: three qualities for four bases
+  - code: BAM_QUAL_ABSENT
+    format_or_kernel: bam
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: every quality is 255, which the format reads as absent"
+    planted_defect: qualities of 255 for every base
+  - code: BAM_AUX_TYPE
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: a tag type letter is not in the BAM set
+    planted_defect: a tag type Q
+  - code: BAM_AUX_SUBTYPE
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: an array tag has an unknown element type
+    planted_defect: a B array of element type Q
+  - code: BAM_AUX_VALUE
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: a tag value is not valid for its type
+    planted_defect: an A tag with a control byte
+  - code: BAM_REF_ID
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: a reference id is outside the reference list
+    planted_defect: a reference id of 5 with two references
+  - code: BAM_POS
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: a position is below -1
+    planted_defect: a position of -2
+  - code: BAM_CIGAR_SEQ
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: the CIGAR query length differs from the SEQ length
+    planted_defect: CIGAR 4M on a SEQ of length 5
+  - code: BAM_READ_NAME
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: a read name is empty or holds a byte that is not allowed
+    planted_defect: a read name with a space
+  - code: BAM_NEG_LEN
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: a length field is negative
+    planted_defect: a header text length of -1
+  - code: BAM_SEQ_PAD
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: the unused half-byte after an odd-length SEQ is not zero
+    planted_defect: a SEQ of length 3 with a pad of 1
+  - code: RECORD_TOO_LARGE
+    format_or_kernel: bam
+    exit_code: 4
+    status: implemented
+    reason: a record is larger than the reader's limit (the bcf reader uses this code too)
+    planted_defect: a block size above the limit
+
+  # ---- BCF ----
+  - code: BCF_MAGIC
+    format_or_kernel: bcf
+    exit_code: 4
+    status: implemented
+    reason: the payload does not start with BCF
+    planted_defect: a payload that starts with BCG
+  - code: BCF_VERSION
+    format_or_kernel: bcf
+    exit_code: 15
+    status: implemented
+    reason: the version is not 2.1 or 2.2
+    planted_defect: version 2.3
+  - code: BCF_HEADER_NUL
+    format_or_kernel: bcf
+    exit_code: 4
+    status: implemented
+    reason: the header text lacks its NUL terminator or holds a NUL inside (the writer refuses a NUL too)
+    planted_defect: a header text without NUL
+  - code: BCF_HEADER_UTF8
+    format_or_kernel: bcf
+    exit_code: 4
+    status: implemented
+    reason: the header text is not UTF-8
+    planted_defect: byte ff in the header text
+  - code: BCF_TRUNCATED
+    format_or_kernel: bcf
+    exit_code: 4
+    status: implemented
+    reason: the payload ends inside the header or a record
+    planted_defect: a record length past the end of the payload
+  - code: BCF_RECORD
+    format_or_kernel: bcf
+    exit_code: 4
+    status: implemented
+    reason: a record has a negative CHROM or rlen, a POS below -1, or bytes left over in a section (the writer refuses the numbers too)
+    planted_defect: one byte added to the shared section
+  - code: BCF_TYPE
+    format_or_kernel: bcf
+    exit_code: 4
+    status: implemented
+    reason: a typed value has a reserved type, or a type the field does not allow (the writer refuses the second too)
+    planted_defect: a type code of 4
+  - code: BCF_OVERFLOW
+    format_or_kernel: bcf
+    exit_code: 4
+    status: implemented
+    reason: an overflow count is not a typed integer of one element
+    planted_defect: an overflow count of type char
+  - code: BCF_LENGTH
+    format_or_kernel: bcf
+    exit_code: 4
+    status: implemented
+    reason: an overflow count is negative
+    planted_defect: an overflow count of -128
+  - code: BCF_STRING
+    format_or_kernel: bcf
+    exit_code: 4
+    status: implemented
+    reason: a character value is not UTF-8
+    planted_defect: byte ff in an allele
+  - code: BCF_KEY
+    format_or_kernel: bcf
+    exit_code: 4
+    status: implemented
+    reason: a dictionary key is not one non-negative integer (the writer refuses a negative key too)
+    planted_defect: an INFO key of type char
+  - code: BCF_LIMIT
+    format_or_kernel: bcf
+    exit_code: 4
+    status: implemented
+    reason: zero-width FORMAT slots exceed the file-wide limit (the writer also refuses a count that does not fit its field)
+    planted_defect: a FORMAT field of width 0 with 16777215 samples
+  - code: BCF_SAMPLES
+    format_or_kernel: bcf
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: a FORMAT field's value count differs from the sample count"
+    planted_defect: one value for two samples
+  - code: BCF_SHAPE
+    format_or_kernel: bcf
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: the values of a FORMAT field differ in type or length"
+    planted_defect: one Int8 value and one Int16 value
+
+  # ---- BAI ----
+  - code: BAI_MAGIC
+    format_or_kernel: bai
+    exit_code: 4
+    status: implemented
+    reason: the index does not start with the BAI magic
+    planted_defect: an index that starts with BAX
+  - code: BAI_TRUNCATED
+    format_or_kernel: bai
+    exit_code: 4
+    status: implemented
+    reason: the index ends inside a field
+    planted_defect: the last byte removed
+  - code: BAI_NEGATIVE_COUNT
+    format_or_kernel: bai
+    exit_code: 4
+    status: implemented
+    reason: a count is negative
+    planted_defect: a reference count of -1
+  - code: BAI_CHUNK_ORDER
+    format_or_kernel: bai
+    exit_code: 4
+    status: implemented
+    reason: a chunk ends before it starts or chunks are out of order
+    planted_defect: a chunk with begin and end swapped
+  - code: BAI_PSEUDO_BIN
+    format_or_kernel: bai
+    exit_code: 4
+    status: implemented
+    reason: the metadata bin is malformed or repeated
+    planted_defect: a metadata bin with one chunk
+  - code: BAI_TRAILING_BYTES
+    format_or_kernel: bai
+    exit_code: 4
+    status: implemented
+    reason: bytes remain after the index
+    planted_defect: one byte more than the index holds
+  - code: BAI_TOO_LARGE
+    format_or_kernel: bai
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: a count does not fit its field"
+    planted_defect: a bin count over 2147483647
+  - code: BAI_REF_RANGE
+    format_or_kernel: bai
+    exit_code: 4
+    status: implemented
+    reason: a query names a reference the index does not hold
+    planted_defect: a query for reference 5 of 2
+
+  # ---- CSI ----
+  - code: CSI_BGZF
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: the BGZF container is refused
+    planted_defect: a file that is not BGZF
+  - code: CSI_MAGIC
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: the payload does not start with the CSI magic
+    planted_defect: a payload that starts with CSX
+  - code: CSI_TRUNCATED
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: the payload ends inside a field
+    planted_defect: the last byte removed
+  - code: CSI_NEGATIVE_COUNT
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: a count is negative
+    planted_defect: a reference count of -1
+  - code: CSI_MIN_SHIFT
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: min_shift is outside 1 to 59
+    planted_defect: a min_shift of 0
+  - code: CSI_DEPTH
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: depth is outside 1 to 10
+    planted_defect: a depth of 11
+  - code: CSI_SPAN
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: min_shift plus three times depth is over 62
+    planted_defect: a min_shift of 59 with a depth of 2
+  - code: CSI_CHUNK_ORDER
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: a chunk ends before it starts or chunks are out of order
+    planted_defect: a chunk with begin and end swapped
+  - code: CSI_PSEUDO_BIN
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: the metadata bin is malformed
+    planted_defect: a metadata bin with one chunk
+  - code: CSI_DUPLICATE_BIN
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: a reference lists the same bin twice
+    planted_defect: two bins numbered 0
+  - code: CSI_DUPLICATE_PSEUDO_BIN
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: a reference lists the metadata bin twice
+    planted_defect: two metadata bins
+  - code: CSI_BIN_RANGE
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: a bin number is past the last bin for the depth
+    planted_defect: a bin number above the metadata bin
+  - code: CSI_TRAILING_BYTES
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: bytes remain after the index
+    planted_defect: one byte more than the index holds
+  - code: CSI_TOO_LARGE
+    format_or_kernel: csi
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: a count does not fit its field"
+    planted_defect: a bin count over 2147483647
+  - code: CSI_REF_RANGE
+    format_or_kernel: csi
+    exit_code: 4
+    status: implemented
+    reason: a query names a reference the index does not hold
+    planted_defect: a query for reference 5 of 2
+
+  # ---- TBI ----
+  - code: TBI_BGZF
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: the BGZF container is refused
+    planted_defect: a file that is not BGZF
+  - code: TBI_MAGIC
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: the payload does not start with the TBI magic
+    planted_defect: a payload that starts with TBX
+  - code: TBI_TRUNCATED
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: the payload ends inside a field
+    planted_defect: the last byte removed
+  - code: TBI_NEGATIVE_COUNT
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: a count is negative
+    planted_defect: a reference count of -1
+  - code: TBI_HEADER
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: a format, column, meta or skip field is out of range
+    planted_defect: a sequence column of 0
+  - code: TBI_NAME_COUNT
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: the number of names differs from the reference count
+    planted_defect: two names for three references
+  - code: TBI_NAME_UNTERMINATED
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: the last name lacks its NUL terminator
+    planted_defect: a name block without its last byte
+  - code: TBI_NAME_UTF8
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: a name is not UTF-8
+    planted_defect: byte ff in a name
+  - code: TBI_NAME_NUL
+    format_or_kernel: tbi
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: a name holds a NUL"
+    planted_defect: a name with a NUL inside
+  - code: TBI_EMPTY_NAME
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: a name is empty
+    planted_defect: two NUL bytes in a row in the name block
+  - code: TBI_DUPLICATE_NAME
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: the same name appears twice
+    planted_defect: two names chr1
+  - code: TBI_BIN_RANGE
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: a bin number is over 37448 and is not the metadata bin
+    planted_defect: a bin number of 40000
+  - code: TBI_DUPLICATE_BIN
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: a reference lists the same bin twice
+    planted_defect: two bins numbered 0
+  - code: TBI_PSEUDO_BIN
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: the metadata bin is malformed
+    planted_defect: a metadata bin with one chunk
+  - code: TBI_DUPLICATE_PSEUDO_BIN
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: a reference lists the metadata bin twice
+    planted_defect: two metadata bins
+  - code: TBI_CHUNK_ORDER
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: a chunk ends before it starts or chunks are out of order
+    planted_defect: a chunk with begin and end swapped
+  - code: TBI_TRAILING_BYTES
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: bytes remain after the index
+    planted_defect: one byte more than the index holds
+  - code: TBI_TOO_LARGE
+    format_or_kernel: tbi
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: a count does not fit its field"
+    planted_defect: a bin count over 2147483647
+  - code: TBI_UNKNOWN_CHROM
+    format_or_kernel: tbi
+    exit_code: 4
+    status: implemented
+    reason: a query names a chromosome the index does not hold
+    planted_defect: a query for chrX
+
+  # ---- ZLIB ----
+  - code: ZLIB_TRUNCATED
+    format_or_kernel: zlib
+    exit_code: 4
+    status: implemented
+    reason: the stream is shorter than six bytes
+    planted_defect: a stream of five bytes
+  - code: ZLIB_METHOD
+    format_or_kernel: zlib
+    exit_code: 4
+    status: implemented
+    reason: the compression method is not 8
+    planted_defect: a CM nibble of 7
+  - code: ZLIB_WINDOW
+    format_or_kernel: zlib
+    exit_code: 4
+    status: implemented
+    reason: the window size code is over 7
+    planted_defect: a CINFO nibble of 8
+  - code: ZLIB_HEADER_CHECK
+    format_or_kernel: zlib
+    exit_code: 4
+    status: implemented
+    reason: the header check bits are wrong
+    planted_defect: one flipped FCHECK bit
+  - code: ZLIB_FDICT
+    format_or_kernel: zlib
+    exit_code: 4
+    status: implemented
+    reason: the stream asks for a preset dictionary
+    planted_defect: the FDICT bit set
+  - code: ZLIB_INFLATE
+    format_or_kernel: zlib
+    exit_code: 4
+    status: implemented
+    reason: the DEFLATE data is refused
+    planted_defect: a DEFLATE block of type 3
+  - code: ZLIB_ADLER
+    format_or_kernel: zlib
+    exit_code: 4
+    status: implemented
+    reason: the Adler-32 checksum differs from the trailer
+    planted_defect: one flipped checksum byte
+  - code: ZLIB_OVER_LIMIT
+    format_or_kernel: zlib
+    exit_code: 4
+    status: implemented
+    reason: the inflated data is larger than the caller's limit
+    planted_defect: a limit one byte below the data length
+  - code: ZLIB_PAYLOAD_TOO_LARGE
+    format_or_kernel: zlib
+    exit_code: 15
+    status: implemented
+    reason: "writer refusal: the data to encode is over 65535 bytes"
+    planted_defect: data of 65536 bytes
+
+  # ---- Region strings ----
+  - code: REGION_EMPTY
+    format_or_kernel: region
+    exit_code: 4
+    status: implemented
+    reason: the region string is empty
+    planted_defect: an empty string
+  - code: REGION_EMPTY_CONTIG
+    format_or_kernel: region
+    exit_code: 4
+    status: implemented
+    reason: the contig name is empty
+    planted_defect: :1-10
+  - code: REGION_EXTRA_COLON
+    format_or_kernel: region
+    exit_code: 4
+    status: implemented
+    reason: the region string has more than one colon
+    planted_defect: chr1:1:10
+  - code: REGION_BAD_COORDINATE
+    format_or_kernel: region
+    exit_code: 4
+    status: implemented
+    reason: a coordinate is not a decimal number
+    planted_defect: chr1:a-10
+  - code: REGION_OVERFLOW
+    format_or_kernel: region
+    exit_code: 4
+    status: implemented
+    reason: a coordinate does not fit an unsigned 64-bit integer
+    planted_defect: chr1:18446744073709551616
+  - code: REGION_ZERO_START
+    format_or_kernel: region
+    exit_code: 4
+    status: implemented
+    reason: the start is 0
+    planted_defect: chr1:0-10
+  - code: REGION_END_BEFORE_START
+    format_or_kernel: region
+    exit_code: 4
+    status: implemented
+    reason: the end is smaller than the start
+    planted_defect: chr1:10-5
+  - code: REGION_PAST_U32
+    format_or_kernel: region
+    exit_code: 4
+    status: implemented
+    reason: a coordinate does not fit an unsigned 32-bit integer
+    planted_defect: chr1:1-4294967296
+
+  # ---- Sequence kernels ----
+  - code: NOT_IN_GRAMMAR
+    format_or_kernel: seq
+    exit_code: 4
+    status: implemented
+    reason: a byte is not an accepted nucleotide code
+    planted_defect: the byte 1
+  - code: KMER_WIDTH_UNSUPPORTED
+    format_or_kernel: kmer
+    exit_code: 4
+    status: implemented
+    reason: k is outside 1 to 31
+    planted_defect: k of 32
+  - code: OVERLAP_INVERTED
+    format_or_kernel: interval_overlap
+    exit_code: 4
+    status: implemented
+    reason: an interval starts after it ends
+    planted_defect: start 10 and end 5
+  - code: MINIMIZER_KMER
+    format_or_kernel: minimizer
+    exit_code: 4
+    status: implemented
+    reason: the k-mer width or sequence is refused by the k-mer kernel
+    planted_defect: k of 32
+  - code: MINIMIZER_WINDOW_UNSUPPORTED
+    format_or_kernel: minimizer
+    exit_code: 4
+    status: implemented
+    reason: the window is 0
+    planted_defect: w of 0
+  - code: FEAT_KMER
+    format_or_kernel: featurizer
+    exit_code: 4
+    status: implemented
+    reason: the k-mer width or sequence is refused by the k-mer kernel
+    planted_defect: k of 32
+  - code: FEAT_COUNT_OVERFLOW
+    format_or_kernel: featurizer
+    exit_code: 4
+    status: implemented
+    reason: a k-mer count does not fit an unsigned 32-bit integer
+    planted_defect: a count of 4294967296
+  - code: FEAT_SKIPPED_OVERFLOW
+    format_or_kernel: featurizer
+    exit_code: 4
+    status: implemented
+    reason: the pooled skipped count does not fit an unsigned 64-bit integer
+    planted_defect: two skipped counts that add up past 2^64
+  - code: FEAT_INVALID_KMER_CODE
+    format_or_kernel: featurizer
+    exit_code: 4
+    status: implemented
+    reason: a k-mer code is not below 4 to the power k
+    planted_defect: code 64 with k of 3
+  - code: DOSAGE_SAMPLE_COUNT
+    format_or_kernel: variant_dosage
+    exit_code: 4
+    status: implemented
+    reason: a record's sample count differs from the expected count
+    planted_defect: one sample where two are expected
+  - code: DOSAGE_GT_MISSING
+    format_or_kernel: variant_dosage
+    exit_code: 4
+    status: implemented
+    reason: a record has no GT key
+    planted_defect: a FORMAT of DP
+  - code: DOSAGE_INVALID_GT
+    format_or_kernel: variant_dosage
+    exit_code: 4
+    status: implemented
+    reason: a GT value is not a valid genotype
+    planted_defect: a GT of x/y
+  - code: PLOIDY_MIXED
+    format_or_kernel: variant_dosage
+    exit_code: 4
+    status: implemented
+    reason: a haploid genotype appears where the policy refuses it
+    planted_defect: a GT of 1 beside a GT of 0/1
+  - code: PLOIDY_UNSUPPORTED
+    format_or_kernel: variant_dosage
+    exit_code: 4
+    status: implemented
+    reason: a genotype has more than two alleles
+    planted_defect: a GT of 0/0/1
+
+  # ---- apr bio commands ----
+  - code: UNKNOWN_FORMAT
+    format_or_kernel: cli_ops
+    exit_code: 12
+    status: implemented
+    reason: the format name or file extension is not one apr bio knows
+    planted_defect: a file named x.xyz
+  - code: LOSSY_CONVERSION
+    format_or_kernel: cli_ops
+    exit_code: 12
+    status: implemented
+    reason: a FASTQ to FASTA conversion drops qualities and the flag that allows it is absent
+    planted_defect: convert a FASTQ file to FASTA with no flag
+  - code: UNSUPPORTED_CONVERSION
+    format_or_kernel: cli_ops
+    exit_code: 12
+    status: implemented
+    reason: apr bio has no conversion between the two formats
+    planted_defect: convert BED to FASTA
+  - code: FEATURIZE_FORMAT
+    format_or_kernel: cli_ops
+    exit_code: 12
+    status: implemented
+    reason: the input to featurize is neither FASTA nor FASTQ
+    planted_defect: featurize a BED file
+  - code: UTF8
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: the input is not UTF-8
+    planted_defect: byte ff in a FASTA file
+  - code: FASTA
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: the FASTA reader or writer refused the data
+    planted_defect: a FASTA file that starts with ACGT
+  - code: FASTQ
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: the FASTQ reader or writer refused the data
+    planted_defect: a FASTQ record of three lines
+  - code: BED
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: the BED reader or writer refused the data
+    planted_defect: a BED line with end before start
+  - code: SAM
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: the SAM reader or writer refused the data
+    planted_defect: a SAM record with 10 columns
+  - code: VCF
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: the VCF reader or writer refused the data
+    planted_defect: a VCF file with no fileformat line
+  - code: GFF3
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: the GFF3 reader or writer refused the data
+    planted_defect: a GFF3 file with no gff-version line
+  - code: BGZF
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: the BGZF reader refused the data
+    planted_defect: a BGZF file with its EOF block removed
+  - code: FAI
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: the FASTA index could not be built
+    planted_defect: a FASTA file with uneven line widths
+  - code: K_RANGE
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: k is outside 1 to 31
+    planted_defect: k of 32
+  - code: KMER_RANGE
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: a k-mer value does not fit the platform's index type
+    planted_defect: a k-mer value above the platform's largest index
+  - code: KMER
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: the k-mer kernel refused the data
+    planted_defect: a k-mer width the kernel does not support
+  - code: KMER_OVERFLOW
+    format_or_kernel: cli_ops
+    exit_code: 4
+    status: implemented
+    reason: a k-mer count does not fit an unsigned 32-bit integer
+    planted_defect: a count of 4294967296
+
+  # ---- read simulation (bio.simulate.reads) ----
+  - code: SIM_RATE
+    format_or_kernel: simulate_reads
+    exit_code: 15
+    status: implemented
+    reason: the substitution rate is outside 0 to 1
+    planted_defect: a rate of 1.1
+  - code: SIM_READ_LENGTH
+    format_or_kernel: simulate_reads
+    exit_code: 15
+    status: implemented
+    reason: the read length is 0 or longer than a reference record, or there is no record
+    planted_defect: a read length of 13 with a 12-base record
+  - code: SIM_REFERENCE
+    format_or_kernel: simulate_reads
+    exit_code: 15
+    status: implemented
+    reason: a reference base is not an uppercase A, C, G or T, or a record name is repeated, empty or not plain ASCII
+    planted_defect: an N in the reference
