@@ -296,6 +296,19 @@ codes:
     status: implemented
     reason: a BED6 strand is not +, - or .
     planted_defect: strand x
+  # ---- CSI building ---- (here, between BED rows, so that open branches merge cleanly)
+  - code: CSI_READS
+    format_or_kernel: csi_build
+    exit_code: 4
+    status: implemented
+    reason: the file to index is not a BAM whose reads are in order and have positions
+    planted_defect: a read at position 4 after a read at position 5
+  - code: CSI_BEYOND_SPAN
+    format_or_kernel: csi_build
+    exit_code: 15
+    status: implemented
+    reason: a read reaches past the bins, which cover the header's longest reference
+    planted_defect: a read that ends at base 131073 with min_shift 14 and a longest reference of 100 bases
   - code: BED_RESERVED_CHROM
     format_or_kernel: bed
     exit_code: 15

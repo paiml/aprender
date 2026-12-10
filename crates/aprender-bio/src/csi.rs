@@ -55,13 +55,13 @@ pub fn pseudo_bin(depth: u8) -> u32 {
 }
 
 /// First bin id of level `level` (0 is the root): `(8^level - 1) / 7`.
-fn level_base(level: u32) -> u64 {
+pub(crate) fn level_base(level: u32) -> u64 {
     ((1_u64 << (3 * level)) - 1) / 7
 }
 
 /// Refuses a geometry outside `min_shift` in `1..=59`, `depth` in `1..=10`, and
 /// `min_shift + 3 * depth <= 62`.
-fn validate_geometry(min_shift: u8, depth: u8) -> Result<(), CsiError> {
+pub(crate) fn validate_geometry(min_shift: u8, depth: u8) -> Result<(), CsiError> {
     if !(1..=59).contains(&min_shift) {
         return Err(CsiError::MinShift {
             value: i32::from(min_shift),
@@ -87,7 +87,7 @@ fn geometry_from_disk(min_shift: i32, depth: i32) -> Result<(u8, u8), CsiError> 
 }
 
 /// Bin ids are below `bin_limit(depth) <= 2^31`, so the saturation is unreachable.
-fn bin_id(v: u64) -> u32 {
+pub(crate) fn bin_id(v: u64) -> u32 {
     u32::try_from(v).unwrap_or(u32::MAX)
 }
 
