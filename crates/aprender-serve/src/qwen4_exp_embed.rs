@@ -145,6 +145,14 @@ impl NgramConfig {
             return bad("embed_dim", "must be > 0");
         }
         let heads = self.head_count()?;
+        // Every table is at least `base` rows: the summed offsets must fit i64 (#8478).
+        self.ngram_vocab_size_base
+            .checked_mul(heads as u64)
+            .filter(|&total| total <= i64::MAX as u64)
+            .ok_or(NgramError::Config {
+                field: "ngram_vocab_size_base",
+                reason: "overflows the summed n-gram table offsets",
+            })?;
         if self.embed_dim % heads != 0 {
             return bad("embed_dim", "must be divisible by the n-gram head count");
         }
@@ -218,22 +226,22 @@ fn is_prime(v: u64) -> bool {
         .all(|d| v % d != 0)
 }
 
-fn nth_prime_after(start: u64, count: usize) -> u64 {
+fn nth_prime_after(start: u64, count: usize) -> Option<u64> {
     let mut p = start;
     for _ in 0..count {
-        p += 1;
+        p = p.checked_add(1)?;
         while !is_prime(p) {
-            p += 1;
+            p = p.checked_add(1)?;
         }
     }
-    p
+    Some(p)
 }
 
 /// Per-head `(vocab_size, offset)` pairs for the n-gram table.
 pub fn head_tables(cfg: &NgramConfig) -> Result<Vec<(u64, u64)>, NgramError> {
     cfg.validate()?;
     let heads = cfg.head_count()?;
-    let mut off = 0;
+    let mut off: u64 = 0;
     (0..heads)
         .map(|h| -> Result<(u64, u64), NgramError> {
             let g = cfg
@@ -244,9 +252,16 @@ pub fn head_tables(cfg: &NgramConfig) -> Result<Vec<(u64, u64)>, NgramError> {
                     field: "ple_layer_index",
                     reason: "overflows the n-gram prime index",
                 })?;
-            let size = nth_prime_after(cfg.ngram_vocab_size_base - 1, g);
+            let size =
+                nth_prime_after(cfg.ngram_vocab_size_base - 1, g).ok_or(NgramError::Config {
+                    field: "ngram_vocab_size_base",
+                    reason: "overflows the n-gram prime search",
+                })?;
             let pair = (size, off);
-            off += size;
+            off = off.checked_add(size).ok_or(NgramError::Config {
+                field: "ngram_vocab_size_base",
+                reason: "overflows the summed n-gram table offsets",
+            })?;
             Ok(pair)
         })
         .collect()
@@ -665,5 +680,35 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn prime_search_past_u64_max_is_refused_not_wrapped() {
+        // base = 2^64 - 60: the prime search would run past u64::MAX (#8478 review).
+        let c = NgramConfig {
+            ngram_vocab_size_base: 18_446_744_073_709_551_556,
+            ..cfg(3, 1, 8)
+        };
+        assert!(
+            matches!(head_tables(&c), Err(NgramError::Config { .. })),
+            "head_tables accepted {c:?}"
+        );
+        assert!(matches!(
+            ngram_ids(&c, &[1, 2], None),
+            Err(NgramError::Config { .. })
+        ));
+    }
+
+    #[test]
+    fn overflowing_head_offset_sum_is_refused_not_wrapped() {
+        // 4 heads of size >= 2^62 sum past u64::MAX (#8478 review).
+        let c = NgramConfig {
+            ngram_vocab_size_base: 1 << 62,
+            ..cfg(2, 4, 8)
+        };
+        assert!(
+            matches!(head_tables(&c), Err(NgramError::Config { .. })),
+            "head_tables accepted {c:?}"
+        );
     }
 }
