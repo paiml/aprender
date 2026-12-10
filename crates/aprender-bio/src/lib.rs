@@ -32,6 +32,8 @@ pub mod zlib;
 mod abnf_grammar_tests;
 #[cfg(test)]
 mod golden_manifest_tests;
+#[cfg(test)]
+mod layout_table_tests;
 
 #[cfg(test)]
 mod refusal_registry_tests;
