@@ -1,0 +1,71 @@
+{
+  "apr": {
+    "version": "0.76.1",
+    "sha": "846ea8ca1dc342ccd653da09b2bc80fa5ddd5b9b",
+    "binary_sha256": "85b2a9e12bc84cd52add61209d7e73ed9eb703c3dbad51f5a3d1db14730cbfc4",
+    "build": "cargo build --release --features cuda --bin apr -j 16",
+    "serve_env": "CUDA_MAX_BATCH=1 CUDA_BATCH_WINDOW_MS=0",
+    "scheduler_line": "[PMAT-044] Batch scheduler started: max_batch=1, window=0ms"
+  },
+  "model": {
+    "file": "Qwen3.5-4B-Q4_K_M.gguf",
+    "gguf_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+  },
+  "host": "gx10-a5b5 (NVIDIA GB10, aarch64, driver 590.48.01)",
+  "llamacpp": {
+    "version": "b13119 (d26407674)"
+  },
+  "ollama": {
+    "version": "0.40.21"
+  },
+  "date": "2026-12-09",
+  "row": "SP-20",
+  "cells": {
+    "S1": {
+      "verdict": "NOT_MEASURED",
+      "colour": "RED",
+      "why": "S1(b) P0 holds on gx10 (parity cosine 0.998, compute_mode gpu); S1(a) SP-02 has no 4090 receipt"
+    },
+    "S2a": {
+      "verdict": "NOT_MEASURED",
+      "colour": "RED"
+    },
+    "S2b": {
+      "verdict": "NOT_MEASURED",
+      "colour": "RED"
+    },
+    "S3": {
+      "verdict": "NOT_MEASURED",
+      "colour": "RED"
+    },
+    "S4": {
+      "verdict": "NOT_MEASURED",
+      "colour": "RED"
+    },
+    "S5": {
+      "verdict": "NOT_MEASURED",
+      "colour": "RED"
+    },
+    "S6": {
+      "verdict": "NOT_MEASURED",
+      "colour": "RED",
+      "why": "cut on 2026-11-27 (epic 0.1)"
+    }
+  },
+  "why_not_measured": "S1(a) and S2-S5 are scored on the lambda-labs RTX 4090; that host was overloaded on 2026-12-09 and no run was made there",
+  "gx10_readings_scoring_no_cell": {
+    "S1a": "14 of 20 prompts have equal ids; in the other 6, the run list is the serve list plus one final id 248046",
+    "S2a": "median 0.485, LCB95 0.483 (bound 0.90)",
+    "S2b": "median 0.509, LCB95 0.507 (bound 0.90)",
+    "S3": "median 0.531, LCB95 0.524 (bound 0.80)",
+    "S4": "batches of 4, 8 and 16 formed; text equal to serial in 144 of 144; token ids equal at c=16 (16 of 16), not_measured at c=4 and 8; wall c16/c1 0.17-0.23; turn-2 TTFT ratio 0.36-0.41; no log line says prefix-cache hit",
+    "S5": "misses all three: /api/chat lacks 5 ollama keys, /api/tags says Q4_K against Q4_K_M, /v1/embeddings answers 503"
+  },
+  "closed_as_not_planned": {
+    "how_checked": "state and cross-references on GitHub, 2026-12-09; no code was read",
+    "#4979": "no merged fix found: the fix stayed on a branch; #7025, which re-filed it, says it was closed without a delivering PR",
+    "#4378": "no merged fix found: the fix stayed on branch fix/4378-q8-cache-invalidate (383bbb2cc)",
+    "#3111": "half fixed: the GEMV half merged by #3127 (from #3113); no merged fix found for the GEMM half, re-filed as #7695 and #7696",
+    "#4374": "fixed: #6876 merged 2026-11-11 (f87d4647a6)"
+  }
+}

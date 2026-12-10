@@ -233,7 +233,7 @@ codes:
     format_or_kernel: bed
     exit_code: 4
     status: implemented
-    reason: a line has 1, 2 or more than 12 columns, or a 3-column and a 6-column record are mixed (the writer refuses mixed widths too)
+    reason: a line has 1, 2 or more than 12 columns, or a 3-column and a 6-column record are mixed (the writer refuses mixed widths too), or bed12::parse read a line that does not have 12 columns
     planted_defect: a BED3 line followed by a BED6 line
   - code: BED_FIELD_WHITESPACE
     format_or_kernel: bed
@@ -319,8 +319,46 @@ codes:
     format_or_kernel: bed
     exit_code: 12
     status: implemented
-    reason: a line has 4, 5 or 7 to 12 columns
+    reason: a line has 4, 5 or 7 to 12 columns (bed::parse; bed12::parse reads 12)
     planted_defect: a BED4 line
+
+  # ---- BED12: these, and the BED rows. An item of a block list is a field and a coordinate ----
+  - code: BED_THICK_RANGE
+    format_or_kernel: bed12
+    exit_code: 4
+    status: implemented
+    reason: not start <= thickStart <= thickEnd <= end
+    planted_defect: a thickEnd of 5001 in a record that ends at 5000
+  - code: BED_ITEM_RGB
+    format_or_kernel: bed12
+    exit_code: 4
+    status: implemented
+    reason: itemRgb is neither 0 nor three comma-separated integers from 0 to 255
+    planted_defect: itemRgb 0,0,256
+  - code: BED_BLOCK_COUNT
+    format_or_kernel: bed12
+    exit_code: 4
+    status: implemented
+    reason: blockCount is not the length of both block lists, or a record has no block
+    planted_defect: a blockCount of 2 with one block size
+  - code: BED_BLOCK_FIRST_START
+    format_or_kernel: bed12
+    exit_code: 4
+    status: implemented
+    reason: the first block does not start at 0
+    planted_defect: a blockStarts of 1
+  - code: BED_BLOCK_ORDER
+    format_or_kernel: bed12
+    exit_code: 4
+    status: implemented
+    reason: a block does not start after the previous block's start, or overlaps it
+    planted_defect: blocks 0 to 11 and 10 to 4000
+  - code: BED_BLOCK_END
+    format_or_kernel: bed12
+    exit_code: 4
+    status: implemented
+    reason: the last block does not end at the record's end, or a block's end does not fit an unsigned 64-bit integer
+    planted_defect: one block of 3999 in a record of length 4000
 
   # ---- BGZF ----
   - code: BGZF_EOF_MISSING
@@ -329,3 +367,23 @@ codes:
     status: implemented
     reason: the file does not end with the canonical 28-byte EOF block
     planted_defect: a file with its EOF block removed
+
+  # ---- read simulation (bio.simulate.reads) ----
+  - code: SIM_RATE
+    format_or_kernel: simulate_reads
+    exit_code: 15
+    status: implemented
+    reason: the substitution rate is outside 0 to 1
+    planted_defect: a rate of 1.1
+  - code: SIM_READ_LENGTH
+    format_or_kernel: simulate_reads
+    exit_code: 15
+    status: implemented
+    reason: the read length is 0 or longer than a reference record, or there is no record
+    planted_defect: a read length of 13 with a 12-base record
+  - code: SIM_REFERENCE
+    format_or_kernel: simulate_reads
+    exit_code: 15
+    status: implemented
+    reason: a reference base is not an uppercase A, C, G or T, or a record name is repeated, empty or not plain ASCII
+    planted_defect: an N in the reference

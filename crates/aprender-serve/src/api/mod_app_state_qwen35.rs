@@ -12,6 +12,9 @@ pub struct Qwen35Served {
     /// generation holds the session, and refreshed after every generation, so a
     /// mid-run fallback to the CPU is reported, not remembered wrong.
     pub on_gpu: std::sync::atomic::AtomicBool,
+    /// The host copy of the model, readable while a generation holds the
+    /// session: `/v1/embeddings` runs its forward here (SP-14, #6570).
+    pub host: &'static crate::gguf::forward_qwen35::Qwen35Model<'static>,
 }
 
 impl AppState {
@@ -79,6 +82,7 @@ impl AppState {
             qwen35_session: Some(Arc::new(Qwen35Served {
                 context_length: session.context_length(),
                 on_gpu: std::sync::atomic::AtomicBool::new(session.on_gpu()),
+                host: session.host(),
                 session: std::sync::Mutex::new(session),
             })),
             embedding_model: None,
