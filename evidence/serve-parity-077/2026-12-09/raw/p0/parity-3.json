@@ -1,0 +1,100 @@
+{
+  "model": "<host-home>/w6570/Qwen3-0.6B-Q4_K_M.gguf",
+  "tokens": 7,
+  "passed": 7,
+  "failed": 0,
+  "parity": true,
+  "metrics": [
+    {
+      "position": 0,
+      "token_id": 3838,
+      "cpu_argmax": 397,
+      "gpu_argmax": 397,
+      "max_abs_diff": 0.17365813255310059,
+      "mean_abs_diff": 0.02733207494020462,
+      "cosine_similarity": 0.9999754428863525,
+      "kl_divergence": 0.000564284182036561,
+      "sigma_level": 116.19093657262965,
+      "cpk": 38.46566724206191,
+      "verdict": "Pass"
+    },
+    {
+      "position": 1,
+      "token_id": 374,
+      "cpu_argmax": 279,
+      "gpu_argmax": 279,
+      "max_abs_diff": 0.5083455443382263,
+      "mean_abs_diff": 0.12305648624897003,
+      "cosine_similarity": 0.9986526966094971,
+      "kl_divergence": 0.000363203239605377,
+      "sigma_level": 27.849205473949233,
+      "cpk": 8.99748304377893,
+      "verdict": "Pass"
+    },
+    {
+      "position": 2,
+      "token_id": 220,
+      "cpu_argmax": 16,
+      "gpu_argmax": 16,
+      "max_abs_diff": 0.5667598247528076,
+      "mean_abs_diff": 0.09477537870407104,
+      "cosine_similarity": 0.9980267286300659,
+      "kl_divergence": 0.002269368204357966,
+      "sigma_level": 33.46626721067518,
+      "cpk": 10.891107557833111,
+      "verdict": "Pass"
+    },
+    {
+      "position": 3,
+      "token_id": 17,
+      "cpu_argmax": 15,
+      "gpu_argmax": 15,
+      "max_abs_diff": 0.38462984561920166,
+      "mean_abs_diff": 0.06949087232351303,
+      "cosine_similarity": 0.9994052052497864,
+      "kl_divergence": 0.0018175699605732557,
+      "sigma_level": 45.69923118305198,
+      "cpk": 14.968437107731978,
+      "verdict": "Pass"
+    },
+    {
+      "position": 4,
+      "token_id": 10,
+      "cpu_argmax": 17,
+      "gpu_argmax": 17,
+      "max_abs_diff": 0.40596628189086914,
+      "mean_abs_diff": 0.07730584591627121,
+      "cosine_similarity": 0.9989463686943054,
+      "kl_divergence": 0.0006216346582560049,
+      "sigma_level": 42.2446901905253,
+      "cpk": 13.809416604287653,
+      "verdict": "Pass"
+    },
+    {
+      "position": 5,
+      "token_id": 17,
+      "cpu_argmax": 10,
+      "gpu_argmax": 10,
+      "max_abs_diff": 0.4943661093711853,
+      "mean_abs_diff": 0.09899447858333588,
+      "cosine_similarity": 0.9991142749786377,
+      "kl_divergence": 0.0022736636174023007,
+      "sigma_level": 32.852416916025675,
+      "cpk": 10.679788315108198,
+      "verdict": "Pass"
+    },
+    {
+      "position": 6,
+      "token_id": 30,
+      "cpu_argmax": 1597,
+      "gpu_argmax": 1597,
+      "max_abs_diff": 0.7001886367797852,
+      "mean_abs_diff": 0.09930392354726791,
+      "cosine_similarity": 0.9992716908454895,
+      "kl_divergence": 0.013489056801149564,
+      "sigma_level": 32.081596003954694,
+      "cpk": 10.42837963824731,
+      "verdict": "Pass"
+    }
+  ]
+}

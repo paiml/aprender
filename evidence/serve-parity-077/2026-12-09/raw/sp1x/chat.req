@@ -1,0 +1,1 @@
+{"model":"sp077","messages":[{"role":"user","content":"What is the capital of France?"}],"stream":false,"think":false,"options":{"temperature":0,"num_predict":16,"num_ctx":4096}}

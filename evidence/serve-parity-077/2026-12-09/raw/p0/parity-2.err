@@ -1,0 +1,63 @@
+
+══════════════════════════════════════════════════════════════════════
+  apr parity  GPU/CPU Statistical Process Control
+  Scope: compares inference OUTPUT (logits/tokens) between GPU and CPU
+  (See also: apr ptx-map for kernel dispatch verification)
+  Exit: 0 parity held · 5 parity disproven · 12 REFUSED (this build cannot measure
+          that architecture — the line says which, and the issue that lifts it)
+══════════════════════════════════════════════════════════════════════
+
+  Model: <host-home>/w6570/Qwen3-0.6B-Q4_K_M.gguf
+  Prompt: "What is 2+2?"
+  Tokens: 7 tokens: [3838, 374, 220, 17, 10, 17, 30]
+[BOS-FALLBACK] No tokenizer.ggml.bos_token_id in GGUF — using architecture default for 'qwen3'
+  Arch: hidden=1024 heads=16 kv_heads=8 head_dim=64 GQA=2 layers=28 vocab=151936
+[#3785] prefill GEMM precision: FP16 (cc=121; FP8 prefill defaults on for cc 89..100 only, FP8_PREFILL=0/1 overrides)
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 3 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 3 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 7 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 7 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-129] Early kernel preload: 45 modules compiled
+[trueno#243] Manual graph construction: pos=0, has_graph=false, capture_failed=false, token_count=0
+[GH-559] RmsNorm PTX (1888 bytes)
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 3 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[trueno#243] ✓ Manual graph: 591 kernels. first_args=Some(["0xfb9b3effd400", "0xfb9b3cff2000", "0xfb9b47bf2000"]), last_args=Some(["0xfb9b35d20000", "0xfb9b2da00000", "0xfb9b3effc200", "0x400", "0x25180"]), current_logits_buf=0xfb9b35d20000
+  GPU: NVIDIA GB10 (122502 MB VRAM)
+
+┌─────┬────────┬──────────────────┬──────────┬──────────┬──────────┬──────────┬──────────┐
+│  Pos  │  Token │  Argmax CPU→GPU  │  Max Diff │ Cos Sim   │  KL Div  │  Sigma   │  Verdict │
+├─────┼────────┼──────────────────┼──────────┼──────────┼──────────┼──────────┼──────────┤
+│   0 │   3838 │    397 =    397 │   0.1737 │ 0.999975 │  0.00056 │  116.2σ  │
+│   1 │    374 │    279 =    279 │   0.5083 │ 0.998653 │  0.00036 │   27.8σ  │
+│   2 │    220 │     16 =     16 │   0.5668 │ 0.998027 │  0.00227 │   33.5σ  │
+│   3 │     17 │     15 =     15 │   0.3846 │ 0.999405 │  0.00182 │   45.7σ  │
+│   4 │     10 │     17 =     17 │   0.4060 │ 0.998946 │  0.00062 │   42.2σ  │
+│   5 │     17 │     10 =     10 │   0.4944 │ 0.999114 │  0.00227 │   32.9σ  │
+│   6 │     30 │   1597 =   1597 │   0.7002 │ 0.999272 │  0.01349 │   32.1σ  │
