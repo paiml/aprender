@@ -1382,18 +1382,26 @@ mod tests {
                 name: "Test".to_string(),
                 description: String::new(),
                 tags: Vec::new(),
+                author: None,
+                created: None,
             },
             equation_model_card: Some(EmcReferenceYaml {
                 emc_ref: String::new(),
                 emc_file: String::new(),
+                emc_version: None,
             }),
             hypothesis: None,
             reproducibility: ReproducibilityYaml {
                 seed: 42,
                 ieee_strict: true,
+                platforms: None,
             },
             simulation: None,
             falsification: None,
+            initial_conditions: None,
+            reporting: None,
+            statistics: None,
+            verification: None,
         };
 
         let summary = runner.verify_reproducibility(&experiment, 42);
@@ -1424,18 +1432,26 @@ mod tests {
                 name: "Test".to_string(),
                 description: String::new(),
                 tags: Vec::new(),
+                author: None,
+                created: None,
             },
             equation_model_card: Some(EmcReferenceYaml {
                 emc_ref: String::new(),
                 emc_file: String::new(),
+                emc_version: None,
             }),
             hypothesis: None,
             reproducibility: ReproducibilityYaml {
                 seed: 42,
                 ieee_strict: true,
+                platforms: None,
             },
             simulation: None,
             falsification: None,
+            initial_conditions: None,
+            reporting: None,
+            statistics: None,
+            verification: None,
         };
 
         let summary = runner.check_falsification_criteria(&spec, &experiment);
@@ -1472,12 +1488,15 @@ mod tests {
                 name: "Test".to_string(),
                 description: String::new(),
                 tags: Vec::new(),
+                author: None,
+                created: None,
             },
             equation_model_card: None,
             hypothesis: None,
             reproducibility: ReproducibilityYaml {
                 seed: 42,
                 ieee_strict: true,
+                platforms: None,
             },
             simulation: None,
             falsification: Some(ExperimentFalsificationYaml {
@@ -1490,6 +1509,9 @@ mod tests {
                         threshold: Some(0.01),
                         severity: "critical".to_string(),
                         interpretation: String::new(),
+                        metric: None,
+                        confidence: None,
+                        tolerance: None,
                     },
                     FalsificationCriterionYaml {
                         id: "FC-002".to_string(),
@@ -1498,10 +1520,17 @@ mod tests {
                         threshold: Some(0.1),
                         severity: "minor".to_string(),
                         interpretation: String::new(),
+                        metric: None,
+                        confidence: None,
+                        tolerance: None,
                     },
                 ],
                 jidoka: None,
             }),
+            initial_conditions: None,
+            reporting: None,
+            statistics: None,
+            verification: None,
         };
 
         let summary = runner.check_falsification_criteria(&spec, &experiment);

@@ -1,0 +1,42 @@
+# Contract BIO-DET-001: output is independent of thread count.
+# Source: docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md (Part I, section 8.3)
+
+contract_id: BIO-DET-001
+version: 1.0.0
+status: PROPOSED
+statement: "Output bytes at --threads 1 equal output bytes at --threads N; for format and integer outputs this also holds across CPU architectures, and for floating-point outputs the rule of Part IV section 3 applies"
+checked_by: "SHA-256 comparison over the fixture suite at several thread counts, and across targets for format outputs"
+planted_defect: "A writer that flushes a block per worker; a sum whose chunk size follows the thread count"
+spec_ref: "docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md#8.3"
+bound_modules:
+  - crates/aprender-bio/src/featurizer.rs
+
+metadata:
+  version: "1.0.0"
+  created: "2026-12-09"
+  author: "PAIML Engineering"
+  kind: "schema"
+  layer: "3"
+  references:
+    - "APR-BIO-NB-001 (docs/specifications/APR-BIO-NB-001-bio-core-and-declarative-notebook.md)"
+  description: "Determinism across thread counts. Parallel writers must produce the same bytes as serial ones."
+
+equations:
+  thread_invariance:
+    description: "Thread count does not change output bytes"
+    formula: "sha256(run(threads=1)) == sha256(run(threads=N)) for all tested N"
+  chunk_invariance:
+    description: "Reduction chunking does not depend on thread count"
+    formula: "chunk_size is a function of input size only"
+
+falsification_tests:
+  - id: FALSIFY-BIO-DET-001
+    description: "Serial and parallel runs produce identical SHA-256"
+    test: "planted: writer flushes one block per worker; SHA-256 comparison must go red"
+    prediction: "sha256 differs between threads=1 and threads=N"
+    if_fails: "Output layout depends on worker count"
+  - id: FALSIFY-BIO-DET-002
+    description: "Reduction result does not depend on thread count"
+    test: "planted: chunk size follows thread count; fixed-input sum compared across thread counts"
+    prediction: "sum is identical for every thread count"
+    if_fails: "Floating-point or integer reduction order follows thread count"

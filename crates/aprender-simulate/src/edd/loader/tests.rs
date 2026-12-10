@@ -220,3 +220,4 @@ fn test_experiment_invalid_yaml() {
 mod conversion;
 mod emc_validation;
 mod experiment_validation;
+mod strict_examples;

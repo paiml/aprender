@@ -108,7 +108,7 @@ pub fn format_bed(records: &[BedRecord]) -> Result<String, BedError> {
     Ok(out)
 }
 
-fn format_bed3(line: usize, record: &BedRecord) -> Result<String, BedError> {
+pub(crate) fn format_bed3(line: usize, record: &BedRecord) -> Result<String, BedError> {
     let chrom = name_field(line, &record.chrom)?;
     if chrom.starts_with('#') || chrom == "track" || chrom == "browser" {
         return Err(malformed(line, "BED_RESERVED_CHROM"));
@@ -120,7 +120,7 @@ fn format_bed3(line: usize, record: &BedRecord) -> Result<String, BedError> {
 }
 
 /// Columns 4 to 6, each with its leading tab.
-fn format_bed6(line: usize, bed6: &Bed6) -> Result<String, BedError> {
+pub(crate) fn format_bed6(line: usize, bed6: &Bed6) -> Result<String, BedError> {
     let name = name_field(line, &bed6.name)?;
     if bed6.score > 1000 {
         return Err(malformed(line, "BED_SCORE_RANGE"));
@@ -135,7 +135,7 @@ fn format_bed6(line: usize, bed6: &Bed6) -> Result<String, BedError> {
 
 /// Header and comment lines are not fields, but they still get the BOM and
 /// control-byte refusals. Tab-delimited lines are data and are checked per field.
-fn refuse_bom_and_control_in_header(line: usize, raw: &str) -> Result<(), BedError> {
+pub(crate) fn refuse_bom_and_control_in_header(line: usize, raw: &str) -> Result<(), BedError> {
     if raw.contains('\u{feff}') {
         return Err(malformed(line, "BED_FIELD_BOM"));
     }
@@ -145,11 +145,11 @@ fn refuse_bom_and_control_in_header(line: usize, raw: &str) -> Result<(), BedErr
     Ok(())
 }
 
-fn malformed(line: usize, rule: &'static str) -> BedError {
+pub(crate) fn malformed(line: usize, rule: &'static str) -> BedError {
     BedError::Malformed { line, rule }
 }
 
-fn is_header(raw: &str) -> bool {
+pub(crate) fn is_header(raw: &str) -> bool {
     if raw.contains('\t') {
         return false;
     }
@@ -177,7 +177,7 @@ fn parse_bed3(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
     })
 }
 
-fn parse_bed6(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
+pub(crate) fn parse_bed6(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
     let mut record = parse_bed3(line, &fields[..3])?;
     let name = name_field(line, fields[3])?;
     let score = score(line, fields[4])?;
@@ -195,7 +195,7 @@ fn parse_bed6(line: usize, fields: &[&str]) -> Result<BedRecord, BedError> {
     Ok(record)
 }
 
-fn name_field(line: usize, field: &str) -> Result<&str, BedError> {
+pub(crate) fn name_field(line: usize, field: &str) -> Result<&str, BedError> {
     if field.is_empty() {
         return Err(malformed(line, "BED_EMPTY_FIELD"));
     }
@@ -212,11 +212,11 @@ fn name_field(line: usize, field: &str) -> Result<&str, BedError> {
 }
 
 /// ASCII digits only: `str::parse` would also accept a leading `+`.
-fn all_digits(field: &str) -> bool {
+pub(crate) fn all_digits(field: &str) -> bool {
     !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn coordinate(line: usize, field: &str) -> Result<u64, BedError> {
+pub(crate) fn coordinate(line: usize, field: &str) -> Result<u64, BedError> {
     name_field(line, field)?;
     if !all_digits(field) {
         return Err(malformed(line, "BED_COORD_NOT_INTEGER"));
@@ -466,5 +466,94 @@ mod tests {
                 "{record:?}"
             );
         }
+    }
+
+    #[test]
+    fn format_refuses_tab_and_newline_in_chrom_bed3_and_bed6() {
+        for chrom in ["chr\t1", "chr1\n"] {
+            for record in [rec(chrom, 1, 2, None), rec(chrom, 1, 2, Some("p"))] {
+                assert_eq!(
+                    format_bed(std::slice::from_ref(&record)),
+                    Err(malformed(1, "BED_FIELD_WHITESPACE")),
+                    "chrom {chrom:?}, bed6 {}",
+                    record.bed6.is_some()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn format_clean_records_round_trip_through_parse() {
+        let three = vec![rec("chr1", 0, 0, None), rec("chr2", 5, 9, None)];
+        let text = format_bed(&three).expect("clean BED3 writes");
+        assert_eq!(parse(&text).expect("writer output parses"), three);
+        let six = vec![
+            rec("chrX", 3, 4, Some("feat_1")),
+            rec("chrX", 7, 8, Some("feat_2")),
+        ];
+        let text = format_bed(&six).expect("clean BED6 writes");
+        assert_eq!(parse(&text).expect("writer output parses"), six);
+    }
+
+    #[test]
+    fn every_bed_row_of_the_refusal_table_has_an_executed_defect() {
+        use crate::refusal_registry_tests::{parse_rows, REGISTRY};
+        use std::collections::BTreeSet;
+
+        let reserved = format_bed(&[rec("track", 1, 2, None)]).expect_err("reserved chrom");
+        let cases = [
+            ("BED_END_BEFORE_START", refused("chr1\t10\t5\n")),
+            ("BED_SCORE_RANGE", refused("chr1\t1\t2\tn\t1001\t+\n")),
+            (
+                "BED_COLUMN_COUNT",
+                refused("chr1\t1\t2\nchr1\t1\t2\tn\t5\t+\n"),
+            ),
+            ("BED_FIELD_WHITESPACE", refused("chr1\t1\t2\ta b\t5\t+\n")),
+            ("BED_FIELD_BOM", refused("\u{feff}chr1\t1\t2\n")),
+            ("BED_FIELD_CONTROL", refused("track \u{1}x\n")),
+            ("BED_EMPTY_FIELD", refused("chr1\t\t2\n")),
+            ("BED_COORD_NOT_INTEGER", refused("chr1\t+5\t6\n")),
+            ("BED_STRAND", refused("chr1\t1\t2\tn\t5\tx\n")),
+            ("BED_RESERVED_CHROM", reserved),
+            ("BED_UNSUPPORTED_COLUMNS", refused("chr1\t1\t2\tn\n")),
+        ];
+        let mut executed = BTreeSet::new();
+        for (code, error) in cases {
+            let message = error.to_string();
+            assert!(
+                message.starts_with(&format!("BIO_ERR_{code}: ")),
+                "{code}: got {message}"
+            );
+            executed.insert(code.to_string());
+        }
+        let listed: BTreeSet<String> = parse_rows(REGISTRY)
+            .expect("registry parses")
+            .into_iter()
+            .filter(|r| r.format == "bed" && r.status == "implemented")
+            .map(|r| r.code)
+            .collect();
+        assert_eq!(executed, listed, "BED defects run here and BED table rows");
+    }
+
+    #[test]
+    fn a_line_that_breaks_two_rules_is_refused_under_the_first() {
+        let cases = [
+            // A carriage return inside a line comes before the BOM and header checks.
+            ("#a\rb\n", "BED_FIELD_WHITESPACE"),
+            ("a\r\u{feff}\n", "BED_FIELD_WHITESPACE"),
+            // A BOM comes before the header control check and before every field check.
+            ("#\u{feff}\u{1}\n", "BED_FIELD_BOM"),
+            ("\u{feff}a b\t1\t2\n", "BED_FIELD_BOM"),
+            // A header line has no whitespace check, so VT and FF are control there.
+            ("#\u{b}\n", "BED_FIELD_CONTROL"),
+            ("browser \u{c}\n", "BED_FIELD_CONTROL"),
+            // In a field, VT and FF are whitespace, and whitespace comes before control.
+            ("chr1\t1\t2\ta\u{b}b\t5\t+\n", "BED_FIELD_WHITESPACE"),
+            ("chr1\t1\t2\ta\u{c}b\t5\t+\n", "BED_FIELD_WHITESPACE"),
+            ("chr1\t1\t2\ta \u{1}\t5\t+\n", "BED_FIELD_WHITESPACE"),
+            ("chr1\t1\t2\ta\u{1}b\t5\t+\n", "BED_FIELD_CONTROL"),
+        ];
+        let want = cases.map(|(text, rule)| (text, Some(malformed(1, rule))));
+        assert_eq!(cases.map(|(text, _)| (text, parse(text).err())), want);
     }
 }

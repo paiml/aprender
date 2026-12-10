@@ -1,0 +1,63 @@
+{
+  "apr": {
+    "version": "0.76.1",
+    "sha": "846ea8ca1dc342ccd653da09b2bc80fa5ddd5b9b",
+    "binary_sha256": "85b2a9e12bc84cd52add61209d7e73ed9eb703c3dbad51f5a3d1db14730cbfc4",
+    "build": "cargo build --release --features cuda --bin apr -j 16",
+    "serve_env": "CUDA_MAX_BATCH=1 CUDA_BATCH_WINDOW_MS=0",
+    "scheduler_line": "[PMAT-044] Batch scheduler started: max_batch=1, window=0ms"
+  },
+  "model": {
+    "file": "Qwen3.5-4B-Q4_K_M.gguf",
+    "gguf_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+  },
+  "host": "gx10-a5b5 (NVIDIA GB10, aarch64, driver 590.48.01)",
+  "llamacpp": {
+    "version": "b13119 (d26407674)"
+  },
+  "ollama": {
+    "version": "0.40.21"
+  },
+  "date": "2026-12-09",
+  "scores_cell": false,
+  "why_not": "the contract scores S1(a) and S2-S5 on the lambda-labs RTX 4090; this host is gx10, so this receipt scores no cell and the cell stays NOT_MEASURED",
+  "row": "SP-13",
+  "runs": 3,
+  "chat_keys": {
+    "apr": [
+      "created_at",
+      "done",
+      "done_reason",
+      "eval_count",
+      "message",
+      "model",
+      "prompt_eval_count"
+    ],
+    "ollama": [
+      "created_at",
+      "done",
+      "done_reason",
+      "eval_count",
+      "eval_duration",
+      "load_duration",
+      "message",
+      "model",
+      "prompt_eval_cached_count",
+      "prompt_eval_count",
+      "prompt_eval_duration",
+      "total_duration"
+    ],
+    "missing_in_apr": [
+      "eval_duration",
+      "load_duration",
+      "prompt_eval_cached_count",
+      "prompt_eval_duration",
+      "total_duration"
+    ],
+    "extra_in_apr": []
+  },
+  "tags_quantization_level": {
+    "apr": "Q4_K",
+    "ollama": "Q4_K_M"
+  }
+}

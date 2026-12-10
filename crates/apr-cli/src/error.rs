@@ -144,6 +144,12 @@ pub enum CliError {
     /// line. Which refusal is its first word, and `--json` carries it as `refusal.kind`.
     #[error("{0}")]
     ConstraintRefused(ConstraintRefusal),
+
+    /// BIO-CLI-001: `aprender_bio::cli_ops` refused the request by its own rule
+    /// (an unknown format name). The message is its `BIO_ERR_*` line. Exit 12, the
+    /// code `cli_ops` gives that refusal and the one `NotImplemented` uses.
+    #[error("{0}")]
+    Refused(String),
 }
 
 impl CliError {
@@ -187,6 +193,8 @@ impl CliError {
             // #3793: every constrained-decoding refusal. The kind is the message's first word
             // and `refusal.kind` in `--json`, so one code does not hide which it was.
             Self::ConstraintRefused(_) => 15,
+            // BIO-CLI-001: a `cli_ops` refusal keeps its exit code, 12.
+            Self::Refused(_) => 12,
         }
     }
 }

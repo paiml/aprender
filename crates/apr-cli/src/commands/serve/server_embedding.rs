@@ -49,7 +49,8 @@ fn build_embedding_state(
         .map(realizar::api::ModelSourceInfo::from_path)
         .unwrap_or_default()
         .with_architecture(&architecture)
-        .with_parameter_count(gguf_parameter_count(&mapped_model.model));
+        .with_parameter_count(gguf_parameter_count(&mapped_model.model))
+        .with_quantization_mix(gguf_quantization_mix(&mapped_model.model));
     let model_source = match gguf_dominant_quantization(&mapped_model.model) {
         Some(q) => model_source.with_quantization(q),
         None => model_source,

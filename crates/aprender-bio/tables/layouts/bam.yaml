@@ -1,0 +1,33 @@
+# .bam, after BGZF decompression (SAMv1 section 4.2). Reader: src/bam.rs.
+# Row format and checks: src/layout_table_tests.rs.
+# cigar is op_len << 4 | op, seq is two 4-bit bases per byte with the first base high, and
+# aux is the rest of the block (its tags are SAMv1 section 4.2.4, not laid out here).
+file:
+  - { name: magic, type: "bytes[4]", constraint: const_equal 42414d01 }
+  - { name: l_text, type: i32 }
+  - { name: text, type: "bytes[l_text]" }
+  - { name: n_ref, type: i32 }
+  - { name: refs, type: ref, count: n_ref }
+  - { name: alignments, type: alignment, count: rest }
+ref:
+  - { name: l_name, type: i32 }
+  - { name: name, type: cstring, constraint: sum_equal l_name }
+  - { name: l_ref, type: i32 }
+alignment:
+  - { name: block_size, type: i32 }
+  - { name: refID, type: i32 }
+  - { name: pos, type: i32 }
+  - { name: l_read_name, type: u8 }
+  - { name: mapq, type: u8 }
+  - { name: bin, type: u16 }
+  - { name: n_cigar_op, type: u16 }
+  - { name: flag, type: u16 }
+  - { name: l_seq, type: i32 }
+  - { name: next_refID, type: i32 }
+  - { name: next_pos, type: i32 }
+  - { name: tlen, type: i32 }
+  - { name: read_name, type: cstring, constraint: sum_equal l_read_name }
+  - { name: cigar, type: u32, count: n_cigar_op }
+  - { name: seq, type: "bytes[l_seq / 2]" }
+  - { name: qual, type: "bytes[l_seq]" }
+  - { name: aux, type: "bytes[block_size - 32 - l_read_name - n_cigar_op * 4 - l_seq / 2 - l_seq]" }

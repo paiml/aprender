@@ -660,15 +660,28 @@ fn load_tests_disabled() {
 // These tests run without requiring an external server
 
 mod moe_load_tests {
-    use std::{sync::Arc, thread, time::Instant};
+    use std::{
+        sync::{Arc, Mutex, MutexGuard, PoisonError},
+        thread,
+        time::Instant,
+    };
 
     use realizar::moe::{CapacityConfig, CapacityFactorRouter};
     #[cfg(feature = "server")]
     use realizar::registry::ModelRegistry;
 
+    /// Held for the whole of each load test in this module, so that no two of them run at once.
+    /// The routes/sec floor below times the router, not the 50 threads of
+    /// `test_registry_read_contention` running beside it in the same process (#8372).
+    fn one_at_a_time() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Test MOE router under concurrent routing load
     #[test]
     fn test_moe_router_concurrent_load() {
+        let _turn = one_at_a_time();
         let router = Arc::new(CapacityFactorRouter::new(CapacityConfig {
             capacity: 100,
             num_experts: 8,
@@ -719,6 +732,7 @@ mod moe_load_tests {
     /// Test MOE router with capacity overflow (stress test)
     #[test]
     fn test_moe_router_capacity_overflow() {
+        let _turn = one_at_a_time();
         let router = Arc::new(CapacityFactorRouter::new(CapacityConfig {
             capacity: 5, // Very low capacity to force fallback
             num_experts: 4,
@@ -765,6 +779,7 @@ mod moe_load_tests {
             tokenizer::BPETokenizer,
         };
 
+        let _turn = one_at_a_time();
         let registry = Arc::new(ModelRegistry::new(10));
 
         // Register a model
@@ -836,6 +851,7 @@ mod moe_load_tests {
             tokenizer::BPETokenizer,
         };
 
+        let _turn = one_at_a_time();
         let registry = Arc::new(ModelRegistry::new(100));
         let model_counter = Arc::new(AtomicUsize::new(0));
 

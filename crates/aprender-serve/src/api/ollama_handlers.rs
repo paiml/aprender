@@ -91,6 +91,30 @@ pub struct OllamaOptions {
     pub num_predict: Option<usize>,
 }
 
+/// How long a turn took, in Ollama's keys and nanoseconds (SP-13, #6570).
+///
+/// `total_duration` is this handler's own clock; the rest is what the engine
+/// measured for this turn. A backend that did not measure one omits its key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct OllamaDurations {
+    /// The whole request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_duration: Option<u64>,
+    /// From the request to the start of prefill. The model is resident, so
+    /// this is the template, the tokenizer and the wait for the engine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_duration: Option<u64>,
+    /// Prompt tokens reused from an earlier turn's state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_eval_cached_count: Option<usize>,
+    /// Prefill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_eval_duration: Option<u64>,
+    /// Decode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eval_duration: Option<u64>,
+}
+
 /// Ollama `/api/chat` response.
 #[derive(Debug, Clone, Serialize)]
 pub struct OllamaChatResponse {
@@ -109,6 +133,9 @@ pub struct OllamaChatResponse {
     /// Why generation ended: `"length"` or `"stop"`; absent when unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub done_reason: Option<String>,
+    /// Durations.
+    #[serde(flatten)]
+    pub durations: OllamaDurations,
 }
 
 /// Ollama `/api/generate` request (single prompt, non-chat).
@@ -148,6 +175,9 @@ pub struct OllamaGenerateResponse {
     /// Why generation ended: `"length"` or `"stop"`; absent when unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub done_reason: Option<String>,
+    /// Durations.
+    #[serde(flatten)]
+    pub durations: OllamaDurations,
 }
 
 /// One newline-delimited object of an Ollama `/api/chat` stream.
@@ -175,6 +205,9 @@ pub struct OllamaChatChunk {
     /// Generated token count (terminal chunk only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eval_count: Option<usize>,
+    /// Durations (terminal chunk only).
+    #[serde(flatten)]
+    pub durations: OllamaDurations,
 }
 
 /// One newline-delimited object of an Ollama `/api/generate` stream.
@@ -197,6 +230,9 @@ pub struct OllamaGenerateChunk {
     /// Generated token count (terminal chunk only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eval_count: Option<usize>,
+    /// Durations (terminal chunk only).
+    #[serde(flatten)]
+    pub durations: OllamaDurations,
 }
 
 // ============================================================================
@@ -458,6 +494,7 @@ fn chat_stream_objects(
             done_reason: None,
             prompt_eval_count: None,
             eval_count: None,
+            durations: OllamaDurations::default(),
         })
         .collect();
     out.push(OllamaChatChunk {
@@ -471,6 +508,7 @@ fn chat_stream_objects(
         done_reason: Some(done_reason.to_string()),
         prompt_eval_count: Some(prompt_eval_count),
         eval_count: Some(eval_count),
+        durations: OllamaDurations::default(),
     });
     out
 }
@@ -494,6 +532,7 @@ fn generate_stream_objects(
             done_reason: None,
             prompt_eval_count: None,
             eval_count: None,
+            durations: OllamaDurations::default(),
         })
         .collect();
     out.push(OllamaGenerateChunk {
@@ -504,6 +543,7 @@ fn generate_stream_objects(
         done_reason: Some(done_reason.to_string()),
         prompt_eval_count: Some(prompt_eval_count),
         eval_count: Some(eval_count),
+        durations: OllamaDurations::default(),
     });
     out
 }
@@ -546,7 +586,11 @@ fn details_from_source(source: Option<&ModelSourceInfo>) -> OllamaModelDetails {
         family: src.architecture().map(str::to_string),
         families: src.architecture().map(|a| vec![a.to_string()]),
         parameter_size: src.parameter_count().map(parameter_size_label),
-        quantization_level: src.quantization().map(str::to_string),
+        // Ollama names the mix (`Q4_K_M`); one qtype stands in where none is known.
+        quantization_level: src
+            .quantization_mix()
+            .or(src.quantization())
+            .map(str::to_string),
     }
 }
 
@@ -595,6 +639,27 @@ fn chat_response_to_parts(status: StatusCode, body: &[u8]) -> (String, usize, us
         .and_then(|v| v.get("error").and_then(|e| e.as_str().map(str::to_string)))
         .unwrap_or_else(|| "generation unavailable".to_string());
     (msg, 0, 0, "stop")
+}
+
+/// The durations of a finished turn (SP-13, #6570): the request's, from
+/// `started` to now, and the engine's `timings` in the chat response. A failed
+/// turn has none.
+fn durations_of(status: StatusCode, body: &[u8], started: std::time::Instant) -> OllamaDurations {
+    if !status.is_success() {
+        return OllamaDurations::default();
+    }
+    let ns = |ms: f64| (ms * 1e6) as u64;
+    let timings = serde_json::from_slice::<ChatCompletionResponse>(body)
+        .ok()
+        .and_then(|resp| resp.timings);
+    let t = timings.as_ref();
+    OllamaDurations {
+        total_duration: u64::try_from(started.elapsed().as_nanos()).ok(),
+        load_duration: t.and_then(|t| t.load_ms).map(ns),
+        prompt_eval_cached_count: t.and_then(|t| t.cache_n),
+        prompt_eval_duration: t.map(|t| ns(t.prompt_ms)),
+        eval_duration: t.map(|t| ns(t.predicted_ms)),
+    }
 }
 
 /// Map an OpenAI `finish_reason` to Ollama's `done_reason` (aprender#5357).
@@ -657,6 +722,7 @@ pub async fn ollama_chat_handler(
     Extension(cancel): Extension<crate::generate::CancelToken>,
     Json(request): Json<OllamaChatRequest>,
 ) -> Response {
+    let started = std::time::Instant::now();
     let model = model_label(&request.model);
     let stream = request.stream;
     let mut chat_req = to_chat_request(&model, request.messages, &request.options);
@@ -666,32 +732,32 @@ pub async fn ollama_chat_handler(
         openai_chat_completions_handler(State(state), headers, Extension(cancel), Json(chat_req))
             .await;
     let (status, body) = split_response(inner).await;
-    let (content, prompt_tokens, eval_count, done_reason) = chat_response_to_parts(status, &body);
+    ollama_chat_reply(model, stream, status, &body, started)
+}
+
+/// The inner chat response as `/api/chat`'s reply, with Ollama's timing keys.
+fn ollama_chat_reply(
+    model: String,
+    stream: bool,
+    status: StatusCode,
+    body: &[u8],
+    started: std::time::Instant,
+) -> Response {
+    let (content, prompt_tokens, eval_count, done_reason) = chat_response_to_parts(status, body);
+    let durations = durations_of(status, body, started);
 
     if stream {
-        return with_upstream_status(
-            status,
-            ndjson_response(&chat_stream_objects(
-                &model,
-                &content,
-                prompt_tokens,
-                eval_count,
-                done_reason,
-            )),
-        );
+        let mut objects =
+            chat_stream_objects(&model, &content, prompt_tokens, eval_count, done_reason);
+        if let Some(last) = objects.last_mut() {
+            last.durations = durations;
+        }
+        return with_upstream_status(status, ndjson_response(&objects));
     }
 
-    with_upstream_status(
-        status,
-        Json(chat_final_response(
-            model,
-            content,
-            prompt_tokens,
-            eval_count,
-            done_reason,
-        ))
-        .into_response(),
-    )
+    let mut reply = chat_final_response(model, content, prompt_tokens, eval_count, done_reason);
+    reply.durations = durations;
+    with_upstream_status(status, Json(reply).into_response())
 }
 
 /// The coalesced `/api/chat` reply (`stream: false`), carrying `done_reason` (aprender#5357).
@@ -713,6 +779,7 @@ fn chat_final_response(
         prompt_eval_count,
         eval_count,
         done_reason: Some(done_reason.to_string()),
+        durations: OllamaDurations::default(),
     }
 }
 
@@ -732,6 +799,7 @@ fn generate_final_response(
         prompt_eval_count,
         eval_count,
         done_reason: Some(done_reason.to_string()),
+        durations: OllamaDurations::default(),
     }
 }
 
@@ -745,6 +813,7 @@ pub async fn ollama_generate_handler(
     Extension(cancel): Extension<crate::generate::CancelToken>,
     Json(request): Json<OllamaGenerateRequest>,
 ) -> Response {
+    let started = std::time::Instant::now();
     let model = model_label(&request.model);
     let stream = request.stream;
 
@@ -765,32 +834,32 @@ pub async fn ollama_generate_handler(
         openai_chat_completions_handler(State(state), headers, Extension(cancel), Json(chat_req))
             .await;
     let (status, body) = split_response(inner).await;
-    let (content, prompt_tokens, eval_count, done_reason) = chat_response_to_parts(status, &body);
+    ollama_generate_reply(model, stream, status, &body, started)
+}
+
+/// The inner chat response as `/api/generate`'s reply, with Ollama's timing keys.
+fn ollama_generate_reply(
+    model: String,
+    stream: bool,
+    status: StatusCode,
+    body: &[u8],
+    started: std::time::Instant,
+) -> Response {
+    let (content, prompt_tokens, eval_count, done_reason) = chat_response_to_parts(status, body);
+    let durations = durations_of(status, body, started);
 
     if stream {
-        return with_upstream_status(
-            status,
-            ndjson_response(&generate_stream_objects(
-                &model,
-                &content,
-                prompt_tokens,
-                eval_count,
-                done_reason,
-            )),
-        );
+        let mut objects =
+            generate_stream_objects(&model, &content, prompt_tokens, eval_count, done_reason);
+        if let Some(last) = objects.last_mut() {
+            last.durations = durations;
+        }
+        return with_upstream_status(status, ndjson_response(&objects));
     }
 
-    with_upstream_status(
-        status,
-        Json(generate_final_response(
-            model,
-            content,
-            prompt_tokens,
-            eval_count,
-            done_reason,
-        ))
-        .into_response(),
-    )
+    let mut reply = generate_final_response(model, content, prompt_tokens, eval_count, done_reason);
+    reply.durations = durations;
+    with_upstream_status(status, Json(reply).into_response())
 }
 
 /// `GET /api/tags` — Ollama model enumeration.
@@ -991,6 +1060,7 @@ mod tests {
             prompt_eval_count: 1,
             eval_count: 2,
             done_reason: None,
+            durations: OllamaDurations::default(),
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["message"]["role"], "assistant");
@@ -1008,6 +1078,7 @@ mod tests {
             prompt_eval_count: 0,
             eval_count: 1,
             done_reason: None,
+            durations: OllamaDurations::default(),
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["response"], "hi");
@@ -1060,6 +1131,7 @@ mod tests {
             prompt_eval_count: 1,
             eval_count: 2,
             done_reason: None,
+            durations: OllamaDurations::default(),
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         let created_at = json["created_at"].as_str().expect("created_at is a string");
@@ -1079,6 +1151,7 @@ mod tests {
             prompt_eval_count: 0,
             eval_count: 1,
             done_reason: None,
+            durations: OllamaDurations::default(),
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         let created_at = json["created_at"].as_str().expect("created_at is a string");
@@ -1186,6 +1259,82 @@ mod stream_and_discovery_tests {
         }}"#
         )
         .into_bytes()
+    }
+
+    /// SP-13 (#6570): every duration is the engine's own, in nanoseconds, and a
+    /// key the engine did not measure is absent rather than zero.
+    #[test]
+    fn durations_are_the_engines_own_in_nanoseconds() {
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&openai_body("stop")).expect("json");
+        let start = std::time::Instant::now();
+        let bare = durations_of(StatusCode::OK, body.to_string().as_bytes(), start);
+        let bare = serde_json::to_value(bare).expect("serialize");
+        let keys: Vec<_> = bare.as_object().expect("object").keys().collect();
+        assert_eq!(
+            keys,
+            ["total_duration"],
+            "nothing else was measured: {bare}"
+        );
+
+        body["timings"] = serde_json::json!({
+            "prompt_n": 4, "prompt_ms": 2.5, "predicted_n": 2, "predicted_ms": 7.0,
+            "clock": "c", "load_ms": 0.5, "cache_n": 3
+        });
+        let full = durations_of(StatusCode::OK, body.to_string().as_bytes(), start);
+        assert_eq!(full.load_duration, Some(500_000));
+        assert_eq!(full.prompt_eval_cached_count, Some(3));
+        assert_eq!(full.prompt_eval_duration, Some(2_500_000));
+        assert_eq!(full.eval_duration, Some(7_000_000));
+        assert_eq!(
+            durations_of(StatusCode::BAD_REQUEST, body.to_string().as_bytes(), start),
+            OllamaDurations::default(),
+            "a failed turn has no durations"
+        );
+    }
+
+    /// Both routes send all five timing keys, streamed (on the last object
+    /// only) and coalesced. Needs no model: the engine's reply is given.
+    #[tokio::test]
+    async fn both_routes_send_the_timing_keys_streamed_and_coalesced() {
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&openai_body("stop")).expect("json");
+        body["timings"] = serde_json::json!({
+            "prompt_n": 4, "prompt_ms": 2.5, "predicted_n": 2, "predicted_ms": 7.0,
+            "clock": "c", "load_ms": 0.5, "cache_n": 3
+        });
+        let body = body.to_string();
+        let started = std::time::Instant::now();
+        type Reply = fn(String, bool, StatusCode, &[u8], std::time::Instant) -> Response;
+        let routes: [(&str, Reply); 2] = [
+            ("chat", ollama_chat_reply),
+            ("generate", ollama_generate_reply),
+        ];
+        for (route, reply) in routes {
+            for stream in [true, false] {
+                let at = format!("/api/{route} stream={stream}");
+                let resp = reply("m".into(), stream, StatusCode::OK, body.as_bytes(), started);
+                let (_, bytes) = split_response(resp).await;
+                let text = String::from_utf8(bytes.to_vec()).expect("utf8");
+                let objects: Vec<serde_json::Value> = text
+                    .lines()
+                    .map(|l| serde_json::from_str(l).expect("json line"))
+                    .collect();
+                let (last, rest) = objects.split_last().expect("non-empty");
+                assert_eq!(rest.is_empty(), !stream, "{at}");
+                assert!(last["total_duration"].is_u64(), "{at}: {last}");
+                for (key, want) in [
+                    ("load_duration", 500_000),
+                    ("prompt_eval_cached_count", 3),
+                    ("prompt_eval_duration", 2_500_000),
+                    ("eval_duration", 7_000_000),
+                ] {
+                    assert_eq!(last[key], want, "{at} {key}: {last}");
+                    assert!(rest.iter().all(|o| o.get(key).is_none()), "{at} {key}");
+                }
+                assert!(rest.iter().all(|o| o.get("total_duration").is_none()));
+            }
+        }
     }
 
     #[test]

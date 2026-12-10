@@ -475,10 +475,12 @@ impl AuditCollector {
             entries_verified += 1;
         }
 
+        // The links cannot show that the tail is gone; the record count can.
+        let complete = self.next_sequence == self.entries.len() as u64;
         ChainVerification {
-            valid: true,
+            valid: complete,
             entries_verified,
-            first_break: None,
+            first_break: (!complete).then_some(self.entries.len()),
         }
     }
 
@@ -921,6 +923,35 @@ mod tests {
         s.stdout_hash
             .insert(0, if first == '0' { '1' } else { '0' });
         assert!(!c.verify_chain().valid, "stdout_hash edit must break chain");
+    }
+
+    /// Swapping two entries, or dropping any one (the last included), must make
+    /// `verify_chain` fail. So must a hash only 64 bits wide.
+    #[test]
+    fn test_audit_chain_detects_reorder_drop_and_64_bit_hash() {
+        let fresh = || {
+            let mut c = AuditCollector::new("suite");
+            for id in ["t1", "t2", "t3"] {
+                c.record(VerificationPath::new(id));
+            }
+            c
+        };
+        assert!(fresh().verify_chain().valid, "fresh chain must verify");
+        for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+            let mut c = fresh();
+            c.entries.swap(a, b);
+            assert!(!c.verify_chain().valid, "swap {a},{b} went undetected");
+        }
+        for i in 0..3 {
+            let mut c = fresh();
+            c.entries.remove(i);
+            let v = c.verify_chain();
+            assert!(!v.valid, "dropping entry {i} went undetected");
+            assert_eq!(v.first_break, Some(i));
+        }
+        let mut c = fresh();
+        c.entries[2].hash[8..].fill(0);
+        assert!(!c.verify_chain().valid, "a 64-bit hash was accepted");
     }
 
     /// Metadata is a HashMap: insertion order must not change the hash, and a

@@ -92,7 +92,7 @@ fn put_kv(out: &mut Vec<u8>, key: &str, v: &Kv) {
     }
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     kvs: Vec<(String, Kv)>,
     tensors: Vec<(String, Vec<u64>, u32)>,
 }
@@ -122,7 +122,7 @@ impl Fixture {
             }
         }
     }
-    fn bytes(&self) -> Vec<u8> {
+    pub(crate) fn bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&0x4655_4747u32.to_le_bytes());
         out.extend_from_slice(&3u32.to_le_bytes());
@@ -695,8 +695,9 @@ fn gguf_qwen4exp_split_set_finds_engram_in_last_shard() {
     assert_eq!(engram.qtype, IQ4_NL);
     // TensorInfo dims are row-major (the parser reverses ggml order).
     assert_eq!(engram.dims, vec![PLE_ROWS, PLE_DIM]);
-    // The arch metadata is read from shard 0 and every tensor maps.
-    assert!(set.unmapped.is_empty(), "{:?}", set.unmapped);
+    // The arch metadata is read from shard 0. Unmapped names are refused by
+    // `validate_split_set` (pinned by `validate_split_set_refuses_an_extra_unknown_tensor_by_name`),
+    // so there is no unmapped list to assert on here.
 }
 
 #[test]
@@ -833,31 +834,6 @@ fn fixture_without_mtp() -> Fixture {
 }
 
 #[test]
-fn qwen4_exp_mtp_gguf_load_refuses_mtp_tensors_by_name() {
-    // #7333 acceptance, through the real dense load entry (lane-1 finding 1, PR #7356): a
-    // qwen4exp GGUF carrying blk.N.nextn.* is refused by name before any weight is read.
-    let f = fixture();
-    let model = f.model();
-    let err = match crate::gguf::QuantizedGGUFTransformer::from_gguf(&model, &[]) {
-        Ok(_) => panic!("a qwen4exp file with MTP tensors must not load"),
-        Err(e) => e.to_string(),
-    };
-    assert!(err.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{err}");
-    assert!(err.contains("blk.4.nextn.eh_proj.weight"), "{err}");
-    assert!(!err.contains("blk.3."), "trunk tensor named: {err}");
-    // Round 4, lane 1 F3: the MTP-led refusal names the trunk's ops too.
-    assert!(err.contains("The trunk is refused too"), "{err}");
-    for op in apr_format::qwen4_exp::UNSUPPORTED_OP_NAMES {
-        assert!(err.contains(op), "{op} missing: {err}");
-    }
-    let direct = err_text(load_qwen4exp_gguf(&model));
-    assert!(
-        direct.contains(crate::qwen4_exp::MTP_REFUSAL_ID),
-        "{direct}"
-    );
-}
-
-#[test]
 fn qwen4_exp_mtp_absent_gguf_passes_the_load_contract() {
     let f = fixture_without_mtp();
     let model = f.model();
@@ -915,7 +891,7 @@ fn qwen4_exp_mtp_nextn_tensor_is_refused_when_nextn_predict_layers_is_zero_or_ab
         let model = f.model();
         let msg = err_text(load_qwen4exp_gguf(&model));
         assert!(
-            msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID),
+            msg.contains("layer 3 is not an MTP layer"),
             "{drop_key}: {msg}"
         );
         assert!(
@@ -926,7 +902,7 @@ fn qwen4_exp_mtp_nextn_tensor_is_refused_when_nextn_predict_layers_is_zero_or_ab
             Ok(_) => panic!("must not load"),
             Err(e) => e.to_string(),
         };
-        assert!(dense.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{dense}");
+        assert!(dense.contains("layer 3 is not an MTP layer"), "{dense}");
     }
 }
 
@@ -981,12 +957,396 @@ fn qwen4_exp_archless_shard_without_nextn_keeps_the_generic_path() {
     assert!(dense_loader_must_refuse(&fixture_without_mtp().model()));
 }
 
+// ---------------------------------------------------------------------------
+// R419 (#8324): exact nextn allowlist, MTP tensors skipped, only MTP-enable refuses
+// ---------------------------------------------------------------------------
+
+/// A file length no fixture tensor reaches.
+const ROOMY: u64 = 1 << 40;
+
+/// The six allowlisted names of the fixture's one MTP layer, written out by hand.
+const BLK4_NEXTN: [&str; 6] = [
+    "blk.4.nextn.eh_proj.weight",
+    "blk.4.nextn.enorm.weight",
+    "blk.4.nextn.hnorm.weight",
+    "blk.4.nextn.hc_head_norm.weight",
+    "blk.4.nextn.hc_head_down.weight",
+    "blk.4.nextn.hc_head_up.weight",
+];
+
+fn set_offset(model: &mut GGUFModel, name: &str, offset: u64) {
+    let t = model
+        .tensors
+        .iter_mut()
+        .find(|t| t.name == name)
+        .expect("the tensor is in the fixture");
+    t.offset = offset;
+}
+
+/// `split_of(fixture())` with the nextn tensors moved to shard 1.
+fn split_with_nextn_in_last_shard() -> (Fixture, Fixture) {
+    let (mut a, mut b) = split_of(fixture());
+    let (nextn, rest): (Vec<_>, Vec<_>) =
+        a.tensors.into_iter().partition(|t| t.0.contains("nextn."));
+    a.tensors = rest;
+    b.tensors.extend(nextn);
+    (a, b)
+}
+
 #[test]
-fn qwen4_exp_mtp_split_set_is_refused_by_name() {
+fn r419_exact_nextn_allowlist_is_accepted_by_the_split_validator_and_the_load() {
+    let f = fixture();
+    let model = f.model();
+    let meta = load_qwen4exp_gguf(&model).expect("an MTP-bearing file passes the load contract");
+    assert_eq!((meta.n_layer, meta.block_count), (4, 5));
+    let nextn: Vec<&str> = f
+        .tensors
+        .iter()
+        .map(|t| t.0.as_str())
+        .filter(|n| n.contains("nextn."))
+        .collect();
+    assert_eq!(nextn, BLK4_NEXTN);
+    for name in BLK4_NEXTN {
+        assert_eq!(map_gguf_tensor(name, &meta), Some(TensorFamily::Mtp));
+    }
     let (a, b) = split_of(fixture());
-    let msg = err_text(validate_split_set(&[a.model(), b.model()]));
+    let set = validate_split_set(&[a.model(), b.model()]).expect("the MTP set validates");
+    assert_eq!(set.total_tensors, f.tensors.len());
+    // `validate_split_set` refuses any unmapped name, so `set.unmapped` is empty by
+    // construction here; that refusal is pinned by
+    // `validate_split_set_refuses_an_extra_unknown_tensor_by_name`, not by an assert here.
+    // The dense forward still does not run qwen4exp; it no longer blames MTP for that.
+    let dense = match crate::gguf::QuantizedGGUFTransformer::from_gguf(&model, &[]) {
+        Ok(_) => panic!("the dense forward does not run qwen4exp"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        dense.contains("dense GGUF forward does not run it"),
+        "{dense}"
+    );
+    assert!(!dense.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{dense}");
+    // The refusal still names every op the dense forward lacks (PR #7356 round 4, F3).
+    assert!(!apr_format::qwen4_exp::UNSUPPORTED_OP_NAMES.is_empty());
+    for op in apr_format::qwen4_exp::UNSUPPORTED_OP_NAMES {
+        assert!(dense.contains(op), "{op} missing: {dense}");
+    }
+}
+
+#[test]
+fn r419_planted_mtp_defects_are_refused_by_name() {
+    type Plant = fn(&mut Fixture);
+    let cases: [(&str, Plant, &[&str]); 11] = [
+        (
+            "unknown suffix",
+            |f| f.t("blk.4.nextn.mystery.weight", &[E], F32),
+            &["blk.4.nextn.mystery.weight", "unknown suffix"],
+        ),
+        (
+            "allowlisted name used as a prefix",
+            |f| f.t("blk.4.nextn.enorm.weight.extra", &[E], F32),
+            &["blk.4.nextn.enorm.weight.extra", "unknown suffix"],
+        ),
+        (
+            "bad shape",
+            |f| f.reshape("blk.4.nextn.eh_proj.weight", &[E, E]),
+            &["blk.4.nextn.eh_proj.weight", "LAYOUT-001"],
+        ),
+        (
+            "bad dtype on the 1-D norm",
+            |f| f.retype("blk.4.nextn.enorm.weight", Q2_K),
+            &["blk.4.nextn.enorm.weight", "the contract wants F32"],
+        ),
+        (
+            "dtype with no byte layout",
+            |f| f.retype("blk.4.nextn.hc_head_up.weight", 9999),
+            &["blk.4.nextn.hc_head_up.weight", "unusable dtype"],
+        ),
+        (
+            "N is a trunk layer",
+            |f| f.t("blk.0.nextn.enorm.weight", &[E], F32),
+            &["blk.0.nextn.enorm.weight", "layer 0 is not an MTP layer"],
+        ),
+        (
+            "N is past block_count",
+            |f| f.t("blk.9.nextn.enorm.weight", &[E], F32),
+            &["blk.9.nextn.enorm.weight", "layer 9 is not an MTP layer"],
+        ),
+        (
+            "N is not a number",
+            |f| f.t("blk.x4.nextn.enorm.weight", &[E], F32),
+            &["blk.x4.nextn.enorm.weight", "decimal layer index"],
+        ),
+        (
+            "N has a sign",
+            |f| f.t("blk.+4.nextn.enorm.weight", &[E], F32),
+            &["blk.+4.nextn.enorm.weight", "decimal layer index"],
+        ),
+        (
+            "N has a leading zero",
+            |f| f.t("blk.04.nextn.enorm.weight", &[E], F32),
+            &["blk.04.nextn.enorm.weight", "decimal layer index"],
+        ),
+        (
+            "N is empty",
+            |f| f.t("blk..nextn.enorm.weight", &[E], F32),
+            &["blk..nextn.enorm.weight", "decimal layer index"],
+        ),
+    ];
+    for (label, plant, want) in cases {
+        let mut f = fixture();
+        plant(&mut f);
+        let load = err_text(load_qwen4exp_gguf(&f.model()));
+        let plan = err_text(plan_qwen4exp_load(&f.model(), ROOMY));
+        let (a, b) = split_of(f);
+        let split = err_text(validate_split_set(&[a.model(), b.model()]));
+        for msg in [load, plan, split] {
+            for w in want {
+                assert!(msg.contains(w), "{label}: {w} missing from: {msg}");
+            }
+        }
+    }
+    // Out-of-bounds offset on a skipped tensor.
+    let mut model = fixture().model();
+    set_offset(&mut model, "blk.4.nextn.hc_head_down.weight", ROOMY);
+    let msg = err_text(plan_qwen4exp_load(&model, ROOMY));
+    assert!(msg.contains("blk.4.nextn.hc_head_down.weight"), "{msg}");
+    assert!(msg.contains("out of bounds"), "{msg}");
+    // Turning MTP on is the one refusal left, with or without MTP tensors in the file.
+    let plan = plan_qwen4exp_load(&fixture().model(), ROOMY).expect("the file plans");
+    let msg = err_text(plan.enable_mtp());
     assert!(msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
-    assert!(msg.contains("blk.4.nextn.eh_proj.weight"), "{msg}");
+    for name in BLK4_NEXTN {
+        assert!(msg.contains(name), "{name} missing: {msg}");
+    }
+    let trunk = plan_qwen4exp_load(&fixture_without_mtp().model(), ROOMY).expect("trunk plans");
+    let msg = err_text(trunk.enable_mtp());
+    assert!(msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
+    assert!(msg.contains("carries no MTP tensors"), "{msg}");
+}
+
+#[test]
+fn r419_loaded_plus_skipped_mtp_equals_tensor_count_and_no_nextn_weight_is_in_runtime_state() {
+    let f = fixture();
+    let model = f.model();
+    let single = plan_qwen4exp_load(&model, ROOMY).expect("the single file plans");
+    let (a, b) = split_of(fixture());
+    let split = plan_qwen4exp_split_load(&[a.model(), b.model()], &[ROOMY, ROOMY])
+        .expect("the split set plans");
+    let mtp_layer: Vec<&str> = f
+        .tensors
+        .iter()
+        .map(|t| t.0.as_str())
+        .filter(|n| n.starts_with("blk.4."))
+        .collect();
+    // The MTP layer holds trunk-style tensors too (attention, MoE, hyper-connections), not
+    // only the six nextn names; each maps to `Mtp` and each must be skipped.
+    let trunk_style: Vec<&str> = mtp_layer
+        .iter()
+        .copied()
+        .filter(|n| !n.contains("nextn"))
+        .collect();
+    assert!(
+        trunk_style.contains(&"blk.4.ffn_gate_inp.weight"),
+        "{trunk_style:?}"
+    );
+    assert_eq!(mtp_layer.len(), trunk_style.len() + BLK4_NEXTN.len());
+    for name in &mtp_layer {
+        assert_eq!(
+            map_gguf_tensor(name, &single.meta),
+            Some(TensorFamily::Mtp),
+            "{name}"
+        );
+    }
+    for plan in [&single, &split] {
+        for name in &trunk_style {
+            assert!(
+                plan.skipped_mtp.iter().any(|t| t.name == *name),
+                "{name} was not skipped"
+            );
+        }
+        assert_eq!(plan.tensor_count, f.tensors.len());
+        assert_eq!(plan.tensor_count as u64, model.header.tensor_count);
+        assert_eq!(
+            plan.loaded.len() + plan.skipped_mtp.len(),
+            plan.tensor_count
+        );
+        let mut skipped: Vec<&str> = plan.skipped_mtp.iter().map(|t| t.name.as_str()).collect();
+        let mut want = mtp_layer.clone();
+        skipped.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(skipped, want);
+        for name in BLK4_NEXTN {
+            assert!(skipped.contains(&name), "{name} was not skipped");
+        }
+        // Runtime state is built from `loaded` only: zero nextn weights, zero MTP-layer weights.
+        let runtime: Vec<&str> = plan.loaded.iter().map(|t| t.name.as_str()).collect();
+        assert!(!runtime.is_empty());
+        assert_eq!(runtime.iter().filter(|n| n.contains("nextn")).count(), 0);
+        assert_eq!(
+            runtime.iter().filter(|n| n.starts_with("blk.4.")).count(),
+            0
+        );
+        assert!(runtime.contains(&"token_embd.weight"));
+        assert!(runtime.contains(&"blk.3.attn_q.weight"));
+    }
+    // A header that declares more tensors than it lists does not balance.
+    let mut short = f.model();
+    short.header.tensor_count += 1;
+    let msg = err_text(plan_qwen4exp_load(&short, ROOMY));
+    assert!(msg.contains("the headers declare"), "{msg}");
+    // An unmapped name is refused by the single-file plan and the split plan alike, by
+    // name: a trunk-layer extra, an MTP-layer extra, and a nextn near-miss without the dot.
+    for extra in [
+        "blk.0.mystery_proj.weight",
+        "blk.4.mystery_proj.weight",
+        "blk.4.nextn_junk.weight",
+        "blk.4.nextnx",
+    ] {
+        let mut g = fixture();
+        g.t(extra, &[E], F32);
+        let load = err_text(load_qwen4exp_gguf(&g.model()));
+        assert!(
+            load.contains(extra) && load.contains("unmapped or extra"),
+            "{extra}: {load}"
+        );
+        let one = err_text(plan_qwen4exp_load(&g.model(), ROOMY));
+        let (a, b) = split_of(g);
+        let two = err_text(plan_qwen4exp_split_load(
+            &[a.model(), b.model()],
+            &[ROOMY, ROOMY],
+        ));
+        for msg in [one, two] {
+            assert!(msg.contains(extra), "{extra} not named: {msg}");
+            assert!(msg.contains("unmapped or extra"), "{extra}: {msg}");
+        }
+    }
+    // No MTP layer: nothing is skipped.
+    let trunk = fixture_without_mtp();
+    let plan = plan_qwen4exp_load(&trunk.model(), ROOMY).expect("trunk plans");
+    assert_eq!(
+        (plan.loaded.len(), plan.skipped_mtp.len()),
+        (trunk.tensors.len(), 0)
+    );
+}
+
+#[test]
+fn r419_skipped_mtp_tensors_are_still_bounds_alignment_and_shard_ownership_checked() {
+    let name = "blk.4.nextn.hc_head_up.weight";
+    let far: u64 = 1 << 20;
+    // Bounds: the exact end fits, one byte short does not.
+    let mut model = fixture().model();
+    set_offset(&mut model, name, far);
+    let plan = plan_qwen4exp_load(&model, ROOMY).expect("a far, aligned offset plans");
+    let placed = plan
+        .skipped_mtp
+        .iter()
+        .find(|t| t.name == name)
+        .expect("the tensor is skipped");
+    assert_eq!(placed.offset, model.tensor_data_start as u64 + far);
+    assert!(placed.bytes > 0);
+    let end = placed.offset + placed.bytes;
+    plan_qwen4exp_load(&model, end).expect("the exact end is in bounds");
+    let msg = err_text(plan_qwen4exp_load(&model, end - 1));
+    assert!(msg.contains(name) && msg.contains("out of bounds"), "{msg}");
+    // An offset whose end overflows u64 is refused, not wrapped.
+    set_offset(&mut model, name, u64::MAX - 31);
+    let msg = err_text(plan_qwen4exp_load(&model, ROOMY));
+    assert!(msg.contains(name) && msg.contains("out of bounds"), "{msg}");
+    // Alignment.
+    set_offset(&mut model, name, far + 1);
+    let msg = err_text(plan_qwen4exp_load(&model, ROOMY));
+    assert!(
+        msg.contains(name) && msg.contains("not aligned to 32"),
+        "{msg}"
+    );
+    // general.alignment: a readable value is used, an unreadable one is refused, not
+    // replaced by the default 32.
+    set_offset(&mut model, name, far + 16);
+    let msg = err_text(plan_qwen4exp_load(&model, ROOMY));
+    assert!(msg.contains("not aligned to 32"), "{msg}");
+    model
+        .metadata
+        .insert("general.alignment".to_string(), GGUFValue::UInt32(64));
+    let msg = err_text(plan_qwen4exp_load(&model, ROOMY));
+    assert!(msg.contains("not aligned to 64"), "{msg}");
+    model.metadata.insert(
+        "general.alignment".to_string(),
+        GGUFValue::String("32".to_string()),
+    );
+    let msg = err_text(plan_qwen4exp_load(&model, ROOMY));
+    assert!(
+        msg.contains("general.alignment is present but is not an unsigned integer"),
+        "{msg}"
+    );
+    model.metadata.remove("general.alignment");
+    set_offset(&mut model, name, far);
+    plan_qwen4exp_load(&model, ROOMY).expect("absent key: the default 32 applies");
+    // Shard ownership: a skipped tensor is placed in the shard that holds it, whatever
+    // order the shards are given in, and is bounds-checked against THAT shard's length.
+    let (a, b) = split_with_nextn_in_last_shard();
+    let (m0, m1) = (a.model(), b.model());
+    for (shards, lens) in [
+        (vec![m0.clone(), m1.clone()], [ROOMY, ROOMY]),
+        (vec![m1.clone(), m0.clone()], [ROOMY, ROOMY]),
+    ] {
+        let plan = plan_qwen4exp_split_load(&shards, &lens).expect("the set plans");
+        for t in &plan.skipped_mtp {
+            let want = usize::from(t.name.contains("nextn."));
+            assert_eq!(t.shard, want, "{}", t.name);
+        }
+        assert_eq!(
+            plan.skipped_mtp.iter().filter(|t| t.shard == 1).count(),
+            BLK4_NEXTN.len()
+        );
+    }
+    let msg = err_text(plan_qwen4exp_split_load(
+        &[m0.clone(), m1.clone()],
+        &[ROOMY, m1.tensor_data_start as u64],
+    ));
+    assert!(
+        msg.contains("out of bounds") && msg.contains("shard 1"),
+        "{msg}"
+    );
+    // Lengths pair with the shards by INPUT position: reversed input, unequal lengths. The
+    // shard index in the message is the `split.no` order that `plan_qwen4exp_split_load`
+    // sorts into, not the input position: m1 is shard 1 here whatever the input order.
+    let short1 = m1.tensor_data_start as u64;
+    let msg = err_text(plan_qwen4exp_split_load(
+        &[m1.clone(), m0.clone()],
+        &[short1, ROOMY],
+    ));
+    assert!(
+        msg.contains("out of bounds") && msg.contains("shard 1"),
+        "{msg}"
+    );
+    let msg = err_text(plan_qwen4exp_split_load(
+        &[m1.clone(), m0.clone()],
+        &[ROOMY, m0.tensor_data_start as u64],
+    ));
+    assert!(
+        msg.contains("out of bounds") && msg.contains("shard 0"),
+        "{msg}"
+    );
+    let msg = err_text(plan_qwen4exp_split_load(&[m0, m1], &[ROOMY]));
+    assert!(
+        msg.contains("2 shards were given with 1 file lengths"),
+        "{msg}"
+    );
+    // A skipped tensor two shards both claim is refused by name.
+    let (a, mut b) = split_of(fixture());
+    b.t(name, &[HC_LR, HC * E], F32);
+    let total = (a.tensors.len() + b.tensors.len()) as i32;
+    let (mut a, mut b) = (a, b);
+    split_kvs(&mut a, 0, 2, total);
+    split_kvs(&mut b, 1, 2, total);
+    let msg = err_text(plan_qwen4exp_split_load(
+        &[a.model(), b.model()],
+        &[ROOMY, ROOMY],
+    ));
+    assert!(
+        msg.contains(name) && msg.contains("appears in more than one shard"),
+        "{msg}"
+    );
 }
 
 #[test]
@@ -997,7 +1357,8 @@ fn qwen4_exp_mtp_f32_gguf_transformer_refuses_qwen4exp() {
         Err(e) => e.to_string(),
     };
     let msg = f32_err(&model);
-    assert!(msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
+    assert!(msg.contains("dense GGUF forward does not run it"), "{msg}");
+    assert!(!msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
     let msg = f32_err(&fixture_without_mtp().model());
     assert!(msg.contains("dense GGUF forward does not run it"), "{msg}");
 }
@@ -1231,7 +1592,7 @@ fn fuzz_random(keys: &[String], rounds: usize) -> Vec<String> {
     let mut failures = Vec::new();
     for round in 0..rounds {
         let mut f = fixture();
-        for _ in 0..1 + xorshift(&mut seed) % 4 {
+        for _ in 0..=(xorshift(&mut seed) % 4) {
             let key = &keys[(xorshift(&mut seed) % keys.len() as u64) as usize];
             f.kv(key, Kv::U64(fuzz_value(&mut seed)));
         }
@@ -1624,10 +1985,14 @@ fn qwen4_load_and_dry_run_agree_on_a_duplicated_name() {
 }
 
 #[test]
-fn qwen4_dry_run_is_stricter_than_the_load_on_unmapped_names() {
+fn qwen4_load_and_dry_run_both_refuse_an_unmapped_name() {
     let mut f = fixture_without_mtp();
     f.t("blk.9.ffn_gate_inp.weight", &[E, N_EXPERT], F32);
-    load_qwen4exp_gguf(&f.model()).expect("a load ignores a name it never looks up");
+    let load = err_text(load_qwen4exp_gguf(&f.model()));
+    assert!(
+        load.contains("blk.9.ffn_gate_inp.weight") && load.contains("unmapped or extra"),
+        "{load}"
+    );
     let r = dry(&f);
     assert_eq!(
         kinds_of(&r),
@@ -1655,9 +2020,8 @@ fn qwen4_dry_run_keeps_the_mtp_refusal() {
     assert_eq!(r.diagnostics.len(), mtp.len(), "{:?}", r.diagnostics);
     let msg = err_text(r.into_result());
     assert!(msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
-    // The load path is unchanged.
-    let load = err_text(load_qwen4exp_gguf(&f.model()));
-    assert!(load.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{load}");
+    // R419: the load no longer refuses MTP tensors; it validates and skips them.
+    load_qwen4exp_gguf(&f.model()).expect("the load contract passes");
 }
 
 #[test]
@@ -1792,7 +2156,7 @@ fn qwen4_dry_run_without_token_embd_is_an_error_not_a_finding() {
 #[test]
 fn qwen4_dry_run_and_load_refuse_mtp_ahead_of_a_broken_header() {
     // An MTP-bearing file whose header does not parse: the load refuses by MTP name first
-    // (`meta_or_mtp_refusal`), so the dry run must too, not return the raw key error.
+    // (`meta_or_nextn_refusal`), so the dry run must too, not return the raw key error.
     let mut f = fixture();
     f.drop_kv("qwen4exp.ssm.state_size");
     let load = err_text(load_qwen4exp_gguf(&f.model()));
@@ -1821,7 +2185,7 @@ fn qwen4_dry_run_nextn_tensor_beyond_block_count_is_mtp() {
         vec![("blk.9.nextn.eh_proj.weight".to_string(), TensorIssue::Mtp)]
     );
     let load = err_text(load_qwen4exp_gguf(&f.model()));
-    assert!(load.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{load}");
+    assert!(load.contains("layer 9 is not an MTP layer"), "{load}");
 }
 
 #[test]
@@ -1908,7 +2272,7 @@ const BF16: u32 = 30;
 /// `unsloth/Qwen4-35B-A3B-GGUF` shards (911 tensors in shard 0 including 30 `blk.40.*`
 /// MTP tensors, 1 engram tensor in shard 1); no on-disk GGUF file is read by unit tests.
 /// With `include_mtp = false`, `blk.40.*` is omitted (882 trunk tensors).
-fn synthetic_a3b_two_shard_layout(include_mtp: bool) -> (Fixture, Fixture) {
+pub(crate) fn synthetic_a3b_two_shard_layout(include_mtp: bool) -> (Fixture, Fixture) {
     let n_blocks: u32 = if include_mtp { 41 } else { 40 };
     let mut recurrent = Vec::with_capacity(n_blocks as usize);
     for il in 0..n_blocks {
@@ -2148,6 +2512,51 @@ fn qwen4_dry_run_split_set_refuses_framing_errors_and_keeps_mtp_precedence() {
     let msg = err_text(dry_run_qwen4exp_split_set(&[m0.model(), m1.model()]));
     assert!(msg.contains(crate::qwen4_exp::MTP_REFUSAL_ID), "{msg}");
     assert!(!msg.contains("qwen4exp.ssm.state_size"), "{msg}");
+}
+
+#[test]
+fn validate_split_set_accepts_the_a3b_mtp_tensors_the_profile_requires() {
+    // The A3B profile's own MTP count sets the MTP blocks, which start at `n_layer`;
+    // `NEXTN` is the profile's MTP tensor list for those blocks.
+    let mtp_layers = Qwen4Variant::A3b35b
+        .expected("mtp_num_hidden_layers")
+        .expect("the A3B profile carries mtp_num_hidden_layers");
+    let n_layer = meta_of(&fixture()).n_layer;
+    let (s0, s1) = split_of(fixture());
+    let (m0, m1) = (s0.model(), s1.model());
+    for il in n_layer..n_layer + mtp_layers {
+        for rest in NEXTN {
+            let name = format!("blk.{il}.{rest}");
+            assert!(
+                m0.tensors
+                    .iter()
+                    .chain(m1.tensors.iter())
+                    .any(|t| t.name == name),
+                "fixture lacks the required MTP tensor {name}"
+            );
+        }
+    }
+    let set = validate_split_set(&[m0, m1]).expect("the A3B-required MTP set validates");
+    assert_eq!(set.total_tensors, s0.tensors.len() + s1.tensors.len());
+}
+
+#[test]
+fn validate_split_set_refuses_an_extra_unknown_tensor_by_name() {
+    let mut f = fixture();
+    f.t("blk.0.mystery_proj.weight", &[E, E], F32);
+    let (s0, s1) = split_of(f);
+    let msg = err_text(validate_split_set(&[s0.model(), s1.model()]));
+    assert!(msg.contains("blk.0.mystery_proj.weight"), "{msg}");
+    assert!(msg.contains("unmapped or extra tensor"), "{msg}");
+}
+
+#[test]
+fn validate_split_set_refuses_a_missing_required_mtp_tensor_by_name() {
+    let mut f = fixture();
+    f.tensors.retain(|t| t.0 != "blk.4.nextn.eh_proj.weight");
+    let (s0, s1) = split_of(f);
+    let msg = err_text(validate_split_set(&[s0.model(), s1.model()]));
+    assert!(msg.contains("blk.4.nextn.eh_proj.weight"), "{msg}");
 }
 
 // ---------------------------------------------------------------------------

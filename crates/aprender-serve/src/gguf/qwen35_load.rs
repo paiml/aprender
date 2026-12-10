@@ -481,9 +481,7 @@ mod tests {
     fn qwen35_nextn_equal_to_block_count_is_refused() {
         let data = gguf_with_mtp_block(Some(3));
         let model = GGUFModel::from_bytes(&data).expect("synthetic GGUF parses");
-        let err = load_qwen35_layers(&model, &data)
-            .err()
-            .expect("no decoder layer left");
+        let err = load_qwen35_layers(&model, &data).expect_err("no decoder layer left");
         assert!(
             err.to_string()
                 .contains("nextn_predict_layers 3 >= block_count 3"),
@@ -506,9 +504,7 @@ mod tests {
         }
         let data = gguf_with_mtp_block_kv(Some((6, 1.0f32.to_le_bytes().to_vec())));
         let model = GGUFModel::from_bytes(&data).expect("synthetic GGUF parses");
-        let err = load_qwen35_layers(&model, &data)
-            .err()
-            .expect("float refused");
+        let err = load_qwen35_layers(&model, &data).expect_err("float refused");
         assert!(
             err.to_string().contains("nextn_predict_layers must be"),
             "{err}"
@@ -521,9 +517,7 @@ mod tests {
     fn qwen35_without_nextn_key_reads_every_block() {
         let data = gguf_with_mtp_block(None);
         let model = GGUFModel::from_bytes(&data).expect("synthetic GGUF parses");
-        let err = load_qwen35_layers(&model, &data)
-            .err()
-            .expect("blk.2 has no decoder tensors");
+        let err = load_qwen35_layers(&model, &data).expect_err("blk.2 has no decoder tensors");
         assert!(
             err.to_string().contains("blk.2.attn_norm.weight"),
             "unexpected error: {err}"

@@ -268,6 +268,7 @@ fn cuda_streamed_reply(
         state.metrics.clone(),
         start,
         max_tokens,
+        Vec::new(),
         prompt_tokens,
         Some(timing_rx),
         request.stop.as_deref(),
@@ -650,6 +651,7 @@ fn try_quantized_backend(
             state.metrics.clone(),
             start,
             max_tokens,
+            Vec::new(),
             prompt_tokens,
             // The CPU quantized decode loop does not separate prefill from
             // decode, so §3 timings are absent rather than zero.

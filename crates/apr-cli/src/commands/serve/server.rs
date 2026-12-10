@@ -56,7 +56,9 @@ fn measured_model_source(
     // #4254: counted from the file's own tensor table, which is the whole model. The
     // owned model is not: the Qwen3.5 hybrid reaches the servers as its BASE (#3571).
     if let Some(mapped) = mapped {
-        source = source.with_parameter_count(gguf_parameter_count(&mapped.model));
+        source = source
+            .with_parameter_count(gguf_parameter_count(&mapped.model))
+            .with_quantization_mix(gguf_quantization_mix(&mapped.model));
     }
     source
 }
@@ -89,6 +91,21 @@ fn gguf_dominant_quantization(model: &realizar::gguf::GGUFModel) -> Option<&'sta
         .filter_map(|(qtype, n)| realizar::api::gguf_qtype_name(qtype).map(|name| (name, n)))
         .max_by_key(|&(_, n)| n)
         .map(|(name, _)| name)
+}
+
+/// SP-13 (#6570): the name of the quantization mix, where the tensors show one.
+///
+/// `Q4_K_M` and `Q4_K_S` share the modal qtype `Q4_K`; the medium mix is the one
+/// that gives some layers' `attn_v` and `ffn_down` `Q6_K`. Read off the tensors
+/// like the modal qtype, never off the advisory `general.file_type`.
+#[cfg(feature = "inference")]
+fn gguf_quantization_mix(model: &realizar::gguf::GGUFModel) -> Option<&'static str> {
+    let medium = model.tensors.iter().any(|t| {
+        t.name.starts_with("blk.")
+            && (t.name.ends_with(".attn_v.weight") || t.name.ends_with(".ffn_down.weight"))
+            && realizar::api::gguf_qtype_name(t.qtype) == Some("Q6_K")
+    });
+    (medium && gguf_dominant_quantization(model) == Some("Q4_K")).then_some("Q4_K_M")
 }
 
 /// #4254: every element of every tensor the GGUF declares.
@@ -272,7 +289,8 @@ fn build_qwen35_state(
         .with_architecture("qwen35")
         .with_model_max_context_length(context_length)
         .with_context_length(config.context_length)
-        .with_parameter_count(gguf_parameter_count(&mapped_model.model));
+        .with_parameter_count(gguf_parameter_count(&mapped_model.model))
+        .with_quantization_mix(gguf_quantization_mix(&mapped_model.model));
     // #4254: the v0.69.1 CPU asset served this model with `quantization: null`.
     let model_source = match gguf_dominant_quantization(&mapped_model.model) {
         Some(q) => model_source.with_quantization(q),
@@ -379,6 +397,9 @@ mod qwen35_serve_route_tests {
         // A Q4_K_M file holds most of its weight elements in Q4_K (some
         // projections are Q6_K); "Q4_K_M" is a file label, not a tensor type.
         assert_eq!(body.model.quantization.as_deref(), Some("Q4_K"));
+        // ... and `/api/tags` names the label, as Ollama does (SP-13, #6570).
+        let mix = state.model_source().and_then(|s| s.quantization_mix());
+        assert_eq!(mix, Some("Q4_K_M"));
         // Qwen3.5-0.8B: a count, not a label — anything off by 10x is a wrong sum.
         let n = body.model.parameter_count.expect("parameter_count is measured");
         assert!((500_000_000..1_500_000_000).contains(&n), "parameter_count {n}");
