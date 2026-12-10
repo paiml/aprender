@@ -491,6 +491,10 @@ pub fn indexed_attention_step(
 ) -> OpResult<Vec<f32>> {
     validate_attention(p, a)?;
     validate_indexer(&p.indexer, &a.indexer, hidden, cos, sin, &[true])?;
+    // `hidden` is finite-checked by validate_indexer. cos/sin are never scored, so with
+    // ratio >= 2 a NaN here would reach the cache (or softmax) unchecked. Refuse before any write.
+    ensure_finite("cos", cos)?;
+    ensure_finite("sin", sin)?;
     ensure("rotary_dim", usize::from(cos.len() <= a.head_dim), 1)?;
     let pos = cache.len(a.indexer.head_dim);
     ensure("visible", visible.len(), pos + 1)?;
@@ -762,5 +766,47 @@ mod step_cache_tests {
         let err = indexed_attention_step(&params(&w), &a, &mut cache, &hidden, &cos, &sin, &[true])
             .expect_err("NaN input must be refused, not attended over");
         assert!(err.contains("non-finite"), "{err}");
+    }
+
+    #[test]
+    fn qwen4_exp_attn_step_refuses_non_finite_rotary_before_caching_at_ratio_two() {
+        // With ratio 2 the current token sits in the never-scored tail, so a NaN rotary
+        // value used to be cached and attended over. Each case must refuse with the cache
+        // byte-identical to before the call.
+        let hidden = vec![0.1_f32; 8];
+        let mut a = shape(1, 4);
+        a.indexer.ratio = 2;
+        let w = weights(&a);
+        let cases = [
+            ("cos", vec![f32::NAN; 2], vec![0.0_f32; 2]),
+            ("sin", vec![1.0_f32; 2], vec![f32::NAN; 2]),
+        ];
+        for (name, cos, sin) in cases {
+            let mut cache = AttnCache::new();
+            let before = format!("{cache:?}");
+            let err =
+                indexed_attention_step(&params(&w), &a, &mut cache, &hidden, &cos, &sin, &[true])
+                    .expect_err("non-finite rotary input must be refused");
+            assert!(err.contains("non-finite"), "{name}: {err}");
+            assert_eq!(
+                format!("{cache:?}"),
+                before,
+                "{name}: cache mutated on refusal"
+            );
+        }
+    }
+
+    #[test]
+    fn qwen4_exp_attn_step_refuses_non_finite_hidden_at_ratio_two_leaving_cache_unchanged() {
+        let (hidden, cos, sin) = (vec![f32::NAN; 8], vec![1.0_f32; 2], vec![0.0_f32; 2]);
+        let mut a = shape(1, 4);
+        a.indexer.ratio = 2;
+        let w = weights(&a);
+        let mut cache = AttnCache::new();
+        let before = format!("{cache:?}");
+        let err = indexed_attention_step(&params(&w), &a, &mut cache, &hidden, &cos, &sin, &[true])
+            .expect_err("NaN hidden must be refused at ratio 2");
+        assert!(err.contains("non-finite"), "{err}");
+        assert_eq!(format!("{cache:?}"), before, "cache mutated on refusal");
     }
 }

@@ -384,9 +384,10 @@ fn tokens_of_blocks(chosen: &[usize], block_size: usize, t: usize) -> Vec<usize>
 }
 
 /// Block-sparse QSA attention. For each query `t`, only the `top_blocks` highest-scoring
-/// causal blocks (`0..=t / block_size`, scored by row `t` of `block_scores`) become keys.
-/// Tokens in every other block contribute exactly zero. When the budget covers the whole
-/// sequence this equals [`qsa_dense_forward`].
+/// complete causal blocks (`0..(t + 1) / block_size`, scored by row `t` of `block_scores`)
+/// become keys. The incomplete block holding `t` is always kept on top of the budget, so up
+/// to `block_size - 1` extra tokens are attended. Tokens in every other block contribute
+/// exactly zero. When the budget covers every complete block this equals [`qsa_dense_forward`].
 pub fn qsa_block_sparse_forward(
     cfg: &QsaConfig,
     seq_len: usize,
@@ -579,12 +580,13 @@ mod tests {
             qsa_block_sparse_forward(&c, seq, &q, &k, &v, &gate, &scores).expect("sparse");
         let dense_after = qsa_dense_forward(&c, seq, &q, &k, &v, &gate).expect("dense");
 
-        // Rows t < 20 are exempt: their incomplete current block (tokens 16..) is always kept,
-        // so the mutation is visible there by design. From t = 20 block 4 is complete and evicted.
+        // Rows t < 19 are exempt: their incomplete current block (tokens 16..) is always kept,
+        // so the mutation is visible there by design. Block 4 (16..=19) is complete at t = 19
+        // ((19 + 1) / 4 = 5) and is evicted from that row on.
         let row = 2 * 4;
         assert_eq!(
-            sparse_before[20 * row..],
-            sparse_after[20 * row..],
+            sparse_before[19 * row..],
+            sparse_after[19 * row..],
             "evicted-block mutation changed sparse output"
         );
         let dense_delta = max_abs_diff(&dense_before, &dense_after);
