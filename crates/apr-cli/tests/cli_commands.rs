@@ -1955,3 +1955,101 @@ fn apr_bio_validate_failures_exit_three_four_and_twelve() {
     assert!(unknown.stdout.is_empty(), "{unknown:?}");
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("BIO_ERR_UNKNOWN_FORMAT"));
 }
+
+/// BIO-CLI-001: `apr bio convert` through the built binary: the file it writes, the text
+/// and JSON reports, and `--quiet`, each with a successful exit.
+#[test]
+fn apr_bio_convert_writes_the_file_and_reports_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fastq = dir.path().join("reads.fq");
+    std::fs::write(&fastq, "@r1 lane=2\nACGT\n+\nIIII\n").expect("write fastq");
+    let run = |global: &[&str], output: &std::path::Path| {
+        apr_binary()
+            .args(global)
+            .args(["bio", "convert", "--drop-qualities"])
+            .arg(&fastq)
+            .arg("-o")
+            .arg(output)
+            .output()
+            .expect("run apr bio convert")
+    };
+    let first = dir.path().join("a.fa");
+    let text = run(&[], &first);
+    assert!(text.status.success(), "{text:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&text.stdout),
+        format!("wrote {}: fastq to fasta (16 bytes)\n", first.display())
+    );
+    assert_eq!(
+        std::fs::read_to_string(&first).expect("output"),
+        ">r1 lane=2\nACGT\n"
+    );
+    let second = dir.path().join("b.fa");
+    let json = run(&["--quiet", "--json"], &second);
+    assert!(json.status.success(), "{json:?}");
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).expect("one JSON object");
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "input": fastq.display().to_string(),
+            "output": second.display().to_string(),
+            "from": "fastq",
+            "to": "fasta",
+            "bytes": 16,
+        })
+    );
+    let third = dir.path().join("c.fa");
+    let quiet = run(&["--quiet"], &third);
+    assert!(
+        quiet.status.success() && quiet.stdout.is_empty(),
+        "{quiet:?}"
+    );
+    assert!(third.exists());
+}
+
+/// BIO-CLI-001: the failures of `apr bio convert` leave the real process exit codes (3, 4,
+/// 5 and 12) with their reason on stderr, nothing on stdout, and no output file.
+#[test]
+fn apr_bio_convert_failures_exit_three_four_five_and_twelve() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.path().join(name), text).expect("write fixture");
+    };
+    write("good.fq", "@r1\nACGT\n+\nIIII\n");
+    write("bad.fq", "@r1\nACGT\n+\nII\n");
+    write("seqs.fa", ">chr1\nACGT\n");
+    write("taken.fq", "keep");
+    for (input, output, code, reason) in [
+        ("absent.fq", "o.fq", 3, "absent.fq"),
+        ("bad.fq", "o.fq", 4, "BIO_ERR_FASTQ"),
+        ("good.fq", "taken.fq", 5, "--force"),
+        ("good.fq", "o.fa", 12, "BIO_ERR_LOSSY_CONVERSION"),
+        ("seqs.fa", "o.fq", 12, "BIO_ERR_UNSUPPORTED_CONVERSION"),
+        ("seqs.fa", "o.xyz", 12, "BIO_ERR_UNKNOWN_FORMAT"),
+    ] {
+        let out = apr_binary()
+            .args(["bio", "convert"])
+            .arg(dir.path().join(input))
+            .arg("--output")
+            .arg(dir.path().join(output))
+            .output()
+            .expect("run apr bio convert");
+        assert_eq!(out.status.code(), Some(code), "{input} {output}: {out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(reason), "{input} {output}: {stderr}");
+        assert!(!dir.path().join(output).exists() || output == "taken.fq");
+    }
+    let forced = apr_binary()
+        .args(["bio", "convert", "--force"])
+        .arg(dir.path().join("good.fq"))
+        .arg("-o")
+        .arg(dir.path().join("taken.fq"))
+        .output()
+        .expect("run apr bio convert --force");
+    assert!(forced.status.success(), "{forced:?}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("taken.fq")).expect("output"),
+        "@r1\nACGT\n+\nIIII\n"
+    );
+}

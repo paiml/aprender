@@ -1,4 +1,4 @@
-//! `apr bio` (BIO-CLI-001): routing onto `aprender_bio::cli_ops`. `inspect` and `validate` exist so far.
+//! `apr bio` (BIO-CLI-001): routing onto `aprender_bio::cli_ops`. `inspect`, `validate` and `convert` exist so far.
 //!
 //! Parsing and the format-name table live in `cli_ops`. This module adds what a
 //! file-based command needs on top: reading the input, choosing a format from the
@@ -13,6 +13,8 @@ use aprender_bio::cli_ops::{self, BioFormat, CliOpError};
 
 use crate::error::{CliError, Result};
 use crate::{BioCommands, FreeText, InputFile};
+
+mod convert;
 
 /// What a successful command prints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,7 @@ fn run_to(command: &BioCommands, report: Report, out: &mut dyn Write) -> Result<
     match command {
         BioCommands::Inspect { file, format } => inspect_cmd(file, format.as_ref(), report, out),
         BioCommands::Validate { file, format } => validate_cmd(file, format.as_ref(), report, out),
+        BioCommands::Convert(flags) => convert::convert_cmd(flags, report, out),
     }
 }
 

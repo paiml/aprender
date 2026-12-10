@@ -1039,7 +1039,7 @@ pub enum Commands {
     #[cfg(feature = "visualization")]
     #[command(subcommand)]
     Map(MapCommand),
-    /// Bioinformatics files (BIO-CLI-001): `inspect` prints a file's format and record count; `validate` checks a file strictly.
+    /// Bioinformatics files (BIO-CLI-001): `inspect` prints a file's format and record count; `validate` checks a file strictly; `convert` rewrites one.
     /// Pure Rust; the logic is `aprender_bio::cli_ops`.
     #[command(subcommand)]
     Bio(BioCommands),
@@ -1080,6 +1080,38 @@ pub enum BioCommands {
         #[arg(long, value_name = "FORMAT")]
         format: Option<FreeText>,
     },
+    /// Convert a file: rewrite it in its own format, or turn FASTQ into FASTA.
+    ///
+    /// The output must not exist unless `--force` is given; nothing is written when the
+    /// conversion fails. FASTQ to FASTA drops the quality scores, so it needs
+    /// `--drop-qualities`. Same-format rewriting covers every format but bgzf: FASTA wraps at
+    /// 80 columns, and BED loses its header and comment lines. Exit 3 when the input is missing,
+    /// 4 when it does not parse, 5 when the output exists, 12 when a format is unknown or the
+    /// pair is refused.
+    Convert(BioConvertFlags),
+}
+
+/// The flags of `apr bio convert`.
+#[derive(clap::Args, Debug, Clone)]
+pub struct BioConvertFlags {
+    /// The file to convert.
+    #[arg(value_name = "FILE")]
+    pub file: InputFile,
+    /// The file to write.
+    #[arg(short, long, value_name = "FILE")]
+    pub output: OutputPath,
+    /// The input format, when the input's extension does not name it.
+    #[arg(long, value_name = "FORMAT")]
+    pub format: Option<FreeText>,
+    /// The output format, when the output's extension does not name it.
+    #[arg(long, value_name = "FORMAT")]
+    pub to: Option<FreeText>,
+    /// Allow FASTQ to FASTA, which drops the quality scores.
+    #[arg(long)]
+    pub drop_qualities: bool,
+    /// Overwrite the output file when it already exists.
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// Subcommands for `apr map` (APR-MAP-001 MAP-4).

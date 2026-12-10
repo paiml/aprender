@@ -945,14 +945,14 @@ commands:
     kinds: {generative: no-model, embedding: no-model}
     side_effects: [filesystem]
     subcommands: [bundle]
-  # APR-BIO-001 BIO-CLI-001: `apr bio inspect` prints a file's format and record count, `apr bio validate` checks it strictly (aprender_bio::cli_ops).
+  # APR-BIO-001 BIO-CLI-001: `apr bio inspect` prints a file's format and record count, `apr bio validate` checks it strictly, `apr bio convert` rewrites it (aprender_bio::cli_ops).
   - name: bio
     category: tools
-    description: "Bioinformatics files: `inspect` prints a file's format, record count and detail line; `validate` checks a file strictly"
+    description: "Bioinformatics files: `inspect` prints a file's format, record count and detail line; `validate` checks a file strictly; `convert` rewrites a file or turns FASTQ into FASTA"
     requires_model: false
     kinds: {generative: no-model, embedding: no-model}
     side_effects: [filesystem]
-    subcommands: [inspect, validate]
+    subcommands: [inspect, validate, convert]
 
   # Hidden (#[command(hide = true)]): a gate input, not a user command, so it is
   # absent from `apr --help` and from cli_commands.rs registered_commands().
