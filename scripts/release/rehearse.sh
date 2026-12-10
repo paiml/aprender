@@ -49,13 +49,15 @@
 #   rehearse.sh --streak --build-streak --cache DIR [--history FILE] [--release-path]
 #       NIGHTLY-001 (#8010): with --build-streak, counts consecutive build-* tags whose clean-room check passed via
 #       nightly_greens.sh --build-streak (BUILD_WORKFLOW and CLEANROOM_CHECK read once from nightly_greens.sh; cold
-#       start fails closed). Without --build-streak, counts nightly.yml's nights on REV's ids.
+#       start fails closed). Without --build-streak, counts nightly.yml's rehearsal nights on REV's ids.
 #       the STREAK_NEED counting nights a pass on REV needs (C345 #4, Q9; one since C355 item 6). Each night records the tree id of
 #       scripts/release and the blob ids of the stop list and the policy file; a night counts only when
 #       its ids equal REV's (release day's), so any change to them resets the count. A night is keyed on
 #       the C its own record names (the release-rehearsal artifact), never on the run's head_sha. The count is
 #       nightly_greens.sh's over this workflow's scheduled and dispatched runs on main: a dispatched run on main is a
 #       night ("\"tonight\" is a concept we control", operator, relayed verbatim 2026-10-11).
+#       A run of another lane (its job list shows the rehearsal's pick skipped) is no night, and a day that had only
+#       such runs is not_measured: the rehearsal was missed (#8388).
 #       Ready prints one RECEIPT line per counting night. EXIT 0 ready · 1 not ready · 2 · 3 as below.
 #   rehearse.sh --classify TOOL CWD [ARG...]   READ or WRITE <why>, as the guard decides it
 #   rehearse.sh --selftest       the case table: guard must-refuse/must-pass, the stub end to end,
@@ -80,8 +82,10 @@ SUMMARY='Release rehearsal (B1): no train summary. This bump is never pushed.'
 IDS_TREE=scripts/release
 IDS_STOP=contracts/release-ready-v1.yaml
 IDS_POLICY=contracts/model-capability-ladder-v1.yaml
-# The workflow whose scheduled and dispatched runs on main are the counting nights, and the floor its REST reads keep.
+# The workflow whose scheduled and dispatched runs on main hold the counting nights, the floor its REST reads keep, and the
+# name of its job (rehearsal-pick's) that only the rehearsal's lane runs: the workflow's other lanes' runs skip it.
 WORKFLOW=nightly.yml
+LANE_JOB=pick
 RATE_FLOOR=1000
 # That workflow's file, and the train that reads its run (--in-run): wiring() holds the one to the other.
 REHEARSAL_WF="$SCRIPT_DIR/../../.github/workflows/$WORKFLOW"
@@ -447,6 +451,35 @@ night_record() {
     rmdir -- "$t" 2>/dev/null || :
 }
 
+# run_lane CACHE RUN ATTEMPT CONCLUSION -> rehearsal, other or unknown: whose lane of WORKFLOW the run was. LANE_JOB runs
+# on the rehearsal's lane alone and needs no job, so a run that skipped it is another lane's, and only a skip says so. One
+# REST call, kept in CACHE/lanes/RUN.ATTEMPT once the run has ended (CONCLUSION is not "-"). rc 2 and the reason on stderr
+# when the job list cannot be read or is not all of it.
+run_lane() {
+    local o cache=$1 dir
+    # CACHE, RUN and ATTEMPT make the path the lane is kept at: none may climb out of CACHE
+    case "$cache" in /*) ;; *) echo "the cache path '$cache' is not absolute" >&2; return 2 ;; esac
+    case "$cache" in *..*) echo "the cache path '$cache' holds '..'" >&2; return 2 ;; esac
+    [[ $2 =~ ^[0-9]+$ && $3 =~ ^[0-9]+$ ]] || { echo "run '$2' attempt '$3' is not a run id and an attempt" >&2; return 2; }
+    o=$(gh api "repos/$REPO/actions/runs/$2/attempts/$3/jobs?per_page=100" 2>/dev/null) \
+        || { echo "the jobs of run $2 cannot be read" >&2; return 2; }
+    o=$(jq -r --arg j "$LANE_JOB" 'if (.jobs | type) != "array" or (.total_count | type) != "number" then "bad"
+        elif .total_count > (.jobs | length) then "cut"
+        else [.jobs[] | select(.name == $j)] | if length == 0 then "unknown"
+            elif all(.status == "completed" and .conclusion == "skipped") then "other" else "rehearsal" end end' <<< "$o" 2>/dev/null)
+    case $o in
+        rehearsal|other|unknown) ;;
+        cut) echo "the jobs of run $2 are cut short" >&2; return 2 ;;
+        *) echo "the jobs of run $2 cannot be read" >&2; return 2 ;;
+    esac
+    if [ "$4" != - ]; then
+        dir="$cache/lanes"
+        mkdir -p "$dir" || return 2
+        printf '%s\n' "$o" > "$dir/$2.$3" || return 2
+    fi
+    printf '%s\n' "$o"
+}
+
 # record_c REC -> the night's C, rc 0. rc 1 and the reason on stdout when the record names no C, or its two sources
 # disagree: night.env's C= as uploaded, and the judge's "REHEARSAL <v> on <C>" in night.txt, which the judge printed
 # from night.env after the last stage. So the second is not independent of the first: it catches a night.env changed
@@ -564,11 +597,11 @@ streak_build() {
 # own C, the commit its record names, never on the run's head_sha (the pick sets C behind main's head). It counts
 # only when C carries the same ids; any other, and a record that names no C or two, is a reset, judged as a red
 # night. The count is nightly_greens.sh's. The history is FILE (seven columns, as fetch_runs writes) or one read of
-# the workflow's runs; the records are CACHE/rec (night_record). Writes only in DIR.
+# the workflow's runs; the records are CACHE/rec (night_record), each walked run's lane is run_lane's. Writes only in DIR.
 # rc 0 ready (one RECEIPT line per counting night) · 1 not ready · 2 not_measured · 3 caller error
 streak() {
     local rev="" repo="" hist="" asof="" cache="" relpath=0 build_mode=0 target rc ids o hdr
-    local id day co at hd prev="" last="" n=0 red=0 cut="" rated=0 c why
+    local id day co at hd prev="" last="" n=0 red=0 cut="" rated=0 c why lane own=0 newest=""
     while [ $# -gt 0 ]; do
         case $1 in
             --commit|--repo|--history|--as-of|--cache)
@@ -581,6 +614,8 @@ streak() {
         esac
     done
     [ -n "$cache" ] || die3 "--cache DIR is required: the read and the history are written there and nowhere else"
+    case "$cache" in /*) ;; *) cache=$PWD/$cache ;; esac
+    case "$cache" in *..*) die3 "--cache '$cache' holds '..'" ;; esac
     mkdir -p "$cache" || exit 2
     if [ "$build_mode" = 1 ]; then
         [ -z "$asof" ] || [[ $asof =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die3 "--as-of YYYY-MM-DD is required: a count is made for a named date"
@@ -605,19 +640,34 @@ streak() {
     # walk ends after the night that is red or makes STREAK_NEED counting nights: no older night can change the
     # verdict, and its record may be past the artifact's 30 days. The history judged ends there too, so total= counts
     # the walked nights only.
-    : > "$cache/nights.tsv"; : > "$cache/resets.tsv"
+    : > "$cache/nights.tsv"; : > "$cache/resets.tsv"; : > "$cache/other.tsv"
+    # the floor, asked once, before the walk's first call; its reason is left in $o
+    rate_first() { [ "$rated" = 1 ] || { o=$(rate_ok "$relpath" 2>&1) && rated=1; }; }
+    # a walked day must hold a run that is not another lane's: one without it is a missed rehearsal, never passed over
+    missed_day() { [ -n "$prev" ] && [ "$own" = 0 ] && echo "not_measured: night $prev: only other lanes of $WORKFLOW ran, the rehearsal did not"; }
     while IFS=$'\t' read -r id day co at hd; do
         if [ "$day" != "$prev" ]; then
+            if missed_day; then return 2; fi
             if [ "$red" = 1 ] || [ "$n" -ge "$STREAK_NEED" ]; then cut=$day; break; fi
-            prev=$day
+            prev=$day own=0 newest=${newest:-$day}
         fi
+        # the workflow runs every nightly lane (#8388): another lane's run is no night, whatever it ended as. A run that
+        # never started has no jobs to say whose it was, so it stays in the count, as does one whose jobs name no pick
+        if [ "$co" != startup_failure ]; then
+            lane=$(cat -- "$cache/lanes/$id.$at" 2>/dev/null) || {
+                rate_first || { echo "not_measured: night $day run $id: $o"; return 2; }
+                lane=$(run_lane "$cache" "$id" "$at" "$co" 2>&1) || { echo "not_measured: night $day run $id: $lane"; return 2; }
+            }
+            if [ "$lane" = other ]; then printf '%s\n' "$id" >> "$cache/other.tsv"; continue; fi
+        fi
+        own=1
         case $co:$at in
             success:1) ;;
             success:*|failure:*|timed_out:*|startup_failure:*) red=1; continue ;;
             *) continue ;;
         esac
         if [ ! -d "$cache/rec/$id.$at" ]; then
-            if [ "$rated" = 0 ]; then o=$(rate_ok "$relpath" 2>&1) || { echo "not_measured: night $day run $id: $o"; return 2; }; rated=1; fi
+            rate_first || { echo "not_measured: night $day run $id: $o"; return 2; }
             o=$(night_record "$cache" "$id" "$at" 2>&1) || { echo "not_measured: night $day run $id: $o"; return 2; }
         fi
         if c=$(record_c "$cache/rec/$id.$at"); then
@@ -638,12 +688,16 @@ streak() {
         printf '%s\n' "$id" >> "$cache/resets.tsv"; red=1
     done < <(awk -F'\t' -v OFS='\t' -v asof="$asof" 'NR > 1 && $3 == "main" && ($4 == "schedule" || $4 == "workflow_dispatch") && substr($2, 1, 10) <= asof {
                  print $2, $1, substr($2, 1, 10), ($5 == "" ? "-" : $5), $6, $7 }' "$hist" | LC_ALL=C sort -r | cut -f 2-)
+    if missed_day; then return 2; fi
+    [ "$newest" = "$asof" ] || printf 'MISSED night %s: no run of %s on main; nightly_greens.sh judges the night before\n' "$asof" "$WORKFLOW"
     awk -F'\t' -v OFS='\t' -v cut="$cut" '
         FILENAME == ARGV[1] { reset[$1] = 1; next }
+        FILENAME == ARGV[2] { other[$1] = 1; next }
         FNR == 1 { print $1, $2, $3, $4, $5, $6; next }
+        $1 in other { next }
         $3 == "main" && ($4 == "schedule" || $4 == "workflow_dispatch") && cut != "" && substr($2, 1, 10) <= cut { next }
         $3 == "main" && ($4 == "schedule" || $4 == "workflow_dispatch") && ($1 in reset) { $5 = "failure" }
-        { print $1, $2, $3, $4, $5, $6 }' "$cache/resets.tsv" "$hist" > "$cache/history.tsv" \
+        { print $1, $2, $3, $4, $5, $6 }' "$cache/resets.tsv" "$cache/other.tsv" "$hist" > "$cache/history.tsv" \
         || { echo "not_measured: the history could not be read"; return 2; }
     rc=0; o=$(bash "$SCRIPT_DIR/nightly_greens.sh" --check release-rehearsal --history "$cache/history.tsv" --as-of "$asof") || rc=$?
     printf '%s\n' "$o"
@@ -1380,6 +1434,8 @@ selftest_judge() {
 # same commits, and the reads themselves through a planted gh: the runs read in one call, its ETag sent back and a 304
 # reused, each record read once, the floor kept.
 selftest_streak() {
+    case "$tmp" in /*) ;; *) echo "the scratch dir '$tmp' is not absolute" >&2; return 2 ;; esac
+    case "$tmp" in *..*) echo "the scratch dir '$tmp' holds '..'" >&2; return 2 ;; esac
     local g="$tmp/sr" k=0 p0=$((pass + fail)) o rc c0 c1 c2 c3 c4 c5 c6 none=0123456789abcdef0123456789abcdef01234567
     sg() { git -C "$g" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@invalid -c commit.gpgsign=false "$@"; }
     mkdir -p "$g/scripts/release" "$g/contracts" && sg init -q || return 2
@@ -1408,6 +1464,11 @@ if [ "$1 $2" = "run download" ]; then
     mkdir -p "$dir" && cp -R "$GHS/art/$run/." "$dir/"; exit
 fi
 case "${GHS_RATE:-}" in *" 0") printf 'HTTP/2.0 403 Forbidden\r\n\r\n{"message": "API rate limit exceeded"}'; exit 1 ;; esac
+case " $* " in *"/jobs?per_page=100 "*)
+    a="$*"; a=${a#*/actions/runs/}; a=${a%%/*}
+    if [ -e "$GHS/jobs/$a.json" ]; then cat "$GHS/jobs/$a.json"; [ -s "$GHS/jobs/$a.json" ]; exit; fi
+    echo '{"total_count":2,"jobs":[{"name":"pick","status":"completed","conclusion":"success"},{"name":"preflight","status":"completed","conclusion":"skipped"}]}'; exit ;;
+esac
 for a in "$@"; do [ "$a" = 'If-None-Match: "e1"' ] && { printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; exit 0; }; done
 printf 'HTTP/2.0 200 OK\r\nEtag: "e1"\r\nContent-Type: application/json\r\n\r\n'; cat "$GHS/body.json"
 GH
@@ -1417,13 +1478,25 @@ GH
         { [ "$2" = - ] || printf 'C=%s\n' "$2"; printf 'V=0.71.0\nSOURCE=.\n'; } > "$1/rehearsal/night.env" || return 2
         { [ "$3" = - ] || printf 'REHEARSAL 0.71.0 on %s\n' "$3"; printf 'VERDICT GREEN: planted\n'; } > "$1/night.txt"
     }
-    hist() { # hist FILE CACHE GHS ROW... with ROW = run|YYYY-MM-DD|event|conclusion|attempt|head[|record], the record
-        # C (default: head) kept in CACHE, C_ENV/C_TXT (the two sources apart), noc (night.env names no C), art (gh
-        # holds it, C = head) or none (no artifact at all)
-        local f=$1 cd=$2 gd=$3 r id dd ev co at hd rs; shift 3
+    hist() { # hist FILE CACHE GHS ROW... with ROW = run|YYYY-MM-DD|event|conclusion|attempt|head[|record[|jobs]], the
+        # record C (default: head) kept in CACHE, C_ENV/C_TXT (the two sources apart), noc (night.env names no C), art (gh
+        # holds it, C = head) or none (no artifact at all). jobs is what gh lists for the run: another lane's (other),
+        # none (zero), no job of the pick's name (nopick), fewer than it counts (cut), no answer (unread), or by
+        # default a rehearsal's, whose pick ran
+        local f=$1 cd=$2 gd=$3 r id dd ev co at hd rs jb; shift 3
         printf 'run_id\tcreated_at\tbranch\tevent\tconclusion\tattempt\thead_sha\n' > "$f" || return 2
+        mkdir -p "$gd/jobs" || return 2
         for r in "$@"; do
-            IFS='|' read -r id dd ev co at hd rs <<< "$r"
+            IFS='|' read -r id dd ev co at hd rs jb <<< "$r"
+            case $jb in
+                "") ;;
+                other) printf '{"total_count":2,"jobs":[{"name":"pick","status":"completed","conclusion":"skipped"},{"name":"pick C","status":"completed","conclusion":"failure"}]}' > "$gd/jobs/$id.json" ;;
+                zero) printf '{"total_count":0,"jobs":[]}' > "$gd/jobs/$id.json" ;;
+                nopick) printf '{"total_count":1,"jobs":[{"name":"pick C","status":"completed","conclusion":"skipped"}]}' > "$gd/jobs/$id.json" ;;
+                cut) printf '{"total_count":2,"jobs":[{"name":"pick","status":"completed","conclusion":"skipped"}]}' > "$gd/jobs/$id.json" ;;
+                unread) : > "$gd/jobs/$id.json" ;;
+                *) return 2 ;;
+            esac || return 2
             printf '%s\t%sT05:20:00Z\tmain\t%s\t%s\t%s\t%s\n' "$id" "$dd" "$ev" "$co" "$at" "$hd" >> "$f"
             case ${rs:-$hd} in
                 none) ;;
@@ -1435,10 +1508,11 @@ GH
         done
     }
     sr() { # sr NAME WANT_RC WANT_OUT REV ROW... ; SR_RATE and SR_FLAG set the planted rate and a flag
-        local name=$1 wrc=$2 wout=$3 rev=$4; shift 4
-        k=$((k + 1))
-        mkdir -p "$tmp/sg$k" && hist "$tmp/h$k.tsv" "$tmp/sc$k" "$tmp/sg$k" "$@" \
-            || { printf '  BROKE %-48s fixture\n' "$name"; fail=$((fail + 1)); return; }
+        local name=$1 wrc=$2 wout=$3 rev=$4 made=0 sgd; shift 4
+        k=$((k + 1)); sgd="$tmp/sg$k"
+        mkdir -p "$sgd" || made=1
+        hist "$tmp/h$k.tsv" "$tmp/sc$k" "$sgd" "$@" || made=1
+        [ "$made" = 0 ] || { printf '  BROKE %-48s fixture\n' "$name"; fail=$((fail + 1)); return; }
         rc=0; o=$(PATH="$gs/bin:$PATH" GHS="$tmp/sg$k" GHS_RATE="${SR_RATE:-5000 4000}" streak --commit "$rev" --repo "$g" \
             --history "$tmp/h$k.tsv" --as-of 2026-10-08 --cache "$tmp/sc$k" ${SR_FLAG:+"$SR_FLAG"} 2>&1) || rc=$?
         if [ "$rc" = "$wrc" ] && [[ $o == *"$wout"* ]]; then pass=$((pass + 1))
@@ -1472,18 +1546,64 @@ GH
     sr a_reset_ends_the_walk 1 "not ready: night 2026-10-08 was red (run 3, failure)" "$c2" "$n6|$c2|none" "$n7|$c2|none" "$n8|$c3"
     SR_RATE="5000 999" sr a_record_read_under_the_floor_is_not_measured 2 "not_measured: night 2026-10-08 run 3: core remaining 999 under 1000" "$c2" "$n6|$c2" "$n7|$c2" "$n8|$c2|art"
     SR_RATE="5000 999" SR_FLAG="--release-path" sr the_pass_start_reads_a_record_under_the_floor 0 "RECEIPT run 3 night 2026-10-08 C $c2 head $c2" "$c2" "$n6|$c2" "$n7|$c2" "$n8|$c2|art"
+    # #8388: the workflow runs every lane, so a run whose pick was skipped is another lane's and no night of this count.
+    # Only a job list that shows it skipped says so: no jobs, no pick, or a list not read leaves the run in the count.
+    local o9="9|2026-10-08|workflow_dispatch"
+    sr another_lanes_failure_does_not_reset 0 "RECEIPT run 3 night 2026-10-08 C $c2 head $c2" "$c2" "$n6|$c1" "$n7|$c2" "$n8|$c2" "$o9|failure|1|$c2|none|other"
+    sr another_lanes_success_needs_no_record 0 "RECEIPT run 3 night 2026-10-08 C $c2 head $c2" "$c2" "$n7|$c2" "$n8|$c2" "$o9|success|1|$c2|none|other"
+    sr another_lanes_retried_success_does_not_reset 0 "RECEIPT run 3 night 2026-10-08 C $c2 head $c2" "$c2" "$n7|$c2" "$n8|$c2" "$o9|success|2|$c2|none|other"
+    sr another_lanes_running_night_does_not_mask 0 "RECEIPT run 3 night 2026-10-08 C $c2 head $c2" "$c2" "$n7|$c1" "$n8|$c2" "$o9||1|$c2|none|other"
+    # a day with other lanes' runs only is a missed rehearsal: never the green of the night before, whatever they ended as
+    local missed="not_measured: night 2026-10-08: only other lanes of nightly.yml ran, the rehearsal did not"
+    sr a_missed_night_of_other_lanes_red_is_not_measured 2 "$missed" "$c2" "$n7|$c2" "3|2026-10-08|schedule|failure|1|$c2|none|other"
+    sr a_missed_night_of_other_lanes_green_is_not_measured 2 "$missed" "$c2" "$n7|$c2" "$n8|$c2|none|other" "$o9|success|1|$c2|none|other"
+    sr a_missed_night_of_other_lanes_running_is_not_measured 2 "$missed" "$c2" "$n7|$c2" "3|2026-10-08|schedule||1|$c2|none|other"
+    sr only_another_lanes_runs_are_not_measured 2 "$missed" "$c2" "$n8|$c2|none|other"
+    sr a_missed_night_under_a_running_one_is_not_measured 2 "not_measured: night 2026-10-07: only other lanes" "$c2" "$n6|$c2" "$n7|$c2|none|other" "3|2026-10-08|schedule||1|$c2|none"
+    sr a_night_with_no_run_yet_is_named 0 "MISSED night 2026-10-08: no run of nightly.yml on main" "$c2" "$n7|$c2"
+    sr a_night_with_no_run_then_a_gap_is_not_measured 2 "MISSED night 2026-10-08: no run of nightly.yml on main" "$c2" "$n6|$c2"
+    sr a_rehearsal_failure_among_other_lanes_is_red 1 "not ready: night 2026-10-08 was red (run 3, failure)" "$c2" "$n7|$c2" "3|2026-10-08|schedule|failure|1|$c2|none" "$o9|success|1|$c2|none|other"
+    sr a_run_that_never_started_is_red_unread 1 "not ready: night 2026-10-08 was red (run 3, startup_failure)" "$c2" "$n7|$c2" "3|2026-10-08|schedule|startup_failure|1|$c2|none|unread"
+    sr a_failure_with_no_jobs_is_red 1 "not ready: night 2026-10-08 was red (run 3, failure)" "$c2" "$n7|$c2" "3|2026-10-08|schedule|failure|1|$c2|none|zero"
+    sr a_failure_with_no_pick_job_is_red 1 "not ready: night 2026-10-08 was red (run 3, failure)" "$c2" "$n7|$c2" "3|2026-10-08|schedule|failure|1|$c2|none|nopick"
+    sr a_cut_job_list_is_not_measured 2 "not_measured: night 2026-10-08 run 3: the jobs of run 3 are cut short" "$c2" "$n7|$c2" "3|2026-10-08|schedule|failure|1|$c2|none|cut"
+    sr an_unread_job_list_is_not_measured 2 "not_measured: night 2026-10-08 run 3: the jobs of run 3 cannot be read" "$c2" "$n7|$c2" "3|2026-10-08|schedule|failure|1|$c2|none|unread"
+    # the job the count reads the lane from is the workflow's, and runs on the rehearsal's lane alone
+    o=$(awk '/^  rehearsal-pick:$/ { f = 1; next } /^  [a-z]/ { f = 0 } f && /^    (name|if|needs):/' "$REHEARSAL_WF")
+    local cron='20 5 * * *' # the rehearsal's own start, of nightly.yml's ten
+    if [ "$o" = "    name: ${LANE_JOB:-}
+    if: ((github.event_name == 'schedule' && github.event.schedule == '$cron') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))" ]; then pass=$((pass + 1))
+    else printf '  BROKE %-48s %s\n' the_lane_job_is_the_rehearsals "$o"; fail=$((fail + 1)); fi
     printf 'run_id\tcreated_at\tbranch\tevent\tconclusion\tattempt\n' > "$tmp/h6col.tsv"
     rc=0; o=$(streak --commit "$c2" --repo "$g" --history "$tmp/h6col.tsv" --as-of 2026-10-08 --cache "$tmp/sc6col" 2>&1) || rc=$?
     if [ "$rc" = 2 ] && [[ $o == *"not a seven-column run history"* ]]; then pass=$((pass + 1))
     else printf '  BROKE %-48s rc=%s (want 2): %s\n' a_six_column_history_is_not_measured "$rc" "$o"; fail=$((fail + 1)); fi
     rc=0; o=$(streak --commit "$c2" --repo "$g" --cache "$tmp/scx" 2>&1) || rc=$?
     if [ "$rc" = 3 ]; then pass=$((pass + 1)); else printf '  BROKE %-48s rc=%s (want 3)\n' a_count_with_no_date_is_a_caller_error "$rc"; fail=$((fail + 1)); fi
+    # the cache is written to and nowhere else: a --cache or a run id that climbs out of it is refused
+    rc=0; o=$(streak --commit "$c2" --repo "$g" --as-of 2026-10-08 --cache "$tmp/a/../scx" 2>&1) || rc=$?
+    if [ "$rc" = 3 ] && [[ $o == *"holds '..'"* ]]; then pass=$((pass + 1))
+    else printf '  BROKE %-48s rc=%s (want 3): %s\n' a_cache_that_climbs_is_a_caller_error "$rc" "$o"; fail=$((fail + 1)); fi
+    # a relative --cache is the caller's directory's: the walk reads the lanes and gets as far as the record gh does not hold
+    rc=0; o=$(cd "$tmp" && PATH="$gs/bin:$PATH" GHS="$tmp/sg1" streak --commit "$c2" --repo "$g" --history "$tmp/h1.tsv" --as-of 2026-10-08 --cache screl 2>&1) || rc=$?
+    if [ "$rc" = 2 ] && [[ $o == *"release-rehearsal of run 3 cannot be read"* ]]; then pass=$((pass + 1))
+    else printf '  BROKE %-48s rc=%s (want 2): %s\n' a_relative_cache_is_taken "$rc" "$o"; fail=$((fail + 1)); fi
+    rl() { # rl NAME WANT CACHE RUN ATTEMPT: run_lane refuses it, rc 2
+        rc=0; o=$(PATH="$gs/bin:$PATH" GHS="$tmp/sg1" run_lane "$3" "$4" "$5" success 2>&1) || rc=$?
+        if [ "$rc" = 2 ] && [[ $o == *"$2"* ]]; then pass=$((pass + 1))
+        else printf '  BROKE %-48s rc=%s (want 2): %s\n' "$1" "$rc" "$o"; fail=$((fail + 1)); fi
+    }
+    rl a_relative_lane_cache_is_refused "is not absolute" "rl" 1 1
+    rl a_lane_cache_that_climbs_is_refused "holds '..'" "$tmp/a/../rl" 1 1
+    rl a_run_that_is_no_id_is_refused "is not a run id" "$tmp/rl" ../../1 1
+    rl an_attempt_that_is_no_number_is_refused "is not a run id" "$tmp/rl" 1 x/1
     # night_env: the ids of the night's commit, or IDS=- with the reason, which the judge turns red
     ne() { # ne NAME C WANT_LINE
-        mkdir -p "$tmp/ne$k" && night_env "$tmp/ne$k" "$2" 0.71.0 "$g" || return 2
-        if grep -qxF -- "$3" "$tmp/ne$k/night.env"; then pass=$((pass + 1))
-        else printf '  BROKE %-48s want "%s": %s\n' "$1" "$3" "$(grep '^IDS' "$tmp/ne$k/night.env" | tr '\n' '|')"; fail=$((fail + 1)); fi
-        k=$((k + 1))
+        local ned
+        ned=$(mktemp -d "$tmp/ne.XXXXXX") || return 2
+        night_env "$ned" "$2" 0.71.0 "$g" || return 2
+        if grep -qxF -- "$3" "$ned/night.env"; then pass=$((pass + 1))
+        else printf '  BROKE %-48s want "%s": %s\n' "$1" "$3" "$(grep '^IDS' "$ned/night.env" | tr '\n' '|')"; fail=$((fail + 1)); fi
     }
     ne a_night_records_its_commits_ids "$c1" "IDS=$(release_ids "$g" "$c1")"
     ne a_night_without_the_stop_list_records_why "$c0" "IDS_WHY=$c0 has no blob $IDS_STOP"
@@ -1963,7 +2083,19 @@ records_not_kept             rehearse.sh         s/if \[ ! -d "\$cache\/rec\/\$i
 record_repo_dropped          rehearse.sh         s/gh run download "\$2" -R "\$REPO" -n/gh run download "$2" -n/
 artifact_name_changed        rehearse.sh         s/^RECORD_ARTIFACT=release-rehearsal$/RECORD_ARTIFACT=release-rehearsal-night/
 record_layout_changed        rehearse.sh         s/"\$1\/rehearsal\/night.env" 2>\/dev\/null/"$1\/night.env" 2>\/dev\/null/
-record_floor_skipped         rehearse.sh         s/if \[ "\$rated" = 0 \]; then o=\$(rate_ok/if false; then o=$(rate_ok/
+record_floor_skipped         rehearse.sh         s/rate_first() { \[ "\$rated" = 1 \] ||/rate_first() { true ||/
+other_lanes_reset            rehearse.sh         s/if \[ "\$lane" = other \]; then/if false; then/
+other_lanes_judged           rehearse.sh         s/^        \$1 in other { next }$//
+lane_of_a_cut_list           rehearse.sh         s/elif .total_count > (.jobs | length) then "cut"/elif false then "cut"/
+lane_unread_is_unknown       rehearse.sh         s/|| { echo "the jobs of run \$2 cannot be read" >\&2; return 2; }/|| { echo unknown; return 0; }/
+no_pick_is_another_lane      rehearse.sh         s/if length == 0 then "unknown"/if length == 0 then "other"/
+any_pick_is_another_lane     rehearse.sh         s/ and .conclusion == "skipped") then "other"/) then "other"/
+missed_night_passed_over     rehearse.sh         s/if missed_day; then return 2; fi/:/
+missed_night_last_day_only   rehearse.sh         s/^            if missed_day; then return 2; fi$/            :/
+missed_night_not_last_day    rehearse.sh         s/^    if missed_day; then return 2; fi$/    :/
+no_run_yet_not_named         rehearse.sh         s/printf 'MISSED night/true 'MISSED night/
+never_started_read_for_jobs  rehearse.sh         s/if \[ "\$co" != startup_failure \]; then/if true; then/
+lane_job_is_the_lanes_pick   rehearse.sh        s/^LANE_JOB=pick$/LANE_JOB="pick C"/
 record_floor_off_the_pass_start rehearse.sh         s/o=\$(rate_ok "\$relpath" 2>\&1)/o=$(rate_ok 0 2>\&1)/
 walk_past_the_need           rehearse.sh         s/\[ "\$n" -ge "\$STREAK_NEED" \]/[ "$n" -gt "$STREAK_NEED" ]/
 need_raised_to_three         rehearse.sh         s/^STREAK_NEED=1$/STREAK_NEED=3/
@@ -2097,6 +2229,12 @@ build_streak_truncated_allowed rehearse.sh       s|elif (\.total_count // 0) > (
 build_streak_retried_counts_green rehearse.sh    /^fetch_build_history() {$/,/^}$/s|success:1)|success:*)|
 build_streak_dup_tag_hidden  rehearse.sh         /^fetch_build_history() {$/,/^}$/s|if \[ -n "\${seen\[\$tag\]:-}" \]; then|if false; then|
 build_streak_receipt_dropped rehearse.sh         s|printf 'RECEIPT build %s created|printf 'RCPT build %s created|
+streak_cache_may_climb       rehearse.sh         s/^    case "\$cache" in \*\.\.\*) die3 .*$/    :/
+streak_cache_left_relative   rehearse.sh         s/^    case "\$cache" in \/\*) ;; \*) cache=\$PWD.*$/    :/
+lane_cache_may_be_relative   rehearse.sh         s/^    case "\$cache" in \/\*) ;; \*) echo "the cache path.*$/    :/
+lane_cache_may_climb         rehearse.sh         s/^    case "\$cache" in \*\.\.\*) echo "the cache path.*$/    :/
+lane_run_unchecked           rehearse.sh         s/\[\[ \$2 =~ ^\[0-9\]+\$ \&\& /[[ /
+lane_attempt_unchecked       rehearse.sh         s/ \&\& \$3 =~ ^\[0-9\]+\$ \]\]/ ]]/
 MUTANTS
     printf -- '--- %s/%s mutants killed ---\n' "$pass" "$((pass + fail))"
     [ "$fail" -eq 0 ]
