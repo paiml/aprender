@@ -123,6 +123,31 @@ pub struct AuditEntry {
     pub hash: String,
 }
 
+impl AuditEntry {
+    /// SHA-256 over every other field: the tag `apr-audit-trail-v2`, the
+    /// sequence (u64 LE), the timestamp (one byte, 1 if before the Unix epoch,
+    /// then seconds u64 LE and nanoseconds u32 LE from it), then event type,
+    /// data, classification and previous hash, each after its length (u64 LE)
+    /// so that no two entries encode to the same bytes.
+    fn compute_hash(&self) -> String {
+        let (before_epoch, since) = match self.timestamp.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(d) => (0u8, d),
+            Err(e) => (1u8, e.duration()),
+        };
+        let mut bytes = b"apr-audit-trail-v2".to_vec();
+        bytes.extend_from_slice(&self.sequence.to_le_bytes());
+        bytes.push(before_epoch);
+        bytes.extend_from_slice(&since.as_secs().to_le_bytes());
+        bytes.extend_from_slice(&since.subsec_nanos().to_le_bytes());
+        let class = self.classification.to_string();
+        for field in [&self.event_type, &self.data, &class, &self.prev_hash] {
+            bytes.extend_from_slice(&(field.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(field.as_bytes());
+        }
+        chain_hash(&bytes)
+    }
+}
+
 /// Append-only audit trail (SDG-13)
 ///
 /// Entries are hash-chained for tamper detection.
@@ -152,26 +177,31 @@ impl AuditTrail {
         let sequence = self.next_sequence;
         self.next_sequence += 1;
 
-        // Compute hash of this entry
-        let hash_input = format!("{sequence}:{event_type}:{data}:{prev_hash}");
-        let hash = chain_hash(hash_input.as_bytes());
-
-        let entry = AuditEntry {
+        let mut entry = AuditEntry {
             sequence,
             timestamp: SystemTime::now(),
             event_type: event_type.to_string(),
             data: data.to_string(),
             classification,
             prev_hash,
-            hash,
+            hash: String::new(),
         };
+        entry.hash = entry.compute_hash();
 
         self.entries.push(entry);
         self.entries.last().unwrap()
     }
 
     /// Verify the integrity of the audit chain
+    ///
+    /// False when an entry was edited, reordered or dropped (the last one
+    /// included), or when its hash is not this layout's SHA-256: a 64-bit hash
+    /// from an older release does not verify.
     pub fn verify_integrity(&self) -> bool {
+        // The links cannot show that the tail is gone; the append count can.
+        if self.next_sequence != self.entries.len() as u64 {
+            return false;
+        }
         for (i, entry) in self.entries.iter().enumerate() {
             if i == 0 {
                 if entry.prev_hash != "genesis" {
@@ -181,13 +211,7 @@ impl AuditTrail {
                 return false;
             }
 
-            // Verify hash
-            let hash_input = format!(
-                "{}:{}:{}:{}",
-                entry.sequence, entry.event_type, entry.data, entry.prev_hash
-            );
-            let expected_hash = chain_hash(hash_input.as_bytes());
-            if entry.hash != expected_hash {
+            if entry.hash != entry.compute_hash() {
                 return false;
             }
         }
@@ -1121,19 +1145,85 @@ mod tests {
 
     /// Falsifier (SDG-13): the audit chain must be a SHA-256 chain, as its
     /// docs claim. A 64-bit FNV hash is not tamper-evident against a
-    /// deliberate forgery, so every entry hash must equal the SHA-256 of
-    /// its canonical input, rendered as 64 lowercase hex digits.
+    /// deliberate forgery. The digest was computed outside this crate, with
+    /// `printf | sha256sum` over the bytes `AuditEntry::compute_hash` documents.
     #[test]
     fn test_audit_trail_entry_hash_is_sha256() {
-        use sha2::{Digest, Sha256};
+        let entry = AuditEntry {
+            sequence: 3,
+            timestamp: SystemTime::UNIX_EPOCH + std::time::Duration::new(1, 7),
+            event_type: "evt".to_string(),
+            data: "payload".to_string(),
+            classification: DataClassification::Public,
+            prev_hash: "genesis".to_string(),
+            hash: String::new(),
+        };
+        assert_eq!(
+            entry.compute_hash(),
+            "250f41b2c652646fcc80e322df826a98763c84789db0fdaa558e749a08bb8e09"
+        );
+    }
+
+    fn three_entry_trail() -> AuditTrail {
         let mut trail = AuditTrail::new();
-        trail.append("evt", "payload", DataClassification::Public);
-        let e = &trail.entries()[0];
-        let input = format!("{}:{}:{}:{}", e.sequence, e.event_type, e.data, e.prev_hash);
-        let expected: String =
-            Sha256::digest(input.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(e.hash.len(), 64, "hash must be 64 hex digits, got {}", e.hash);
-        assert_eq!(e.hash, expected);
+        for data in ["a", "b", "c"] {
+            trail.append("evt", data, DataClassification::Sovereign);
+        }
+        assert!(trail.verify_integrity(), "a fresh trail must verify");
+        trail
+    }
+
+    /// Falsifier (SDG-13): every stored field is covered by the entry hash.
+    #[test]
+    fn test_audit_trail_detects_edit_to_every_field() {
+        type Edit = fn(&mut AuditEntry);
+        let edits: [(&str, Edit); 7] = [
+            ("sequence", |e| e.sequence += 1),
+            ("timestamp", |e| e.timestamp += std::time::Duration::from_secs(1)),
+            ("event_type", |e| e.event_type.push('x')),
+            ("data", |e| e.data.push('x')),
+            ("classification", |e| e.classification = DataClassification::Public),
+            ("prev_hash", |e| e.prev_hash.push('x')),
+            ("hash", |e| e.hash.push('x')),
+        ];
+        for (field, edit) in edits {
+            // The last entry: no later link can catch the edit instead.
+            let mut trail = three_entry_trail();
+            edit(&mut trail.entries[2]);
+            assert!(!trail.verify_integrity(), "edit to {field} went undetected");
+        }
+    }
+
+    /// Falsifier (SDG-13): text moved across a field boundary changes the hash.
+    #[test]
+    fn test_audit_trail_field_boundary_is_hashed() {
+        let mut trail = AuditTrail::new();
+        trail.append("a:b", "c", DataClassification::Public);
+        trail.entries[0].event_type = "a".to_string();
+        trail.entries[0].data = "b:c".to_string();
+        assert!(!trail.verify_integrity());
+    }
+
+    #[test]
+    fn test_audit_trail_detects_reorder_and_drop() {
+        for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+            let mut trail = three_entry_trail();
+            trail.entries.swap(a, b);
+            assert!(!trail.verify_integrity(), "swap {a},{b} went undetected");
+        }
+        for i in 0..3 {
+            let mut trail = three_entry_trail();
+            trail.entries.remove(i);
+            assert!(!trail.verify_integrity(), "dropping entry {i} went undetected");
+        }
+    }
+
+    /// An entry carrying an old 16-hex-digit (64-bit) hash is refused.
+    #[test]
+    fn test_audit_trail_refuses_legacy_64_bit_hash() {
+        let mut trail = three_entry_trail();
+        trail.entries[2].hash = "cbf29ce484222325".to_string();
+        assert!(!trail.verify_integrity());
     }
 
     /// Falsifier (SDG-13): no doc comment in this file may name a hash

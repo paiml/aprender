@@ -164,6 +164,41 @@ pub enum Error {
         /// How many distinct colours it has.
         colors: usize,
     },
+
+    /// A frame manifest was requested for no frames.
+    #[error("frame manifest refused: no frames")]
+    FrameManifestEmpty,
+
+    /// A frame manifest was requested for 0 frames per second.
+    #[error("frame manifest refused: 0 frames per second")]
+    FrameManifestFps,
+
+    /// The source hash of a frame manifest is not a SHA-256.
+    #[error("frame manifest refused: source {actual:?} is not 64 lowercase hex digits")]
+    FrameManifestSource {
+        /// The source hash given.
+        actual: String,
+    },
+
+    /// There are more or fewer frames than the manifest records.
+    #[error("frames refused: the manifest records {expected}, there are {actual}")]
+    FrameManifestCount {
+        /// How many frames the manifest records.
+        expected: usize,
+        /// How many frames there are.
+        actual: usize,
+    },
+
+    /// A frame is not the one the manifest records at its place.
+    #[error("frames refused: frame {frame} hashes to {actual}, the manifest records {expected}")]
+    FrameManifestChanged {
+        /// The frame, counted from 0.
+        frame: usize,
+        /// The recorded SHA-256.
+        expected: String,
+        /// The SHA-256 of the frame as it is now.
+        actual: String,
+    },
 }
 
 #[cfg(test)]
