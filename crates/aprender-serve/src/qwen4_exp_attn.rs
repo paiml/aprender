@@ -102,6 +102,11 @@ fn validate_indexer(
     ensure("visible", visible.len(), seq * seq)?;
     ensure("cos", cos.len() % seq, 0)?;
     ensure("sin", sin.len(), cos.len())?;
+    // cos/sin are never scored: with ratio >= 2 a NaN here would be cached or attended over
+    // unchecked. Every public entry (indexer_select, indexed_attention, indexed_attention_step)
+    // goes through this function, so this is the single choke point.
+    ensure_finite("cos", cos)?;
+    ensure_finite("sin", sin)?;
     let rot = cos.len() / seq;
     positive("rotary_dim", rot)?;
     ensure("rotary_dim parity", rot % 2, 0)?;
@@ -491,10 +496,6 @@ pub fn indexed_attention_step(
 ) -> OpResult<Vec<f32>> {
     validate_attention(p, a)?;
     validate_indexer(&p.indexer, &a.indexer, hidden, cos, sin, &[true])?;
-    // `hidden` is finite-checked by validate_indexer. cos/sin are never scored, so with
-    // ratio >= 2 a NaN here would reach the cache (or softmax) unchecked. Refuse before any write.
-    ensure_finite("cos", cos)?;
-    ensure_finite("sin", sin)?;
     ensure("rotary_dim", usize::from(cos.len() <= a.head_dim), 1)?;
     let pos = cache.len(a.indexer.head_dim);
     ensure("visible", visible.len(), pos + 1)?;
@@ -763,9 +764,11 @@ mod step_cache_tests {
         let a = shape(1, 4);
         let w = weights(&a);
         let mut cache = AttnCache::new();
+        let before = format!("{cache:?}");
         let err = indexed_attention_step(&params(&w), &a, &mut cache, &hidden, &cos, &sin, &[true])
             .expect_err("NaN input must be refused, not attended over");
         assert!(err.contains("non-finite"), "{err}");
+        assert_eq!(format!("{cache:?}"), before, "cache mutated on refusal");
     }
 
     #[test]
@@ -808,5 +811,22 @@ mod step_cache_tests {
             .expect_err("NaN hidden must be refused at ratio 2");
         assert!(err.contains("non-finite"), "{err}");
         assert_eq!(format!("{cache:?}"), before, "cache mutated on refusal");
+    }
+
+    #[test]
+    fn qwen4_exp_attn_indexed_attention_refuses_non_finite_cos_at_ratio_two() {
+        // Public batch entry: validate_indexer must finite-check cos, not only the step path.
+        let (hidden, cos, sin) = (vec![0.1_f32; 8], vec![f32::NAN; 2], vec![0.0_f32; 2]);
+        let mut a = shape(1, 4);
+        a.indexer.ratio = 2;
+        let w = weights(&a);
+        let err = indexed_attention(&params(&w), &a, &hidden, &cos, &sin, &[true])
+            .expect_err("NaN cos must be refused by indexed_attention at ratio 2");
+        assert!(err.contains("cos"), "{err}");
+        assert!(err.contains("non-finite"), "{err}");
+        let p = params(&w);
+        let err = indexer_select(&p.indexer, &a.indexer, &hidden, &cos, &sin, &[true])
+            .expect_err("NaN cos must be refused by indexer_select at ratio 2");
+        assert!(err.contains("non-finite"), "{err}");
     }
 }
