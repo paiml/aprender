@@ -53,7 +53,8 @@ done < "$CALLS"
 [ -n "$ref" ] || no "no compile call recorded: $(cat "$CALLS")"
 
 # the nextest call must not run aprender-compute's tests (its own call does), so the filter is in the same call
-if grep -q '^nextest run ' "$CALLS" && ! grep '^nextest run ' "$CALLS" | grep -q "not package(aprender-compute)"; then
+nx="$(grep '^nextest run ' "$CALLS" || true)"
+if [ -n "$nx" ] && ! grep -q "not package(aprender-compute)" <<< "$nx"; then
   no "nextest call runs aprender-compute tests and the separate compute call runs them again"
 else ok; fi
 grep -qx 'test -p aprender-compute --lib --locked' "$CALLS" && ok || no "compute lib test call is missing"
