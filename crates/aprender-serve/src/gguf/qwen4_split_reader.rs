@@ -28,7 +28,7 @@
 use super::ggml_type_table;
 use super::qwen4exp_load::{plan_qwen4exp_split_load, refuse_non_text_file, verify_qwen4_a3b_gguf};
 use super::types::{
-    GGUFModel, GGUFValue, TensorInfo, GGUF_MAGIC, GGUF_VERSION_V2, GGUF_VERSION_V3,
+    GGUFModel, GGUFValue, TensorInfo, GGUF_ALIGNMENT, GGUF_MAGIC, GGUF_VERSION_V2, GGUF_VERSION_V3,
 };
 use crate::error::{RealizarError, Result};
 use std::collections::{BTreeMap, HashSet};
@@ -153,7 +153,9 @@ impl Qwen4SplitReader {
     /// # Errors
     ///
     /// Refuses an empty path list, a file that is not GGUF v2/v3 or whose header does not
-    /// parse, a vision or MTP file (see [`refuse_non_text_file`]), a shard whose `split.count`
+    /// parse, a `general.alignment` that is not a power of two of at least 8 (each shard's own
+    /// value places that shard's tensors, 32 when absent), a vision or MTP file (see
+    /// [`refuse_non_text_file`]), a shard whose `split.count`
     /// is not the number of paths given, a shard at position `i` whose `split.no` is not `i`,
     /// a tensor name that appears in two shards, a `split.tensors.count` that disagrees with
     /// the shards, a tensor whose byte length cannot be computed, and a tensor that runs past
@@ -386,8 +388,14 @@ fn read_shard_header_with(
     let mut probe = first_probe.min(ceiling);
     loop {
         let bytes = read_prefix(&mut file, path, probe)?;
-        match GGUFModel::from_bytes(&bytes) {
-            Ok(model) => return Ok((file_len, model, probe)),
+        match GGUFModel::from_bytes_with_header_end(&bytes) {
+            Ok((mut model, header_end)) => {
+                model.tensor_data_start = usize::try_from(shard_alignment(path, &model)?)
+                    .ok()
+                    .and_then(|align| header_end.checked_next_multiple_of(align))
+                    .ok_or_else(|| refuse("tensor data start overflows usize"))?;
+                return Ok((file_len, model, probe));
+            },
             Err(e) if probe < ceiling && ran_out_of_bytes(&e) => {
                 probe = probe.saturating_mul(2).clamp(1, ceiling);
             },
@@ -398,6 +406,28 @@ fn read_shard_header_with(
                 )))
             },
         }
+    }
+}
+
+/// The alignment this shard's tensor data starts on: its own `general.alignment`, else 32.
+///
+/// Every shard is a GGUF file of its own, so the value is read per shard and the shards may
+/// disagree. A present value must be a power of two and a multiple of 8, that is, a power of two
+/// of at least 8. It is refused otherwise, never replaced by 32.
+fn shard_alignment(path: &Path, model: &GGUFModel) -> Result<u64> {
+    let Some(value) = model.metadata.get("general.alignment") else {
+        return Ok(GGUF_ALIGNMENT as u64);
+    };
+    match metadata_u64(value) {
+        Some(align) if align >= 8 && align.is_power_of_two() => Ok(align),
+        Some(align) => Err(refuse(format!(
+            "{} sets general.alignment to {align}, which is not a power of two of at least 8",
+            path.display()
+        ))),
+        None => Err(refuse(format!(
+            "{} sets general.alignment to a value that is not an unsigned integer",
+            path.display()
+        ))),
     }
 }
 
@@ -614,6 +644,7 @@ mod tests {
     /// One metadata key to write.
     enum Kv {
         U32(&'static str, u32),
+        U64(&'static str, u64),
         Str(&'static str, String),
     }
 
@@ -633,11 +664,17 @@ mod tests {
         buf.extend_from_slice(s.as_bytes());
     }
 
-    /// One metadata key in GGUF encoding: UINT32 (4) or STRING (8).
+    /// One metadata key in GGUF encoding: UINT32 (4), STRING (8) or UINT64 (10).
     fn put_kv(buf: &mut Vec<u8>, kv: &Kv) {
         const T_U32: u32 = 4;
         const T_STRING: u32 = 8;
+        const T_U64: u32 = 10;
         match kv {
+            Kv::U64(k, v) => {
+                put_string(buf, k);
+                buf.extend_from_slice(&T_U64.to_le_bytes());
+                buf.extend_from_slice(&v.to_le_bytes());
+            },
             Kv::U32(k, v) => {
                 put_string(buf, k);
                 buf.extend_from_slice(&T_U32.to_le_bytes());
@@ -655,10 +692,16 @@ mod tests {
     /// aligned to [`TENSOR_ALIGNMENT`] inside the data region, and no padding follows the last
     /// tensor, so the last tensor ends exactly at end of file. Returns the data start.
     fn write_gguf(path: &Path, kvs: &[Kv], specs: &[Spec]) -> u64 {
+        write_gguf_aligned(path, kvs, specs, TENSOR_ALIGNMENT)
+    }
+
+    /// [`write_gguf`] with the data aligned to `align`. It writes no `general.alignment` key:
+    /// the caller puts one in `kvs`, so a test can also leave it out or make it wrong.
+    fn write_gguf_aligned(path: &Path, kvs: &[Kv], specs: &[Spec], align: usize) -> u64 {
         let mut rel = Vec::with_capacity(specs.len());
         let mut cursor = 0usize;
         for s in specs {
-            let off = align_up(cursor, TENSOR_ALIGNMENT);
+            let off = align_up(cursor, align);
             rel.push(off);
             cursor = off + s.data.len();
         }
@@ -679,7 +722,7 @@ mod tests {
             buf.extend_from_slice(&s.qtype.to_le_bytes());
             buf.extend_from_slice(&u64::try_from(*off).expect("offset").to_le_bytes());
         }
-        let data_start = align_up(buf.len(), TENSOR_ALIGNMENT);
+        let data_start = align_up(buf.len(), align);
         buf.resize(data_start, 0);
         for (s, off) in specs.iter().zip(&rel) {
             buf.resize(data_start + off, 0);
@@ -1037,6 +1080,216 @@ mod tests {
         assert_eq!(r.read_tensor_bytes("c.q8").expect("c.q8"), pattern(3, 68));
         let names: Vec<&str> = r.tensor_names().collect();
         assert_eq!(names, vec!["a.f32", "b.q8", "c.q8"]);
+    }
+
+    const ALIGN_KEY: &str = "general.alignment";
+
+    /// The two tensors every alignment fixture shard holds, with names unique to `shard`.
+    fn align_specs(shard: usize) -> [Spec; 2] {
+        let names = [["a.f32", "b.q8"], ["c.f32", "d.q8"]][shard];
+        [
+            Spec {
+                name: names[0],
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(1, 16),
+            },
+            Spec {
+                name: names[1],
+                qtype: 8,
+                dims: vec![64],
+                data: pattern(2, 68),
+            },
+        ]
+    }
+
+    /// Each valid alignment, and no key at all (32), reads back exact bytes. The header length
+    /// is varied, because a wrong rounding only shows for some lengths: for every alignment but
+    /// 32 the sweep must meet a length where the 32-byte rounding lands elsewhere.
+    #[test]
+    fn open_reads_exact_bytes_at_every_valid_general_alignment() {
+        let dir = TempDir::new("align-valid");
+        let p = dir.file("s.gguf");
+        let cases: [(Option<Kv>, usize); 8] = [
+            (None, 32),
+            (Some(Kv::U32(ALIGN_KEY, 8)), 8),
+            (Some(Kv::U32(ALIGN_KEY, 16)), 16),
+            (Some(Kv::U32(ALIGN_KEY, 32)), 32),
+            (Some(Kv::U32(ALIGN_KEY, 64)), 64),
+            (Some(Kv::U64(ALIGN_KEY, 64)), 64),
+            (Some(Kv::U32(ALIGN_KEY, 128)), 128),
+            (Some(Kv::U32(ALIGN_KEY, 4096)), 4096),
+        ];
+        let mut wrong = Vec::new();
+        for (key, align) in cases {
+            let mut kvs = split_kvs(0, 1, 2);
+            kvs.extend(key);
+            let mut differs = 0;
+            for pad in (0..132).step_by(3) {
+                kvs.push(Kv::Str("general.description", "x".repeat(pad)));
+                let start = write_gguf_aligned(&p, &kvs, &align_specs(0), align);
+                kvs.pop();
+                let header = fs::read(&p).expect("read shard");
+                let at_32 = GGUFModel::from_bytes(&header)
+                    .expect("parses")
+                    .tensor_data_start;
+                differs += usize::from(u64::try_from(at_32) != Ok(start));
+                let read = Qwen4SplitReader::open(&[&p]).and_then(|r| {
+                    Ok((
+                        r.locate("a.f32").map(|l| l.file_offset),
+                        r.read_tensor_bytes("a.f32")?,
+                        r.read_tensor_bytes("b.q8")?,
+                    ))
+                });
+                match read {
+                    Ok(got) if got == (Some(start), pattern(1, 16), pattern(2, 68)) => {},
+                    Ok(got) => wrong.push(format!("align {align} pad {pad}: start {:?}", got.0)),
+                    Err(e) => wrong.push(format!("align {align} pad {pad}: {e}")),
+                }
+            }
+            assert_eq!(differs > 0, align != 32, "align {align}: {differs} differ");
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Each invalid value is refused through both entry points, naming the key and the shard
+    /// that carries it, here the second one. The data itself is laid out at 32.
+    #[test]
+    fn open_refuses_each_invalid_general_alignment_by_name() {
+        let dir = TempDir::new("align-bad");
+        let p0 = dir.file("good.gguf");
+        let p1 = dir.file("bad.gguf");
+        write_gguf(&p0, &split_kvs(0, 2, 4), &align_specs(0));
+        let mut cases: Vec<(Kv, String)> = [0u32, 1, 2, 4, 12, 24, 33, 48, u32::MAX]
+            .into_iter()
+            .map(|v| (Kv::U32(ALIGN_KEY, v), format!("alignment to {v}, which")))
+            .collect();
+        cases.push((
+            Kv::Str(ALIGN_KEY, "32".to_string()),
+            "not an unsigned integer".to_string(),
+        ));
+        let mut wrong = Vec::new();
+        for (key, reason) in cases {
+            let mut kvs = split_kvs(1, 2, 4);
+            kvs.push(key);
+            write_gguf(&p1, &kvs, &align_specs(1));
+            let opened = [
+                Qwen4SplitReader::open(&[&p0, &p1]),
+                open_qwen4_a3b(&[&p0, &p1], 2048),
+            ];
+            for got in opened {
+                let got = got.map_or_else(|e| e.to_string(), |_| "opened".to_string());
+                if ![ALIGN_KEY, &reason, "bad.gguf"]
+                    .iter()
+                    .all(|w| got.contains(w))
+                {
+                    wrong.push(format!("want {reason}, got: {got}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Shards that disagree open, each placed by its own header: `gguf-split` leaves the key out
+    /// of every shard but the first, so a disagreement is not a defect.
+    #[test]
+    fn open_places_each_shard_by_its_own_alignment_when_the_shards_disagree() {
+        let dir = TempDir::new("align-disagree");
+        let p0 = dir.file("s0.gguf");
+        let p1 = dir.file("s1.gguf");
+        for aligns in [[4096, 32], [32, 4096]] {
+            let mut starts = [0u64; 2];
+            for (i, path) in [&p0, &p1].into_iter().enumerate() {
+                let mut kvs = split_kvs(u32::try_from(i).expect("fits"), 2, 4);
+                if aligns[i] != 32 {
+                    kvs.push(Kv::U32(ALIGN_KEY, 4096));
+                }
+                starts[i] = write_gguf_aligned(path, &kvs, &align_specs(i), aligns[i]);
+            }
+            let r = Qwen4SplitReader::open(&[&p0, &p1]).expect("disagreeing shards open");
+            for (i, (f32_name, q8_name)) in [("a.f32", "b.q8"), ("c.f32", "d.q8")]
+                .into_iter()
+                .enumerate()
+            {
+                let start = r.locate(f32_name).map(|l| l.file_offset);
+                assert_eq!(start, Some(starts[i]), "{aligns:?} {f32_name}");
+                assert_eq!(r.read_tensor_bytes(f32_name).expect("f32"), pattern(1, 16));
+                assert_eq!(r.read_tensor_bytes(q8_name).expect("q8"), pattern(2, 68));
+            }
+        }
+    }
+
+    /// Rewrite a fixture header to `general.alignment = 64`: add the key, double every tensor
+    /// offset (the fixture spaces them 32 apart) and pad to 64, with a filler key sized so the
+    /// tensor table ends in the first half of a 64-byte block, where rounding to 32 is wrong.
+    /// Returns the new header; its length is the data start.
+    fn realign_header_to_64(bytes: &[u8]) -> Vec<u8> {
+        let tensors = GGUFModel::from_bytes(bytes)
+            .expect("fixture parses")
+            .tensors;
+        let mut out = bytes.to_vec();
+        let mut first = Vec::new();
+        put_string(&mut first, &tensors[0].name);
+        let mut at = out
+            .windows(first.len())
+            .position(|w| w == first)
+            .expect("tensor table");
+        for t in &tensors {
+            at += 8 + t.name.len() + 4 + 8 * t.dims.len() + 4;
+            out[at..at + 8].copy_from_slice(&(t.offset * 2).to_le_bytes());
+            at += 8;
+        }
+        out.truncate(at);
+        let mut kvs = Vec::new();
+        put_kv(&mut kvs, &Kv::U32(ALIGN_KEY, 64));
+        for pad in 0..64 {
+            let mut filler = Vec::new();
+            put_kv(
+                &mut filler,
+                &Kv::Str("general.description", "x".repeat(pad)),
+            );
+            if (1..=32).contains(&((at + kvs.len() + filler.len()) % 64)) {
+                kvs.extend(filler);
+                break;
+            }
+        }
+        // The key-value count is the u64 at byte 16; the first key follows it at byte 24.
+        let count = u64::from_le_bytes(out[16..24].try_into().expect("8 bytes")) + 2;
+        out[16..24].copy_from_slice(&count.to_le_bytes());
+        out.splice(24..24, kvs);
+        assert!((1..=32).contains(&(out.len() % 64)), "{}", out.len());
+        out.resize(align_up(out.len(), 64), 0);
+        out
+    }
+
+    /// The canonical A3B split written at alignment 64 opens through `open_qwen4_a3b`, and the
+    /// first tensor of each shard reads back the bytes written at the 64-byte data start.
+    #[test]
+    fn open_qwen4_a3b_reads_exact_bytes_at_alignment_64() {
+        let (s0, s1) = crate::gguf::qwen4exp_load::tests::synthetic_a3b_two_shard_layout(true);
+        let dir = TempDir::new("a3b-align-64");
+        let paths = [dir.file("s0.gguf"), dir.file("s1.gguf")];
+        let mut firsts = Vec::new();
+        for (path, fixture) in paths.iter().zip([s0, s1]) {
+            let mut bytes = realign_header_to_64(&fixture.bytes());
+            let start = u64::try_from(bytes.len()).expect("data start");
+            let tensors = GGUFModel::from_bytes(&bytes).expect("parses").tensors;
+            let end = tensors
+                .iter()
+                .map(|t| start + t.offset + tensor_byte_len(t.qtype, &t.dims).expect("length"))
+                .max()
+                .expect("fixture has tensors");
+            firsts.push(tensors[0].name.clone());
+            bytes.extend(pattern(40, 64));
+            fs::write(path, &bytes).expect("write shard");
+            let file = fs::OpenOptions::new().write(true).open(path).expect("open");
+            file.set_len(end).expect("extend payload sparsely");
+        }
+        let r = open_qwen4_a3b(&paths, 4096).expect("A3B at alignment 64 opens");
+        for name in firsts {
+            let got = r.read_tensor_range(&name, 0, 64).expect("first bytes");
+            assert_eq!(got, pattern(40, 64), "{name}");
+        }
     }
 
     #[test]
