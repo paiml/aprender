@@ -1,0 +1,7 @@
+# .gzi index. Reader: src/gzi.rs. Row format and checks: src/layout_table_tests.rs.
+file:
+  - { name: number_entries, type: u64 }
+  - { name: entries, type: entry, count: number_entries }
+entry:
+  - { name: compressed_offset, type: u64 }
+  - { name: uncompressed_offset, type: u64 }
