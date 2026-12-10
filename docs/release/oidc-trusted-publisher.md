@@ -1,7 +1,7 @@
 # crates.io Trusted Publishing (OIDC) Setup for aprender
 
 This document specifies the crates.io Trusted Publishing configuration required so
-`.github/workflows/release.yml` can publish all `78` crates without a stored
+`.github/workflows/release.yml` can publish all `80` crates without a stored
 `CARGO_REGISTRY_TOKEN` secret (when `token_auth=false`, the default).
 
 > **Generated list:** The crate table below is derived directly from `TIERS[]` in
@@ -26,13 +26,14 @@ for **every** crate below with these exact values:
 - **Workflow filename:** `release.yml`
 - **Environment name:** `infra-read` (must match `jobs.release.environment`; leaving it blank causes crates.io OIDC exchange to fail)
 
-## Crate List (78 crates from `TIERS[]`)
+## Crate List (80 crates from `TIERS[]`)
 
 | Tier | Crate | Owner | Repository | Workflow | Environment |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `aprender-legacy-codec` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 1 | `aprender-update` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 1 | `apr-format` | `paiml` | `aprender` | `release.yml` | `infra-read` |
+| 1 | `aprender-scene-ir` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 1 | `aprender-build-sha` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 1 | `aprender-contracts-macros` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 1 | `aprender-quant` | `paiml` | `aprender` | `release.yml` | `infra-read` |
@@ -44,6 +45,7 @@ for **every** crate below with these exact values:
 | 1 | `aprender-image` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 1 | `aprender-tensor` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 1 | `aprender-cupti` | `paiml` | `aprender` | `release.yml` | `infra-read` |
+| 1 | `aprender-bio` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 2 | `aprender-contracts` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 2 | `aprender-core` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 2 | `aprender-profile-core` | `paiml` | `aprender` | `release.yml` | `infra-read` |
