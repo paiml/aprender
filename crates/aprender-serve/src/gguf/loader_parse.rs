@@ -31,9 +31,20 @@ impl GGUFModel {
         // Parse tensor info
         let tensors = Self::parse_tensor_info(&mut cursor, header.tensor_count)?;
 
-        // Calculate tensor data start with 32-byte alignment
+        // Tensor data starts at the header end rounded up to general.alignment (32 when absent)
         let current_pos = cursor.position() as usize;
-        let tensor_data_start = current_pos.div_ceil(GGUF_ALIGNMENT) * GGUF_ALIGNMENT;
+        let align = usize::try_from(Self::general_alignment(&metadata)?).map_err(|_| {
+            RealizarError::UnsupportedOperation {
+                operation: "parse_gguf".to_string(),
+                reason: "general.alignment is too large for this platform".to_string(),
+            }
+        })?;
+        let tensor_data_start = current_pos.checked_next_multiple_of(align).ok_or_else(|| {
+            RealizarError::UnsupportedOperation {
+                operation: "parse_gguf".to_string(),
+                reason: "tensor data start overflows usize".to_string(),
+            }
+        })?;
 
         Ok(Self {
             header,
@@ -41,6 +52,32 @@ impl GGUFModel {
             tensors,
             tensor_data_start,
         })
+    }
+
+    /// The alignment the tensor data starts on: the file's `general.alignment`, else 32.
+    ///
+    /// A present value must be an unsigned integer and a power of two of at least 8. Any other
+    /// value is refused naming the key, never replaced by 32.
+    fn general_alignment(metadata: &HashMap<String, GGUFValue>) -> Result<u64> {
+        let refuse = |reason: &str| RealizarError::UnsupportedOperation {
+            operation: "parse_gguf".to_string(),
+            reason: format!("general.alignment {reason}"),
+        };
+        let Some(value) = metadata.get("general.alignment") else {
+            return Ok(GGUF_ALIGNMENT as u64);
+        };
+        let align = match value {
+            GGUFValue::UInt32(v) => u64::from(*v),
+            GGUFValue::UInt64(v) => *v,
+            _ => return Err(refuse("is not an unsigned integer")),
+        };
+        if align >= 8 && align.is_power_of_two() {
+            Ok(align)
+        } else {
+            Err(refuse(&format!(
+                "is {align}, which is not a power of two of at least 8"
+            )))
+        }
     }
 
     /// Parse GGUF header

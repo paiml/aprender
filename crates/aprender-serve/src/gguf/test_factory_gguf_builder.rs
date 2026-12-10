@@ -506,4 +506,63 @@ mod tests {
             data.len()
         );
     }
+
+    /// A GGUF header with no tensors: magic, version, counts and the given metadata entries
+    /// (key, value type, value bytes). Nothing follows, so the header end is the file length.
+    fn header_with_kvs(kvs: &[(&str, u32, Vec<u8>)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&GGUF_MAGIC.to_le_bytes());
+        out.extend_from_slice(&GGUF_VERSION_V3.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&(kvs.len() as u64).to_le_bytes());
+        for (key, ty, value) in kvs {
+            out.extend_from_slice(&(key.len() as u64).to_le_bytes());
+            out.extend_from_slice(key.as_bytes());
+            out.extend_from_slice(&ty.to_le_bytes());
+            out.extend_from_slice(value);
+        }
+        out
+    }
+
+    /// `general.alignment = 64` (as UINT32 or UINT64) puts the tensor data at the next 64-byte
+    /// boundary. The header is 130 or 134 bytes: that rounds to 160 at 32 and to 192 at 64.
+    #[test]
+    fn from_bytes_honours_general_alignment_64() {
+        let filler = "x".repeat(52);
+        let mut filler_val = (filler.len() as u64).to_le_bytes().to_vec();
+        filler_val.extend_from_slice(filler.as_bytes());
+        let cases = [
+            (4u32, 64u32.to_le_bytes().to_vec()),
+            (10u32, 64u64.to_le_bytes().to_vec()),
+        ];
+        for (ty, value) in cases {
+            let data = header_with_kvs(&[
+                ("general.alignment", ty, value),
+                ("x", 8, filler_val.clone()),
+            ]);
+            let model = GGUFModel::from_bytes(&data).expect("alignment 64 parses");
+            assert_eq!(model.tensor_data_start, 192, "value type {ty}");
+        }
+    }
+
+    /// A `general.alignment` that is not an unsigned integer, or not a power of two of at least
+    /// 8, is refused and the error names the key. It is never replaced by 32.
+    #[test]
+    fn from_bytes_refuses_invalid_general_alignment() {
+        let mut cases: Vec<(u32, Vec<u8>)> = [0u32, 1, 2, 4, 12, 24, 33, 48, u32::MAX]
+            .into_iter()
+            .map(|v| (4, v.to_le_bytes().to_vec()))
+            .collect();
+        let mut text = 2u64.to_le_bytes().to_vec();
+        text.extend_from_slice(b"32");
+        cases.push((8, text));
+        for (ty, value) in cases {
+            let data = header_with_kvs(&[("general.alignment", ty, value)]);
+            let err = GGUFModel::from_bytes(&data)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            assert!(err.contains("general.alignment"), "type {ty}: got {err:?}");
+        }
+    }
 }
