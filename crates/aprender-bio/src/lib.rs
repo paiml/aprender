@@ -23,6 +23,7 @@ pub mod region;
 pub mod sam;
 pub mod seq;
 pub mod sequence_distance;
+pub mod simulate_reads;
 pub mod tbi;
 pub mod variant_dosage;
 pub mod vcf;
