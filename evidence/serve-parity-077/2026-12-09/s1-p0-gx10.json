@@ -1,0 +1,53 @@
+{
+  "apr": {
+    "version": "0.76.1",
+    "sha": "846ea8ca1dc342ccd653da09b2bc80fa5ddd5b9b",
+    "binary_sha256": "85b2a9e12bc84cd52add61209d7e73ed9eb703c3dbad51f5a3d1db14730cbfc4",
+    "build": "cargo build --release --features cuda --bin apr -j 16",
+    "serve_env": "CUDA_MAX_BATCH=1 CUDA_BATCH_WINDOW_MS=0",
+    "scheduler_line": "[PMAT-044] Batch scheduler started: max_batch=1, window=0ms"
+  },
+  "model": {
+    "file": "Qwen3-0.6B-Q4_K_M.gguf",
+    "gguf_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
+  },
+  "host": "gx10-a5b5 (NVIDIA GB10, aarch64, driver 590.48.01)",
+  "llamacpp": {
+    "version": "b13119 (d26407674)"
+  },
+  "ollama": {
+    "version": "0.40.21"
+  },
+  "date": "2026-12-09",
+  "row": "P0",
+  "scores_cell": "S1(b) only; S1 also needs SP-02 on the 4090",
+  "refused_by_name": false,
+  "health_before": {
+    "status": "ok",
+    "version": "0.76.1",
+    "compute_mode": "gpu",
+    "model_loaded": true,
+    "uptime_sec": 1.13156665,
+    "binary_sha256": "85b2a9e12bc84cd52add61209d7e73ed9eb703c3dbad51f5a3d1db14730cbfc4"
+  },
+  "health_after": {
+    "status": "ok",
+    "version": "0.76.1",
+    "compute_mode": "gpu",
+    "model_loaded": true,
+    "uptime_sec": 1.908851514,
+    "binary_sha256": "85b2a9e12bc84cd52add61209d7e73ed9eb703c3dbad51f5a3d1db14730cbfc4"
+  },
+  "parity_cosine": 0.9980267286300659,
+  "parity": {
+    "runs": 3,
+    "per_run_min": [
+      0.9980267286300659,
+      0.9980267286300659,
+      0.9980267286300659
+    ],
+    "min": 0.9980267286300659
+  },
+  "method": "apr serve run --gpu-layers all, 3 chat requests between the two /health reads; apr parity --json --assert run 3 times, rc 0 each; parity_cosine is the lowest of the 7 positions over the 3 runs",
+  "raw": "evidence/serve-parity-077/2026-12-09/raw/p0/"
+}
