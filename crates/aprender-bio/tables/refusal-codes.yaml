@@ -354,3 +354,23 @@ codes:
     status: implemented
     reason: the file does not end with the canonical 28-byte EOF block
     planted_defect: a file with its EOF block removed
+
+  # ---- read simulation (bio.simulate.reads) ----
+  - code: SIM_RATE
+    format_or_kernel: simulate_reads
+    exit_code: 15
+    status: implemented
+    reason: the substitution rate is outside 0 to 1
+    planted_defect: a rate of 1.1
+  - code: SIM_READ_LENGTH
+    format_or_kernel: simulate_reads
+    exit_code: 15
+    status: implemented
+    reason: the read length is 0 or longer than a reference record, or there is no record
+    planted_defect: a read length of 13 with a 12-base record
+  - code: SIM_REFERENCE
+    format_or_kernel: simulate_reads
+    exit_code: 15
+    status: implemented
+    reason: a reference base is not an uppercase A, C, G or T, or a record name is repeated, empty or not plain ASCII
+    planted_defect: an N in the reference
