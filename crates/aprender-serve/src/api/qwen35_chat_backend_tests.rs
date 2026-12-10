@@ -159,6 +159,48 @@ async fn a_chat_request_answers_what_apr_run_answers() {
     );
 }
 
+/// SP-13 (#6570): `/api/chat` carries the five timing keys Ollama sends, streamed
+/// and not, and the cached count is the prefix this turn really reused.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_chat_carries_ollamas_timing_keys() {
+    let Some((state, _)) = state_or_skip(true) else {
+        return;
+    };
+    let app = create_router(state);
+    let mut messages = vec![serde_json::json!({"role": "user", "content": QUESTION})];
+    for turn in 0..2 {
+        let stream = turn == 1;
+        let sent = Instant::now();
+        let (status, body) = post(
+            app.clone(),
+            "/api/chat",
+            serde_json::json!({
+                "model": "x", "messages": messages, "stream": stream,
+                "options": {"temperature": 0.0, "num_predict": 8},
+            }),
+        )
+        .await;
+        let wall = u64::try_from(sent.elapsed().as_nanos()).expect("fits");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let last = body.lines().last().expect("a line");
+        let reply: serde_json::Value = serde_json::from_str(last).expect("JSON");
+        let n = |key: &str| reply[key].as_u64().unwrap_or_else(|| panic!("{key}: {reply}"));
+        let (load, prefill) = (n("load_duration"), n("prompt_eval_duration"));
+        let decode = n("eval_duration");
+        assert!(load > 0 && prefill > 0 && decode > 0, "{reply}");
+        assert!(load + prefill + decode <= n("total_duration"), "{reply}");
+        assert!(n("total_duration") <= wall, "{reply}");
+        let (cached, prompt) = (n("prompt_eval_cached_count"), n("prompt_eval_count"));
+        if turn == 0 {
+            assert_eq!(cached, 0, "a first turn has nothing to reuse: {reply}");
+        } else {
+            assert!(0 < cached && cached < prompt, "a second turn reuses the first: {reply}");
+        }
+        messages.push(reply["message"].clone());
+        messages.push(serde_json::json!({"role": "user", "content": "And of Chile?"}));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_streamed_chat_request_answers_what_apr_run_answers() {
     let Some((state, mapped)) = state_or_skip(true) else {
@@ -270,6 +312,52 @@ async fn a_dense_endpoint_no_longer_decodes_through_the_zero_layer_base() {
     );
 }
 
+/// SP-14 (#6570): `/v1/embeddings` on a Qwen3.5 server, which answered 503 "needs a loaded
+/// model" beside a working chat. The vector is the L2-normalised mean of the final hidden rows
+/// of the GGUF tokenizer's ids, and it comes back while a chat holds the session.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::await_holding_lock)] // holding it is the test: the answer must not wait for it
+async fn v1_embeddings_answers_on_a_qwen35_server() {
+    let Some((state, mapped)) = state_or_skip(true) else {
+        return;
+    };
+    let served = state.qwen35_session().expect("session");
+    // Rare words: the state's merge-less decode tokenizer splits them differently.
+    let text = "Antidisestablishmentarianism: naïve pneumonoultramicroscopic zxqvly 日本語です";
+    let ids = mapped.model.encode(text).expect("encode");
+    let hidden = served.host.forward_hidden_states(&ids).expect("hidden");
+    let width = hidden.len() / ids.len();
+    let mean: Vec<f32> = (0..width)
+        .map(|i| hidden.iter().skip(i).step_by(width).sum::<f32>())
+        .collect();
+    let norm = mean.iter().map(|x| x * x).sum::<f32>().sqrt();
+
+    let held = served.session.lock().expect("lock");
+    let body = serde_json::json!({"model": "x", "input": text});
+    let (status, body) = post(create_router(state.clone()), "/v1/embeddings", body).await;
+    drop(held);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let doc: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+    assert_eq!(doc["usage"]["prompt_tokens"], ids.len(), "{body}");
+    let got = doc["data"][0]["embedding"].as_array().expect("embedding");
+    assert_eq!(got.len(), width);
+    for (g, m) in got.iter().zip(&mean) {
+        let g = g.as_f64().expect("float") as f32;
+        assert!((g - m / norm).abs() < 1e-5, "{g} is not {}", m / norm);
+    }
+
+    let mut capped = state;
+    capped.qwen35_session = Some(Arc::new(Qwen35Served {
+        context_length: 2,
+        on_gpu: std::sync::atomic::AtomicBool::new(false),
+        host: served.host,
+        session: std::sync::Mutex::new(Qwen35Session::load(&mapped, true).expect("load")),
+    }));
+    let body = serde_json::json!({"model": "x", "input": text});
+    let (status, body) = post(create_router(capped), "/v1/embeddings", body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "past the context: {body}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prompt_past_the_declared_context_is_a_400_naming_both_numbers() {
     let Some((mut state, mapped)) = state_or_skip(true) else {
@@ -282,6 +370,7 @@ async fn a_prompt_past_the_declared_context_is_a_400_naming_both_numbers() {
     state.qwen35_session = Some(Arc::new(Qwen35Served {
         context_length: CONTEXT,
         on_gpu: std::sync::atomic::AtomicBool::new(false),
+        host: state.qwen35_session().expect("session").host,
         session: std::sync::Mutex::new(Qwen35Session::load(&mapped, true).expect("load")),
     }));
     let (status, body) = post(
@@ -325,6 +414,7 @@ async fn a_reply_the_context_cuts_short_decodes_the_budget_and_reports_length() 
     state.qwen35_session = Some(Arc::new(Qwen35Served {
         context_length: prompt_tokens + 2,
         on_gpu: std::sync::atomic::AtomicBool::new(false),
+        host: state.qwen35_session().expect("session").host,
         session: std::sync::Mutex::new(Qwen35Session::load(&mapped, true).expect("load")),
     }));
     let mut body = chat_body(false, 50);
@@ -1262,3 +1352,6 @@ async fn falsify_4374_a_gpu_qwen35_serve_reports_cuda_and_its_f2_cosine() {
         assert!(ec.parity.positions >= 2, "{:?}", ec.parity);
     }
 }
+
+#[path = "qwen35_stop_token_tests.rs"]
+mod stop_token_6570;

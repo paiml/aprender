@@ -181,7 +181,8 @@ pub struct DeseqGeneResult {
 ///
 /// `counts` is `[n_genes][n_samples]`. Each sample's factor is the median, over genes
 /// with a strictly positive count in every sample, of its count divided by that gene's
-/// geometric mean across samples.
+/// geometric mean across samples. The median is taken on the log scale, as DESeq2 does,
+/// which matters when the number of those genes is even.
 ///
 /// # Errors
 ///
@@ -196,10 +197,10 @@ pub fn size_factors(counts: &[&[u64]]) -> Result<Vec<f64>, DeseqError> {
     for sample in 0..n_samples {
         let mut ratios: Vec<f64> = references
             .iter()
-            .map(|&(gene, geo)| counts[gene][sample] as f64 / geo)
+            .map(|&(gene, geo)| (counts[gene][sample] as f64 / geo).ln())
             .collect();
         ratios.sort_by(f64::total_cmp);
-        let factor = median_sorted(&ratios);
+        let factor = median_sorted(&ratios).exp();
         if !(factor.is_finite() && factor > 0.0) {
             return Err(DeseqError::NonPositiveSizeFactor { sample });
         }
@@ -290,7 +291,7 @@ fn p_value_error(err: StatsError, tested: &[usize]) -> DeseqError {
 }
 
 /// Checks the matrix is non-empty and rectangular; returns the sample count.
-fn validate_shape(counts: &[&[u64]]) -> Result<usize, DeseqError> {
+pub(super) fn validate_shape(counts: &[&[u64]]) -> Result<usize, DeseqError> {
     let Some(first) = counts.first() else {
         return Err(DeseqError::EmptyInput);
     };
@@ -311,7 +312,7 @@ fn validate_shape(counts: &[&[u64]]) -> Result<usize, DeseqError> {
 }
 
 /// Checks one label per sample, labels in `{0, 1}`, and at least two of each.
-fn validate_groups(groups: &[u8], n_samples: usize) -> Result<(), DeseqError> {
+pub(super) fn validate_groups(groups: &[u8], n_samples: usize) -> Result<(), DeseqError> {
     if groups.len() != n_samples {
         return Err(DeseqError::GroupLengthMismatch {
             samples: n_samples,
@@ -351,7 +352,7 @@ fn complete_gene_geometric_means(counts: &[&[u64]]) -> Result<Vec<(usize, f64)>,
 }
 
 /// Median of an ascending slice. Returns NaN for an empty slice, which the caller rejects.
-fn median_sorted(sorted: &[f64]) -> f64 {
+pub(super) fn median_sorted(sorted: &[f64]) -> f64 {
     let n = sorted.len();
     match n {
         0 => f64::NAN,
@@ -395,7 +396,7 @@ fn wald_p_value(wald_stat: f64) -> f64 {
 }
 
 /// Per-group means of `values`, indexed by group label. Groups are validated non-empty.
-fn group_means(values: &[f64], groups: &[u8]) -> [f64; 2] {
+pub(super) fn group_means(values: &[f64], groups: &[u8]) -> [f64; 2] {
     let mut sums = [0.0_f64; 2];
     let mut counts = [0_usize; 2];
     for (&value, &group) in values.iter().zip(groups) {
@@ -515,7 +516,7 @@ fn treatment_standard_error(ln_factors: &[f64], groups: &[u8], alpha: f64, beta:
 }
 
 /// Solves the 2x2 system `a x = b` by Cramer's rule.
-fn solve_2x2(a: [[f64; 2]; 2], b: [f64; 2]) -> [f64; 2] {
+pub(super) fn solve_2x2(a: [[f64; 2]; 2], b: [f64; 2]) -> [f64; 2] {
     let det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
     [
         (b[0] * a[1][1] - a[0][1] * b[1]) / det,

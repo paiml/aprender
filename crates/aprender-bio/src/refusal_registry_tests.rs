@@ -2,22 +2,22 @@
 //!
 //! This module checks the shape of each row only: the six known keys, no key
 //! repeated, none empty, a defined status, an allowed exit code. It does not read
-//! any format source, so it does not show that a code is emitted, reachable, or
-//! that a `reason` or `planted_defect` text is true.
+//! any format source: `refusal_source_tests` checks the codes against it. Neither shows
+//! that a code is reachable, or that a `reason` or `planted_defect` text is true.
 
 use crate::cli_ops::{EXIT_INPUT_UNUSABLE, EXIT_REFUSED};
 use std::collections::BTreeSet;
 
-const REGISTRY: &str = include_str!("../tables/refusal-codes.yaml");
+pub(crate) const REGISTRY: &str = include_str!("../tables/refusal-codes.yaml");
 const LENIENT: &str = include_str!("../tables/lenient-rules.yaml");
 const STATUSES: [&str; 2] = ["implemented", "planned"];
 
 #[derive(Default)]
-struct Row {
-    code: String,
-    format: String,
+pub(crate) struct Row {
+    pub(crate) code: String,
+    pub(crate) format: String,
     exit_code: String,
-    status: String,
+    pub(crate) status: String,
     reason: String,
     planted_defect: String,
     /// Keys already seen in this row, whatever their value.
@@ -111,7 +111,7 @@ fn apply_field(rows: &mut Vec<Row>, item: bool, key: &str, value: String) -> Res
     Ok(())
 }
 
-fn parse_rows(registry: &str) -> Result<Vec<Row>, String> {
+pub(crate) fn parse_rows(registry: &str) -> Result<Vec<Row>, String> {
     let mut rows: Vec<Row> = Vec::new();
     let mut in_codes = false;
     for (n, line) in registry.lines().enumerate() {

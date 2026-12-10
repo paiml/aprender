@@ -10,6 +10,8 @@
 
 use crate::deflate_encode::deflate_compress;
 use std::fmt;
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Largest uncompressed payload a single BGZF block may carry.
 pub const MAX_BLOCK_PAYLOAD: usize = 65_536;
@@ -137,6 +139,50 @@ pub fn decompress_with_blocks(bytes: &[u8]) -> Result<(Vec<u8>, Vec<BlockSpan>),
     }
 }
 
+/// Like [`decompress_with_blocks`], on up to `threads` threads. The result, or the
+/// refusal (always that of the first bad block in file order), is the same at any
+/// thread count.
+///
+/// # Panics
+/// Panics if the system cannot start a thread; one thread starts none.
+pub fn decompress_with_blocks_threads(
+    bytes: &[u8],
+    threads: NonZeroUsize,
+) -> Result<(Vec<u8>, Vec<BlockSpan>), BgzfError> {
+    let (mut blocks, mut offset, mut bad_frame) = (Vec::new(), 0, None);
+    while offset < bytes.len() && bad_frame.is_none() {
+        match split_block(&bytes[offset..]) {
+            Ok((block, cdata)) => {
+                blocks.push((offset, block, cdata));
+                offset += block.len();
+            }
+            Err(rule) => bad_frame = Some(rule),
+        }
+    }
+    let payloads = map_ordered(&blocks, threads, |&(_, block, cdata)| {
+        read_payload(block, cdata)
+    });
+    let (mut out, mut spans) = (Vec::new(), Vec::new());
+    for (&(coffset, block, _), payload) in blocks.iter().zip(payloads) {
+        let payload = payload.map_err(|rule| BgzfError {
+            offset: coffset,
+            rule,
+        })?;
+        spans.push(BlockSpan {
+            coffset,
+            compressed_len: block.len(),
+            uncompressed_len: payload.len(),
+        });
+        out.extend_from_slice(&payload);
+    }
+    let last_is_eof = blocks.last().is_some_and(|last| last.1 == EOF_BLOCK);
+    if last_is_eof && bad_frame.is_none() {
+        return Ok((out, spans));
+    }
+    let rule = bad_frame.unwrap_or("BGZF_EOF_MISSING");
+    Err(BgzfError { offset, rule })
+}
+
 /// Reads a whole BGZF file into its uncompressed payload. The file must end
 /// with the canonical 28-byte [`EOF_BLOCK`]; a file without it is refused as
 /// `BGZF_EOF_MISSING`.
@@ -158,14 +204,60 @@ pub fn compress(payload: &[u8]) -> Vec<u8> {
 /// Like [`compress`], but each slice becomes the shorter of a dynamic-Huffman block
 /// and a stored block. The same input always yields the same bytes.
 pub fn compress_deflate(payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for chunk in payload.chunks(WRITE_PAYLOAD) {
+    compress_deflate_threads(payload, NonZeroUsize::MIN)
+}
+
+/// Like [`compress_deflate`], on up to `threads` threads. The slices are cut before any
+/// thread starts and joined in order, so the bytes are the same at any thread count.
+///
+/// # Panics
+/// Panics if the system cannot start a thread; one thread starts none.
+pub fn compress_deflate_threads(payload: &[u8], threads: NonZeroUsize) -> Vec<u8> {
+    let slices: Vec<&[u8]> = payload.chunks(WRITE_PAYLOAD).collect();
+    let blocks = map_ordered(&slices, threads, |chunk| {
         let (plain, packed) = (stored(chunk), deflate_compress(chunk));
         let is_shorter = packed.len() < plain.len();
-        write_block(&mut out, chunk, if is_shorter { &packed } else { &plain });
-    }
+        let mut block = Vec::new();
+        write_block(&mut block, chunk, if is_shorter { &packed } else { &plain });
+        block
+    });
+    let mut out = blocks.concat();
     out.extend_from_slice(&EOF_BLOCK);
     out
+}
+
+/// `work` of every item, in item order, on the calling thread and up to `threads - 1`
+/// others. A panic in `work` on any of them becomes a panic here.
+fn map_ordered<T: Sync, R: Send>(
+    items: &[T],
+    threads: NonZeroUsize,
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(at) else {
+                return done;
+            };
+            done.push((at, work(item)));
+        }
+    };
+    let mut done = std::thread::scope(|scope| {
+        let others = 1..threads.get().min(items.len());
+        let others: Vec<_> = others.map(|_| scope.spawn(worker)).collect();
+        let mut done = worker();
+        for other in others {
+            match other.join() {
+                Ok(results) => done.extend(results),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        done
+    });
+    done.sort_unstable_by_key(|&(at, _)| at);
+    done.into_iter().map(|(_, result)| result).collect()
 }
 
 fn stored(chunk: &[u8]) -> Vec<u8> {
@@ -177,6 +269,14 @@ fn stored(chunk: &[u8]) -> Vec<u8> {
 /// Parses one block at the start of `bytes`, appends its payload to `out`, and
 /// returns the number of bytes the block occupies. On a refusal `out` is unchanged.
 fn read_block(bytes: &[u8], out: &mut Vec<u8>) -> Result<usize, &'static str> {
+    let (block, cdata) = split_block(bytes)?;
+    out.extend_from_slice(&read_payload(block, cdata)?);
+    Ok(block.len())
+}
+
+/// Cuts the block at the start of `bytes` by its BSIZE, without reading its payload.
+/// Returns the block and where its DEFLATE stream starts.
+fn split_block(bytes: &[u8]) -> Result<(&[u8], usize), &'static str> {
     let fixed = bytes.get(..FIXED_LEN).ok_or("BGZF_TRUNCATED")?;
     if fixed[..4] != [0x1f, 0x8b, 0x08, 0x04] {
         return Err("BGZF_MAGIC");
@@ -190,21 +290,25 @@ fn read_block(bytes: &[u8], out: &mut Vec<u8>) -> Result<usize, &'static str> {
         return Err("BGZF_BLOCK_SIZE");
     }
     let block = bytes.get(..total).ok_or("BGZF_TRUNCATED")?;
-    let body_end = total - TRAILER_LEN;
+    Ok((block, FIXED_LEN + xlen))
+}
+
+/// Inflates and checks the payload of `block`, whose DEFLATE stream starts at `cdata`.
+fn read_payload(block: &[u8], cdata: usize) -> Result<Vec<u8>, &'static str> {
+    let body_end = block.len() - TRAILER_LEN;
     let crc = le32(&block[body_end..]);
     let isize = le32(&block[body_end + 4..]) as usize;
     if isize > MAX_BLOCK_PAYLOAD {
         return Err("BGZF_BLOCK_OVERSIZE");
     }
-    let payload = deflate::inflate(&block[FIXED_LEN + xlen..body_end], MAX_BLOCK_PAYLOAD)?;
+    let payload = deflate::inflate(&block[cdata..body_end], MAX_BLOCK_PAYLOAD)?;
     if payload.len() != isize {
         return Err("BGZF_ISIZE");
     }
     if crc32(&payload) != crc {
         return Err("BGZF_CRC");
     }
-    out.extend_from_slice(&payload);
-    Ok(total)
+    Ok(payload)
 }
 
 /// Returns the `BSIZE` value (total block length minus one) from the `BC`
@@ -1271,6 +1375,169 @@ mod tests {
             let tail = &tail[usize::from(offset.uoffset())..];
             assert!(tail == &payload[at..], "seek to {at}");
         }
+    }
+
+    const THREADS: [usize; 3] = [1, 2, 16];
+
+    fn threads(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).expect("at least one thread")
+    }
+
+    /// Yields until `ready`, or panics after 30 s.
+    fn wait_until(ready: impl Fn() -> bool) {
+        let start = std::time::Instant::now();
+        while !ready() {
+            assert!(start.elapsed().as_secs() < 30, "no other thread came");
+            std::thread::yield_now();
+        }
+    }
+
+    /// The most items that `map_ordered` worked on at once, waiting for `expected`.
+    fn peak(items: usize, n: usize, expected: usize) -> usize {
+        let (running, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        map_ordered(&vec![(); items], threads(n), |()| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            wait_until(|| peak.load(Ordering::SeqCst) >= expected);
+            // Time for one thread too many to show itself.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            running.fetch_sub(1, Ordering::SeqCst);
+        });
+        peak.into_inner()
+    }
+
+    #[test]
+    fn map_ordered_uses_exactly_the_threads_it_was_given() {
+        assert_eq!(peak(3, 1, 1), 1);
+        assert_eq!(peak(3, 2, 2), 2);
+        assert_eq!(peak(3, 16, 3), 3);
+        assert_eq!(peak(0, 16, 0), 0);
+    }
+
+    #[test]
+    fn map_ordered_returns_items_in_order_when_threads_share_them_out_of_order() {
+        // Items 0 and 1 run at once, then 2 and 3, so neither thread's own list of two
+        // items can come whole before the other's.
+        let started = AtomicUsize::new(0);
+        let results = map_ordered(&[0, 1, 2, 3], threads(2), |&item| {
+            started.fetch_add(1, Ordering::SeqCst);
+            wait_until(|| started.load(Ordering::SeqCst) >= 2 * (item / 2 + 1));
+            item * 10
+        });
+        assert_eq!(results, [0, 10, 20, 30]);
+    }
+
+    #[test]
+    fn map_ordered_does_not_lose_a_panic_on_another_thread() {
+        let caller = std::thread::current().id();
+        for n in [2, 16] {
+            let started = AtomicUsize::new(0);
+            let run = || {
+                map_ordered(&[(), ()], threads(n), |()| {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    wait_until(|| started.load(Ordering::SeqCst) == 2);
+                    assert!(std::thread::current().id() == caller, "worker failed");
+                })
+            };
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+            let panic = caught.expect_err("the panic must reach the caller");
+            assert_eq!(panic.downcast_ref(), Some(&"worker failed"), "{n} threads");
+        }
+    }
+
+    /// Payloads of 0 to 20 slices around every kind of slice boundary.
+    fn payloads() -> Vec<Vec<u8>> {
+        let mixed = [rows(100_000), noise(200_000), rows(1_000_000)].concat();
+        let lens = [
+            0, 1, 65_279, 65_280, 65_281, 130_559, 130_560, 130_561, 1_300_000,
+        ];
+        lens.map(|len| mixed[..len].to_vec()).to_vec()
+    }
+
+    #[test]
+    fn parallel_write_is_the_same_bytes_at_any_thread_count() {
+        for payload in payloads() {
+            // Built one slice at a time, so the order and the one EOF block are checked.
+            let mut expected = Vec::new();
+            for slice in payload.chunks(65_280) {
+                let file = compress_deflate(slice);
+                expected.extend_from_slice(&file[..data_end(&file)]);
+            }
+            expected.extend_from_slice(&EOF_BLOCK);
+            for n in THREADS {
+                let file = compress_deflate_threads(&payload, threads(n));
+                assert!(file == expected, "{} bytes, {n} threads", payload.len());
+            }
+        }
+        let golden = compress_deflate_threads(&rows(200_000), threads(16));
+        assert_eq!(crc32(&golden), 3_075_866_044);
+    }
+
+    /// Checks that the parallel readers agree with the serial one at every thread count.
+    fn check_read(file: &[u8]) -> Result<(Vec<u8>, Vec<BlockSpan>), BgzfError> {
+        let serial = decompress_with_blocks(file);
+        for n in THREADS {
+            let parallel = decompress_with_blocks_threads(file, threads(n));
+            assert!(parallel == serial, "{n} threads, {} bytes", file.len());
+        }
+        serial
+    }
+
+    #[test]
+    fn parallel_read_is_the_same_at_any_thread_count() {
+        for payload in payloads() {
+            for file in [compress(&payload), compress_deflate(&payload)] {
+                let (back, spans) = check_read(&file).expect("valid BGZF");
+                assert!(back == payload, "{} bytes", payload.len());
+                let last = spans.last().expect("the EOF block");
+                assert_eq!(last.coffset + last.compressed_len, file.len());
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_read_refuses_the_first_bad_block_in_file_order() {
+        let good = compress_deflate(&rows(1_300_000));
+        let (_, spans) = check_read(&good).expect("valid BGZF");
+        assert_eq!(spans.len(), 21);
+        let crc_of = |block: usize| spans[block + 1].coffset - 8;
+        let magic_of = |block: usize| spans[block].coffset;
+        for (bad_bytes, block, rule) in [
+            (vec![crc_of(7)], 7, "BGZF_CRC"),
+            (vec![magic_of(7)], 7, "BGZF_MAGIC"),
+            (vec![crc_of(7), crc_of(12), crc_of(19)], 7, "BGZF_CRC"),
+            // A frame error is found first but block 7 comes before it.
+            (vec![crc_of(7), magic_of(12)], 7, "BGZF_CRC"),
+            (vec![magic_of(7), crc_of(12)], 7, "BGZF_MAGIC"),
+        ] {
+            let mut file = good.clone();
+            for &at in &bad_bytes {
+                file[at] ^= 0xFF;
+            }
+            let offset = spans[block].coffset;
+            assert_eq!(check_read(&file), Err(BgzfError { offset, rule }));
+        }
+    }
+
+    #[test]
+    fn parallel_read_agrees_with_serial_on_every_cut_and_every_bad_byte() {
+        let one = compress(b"abc");
+        let file = [&one[..data_end(&one)], &compress(b"defg")].concat();
+        for cut in 0..file.len() {
+            check_read(&file[..cut]).expect_err("the EOF block is cut");
+        }
+        for at in 0..file.len() {
+            for bit in [0x01, 0x80] {
+                let mut bad = file.clone();
+                bad[at] ^= bit;
+                let _ = check_read(&bad);
+            }
+        }
+        let trailing = [&file[..], b"x"].concat();
+        assert_eq!(
+            check_read(&trailing).expect_err("a byte after EOF").offset,
+            file.len()
+        );
     }
 
     proptest! {
