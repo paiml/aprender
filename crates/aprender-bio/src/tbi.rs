@@ -229,6 +229,13 @@ pub enum TbiError {
         /// The requested name.
         chrom: String,
     },
+    /// A query starts at or past the largest addressable coordinate, `2^29`.
+    BegOutOfRange {
+        /// The requested begin coordinate.
+        beg: u32,
+        /// The first coordinate the index cannot address.
+        max: u32,
+    },
 }
 
 impl TbiError {
@@ -255,6 +262,7 @@ impl TbiError {
             Self::TrailingBytes { .. } => "BIO_ERR_TBI_TRAILING_BYTES",
             Self::TooLarge { .. } => "BIO_ERR_TBI_TOO_LARGE",
             Self::UnknownChrom { .. } => "BIO_ERR_TBI_UNKNOWN_CHROM",
+            Self::BegOutOfRange { .. } => "BIO_ERR_TBI_BEG_RANGE",
         }
     }
 }
@@ -308,6 +316,9 @@ impl fmt::Display for TbiError {
             Self::TrailingBytes { extra } => write!(f, "{code}: {extra} bytes follow the index"),
             Self::TooLarge { field } => write!(f, "{code}: {field} does not fit a 32-bit count"),
             Self::UnknownChrom { chrom } => write!(f, "{code}: no reference named {chrom:?}"),
+            Self::BegOutOfRange { beg, max } => {
+                write!(f, "{code}: begin {beg} is at or past the addressable limit {max}")
+            }
         }
     }
 }
@@ -708,7 +719,8 @@ impl Tbi {
     ///
     /// # Errors
     ///
-    /// Returns [`TbiError::UnknownChrom`] when no reference is named `chrom`.
+    /// Returns [`TbiError::UnknownChrom`] when no reference is named `chrom`, and
+    /// [`TbiError::BegOutOfRange`] when `beg` is at or past `2^29`.
     pub fn query_chunks(&self, chrom: &str, beg: u32, end: u32) -> Result<Vec<Chunk>, TbiError> {
         let ref_id = self
             .names
@@ -716,6 +728,10 @@ impl Tbi {
             .position(|name| name.as_str() == chrom)
             .ok_or_else(|| unknown_chrom(chrom))?;
         let index = self.refs.get(ref_id).ok_or_else(|| unknown_chrom(chrom))?;
+        let max = crate::bai::MAX_REGION_END;
+        if beg >= max {
+            return Err(TbiError::BegOutOfRange { beg, max });
+        }
         if beg >= end {
             return Ok(Vec::new());
         }
@@ -756,6 +772,21 @@ mod tests {
             begin: vo(begin),
             end: vo(end),
         }
+    }
+
+    #[test]
+    fn query_refuses_begin_at_or_past_the_addressable_limit() {
+        let tbi = query_fixture();
+        let max = crate::bai::MAX_REGION_END;
+        assert_eq!(
+            err(tbi.query_chunks("chr1", max, max + 100)),
+            TbiError::BegOutOfRange { beg: max, max }
+        );
+        assert_eq!(
+            err(tbi.query_chunks("chr3", u32::MAX, u32::MAX)),
+            TbiError::BegOutOfRange { beg: u32::MAX, max }
+        );
+        assert!(tbi.query_chunks("chr1", max - 1, max).is_ok());
     }
 
     fn bin(id: u32, chunks: Vec<Chunk>) -> Bin {
@@ -1274,6 +1305,14 @@ mod tests {
                     chrom: "chrX".into(),
                 },
                 "BIO_ERR_TBI_UNKNOWN_CHROM",
+                false,
+            ),
+            (
+                TbiError::BegOutOfRange {
+                    beg: 1 << 29,
+                    max: 1 << 29,
+                },
+                "BIO_ERR_TBI_BEG_RANGE",
                 false,
             ),
         ];

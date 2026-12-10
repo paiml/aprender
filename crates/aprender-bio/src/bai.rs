@@ -159,6 +159,13 @@ pub enum BaiError {
         /// How many references the index holds.
         n_refs: usize,
     },
+    /// A query starts at or past the largest addressable coordinate, `2^29`.
+    BegOutOfRange {
+        /// The requested begin coordinate.
+        beg: u32,
+        /// The first coordinate the index cannot address.
+        max: u32,
+    },
 }
 
 /// Reason why a pseudo-bin 37450 entry was refused.
@@ -185,6 +192,7 @@ impl BaiError {
             Self::TrailingBytes { .. } => "BIO_ERR_BAI_TRAILING_BYTES",
             Self::TooLarge { .. } => "BIO_ERR_BAI_TOO_LARGE",
             Self::RefOutOfRange { .. } => "BIO_ERR_BAI_REF_RANGE",
+            Self::BegOutOfRange { .. } => "BIO_ERR_BAI_BEG_RANGE",
         }
     }
 }
@@ -218,6 +226,9 @@ impl fmt::Display for BaiError {
             Self::TooLarge { field } => write!(f, "{code}: {field} does not fit a 32-bit count"),
             Self::RefOutOfRange { ref_id, n_refs } => {
                 write!(f, "{code}: reference {ref_id} out of range ({n_refs} references)")
+            }
+            Self::BegOutOfRange { beg, max } => {
+                write!(f, "{code}: begin {beg} is at or past the addressable limit {max}")
             }
         }
     }
@@ -513,12 +524,20 @@ impl Bai {
     ///
     /// # Errors
     ///
-    /// Returns [`BaiError::RefOutOfRange`] when `ref_id` names no reference.
+    /// Returns [`BaiError::RefOutOfRange`] when `ref_id` names no reference, and
+    /// [`BaiError::BegOutOfRange`] when `beg` is at or past `2^29`, the last coordinate
+    /// the bins address. An empty range is not an error: it is `Ok` with no chunks.
     pub fn query_chunks(&self, ref_id: usize, beg: u32, end: u32) -> Result<Vec<Chunk>, BaiError> {
         let index = self.refs.get(ref_id).ok_or(BaiError::RefOutOfRange {
             ref_id,
             n_refs: self.refs.len(),
         })?;
+        if beg >= MAX_REGION_END {
+            return Err(BaiError::BegOutOfRange {
+                beg,
+                max: MAX_REGION_END,
+            });
+        }
         if beg >= end {
             return Ok(Vec::new());
         }
@@ -549,6 +568,29 @@ mod tests {
 
     fn cat(parts: &[&[u8]]) -> Vec<u8> {
         parts.concat()
+    }
+
+    #[test]
+    fn query_refuses_begin_at_or_past_the_addressable_limit() {
+        let bai = sample_bai();
+        assert_eq!(
+            err(bai.query_chunks(0, MAX_REGION_END, MAX_REGION_END + 100)),
+            BaiError::BegOutOfRange {
+                beg: MAX_REGION_END,
+                max: MAX_REGION_END
+            }
+        );
+        assert_eq!(
+            err(bai.query_chunks(0, u32::MAX, u32::MAX)),
+            BaiError::BegOutOfRange {
+                beg: u32::MAX,
+                max: MAX_REGION_END
+            }
+        );
+        // The last addressable base still answers.
+        assert!(bai
+            .query_chunks(0, MAX_REGION_END - 1, MAX_REGION_END)
+            .is_ok());
     }
 
     fn vo(v: u64) -> VirtualOffset {
@@ -952,7 +994,7 @@ mod tests {
 
     #[test]
     fn error_codes_and_display_cover_all_variants() {
-        let cases: [(BaiError, &str, &str); 10] = [
+        let cases: [(BaiError, &str, &str); 11] = [
             (BaiError::BadMagic, "BIO_ERR_BAI_MAGIC", "BAI\\1"),
             (
                 BaiError::Truncated { field: "n_ref" },
@@ -1013,6 +1055,14 @@ mod tests {
                 },
                 "BIO_ERR_BAI_REF_RANGE",
                 "reference 4",
+            ),
+            (
+                BaiError::BegOutOfRange {
+                    beg: MAX_REGION_END,
+                    max: MAX_REGION_END,
+                },
+                "BIO_ERR_BAI_BEG_RANGE",
+                "addressable limit 536870912",
             ),
         ];
         for (e, code, snippet) in cases {
@@ -1164,11 +1214,14 @@ mod tests {
     }
 
     #[test]
-    fn reg2bins_and_query_past_max_region_end_are_empty() {
+    fn reg2bins_past_max_region_end_is_empty_and_query_refuses() {
         assert!(reg2bins(MAX_REGION_END, MAX_REGION_END + 100).is_empty());
         assert!(reg2bins(u32::MAX - 10, u32::MAX).is_empty());
         let bai = sample_bai();
-        assert!(ok(bai.query_chunks(0, MAX_REGION_END, MAX_REGION_END + 100)).is_empty());
+        assert!(matches!(
+            err(bai.query_chunks(0, MAX_REGION_END, MAX_REGION_END + 100)),
+            BaiError::BegOutOfRange { .. }
+        ));
 
         // `min_offset` clamps a window past `intervals.len()` to the last recorded window's
         // floor (0x50): a coordinate-sorted record starting before window 1 (offset 0x10..0x60)

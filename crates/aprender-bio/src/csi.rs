@@ -277,6 +277,13 @@ pub enum CsiError {
         /// How many references the index holds.
         n_refs: usize,
     },
+    /// A query starts at or past the index span `2^(min_shift + 3 * depth)`.
+    BegOutOfRange {
+        /// The requested begin coordinate.
+        beg: u64,
+        /// The first coordinate the index cannot address.
+        span: u64,
+    },
 }
 
 impl CsiError {
@@ -299,6 +306,7 @@ impl CsiError {
             Self::TrailingBytes { .. } => "BIO_ERR_CSI_TRAILING_BYTES",
             Self::TooLarge { .. } => "BIO_ERR_CSI_TOO_LARGE",
             Self::RefOutOfRange { .. } => "BIO_ERR_CSI_REF_RANGE",
+            Self::BegOutOfRange { .. } => "BIO_ERR_CSI_BEG_RANGE",
         }
     }
 }
@@ -350,6 +358,9 @@ impl fmt::Display for CsiError {
                     f,
                     "{code}: reference {ref_id} out of range ({n_refs} references)"
                 )
+            }
+            Self::BegOutOfRange { beg, span } => {
+                write!(f, "{code}: begin {beg} is at or past the index span {span}")
             }
         }
     }
@@ -707,13 +718,15 @@ impl Csi {
     /// virtual offset of any record overlapping that bin). Chunks with `end <= min_off`
     /// are pruned, and the remaining chunks are sorted by `(begin, end)` and merged
     /// where they overlap or touch, yielding strictly ordered, disjoint chunks
-    /// independent of stored bin or chunk order. An empty range (`beg >= end`) or a
-    /// range starting at or past `2^(min_shift + 3 * depth)` yields no chunks.
+    /// independent of stored bin or chunk order. An empty range (`beg >= end`) yields no
+    /// chunks.
     ///
     /// # Errors
     ///
-    /// Returns [`CsiError::RefOutOfRange`] when `ref_id` names no reference, and the
-    /// geometry errors of [`write_csi`] when the index's `min_shift`/`depth` are invalid.
+    /// Returns [`CsiError::RefOutOfRange`] when `ref_id` names no reference,
+    /// [`CsiError::BegOutOfRange`] when `beg` is at or past `2^(min_shift + 3 * depth)`,
+    /// and the geometry errors of [`write_csi`] when the index's `min_shift`/`depth` are
+    /// invalid.
     pub fn query_chunks(&self, ref_id: usize, beg: u64, end: u64) -> Result<Vec<Chunk>, CsiError> {
         let index = self.refs.get(ref_id).ok_or(CsiError::RefOutOfRange {
             ref_id,
@@ -721,7 +734,10 @@ impl Csi {
         })?;
         validate_geometry(self.min_shift, self.depth)?;
         let span = 1_u64 << (u32::from(self.min_shift) + 3 * u32::from(self.depth));
-        if beg >= end || beg >= span {
+        if beg >= span {
+            return Err(CsiError::BegOutOfRange { beg, span });
+        }
+        if beg >= end {
             return Ok(Vec::new());
         }
         let min_off = min_offset_for_beg(&index.bins, beg, self.min_shift, self.depth);
@@ -772,6 +788,24 @@ mod tests {
             loffset: vo(loffset),
             chunks,
         }
+    }
+
+    #[test]
+    fn query_refuses_begin_at_or_past_the_index_span() {
+        // min_shift 14, depth 5: span 2^29.
+        let span = 1_u64 << 29;
+        assert_eq!(
+            err(query_csi().query_chunks(0, span, span + 10)),
+            CsiError::BegOutOfRange { beg: span, span }
+        );
+        assert_eq!(
+            err(query_csi().query_chunks(0, u64::MAX, u64::MAX)),
+            CsiError::BegOutOfRange {
+                beg: u64::MAX,
+                span
+            }
+        );
+        assert!(query_csi().query_chunks(0, span - 1, span).is_ok());
     }
 
     fn push_i32(p: &mut Vec<u8>, v: i32) {
@@ -1399,6 +1433,14 @@ mod tests {
         beg: u64,
         end: u64,
     ) -> Vec<Chunk> {
+        let span = 1_u64 << (u32::from(csi.min_shift) + 3 * u32::from(csi.depth));
+        if beg >= span {
+            assert!(matches!(
+                err(csi.query_chunks(0, beg, end)),
+                CsiError::BegOutOfRange { .. }
+            ));
+            return Vec::new();
+        }
         let chunks = ok(csi.query_chunks(0, beg, end));
         assert_chunks_sorted_disjoint(&chunks);
         assert_eq!(
@@ -1406,8 +1448,7 @@ mod tests {
             chunks,
             "query_chunks must be independent of stored bin/chunk order"
         );
-        let span = 1_u64 << (u32::from(csi.min_shift) + 3 * u32::from(csi.depth));
-        if beg >= end || beg >= span {
+        if beg >= end {
             assert!(chunks.is_empty());
             return chunks;
         }
@@ -1794,7 +1835,7 @@ mod tests {
         use std::error::Error as _;
 
         let bgzf_err = err(bgzf::decompress(&[]));
-        let variants: [(CsiError, &str, bool); 15] = [
+        let variants: [(CsiError, &str, bool); 16] = [
             (CsiError::Bgzf(bgzf_err), "BIO_ERR_CSI_BGZF", true),
             (CsiError::BadMagic, "BIO_ERR_CSI_MAGIC", false),
             (
@@ -1871,6 +1912,14 @@ mod tests {
                     n_refs: 1,
                 },
                 "BIO_ERR_CSI_REF_RANGE",
+                false,
+            ),
+            (
+                CsiError::BegOutOfRange {
+                    beg: 1 << 29,
+                    span: 1 << 29,
+                },
+                "BIO_ERR_CSI_BEG_RANGE",
                 false,
             ),
         ];
