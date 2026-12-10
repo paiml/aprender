@@ -9,7 +9,7 @@
 //! previous request into the next one. [`Qwen4StatePool`] keeps independent
 //! slots so that mutating one request never alters another.
 
-use crate::qwen4_exp_embed::{NgramConfig, NgramState, PleParams, PleState};
+use crate::qwen4_exp_embed::{NgramConfig, NgramError, NgramState, PleParams, PleState};
 use thiserror::Error;
 
 /// Largest context a request state may hold in the MVP-1 scope.
@@ -64,6 +64,9 @@ pub enum StateError {
     /// A NaN or infinite value was supplied where only finite values are allowed.
     #[error("non-finite input")]
     NonFiniteInput,
+    /// The n-gram / PLE stage refused the token or config (#8458).
+    #[error(transparent)]
+    Ngram(#[from] NgramError),
 }
 
 /// Kind of state a layer carries.
@@ -297,7 +300,7 @@ impl Qwen4RequestState {
             });
         }
         if let (Some(ngram), Some(cfg)) = (self.ngram.as_mut(), self.shape.ngram_config.as_ref()) {
-            ngram.ids(cfg, &[token_id]);
+            ngram.ids(cfg, &[token_id])?;
         }
         let idx = self.position;
         self.position += 1;
