@@ -1,0 +1,20 @@
+# .bai index (SAMv1 section 5.2). Reader: src/bai.rs.
+# Row format and checks: src/layout_table_tests.rs.
+# Bin 37450 has the same layout with two chunks: ref_beg, ref_end, n_mapped, n_unmapped.
+file:
+  - { name: magic, type: "bytes[4]", constraint: const_equal 42414901 }
+  - { name: n_ref, type: i32 }
+  - { name: refs, type: ref, count: n_ref }
+  - { name: n_no_coor, type: u64, count: if_present }
+ref:
+  - { name: n_bin, type: i32 }
+  - { name: bins, type: bin, count: n_bin }
+  - { name: n_intv, type: i32 }
+  - { name: ioffset, type: u64, count: n_intv }
+bin:
+  - { name: bin, type: u32 }
+  - { name: n_chunk, type: i32 }
+  - { name: chunks, type: chunk, count: n_chunk }
+chunk:
+  - { name: chunk_beg, type: u64 }
+  - { name: chunk_end, type: u64 }

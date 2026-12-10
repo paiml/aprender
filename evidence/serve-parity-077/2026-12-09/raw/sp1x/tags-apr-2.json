@@ -1,0 +1,1 @@
+{"models":[{"name":"Qwen3.5-4B-Q4_K_M:latest","model":"Qwen3.5-4B-Q4_K_M:latest","modified_at":"2026-12-09T21:53:13Z","size":2740937888,"details":{"format":"gguf","family":"qwen35","families":["qwen35"],"parameter_size":"4.2B","quantization_level":"Q4_K"}}]}

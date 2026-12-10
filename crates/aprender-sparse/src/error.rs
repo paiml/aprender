@@ -18,25 +18,25 @@ pub enum SparseError {
         /// Index where violation occurs.
         index: usize,
         /// Value at the violating index.
-        value: u32,
+        value: u64,
         /// Next index.
         next_index: usize,
         /// Value at next index.
-        next_value: u32,
+        next_value: u64,
     },
 
     /// CSR offsets[0] must be 0.
     #[error("CSR offsets[0] = {value}, expected 0")]
     NonZeroFirstOffset {
         /// Actual value of offsets[0].
-        value: u32,
+        value: u64,
     },
 
     /// CSR offsets[rows] must equal nnz.
     #[error("CSR offsets[rows] = {offset_last} != nnz ({nnz})")]
     OffsetNnzMismatch {
         /// Value of offsets[rows].
-        offset_last: u32,
+        offset_last: u64,
         /// Expected nnz (length of values/col_indices).
         nnz: usize,
     },
@@ -45,9 +45,9 @@ pub enum SparseError {
     #[error("Column index {col} >= cols ({cols}) at position {position}")]
     ColumnOutOfBounds {
         /// The out-of-bounds column index.
-        col: u32,
+        col: u64,
         /// Number of columns.
-        cols: usize,
+        cols: u64,
         /// Position in col_indices array.
         position: usize,
     },
@@ -109,9 +109,9 @@ pub enum SparseError {
         /// Absolute position in `col_indices` of the offending entry.
         position: usize,
         /// Column index of the preceding entry in the same row.
-        prev_col: u32,
+        prev_col: u64,
         /// Offending column index.
-        col: u32,
+        col: u64,
     },
 
     /// The same column index appears twice within one CSR row.
@@ -122,7 +122,18 @@ pub enum SparseError {
         /// Absolute position in `col_indices` of the second occurrence.
         position: usize,
         /// The duplicated column index.
-        col: u32,
+        col: u64,
+    },
+
+    /// A 64-bit value does not fit the narrower type it is converted to.
+    #[error("{what} {value} at position {position} does not fit the narrower type")]
+    DoesNotFit {
+        /// What is being narrowed: `row offset`, `column index` or `column count`.
+        what: &'static str,
+        /// The value that does not fit.
+        value: u64,
+        /// Its position in the source array (0 for a scalar).
+        position: usize,
     },
 
     /// A missing-value mask does not have the same shape as the value matrix.
