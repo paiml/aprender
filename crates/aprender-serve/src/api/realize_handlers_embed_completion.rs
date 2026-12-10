@@ -151,11 +151,55 @@ impl EmbedBackend {
 
     /// `text` as this backend's tokens. The Qwen3.5 state's `tokenizer` has no
     /// merges (it only decodes), so the hybrid's text goes through the GGUF's own.
-    fn encode(&self, text: &str, tokenizer: &crate::tokenizer::BPETokenizer) -> Vec<u32> {
+    fn encode(
+        &self,
+        text: &str,
+        tokenizer: &crate::tokenizer::BPETokenizer,
+    ) -> Result<Vec<u32>, RErr> {
         match self {
-            Self::Qwen35(_, mapped) => mapped.model.encode(text).unwrap_or_default(),
-            _ => tokenizer.encode(text),
+            Self::Qwen35(_, mapped) => gguf_tokens(&mapped.model, text),
+            _ => Ok(tokenizer.encode(text)),
         }
+    }
+}
+
+/// `text` as the GGUF's own tokens. A GGUF that cannot encode (it has no
+/// vocabulary) is a server fault: 500, never "the input is empty".
+fn gguf_tokens(model: &crate::gguf::GGUFModel, text: &str) -> Result<Vec<u32>, RErr> {
+    model.encode(text).ok_or_else(|| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                error: "The loaded GGUF's tokenizer cannot encode text".to_string(),
+            }),
+        )
+    })
+}
+
+#[cfg(test)]
+mod gguf_tokens_tests {
+    use super::{gguf_tokens, StatusCode};
+    use crate::gguf::{test_factory::GGUFBuilder, GGUFModel};
+
+    #[test]
+    fn a_gguf_that_cannot_encode_is_a_server_error() {
+        let bytes = GGUFBuilder::new().architecture("qwen35").build();
+        let model = GGUFModel::from_bytes(&bytes).expect("gguf");
+        let (status, body) = gguf_tokens(&model, "hello").expect_err("no vocabulary");
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!body.error.contains("empty"), "{}", body.error);
+    }
+
+    #[test]
+    fn a_gguf_that_can_encode_gives_its_tokens() {
+        let bytes = GGUFBuilder::new()
+            .architecture("llama")
+            .add_string("tokenizer.ggml.model", "llama")
+            .add_string_array("tokenizer.ggml.tokens", &["<unk>", "hell", "o", "▁", "▁hell"])
+            .build();
+        let model = GGUFModel::from_bytes(&bytes).expect("gguf");
+        let tokens = gguf_tokens(&model, "hello").ok().expect("encodes");
+        assert!(!tokens.is_empty());
     }
 }
 
@@ -262,7 +306,7 @@ pub(super) fn embed_inputs(
     let mut prompt_tokens = 0usize;
 
     for (index, text) in inputs.iter().enumerate() {
-        let token_ids = backend.encode(text, &tokenizer);
+        let token_ids = backend.encode(text, &tokenizer)?;
         if token_ids.is_empty() {
             return Err((
                 StatusCode::BAD_REQUEST,
