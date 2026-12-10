@@ -24,8 +24,9 @@ pset() {
 # THE RULES, applied to one recorded argv file ($1). Prints each violation; returns non-zero if any rule is broken.
 # A missing call is a violation, never a pass: an empty capture must not fall through to "ok".
 check_calls() {
-  local calls="$1" line s ref="" nx="" bad=0
-  while IFS= read -r line; do
+  local calls="$1" line s ref="" nx_n=0 bad=0
+  # `|| [ -n "$line" ]` keeps an unterminated last line; each nextest call is judged on its own line
+  while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       "clippy "*|"check "*|"nextest run "*|"test "*--no-run*)
         s="$(pset "$line")"
@@ -33,13 +34,17 @@ check_calls() {
         if [ "$s" != "$ref" ]; then echo "package set differs: [$line] names [$s], first call named [$ref]"; bad=1; fi
         ;;
     esac
+    case "$line" in
+      "nextest run "*)
+        nx_n=$((nx_n + 1))
+        if ! grep -q "not package(aprender-compute)" <<< "$line"; then
+          echo "nextest call runs aprender-compute tests and the separate compute call runs them again: [$line]"; bad=1
+        fi
+        ;;
+    esac
   done < "$calls"
   if [ -z "$ref" ]; then echo "no compile call recorded"; bad=1; fi
-  nx="$(grep '^nextest run ' "$calls" || true)"
-  if [ -z "$nx" ]; then echo "nextest run call missing"; bad=1; fi
-  if [ -n "$nx" ] && ! grep -q "not package(aprender-compute)" <<< "$nx"; then
-    echo "nextest call runs aprender-compute tests and the separate compute call runs them again"; bad=1
-  fi
+  if [ "$nx_n" -eq 0 ]; then echo "nextest run call missing"; bad=1; fi
   if ! grep -qx 'test -p aprender-compute --lib --locked' "$calls"; then echo "compute lib test call is missing"; bad=1; fi
   return "$bad"
 }
@@ -106,6 +111,22 @@ check -p a -p b --all-targets --locked
 test -p a -p b -p compute --tests --no-run --locked
 EOF
 if out="$(check_calls "$t/fx/skewed.txt")"; then no "skewed package set passed"; else ok; fi
+
+# case 6: two nextest calls, the second without the compute filter, must FAIL (a joined grep passed this)
+cat > "$t/fx/two-nextest.txt" <<'EOF'
+clippy -p a -p b -p compute --lib --bins --locked -- -D warnings
+nextest run --profile ci -p a -p b -p compute --lib --bins -E not package(aprender-compute) --locked --no-tests=pass
+nextest run --profile ci -p a -p b -p compute --lib --bins --locked --no-tests=pass
+test -p aprender-compute --lib --locked
+check -p a -p b -p compute --all-targets --locked
+test -p a -p b -p compute --tests --no-run --locked
+EOF
+if out="$(check_calls "$t/fx/two-nextest.txt")"; then no "second nextest call without the filter passed"; else ok; fi
+
+# case 7: the last line has no trailing newline and names a wrong package set; it must FAIL (a bare read dropped it)
+printf '%s\n' 'clippy -p a -p b -p compute --lib --bins --locked' 'nextest run --profile ci -p a -p b -p compute --lib --bins -E not package(aprender-compute) --locked' 'test -p aprender-compute --lib --locked' > "$t/fx/no-eol.txt"
+printf '%s' 'check -p a -p b --all-targets --locked' >> "$t/fx/no-eol.txt"
+if out="$(check_calls "$t/fx/no-eol.txt")"; then no "unterminated wrong-set last line passed"; else ok; fi
 
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
