@@ -55,7 +55,12 @@ case "$mode" in
     [ "$ulib" = 0 ] || utargets+=(--lib)
     [ "$ubin" = 0 ] || utargets+=(--bins)
     [ "${#targets[@]}" -eq 0 ] || run clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
-    [ "${#utargets[@]}" -eq 0 ] || run nextest run --profile ci "${unit[@]}" "${utargets[@]}" --locked --no-tests=pass
+    # BUILD-PERF-002: nextest names the SAME package set as every other compile call (aprender-compute included) and
+    # filters aprender-compute's tests out, which its own call below runs. A different -p set is a different feature
+    # unification, so nextest used to rebuild the test profile that the next call had just built (measured, run 48496575166).
+    nx=()
+    [ "$compute" = 0 ] || nx=(-E 'not package(aprender-compute)')
+    [ "${#utargets[@]}" -eq 0 ] || run nextest run --profile ci "${all[@]}" "${utargets[@]}" ${nx[@]+"${nx[@]}"} --locked --no-tests=pass
     [ "$compute" = 0 ] || run test -p aprender-compute --lib --locked
     run check "${all[@]}" --all-targets --locked
     run test "${all[@]}" --tests --no-run --locked
