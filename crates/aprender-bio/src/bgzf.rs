@@ -3,10 +3,12 @@
 //! A BGZF file is a series of gzip members of at most 64 KiB, each carrying its
 //! total size in a `BC` extra subfield. [`decompress`] refuses anything outside
 //! that layout by rule name and byte offset. [`compress`] writes stored
-//! (uncompressed) DEFLATE blocks, so its output is a pure function of its input.
+//! (uncompressed) DEFLATE blocks and [`compress_deflate`] writes compressed ones;
+//! the output of each is a pure function of its input.
 //! Both directions use the first-party [`deflate`] module: no outside crate is
 //! in the dependency closure of `aprender-bio`.
 
+use crate::deflate_encode::deflate_compress;
 use std::fmt;
 
 /// Largest uncompressed payload a single BGZF block may carry.
@@ -147,10 +149,29 @@ pub fn decompress(bytes: &[u8]) -> Result<Vec<u8>, BgzfError> {
 pub fn compress(payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(payload.len() + EOF_BLOCK.len() + 64);
     for chunk in payload.chunks(WRITE_PAYLOAD) {
-        write_block(&mut out, chunk);
+        write_block(&mut out, chunk, &stored(chunk));
     }
     out.extend_from_slice(&EOF_BLOCK);
     out
+}
+
+/// Like [`compress`], but each slice becomes the shorter of a dynamic-Huffman block
+/// and a stored block. The same input always yields the same bytes.
+pub fn compress_deflate(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for chunk in payload.chunks(WRITE_PAYLOAD) {
+        let (plain, packed) = (stored(chunk), deflate_compress(chunk));
+        let is_shorter = packed.len() < plain.len();
+        write_block(&mut out, chunk, if is_shorter { &packed } else { &plain });
+    }
+    out.extend_from_slice(&EOF_BLOCK);
+    out
+}
+
+fn stored(chunk: &[u8]) -> Vec<u8> {
+    let mut cdata = Vec::with_capacity(chunk.len() + 5);
+    deflate::stored_block(&mut cdata, chunk);
+    cdata
 }
 
 /// Parses one block at the start of `bytes`, appends its payload to `out`, and
@@ -203,13 +224,12 @@ fn extra_bsize(mut extra: &[u8]) -> Result<u16, &'static str> {
     Err("BGZF_EXTRA_SUBFIELD")
 }
 
-fn write_block(out: &mut Vec<u8>, chunk: &[u8]) {
-    let mut cdata = Vec::with_capacity(chunk.len() + 5);
-    deflate::stored_block(&mut cdata, chunk);
+/// Frames `chunk`, already encoded as the DEFLATE stream `cdata`, as one BGZF block.
+fn write_block(out: &mut Vec<u8>, chunk: &[u8], cdata: &[u8]) {
     let total = FIXED_LEN + 6 + cdata.len() + TRAILER_LEN;
     let bsize = u16::try_from(total - 1).expect("a BGZF block is at most 65,536 bytes");
     out.extend_from_slice(&header(bsize));
-    out.extend_from_slice(&cdata);
+    out.extend_from_slice(cdata);
     out.extend_from_slice(&crc32(chunk).to_le_bytes());
     out.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
 }
@@ -262,18 +282,18 @@ pub fn crc32(data: &[u8]) -> u32 {
 pub mod deflate {
     type Rule = &'static str;
 
-    const LEN_BASE: [u16; 29] = [
+    pub(crate) const LEN_BASE: [u16; 29] = [
         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
         131, 163, 195, 227, 258,
     ];
-    const LEN_EXTRA: [u8; 29] = [
+    pub(crate) const LEN_EXTRA: [u8; 29] = [
         0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
     ];
-    const DIST_BASE: [u16; 30] = [
+    pub(crate) const DIST_BASE: [u16; 30] = [
         1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
         2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
     ];
-    const DIST_EXTRA: [u8; 30] = [
+    pub(crate) const DIST_EXTRA: [u8; 30] = [
         0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
         13, 13,
     ];
@@ -1151,6 +1171,118 @@ mod tests {
         ];
         expected_hello.extend_from_slice(&EOF_BLOCK);
         assert_eq!(compress(b"hello"), expected_hello);
+    }
+
+    /// Bytes with no structure for an encoder to use.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut byte = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 56) as u8
+        };
+        (0..len).map(|_| byte()).collect()
+    }
+
+    /// Text in the shape of BED rows.
+    fn rows(len: usize) -> Vec<u8> {
+        let rows = (0..).flat_map(|i| format!("chr1\t{}\t{}\n", i * 37, i * 37 + 25).into_bytes());
+        rows.take(len).collect()
+    }
+
+    /// Checks every byte of framing around `payload`'s compressed form, walking the
+    /// file by BSIZE alone, and returns the blocks.
+    fn check_deflate(payload: &[u8]) -> Vec<BlockSpan> {
+        let file = compress_deflate(payload);
+        assert_eq!(file, compress_deflate(payload), "same input, same bytes");
+        let mut at = 0;
+        let mut chunks = payload.chunks(65_280);
+        while at < file.len() - EOF_BLOCK.len() {
+            let total = usize::from(u16::from_le_bytes([file[at + 16], file[at + 17]])) + 1;
+            let chunk = chunks.next().expect("one block per slice");
+            assert!(total <= 18 + 5 + chunk.len() + 8, "block of {total} bytes");
+            let trailer = &file[at + total - 8..at + total];
+            assert_eq!(le32(trailer), crc32(chunk), "CRC32");
+            assert_eq!(le32(&trailer[4..]) as usize, chunk.len(), "ISIZE");
+            at += total;
+        }
+        assert_eq!(chunks.next(), None);
+        assert_eq!(file[at..], EOF_BLOCK, "the last block is the EOF block");
+        let (back, spans) = decompress_with_blocks(&file).expect("valid BGZF");
+        assert!(back == payload, "round trip");
+        let empty = spans.iter().filter(|s| s.uncompressed_len == 0).count();
+        assert_eq!(empty, 1, "one EOF block");
+        spans
+    }
+
+    #[test]
+    fn deflate_of_nothing_is_only_the_eof_block() {
+        assert_eq!(compress_deflate(&[]), EOF_BLOCK);
+        assert_eq!(check_deflate(&[]).len(), 1);
+    }
+
+    #[test]
+    fn deflate_stores_incompressible_blocks() {
+        let payload = noise(65_280 + 100);
+        // Every slice falls back, so the file is the stored file.
+        assert!(compress_deflate(&payload) == compress(&payload));
+        let spans = check_deflate(&payload);
+        assert_eq!(spans[0].compressed_len, 65_311);
+    }
+
+    #[test]
+    fn deflate_splits_exactly_at_65280_bytes() {
+        let lens = |n: usize| {
+            let spans = check_deflate(&rows(n));
+            let lens = spans.iter().map(|s| s.uncompressed_len);
+            lens.collect::<Vec<_>>()
+        };
+        assert_eq!(lens(65_279), [65_279, 0]);
+        assert_eq!(lens(65_280), [65_280, 0]);
+        assert_eq!(lens(65_281), [65_280, 1, 0]);
+        assert_eq!(lens(130_560), [65_280, 65_280, 0]);
+    }
+
+    #[test]
+    fn deflate_shrinks_text() {
+        let payload = rows(200_000);
+        check_deflate(&payload);
+        let len = compress_deflate(&payload).len();
+        assert!(len < payload.len() / 3, "{len} of {}", payload.len());
+    }
+
+    #[test]
+    fn deflate_matches_golden_bytes() {
+        // A payload shorter than the code tables is stored.
+        assert_eq!(compress_deflate(b"hello"), compress(b"hello"));
+        // Pins the Huffman codes and the LZ77 choices across hosts.
+        assert_eq!(crc32(&compress_deflate(&rows(200_000))), 3_075_866_044);
+    }
+
+    #[test]
+    fn deflate_virtual_offsets_seek_to_the_right_byte() {
+        let payload = [rows(100_000), noise(70_000)].concat();
+        let file = compress_deflate(&payload);
+        let index = crate::gzi::Gzi::from_bgzf(&file).expect("indexable");
+        for at in [0, 1, 65_279, 65_280, 65_281, 130_559, 130_560, 169_999] {
+            let offset = index.locate(at as u64).expect("inside the payload");
+            let tail = decompress(&file[offset.coffset() as usize..]).expect("a block start");
+            let tail = &tail[usize::from(offset.uoffset())..];
+            assert!(tail == &payload[at..], "seek to {at}");
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn deflate_round_trip_is_exact(
+            text in 0usize..140_000,
+            tail in proptest::collection::vec(any::<u8>(), 0..70_000),
+        ) {
+            check_deflate(&[rows(text), tail].concat());
+        }
     }
 
     proptest! {
