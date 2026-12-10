@@ -209,16 +209,32 @@ fn write_report(
 }
 
 /// Refuse an output path that names the input file: `--force` overwrites an old
-/// output, never the file being read. Paths that do not both exist cannot be the
-/// same file.
+/// output, never the file being read.
 fn refuse_input_as_output(input: &Path, output: &Path) -> Result<()> {
-    if matches!((input.canonicalize(), output.canonicalize()), (Ok(a), Ok(b)) if a == b) {
+    if same_file(input, output) {
         return Err(CliError::Refused(format!(
             "BIO_ERR_OUTPUT_IS_INPUT: the output {} is the input file; --force does not allow that",
             output.display()
         )));
     }
     Ok(())
+}
+
+/// Whether two paths name one file: the same canonical path, or (unix) the same device
+/// and inode, which catches a hard link. Paths that do not both exist are never the same.
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y) || same_inode(a, b)
+}
+
+#[cfg(unix)]
+fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((a.metadata(), b.metadata()), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+}
+
+#[cfg(not(unix))]
+fn same_inode(_: &Path, _: &Path) -> bool {
+    false
 }
 
 /// `apr bio convert`; see `BioCommands::Convert`. Without `-o` the converted bytes are
@@ -1099,6 +1115,33 @@ mod tests {
                 assert_eq!(std::fs::read(&src).expect("input kept"), FASTA);
             }
         }
+    }
+
+    /// A hard link is a second path to the same inode: canonical paths differ, so only
+    /// the inode comparison can refuse it. Without that check `--force` truncates the input.
+    #[test]
+    fn convert_output_that_hard_links_the_input_is_refused_even_with_force() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = write(&dir, "seqs.fa", FASTA);
+        let alias = dir.path().join("alias.fa");
+        std::fs::hard_link(&src, &alias).expect("hard link");
+        let err = convert_cmd(
+            &input_of(&src),
+            None,
+            &free("fasta"),
+            Some(&output_of(&alias)),
+            false,
+            true,
+            Report::Text,
+            &mut Vec::new(),
+        )
+        .expect_err("hard link to the input");
+        assert!(matches!(err, CliError::Refused(_)), "{err}");
+        assert!(
+            err.to_string().starts_with("BIO_ERR_OUTPUT_IS_INPUT: "),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&src).expect("input kept"), FASTA);
     }
 
     #[test]
