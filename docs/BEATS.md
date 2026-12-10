@@ -284,7 +284,7 @@ here.
 | **Claimed** | llama.cpp ~1.55× faster at c=1 (**431 vs 277** tok/s, RTX 4090), with no model, date or source |
 | **Replaced by** | llama.cpp ~1.55× faster (**175.3 vs 113.2** tok/s, so apr is 0.646× llama.cpp) |
 | **Receipt** | `evidence/parity-http/findings.json` (`FINAL_quiet_box_parity`); raw runs `evidence/parity-http/lambda-apr.json` and `evidence/parity-http/lambda-llamacpp.json` |
-| **Measured on** | 2026-08-25, RTX 4090 (sm_89), qwen2.5-coder-7b-instruct Q4_K_M, 102 prompt / 128 output tokens, streaming, median of 3 runs, llama.cpp `39173bcac` |
+| **Measured on** | 2026-08-25, RTX 4090 (sm_89), qwen2.5-coder-7b-instruct Q4_K_M, 102 prompt / 128 output tokens, streaming, median of 3 runs; the receipt names the llama.cpp commit |
 
 The loss stands and the ratio is the same; only the two speeds are withdrawn, because no
 receipt for them was found. The replacement is an apr 0.64 measurement, not a current one.
