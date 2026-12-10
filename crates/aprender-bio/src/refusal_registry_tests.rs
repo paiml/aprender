@@ -260,7 +260,7 @@ fn checker_names_the_row_for_a_bad_exit_code_or_status() {
     );
 }
 
-/// The spellings of an empty YAML value.
+/// The spellings `split_field` documents as empty.
 const EMPTIES: [&str; 15] = [
     "\"\"",
     "''",
@@ -281,7 +281,17 @@ const EMPTIES: [&str; 15] = [
 
 #[test]
 fn quoted_text_that_looks_like_a_null_or_a_comment_is_not_empty() {
-    for text in ["\"null\"", "'~'", "\"# x\"", "\"a # b\"", "x#y", "a # b"] {
+    for text in [
+        "\"null\"",
+        "'~'",
+        "\"# x\"",
+        "\"a # b\"",
+        "a # b",
+        // No space before the `#`, so it starts no comment and `~` is not alone.
+        "~#x",
+        // Text after the closing quote, so the value is not the quoted blank.
+        "\"\" x",
+    ] {
         assert_eq!(
             check_registry(&fixture(&with("reason", text))),
             NONE,
@@ -296,7 +306,7 @@ fn checker_names_the_row_and_key_of_every_missing_or_empty_field() {
         let absent: Vec<_> = GOOD.iter().copied().filter(|&(k, _)| k != key).collect();
         let want = [format!("SAM_B: missing key {key}")];
         assert_eq!(check_registry(&fixture(&absent)), want, "{key} absent");
-        // Every spelling of empty a YAML reader would accept, the bare `key:` included.
+        // Every spelling in `EMPTIES`, the bare `key:` included.
         for empty in EMPTIES {
             assert_eq!(
                 check_registry(&fixture(&with(key, empty))),
@@ -327,8 +337,8 @@ fn checker_names_the_row_and_key_of_every_missing_or_empty_field() {
 fn checker_refuses_every_repeated_key_in_every_order() {
     const EMPTY: &str = "\"\"";
     for (i, &(key, value)) in GOOD.iter().enumerate() {
-        // Both orders: non-empty first and empty first (an emptiness-based
-        // duplicate check misses a repeat after an empty first value).
+        // Every order of empty and non-empty: an emptiness-based duplicate check
+        // misses a repeat after an empty first value.
         for (first, second) in [(value, "x"), (value, EMPTY), (EMPTY, "x"), (EMPTY, EMPTY)] {
             let mut fields = Vec::new();
             for &(k, v) in &GOOD {

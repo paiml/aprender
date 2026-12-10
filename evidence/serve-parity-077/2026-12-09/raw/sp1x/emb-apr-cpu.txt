@@ -1,0 +1,2 @@
+{"error":"No model available: /v1/embeddings needs a loaded model"}
+503
