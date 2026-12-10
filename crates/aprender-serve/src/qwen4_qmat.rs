@@ -3,10 +3,11 @@
 //! A [`QMat`] borrows the bytes of one matrix exactly as
 //! [`crate::gguf::qwen4_split_reader`] describes and reads them, and multiplies
 //! it by an `f32` vector without dequantizing the whole tensor: at most one row
-//! per worker is decoded at a time.
+//! per worker is decoded at a time. A [`QExperts`] borrows a merged 3-D expert
+//! tensor and hands out one expert's matrix by byte offset, without a copy.
 //!
 //! Layout is row-major (LAYOUT-001): dims are outermost first, so a matrix is
-//! `[rows, cols]`. Storage is
+//! `[rows, cols]` and merged experts are `[experts, rows, cols]`. Storage is
 //! `F32`, `BF16`, `Q8_0` or `Q4_K`; every other ggml type is refused by name.
 //! The decoding and the `Q4_K` product are the existing kernels of
 //! [`crate::quantize`] and [`crate::inference`]. Activations stay `f32`.
@@ -18,6 +19,7 @@ use crate::quantize::dequant::{dequantize_q4_k_into, dequantize_q8_0_into};
 use crate::quantize::fused_q4k_parallel_matvec_f32_into;
 use crate::qwen4_exp_attn::OpResult;
 use rayon::prelude::*;
+use std::ops::Range;
 use trueno::Vector;
 
 /// The storage types a [`QMat`] can read.
@@ -122,6 +124,24 @@ impl<'a> QMat<'a> {
         self.cols
     }
 
+    /// The rows in `range` as their own matrix, without a copy.
+    ///
+    /// # Errors
+    /// Refuses an empty range and one that ends past the last row.
+    pub fn rows_range(&self, range: Range<usize>) -> OpResult<Self> {
+        if range.start >= range.end || range.end > self.rows {
+            return Err(format!(
+                "{}: rows {range:?} are not inside 0..{}",
+                self.name, self.rows
+            ));
+        }
+        Ok(Self {
+            rows: range.end - range.start,
+            bytes: &self.bytes[range.start * self.row_bytes..range.end * self.row_bytes],
+            ..*self
+        })
+    }
+
     /// Row `index`, decoded: an embedding lookup.
     ///
     /// # Errors
@@ -178,6 +198,53 @@ impl<'a> QMat<'a> {
         let start = index * self.row_bytes;
         let row = &self.bytes[start..start + self.row_bytes];
         self.dtype.decode(self.name, row, out)
+    }
+}
+
+/// The matrices of a merged expert tensor `[experts, rows, cols]`.
+#[derive(Debug, Clone, Copy)]
+pub struct QExperts<'a> {
+    all: QMat<'a>,
+    experts: usize,
+}
+
+impl<'a> QExperts<'a> {
+    /// The experts in `bytes`, with dims `[experts, rows, cols]`.
+    ///
+    /// # Errors
+    /// As [`QMat::new`], but for anything other than three dims.
+    pub fn new(name: &'a str, qtype: u32, dims: &[u64], bytes: &'a [u8]) -> OpResult<Self> {
+        let [experts, rows, cols] = *dims else {
+            return Err(format!(
+                "{name}: dims {dims:?} are not [experts, rows, cols]"
+            ));
+        };
+        let all = QMat::new(name, qtype, &[experts.saturating_mul(rows), cols], bytes)?;
+        Ok(Self {
+            all,
+            experts: to_usize(name, experts)?,
+        })
+    }
+
+    /// How many experts the tensor holds.
+    #[must_use]
+    pub fn experts(&self) -> usize {
+        self.experts
+    }
+
+    /// Expert `id`'s `[rows, cols]` matrix, without a copy.
+    ///
+    /// # Errors
+    /// Refuses an `id` past the last expert.
+    pub fn expert(&self, id: usize) -> OpResult<QMat<'a>> {
+        if id >= self.experts {
+            return Err(format!(
+                "{}: expert {id} is not inside 0..{}",
+                self.all.name, self.experts
+            ));
+        }
+        let rows = self.all.rows / self.experts;
+        self.all.rows_range(id * rows..(id + 1) * rows)
     }
 }
 
@@ -336,6 +403,50 @@ mod tests {
     }
 
     #[test]
+    fn rows_range_is_those_rows() {
+        for (qtype, cols) in CASES {
+            let f = fixture(qtype, 2, 5, cols);
+            let m = QMat::new("t", qtype, &[5, cols as u64], &f.bytes).unwrap();
+            let x = vector(cols);
+            let part = m.rows_range(1..4).unwrap();
+            assert_eq!(part.rows(), 3);
+            assert_eq!(part.matvec(&x).unwrap(), product(&f.values, &x)[1..4]);
+            assert_eq!(part.row(0).unwrap(), f.values[cols..2 * cols]);
+        }
+        let f = fixture(F32, 0, 5, 7);
+        let m = QMat::new("t", F32, &[5, 7], &f.bytes).unwrap();
+        for (bad, text) in [(3..3, "3..3"), (4..6, "4..6")] {
+            let e = m.rows_range(bad).unwrap_err();
+            assert_eq!(e, format!("t: rows {text} are not inside 0..5"));
+        }
+    }
+
+    #[test]
+    fn each_expert_is_its_own_matrix_without_a_copy() {
+        for (qtype, cols) in CASES {
+            let each: Vec<Fixture> = (0..3)
+                .map(|e| fixture(qtype, 1 + 17 * e, 5, cols))
+                .collect();
+            let bytes: Vec<u8> = each.iter().flat_map(|f| f.bytes.clone()).collect();
+            let all = QExperts::new("t", qtype, &[3, 5, cols as u64], &bytes).unwrap();
+            assert_eq!(all.experts(), 3);
+            let x = vector(cols);
+            for (id, f) in each.iter().enumerate() {
+                let m = all.expert(id).unwrap();
+                assert_eq!((m.rows(), m.cols()), (5, cols));
+                assert_eq!(
+                    m.matvec(&x).unwrap(),
+                    product(&f.values, &x),
+                    "{qtype}/{id}"
+                );
+                assert_eq!(m.bytes.as_ptr(), bytes[id * f.bytes.len()..].as_ptr());
+            }
+            assert_ne!(product(&each[0].values, &x), product(&each[1].values, &x));
+            assert_eq!(all.expert(3).unwrap_err(), "t: expert 3 is not inside 0..3");
+        }
+    }
+
+    #[test]
     fn bad_inputs_are_refused_by_name() {
         let b = vec![0u8; 4096];
         let err =
@@ -362,6 +473,14 @@ mod tests {
         assert_eq!(
             err(F32, &[2, 3, 4], 96),
             "blk.0.w: dims [2, 3, 4] are not [rows, cols]"
+        );
+        assert_eq!(
+            QExperts::new("e", F32, &[3, 4], &b[..48]).unwrap_err(),
+            "e: dims [3, 4] are not [experts, rows, cols]"
+        );
+        assert_eq!(
+            QExperts::new("e", F32, &[2, 3, 4], &b[..92]).unwrap_err(),
+            "e: 92 bytes given, dims [6, 4] of F32 need 96"
         );
         for (qtype, cols) in CASES {
             let f = fixture(qtype, 0, 2, cols);
@@ -407,6 +526,16 @@ mod tests {
         let f = fixture(Q8_0, 4, 6, 64);
         let x = vector(64);
         let want = product(&f.values, &x);
+
+        std::fs::write(&path, gguf("e", Q8_0, &[64, 2, 3], &f.bytes)).unwrap();
+        let reader = Qwen4SplitReader::open(&[&path]).unwrap();
+        let (loc, bytes) = (
+            reader.locate("e").unwrap(),
+            reader.read_tensor_bytes("e").unwrap(),
+        );
+        let experts = QExperts::new(&loc.name, loc.qtype, &loc.dims, &bytes).unwrap();
+        assert_eq!(experts.experts(), 3);
+        assert_eq!(experts.expert(1).unwrap().matvec(&x).unwrap(), want[2..4]);
 
         std::fs::write(&path, gguf("w", Q8_0, &[64, 6], &f.bytes)).unwrap();
         let reader = Qwen4SplitReader::open(&[&path]).unwrap();
