@@ -11,7 +11,7 @@ use std::fmt;
 use crate::bai::{
     Bai, Bin, Chunk, RefIndex, RefMetadata, VirtualOffset, BIN_LEVELS, MAX_REGION_END,
 };
-use crate::bam::{parse_payload_with_bounds, BamError, BamRecord};
+use crate::bam::{parse_payload_with_bounds, BamError, BamRecord, BamRef};
 use crate::bgzf::{self, BlockSpan};
 use crate::sam::CigarKind::{Deletion, Match, SeqMatch, SeqMismatch, Skip};
 
@@ -75,15 +75,39 @@ pub fn reg2bin(beg: u32, end: u32) -> Option<u32> {
 /// Returns a [`BaiBuildError`] for bytes that are not a readable BAM, and for a read
 /// that is out of order, has a reference but no position, or ends past `2^29`.
 pub fn build_bai(bytes: &[u8]) -> Result<Bai, BaiBuildError> {
+    let (references, reads, n_no_coor) = place_reads(bytes)?;
+    let mut refs = vec![RefIndex::default(); references.len()];
+    for read in reads {
+        let end = u32::try_from(read.end).unwrap_or(u32::MAX);
+        let bin = reg2bin(read.beg, end).ok_or(BaiBuildError::BeyondLimit(read.name))?;
+        add_read(&mut refs[read.ref_id], bin, read.chunk, end, read.mapped);
+    }
+    Ok(Bai {
+        refs,
+        n_no_coor: Some(n_no_coor),
+    })
+}
+
+/// A read with a coordinate: the range it covers and where it lies in the file.
+pub(crate) struct PlacedRead {
+    pub(crate) name: String,
+    /// Always the index of a reference in the header.
+    pub(crate) ref_id: usize,
+    pub(crate) beg: u32,
+    pub(crate) end: u64,
+    pub(crate) chunk: Chunk,
+    pub(crate) mapped: bool,
+}
+
+/// The references and reads of a coordinate-sorted BAM, and how many reads have no place.
+type Placed = (Vec<BamRef>, Vec<PlacedRead>, u64);
+
+/// Places every read of a BGZF-framed, coordinate-sorted BAM.
+pub(crate) fn place_reads(bytes: &[u8]) -> Result<Placed, BaiBuildError> {
     let (payload, blocks) = bgzf::decompress_with_blocks(bytes).map_err(BamError::from)?;
     let (bam, bounds) = parse_payload_with_bounds(&payload)?;
     let offsets = Offsets::new(&blocks);
-    let empty = RefIndex {
-        bins: Vec::new(),
-        intervals: Vec::new(),
-        metadata: None,
-    };
-    let mut refs = vec![empty; bam.header.references.len()];
+    let mut reads = Vec::new();
     let mut n_no_coor = 0;
     let mut previous = (0, -1);
     for (read, span) in bam.records.iter().zip(bounds.windows(2)) {
@@ -94,23 +118,24 @@ pub fn build_bai(bytes: &[u8]) -> Result<Bai, BaiBuildError> {
             return Err(BaiBuildError::Unsorted(name()));
         }
         previous = key;
-        let Some(index) = refs.get_mut(key.0) else {
+        if key.0 >= bam.header.references.len() {
             n_no_coor += 1;
             continue;
-        };
+        }
         let beg = u32::try_from(read.pos).map_err(|_| BaiBuildError::NoPosition(name()))?;
-        let end = u32::try_from(reference_end(beg, read)).unwrap_or(u32::MAX);
-        let bin = reg2bin(beg, end).ok_or_else(|| BaiBuildError::BeyondLimit(name()))?;
-        let chunk = Chunk {
-            begin: offsets.at(span[0]),
-            end: offsets.at(span[1]),
-        };
-        add_read(index, bin, chunk, end, !is_unmapped(read));
+        reads.push(PlacedRead {
+            name: name(),
+            ref_id: key.0,
+            beg,
+            end: reference_end(beg, read),
+            chunk: Chunk {
+                begin: offsets.at(span[0]),
+                end: offsets.at(span[1]),
+            },
+            mapped: !is_unmapped(read),
+        });
     }
-    Ok(Bai {
-        refs,
-        n_no_coor: Some(n_no_coor),
-    })
+    Ok((bam.header.references, reads, n_no_coor))
 }
 
 fn is_unmapped(read: &BamRecord) -> bool {
@@ -129,6 +154,16 @@ fn reference_end(beg: u32, read: &BamRecord) -> u64 {
 
 /// Adds a read ending at `end` to its reference's index. Reads come in sorted order.
 fn add_read(index: &mut RefIndex, id: u32, chunk: Chunk, end: u32, mapped: bool) {
+    add_chunk(index, id, chunk, mapped);
+    // A window an earlier read reached already holds that read's lower offset.
+    let windows = ((end - 1) >> 14) as usize + 1;
+    if index.intervals.len() < windows {
+        index.intervals.resize(windows, chunk.begin);
+    }
+}
+
+/// Adds a read to its bin and to its reference's statistics, not to the linear index.
+pub(crate) fn add_chunk(index: &mut RefIndex, id: u32, chunk: Chunk, mapped: bool) {
     let at = index.bins.binary_search_by_key(&id, |bin| bin.id);
     let at = at.unwrap_or_else(|at| {
         let chunks = Vec::new();
@@ -139,11 +174,6 @@ fn add_read(index: &mut RefIndex, id: u32, chunk: Chunk, end: u32, mapped: bool)
     match chunks.last_mut() {
         Some(last) if last.end == chunk.begin => last.end = chunk.end,
         _ => chunks.push(chunk),
-    }
-    // A window an earlier read reached already holds that read's lower offset.
-    let windows = ((end - 1) >> 14) as usize + 1;
-    if index.intervals.len() < windows {
-        index.intervals.resize(windows, chunk.begin);
     }
     let stats = index.metadata.get_or_insert(RefMetadata {
         ref_beg: chunk.begin,
@@ -182,4 +212,4 @@ impl Offsets {
 
 #[cfg(test)]
 #[path = "bai_build_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -9,6 +9,7 @@ pub mod bed;
 pub mod bgzf;
 pub mod cli_ops;
 pub mod csi;
+pub mod csi_build;
 pub mod deflate_encode;
 pub mod fasta;
 pub mod fasta_index;

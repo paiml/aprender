@@ -6,9 +6,15 @@ use crate::bai::{read_bai, reg2bins, write_bai};
 use crate::bam::{self, write_bam, Bam, BamHeader, BamRef, CigarOp};
 use crate::sam::CigarKind::{self, Insertion, SoftClip};
 
-const LIMIT: u32 = 1 << 29;
+pub(crate) const LIMIT: u32 = 1 << 29;
 
-fn read(name: &str, ref_id: i32, pos: i32, flag: u16, cigar: &[(CigarKind, u32)]) -> BamRecord {
+pub(crate) fn read(
+    name: &str,
+    ref_id: i32,
+    pos: i32,
+    flag: u16,
+    cigar: &[(CigarKind, u32)],
+) -> BamRecord {
     let on_query = [Match, Insertion, SoftClip, SeqMatch, SeqMismatch];
     let query = cigar.iter().filter(|(kind, _)| on_query.contains(kind));
     let bases: u32 = query.map(|&(_, len)| len).sum();
@@ -32,7 +38,7 @@ fn read(name: &str, ref_id: i32, pos: i32, flag: u16, cigar: &[(CigarKind, u32)]
     }
 }
 
-fn bam_with(n_ref: usize, records: Vec<BamRecord>) -> Bam {
+pub(crate) fn bam_with(n_ref: usize, records: Vec<BamRecord>) -> Bam {
     let references = (1..=n_ref).map(|i| BamRef {
         name: format!("c{i}"),
         length: LIMIT,
@@ -46,12 +52,12 @@ fn bam_with(n_ref: usize, records: Vec<BamRecord>) -> Bam {
     }
 }
 
-fn payload(bam: &Bam) -> Vec<u8> {
+pub(crate) fn payload(bam: &Bam) -> Vec<u8> {
     bgzf::decompress(&write_bam(bam).expect("encodes")).expect("is BGZF")
 }
 
 /// BGZF with one block per piece, then the EOF block.
-fn blocks<'a>(pieces: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
+pub(crate) fn blocks<'a>(pieces: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
     let mut out = Vec::new();
     for piece in pieces {
         let file = bgzf::compress(piece);
@@ -65,11 +71,11 @@ fn build(records: Vec<BamRecord>) -> Result<Bai, BaiBuildError> {
     build_bai(&write_bam(&bam_with(2, records)).expect("encodes"))
 }
 
-const M10: &[(CigarKind, u32)] = &[(Match, 10)];
+pub(crate) const M10: &[(CigarKind, u32)] = &[(Match, 10)];
 
 /// The reads of the query tests, each with the reference end worked out by hand
 /// (`None` for a read with no coordinate). References 1 and 3 have no reads.
-fn sample() -> Vec<(BamRecord, Option<u32>)> {
+pub(crate) fn sample() -> Vec<(BamRecord, Option<u32>)> {
     let gapped = &[(Match, 3), (Skip, 50_000), (Match, 3)];
     let mixed = &[
         (SeqMatch, 5),
@@ -101,9 +107,17 @@ fn sample() -> Vec<(BamRecord, Option<u32>)> {
     ]
 }
 
-/// The reads the chunks hold, found by seeking to each chunk's virtual offsets.
-fn fetch(file: &[u8], header: &[u8], chunks: &[Chunk]) -> Vec<BamRecord> {
-    let mut found = header.to_vec();
+/// The reads the chunks hold.
+pub(crate) fn fetch(file: &[u8], header: &[u8], chunks: &[Chunk]) -> Vec<BamRecord> {
+    let found = [header, &fetch_bytes(file, chunks)].concat();
+    bam::read_bam(&bgzf::compress(&found))
+        .expect("chunks hold whole records")
+        .records
+}
+
+/// The bytes the chunks hold, found by seeking to each chunk's virtual offsets.
+pub(crate) fn fetch_bytes(file: &[u8], chunks: &[Chunk]) -> Vec<u8> {
+    let mut found = Vec::new();
     for chunk in chunks {
         let base = chunk.begin.coffset();
         let start = usize::try_from(base).expect("fits");
@@ -117,9 +131,7 @@ fn fetch(file: &[u8], header: &[u8], chunks: &[Chunk]) -> Vec<BamRecord> {
         let end = whole + usize::from(chunk.end.uoffset());
         found.extend_from_slice(&tail[usize::from(chunk.begin.uoffset())..end]);
     }
-    bam::read_bam(&bgzf::compress(&found))
-        .expect("chunks hold whole records")
-        .records
+    found
 }
 
 #[test]
