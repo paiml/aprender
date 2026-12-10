@@ -59,7 +59,7 @@ impl TextFormat {
         match self {
             Self::Bed => match (number(column(2)?)?, number(column(3)?)?) {
                 (beg, end) if end < beg => Err("it ends before it starts"),
-                (beg, end) => Ok((name, beg, end.max(beg + 1))),
+                (beg, end) => Ok((name, beg, end.max(beg.saturating_add(1)))),
             },
             Self::Gff => match (number(column(4)?)?, number(column(5)?)?) {
                 (0, _) => Err("its start is 0, but positions start at 1"),
@@ -69,7 +69,7 @@ impl TextFormat {
             Self::Vcf => {
                 // Position 0 is the telomere, before the first base.
                 let beg = number(column(2)?)?.saturating_sub(1);
-                let reach = beg + column(4)?.len() as u64;
+                let reach = beg.saturating_add(column(4)?.len() as u64);
                 let mut info = column(8)?.split(';');
                 let end = match info.find_map(|field| field.strip_prefix("END=")) {
                     None | Some(".") => reach,
@@ -82,9 +82,11 @@ impl TextFormat {
 }
 
 fn number(text: &str) -> Result<u64, &'static str> {
-    let digits = text.bytes().all(|b| b.is_ascii_digit());
-    let value = text.parse::<u32>().ok().filter(|_| digits);
-    value.map(u64::from).ok_or("a coordinate is not a number")
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("a coordinate is not a number");
+    }
+    // An all-digit value too large for u64 is past the limit, not malformed.
+    Ok(text.parse::<u64>().unwrap_or(u64::MAX))
 }
 
 /// A refusal while building a TBI index. `line` counts from 1.
