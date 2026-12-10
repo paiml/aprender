@@ -21,6 +21,8 @@ export CI=true
 [ -f "$plan/mode.txt" ] && [ -f "$plan/crates.txt" ] || { echo "::error::no plan in $plan" >&2; exit 1; }
 IFS= read -r mode < "$plan/mode.txt"
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }
+# strip_row RAW: REPLY = RAW without any trailing carriage returns (a CRLF file may end `\r\r\n` after an editor)
+strip_row() { REPLY="$1"; while [ "${REPLY%$'\r'}" != "$REPLY" ]; do REPLY="${REPLY%$'\r'}"; done; }
 gpu=(--exclude aprender-gpu --exclude aprender-cuda-edge)
 case "$mode" in
   NONE) echo "pr-fast cargo: nothing to compile" ;;
@@ -34,10 +36,16 @@ case "$mode" in
   SOME)
     all=() unit=() integ=()
     lib=0 bin=0 ulib=0 ubin=0 compute=0
-    # every row counts: `|| [ -n "$raw" ]` keeps an unterminated last line, and a CRLF row loses its \r before it is split
+    # every row counts: `|| [ -n "$raw" ]` keeps an unterminated last line; strip_row drops every trailing \r. A row
+    # this loop cannot read (unknown role, no kinds) fails closed with its file and line, never a silent drop.
+    lineno=0
     while IFS= read -r raw || [ -n "$raw" ]; do
-      read -r c role kinds <<< "${raw%$'\r'}" || true
+      lineno=$((lineno + 1))
+      strip_row "$raw"
+      read -r c role kinds <<< "$REPLY" || true
       [ -n "$c" ] || continue
+      case "$role" in direct|dep) ;; *) echo "::error::$plan/crates.txt line $lineno: unknown role '$role'" >&2; exit 1 ;; esac
+      [ -n "$kinds" ] || { echo "::error::$plan/crates.txt line $lineno: no kinds for $c" >&2; exit 1; }
       all+=(-p "$c")
       case ",$kinds," in *,lib,*) lib=1 ;; esac
       case ",$kinds," in *,bin,*) bin=1 ;; esac
@@ -72,8 +80,13 @@ case "$mode" in
     if [ "${#integ[@]}" -gt 0 ] && [ ! -f "$plan/tests.txt" ]; then echo "::error::no test list in $plan" >&2; exit 1; fi
     for c in "${integ[@]+"${integ[@]}"}"; do
       targs=()
+      lineno=0
       while IFS= read -r raw || [ -n "$raw" ]; do
-        read -r pc tn <<< "${raw%$'\r'}" || true
+        lineno=$((lineno + 1))
+        strip_row "$raw"
+        read -r pc tn <<< "$REPLY" || true
+        [ -n "$pc" ] || continue
+        [ -n "$tn" ] || { echo "::error::$plan/tests.txt line $lineno: no test name for $pc" >&2; exit 1; }
         if [ "$pc" = "$c" ]; then targs+=(--test "$tn"); fi
       done < "$plan/tests.txt"
       if [ "${#targs[@]}" -eq 0 ]; then echo "skip $c: every test target needs features that are off"; else run test -p "$c" "${targs[@]}" --locked; fi

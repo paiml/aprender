@@ -163,5 +163,23 @@ expect_call crates-crlf "$INTEG"
 run_plan tests-crlf "$CRATES_OK" 'aprender-serve activation_parity\r\n' || no "tests-crlf: pr_fast_cargo.sh failed"
 expect_call tests-crlf "$INTEG"
 
+# cases 12-15: a row ending in several CRs is still read whole; a row the script cannot read fails closed, naming file and line.
+run_plan crates-crcr 'aprender-serve direct lib,test\r\r\napr-cli direct bin,lib\r\naprender-core dep lib\r\naprender-compute dep lib\r\r\n' "$TESTS_OK" || no "crates-crcr: pr_fast_cargo.sh failed"
+expect_call crates-crcr "$COMPUTE"
+expect_call crates-crcr "$INTEG"
+
+run_plan tests-crcr "$CRATES_OK" 'aprender-serve activation_parity\r\r\n' || no "tests-crcr: pr_fast_cargo.sh failed"
+expect_call tests-crcr "$INTEG"
+
+if run_plan role-typo 'aprender-serve Direct lib,test\napr-cli direct bin,lib\naprender-core dep lib\naprender-compute dep lib\n' "$TESTS_OK"; then
+  no "role typo 'Direct' exited 0 (the integration test is dropped silently)"
+elif grep -qF 'crates.txt line 1:' "$t/run-role-typo.log"; then ok
+else no "role typo: exit was non-zero but the log does not name crates.txt line 1: $(cat "$t/run-role-typo.log")"; fi
+
+if run_plan tests-unparsable "$CRATES_OK" 'aprender-serve\n'; then
+  no "unparsable tests.txt row exited 0"
+elif grep -qF 'tests.txt line 1:' "$t/run-tests-unparsable.log"; then ok
+else no "unparsable tests.txt row: exit was non-zero but the log does not name tests.txt line 1: $(cat "$t/run-tests-unparsable.log")"; fi
+
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
