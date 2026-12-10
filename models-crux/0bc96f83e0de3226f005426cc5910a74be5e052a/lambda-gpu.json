@@ -1,5 +1,5 @@
 {
-  "version": "0.72.6",
+  "version": "0.76.1",
   "host": "lambda",
   "backend": "gpu",
   "isa": "x86_64",
@@ -27,17 +27,17 @@
     "source": "scripts/llama_pin.toml [protocol]"
   },
   "apr": {
-    "version_line": "apr 0.72.6 (282816174)"
+    "version_line": "apr 0.76.1 (0bc96f83e)"
   },
   "harness": {
-    "sha": "282816174",
+    "sha": "0bc96f83e",
     "driver": "scripts/crux_inference_dogfood.sh",
     "gpu_lock": "gpu-q --prio 3 (GPUQ_WAIT bound)"
   },
   "llama_cpp": {
-    "build": null,
+    "build": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
     "pin": "d1d3c3396",
-    "unavailable": "llama.cpp unresolved: no_binary_named (llama_bin rc 1)"
+    "unavailable": "llama.cpp unresolved: expired (llama_bin rc 4)"
   },
   "ollama": {
     "server_version": null,
@@ -110,9 +110,9 @@
     "consumer-brief context rungs (#3716) and each engine's max accepted context",
     "TTFT (run verb: only ollama reports a prefill_ms, which is a lower bound; llama-cli and apr print none) and decode rate: the serve verb's measurement goes through `apr test llm bench` (PERF-009), the next increment"
   ],
-  "merged_shards": 5,
+  "merged_shards": 6,
   "schema": "crux-inference-receipt/v1",
-  "judged_at": "2026-11-13T22:02Z",
+  "judged_at": "2026-12-10T22:14Z",
   "cells": [
     {
       "key": {
@@ -150,7 +150,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -170,9 +170,9 @@
             "reported_by": "apr",
             "prompt_tokens": 30,
             "completion_tokens": 8,
-            "decode_rate": 14.5,
+            "decode_rate": 10.3,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 5685.12
+            "inference_ms": 6094.2
           },
           "backend": {
             "requested": "gpu",
@@ -214,16 +214,16 @@
           "prompt_token_count": 30,
           "rendered_prompt": "<|im_start|>user\\nWhat is 2+2? Reply with the final answer inside <answer></answer>.<|im_end|>\\n<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n",
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -341,7 +341,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -363,9 +363,9 @@
             "reported_by": "apr",
             "prompt_tokens": 42,
             "completion_tokens": 18,
-            "decode_rate": 27.0,
+            "decode_rate": 27.6,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 14965.47
+            "inference_ms": 12250.75
           },
           "backend": {
             "requested": "gpu",
@@ -419,16 +419,16 @@
           "prompt_token_count": 42,
           "rendered_prompt": "<|im_start|>user\\nWrite a Python function add(a, b) that returns the sum of a and b. Put only the function in a single ```python code block.<|im_end|>\\n<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n",
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -546,7 +546,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -570,16 +570,16 @@
             "<answer>4</answer>"
           ],
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -692,7 +692,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -717,16 +717,16 @@
             "<answer>7</answer>"
           ],
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -841,7 +841,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -867,16 +867,16 @@
             "```python\ndef add(a, b):\n    return a + b\n```"
           ],
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -991,7 +991,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -1009,18 +1009,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -1127,7 +1127,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -1145,18 +1145,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -1263,7 +1263,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -1281,18 +1281,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -1399,7 +1399,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -1417,18 +1417,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -1535,7 +1535,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -1553,18 +1553,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -1671,7 +1671,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -1689,18 +1689,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -1807,7 +1807,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -1825,18 +1825,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -1944,7 +1944,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -1974,17 +1974,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -2096,7 +2096,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -2126,17 +2126,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -2248,7 +2248,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -2278,17 +2278,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -2400,7 +2400,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -2430,17 +2430,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -2552,7 +2552,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -2582,17 +2582,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -2704,7 +2704,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -2734,17 +2734,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -2856,7 +2856,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -2886,17 +2886,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -3007,7 +3007,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -3025,18 +3025,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -3143,7 +3143,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -3161,18 +3161,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -3279,7 +3279,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -3297,18 +3297,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -3415,7 +3415,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -3433,18 +3433,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -3551,7 +3551,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -3569,18 +3569,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -3687,7 +3687,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -3705,18 +3705,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -3823,7 +3823,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -3841,18 +3841,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -3960,7 +3960,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -3990,17 +3990,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -4112,7 +4112,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -4142,17 +4142,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -4264,7 +4264,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -4294,17 +4294,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -4416,7 +4416,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -4446,17 +4446,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -4568,7 +4568,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -4598,17 +4598,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -4717,7 +4717,7 @@
       },
       "subject": {
         "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -4748,16 +4748,16 @@
           "prompt_token_count": null,
           "rendered_prompt": null,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -4864,7 +4864,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -4884,9 +4884,9 @@
             "reported_by": "apr",
             "prompt_tokens": 30,
             "completion_tokens": 8,
-            "decode_rate": 55.2,
+            "decode_rate": 55.1,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 4697.62
+            "inference_ms": 4647.3
           },
           "backend": {
             "requested": "gpu",
@@ -4928,16 +4928,16 @@
           "prompt_token_count": 30,
           "rendered_prompt": "<|im_start|>user\\nWhat is 2+2? Reply with the final answer inside <answer></answer>.<|im_end|>\\n<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n",
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -5055,7 +5055,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -5077,9 +5077,9 @@
             "reported_by": "apr",
             "prompt_tokens": 42,
             "completion_tokens": 18,
-            "decode_rate": 42.5,
+            "decode_rate": 43.4,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 7198.78
+            "inference_ms": 3116.23
           },
           "backend": {
             "requested": "gpu",
@@ -5133,16 +5133,16 @@
           "prompt_token_count": 42,
           "rendered_prompt": "<|im_start|>user\\nWrite a Python function add(a, b) that returns the sum of a and b. Put only the function in a single ```python code block.<|im_end|>\\n<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n",
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -5260,7 +5260,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -5284,16 +5284,16 @@
             "<answer>4</answer>"
           ],
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -5406,7 +5406,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -5431,16 +5431,16 @@
             "You asked me to remember the number **7**.\n\n<answer>7</answer>"
           ],
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -5552,7 +5552,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -5578,16 +5578,16 @@
             "```python\ndef add(a, b):\n    return a + b\n```"
           ],
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -5702,7 +5702,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -5720,18 +5720,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -5838,7 +5838,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -5856,18 +5856,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -5974,7 +5974,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -5992,18 +5992,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -6110,7 +6110,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -6128,18 +6128,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -6246,7 +6246,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -6264,18 +6264,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -6382,7 +6382,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -6400,18 +6400,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -6518,7 +6518,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -6536,18 +6536,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -6655,7 +6655,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -6685,17 +6685,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -6807,7 +6807,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -6837,17 +6837,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -6959,7 +6959,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -6989,17 +6989,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -7111,7 +7111,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -7141,17 +7141,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -7263,7 +7263,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -7293,17 +7293,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -7415,7 +7415,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -7445,17 +7445,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -7567,7 +7567,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -7597,17 +7597,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -7718,7 +7718,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -7736,18 +7736,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -7854,7 +7854,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -7872,18 +7872,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -7990,7 +7990,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -8008,18 +8008,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -8126,7 +8126,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -8144,18 +8144,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -8262,7 +8262,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -8280,18 +8280,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -8398,7 +8398,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -8416,18 +8416,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -8534,7 +8534,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -8552,18 +8552,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -8671,7 +8671,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -8701,17 +8701,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -8820,7 +8820,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -8850,17 +8850,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -8969,7 +8969,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -8999,17 +8999,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -9118,7 +9118,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -9148,17 +9148,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -9267,7 +9267,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -9297,17 +9297,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -9413,7 +9413,7 @@
       },
       "subject": {
         "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -9444,16 +9444,16 @@
           "prompt_token_count": null,
           "rendered_prompt": null,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -9560,7 +9560,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -9580,9 +9580,9 @@
             "reported_by": "apr",
             "prompt_tokens": 30,
             "completion_tokens": 8,
-            "decode_rate": 14.2,
+            "decode_rate": 12.3,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 9975.24
+            "inference_ms": 11593.17
           },
           "backend": {
             "requested": "gpu",
@@ -9624,16 +9624,16 @@
           "prompt_token_count": 30,
           "rendered_prompt": "<|im_start|>user\\nWhat is 2+2? Reply with the final answer inside <answer></answer>.<|im_end|>\\n<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n",
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -9751,7 +9751,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -9773,9 +9773,9 @@
             "reported_by": "apr",
             "prompt_tokens": 42,
             "completion_tokens": 18,
-            "decode_rate": 26.6,
+            "decode_rate": 20.3,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 8908.87
+            "inference_ms": 14631.16
           },
           "backend": {
             "requested": "gpu",
@@ -9829,16 +9829,16 @@
           "prompt_token_count": 42,
           "rendered_prompt": "<|im_start|>user\\nWrite a Python function add(a, b) that returns the sum of a and b. Put only the function in a single ```python code block.<|im_end|>\\n<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n",
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -9956,7 +9956,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -9980,16 +9980,16 @@
             "<answer>4</answer>"
           ],
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -10102,7 +10102,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -10127,16 +10127,16 @@
             "<answer>7</answer>"
           ],
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -10251,7 +10251,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -10277,16 +10277,16 @@
             "```python\ndef add(a, b):\n    return a + b\n```"
           ],
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -10401,7 +10401,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -10419,18 +10419,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -10537,7 +10537,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -10555,18 +10555,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -10673,7 +10673,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -10691,18 +10691,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -10809,7 +10809,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -10827,18 +10827,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -10945,7 +10945,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -10963,18 +10963,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -11081,7 +11081,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -11099,18 +11099,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -11217,7 +11217,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -11235,18 +11235,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -11354,7 +11354,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -11384,17 +11384,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -11506,7 +11506,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -11536,17 +11536,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -11658,7 +11658,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -11688,17 +11688,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -11810,7 +11810,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -11840,17 +11840,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -11962,7 +11962,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -11992,17 +11992,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -12114,7 +12114,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -12144,17 +12144,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -12266,7 +12266,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -12296,17 +12296,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -12417,7 +12417,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -12435,18 +12435,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -12553,7 +12553,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -12571,18 +12571,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -12689,7 +12689,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -12707,18 +12707,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -12825,7 +12825,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -12843,18 +12843,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -12961,7 +12961,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -12979,18 +12979,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -13097,7 +13097,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -13115,18 +13115,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -13233,7 +13233,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -13251,18 +13251,18 @@
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": "apr 0.72.6 (282816174)",
+          "version": "apr 0.76.1 (0bc96f83e)",
           "not_ran_reason": "refused"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -13370,7 +13370,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -13400,17 +13400,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -13522,7 +13522,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -13552,17 +13552,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "(route-less plugin row)",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -13674,7 +13674,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -13704,17 +13704,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -13826,7 +13826,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -13856,17 +13856,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -13978,7 +13978,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -14008,17 +14008,17 @@
           },
           "backend_verified": false,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "borrowed_from_route": "POST /v1/chat/completions",
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
@@ -14127,7 +14127,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.72.6 (282816174)",
+        "apr_version": "apr 0.76.1 (0bc96f83e)",
         "under_development": false,
         "development_note": null
       },
@@ -14158,16 +14158,16 @@
           "prompt_token_count": null,
           "rendered_prompt": null,
           "correct": true,
-          "version": "apr 0.72.6 (282816174)"
+          "version": "apr 0.76.1 (0bc96f83e)"
         },
         "llama.cpp": {
           "answered": false,
           "rc": null,
-          "why": "refused: llama.cpp unresolved: no_binary_named (llama_bin rc 1)",
+          "why": "refused: llama.cpp unresolved: expired (llama_bin rc 4)",
           "answer": null,
           "reported": {},
           "correct": false,
-          "version": null,
+          "version": "version: 0.4.1-dev (build 10987, commit d1d3c3396)",
           "not_ran_reason": "refused"
         },
         "ollama": {
