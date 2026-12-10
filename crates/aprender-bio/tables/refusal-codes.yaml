@@ -570,7 +570,7 @@ codes:
     planted_defect: a directive named !x
   - code: GFF_FASTA_UNSUPPORTED
     format_or_kernel: gff3
-    exit_code: 4
+    exit_code: 12
     status: implemented
     reason: the file holds a FASTA directive, which this reader does not accept
     planted_defect: a FASTA directive after the features
@@ -1218,7 +1218,7 @@ codes:
     planted_defect: a payload that starts with BCG
   - code: BCF_VERSION
     format_or_kernel: bcf
-    exit_code: 4
+    exit_code: 15
     status: implemented
     reason: the version is not 2.1 or 2.2
     planted_defect: version 2.3
