@@ -24,7 +24,7 @@ pset() {
 # THE RULES, applied to one recorded argv file ($1). Prints each violation; returns non-zero if any rule is broken.
 # A missing call is a violation, never a pass: an empty capture must not fall through to "ok".
 check_calls() {
-  local calls="$1" line s ref="" nx_n=0 bad=0
+  local calls="$1" line s ref="" nx_n=0 tn_n=0 bad=0
   # `|| [ -n "$line" ]` keeps an unterminated last line; each nextest call is judged on its own line
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
@@ -33,6 +33,9 @@ check_calls() {
         if [ -z "$ref" ]; then ref="$s"; fi
         if [ "$s" != "$ref" ]; then echo "package set differs: [$line] names [$s], first call named [$ref]"; bad=1; fi
         ;;
+    esac
+    case "$line" in
+      "test "*"--tests --no-run"*) tn_n=$((tn_n + 1)) ;;
     esac
     case "$line" in
       "nextest run "*)
@@ -45,6 +48,7 @@ check_calls() {
   done < "$calls"
   if [ -z "$ref" ]; then echo "no compile call recorded"; bad=1; fi
   if [ "$nx_n" -eq 0 ]; then echo "nextest run call missing"; bad=1; fi
+  if [ "$tn_n" -eq 0 ]; then echo "test --tests --no-run call missing"; bad=1; fi
   if ! grep -qx 'test -p aprender-compute --lib --locked' "$calls"; then echo "compute lib test call is missing"; bad=1; fi
   return "$bad"
 }
@@ -53,7 +57,7 @@ check_calls() {
 P="$t/plan"; mkdir -p "$P" "$t/bin"
 echo SOME > "$P/mode.txt"
 cat > "$P/crates.txt" <<'EOF'
-aprender-serve direct lib test
+aprender-serve direct lib,test
 apr-cli direct bin lib
 aprender-core dep lib
 aprender-compute dep lib
@@ -127,6 +131,37 @@ if out="$(check_calls "$t/fx/two-nextest.txt")"; then no "second nextest call wi
 printf '%s\n' 'clippy -p a -p b -p compute --lib --bins --locked' 'nextest run --profile ci -p a -p b -p compute --lib --bins -E not package(aprender-compute) --locked' 'test -p aprender-compute --lib --locked' > "$t/fx/no-eol.txt"
 printf '%s' 'check -p a -p b --all-targets --locked' >> "$t/fx/no-eol.txt"
 if out="$(check_calls "$t/fx/no-eol.txt")"; then no "unterminated wrong-set last line passed"; else ok; fi
+
+# cases 8-11: pr_fast_cargo.sh must act on every row of a plan whose last line is unterminated, or whose lines end in CRLF.
+# Each plan runs the real script under the stub; the call that row owes must be recorded.
+run_plan() { # $1 name, $2 crates.txt, $3 tests.txt (printf %b escapes)
+  local d="$t/plan-$1"
+  mkdir -p "$d"; echo SOME > "$d/mode.txt"
+  printf '%b' "$2" > "$d/crates.txt"; printf '%b' "$3" > "$d/tests.txt"
+  : > "$t/calls-$1.txt"
+  CALLS="$t/calls-$1.txt" PATH="$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$d" > "$t/run-$1.log" 2>&1
+}
+expect_call() { # $1 name, $2 exact recorded line
+  if grep -qxF -- "$2" "$t/calls-$1.txt"; then ok; else no "$1: [$2] not run; recorded: $(cat "$t/calls-$1.txt")"; fi
+}
+CRATES_OK='aprender-serve direct lib,test\napr-cli direct bin lib\naprender-core dep lib\naprender-compute dep lib\n'
+TESTS_OK='aprender-serve activation_parity\n'
+COMPUTE='test -p aprender-compute --lib --locked'
+INTEG='test -p aprender-serve --test activation_parity --locked'
+
+run_plan crates-eof 'aprender-serve direct lib,test\napr-cli direct bin lib\naprender-core dep lib\naprender-compute dep lib' "$TESTS_OK" || no "crates-eof: pr_fast_cargo.sh failed"
+expect_call crates-eof "$COMPUTE"
+expect_call crates-eof "$INTEG"
+
+run_plan tests-eof "$CRATES_OK" 'aprender-serve activation_parity' || no "tests-eof: pr_fast_cargo.sh failed"
+expect_call tests-eof "$INTEG"
+
+run_plan crates-crlf 'aprender-serve direct lib,test\r\napr-cli direct bin lib\r\naprender-core dep lib\r\naprender-compute dep lib\r\n' "$TESTS_OK" || no "crates-crlf: pr_fast_cargo.sh failed"
+expect_call crates-crlf "$COMPUTE"
+expect_call crates-crlf "$INTEG"
+
+run_plan tests-crlf "$CRATES_OK" 'aprender-serve activation_parity\r\n' || no "tests-crlf: pr_fast_cargo.sh failed"
+expect_call tests-crlf "$INTEG"
 
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

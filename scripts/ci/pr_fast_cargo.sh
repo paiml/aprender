@@ -34,7 +34,9 @@ case "$mode" in
   SOME)
     all=() unit=() integ=()
     lib=0 bin=0 ulib=0 ubin=0 compute=0
-    while read -r c role kinds; do
+    # every row counts: `|| [ -n "$raw" ]` keeps an unterminated last line, and a CRLF row loses its \r before it is split
+    while IFS= read -r raw || [ -n "$raw" ]; do
+      read -r c role kinds <<< "${raw%$'\r'}" || true
       [ -n "$c" ] || continue
       all+=(-p "$c")
       case ",$kinds," in *,lib,*) lib=1 ;; esac
@@ -70,7 +72,8 @@ case "$mode" in
     if [ "${#integ[@]}" -gt 0 ] && [ ! -f "$plan/tests.txt" ]; then echo "::error::no test list in $plan" >&2; exit 1; fi
     for c in "${integ[@]+"${integ[@]}"}"; do
       targs=()
-      while read -r pc tn; do
+      while IFS= read -r raw || [ -n "$raw" ]; do
+        read -r pc tn <<< "${raw%$'\r'}" || true
         if [ "$pc" = "$c" ]; then targs+=(--test "$tn"); fi
       done < "$plan/tests.txt"
       if [ "${#targs[@]}" -eq 0 ]; then echo "skip $c: every test target needs features that are off"; else run test -p "$c" "${targs[@]}" --locked; fi
