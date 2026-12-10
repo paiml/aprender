@@ -660,15 +660,28 @@ fn load_tests_disabled() {
 // These tests run without requiring an external server
 
 mod moe_load_tests {
-    use std::{sync::Arc, thread, time::Instant};
+    use std::{
+        sync::{Arc, Mutex, MutexGuard, PoisonError},
+        thread,
+        time::Instant,
+    };
 
     use realizar::moe::{CapacityConfig, CapacityFactorRouter};
     #[cfg(feature = "server")]
     use realizar::registry::ModelRegistry;
 
-    /// One load run: 10 threads x 1000 routes. Panics unless every route succeeds.
-    /// Returns routes/sec.
-    fn run_moe_router_load() -> f64 {
+    /// Held for the whole of each load test in this module, so that no two of them run at once.
+    /// The routes/sec floor below times the router, not the 50 threads of
+    /// `test_registry_read_contention` running beside it in the same process (#8372).
+    fn one_at_a_time() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Test MOE router under concurrent routing load
+    #[test]
+    fn test_moe_router_concurrent_load() {
+        let _turn = one_at_a_time();
         let router = Arc::new(CapacityFactorRouter::new(CapacityConfig {
             capacity: 100,
             num_experts: 8,
@@ -710,37 +723,16 @@ mod moe_load_tests {
         println!("Throughput: {throughput:.0} routes/sec");
 
         assert_eq!(total_success, total_requests);
-        throughput
-    }
-
-    /// Test MOE router under concurrent routing load: every route succeeds, and the best of up
-    /// to `MAX_RUNS` runs clears the routes/sec floor.
-    ///
-    /// A busy host can only lower a wall-clock rate, so one slow run says little about the router
-    /// (#8372); a router that cannot reach the floor misses it in every run. The first run over
-    /// the floor ends the test.
-    #[test]
-    fn test_moe_router_concurrent_load() {
-        const MIN_ROUTES_PER_SEC: f64 = 100_000.0;
-        const MAX_RUNS: usize = 10;
-
-        let mut best = 0.0_f64;
-        for _ in 0..MAX_RUNS {
-            best = best.max(run_moe_router_load());
-            if best > MIN_ROUTES_PER_SEC {
-                break;
-            }
-        }
         assert!(
-            best > MIN_ROUTES_PER_SEC,
-            "Routing too slow: best of {MAX_RUNS} runs was {best:.0} routes/sec, \
-             floor {MIN_ROUTES_PER_SEC:.0}"
+            throughput > 100_000.0,
+            "Routing too slow: {throughput} routes/sec"
         );
     }
 
     /// Test MOE router with capacity overflow (stress test)
     #[test]
     fn test_moe_router_capacity_overflow() {
+        let _turn = one_at_a_time();
         let router = Arc::new(CapacityFactorRouter::new(CapacityConfig {
             capacity: 5, // Very low capacity to force fallback
             num_experts: 4,
@@ -787,6 +779,7 @@ mod moe_load_tests {
             tokenizer::BPETokenizer,
         };
 
+        let _turn = one_at_a_time();
         let registry = Arc::new(ModelRegistry::new(10));
 
         // Register a model
@@ -858,6 +851,7 @@ mod moe_load_tests {
             tokenizer::BPETokenizer,
         };
 
+        let _turn = one_at_a_time();
         let registry = Arc::new(ModelRegistry::new(100));
         let model_counter = Arc::new(AtomicUsize::new(0));
 

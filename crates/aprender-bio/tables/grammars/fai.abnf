@@ -1,0 +1,42 @@
+; fai.abnf: samtools .fai index grammar (BIO-FAI-001), APR-BIO-NB-001 Part I section 8.2.
+; Reader: crates/aprender-bio/src/fasta_index.rs, read_fai (fasta_index.rs:207-224).
+; This reader reports FaiError values, not BIO_ERR_ codes (fasta_index.rs:54-81).
+; Checked by crates/aprender-bio/src/abnf_grammar_tests.rs: every rule below has an
+; input that this grammar accepts and read_fai refuses with the named FaiError variant.
+; Layout: name, length, offset, line bases and line width, tab-separated, one line per
+; sequence (fasta_index.rs:4-8, five fields at fasta_index.rs:182-187).
+; Round-trip equivalence (BIO-RT-001): equal when all five columns are equal (the fields
+; of FaiRecord, fasta_index.rs:18-24).
+; Narrowing: this grammar writes LF after every line. The reader also accepts CRLF and
+; reads an empty input as an empty index (each tested). This grammar needs at least one
+; line.
+; Narrowing: seq-name is printable ASCII without a space. The reader refuses an empty
+; name, a name with a space and a name with a control character as MalformedRecord, and
+; accepts a name with U+00E9 (each tested).
+; Narrowing: a number is any run of ASCII digits. The reader refuses 18446744073709551616
+; as MalformedRecord (tested). The grammar accepts it.
+; A line with four fields is refused by the reader as MalformedRecord and by this grammar
+; (tested).
+;
+; semantic_rules:
+;   - id: FAI_DUPLICATE_SEQUENCE_NAME
+;     fields: seq-name
+;     predicate: unique
+;     message: the same sequence name appears on two lines
+;     fixture: two lines named chr1
+;     error: FaiError::DuplicateSequenceName (fasta_index.rs:218-220)
+;   - id: FAI_INVALID_GEOMETRY
+;     fields: length, line-bases, line-width
+;     predicate: handwritten
+;     message: a length of 0 needs line bases 0 and line width 0; otherwise line bases is above 0
+;       and line width is line bases plus 1 or plus 2
+;     fixture: length 10, line bases 5, line width 5
+;     error: FaiError::InvalidGeometry (fasta_index.rs:145-165)
+
+fai-file    = 1*fai-line
+fai-line    = seq-name HTAB length HTAB offset HTAB line-bases HTAB line-width LF
+seq-name    = 1*%x21-7E
+length      = 1*DIGIT
+offset      = 1*DIGIT
+line-bases  = 1*DIGIT
+line-width  = 1*DIGIT

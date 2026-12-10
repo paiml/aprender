@@ -664,6 +664,22 @@ fn finalize_chat_text(
     (text, finish_reason.as_str().to_string())
 }
 
+/// #6570: a reply's ids as llama.cpp counts them, read for its text and its
+/// finish. A stop token that ends `reply` is generated, so it is one of the
+/// ids and in `completion_tokens`; it is never text. Returns the ids the text
+/// is decoded from, and the budget its finish is judged against: a reply ended
+/// by a stop token is never `length`, even when that token spent the budget.
+pub(crate) fn split_stop_token<'a>(
+    reply: &'a [u32],
+    stop_tokens: &[u32],
+    max_tokens: usize,
+) -> (&'a [u32], usize) {
+    match reply.split_last() {
+        Some((last, text)) if stop_tokens.contains(last) => (text, usize::MAX),
+        _ => (reply, max_tokens),
+    }
+}
+
 /// PMAT-801: parse tool calls out of a chat completion's generated text.
 ///
 /// Returns `(message, finish_reason)` ready for the response. The ENTIRE
@@ -1148,6 +1164,7 @@ pub(crate) fn true_streaming_sse_response(
         metrics,
         start,
         max_tokens,
+        Vec::new(),
         prompt_tokens,
         timings_rx,
         stops,
@@ -1159,6 +1176,10 @@ pub(crate) fn true_streaming_sse_response(
 /// [`true_streaming_sse_response`] whose chunks carry the tokens' logprobs
 /// (#4971): `logprobs` holds each token's entry until a chunk carries text,
 /// and the terminal chunk carries whatever is still held.
+///
+/// #6570: a token of `stop_tokens` is counted and its logprobs go out, but its
+/// text does not, and the stream ends `stop`. Empty when the backend holds its
+/// stop token back.
 // serde_json::json!() uses infallible unwrap
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn live_sse_response(
@@ -1169,6 +1190,7 @@ pub(crate) fn live_sse_response(
     metrics: Arc<crate::metrics::MetricsCollector>,
     start: Instant,
     max_tokens: usize,
+    stop_tokens: Vec<u32>,
     prompt_tokens: usize,
     timings_rx: Option<tokio::sync::oneshot::Receiver<super::PhaseTimings>>,
     stops: Option<&[String]>,
@@ -1180,6 +1202,7 @@ pub(crate) fn live_sse_response(
 
     let token_stream = ReceiverStream::new(rx);
     let mut completion_tokens = 0usize;
+    let mut ended_on_stop_token = false;
     // aprender#4340: chat stop markers and the request's `stop` never reach a delta.
     let mut filter = ChatStopFilter::new(stops);
     // #4918: after the stop filter, a tool call is held off the content deltas.
@@ -1215,6 +1238,10 @@ pub(crate) fn live_sse_response(
                         }
                         break;
                     }
+                    if stop_tokens.contains(&token_id) {
+                        ended_on_stop_token = true;
+                        continue;
+                    }
                     // The token is still counted after a stop: the engine
                     // generated it. Draining (not breaking) keeps a stop from
                     // being recorded as an abandoned stream.
@@ -1240,8 +1267,10 @@ pub(crate) fn live_sse_response(
         }
         let tail = tail_deltas(&mut utf8, &tokenizer, &mut filter);
         // #2375(6): a token stream that delivered the whole budget was cut off at
-        // `max_tokens`; anything shorter ended on a stop/EOS token.
-        let generated = FinishReason::from_generation(filter.stopped(), completion_tokens, max_tokens);
+        // `max_tokens`; anything shorter ended on a stop/EOS token. #6570: so did
+        // one whose last token of the budget was a stop token.
+        let stopped = filter.stopped() || ended_on_stop_token;
+        let generated = FinishReason::from_generation(stopped, completion_tokens, max_tokens);
         let LiveTail { content, calls, finish } =
             live_tail_events(tail, detector, generated, &request_id, &model_name);
         for evt in content {
@@ -2110,5 +2139,89 @@ mod tokenize_chat_prompt_4711 {
             got, want,
             "the ids are not the encoding of the rendered prompt"
         );
+    }
+}
+
+/// #6570: the stop token of a reply, on any host (no model file).
+#[cfg(test)]
+mod stop_token_6570_tests {
+    use super::*;
+
+    /// Reply ids, stop tokens, then the text ids and the finish at budget 3.
+    #[test]
+    fn a_reply_is_split_from_its_stop_token() {
+        type Row = (&'static [u32], &'static [u32], &'static [u32], &'static str);
+        let rows: [Row; 7] = [
+            (&[5, 9], &[9], &[5], "stop"),
+            (&[5, 6, 9], &[8, 9], &[5, 6], "stop"),
+            (&[9], &[9], &[], "stop"),
+            (&[5, 6, 7], &[9], &[5, 6, 7], "length"),
+            (&[5, 9, 7], &[9], &[5, 9, 7], "length"),
+            (&[5, 6, 9], &[], &[5, 6, 9], "length"),
+            (&[], &[9], &[], "stop"),
+        ];
+        for (reply, stops, text, finish) in rows {
+            let (ids, budget) = split_stop_token(reply, stops, 3);
+            assert_eq!(ids, text, "{reply:?} / {stops:?}");
+            let got = FinishReason::from_generation(false, reply.len(), budget);
+            assert_eq!(got.as_str(), finish, "{reply:?} / {stops:?}");
+        }
+    }
+
+    /// `ids` streamed as a reply of at most `max_tokens` whose stop token is 2:
+    /// the text, the count and the finish. Token 2 is spelled like any other,
+    /// so a stop token is told by its id, not by its text.
+    async fn stream(ids: &[u32], max_tokens: usize) -> (String, u64, String) {
+        let vocab = ["a", "b", "END"].map(str::to_string).to_vec();
+        let tokenizer = BPETokenizer::new(vocab, vec![], "a").expect("tokenizer");
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        for id in ids {
+            tx.send(Ok(*id)).await.expect("send");
+        }
+        drop(tx);
+        let response = live_sse_response(
+            rx,
+            Arc::new(tokenizer),
+            "id".to_string(),
+            "m".to_string(),
+            Arc::new(crate::metrics::MetricsCollector::new()),
+            Instant::now(),
+            max_tokens,
+            vec![2],
+            1,
+            None,
+            None,
+            None,
+            None,
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let (mut text, mut count, mut finish) = (String::new(), 0, String::new());
+        for data in String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+        {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else {
+                continue;
+            };
+            let choice = &v["choices"][0];
+            text.push_str(choice["delta"]["content"].as_str().unwrap_or_default());
+            count = v["usage"]["completion_tokens"].as_u64().unwrap_or(count);
+            if let Some(f) = choice["finish_reason"].as_str() {
+                finish = f.to_string();
+            }
+        }
+        (text, count, finish)
+    }
+
+    #[tokio::test]
+    async fn a_streamed_stop_token_is_counted_and_never_text() {
+        let want = |text: &str, n, finish: &str| (text.to_string(), n, finish.to_string());
+        assert_eq!(stream(&[0, 1, 2], 8).await, want("ab", 3, "stop"));
+        // The stop token is exactly the last token of the budget.
+        assert_eq!(stream(&[0, 1, 2], 3).await, want("ab", 3, "stop"));
+        assert_eq!(stream(&[0, 1, 0], 3).await, want("aba", 3, "length"));
+        assert_eq!(stream(&[2], 1).await, want("", 1, "stop"));
     }
 }

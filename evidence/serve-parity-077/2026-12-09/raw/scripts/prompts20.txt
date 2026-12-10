@@ -1,0 +1,20 @@
+What is the capital of France?
+List the first ten prime numbers.
+Write a Rust function that reverses a string.
+Explain what a hash map is in two sentences.
+Translate "good morning, my friend" into Spanish.
+What is 17 multiplied by 23?
+Name three moons of Jupiter.
+Write a haiku about autumn rain.
+What does the SQL keyword GROUP BY do?
+Summarize the plot of Romeo and Juliet in one paragraph.
+Convert 100 degrees Fahrenheit to Celsius.
+Who wrote the novel Frankenstein, and in which year was it published?
+Give a JSON object with keys name, age and city for a fictional person.
+What is the difference between TCP and UDP?
+Complete the sequence: 2, 4, 8, 16,
+日本の首都はどこですか?
+Write a bash one-liner that counts the lines in every .txt file.
+Why is the sky blue?
+Reply with exactly the word TANGERINE and nothing else.
+Define the term "eigenvalue" for a first-year student.
