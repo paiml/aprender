@@ -11,6 +11,39 @@ pass=0 fail=0
 ok() { pass=$((pass + 1)); }
 no() { fail=$((fail + 1)); echo "FAIL $*"; }
 
+# package set of a cargo line: the sorted -p names
+pset() {
+  local w prev="" out=""
+  for w in $1; do
+    if [ "$prev" = -p ]; then out="$out $w"; fi
+    prev="$w"
+  done
+  printf '%s\n' $out | LC_ALL=C sort -u | paste -sd' '
+}
+
+# THE RULES, applied to one recorded argv file ($1). Prints each violation; returns non-zero if any rule is broken.
+# A missing call is a violation, never a pass: an empty capture must not fall through to "ok".
+check_calls() {
+  local calls="$1" line s ref="" nx="" bad=0
+  while IFS= read -r line; do
+    case "$line" in
+      "clippy "*|"check "*|"nextest run "*|"test "*--no-run*)
+        s="$(pset "$line")"
+        if [ -z "$ref" ]; then ref="$s"; fi
+        if [ "$s" != "$ref" ]; then echo "package set differs: [$line] names [$s], first call named [$ref]"; bad=1; fi
+        ;;
+    esac
+  done < "$calls"
+  if [ -z "$ref" ]; then echo "no compile call recorded"; bad=1; fi
+  nx="$(grep '^nextest run ' "$calls" || true)"
+  if [ -z "$nx" ]; then echo "nextest run call missing"; bad=1; fi
+  if [ -n "$nx" ] && ! grep -q "not package(aprender-compute)" <<< "$nx"; then
+    echo "nextest call runs aprender-compute tests and the separate compute call runs them again"; bad=1
+  fi
+  if ! grep -qx 'test -p aprender-compute --lib --locked' "$calls"; then echo "compute lib test call is missing"; bad=1; fi
+  return "$bad"
+}
+
 # plan: SOME over four packages; aprender-compute is a dependency-only crate, as in the real workspace
 P="$t/plan"; mkdir -p "$P" "$t/bin"
 echo SOME > "$P/mode.txt"
@@ -31,33 +64,48 @@ chmod +x "$t/bin/cargo"
 export CALLS="$t/calls.txt"; : > "$CALLS"
 PATH="$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$P" > "$t/run.log" 2>&1 || { no "pr_fast_cargo.sh failed under the stub: $(tail -n 5 "$t/run.log")"; }
 
-# package set of the calls that compile the shared dependency graph (clippy, check, nextest, test --no-run)
-pset() { # line -> sorted -p names
-  local w prev="" out=""
-  for w in $1; do
-    if [ "$prev" = -p ]; then out="$out $w"; fi
-    prev="$w"
-  done
-  printf '%s\n' $out | LC_ALL=C sort -u | paste -sd' '
-}
-ref=""
-while IFS= read -r line; do
-  case "$line" in
-    "clippy "*|"check "*|"nextest run "*|"test "*--no-run*)
-      s="$(pset "$line")"
-      if [ -z "$ref" ]; then ref="$s"; fi
-      if [ "$s" = "$ref" ]; then ok; else no "package set differs: [$line] names [$s], first call named [$ref]"; fi
-      ;;
-  esac
-done < "$CALLS"
-[ -n "$ref" ] || no "no compile call recorded: $(cat "$CALLS")"
+# case 1: the real recording obeys every rule
+if out="$(check_calls "$CALLS")"; then ok; else no "real recording: $out"; fi
 
-# the nextest call must not run aprender-compute's tests (its own call does), so the filter is in the same call
-nx="$(grep '^nextest run ' "$CALLS" || true)"
-if [ -n "$nx" ] && ! grep -q "not package(aprender-compute)" <<< "$nx"; then
-  no "nextest call runs aprender-compute tests and the separate compute call runs them again"
-else ok; fi
-grep -qx 'test -p aprender-compute --lib --locked' "$CALLS" && ok || no "compute lib test call is missing"
+# case 2: the control fixture (nextest named, filter present, same package set) passes
+mkdir -p "$t/fx"
+cat > "$t/fx/good.txt" <<'EOF'
+clippy -p a -p b -p compute --lib --bins --locked -- -D warnings
+nextest run --profile ci -p a -p b -p compute --lib --bins -E not package(aprender-compute) --locked --no-tests=pass
+test -p aprender-compute --lib --locked
+check -p a -p b -p compute --all-targets --locked
+test -p a -p b -p compute --tests --no-run --locked
+EOF
+if out="$(check_calls "$t/fx/good.txt")"; then ok; else no "control fixture should pass: $out"; fi
+
+# case 3: nextest line dropped entirely must FAIL (the empty-capture defect passed this as ok)
+cat > "$t/fx/no-nextest.txt" <<'EOF'
+clippy -p a -p b -p compute --lib --bins --locked -- -D warnings
+test -p aprender-compute --lib --locked
+check -p a -p b -p compute --all-targets --locked
+test -p a -p b -p compute --tests --no-run --locked
+EOF
+if out="$(check_calls "$t/fx/no-nextest.txt")"; then no "dropped nextest line passed the parity check"; else ok; fi
+
+# case 4: nextest without the compute filter must FAIL
+cat > "$t/fx/no-filter.txt" <<'EOF'
+clippy -p a -p b -p compute --lib --bins --locked -- -D warnings
+nextest run --profile ci -p a -p b -p compute --lib --bins --locked --no-tests=pass
+test -p aprender-compute --lib --locked
+check -p a -p b -p compute --all-targets --locked
+test -p a -p b -p compute --tests --no-run --locked
+EOF
+if out="$(check_calls "$t/fx/no-filter.txt")"; then no "nextest without the compute filter passed"; else ok; fi
+
+# case 5: one call names a different package set must FAIL
+cat > "$t/fx/skewed.txt" <<'EOF'
+clippy -p a -p b -p compute --lib --bins --locked -- -D warnings
+nextest run --profile ci -p a -p b -p compute --lib --bins -E not package(aprender-compute) --locked --no-tests=pass
+test -p aprender-compute --lib --locked
+check -p a -p b --all-targets --locked
+test -p a -p b -p compute --tests --no-run --locked
+EOF
+if out="$(check_calls "$t/fx/skewed.txt")"; then no "skewed package set passed"; else ok; fi
 
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
