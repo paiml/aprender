@@ -146,8 +146,7 @@ fn spawn_streaming_generate(
         );
         match result {
             Ok((turn, decode_ended)) => {
-                let _ =
-                    timing_tx.send(crate::api::PhaseTimings::from_turn(&turn, decode_ended));
+                let _ = timing_tx.send(crate::api::PhaseTimings::from_turn(&turn, decode_ended));
             },
             Err(e) => {
                 let _ = tx.blocking_send(Err(e));
