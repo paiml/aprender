@@ -23,6 +23,10 @@ IFS= read -r mode < "$plan/mode.txt"
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }
 # strip_row RAW: REPLY = RAW without any trailing carriage returns (a CRLF file may end `\r\r\n` after an editor)
 strip_row() { REPLY="$1"; while [ "${REPLY%$'\r'}" != "$REPLY" ]; do REPLY="${REPLY%$'\r'}"; done; }
+# every field of every plan row is validated against a whitelist before any cargo call; anything else fails closed
+plan_fail() { echo "::error::$plan/$1 line $2: $3" >&2; exit 1; }
+name_ok() { [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]]; }                          # a cargo package or target name
+kinds_ok() { [[ "$1" =~ ^(lib|bin|test)(,(lib|bin|test))*$ ]]; }        # comma-joined, no empty token, no CR
 gpu=(--exclude aprender-gpu --exclude aprender-cuda-edge)
 case "$mode" in
   NONE) echo "pr-fast cargo: nothing to compile" ;;
@@ -36,16 +40,18 @@ case "$mode" in
   SOME)
     all=() unit=() integ=()
     lib=0 bin=0 ulib=0 ubin=0 compute=0
-    # every row counts: `|| [ -n "$raw" ]` keeps an unterminated last line; strip_row drops every trailing \r. A row
-    # this loop cannot read (unknown role, no kinds) fails closed with its file and line, never a silent drop.
+    # every row counts: `|| [ -n "$raw" ]` keeps an unterminated last line; strip_row drops every trailing \r; every
+    # field is checked (plan_fail names file and line). Format: "<package> direct|dep <lib,bin,test>", planner-written.
     lineno=0
     while IFS= read -r raw || [ -n "$raw" ]; do
       lineno=$((lineno + 1))
       strip_row "$raw"
-      read -r c role kinds <<< "$REPLY" || true
-      [ -n "$c" ] || continue
-      case "$role" in direct|dep) ;; *) echo "::error::$plan/crates.txt line $lineno: unknown role '$role'" >&2; exit 1 ;; esac
-      [ -n "$kinds" ] || { echo "::error::$plan/crates.txt line $lineno: no kinds for $c" >&2; exit 1; }
+      [ -n "$REPLY" ] || continue   # a blank line holds no row (the planner never writes one)
+      read -r c role kinds extra <<< "$REPLY" || true
+      name_ok "$c" || plan_fail crates.txt "$lineno" "bad package name '$c'"
+      case "$role" in direct|dep) ;; *) plan_fail crates.txt "$lineno" "unknown role '$role'" ;; esac
+      kinds_ok "$kinds" || plan_fail crates.txt "$lineno" "kinds '$kinds' are not comma-joined lib|bin|test"
+      [ -z "$extra" ] || plan_fail crates.txt "$lineno" "extra field '$extra' (kinds are one comma-joined field)"
       all+=(-p "$c")
       case ",$kinds," in *,lib,*) lib=1 ;; esac
       case ",$kinds," in *,bin,*) bin=1 ;; esac
@@ -59,6 +65,22 @@ case "$mode" in
       if [ "$role" = direct ]; then case ",$kinds," in *,test,*) integ+=("$c") ;; esac; fi
     done < "$plan/crates.txt"
     [ "${#all[@]}" -gt 0 ] || { echo "::error::mode SOME with no package" >&2; exit 1; }
+    # tests.txt is read once, whole, before any cargo call: every row is "<package> <test>" and is validated even when
+    # no crate needs an integration test
+    tests_c=() tests_t=()
+    if [ -e "$plan/tests.txt" ]; then
+      lineno=0
+      while IFS= read -r raw || [ -n "$raw" ]; do
+        lineno=$((lineno + 1))
+        strip_row "$raw"
+        [ -n "$REPLY" ] || continue   # a blank line holds no row
+        read -r pc tn extra <<< "$REPLY" || true
+        name_ok "$pc" || plan_fail tests.txt "$lineno" "bad package name '$pc'"
+        name_ok "$tn" || plan_fail tests.txt "$lineno" "bad test name '$tn'"
+        [ -z "$extra" ] || plan_fail tests.txt "$lineno" "extra field '$extra'"
+        tests_c+=("$pc") tests_t+=("$tn")
+      done < "$plan/tests.txt"
+    fi
     targets=() utargets=()
     [ "$lib" = 0 ] || targets+=(--lib)
     [ "$bin" = 0 ] || targets+=(--bins)
@@ -80,15 +102,9 @@ case "$mode" in
     if [ "${#integ[@]}" -gt 0 ] && [ ! -f "$plan/tests.txt" ]; then echo "::error::no test list in $plan" >&2; exit 1; fi
     for c in "${integ[@]+"${integ[@]}"}"; do
       targs=()
-      lineno=0
-      while IFS= read -r raw || [ -n "$raw" ]; do
-        lineno=$((lineno + 1))
-        strip_row "$raw"
-        read -r pc tn <<< "$REPLY" || true
-        [ -n "$pc" ] || continue
-        [ -n "$tn" ] || { echo "::error::$plan/tests.txt line $lineno: no test name for $pc" >&2; exit 1; }
-        if [ "$pc" = "$c" ]; then targs+=(--test "$tn"); fi
-      done < "$plan/tests.txt"
+      for i in "${!tests_c[@]}"; do
+        if [ "${tests_c[$i]}" = "$c" ]; then targs+=(--test "${tests_t[$i]}"); fi
+      done
       if [ "${#targs[@]}" -eq 0 ]; then echo "skip $c: every test target needs features that are off"; else run test -p "$c" "${targs[@]}" --locked; fi
     done
     ;;

@@ -58,7 +58,7 @@ P="$t/plan"; mkdir -p "$P" "$t/bin"
 echo SOME > "$P/mode.txt"
 cat > "$P/crates.txt" <<'EOF'
 aprender-serve direct lib,test
-apr-cli direct bin lib
+apr-cli direct bin,lib
 aprender-core dep lib
 aprender-compute dep lib
 EOF
@@ -144,19 +144,19 @@ run_plan() { # $1 name, $2 crates.txt, $3 tests.txt (printf %b escapes)
 expect_call() { # $1 name, $2 exact recorded line
   if grep -qxF -- "$2" "$t/calls-$1.txt"; then ok; else no "$1: [$2] not run; recorded: $(cat "$t/calls-$1.txt")"; fi
 }
-CRATES_OK='aprender-serve direct lib,test\napr-cli direct bin lib\naprender-core dep lib\naprender-compute dep lib\n'
+CRATES_OK='aprender-serve direct lib,test\napr-cli direct bin,lib\naprender-core dep lib\naprender-compute dep lib\n'
 TESTS_OK='aprender-serve activation_parity\n'
 COMPUTE='test -p aprender-compute --lib --locked'
 INTEG='test -p aprender-serve --test activation_parity --locked'
 
-run_plan crates-eof 'aprender-serve direct lib,test\napr-cli direct bin lib\naprender-core dep lib\naprender-compute dep lib' "$TESTS_OK" || no "crates-eof: pr_fast_cargo.sh failed"
+run_plan crates-eof 'aprender-serve direct lib,test\napr-cli direct bin,lib\naprender-core dep lib\naprender-compute dep lib' "$TESTS_OK" || no "crates-eof: pr_fast_cargo.sh failed"
 expect_call crates-eof "$COMPUTE"
 expect_call crates-eof "$INTEG"
 
 run_plan tests-eof "$CRATES_OK" 'aprender-serve activation_parity' || no "tests-eof: pr_fast_cargo.sh failed"
 expect_call tests-eof "$INTEG"
 
-run_plan crates-crlf 'aprender-serve direct lib,test\r\napr-cli direct bin lib\r\naprender-core dep lib\r\naprender-compute dep lib\r\n' "$TESTS_OK" || no "crates-crlf: pr_fast_cargo.sh failed"
+run_plan crates-crlf 'aprender-serve direct lib,test\r\napr-cli direct bin,lib\r\naprender-core dep lib\r\naprender-compute dep lib\r\n' "$TESTS_OK" || no "crates-crlf: pr_fast_cargo.sh failed"
 expect_call crates-crlf "$COMPUTE"
 expect_call crates-crlf "$INTEG"
 
@@ -180,6 +180,22 @@ if run_plan tests-unparsable "$CRATES_OK" 'aprender-serve\n'; then
   no "unparsable tests.txt row exited 0"
 elif grep -qF 'tests.txt line 1:' "$t/run-tests-unparsable.log"; then ok
 else no "unparsable tests.txt row: exit was non-zero but the log does not name tests.txt line 1: $(cat "$t/run-tests-unparsable.log")"; fi
+
+# cases 16-23: every field of every row is whitelisted; a row outside the planner's shape fails closed, naming file and line.
+reject() { # $1 name, $2 crates.txt, $3 tests.txt, $4 the file the message must name
+  if run_plan "$1" "$2" "$3"; then no "$1: exited 0; a row the script cannot read must fail closed"
+  elif grep -qF "$4 line" "$t/run-$1.log"; then ok
+  else no "$1: exit non-zero but the log does not name $4 line: $(cat "$t/run-$1.log")"; fi
+}
+REST_OK='apr-cli direct bin,lib\naprender-core dep lib\naprender-compute dep lib\n'
+reject crates-tests-typo "aprender-serve direct lib,tests\n$REST_OK" "$TESTS_OK" crates.txt
+reject crates-cr-in-kinds "aprender-serve direct lib\r,test\n$REST_OK" "$TESTS_OK" crates.txt
+reject crates-empty-token "aprender-serve direct lib,,test\n$REST_OK" "$TESTS_OK" crates.txt
+reject crates-no-kinds "aprender-serve direct\n$REST_OK" "$TESTS_OK" crates.txt
+# the old space-separated shape (`lib test`) is NOT accepted by design: the planner writes one comma-joined field
+reject crates-space-kinds "aprender-serve direct lib test\n$REST_OK" "$TESTS_OK" crates.txt
+reject tests-space "$CRATES_OK" 'aprender-serve activation parity\n' tests.txt
+reject tests-bad-name "$CRATES_OK" 'aprender-serve act;ivation\n' tests.txt
 
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
