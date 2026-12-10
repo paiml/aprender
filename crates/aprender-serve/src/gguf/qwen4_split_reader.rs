@@ -17,15 +17,16 @@
 //!
 //! [`Qwen4SplitReader::open`] checks the generic `gguf-split` framing (`split.no`,
 //! `split.count`, `split.tensors.count`, no tensor name in two shards). It does not need a
-//! qwen4exp header, so it works on any split set. This module is the generic reader only: it
-//! makes no claim about the canonical Qwen4-35B-A3B profile, the 32K context bound or the
-//! LAYOUT-001 shape contract. Those gates return with the Qwen4 open entry point once the
-//! split-set validator accepts the profile's tensors.
+//! qwen4exp header, so it works on any split set, and it makes no claim about the canonical
+//! Qwen4-35B-A3B profile. [`open_qwen4_a3b`] is the Qwen4 entry point: it adds the split-set
+//! validator, the A3B profile gate and the 32K context bound, and leaves the MTP tensors out
+//! of the index.
 //!
-//! The reader is safe Rust throughout. It makes no GPU, forward-pass or MTP claim.
+//! The reader is safe Rust throughout. It makes no GPU or forward-pass claim, and it does not
+//! enable MTP.
 
 use super::ggml_type_table;
-use super::qwen4exp_load::refuse_non_text_file;
+use super::qwen4exp_load::{plan_qwen4exp_split_load, refuse_non_text_file, verify_qwen4_a3b_gguf};
 use super::types::{
     GGUFModel, GGUFValue, TensorInfo, GGUF_MAGIC, GGUF_VERSION_V2, GGUF_VERSION_V3,
 };
@@ -258,6 +259,54 @@ impl Qwen4SplitReader {
             .map_err(|e| io_refuse("short or failed read from", path, &e))?;
         Ok(buf)
     }
+}
+
+/// Open a split set as the canonical Qwen4-35B-A3B model at `ctx` tokens, from headers only.
+///
+/// Refusals, in order: a `ctx` outside the validator's bound (`QWEN4-CTX-REFUSED`, checked
+/// before any shard is read), then everything [`Qwen4SplitReader::open`] refuses, then the
+/// load plan ([`plan_qwen4exp_split_load`], which runs the split-set validator and checks
+/// every tensor's alignment and bounds), then the A3B header gate
+/// ([`verify_qwen4_a3b_gguf`]) over shard 0's metadata with every shard's tensors.
+///
+/// MTP tensors are validated and skipped, not refused: the plan checks each one, and the
+/// returned reader does not index them, so their payload cannot be read through it. A set
+/// with no MTP tensor is not the canonical A3B profile and is refused by the header gate.
+///
+/// # Errors
+///
+/// Every refusal of [`Qwen4SplitReader::open`], plus `QWEN4-CTX-REFUSED` for a `ctx` outside
+/// `1..=32768`, a split set the validator rejects, a tensor (MTP included) at a misaligned
+/// offset, and a header that is not the canonical A3B profile (`QWEN4-CONFIG-MISMATCH`).
+pub fn open_qwen4_a3b(shard_paths: &[impl AsRef<Path>], ctx: usize) -> Result<Qwen4SplitReader> {
+    crate::qwen4_exp::check_context(ctx).map_err(refuse)?;
+    let (paths, lens, models) = unzip_shards(read_shards(shard_paths)?);
+    check_framing(&models)?;
+    let mut tensors = index_tensors(&lens, &models)?;
+    let plan = plan_qwen4exp_split_load(&models, &lens)?;
+    let merged = merged_header(&models)?;
+    verify_qwen4_a3b_gguf(&merged, u64::try_from(ctx).unwrap_or(u64::MAX))?;
+    for skipped in &plan.skipped_mtp {
+        tensors.remove(&skipped.name);
+    }
+    Ok(Qwen4SplitReader {
+        shard_paths: paths,
+        shard_file_lens: lens,
+        tensors,
+    })
+}
+
+/// Shard 0's header with the tensors of every shard, for the whole-model header gate.
+fn merged_header(models: &[GGUFModel]) -> Result<GGUFModel> {
+    let mut merged = models
+        .first()
+        .ok_or_else(|| refuse("no shard paths given"))?
+        .clone();
+    merged.tensors = models
+        .iter()
+        .flat_map(|m| m.tensors.iter().cloned())
+        .collect();
+    Ok(merged)
 }
 
 /// Read the header of every shard, in the order given.
@@ -696,6 +745,268 @@ mod tests {
             }],
         );
         (p0, p1, d0, d1)
+    }
+
+    #[test]
+    fn open_qwen4_a3b_refuses_ctx_outside_the_bound_before_reading_a_shard() {
+        // The path does not exist: a context refusal must come before any shard is opened.
+        let missing = [PathBuf::from("/nonexistent/qwen4-split-ctx.gguf")];
+        for bad in [0usize, 32_769] {
+            let msg = open_qwen4_a3b(&missing, bad)
+                .expect_err("ctx outside 1..=32768 refused")
+                .to_string();
+            assert!(msg.contains("QWEN4-CTX-REFUSED"), "{msg}");
+            assert!(!msg.contains("nonexistent"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn open_qwen4_a3b_refuses_a_missing_shard_by_path() {
+        let dir = TempDir::new("a3b-missing");
+        let (p0, _, _, _) = write_two_shards(&dir);
+        let gone = dir.file("never-written.gguf");
+        let msg = open_qwen4_a3b(&[p0, gone], 2048)
+            .expect_err("missing shard refused")
+            .to_string();
+        assert!(msg.contains("never-written.gguf"), "{msg}");
+        assert!(msg.contains("No such file"), "{msg}");
+    }
+
+    #[test]
+    fn open_qwen4_a3b_refuses_shards_given_out_of_split_order() {
+        let dir = TempDir::new("a3b-order");
+        let (p0, p1, _, _) = write_two_shards(&dir);
+        let msg = open_qwen4_a3b(&[p1, p0], 2048)
+            .expect_err("out-of-order refused")
+            .to_string();
+        assert!(
+            msg.contains("shard at position 0 declares split.no 1"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn open_qwen4_a3b_refuses_a_tensor_present_in_two_shards_by_name() {
+        let dir = TempDir::new("a3b-dup");
+        let p0 = dir.file("s0.gguf");
+        let p1 = dir.file("s1.gguf");
+        write_shard(
+            &p0,
+            0,
+            2,
+            3,
+            &[
+                Spec {
+                    name: "a.f32",
+                    qtype: 0,
+                    dims: vec![4],
+                    data: pattern(1, 16),
+                },
+                Spec {
+                    name: "b.f32",
+                    qtype: 0,
+                    dims: vec![4],
+                    data: pattern(2, 16),
+                },
+            ],
+        );
+        write_shard(
+            &p1,
+            1,
+            2,
+            3,
+            &[Spec {
+                name: "a.f32",
+                qtype: 0,
+                dims: vec![4],
+                data: pattern(9, 16),
+            }],
+        );
+        let msg = open_qwen4_a3b(&[p0, p1], 2048)
+            .expect_err("cross-shard duplicate refused")
+            .to_string();
+        assert!(msg.contains("a.f32"), "{msg}");
+        assert!(msg.contains("more than one shard"), "{msg}");
+    }
+
+    /// Write one fixture shard: its header bytes, then a sparse extension (`File::set_len`) to
+    /// the end of its last tensor. The payload is sparse and never read; the length check in
+    /// `locate_tensor` only needs the file to be long enough.
+    fn write_sparse_shard(path: &Path, fixture: &crate::gguf::qwen4exp_load::tests::Fixture) {
+        let bytes = fixture.bytes();
+        let model = GGUFModel::from_bytes(&bytes).expect("fixture header parses");
+        let data_start = u64::try_from(model.tensor_data_start).expect("data start");
+        let end = model
+            .tensors
+            .iter()
+            .map(|t| {
+                let len = tensor_byte_len(t.qtype, &t.dims).expect("fixture tensor length");
+                data_start + t.offset + len
+            })
+            .max()
+            .expect("fixture has tensors");
+        fs::write(path, &bytes).expect("write shard header");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open shard")
+            .set_len(end)
+            .expect("extend payload sparsely");
+    }
+
+    /// The canonical synthetic A3B two-shard layout (with MTP) opens through `open_qwen4_a3b`
+    /// at 4096 tokens. The index places a trunk tensor in shard 0 and the engram tensor in
+    /// shard 1, and holds none of the 30 MTP tensors (`blk.40.*`) that the generic open does
+    /// index from the same files. The payload is sparse and never read.
+    #[test]
+    fn open_qwen4_a3b_happy_path_indexes_the_canonical_synthetic_split() {
+        let (s0, s1) = crate::gguf::qwen4exp_load::tests::synthetic_a3b_two_shard_layout(true);
+        let dir = TempDir::new("a3b-happy");
+        let p0 = dir.file("split-00001-of-00002.gguf");
+        let p1 = dir.file("split-00002-of-00002.gguf");
+        write_sparse_shard(&p0, &s0);
+        write_sparse_shard(&p1, &s1);
+        let engram_name = GGUFModel::from_bytes(&s1.bytes())
+            .expect("shard 1 parses")
+            .tensors
+            .first()
+            .expect("shard 1 holds the engram tensor")
+            .name
+            .clone();
+        let is_mtp = |n: &&str| n.starts_with("blk.40.");
+        let generic = Qwen4SplitReader::open(&[&p0, &p1]).expect("generic open");
+        assert_eq!(generic.tensor_count(), 912);
+        assert_eq!(generic.tensor_names().filter(is_mtp).count(), 30);
+
+        let r = open_qwen4_a3b(&[p0, p1], 4096).expect("canonical A3B split opens");
+        assert_eq!(r.shard_count(), 2);
+        assert_eq!(r.tensor_count(), 912 - 30);
+        let mtp: Vec<&str> = r.tensor_names().filter(is_mtp).collect();
+        assert!(mtp.is_empty(), "MTP tensors indexed: {mtp:?}");
+        let msg = r
+            .read_tensor_bytes("blk.40.nextn.eh_proj.weight")
+            .expect_err("a skipped MTP tensor is not readable")
+            .to_string();
+        assert!(
+            msg.contains("no tensor named blk.40.nextn.eh_proj.weight"),
+            "{msg}"
+        );
+        let trunk = r.locate("token_embd.weight").expect("trunk tensor indexed");
+        assert_eq!(trunk.shard_index, 0);
+        let engram = r.locate(&engram_name).expect("engram tensor indexed");
+        assert_eq!(engram.shard_index, 1);
+    }
+
+    /// Write the synthetic A3B split (sparse payload) into `dir` and return its shard paths.
+    fn write_a3b_split(dir: &TempDir, include_mtp: bool) -> [PathBuf; 2] {
+        let (s0, s1) =
+            crate::gguf::qwen4exp_load::tests::synthetic_a3b_two_shard_layout(include_mtp);
+        let p0 = dir.file("split-00001-of-00002.gguf");
+        let p1 = dir.file("split-00002-of-00002.gguf");
+        write_sparse_shard(&p0, &s0);
+        write_sparse_shard(&p1, &s1);
+        [p0, p1]
+    }
+
+    /// Overwrite `new.len()` bytes of `path` at `skip` bytes past the end of the first
+    /// occurrence of `name` in its first 1 MiB (a negative `skip` edits the name itself).
+    fn patch_after_name(path: &Path, name: &str, skip: i64, new: &[u8]) {
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .expect("open shard");
+        let head = read_prefix(&mut file, path, 1 << 20).expect("read header");
+        let at = head
+            .windows(name.len())
+            .position(|w| w == name.as_bytes())
+            .expect("name is in the header");
+        let end = i64::try_from(at + name.len()).expect("fits");
+        file.seek(SeekFrom::Start(u64::try_from(end + skip).expect("in file")))
+            .expect("seek");
+        std::io::Write::write_all(&mut file, new).expect("patch");
+    }
+
+    #[test]
+    fn open_qwen4_a3b_accepts_both_ends_of_the_ctx_bound() {
+        let dir = TempDir::new("a3b-ctx-ends");
+        let paths = write_a3b_split(&dir, true);
+        for ctx in [1usize, 32_768] {
+            let r = open_qwen4_a3b(&paths, ctx).expect("ctx in 1..=32768 opens");
+            assert_eq!(r.shard_count(), 2, "ctx {ctx}");
+        }
+    }
+
+    #[test]
+    fn open_qwen4_a3b_refuses_a_non_canonical_header_by_key() {
+        // Without its MTP layer the set is a valid split but not the A3B profile.
+        let dir = TempDir::new("a3b-noncanon");
+        let msg = open_qwen4_a3b(&write_a3b_split(&dir, false), 4096)
+            .expect_err("non-canonical header refused")
+            .to_string();
+        assert!(msg.contains("QWEN4-CONFIG-MISMATCH"), "{msg}");
+        assert!(msg.contains("mtp_num_hidden_layers"), "{msg}");
+    }
+
+    /// Skipped is not unchecked: a bad MTP tensor still refuses the open, by name.
+    #[test]
+    fn open_qwen4_a3b_refuses_a_bad_mtp_tensor_by_name() {
+        const MTP: &str = "blk.40.nextn.enorm.weight";
+        const RENAMED: &str = "blk.40.nextn.xnorm.weight";
+        // After the name: n_dims u32, one u64 dim, type u32, then the u64 data offset.
+        const OFFSET_FIELD: i64 = 4 + 8 + 4;
+        let dir = TempDir::new("a3b-bad-mtp");
+        let misaligned = 33u64.to_le_bytes();
+        let past_end = (1u64 << 50).to_le_bytes();
+        let name_start = -i64::try_from(MTP.len()).expect("fits");
+        let cases: [(i64, &[u8], &str, &str); 3] = [
+            (OFFSET_FIELD, &misaligned, MTP, "not aligned"),
+            (OFFSET_FIELD, &past_end, MTP, "truncated payload"),
+            (name_start, RENAMED.as_bytes(), RENAMED, "nextn allowlist"),
+        ];
+        let mut wrong = Vec::new();
+        for (skip, bytes, named, reason) in cases {
+            let paths = write_a3b_split(&dir, true);
+            patch_after_name(&paths[0], MTP, skip, bytes);
+            let got = match open_qwen4_a3b(&paths, 4096) {
+                Ok(_) => "opened".to_string(),
+                Err(e) => e.to_string(),
+            };
+            if !(got.contains(named) && got.contains(reason)) {
+                wrong.push(format!("want {named} {reason}, got: {got}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Bytes this thread has passed through `read` calls so far, as the kernel counts them.
+    #[cfg(target_os = "linux")]
+    fn thread_bytes_read() -> u64 {
+        fs::read_to_string("/proc/thread-self/io")
+            .expect("thread io counters")
+            .lines()
+            .find_map(|l| l.strip_prefix("rchar: ")?.parse().ok())
+            .expect("rchar line")
+    }
+
+    /// The open reads at most the 1 MiB header probe of each shard, measured by the kernel's
+    /// per-thread read counter rather than by the reader's own count. Each shard is over a
+    /// hundred times longer than the whole budget, so an open that reads payloads cannot pass.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_qwen4_a3b_reads_no_payload_beyond_the_header_probe() {
+        const BUDGET: u64 = 2 * (1 << 20) + (1 << 16);
+        let dir = TempDir::new("a3b-no-payload");
+        let paths = write_a3b_split(&dir, true);
+        let before = thread_bytes_read();
+        let r = open_qwen4_a3b(&paths, 4096).expect("opens");
+        let read = thread_bytes_read() - before;
+        assert!(read > 0, "the counter must see the header reads");
+        assert!(read <= BUDGET, "open read {read} bytes, budget {BUDGET}");
+        for shard in 0..2 {
+            let len = r.shard_file_len(shard).expect("shard length");
+            assert!(len > 100 * BUDGET, "shard {shard} is only {len} bytes");
+        }
     }
 
     #[test]
