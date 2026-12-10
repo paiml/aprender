@@ -66,8 +66,9 @@
 # --commit C judges C (40-hex) in place of the night's scheduled run: the one GraphQL query reads C by object(oid:), and a read of any
 #   other commit fails (every producer lane not_measured). The nightly rehearsal passes its pick C (B1 Q1).
 # --in-run RUN (needs --commit) reads the cleanroom and publish-dryrun lanes from the rehearsal's own run RUN, whose job
-#   INRUN_CALLER calls INRUN_WF at C (B1 Q3), in place of INRUN_WF's scheduled runs: two more calls (the run, and its
-#   attempt's job list). A called job is named "<caller> / <job>"; the prefix is cut, so the lane rows are unchanged.
+#   INRUN_CALLER calls INRUN_WF at C (B1 Q3), in place of the same jobs of INRUN_WF's scheduled runs (that workflow's
+#   other lanes are still read from its scheduled runs): two more calls (the run, and its attempt's job list). A called
+#   job is named "<caller> / <job>"; the prefix is cut, so the lane rows are unchanged.
 #   The run's head is the caller's commit, not C: a lane job is on C only when its own step `Assert HEAD is <C>`
 #   succeeded. A job that asserted nothing, or another commit, votes on nothing, and its lane reads not_measured.
 #   The models lane comes from the same run, from its own job INRUN_MODELS (C's models_nightly.sh --relay --measure
@@ -518,8 +519,10 @@ inrun_read() {
           (if (.total_count // 0) > ($j | length) then "#truncated\tcompleted\ttruncated\t\t\t\t" else empty end)' > "$raw/inrun.jobs.tsv" 2>/dev/null \
         || { printf 'failed: in-run run %s jobs unread\n' "$id" > "$raw/read"; return 1; }
 }
-# inrun_rows RAW -> RAW/runs.tsv without INRUN_WF's and INRUN_MODELS_WF's own runs (and without any row of the
-#   rehearsal's run), plus one row per lane job of the rehearsal's run; RAW/attempts.tsv gets the run's attempt. The
+# inrun_rows RAW -> RAW/runs.tsv without any row of the rehearsal's run, and without the rows of INRUN_WF's and
+#   INRUN_MODELS_WF's other runs for the jobs the rehearsal's run supplies itself (a called or inline lane job; the models
+#   job). nightly.yml holds every lane, so the other jobs of such a run (deep-doctests, nightly-preflight, ...) stay: only
+#   that run measures them (#8388). Plus one row per lane job of the rehearsal's run; RAW/attempts.tsv gets the run's attempt. The
 #   run's head is the caller's commit, not C, so a job is a row of C only when its own `Assert HEAD is <C>` step
 #   succeeded: a job that asserted nothing (skipped, failed before its assert) or another commit votes on nothing, and
 #   its lane reads not_measured. The models job also needs its `Relayed the models-crux bundle of <C>` step: a night
@@ -533,7 +536,11 @@ inrun_rows() {
     [ "$id" = "$INRUN" ] || { printf 'failed: the in-run read is of run %s, not %s\n' "$id" "$INRUN" > "$raw/read"; return 1; }
     [ "$pa" = "$INRUN_FROM" ] || { printf 'failed: run %s is a run of %s, not %s\n' "$id" "${pa:-no workflow}" "$INRUN_FROM" > "$raw/read"; return 1; }
     [ -f "$raw/inrun.jobs.tsv" ] || { printf 'failed: in-run run %s jobs unread\n' "$id" > "$raw/read"; return 1; }
-    awk -F '\t' -v W="$INRUN_WF" -v MW="$INRUN_MODELS_WF" -v R="$id" '$2 != W && $2 != MW && $3 != R' "$raw/runs.tsv" > "$raw/runs.next" || return 1
+    awk -F '\t' -v P="$INRUN_CALLER / " -v IL="$INRUN_INLINE_LANES" -v M="$INRUN_MODELS" -v W="$INRUN_WF" -v MW="$INRUN_MODELS_WF" -v R="$id" '
+        $3 == R { next }
+        $2 == W && (index($10, P) == 1 || $10 ~ "^(" IL ")$") { next }
+        $2 == MW && $10 == M { next }
+        { print }' "$raw/runs.tsv" > "$raw/runs.next" || return 1
     awk -F '\t' -v OFS='\t' -v P="$INRUN_CALLER / " -v IL="$INRUN_INLINE_LANES" -v M="$INRUN_MODELS" -v C="$c" -v W="$INRUN_WF" -v MW="$INRUN_MODELS_WF" -v R="$id" -v EV="$ev" -v BR="$br" -v CR="$cr" -v HD="$hd" '
         $1 == "#truncated" { cut = 1; next }
         # a called or inline consolidated lane job votes for W on its assert; the models job (by its exact name) for MW on its assert and its relay
@@ -1326,6 +1333,31 @@ l-mod;verdict;check M;.github/workflows/nightly.yml;^(schedule|workflow_dispatch
     row inrun_a_cut_job_list_leaves_the_models_lane_unmeasured 0 "run 7001: its job list was cut" "green" -- st_ir_lane cut l-mod
     row inrun_a_run_on_no_c_is_named_for_the_models_lane 0 "no run on C; newest run 7001 on bbbbbbbbbb" "" -- st_ir_lane otherc l-mod
     row inrun_a_run_on_no_c_is_named_for_a_called_lane 0 "no run on C; newest run 7001 on bbbbbbbbbb" "" -- st_ir_lane otherc l-gpu
+    # ---- the other lanes of the consolidated workflow (#8388): one nightly.yml holds every lane, so a run of it that is
+    #      not the rehearsal's carries another lane's job (run 940, deep-doctests). --in-run supplies only the lane jobs
+    #      it runs itself; every other job of such a run is still read, and its own lane jobs still are not.
+    # ir_gqld NAME OID DEEP-CONCLUSION CUT -> tmp/ir/gql-NAME.json: gql.json with run 940 on OID, the newest, whose
+    #   deep-doctests is DEEP-CONCLUSION and whose cleanroom-gpu is green; CUT true is a truncated job list
+    ir_gqld() {
+        jq -c --arg oid "$2" --arg k "$3" --argjson cut "$4" '.data.w1.runs.nodes += [{databaseId: 940, createdAt: "2026-10-04T03:00:00Z", event: "schedule",
+            checkSuite: {status: "COMPLETED", conclusion: (if $k == "FAILURE" then $k else "SUCCESS" end), branch: {name: "main"}, commit: {oid: $oid},
+            checkRuns: {pageInfo: {hasNextPage: $cut}, nodes: [{name: "deep-doctests", status: "COMPLETED", conclusion: $k, startedAt: "s", completedAt: "e"},
+                {name: "cleanroom-gpu", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "s", completedAt: "e"}]}}}]' "$tmp/ir/gql.json" > "$tmp/ir/gql-$1.json"
+    }
+    ir_gqld deep "$ST_C" SUCCESS false; ir_gqld deepred "$ST_C" FAILURE false; ir_gqld deepskip "$ST_C" SKIPPED false
+    ir_gqld deepx "$ST_X" SUCCESS false; ir_gqld deepcut "$ST_C" SUCCESS true
+    # st_ird NAME GQL -> st_ir NAME over tmp/ir/gql-GQL.json, with the lane l-deep beside the in-run lanes
+    st_ird() {
+        local ST_IR_LANES="$ST_IR_LANES
+l-deep;verdict;check D;.github/workflows/nightly.yml;^(schedule|workflow_dispatch)$;^deep-doctests$"
+        st_ir "$1" "$tmp/ir/gql-$2.json"
+    }
+    row inrun_another_lanes_run_on_c_is_read 0 "$(printf 'l-deep\tverdict\tgreen\t%s ^deep-doctests$\t940\t%s\tsuccess\t1' "$INRUN_WF" "$ST_C")" "NOT RELEASABLE" -- st_ird base deep
+    row inrun_another_lanes_failure_is_red 0 "NOT RELEASABLE: l-deep, 940" "RELEASABLE H=" -- st_ird base deepred
+    row inrun_another_lanes_skip_is_not_measured 0 "NOT RELEASABLE: l-deep, not_measured" "RELEASABLE H=" -- st_ird base deepskip
+    row inrun_another_lane_on_another_commit_is_not_measured 0 "NOT RELEASABLE: l-deep, not_measured" "RELEASABLE H=" -- st_ird base deepx
+    row inrun_another_lanes_cut_job_list_is_not_measured 0 "run 940: its job list was cut" "RELEASABLE H=" -- st_ird base deepcut
+    row inrun_another_runs_lane_job_does_not_stand_in 0 "NOT RELEASABLE: l-gpu, not_measured" "RELEASABLE H=" -- st_ird skip deep
     # st_lr NAME [GPU-ASSERT GPU-CONCLUSION [DRY-ASSERT]] -> (no --in-run) fetch with --commit C, where INRUN_WF's own scheduled run
     #   900 picked C but ran on X, then judge ST_IR_LANES; NAME "noread" has no job list, "onc" leaves run 900 on C
     st_lr() {
@@ -1456,7 +1488,8 @@ m49_inrun_never_read	s/^    if \[ -n "\$INRUN" \]; then inrun_read "\$raw" "\$IN
 m50_assert_not_required	s/on = (\$6 == C) }/on = 1 }/
 m51_prefix_kept	s/{ nm = substr(\$1, length(P) + 1);/{ nm = $1;/
 m52_unprefixed_jobs_vote	s/^        index(\$1, P) != 1 && \$1 !~ "\^(" IL ")\$" && \$1 != M { next }$/        0 { next }/
-m53_lanes_own_runs_kept	s/\$2 != W && \$2 != MW && \$3 != R/$2 != MW \&\& $3 != R/
+m53_lanes_own_runs_kept	s/^        \$2 == W && (index(\$10, P) == 1 || .*{ next }$/        0 { next }/
+m141_other_lanes_runs_dropped	s/^        \$2 == W && (index(\$10, P) == 1 || .*{ next }$/        $2 == W { next }/
 m54_run_path_unchecked	s/^    \[ "\$pa" = "\$INRUN_FROM" \] ||/    true ||/
 m55_run_id_unchecked	s/^    \[ "\$id" = "\$INRUN" \] ||/    true ||/
 m56_run_status_always_completed	s/rs = (pend ? "IN_PROGRESS" : "COMPLETED")/rs = "COMPLETED"/
@@ -1479,7 +1512,7 @@ m72_empty_commit_accepted	s/COMMIT="\${2:-}"; \[ -n "\$COMMIT" \] || caller_erro
 m73_failed_assert_counts	s/select(.conclusion == "success") | (.name/select(true) | (.name/
 m74_models_relay_not_required	s/on = (\$6 == C && \$7 == C)/on = ($6 == C)/
 m75_models_assert_not_required	s/on = (\$6 == C && \$7 == C)/on = ($7 == C)/
-m76_models_own_runs_kept	s/\$2 != W && \$2 != MW && \$3 != R/$2 != W \&\& $3 != R/
+m76_models_own_runs_kept	s/^        \$2 == MW && \$10 == M { next }$/        0 { next }/
 m77_models_job_by_pattern	s/^        \$1 == M { nm = M;/        $1 ~ M { nm = M;/
 m78_lane_reads_any_producer	s/JN\[r, k\] ~ RE\[i\] && JW\[r, k\] == WF\[i\]) {/JN[r, k] ~ RE[i]) {/
 m79_dedup_across_producers	s/key = \$2 SUBSEP \$3 SUBSEP/key = $3 SUBSEP/
