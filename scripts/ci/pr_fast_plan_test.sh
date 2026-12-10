@@ -234,7 +234,8 @@ has "SOME compiles all test targets" "^test -p leaf -p top -p aprender-compute -
 has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
 has "SOME runs the non-gated test targets of changed crates" "^test -p leaf --test plain --locked$"
 hasnot "SOME never uses a --test glob" "--test \*"
-if cargo_run SOME @never@ "top direct bin"; then ok; else no "bin-only run"; fi
+# the planner writes no tests.txt row for a bin-only crate (no test kind): an empty list, not a leaf row (that row would be unconsumed)
+if TESTS='' cargo_run SOME @never@ "top direct bin"; then ok; else no "bin-only run"; fi
 has "bin-only lint has no --lib" "^clippy -p top --bins --locked"
 # a crate whose test targets all need features that are off: no test call, and a skip line
 if TESTS='' cargo_run SOME @never@ "gonly direct test"; then ok; else no "gonly run"; fi

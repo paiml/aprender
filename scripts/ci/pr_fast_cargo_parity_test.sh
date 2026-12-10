@@ -197,5 +197,14 @@ reject crates-space-kinds "aprender-serve direct lib test\n$REST_OK" "$TESTS_OK"
 reject tests-space "$CRATES_OK" 'aprender-serve activation parity\n' tests.txt
 reject tests-bad-name "$CRATES_OK" 'aprender-serve act;ivation\n' tests.txt
 
+# cases 24-29: every tests.txt row is consumed exactly once or rejected; a leading dash is never a name (cargo would read
+# it as a flag: `--workspace` makes the call cover the whole workspace and bypass the exclusions).
+reject tests-unconsumed "$CRATES_OK" 'aprender-serve activation_parity\naprender-core some_test\n' tests.txt
+reject crates-dash-flag "--workspace direct lib\n$REST_OK" "$TESTS_OK" crates.txt
+reject tests-dash-pkg "$CRATES_OK" '--workspace activation_parity\n' tests.txt
+reject tests-dash-test "$CRATES_OK" 'aprender-serve --activation\n' tests.txt
+reject crates-dup "aprender-serve direct lib,test\naprender-serve direct lib,test\n$REST_OK" "$TESTS_OK" crates.txt
+reject tests-dup "$CRATES_OK" 'aprender-serve activation_parity\naprender-serve activation_parity\n' tests.txt
+
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
