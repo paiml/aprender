@@ -101,11 +101,7 @@ fn qwen35_turn(
         steps,
         used_gpu: turn.used_gpu,
         measured,
-        phases: crate::api::PhaseTimings::from_marks(
-            turn.prefill_started,
-            turn.prefill_ended,
-            decode_ended,
-        ),
+        phases: crate::api::PhaseTimings::from_turn(&turn, decode_ended),
     })
 }
 
@@ -158,11 +154,8 @@ fn spawn_streaming_generate(
         );
         match result {
             Ok((turn, decode_ended)) => {
-                let _ = timing_tx.send(crate::api::PhaseTimings::from_marks(
-                    turn.prefill_started,
-                    turn.prefill_ended,
-                    decode_ended,
-                ));
+                let _ =
+                    timing_tx.send(crate::api::PhaseTimings::from_turn(&turn, decode_ended));
             },
             Err(e) => {
                 let _ = tx.blocking_send(Err(e));

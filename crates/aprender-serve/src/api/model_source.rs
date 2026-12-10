@@ -30,6 +30,7 @@ pub struct ModelSourceInfo {
     size_bytes: Option<u64>,
     format: Option<String>,
     quantization: Option<String>,
+    quantization_mix: Option<String>,
     architecture: Option<String>,
     /// Context length this server was CONFIGURED with (`--context-length`),
     /// NOT the model's advertised maximum — a server started with
@@ -86,6 +87,20 @@ impl ModelSourceInfo {
             format,
             ..Self::default()
         }
+    }
+
+    /// Record the name of the mix the weights' qtypes make (`Q4_K_M`), which no
+    /// one tensor's qtype can tell.
+    #[must_use]
+    pub fn with_quantization_mix(mut self, mix: Option<&str>) -> Self {
+        self.quantization_mix = mix.map(str::to_string);
+        self
+    }
+
+    /// The mix [`Self::with_quantization_mix`] recorded.
+    #[must_use]
+    pub fn quantization_mix(&self) -> Option<&str> {
+        self.quantization_mix.as_deref()
     }
 
     /// Record the quantization actually present in the loaded weights.
