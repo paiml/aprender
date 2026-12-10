@@ -666,9 +666,9 @@ mod moe_load_tests {
     #[cfg(feature = "server")]
     use realizar::registry::ModelRegistry;
 
-    /// Drive the router from 10 threads x 1000 routes; returns
-    /// (successes, total requests, routes/sec, wall duration).
-    fn run_moe_router_load() -> (u64, u64, f64, std::time::Duration) {
+    /// One load run: 10 threads x 1000 routes. Panics unless every route succeeds.
+    /// Returns routes/sec.
+    fn run_moe_router_load() -> f64 {
         let router = Arc::new(CapacityFactorRouter::new(CapacityConfig {
             capacity: 100,
             num_experts: 8,
@@ -709,31 +709,32 @@ mod moe_load_tests {
         println!("Duration: {:.2}ms", duration.as_secs_f64() * 1000.0);
         println!("Throughput: {throughput:.0} routes/sec");
 
-        (total_success, total_requests, throughput, duration)
+        assert_eq!(total_success, total_requests);
+        throughput
     }
 
-    /// Test MOE router under concurrent routing load.
+    /// Test MOE router under concurrent routing load: every route succeeds, and the best of up
+    /// to `MAX_RUNS` runs clears the routes/sec floor.
     ///
-    /// Correctness only (#8372): every route completes OK. The routes/sec floor is a wall-clock
-    /// number that fails on loaded shared runners, so it is not asserted here. It lives in
-    /// `test_moe_router_throughput_floor`, compiled only with `--features bench-gates`.
+    /// A busy host can only lower a wall-clock rate, so one slow run says little about the router
+    /// (#8372); a router that cannot reach the floor misses it in every run. The first run over
+    /// the floor ends the test.
     #[test]
     fn test_moe_router_concurrent_load() {
-        let (total_success, total_requests, _throughput, _duration) = run_moe_router_load();
-        assert_eq!(total_success, total_requests);
-    }
+        const MIN_ROUTES_PER_SEC: f64 = 100_000.0;
+        const MAX_RUNS: usize = 10;
 
-    /// Wall-clock routes/sec floor, moved out of the PR path (#8372). It is switched on only by
-    /// `--features bench-gates`, and no CI job runs it yet (tracked in issue 8374). Run it by hand
-    /// on a quiet box: `cargo test -p aprender-serve --features bench-gates --test load_test
-    /// test_moe_router_throughput_floor`. Same placement as `benchmark_parity_safetensors`.
-    #[cfg(feature = "bench-gates")]
-    #[test]
-    fn test_moe_router_throughput_floor() {
-        let (_success, _total, throughput, _duration) = run_moe_router_load();
+        let mut best = 0.0_f64;
+        for _ in 0..MAX_RUNS {
+            best = best.max(run_moe_router_load());
+            if best > MIN_ROUTES_PER_SEC {
+                break;
+            }
+        }
         assert!(
-            throughput > 100_000.0,
-            "Routing too slow: {throughput} routes/sec"
+            best > MIN_ROUTES_PER_SEC,
+            "Routing too slow: best of {MAX_RUNS} runs was {best:.0} routes/sec, \
+             floor {MIN_ROUTES_PER_SEC:.0}"
         );
     }
 
