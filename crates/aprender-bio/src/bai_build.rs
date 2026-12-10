@@ -153,7 +153,7 @@ fn reference_end(beg: u32, read: &BamRecord) -> u64 {
 }
 
 /// Adds a read ending at `end` to its reference's index. Reads come in sorted order.
-fn add_read(index: &mut RefIndex, id: u32, chunk: Chunk, end: u32, mapped: bool) {
+pub(crate) fn add_read(index: &mut RefIndex, id: u32, chunk: Chunk, end: u32, mapped: bool) {
     add_chunk(index, id, chunk, mapped);
     // A window an earlier read reached already holds that read's lower offset.
     let windows = ((end - 1) >> 14) as usize + 1;
@@ -187,10 +187,10 @@ pub(crate) fn add_chunk(index: &mut RefIndex, id: u32, chunk: Chunk, mapped: boo
 }
 
 /// Payload start, payload end and file offset of each BGZF block.
-struct Offsets(Vec<(usize, usize, usize)>);
+pub(crate) struct Offsets(Vec<(usize, usize, usize)>);
 
 impl Offsets {
-    fn new(spans: &[BlockSpan]) -> Self {
+    pub(crate) fn new(spans: &[BlockSpan]) -> Self {
         let mut end = 0;
         let place = |span: &BlockSpan| {
             let start = end;
@@ -202,7 +202,7 @@ impl Offsets {
 
     /// The virtual offset of payload byte `pos`. The end of the payload maps to the
     /// last block, which is the empty EOF block.
-    fn at(&self, pos: usize) -> VirtualOffset {
+    pub(crate) fn at(&self, pos: usize) -> VirtualOffset {
         let found = self.0.partition_point(|&(_, end, _)| end <= pos);
         let block = self.0.get(found).or(self.0.last());
         let (start, _, coffset) = block.copied().unwrap_or_default();

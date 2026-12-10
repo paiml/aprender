@@ -315,6 +315,37 @@ codes:
     status: implemented
     reason: "writer refusal: a chrom starts with # or equals track or browser"
     planted_defect: a chrom named track
+  # ---- TBI building ---- (here, between BED rows, so that open branches merge cleanly)
+  - code: TBI_PLAIN_GZIP
+    format_or_kernel: tbi_build
+    exit_code: 12
+    status: implemented
+    reason: the file to index is plain gzip, not BGZF
+    planted_defect: a gzip header without the BC subfield
+  - code: TBI_TEXT_BGZF
+    format_or_kernel: tbi_build
+    exit_code: 4
+    status: implemented
+    reason: the file to index is not valid BGZF
+    planted_defect: a BED file that is not compressed
+  - code: TBI_MALFORMED
+    format_or_kernel: tbi_build
+    exit_code: 4
+    status: implemented
+    reason: a line is not UTF-8, or a column the index needs is missing or wrong
+    planted_defect: a BED line with two columns
+  - code: TBI_UNSORTED
+    format_or_kernel: tbi_build
+    exit_code: 4
+    status: implemented
+    reason: a line starts before the one above it, or returns to an earlier sequence name
+    planted_defect: a line at position 4 after a line at position 5
+  - code: TBI_BEYOND_LIMIT
+    format_or_kernel: tbi_build
+    exit_code: 15
+    status: implemented
+    reason: a line reaches past 2^29 bases, the TBI limit
+    planted_defect: a BED line that ends at 536870913
   - code: BED_UNSUPPORTED_COLUMNS
     format_or_kernel: bed
     exit_code: 12
