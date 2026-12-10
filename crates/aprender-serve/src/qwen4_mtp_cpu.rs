@@ -1,4 +1,5 @@
-//! MTP config and step checks (f64 CPU). Forward pass and decoder block are not in this file; tracked in ticket 8306.
+//! MTP config and step checks (f64 CPU). The decoder block of the 1-layer MTP head is NOT in this
+//! file; it is tracked in ticket 8306, and no spec in this repository defines it.
 
 use thiserror::Error;
 
@@ -14,6 +15,14 @@ pub enum MtpError {
     /// NaN or infinite element.
     #[error("MTP non-finite value in {0}")]
     NonFinite(&'static str),
+    /// A token id is not below the vocabulary size.
+    #[error("token {token} is out of range for vocab size {vocab_size}")]
+    TokenOutOfRange {
+        /// The offending token id.
+        token: usize,
+        /// The vocabulary size it was checked against.
+        vocab_size: usize,
+    },
 }
 
 /// Shape and epsilon of one MTP head.
@@ -28,6 +37,16 @@ pub struct MtpConfig {
 }
 
 impl MtpConfig {
+    /// Declared Qwen4-35B-A3B MTP constants; no in-repo spec or config defines them (unverified).
+    #[must_use]
+    pub fn qwen4_35b_a3b() -> Self {
+        Self {
+            hidden_dim: 2048,
+            vocab_size: 248_320,
+            rms_norm_eps: 1e-6,
+        }
+    }
+
     /// Refuses zero dimensions and an epsilon that is not finite and strictly positive.
     pub fn validate(&self) -> Result<(), MtpError> {
         if self.hidden_dim == 0 {
@@ -236,6 +255,16 @@ mod tests {
                 Err(MtpError::InvalidConfig(_))
             ));
         }
+    }
+
+    #[test]
+    fn config_qwen4_35b_a3b_pins_declared_constants() {
+        // Pins the declared values against accidental edits. It is not a spec check: no in-repo
+        // spec or config defines them.
+        let c = MtpConfig::qwen4_35b_a3b();
+        assert_eq!((c.hidden_dim, c.vocab_size), (2048, 248_320));
+        assert_eq!(c.rms_norm_eps, 1e-6);
+        assert_eq!(c.validate(), Ok(()));
     }
 
     #[test]
