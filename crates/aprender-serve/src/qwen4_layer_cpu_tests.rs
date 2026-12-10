@@ -285,7 +285,7 @@ impl Ref<'_> {
             x[i + n] = a * th.sin() + b * th.cos();
         }
     }
-    /// Dense: the indexer keeps every token below its budget.
+    /// Dense softmax in which a token the indexer drops has weight 0 (`Ref::keep`).
     fn qsa(&self, xs: &[Vec<f64>]) -> Vec<Vec<f64>> {
         let (a, d) = (self.0.cfg.attn, self.0.cfg.attn.head_dim);
         let head = |w: &str, norm: Option<&str>, t: usize, at: usize| -> Vec<f64> {
@@ -297,6 +297,7 @@ impl Ref<'_> {
         };
         let row = |t: usize| {
             let mut o = vec![];
+            let (keep, _) = self.keep(xs, t);
             for hd in 0..a.n_heads {
                 let kv = hd / (a.n_heads / a.n_kv) * d;
                 let q = head("q", Some("qn"), t, 2 * hd * d);
@@ -306,7 +307,7 @@ impl Ref<'_> {
                     .map(|j| {
                         let k = head("k", Some("kn"), j, kv);
                         let dot: f64 = q.iter().zip(&k).map(|(x, y)| x * y).sum();
-                        (dot / (d as f64).sqrt()).exp()
+                        f64::from(u8::from(keep[j])) * (dot / (d as f64).sqrt()).exp()
                     })
                     .collect();
                 let z: f64 = e.iter().sum();
@@ -366,9 +367,10 @@ impl Ref<'_> {
         }
     }
     fn run(&self, qsa: bool) -> Vec<f32> {
-        let mut xs: Vec<Vec<f64>> = self
-            .0
-            .inputs()
+        self.run_on(qsa, &self.0.inputs())
+    }
+    fn run_on(&self, qsa: bool, xs: &[Vec<f32>]) -> Vec<f32> {
+        let mut xs: Vec<Vec<f64>> = xs
             .iter()
             .map(|x| x.iter().map(|v| f64::from(*v)).collect())
             .collect();
@@ -386,6 +388,9 @@ impl Ref<'_> {
         xs.concat().iter().map(|v| (k * v) as f32).collect()
     }
 }
+
+#[path = "qwen4_layer_sparse_tests.rs"]
+mod sparse;
 
 // ---- tests -------------------------------------------------------------------
 
