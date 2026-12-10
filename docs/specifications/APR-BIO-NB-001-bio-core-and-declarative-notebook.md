@@ -267,7 +267,7 @@ Phase 0 is done. Details and commands are in Appendix A. What it found, and what
 
 | Area | Found at `fa46af329` `[M12]` | Consequence in this spec |
 |---|---|---|
-| Hash chains | One real SHA-256 chain exists (`aprender-train`, inference traces, custom little-endian bytes). Three other "chains" use a 64-bit non-cryptographic hash while their comments name SHA-256 or BLAKE3. | The notebook record is new code that follows the pattern of the real chain, with its own canonical form (Section 7). The three weak chains are not used, and are reported on the epic as a defect. |
+| Hash chains | One real SHA-256 chain exists (`aprender-train`, inference traces, custom little-endian bytes). Three other "chains" use a 64-bit non-cryptographic hash while their comments name SHA-256 or BLAKE3. | The notebook record is new code that follows the pattern of the real chain, with its own canonical form (Section 7). The three weak chains are not used, and were reported on the epic as a defect. All three have since moved to SHA-256 (#7966, #7968, #7971). |
 | `.ipynb` | A writer exists (`NotebookExporter::to_ipynb`). No reader. | `import` is new code (Section 8). |
 | Run tracking | `apr experiment` and `apr runs` read a SQLite store at `<dir>/.entrenar/experiments.db`. Pre-training writes to it, best effort. | The store stays a side index and gains notebook and entry ids. The chain is the record (Part VI, Section 5). |
 | Blob stores | The registry is keyed by BLAKE3. `apr-cli` has a SHA-256 layout, `<root>/blobs/sha256-<64 hex>`. | The notebook uses the SHA-256 layout (Section 4). |

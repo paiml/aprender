@@ -416,6 +416,11 @@ impl PipelineAuditCollector {
             entries_verified += 1;
         }
 
+        // The links cannot show that the tail is gone; the record count can.
+        if self.next_sequence != self.entries.len() as u64 {
+            return ChainVerification::invalid_at(entries_verified, self.entries.len());
+        }
+
         ChainVerification::valid(entries_verified)
     }
 
@@ -633,6 +638,29 @@ mod tests {
             mutate(&mut collector.entries[0]);
             assert!(!collector.verify_chain().valid, "tampering {field} went undetected");
         }
+    }
+
+    /// Swapping two entries, or dropping any one (the last included), must
+    /// make verify_chain fail. So must a hash only 64 bits wide.
+    #[test]
+    fn test_chain_detects_reorder_drop_and_64_bit_hash() {
+        let fresh = || new_collector_with_stages("tamper", &["S1", "S2", "S3"]);
+        assert!(fresh().verify_chain().valid, "fresh chain must verify");
+        for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+            let mut c = fresh();
+            c.entries.swap(a, b);
+            assert!(!c.verify_chain().valid, "swap {a},{b} went undetected");
+        }
+        for i in 0..3 {
+            let mut c = fresh();
+            c.entries.remove(i);
+            let v = c.verify_chain();
+            assert!(!v.valid, "dropping entry {i} went undetected");
+            assert_eq!(v.first_break, Some(i));
+        }
+        let mut c = fresh();
+        c.entries[2].hash[8..].fill(0);
+        assert!(!c.verify_chain().valid, "a 64-bit hash was accepted");
     }
 
     /// Build a trace whose metadata maps are filled in forward or reverse
