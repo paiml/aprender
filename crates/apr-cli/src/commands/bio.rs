@@ -1,4 +1,4 @@
-//! `apr bio` (BIO-CLI-001): routing onto `aprender_bio::cli_ops`. Only `inspect` exists so far.
+//! `apr bio` (BIO-CLI-001): routing onto `aprender_bio::cli_ops`. `inspect` and `validate` exist so far.
 //!
 //! Parsing and the format-name table live in `cli_ops`. This module adds what a
 //! file-based command needs on top: reading the input, choosing a format from the
@@ -44,6 +44,7 @@ fn report_for(json: bool, quiet: bool) -> Report {
 fn run_to(command: &BioCommands, report: Report, out: &mut dyn Write) -> Result<()> {
     match command {
         BioCommands::Inspect { file, format } => inspect_cmd(file, format.as_ref(), report, out),
+        BioCommands::Validate { file, format } => validate_cmd(file, format.as_ref(), report, out),
     }
 }
 
@@ -126,6 +127,37 @@ fn inspect_cmd(
             label(summary.format),
             summary.record_count,
             summary.detail
+        )?,
+        Report::Silent => {}
+    }
+    Ok(())
+}
+
+/// `apr bio validate`: `cli_ops::validate` does the strict check; see `BioCommands::Validate`.
+fn validate_cmd(
+    file: &InputFile,
+    format: Option<&FreeText>,
+    report: Report,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let input = read_input(file)?;
+    let format = resolve_format(format, file.as_path())?;
+    let summary = cli_ops::validate(format, &input).map_err(map_op)?;
+    match report {
+        Report::Json => {
+            let value = serde_json::json!({
+                "valid": true,
+                "format": label(summary.format),
+                "records": summary.record_count,
+            });
+            writeln!(out, "{value}")?;
+        }
+        Report::Text => writeln!(
+            out,
+            "ok: {} parses as {} ({} records)",
+            file.as_path().display(),
+            label(summary.format),
+            summary.record_count
         )?,
         Report::Silent => {}
     }
@@ -417,6 +449,195 @@ mod tests {
         assert_eq!(other.to_string(), "Validation failed: BIO_ERR_X: m");
     }
 
+    /// Run `validate` on `bytes` saved as `name`; return the path and what it printed.
+    fn validate_text(name: &str, bytes: &[u8], report: Report) -> (PathBuf, String) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write(&dir, name, bytes);
+        let mut buf: Vec<u8> = Vec::new();
+        validate_cmd(&input_of(&path), None, report, &mut buf).expect("validate succeeds");
+        (path, String::from_utf8(buf).expect("utf-8 output"))
+    }
+
+    /// One valid file per format: (file name, bytes, format label, record count).
+    fn valid_files() -> Vec<(&'static str, Vec<u8>, &'static str, u64)> {
+        vec![
+            ("a.fa", FASTA.to_vec(), "fasta", 2),
+            ("a.fq", FASTQ.to_vec(), "fastq", 2),
+            ("a.bed", BED.to_vec(), "bed", 3),
+            ("a.sam", SAM.to_vec(), "sam", 1),
+            ("a.vcf", VCF.to_vec(), "vcf", 1),
+            ("a.gff3", GFF3.to_vec(), "gff3", 2),
+            (
+                "a.bgz",
+                aprender_bio::bgzf::compress(b"ACGTACGT"),
+                "bgzf",
+                1,
+            ),
+        ]
+    }
+
+    #[test]
+    fn validate_text_is_one_ok_line_for_each_format() {
+        for (name, bytes, format, records) in valid_files() {
+            let (path, text) = validate_text(name, &bytes, Report::Text);
+            assert_eq!(
+                text,
+                format!(
+                    "ok: {} parses as {format} ({records} records)\n",
+                    path.display()
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_json_is_one_exact_object_for_each_format() {
+        for (name, bytes, format, records) in valid_files() {
+            let (_, text) = validate_text(name, &bytes, Report::Json);
+            assert_eq!(
+                json_line(&text),
+                serde_json::json!({"valid": true, "format": format, "records": records}),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_silent_prints_nothing_but_still_checks_the_file() {
+        assert_eq!(validate_text("a.fa", FASTA, Report::Silent).1, "");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write(&dir, "bad.fq", FASTQ_BAD);
+        let err = validate_cmd(&input_of(&path), None, Report::Silent, &mut Vec::new())
+            .expect_err("malformed");
+        assert_eq!(err.exit_code_value(), 4);
+    }
+
+    #[test]
+    fn validate_format_flag_overrides_the_extension() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // `.fq` is a valid extension, so only the flag can make this FASTA.
+        for name in ["seqs.txt", "seqs.fq"] {
+            let path = write(&dir, name, FASTA);
+            let mut buf = Vec::new();
+            validate_cmd(&input_of(&path), Some(&free("FA")), Report::Json, &mut buf)
+                .expect("--format FA validates it as FASTA");
+            assert_eq!(
+                json_line(&String::from_utf8(buf).expect("utf-8")),
+                serde_json::json!({"valid": true, "format": "fasta", "records": 2}),
+                "{name}"
+            );
+        }
+    }
+
+    /// What makes `validate` more than `inspect`: files that parse, and that `inspect`
+    /// reports on, but that the strict check refuses. In BED, a `track` line with tabs
+    /// is data to the parser and a reserved name to the writer; in BGZF, an empty block
+    /// before the first data block cannot be indexed by a `.gzi`.
+    #[test]
+    fn validate_refuses_files_that_inspect_accepts() {
+        let mut leading_empty = aprender_bio::bgzf::EOF_BLOCK.to_vec();
+        leading_empty.extend(aprender_bio::bgzf::compress(b"ACGT"));
+        let cases: [(&str, &[u8], &str); 2] = [
+            (
+                "a.bed",
+                b"track\t1\t2\n",
+                "BIO_ERR_BED: BIO_ERR_BED_RESERVED_CHROM: ",
+            ),
+            ("a.bgz", &leading_empty, "BIO_ERR_GZI_LEADING_EMPTY_BLOCK: "),
+        ];
+        for (name, bytes, code) in cases {
+            inspect_text(name, bytes, None, Report::Text);
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = write(&dir, name, bytes);
+            let mut out = Vec::new();
+            let err = validate_cmd(&input_of(&path), None, Report::Text, &mut out).expect_err(name);
+            assert_eq!(err.exit_code_value(), 4, "{name}: {err}");
+            assert!(err.to_string().contains(code), "{name}: {err}");
+            assert!(out.is_empty(), "{name}: a failed run prints no report");
+        }
+    }
+
+    /// Malformed files, at least one per format, with the code each must be refused with.
+    #[test]
+    fn validate_refuses_a_malformed_file_with_its_bio_err_code_exit_4() {
+        let mut eofless = aprender_bio::bgzf::compress(b"ACGTACGT");
+        eofless.truncate(eofless.len() - aprender_bio::bgzf::EOF_BLOCK.len());
+        let cases: [(&str, &[u8], &str); 8] = [
+            ("bad.fa", b"ACGT\n", "BIO_ERR_FASTA"),
+            ("bad.fq", FASTQ_BAD, "BIO_ERR_FASTQ"),
+            ("bad.bed", b"chr1\tx\t10\n", "BIO_ERR_BED"),
+            ("bad.sam", b"r1\n", "BIO_ERR_SAM"),
+            ("bad.vcf", b"chr1\t5\n", "BIO_ERR_VCF"),
+            ("bad.gff3", b"chr1\tonly\n", "BIO_ERR_GFF3"),
+            ("bad.bgz", b"not a bgzf file", "BIO_ERR_BGZF"),
+            (
+                "cut.bgz",
+                &eofless,
+                "BIO_ERR_BGZF: BIO_ERR_BGZF_EOF_MISSING",
+            ),
+        ];
+        for (name, bytes, code) in cases {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = write(&dir, name, bytes);
+            let mut out = Vec::new();
+            let err = validate_cmd(&input_of(&path), None, Report::Text, &mut out).expect_err(name);
+            assert!(matches!(err, CliError::InvalidInput(_)), "{name}: {err}");
+            assert_eq!(err.exit_code_value(), 4, "{name}");
+            // The trailing colon makes it the whole code, not a prefix of a longer one.
+            assert!(
+                err.to_string().contains(&format!("{code}: ")),
+                "{name}: {err}"
+            );
+            assert!(out.is_empty(), "{name}: a failed run prints no report");
+        }
+    }
+
+    #[test]
+    fn validate_missing_file_and_directory_are_exit_3_naming_the_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("absent.fa");
+        let err = validate_cmd(&input_of(&path), None, Report::Text, &mut Vec::new())
+            .expect_err("missing");
+        assert!(matches!(err, CliError::FileNotFound(_)), "{err}");
+        assert_eq!(err.exit_code_value(), 3);
+        assert!(err.to_string().contains("absent.fa"), "{err}");
+        let err = validate_cmd(
+            &input_of(dir.path()),
+            Some(&free("fasta")),
+            Report::Text,
+            &mut Vec::new(),
+        )
+        .expect_err("directory");
+        assert!(matches!(err, CliError::NotAFile(_)), "{err}");
+        assert_eq!(err.exit_code_value(), 3);
+    }
+
+    #[test]
+    fn validate_unknown_or_missing_format_is_refused_exit_12() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let xyz = write(&dir, "seqs.xyz", FASTA);
+        let err =
+            validate_cmd(&input_of(&xyz), None, Report::Text, &mut Vec::new()).expect_err("xyz");
+        assert!(matches!(err, CliError::Refused(_)), "{err}");
+        assert_eq!(err.exit_code_value(), 12);
+        assert_eq!(
+            err.to_string(),
+            "BIO_ERR_UNKNOWN_FORMAT: unknown format `xyz`"
+        );
+        let bare = write(&dir, "noext", FASTA);
+        let err = validate_cmd(&input_of(&bare), None, Report::Text, &mut Vec::new())
+            .expect_err("no extension");
+        assert_eq!(err.exit_code_value(), 12);
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "BIO_ERR_NO_FORMAT: cannot tell the format of {}; pass --format",
+                bare.display()
+            )
+        );
+    }
+
     /// A stream whose reader has gone: every write fails like a closed pipe.
     struct ClosedPipe;
 
@@ -438,6 +659,9 @@ mod tests {
                 .expect_err("write must fail");
             assert!(matches!(err, CliError::Io(_)), "{err}");
             assert_eq!(err.exit_code_value(), 7);
+            let err = validate_cmd(&input_of(&path), None, report, &mut ClosedPipe)
+                .expect_err("validate write must fail");
+            assert_eq!(err.exit_code_value(), 7, "{err}");
         }
     }
 
@@ -461,6 +685,30 @@ mod tests {
                 crate::execute_command(&argv(&present)).expect("a valid FASTA inspects");
                 let err = crate::execute_command(&argv(&missing)).expect_err("missing file");
                 assert!(matches!(err, CliError::FileNotFound(_)), "{err}");
+            })
+            .expect("spawn")
+            .join()
+            .expect("dispatch test thread");
+    }
+
+    /// The same path for `validate`. The BED file is one `inspect` accepts, so the
+    /// refusal proves the argv reached `validate_cmd`.
+    #[test]
+    fn execute_command_routes_apr_bio_validate_to_validate() {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let good = write(&dir, "seqs.fa", FASTA);
+                let reserved = write(&dir, "a.bed", b"track\t1\t2\n");
+                let argv = |path: &Path| {
+                    let path = path.to_str().expect("utf8 path").to_owned();
+                    crate::Cli::try_parse_from(["apr", "bio", "validate", &path])
+                        .expect("argv parses")
+                };
+                crate::execute_command(&argv(&good)).expect("a valid FASTA validates");
+                let err = crate::execute_command(&argv(&reserved)).expect_err("reserved chrom");
+                assert!(matches!(err, CliError::InvalidInput(_)), "{err}");
             })
             .expect("spawn")
             .join()

@@ -2,9 +2,11 @@
 //! aprender-bio: first-party bioinformatics formats and sequence kernels.
 
 pub mod bai;
+pub mod bai_build;
 pub mod bam;
 pub mod bcf;
 pub mod bed;
+pub mod bed12;
 pub mod bgzf;
 pub mod cli_ops;
 pub mod csi;
@@ -23,6 +25,7 @@ pub mod region;
 pub mod sam;
 pub mod seq;
 pub mod sequence_distance;
+pub mod simulate_reads;
 pub mod tbi;
 pub mod variant_dosage;
 pub mod vcf;
@@ -32,6 +35,8 @@ pub mod zlib;
 mod abnf_grammar_tests;
 #[cfg(test)]
 mod golden_manifest_tests;
+#[cfg(test)]
+mod layout_table_tests;
 
 #[cfg(test)]
 mod refusal_registry_tests;

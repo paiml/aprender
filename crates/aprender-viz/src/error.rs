@@ -117,6 +117,53 @@ pub enum Error {
         /// The parser's description of the first well-formedness error.
         reason: String,
     },
+
+    /// An animation was requested with no frames.
+    #[error("GIF refused: no frames")]
+    GifNoFrames,
+
+    /// A frame rate the GIF writer does not support.
+    #[error("GIF refused: {fps} frames per second is not in 1..=50")]
+    GifFps {
+        /// The rate asked for.
+        fps: u32,
+    },
+
+    /// An image too large for GIF's 16-bit sizes.
+    #[error("GIF refused: {width}x{height} is larger than 65535 pixels on a side")]
+    GifOversize {
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+    },
+
+    /// A frame's size differs from the first frame's.
+    #[error("GIF refused: frame {frame} is {actual:?} pixels, frame 0 is {expected:?}")]
+    GifSizeMismatch {
+        /// The frame, counted from 0.
+        frame: usize,
+        /// Width and height of frame 0.
+        expected: (u32, u32),
+        /// Width and height of this frame.
+        actual: (u32, u32),
+    },
+
+    /// A frame has a pixel that is not fully opaque.
+    #[error("GIF refused: frame {frame} has a pixel that is not opaque")]
+    GifNotOpaque {
+        /// The frame, counted from 0.
+        frame: usize,
+    },
+
+    /// A frame has more colours than a GIF colour table holds.
+    #[error("GIF refused: frame {frame} has {colors} colours, the limit is 256")]
+    GifTooManyColors {
+        /// The frame, counted from 0.
+        frame: usize,
+        /// How many distinct colours it has.
+        colors: usize,
+    },
 }
 
 #[cfg(test)]
