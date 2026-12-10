@@ -36,4 +36,6 @@ mod golden_manifest_tests;
 #[cfg(test)]
 mod refusal_registry_tests;
 #[cfg(test)]
+mod refusal_source_tests;
+#[cfg(test)]
 mod rust_literal_scan_tests;
