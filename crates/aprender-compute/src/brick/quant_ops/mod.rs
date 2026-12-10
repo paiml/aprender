@@ -238,6 +238,10 @@ impl ComputeOp for DotQ5KOp {
             }
         }
 
+        // Off x86_64 there is only the scalar path, so nothing to select.
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = backend;
+
         // Scalar fallback
         let mut dequant = [0.0f32; BlockQ5K::BLOCK_SIZE];
         for (i, block) in blocks.iter().enumerate() {
@@ -336,6 +340,10 @@ impl ComputeOp for DotQ6KOp {
                 return Ok(sum);
             }
         }
+
+        // Off x86_64 there is only the scalar path, so nothing to select.
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = backend;
 
         // Scalar fallback
         let mut dequant = [0.0f32; BlockQ6K::BLOCK_SIZE];
