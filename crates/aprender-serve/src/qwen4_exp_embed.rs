@@ -245,7 +245,7 @@ pub fn head_tables(cfg: &NgramConfig) -> Result<Vec<(u64, u64)>, NgramError> {
             let pair = (size, off);
             off = off
                 .checked_add(size)
-                .filter(|&s| s <= i64::MAX as u64)
+                .filter(|&s| i64::try_from(s).is_ok())
                 .ok_or(NgramError::Config {
                     field: "ngram_vocab_size_base",
                     reason: "overflows the summed n-gram table offsets",
