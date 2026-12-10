@@ -32,39 +32,65 @@ pub fn validate_csr_invariants(
     col_indices: &[u32],
     values_len: usize,
 ) -> Result<(), SparseError> {
-    validate_offsets(rows, offsets, col_indices.len(), values_len)?;
-    validate_column_bounds(cols, col_indices)?;
-    validate_row_column_order(rows, offsets, col_indices)
+    validate_csr(rows, cols as u64, offsets, col_indices, values_len)
 }
 
-fn validate_offsets(
+/// Convert to a narrower integer, or refuse naming the value and its position.
+pub(crate) fn narrow<D: TryFrom<u64>>(
+    what: &'static str,
+    value: u64,
+    position: usize,
+) -> Result<D, SparseError> {
+    D::try_from(value).map_err(|_| SparseError::DoesNotFit {
+        what,
+        value,
+        position,
+    })
+}
+
+/// The same checks for any offset and column-index width, compared as `u64`.
+pub(crate) fn validate_csr<O: Copy + Into<u64>, I: Copy + Into<u64>>(
     rows: usize,
-    offsets: &[u32],
+    cols: u64,
+    offsets: &[O],
+    col_indices: &[I],
+    values_len: usize,
+) -> Result<(), SparseError> {
+    validate_offsets(rows, offsets, col_indices.len(), values_len)?;
+    validate_column_bounds(cols, col_indices)?;
+    validate_row_column_order(offsets, col_indices)
+}
+
+/// Check row offsets against a declared `nnz`, without the index arrays.
+pub(crate) fn validate_offsets<O: Copy + Into<u64>>(
+    rows: usize,
+    offsets: &[O],
     nnz: usize,
     values_len: usize,
 ) -> Result<(), SparseError> {
+    let at = |i: usize| -> u64 { offsets[i].into() };
     if rows.checked_add(1) != Some(offsets.len()) {
         return Err(SparseError::InvalidOffsetsLength {
             actual: offsets.len(),
             expected: rows.saturating_add(1),
         });
     }
-    if offsets[0] != 0 {
-        return Err(SparseError::NonZeroFirstOffset { value: offsets[0] });
+    if at(0) != 0 {
+        return Err(SparseError::NonZeroFirstOffset { value: at(0) });
     }
     for i in 0..rows {
-        if offsets[i] > offsets[i + 1] {
+        if at(i) > at(i + 1) {
             return Err(SparseError::NonMonotonicOffsets {
                 index: i,
-                value: offsets[i],
+                value: at(i),
                 next_index: i + 1,
-                next_value: offsets[i + 1],
+                next_value: at(i + 1),
             });
         }
     }
-    if offsets[rows] as usize != nnz {
+    if at(rows) != nnz as u64 {
         return Err(SparseError::OffsetNnzMismatch {
-            offset_last: offsets[rows],
+            offset_last: at(rows),
             nnz,
         });
     }
@@ -77,9 +103,13 @@ fn validate_offsets(
     Ok(())
 }
 
-fn validate_column_bounds(cols: usize, col_indices: &[u32]) -> Result<(), SparseError> {
+fn validate_column_bounds<I: Copy + Into<u64>>(
+    cols: u64,
+    col_indices: &[I],
+) -> Result<(), SparseError> {
     for (i, &col) in col_indices.iter().enumerate() {
-        if col as usize >= cols {
+        let col: u64 = col.into();
+        if col >= cols {
             return Err(SparseError::ColumnOutOfBounds {
                 col,
                 cols,
@@ -90,17 +120,16 @@ fn validate_column_bounds(cols: usize, col_indices: &[u32]) -> Result<(), Sparse
     Ok(())
 }
 
-fn validate_row_column_order(
-    rows: usize,
-    offsets: &[u32],
-    col_indices: &[u32],
+fn validate_row_column_order<O: Copy + Into<u64>, I: Copy + Into<u64>>(
+    offsets: &[O],
+    col_indices: &[I],
 ) -> Result<(), SparseError> {
-    for row in 0..rows {
-        let start = offsets[row] as usize;
-        let end = offsets[row + 1] as usize;
+    for (row, bounds) in offsets.windows(2).enumerate() {
+        let start: usize = narrow("row offset", bounds[0].into(), row)?;
+        let end: usize = narrow("row offset", bounds[1].into(), row + 1)?;
         for position in (start + 1)..end {
-            let prev_col = col_indices[position - 1];
-            let col = col_indices[position];
+            let prev_col: u64 = col_indices[position - 1].into();
+            let col: u64 = col_indices[position].into();
             if col < prev_col {
                 return Err(SparseError::UnsortedColumnIndex {
                     row,

@@ -331,6 +331,13 @@ impl crate::session::Session<Qwen35Forward> {
         self.engine().qwen.layers.len()
     }
 
+    /// The host copy of the model, resident whichever backend the session
+    /// decodes on, for a forward that keeps its own state (SP-14, #6570).
+    #[must_use]
+    pub fn host(&self) -> &'static Qwen35Model<'static> {
+        self.engine().qwen
+    }
+
     /// #5279 P2 (#5293): the device model, for a batch engine that decodes
     /// sequences of its own beside the session's. The F2 guard judges the GPU
     /// on `probe` first, as it would before the session's first turn, and a

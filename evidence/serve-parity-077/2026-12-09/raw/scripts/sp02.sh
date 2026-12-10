@@ -5,15 +5,15 @@
 exec 9</tmp/apr-gpu.lock; flock -n 9 || { echo LOCKED; exit 2; }
 trap stop EXIT
 start_apr $Q/apr-serve.log 1 0 $P0 || nm "apr serve did not start"
-curl -s localhost:$AP/health >$Q/health-before.json
-for i in 1 2 3; do jq -nc '{model:"m",messages:[{role:"user",content:"What is the capital of France?"}],max_tokens:32,temperature:0}' | curl -s localhost:$AP/v1/chat/completions -H "$J" -d @- >$Q/chat-$i.json; done
-curl -s localhost:$AP/health >$Q/health-after.json; curl -s localhost:$AP/v1/effective-config >$Q/effective-config.json
+curl -s "localhost:$AP/health" >"$Q/health-before.json"
+for i in 1 2 3; do jq -nc '{model:"m",messages:[{role:"user",content:"What is the capital of France?"}],max_tokens:32,temperature:0}' | curl -s "localhost:$AP/v1/chat/completions" -H "$J" -d @- >"$Q/chat-$i.json"; done
+curl -s "localhost:$AP/health" >"$Q/health-after.json"; curl -s "localhost:$AP/v1/effective-config" >"$Q/effective-config.json"
 stop
 : >$Q/parity.rc
 for i in 1 2 3; do timeout -s KILL 200 $A parity $P0 --json --assert >$Q/parity-$i.json 2>$Q/parity-$i.err; echo "parity $i rc=$?" | tee -a $Q/parity.rc; done
 start_apr $R/apr-serve.log 1 0 || nm "apr serve did not start"
 i=0; while IFS= read -r p; do i=$((i+1))
-  jq -nc --arg c "$p" '{model:"m",messages:[{role:"user",content:$c}],max_tokens:64,temperature:0,logprobs:true,top_logprobs:1}' | curl -s localhost:$AP/v1/chat/completions -H "$J" -d @- >$R/serve-$i.json
+  jq -nc --arg c "$p" '{model:"m",messages:[{role:"user",content:$c}],max_tokens:64,temperature:0,logprobs:true,top_logprobs:1}' | curl -s "localhost:$AP/v1/chat/completions" -H "$J" -d @- >"$R/serve-$i.json"
 done <$W/prompts20.txt
 stop
 i=0; while IFS= read -r p <&3; do i=$((i+1))

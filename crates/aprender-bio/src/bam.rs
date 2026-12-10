@@ -627,8 +627,20 @@ fn parse_payload(payload: &[u8]) -> Result<Bam, BamError> {
 fn parse_payload_with_limit(payload: &[u8], max_record_bytes: u32) -> Result<Bam, BamError> {
     let mut cur = Cursor::new(payload);
     let header = read_header(&mut cur)?;
-    let records = read_records(&mut cur, header.references.len(), max_record_bytes)?;
+    let n_ref = header.references.len();
+    let records = read_records(&mut cur, n_ref, max_record_bytes, &mut Vec::new())?;
     Ok(Bam { header, records })
+}
+
+/// Parses a decompressed BAM payload and reports where its records lie: record `i`
+/// is `payload[bounds[i]..bounds[i + 1]]`, its `block_size` field included.
+pub(crate) fn parse_payload_with_bounds(payload: &[u8]) -> Result<(Bam, Vec<usize>), BamError> {
+    let mut cur = Cursor::new(payload);
+    let header = read_header(&mut cur)?;
+    let n_ref = header.references.len();
+    let mut bounds = vec![cur.pos];
+    let records = read_records(&mut cur, n_ref, DEFAULT_MAX_RECORD_BYTES, &mut bounds)?;
+    Ok((Bam { header, records }, bounds))
 }
 
 fn read_header(cur: &mut Cursor<'_>) -> Result<BamHeader, BamError> {
@@ -656,6 +668,7 @@ fn read_records(
     cur: &mut Cursor<'_>,
     n_ref: usize,
     max_record_bytes: u32,
+    bounds: &mut Vec<usize>,
 ) -> Result<Vec<BamRecord>, BamError> {
     let mut records = Vec::new();
     while !cur.is_empty() {
@@ -671,6 +684,7 @@ fn read_records(
         }
         let body = cur.take(to_len(block_size), "alignment record")?;
         records.push(parse_record(body, n_ref)?);
+        bounds.push(cur.pos);
     }
     Ok(records)
 }

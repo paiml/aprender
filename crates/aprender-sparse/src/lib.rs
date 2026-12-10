@@ -48,6 +48,7 @@
 mod bsr;
 mod coo;
 mod csr;
+mod csr64;
 mod error;
 mod knn;
 mod masked;
@@ -59,6 +60,7 @@ mod validate;
 pub use bsr::BsrMatrix;
 pub use coo::CooMatrix;
 pub use csr::CsrMatrix;
+pub use csr64::{ColIndex, CsrMatrix64};
 pub use error::SparseError;
 pub use knn::{knn_graph, KnnError};
 pub use masked::{CsrPattern, MaskedCsrMatrix};
