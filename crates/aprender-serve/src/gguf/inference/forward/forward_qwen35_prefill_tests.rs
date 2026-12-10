@@ -135,6 +135,33 @@ fn falsify_4228_004_prefill_bit_identical_0_8b() {
     check_model(&model_path("Qwen3.5-0.8B-Q4_K_M.gguf"));
 }
 
+/// SP-14 (#6570): every row `forward_hidden_states` returns is what `lm_head` reads after that
+/// token, so `lm_head` of a row equals the prefill logits there — inside a chunk, on both sides
+/// of a chunk boundary, and at the end.
+#[test]
+fn hidden_states_are_the_rows_lm_head_reads() {
+    let path = model_path("Qwen3.5-0.8B-Q4_K_M.gguf");
+    let Some(mapped) = load(&path) else { return };
+    let base = Qwen35Model::create_base_model(&mapped.model, mapped.data()).expect("base model");
+    let qwen = Qwen35Model::from_model_and_layers(&base, &mapped.model, mapped.data())
+        .expect("hybrid layers");
+    let (n, hd) = (QWEN35_PREFILL_CHUNK + 7, base.config.hidden_dim);
+    let toks = prompt(n, base.config.vocab_size);
+    let hidden = qwen.forward_hidden_states(&toks).expect("hidden states");
+    assert_eq!(hidden.len(), n * hd, "one row per token");
+
+    for upto in [3, QWEN35_PREFILL_CHUNK, QWEN35_PREFILL_CHUNK + 1, n] {
+        let want = qwen
+            .forward_prefill_qwen35(&toks[..upto], &mut qwen.new_state(upto), 0)
+            .expect("prefill");
+        let row = &hidden[(upto - 1) * hd..upto * hd];
+        let mut got = vec![0.0; base.config.vocab_size];
+        base.fused_matmul_into(row, base.lm_head_weight(), &mut got)
+            .expect("lm_head");
+        assert_eq!(got, want, "row {} is not what lm_head reads", upto - 1);
+    }
+}
+
 /// FALSIFY-4228-005: 4B (GQA recurrence, 32 value heads to 16 key heads).
 #[test]
 fn falsify_4228_005_prefill_bit_identical_4b() {

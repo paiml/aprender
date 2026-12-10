@@ -1,0 +1,78 @@
+=== APR Serve ===
+
+Model: <host-home>/w6570/Qwen3-0.6B-Q4_K_M.gguf
+Binding: 127.0.0.1:18570
+
+Model loading: mmap
+
+Press Ctrl+C to stop
+
+Detected format: GGUF
+Starting GGUF inference server...
+Loading GGUF model (mmap)...
+GGUF loaded: 310 tensors, 32 metadata entries
+Building quantized inference model...
+[BOS-FALLBACK] No tokenizer.ggml.bos_token_id in GGUF — using architecture default for 'qwen3'
+Model ready: 28 layers, vocab_size=151936, hidden_dim=1024
+gpu-layers: requested=all resolved=28 total=28 (backend=cuda)
+Enabling optimized CUDA acceleration (PAR-111)...
+  Max sequence length: 4096
+[#3785] prefill GEMM precision: FP16 (cc=121; FP8 prefill defaults on for cc 89..100 only, FP8_PREFILL=0/1 overrides)
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 3 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 3 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 1 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 7 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 7 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-129] Early kernel preload: 45 modules compiled
+[trueno#243] Manual graph construction: pos=0, has_graph=false, capture_failed=false, token_count=0
+[GH-559] RmsNorm PTX (1888 bytes)
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 3 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[GH-480] Patched 2 backward branch(es) for sm_121 JIT workaround
+[trueno#243] ✓ Manual graph: 591 kernels. first_args=Some(["0xe80644bfd400", "0xe80642bf2000", "0xe806885f2000"]), last_args=Some(["0xe80631600000", "0xe80631800000", "0xe80644bfc200", "0x400", "0x25180"]), current_logits_buf=0xe80631600000
+  Initializing GPU on device 0...
+  Pre-uploaded 0 MB weights to GPU
+CUDA optimized model ready
+  CONTINUOUS BATCHING: max_batch=1, window=0ms (PMAT-044)
+[apr serve] WARNING: no --api-key, APR_API_KEY, or APR_API_KEY_HASH set; HTTP routes are unauthenticated
+[PMAT-044] Batch scheduler started: max_batch=1, window=0ms
+
+CUDA-optimized server listening on http://127.0.0.1:18570
+
+Endpoints:
+  GET  /health              - Health check
+  GET  /metrics             - Prometheus metrics
+  POST /generate            - Text generation
+  POST /v1/completions      - OpenAI-compatible
+  POST /v1/chat/completions - Chat completions
+
+Press Ctrl+C to stop
+[PREFILL-PATH] serial cc=121 (sm12x default)
+[KNOWN-ISSUE #4590] Qwen3 on this GPU (cc=121, sm_12x / GB10) is correct but very slow in apr 0.70: prefill runs serially here, ~27-34x slower than Qwen3.5. Qwen3 on sm_12x is not claimed for 0.70; the fix is planned for 0.70.1. https://github.com/paiml/aprender/issues/4590
+[PMAT-044] Batch m=1 done in 255.4ms (3914.8 tok/s/slot)
+[PMAT-044] Batch m=1 done in 228.6ms (4374.7 tok/s/slot)
+[PMAT-044] Batch m=1 done in 234.8ms (4259.2 tok/s/slot)
