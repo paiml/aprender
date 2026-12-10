@@ -51,6 +51,7 @@ pub mod orbit;
 pub mod renderers;
 pub mod replay;
 pub mod scenarios;
+pub mod steps;
 #[cfg(feature = "tui")]
 pub mod tui;
 pub mod visualization;
