@@ -32,7 +32,9 @@ pub mod survival;
 
 pub use covariance::{corr, corr_matrix, cov, cov_matrix};
 pub use deseq::{deseq_wald, normalized_counts, size_factors, DeseqError, DeseqGeneResult};
-pub use dispersion::gene_wise_dispersions;
+pub use dispersion::{
+    gene_wise_dispersions, shrink_dispersions, DispersionError, DispersionFit, GeneDispersion,
+};
 pub use hypothesis::{
     chisquare, f_oneway, ttest_1samp, ttest_ind, ttest_rel, AnovaResult, ChiSquareResult,
     TTestResult,
