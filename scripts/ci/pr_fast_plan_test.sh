@@ -228,13 +228,14 @@ has "ALL compile-only every target of the workspace" "^check --workspace $X --al
 rows=("leaf direct lib,test" "top dep bin" "aprender-compute dep lib,test")
 if cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run"; fi
 has "SOME lint" "^clippy -p leaf -p top -p aprender-compute --lib --bins --locked -- -D warnings"
-has "SOME lib+bin tests" "^nextest run --profile ci -p leaf -p top --lib --bins --locked"
+has "SOME lib+bin tests name the same packages as every compile call, minus compute's tests" "^nextest run --profile ci -p leaf -p top -p aprender-compute --lib --bins -E not package\\(aprender-compute\\) --locked"
 has "SOME compute" "^test -p aprender-compute --lib --locked"
 has "SOME compiles all test targets" "^test -p leaf -p top -p aprender-compute --tests --no-run --locked"
 has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
 has "SOME runs the non-gated test targets of changed crates" "^test -p leaf --test plain --locked$"
 hasnot "SOME never uses a --test glob" "--test \*"
-if cargo_run SOME @never@ "top direct bin"; then ok; else no "bin-only run"; fi
+# the planner writes no tests.txt row for a bin-only crate (no test kind): an empty list, not a leaf row (that row would be unconsumed)
+if TESTS='' cargo_run SOME @never@ "top direct bin"; then ok; else no "bin-only run"; fi
 has "bin-only lint has no --lib" "^clippy -p top --bins --locked"
 # a crate whose test targets all need features that are off: no test call, and a skip line
 if TESTS='' cargo_run SOME @never@ "gonly direct test"; then ok; else no "gonly run"; fi
@@ -275,6 +276,9 @@ for j in pr-fast pr-light x86-main workspace-test ci-gate gate; do
     if grep -qx -- "$r" <<< "$needs"; then ok; else no "job $j reads needs.$r without needing it"; fi
   done
 done
+
+# BUILD-PERF-002: the cargo calls of pr_fast_cargo.sh agree on their package set (scripts/ci/pr_fast_cargo_parity_test.sh).
+if bash "$here/pr_fast_cargo_parity_test.sh"; then ok; else no "pr_fast_cargo_parity_test.sh"; fi
 
 echo "pr_fast_plan_test: $pass ok, $fail failed"
 [ "$fail" -eq 0 ]

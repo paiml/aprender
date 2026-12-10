@@ -21,6 +21,12 @@ export CI=true
 [ -f "$plan/mode.txt" ] && [ -f "$plan/crates.txt" ] || { echo "::error::no plan in $plan" >&2; exit 1; }
 IFS= read -r mode < "$plan/mode.txt"
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }
+# strip_row RAW: REPLY = RAW without any trailing carriage returns (a CRLF file may end `\r\r\n` after an editor)
+strip_row() { REPLY="$1"; while [ "${REPLY%$'\r'}" != "$REPLY" ]; do REPLY="${REPLY%$'\r'}"; done; }
+# every field of every plan row is validated against a whitelist before any cargo call; anything else fails closed
+plan_fail() { echo "::error::$plan/$1 line $2: $3" >&2; exit 1; }
+name_ok() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; }              # a cargo package or target name; never a leading `-` (a flag)
+kinds_ok() { [[ "$1" =~ ^(lib|bin|test)(,(lib|bin|test))*$ ]]; }        # comma-joined, no empty token, no CR
 gpu=(--exclude aprender-gpu --exclude aprender-cuda-edge)
 case "$mode" in
   NONE) echo "pr-fast cargo: nothing to compile" ;;
@@ -33,14 +39,30 @@ case "$mode" in
     ;;
   SOME)
     all=() unit=() integ=()
-    lib=0 bin=0 ulib=0 ubin=0 compute=0
-    while read -r c role kinds; do
-      [ -n "$c" ] || continue
+    lib=0 bin=0 ulib=0 ubin=0 compute=0 clib=0 cbin=0
+    # every row counts: `|| [ -n "$raw" ]` keeps an unterminated last line; strip_row drops every trailing \r; every
+    # field is checked (plan_fail names file and line). Format: "<package> direct|dep <lib,bin,test>", planner-written.
+    lineno=0
+    declare -A seen_c=()
+    while IFS= read -r raw || [ -n "$raw" ]; do
+      lineno=$((lineno + 1))
+      strip_row "$raw"
+      [ -n "$REPLY" ] || continue   # a blank line holds no row (the planner never writes one)
+      read -r c role kinds extra <<< "$REPLY" || true
+      name_ok "$c" || plan_fail crates.txt "$lineno" "bad package name '$c'"
+      [ -z "${seen_c[$c]+x}" ] || plan_fail crates.txt "$lineno" "duplicate package '$c' (it would be compiled twice)"
+      seen_c[$c]=1
+      case "$role" in direct|dep) ;; *) plan_fail crates.txt "$lineno" "unknown role '$role'" ;; esac
+      kinds_ok "$kinds" || plan_fail crates.txt "$lineno" "kinds '$kinds' are not comma-joined lib|bin|test"
+      [ -z "$extra" ] || plan_fail crates.txt "$lineno" "extra field '$extra' (kinds are one comma-joined field)"
       all+=(-p "$c")
       case ",$kinds," in *,lib,*) lib=1 ;; esac
       case ",$kinds," in *,bin,*) bin=1 ;; esac
       if [ "$c" = aprender-compute ]; then
+        # its unit targets run in the compute call below, each only when the row lists it
         compute=1
+        case ",$kinds," in *,lib,*) clib=1 ;; esac
+        case ",$kinds," in *,bin,*) cbin=1 ;; esac
       else
         unit+=(-p "$c")
         case ",$kinds," in *,lib,*) ulib=1 ;; esac
@@ -49,26 +71,59 @@ case "$mode" in
       if [ "$role" = direct ]; then case ",$kinds," in *,test,*) integ+=("$c") ;; esac; fi
     done < "$plan/crates.txt"
     [ "${#all[@]}" -gt 0 ] || { echo "::error::mode SOME with no package" >&2; exit 1; }
+    # tests.txt is read once, whole, before any cargo call: every row is "<package> <test>" and is validated even when
+    # no crate needs an integration test
+    tests_c=() tests_t=() tests_l=()
+    if [ -e "$plan/tests.txt" ]; then
+      lineno=0
+      declare -A seen_t=()
+      while IFS= read -r raw || [ -n "$raw" ]; do
+        lineno=$((lineno + 1))
+        strip_row "$raw"
+        [ -n "$REPLY" ] || continue   # a blank line holds no row
+        read -r pc tn extra <<< "$REPLY" || true
+        name_ok "$pc" || plan_fail tests.txt "$lineno" "bad package name '$pc'"
+        name_ok "$tn" || plan_fail tests.txt "$lineno" "bad test name '$tn'"
+        [ -z "$extra" ] || plan_fail tests.txt "$lineno" "extra field '$extra'"
+        [ -z "${seen_t[$pc $tn]+x}" ] || plan_fail tests.txt "$lineno" "duplicate test '$tn' of '$pc' (it would run twice)"
+        seen_t[$pc $tn]=1
+        tests_c+=("$pc") tests_t+=("$tn") tests_l+=("$lineno")
+      done < "$plan/tests.txt"
+    fi
     targets=() utargets=()
     [ "$lib" = 0 ] || targets+=(--lib)
     [ "$bin" = 0 ] || targets+=(--bins)
     [ "$ulib" = 0 ] || utargets+=(--lib)
     [ "$ubin" = 0 ] || utargets+=(--bins)
     [ "${#targets[@]}" -eq 0 ] || run clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
-    [ "${#utargets[@]}" -eq 0 ] || run nextest run --profile ci "${unit[@]}" "${utargets[@]}" --locked --no-tests=pass
-    [ "$compute" = 0 ] || run test -p aprender-compute --lib --locked
+    # BUILD-PERF-002: nextest names the SAME package set as every other compile call (aprender-compute included) and
+    # filters aprender-compute's tests out, which its own call below runs. A different -p set is a different feature
+    # unification, so nextest used to rebuild the test profile that the next call had just built (measured, run 48496575166).
+    nx=()
+    [ "$compute" = 0 ] || nx=(-E 'not package(aprender-compute)')
+    [ "${#utargets[@]}" -eq 0 ] || run nextest run --profile ci "${all[@]}" "${utargets[@]}" ${nx[@]+"${nx[@]}"} --locked --no-tests=pass
+    ctargs=()
+    [ "$clib" = 0 ] || ctargs+=(--lib)
+    [ "$cbin" = 0 ] || ctargs+=(--bins)
+    [ "${#ctargs[@]}" -eq 0 ] || run test -p aprender-compute "${ctargs[@]}" --locked
     run check "${all[@]}" --all-targets --locked
     run test "${all[@]}" --tests --no-run --locked
     # The plan's list (targets WITHOUT required-features; `--test '*'` also matches gated targets, which cargo refuses
     # while their features are off). Per crate, ONE cargo call holds every listed target as --test <name>; a crate with
     # none gets a skip line, never a silent pass. A missing list is an error.
     if [ "${#integ[@]}" -gt 0 ] && [ ! -f "$plan/tests.txt" ]; then echo "::error::no test list in $plan" >&2; exit 1; fi
+    # every tests.txt row is consumed exactly once or the run fails: a row whose package is not a planned direct+test
+    # crate is never handed to a call, and would otherwise be dropped in silence
+    tused=()
     for c in "${integ[@]+"${integ[@]}"}"; do
       targs=()
-      while read -r pc tn; do
-        if [ "$pc" = "$c" ]; then targs+=(--test "$tn"); fi
-      done < "$plan/tests.txt"
+      for i in "${!tests_c[@]}"; do
+        if [ "${tests_c[$i]}" = "$c" ]; then targs+=(--test "${tests_t[$i]}"); tused[$i]=1; fi
+      done
       if [ "${#targs[@]}" -eq 0 ]; then echo "skip $c: every test target needs features that are off"; else run test -p "$c" "${targs[@]}" --locked; fi
+    done
+    for i in "${!tests_c[@]}"; do
+      [ -n "${tused[$i]+x}" ] || plan_fail tests.txt "${tests_l[$i]}" "package '${tests_c[$i]}' is not a planned direct crate with a test target; its row '${tests_t[$i]}' would be dropped"
     done
     ;;
   *) echo "::error::unknown plan mode '$mode'" >&2; exit 1 ;;
