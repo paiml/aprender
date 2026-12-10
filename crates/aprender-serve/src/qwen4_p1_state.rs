@@ -255,7 +255,7 @@ fn fresh_ple(shape: &Qwen4StateShape) -> Option<PleState> {
         norm_conv: &[],
         conv_w: &[],
     };
-    Some(PleState::new(&params))
+    PleState::new(&params).ok()
 }
 
 impl Qwen4RequestState {

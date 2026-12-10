@@ -231,7 +231,7 @@ fn qwen4_exp_decode_ple_conv_state_matches_reference() {
     for steps in chunkings(s) {
         let mut got = Vec::new();
         for r in 0..2 {
-            let mut st = PleState::new(&params);
+            let mut st = PleState::new(&params).unwrap();
             let mut at = r * s;
             for &n in &steps {
                 got.extend(

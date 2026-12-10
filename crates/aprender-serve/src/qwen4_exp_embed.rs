@@ -132,27 +132,19 @@ impl NgramConfig {
         if self.vocab_size == 0 {
             return bad("vocab_size", "must be > 0");
         }
-        if self.ngram_size < 2 {
-            return bad("ngram_size", "must be >= 2");
+        if !(2..=64).contains(&self.ngram_size) {
+            return bad("ngram_size", "must be in 2..=64");
         }
         if self.heads_per_ngram == 0 {
             return bad("heads_per_ngram", "must be > 0");
         }
-        if self.ngram_vocab_size_base == 0 {
-            return bad("ngram_vocab_size_base", "must be > 0");
+        if !(1..=1 << 32).contains(&self.ngram_vocab_size_base) {
+            return bad("ngram_vocab_size_base", "must be in 1..=2^32");
         }
-        if self.embed_dim == 0 {
-            return bad("embed_dim", "must be > 0");
+        if !(1..=1 << 20).contains(&self.embed_dim) {
+            return bad("embed_dim", "must be in 1..=2^20");
         }
         let heads = self.head_count()?;
-        // Every table is at least `base` rows: the summed offsets must fit i64 (#8478).
-        self.ngram_vocab_size_base
-            .checked_mul(heads as u64)
-            .filter(|&total| total <= i64::MAX as u64)
-            .ok_or(NgramError::Config {
-                field: "ngram_vocab_size_base",
-                reason: "overflows the summed n-gram table offsets",
-            })?;
         if self.embed_dim % heads != 0 {
             return bad("embed_dim", "must be divisible by the n-gram head count");
         }
@@ -244,24 +236,20 @@ pub fn head_tables(cfg: &NgramConfig) -> Result<Vec<(u64, u64)>, NgramError> {
     let mut off: u64 = 0;
     (0..heads)
         .map(|h| -> Result<(u64, u64), NgramError> {
-            let g = cfg
-                .ple_layer_index
-                .checked_mul(heads)
-                .and_then(|p| p.checked_add(h + 1))
-                .ok_or(NgramError::Config {
-                    field: "ple_layer_index",
-                    reason: "overflows the n-gram prime index",
-                })?;
+            let g = cfg.ple_layer_index * heads + h + 1;
             let size =
                 nth_prime_after(cfg.ngram_vocab_size_base - 1, g).ok_or(NgramError::Config {
                     field: "ngram_vocab_size_base",
                     reason: "overflows the n-gram prime search",
                 })?;
             let pair = (size, off);
-            off = off.checked_add(size).ok_or(NgramError::Config {
-                field: "ngram_vocab_size_base",
-                reason: "overflows the summed n-gram table offsets",
-            })?;
+            off = off
+                .checked_add(size)
+                .filter(|&s| s <= i64::MAX as u64)
+                .ok_or(NgramError::Config {
+                    field: "ngram_vocab_size_base",
+                    reason: "overflows the summed n-gram table offsets",
+                })?;
             Ok(pair)
         })
         .collect()
@@ -502,7 +490,7 @@ fn gate_value(key: &[f32], query: &[f32], value: &[f32], h: usize, c: usize) -> 
 
 /// PLE for one sequence: `hidden: [seq, C*H]`, `ids: [seq]` -> `[seq, C*H]`.
 pub fn ple_forward(p: &PleParams<'_>, hidden: &[f32], ids: &[i64]) -> Result<Vec<f32>, NgramError> {
-    PleState::new(p).step(p, hidden, ids)
+    PleState::new(p)?.step(p, hidden, ids)
 }
 
 /// Decode-time PLE state for one sequence (#7332): the n-gram context and the
@@ -516,12 +504,13 @@ pub struct PleState {
 
 impl PleState {
     /// Fresh state for a new sequence.
-    pub fn new(p: &PleParams<'_>) -> Self {
+    pub fn new(p: &PleParams<'_>) -> Result<Self, NgramError> {
+        p.ngram.validate()?;
         let rows = p.kernel.saturating_sub(1) * p.ngram.ngram_size;
-        Self {
+        Ok(Self {
             ngram: NgramState::new(p.ngram),
             conv: vec![0.0; rows * p.hc_count * p.hidden_size],
-        }
+        })
     }
 
     /// Carried n-gram context.
@@ -696,6 +685,69 @@ mod tests {
         assert!(matches!(
             ngram_ids(&c, &[1, 2], None),
             Err(NgramError::Config { .. })
+        ));
+    }
+
+    #[test]
+    fn ple_state_refuses_usize_max_ngram_size_before_alloc() {
+        // ngram_size usize::MAX: `vec![eos; ngram_size - 1]` must never run (#8478 review).
+        let c = NgramConfig {
+            ngram_size: usize::MAX,
+            ..cfg(3, 1, 8)
+        };
+        let p = PleParams {
+            ngram: &c,
+            hidden_size: 1,
+            hc_count: 2,
+            kernel: 2,
+            eps: 1e-6,
+            table: &[],
+            key_proj: &[],
+            value_proj: &[],
+            norm_key: &[],
+            norm_query: &[],
+            norm_conv: &[],
+            conv_w: &[],
+        };
+        assert!(matches!(
+            ple_forward(&p, &[0.0; 2], &[1]),
+            Err(NgramError::Config {
+                field: "ngram_size",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn huge_base_with_two_heads_is_refused_before_prime_search() {
+        // base 2^62-1, 2 heads: the old code summed primes past i64::MAX and panicked (#8478 review).
+        let c = NgramConfig {
+            vocab_size: 1,
+            ngram_size: 2,
+            heads_per_ngram: 2,
+            ngram_vocab_size_base: (1 << 62) - 1,
+            embed_dim: 8,
+            ..cfg(2, 2, 8)
+        };
+        assert!(matches!(
+            ngram_ids(&c, &[-4_759_416_429_975_025_699], None),
+            Err(NgramError::Config { .. })
+        ));
+    }
+
+    #[test]
+    fn huge_embed_dim_is_refused_before_allocation() {
+        // embed_dim usize::MAX: `hashed.len() * w` must not overflow into Vec::with_capacity (#8478 review).
+        let c = NgramConfig {
+            embed_dim: usize::MAX,
+            ..cfg(2, 1, 8)
+        };
+        assert!(matches!(
+            ngram_embed(&c, &[], &[1i64, 2]),
+            Err(NgramError::Config {
+                field: "embed_dim",
+                ..
+            })
         ));
     }
 
