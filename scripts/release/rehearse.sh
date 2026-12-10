@@ -49,7 +49,7 @@
 #   rehearse.sh --streak --build-streak --cache DIR [--history FILE] [--release-path]
 #       NIGHTLY-001 (#8010): with --build-streak, counts consecutive build-* tags whose clean-room check passed via
 #       nightly_greens.sh --build-streak (BUILD_WORKFLOW and CLEANROOM_CHECK read once from nightly_greens.sh; cold
-#       start fails closed). Without --build-streak, counts release-rehearsal-nightly.yml nights on REV's ids.
+#       start fails closed). Without --build-streak, counts nightly.yml's nights on REV's ids.
 #       the STREAK_NEED counting nights a pass on REV needs (C345 #4, Q9; one since C355 item 6). Each night records the tree id of
 #       scripts/release and the blob ids of the stop list and the policy file; a night counts only when
 #       its ids equal REV's (release day's), so any change to them resets the count. A night is keyed on
@@ -821,20 +821,26 @@ dledger_d7() {
 }
 
 # wiring WORKFLOW TRAIN -> 0 when the rehearsal workflow is wired the way nightly_train.sh --in-run reads its run. The
-# train finds its lane jobs by NAME ("<INRUN_CALLER> / <job>", and INRUN_MODELS exactly) and a job's proof of C by
-# STEP NAME (its two capture prefixes, then C), so a renamed job or step is a lane that reads not_measured every
-# night, and a job of the rehearsal's own named "<INRUN_CALLER> / x" would vote as a lane. The models job's conclusion
-# is the models lane: it checks out and asserts C, its relay step may not fail quietly, the relayed step runs only on
-# a bundle the relay named and passes only on green or red, and a step fails the job on anything but green. The night
-# needs both callers, or the train reads a run whose lanes still run, and hands the train C and its own run.
+# train finds its lane jobs by NAME (INRUN_INLINE_LANES and INRUN_MODELS exactly; "<INRUN_CALLER> / <job>" too) and a
+# job's proof of C by STEP NAME (its two capture prefixes, then C), so a renamed job or step is a lane that reads
+# not_measured every night, and a job named "<INRUN_CALLER> / x" would vote as a lane: nightly.yml holds its lanes
+# inline (DEVOPS-001), so it has none. C is the output of the one job that runs --pick-c; the models and rehearse jobs
+# take it from there, and the lanes take it through the job that runs lanes_pick_c.sh, which is handed it as REF (an
+# empty REF would pick another commit). Each lane job checks out and asserts C and passes only on its own measure job's
+# green. The models job's conclusion is the models lane: it checks out and asserts C, its relay step may not fail
+# quietly, the relayed step runs only on a bundle the relay named and passes only on green or red, and a step fails the
+# job on anything but green. Another job of the models job's name (the nightly lane's, skipped in a rehearsal) may hold
+# no step the train captures. The night needs the pick, every lane and the models job, or the train reads a run whose
+# lanes still run, and hands the train C and its own run.
 wiring() {
-    local wf=$1 tr=$2 bad="" at='${{ needs.pick.outputs.c }}' from caller wfl models lk mk rk b found caps
+    local wf=$1 tr=$2 bad="" at lat from caller wfl inl models lane lk lks=() mk rk pk pl k b found caps
     [ -f "$wf" ] || { printf '%s is missing' "$wf"; return 1; }
     [ -f "$tr" ] || { printf '%s is missing' "$tr"; return 1; }
     wr_tv() { sed -n "s/^$1=\"\\([^\"]*\\)\"\$/\\1/p" "$tr"; }
-    from=$(wr_tv INRUN_FROM); caller=$(wr_tv INRUN_CALLER); wfl=$(wr_tv INRUN_WF); models=$(wr_tv INRUN_MODELS)
-    { [ -n "$caller" ] && [ -n "$wfl" ] && [ -n "$models" ]; } || { printf 'miswired: the train names no INRUN_CALLER, INRUN_WF or INRUN_MODELS'; return 1; }
+    from=$(wr_tv INRUN_FROM); caller=$(wr_tv INRUN_CALLER); wfl=$(wr_tv INRUN_WF); models=$(wr_tv INRUN_MODELS); inl=$(wr_tv INRUN_INLINE_LANES)
+    { [ -n "$caller" ] && [ -n "$wfl" ] && [ -n "$models" ] && [ -n "$inl" ]; } || { printf 'miswired: the train names no INRUN_CALLER, INRUN_WF, INRUN_MODELS or INRUN_INLINE_LANES'; return 1; }
     [ "$from" = ".github/workflows/$WORKFLOW" ] || bad="$bad train(INRUN_FROM=$from)"
+    [ "$wfl" = ".github/workflows/$WORKFLOW" ] || bad="$bad train(INRUN_WF=$wfl)"
     # the train's distinct capture prefixes, in its column order: the assert, then the relay. The in-run read captures
     #   both; the lanes read (#5087) captures the assert again, which is the same step name, so it counts once
     mapfile -t caps < <(grep -o 'capture("^[^"(]*(?<s>\[0-9a-f\]{40})\$")' "$tr" | sed 's/^capture("^//; s/(?<s>.*$//' | awk '!s[$0]++')
@@ -846,14 +852,38 @@ wiring() {
     # wr_step BLOCK LINE -> the step of a job block (from its `      - ` line to the next) holding the exact line LINE
     wr_step() { awk -v l="$2" '/^      - / { if (hit) exit; s = "" } { s = s $0 "\n" } $0 == l { hit = 1 } END { if (hit) printf "%s", s }' <<< "$1"; }
     wr_one() { [ -n "$1" ] && [ "$1" = "${1%%$'\n'*}" ]; }
-    lk=$(wr_named "$caller"); mk=$(wr_named "$models")
+    # wr_needs BLOCK -> the keys a job block's needs: line names, one per line
+    wr_needs() { sed -n 's/^    needs: \[\{0,1\}\([^]]*\)\]\{0,1\}$/\1/p' <<< "$1" | tr -d ' ' | tr ',' '\n'; }
     found=$(wr_named "" "$caller / "); [ -z "$found" ] || bad="$bad $caller(prefix:$(printf '%s' "$found" | tr '\n' ','))"
-    if wr_one "$lk"; then b=$(job_block "$wf" "$lk")
-        grep -qxF "    uses: ./$wfl" <<< "$b" || bad="$bad $caller(uses)"
-        grep -qxF "      ref: $at" <<< "$b" || bad="$bad $caller(ref-C)"
-        grep -qxF "      caller: $caller" <<< "$b" || bad="$bad $caller(caller)"
-    else bad="$bad $caller(name)"; fi
+    pk=$(wr_with '[$][(]bash scripts/release/rehearse[.]sh --pick-c '); pl=$(wr_with 'bash scripts/release/lanes_pick_c[.]sh c "[$]GITHUB_REPOSITORY" "[$]REF" ')
+    wr_one "$pk" || bad="$bad pick(run)"
+    at="\${{ needs.${pk%%$'\n'*}.outputs.c }}"
+    if wr_one "$pl"; then b=$(job_block "$wf" "$pl")
+        grep -qxF "          REF: $at" <<< "$b" || bad="$bad $caller(ref-C)"
+        grep -qxF "${pk:-none}" <<< "$(wr_needs "$b")" || bad="$bad $caller(pick-needs)"
+    else bad="$bad $caller(pick)"; fi
+    lat="\${{ needs.${pl%%$'\n'*}.outputs.c }}"
+    # an inline lane's jobs carry no caller's name, so the lane that judges jobs by name may be told of none
+    [ -z "$(grep -E '^ *LANES_CALLER:' "$wf" | grep -vxF "          LANES_CALLER: \${{ '' }}")" ] || bad="$bad $caller(caller)"
+    for lane in ${inl//|/ }; do
+        lk=$(wr_named "$lane")
+        wr_one "$lk" || { bad="$bad $lane(name)"; continue; }
+        lks+=("$lk"); b=$(job_block "$wf" "$lk"); found=$(wr_needs "$b")
+        { grep -qxF "${pl:-none}" <<< "$found" && grep -qxF "measure-$lk" <<< "$found"; } || bad="$bad $lane(needs)"
+        grep -qxF "          ref: $lat" <<< "$b" || bad="$bad $lane(checkout-at-C)"
+        found=$(wr_step "$b" "      - name: ${caps[0]}$lat")
+        grep -qxF "          REF: $lat" <<< "$found" || bad="$bad $lane(assert-C)"
+        grep -qxF '        run: bash scripts/release/release_lanes.sh assert-head "$REF"' <<< "$found" || bad="$bad $lane(assert)"
+        grep -qxF "      VERDICT: \${{ needs.measure-$lk.outputs.verdict }}" <<< "$b" || bad="$bad $lane(verdict)"
+        grep -qxF '      - run: test "$VERDICT" = green' <<< "$b" || bad="$bad $lane(green-only)"
+        ! grep -q 'continue-on-error' <<< "$b" || bad="$bad $lane(continue-on-error)"
+    done
+    mk=""
+    for k in $(wr_named "$models"); do b=$(job_block "$wf" "$k")
+        if grep -qF -e "      - name: ${caps[0]}" -e "      - name: ${caps[1]}" <<< "$b"; then mk="$mk${mk:+$'\n'}$k"; fi
+    done
     if wr_one "$mk"; then b=$(job_block "$wf" "$mk")
+        grep -qxF "${pk:-none}" <<< "$(wr_needs "$b")" || bad="$bad $models(needs)"
         grep -qxF "      C: $at" <<< "$b" || bad="$bad $models(C)"
         grep -qxF "          ref: $at" <<< "$b" || bad="$bad $models(checkout-at-C)"
         grep -qxF '          [ "$h" = "$C" ] || { echo "::error::HEAD is $h, not C $C"; exit 1; }' <<< "$(wr_step "$b" "      - name: ${caps[0]}$at")" \
@@ -870,18 +900,20 @@ wiring() {
         fi
         grep -qxF '          [ "$STATE" = green ] || { echo "::error::models RED on C $C: $REASON"; exit 1; }' <<< "$b" || bad="$bad $models(green-only)"
     else bad="$bad $models(name)"; fi
-    rk=$(wr_with '^ +bash scripts/release/rehearse\.sh --run ')
-    if wr_one "$rk"; then b=$(job_block "$wf" "$rk")
-        found=$(sed -n 's/^    needs: \[\(.*\)\]$/\1/p' <<< "$b" | tr -d ' ' | tr ',' '\n')
-        { grep -qx pick <<< "$found" && grep -qxF "$lk" <<< "$found" && grep -qxF "$mk" <<< "$found"; } || bad="$bad $rk(needs)"
+    rk=$(wr_with '^ +bash scripts/release/rehearse[.]sh --run ')
+    if wr_one "$rk"; then b=$(job_block "$wf" "$rk"); found=$(wr_needs "$b")
+        for k in "$pk" "${lks[@]}" "$mk"; do
+            grep -qxF "${k:-none}" <<< "$found" || { bad="$bad $rk(needs)"; break; }
+        done
         grep -qxF "      C: $at" <<< "$b" || bad="$bad $rk(C)"
         grep -qE '^ +bash scripts/release/rehearse\.sh --run .*--commit "\$C" --in-run "\$GITHUB_RUN_ID"( |$)' <<< "$b" || bad="$bad $rk(in-run)"
         # D2: the models job uploads its bundle, the night downloads it and hands the directory to t2
-        grep -qxF '          name: models-crux-relayed' <<< "$(job_block "$wf" "$lk"; job_block "$wf" "$mk"; printf '%s\n' "$b")" || bad="$bad $rk(crux-bundle)"
+        grep -qxF '          name: models-crux-relayed' <<< "$(job_block "$wf" "$mk")" || bad="$bad $rk(crux-bundle)"
+        grep -qxF '          name: models-crux-relayed' <<< "$b" || bad="$bad $rk(crux-take)"
         grep -qE '^          RELEASE_REHEARSAL_CRUX_DIR: .*models-crux-relayed' <<< "$b" || bad="$bad $rk(crux-dir)"
     else bad="$bad night(run)"; fi
     if [ -n "$bad" ]; then printf 'miswired:%s' "$bad"; return 1; fi
-    printf '"%s / <job>" of %s and "%s", on C by "%s<C>" and "%s<C>"' "$caller" "$wfl" "$models" "${caps[0]}" "${caps[1]}"
+    printf '"%s" of %s and "%s", on C by "%s<C>" and "%s<C>"' "$inl" "$wfl" "$models" "${caps[0]}" "${caps[1]}"
 }
 # job_block WORKFLOW JOB -> the lines of job JOB, from `  JOB:` to the next job
 job_block() {
@@ -1482,7 +1514,7 @@ GH
     rd() { # rd NAME WANT_RC WANT_OUT WANT_RUNS_CALLS WANT_ETAG_CALLS WANT_RECORD_READS [RATE [FLAG]]
         rc=0; o=$(PATH="$gs/bin:$PATH" GHS="$gs" GHS_RATE="${7:-5000 4000}" streak --commit "$c2" --repo "$g" --as-of 2026-10-08 --cache "$gs/cache" ${8:+"$8"} 2>&1) || rc=$?
         local runs etag dl
-        runs=$(grep -c 'actions/workflows/release-rehearsal-nightly.yml/runs?branch=main&per_page=60' "$gs/calls" 2>/dev/null)
+        runs=$(grep -c 'actions/workflows/nightly.yml/runs?branch=main&per_page=60' "$gs/calls" 2>/dev/null)
         etag=$(grep -c 'If-None-Match: "e1"' "$gs/calls" 2>/dev/null)
         dl=$(grep -c '^run download ' "$gs/calls" 2>/dev/null)
         if [ "$rc" = "$2" ] && [[ $o == *"$3"* ]] && [ "${runs:-0}" = "$4" ] && [ "${etag:-0}" = "$5" ] && [ "${dl:-0}" = "$6" ]; then pass=$((pass + 1))
@@ -1740,42 +1772,71 @@ FX
 # for its own reason.
 selftest_wiring() {
     local p0=$((pass + fail)) o
-    wrow() { # wrow NAME wf|train NEEDLE SED -> wiring() refuses the pair with SED applied to that one file, naming NEEDLE
+    wrow() { # wrow NAME wf|train NEEDLE SED [TRAIN_SED] -> wiring() refuses the pair with SED applied to that one file
+             # (and TRAIN_SED to the train, beside a wf edit), naming NEEDLE; a NEEDLE of - says it accepts the pair
         local w=$REHEARSAL_WF t=$TRAIN_SCRIPT src out
         if [ "$2" = wf ]; then src=$w; out=$tmp/wr.yml; w=$out; else src=$t; out=$tmp/wr-train.sh; t=$out; fi
         sed -e "$4" "$src" > "$out" 2>/dev/null
-        if cmp -s "$src" "$out"; then printf '  BROKE %-48s the fixture edit changed nothing\n' "$1"; fail=$((fail + 1))
+        if [ -n "${5:-}" ]; then t=$tmp/wr-train.sh; sed -e "$5" "$TRAIN_SCRIPT" > "$t"; fi
+        if cmp -s "$src" "$out" || { [ -n "${5:-}" ] && cmp -s "$TRAIN_SCRIPT" "$t"; }; then printf '  BROKE %-48s the fixture edit changed nothing\n' "$1"; fail=$((fail + 1))
+        elif [ "$3" = - ]; then
+            if o=$(wiring "$w" "$t"); then pass=$((pass + 1)); else printf '  BROKE %-48s refused: %s\n' "$1" "$o"; fail=$((fail + 1)); fi
         elif o=$(wiring "$w" "$t"); then printf '  BROKE %-48s accepted: %s\n' "$1" "$o"; fail=$((fail + 1))
         elif [[ $o != *"$3"* ]]; then printf '  BROKE %-48s refused, but not for %s: %s\n' "$1" "$3" "$o"; fail=$((fail + 1))
         else pass=$((pass + 1)); fi
     }
     if o=$(wiring "$REHEARSAL_WF" "$TRAIN_SCRIPT"); then pass=$((pass + 1))
     else printf '  BROKE %-48s %s\n' the_rehearsal_workflow_is_wired_as_its_train_reads_it "$o"; fail=$((fail + 1)); fi
-    local mb='/^  models:$/,/^  [a-z]/'
-    wrow a_renamed_models_job_is_refused wf 'models(name)' 's/^    name: models   #/    name: models-crux   #/'
-    wrow a_renamed_lanes_caller_is_refused wf 'lanes(name)' 's/^    name: lanes   #/    name: lane   #/'
-    wrow a_lanes_caller_input_of_another_name_is_refused wf 'lanes(caller)' 's/^      caller: lanes$/      caller: lane/'
-    wrow lanes_called_at_another_ref_are_refused wf 'lanes(ref-C)' 's/^      ref: \${{ needs\.pick\.outputs\.c }}$/      ref: main/'
-    wrow lanes_calling_another_workflow_are_refused wf 'lanes(uses)' 's#^    uses: \./\.github/workflows/release-lanes-nightly\.yml$#    uses: ./.github/workflows/x.yml#'
+    # a range opened by a job's key ends at the next job's: mb is the rehearsal's models job, pb the lanes' pick, and gb and
+    # db the first and the last inline lane
+    local mb='/^  rehearsal-models:$/,/^  [a-z]/' pb='/^  pick:$/,/^  [a-z]/' gb='/^  cleanroom-gpu:$/,/^  [a-z]/' db='/^  publish-dryrun:$/,/^  [a-z]/'
+    wrow a_renamed_models_job_is_refused wf 'models(name)' "${mb}s/^    name: models\$/    name: models-crux/"
+    wrow a_second_models_job_with_a_relayed_step_is_refused wf 'models(name)' '/^  models:$/,/^  [a-z]/s/^      - name: The models lane verdict$/      - name: Relayed the models-crux bundle of C/'
+    wrow a_job_name_with_a_comment_is_read wf - "${gb}s/^    name: cleanroom-gpu\$/&   # the train reads this name/"
+    wrow a_renamed_lane_is_refused wf 'cleanroom-gpu(name)' "${gb}s/^    name: cleanroom-gpu\$/    name: cleanroom/"
+    wrow a_renamed_last_lane_is_refused wf 'publish-dryrun(name)' "${db}s/^    name: publish-dryrun\$/    name: dryrun/"
+    wrow a_second_job_named_as_a_lane_is_refused wf 'publish-dryrun(name)' 's/^    name: rehearse$/    name: publish-dryrun/'
+    wrow a_lane_judging_jobs_of_a_caller_is_refused wf 'lanes(caller)' "s/^          LANES_CALLER: .*\$/          LANES_CALLER: lanes/"
+    wrow lanes_picked_at_another_ref_are_refused wf 'lanes(ref-C)' "${pb}s/^          REF: .*\$/          REF: ''/"
+    wrow lanes_picked_before_the_rehearsals_pick_are_refused wf 'lanes(pick-needs)' "${pb}s/^    needs: \\[rehearsal-pick\\]\$/    needs: [changes]/"
+    wrow lanes_picked_without_the_ref_are_refused wf 'lanes(pick)' 's/lanes_pick_c\.sh c "\$GITHUB_REPOSITORY" "\$REF" /lanes_pick_c.sh c "$GITHUB_REPOSITORY" "" /'
+    wrow a_rehearsal_that_picks_no_c_is_refused wf 'pick(run)' 's/rehearse\.sh --pick-c /rehearse.sh --streak /'
+    wrow a_lane_that_does_not_wait_for_its_pick_is_refused wf 'publish-dryrun(needs)' "${db}s/^    needs: .*\$/    needs: [measure-publish-dryrun]/"
+    wrow a_lane_that_does_not_wait_for_its_measure_is_refused wf 'publish-dryrun(needs)' "${db}s/^    needs: .*\$/    needs: [pick]/"
+    wrow a_lane_checkout_of_another_commit_is_refused wf 'publish-dryrun(checkout-at-C)' "${db}s/^          ref: .*\$/          ref: main/"
+    wrow a_lane_assert_under_another_name_is_refused wf 'publish-dryrun(assert)' "${db}s/^      - name: Assert HEAD is /      - name: Assert head is /"
+    wrow a_lane_assert_that_asserts_nothing_is_refused wf 'publish-dryrun(assert)' "${db}s/^        run: bash scripts\\/release\\/release_lanes\\.sh assert-head .*\$/        run: true/"
+    wrow a_lane_assert_of_another_commit_is_refused wf 'publish-dryrun(assert-C)' "${db}s/^          REF: .*\$/          REF: \${{ github.sha }}/"
+    wrow a_lane_on_another_lanes_verdict_is_refused wf 'publish-dryrun(verdict)' "${db}s/^      VERDICT: .*\$/      VERDICT: \${{ needs.measure-cleanroom-gpu.outputs.verdict }}/"
+    wrow a_lane_that_succeeds_on_red_is_refused wf 'publish-dryrun(green-only)' "${db}s/^      - run: test \"\\\$VERDICT\" = green\$/      - run: test -n \"\$VERDICT\"/"
+    wrow a_lane_that_may_fail_quietly_is_refused wf 'publish-dryrun(continue-on-error)' "${db}s/^    timeout-minutes: .*\$/&\\n    continue-on-error: true/"
     wrow a_job_of_its_own_named_as_a_lane_is_refused wf 'lanes(prefix:rehearse' 's/^    name: rehearse$/    name: lanes \/ rehearse/'
+    wrow a_job_named_under_the_trains_own_caller_is_refused wf 'lane(prefix:rehearse' 's/^    name: rehearse$/    name: lane \/ rehearse/' 's/^INRUN_CALLER="lanes"$/INRUN_CALLER="lane"/'
     wrow a_renamed_relayed_step_is_refused wf 'models(relayed)' 's/^      - name: Relayed the models-crux bundle of /      - name: Relayed the bundle of /'
     wrow a_renamed_models_assert_is_refused wf 'models(assert)' "${mb}s/^      - name: Assert HEAD is /      - name: Assert head is /"
     wrow a_models_assert_that_asserts_nothing_is_refused wf 'models(assert)' "${mb}"'s/\[ "\$h" = "\$C" \] ||/true ||/'
     wrow a_relayed_step_run_on_no_bundle_is_refused wf 'models(relayed-if)' "/^      - name: Relayed/,/^      - /s/^        if: steps\\.relay\\.outputs\\.bundle != ''\$/        if: always()/"
     wrow a_relayed_step_passing_any_state_is_refused wf 'models(relayed-state)' 's/case "\$STATE" in green|red) ;;/case "$STATE" in *) ;;/'
     wrow a_models_job_that_succeeds_on_red_is_refused wf 'models(green-only)' 's/\[ "\$STATE" = green \] || {/[ -n "$STATE" ] || {/'
-    wrow a_relay_that_may_fail_quietly_is_refused wf 'models(continue-on-error)' 's/^        id: relay$/&\n        continue-on-error: true/'
-    wrow a_relay_of_the_ladder_is_refused wf 'models(relay)' 's/--measure crux$/--measure ladder/'
-    wrow a_relay_step_under_another_id_is_refused wf 'models(relay)' 's/^        id: relay$/        id: crux/'
-    wrow a_models_job_on_another_c_is_refused wf 'models(C)' "${mb}"'s/^      C: \${{ needs\.pick\.outputs\.c }}$/      C: ${{ github.sha }}/'
-    wrow a_models_checkout_of_another_commit_is_refused wf 'models(checkout-at-C)' "${mb}"'s/^          ref: \${{ needs\.pick\.outputs\.c }}$/          ref: ${{ github.sha }}/'
-    wrow a_night_that_does_not_wait_for_models_is_refused wf 'rehearse(needs)' 's/^    needs: \[pick, lanes, models\]$/    needs: [pick, lanes]/'
-    wrow a_night_on_another_c_is_refused wf 'rehearse(C)' '/^  rehearse:$/,$s/^      C: \${{ needs\.pick\.outputs\.c }}$/      C: ${{ github.sha }}/'
+    wrow a_relay_that_may_fail_quietly_is_refused wf 'models(continue-on-error)' "${mb}"'s/^        id: relay$/&\n        continue-on-error: true/'
+    wrow a_relay_of_the_ladder_is_refused wf 'models(relay)' "${mb}"'s/--measure crux$/--measure ladder/'
+    wrow a_relay_step_under_another_id_is_refused wf 'models(relay)' "${mb}"'s/^        id: relay$/        id: crux/'
+    wrow a_models_job_on_another_c_is_refused wf 'models(C)' "${mb}"'s/^      C: \${{ needs\.rehearsal-pick\.outputs\.c }}$/      C: ${{ github.sha }}/'
+    wrow a_models_checkout_of_another_commit_is_refused wf 'models(checkout-at-C)' "${mb}"'s/^          ref: \${{ needs\.rehearsal-pick\.outputs\.c }}$/          ref: ${{ github.sha }}/'
+    wrow a_models_job_that_does_not_wait_for_the_pick_is_refused wf 'models(needs)' "${mb}"'s/^    needs: rehearsal-pick$/    needs: pick/'
+    wrow a_night_that_does_not_wait_for_models_is_refused wf 'rehearse(needs)' '/^  rehearse:$/,$s/^\(    needs: .*\), rehearsal-models\]$/\1]/'
+    wrow a_night_that_does_not_wait_for_a_lane_is_refused wf 'rehearse(needs)' '/^  rehearse:$/,$s/^\(    needs: .*\), publish-dryrun,/\1,/'
+    wrow a_night_that_does_not_wait_for_the_pick_is_refused wf 'rehearse(needs)' '/^  rehearse:$/,$s/^    needs: \[rehearsal-pick, /    needs: [/'
+    wrow a_night_on_another_c_is_refused wf 'rehearse(C)' '/^  rehearse:$/,$s/^      C: \${{ needs\.rehearsal-pick\.outputs\.c }}$/      C: ${{ github.sha }}/'
     wrow a_night_without_the_crux_dir_is_refused wf 'rehearse(crux-dir)' 's/^          RELEASE_REHEARSAL_CRUX_DIR: /          RELEASE_REHEARSAL_X: /'
-    wrow a_models_job_not_handing_its_bundle_is_refused wf 'rehearse(crux-bundle)' 's/name: models-crux-relayed/name: models-crux-other/'
+    wrow a_models_job_not_handing_its_bundle_is_refused wf 'rehearse(crux-bundle)' "${mb}"'s/name: models-crux-relayed/name: models-crux-other/'
+    wrow a_night_not_taking_the_bundle_is_refused wf 'rehearse(crux-take)' '/^  rehearse:$/,$s/name: models-crux-relayed/name: models-crux-other/'
     wrow a_night_without_its_own_run_is_refused wf 'rehearse(in-run)' 's/ --in-run "\$GITHUB_RUN_ID"//'
-    wrow a_train_reading_another_workflow_is_refused train 'train(INRUN_FROM=' 's#^INRUN_FROM="\.github/workflows/release-rehearsal-nightly\.yml"$#INRUN_FROM=".github/workflows/x.yml"#'
-    wrow a_train_reading_another_caller_is_refused train 'lane(name)' 's/^INRUN_CALLER="lanes"$/INRUN_CALLER="lane"/'
+    wrow a_train_reading_another_workflow_is_refused train 'train(INRUN_FROM=' 's#^INRUN_FROM="\.github/workflows/nightly\.yml"$#INRUN_FROM=".github/workflows/x.yml"#'
+    wrow a_train_reading_lanes_of_another_workflow_is_refused train 'train(INRUN_WF=' 's#^INRUN_WF="\.github/workflows/nightly\.yml"$#INRUN_WF=".github/workflows/x.yml"#'
+    wrow a_train_reading_another_lane_is_refused train 'clean-gpu(name)' 's/^INRUN_INLINE_LANES="cleanroom-gpu|/INRUN_INLINE_LANES="clean-gpu|/'
+    wrow a_train_naming_no_caller_is_refused train 'names no INRUN' 's/^INRUN_CALLER="lanes"$/INRUN_CALLER=lanes/'
+    wrow a_train_naming_no_lanes_is_refused train 'names no INRUN' 's/^INRUN_INLINE_LANES=".*"$/INRUN_INLINE_LANES=/'
     wrow a_train_reading_another_models_job_is_refused train 'models-crux(name)' 's/^INRUN_MODELS="models"$/INRUN_MODELS="models-crux"/'
     wrow a_train_capturing_another_assert_is_refused train 'models(assert)' 's/capture("^Assert HEAD is (?<s>/capture("^Asserted (?<s>/'
     wrow a_train_capturing_another_relay_is_refused train 'models(relayed)' 's/capture("^Relayed the models-crux bundle of (?<s>/capture("^Relayed models-crux of (?<s>/'
@@ -1917,7 +1978,8 @@ cut_not_applied              rehearse.sh         s/cut != "" \&\& substr(\$2, 1,
 receipt_names_head_as_c      rehearse.sh         s/substr(\$2, 1, 10), c\[\$1\], \$7, ids/substr($2, 1, 10), $7, $7, ids/
 six_column_history_read      rehearse.sh         s/\[ "\$hdr" = "\$(printf 'run_id/[ -n "$hdr" ] || [ "$hdr" = "$(printf 'run_id/
 receipts_not_printed         rehearse.sh         s/printf "RECEIPT run %s night/printf "RCPT run %s night/
-etag_not_sent                rehearse.sh         s/\[ -s "\$cache\/runs.etag" \] \&\& \[ -s "\$cache\/runs.json" \] \&\& hdr=/false \&\& hdr=/
+runs_of_another_workflow     rehearse.sh         s/actions\/workflows\/\$WORKFLOW\/runs/actions\/workflows\/release-rehearsal-nightly.yml\/runs/
+etag_not_sent                rehearse.sh        s/\[ -s "\$cache\/runs.etag" \] \&\& \[ -s "\$cache\/runs.json" \] \&\& hdr=/false \&\& hdr=/
 rate_floor_ignored           rehearse.sh         s/\[ "\$rem" -ge "\$fl" \] || { echo "core remaining/true || { echo "core remaining/
 night_ids_dropped            rehearse.sh         s/then printf 'IDS=%s\\n' "\$ids"/then :/
 judge_ids_unchecked          rehearse.sh         s/if \[\[ \$ids =~ \^tree=/if true || [[ $ids =~ ^tree=/
@@ -1969,10 +2031,32 @@ wiring_names_keep_comments   rehearse.sh         s/ sub(\/\[ \\t\]+#\.\*\$\/, ""
 wiring_step_runs_past_its_end rehearse.sh        s/{ if (hit) exit; s = "" }/{ s = "" }/
 wiring_one_takes_two_jobs    rehearse.sh         s/wr_one() { .*/wr_one() { [ -n "$1" ]; }/
 wiring_own_lane_names_free   rehearse.sh         s/\[ -z "\$found" \] || bad="\$bad \$caller(prefix/true || bad="$bad $caller(prefix/
-wiring_caller_uses_free      rehearse.sh         s/|| bad="\$bad \$caller(uses)"/|| :/
+wiring_caller_hard_coded     rehearse.sh         s/caller=\$(wr_tv INRUN_CALLER)/caller=lanes/
+wiring_caller_uses_free      rehearse.sh         s/|| bad="\$bad train(INRUN_WF=\$wfl)"/|| :/
 wiring_caller_ref_free       rehearse.sh         s/|| bad="\$bad \$caller(ref-C)"/|| :/
 wiring_caller_input_free     rehearse.sh         s/|| bad="\$bad \$caller(caller)"/|| :/
-wiring_caller_name_unnamed   rehearse.sh         s/    else bad="\$bad \$caller(name)"; fi/    fi/
+wiring_caller_name_unnamed   rehearse.sh         s/|| { bad="\$bad \$lane(name)"; continue; }/|| continue/
+wiring_lane_list_unchecked   rehearse.sh         s/ && \[ -n "\$inl" \]; } ||/; } ||/
+wiring_first_lane_only       rehearse.sh         s/for lane in \${inl\/\/|\/ }; do/for lane in ${inl%%|*}; do/
+wiring_pick_run_unnamed      rehearse.sh         s/wr_one "\$pk" || bad="\$bad pick(run)"/:/
+wiring_lanes_pick_unnamed    rehearse.sh         s/    else bad="\$bad \$caller(pick)"; fi/    fi/
+wiring_lanes_pick_needs_free rehearse.sh         s/|| bad="\$bad \$caller(pick-needs)"/|| :/
+wiring_lane_needs_free       rehearse.sh         s/{ grep -qxF "\${pl:-none}" <<< "\$found" && /{ /
+wiring_lane_measure_free     rehearse.sh         s/ && grep -qxF "measure-\$lk" <<< "\$found"; }/; }/
+wiring_lane_checkout_free    rehearse.sh         s/|| bad="\$bad \$lane(checkout-at-C)"/|| :/
+wiring_lane_assert_free      rehearse.sh         s/|| bad="\$bad \$lane(assert)"/|| :/
+wiring_lane_assert_c_free    rehearse.sh         s/|| bad="\$bad \$lane(assert-C)"/|| :/
+wiring_lane_verdict_free     rehearse.sh         s/|| bad="\$bad \$lane(verdict)"/|| :/
+wiring_lane_green_only_free  rehearse.sh         s/|| bad="\$bad \$lane(green-only)"/|| :/
+wiring_lane_may_fail         rehearse.sh         s/|| bad="\$bad \$lane(continue-on-error)"/|| :/
+wiring_models_by_name_alone  rehearse.sh         s/if grep -qF -e "      - name: \${caps\[0\]}" .*<<< "\$b"; then mk=/if true; then mk=/
+wiring_models_by_assert_only rehearse.sh         s/ -e "      - name: \${caps\[1\]}" <<< "\$b"; then mk=/ <<< "$b"; then mk=/
+wiring_models_needs_free     rehearse.sh         s/|| bad="\$bad \$models(needs)"/|| :/
+wiring_needs_pick_free       rehearse.sh         s/for k in "\$pk" "\${lks/for k in "${lks/
+wiring_needs_lanes_free      rehearse.sh         s/for k in "\$pk" "\${lks\[@\]}" /for k in "$pk" /
+wiring_crux_bundle_free      rehearse.sh         s/|| bad="\$bad \$rk(crux-bundle)"/|| :/
+wiring_crux_take_free        rehearse.sh         s/|| bad="\$bad \$rk(crux-take)"/|| :/
+wiring_crux_dir_free         rehearse.sh         s/|| bad="\$bad \$rk(crux-dir)"/|| :/
 wiring_models_c_free         rehearse.sh         s/|| bad="\$bad \$models(C)"/|| :/
 wiring_models_checkout_free  rehearse.sh         s/|| bad="\$bad \$models(checkout-at-C)"/|| :/
 wiring_models_assert_free    rehearse.sh         s/|| bad="\$bad \$models(assert)"/|| :/
@@ -1984,7 +2068,7 @@ wiring_relayed_if_free       rehearse.sh         s/|| bad="\$bad \$models(relaye
 wiring_relayed_state_free    rehearse.sh         s/|| bad="\$bad \$models(relayed-state)"/|| :/
 wiring_green_only_free       rehearse.sh         s/|| bad="\$bad \$models(green-only)"/|| :/
 wiring_models_name_unnamed   rehearse.sh         s/    else bad="\$bad \$models(name)"; fi/    fi/
-wiring_needs_models_free     rehearse.sh         s/ && grep -qxF "\$mk" <<< "\$found"//
+wiring_needs_models_free     rehearse.sh         s/ "\${lks\[@\]}" "\$mk"; do/ "${lks[@]}"; do/
 wiring_night_c_free          rehearse.sh         s/|| bad="\$bad \$rk(C)"/|| :/
 wiring_night_in_run_free     rehearse.sh         s/|| bad="\$bad \$rk(in-run)"/|| :/
 wiring_night_run_unnamed     rehearse.sh         s/    else bad="\$bad night(run)"; fi/    fi/
