@@ -13,6 +13,12 @@
 //! The per-token work is serial, so there is no shared memory and no barrier:
 //! the expert scan is the only loop, and `top_k` is unrolled at build time.
 //!
+//! Non-finite rows (any NaN or infinite logit) follow the CPU router's
+//! `NonFiniteInput` rule. Selection starts from `-inf` with [`UNFILLED_EXPERT`]
+//! as the sentinel, so a NaN or `-inf` logit is never picked and no expert id
+//! repeats. Every weight of such a row is NaN, and a slot no finite logit fills
+//! keeps id [`UNFILLED_EXPERT`]. The host treats a NaN weight as the error.
+//!
 //! Grid: `(ceil(seq_len / 32), 1, 1)`, Block: `(32, 1, 1)`.
 
 use crate::kernels::gdn::{emit_exp_f32, emit_sigmoid_f32};
@@ -25,6 +31,9 @@ const ROUTER_BLOCK: u32 = 32;
 
 /// Label every thread past `seq_len` jumps to.
 const EXIT_LABEL: &str = "qwen4_moe_router_exit";
+
+/// Expert id a top-k slot keeps when no finite logit fills it (`u32::MAX`).
+pub const UNFILLED_EXPERT: u32 = u32::MAX;
 
 /// Top-k MoE router with a shared-expert sigmoid gate for `Qwen4`.
 #[derive(Debug, Clone, Copy)]
@@ -105,6 +114,9 @@ struct RowRegs {
     n: VirtualReg,
     max_logit: VirtualReg,
     sum_exp: VirtualReg,
+    /// Sum of `logit - logit` over the row: `0.0` if every logit is finite, NaN
+    /// otherwise (`inf - inf` and `NaN - NaN` are NaN).
+    finite_acc: VirtualReg,
 }
 
 /// Whole-kernel body: one token per thread, `top_k` selection steps unrolled.
@@ -135,7 +147,7 @@ fn emit_router(ctx: &mut KernelBuilder<'_>, num_experts: u32, top_k: u32) {
         picked.push(expert);
         probs.push(prob);
     }
-    emit_store(ctx, t, top_k, &picked, &probs, out);
+    emit_store(ctx, t, top_k, &picked, &probs, rr.finite_acc, out);
 
     ctx.label(EXIT_LABEL);
     ctx.ret();
@@ -165,9 +177,12 @@ fn emit_softmax_stats(ctx: &mut KernelBuilder<'_>, t: VirtualReg, num_experts: u
     let n = n_imm;
 
     let max_logit = ctx.mov_f32_imm(f32::MIN);
+    let finite_acc = ctx.mov_f32_imm(0.0);
     emit_expert_loop(ctx, "qwen4_max", n, |ctx, e, _next| {
         let val = load_logit(ctx, logits_ptr, row_base, e);
         ctx.max_f32_inplace(max_logit, val);
+        let residue = ctx.sub_f32(val, val);
+        ctx.add_f32_inplace(finite_acc, residue);
     });
 
     let sum_exp = ctx.mov_f32_imm(0.0);
@@ -184,6 +199,7 @@ fn emit_softmax_stats(ctx: &mut KernelBuilder<'_>, t: VirtualReg, num_experts: u
         n,
         max_logit,
         sum_exp,
+        finite_acc,
     }
 }
 
@@ -195,8 +211,10 @@ fn emit_select_step(
     picked: &[VirtualReg],
     rr: RowRegs,
 ) -> (VirtualReg, VirtualReg) {
-    let picked_k = ctx.mov_u32_imm(0);
-    let best_val = ctx.mov_f32_imm(f32::MIN);
+    // Seeded from -inf with the sentinel: a NaN or -inf logit never wins, and a
+    // slot no finite logit fills keeps UNFILLED_EXPERT instead of re-emitting 0.
+    let picked_k = ctx.mov_u32_imm(UNFILLED_EXPERT);
+    let best_val = ctx.mov_f32_imm(f32::NEG_INFINITY);
 
     emit_expert_loop(ctx, &format!("qwen4_sel{k}"), rr.n, |ctx, e, next| {
         for &prev in picked {
@@ -224,12 +242,15 @@ fn emit_store(
     top_k: u32,
     picked: &[VirtualReg],
     probs: &[VirtualReg],
+    finite_acc: VirtualReg,
     out: OutPtrs,
 ) {
     let w_sum = ctx.mov_f32_imm(0.0);
     for &prob in probs {
         ctx.add_f32_inplace(w_sum, prob);
     }
+    // NaN for a non-finite row turns every weight of that row into NaN.
+    ctx.add_f32_inplace(w_sum, finite_acc);
 
     let row = ctx.mul_u32(t, top_k);
     for (k, (&expert, &prob)) in picked.iter().zip(probs).enumerate() {
@@ -302,6 +323,22 @@ mod ptx_tests {
         assert!(ptx.contains("st.global.u32"), "{ptx}");
     }
 
+    /// CPU-runnable guard: the selection loop must start from `-inf` with the
+    /// sentinel id. Seeding from `f32::MIN` lets a NaN or `-inf` row keep slot 0
+    /// and re-emit expert 0 (#8459).
+    #[test]
+    fn qwen4_moe_router_selection_seeds_neg_inf_and_sentinel() {
+        let ptx = Qwen4MoeRouterKernel::new(256, 8, 40).emit_ptx();
+        assert!(
+            ptx.contains("0FFF800000"),
+            "selection must start from -inf (0FFF800000):\n{ptx}"
+        );
+        assert!(
+            ptx.contains(&UNFILLED_EXPERT.to_string()),
+            "unfilled slots must carry the sentinel {UNFILLED_EXPERT}:\n{ptx}"
+        );
+    }
+
     #[test]
     fn qwen4_moe_router_grid_and_block() {
         let kernel = Qwen4MoeRouterKernel::new(256, 8, 64);
@@ -320,6 +357,105 @@ mod ptx_tests {
     #[should_panic(expected = "top_k must not exceed num_experts")]
     fn qwen4_moe_router_rejects_top_k_above_num_experts() {
         let _ = Qwen4MoeRouterKernel::new(4, 5, 6);
+    }
+}
+
+/// Host model of the kernel's routing rule. Runs without a device, so the
+/// non-finite contract is checked on CPU-only CI.
+#[cfg(test)]
+mod reference {
+    use super::UNFILLED_EXPERT;
+
+    /// Returns `(top_ids, top_weights, shexp_gate)`. Iterated argmax from `-inf`
+    /// with strict `>`, so ties go to the lowest index and NaN or `-inf` never
+    /// win. A row with any non-finite logit gets NaN weights.
+    pub(super) fn cpu_route(
+        logits: &[f32],
+        shexp_logit: &[f32],
+        num_experts: usize,
+        top_k: usize,
+    ) -> (Vec<u32>, Vec<f32>, Vec<f32>) {
+        let mut ids = Vec::with_capacity(shexp_logit.len() * top_k);
+        let mut weights = Vec::with_capacity(shexp_logit.len() * top_k);
+        for row in logits.chunks(num_experts) {
+            let finite = row.iter().all(|v| v.is_finite());
+            let max = row.iter().fold(f32::MIN, |m, &v| m.max(v));
+            let sum: f32 = row.iter().map(|&v| (v - max).exp()).sum();
+
+            let mut taken = vec![false; num_experts];
+            let mut chosen: Vec<(u32, f32)> = Vec::with_capacity(top_k);
+            for _ in 0..top_k {
+                let mut best: Option<usize> = None;
+                let mut best_val = f32::NEG_INFINITY;
+                for (e, &v) in row.iter().enumerate() {
+                    if !taken[e] && v > best_val {
+                        best_val = v;
+                        best = Some(e);
+                    }
+                }
+                match best {
+                    Some(e) => {
+                        taken[e] = true;
+                        chosen.push((e as u32, (row[e] - max).exp() / sum));
+                    }
+                    None => chosen.push((UNFILLED_EXPERT, 0.0)),
+                }
+            }
+            let w_sum: f32 = if finite {
+                chosen.iter().map(|c| c.1).sum()
+            } else {
+                f32::NAN
+            };
+            for (id, p) in chosen {
+                ids.push(id);
+                weights.push(p / w_sum);
+            }
+        }
+        let gate = shexp_logit
+            .iter()
+            .map(|&g| 1.0 / (1.0 + (-g).exp()))
+            .collect();
+        (ids, weights, gate)
+    }
+
+    #[test]
+    fn nan_logit_is_never_picked_and_row_is_nan() {
+        let mut row = vec![0.5f32; 256];
+        row[0] = f32::NAN;
+        let (ids, weights, _) = cpu_route(&row, &[0.0], 256, 8);
+        assert_eq!(ids.len(), 8);
+        assert!(!ids.contains(&0), "NaN expert 0 was picked: {ids:?}");
+        let distinct: std::collections::BTreeSet<u32> = ids.iter().copied().collect();
+        assert_eq!(distinct.len(), 8, "duplicate expert ids: {ids:?}");
+        assert!(weights.iter().all(|w| w.is_nan()), "{weights:?}");
+    }
+
+    #[test]
+    fn neg_inf_logit_is_never_picked() {
+        let mut row = vec![0.5f32; 256];
+        row[3] = f32::NEG_INFINITY;
+        let (ids, weights, _) = cpu_route(&row, &[0.0], 256, 8);
+        assert!(!ids.contains(&3), "-inf expert 3 was picked: {ids:?}");
+        assert!(weights.iter().all(|w| w.is_nan()), "{weights:?}");
+    }
+
+    #[test]
+    fn fewer_finite_than_top_k_leaves_sentinel_slots() {
+        let row = [f32::NAN, f32::NAN, 1.0, 2.0];
+        let (ids, weights, _) = cpu_route(&row, &[0.0], 4, 3);
+        assert_eq!(ids, vec![3, 2, UNFILLED_EXPERT]);
+        assert!(weights.iter().all(|w| w.is_nan()), "{weights:?}");
+    }
+
+    #[test]
+    fn finite_row_breaks_ties_to_lowest_index() {
+        let row = vec![0.5f32; 256];
+        let (ids, weights, _) = cpu_route(&row, &[0.0], 256, 8);
+        assert_eq!(ids, (0..8).collect::<Vec<u32>>());
+        assert!(
+            weights.iter().all(|w| (w - 0.125).abs() <= 1e-6),
+            "{weights:?}"
+        );
     }
 }
 
@@ -346,33 +482,16 @@ mod qwen4_moe_router_device_tests {
             .collect()
     }
 
-    /// Host reference: lowest index wins ties, probabilities renormalised over
-    /// the selected experts. Returns `(top_ids, top_weights, shexp_gate)`.
     fn cpu_route(logits: &[f32], shexp_logit: &[f32]) -> (Vec<u32>, Vec<f32>, Vec<f32>) {
-        let tokens = shexp_logit.len();
-        let mut ids = Vec::with_capacity(tokens * TOP_K);
-        let mut weights = Vec::with_capacity(tokens * TOP_K);
-        for t in 0..tokens {
-            let row = &logits[t * NUM_EXPERTS..(t + 1) * NUM_EXPERTS];
-            let max = row.iter().fold(f32::MIN, |m, &v| m.max(v));
-            let sum: f32 = row.iter().map(|&v| (v - max).exp()).sum();
+        super::reference::cpu_route(logits, shexp_logit, NUM_EXPERTS, TOP_K)
+    }
 
-            let mut order: Vec<usize> = (0..NUM_EXPERTS).collect();
-            order.sort_by(|&a, &b| row[b].total_cmp(&row[a]).then(a.cmp(&b)));
-            let chosen = &order[..TOP_K];
-
-            let probs: Vec<f32> = chosen.iter().map(|&e| (row[e] - max).exp() / sum).collect();
-            let w_sum: f32 = probs.iter().sum();
-            for (&e, p) in chosen.iter().zip(&probs) {
-                ids.push(e as u32);
-                weights.push(p / w_sum);
-            }
-        }
-        let gate = shexp_logit
-            .iter()
-            .map(|&g| 1.0 / (1.0 + (-g).exp()))
-            .collect();
-        (ids, weights, gate)
+    /// Device tests refuse to pass without a device: a silent skip is a vacuous
+    /// green (#8459). Run them on a GPU runner.
+    fn require_device() -> CudaContext {
+        CudaContext::new(0).unwrap_or_else(|_| {
+            panic!("qwen4_moe_router device test: no CUDA device; refusing to pass vacuously")
+        })
     }
 
     /// Launch the router on the device and download its three outputs.
@@ -445,12 +564,18 @@ mod qwen4_moe_router_device_tests {
 
     #[test]
     fn qwen4_moe_router_256_top8_matches_cpu_reference() {
-        let Ok(ctx) = CudaContext::new(0) else {
-            println!("qwen4_moe_router: no CUDA device — SKIPPED.");
-            return;
-        };
-        let tokens = 6;
-        let logits = lcg_vec(0x8293_0001, tokens * NUM_EXPERTS, 4.0);
+        let ctx = require_device();
+        // 40 tokens: a full 32-thread block plus a tail block of 8 (seq_len > 32).
+        // Token 38 has one NaN logit. Token 39 (tail block) has only 3 finite
+        // logits, fewer than top_k: its slots must be the sentinel, not a repeat.
+        let tokens = 40;
+        let mut logits = lcg_vec(0x8293_0001, tokens * NUM_EXPERTS, 4.0);
+        logits[38 * NUM_EXPERTS + 7] = f32::NAN;
+        for (e, v) in logits[39 * NUM_EXPERTS..].iter_mut().enumerate() {
+            if e >= 3 {
+                *v = f32::NEG_INFINITY;
+            }
+        }
         let shexp_logit = lcg_vec(0x8293_0002, tokens, 3.0);
 
         let (want_ids, want_weights, want_gate) = cpu_route(&logits, &shexp_logit);
@@ -461,12 +586,20 @@ mod qwen4_moe_router_device_tests {
             "top_ids must match the CPU reference exactly"
         );
         for (i, (g, w)) in got_weights.iter().zip(&want_weights).enumerate() {
+            if w.is_nan() {
+                assert!(g.is_nan(), "top_weights[{i}]: gpu {g} vs cpu NaN");
+                continue;
+            }
             assert!(
                 (g - w).abs() <= 1e-3,
                 "top_weights[{i}]: gpu {g} vs cpu {w}"
             );
         }
         for (t, row) in got_weights.chunks(TOP_K).enumerate() {
+            // Non-finite rows are NaN by contract; their element check ran above.
+            if row.iter().any(|w| w.is_nan()) {
+                continue;
+            }
             let sum: f32 = row.iter().sum();
             assert!((sum - 1.0).abs() <= 1e-5, "token {t}: weights sum to {sum}");
         }
@@ -477,10 +610,7 @@ mod qwen4_moe_router_device_tests {
 
     #[test]
     fn qwen4_moe_router_ties_break_to_lowest_index() {
-        let Ok(ctx) = CudaContext::new(0) else {
-            println!("qwen4_moe_router ties: no CUDA device — SKIPPED.");
-            return;
-        };
+        let ctx = require_device();
         let tokens = 6;
         // Every expert has the same logit, so every comparison is a tie.
         let logits = vec![0.5f32; tokens * NUM_EXPERTS];
