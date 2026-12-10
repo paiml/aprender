@@ -1262,3 +1262,6 @@ async fn falsify_4374_a_gpu_qwen35_serve_reports_cuda_and_its_f2_cosine() {
         assert!(ec.parity.positions >= 2, "{:?}", ec.parity);
     }
 }
+
+#[path = "qwen35_stop_token_tests.rs"]
+mod stop_token_6570;
