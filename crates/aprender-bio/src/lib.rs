@@ -10,6 +10,7 @@ pub mod bed12;
 pub mod bgzf;
 pub mod cli_ops;
 pub mod csi;
+pub mod csi_build;
 pub mod deflate_encode;
 pub mod fasta;
 pub mod fasta_index;
@@ -40,5 +41,7 @@ mod layout_table_tests;
 
 #[cfg(test)]
 mod refusal_registry_tests;
+#[cfg(test)]
+mod refusal_source_tests;
 #[cfg(test)]
 mod rust_literal_scan_tests;

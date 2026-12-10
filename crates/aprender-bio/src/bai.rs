@@ -92,7 +92,7 @@ pub struct RefMetadata {
 }
 
 /// The index of one reference sequence.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RefIndex {
     /// The regular bins, in stored order (pseudo-bin excluded).
     pub bins: Vec<Bin>,

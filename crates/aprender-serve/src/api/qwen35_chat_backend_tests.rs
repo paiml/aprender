@@ -159,6 +159,48 @@ async fn a_chat_request_answers_what_apr_run_answers() {
     );
 }
 
+/// SP-13 (#6570): `/api/chat` carries the five timing keys Ollama sends, streamed
+/// and not, and the cached count is the prefix this turn really reused.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_chat_carries_ollamas_timing_keys() {
+    let Some((state, _)) = state_or_skip(true) else {
+        return;
+    };
+    let app = create_router(state);
+    let mut messages = vec![serde_json::json!({"role": "user", "content": QUESTION})];
+    for turn in 0..2 {
+        let stream = turn == 1;
+        let sent = Instant::now();
+        let (status, body) = post(
+            app.clone(),
+            "/api/chat",
+            serde_json::json!({
+                "model": "x", "messages": messages, "stream": stream,
+                "options": {"temperature": 0.0, "num_predict": 8},
+            }),
+        )
+        .await;
+        let wall = u64::try_from(sent.elapsed().as_nanos()).expect("fits");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let last = body.lines().last().expect("a line");
+        let reply: serde_json::Value = serde_json::from_str(last).expect("JSON");
+        let n = |key: &str| reply[key].as_u64().unwrap_or_else(|| panic!("{key}: {reply}"));
+        let (load, prefill) = (n("load_duration"), n("prompt_eval_duration"));
+        let decode = n("eval_duration");
+        assert!(load > 0 && prefill > 0 && decode > 0, "{reply}");
+        assert!(load + prefill + decode <= n("total_duration"), "{reply}");
+        assert!(n("total_duration") <= wall, "{reply}");
+        let (cached, prompt) = (n("prompt_eval_cached_count"), n("prompt_eval_count"));
+        if turn == 0 {
+            assert_eq!(cached, 0, "a first turn has nothing to reuse: {reply}");
+        } else {
+            assert!(0 < cached && cached < prompt, "a second turn reuses the first: {reply}");
+        }
+        messages.push(reply["message"].clone());
+        messages.push(serde_json::json!({"role": "user", "content": "And of Chile?"}));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_streamed_chat_request_answers_what_apr_run_answers() {
     let Some((state, mapped)) = state_or_skip(true) else {
@@ -1310,3 +1352,6 @@ async fn falsify_4374_a_gpu_qwen35_serve_reports_cuda_and_its_f2_cosine() {
         assert!(ec.parity.positions >= 2, "{:?}", ec.parity);
     }
 }
+
+#[path = "qwen35_stop_token_tests.rs"]
+mod stop_token_6570;

@@ -352,7 +352,7 @@ fn complete_gene_geometric_means(counts: &[&[u64]]) -> Result<Vec<(usize, f64)>,
 }
 
 /// Median of an ascending slice. Returns NaN for an empty slice, which the caller rejects.
-fn median_sorted(sorted: &[f64]) -> f64 {
+pub(super) fn median_sorted(sorted: &[f64]) -> f64 {
     let n = sorted.len();
     match n {
         0 => f64::NAN,
@@ -516,7 +516,7 @@ fn treatment_standard_error(ln_factors: &[f64], groups: &[u8], alpha: f64, beta:
 }
 
 /// Solves the 2x2 system `a x = b` by Cramer's rule.
-fn solve_2x2(a: [[f64; 2]; 2], b: [f64; 2]) -> [f64; 2] {
+pub(super) fn solve_2x2(a: [[f64; 2]; 2], b: [f64; 2]) -> [f64; 2] {
     let det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
     [
         (b[0] * a[1][1] - a[0][1] * b[1]) / det,
