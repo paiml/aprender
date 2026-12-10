@@ -8,12 +8,12 @@ trap stop EXIT
   start_llama $R/llama-embed.log --embedding --pooling mean; } || nm "a server did not start"
 jq -nc '{model:"sp077",messages:[{role:"user",content:"What is the capital of France?"}],stream:false,think:false,options:{temperature:0,num_predict:16,num_ctx:4096}}' >$R/chat.req
 for i in 1 2 3; do
- curl -s localhost:$AP/api/chat -H "$J" -d @$R/chat.req >$R/chat-apr-$i.json
- curl -s localhost:$OP/api/chat -d @$R/chat.req >$R/chat-ollama-$i.json
- curl -s localhost:$AP/api/tags >$R/tags-apr-$i.json; curl -s localhost:$OP/api/tags >$R/tags-ollama-$i.json
+ curl -s "localhost:$AP/api/chat" -H "$J" -d @"$R/chat.req" >"$R/chat-apr-$i.json"
+ curl -s "localhost:$OP/api/chat" -d @"$R/chat.req" >"$R/chat-ollama-$i.json"
+ curl -s "localhost:$AP/api/tags" >"$R/tags-apr-$i.json"; curl -s "localhost:$OP/api/tags" >"$R/tags-ollama-$i.json"
  jq -nc '{model:"sp077",input:"The quick brown fox jumps over the lazy dog."}' >$R/emb.req
- curl -s -w '%{http_code}' -o $R/emb-apr-$i.json localhost:$AP/v1/embeddings -H "$J" -d @$R/emb.req >$R/emb-apr-$i.status
- curl -s -w '%{http_code}' -o $R/emb-llama-$i.json localhost:$LP/v1/embeddings -H "$J" -d @$R/emb.req >$R/emb-llama-$i.status
+ curl -s -w '%{http_code}' -o "$R/emb-apr-$i.json" "localhost:$AP/v1/embeddings" -H "$J" -d @"$R/emb.req" >"$R/emb-apr-$i.status"
+ curl -s -w '%{http_code}' -o "$R/emb-llama-$i.json" "localhost:$LP/v1/embeddings" -H "$J" -d @"$R/emb.req" >"$R/emb-llama-$i.status"
 done
 # two failed replies would have equal keys and equal (null) tags: there must be replies to compare
 for e in apr ollama; do
@@ -40,4 +40,4 @@ jq -se 'length==5 and all(.[]; (.ratio|type)=="number")' $R/sp11.jsonl >/dev/nul
 stop
 # control: is /v1/embeddings available on the CPU backend?
 CUDA_MAX_BATCH=1 CUDA_BATCH_WINDOW_MS=0 timeout -s KILL 120 $A serve run $M --port $AP --backend cpu >$R/apr-cpu.log 2>&1 9>&- & PIDS+=($!); up localhost:$AP/health
-curl -s -m 60 -w '\n%{http_code}\n' localhost:$AP/v1/embeddings -H "$J" -d @$R/emb.req | cut -c1-300 | tee $R/emb-apr-cpu.txt
+curl -s -m 60 -w '\n%{http_code}\n' "localhost:$AP/v1/embeddings" -H "$J" -d @"$R/emb.req" | cut -c1-300 | tee "$R/emb-apr-cpu.txt"
