@@ -189,15 +189,12 @@ pub(crate) async fn try_qwen35_completions(
         },
     };
 
-    let mut generated_ids = turn.tokens[prompt_tokens..].to_vec();
-    if generated_ids
-        .last()
-        .is_some_and(|t| stop_tokens.contains(t))
-    {
-        generated_ids.pop();
-    }
+    // #6570: the stop token that ended the turn is counted and never text.
+    let generated_ids = &turn.tokens[prompt_tokens..];
     let completion_tokens = generated_ids.len();
-    let text = decode_mapped.model.decode(&generated_ids);
+    let (text_ids, finish_budget) =
+        crate::api::openai_handlers::split_stop_token(generated_ids, &stop_tokens, budget);
+    let text = decode_mapped.model.decode(text_ids);
 
     state
         .metrics
@@ -210,7 +207,7 @@ pub(crate) async fn try_qwen35_completions(
         text,
         prompt_tokens,
         completion_tokens,
-        budget,
+        finish_budget,
         request.stop.as_deref(),
         // MEASURED, not assumed: the blocking closure stored `s.on_gpu()` after the
         // generation, so this reads what the session actually did (#3894).
@@ -304,10 +301,10 @@ pub(crate) fn try_qwen35_completions_stream(
         let mut generated: Vec<u32> = Vec::new();
         let mut emitted = 0usize;
         let result = s.generate(&input_ids, &gen_config, &mut |token| {
-            if stop_tokens.contains(&token) {
-                return true; // the session ends the turn on it
-            }
             generated.push(token);
+            if stop_tokens.contains(&token) {
+                return true; // the session ends the turn on it; never text
+            }
             let decoded = mapped.model.decode(&generated);
             if stops.iter().any(|stop| decoded.contains(stop.as_str())) {
                 return false; // apply_stop_sequences cuts it below
@@ -331,11 +328,13 @@ pub(crate) fn try_qwen35_completions_stream(
             return;
         }
         let completion_tokens = generated.len();
+        let (text_ids, finish_budget) =
+            crate::api::openai_handlers::split_stop_token(&generated, &stop_tokens, budget);
         let (text, finish) = apply_stop_sequences(
-            mapped.model.decode(&generated),
+            mapped.model.decode(text_ids),
             Some(stops.as_slice()),
             completion_tokens,
-            budget,
+            finish_budget,
         );
         if text.len() > emitted && text.is_char_boundary(emitted) {
             let _ = tx.send(Qwen35StreamMsg::Delta(text[emitted..].to_string()));

@@ -112,3 +112,52 @@ async fn the_timings_count_what_usage_counts_6570() {
         assert!((ratio - 1.0).abs() < 0.01, "stream {stream}: {timings:?}");
     }
 }
+
+/// `QUESTION` rendered by the chat template: the prompt a raw route is given
+/// so that its reply is the chat reply, ended by the stop token.
+fn raw_prompt(mapped: &MappedGGUFModel) -> String {
+    let messages = [ChatMessage {
+        role: "user".to_string(),
+        content: QUESTION.to_string(),
+        ..Default::default()
+    }];
+    let model = &mapped.model;
+    crate::api::format_chat_messages_official(Some(model), &messages, model.architecture())
+}
+
+/// The JSON a route answers: its body, or the `data:` events of its stream.
+async fn json_of(app: axum::Router, uri: &str, body: serde_json::Value) -> Vec<serde_json::Value> {
+    let (status, body) = post(app, uri, body).await;
+    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    body.lines()
+        .filter_map(|l| serde_json::from_str(l.strip_prefix("data: ").unwrap_or(l)).ok())
+        .collect()
+}
+
+/// `/v1/completions` counts it too, buffered and streamed.
+#[tokio::test(flavor = "multi_thread")]
+async fn completions_count_the_stop_token_6570() {
+    let Some((ids, mapped)) = reference_ids() else {
+        return;
+    };
+    let (state, _) = state_or_skip(true).expect("the model is present");
+    let app = create_router(state);
+    let n = ids.len();
+    let text = mapped.model.decode(&ids[..n - 1]);
+    for (budget, count, finish) in [(64, n, "stop"), (n, n, "stop"), (n - 1, n - 1, "length")] {
+        for stream in [false, true] {
+            let body = serde_json::json!({"model": "m", "prompt": raw_prompt(&mapped),
+                "max_tokens": budget, "temperature": 0.0, "stream": stream});
+            let chunks = json_of(app.clone(), "/v1/completions", body).await;
+            let at = format!("budget {budget}, stream {stream}: {chunks:?}");
+            let got: String = chunks
+                .iter()
+                .filter_map(|c| c["choices"][0]["text"].as_str())
+                .collect();
+            let last = chunks.last().expect("a reply");
+            assert_eq!(got, text, "{at}");
+            assert_eq!(last["usage"]["completion_tokens"], count, "{at}");
+            assert_eq!(last["choices"][0]["finish_reason"], finish, "{at}");
+        }
+    }
+}
