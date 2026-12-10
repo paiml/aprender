@@ -2,6 +2,7 @@
 //! aprender-bio: first-party bioinformatics formats and sequence kernels.
 
 pub mod bai;
+pub mod bai_build;
 pub mod bam;
 pub mod bcf;
 pub mod bed;
