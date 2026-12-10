@@ -610,6 +610,7 @@ fn validate_ngram(s: &Qwen4StateShape, cfg: &NgramConfig) -> Result<(), StateErr
             "ple_conv_dilation must equal ngram_size",
         ));
     }
+    cfg.validate()?;
     Ok(())
 }
 
@@ -966,6 +967,19 @@ mod tests {
         s.layer_kinds = vec![Gdn];
         s.gdn_val_dim = 0;
         assert!(refused(s));
+    }
+
+    #[test]
+    fn ngram_config_refused_by_validate_is_refused_here() {
+        // embed_dim 7 over 2 heads: NgramConfig::validate refuses it, so must the state.
+        let mut s = qwen4_shape();
+        if let Some(c) = s.ngram_config.as_mut() {
+            c.embed_dim = 7;
+        }
+        assert!(matches!(
+            Qwen4RequestState::new(s),
+            Err(StateError::Ngram(NgramError::Config { .. }))
+        ));
     }
 
     #[test]

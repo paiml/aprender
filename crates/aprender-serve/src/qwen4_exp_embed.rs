@@ -114,6 +114,18 @@ impl std::fmt::Display for NgramError {
 impl std::error::Error for NgramError {}
 
 impl NgramConfig {
+    /// Hash heads over all n-gram orders, `(ngram_size - 1) * heads_per_ngram`,
+    /// computed with checked arithmetic: an overflow is refused by name (#8458).
+    pub fn head_count(&self) -> Result<usize, NgramError> {
+        self.ngram_size
+            .checked_sub(1)
+            .and_then(|orders| orders.checked_mul(self.heads_per_ngram))
+            .ok_or(NgramError::Config {
+                field: "heads_per_ngram",
+                reason: "overflows the n-gram head count",
+            })
+    }
+
     /// Refuses a config the hashing and lookup cannot represent (#8458).
     pub fn validate(&self) -> Result<(), NgramError> {
         let bad = |field, reason| Err(NgramError::Config { field, reason });
@@ -132,10 +144,18 @@ impl NgramConfig {
         if self.embed_dim == 0 {
             return bad("embed_dim", "must be > 0");
         }
-        let heads = (self.ngram_size - 1) * self.heads_per_ngram;
+        let heads = self.head_count()?;
         if self.embed_dim % heads != 0 {
             return bad("embed_dim", "must be divisible by the n-gram head count");
         }
+        // Largest prime index `head_tables` reaches: ple_layer_index * heads + heads.
+        self.ple_layer_index
+            .checked_mul(heads)
+            .and_then(|p| p.checked_add(heads))
+            .ok_or(NgramError::Config {
+                field: "ple_layer_index",
+                reason: "overflows the n-gram prime index",
+            })?;
         Ok(())
     }
 }
@@ -212,17 +232,24 @@ fn nth_prime_after(start: u64, count: usize) -> u64 {
 /// Per-head `(vocab_size, offset)` pairs for the n-gram table.
 pub fn head_tables(cfg: &NgramConfig) -> Result<Vec<(u64, u64)>, NgramError> {
     cfg.validate()?;
-    let heads = (cfg.ngram_size - 1) * cfg.heads_per_ngram;
+    let heads = cfg.head_count()?;
     let mut off = 0;
-    Ok((0..heads)
-        .map(|h| {
-            let g = cfg.ple_layer_index * heads + h + 1;
+    (0..heads)
+        .map(|h| -> Result<(u64, u64), NgramError> {
+            let g = cfg
+                .ple_layer_index
+                .checked_mul(heads)
+                .and_then(|p| p.checked_add(h + 1))
+                .ok_or(NgramError::Config {
+                    field: "ple_layer_index",
+                    reason: "overflows the n-gram prime index",
+                })?;
             let size = nth_prime_after(cfg.ngram_vocab_size_base - 1, g);
             let pair = (size, off);
             off += size;
-            pair
+            Ok(pair)
         })
-        .collect())
+        .collect()
 }
 
 /// `_shift_right_ignore_eos` for one sequence: positions that cross an EOS
@@ -290,7 +317,7 @@ pub fn ngram_ids(
 /// A row outside the table is refused by name, never dropped (#8458).
 fn lookup(cfg: &NgramConfig, table: &[f32], hashed: &[i64]) -> Result<Vec<f32>, NgramError> {
     cfg.validate()?;
-    let heads = (cfg.ngram_size - 1) * cfg.heads_per_ngram;
+    let heads = cfg.head_count()?;
     let w = cfg.embed_dim / heads;
     let mut out = Vec::with_capacity(hashed.len() * w);
     for &row in hashed {
@@ -343,25 +370,36 @@ impl NgramState {
         &self.ctx
     }
 
-    /// Hashed ids for the next chunk `ids`, then carries its tail forward.
-    pub fn ids(&mut self, cfg: &NgramConfig, ids: &[i64]) -> Result<Vec<i64>, NgramError> {
+    /// Hashed ids for the next chunk `ids` and the context they leave behind.
+    /// Nothing is committed here, so a refusal later leaves `self` untouched.
+    fn plan(&self, cfg: &NgramConfig, ids: &[i64]) -> Result<(Vec<i64>, Vec<i64>), NgramError> {
         let out = ngram_ids(cfg, ids, Some(&self.ctx))?;
         let keep = self.ctx.len();
-        let mut hist = std::mem::take(&mut self.ctx);
+        let mut hist = self.ctx.clone();
         hist.extend_from_slice(ids);
-        self.ctx = hist.split_off(hist.len() - keep);
+        let next = hist.split_off(hist.len() - keep);
+        Ok((out, next))
+    }
+
+    /// Hashed ids for the next chunk `ids`, then carries its tail forward.
+    pub fn ids(&mut self, cfg: &NgramConfig, ids: &[i64]) -> Result<Vec<i64>, NgramError> {
+        let (out, next) = self.plan(cfg, ids)?;
+        self.ctx = next;
         Ok(out)
     }
 
-    /// Embedding of the next chunk `ids` (`[len(ids), embed_dim]`).
+    /// Embedding of the next chunk `ids` (`[len(ids), embed_dim]`). The context
+    /// advances only after the lookup succeeds (#8458).
     pub fn embed(
         &mut self,
         cfg: &NgramConfig,
         table: &[f32],
         ids: &[i64],
     ) -> Result<Vec<f32>, NgramError> {
-        let hashed = self.ids(cfg, ids)?;
-        lookup(cfg, table, &hashed)
+        let (hashed, next) = self.plan(cfg, ids)?;
+        let out = lookup(cfg, table, &hashed)?;
+        self.ctx = next;
+        Ok(out)
     }
 }
 
@@ -566,5 +604,66 @@ mod tests {
                 "head_tables accepted {c:?}"
             );
         }
+    }
+
+    #[test]
+    fn refused_state_embed_leaves_context_untouched() {
+        // A row refusal must not advance the carried n-gram context (#8458).
+        let c = cfg(3, 1, 8);
+        let mut st = NgramState::new(&c);
+        let before = st.context().to_vec();
+        assert!(matches!(
+            st.embed(&c, &[], &[1i64]),
+            Err(NgramError::RowOutOfRange { .. })
+        ));
+        assert_eq!(st.context(), before.as_slice());
+    }
+
+    #[test]
+    fn overflowing_head_count_is_refused_not_wrapped() {
+        // (2^32 + 1 - 1) * 2^32 = 2^64 wraps to 0 in release, panics in debug.
+        let c = NgramConfig {
+            ngram_size: 4_294_967_297,
+            heads_per_ngram: 4_294_967_296,
+            ..cfg(3, 1, 8)
+        };
+        assert!(
+            matches!(c.validate(), Err(NgramError::Config { .. })),
+            "validate accepted {c:?}"
+        );
+        assert!(matches!(
+            ngram_ids(&c, &[1, 2], None),
+            Err(NgramError::Config { .. })
+        ));
+        assert!(matches!(
+            ngram_embed(&c, &[], &[1i64]),
+            Err(NgramError::Config { .. })
+        ));
+    }
+
+    #[test]
+    fn overflowing_ple_layer_index_is_refused_not_wrapped() {
+        // g = usize::MAX * 1 + 0 + 1 overflows: must be refused by name.
+        let c = NgramConfig {
+            ngram_size: 2,
+            heads_per_ngram: 1,
+            ngram_vocab_size_base: 2,
+            ple_layer_index: usize::MAX,
+            ..cfg(2, 1, 8)
+        };
+        assert_eq!(
+            head_tables(&c),
+            Err(NgramError::Config {
+                field: "ple_layer_index",
+                reason: "overflows the n-gram prime index",
+            })
+        );
+        assert!(matches!(
+            ngram_ids(&c, &[1, 2], None),
+            Err(NgramError::Config {
+                field: "ple_layer_index",
+                ..
+            })
+        ));
     }
 }
