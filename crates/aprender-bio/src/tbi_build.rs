@@ -82,9 +82,11 @@ impl TextFormat {
 }
 
 fn number(text: &str) -> Result<u64, &'static str> {
-    let digits = text.bytes().all(|b| b.is_ascii_digit());
-    let value = text.parse::<u32>().ok().filter(|_| digits);
-    value.map(u64::from).ok_or("a coordinate is not a number")
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("a coordinate is not a number");
+    }
+    // An all-digit value too large for u64 is past the limit, not malformed.
+    Ok(text.parse::<u64>().unwrap_or(u64::MAX))
 }
 
 /// A refusal while building a TBI index. `line` counts from 1.
