@@ -37,6 +37,7 @@ pub struct PleGgufState {
     conv: Vec<f32>,
     layout: (usize, usize, usize, usize),
     cfg: NgramConfig,
+    eps: f32,
 }
 
 fn grouped_rms(x: &[f32], w: &[f32], h: usize, eps: f32) -> Vec<f32> {
@@ -60,8 +61,8 @@ fn gate_val(key: &[f32], qry: &[f32], val: &[f32], c: usize, h: usize) -> Vec<f3
 }
 
 impl PleGgufState {
-    /// Fresh zero-initialized PLE state for `(hc_count, hidden_size, kernel)`.
-    pub fn new(ng: &NgramConfig, c: usize, h: usize, k: usize) -> OpResult<Self> {
+    /// Fresh zero-initialized PLE state for `(hc_count, hidden_size, kernel)` and `eps`.
+    pub fn new(ng: &NgramConfig, c: usize, h: usize, k: usize, eps: f32) -> OpResult<Self> {
         ng.validate().map_err(|e| e.to_string())?;
         let ch = c.checked_mul(h).filter(|&v| v > 0 && k > 0);
         let hist = ch.and_then(|n| (k - 1).checked_mul(ng.ngram_size)?.checked_mul(n));
@@ -71,10 +72,15 @@ impl PleGgufState {
             conv,
             layout: (c, h, k, ng.ngram_size),
             cfg: ng.clone(),
+            eps,
         })
     }
 
     /// Runs GGUF layer-1 PLE (`ple_out-1` with folded `1+w` norms and `+ hidden` residual).
+    ///
+    /// Contract: `w` and `r` must be the same, unmodified, for every step of a sequence.
+    /// Only shapes, config and `eps` (pinned at [`Self::new`]) are verified; the weight
+    /// values and the reader are caller-owned and borrowed, not hashed.
     pub fn step(
         &mut self,
         r: &Qwen4SplitReader,
@@ -87,6 +93,7 @@ impl PleGgufState {
         let [kp, vp] = &w.projs;
         if self.layout != (c, h, k, dil)
             || !(w.eps.is_finite() && w.eps > 0.0)
+            || w.eps.to_bits() != self.eps.to_bits()
             || w.ngram.validate().is_err()
             // Debug covers every field, so a seed/eos/heads/vocab change mid-sequence is refused.
             || format!("{:?}", self.cfg) != format!("{:?}", w.ngram)
@@ -367,8 +374,8 @@ mod tests {
         };
         let ids = [3i64, 7, 11, 5];
         let hid: Vec<_> = (0..32).map(|i| (i % 7) as f32 * 0.2 - 0.5).collect();
-        assert!(PleGgufState::new(&cfg, c, h, 0).is_err());
-        let mut st = PleGgufState::new(&cfg, c, h, k).unwrap();
+        assert!(PleGgufState::new(&cfg, c, h, 0, eps).is_err());
+        let mut st = PleGgufState::new(&cfg, c, h, k, eps).unwrap();
         assert!(st.step(&r, &w, &[f32::NAN; 8], &[3]).is_err());
         assert!(st.step(&r, &w, &hid[..ch - 1], &[3]).is_err());
         let mut got = Vec::new();
@@ -398,7 +405,12 @@ mod tests {
             assert!(st.step(&r, &w, &hid[..ch], &[3]).is_err());
             assert_eq!(format!("{st:?}"), before);
         }
+        // eps is pinned at new: a different eps (1e-1 after 1e-6) is refused, state unchanged.
+        w.eps = 1e-1;
         w.ngram = &cfg;
+        assert!(st.step(&r, &w, &hid[..ch], &[3]).is_err());
+        assert_eq!(format!("{st:?}"), before);
+        w.eps = eps;
         assert!(st.step(&r, &w, &hid[..ch], &[3]).is_ok());
         // First overflows c*h; second overflows ch*k (empty input passes the length check).
         for (hc, hh) in [(usize::MAX, 2), (2, usize::MAX / 2)] {
