@@ -1125,6 +1125,8 @@ fn validate_metadata_bounds(config: &GGUFConfig) -> Result<()> {
     check_usize_max(config.vocab_size, 1_000_000, "vocab_size")?;
     check_usize_max(config.intermediate_dim, 262_144, "intermediate_dim")?;
     check_usize_max(config.context_length, 2_097_152, "context_length")?;
+    // Real heads are <= 512 (Qwen); 576 is MLA-style. 4096 refuses a 2^30 key_length.
+    check_usize_max(config.head_dim(), 4096, "head_dim")?;
 
     check_context_length_usable(config.context_length)?;
 
@@ -1403,5 +1405,32 @@ mod qwen3moe_rope_theta_tests {
         assert_eq!(default_rope_theta_for_architecture("llama"), 10_000.0);
         // Unknown architecture stays on the conservative 10K default.
         assert_eq!(default_rope_theta_for_architecture("mistral"), 10_000.0);
+    }
+
+    /// Hostile key_length (2^30) is refused by the bounds check before any KV
+    /// reservation; a real head (128) still passes.
+    #[test]
+    fn head_dim_bound_refuses_hostile_key_length() {
+        let mut config = GGUFConfig {
+            architecture: "qwen3".to_string(),
+            constraints: ArchConstraints::from_architecture("qwen3"),
+            hidden_dim: 1024,
+            num_layers: 1,
+            num_heads: 16,
+            num_kv_heads: 1,
+            vocab_size: 151_936,
+            intermediate_dim: 2048,
+            context_length: 2048,
+            rope_theta: 1_000_000.0,
+            eps: 1e-5,
+            rope_type: 0,
+            explicit_head_dim: Some(1 << 30),
+            query_pre_attn_scalar: None,
+            bos_token_id: None,
+            eos_token_id: None,
+        };
+        assert!(validate_metadata_bounds(&config).is_err());
+        config.explicit_head_dim = Some(128);
+        assert!(validate_metadata_bounds(&config).is_ok());
     }
 }
