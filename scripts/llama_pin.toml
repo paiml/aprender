@@ -70,9 +70,13 @@ superseded_commits = "39173bcac 60b06ab9a"
 #
 # scripts/llama_bin.sh compares pin_expiry against ${LLAMA_PIN_TODAY:-today}
 # and returns rc 4; scripts/check_llama_pin.sh proves both directions.
+# RE-VALIDATED 2026-12-11 (R580, #8388) on gx10 (`apr 0.76.1` `1ef31515f` vs pinned
+# `llama.cpp` `d1d3c339` build `2423`, `GGML_CUDA=ON`, `CMAKE_CUDA_ARCHITECTURES=121`):
+# `Qwen2.5-Coder-7B Q4_K_M` 28/28 layers `--per-op` PASS (283 rows, `min_cos=0.999092`),
+# greedy `7/7` match; `Qwen3.5-0.8B Q4_K_M` logit parity PASS (`min_cos=0.999282`), greedy `16/16`.
 pinned_on = "2026-09-15"
-pin_expiry = "2026-12-01"
-pin_expiry_decided_by = "spec-owner, PP-LLAMA-001 v3.0 §12 row 3"
+pin_expiry = "2027-01-10"
+pin_expiry_decided_by = "spec-owner (R580 2026-12-11), renewed +30d after layer+greedy parity re-run against d1d3c3396 on gx10"
 
 # Verbatim configure line, per host because the flags legitimately differ.
 # scripts/llama_bin.sh reads the resolved build's own CMakeCache.txt and
