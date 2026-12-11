@@ -1,6 +1,14 @@
 //! BED3 and BED6 read and deterministic write (`BIO-BED-001`).
 //!
-//! Columns 4, 5 and 7 to 12 are refused by name. Tab-delimited lines are data.
+//! Strictness choices (`BIO-STRICT-001` / `BIO-REFUSE-001`):
+//! - Only tab-delimited BED3 and BED6 are read; columns 4, 5 and 7 to 12 are
+//!   `BED_UNSUPPORTED_COLUMNS`; blank, space-delimited or mixed-width lines are
+//!   `BED_COLUMN_COUNT`.
+//! - `#`, `track` and `browser` headers are skipped only when tab-free; any
+//!   tab-delimited line (such as `#chrom\tstart\tend`) is data.
+//! - BED6 scores must be integers in `0..=1000` (`.`, floats -> `BED_SCORE_RANGE`).
+//! - CRLF (`\r\n`) endings are accepted; bare `\r` and field whitespace are
+//!   `BED_FIELD_WHITESPACE`; UTF-8 BOM is `BED_FIELD_BOM`.
 
 use std::fmt;
 
@@ -270,6 +278,10 @@ mod tests {
             refused("#chrom\tstart\tend\n"),
             malformed(1, "BED_COORD_NOT_INTEGER")
         );
+        assert_eq!(
+            refused("#chrom\tstart\tend\tname\tscore\tstrand\n"),
+            malformed(1, "BED_COORD_NOT_INTEGER")
+        );
     }
 
     #[test]
@@ -333,7 +345,11 @@ mod tests {
             ("chr1\t1\t2\tp\t1001\t+\n", malformed(1, "BED_SCORE_RANGE")),
             ("chr1\t1\t2\tp\t-1\t+\n", malformed(1, "BED_SCORE_RANGE")),
             ("chr1\t1\t2\tp\t+5\t+\n", malformed(1, "BED_SCORE_RANGE")),
+            ("chr1\t1\t2\tp\t.\t+\n", malformed(1, "BED_SCORE_RANGE")),
+            ("chr1\t1\t2\tp\t5.5\t+\n", malformed(1, "BED_SCORE_RANGE")),
             ("chr1\t1\t2\tp\tabc\t+\n", malformed(1, "BED_SCORE_RANGE")),
+            ("chr1 100 200\n", malformed(1, "BED_COLUMN_COUNT")),
+            ("chr1\t1\t2\r", malformed(1, "BED_FIELD_WHITESPACE")),
             ("chr1\t1\t2\rx\n", malformed(1, "BED_FIELD_WHITESPACE")),
         ];
         for (text, want) in cases {
@@ -555,5 +571,18 @@ mod tests {
         ];
         let want = cases.map(|(text, rule)| (text, Some(malformed(1, rule))));
         assert_eq!(cases.map(|(text, _)| (text, parse(text).err())), want);
+    }
+
+    #[test]
+    fn pins_unsupported_bed_widths_and_bed6_crlf() {
+        for columns in [4usize, 5, 7, 8, 9, 10, 11] {
+            let line = vec!["1"; columns].join("\t") + "\n";
+            assert_eq!(
+                refused(&line),
+                BedError::UnsupportedColumns { line: 1, columns }
+            );
+        }
+        let crlf_bed6 = "track name=x\r\nchr1\t1\t2\tp\t500\t+\r\n";
+        assert_eq!(parse(crlf_bed6).expect("CRLF BED6").len(), 1);
     }
 }

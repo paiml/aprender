@@ -537,7 +537,7 @@ codes:
     format_or_kernel: gff3
     exit_code: 4
     status: implemented
-    reason: a line contains a carriage return
+    reason: "a line contains a carriage return (GFF3, SAM, VCF, FASTA and FASTQ refuse CR under BIO-STRICT-001; BED, BED12 and tabix build accept CRLF)"
     planted_defect: a CRLF line ending
   - code: GFF_BOM
     format_or_kernel: gff3
@@ -627,7 +627,7 @@ codes:
     format_or_kernel: gff3
     exit_code: 4
     status: implemented
-    reason: column 9 is not a list of tag=value pairs with valid escapes
+    reason: "column 9 is not a semicolon-separated list of non-empty tag=value pairs with valid escapes (trailing semicolons and empty values such as Note= are refused)"
     planted_defect: an attribute ID with no =
   - code: GFF_DUPLICATE_ATTRIBUTE
     format_or_kernel: gff3
@@ -859,19 +859,19 @@ codes:
     format_or_kernel: bed
     exit_code: 4
     status: implemented
-    reason: a BED6 score is not an integer in the range 0 to 1000
+    reason: "a BED6 score is not an integer in 0 to 1000 (missing '.', floats, negatives and values over 1000 are refused)"
     planted_defect: a BED6 score of 1001
   - code: BED_COLUMN_COUNT
     format_or_kernel: bed
     exit_code: 4
     status: implemented
-    reason: a line has 1, 2 or more than 12 columns, or a 3-column and a 6-column record are mixed (the writer refuses mixed widths too), or bed12::parse read a line that does not have 12 columns
+    reason: "a line has 1, 2 or more than 12 columns (including blank lines and space-delimited lines), or 3- and 6-column records are mixed, or bed12::parse read a line without 12 columns"
     planted_defect: a BED3 line followed by a BED6 line
   - code: BED_FIELD_WHITESPACE
     format_or_kernel: bed
     exit_code: 4
     status: implemented
-    reason: a data field contains whitespace (char::is_whitespace, which includes space, vertical tab and form feed), or a line contains a carriage return
+    reason: "a data field contains whitespace (space, vertical tab, form feed) or a line contains a bare carriage return (CRLF line endings are accepted by bed and bed12)"
     planted_defect: a space inside a name field
   - code: BED_FIELD_BOM
     format_or_kernel: bed
@@ -895,7 +895,7 @@ codes:
     format_or_kernel: bed
     exit_code: 4
     status: implemented
-    reason: a coordinate is not ASCII digits only, or does not fit an unsigned 64-bit integer
+    reason: "a coordinate is not ASCII digits only or exceeds u64 (tab-delimited '#' header lines such as #chrom<TAB>start<TAB>end are parsed as data and fail here)"
     planted_defect: a start of +5
   # ---- BAI building ---- (here, between BED rows, so that open branches merge cleanly)
   - code: BAI_BAM
