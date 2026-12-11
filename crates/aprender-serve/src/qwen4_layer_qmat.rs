@@ -1,7 +1,11 @@
-//! Quantized HC and MoE ops over [`QMat`] / [`QExperts`] (QWEN4-001, #8079 S3a-2a).
+//! Quantized HC, GDN, and MoE ops over [`QMat`] / [`QExperts`] (QWEN4-001, #8079 S3a-2).
 
-use crate::gguf::{forward_qwen35::silu, ops::rms_norm};
+use crate::gguf::{
+    forward_qwen35::{causal_conv1d, delta_rule_recurrence_gqa, l2_norm_per_head, silu, softplus},
+    ops::rms_norm,
+};
 use crate::qwen4_exp_attn::{ensure, ensure_finite, sigmoid, HcOut, HcShape, OpResult};
+use crate::qwen4_exp_embed::{gated_rms_norm, GateAct};
 use crate::qwen4_layer_cpu::LayerConfig;
 use crate::qwen4_parity::{route_top_k, TieBreakOrder};
 use crate::qwen4_qmat::{QExperts, QMat};
@@ -75,6 +79,72 @@ fn swiglu(w: [QMat<'_>; 3], x: &[f32], s: f32, out: &mut [f32]) -> OpResult<()> 
     Ok(())
 }
 
+/// Quantized GDN layer weights (`attn_qkv_gate`, `ssm_*`).
+#[derive(Clone, Copy)]
+pub struct GdnQWeights<'a> {
+    /// `attn_qkv_gate` `[q + k + v + gate rows, hidden]`.
+    pub qkv_gate: QMat<'a>,
+    /// `ssm_beta_alpha` `[2 * num_v_heads, hidden]`.
+    pub beta_alpha: QMat<'a>,
+    /// `ssm_dt.bias` `[num_v_heads]`.
+    pub dt_bias: &'a [f32],
+    /// `ssm_a` `[num_v_heads]`, already `-exp(A_log)`.
+    pub a: &'a [f32],
+    /// `ssm_conv1d` `[q + k + v rows, conv_kernel]`.
+    pub conv: &'a [f32],
+    /// `ssm_norm` `[head_v_dim]`.
+    pub norm: &'a [f32],
+    /// `ssm_out` `[hidden, num_v_heads * head_v_dim]`.
+    pub out: QMat<'a>,
+}
+
+/// Quantized one-token Gated DeltaNet step; refuses invalid inputs before mutating state.
+pub fn qmat_gdn_step(
+    cfg: &LayerConfig,
+    w: &GdnQWeights<'_>,
+    conv: &mut [f32],
+    rec: &mut [f32],
+    x: &[f32],
+) -> OpResult<Vec<f32>> {
+    let (d, h, eps) = (&cfg.gdn, cfg.attn.indexer.hidden, cfg.attn.indexer.eps);
+    let (nk, nv, dk, dv) = (d.num_k_heads, d.num_v_heads, d.head_k_dim, d.head_v_dim);
+    let (n, vr, ck) = (mul(nk, dk)?, mul(nv, dv)?, d.conv_kernel);
+    let rows = mul(n, 2)?.checked_add(vr).ok_or("gdn overflow")?;
+    let g_ok = n > 0 && vr > 0 && ck >= 2 && nv % nk == 0 && eps.is_finite() && eps > 0.0;
+    ok("gdn", g_ok)?;
+    ok("ssm_out", (w.out.rows(), w.out.cols()) == (h, vr))?;
+    sl("x", x, h)?;
+    sl("ssm_dt.bias", w.dt_bias, nv)?;
+    sl("ssm_a", w.a, nv)?;
+    sl("ssm_conv1d", w.conv, mul(rows, ck)?)?;
+    sl("ssm_norm", w.norm, dv)?;
+    sl("conv state", conv, mul(rows, ck - 1)?)?;
+    sl("recurrent state", rec, mul(vr, dk)?)?;
+    let qkvz_rows = rows.checked_add(vr).ok_or("gdn overflow")?;
+    let qkvz = mv("attn_qkv_gate", w.qkv_gate, qkvz_rows, h, x)?;
+    let ba = mv("ssm_beta_alpha", w.beta_alpha, mul(nv, 2)?, h, x)?;
+    let ((qkv, z), mut y) = (qkvz.split_at(rows), vec![0.0; rows]);
+    let (mut next_conv, mut next_rec) = (conv.to_vec(), rec.to_vec());
+    causal_conv1d(qkv, &mut next_conv, w.conv, ck, rows, &mut y);
+    for v in &mut y {
+        *v = silu(*v);
+    }
+    l2_norm_per_head(&mut y[..2 * n], dk, eps);
+    let (q, k, v, mut o) = (&y[..n], &y[n..2 * n], &y[2 * n..], vec![0.0; vr]);
+    let beta: Vec<_> = ba[..nv].iter().map(|&b| sigmoid(b)).collect();
+    let (dt, a, mut dec) = (w.dt_bias, w.a, vec![0.0; nv]);
+    for i in 0..nv {
+        dec[i] = softplus(ba[nv + i] + dt[i]) * a[i];
+    }
+    delta_rule_recurrence_gqa(q, k, v, &beta, &dec, &mut next_rec, &mut o, nk, dk, nv, dv);
+    let out = gated_rms_norm(&o, z, w.norm, eps, GateAct::Sigmoid);
+    let y_out = w.out.matvec(&out)?;
+    ensure_finite("ssm_out", &y_out)?;
+    conv.copy_from_slice(&next_conv);
+    rec.copy_from_slice(&next_rec);
+    Ok(y_out)
+}
+
 /// Quantized top-k MoE plus sigmoid-gated shared expert over [`QMat`] / [`QExperts`].
 pub fn qmat_moe(cfg: &LayerConfig, w: &MoeQWeights<'_>, x: &[f32]) -> OpResult<Vec<f32>> {
     let (h, f, n) = (cfg.attn.indexer.hidden, cfg.expert_ffn, cfg.num_experts);
@@ -103,7 +173,7 @@ pub fn qmat_moe(cfg: &LayerConfig, w: &MoeQWeights<'_>, x: &[f32]) -> OpResult<V
 mod tests {
     use super::*;
     use crate::quantize::{dequantize_q4_k_to_f32, quantize_q4_k};
-    use crate::qwen4_layer_cpu::{hc_mix, moe, tests::*};
+    use crate::qwen4_layer_cpu::{gdn_step, hc_mix, moe, tests::*, Mixer};
     use std::collections::HashMap;
 
     fn quant(qt: u32, v: &mut Vec<f32>) -> Vec<u8> {
@@ -184,5 +254,112 @@ mod tests {
                 no(qmat_moe(&c, &mq, x), "top_k");
             }
         }
+    }
+
+    #[test]
+    fn qmat_gdn_matches_f32_q8_and_refuses_hostile() {
+        let c = config(32, [2, 4, 8, 8, 3], [2, 1, 4, 4]);
+        let mut fx = Fx::new(c, 0.15);
+        let b: HashMap<_, _> = fx.t.iter_mut().map(|(&k, v)| (k, quant(8, v))).collect();
+        let Mixer::Gdn(gf) = fx.weights(false).mixer else {
+            panic!("expected GDN mixer");
+        };
+        let qm = |k, r, cl| QMat::new(k, 8, &[r, cl], &b[k]).unwrap();
+        let gq = GdnQWeights {
+            qkv_gate: qm("qkvz", 96, 32),
+            beta_alpha: qm("ba", 8, 32),
+            dt_bias: gf.dt_bias,
+            a: gf.a,
+            conv: gf.conv,
+            norm: gf.norm,
+            out: qm("ssm_out", 32, 32),
+        };
+        let (mut cq, mut rq, mut cf, mut rf) = (
+            vec![0.0; 128],
+            vec![0.0; 256],
+            vec![0.0; 128],
+            vec![0.0; 256],
+        );
+        let xs: Vec<Vec<f32>> = (0..2)
+            .map(|t| {
+                (0..32)
+                    .map(|i| ((i + t * 3) % 9) as f32 * 0.03 - 0.12)
+                    .collect()
+            })
+            .collect();
+        for x in &xs {
+            let a = qmat_gdn_step(&c, &gq, &mut cq, &mut rq, x).unwrap();
+            let b = gdn_step(&c, &gf, &mut cf, &mut rf, x).unwrap();
+            eq(&a, &b, 1e-5);
+        }
+        eq(&cq, &cf, 1e-5);
+        eq(&rq, &rf, 1e-5);
+        let (cq0, rq0) = (cq.clone(), rq.clone());
+        no(
+            qmat_gdn_step(&c, &gq, &mut cq, &mut rq, &[f32::NAN; 32]),
+            "non-finite",
+        );
+        no(
+            qmat_gdn_step(&c, &gq, &mut [0.0; 10], &mut rq, &xs[0]),
+            "conv state",
+        );
+        no(
+            qmat_gdn_step(&c, &gq, &mut cq, &mut [0.0; 10], &xs[0]),
+            "recurrent state",
+        );
+        let sq = qm("ssm_out", 32, 32);
+        no(
+            qmat_gdn_step(
+                &c,
+                &GdnQWeights { qkv_gate: sq, ..gq },
+                &mut cq,
+                &mut rq,
+                &xs[0],
+            ),
+            "attn_qkv_gate",
+        );
+        no(
+            qmat_gdn_step(
+                &c,
+                &GdnQWeights {
+                    beta_alpha: sq,
+                    ..gq
+                },
+                &mut cq,
+                &mut rq,
+                &xs[0],
+            ),
+            "ssm_beta_alpha",
+        );
+        no(
+            qmat_gdn_step(
+                &c,
+                &GdnQWeights {
+                    out: qm("ba", 8, 32),
+                    ..gq
+                },
+                &mut cq,
+                &mut rq,
+                &xs[0],
+            ),
+            "ssm_out",
+        );
+        let mut bad_c = c;
+        bad_c.gdn.num_k_heads = 3;
+        no(qmat_gdn_step(&bad_c, &gq, &mut cq, &mut rq, &xs[0]), "gdn");
+        let mut nan_out = vec![0u8; 32 * 32 * 4];
+        nan_out[..4].copy_from_slice(&f32::NAN.to_le_bytes());
+        let bad_out = QMat::new("ssm_out", 0, &[32, 32], &nan_out).unwrap();
+        no(
+            qmat_gdn_step(
+                &c,
+                &GdnQWeights { out: bad_out, ..gq },
+                &mut cq,
+                &mut rq,
+                &xs[0],
+            ),
+            "ssm_out",
+        );
+        assert_eq!((cq, rq), (cq0, rq0));
     }
 }
