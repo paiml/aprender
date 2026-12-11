@@ -71,10 +71,12 @@ pub mod apr_q4k_scheduler;
 // select in the default feature set — the same dark-target reasoning as the
 // comment above `apr_q4k_scheduler`.
 pub mod batch_admission;
-// #7484 G-01: Anthropic Messages request parser (pure fn, not routed yet).
+// #7484 G-01: Anthropic Messages request parser, reply builder, and handler.
 pub mod anthropic_request;
 // #8353 (G-01): pure mapping of a chat reply to the Anthropic message body.
+mod anthropic_handlers;
 pub mod anthropic_response;
+pub(crate) use anthropic_handlers::anthropic_messages_handler;
 #[cfg(feature = "cuda")]
 pub mod cuda_batch_scheduler;
 #[cfg(feature = "cuda")]
