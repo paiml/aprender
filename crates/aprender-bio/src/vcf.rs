@@ -57,6 +57,9 @@ pub enum Allele {
     Overlap,
     /// `<ID>`, stored without the angle brackets.
     Symbolic(String),
+    /// A VCF 4.x breakend, stored verbatim: `t[p[`, `t]p]`, `[p[t`, `]p]t`, or a
+    /// single breakend `.t` / `t.`.
+    Breakend(String),
 }
 
 /// The FILTER column.
@@ -383,10 +386,59 @@ fn parse_allele(item: &str) -> Result<Allele, Rule> {
         }
         return Ok(Allele::Symbolic(inner.to_owned()));
     }
+    if item.contains(['[', ']']) || item.starts_with('.') || item.ends_with('.') {
+        return parse_breakend(item).map(Allele::Breakend);
+    }
     if item.bytes().all(is_base) {
         return Ok(Allele::Bases(item.to_owned()));
     }
     Err("VCF_INVALID_ALT")
+}
+
+fn is_bases(field: &str) -> bool {
+    !field.is_empty() && field.bytes().all(is_base)
+}
+
+/// `chrom:pos`: a non-empty chromosome with no brackets, then an all-digit
+/// position that fits in `u64`. The position follows the last colon.
+fn valid_location(loc: &str) -> bool {
+    loc.rsplit_once(':').is_some_and(|(chrom, pos)| {
+        !chrom.is_empty()
+            && !chrom.contains(['[', ']'])
+            && all_digits(pos)
+            && pos.parse::<u64>().is_ok()
+    })
+}
+
+/// Breakend ALT (VCF 4.x section 5.4). Every other bracket shape is refused.
+fn parse_breakend(item: &str) -> Result<String, Rule> {
+    if let Some(rest) = item.strip_prefix('.').or_else(|| item.strip_suffix('.')) {
+        return if is_bases(rest) {
+            Ok(item.to_owned())
+        } else {
+            Err("VCF_INVALID_ALT")
+        };
+    }
+    let (bases, loc) = match item.chars().next() {
+        // Left form `[p[t` / `]p]t`: the location is closed by the same bracket.
+        Some(open @ ('[' | ']')) => item[1..]
+            .split_once(open)
+            .map(|(loc, bases)| (bases, loc))
+            .ok_or("VCF_INVALID_ALT")?,
+        // Right form `t[p[` / `t]p]`: bases, then the bracketed location.
+        _ => {
+            let at = item.find(['[', ']']).ok_or("VCF_INVALID_ALT")?;
+            let loc = item[at + 1..]
+                .strip_suffix(&item[at..=at])
+                .ok_or("VCF_INVALID_ALT")?;
+            (&item[..at], loc)
+        }
+    };
+    if is_bases(bases) && valid_location(loc) {
+        Ok(item.to_owned())
+    } else {
+        Err("VCF_INVALID_ALT")
+    }
 }
 
 /// `digits[.digits][(e|E)[+|-]digits]` or `.digits`, with at least one mantissa
@@ -556,6 +608,7 @@ fn render_allele(allele: &Allele) -> String {
         Allele::Bases(bases) => bases.clone(),
         Allele::Overlap => "*".to_owned(),
         Allele::Symbolic(id) => format!("<{id}>"),
+        Allele::Breakend(text) => text.clone(),
     }
 }
 
@@ -811,9 +864,49 @@ mod tests {
             ("chr1\t1\t.\tA\t<>\t.\t.\t.", (3, 5, "VCF_INVALID_ALT")),
             ("chr1\t1\t.\tA\t<D<EL>\t.\t.\t.", (3, 5, "VCF_INVALID_ALT")),
             (
-                "chr1\t1\t.\tA\tG]chr2:5]\t.\t.\t.",
+                "chr1\t1\t.\tA\tG]chr2:5\t.\t.\t.",
                 (3, 5, "VCF_INVALID_ALT"),
             ),
+            (
+                "chr1\t1\t.\tA\tC[chr2:1\t.\t.\t.",
+                (3, 5, "VCF_INVALID_ALT"),
+            ),
+            (
+                "chr1\t1\t.\tA\tC[chr2:1]\t.\t.\t.",
+                (3, 5, "VCF_INVALID_ALT"),
+            ),
+            (
+                "chr1\t1\t.\tA\t[chr2:1]T\t.\t.\t.",
+                (3, 5, "VCF_INVALID_ALT"),
+            ),
+            ("chr1\t1\t.\tA\tC[chr2[\t.\t.\t.", (3, 5, "VCF_INVALID_ALT")),
+            (
+                "chr1\t1\t.\tA\tC[chr2:[\t.\t.\t.",
+                (3, 5, "VCF_INVALID_ALT"),
+            ),
+            (
+                "chr1\t1\t.\tA\tC[chr2:x[\t.\t.\t.",
+                (3, 5, "VCF_INVALID_ALT"),
+            ),
+            (
+                "chr1\t1\t.\tA\tC[chr2:+1[\t.\t.\t.",
+                (3, 5, "VCF_INVALID_ALT"),
+            ),
+            ("chr1\t1\t.\tA\tC[:1[\t.\t.\t.", (3, 5, "VCF_INVALID_ALT")),
+            (
+                "chr1\t1\t.\tA\tC[chr2:1[x[\t.\t.\t.",
+                (3, 5, "VCF_INVALID_ALT"),
+            ),
+            (
+                "chr1\t1\t.\tA\t[chr2:1[\t.\t.\t.",
+                (3, 5, "VCF_INVALID_ALT"),
+            ),
+            (
+                "chr1\t1\t.\tA\tC[chr2:-1[\t.\t.\t.",
+                (3, 5, "VCF_INVALID_ALT"),
+            ),
+            ("chr1\t1\t.\tA\t..\t.\t.\t.", (3, 5, "VCF_INVALID_ALT")),
+            ("chr1\t1\t.\tA\tA..\t.\t.\t.", (3, 5, "VCF_INVALID_ALT")),
             ("chr1\t1\t.\tA\tG,G\t.\t.\t.", (3, 5, "VCF_DUPLICATE_ALT")),
             ("chr1\t1\t.\tA\t.\t-1\t.\t.", (3, 6, "VCF_INVALID_QUAL")),
             ("chr1\t1\t.\tA\t.\t+1\t.\t.", (3, 6, "VCF_INVALID_QUAL")),
@@ -896,6 +989,44 @@ mod tests {
         ))
         .expect("dropped trailing sample fields");
         assert_eq!(vcf.records[0].samples, [vec!["0/1"], vec!["."]]);
+    }
+
+    #[test]
+    fn accepts_breakend_alts_and_round_trips() {
+        let alts = [
+            "C[chr2:321682[",
+            "]13:123456]T",
+            "G]chr2:5]",
+            "[chr2:5[ACGT",
+            "C[HLA-A*01:01:5[",
+            "C[chr2:1[",
+            "C[chr2:18446744073709551615[",
+            ".A",
+            "a.",
+        ];
+        for alt in alts {
+            let text = format!("{HEAD}chr1\t1\t.\tA\t{alt}\t.\t.\t.\n");
+            let vcf = parse(&text).unwrap_or_else(|e| panic!("{alt}: {e}"));
+            assert_eq!(format_vcf(&vcf), Ok(text), "{alt}");
+        }
+    }
+
+    #[test]
+    fn refuses_breakend_position_overflow_and_bad_single_breakends() {
+        let cases = [
+            "C[chr2:18446744073709551616[",
+            "C[chr2:0x1[",
+            "..A",
+            "A.C",
+            ".[chr2:1[",
+        ];
+        for alt in cases {
+            assert_eq!(
+                record_refused(&format!("chr1\t1\t.\tA\t{alt}\t.\t.\t.")),
+                (3, 5, "VCF_INVALID_ALT"),
+                "{alt}"
+            );
+        }
     }
 
     #[test]
