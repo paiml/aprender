@@ -115,8 +115,10 @@ pub fn qmat_qsa_step(
         mv("attn_output", w.qkvo[3], &o)
     });
     if res.is_err() {
-        (cache.index_k.truncate(ni), cache.cos.truncate(nr));
-        (cache.sin.truncate(nr), cache.k.truncate(nk));
+        cache.index_k.truncate(ni);
+        cache.cos.truncate(nr);
+        cache.sin.truncate(nr);
+        cache.k.truncate(nk);
         cache.v.truncate(nk);
     }
     res
