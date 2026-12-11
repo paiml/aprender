@@ -23,6 +23,10 @@ const QWEN4_HC_STREAMS: usize = 4;
 const QWEN4_NUM_EXPERTS: usize = 256;
 /// Qwen4-35B-A3B experts routed per token.
 const QWEN4_TOP_K: usize = 8;
+/// Qwen4-35B-A3B vocabulary size (logits width).
+const QWEN4_VOCAB_SIZE: usize = 248_320;
+/// Qwen4-35B-A3B routed expert intermediate width.
+const QWEN4_MOE_INTERMEDIATE: usize = 512;
 /// Approximate `Q4_K_M` footprint of the frozen 35B base weights.
 const QWEN4_FROZEN_BASE_BYTES: u64 = 22_000_000_000;
 /// GB10 unified-memory ceiling (110 GiB).
@@ -156,6 +160,10 @@ pub struct Qwen4LoraConfig {
     pub num_experts: usize,
     /// Experts routed per token.
     pub top_k: usize,
+    /// Vocabulary size (logits are `seq * batch * vocab_size` fp32).
+    pub vocab_size: usize,
+    /// Routed expert intermediate width.
+    pub moe_intermediate: usize,
     /// LoRA rank.
     pub rank: usize,
     /// Tokens per sequence.
@@ -198,6 +206,8 @@ impl Qwen4LoraConfig {
             hc_streams: QWEN4_HC_STREAMS,
             num_experts: QWEN4_NUM_EXPERTS,
             top_k: QWEN4_TOP_K,
+            vocab_size: QWEN4_VOCAB_SIZE,
+            moe_intermediate: QWEN4_MOE_INTERMEDIATE,
             rank,
             seq_len,
             batch_size,
@@ -218,8 +228,11 @@ pub struct Qwen4LoraBudget {
     pub adapter_bytes: u64,
     /// AdamW moments plus gradients in fp32.
     pub optimizer_bytes: u64,
-    /// Activation bytes, checkpointed or not.
+    /// Activation bytes, checkpointed or not (HC streams, branch, routed
+    /// experts, router logits, expert intermediates).
     pub activation_bytes: u64,
+    /// Output logits `seq * batch * vocab_size` in fp32.
+    pub logits_bytes: u64,
     /// Frozen base weight bytes.
     pub frozen_base_bytes: u64,
     /// Sum of every component above.
@@ -232,6 +245,8 @@ fn validate_budget_config(cfg: &Qwen4LoraConfig) -> Result<(), Qwen4LoraError> {
     require_nonzero(cfg.hc_streams, "hc_streams")?;
     require_nonzero(cfg.num_experts, "num_experts")?;
     require_nonzero(cfg.top_k, "top_k")?;
+    require_nonzero(cfg.vocab_size, "vocab_size")?;
+    require_nonzero(cfg.moe_intermediate, "moe_intermediate")?;
     require_nonzero(cfg.rank, "rank")?;
     require_nonzero(cfg.seq_len, "seq_len")?;
     require_nonzero(cfg.batch_size, "batch_size")?;
@@ -274,43 +289,67 @@ fn layer_units(cfg: &Qwen4LoraConfig) -> Result<u64, Qwen4LoraError> {
 }
 
 /// fp32 bytes one token occupies in one layer: HC streams, branch output,
-/// routed top-k expert outputs, and router logits.
+/// routed top-k expert outputs, router logits, and the three saved expert
+/// intermediates (gate, up, activated product) per routed expert.
 fn per_token_layer_bytes(cfg: &Qwen4LoraConfig) -> Result<u64, Qwen4LoraError> {
     let hidden = to_u64(cfg.hidden_dim)?;
+    let routed = to_u64(cfg.top_k)?;
+    let expert_mid = checked_mul_u64(routed, checked_mul_u64(to_u64(cfg.moe_intermediate)?, 3)?)?;
     let parts = [
         checked_mul_u64(to_u64(cfg.hc_streams)?, hidden)?,
         hidden,
-        checked_mul_u64(to_u64(cfg.top_k)?, hidden)?,
+        checked_mul_u64(routed, hidden)?,
         to_u64(cfg.num_experts)?,
+        expert_mid,
     ];
     let width = parts.into_iter().try_fold(0u64, checked_add_u64)?;
     checked_mul_u64(width, BYTES_F32)
 }
 
-fn activation_bytes(cfg: &Qwen4LoraConfig) -> Result<u64, Qwen4LoraError> {
-    let tokens = checked_mul_u64(to_u64(cfg.seq_len)?, to_u64(cfg.batch_size)?)?;
-    let per_token = per_token_layer_bytes(cfg)?;
-    let units = layer_units(cfg)?;
-    checked_mul_u64(checked_mul_u64(tokens, per_token)?, units)
+/// Tokens in one step: `seq_len * batch_size`.
+fn step_tokens(cfg: &Qwen4LoraConfig) -> Result<u64, Qwen4LoraError> {
+    checked_mul_u64(to_u64(cfg.seq_len)?, to_u64(cfg.batch_size)?)
 }
 
-/// Plan the byte footprint of a Qwen4 LoRA run against its memory ceiling.
+fn activation_bytes(cfg: &Qwen4LoraConfig) -> Result<u64, Qwen4LoraError> {
+    let per_token = per_token_layer_bytes(cfg)?;
+    let units = layer_units(cfg)?;
+    checked_mul_u64(checked_mul_u64(step_tokens(cfg)?, per_token)?, units)
+}
+
+/// fp32 logits for every token of the step: `seq * batch * vocab`.
+fn logits_bytes(cfg: &Qwen4LoraConfig) -> Result<u64, Qwen4LoraError> {
+    let elems = checked_mul_u64(step_tokens(cfg)?, to_u64(cfg.vocab_size)?)?;
+    checked_mul_u64(elems, BYTES_F32)
+}
+
+/// Lower-bound byte footprint of a Qwen4 LoRA run against its memory ceiling.
+///
+/// Counts frozen base, adapters, AdamW state, activations and logits. KV cache
+/// and GDN recurrent state are NOT counted (their head geometry is not in this
+/// config), so `Ok` means only "not refuted by the counted terms". It is never a
+/// fit verdict and must not certify a run.
 ///
 /// # Errors
 ///
 /// Returns `InvalidConfig` for zero dimensions, an empty target list, or
-/// overflow; `MemoryBudgetExceeded` when the total exceeds `cfg.ceiling_bytes`.
-pub fn plan_qwen4_lora_budget(cfg: &Qwen4LoraConfig) -> Result<Qwen4LoraBudget, Qwen4LoraError> {
+/// overflow; `MemoryBudgetExceeded` when the counted terms alone exceed
+/// `cfg.ceiling_bytes`.
+pub fn plan_qwen4_lora_budget_lower_bound(
+    cfg: &Qwen4LoraConfig,
+) -> Result<Qwen4LoraBudget, Qwen4LoraError> {
     validate_budget_config(cfg)?;
     let adapter_params = adapter_param_count(cfg)?;
     let adapter_bytes = checked_mul_u64(adapter_params, BYTES_F32)?;
     let optimizer_bytes = checked_mul_u64(adapter_bytes, ADAMW_STATE_MULTIPLIER)?;
     let activation = activation_bytes(cfg)?;
+    let logits = logits_bytes(cfg)?;
     let total_bytes = [
         cfg.frozen_base_bytes,
         adapter_bytes,
         optimizer_bytes,
         activation,
+        logits,
     ]
     .into_iter()
     .try_fold(0u64, checked_add_u64)?;
@@ -325,6 +364,7 @@ pub fn plan_qwen4_lora_budget(cfg: &Qwen4LoraConfig) -> Result<Qwen4LoraBudget, 
         adapter_bytes,
         optimizer_bytes,
         activation_bytes: activation,
+        logits_bytes: logits,
         frozen_base_bytes: cfg.frozen_base_bytes,
         total_bytes,
     })
@@ -1122,8 +1162,11 @@ mod tests {
         }
     }
 
+    /// Verifies the STATIC-MIX HC block only (fixed `mix`, `alpha_pre`,
+    /// `alpha_post`). It does NOT cover the deployed HC, which mixes
+    /// input-dependently; real-HC parity is tracked under #8467.
     #[test]
-    fn hc_residual_backward_matches_finite_difference() {
+    fn hc_static_mix_residual_backward_matches_finite_difference() {
         let shape = hc_shape();
         let streams = ramp(24, 0.2);
         let branch = ramp(6, 0.9);
@@ -1178,8 +1221,11 @@ mod tests {
         );
     }
 
+    /// Verifies the STATIC GDN recurrence only (`gdn_step_forward` without the
+    /// deployed q scaling or l2 norm). It does NOT cover the deployed GDN
+    /// forward; real-GDN parity is tracked under #8467.
     #[test]
-    fn gdn_step_backward_matches_finite_difference() {
+    fn gdn_static_step_backward_matches_finite_difference() {
         let shape = GdnShape { d_k: 3, d_v: 2 };
         let s_prev = ramp(6, 0.4);
         let q = ramp(3, 0.8);
@@ -1246,9 +1292,9 @@ mod tests {
     }
 
     #[test]
-    fn qwen4_default_plan_fits_gb10_ceiling() {
+    fn qwen4_default_plan_not_refuted_by_counted_terms() {
         let cfg = default_cfg(true);
-        let budget = plan_qwen4_lora_budget(&cfg).expect("fits");
+        let budget = plan_qwen4_lora_budget_lower_bound(&cfg).expect("not refuted");
         assert!(budget.total_bytes <= GB10_CEILING_BYTES);
         assert_eq!(budget.frozen_base_bytes, 22_000_000_000);
         // 40 layers * 4 targets * rank 16 * (2048 + 2048)
@@ -1260,7 +1306,7 @@ mod tests {
     #[test]
     fn oversized_uncheckpointed_batch_exceeds_budget() {
         let cfg = Qwen4LoraConfig::qwen4_35b_a3b(16, 4096, 16, false).expect("config");
-        match plan_qwen4_lora_budget(&cfg) {
+        match plan_qwen4_lora_budget_lower_bound(&cfg) {
             Err(Qwen4LoraError::MemoryBudgetExceeded {
                 required_bytes,
                 ceiling_bytes,
@@ -1273,11 +1319,28 @@ mod tests {
     }
 
     #[test]
+    fn logits_and_experts_refuse_8192x4_on_gb10() {
+        // Logits alone are seq * batch * 248320 * 4 bytes (about 30 GiB at 8192x4).
+        let cfg = Qwen4LoraConfig::qwen4_35b_a3b(16, 8192, 4, true).expect("config");
+        assert!(matches!(
+            plan_qwen4_lora_budget_lower_bound(&cfg),
+            Err(Qwen4LoraError::MemoryBudgetExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn logits_bytes_are_counted_in_budget() {
+        let budget = plan_qwen4_lora_budget_lower_bound(&default_cfg(true)).expect("not refuted");
+        // 4096 tokens * 248320 vocab * 4 bytes
+        assert_eq!(budget.logits_bytes, 4096 * 248_320 * 4);
+    }
+
+    #[test]
     fn lowered_ceiling_exceeds_budget() {
         let mut cfg = default_cfg(true);
         cfg.ceiling_bytes = GIB;
         assert!(matches!(
-            plan_qwen4_lora_budget(&cfg),
+            plan_qwen4_lora_budget_lower_bound(&cfg),
             Err(Qwen4LoraError::MemoryBudgetExceeded { .. })
         ));
     }
@@ -1376,11 +1439,12 @@ mod tests {
 
     #[test]
     fn checkpointing_matches_exact_layer_unit_ratio() {
-        let ckpt = plan_qwen4_lora_budget(&default_cfg(true)).expect("ckpt");
-        let full = plan_qwen4_lora_budget(&default_cfg(false)).expect("full");
-        // Exact per-token-layer width: (4 + 1 + 8) * 2048 + 256 = 26_880 f32 = 107_520 B.
-        // 4096 tokens * 107_520 B = 440_401_920 B per layer unit.
-        let one_layer_bytes = 4096_u64 * ((4 + 1 + 8) * 2048 + 256) * 4;
+        let ckpt = plan_qwen4_lora_budget_lower_bound(&default_cfg(true)).expect("ckpt");
+        let full = plan_qwen4_lora_budget_lower_bound(&default_cfg(false)).expect("full");
+        // Exact per-token-layer width: (4 + 1 + 8) * 2048 + 256 + 8 * 512 * 3
+        // = 39_168 f32 = 156_672 B (includes the 3 saved expert intermediates).
+        // 4096 tokens * 156_672 B = 641_728_512 B per layer unit.
+        let one_layer_bytes = 4096_u64 * ((4 + 1 + 8) * 2048 + 256 + 8 * 512 * 3) * 4;
         assert_eq!(ckpt.activation_bytes, 13 * one_layer_bytes);
         assert_eq!(full.activation_bytes, 40 * one_layer_bytes);
         assert_eq!(ckpt.adapter_bytes, full.adapter_bytes);
@@ -1391,49 +1455,49 @@ mod tests {
         let mut cfg = default_cfg(true);
         cfg.hidden_dim = 0;
         assert!(matches!(
-            plan_qwen4_lora_budget(&cfg),
+            plan_qwen4_lora_budget_lower_bound(&cfg),
             Err(Qwen4LoraError::InvalidConfig("hidden_dim"))
         ));
         let mut cfg = default_cfg(true);
         cfg.hc_streams = 0;
         assert!(matches!(
-            plan_qwen4_lora_budget(&cfg),
+            plan_qwen4_lora_budget_lower_bound(&cfg),
             Err(Qwen4LoraError::InvalidConfig("hc_streams"))
         ));
         let mut cfg = default_cfg(true);
         cfg.num_experts = 0;
         assert!(matches!(
-            plan_qwen4_lora_budget(&cfg),
+            plan_qwen4_lora_budget_lower_bound(&cfg),
             Err(Qwen4LoraError::InvalidConfig("num_experts"))
         ));
         let mut cfg = default_cfg(true);
         cfg.top_k = 0;
         assert!(matches!(
-            plan_qwen4_lora_budget(&cfg),
+            plan_qwen4_lora_budget_lower_bound(&cfg),
             Err(Qwen4LoraError::InvalidConfig("top_k"))
         ));
         let mut cfg = default_cfg(true);
         cfg.top_k = cfg.num_experts + 1;
         assert!(matches!(
-            plan_qwen4_lora_budget(&cfg),
+            plan_qwen4_lora_budget_lower_bound(&cfg),
             Err(Qwen4LoraError::InvalidConfig("top_k exceeds num_experts"))
         ));
         let mut cfg = default_cfg(true);
         cfg.adapter_targets_per_layer.clear();
         assert!(matches!(
-            plan_qwen4_lora_budget(&cfg),
+            plan_qwen4_lora_budget_lower_bound(&cfg),
             Err(Qwen4LoraError::InvalidConfig("adapter_targets_per_layer"))
         ));
         let mut cfg = default_cfg(true);
         cfg.adapter_targets_per_layer[0].in_dim = 0;
         assert!(matches!(
-            plan_qwen4_lora_budget(&cfg),
+            plan_qwen4_lora_budget_lower_bound(&cfg),
             Err(Qwen4LoraError::InvalidConfig("adapter in_dim"))
         ));
         let mut cfg = default_cfg(true);
         cfg.adapter_targets_per_layer[0].out_dim = 0;
         assert!(matches!(
-            plan_qwen4_lora_budget(&cfg),
+            plan_qwen4_lora_budget_lower_bound(&cfg),
             Err(Qwen4LoraError::InvalidConfig("adapter out_dim"))
         ));
     }
@@ -1585,7 +1649,7 @@ mod tests {
         let mut cfg = default_cfg(true);
         cfg.num_layers = 0;
         assert!(matches!(
-            plan_qwen4_lora_budget(&cfg),
+            plan_qwen4_lora_budget_lower_bound(&cfg),
             Err(Qwen4LoraError::InvalidConfig(_))
         ));
     }
@@ -1594,7 +1658,7 @@ mod tests {
     fn budget_arithmetic_overflow_is_refused() {
         let cfg = Qwen4LoraConfig::qwen4_35b_a3b(usize::MAX, 1, 1, true).expect("config");
         assert!(matches!(
-            plan_qwen4_lora_budget(&cfg),
+            plan_qwen4_lora_budget_lower_bound(&cfg),
             Err(Qwen4LoraError::InvalidConfig(_))
         ));
     }
