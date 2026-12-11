@@ -2258,3 +2258,85 @@ fn falsify_wgpu_max_seq_len_honours_config_7256() {
     cfg.max_seq_len = 1024;
     assert_eq!(wgpu_instruct_max_seq_len(&cfg), 1024);
 }
+
+// ── Issue #8542 (Items 3 & 5): -o directory routing & --merge --adapter dir ──
+
+#[cfg(feature = "training")]
+#[test]
+fn falsify_8542_item3_instruct_training_config_honors_output_dir() {
+    for (given, expected) in [
+        ("custom_dir", "custom_dir/checkpoints"),
+        ("adapter/", "adapter/checkpoints"),
+        ("runs/apr/v0.76.1/lora", "runs/apr/v0.76.1/lora/checkpoints"),
+        ("runs/apr/v0.76.1", "runs/apr/v0.76.1/checkpoints"),
+        ("out/adapter.apr", "out/checkpoints"),
+        ("adapter.apr", "checkpoints"),
+    ] {
+        let got = instruct_training_config(1, 10, Path::new(given)).checkpoint_dir;
+        assert_eq!(got, PathBuf::from(expected), "{given}");
+    }
+    let rdir = crate::commands::finetune_recipe_run::receipt_dir;
+    let d = Path::new("runs/apr/v0.76.1");
+    assert_eq!(rdir(Some(d)), d.to_path_buf());
+}
+
+#[test]
+fn falsify_8542_item5_merge_accepts_checkpoint_dir_and_rejects_ambiguous() {
+    use safetensors::tensor::{Dtype, TensorView};
+    let tmp = || tempfile::tempdir().unwrap();
+    let base = NamedTempFile::with_suffix(".apr").unwrap();
+    std::fs::write(base.path(), build_import_shaped_qwen2_base_v2(32, true)).unwrap();
+
+    let ab = 0.3_f32.to_le_bytes().repeat(128);
+    let bb = 0.5_f32.to_le_bytes().repeat(128);
+    let tv = |s, b| TensorView::new(Dtype::F32, s, b).unwrap();
+    let t = [
+        ("lora.0.q_proj.lora_a", tv(vec![4, 32], &ab)),
+        ("lora.0.q_proj.lora_b", tv(vec![32, 4], &bb)),
+    ];
+    let merge = |a: &Path, o: &Path| run_merge(Some(base.path()), Some(a), Some(o), true);
+
+    let cases = [
+        (
+            "model.safetensors",
+            "metadata.json",
+            r#"{"lora_alpha":8.0}"#,
+        ),
+        (
+            "adapter_model.safetensors",
+            "adapter_config.json",
+            r#"{"r":4,"lora_alpha":8.0}"#,
+        ),
+    ];
+    for (st, cfg, body) in cases {
+        let (dir, out) = (tmp(), tmp());
+        safetensors::serialize_to_file(t.clone(), &None, &dir.path().join(st)).unwrap();
+        std::fs::write(dir.path().join(cfg), body).unwrap();
+        let m_out = out.path().join("merged.apr");
+        assert!(merge(dir.path(), &m_out).is_ok(), "{st}");
+        assert_merged_close(&out, FT20_Q_W, 2.2);
+    }
+
+    let (apr_dir, out_apr, out_err) = (tmp(), tmp(), tmp());
+    let apr = build_tiny_lora_adapter_v2(32, 4, 8.0);
+    std::fs::write(apr_dir.path().join("a.apr"), apr).unwrap();
+    assert!(merge(apr_dir.path(), &out_apr.path().join("merged.apr")).is_ok());
+
+    let m_err = out_err.path().join("m.apr");
+    let err_s = |p: &Path| merge(p, &m_err).unwrap_err().to_string();
+    let missing = Some(Path::new("/nonexistent/8542-dir"));
+    let mres = validate_merge_paths(Some(base.path()), missing);
+    assert!(matches!(mres, Err(CliError::FileNotFound(_))));
+    let (empty_dir, multi_dir) = (tmp(), tmp());
+    assert!(err_s(empty_dir.path()).contains("no adapter file"));
+    std::fs::write(multi_dir.path().join("a.apr"), b"x").unwrap();
+    std::fs::write(multi_dir.path().join("b.apr"), b"y").unwrap();
+    assert!(err_s(multi_dir.path()).contains("multiple adapter files"));
+    #[cfg(unix)]
+    {
+        let link_dir = tmp();
+        let link = link_dir.path().join("model.safetensors");
+        std::os::unix::fs::symlink("/nonexistent/target", &link).unwrap();
+        assert!(err_s(link_dir.path()).contains("broken"));
+    }
+}
