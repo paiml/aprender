@@ -59,6 +59,33 @@ const OP_LORA_BWD: usize = 15;
 #[cfg(feature = "cuda")]
 use std::sync::Arc;
 
+/// Combine per-tensor L2 norms (`sqrt(sum(n_i^2))`); avoids double-sqrt on `squared_sum_cuda`.
+fn combine_l2_norms(norms: &[f32]) -> f32 {
+    norms.iter().map(|&n| f64::from(n) * f64::from(n)).sum::<f64>().sqrt() as f32
+}
+
+#[cfg(feature = "cuda")]
+fn lora_gemm(
+    (a, b): (&GpuBuffer<f32>, &GpuBuffer<f32>),
+    (t, o): (&mut GpuBuffer<f32>, &mut GpuBuffer<f32>),
+    (m, k, n): (u32, u32, u32),
+    scale: f32,
+    bwd: bool,
+    st: &CudaStream,
+) -> Result<()> {
+    let sc = (scale - 1.0).abs() > 1e-7;
+    let dst = if sc { &mut *t } else { &mut *o };
+    if bwd {
+        gemm_backward_a(a, b, dst, m, k, n, st)?;
+    } else {
+        gemm_forward(a, b, dst, m, k, n, st)?;
+    }
+    if sc {
+        scale_forward(t, o, scale, m * n, st)?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "cuda")]
 #[inline]
 fn saturating_u32(v: usize) -> u32 {
@@ -327,11 +354,10 @@ impl CudaBlockScratch {
         let num_heads = config.num_attention_heads;
         let head_dim = config.head_dim();
 
-        // LoRA scratch: max(q_dim, kv_hidden) for the largest projection output
-        let max_proj_dim = q_dim.max(kv_hidden_size);
-        // Minimum 1 element to avoid zero-size GPU allocation
+        // LoRA scratch: cover projection outputs, hidden_size (grad_norm1), and lora_rank
+        let max_proj_dim = q_dim.max(kv_hidden_size).max(hidden_size).max(lora_rank);
         let lora_inter_size = (max_seq_len * lora_rank).max(1);
-        let lora_temp_size = (max_seq_len * max_proj_dim).max(1);
+        let lora_temp_size = if lora_rank > 0 { (max_seq_len * max_proj_dim).max(1) } else { 1 };
 
         // C-CAUSAL-001: Precompute causal mask [seq × seq] — shared across all heads
         // 4 MB for seq=1024. Applied per-head in compute_attention_cuda.
@@ -649,8 +675,6 @@ impl CudaTransformerBlock {
         let hidden_size = config.hidden_size;
         let q_dim = config.q_dim(); // num_heads * head_dim (may differ from hidden_size)
         let kv_hidden_size = config.num_kv_heads * config.head_dim();
-        let intermediate_size = config.intermediate_size;
-        let num_heads = config.num_attention_heads;
 
         // Upload weights to GPU
         let input_norm_weight = GpuBuffer::from_host(&ctx, input_norm_weight)?;
@@ -663,64 +687,7 @@ impl CudaTransformerBlock {
         let w_up = GpuBuffer::from_host(&ctx, w_up)?;
         let w_down = GpuBuffer::from_host(&ctx, w_down)?;
 
-        // C-CAUSAL-001: Precompute causal mask for NF4 path
-        let single_mask: Vec<f32> = (0..max_seq_len * max_seq_len)
-            .map(|idx| {
-                let row = idx / max_seq_len;
-                let col = idx % max_seq_len;
-                if col <= row {
-                    0.0f32
-                } else {
-                    f32::NEG_INFINITY
-                }
-            })
-            .collect();
-        // Allocate scratch buffers — Q and attn_out need q_dim, not hidden_size
-        let scratch = CudaBlockScratch {
-            norm1_out: GpuBuffer::new(&ctx, max_seq_len * hidden_size)?,
-            q: GpuBuffer::new(&ctx, max_seq_len * q_dim)?,
-            k: GpuBuffer::new(&ctx, max_seq_len * kv_hidden_size)?,
-            v: GpuBuffer::new(&ctx, max_seq_len * kv_hidden_size)?,
-            attn_scores: GpuBuffer::new(&ctx, num_heads * max_seq_len * max_seq_len)?,
-            attn_out: GpuBuffer::new(&ctx, max_seq_len * q_dim)?,
-            o_proj_out: GpuBuffer::new(&ctx, max_seq_len * hidden_size)?,
-            residual1: GpuBuffer::new(&ctx, max_seq_len * hidden_size)?,
-            norm2_out: GpuBuffer::new(&ctx, max_seq_len * hidden_size)?,
-            gate_out: GpuBuffer::new(&ctx, max_seq_len * intermediate_size)?,
-            up_out: GpuBuffer::new(&ctx, max_seq_len * intermediate_size)?,
-            swiglu_out: GpuBuffer::new(&ctx, max_seq_len * intermediate_size)?,
-            ffn_out: GpuBuffer::new(&ctx, max_seq_len * hidden_size)?,
-            norm1_out_f16: None,
-            attn_out_f16: None,
-            norm2_out_f16: None,
-            swiglu_out_f16: None,
-            // Seq-dependent backward scratch
-            grad_hidden: GpuBuffer::new(&ctx, max_seq_len * hidden_size)?,
-            grad_swiglu: GpuBuffer::new(&ctx, max_seq_len * intermediate_size)?,
-            // Attention layout scratch (all sized for num_heads, handles GQA expansion)
-            attn_q_batched: GpuBuffer::new(&ctx, num_heads * max_seq_len * config.head_dim())?,
-            attn_kv_temp: GpuBuffer::new(&ctx, num_heads * max_seq_len * config.head_dim())?,
-            attn_kv_temp2: GpuBuffer::new(&ctx, num_heads * max_seq_len * config.head_dim())?,
-            // Attention backward gradient buffers (ENT-151b)
-            // grad_attn_scores needs max(H*S*S, H*S*hd) for buffer reuse safety
-            grad_attn_scores: GpuBuffer::new(
-                &ctx,
-                num_heads * max_seq_len * max_seq_len.max(config.head_dim()),
-            )?,
-            // LoRA scratch (unused for fp32 blocks, minimum allocation)
-            lora_inter: GpuBuffer::new(&ctx, 1)?,
-            lora_temp: GpuBuffer::new(&ctx, 1)?,
-            rope_positions: {
-                let positions: Vec<u32> = (0..max_seq_len as u32).collect();
-                let mut buf = GpuBuffer::new(&ctx, max_seq_len)?;
-                buf.copy_from_host(&positions)?;
-                buf
-            },
-            causal_mask_contiguous: GpuBuffer::from_host(&ctx, &single_mask)?,
-            causal_mask_cached_seq_len: max_seq_len,
-            op_us: [0u64; 16],
-            op_profiling_enabled: false,
-        };
+        let scratch = CudaBlockScratch::new(config, max_seq_len, &ctx, 0)?;
 
         // FALSIFY-CUDA-FORWARD-PARITY-002: replicate Q/K/V biases across
         // max_seq_len rows when use_bias=true. Each replicated buffer
@@ -1284,7 +1251,7 @@ impl CudaTransformerBlock {
     ) -> Result<()> {
         let hidden_size = self.config.hidden_size;
         let intermediate_size = self.config.intermediate_size;
-        let eps = 1e-5_f32;
+        let eps = self.config.rms_norm_eps;
 
         // Zero norm gradient buffers before backward pass.
         // BatchedRmsNormBackwardKernel accumulates grad_gamma via atomicAdd,
@@ -3021,23 +2988,17 @@ impl CudaNf4TransformerBlock {
         // Pipeline allocates one CudaBlockScratch and passes &mut to each forward() call.
         // Saves (L-1) * 214 MB = 7.5 GB for Qwen3-4B (36 layers).
 
-        // Upload LoRA adapters to GPU (ENT-153)
-        // B matrices are pre-scaled by lora_scale to avoid a separate scale kernel in forward.
+        // Upload unscaled LoRA adapters to GPU (ENT-153); lora_scale is applied explicitly
+        // in forward and backward so alpha/rank takes effect even when B starts at 0.
         let (lora_a_q, lora_b_q) = match q_lora {
-            Some((a_data, b_data)) => {
-                let a = GpuBuffer::from_host(&ctx, a_data)?;
-                let scaled_b: Vec<f32> = b_data.iter().map(|&v| v * lora_scale).collect();
-                let b = GpuBuffer::from_host(&ctx, &scaled_b)?;
-                (Some(a), Some(b))
+            Some((a, b)) => {
+                (Some(GpuBuffer::from_host(&ctx, a)?), Some(GpuBuffer::from_host(&ctx, b)?))
             }
             None => (None, None),
         };
         let (lora_a_v, lora_b_v) = match v_lora {
-            Some((a_data, b_data)) => {
-                let a = GpuBuffer::from_host(&ctx, a_data)?;
-                let scaled_b: Vec<f32> = b_data.iter().map(|&v| v * lora_scale).collect();
-                let b = GpuBuffer::from_host(&ctx, &scaled_b)?;
-                (Some(a), Some(b))
+            Some((a, b)) => {
+                (Some(GpuBuffer::from_host(&ctx, a)?), Some(GpuBuffer::from_host(&ctx, b)?))
             }
             None => (None, None),
         };
@@ -3197,7 +3158,6 @@ impl CudaNf4TransformerBlock {
         let hidden_size = self.config.hidden_size;
         let q_dim = self.config.q_dim();
         let kv_hidden_size = self.config.num_kv_heads * self.config.head_dim();
-        let intermediate_size = self.config.intermediate_size;
 
         // entrenar#318: scratch zeroing moved to forward_cuda_training (once per step, not per layer)
         scratch.prepare_causal_mask(seq_len, &self.ctx)?;
@@ -3275,8 +3235,8 @@ impl CudaNf4TransformerBlock {
             let h = saturating_u32(hidden_size);
             let r = saturating_u32(self.lora_rank);
             let qd = saturating_u32(q_dim);
-            // lora_inter[seq, rank] = norm1_out[seq, hidden] @ A_q[hidden, rank]
-            gemm_forward(&scratch.norm1_out, a_q, &mut scratch.lora_inter, s, h, r, stream)?;
+            // lora_inter[seq, rank] = lora_scale * (norm1_out[seq, hidden] @ A_q[hidden, rank])
+            lora_gemm((&scratch.norm1_out, a_q), (&mut scratch.lora_temp, &mut scratch.lora_inter), (s, h, r), self.lora_scale, false, stream)?;
             // lora_temp[seq, q_dim] = lora_inter[seq, rank] @ B_q[rank, q_dim]
             gemm_forward(&scratch.lora_inter, b_q, &mut scratch.lora_temp, s, r, qd, stream)?;
             // q += lora_temp (in-place add)
@@ -3329,8 +3289,8 @@ impl CudaNf4TransformerBlock {
             let h = saturating_u32(hidden_size);
             let r = saturating_u32(self.lora_rank);
             let vd = saturating_u32(kv_hidden_size);
-            // lora_inter[seq, rank] = norm1_out[seq, hidden] @ A_v[hidden, rank]
-            gemm_forward(&scratch.norm1_out, a_v, &mut scratch.lora_inter, s, h, r, stream)?;
+            // lora_inter[seq, rank] = lora_scale * (norm1_out[seq, hidden] @ A_v[hidden, rank])
+            lora_gemm((&scratch.norm1_out, a_v), (&mut scratch.lora_temp, &mut scratch.lora_inter), (s, h, r), self.lora_scale, false, stream)?;
             // lora_temp[seq, kv_hidden] = lora_inter[seq, rank] @ B_v[rank, kv_hidden]
             gemm_forward(&scratch.lora_inter, b_v, &mut scratch.lora_temp, s, r, vd, stream)?;
             // v += lora_temp (in-place add)
@@ -3406,6 +3366,15 @@ impl CudaNf4TransformerBlock {
             nan_scan_f32(&format!("L{l} residual1"), &scratch.residual1, seq_len * hidden_size, stream);
             nan_scan_f32(&format!("L{l} norm2"), &scratch.norm2_out, seq_len * hidden_size, stream);
         }
+
+        self.forward_nf4_ffn(output, seq_len, stream, scratch, fp16_gemm, nf4_tc_gemm, nf4_gemm)
+    }
+
+    #[rustfmt::skip]
+    #[allow(clippy::too_many_arguments)]
+    fn forward_nf4_ffn(&self, output: &mut GpuBuffer<f32>, seq_len: usize, stream: &CudaStream, scratch: &mut CudaBlockScratch, fp16_gemm: bool, nf4_tc_gemm: bool, nf4_gemm: bool) -> Result<()> {
+        use crate::autograd::cuda_forward::{gemm_forward, gemm_nf4_forward, gemm_nf4_tc_forward};
+        let (hidden_size, intermediate_size) = (self.config.hidden_size, self.config.intermediate_size);
 
         // === FFN: Gate + Up + SwiGLU + Down ===
         let _t = scratch.op_begin(); // Gate+Up GEMM timing
@@ -3907,16 +3876,7 @@ impl CudaLoraGradWorkspace {
             .unwrap_or(0.0);
         let sq_b_v = squared_sum_cuda(&self.grad_lora_b_v, self.grad_lora_b_v.len() as u32, stream)
             .unwrap_or(0.0);
-        let sq_in =
-            squared_sum_cuda(&self.grad_input_norm, self.grad_input_norm.len() as u32, stream)
-                .unwrap_or(0.0);
-        let sq_pa = squared_sum_cuda(
-            &self.grad_post_attn_norm,
-            self.grad_post_attn_norm.len() as u32,
-            stream,
-        )
-        .unwrap_or(0.0);
-        let total_norm = (sq_a_q + sq_b_q + sq_a_v + sq_b_v + sq_in + sq_pa).sqrt();
+        let total_norm = combine_l2_norms(&[sq_a_q, sq_b_q, sq_a_v, sq_b_v]);
 
         if total_norm <= max_norm {
             return;
@@ -3928,14 +3888,10 @@ impl CudaLoraGradWorkspace {
         let n_bq = self.grad_lora_b_q.len() as u32;
         let n_av = self.grad_lora_a_v.len() as u32;
         let n_bv = self.grad_lora_b_v.len() as u32;
-        let n_in = self.grad_input_norm.len() as u32;
-        let n_pa = self.grad_post_attn_norm.len() as u32;
         let _ = gradient_clip_cuda(&mut self.grad_lora_a_q, clip_scale, n_aq, stream);
         let _ = gradient_clip_cuda(&mut self.grad_lora_b_q, clip_scale, n_bq, stream);
         let _ = gradient_clip_cuda(&mut self.grad_lora_a_v, clip_scale, n_av, stream);
         let _ = gradient_clip_cuda(&mut self.grad_lora_b_v, clip_scale, n_bv, stream);
-        let _ = gradient_clip_cuda(&mut self.grad_input_norm, clip_scale, n_in, stream);
-        let _ = gradient_clip_cuda(&mut self.grad_post_attn_norm, clip_scale, n_pa, stream);
     }
 }
 
@@ -3960,10 +3916,6 @@ pub(crate) struct GpuLoraOptimizerState {
     v_lora_a_v: GpuBuffer<f32>,
     m_lora_b_v: GpuBuffer<f32>,
     v_lora_b_v: GpuBuffer<f32>,
-    m_input_norm: GpuBuffer<f32>,
-    v_input_norm: GpuBuffer<f32>,
-    m_post_attn_norm: GpuBuffer<f32>,
-    v_post_attn_norm: GpuBuffer<f32>,
 }
 
 #[cfg(feature = "cuda")]
@@ -3992,10 +3944,6 @@ impl GpuLoraOptimizerState {
             v_lora_a_v: z(h * r)?,
             m_lora_b_v: z(r * kv)?,
             v_lora_b_v: z(r * kv)?,
-            m_input_norm: z(h)?,
-            v_input_norm: z(h)?,
-            m_post_attn_norm: z(h)?,
-            v_post_attn_norm: z(h)?,
         })
     }
 }
@@ -4029,7 +3977,7 @@ impl CudaNf4TransformerBlock {
         let _q_dim = self.config.q_dim();
         let _kv_hidden_size = self.config.num_kv_heads * self.config.head_dim();
         let intermediate_size = self.config.intermediate_size;
-        let eps = 1e-5_f32;
+        let eps = self.config.rms_norm_eps;
 
         // === Step 0: Activation checkpointing — re-run forward ===
         // This repopulates scratch with all intermediates needed for backward.
@@ -4075,20 +4023,20 @@ impl CudaNf4TransformerBlock {
             seq_len, stream, scratch, grad_lora,
         )?;
 
-        // === Step 4: Input norm backward + first residual ===
-        // At this point, scratch.grad_hidden contains grad from attention block
-        // (accumulated by backward_nf4_attention into norm1_out reusing grad_hidden)
+        // === Step 4: Input norm backward + first residual (C-RESIDUAL-001) ===
+        // grad_input holds grad_residual1; write norm backward into scratch.o_proj_out and add.
         rms_norm_backward(
             layer_input,
             &self.input_norm_weight,
             &scratch.grad_hidden, // grad flowing into norm1
-            grad_input,           // final grad_input for this layer
+            &mut scratch.o_proj_out,
             &mut grad_lora.grad_input_norm,
             saturating_u32(seq_len),
             saturating_u32(hidden_size),
             eps,
             stream,
         )?;
+        cuda_add_inplace(grad_input, &scratch.o_proj_out, seq_len * hidden_size, stream)?;
 
         scratch.op_end(_t, OP_NORM_BWD);
 
@@ -4302,8 +4250,6 @@ impl CudaNf4TransformerBlock {
         scratch: &mut CudaBlockScratch,
         grad_lora: &mut CudaLoraGradWorkspace,
     ) -> Result<()> {
-        use crate::autograd::cuda_forward::gemm_forward;
-
         let hidden_size = self.config.hidden_size;
         let q_dim = self.config.q_dim();
         let kv_hidden_size = self.config.num_kv_heads * self.config.head_dim();
@@ -4427,31 +4373,15 @@ impl CudaNf4TransformerBlock {
         if let (Some(a_q), Some(b_q)) = (&self.lora_a_q, &self.lora_b_q) {
             let r = saturating_u32(self.lora_rank);
 
-            // Recompute: lora_inter_q = norm1_out @ A_q  [S, rank]
-            gemm_forward(&scratch.norm1_out, a_q, &mut scratch.lora_inter, s, h, r, stream)?;
+            let (sc, t, o) = (self.lora_scale, &mut scratch.lora_temp, &mut scratch.lora_inter);
+            // Recompute: lora_inter_q = lora_scale * (norm1_out @ A_q)  [S, rank]
+            lora_gemm((&scratch.norm1_out, a_q), (t, o), (s, h, r), sc, false, stream)?;
 
             // grad_B_q = lora_inter_q^T @ grad_q  [rank, q_dim]
-            // (Note: B_q was pre-scaled, so grad_B_q includes the scale factor)
-            gemm_backward_b(
-                &scratch.lora_inter,
-                &scratch.q,
-                &mut grad_lora.grad_lora_b_q,
-                s,
-                r,
-                qd,
-                stream,
-            )?;
+            gemm_backward_b(o, &scratch.q, &mut grad_lora.grad_lora_b_q, s, r, qd, stream)?;
 
-            // grad_lora_inter = grad_q @ B_q^T  [S, rank]
-            gemm_backward_a(
-                &scratch.q,
-                b_q,
-                &mut scratch.lora_inter, // reuse for grad_lora_inter
-                s,
-                qd,
-                r,
-                stream,
-            )?;
+            // grad_lora_inter = lora_scale * (grad_q @ B_q^T)  [S, rank]
+            lora_gemm((&scratch.q, b_q), (t, o), (s, qd, r), sc, true, stream)?;
 
             // grad_A_q = norm1_out^T @ grad_lora_inter  [H, rank]
             gemm_backward_b(
@@ -4588,22 +4518,15 @@ impl CudaNf4TransformerBlock {
         if let (Some(a_v), Some(b_v)) = (&self.lora_a_v, &self.lora_b_v) {
             let r = saturating_u32(self.lora_rank);
 
-            // Recompute: lora_inter_v = norm1_out @ A_v  [S, rank]
-            gemm_forward(&scratch.norm1_out, a_v, &mut scratch.lora_inter, s, h, r, stream)?;
+            let (sc, t, o) = (self.lora_scale, &mut scratch.lora_temp, &mut scratch.lora_inter);
+            // Recompute: lora_inter_v = lora_scale * (norm1_out @ A_v)  [S, rank]
+            lora_gemm((&scratch.norm1_out, a_v), (t, o), (s, h, r), sc, false, stream)?;
 
             // grad_B_v = lora_inter_v^T @ grad_v  [rank, kv_hidden]
-            gemm_backward_b(
-                &scratch.lora_inter,
-                &scratch.v,
-                &mut grad_lora.grad_lora_b_v,
-                s,
-                r,
-                kvh,
-                stream,
-            )?;
+            gemm_backward_b(o, &scratch.v, &mut grad_lora.grad_lora_b_v, s, r, kvh, stream)?;
 
-            // grad_lora_inter = grad_v @ B_v^T  [S, rank]
-            gemm_backward_a(&scratch.v, b_v, &mut scratch.lora_inter, s, kvh, r, stream)?;
+            // grad_lora_inter = lora_scale * (grad_v @ B_v^T)  [S, rank]
+            lora_gemm((&scratch.v, b_v), (t, o), (s, kvh, r), sc, true, stream)?;
 
             // grad_A_v = norm1_out^T @ grad_lora_inter  [H, rank]
             gemm_backward_b(
@@ -5144,36 +5067,7 @@ impl CudaNf4TransformerBlock {
             )?;
         }
 
-        // AdamW step for norm weights
-        adamw_step_cuda(
-            &mut self.input_norm_weight,
-            &grad_lora.grad_input_norm,
-            &mut state.m_input_norm,
-            &mut state.v_input_norm,
-            lr,
-            beta1,
-            beta2,
-            eps,
-            weight_decay,
-            step,
-            saturating_u32(h),
-            stream,
-        )?;
-        adamw_step_cuda(
-            &mut self.post_attn_norm_weight,
-            &grad_lora.grad_post_attn_norm,
-            &mut state.m_post_attn_norm,
-            &mut state.v_post_attn_norm,
-            lr,
-            beta1,
-            beta2,
-            eps,
-            weight_decay,
-            step,
-            saturating_u32(h),
-            stream,
-        )?;
-
+        // Base RMSNorm weights remain frozen in QLoRA — only LoRA A/B adapters update.
         Ok(())
     }
 
@@ -5193,9 +5087,12 @@ impl CudaNf4TransformerBlock {
             Ok(host)
         };
         let a_q = self.lora_a_q.as_ref().map(&download).transpose()?.unwrap_or_default();
-        let b_q = self.lora_b_q.as_ref().map(&download).transpose()?.unwrap_or_default();
+        let mut b_q = self.lora_b_q.as_ref().map(&download).transpose()?.unwrap_or_default();
         let a_v = self.lora_a_v.as_ref().map(&download).transpose()?.unwrap_or_default();
-        let b_v = self.lora_b_v.as_ref().map(&download).transpose()?.unwrap_or_default();
+        let mut b_v = self.lora_b_v.as_ref().map(&download).transpose()?.unwrap_or_default();
+        for v in b_q.iter_mut().chain(b_v.iter_mut()) {
+            *v *= self.lora_scale;
+        }
         Ok((a_q, b_q, a_v, b_v))
     }
 
@@ -5227,17 +5124,19 @@ impl CudaNf4TransformerBlock {
                 ))
             })
         };
+        let inv = if self.lora_scale.abs() > 1e-10 { 1.0 / self.lora_scale } else { 1.0 };
+        let unscale = |d: &[f32]| -> Vec<f32> { d.iter().map(|&v| v * inv).collect() };
         if let Some(ref mut buf) = self.lora_a_q {
             upload(buf, a_q, "a_q")?;
         }
         if let Some(ref mut buf) = self.lora_b_q {
-            upload(buf, b_q, "b_q")?;
+            upload(buf, &unscale(b_q), "b_q")?;
         }
         if let Some(ref mut buf) = self.lora_a_v {
             upload(buf, a_v, "a_v")?;
         }
         if let Some(ref mut buf) = self.lora_b_v {
-            upload(buf, b_v, "b_v")?;
+            upload(buf, &unscale(b_v), "b_v")?;
         }
         Ok(())
     }
@@ -5250,6 +5149,12 @@ mod parity_probe;
 #[cfg(test)]
 mod tests {
     #[test]
+    fn test_combine_l2_norms_no_double_sqrt() {
+        assert!((super::combine_l2_norms(&[100.0, 0.0, 0.0, 0.0]) - 100.0).abs() < 1e-4);
+        assert!((super::combine_l2_norms(&[3.0, 4.0, 0.0, 0.0]) - 5.0).abs() < 1e-5);
+    }
+
+    #[test]
     fn test_cuda_block_compiles() {
         // Basic compilation test
         #[cfg(feature = "cuda")]
@@ -5258,5 +5163,109 @@ mod tests {
             let _ = std::mem::size_of::<CudaTransformerBlock>();
             let _ = std::mem::size_of::<CudaNf4TransformerBlock>();
         }
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn falsify_8542_nf4_residual_skip_frozen_norms_scale_clip() {
+        use super::*;
+        if !trueno_gpu::driver::cuda_available() {
+            return;
+        }
+        let tr = crate::autograd::cuda_training::CudaTrainer::new().expect("cuda");
+        let cfg = TransformerConfig {
+            hidden_size: 64,
+            num_attention_heads: 4,
+            num_kv_heads: 2,
+            intermediate_size: 128,
+            num_hidden_layers: 1,
+            vocab_size: 64,
+            max_position_embeddings: 16,
+            use_bias: false,
+            ..TransformerConfig::qwen2_0_5b()
+        };
+        let fill = |n: usize, s: f32| -> Vec<f32> {
+            (0..n).map(|k| (((k * 17 + 3) % 13) as f32 - 6.0) * s).collect()
+        };
+        let (norm, w, z, a) =
+            (vec![1.0f32; 64], fill(8192, 0.02), vec![0.0f32; 8192], fill(256, 0.05));
+        let mk = |zero_out: bool, sc: f32| {
+            let (wo, wd) = if zero_out { (&z[..4096], &z[..]) } else { (&w[..4096], &w[..]) };
+            let (q, k) = (&w[..4096], &w[..2048]);
+            let lora = (Some((&a[..], &z[..256])), Some((&a[..], &z[..128])));
+            CudaNf4TransformerBlock::new(
+                &cfg,
+                0,
+                Arc::clone(tr.context()),
+                &norm,
+                &norm,
+                q,
+                k,
+                k,
+                wo,
+                &w,
+                &w,
+                wd,
+                4,
+                lora.0,
+                lora.1,
+                sc,
+                4,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("nf4")
+        };
+        let mut sc = CudaBlockScratch::new(&cfg, 4, tr.context(), 4).expect("sc");
+        let mut ws = CudaLoraGradWorkspace::new(tr.context(), &cfg, 4).expect("ws");
+        let mut opt = GpuLoraOptimizerState::new(tr.context(), &cfg, 4).expect("opt");
+        let x: Vec<f32> = (0..128).map(|k| ((k % 11) as f32 - 5.0) * 0.1).collect();
+        let dy: Vec<f32> = (0..128).map(|k| 1.0 + (k % 7) as f32 * 0.25).collect();
+        let (xg, dyg) = (tr.upload(&x).expect("x"), tr.upload(&dy).expect("dy"));
+        let (mut dxg, mut og) = (tr.zeros(128).expect("dx"), tr.zeros(128).expect("o"));
+        let l2 = |v: &[f32]| v.iter().map(|&u| f64::from(u) * f64::from(u)).sum::<f64>().sqrt();
+
+        // 1. First residual skip (C-RESIDUAL-001) + 2. Frozen RMSNorm weights
+        let mut b0 = mk(true, 2.0);
+        b0.backward(&xg, &dyg, &mut dxg, &mut og, 2, tr.stream(), &mut sc, &mut ws).expect("b0");
+        tr.stream().synchronize().expect("s");
+        let dx = tr.download(&dxg).expect("dx");
+        let err = dx.iter().zip(&dy).map(|(u, v)| (u - v).abs()).fold(0.0f32, f32::max);
+        assert!(err < 1e-3, "missing first residual skip: max_err={err}");
+        ws.grad_input_norm.copy_from_host(&norm).expect("gin");
+        ws.grad_post_attn_norm.copy_from_host(&norm).expect("gpa");
+        b0.lora_optimizer_step(&mut opt, 1, 1e-2, 0.9, 0.999, 1e-8, 0.01, tr.stream(), &ws)
+            .expect("step");
+        tr.stream().synchronize().expect("s");
+        assert_eq!(tr.download(&b0.input_norm_weight).expect("in"), norm);
+        assert_eq!(tr.download(&b0.post_attn_norm_weight).expect("pa"), norm);
+
+        // 3. lora_scale=2.0 doubles grad_B when B=0 + upload/download scaled-B round-trip
+        let (b1, mut b2) = (mk(false, 1.0), mk(false, 2.0));
+        b1.backward(&xg, &dyg, &mut dxg, &mut og, 2, tr.stream(), &mut sc, &mut ws).expect("b1");
+        tr.stream().synchronize().expect("s");
+        let g1 = l2(&tr.download(&ws.grad_lora_b_q).expect("bq1"));
+        b2.backward(&xg, &dyg, &mut dxg, &mut og, 2, tr.stream(), &mut sc, &mut ws).expect("b2");
+        tr.stream().synchronize().expect("s");
+        let r_bq = l2(&tr.download(&ws.grad_lora_b_q).expect("bq2")) / g1.max(1e-12);
+        assert!((r_bq - 2.0).abs() < 1e-2, "lora_scale=2.0 grad_b_q ratio={r_bq}");
+        b2.upload_lora_weights(&a, &vec![0.2; 256], &a, &vec![0.2; 128]).expect("up");
+        assert!((b2.download_lora_weights().expect("dl").1[0] - 0.2).abs() < 1e-5);
+
+        // 4. clip_gradients: no double-sqrt & frozen norm grads excluded
+        let mut aq = vec![0.0f32; ws.grad_lora_a_q.len()];
+        aq[..100].fill(10.0); // L2 norm = 100.0
+        ws.grad_lora_a_q.copy_from_host(&aq).expect("aq");
+        for g in [&mut ws.grad_lora_b_q, &mut ws.grad_lora_a_v, &mut ws.grad_lora_b_v] {
+            g.copy_from_host(&z[..g.len()]).expect("z");
+        }
+        ws.grad_input_norm.copy_from_host(&vec![1e4; 64]).expect("gin");
+        ws.clip_gradients(1.0, tr.stream());
+        tr.stream().synchronize().expect("s");
+        let clipped = l2(&tr.download(&ws.grad_lora_a_q).expect("aq"));
+        assert!((clipped - 1.0).abs() < 0.02, "double-sqrt clip bug: norm={clipped}");
     }
 }
