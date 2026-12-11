@@ -1,4 +1,4 @@
-# measured 2026-12-11T09:56:54Z
+# measured 2026-12-11T10:26:54Z
 lambda-labs	apr	GREEN	ok (installed v0.76.1@1ef3151, target v0.76.1@1ef3151)
 lambda-labs	pv	GREEN	ok (installed v0.76.1@1ef3151, target v0.76.1@1ef3151)
 lambda-labs	forjar	GREEN	ok (installed nightly@2eae097, target nightly@2eae097)
@@ -23,7 +23,7 @@ gx10	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.
 gx10	rmedia-courier	GREEN	ok (installed v-rmedia-cli-0.9.8@9305f25, target v-rmedia-cli-0.9.8@9305f25)
 gx10	ollama	GREEN	ok (installed 0.40.22, target v0.40.22)
 gx10	llama.cpp	GREEN	ok (installed b13186, target b13186)
-yoga	apr	GREEN	ok (installed nightly@0494f0c, target nightly@0494f0c)
+yoga	apr	GREEN	ok (installed nightly@db14e45, target nightly@db14e45)
 yoga	pv	GREEN	ok (installed v0.76.1@1ef3151, target v0.76.1@1ef3151)
 yoga	forjar	GREEN	ok (installed nightly@8515b5e, target nightly@8515b5e)
 yoga	bashrs	GREEN	ok (installed v7.6.0@f696aa6, target v7.6.0@f696aa6)
@@ -33,4 +33,4 @@ yoga	copia	GREEN	no-sha (installed nightly@eb45c3d, target nightly@eb45c3d)
 yoga	apex	RED	behind (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.2@f2e20b6)
 intel	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
 intel	ollama	GREEN	ok (installed 0.40.22, target v0.40.22)
-mini	apr	GREEN	no-sha (installed nightly@0494f0c, target nightly@0494f0c)
+mini	apr	GREEN	no-sha (installed nightly@db14e45, target nightly@db14e45)
