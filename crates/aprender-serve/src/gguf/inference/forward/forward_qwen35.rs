@@ -242,9 +242,13 @@ pub fn delta_rule_recurrence_gqa(
     head_v_dim: usize,
 ) {
     assert!(
-        num_k_heads > 0 && num_v_heads % num_k_heads == 0,
+        num_k_heads > 0 && num_v_heads > 0 && num_v_heads % num_k_heads == 0,
         "Gated DeltaNet: num_v_heads ({num_v_heads}) must be a positive multiple of num_k_heads \
          ({num_k_heads})"
+    );
+    assert!(
+        head_k_dim > 0 && head_v_dim > 0,
+        "Gated DeltaNet: head_k_dim ({head_k_dim}) and head_v_dim ({head_v_dim}) must be > 0"
     );
     assert_eq!(q.len(), num_k_heads * head_k_dim);
     assert_eq!(k.len(), num_k_heads * head_k_dim);
@@ -468,6 +472,13 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "positive multiple")]
+    fn forward_qwen35_delta_rule_gqa_rejects_zero_v_heads() {
+        let z = [1.0f32, 0.0];
+        delta_rule_recurrence_gqa(&z, &z, &[], &[], &[], &mut [], &mut [], 1, 2, 0, 2);
+    }
+
+    #[test]
     fn test_delta_rule_recurrence() {
         let num_v_heads = 1;
         let head_v_dim = 2;
@@ -533,6 +544,8 @@ pub struct Qwen35State {
     pub(crate) kv_cache: crate::gguf::OwnedQuantizedKVCache,
 }
 
+const MAX_QWEN35_STATE_BYTES: usize = 32usize << 30;
+
 impl Qwen35State {
     pub(crate) fn new(
         num_layers: usize,
@@ -545,20 +558,44 @@ impl Qwen35State {
         head_value_dim: usize,
         conv_kernel: usize,
     ) -> Self {
-        let convalue_dim = head_k_dim * num_k_heads * 2 + head_value_dim * num_v_heads;
-        // The causal window holds conv_kernel - 1 past inputs per channel (causal_conv1d).
-        let conv_history = conv_kernel.saturating_sub(1);
+        let dims6 = [
+            head_dim,
+            num_kv_heads,
+            num_k_heads,
+            head_k_dim,
+            num_v_heads,
+            head_value_dim,
+        ];
+        assert!(!dims6.contains(&0), "qwen35 state: dimensions must be > 0");
+        assert!(
+            num_v_heads.is_multiple_of(num_k_heads),
+            "qwen35 state: invalid GQA ratio"
+        );
+        assert!(
+            conv_kernel <= MAX_CONV_KERNEL
+                && head_k_dim.max(head_value_dim) <= MAX_SSM_HEAD_DIM
+                && num_k_heads.max(num_v_heads) <= MAX_SSM_HEADS,
+            "qwen35 state: SSM dimension exceeds bounds"
+        );
+        let mul = |a: usize, b: usize| a.checked_mul(b).expect("qwen35 state: size overflow");
+        let add = |a: usize, b: usize| a.checked_add(b).expect("qwen35 state: size overflow");
+        let k2 = mul(mul(head_k_dim, num_k_heads), 2);
+        let conv_elems = mul(
+            add(k2, mul(head_value_dim, num_v_heads)),
+            conv_kernel.saturating_sub(1),
+        );
+        let ssm_elems = mul(mul(num_v_heads, head_value_dim), head_k_dim);
+        let kv_dim = mul(num_kv_heads, head_dim);
+        let per_layer = add(add(conv_elems, ssm_elems), mul(mul(kv_dim, max_seq_len), 2));
+        let cap_ok = mul(mul(per_layer, num_layers), 4) <= MAX_QWEN35_STATE_BYTES;
+        assert!(cap_ok, "qwen35 state: cap exceeded");
         Self {
-            conv_states: vec![vec![0.0; convalue_dim * conv_history]; num_layers],
+            conv_states: vec![vec![0.0; conv_elems]; num_layers],
             // One [head_k_dim x head_value_dim] recurrent state per VALUE head — the key width
             // is the state's row length, which is only the same as the value width because
             // every Qwen3.5 size ships head_k_dim == head_v_dim (PMAT-3477).
-            ssm_states: vec![vec![0.0; num_v_heads * head_value_dim * head_k_dim]; num_layers],
-            kv_cache: crate::gguf::OwnedQuantizedKVCache::new(
-                num_layers,
-                num_kv_heads * head_dim,
-                max_seq_len,
-            ),
+            ssm_states: vec![vec![0.0; ssm_elems]; num_layers],
+            kv_cache: crate::gguf::OwnedQuantizedKVCache::new(num_layers, kv_dim, max_seq_len),
         }
     }
 
@@ -745,7 +782,9 @@ fn rope_sections_from_metadata(metadata: &GGUFMetadata) -> [usize; 4] {
             if let crate::gguf::types::GGUFValue::UInt32(v) = val {
                 rope_sections[i] = *v as usize;
             } else if let crate::gguf::types::GGUFValue::Int32(v) = val {
-                rope_sections[i] = *v as usize;
+                if let Ok(n) = usize::try_from(*v) {
+                    rope_sections[i] = n;
+                }
             }
         }
     }
@@ -756,13 +795,23 @@ fn rope_sections_from_metadata(metadata: &GGUFMetadata) -> [usize; 4] {
 /// allocates `(conv_kernel - 1) * conv_dim` floats per layer, and the CUDA PTX kernel unrolls
 /// `conv_kernel - 1` live registers per thread.
 pub(crate) const MAX_CONV_KERNEL: usize = 64;
+pub(crate) const MAX_SSM_HEAD_DIM: usize = 4096;
+pub(crate) const MAX_SSM_HEADS: usize = 1024;
 
-/// Read and validate `ssm.conv_kernel` (`qwen2.*` preferred over `qwen35.*`, default 4).
-/// Refuses negative signed integers, `0`, and values above [`MAX_CONV_KERNEL`].
-fn checked_conv_kernel(metadata: &GGUFMetadata) -> Result<usize> {
+fn fmt_err(reason: String) -> crate::error::RealizarError {
+    crate::error::RealizarError::FormatError { reason }
+}
+
+/// Read and validate a positive bounded SSM metadata integer (`qwen2.*` preferred over `qwen35.*`).
+fn checked_ssm_dim(
+    metadata: &GGUFMetadata,
+    suffix: &str,
+    default: usize,
+    max: usize,
+) -> Result<usize> {
     use crate::gguf::types::GGUFValue as V;
-    for key in ["qwen2.ssm.conv_kernel", "qwen35.ssm.conv_kernel"] {
-        let signed = match metadata.get(key) {
+    for key in [format!("qwen2.{suffix}"), format!("qwen35.{suffix}")] {
+        let signed = match metadata.get(&key) {
             Some(V::UInt8(v)) => i128::from(*v),
             Some(V::UInt16(v)) => i128::from(*v),
             Some(V::UInt32(v)) => i128::from(*v),
@@ -774,23 +823,34 @@ fn checked_conv_kernel(metadata: &GGUFMetadata) -> Result<usize> {
             _ => continue,
         };
         if signed < 0 {
-            return Err(crate::error::RealizarError::FormatError {
-                reason: format!("qwen35: {key} is negative ({signed})"),
-            });
+            return Err(fmt_err(format!("qwen35: {key} is negative ({signed})")));
         }
-        let k = usize::try_from(signed).unwrap_or(usize::MAX);
-        validate_conv_kernel(k)?;
-        return Ok(k);
+        let val = usize::try_from(signed).unwrap_or(usize::MAX);
+        if val == 0 || val > max {
+            return Err(fmt_err(format!("qwen35: {suffix} {val} out of 1..={max}")));
+        }
+        return Ok(val);
     }
-    Ok(4)
+    Ok(default)
 }
 
-/// [`qwen35_ssm_meta`], refused when the file's conv kernel cannot run (see
-/// [`validate_conv_kernel`]). The loader's only route to the metadata.
+/// [`qwen35_ssm_meta`], refusing zero, negative, oversized, or non-multiple GQA SSM dims.
 pub(crate) fn qwen35_ssm_meta_checked(metadata: &GGUFMetadata) -> Result<Qwen35SsmMeta> {
-    let mut meta = qwen35_ssm_meta(metadata);
-    meta.conv_kernel = checked_conv_kernel(metadata)?;
-    Ok(meta)
+    let head_k_dim = checked_ssm_dim(metadata, "ssm.state_size", 16, MAX_SSM_HEAD_DIM)?;
+    let num_k_heads = checked_ssm_dim(metadata, "ssm.group_count", 1, MAX_SSM_HEADS)?;
+    let num_v_heads = checked_ssm_dim(metadata, "ssm.time_step_rank", 16, MAX_SSM_HEADS)?;
+    if !num_v_heads.is_multiple_of(num_k_heads) {
+        return Err(fmt_err(format!(
+            "qwen35: ssm.time_step_rank ({num_v_heads}) not multiple of {num_k_heads}"
+        )));
+    }
+    Ok(Qwen35SsmMeta {
+        head_k_dim,
+        num_k_heads,
+        num_v_heads,
+        conv_kernel: checked_ssm_dim(metadata, "ssm.conv_kernel", 4, MAX_CONV_KERNEL)?,
+        rope_sections: rope_sections_from_metadata(metadata),
+    })
 }
 
 /// Read the Gated `DeltaNet` shape, falling back to the Qwen3.5-0.8B defaults key by key.
@@ -843,6 +903,38 @@ pub(crate) fn validate_conv_kernel(conv_kernel: usize) -> Result<()> {
     Ok(())
 }
 
+fn load_f32_checked(r: &QuantizedTensorRef, data: &[u8], n: usize, name: &str) -> Result<Vec<f32>> {
+    if r.qtype == crate::gguf::types::GGUF_TYPE_F32
+        && n.checked_mul(4)
+            .is_none_or(|b| r.num_elements != n || r.byte_size != b)
+    {
+        return Err(fmt_err(format!(
+            "qwen35: {name} len {} ({}B) != {n}",
+            r.num_elements, r.byte_size
+        )));
+    }
+    load_f32_vec(r, data)
+}
+
+fn check_quant_ref(
+    r: &QuantizedTensorRef,
+    data: &[u8],
+    in_d: usize,
+    out_d: usize,
+    name: &str,
+) -> Result<()> {
+    let ok = in_d.checked_mul(out_d).and_then(|e| {
+        let min = crate::gguf::ggml_type_table::traits(r.qtype).map_or(Some(0), |t| {
+            e.div_ceil(t.blck_size).checked_mul(t.type_size)
+        })?;
+        r.offset
+            .checked_add(r.byte_size)
+            .filter(|&end| end <= data.len() && r.num_elements == e && r.byte_size >= min)
+    });
+    ok.map(|_| ())
+        .ok_or_else(|| fmt_err(format!("qwen35: {name} shape/bounds mismatch")))
+}
+
 /// Load `ssm_conv1d.weight` and verify its byte length matches `conv_kernel * conv_dim` f32s
 /// before allocating, so a mismatched tensor fails at load instead of panicking in `causal_conv1d`.
 fn load_conv1d_weight(
@@ -881,6 +973,7 @@ struct Qwen35LayerDims {
     num_heads: usize,
     num_kv_heads: usize,
     num_v_heads: usize,
+    head_v_dim: usize,
     conv_dim: usize,
     conv_kernel: usize,
     value_dim: usize,
@@ -892,8 +985,21 @@ fn own_deltanet_layer(
     data: &[u8],
     dims: &Qwen35LayerDims,
 ) -> Result<Qwen35OwnedDeltaNetLayer> {
+    let ssm_conv1d_weight =
+        load_conv1d_weight(&d.ssm_conv1d_weight, data, dims.conv_kernel, dims.conv_dim)?;
+    let (hd, id) = (dims.hidden_dim, dims.intermediate_dim);
+    let f = |r, n, nm| load_f32_checked(r, data, n, nm);
+    let c = |r, i, o, n| check_quant_ref(r, data, i, o, n);
+    c(&d.attn_qkv, hd, dims.conv_dim, "attn_qkv")?;
+    c(&d.attn_gate, hd, dims.value_dim, "attn_gate")?;
+    c(&d.ssm_alpha, hd, dims.num_v_heads, "ssm_alpha")?;
+    c(&d.ssm_beta, hd, dims.num_v_heads, "ssm_beta")?;
+    c(&d.ssm_out, dims.value_dim, hd, "ssm_out")?;
+    c(&d.ffn_gate, hd, id, "ffn_gate")?;
+    c(&d.ffn_up, hd, id, "ffn_up")?;
+    c(&d.ffn_down, id, hd, "ffn_down")?;
     Ok(Qwen35OwnedDeltaNetLayer {
-        attn_norm: load_f32_vec(&d.attn_norm, data)?,
+        attn_norm: f(&d.attn_norm, hd, "attn_norm.weight")?,
         attn_qkv: OwnedQuantizedTensor::from_ref_with_dims(
             &d.attn_qkv,
             data,
@@ -918,22 +1024,17 @@ fn own_deltanet_layer(
             dims.hidden_dim,
             dims.num_v_heads,
         ),
-        ssm_a: load_f32_vec(&d.ssm_a, data)?,
-        ssm_dt_bias: load_f32_vec(&d.ssm_dt_bias, data)?,
-        ssm_conv1d_weight: load_conv1d_weight(
-            &d.ssm_conv1d_weight,
-            data,
-            dims.conv_kernel,
-            dims.conv_dim,
-        )?,
-        ssm_norm_weight: load_f32_vec(&d.ssm_norm_weight, data)?,
+        ssm_a: f(&d.ssm_a, dims.num_v_heads, "ssm_a")?,
+        ssm_dt_bias: f(&d.ssm_dt_bias, dims.num_v_heads, "ssm_dt.bias")?,
+        ssm_conv1d_weight,
+        ssm_norm_weight: f(&d.ssm_norm_weight, dims.head_v_dim, "ssm_norm")?,
         ssm_out: OwnedQuantizedTensor::from_ref_with_dims(
             &d.ssm_out,
             data,
             dims.value_dim,
             dims.hidden_dim,
         ),
-        post_attention_norm: load_f32_vec(&d.post_attention_norm, data)?,
+        post_attention_norm: f(&d.post_attention_norm, hd, "post_attention_norm")?,
         ffn_gate: OwnedQuantizedTensor::from_ref_with_dims(
             &d.ffn_gate,
             data,
@@ -965,9 +1066,15 @@ fn own_attention_layer(
 ) -> Result<Qwen35OwnedAttentionLayer> {
     let attn_q_norm = load_f32_vec(&a.attn_q_norm, data)?;
     let true_head_dim = attn_q_norm.len();
+    if true_head_dim == 0 || true_head_dim > MAX_SSM_HEAD_DIM {
+        return Err(fmt_err(format!(
+            "qwen35: attn_q_norm len {true_head_dim} invalid"
+        )));
+    }
 
+    let (f, hd) = (|r, n, nm| load_f32_checked(r, data, n, nm), dims.hidden_dim);
     Ok(Qwen35OwnedAttentionLayer {
-        attn_norm: load_f32_vec(&a.attn_norm, data)?,
+        attn_norm: f(&a.attn_norm, hd, "attn_norm.weight")?,
         attn_q: OwnedQuantizedTensor::from_ref_with_dims(
             &a.attn_q,
             data,
@@ -987,14 +1094,14 @@ fn own_attention_layer(
             dims.num_kv_heads * true_head_dim,
         ),
         attn_q_norm,
-        attn_k_norm: load_f32_vec(&a.attn_k_norm, data)?,
+        attn_k_norm: f(&a.attn_k_norm, true_head_dim, "attn_k_norm.weight")?,
         attn_output: OwnedQuantizedTensor::from_ref_with_dims(
             &a.attn_output,
             data,
             dims.num_heads * true_head_dim,
             dims.hidden_dim,
         ),
-        post_attention_norm: load_f32_vec(&a.post_attention_norm, data)?,
+        post_attention_norm: f(&a.post_attention_norm, hd, "post_attention_norm")?,
         ffn_gate: OwnedQuantizedTensor::from_ref_with_dims(
             &a.ffn_gate,
             data,
@@ -1128,7 +1235,7 @@ impl<'a> Qwen35Model<'a> {
         let head_v_dim = meta.head_k_dim;
         let num_heads = base.config.num_heads;
         let num_kv_heads = base.config.num_kv_heads;
-        let head_dim = base.config.hidden_dim / num_heads;
+        let head_dim = base.config.head_dim();
 
         let key_dim = meta.head_k_dim * meta.num_k_heads;
         let value_dim = head_v_dim * meta.num_v_heads;
@@ -1138,6 +1245,7 @@ impl<'a> Qwen35Model<'a> {
             num_heads,
             num_kv_heads,
             num_v_heads: meta.num_v_heads,
+            head_v_dim,
             conv_dim: key_dim * 2 + value_dim,
             conv_kernel: meta.conv_kernel,
             value_dim,
@@ -2643,7 +2751,7 @@ mod qwen35_ssm_meta_tests {
         let z = rf(4);
         let mut layer = Qwen35DeltaNetLayer {
             attn_norm: z.clone(),
-            attn_qkv: z.clone(),
+            attn_qkv: rf(24),
             attn_gate: z.clone(),
             ssm_alpha: z.clone(),
             ssm_beta: z.clone(),
@@ -2658,14 +2766,15 @@ mod qwen35_ssm_meta_tests {
             ffn_down: z,
         };
         let mut dims = Qwen35LayerDims {
-            hidden_dim: 4,
-            intermediate_dim: 4,
+            hidden_dim: 1,
+            intermediate_dim: 1,
             num_heads: 1,
             num_kv_heads: 1,
             num_v_heads: 1,
+            head_v_dim: 1,
             conv_dim: 6,
             conv_kernel: 4,
-            value_dim: 2,
+            value_dim: 1,
         };
         for (bytes, kernel, dim) in [(48, 4, 6), (96, 2, 6), (49, 2, 6), (48, 2, usize::MAX)] {
             layer.ssm_conv1d_weight = rf(bytes);
@@ -2679,6 +2788,41 @@ mod qwen35_ssm_meta_tests {
             dims.conv_kernel = kernel;
             let owned = own_deltanet_layer(&layer, &data, &dims).ok().expect("ok");
             assert_eq!(owned.ssm_conv1d_weight.len(), want);
+        }
+        macro_rules! bad { ($($f:ident: $n:expr),*) => { $({ let mut b = layer.clone(); b.$f = rf($n); assert!(own_deltanet_layer(&b, &data, &dims).is_err()); })* }; }
+        bad!(ssm_norm_weight: 8, ssm_a: 8, ssm_dt_bias: 8, attn_norm: 8, post_attention_norm: 8, attn_qkv: 4, ssm_out: 8);
+    }
+
+    #[test]
+    fn test_checked_meta_and_state_new_refuse_hostile_dims() {
+        use GGUFValue::{Int32, UInt32};
+        for key in [
+            "qwen35.ssm.state_size",
+            "qwen35.ssm.group_count",
+            "qwen35.ssm.time_step_rank",
+        ] {
+            for v in [UInt32(0), Int32(-1), UInt32(u32::MAX)] {
+                assert!(qwen35_ssm_meta_checked(&md(&[(key, v)])).is_err(), "{key}");
+            }
+        }
+        assert!(qwen35_ssm_meta_checked(&md(&[
+            ("qwen35.ssm.group_count", UInt32(3)),
+            ("qwen35.ssm.time_step_rank", UInt32(4))
+        ]))
+        .is_err());
+        let bad_st = [
+            (1, 4, 2, 1, 1, 0, 1, 2, 4),
+            (1, 4, 2, 1, 3, 2, 4, 2, 4),
+            (1, 4, 2, 1, 1, 2, 0, 2, 4),
+            (1, 4, 2, 1, 1, 2, 1, 2, 65),
+            (usize::MAX, 4, 2, 1, 1, 2, 1, 2, 4),
+            (100, 1_000_000, 128, 8, 16, 128, 32, 128, 4),
+        ];
+        for a in bad_st {
+            assert!(std::panic::catch_unwind(|| super::Qwen35State::new(
+                a.0, a.1, a.2, a.3, a.4, a.5, a.6, a.7, a.8
+            ))
+            .is_err());
         }
     }
 
