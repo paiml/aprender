@@ -12,6 +12,8 @@ const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 const SPLITMIX_M1: u64 = 0xBF58_476D_1CE4_E5B9;
 const SPLITMIX_M2: u64 = 0x94D0_49BB_1331_11EB;
 const PRIME_1: u64 = 10007;
+/// Largest conv history in f32 values (`(kernel - 1) * ngram_size * C * H`) (#8502).
+const MAX_CONV_HISTORY: usize = 1 << 26;
 
 /// Activation applied to the gate in [`gated_rms_norm`] (`output_gate_type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -488,6 +490,64 @@ fn gate_value(key: &[f32], query: &[f32], value: &[f32], h: usize, c: usize) -> 
     out
 }
 
+impl PleParams<'_> {
+    /// Refuses zero or overflowing dimensions before the conv history is sized
+    /// (#8502). Returns `(C*H, conv history length)`; kernel 0 has an empty
+    /// history. Cold states built with placeholder weights need only this much.
+    fn history_len(&self) -> Result<(usize, usize), NgramError> {
+        let cfg_err = |field, reason| NgramError::Config { field, reason };
+        for (field, v) in [
+            ("hidden_size", self.hidden_size),
+            ("hc_count", self.hc_count),
+        ] {
+            if v == 0 {
+                return Err(cfg_err(field, "must be > 0"));
+            }
+        }
+        let ch = self
+            .hc_count
+            .checked_mul(self.hidden_size)
+            .ok_or_else(|| cfg_err("hc_count", "times hidden_size overflows"))?;
+        let hist = self
+            .kernel
+            .saturating_sub(1)
+            .checked_mul(self.ngram.ngram_size)
+            .and_then(|r| r.checked_mul(ch))
+            .filter(|&n| n <= MAX_CONV_HISTORY)
+            .ok_or_else(|| cfg_err("kernel", "conv history overflows or exceeds the cap"))?;
+        Ok((ch, hist))
+    }
+
+    /// Refuses weight slices the forward pass cannot index or chunk, before any
+    /// of them is touched (#8502). Returns `C*H`.
+    fn shape(&self) -> Result<usize, NgramError> {
+        let (ch, _) = self.history_len()?;
+        let e = self.ngram.embed_dim;
+        // `value_proj` is `[H, e]`, not `[C*H, e]`: `step` computes
+        // `value = linear(&emb, p.value_proj, e, h)`, which emits H values per
+        // token. Only `key_proj`, the norms and `conv_w` span C*H.
+        let expect = [
+            ("key_proj", self.key_proj.len(), ch.checked_mul(e)),
+            (
+                "value_proj",
+                self.value_proj.len(),
+                self.hidden_size.checked_mul(e),
+            ),
+            ("norm_key", self.norm_key.len(), Some(ch)),
+            ("norm_query", self.norm_query.len(), Some(ch)),
+            ("norm_conv", self.norm_conv.len(), Some(ch)),
+            ("conv_w", self.conv_w.len(), ch.checked_mul(self.kernel)),
+        ];
+        if let Some((field, _, _)) = expect.iter().find(|(_, got, want)| Some(*got) != *want) {
+            return Err(NgramError::Config {
+                field,
+                reason: "does not match its shape",
+            });
+        }
+        Ok(ch)
+    }
+}
+
 /// PLE for one sequence: `hidden: [seq, C*H]`, `ids: [seq]` -> `[seq, C*H]`.
 pub fn ple_forward(p: &PleParams<'_>, hidden: &[f32], ids: &[i64]) -> Result<Vec<f32>, NgramError> {
     PleState::new(p)?.step(p, hidden, ids)
@@ -506,10 +566,10 @@ impl PleState {
     /// Fresh state for a new sequence.
     pub fn new(p: &PleParams<'_>) -> Result<Self, NgramError> {
         p.ngram.validate()?;
-        let rows = p.kernel.saturating_sub(1) * p.ngram.ngram_size;
+        let (_, conv_len) = p.history_len()?;
         Ok(Self {
             ngram: NgramState::new(p.ngram),
-            conv: vec![0.0; rows * p.hc_count * p.hidden_size],
+            conv: vec![0.0; conv_len],
         })
     }
 
@@ -531,6 +591,13 @@ impl PleState {
         hidden: &[f32],
         ids: &[i64],
     ) -> Result<Vec<f32>, NgramError> {
+        p.shape()?;
+        if self.conv.len() != p.history_len()?.1 {
+            return Err(NgramError::Config {
+                field: "conv",
+                reason: "state history does not match params",
+            });
+        }
         let (h, c, e) = (p.hidden_size, p.hc_count, p.ngram.embed_dim);
         let emb = self.ngram.embed(p.ngram, p.table, ids)?;
         let key = grouped_rms_norm(&linear(&emb, p.key_proj, e, c * h), p.norm_key, h, p.eps);
@@ -627,6 +694,122 @@ mod tests {
             Err(NgramError::RowOutOfRange { .. })
         ));
         assert_eq!(st.context(), before.as_slice());
+    }
+
+    struct PleVecs {
+        table: Vec<f32>,
+        key: Vec<f32>,
+        value: Vec<f32>,
+        norm: Vec<f32>,
+        conv: Vec<f32>,
+    }
+
+    /// Correctly shaped PLE weights for H=2, C=1, kernel=2, embed_dim=8, one head.
+    fn ple_vecs() -> PleVecs {
+        PleVecs {
+            table: vec![0.5; 8000],
+            key: vec![0.1; 16],
+            value: vec![0.1; 16],
+            norm: vec![0.0; 2],
+            conv: vec![0.1; 4],
+        }
+    }
+
+    fn ple_params<'a>(c: &'a NgramConfig, v: &'a PleVecs) -> PleParams<'a> {
+        PleParams {
+            ngram: c,
+            hidden_size: 2,
+            hc_count: 1,
+            kernel: 2,
+            eps: 1e-6,
+            table: &v.table,
+            key_proj: &v.key,
+            value_proj: &v.value,
+            norm_key: &v.norm,
+            norm_query: &v.norm,
+            norm_conv: &v.norm,
+            conv_w: &v.conv,
+        }
+    }
+
+    #[test]
+    fn ple_correct_shapes_still_run() {
+        // Guards the refusals below against vacuity: the baseline must pass.
+        let c = cfg(2, 1, 8);
+        let v = ple_vecs();
+        assert!(ple_forward(&ple_params(&c, &v), &[0.0; 2], &[1]).is_ok());
+    }
+
+    #[test]
+    fn usize_max_kernel_is_refused_not_overflowed() {
+        // kernel usize::MAX with ngram_size 2 overflowed `(kernel - 1) * ngram_size` (#8502).
+        let c = cfg(2, 1, 8);
+        let v = ple_vecs();
+        let p = PleParams {
+            kernel: usize::MAX,
+            ..ple_params(&c, &v)
+        };
+        assert!(matches!(
+            PleState::new(&p),
+            Err(NgramError::Config {
+                field: "kernel",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn zero_hc_or_hidden_is_refused_by_name_not_panicked() {
+        // A zero-width chunk panicked in `chunks(0)` in the norm (hidden=0) or the gate (hc=0) (#8502).
+        let c = cfg(2, 1, 8);
+        let v = ple_vecs();
+        for (hc, h) in [(0usize, 2usize), (1, 0)] {
+            let p = PleParams {
+                hc_count: hc,
+                hidden_size: h,
+                ..ple_params(&c, &v)
+            };
+            assert!(
+                matches!(
+                    ple_forward(&p, &[0.0; 2], &[1]),
+                    Err(NgramError::Config { .. })
+                ),
+                "hc={hc} hidden={h} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn hc_times_hidden_overflow_is_refused_not_wrapped() {
+        // usize::MAX streams x 2 hidden wraps `C*H` if multiplied unchecked (#8502).
+        let c = cfg(2, 1, 8);
+        let v = ple_vecs();
+        let p = PleParams {
+            hc_count: usize::MAX,
+            ..ple_params(&c, &v)
+        };
+        assert!(matches!(
+            ple_forward(&p, &[0.0; 2], &[1]),
+            Err(NgramError::Config {
+                field: "hc_count",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn empty_conv_w_is_refused_before_indexing() {
+        // An empty conv weight indexed `w[c * kernel + j]` out of bounds (#8502).
+        let c = cfg(2, 1, 8);
+        let mut v = ple_vecs();
+        v.conv.clear();
+        assert!(matches!(
+            ple_forward(&ple_params(&c, &v), &[0.0; 2], &[1]),
+            Err(NgramError::Config {
+                field: "conv_w",
+                ..
+            })
+        ));
     }
 
     #[test]
