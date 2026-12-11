@@ -1591,8 +1591,11 @@ fn seo_title_present(html: &str, tags: &[Tag<'_>]) -> bool {
 fn meta_content(tags: &[Tag<'_>], name: &str) -> Option<String> {
     tags.iter()
         .filter(|t| !t.closing && t.name == "meta")
-        .find(|t| markup_attr(t.attrs, "name").is_some_and(|n| n.trim().eq_ignore_ascii_case(name)))
-        .and_then(|t| markup_attr(t.attrs, "content"))
+        .find_map(|t| {
+            let has_name =
+                markup_attr(t.attrs, "name").is_some_and(|n| n.trim().eq_ignore_ascii_case(name));
+            has_name.then(|| markup_attr(t.attrs, "content")).flatten()
+        })
 }
 
 #[cfg(test)]
@@ -3917,5 +3920,34 @@ mod seo_and_category_score_tests {
                 "title after self-closed svg must be HTML: {self_closed}"
             );
         }
+    }
+
+    #[test]
+    fn seo_meta_skips_matching_meta_without_content_attribute() {
+        let html = concat!(
+            r#"<!doctype html><html lang="en"><head>"#,
+            r#"<title>Valid Page Title</title>"#,
+            r#"<meta name="description">"#,
+            r#"<meta name="description" content="A valid 60-character description for SEO audit testing here.">"#,
+            r#"<meta name="viewport">"#,
+            r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#,
+            r#"</head><body><h1>Main Heading</h1></body></html>"#
+        );
+        let seo = SeoAudit::run(html);
+        assert!(
+            seo.checks
+                .iter()
+                .find(|c| c.id == "meta-description")
+                .is_some_and(|c| c.passed),
+            "meta-description check should use the subsequent meta tag with content"
+        );
+        assert!(
+            seo.checks
+                .iter()
+                .find(|c| c.id == "viewport-meta")
+                .is_some_and(|c| c.passed),
+            "viewport-meta check should use the subsequent meta tag with content"
+        );
+        assert!(seo.passes());
     }
 }
