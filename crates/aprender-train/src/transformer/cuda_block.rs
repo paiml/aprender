@@ -81,7 +81,9 @@ fn lora_gemm(
         gemm_forward(a, b, dst, m, k, n, st)?;
     }
     if sc {
-        scale_forward(t, o, scale, m * n, st)?;
+        // Backward writes grad_lora_inter [m, k] (= [S, rank]); forward writes [m, n].
+        let out_elems = if bwd { m * k } else { m * n };
+        scale_forward(t, o, scale, out_elems, st)?;
     }
     Ok(())
 }
@@ -4381,7 +4383,7 @@ impl CudaNf4TransformerBlock {
             gemm_backward_b(o, &scratch.q, &mut grad_lora.grad_lora_b_q, s, r, qd, stream)?;
 
             // grad_lora_inter = lora_scale * (grad_q @ B_q^T)  [S, rank]
-            lora_gemm((&scratch.q, b_q), (t, o), (s, qd, r), sc, true, stream)?;
+            lora_gemm((&scratch.q, b_q), (t, o), (s, r, qd), sc, true, stream)?;
 
             // grad_A_q = norm1_out^T @ grad_lora_inter  [H, rank]
             gemm_backward_b(
@@ -4400,8 +4402,8 @@ impl CudaNf4TransformerBlock {
                 a_q,
                 &mut scratch.lora_temp, // [S, H]
                 s,
-                r,
                 h,
+                r,
                 stream,
             )?;
             cuda_add_inplace(
@@ -4526,7 +4528,7 @@ impl CudaNf4TransformerBlock {
             gemm_backward_b(o, &scratch.v, &mut grad_lora.grad_lora_b_v, s, r, kvh, stream)?;
 
             // grad_lora_inter = lora_scale * (grad_v @ B_v^T)  [S, rank]
-            lora_gemm((&scratch.v, b_v), (t, o), (s, kvh, r), sc, true, stream)?;
+            lora_gemm((&scratch.v, b_v), (t, o), (s, r, kvh), sc, true, stream)?;
 
             // grad_A_v = norm1_out^T @ grad_lora_inter  [H, rank]
             gemm_backward_b(
@@ -4540,7 +4542,7 @@ impl CudaNf4TransformerBlock {
             )?;
 
             // Add LoRA V's contribution to grad_norm1
-            gemm_backward_a(&scratch.lora_inter, a_v, &mut scratch.lora_temp, s, r, h, stream)?;
+            gemm_backward_a(&scratch.lora_inter, a_v, &mut scratch.lora_temp, s, h, r, stream)?;
             cuda_add_inplace(
                 &mut scratch.o_proj_out,
                 &scratch.lora_temp,
