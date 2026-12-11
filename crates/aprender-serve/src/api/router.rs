@@ -216,6 +216,7 @@ fn openai_routes(caps: RouteCapabilities) -> Vec<Route> {
         // aprender#2396(2): every Ollama embedding client posts here; the route
         // did not exist, so they got the 404 fallback.
         ("POST", "/api/embeddings", post(ollama_embeddings_handler)),
+        ("POST", "/v1/responses", post(responses_handler)),
     ];
     // GPU batch inference API (PARITY-022): only where a `cached_model` can serve it.
     if caps.gpu_batch {
@@ -247,7 +248,7 @@ fn cuda_routes() -> Vec<Route> {
 ///
 /// An embedding model has no such head. With one loaded these paths stay mounted and
 /// listed, so a client gets an answer that names the kind rather than the 404 index.
-const GENERATIVE_PATHS: [&str; 12] = [
+const GENERATIVE_PATHS: [&str; 13] = [
     "/generate",
     "/batch/generate",
     "/stream/generate",
@@ -256,6 +257,7 @@ const GENERATIVE_PATHS: [&str; 12] = [
     "/v1/completions",
     "/v1/chat/completions",
     "/v1/chat/completions/stream",
+    "/v1/responses",
     "/v1/messages",
     "/v1/batch/completions",
     "/api/chat",

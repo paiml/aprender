@@ -146,6 +146,7 @@ pub fn build_response_body(
         "output": [{
             "type": "message",
             "role": "assistant",
+            "status": "completed",
             "content": [{"type": "output_text", "text": text, "annotations": []}],
         }],
         "usage": {

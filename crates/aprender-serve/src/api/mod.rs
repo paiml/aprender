@@ -92,6 +92,8 @@ pub use chat_logprobs::{
 };
 mod openai_handlers;
 pub mod openai_responses;
+mod responses_handler;
+pub(crate) use responses_handler::responses_handler;
 mod serve_trace;
 // #4918: tool calls on the streaming chat path (both SSE builders).
 mod stream_tool_calls;
