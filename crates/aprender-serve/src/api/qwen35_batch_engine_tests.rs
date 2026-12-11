@@ -196,8 +196,9 @@ fn scheduler() -> Option<Scheduler> {
     );
     let served = Arc::new(Qwen35Served {
         context_length: session.context_length(),
-        session: std::sync::Mutex::new(session),
         on_gpu: std::sync::atomic::AtomicBool::new(true),
+        host: session.host(),
+        session: std::sync::Mutex::new(session),
     });
     let engine = Arc::new(std::sync::RwLock::new(Qwen35BatchEngine::new(Arc::clone(
         &served,

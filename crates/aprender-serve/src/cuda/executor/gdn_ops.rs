@@ -823,6 +823,24 @@ impl CudaExecutor {
         channels: u32,
         kernel_size: u32,
     ) -> Result<(), GpuError> {
+        let (state_len, weight_len) =
+            gdn_conv1d_check_dims("gdn_causal_conv1d_silu", channels, kernel_size)?;
+        let ch = channels as usize;
+        if input.len() < ch
+            || output.len() < ch
+            || weight.len() < weight_len
+            || state.len() < state_len
+        {
+            return Err(GpuError::InvalidParameter(format!(
+                "gdn_causal_conv1d_silu: short buffer (in={}, out={}, w={}, state={}; \
+                 need in/out>={ch}, w>={weight_len}, state>={state_len})",
+                input.len(),
+                output.len(),
+                weight.len(),
+                state.len()
+            )));
+        }
+        let state_ptr = gdn_conv1d_state_ptr(state.as_ptr(), input.as_ptr(), kernel_size);
         let kernel = trueno_gpu::kernels::gdn::CausalConv1dSiluKernel::new(channels, kernel_size);
         let kernel_type = KernelType::GdnCausalConv1dSilu {
             channels,
@@ -837,12 +855,7 @@ impl CudaExecutor {
             &cache_key,
             kernel_name,
             config,
-            &[
-                input.as_ptr(),
-                state.as_ptr(),
-                weight.as_ptr(),
-                output.as_ptr(),
-            ],
+            &[input.as_ptr(), state_ptr, weight.as_ptr(), output.as_ptr()],
         )
     }
 
@@ -1076,4 +1089,137 @@ fn decode_attention_unsplit() -> bool {
     static UNSPLIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *UNSPLIT
         .get_or_init(|| std::env::var("APR_QWEN35_DECODE_ATTENTION").is_ok_and(|v| v == "unsplit"))
+}
+
+/// Validate causal conv1d dimensions without overflow, returning `(state_len, weight_len)`.
+pub(super) fn gdn_conv1d_check_dims(
+    op: &str,
+    channels: u32,
+    kernel_size: u32,
+) -> Result<(usize, usize), GpuError> {
+    if channels == 0 || kernel_size == 0 || kernel_size.checked_mul(4).is_none() {
+        return Err(GpuError::InvalidParameter(format!(
+            "{op}: invalid conv1d dims channels={channels} kernel_size={kernel_size}"
+        )));
+    }
+    let (ch, k) = (channels as usize, kernel_size as usize);
+    let weight_len = ch.checked_mul(k).ok_or_else(|| {
+        GpuError::InvalidParameter(format!("{op}: weight length overflows usize"))
+    })?;
+    let state_len = ch
+        .checked_mul(k - 1)
+        .ok_or_else(|| GpuError::InvalidParameter(format!("{op}: state length overflows usize")))?;
+    Ok((state_len, weight_len))
+}
+
+/// Resolve `state_ptr` for causal conv1d kernels: when `kernel_size == 1`, history length is 0
+/// so a zero-length `GpuBuffer` carries `0x0`; the kernel never dereferences `state_ptr` for
+/// `kernel_size == 1`, so substitute `fallback_ptr` (already validated non-null). For
+/// `kernel_size > 1`, preserve `state_ptr` unchanged so a null state buffer is still refused.
+pub(super) fn gdn_conv1d_state_ptr(state_ptr: u64, fallback_ptr: u64, kernel_size: u32) -> u64 {
+    if kernel_size == 1 && state_ptr == 0 {
+        fallback_ptr
+    } else {
+        state_ptr
+    }
+}
+
+#[cfg(test)]
+mod gdn_conv1d_zero_buf_tests {
+    use super::*;
+
+    fn silu_ref(x: f32) -> f32 {
+        x / (1.0 + (-x).exp())
+    }
+
+    #[test]
+    fn gdn_conv1d_dims_and_state_ptr_rules() {
+        assert!(gdn_conv1d_check_dims("op", 0, 4).is_err());
+        assert!(gdn_conv1d_check_dims("op", 16, 0).is_err());
+        assert!(gdn_conv1d_check_dims("op", 16, u32::MAX).is_err());
+        assert_eq!(gdn_conv1d_check_dims("op", 16, 1).expect("k=1"), (0, 16));
+        assert_eq!(gdn_conv1d_check_dims("op", 16, 4).expect("k=4"), (48, 64));
+        assert_eq!(gdn_conv1d_state_ptr(0, 0x1000, 1), 0x1000);
+        assert_eq!(gdn_conv1d_state_ptr(0x2000, 0x1000, 1), 0x2000);
+        assert_eq!(gdn_conv1d_state_ptr(0, 0x1000, 4), 0);
+    }
+
+    #[test]
+    fn gdn_causal_conv1d_silu_kernel_1_zero_len_state_matches_cpu() {
+        let Ok(mut exec) = CudaExecutor::new(0) else {
+            eprintln!("SKIP #8531 gdn_ops kernel=1: no CUDA device");
+            return;
+        };
+        let ch = 16usize;
+        let inp_h: Vec<f32> = (0..ch).map(|i| (i as f32) * 0.25 - 1.5).collect();
+        let w_h: Vec<f32> = (0..ch).map(|i| 0.5 + (i as f32) * 0.1).collect();
+        let inp = GpuBuffer::from_host(&exec.context, &inp_h).expect("in");
+        let state = GpuBuffer::<f32>::new(&exec.context, 0).expect("empty state");
+        assert_eq!((state.len(), state.as_ptr()), (0, 0));
+        let w = GpuBuffer::from_host(&exec.context, &w_h).expect("w");
+        let out = GpuBuffer::<f32>::new(&exec.context, ch).expect("out");
+        exec.gdn_causal_conv1d_silu_into(&inp, &state, &w, &out, ch as u32, 1)
+            .expect("kernel_size=1 accepts zero-length state");
+        exec.stream.synchronize().expect("sync");
+        let mut got = vec![0.0f32; ch];
+        out.copy_to_host(&mut got).expect("d2h");
+        for c in 0..ch {
+            assert!((got[c] - silu_ref(inp_h[c] * w_h[c])).abs() <= 1e-4);
+        }
+    }
+
+    #[test]
+    fn gdn_conv1d_rows_kernel_1_zero_len_state_matches_cpu() {
+        let Ok(mut exec) = CudaExecutor::new(0) else {
+            eprintln!("SKIP #8531 gdn_prefill_ops kernel=1: no CUDA device");
+            return;
+        };
+        let (ch, rows) = (16usize, 3usize);
+        let inp_h: Vec<f32> = (0..rows * ch).map(|i| (i as f32) * 0.1 - 1.0).collect();
+        let w_h: Vec<f32> = (0..ch).map(|i| 0.25 + (i as f32) * 0.05).collect();
+        let inp = GpuBuffer::from_host(&exec.context, &inp_h).expect("in");
+        let state = GpuBuffer::<f32>::new(&exec.context, 0).expect("empty state");
+        let w = GpuBuffer::from_host(&exec.context, &w_h).expect("w");
+        let out = GpuBuffer::<f32>::new(&exec.context, rows * ch).expect("out");
+        exec.qwen35_conv1d_rows(
+            inp.as_ptr(),
+            state.as_ptr(),
+            w.as_ptr(),
+            out.as_ptr(),
+            ch as u32,
+            1,
+            rows as u32,
+        )
+        .expect("qwen35_conv1d_rows kernel_size=1 accepts zero-length state");
+        exec.stream.synchronize().expect("sync");
+        let mut got = vec![0.0f32; rows * ch];
+        out.copy_to_host(&mut got).expect("d2h");
+        for r in 0..rows {
+            for c in 0..ch {
+                assert!((got[r * ch + c] - silu_ref(inp_h[r * ch + c] * w_h[c])).abs() <= 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn gdn_causal_conv1d_silu_refuses_zero_kernel_and_short_state() {
+        let Ok(mut exec) = CudaExecutor::new(0) else {
+            eprintln!("SKIP #8531 hostile shapes: no CUDA device");
+            return;
+        };
+        let ch = 8usize;
+        let inp = GpuBuffer::from_host(&exec.context, &vec![1.0f32; ch]).expect("in");
+        let empty = GpuBuffer::<f32>::new(&exec.context, 0).expect("empty");
+        let w = GpuBuffer::from_host(&exec.context, &vec![1.0f32; ch * 4]).expect("w");
+        let out = GpuBuffer::<f32>::new(&exec.context, ch).expect("out");
+        assert!(exec
+            .gdn_causal_conv1d_silu_into(&inp, &empty, &w, &out, ch as u32, 0)
+            .is_err());
+        assert!(exec
+            .gdn_causal_conv1d_silu_into(&inp, &empty, &w, &out, ch as u32, 4)
+            .is_err());
+        assert!(exec
+            .gdn_causal_conv1d_silu_into(&inp, &empty, &w, &out, 0, 1)
+            .is_err());
+    }
 }
