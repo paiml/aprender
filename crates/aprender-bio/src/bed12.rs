@@ -1,4 +1,5 @@
-//! BED12 read and deterministic write (`BIO-BED-001`). Columns 1 to 6 follow [`crate::bed`].
+//! BED12 read and deterministic write (`BIO-BED-001`). Columns 1 to 6 and header,
+//! blank-line, space, score, BOM and CRLF/bare-CR rules follow [`crate::bed`].
 
 use crate::bed::{
     all_digits, coordinate, format_bed3, format_bed6, is_header, malformed, name_field, parse_bed6,
@@ -358,5 +359,54 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn pins_bed12_interop_strictness_and_refusal_table() {
+        use crate::refusal_registry_tests::{parse_rows, REGISTRY};
+        use std::collections::BTreeSet;
+
+        assert_eq!(
+            parse(&UCSC.replace('\n', "\r\n")).expect("CRLF BED12"),
+            parse(UCSC).expect("LF BED12")
+        );
+        for (input, rule) in [
+            ("\n", "BED_COLUMN_COUNT"),
+            ("chr1 1000 5000\n", "BED_COLUMN_COUNT"),
+            ("#chrom\tstart\tend\n", "BED_COLUMN_COUNT"),
+            (&UCSC.replace("\t960\t", "\t.\t"), "BED_SCORE_RANGE"),
+            (&UCSC.replace("\t960\t", "\t1.5\t"), "BED_SCORE_RANGE"),
+            ("chr22\t1000\t5000\r", "BED_FIELD_WHITESPACE"),
+        ] {
+            assert_eq!(parse(input), Err(malformed(1, rule)), "{input:?}");
+        }
+        let executed: BTreeSet<String> = [
+            ("BED_THICK_RANGE", with_tail("999\t5000\t0\t1\t4000\t0")),
+            ("BED_ITEM_RGB", with_tail("1000\t5000\t0,0,256\t1\t4000\t0")),
+            ("BED_BLOCK_COUNT", with_tail("1000\t5000\t0\t0\t4000\t0")),
+            (
+                "BED_BLOCK_FIRST_START",
+                with_tail("1000\t5000\t0\t1\t3999\t1"),
+            ),
+            (
+                "BED_BLOCK_ORDER",
+                with_tail("1000\t5000\t0\t2\t11,3990\t0,10"),
+            ),
+            ("BED_BLOCK_END", with_tail("1000\t5000\t0\t1\t3999\t0")),
+        ]
+        .into_iter()
+        .map(|(code, text)| {
+            let err = parse(&text).expect_err("expected refusal").to_string();
+            assert!(err.starts_with(&format!("BIO_ERR_{code}: ")), "{err}");
+            code.to_owned()
+        })
+        .collect();
+        let listed: BTreeSet<String> = parse_rows(REGISTRY)
+            .expect("registry parses")
+            .into_iter()
+            .filter(|r| r.format == "bed12" && r.status == "implemented")
+            .map(|r| r.code)
+            .collect();
+        assert_eq!(executed, listed, "BED12 defects and BED12 table rows");
     }
 }

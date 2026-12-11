@@ -6,7 +6,8 @@
 //! is refused with its 1-based line, 1-based column (0 when the whole line is at
 //! fault), and rule name (`BIO-STRICT-001`). Nothing is guessed: CR, BOM, empty
 //! lines, blank fields, whitespace inside columns 1 to 8, `start > end`, a CDS
-//! without a phase, and malformed or duplicate attributes are all refused.
+//! without a phase, and malformed or duplicate attributes (including trailing
+//! semicolons and empty values like `Note=`) are all refused.
 //! `##FASTA` sections are refused by name rather than half-supported.
 //!
 //! Attribute tags and values are kept exactly as written, percent escapes
@@ -759,8 +760,10 @@ mod tests {
             ("ID=a\u{1}", "GFF_FIELD_CONTROL"),
             ("ID", "GFF_INVALID_ATTRIBUTE"),
             ("ID=", "GFF_INVALID_ATTRIBUTE"),
+            ("Note=", "GFF_INVALID_ATTRIBUTE"),
             ("=a", "GFF_INVALID_ATTRIBUTE"),
             ("ID=a;", "GFF_INVALID_ATTRIBUTE"),
+            ("ID=g1;Name=n;", "GFF_INVALID_ATTRIBUTE"),
             (";ID=a", "GFF_INVALID_ATTRIBUTE"),
             ("ID=a;;Name=b", "GFF_INVALID_ATTRIBUTE"),
             ("ID=a,", "GFF_INVALID_ATTRIBUTE"),
@@ -775,6 +778,7 @@ mod tests {
             ("I%D=a", "GFF_INVALID_ATTRIBUTE"),
             ("ID=a\u{a0}b", "GFF_INVALID_ATTRIBUTE"),
             ("ID=a;ID=b", "GFF_DUPLICATE_ATTRIBUTE"),
+            ("Parent=a;Parent=b", "GFF_DUPLICATE_ATTRIBUTE"),
         ];
         for (attrs, rule) in cases {
             let row = format!("c\t.\tgene\t1\t2\t.\t+\t.\t{attrs}");
@@ -1023,5 +1027,59 @@ mod tests {
             prop_assert_eq!(text.lines().count(), 2);
             prop_assert_eq!(parse(&text).expect("parses"), gff);
         }
+    }
+
+    #[test]
+    fn every_gff3_row_of_the_refusal_table_has_an_executed_defect() {
+        use crate::refusal_registry_tests::{parse_rows, REGISTRY};
+        use std::collections::BTreeSet;
+
+        let r = |s: &str| parse(&format!("{HEAD}{s}\n")).expect_err("row refused");
+        let p = |s: &str| parse(s).expect_err("file refused");
+        let rt = format_gff(&file(vec![GffLine::Comment("#x".to_owned())])).expect_err("rt");
+        let executed: BTreeSet<String> = [
+            ("GFF_END_BEFORE_START", r("c\t.\tg\t9\t3\t.\t+\t.\t.")),
+            ("GFF_CDS_PHASE_MISSING", r("c\t.\tCDS\t1\t2\t.\t+\t.\t.")),
+            ("GFF_INVALID_COORD", r("c\t.\tg\t0\t2\t.\t+\t.\t.")),
+            ("GFF_INVALID_SEQUENCE_REGION", r("##sequence-region c 9 3")),
+            ("GFF_DUPLICATE_VERSION", r("##gff-version 3")),
+            ("GFF_VERSION_MISSING", p("c\t.\tg\t1\t2\t.\t+\t.\t.\n")),
+            ("GFF_UNSUPPORTED_VERSION", p("##gff-version 2\n")),
+            ("GFF_CR", p("##gff-version 3\r\n")),
+            ("GFF_BOM", p("\u{feff}##gff-version 3\n")),
+            ("GFF_EMPTY_LINE", r("")),
+            ("GFF_FIELD_CONTROL", r("#\u{1}")),
+            ("GFF_FIELD_WHITESPACE", r("c 1\t.\tg\t1\t2\t.\t+\t.\t.")),
+            ("GFF_NON_ASCII", r("cé\t.\tg\t1\t2\t.\t+\t.\t.")),
+            ("GFF_EMPTY_FIELD", r("\t.\tg\t1\t2\t.\t+\t.\t.")),
+            ("GFF_COLUMN_COUNT", r("c\t.\tg\t1\t2\t.\t+\t.")),
+            ("GFF_INVALID_DIRECTIVE", r("##")),
+            ("GFF_FASTA_UNSUPPORTED", r("##FASTA")),
+            ("GFF_INVALID_SEQID", r(">c\t.\tg\t1\t2\t.\t+\t.\t.")),
+            ("GFF_INVALID_TYPE", r("c\t.\t.\t1\t2\t.\t+\t.\t.")),
+            ("GFF_INVALID_SCORE", r("c\t.\tg\t1\t2\tx\t+\t.\t.")),
+            ("GFF_INVALID_STRAND", r("c\t.\tg\t1\t2\t.\tx\t.\t.")),
+            ("GFF_INVALID_PHASE", r("c\t.\tg\t1\t2\t.\t+\t3\t.")),
+            ("GFF_INVALID_ATTRIBUTE", r("c\t.\tg\t1\t2\t.\t+\t.\tID=a;")),
+            (
+                "GFF_DUPLICATE_ATTRIBUTE",
+                r("c\t.\tg\t1\t2\t.\t+\t.\tID=a;ID=b"),
+            ),
+            ("GFF_NOT_ROUNDTRIP", rt),
+        ]
+        .into_iter()
+        .map(|(code, err)| {
+            let msg = err.to_string();
+            assert!(msg.starts_with(&format!("BIO_ERR_{code}: ")), "{msg}");
+            code.to_owned()
+        })
+        .collect();
+        let listed: BTreeSet<String> = parse_rows(REGISTRY)
+            .expect("registry parses")
+            .into_iter()
+            .filter(|row| row.format == "gff3" && row.status == "implemented")
+            .map(|row| row.code)
+            .collect();
+        assert_eq!(executed, listed, "GFF3 defects and GFF3 table rows");
     }
 }
