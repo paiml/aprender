@@ -18,7 +18,8 @@ pub struct Bed12Record {
 }
 
 /// Reads BED12. As in UCSC files, `blockSizes` and `blockStarts` may each end
-/// with one comma, and `thickStart` = `thickEnd` = `0` means no thick region.
+/// with one comma. Some producers write `thickStart` = `thickEnd` = `0`; this
+/// reader accepts that pair for any `chromStart`.
 /// A line that is not 12 columns wide is `BED_COLUMN_COUNT`.
 pub fn parse(text: &str) -> Result<Vec<Bed12Record>, BedError> {
     let mut records = Vec::new();
@@ -197,9 +198,10 @@ mod tests {
         assert_eq!(parse(&text).expect("reads back"), got);
     }
 
-    /// UCSC tools write `0` and `0` for "no thick region", and `chromStart` may be
-    /// above 0. That is accepted and round-trips. A `0`/`5000` range is still refused
-    /// when `chromStart > 0` (with `chromStart` 0 it is already valid).
+    /// Some producers write `0` and `0` for a record with no thick region, with
+    /// `chromStart` above 0. This reader accepts that and round-trips it. A `0`/`5000`
+    /// range is still refused when `chromStart > 0` (with `chromStart` 0 the `0`/`0` pair
+    /// already passed the thick-range rule).
     #[test]
     fn accepts_zero_thick_range_as_no_thick_region() {
         let text = with_tail("0\t0\t0\t1\t4000\t0");
